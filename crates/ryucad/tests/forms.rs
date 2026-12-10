@@ -242,3 +242,35 @@ fn forms_list_gives_each_form_and_its_clearances() {
     assert!(text.starts_with("ref,shape,"), "{text}");
     assert_eq!(text.lines().count(), 3, "{text}");
 }
+
+/// #1508 acceptance 1: on a 2 mm plate, a lanced bridge 25 × 6 × 5 mm at
+/// a sketch point, patterned to 10, builds; sheet.get still reads one
+/// sheet-metal solid; flat.get lists 20 lance lines and 10 form notes.
+#[test]
+fn acceptance_1_ten_bridges_and_twenty_lances() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[20.0, 8.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "points": ["p1"], "shape": "lanced_bridge",
+               "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    add(
+        &mut s,
+        json!({"type": "pattern", "id": "row", "form": "linear", "features": ["b"],
+               "direction": "x", "spacing": "45 mm", "count": 2,
+               "direction2": "y", "spacing2": "11 mm", "count2": 5}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["flanges"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["forms"].as_array().unwrap().len(), 10, "{v}");
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    let forms = f["forms"].as_array().unwrap();
+    assert_eq!(forms.len(), 10, "{f}");
+    let lances: usize = forms
+        .iter()
+        .map(|x| x["lances_mm"].as_array().unwrap().len())
+        .sum();
+    assert_eq!(lances, 20);
+    assert!(forms.iter().all(|x| x["note"] == "BRIDGE 25×6×5 UP"), "{f}");
+}
