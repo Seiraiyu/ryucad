@@ -107,6 +107,10 @@ struct Ctx<'a> {
     names: BTreeMap<String, usize>,
     later: Vec<Later>,
     sources: &'a BTreeMap<String, f64>,
+    /// Element lines expanded so far, instances included, and how many
+    /// may be.
+    expanded: u64,
+    cap: u64,
 }
 
 /// The engine's element kinds a model type can be: refused otherwise.
@@ -118,10 +122,20 @@ const MODEL_KINDS: [(char, &[&str]); 5] = [
     ('w', &["csw"]),
 ];
 
-/// Flattens `c` with `ov` applied. Overrides must name what the circuit
+/// Flattens `c` with `ov` applied, within `Limits::default()`'s
+/// `elements` (`flatten_capped`). Overrides must name what the circuit
 /// has: a parameter or source it doesn't is `Error::Undefined` at line 0
 /// (not from the text).
 pub fn flatten(c: &Circuit, ov: &Overrides) -> Result<Flat, Error> {
+    flatten_capped(c, ov, crate::core::Limits::default().elements)
+}
+
+/// `flatten`, expanding at most `elements` element lines, every
+/// instance's own and the instance lines themselves counted (so nested
+/// subcircuits can't multiply into unbounded work, even empty ones):
+/// more is `Error::CapExceeded` naming `elements`, found before the
+/// work is done rather than after.
+pub fn flatten_capped(c: &Circuit, ov: &Overrides, elements: u64) -> Result<Flat, Error> {
     let option = |name: &str| {
         c.options
             .iter()
@@ -148,6 +162,8 @@ pub fn flatten(c: &Circuit, ov: &Overrides) -> Result<Flat, Error> {
         names: BTreeMap::new(),
         later: Vec::new(),
         sources: &ov.sources,
+        expanded: 0,
+        cap: elements,
     };
     let top = Defs {
         elements: &c.elements,
@@ -258,6 +274,13 @@ impl<'a> Ctx<'a> {
     fn expand(&mut self, chain: &[Defs<'a>], inst: &Inst<'a>, scope: &Scope) -> Result<(), Error> {
         let here = chain[chain.len() - 1];
         for el in here.elements {
+            self.expanded += 1;
+            if self.expanded > self.cap {
+                return Err(Error::CapExceeded {
+                    cap: "elements",
+                    limit: self.cap,
+                });
+            }
             self.element(el, chain, inst, scope)
                 .map_err(|e| in_file(e, el.file.as_deref()))?;
         }
@@ -1112,5 +1135,32 @@ mod tests {
             flatten(&c, &Overrides::default()),
             Err(undefined(2, "param", "nope (in m.lib)"))
         );
+    }
+
+    /// Ten nested subcircuits of ten instances each would be 10^10
+    /// instances of an empty one: the cap counts every line expanded,
+    /// instances too, so the expansion stops at it.
+    #[test]
+    fn nested_instances_stop_at_the_element_cap() {
+        let mut text = String::from("bomb\n.subckt s0 a\n.ends\n");
+        for k in 1..=10 {
+            text.push_str(&format!(".subckt s{k} a\n"));
+            for i in 0..10 {
+                text.push_str(&format!("X{i} a s{}\n", k - 1));
+            }
+            text.push_str(".ends\n");
+        }
+        text.push_str("X1 n s10\nR1 n 0 1\n");
+        let c = read(&text);
+        assert_eq!(
+            flatten_capped(&c, &Overrides::default(), 1000),
+            Err(Error::CapExceeded {
+                cap: "elements",
+                limit: 1000
+            })
+        );
+        let small = read("ok\nR1 n 0 1\nR2 n 0 1\n");
+        assert!(flatten_capped(&small, &Overrides::default(), 2).is_ok());
+        assert!(flatten_capped(&small, &Overrides::default(), 1).is_err());
     }
 }
