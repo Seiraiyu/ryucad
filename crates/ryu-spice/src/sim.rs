@@ -276,6 +276,7 @@ impl Simulator {
         let mut order = 1;
         let mut time = 0.0;
         let mut first = true;
+        let mut tried = 0u64;
         let mut bi = 0;
         let mut saved = e.x.clone();
         let mut xs = Vec::new();
@@ -285,6 +286,13 @@ impl Simulator {
             rows.push(e.x.clone());
         }
         while bi < bps.len() {
+            tried += 1;
+            if tried > work.limits.time_points {
+                return Err(Error::CapExceeded {
+                    cap: "time_points",
+                    limit: work.limits.time_points,
+                });
+            }
             work.poll()?;
             let bp = bps[bi];
             let landing = time + delta >= bp - delmin;

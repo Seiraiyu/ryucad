@@ -5,9 +5,10 @@
 use ryu_spice::Error;
 use ryu_spice::analysis::{AcScale, AcSweep, Analysis, DcSweep, TranSpec, Waveforms};
 use ryu_spice::circuit::{Flat, FlatElement, FlatKind, Node, SourceValues, Wave};
-use ryu_spice::core::{C64, Method, Options, Work};
+use ryu_spice::core::{C64, Limits, Method, Options, Work};
 use ryu_spice::sim::Simulator;
 use std::f64::consts::PI;
+use std::sync::atomic::AtomicBool;
 
 /// A flat circuit written by hand: nodes by name, elements in order,
 /// each element's line its position from 1.
@@ -621,4 +622,78 @@ fn a_charged_capacitor_discharges_from_its_ic() {
         let want = 5.0 * ryu_math::exp(-t / 1e-3);
         assert!((v - want).abs() < 5e-3, "{t}: {v} vs {want}");
     }
+}
+
+#[test]
+fn a_transient_past_its_point_cap_stops() {
+    let work = Work {
+        limits: Limits {
+            time_points: 5,
+            ..Limits::default()
+        },
+        cancel: None,
+    };
+    let e = Simulator::new(rc_lowpass(), Options::default())
+        .run(&tran(1e-5, 5e-3, None, false), &work)
+        .unwrap_err();
+    assert_eq!(
+        e,
+        Error::CapExceeded {
+            cap: "time_points",
+            limit: 5
+        }
+    );
+}
+
+#[test]
+fn a_cancelled_run_stops() {
+    let flag = AtomicBool::new(true);
+    let work = Work {
+        limits: Limits::default(),
+        cancel: Some(&flag),
+    };
+    let sim = Simulator::new(rc_lowpass(), Options::default());
+    for a in [Analysis::Op, tran(1e-5, 5e-3, None, false)] {
+        assert_eq!(sim.run(&a, &work), Err(Error::Cancelled));
+    }
+}
+
+#[test]
+fn too_many_elements_pass_the_cap() {
+    let work = Work {
+        limits: Limits {
+            elements: 2,
+            ..Limits::default()
+        },
+        cancel: None,
+    };
+    let e = Simulator::new(rc_lowpass(), Options::default())
+        .run(&Analysis::Op, &work)
+        .unwrap_err();
+    assert_eq!(
+        e,
+        Error::CapExceeded {
+            cap: "elements",
+            limit: 2
+        }
+    );
+}
+
+#[test]
+fn an_element_not_yet_built_names_its_line() {
+    let net = Net::new().v("v1", "a", "0", dc(1.0)).r("r1", "a", "0", 1.0);
+    let flat = net
+        .add(
+            "e1",
+            FlatKind::E {
+                p: 1,
+                n: 0,
+                cp: 1,
+                cn: 0,
+                gain: 2.0,
+            },
+        )
+        .flat();
+    let e = run(flat, &Analysis::Op).unwrap_err();
+    assert!(matches!(e, Error::Unsupported { line: 3, .. }), "{e:?}");
 }
