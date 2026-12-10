@@ -146,6 +146,12 @@ pub fn reason(e: &S) -> (&'static str, &'static str, Vec<(&'static str, Name)>) 
     }
 }
 
+/// A setback in nanometres as millimetres rounded up to the hundredth:
+/// what a hint suggests.
+fn mm_up(nm: u64) -> f64 {
+    (nm as f64 / 1e4).ceil() / 100.0
+}
+
 fn size_name(w: FlangeSize) -> &'static str {
     match w {
         FlangeSize::Angle => "angle",
@@ -207,6 +213,9 @@ pub fn refusal(
         .with("kernel", format!("{e:?}"));
     match x {
         S::BadSize { what, .. } => err = err.with("what", size_name(*what)),
+        S::ReliefOnBend { setback_nm, .. } => {
+            err = err.with("setback", format!("{} mm", mm_up(*setback_nm)));
+        }
         S::NotSheetAfter { fault } => {
             let (inner, _, named) = reason(fault);
             err = err.with("fault", inner);
@@ -225,6 +234,11 @@ pub fn refusal(
         S::ReliefNeeded { vertex, .. } => Some(format!(
             "give that end a relief: --end-relief {}=rectangular,1mm,0.5mm (or obround, tear), or the flange a --relief",
             at(vertex)
+        )),
+        S::ReliefOnBend { vertex, setback_nm, .. } => Some(format!(
+            "that end lies on a bend: set it back past its relief (--end-setback {}={}mm), or leave its setback at 0 for the automatic notch into the bend",
+            at(vertex),
+            mm_up(*setback_nm)
         )),
         S::FlangesMeet { vertex } => Some(format!(
             "set back the flanges' ends at that vertex (--end-setback {}=2mm, past their bends' radius and thickness), or flange one of the edges alone",

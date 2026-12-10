@@ -1272,3 +1272,30 @@ fn the_sheet_report_says_flat_partly_or_folded() {
     .unwrap();
     assert_eq!(state(&mut s), json!(["folded", null, 0]));
 }
+
+#[test]
+fn a_relief_on_a_bend_suggests_the_setback_that_clears_it() {
+    use ryukei::SheetMetalError as S;
+    let b = plate();
+    let part = Id::parse("p", "part").unwrap();
+    let (edge, vertex) = (first(&b, true), first(&b, false));
+    let e = refusal(
+        &part,
+        &id("f"),
+        "flange",
+        (&id("plate"), &b),
+        ryukei::Error::InvalidSheetMetal(S::ReliefOnBend {
+            edge,
+            vertex,
+            bend: edge,
+            setback_nm: 1_000_100,
+        }),
+    );
+    assert_eq!(e.details["reason"], "relief_on_bend");
+    assert_eq!(e.details["setback"], "1.01 mm");
+    let hint = e.details["hint"].as_str().unwrap();
+    assert!(
+        hint.contains(&format!("--end-setback p/plate/{vertex}=1.01mm")),
+        "{hint}"
+    );
+}
