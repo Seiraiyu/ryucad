@@ -22,6 +22,7 @@
 
 pub mod controlled;
 pub mod coupled;
+pub mod line;
 pub mod passive;
 pub mod source;
 pub mod switch;
