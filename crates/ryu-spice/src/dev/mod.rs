@@ -1,0 +1,314 @@
+//! The devices, and the builder that turns a flat circuit into them
+//! with their unknowns and states assigned.
+//!
+//! `build` works in two passes. The first builds, in element order,
+//! every device that names no other element (`R C L V I`, and later
+//! `E G D Q M S T`), assigning each its branch currents (`Var`s after
+//! the nodes, `flat.nodes.len()..`) and state slots as it goes, and
+//! recording every branch in a `Branches` lookup (with, for inductors,
+//! their flux state and inductance). The second builds, in element
+//! order, the devices that name another element's branch (`K F H W B`:
+//! `names_others`), resolving the names through that lookup, and
+//! assigns their own branches and states after all the first pass's.
+//! So a device of the second pass loads after every device it names
+//! (a `K` after both its inductors), and may name any device of the
+//! first pass, or one of the second pass written before it.
+//!
+//! A later part adds a device by adding a match arm: in the first pass
+//! for a device that names nothing, in `second_pass` for one that names
+//! others, resolving each name with `Branches::source` (a controlling
+//! current) or `Branches::inductor` (a coupled inductor), which refuse
+//! an unknown name with `Error::Undefined`.
+
+pub mod passive;
+pub mod source;
+
+use crate::Error;
+use crate::circuit::{Flat, FlatElement, FlatKind};
+use crate::core::{Device, Limits, Var};
+use passive::Resistor;
+use source::{Isource, Vsource};
+use std::collections::BTreeMap;
+
+/// A flat circuit's devices, ready to load.
+pub struct Built {
+    /// In load order: the first pass's, then the second's.
+    pub devices: Vec<Box<dyn Device>>,
+    /// Each `Var`'s name: `"0"` for ground, `"v(<node>)"` for a node,
+    /// `"i(<element>)"` for a branch (`"i(<element>#2)"` for a device's
+    /// second, and so on).
+    pub unknowns: Vec<String>,
+    /// State slots in all.
+    pub states: usize,
+}
+
+/// What a mutual inductance reads of an inductor it couples.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InductorRef {
+    /// Its branch current.
+    pub branch: Var,
+    /// Its flux's state slot (the flux's derivative is the next).
+    pub flux: usize,
+    /// Henries.
+    pub inductance: f64,
+}
+
+/// Flat element names to their first branch, for the devices that name
+/// another element's branch.
+#[derive(Clone, Debug, Default)]
+pub struct Branches {
+    branches: BTreeMap<String, Var>,
+    inductors: BTreeMap<String, InductorRef>,
+}
+
+impl Branches {
+    /// The first branch current of the element `name` (case-insensitive),
+    /// if it has one.
+    pub fn branch(&self, name: &str) -> Option<Var> {
+        self.branches.get(&name.to_ascii_lowercase()).copied()
+    }
+
+    /// The controlling current that `element` names (`F`, `H`, `W`,
+    /// `I()` in `B`): `Error::Undefined` (`source`) when no element of
+    /// that name has a branch.
+    pub fn source(&self, element: &FlatElement, name: &str) -> Result<Var, Error> {
+        self.branch(name).ok_or_else(|| Error::Undefined {
+            line: element.line,
+            what: "source",
+            name: name.to_owned(),
+        })
+    }
+
+    /// The inductor that `element` (a `K`) couples: `Error::Undefined`
+    /// (`inductor`) when no inductor has that name.
+    pub fn inductor(&self, element: &FlatElement, name: &str) -> Result<InductorRef, Error> {
+        self.inductors
+            .get(&name.to_ascii_lowercase())
+            .copied()
+            .ok_or_else(|| Error::Undefined {
+                line: element.line,
+                what: "inductor",
+                name: name.to_owned(),
+            })
+    }
+}
+
+/// Whether `kind` names another element's branch, and so is built in
+/// the second pass.
+pub fn names_others(kind: &FlatKind) -> bool {
+    matches!(
+        kind,
+        FlatKind::K { .. }
+            | FlatKind::F { .. }
+            | FlatKind::H { .. }
+            | FlatKind::W { .. }
+            | FlatKind::B { .. }
+    )
+}
+
+/// The element letter of `kind`.
+pub fn letter(kind: &FlatKind) -> char {
+    match kind {
+        FlatKind::R { .. } => 'R',
+        FlatKind::C { .. } => 'C',
+        FlatKind::L { .. } => 'L',
+        FlatKind::K { .. } => 'K',
+        FlatKind::V { .. } => 'V',
+        FlatKind::I { .. } => 'I',
+        FlatKind::E { .. } => 'E',
+        FlatKind::F { .. } => 'F',
+        FlatKind::G { .. } => 'G',
+        FlatKind::H { .. } => 'H',
+        FlatKind::B { .. } => 'B',
+        FlatKind::D { .. } => 'D',
+        FlatKind::Q { .. } => 'Q',
+        FlatKind::M { .. } => 'M',
+        FlatKind::S { .. } => 'S',
+        FlatKind::W { .. } => 'W',
+        FlatKind::T { .. } => 'T',
+    }
+}
+
+/// The refusal of an element whose device isn't built yet.
+fn unsupported(e: &FlatElement) -> Error {
+    Error::Unsupported {
+        line: e.line,
+        what: format!("{} elements (a later 12.B task)", letter(&e.kind)),
+    }
+}
+
+struct Builder {
+    devices: Vec<Box<dyn Device>>,
+    unknowns: Vec<String>,
+    states: usize,
+    branches: Branches,
+}
+
+impl Builder {
+    /// Assigns `d` its branches and states after those already placed,
+    /// names its branches and records its first in the lookup.
+    fn place(&mut self, d: &mut dyn Device) {
+        d.set_branches(self.unknowns.len());
+        for k in 0..d.branches() {
+            self.unknowns.push(if k == 0 {
+                format!("i({})", d.name())
+            } else {
+                format!("i({}#{})", d.name(), k + 1)
+            });
+        }
+        d.set_states(self.states);
+        self.states += d.states();
+        if let Some(b) = d.branch() {
+            self.branches.branches.insert(d.name().to_owned(), b);
+        }
+    }
+
+    fn push(&mut self, mut d: Box<dyn Device>) {
+        self.place(d.as_mut());
+        self.devices.push(d);
+    }
+}
+
+/// The devices of `flat`. More than `limits.elements` elements is
+/// `Error::CapExceeded`.
+pub fn build(flat: &Flat, limits: &Limits) -> Result<Built, Error> {
+    if flat.elements.len() as u64 > limits.elements {
+        return Err(Error::CapExceeded {
+            cap: "elements",
+            limit: limits.elements,
+        });
+    }
+    let mut unknowns = vec!["0".to_owned()];
+    unknowns.extend(flat.nodes.iter().skip(1).map(|n| format!("v({n})")));
+    let mut b = Builder {
+        devices: Vec::with_capacity(flat.elements.len()),
+        unknowns,
+        states: 0,
+        branches: Branches::default(),
+    };
+    let mut later = Vec::new();
+    for e in &flat.elements {
+        if names_others(&e.kind) {
+            later.push(e);
+            continue;
+        }
+        let device: Box<dyn Device> = match &e.kind {
+            FlatKind::R { a, b: bb, r } => Box::new(Resistor::new(&e.name, *a, *bb, *r)?),
+            FlatKind::V { p, n, src } => Box::new(Vsource::new(&e.name, *p, *n, src)),
+            FlatKind::I { p, n, src } => Box::new(Isource::new(&e.name, *p, *n, src)),
+            _ => return Err(unsupported(e)),
+        };
+        b.push(device);
+    }
+    for e in later {
+        let device = second_pass(e, &b.branches)?;
+        b.push(device);
+    }
+    Ok(Built {
+        devices: b.devices,
+        unknowns: b.unknowns,
+        states: b.states,
+    })
+}
+
+/// A device that names other elements' branches, its names resolved
+/// through `branches`. None is built yet: each resolves its names (so an
+/// unknown name is `Undefined` already) and is refused as unsupported.
+fn second_pass(e: &FlatElement, branches: &Branches) -> Result<Box<dyn Device>, Error> {
+    match &e.kind {
+        FlatKind::K { l1, l2, .. } => {
+            branches.inductor(e, l1)?;
+            branches.inductor(e, l2)?;
+            Err(unsupported(e))
+        }
+        FlatKind::F { vname, .. } | FlatKind::H { vname, .. } | FlatKind::W { vname, .. } => {
+            branches.source(e, vname)?;
+            Err(unsupported(e))
+        }
+        _ => Err(unsupported(e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn el(name: &str, line: usize, kind: FlatKind) -> FlatElement {
+        FlatElement {
+            name: name.into(),
+            line,
+            kind,
+        }
+    }
+
+    fn flat(nodes: &[&str], elements: Vec<FlatElement>) -> Flat {
+        Flat {
+            nodes: nodes.iter().map(|n| n.to_string()).collect(),
+            elements,
+            warnings: Vec::new(),
+            temp: 27.0,
+            tnom: 27.0,
+        }
+    }
+
+    #[test]
+    fn a_zero_resistance_is_invalid() {
+        let f = flat(
+            &["0", "a"],
+            vec![el("r1", 1, FlatKind::R { a: 1, b: 0, r: 0.0 })],
+        );
+        assert!(matches!(
+            build(&f, &Limits::default()),
+            Err(Error::Invalid { element, .. }) if element == "r1"
+        ));
+    }
+
+    #[test]
+    fn a_named_source_must_exist() {
+        let f = flat(
+            &["0", "a"],
+            vec![el(
+                "f1",
+                9,
+                FlatKind::F {
+                    p: 1,
+                    n: 0,
+                    vname: "vx".into(),
+                    gain: 2.0,
+                },
+            )],
+        );
+        assert_eq!(
+            build(&f, &Limits::default()).err(),
+            Some(Error::Undefined {
+                line: 9,
+                what: "source",
+                name: "vx".into()
+            })
+        );
+    }
+
+    #[test]
+    fn the_lookup_finds_inductors_and_sources() {
+        let e = el("k1", 5, FlatKind::R { a: 0, b: 0, r: 1.0 });
+        let mut b = Branches::default();
+        b.branches.insert("v1".into(), 4);
+        b.inductors.insert(
+            "l1".into(),
+            InductorRef {
+                branch: 3,
+                flux: 0,
+                inductance: 1e-3,
+            },
+        );
+        assert_eq!(b.source(&e, "V1"), Ok(4));
+        assert_eq!(b.inductor(&e, "L1").map(|i| i.branch), Ok(3));
+        assert!(matches!(
+            b.inductor(&e, "v1"),
+            Err(Error::Undefined {
+                what: "inductor",
+                ..
+            })
+        ));
+    }
+}

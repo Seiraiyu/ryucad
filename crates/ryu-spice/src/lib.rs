@@ -9,6 +9,7 @@ pub mod analysis;
 pub mod circuit;
 pub mod core;
 pub mod deck;
+pub mod dev;
 pub mod error;
 pub mod expr;
 pub mod flatten;
