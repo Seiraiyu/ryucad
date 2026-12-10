@@ -12,6 +12,7 @@ pub mod deck;
 pub mod error;
 pub mod expr;
 pub mod matrix;
+pub mod netlist;
 pub mod num;
 
 pub use error::Error;
