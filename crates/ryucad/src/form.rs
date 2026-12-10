@@ -486,3 +486,141 @@ pub(crate) fn build_pattern(
         }
     }
 }
+
+/// Where a form is now, from its own faces (`faces`, its piece's):
+/// a dimple by the axis its cone and tori share, a bridge by the box of
+/// its vertices across its bends' axes (its width) and along its length.
+/// The frame's origin is its centre on `side`, its `z` the side's normal,
+/// its `x` the form's length (a dimple's, the side's own `x`); the flag
+/// is whether the form stands out along the side's normal. `None` if its
+/// faces no longer show it (a cut took them).
+pub(crate) fn frame_of(
+    b: &ryukei::topo::Body,
+    faces: &[Name],
+    side: &ryukei::geom::Plane,
+) -> Option<(Frame, bool)> {
+    use ryukei::geom::{Point3, Surface};
+    let n = side.frame().z().get();
+    let o = side.frame().origin();
+    let mut axes: Vec<(Point3, Vector3)> = Vec::new();
+    let mut points: Vec<Point3> = Vec::new();
+    for f in b.faces() {
+        let face = b.face(f)?;
+        if !faces.contains(&face.name) {
+            continue;
+        }
+        let s = b.surface(face.surface)?;
+        if matches!(s, Surface::Cone(_) | Surface::Torus(_) | Surface::Cylinder(_)) {
+            let fr = s.frame()?;
+            axes.push((fr.origin(), fr.z().get()));
+        }
+        for l in b.face_loops(f) {
+            for fin in b.loop_fins(l) {
+                if let Some(v) = b.fin_start(fin).and_then(|v| b.vertex(v)) {
+                    points.push(v.point);
+                }
+            }
+        }
+    }
+    let &(p0, d0) = axes.first()?;
+    let far = points.iter().map(|p| (*p - o).dot(n)).fold(0.0f64, |a, d| {
+        if d.abs() > a.abs() { d } else { a }
+    });
+    let round = axes.iter().all(|(_, d)| d.cross(n).length() < 1e-9);
+    let on_side = |p: Point3| p - n * (p - o).dot(n);
+    let (centre, x) = if round {
+        (on_side(p0), side.frame().x().get())
+    } else {
+        // Along the width (the bends' axes) and the length, the middle of
+        // the piece's vertices.
+        let w = d0;
+        let l = w.cross(n);
+        let span = |u: Vector3| {
+            points.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], p| {
+                let d = (*p - o).dot(u);
+                [lo.min(d), hi.max(d)]
+            })
+        };
+        let (sw, sl) = (span(w), span(l));
+        let c = o + w * (0.5 * (sw[0] + sw[1])) + l * (0.5 * (sl[0] + sl[1]));
+        (on_side(c), l)
+    };
+    Some((Frame::new(centre, n, x).ok()?, far > 0.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ryukei::geom::{Plane, Point3, Rigid};
+    use ryukei::sheet_metal::{FormShape, FormSpec};
+
+    fn pressed(shape: FormShape, up: bool, turn: f64) -> (ryukei::topo::Body, Vec<Name>, Frame) {
+        let t = 0.001;
+        let plate = ryukei::primitive::block(OpKey(1), 0.06, 0.04, t, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let (sn, cs) = ryukei::math::sin_cos(turn);
+        let frame = Frame::new(
+            Point3::new(0.03, 0.02, t),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(cs, sn, 0.0),
+        )
+        .unwrap();
+        let spec = FormSpec {
+            key: Name::from_u128(9),
+            frame,
+            up,
+            shape,
+            radius: 0.0005,
+        };
+        let (body, j) =
+            ryukei::sheet_metal::form(OpKey(2), &plate, &[spec], &SheetOptions::default(), &[])
+                .unwrap();
+        let faces: Vec<Name> = j
+            .events()
+            .iter()
+            .filter_map(|e| match e {
+                Event::Placed { tool, to, .. } if tool.0 == 9 => Some(*to),
+                _ => None,
+            })
+            .collect();
+        (body, faces, frame)
+    }
+
+    #[test]
+    fn a_forms_frame_comes_from_its_faces() {
+        let top = Plane::new(
+            Frame::new(
+                Point3::new(0.0, 0.0, 0.001),
+                Vector3::new(0.0, 0.0, 1.0),
+                Vector3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+        );
+        let turn = 0.5;
+        for up in [true, false] {
+            let dimple = FormShape::Dimple {
+                diameter: 0.008,
+                depth: 0.0015,
+                angle: core::f64::consts::FRAC_PI_2,
+                hole: None,
+            };
+            let (b, faces, frame) = pressed(dimple, up, turn);
+            let (got, stands) = frame_of(&b, &faces, &top).unwrap();
+            assert!(got.origin().distance(frame.origin()) < 1e-9, "{up}");
+            assert_eq!(stands, up);
+            let bridge = FormShape::LancedBridge {
+                length: 0.025,
+                width: 0.006,
+                height: 0.005,
+                run: 0.005,
+                kerf: 0.0001,
+            };
+            let (b, faces, frame) = pressed(bridge, up, turn);
+            let (got, stands) = frame_of(&b, &faces, &top).unwrap();
+            assert!(got.origin().distance(frame.origin()) < 1e-9, "{up}: {:?}", got.origin());
+            assert!(got.x().get().cross(frame.x().get()).length() < 1e-9, "{up}");
+            assert_eq!(stands, up);
+        }
+    }
+}
