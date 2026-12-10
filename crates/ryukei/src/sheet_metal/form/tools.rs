@@ -34,13 +34,13 @@ fn section(
     let segments = bent(pts, t, s.radius, on_left).ok_or_else(|| bad(what, s))?;
     let v = s.frame.z().get();
     let frame = Frame::new(origin, u.cross(v), u)?;
-    Ok(ValidProfile::new(Profile {
+    ValidProfile::new(Profile {
         frame,
         loops: vec![Loop {
             key: LoopKey(1),
             segments,
         }],
-    })?)
+    })
 }
 
 /// The piece, the cut, and the footprint's reach from the frame's
@@ -165,7 +165,6 @@ fn bridge(
     let (piece, _) = crate::sweep::extrude(piece, &profile, y, 0.0, width)?;
     let corner = o - x * half - y * (0.5 * width + kerf) - z * (2.0 * t);
     let place = Rigid::from_frame(&Frame::new(corner, z, x)?);
-    let (cut, _) =
-        crate::primitive::block(cut, 2.0 * half, width + 2.0 * kerf, 3.0 * t, &place)?;
+    let (cut, _) = crate::primitive::block(cut, 2.0 * half, width + 2.0 * kerf, 3.0 * t, &place)?;
     Ok((piece, cut, half))
 }

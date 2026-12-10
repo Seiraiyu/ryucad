@@ -11,7 +11,13 @@ fn closes(s: &[crate::sweep::Segment]) {
 
 #[test]
 fn a_straight_section_is_a_rectangle() {
-    let s = bent(&[Point2::new(0.0, 0.0), Point2::new(0.01, 0.0)], 0.001, 0.001, false).unwrap();
+    let s = bent(
+        &[Point2::new(0.0, 0.0), Point2::new(0.01, 0.0)],
+        0.001,
+        0.001,
+        false,
+    )
+    .unwrap();
     assert_eq!(s.len(), 4);
     closes(&s);
 }
@@ -40,7 +46,10 @@ fn each_corner_takes_two_arcs_about_one_centre() {
     assert_eq!(arcs.len(), 4);
     for (r, a) in arcs {
         assert!((a - FRAC_PI_4).abs() < 1e-12, "{a}");
-        assert!((r - 0.0005).abs() < 1e-15 || (r - 0.0015).abs() < 1e-15, "{r}");
+        assert!(
+            (r - 0.0005).abs() < 1e-15 || (r - 0.0015).abs() < 1e-15,
+            "{r}"
+        );
     }
 }
 
@@ -82,7 +91,9 @@ fn bossed() -> Body {
         body: &boss,
         place: Rigid::IDENTITY,
     }];
-    boolean(OpKey(4), BooleanOp::Unite, &plate, &tools).unwrap().0
+    boolean(OpKey(4), BooleanOp::Unite, &plate, &tools)
+        .unwrap()
+        .0
 }
 
 /// The faces of `b` reaching above the plate's top.
@@ -115,7 +126,7 @@ fn a_forms_faces_are_set_aside_and_it_joins_its_flange() {
     assert!(recognize(&b, &SheetOptions::default()).is_err());
     let form = boss_form(&b);
     assert_eq!(form.faces.len(), 5);
-    let m = recognize_with(&b, &SheetOptions::default(), &[form.clone()]).unwrap();
+    let m = recognize_with(&b, &SheetOptions::default(), std::slice::from_ref(&form)).unwrap();
     assert_eq!(m.flanges.len(), 1);
     assert_eq!(m.forms.len(), 1);
     assert_eq!(m.forms[0].flange, 0);
@@ -144,7 +155,7 @@ fn a_form_unfolds_with_its_flange_and_its_rim_is_no_hole() {
 fn a_flat_with_a_form_redraws_without_its_rim() {
     let b = bossed();
     let form = boss_form(&b);
-    let m = recognize_with(&b, &SheetOptions::default(), &[form.clone()]).unwrap();
+    let m = recognize_with(&b, &SheetOptions::default(), std::slice::from_ref(&form)).unwrap();
     let spec = super::super::UnfoldSpec::all(super::super::Allowance::KFactor(0.5));
     let u = super::super::unfold(OpKey(5), &b, &m, &spec).unwrap();
     let again =
@@ -210,10 +221,12 @@ fn a_dimples_sizes_out_of_range_are_refused() {
     };
     assert!(matches!(
         super::tools::tools(OpKey(3), OpKey(4), &at(0.0, 0.0, true, bad), T),
-        Err(crate::Error::InvalidSheetMetal(SheetMetalError::BadFormSize {
-            what: crate::FormSize::Depth,
-            ..
-        }))
+        Err(crate::Error::InvalidSheetMetal(
+            SheetMetalError::BadFormSize {
+                what: crate::FormSize::Depth,
+                ..
+            }
+        ))
     ));
 }
 
@@ -245,9 +258,11 @@ fn a_bridges_piece_is_sound_and_its_cut_is_its_footprint() {
     };
     assert!(matches!(
         super::tools::tools(OpKey(3), OpKey(4), &at(0.04, 0.02, true, narrow), T),
-        Err(crate::Error::InvalidSheetMetal(SheetMetalError::BadFormSize {
-            what: crate::FormSize::Kerf,
-            ..
-        }))
+        Err(crate::Error::InvalidSheetMetal(
+            SheetMetalError::BadFormSize {
+                what: crate::FormSize::Kerf,
+                ..
+            }
+        ))
     ));
 }

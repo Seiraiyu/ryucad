@@ -85,10 +85,12 @@ pub fn check_seeds(part: &Part, id: &Id, p: &Pattern) -> Result<Operation> {
                 } else {
                     "a pattern repeats forms linearly or circularly; mirror the solid instead"
                 };
-                return Err(Error::new(Code::InvalidParam, format!("pattern {id}: {why}"))
-                    .with("feature", id)
-                    .with("seed", seed)
-                    .with("pointer", at));
+                return Err(
+                    Error::new(Code::InvalidParam, format!("pattern {id}: {why}"))
+                        .with("feature", id)
+                        .with("seed", seed)
+                        .with("pointer", at),
+                );
             }
             let theirs = f.targets();
             let same =

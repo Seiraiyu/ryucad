@@ -7,6 +7,7 @@ use super::blend::{Chamfer, Fillet};
 use super::body::{Mirror, Offset, Shell, Split};
 use super::datum::Datum;
 use super::edit::{DeleteBlend, DeleteFace, ResizeBlend};
+use super::form::Form;
 use super::geometry::GeomRef;
 use super::hole::Hole;
 use super::id::{Id, ProjectId};
@@ -15,7 +16,6 @@ use super::mate::{InstancePattern, Mate};
 use super::path::PathFeature;
 use super::pattern::Pattern;
 use super::reference::Reference;
-use super::form::Form;
 use super::sheet_metal::{BaseFlange, Flange, Refold, Unfold};
 use super::sketch::Sketch;
 use super::solid::{Boolean, Combine};
@@ -2140,7 +2140,14 @@ mod tests {
                        "width": "w", "height": "5 mm", "ramp": {"angle": "a"}, "kerf": "0.2 mm",
                        "rotation": "r"});
         let fields: Vec<String> = expression_fields(&b).into_iter().map(|(p, _)| p).collect();
-        for p in ["/length", "/width", "/height", "/ramp/angle", "/kerf", "/rotation"] {
+        for p in [
+            "/length",
+            "/width",
+            "/height",
+            "/ramp/angle",
+            "/kerf",
+            "/rotation",
+        ] {
             assert!(fields.iter().any(|x| x == p), "{p}: {fields:?}");
         }
     }

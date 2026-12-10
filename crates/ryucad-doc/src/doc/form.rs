@@ -168,9 +168,27 @@ impl Form {
                 };
                 r.finish()?;
                 Shape::LancedBridge {
-                    length: positive(&o.take("length")?, default, env, "/length", "a bridge's length")?,
-                    width: positive(&o.take("width")?, default, env, "/width", "a bridge's width")?,
-                    height: positive(&o.take("height")?, default, env, "/height", "a bridge's height")?,
+                    length: positive(
+                        &o.take("length")?,
+                        default,
+                        env,
+                        "/length",
+                        "a bridge's length",
+                    )?,
+                    width: positive(
+                        &o.take("width")?,
+                        default,
+                        env,
+                        "/width",
+                        "a bridge's width",
+                    )?,
+                    height: positive(
+                        &o.take("height")?,
+                        default,
+                        env,
+                        "/height",
+                        "a bridge's height",
+                    )?,
                     ramp,
                     kerf: o
                         .take_opt("kerf")
@@ -186,7 +204,13 @@ impl Form {
                     "/diameter",
                     "a dimple's diameter",
                 )?,
-                depth: positive(&o.take("depth")?, default, env, "/depth", "a dimple's depth")?,
+                depth: positive(
+                    &o.take("depth")?,
+                    default,
+                    env,
+                    "/depth",
+                    "a dimple's depth",
+                )?,
                 angle: o
                     .take_opt("angle")
                     .map(|v| angle(&v, env, "/angle"))

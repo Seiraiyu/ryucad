@@ -120,9 +120,8 @@ pub(crate) fn resolve<'a>(
         }
     }
     let forms = crate::form::sites(built);
-    let model =
-        ryukei::sheet_metal::recognize_with(&built.body, &SheetOptions::default(), &forms)
-            .map_err(|e| super::refusal(&part.id, id, "unfold", (target, built), e))?;
+    let model = ryukei::sheet_metal::recognize_with(&built.body, &SheetOptions::default(), &forms)
+        .map_err(|e| super::refusal(&part.id, id, "unfold", (target, built), e))?;
     let fixed = match &u.fixed {
         None => None,
         Some(r) => {

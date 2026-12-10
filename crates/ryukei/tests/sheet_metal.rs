@@ -920,10 +920,7 @@ fn forms_of(j: &ryukei::name::Journal, specs: &[FormSpec]) -> Vec<Form> {
                 .collect();
             faces.sort();
             faces.dedup();
-            Form {
-                name: s.key,
-                faces,
-            }
+            Form { name: s.key, faces }
         })
         .collect()
 }
@@ -981,7 +978,9 @@ fn forms_that_meet_or_leave_their_flange_are_refused() {
     let off = [form_at(1, 0.001, 0.015, false, DIMPLE)];
     assert!(matches!(
         form(K, &b, &off, &SheetOptions::default(), &[]),
-        Err(Error::InvalidSheetMetal(SheetMetalError::FormOffFlange { .. }))
+        Err(Error::InvalidSheetMetal(
+            SheetMetalError::FormOffFlange { .. }
+        ))
     ));
 }
 
@@ -991,7 +990,12 @@ fn forms_that_meet_or_leave_their_flange_are_refused() {
 #[test]
 fn a_forms_volume_is_the_plate_less_its_footprint_plus_its_piece_and_sizes_rename_nothing() {
     let b = plate();
-    let vol = |x: &Body| mass(x, 1.0, &MassOptions::default()).unwrap().volume.value();
+    let vol = |x: &Body| {
+        mass(x, 1.0, &MassOptions::default())
+            .unwrap()
+            .volume
+            .value()
+    };
     let names = |x: &Body| {
         x.faces()
             .map(|f| x.face(f).unwrap().name)

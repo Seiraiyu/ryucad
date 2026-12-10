@@ -667,19 +667,16 @@ pub fn flange(
         &forms,
     )
     .map_err(|e| {
-                let after = matches!(e, ryukei::Error::InvalidSheetMetal(S::NotSheetAfter { .. }));
-                let err = refusal(&part.id, id, "flange", (r.target, r.built), e);
-                if !after {
-                    return err;
-                }
-                let ends = ryukei::sheet_metal::bend_ends(
-                    &r.built.body,
-                    &r.flanges,
-                    &SheetOptions::default(),
-                )
+        let after = matches!(e, ryukei::Error::InvalidSheetMetal(S::NotSheetAfter { .. }));
+        let err = refusal(&part.id, id, "flange", (r.target, r.built), e);
+        if !after {
+            return err;
+        }
+        let ends =
+            ryukei::sheet_metal::bend_ends(&r.built.body, &r.flanges, &SheetOptions::default())
                 .unwrap_or_default();
-                with_bend_ends(err, &part.id, r.target, &ends)
-            })?;
+        with_bend_ends(err, &part.id, r.target, &ends)
+    })?;
     run.job.check()?;
     let origins = flange_origins(id, key, r.built, &r.flanges, &made);
     let built = crate::rebuild::finish(id, "flange", made, origins)?;

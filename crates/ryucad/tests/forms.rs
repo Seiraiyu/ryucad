@@ -30,7 +30,11 @@ fn plate_with_points(s: &mut Session, pts: &[[f64; 2]]) {
         ops.push(json!({"op": "add", "id": format!("l{i}"), "type": "line",
                         "start": format!("q{i}"), "end": format!("q{}", i % 4 + 1)}));
     }
-    must(s, "sketch.edit", json!({"part": "p", "sketch": "s", "ops": ops}));
+    must(
+        s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "s", "ops": ops}),
+    );
     add(
         s,
         json!({"type": "base_flange", "id": "plate", "sketch": "s", "thickness": "2 mm",
@@ -45,7 +49,11 @@ fn plate_with_points(s: &mut Session, pts: &[[f64; 2]]) {
         ops.push(json!({"op": "add", "id": format!("p{}", i + 1), "type": "point", "at": at}));
         ops.push(json!({"op": "add", "type": "fix", "a": format!("p{}", i + 1)}));
     }
-    must(s, "sketch.edit", json!({"part": "p", "sketch": "t", "ops": ops}));
+    must(
+        s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "t", "ops": ops}),
+    );
 }
 
 #[test]
@@ -148,7 +156,13 @@ fn a_bridge_patterned_is_a_form_an_instance() {
         .collect();
     assert_eq!(
         refs,
-        ["p/b/p1", "p/row/b/p1/1", "p/row/b/p1/2", "p/row/b/p1/3", "p/row/b/p1/4"],
+        [
+            "p/b/p1",
+            "p/row/b/p1/1",
+            "p/row/b/p1/2",
+            "p/row/b/p1/3",
+            "p/row/b/p1/4"
+        ],
         "{v}"
     );
     // A dimple can't seed a mirror pattern.
@@ -178,7 +192,10 @@ fn a_flats_forms_are_notes_and_lances() {
     let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
     let forms = f["forms"].as_array().unwrap();
     assert_eq!(forms.len(), 2, "{f}");
-    let bridge = forms.iter().find(|x| x["shape"] == "lanced_bridge").unwrap();
+    let bridge = forms
+        .iter()
+        .find(|x| x["shape"] == "lanced_bridge")
+        .unwrap();
     assert_eq!(bridge["lances_mm"].as_array().unwrap().len(), 2);
     let dimple = forms.iter().find(|x| x["shape"] == "dimple").unwrap();
     // The flat's viewer looks at one side: the two forms stand opposite
@@ -186,7 +203,10 @@ fn a_flats_forms_are_notes_and_lances() {
     assert_ne!(bridge["direction"], dimple["direction"], "{f}");
     let words = |x: &Value| x["direction"].as_str().unwrap().to_uppercase();
     assert_eq!(bridge["note"], format!("BRIDGE 25×6×5 {}", words(bridge)));
-    assert_eq!(dimple["note"], format!("DIMPLE ⌀12 ↧2.5 90° {} ⌀3 HOLE", words(dimple)));
+    assert_eq!(
+        dimple["note"],
+        format!("DIMPLE ⌀12 ↧2.5 90° {} ⌀3 HOLE", words(dimple))
+    );
     let c = dimple["centre_mm"].as_array().unwrap();
     assert!(c.len() == 2);
     // The plate's outline and the dimple's pierced hole; the rims aren't
@@ -230,7 +250,7 @@ fn forms_list_gives_each_form_and_its_clearances() {
     assert!((c[1].as_f64().unwrap() - 30.0).abs() < 1e-6, "{d}");
     // The rim: the mouth's 4 mm, the bend's trim at r + t = 3 mm, and a
     // thickness; the plate's nearest edge is 25 mm from the centre.
-    let rim = 4.0 + 3.0 * (core::f64::consts::PI / 8.0).tan() + 2.0;
+    let rim = 4.0 + 3.0 * ryukei::math::tan(core::f64::consts::PI / 8.0) + 2.0;
     let edge = d["clearances_mm"]["edge"].as_f64().unwrap();
     assert!((edge - (25.0 - rim)).abs() < 0.05, "{edge} {d}");
     assert!(d["clearances_mm"]["bend"].is_null(), "{d}");
@@ -300,7 +320,10 @@ fn acceptance_3_a_bridge_pressed_down_clashes_with_what_is_under_it() {
         "part.create",
         json!({"part": "asm", "kind": "assembly"}),
     );
-    for (id, of, origin) in [("i1", "p", [0.0, 0.0, 0.0]), ("i2", "blk", [30.0, 20.0, -8.0])] {
+    for (id, of, origin) in [
+        ("i1", "p", [0.0, 0.0, 0.0]),
+        ("i2", "blk", [30.0, 20.0, -8.0]),
+    ] {
         must(
             &mut s,
             "feature.add",

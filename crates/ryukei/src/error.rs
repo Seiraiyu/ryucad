@@ -1466,7 +1466,10 @@ impl fmt::Display for SheetMetalError {
                 "the flange on edge {edge} has a relief at vertex {vertex} reaching bend {bend}: set that end back at least {setback_nm} nm"
             ),
             Self::FormOnBend { form, face } => {
-                write!(f, "form {form} borders face {face}, which isn't its flange's")
+                write!(
+                    f,
+                    "form {form} borders face {face}, which isn't its flange's"
+                )
             }
             Self::FormOffFlange { form, face } => write!(
                 f,

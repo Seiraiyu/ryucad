@@ -32,7 +32,12 @@ impl FeatureKind for Forms {
         crate::sheet_metal::SheetMetal.default_target(ty, cx)
     }
 
-    fn from_given(&self, _ty: &str, current: Option<&Feature>, cx: &mut Write<'_>) -> Result<Feature> {
+    fn from_given(
+        &self,
+        _ty: &str,
+        current: Option<&Feature>,
+        cx: &mut Write<'_>,
+    ) -> Result<Feature> {
         from_given(current, &cx.given.fields, cx.unit, cx.env)
     }
 
@@ -159,7 +164,9 @@ use std::sync::Arc;
 
 /// A form's place key: `ryucad.form\0<part>\0<feature>\0<point>`.
 pub fn place_key(part: &Id, feature: &Id, point: &Id) -> Name {
-    Name::from_u128(OpKey::from_bytes(format!("ryucad.form\0{part}\0{feature}\0{point}").as_bytes()).0)
+    Name::from_u128(
+        OpKey::from_bytes(format!("ryucad.form\0{part}\0{feature}\0{point}").as_bytes()).0,
+    )
 }
 
 /// The kernel's shape of `x`'s sizes.
@@ -250,8 +257,9 @@ pub(crate) fn build(
     let target = crate::rebuild::target(part, solids, id, &x.target, before)?;
     let refuse = |e| crate::sheet_metal::refusal(&part.id, id, "form", (&x.target, target), e);
     let in_force = sites(target);
-    let model = ryukei::sheet_metal::recognize_with(&target.body, &SheetOptions::default(), &in_force)
-        .map_err(refuse)?;
+    let model =
+        ryukei::sheet_metal::recognize_with(&target.body, &SheetOptions::default(), &in_force)
+            .map_err(refuse)?;
     let (shape, radius) = (shape(x), radius(part, x, model.thickness));
     let at = places(part, id, x, before)?;
     let specs: Vec<FormSpec> = at
@@ -266,12 +274,23 @@ pub(crate) fn build(
         .collect();
     run.job.check()?;
     let key = crate::rebuild::op_key(&part.id, id);
-    let made = ryukei::sheet_metal::form(key, &target.body, &specs, &SheetOptions::default(), &in_force)
-        .map_err(|e| crate::sheet_metal::refusal(&part.id, id, "form", (&x.target, target), e))?;
+    let made = ryukei::sheet_metal::form(
+        key,
+        &target.body,
+        &specs,
+        &SheetOptions::default(),
+        &in_force,
+    )
+    .map_err(|e| crate::sheet_metal::refusal(&part.id, id, "form", (&x.target, target), e))?;
     run.job.check()?;
     let labels: BTreeMap<Name, Value> = at
         .iter()
-        .map(|(p, _)| (place_key(&part.id, id, p), json!({"feature": id, "form_at": p})))
+        .map(|(p, _)| {
+            (
+                place_key(&part.id, id, p),
+                json!({"feature": id, "form_at": p}),
+            )
+        })
         .collect();
     let origins = origins(id, target, &labels, &made);
     let built = crate::rebuild::finish(id, "form", made, origins)?;
@@ -339,7 +358,10 @@ pub(crate) fn form_ref_key(o: &Value) -> String {
             other => other.to_string(),
         })
     };
-    let (feature, at) = (s("feature").unwrap_or_default(), s("form_at").unwrap_or_default());
+    let (feature, at) = (
+        s("feature").unwrap_or_default(),
+        s("form_at").unwrap_or_default(),
+    );
     match (s("seed"), s("instance")) {
         (Some(seed), Some(i)) => format!("{feature}/{seed}/{at}/{i}"),
         _ => format!("{feature}/{at}"),
@@ -391,12 +413,18 @@ pub(crate) fn build_pattern(
 ) -> Result<Made> {
     use crate::pattern::Motion;
     let Some(target_id) = p.targets.first() else {
-        return Err(Error::new(Code::InvalidParam, format!("pattern {id} has no target")).with("feature", id));
+        return Err(
+            Error::new(Code::InvalidParam, format!("pattern {id} has no target"))
+                .with("feature", id),
+        );
     };
     let target = crate::rebuild::target(part, solids, id, target_id, before)?;
     let in_force = sites(target);
-    let model = ryukei::sheet_metal::recognize_with(&target.body, &SheetOptions::default(), &in_force)
-        .map_err(|e| crate::sheet_metal::refusal(&part.id, id, "pattern", (target_id, target), e))?;
+    let model =
+        ryukei::sheet_metal::recognize_with(&target.body, &SheetOptions::default(), &in_force)
+            .map_err(|e| {
+                crate::sheet_metal::refusal(&part.id, id, "pattern", (target_id, target), e)
+            })?;
     let motions = crate::pattern::motions(part, id, p, before)?;
     // Each instance's spec and label, by its key.
     let mut specs: Vec<(FormSpec, Value)> = Vec::new();
@@ -446,7 +474,13 @@ pub(crate) fn build_pattern(
         }
         run.job.check()?;
         let kernel: Vec<FormSpec> = specs.iter().map(|(s, _)| *s).collect();
-        match ryukei::sheet_metal::form(key, &target.body, &kernel, &SheetOptions::default(), &in_force) {
+        match ryukei::sheet_metal::form(
+            key,
+            &target.body,
+            &kernel,
+            &SheetOptions::default(),
+            &in_force,
+        ) {
             Ok(made) => {
                 run.job.check()?;
                 let labels: BTreeMap<Name, Value> =
@@ -462,7 +496,10 @@ pub(crate) fn build_pattern(
                 ref e @ (ryukei::SheetMetalError::FormOffFlange { form, .. }
                 | ryukei::SheetMetalError::FormsMeet { forms: [_, form] }),
             )) if specs.iter().any(|(s, _)| s.key == form) => {
-                let i = specs.iter().position(|(s, _)| s.key == form).expect("found");
+                let i = specs
+                    .iter()
+                    .position(|(s, _)| s.key == form)
+                    .expect("found");
                 let (_, label) = specs.remove(i);
                 let err = Error::new(
                     Code::FeatureNoEffect,
@@ -510,7 +547,10 @@ pub(crate) fn frame_of(
             continue;
         }
         let s = b.surface(face.surface)?;
-        if matches!(s, Surface::Cone(_) | Surface::Torus(_) | Surface::Cylinder(_)) {
+        if matches!(
+            s,
+            Surface::Cone(_) | Surface::Torus(_) | Surface::Cylinder(_)
+        ) {
             let fr = s.frame()?;
             axes.push((fr.origin(), fr.z().get()));
         }
@@ -523,9 +563,10 @@ pub(crate) fn frame_of(
         }
     }
     let &(p0, d0) = axes.first()?;
-    let far = points.iter().map(|p| (*p - o).dot(n)).fold(0.0f64, |a, d| {
-        if d.abs() > a.abs() { d } else { a }
-    });
+    let far = points
+        .iter()
+        .map(|p| (*p - o).dot(n))
+        .fold(0.0f64, |a, d| if d.abs() > a.abs() { d } else { a });
     let round = axes.iter().all(|(_, d)| d.cross(n).length() < 1e-9);
     let on_side = |p: Point3| p - n * (p - o).dot(n);
     let (centre, x) = if round {
@@ -536,10 +577,12 @@ pub(crate) fn frame_of(
         let w = d0;
         let l = w.cross(n);
         let span = |u: Vector3| {
-            points.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], p| {
-                let d = (*p - o).dot(u);
-                [lo.min(d), hi.max(d)]
-            })
+            points
+                .iter()
+                .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], p| {
+                    let d = (*p - o).dot(u);
+                    [lo.min(d), hi.max(d)]
+                })
         };
         let (sw, sl) = (span(w), span(l));
         let c = o + w * (0.5 * (sw[0] + sw[1])) + l * (0.5 * (sl[0] + sl[1]));
@@ -586,7 +629,10 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
         else {
             continue;
         };
-        let owner = o.get("seed").or_else(|| o.get("feature")).and_then(Value::as_str);
+        let owner = o
+            .get("seed")
+            .or_else(|| o.get("feature"))
+            .and_then(Value::as_str);
         let Some(Ok(Feature::Form(x))) = owner
             .and_then(|s| Id::parse(s, "feature").ok())
             .and_then(|id| part.features.get(&id))
@@ -602,8 +648,7 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
         let circle = |rad: f64| -> Vec<Point2> {
             (0..64)
                 .map(|k| {
-                    let (sn, cs) =
-                        ryukei::math::sin_cos(core::f64::consts::TAU * k as f64 / 64.0);
+                    let (sn, cs) = ryukei::math::sin_cos(core::f64::consts::TAU * k as f64 / 64.0);
                     at(rad * cs, rad * sn)
                 })
                 .collect()
@@ -689,7 +734,8 @@ fn seg_seg(a: [ryukei::geom::Point2; 2], b: [ryukei::geom::Point2; 2]) -> f64 {
         };
         p.distance(Point2::new(s[0].x + t * dx, s[0].y + t * dy))
     };
-    let cross = |o: Point2, p: Point2, q: Point2| (p.x - o.x) * (q.y - o.y) - (p.y - o.y) * (q.x - o.x);
+    let cross =
+        |o: Point2, p: Point2, q: Point2| (p.x - o.x) * (q.y - o.y) - (p.y - o.y) * (q.x - o.x);
     let (d1, d2) = (cross(b[0], b[1], a[0]), cross(b[0], b[1], a[1]));
     let (d3, d4) = (cross(a[0], a[1], b[0]), cross(a[0], a[1], b[1]));
     if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
@@ -705,8 +751,14 @@ fn seg_seg(a: [ryukei::geom::Point2; 2], b: [ryukei::geom::Point2; 2]) -> f64 {
 /// each closes on itself.
 fn poly_poly(a: &[ryukei::geom::Point2], ca: bool, b: &[ryukei::geom::Point2], cb: bool) -> f64 {
     let segs = |p: &[ryukei::geom::Point2], closed: bool| {
-        let n = if closed { p.len() } else { p.len().saturating_sub(1) };
-        (0..n).map(|k| [p[k], p[(k + 1) % p.len()]]).collect::<Vec<_>>()
+        let n = if closed {
+            p.len()
+        } else {
+            p.len().saturating_sub(1)
+        };
+        (0..n)
+            .map(|k| [p[k], p[(k + 1) % p.len()]])
+            .collect::<Vec<_>>()
     };
     let (sa, sb) = (segs(a, ca), segs(b, cb));
     sa.iter()
@@ -739,7 +791,8 @@ pub fn request(
     let p = s.project().part(&pid)?.clone();
     let solids = Solids::of(&p);
     let r = s.rebuilt(&pid)?.clone();
-    let (solid, _, built) = crate::sheet_metal::report::pick(&p, &r, &solids, Some(f.solid.as_str()))?;
+    let (solid, _, built) =
+        crate::sheet_metal::report::pick(&p, &r, &solids, Some(f.solid.as_str()))?;
     let refs = site_refs(&built);
     let forms: Vec<ryukei::sheet_metal::Form> = refs.iter().map(|(_, x)| x.clone()).collect();
     let model = ryukei::sheet_metal::recognize_with(&built.body, &SheetOptions::default(), &forms)
@@ -763,13 +816,14 @@ pub fn request(
             .collect()
     };
     let (outlines, holes) = (lines(true), lines(false));
-    let least = |of: &[ryukei::geom::Point2], others: &[Vec<ryukei::geom::Point2>], closed: bool| {
-        let d = others
-            .iter()
-            .map(|o| poly_poly(of, true, o, closed))
-            .fold(f64::INFINITY, f64::min);
-        d.is_finite().then(|| d * 1e3)
-    };
+    let least =
+        |of: &[ryukei::geom::Point2], others: &[Vec<ryukei::geom::Point2>], closed: bool| {
+            let d = others
+                .iter()
+                .map(|o| poly_poly(of, true, o, closed))
+                .fold(f64::INFINITY, f64::min);
+            d.is_finite().then_some(d * 1e3)
+        };
     let mut rows = Vec::new();
     for m in &f.marks {
         let Some((key, site)) = refs
@@ -784,14 +838,14 @@ pub fn request(
         let flange = &model.flanges[fl];
         let side = Plane::new(*flange.sides[0].plane.frame());
         let (centre, axis) = match frame_of(&built.body, &site.faces, &side) {
-            Some((fr, _)) => (
-                Some(fr.origin()),
-                Some(fr.z().get()),
-            ),
+            Some((fr, _)) => (Some(fr.origin()), Some(fr.z().get())),
             None => (None, None),
         };
-        let bends: Vec<Vec<ryukei::geom::Point2>> =
-            pat.bend_lines.iter().map(|l| vec![l.start, l.end]).collect();
+        let bends: Vec<Vec<ryukei::geom::Point2>> = pat
+            .bend_lines
+            .iter()
+            .map(|l| vec![l.start, l.end])
+            .collect();
         let others: Vec<Vec<ryukei::geom::Point2>> = f
             .marks
             .iter()
@@ -921,7 +975,11 @@ mod tests {
             };
             let (b, faces, frame) = pressed(bridge, up, turn);
             let (got, stands) = frame_of(&b, &faces, &top).unwrap();
-            assert!(got.origin().distance(frame.origin()) < 1e-9, "{up}: {:?}", got.origin());
+            assert!(
+                got.origin().distance(frame.origin()) < 1e-9,
+                "{up}: {:?}",
+                got.origin()
+            );
             assert!(got.x().get().cross(frame.x().get()).length() < 1e-9, "{up}");
             assert_eq!(stands, up);
         }

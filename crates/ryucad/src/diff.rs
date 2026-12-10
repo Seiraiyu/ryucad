@@ -3320,10 +3320,18 @@ mod tests {
                        "length": "25 mm", "width": "6 mm", "height": "5 mm",
                        "ramp": {"angle": "45 deg"}, "direction": "down"});
         let t = text(v);
-        for line in ["shape = lanced_bridge", "ramp.angle = 45 deg", "direction = down", "width = 6 mm"] {
+        for line in [
+            "shape = lanced_bridge",
+            "ramp.angle = 45 deg",
+            "direction = down",
+            "width = 6 mm",
+        ] {
             assert!(t.contains(line), "{line}: {t}");
         }
-        assert!(t.contains("points = p1, p2") || t.contains("points = [p1, p2]"), "{t}");
+        assert!(
+            t.contains("points = p1, p2") || t.contains("points = [p1, p2]"),
+            "{t}"
+        );
     }
 
     #[test]

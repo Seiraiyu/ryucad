@@ -614,7 +614,7 @@ pub fn write_with(p: &FlatPattern, marks: &[FormMark], o: &DxfOptions) -> io::Re
         }
     }
     for m in marks {
-        let mut line = |b: &mut Out, layer: &str, a: Point2, c: Point2| -> io::Result<()> {
+        let line = |b: &mut Out, layer: &str, a: Point2, c: Point2| -> io::Result<()> {
             b.entity("LINE", &model, layer, "AcDbLine");
             b.xy(10, at(a, k))?;
             b.xy(11, at(c, k))
@@ -631,8 +631,18 @@ pub fn write_with(p: &FlatPattern, marks: &[FormMark], o: &DxfOptions) -> io::Re
         // The centre's cross, a text height each way.
         let h = o.unit.text_height() / k;
         let c = m.centre;
-        line(&mut b, "FORMS", Point2::new(c.x - h, c.y), Point2::new(c.x + h, c.y))?;
-        line(&mut b, "FORMS", Point2::new(c.x, c.y - h), Point2::new(c.x, c.y + h))?;
+        line(
+            &mut b,
+            "FORMS",
+            Point2::new(c.x - h, c.y),
+            Point2::new(c.x + h, c.y),
+        )?;
+        line(
+            &mut b,
+            "FORMS",
+            Point2::new(c.x, c.y - h),
+            Point2::new(c.x, c.y + h),
+        )?;
         for l in &m.lances {
             line(&mut b, "LANCE", l[0], l[1])?;
         }

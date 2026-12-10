@@ -3776,7 +3776,11 @@ struct FieldArgs {
     #[arg(long, value_name = "QUANTITY")]
     kerf: Option<String>,
     /// A bridge's ramps' angle from the sheet.
-    #[arg(long = "ramp-angle", value_name = "ANGLE", conflicts_with = "ramp_length")]
+    #[arg(
+        long = "ramp-angle",
+        value_name = "ANGLE",
+        conflicts_with = "ramp_length"
+    )]
     ramp_angle: Option<String>,
     /// A bridge's ramps' run along the sheet.
     #[arg(long = "ramp-length", value_name = "QUANTITY")]

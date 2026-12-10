@@ -775,6 +775,9 @@ mod tests {
         assert_eq!(Role::SheetMetal(SheetMetalRole::Form).code(), [15, 4]);
         assert_eq!(Role::SheetMetal(SheetMetalRole::FormCut).code(), [15, 5]);
         assert_eq!(Role::SheetMetal(SheetMetalRole::Form).to_string(), "form");
-        assert_eq!(Role::SheetMetal(SheetMetalRole::FormCut).to_string(), "form-cut");
+        assert_eq!(
+            Role::SheetMetal(SheetMetalRole::FormCut).to_string(),
+            "form-cut"
+        );
     }
 }

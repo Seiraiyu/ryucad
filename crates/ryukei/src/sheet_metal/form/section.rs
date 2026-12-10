@@ -37,7 +37,14 @@ fn line(key: u128, a: Point2, b: Point2) -> Option<Segment> {
     })
 }
 
-fn arc(key: u128, centre: Point2, radius: f64, from: Point2, to: Point2, ccw: bool) -> Option<Segment> {
+fn arc(
+    key: u128,
+    centre: Point2,
+    radius: f64,
+    from: Point2,
+    to: Point2,
+    ccw: bool,
+) -> Option<Segment> {
     let x = unit(from - centre);
     let frame = Frame2::new(centre, x, ccw).ok()?;
     let circle = Circle2::new(frame, radius).ok()?;
@@ -101,7 +108,14 @@ pub(crate) fn bent(pts: &[Point2], t: f64, r: f64, on_left: bool) -> Option<Vec<
             let turn = if phi > 0.0 { left(h) } else { left(h) * -1.0 };
             let centre = drawn[k].1 + turn * d;
             let ccw = phi > 0.0;
-            out.push(arc(300 + k as u128, centre, d, drawn[k].1, drawn[k + 1].0, ccw)?);
+            out.push(arc(
+                300 + k as u128,
+                centre,
+                d,
+                drawn[k].1,
+                drawn[k + 1].0,
+                ccw,
+            )?);
             back.push((
                 k,
                 arc(400 + k as u128, centre, o, moved[k + 1].0, moved[k].1, !ccw)?,

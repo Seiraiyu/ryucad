@@ -4690,9 +4690,7 @@ fn forms_section(golden: &mut Golden) {
                 .events()
                 .iter()
                 .filter_map(|e| match e {
-                    ryukei::name::Event::Placed { tool, to, .. }
-                        if tool.0 == sp.key.to_u128() =>
-                    {
+                    ryukei::name::Event::Placed { tool, to, .. } if tool.0 == sp.key.to_u128() => {
                         Some(*to)
                     }
                     _ => None,

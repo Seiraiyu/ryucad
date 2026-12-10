@@ -213,10 +213,11 @@ fn apart(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool {
             return false;
         }
         let span = |p: &[(f64, f64)]| {
-            p.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], q| {
-                let d = (q.0 * nx + q.1 * ny) / l;
-                [lo.min(d), hi.max(d)]
-            })
+            p.iter()
+                .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], q| {
+                    let d = (q.0 * nx + q.1 * ny) / l;
+                    [lo.min(d), hi.max(d)]
+                })
         };
         let (sa, sb) = (span(a), span(b));
         sa[0].max(sb[0]) - sa[1].min(sb[1]) >= SHORTEST
@@ -252,7 +253,10 @@ fn inside(
                 Event::Placed { to, .. } => {
                     from_tool.insert(*to);
                 }
-                Event::Split { parent: p, children } => {
+                Event::Split {
+                    parent: p,
+                    children,
+                } => {
                     for c in children {
                         parent.insert(*c, *p);
                     }
