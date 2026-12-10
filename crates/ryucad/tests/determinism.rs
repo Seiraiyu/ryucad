@@ -3584,19 +3584,34 @@ fn formed_flat_section(golden: &mut Golden) {
         ops
     };
     call(&mut session, "part.create", json!({"part": "fm"}));
-    add(&mut session, json!({"type": "sketch", "id": "s", "plane": "xy"}));
-    let mut ops = fixed(&[("q1", [0, 0]), ("q2", [100, 0]), ("q3", [100, 60]), ("q4", [0, 60])]);
+    add(
+        &mut session,
+        json!({"type": "sketch", "id": "s", "plane": "xy"}),
+    );
+    let mut ops = fixed(&[
+        ("q1", [0, 0]),
+        ("q2", [100, 0]),
+        ("q3", [100, 60]),
+        ("q4", [0, 60]),
+    ]);
     for i in 1..=4 {
         ops.push(json!({"op": "add", "id": format!("l{i}"), "type": "line",
                         "start": format!("q{i}"), "end": format!("q{}", i % 4 + 1)}));
     }
-    call(&mut session, "sketch.edit", json!({"part": "fm", "sketch": "s", "ops": ops}));
+    call(
+        &mut session,
+        "sketch.edit",
+        json!({"part": "fm", "sketch": "s", "ops": ops}),
+    );
     add(
         &mut session,
         json!({"type": "base_flange", "id": "plate", "sketch": "s", "thickness": "2 mm",
                "radius": "1 mm", "allowance": {"k_factor": "0.44"}}),
     );
-    add(&mut session, json!({"type": "sketch", "id": "t", "placement": {"origin": [0, 0, 2]}}));
+    add(
+        &mut session,
+        json!({"type": "sketch", "id": "t", "placement": {"origin": [0, 0, 2]}}),
+    );
     call(
         &mut session,
         "sketch.edit",
@@ -3669,7 +3684,10 @@ fn formed_flat_section(golden: &mut Golden) {
         s.str(&ryucad::doc::canonical::to_string(&a.result));
     }
     let params = json!({"part": "fm", "solid": "plate", "format": "dxf"});
-    let (a, b) = (answer(1, "export", params.clone()), answer(4, "export", params));
+    let (a, b) = (
+        answer(1, "export", params.clone()),
+        answer(4, "export", params),
+    );
     let (a, b) = (a.binary.unwrap(), b.binary.unwrap());
     assert_eq!(a, b, "DXF: one thread and four");
     assert!(String::from_utf8_lossy(&a).contains("LANCE"));

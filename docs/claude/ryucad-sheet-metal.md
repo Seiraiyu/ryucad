@@ -50,7 +50,8 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
 - **Building.**
   - One kernel `form` call per feature or pattern, under its `OpKey`. Each place is keyed `ryucad.form\0<part>\0<feature>\0<point>`; a pattern's instance takes the pattern's instance key.
   - Origins are `{feature, form_at: <point>, part: form | cut}`, and a pattern's add `seed` and `instance`.
-  - A solid's forms are read from its faces' origins whenever they're needed (`form::site_refs`: the piece's faces grouped by place). Nothing goes in `Made` or the disk cache. Every feature that keeps names keeps forms: unfold, refold, patterns, mirrors and splits.
+  - A solid's forms are read from its faces' origins whenever they're needed (`form::site_refs`: the piece's faces grouped by place). Nothing goes in `Made` or the disk cache. Every feature that keeps names keeps forms: unfold, refold, patterns and splits.
+  - A mirror's copy (`{feature: m, mirror_of}`) carries its source face's form origin in `form`, so the copy holds the forms too, each keyed under the mirror (`p/m/d/p1`), as far as a chain of mirrors goes (`form::form_origin`).
   - Flanges, unfolds, flats and the sheet report recognize with them.
 - **Patterns.**
   - A pattern repeats forms linearly or circularly, never mixed with other seeds. Mirror and fill patterns are refused `invalid_param`.
@@ -77,6 +78,7 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
   - The app's tree shows a form as an edge flange until it has a glyph and panel (#1510).
 - **A fix on the way.** `sketch.edit` reached an `unreachable!` for a base flange's sketch (the arm listing what sweeps and holes name). Base flanges and forms are in it now.
 - **Testing.**
+  - The `formed_flat` golden section (ryucad's `rebuild.txt`) holds a plate with a pierced dimple and a patterned bridge: its rebuild, sheet report, flat, forms list, CSV and DXF, each the same on one thread and four.
   - `tests/forms.rs` covers:
     - a dimple and a bridge;
     - a formed plate flanged, unfolded and flattened;
@@ -84,6 +86,7 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
     - marks in `flat.get` and DXF;
     - `forms.list` against the closed-form rim;
     - #1508's acceptance tests 1 (ten bridges, twenty lances), 3 (a bridge pressed down clashes in `interference` and `check`, not once deleted) and 4 (a size edit, a moved point, a delete back to the plate's faces);
-    - a base flange's sketch edit.
+    - a base flange's sketch edit;
+    - a mirror's copy keeping its forms.
   - Unit tests cover the file, `Feature::Form`, the CLI's flags, frames, textconv, merge and renumbering.
   - The fuzz seed `feature/4b8ad0ca…` has its regression test.
