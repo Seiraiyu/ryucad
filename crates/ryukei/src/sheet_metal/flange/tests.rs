@@ -597,3 +597,33 @@ fn a_relief_reaching_the_bend_its_end_lies_on_is_refused() {
     let p = &planned(&b, &[spec]).unwrap()[0];
     assert_eq!(p.bend_ends, [None, None]);
 }
+
+#[test]
+fn a_tab_on_a_bends_end_notches_the_bend() {
+    for position in [
+        FlangePosition::MaterialInside,
+        FlangePosition::MaterialOutside,
+        FlangePosition::BendOutside,
+    ] {
+        let b = l_bracket();
+        let spec = EdgeFlange {
+            position,
+            ..square(north(&b))
+        };
+        let (out, _) = super::flange(KEY, &b, &[spec], &SheetOptions::default())
+            .unwrap_or_else(|e| panic!("{position:?}: {e:?}"));
+        assert!(crate::check::check(&out).is_empty(), "{position:?}");
+        let m = recognize(&out, &SheetOptions::default()).unwrap();
+        assert_eq!((m.flanges.len(), m.bends.len()), (3, 2), "{position:?}");
+        // The east bend's inner line now ends where the trim stops.
+        let trim = match position {
+            FlangePosition::MaterialInside => R + T,
+            FlangePosition::MaterialOutside => R,
+            FlangePosition::BendOutside => 0.0,
+        };
+        assert!(
+            has_vertex(&out, Point3::new(LX - (R + T), LY - trim, T)),
+            "{position:?}"
+        );
+    }
+}
