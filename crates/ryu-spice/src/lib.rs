@@ -11,6 +11,7 @@ pub mod core;
 pub mod deck;
 pub mod error;
 pub mod expr;
+pub mod flatten;
 pub mod matrix;
 pub mod netlist;
 pub mod num;
