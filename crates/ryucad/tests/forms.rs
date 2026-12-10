@@ -321,3 +321,67 @@ fn acceptance_3_a_bridge_pressed_down_clashes_with_what_is_under_it() {
     let v = must(&mut s, "interference", json!({"part": "asm"}));
     assert!(v["interferences"].as_array().unwrap().is_empty(), "{v}");
 }
+
+/// The names of the plate's faces as feature `f` leaves them.
+fn face_names(s: &mut Session, f: &str) -> Vec<String> {
+    let b = must(s, "inspect", json!({"part": "p", "feature": f}))["bodies"][0].clone();
+    let mut out: Vec<String> = b["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["name"].as_str().unwrap().to_owned())
+        .collect();
+    out.sort();
+    out
+}
+
+/// #1508 acceptance 4: editing a form's sizes or its sketch rebuilds it;
+/// deleting it gives back the plate as it was.
+#[test]
+fn acceptance_4_edits_rebuild_and_a_delete_restores_the_plate() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[30.0, 30.0]]);
+    let plain = face_names(&mut s, "plate");
+    add(
+        &mut s,
+        json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
+               "diameter": "12 mm", "depth": "2.5 mm"}),
+    );
+    let one = must(&mut s, "forms.list", json!({"part": "p"}));
+    assert_eq!(one["forms"][0]["note"], "DIMPLE ⌀12 ↧2.5 90° UP", "{one}");
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "d", "depth": "3 mm"}),
+    );
+    let two = must(&mut s, "forms.list", json!({"part": "p"}));
+    assert_eq!(two["forms"][0]["note"], "DIMPLE ⌀12 ↧3 90° UP", "{two}");
+    // The sketch's point moves: the form follows.
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "t", "ops": [{"op": "move", "id": "p1", "at": [60, 30]}]}),
+    );
+    let three = must(&mut s, "forms.list", json!({"part": "p"}));
+    let x = three["forms"][0]["centre_mm"][0].as_f64().unwrap();
+    assert!((x - 60.0).abs() < 1e-6, "{three}");
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "d"}));
+    assert_eq!(face_names(&mut s, "plate"), plain);
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert!(v.get("forms").is_none(), "{v}");
+}
+
+/// Moving a point of a base flange's sketch rebuilds it: the sketch edit
+/// once reached an `unreachable!` for base flanges (and forms).
+#[test]
+fn a_base_flanges_sketch_edits() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[30.0, 30.0]]);
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "s", "ops": [{"op": "move", "id": "q3", "at": [110, 60]}]}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["flanges"].as_array().unwrap().len(), 1, "{v}");
+}

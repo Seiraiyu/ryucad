@@ -1130,6 +1130,11 @@ pub fn edit(
                 RevolveAxis::Ref(_) => r.loops.clone(),
             },
             Feature::Hole(h) => h.points.clone(),
+            // A form's points (ryucad 42.B), a base flange's loops: both
+            // read their sketch, and a base flange's sketch edit reached
+            // the arm below before.
+            Feature::Form(x) => x.points.clone(),
+            Feature::BaseFlange(b) => b.loops.clone(),
             Feature::Sweep(w) => w.profile.loops.clone(),
             Feature::Planar(x) => x.profile.loops.clone(),
             // The loops of every section on this sketch.
