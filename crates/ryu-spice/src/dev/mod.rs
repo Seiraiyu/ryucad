@@ -24,6 +24,7 @@ pub mod controlled;
 pub mod coupled;
 pub mod passive;
 pub mod source;
+pub mod switch;
 
 use crate::Error;
 use crate::circuit::{Flat, FlatElement, FlatKind};
