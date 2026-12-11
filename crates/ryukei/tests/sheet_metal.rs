@@ -948,6 +948,7 @@ fn dimples_and_bridges_press_into_a_plate_that_stays_sheet_metal() {
                 height: 0.004,
                 run: 0.004,
                 kerf: 0.0001,
+                open: None,
             },
         ),
     ];
@@ -1002,6 +1003,18 @@ fn a_forms_volume_is_the_plate_less_its_footprint_plus_its_piece_and_sizes_renam
             .collect::<std::collections::BTreeSet<_>>()
     };
     let shapes = [
+        (louvre(Side::Left, 0.003), louvre(Side::Left, 0.0035)),
+        (
+            one_sided(Side::Right, 0.003),
+            one_sided(Side::Right, 0.0035),
+        ),
+        (
+            COLLAR,
+            FormShape::ExtrudedHole {
+                diameter: 0.004,
+                height: 0.0035,
+            },
+        ),
         (
             FormShape::Dimple {
                 diameter: 0.008,
@@ -1023,6 +1036,7 @@ fn a_forms_volume_is_the_plate_less_its_footprint_plus_its_piece_and_sizes_renam
                 height: 0.004,
                 run: 0.004,
                 kerf: 0.0001,
+                open: None,
             },
             FormShape::LancedBridge {
                 length: 0.018,
@@ -1030,6 +1044,7 @@ fn a_forms_volume_is_the_plate_less_its_footprint_plus_its_piece_and_sizes_renam
                 height: 0.005,
                 run: 0.004,
                 kerf: 0.0001,
+                open: None,
             },
         ),
     ];
@@ -1079,4 +1094,64 @@ fn a_flange_beside_a_form_keeps_it() {
         .collect();
     let m = recognize_with(&out, &SheetOptions::default(), &forms).unwrap();
     assert_eq!((m.flanges.len(), m.bends.len(), m.forms.len()), (2, 1, 1));
+}
+
+use ryukei::sheet_metal::OpenSide as Side;
+
+fn louvre(open: Side, height: f64) -> FormShape {
+    FormShape::Louvre {
+        length: 0.012,
+        width: 0.005,
+        height,
+        kerf: 0.0001,
+        open,
+    }
+}
+
+fn one_sided(open: Side, height: f64) -> FormShape {
+    FormShape::LancedBridge {
+        length: 0.012,
+        width: 0.005,
+        height,
+        run: 0.003,
+        kerf: 0.0001,
+        open: Some(open),
+    }
+}
+
+const COLLAR: FormShape = FormShape::ExtrudedHole {
+    diameter: 0.004,
+    height: 0.003,
+};
+
+#[test]
+fn louvres_one_sided_bridges_and_extruded_holes_press_recognize_unfold_and_refold() {
+    let b = plate();
+    let mut shapes = vec![COLLAR];
+    for side in [Side::Left, Side::Right] {
+        shapes.push(louvre(side, 0.003));
+        shapes.push(one_sided(side, 0.003));
+    }
+    for shape in shapes {
+        for up in [true, false] {
+            let specs = [form_at(1, 0.02, 0.015, up, shape)];
+            let (out, j) = form(K, &b, &specs, &SheetOptions::default(), &[])
+                .unwrap_or_else(|e| panic!("{shape:?} {up}: {e:?}"));
+            assert!(ryukei::check::check(&out).is_empty(), "{shape:?} {up}");
+            assert!(
+                ryukei::check::check_intersections(&out).is_empty(),
+                "{shape:?} {up}"
+            );
+            let forms = forms_of(&j, &specs);
+            assert!(!forms[0].faces.is_empty());
+            let m = recognize_with(&out, &SheetOptions::default(), &forms).unwrap();
+            assert_eq!((m.flanges.len(), m.forms.len()), (1, 1), "{shape:?} {up}");
+            let u = unfold(K, &out, &m, &UnfoldSpec::all(Allowance::KFactor(0.5))).unwrap();
+            // The outline alone: a rim is no hole, and a collar's hole is
+            // its own (its pilot is a mark, ryucad's).
+            assert_eq!(u.pattern.loops.len(), 1, "{shape:?} {up}");
+            let (back, _) = refold(K, &u.body, &u.map, &RefoldSpec::default()).unwrap();
+            same_shape(&back, &out, 1e-9);
+        }
+    }
 }

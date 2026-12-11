@@ -248,6 +248,7 @@ impl Note {
             "ordinate",
             "chamfer",
             "hole_callout",
+            "form_callout",
         ]
         .contains(&self.kind.as_str())
     }
@@ -879,6 +880,24 @@ mod tests {
                 ]
             }]
         })
+    }
+
+    #[test]
+    fn a_form_callout_is_a_dimension() {
+        let n = |kind: &str| Note {
+            annotation: "d1".into(),
+            kind: kind.into(),
+            view: Some("v1".into()),
+            text: String::new(),
+            at: [0.0, 0.0],
+            offset: None,
+            normal: None,
+            items: 0..0,
+            entities: Vec::new(),
+            error: None,
+        };
+        assert!(n("form_callout").is_dimension());
+        assert!(!n("note").is_dimension());
     }
 
     #[test]
