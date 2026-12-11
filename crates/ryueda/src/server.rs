@@ -1436,8 +1436,12 @@ fn dispatch(
         Request::SimList { .. } => Ok(crate::sim::benchcmd::list(session.project())),
         Request::SimShow { sim, .. } => crate::sim::benchcmd::show(session.project(), &sim),
         Request::SimRun { sim, brief, files } => {
-            crate::sim::run::run(session, &sim, crate::sim::run::Ask { brief, files }, job)
-                .map(|(v, _)| v)
+            let (v, cached) =
+                crate::sim::run::run(session, &sim, crate::sim::run::Ask { brief, files }, job)?;
+            if let Some(l) = live {
+                publish_sim(l, me, &v, cached);
+            }
+            Ok(v)
         }
         Request::SimNetlist { sim, .. } => {
             crate::sim::run::netlist(session.project(), session.root(), &sim)
@@ -3342,6 +3346,34 @@ fn lib_add(
         "library": library_json(p, alias),
         "revision": p.revision,
     }))
+}
+
+/// Tells `sims` subscribers that a testbench run answered (`sim.ran`,
+/// 12.C): the testbench, its design and key, where the run came from
+/// (`cached`: `session`, `disk`, or `null` for the engine), whether it
+/// passed, its unwaived errors and warnings and its waived findings, and
+/// the participant who asked (`null` for none attached).
+pub fn publish_sim(
+    live: &mut Live<Eda>,
+    me: Option<&str>,
+    answer: &Value,
+    cached: Option<crate::sim::cache::Cached>,
+) {
+    if !live.hub.watches_topic(Topic::Sims) {
+        return;
+    }
+    let warnings = answer["findings"].as_array().map_or(0, |l| {
+        l.iter()
+            .filter(|f| f["severity"] == "warning" && f.get("waived").is_none())
+            .count()
+    });
+    let params = json!({
+        "sim": answer["sim"], "design": answer["design"], "key": answer["key"],
+        "cached": cached, "passed": answer["passed"], "errors": answer["errors"],
+        "warnings": warnings, "waived": answer["waived"],
+        "participant": me,
+    });
+    live.hub.send(Topic::Sims, "sim.ran", &params);
 }
 
 /// Tells subscribers what moved since they were last told: the project's

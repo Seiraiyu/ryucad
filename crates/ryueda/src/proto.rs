@@ -2950,6 +2950,9 @@ mod tests {
         let topics =
             ryu_session::notify::topics::<crate::notify::Topic>(&["progress".to_owned()]).unwrap();
         assert_eq!(topics, [crate::notify::Topic::Progress]);
+        let topics =
+            ryu_session::notify::topics::<crate::notify::Topic>(&["sims".to_owned()]).unwrap();
+        assert_eq!(topics, [crate::notify::Topic::Sims]);
     }
 
     #[test]

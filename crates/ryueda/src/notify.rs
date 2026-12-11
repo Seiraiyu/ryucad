@@ -23,6 +23,9 @@ pub enum Topic {
     Pdm,
     /// `board.checked`: a board's findings changed (design 924).
     Boards,
+    /// `sim.ran`: a testbench run answered (design 1144, 12.C), from the
+    /// engine or a cache. Runs are asked for, never started by an edit.
+    Sims,
 }
 
 impl ryu_session::notify::Topics for Topic {
@@ -34,6 +37,7 @@ impl ryu_session::notify::Topics for Topic {
         Topic::Merge,
         Topic::Pdm,
         Topic::Boards,
+        Topic::Sims,
     ];
     const PARTICIPANTS: Topic = Topic::Participants;
     const ACTIVITY: Topic = Topic::Activity;

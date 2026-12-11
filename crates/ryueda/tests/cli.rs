@@ -1943,6 +1943,82 @@ fn testbench_runs_are_kept_by_their_inputs() {
     assert_eq!(fs::read(&entry).unwrap(), kept);
 }
 
+/// Watchers of `sims` hear each testbench run (ryueda 12.C): its
+/// testbench, design, key and verdict, and, run again, that the
+/// session's cache answered.
+#[test]
+fn watchers_hear_of_testbench_runs() {
+    let p = Pair::with_testbench_design();
+    divider_bench(&p, json!({"max": 4}));
+    let board = p.daemon.join("board");
+    let mut watch = ryueda_std(&p.run);
+    watch.current_dir(&board).args([
+        "--as",
+        "watcher",
+        "watch",
+        "--topic",
+        "sims",
+        "--count",
+        "2",
+        "--timeout",
+        "20",
+    ]);
+    let child = watch
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let waiting = std::thread::spawn(move || child.wait_with_output().unwrap());
+    let attached = || {
+        let (_, v) = p.run_in(&p.daemon, "board", &["participants"]);
+        v["result"]["participants"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|x| x["name"] == "watcher"))
+    };
+    for _ in 0..200 {
+        if attached() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    // Nothing says when the watcher has subscribed: run until it has
+    // heard two.
+    let mut key = Value::Null;
+    while !waiting.is_finished() {
+        let (code, v) = p.run_in(&p.daemon, "board", &["--as", "runner", "sim", "run", "div"]);
+        assert_eq!(code, 0, "{v}");
+        key = v["result"]["key"].clone();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (code, v) = parse(waiting.join().unwrap(), &p.daemon);
+    assert_eq!(code, 0, "{v}");
+    let notes = v["result"]["notifications"].as_array().unwrap();
+    assert_eq!(notes.len(), 2, "{v}");
+    for n in notes {
+        assert_eq!(n["method"], "sim.ran", "{v}");
+        let params = &n["params"];
+        assert_eq!(
+            (
+                &params["sim"],
+                &params["design"],
+                &params["key"],
+                &params["passed"]
+            ),
+            (&json!("div"), &json!("d"), &key, &json!(false)),
+            "{v}"
+        );
+        assert_eq!(
+            (&params["errors"], &params["warnings"], &params["waived"]),
+            (&json!(1), &json!(1), &json!(0)),
+            "{v}"
+        );
+        assert!(params["participant"].is_string(), "{v}");
+    }
+    // The second at least was the session's.
+    assert_eq!(notes[1]["params"]["cached"], "session", "{v}");
+}
+
 /// Simulation bindings (ryueda 12.A), in process and through the daemon:
 /// a built-in with its pins filled in, a subcircuit in library/spice/,
 /// refusals with their places, show, clear, and undo.
