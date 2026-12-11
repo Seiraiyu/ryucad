@@ -4,6 +4,7 @@
 
 pub mod bench;
 pub mod benchcmd;
+pub mod cache;
 pub mod check;
 pub mod circuit;
 pub mod edit;
