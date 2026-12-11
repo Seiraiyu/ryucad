@@ -1239,6 +1239,30 @@ const KNOWN_KICAD_IPC: &[(&str, &str, &str)] = &[
         "pin U19.AB18:",
         "#1386: stacked V_BAT pins, two nets on the board, joined by the direct import",
     ),
+    ("osm-l-bmc-som", "pour on Bottom of {\"C144.2\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Bottom of {\"C158.2\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Bottom of {\"C159.2\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"C142.2\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"C143.2\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"C144.2\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"C158.2\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"C159.2\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"C87.2\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"L1.1\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"L2.1\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"L3.1\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"L4.1\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"L5.1\"", SMALL_ZONE),
+    (
+        "lpddr4-test-board",
+        "pour on Inner(5) of {\"C133.1\"",
+        SMALL_ZONE,
+    ),
+    (
+        "lpddr4-test-board",
+        "pour on Top of {\"C100.1\"",
+        SMALL_ZONE,
+    ),
     (
         "lpddr4-test-board",
         "MH",
@@ -1246,6 +1270,10 @@ const KNOWN_KICAD_IPC: &[(&str, &str, &str)] = &[
          (11.A), kicad-cli writes them as components",
     ),
 ];
+
+/// Why a zone with a small fill on a layer is a pour only read directly.
+const SMALL_ZONE: &str = "#1534: the zone's fill on this layer is at most 3 mm a side, which \
+     the small_area rule (made for Zuken's pad copper) counts rather than pours";
 
 /// Why a footprint named by a placeholder is a part only through IPC-2581.
 const PLACEHOLDER_REF: &str = "a graphic footprint with a placeholder reference (G***, REF**, \
