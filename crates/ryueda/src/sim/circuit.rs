@@ -24,7 +24,7 @@
 //! listed.
 
 use super::bench::{AnalysisKind, Bench, LoadKind, SourceKind, Wave};
-use super::refusal::Names;
+use super::refusal::{LeftOut, LeftOutNet, Names};
 use super::resolve::{self, Def};
 use crate::error::{Code, Error, Result};
 use crate::fault::Fault;
@@ -208,6 +208,8 @@ struct Builder<'a> {
     pin_probes: BTreeMap<String, Id>,
     /// Pin probes' vectors, by probe.
     probed: BTreeMap<Id, String>,
+    /// The nets of parts left out, by the net's index, with the part.
+    left_out: Vec<(usize, LeftOut)>,
 }
 
 impl Builder<'_> {
@@ -333,6 +335,7 @@ pub fn build(p: &Project, n: &Netlist, id: &Id, b: &Bench) -> Result<Built> {
         parts: Vec::new(),
         pin_probes: BTreeMap::new(),
         probed: BTreeMap::new(),
+        left_out: Vec::new(),
     };
     let ground = crate::board::occ::local(&b.design, &b.ground);
     me.ground = n
@@ -392,6 +395,24 @@ pub fn build(p: &Project, n: &Netlist, id: &Id, b: &Bench) -> Result<Built> {
         head.push_str(&format!("* node {node} = {net}\n"));
     }
     me.out.names.nodes = me.used.clone();
+    // The nodes a part left out touches, for a singular matrix's refusal.
+    for (i, part) in std::mem::take(&mut me.left_out) {
+        let Some(node) = me.node_of.get(&i) else {
+            continue;
+        };
+        let at = me
+            .out
+            .names
+            .left_out
+            .entry(node.clone())
+            .or_insert_with(|| LeftOutNet {
+                net: crate::board::occ::local(&b.design, &n.nets[i].id),
+                parts: Vec::new(),
+            });
+        if !at.parts.contains(&part) {
+            at.parts.push(part);
+        }
+    }
     let mut body = String::new();
     for m in &me.models {
         body.push_str(m);
@@ -440,6 +461,7 @@ fn part(me: &mut Builder, n: &Netlist, o: &Occurrence) -> Result<()> {
         let mut v = listed();
         v["by"] = json!("parameter");
         me.out.excluded.push(v);
+        leave_out(me, o, "excluded");
         return Ok(());
     }
     let lc = crate::erc::placed_libcomp(p, &o.of).and_then(|l| l.item.as_ref().ok());
@@ -452,6 +474,7 @@ fn part(me: &mut Builder, n: &Netlist, o: &Occurrence) -> Result<()> {
             let mut v = listed();
             v["by"] = json!("binding");
             me.out.excluded.push(v);
+            leave_out(me, o, "excluded");
             return Ok(());
         }
         Some(s) => {
@@ -659,9 +682,26 @@ fn infer(lc: &LibComp, o: &Occurrence) -> Option<(Builtin, String)> {
     (o.pins.len() == 2 && super::value::read(value, dim).is_some()).then(|| (b, value.to_owned()))
 }
 
+/// Notes the nets `o`, left out of the circuit (`how`), touches.
+fn leave_out(me: &mut Builder, o: &Occurrence, how: &'static str) {
+    for pin in &o.pins {
+        if let Some(i) = pin.net {
+            me.left_out.push((
+                i,
+                LeftOut {
+                    component: o.reference.clone(),
+                    refdes: o.refdes.clone(),
+                    how,
+                },
+            ));
+        }
+    }
+}
+
 /// Leaves `o` out for want of a model: listed, and `sim_model_missing`.
 fn missing(me: &mut Builder, o: &Occurrence, listed: Value, why: &str) -> Result<()> {
     me.out.missing.push(listed);
+    leave_out(me, o, "missing");
     me.out.warnings.push(
         Fault::warning(
             Code::SimModelMissing,

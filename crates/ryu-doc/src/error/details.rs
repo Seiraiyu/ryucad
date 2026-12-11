@@ -1289,6 +1289,7 @@ details! {
         key("unknown", Str, "The unknown with no pivot, as the engine names it (`v(n3)`, `i(v1)`)."),
         key("net", Str, "That unknown's net, as a flat reference, when it is a net's voltage."),
         key("component", Str, "The placed part or source whose branch it is, when it is a current."),
+        key("left_out", Arr, "The parts left out of the circuit that touch that net, each `{component, refdes, how}` (`how`: `excluded` or `missing`): the net may have lost its only DC path with them."),
         key("sim", Str, "The testbench."),
     ],
     SimCapExceeded => [

@@ -28,6 +28,39 @@ pub struct Names {
     /// it stands for: a placed part's flat reference (`board:s1/u1`), or
     /// the testbench's own source or load (`sim/<bench>/source/v1`).
     pub elements: BTreeMap<String, String>,
+    /// Each node that a part left out of the circuit (excluded, or
+    /// missing a model) touches: the net as the testbench names it
+    /// (`rail:vin`) and those parts, so a singular matrix there can name
+    /// them (round sim-1).
+    pub left_out: BTreeMap<String, LeftOutNet>,
+}
+
+/// A node's net and the parts left out of the circuit that touch it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LeftOutNet {
+    /// The net, design-local (`rail:vin`).
+    pub net: String,
+    pub parts: Vec<LeftOut>,
+}
+
+/// A part left out of the circuit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Its flat reference (`board:u2`).
+    pub component: String,
+    pub refdes: Option<String>,
+    /// `excluded` or `missing`.
+    pub how: &'static str,
+}
+
+impl LeftOut {
+    fn json(&self) -> serde_json::Value {
+        let mut v = json!({"component": self.component, "how": self.how});
+        if let Some(r) = &self.refdes {
+            v["refdes"] = json!(r);
+        }
+        v
+    }
 }
 
 impl Names {
@@ -45,6 +78,13 @@ impl Names {
     pub fn net(&self, unknown: &str) -> Option<&str> {
         let node = unknown.strip_prefix("v(")?.strip_suffix(')')?;
         self.nodes.get(node).map(String::as_str)
+    }
+
+    /// The parts left out that touch the node an unknown is the voltage
+    /// of (`v(n3)`), if any.
+    pub fn left_out(&self, unknown: &str) -> Option<&LeftOutNet> {
+        let node = unknown.strip_prefix("v(")?.strip_suffix(')')?;
+        self.left_out.get(node).filter(|l| !l.parts.is_empty())
     }
 
     /// What a device (`x1.r2`, `d1`), or an unknown of one (`i(v1)`,
@@ -148,6 +188,40 @@ pub fn refusal(e: &ryu_spice::Error, sim: &str, names: &Names) -> Error {
             } else if let Some(c) = names.component(unknown) {
                 out = out.with("component", c);
             }
+            // A net that a part left out touches may have lost its only
+            // DC path with it: name the parts, and suggest a source.
+            if let Some(l) = names.left_out(unknown) {
+                let parts: Vec<String> = l
+                    .parts
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "{} ({})",
+                            p.refdes.as_deref().unwrap_or(&p.component),
+                            p.how
+                        )
+                    })
+                    .collect();
+                let (them, verb) = if parts.len() == 1 {
+                    ("the part", "is")
+                } else {
+                    ("the parts", "are")
+                };
+                out.message = format!(
+                    "{}; {} {verb} left out of the circuit and touch{} {}, which may have no \
+                     DC path without {}: add a source on {}, or bind {them}",
+                    out.message,
+                    parts.join(", "),
+                    if parts.len() == 1 { "es" } else { "" },
+                    l.net,
+                    if parts.len() == 1 { "it" } else { "them" },
+                    l.net,
+                );
+                out = out.with(
+                    "left_out",
+                    l.parts.iter().map(LeftOut::json).collect::<Vec<_>>(),
+                );
+            }
         }
         E::CapExceeded { cap, limit } => {
             out = out.with("cap", cap).with("limit", limit);
@@ -180,6 +254,18 @@ mod tests {
                 ("r1".to_owned(), "board:r1".to_owned()),
                 ("v1".to_owned(), "sim/i2c/source/v1".to_owned()),
             ]
+            .into(),
+            left_out: [(
+                "rail_vin".to_owned(),
+                LeftOutNet {
+                    net: "rail:vin".to_owned(),
+                    parts: vec![LeftOut {
+                        component: "board:u2".to_owned(),
+                        refdes: Some("U2".to_owned()),
+                        how: "excluded",
+                    }],
+                },
+            )]
             .into(),
         }
     }
@@ -343,6 +429,37 @@ mod tests {
             details(&refusal(&e, "i2c", &names())),
             json!({"sim": "i2c", "cap": "elements", "limit": 200})
         );
+    }
+
+    /// Round sim-1: a singular matrix at a net that a part left out
+    /// touches names the part and suggests a source on the net.
+    #[test]
+    fn a_singular_net_names_the_parts_left_out_on_it() {
+        let mut n = names();
+        n.nodes
+            .insert("rail_vin".to_owned(), "board:rail:vin".to_owned());
+        let e = E::Singular {
+            unknown: "v(rail_vin)".into(),
+        };
+        let r = refusal(&e, "i2c", &n);
+        assert_eq!(
+            details(&r),
+            json!({"sim": "i2c", "unknown": "v(rail_vin)", "net": "board:rail:vin",
+                "left_out": [{"component": "board:u2", "refdes": "U2", "how": "excluded"}]})
+        );
+        assert_eq!(
+            r.message,
+            "testbench i2c: singular matrix at v(rail_vin); U2 (excluded) is left out of the \
+             circuit and touches rail:vin, which may have no DC path without it: add a source \
+             on rail:vin, or bind the part"
+        );
+        // A net no left-out part touches keeps the plain refusal.
+        let e = E::Singular {
+            unknown: "v(sda)".into(),
+        };
+        let r = refusal(&e, "i2c", &n);
+        assert_eq!(r.message, "testbench i2c: singular matrix at v(sda)");
+        assert!(r.details.get("left_out").is_none());
     }
 
     #[test]

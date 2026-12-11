@@ -1804,6 +1804,63 @@ fn the_breakouts_i2c_bus_rises_in_time_with_its_pull_ups_and_not_with_weak_ones(
     assert_eq!(p.ok(&["sim", "run", "i2c"])["passed"], true);
 }
 
+/// Round sim-1: the breakout with its LDO excluded and no source on VIN
+/// leaves VIN holding only C2, and the run is refused as `sim_singular`
+/// there. The refusal names U2, the part left out that touches VIN, and
+/// suggests a source on `rail:vin`.
+#[test]
+fn a_singular_net_names_the_parts_left_out_on_it() {
+    let p = Pair::breakout();
+    for (path, text) in breakout_sim::files() {
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout_sim::bindings() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ops = json!([
+        {"op": "add", "source": "vdd", "kind": "v", "at": ["rail:v3v3", "rail:gnd"], "dc": "3.3 V"},
+        {"op": "add", "analysis": "op", "kind": "op"},
+        {"op": "add", "probe": "sda", "net": "sda"}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim",
+        "create",
+        "VIN floats",
+        "--design",
+        "board",
+        "--ground",
+        "rail:gnd",
+        "--id",
+        "nvin",
+        "--ops",
+        &ops,
+    ]);
+    let ran = p.ok(&["sim", "run", "nvin"]);
+    assert_eq!(ran["passed"], false, "{ran}");
+    let f = &ran["findings"][0];
+    assert_eq!(
+        (&f["code"], &f["details"]["cause"]),
+        (&json!("sim_failed"), &json!("sim_singular")),
+        "{ran}"
+    );
+    let e = &f["details"]["error"];
+    assert_eq!(e["details"]["net"], "board:rail:vin", "{e}");
+    assert_eq!(
+        e["details"]["left_out"],
+        json!([{"component": "board:u2", "refdes": "U2", "how": "excluded"}]),
+        "{e}"
+    );
+    for m in [&e["message"], &f["message"]] {
+        let m = m.as_str().unwrap();
+        assert!(
+            m.contains("U2") && m.contains("excluded") && m.contains("a source on rail:vin"),
+            "{m}"
+        );
+    }
+}
+
 /// The Sallen-Key low-pass (ryueda 12.C, `support/sallen_key.rs`), in
 /// process and through the daemon: its AC response through the
 /// GBW-limited macromodel is the ideal closed form's (f0 1.073 kHz, Q

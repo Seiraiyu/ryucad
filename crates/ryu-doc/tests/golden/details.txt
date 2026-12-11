@@ -1126,6 +1126,7 @@ sim_singular exit 1 "Sim singular"
   unknown str The unknown with no pivot, as the engine names it (`v(n3)`, `i(v1)`).
   net str That unknown's net, as a flat reference, when it is a net's voltage.
   component str The placed part or source whose branch it is, when it is a current.
+  left_out arr The parts left out of the circuit that touch that net, each `{component, refdes, how}` (`how`: `excluded` or `missing`): the net may have lost its only DC path with them.
   sim str The testbench.
 
 sim_cap_exceeded exit 1 "Sim cap exceeded"
