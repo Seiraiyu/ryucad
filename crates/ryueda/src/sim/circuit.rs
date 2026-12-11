@@ -23,7 +23,7 @@
 //! `exclude`, is left out. Every part reached is listed with how it
 //! simulates, and those inferred, excluded or left out apart too.
 
-use super::bench::{AnalysisKind, Bench, LoadKind, SourceKind, Wave};
+use super::bench::{AnalysisKind, Bench, LoadKind, SourceDef, SourceKind, Wave};
 use super::refusal::{LeftOut, LeftOutNet, Names};
 use super::resolve::{self, Def};
 use crate::error::{Code, Error, Result};
@@ -707,6 +707,31 @@ fn part(me: &mut Builder, n: &Netlist, o: &Occurrence) -> Result<()> {
     Ok(())
 }
 
+/// A source's values as its card writes them after its nodes: its DC
+/// value, its AC magnitude and phase, its wave. A source with a wave and
+/// no DC value writes no `dc`: the engine takes the wave's value at 0 for
+/// it, as ngspice does. `pointer` is the source's, in the testbench.
+fn values(s: &SourceDef, dim: Dim, pointer: &str) -> Result<String> {
+    let at = |k: &str| format!("{pointer}/{k}");
+    let mut text = String::new();
+    match &s.dc {
+        Some(v) => text.push_str(&format!(" dc {}", number(v, dim, &at("dc"))?)),
+        None if s.wave.is_none() => text.push_str(" dc 0"),
+        None => {}
+    }
+    if let Some(ac) = &s.ac {
+        text.push_str(&format!(" ac {}", number(ac, dim, &at("ac"))?));
+        if let Some(ph) = s.ac_phase {
+            text.push_str(&format!(" {ph}"));
+        }
+    }
+    if let Some(w) = &s.wave {
+        text.push(' ');
+        text.push_str(&wave(w, dim, &at("wave"))?);
+    }
+    Ok(text)
+}
+
 /// The built-in and value KiCad would infer for a part with no binding:
 /// a resistor, capacitor or inductor by category (or prefix), with two
 /// pins and a value that reads in its unit.
@@ -791,7 +816,6 @@ fn bench_elements(me: &mut Builder, n: &Netlist, b: &Bench) -> Result<Vec<String
     let mut out = Vec::new();
     let mut source_names = BTreeMap::new();
     for (i, s) in b.sources.iter().enumerate() {
-        let at = |k: &str| format!("/sources/{i}/{k}");
         let dim = s.kind.dim();
         let plus = me.net(n, &s.at[0])?;
         let minus = me.net(n, &s.at[1])?;
@@ -811,23 +835,10 @@ fn bench_elements(me: &mut Builder, n: &Netlist, b: &Bench) -> Result<Vec<String
         } else {
             (minus.clone(), None)
         };
-        let mut text = format!("{name} {plus} {to}");
-        let dc = match &s.dc {
-            Some(v) => number(v, dim, &at("dc"))?,
-            None => "0".to_owned(),
-        };
-        text.push_str(&format!(" dc {dc}"));
-        if let Some(ac) = &s.ac {
-            text.push_str(&format!(" ac {}", number(ac, dim, &at("ac"))?));
-            if let Some(ph) = s.ac_phase {
-                text.push_str(&format!(" {ph}"));
-            }
-        }
-        if let Some(w) = &s.wave {
-            text.push(' ');
-            text.push_str(&wave(w, dim, &at("wave"))?);
-        }
-        out.push(text);
+        out.push(format!(
+            "{name} {plus} {to}{}",
+            values(s, dim, &format!("/sources/{i}"))?
+        ));
         let vector = match &ammeter {
             Some(a) => format!("i({})", a.split(' ').next().expect("a name")),
             None => format!("i({name})"),
@@ -1059,5 +1070,47 @@ mod tests {
             (Code::InvalidDocument, &json!("/loads/0/value"))
         );
         assert_eq!(number("4k7", Dim::RESISTANCE, "/x").unwrap(), "4700");
+    }
+
+    /// Round sim-1: a source with a wave and no DC value is written with
+    /// no `dc`, so the engine takes the wave's value at 0 for it, as
+    /// ngspice does; `dc 0` beside it read as if the operating point
+    /// were 0.
+    #[test]
+    fn a_wave_without_a_dc_value_writes_no_dc() {
+        let src = |v: serde_json::Value| -> SourceDef {
+            let mut s = json!({"id": "s", "kind": "i", "at": ["a", "rail:gnd"]});
+            for (k, x) in v.as_object().unwrap() {
+                s[k] = x.clone();
+            }
+            serde_json::from_value(s).unwrap()
+        };
+        let pwl = json!({"pwl": [["0", "1 mA"], ["1 us", "0"]]});
+        assert_eq!(
+            values(&src(json!({"wave": pwl})), Dim::CURRENT, "/s").unwrap(),
+            " pwl(0 0.001 0.000001 0)"
+        );
+        assert_eq!(
+            values(&src(json!({"wave": pwl, "dc": "2 mA"})), Dim::CURRENT, "/s").unwrap(),
+            " dc 0.002 pwl(0 0.001 0.000001 0)"
+        );
+        assert_eq!(
+            values(&src(json!({"wave": pwl, "ac": "1 mA"})), Dim::CURRENT, "/s").unwrap(),
+            " ac 0.001 pwl(0 0.001 0.000001 0)"
+        );
+        // Without a wave, a source is its DC value, 0 when absent.
+        assert_eq!(
+            values(&src(json!({})), Dim::CURRENT, "/s").unwrap(),
+            " dc 0"
+        );
+        assert_eq!(
+            values(
+                &src(json!({"ac": "1 mA", "ac_phase": 90.0})),
+                Dim::CURRENT,
+                "/s"
+            )
+            .unwrap(),
+            " dc 0 ac 0.001 90"
+        );
     }
 }

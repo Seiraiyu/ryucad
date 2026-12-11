@@ -680,7 +680,7 @@ mod tests {
     /// analyses.
     fn rc() -> Built {
         Built::for_tests(
-            "* rc\nv_in in 0 dc 0 pulse(0 1 0 1e-9 1e-9 1 2)\nr_r1 in out 1000\nc_c1 out 0 1e-9\n\
+            "* rc\nv_in in 0 pulse(0 1 0 1e-9 1e-9 1 2)\nr_r1 in out 1000\nc_c1 out 0 1e-9\n\
              .op\n.tran 1e-8 5e-6 0 1e-8\n.end\n",
             &["op", "tran"],
             &[("out", "v(out)")],
@@ -744,7 +744,7 @@ mod tests {
     fn an_rcs_measures_through_the_engine_are_their_closed_forms() {
         // 1 kΩ into 1 nF: τ = 1 µs, stepped to 1 V, run for 20 τ.
         let built = Built::for_tests(
-            "* rc\nv_in in 0 dc 0 pulse(0 1 0 1e-12 1e-12 1 2)\nr_r1 in out 1000\nc_c1 out 0 1e-9\n\
+            "* rc\nv_in in 0 pulse(0 1 0 1e-12 1e-12 1 2)\nr_r1 in out 1000\nc_c1 out 0 1e-9\n\
              .tran 1e-8 2e-5 0 1e-8\n.end\n",
             &["tran"],
             &[("out", "v(out)"), ("in", "v(in)")],

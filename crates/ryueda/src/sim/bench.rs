@@ -59,7 +59,7 @@ source: an independent source between two nets
   "at"       [plus net, minus net]; a current flows from plus through the
              source to minus
   "dc"       its DC value ("3.3 V", "1 mA"); a dc analysis sweeps it.
-             Absent: 0 (a transient starts from the wave's value at 0)
+             Absent: 0, or with a wave the wave's value at t = 0
   "ac"       AC magnitude for an ac analysis ("1 V")
   "ac_phase" AC phase in degrees, a number (needs "ac")
   "wave"     its transient waveform, an object with one key:
@@ -234,7 +234,9 @@ pub struct SourceDef {
     /// The plus net, then the minus net. A current source drives its
     /// current from plus through itself to minus, as SPICE's does.
     pub at: [String; 2],
-    /// Its DC value (`3.3 V`); 0 when absent. A `dc` analysis sweeps it.
+    /// Its DC value (`3.3 V`). When absent, 0, or with a wave the wave's
+    /// value at 0 (the card then writes no `dc`, as ngspice reads it). A
+    /// `dc` analysis sweeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dc: Option<String>,
     /// Its AC magnitude (`1 V`) for an `ac` analysis; none when absent.

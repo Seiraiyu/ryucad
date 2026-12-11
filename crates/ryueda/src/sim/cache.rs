@@ -374,7 +374,7 @@ mod tests {
 
     fn rc() -> Built {
         Built::for_tests(
-            "* rc\nv_in in 0 dc 0 pulse(0 1 0 1e-9 1e-9 1 2) ac 1\nr_r1 in out 1000\nc_c1 out 0 1e-9\n\
+            "* rc\nv_in in 0 pulse(0 1 0 1e-9 1e-9 1 2) ac 1\nr_r1 in out 1000\nc_c1 out 0 1e-9\n\
              .op\n.ac dec 5 1 1e6\n.tran 1e-8 2e-6 0 1e-8\n.end\n",
             &["op", "ac", "tran"],
             &[("out", "v(out)")],
@@ -494,7 +494,7 @@ mod tests {
         l2.time_points += 1;
         assert_ne!(k, key("bench", &b, &l2));
         let other = Built::for_tests(
-            "* rc\nv_in in 0 dc 0 pulse(0 1 0 1e-9 1e-9 1 2) ac 1\nr_r1 in out 2000\nc_c1 out 0 1e-9\n\
+            "* rc\nv_in in 0 pulse(0 1 0 1e-9 1e-9 1 2) ac 1\nr_r1 in out 2000\nc_c1 out 0 1e-9\n\
              .op\n.ac dec 5 1 1e6\n.tran 1e-8 2e-6 0 1e-8\n.end\n",
             &["op", "ac", "tran"],
             &[("out", "v(out)")],
