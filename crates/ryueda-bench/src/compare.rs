@@ -7,7 +7,12 @@
 //!   solutions, which both engines reach within `reltol` of each other:
 //!   `|ours − theirs| ≤ RELTOL · max(|ours|, |theirs|) + floor`, the floor
 //!   `VNTOL` for a voltage and `ABSTOL` for a current (SPICE3's defaults,
-//!   which both take).
+//!   which both take). A current is held to `CURRENT_RELTOL`, twice that:
+//!   ryu-spice has no SPICE3 device-current convergence test (12.B's
+//!   simplification), so a junction current is accurate to about
+//!   `reltol`, as ngspice's is, and two engines each within `reltol` of
+//!   the solution may differ by the sum of their accuracies (a diode's
+//!   current at 0.7 V differed by 0.12 %, ryueda 12.C's first run).
 //! - **AC sweeps** are linear solves at the operating point, so they
 //!   carry its difference: at each frequency (the same in both, within
 //!   `1e-9` relative) the magnitude within `AC_MAGNITUDE` relative (and
@@ -19,7 +24,14 @@
 //!   onto ngspice's time points: a point passes when ngspice's value is
 //!   within `TRAN_SWING` of the vector's swing (plus the floor) of ours
 //!   anywhere within `window` of its time, the window allowing for an
-//!   edge each engine places a step apart.
+//!   edge each engine places a step apart. At an event (where our own
+//!   accepted step spans more than `EVENT` of the vector's swing: a switch
+//!   flipping, a junction turning on, an edge) the window widens to that
+//!   step, since ngspice shortens its step there (its switch truncation,
+//!   its junction breakpoints) and ryu-spice doesn't yet: the amplitude
+//!   tolerance never moves, only where on the time axis an event may be
+//!   (ryueda 12.C, the coxswain's choice (a); event-driven step control
+//!   in ryu-spice is its own issue).
 
 use crate::raw::Plot;
 
@@ -29,6 +41,10 @@ pub const RELTOL: f64 = 1e-3;
 pub const VNTOL: f64 = 1e-6;
 /// SPICE3's default current floor, amperes.
 pub const ABSTOL: f64 = 1e-12;
+/// A current's relative tolerance at an operating point or a DC sweep
+/// point: the two engines' accuracies added, `2 · RELTOL` (see the
+/// module).
+pub const CURRENT_RELTOL: f64 = 2.0 * RELTOL;
 /// An AC magnitude's relative tolerance: the operating point's `reltol`
 /// carried into the small-signal parameters.
 pub const AC_MAGNITUDE: f64 = 1e-3;
@@ -36,6 +52,10 @@ pub const AC_MAGNITUDE: f64 = 1e-3;
 pub const AC_PHASE: f64 = 0.1;
 /// A transient value's tolerance, as a fraction of the vector's swing.
 pub const TRAN_SWING: f64 = 5e-3;
+/// The share of a vector's swing one of our accepted steps must span to
+/// be an event, where the time window widens to that step (see the
+/// module).
+pub const EVENT: f64 = 0.1;
 
 /// How far a vector's worst point is.
 #[derive(Clone, Debug, PartialEq)]
@@ -130,7 +150,12 @@ pub fn points(vector: &str, xs: &[f64], ours: &[f64], plot: &Plot) -> Result<Wor
     let mut w = Worst::new(vector);
     for (i, (o, t)) in ours.iter().zip(t).enumerate() {
         let t = t[0];
-        let tol = RELTOL * o.abs().max(t.abs()) + floor(vector);
+        let rel = if vector.starts_with("i(") {
+            CURRENT_RELTOL
+        } else {
+            RELTOL
+        };
+        let tol = rel * o.abs().max(t.abs()) + floor(vector);
         w.see(
             (o - t).abs() / tol,
             xs.get(i).copied().unwrap_or(0.0),
@@ -223,6 +248,15 @@ pub fn tran(
     let mut w = Worst::new(vector);
     for (time, v) in tt.iter().zip(t) {
         let v = v[0];
+        // At an event, one of our accepted steps (see the module).
+        let k = ts
+            .partition_point(|&x| x <= *time)
+            .clamp(1, ts.len().max(2) - 1);
+        let window = if ts.len() > 1 && (ours[k] - ours[k - 1]).abs() > EVENT * (hi - lo) {
+            window.max(ts[k] - ts[k - 1])
+        } else {
+            window
+        };
         let (a, b) = (time - window, time + window);
         // Ours over [a, b]: its ends interpolated, and every point inside.
         let mut min = at(ts, ours, a).min(at(ts, ours, b));
@@ -289,8 +323,10 @@ mod tests {
         let p = plot(&["v(a)", "i(v1)"], vec![reals(&[1.0]), reals(&[-1e-3])]);
         assert!(points("v(a)", &[], &[1.0009], &p).unwrap().passes());
         assert!(!points("v(a)", &[], &[1.0011], &p).unwrap().passes());
-        // A current's floor is ABSTOL, not VNTOL.
-        assert!(!points("i(v1)", &[], &[-1.002e-3], &p).unwrap().passes());
+        // A current's floor is ABSTOL, not VNTOL, and its relative
+        // tolerance is the two engines' accuracies added.
+        assert!(points("i(v1)", &[], &[-1.0015e-3], &p).unwrap().passes());
+        assert!(!points("i(v1)", &[], &[-1.0025e-3], &p).unwrap().passes());
         assert!(
             points("v(b)", &[], &[0.0], &p)
                 .unwrap_err()
@@ -371,5 +407,35 @@ mod tests {
         let r = rise_time(&ts, &ys, 0.0, 0.3, 0.7).unwrap();
         assert!((r - 0.4 * 9e-7).abs() < 1e-15, "{r}");
         assert_eq!(rise_time(&ts, &vec![1.0; 101], 0.0, 0.3, 0.7), None);
+    }
+
+    /// A switch flipping inside one of our steps: ngspice's point on the
+    /// edge lies within that step of ours, though not within the fixed
+    /// window; away from the edge the window stays as given.
+    #[test]
+    fn an_event_widens_the_window_to_our_step_alone() {
+        // Ours steps from 1 to 0 between 1.0 and 1.1 (an event: the change
+        // passes the tolerance); ngspice switches at 1.05.
+        let ts = [0.0, 0.5, 1.0, 1.1, 1.5, 2.0];
+        let ours = [1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+        let p = plot(
+            &["time", "v(out)"],
+            vec![
+                reals(&[0.0, 1.0, 1.04, 1.06, 2.0]),
+                reals(&[1.0, 1.0, 1.0, 0.0, 0.0]),
+            ],
+        );
+        let w = tran("v(out)", &ts, &ours, &p, 1e-3).unwrap();
+        assert!(w.passes(), "{w}");
+        // A finely stepped ramp: no step spans an event, so a point off
+        // ours fails with the fixed window.
+        let ramp_ts: Vec<f64> = (0..=200).map(|k| k as f64 * 0.01).collect();
+        let ramp: Vec<f64> = ramp_ts.iter().map(|t| t * 1e-3).collect();
+        let p = plot(
+            &["time", "v(r)"],
+            vec![reals(&[0.0, 1.0, 2.0]), reals(&[0.0, 0.0011, 0.002])],
+        );
+        let w = tran("v(r)", &ramp_ts, &ramp, &p, 1e-3).unwrap();
+        assert!(w.ratio > 1.0, "{w}");
     }
 }

@@ -77,7 +77,7 @@ fn inverter(level: u32, options: &str) -> String {
     format!(
         "inverter\nVDD vdd 0 5\nVIN in 0 PULSE(0 5 1n 1n 1n 10n 20n)\n\
          MN out in 0 0 nm l=1u w=2u\nMP out in vdd vdd pm l=1u w=4u\nCL out 0 50f\n{}{options}\
-         .tran 0.1n 40n\n",
+         .tran 0.1n 40n 0 0.01n\n",
         mos_models(level)
     )
 }
@@ -129,7 +129,7 @@ pub fn all() -> Vec<Circuit> {
         tran(
             "rectifier",
             "rectifier\nV1 in 0 SIN(0 5 1k)\nD1 in out dm\nR1 out 0 1k\nC1 out 0 1u\n\
-             .model dm d is=1e-14 n=1.05 rs=0.5 cjo=2p tt=5n\n.tran 10u 3m\n",
+             .model dm d is=1e-14 n=1.05 rs=0.5 cjo=2p tt=5n\n.tran 10u 3m 0 1u\n",
             &["v(out)", "i(v1)"],
             3e-6,
         ),
