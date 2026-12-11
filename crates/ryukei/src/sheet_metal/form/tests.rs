@@ -280,3 +280,51 @@ fn a_bridge_open_on_both_sides_is_the_one_42b_built() {
     assert!(half > 0.0125);
     assert_ne!(Side::Left, Side::Right);
 }
+
+#[test]
+fn a_cheek_closes_under_its_section_either_way() {
+    use crate::geom::{Frame, Point3, Vector3};
+    use crate::sweep::{Loop, LoopKey, Profile, ValidProfile};
+    let t = 0.001;
+    // A straight section: its cheek is the strip it stands on, `t` deep.
+    for up in [true, false] {
+        let sec = bent(
+            &[Point2::new(0.0, 0.0), Point2::new(0.01, 0.0)],
+            t,
+            0.0005,
+            false,
+        )
+        .unwrap();
+        let c = super::section::cheek(&sec, up, t, 0.01).unwrap();
+        assert_eq!(c.len(), 4, "{up}");
+        closes(&c);
+    }
+    // A hood: lead, a bend, an incline; out past its tip.
+    for (up, sign) in [(true, 1.0), (false, -1.0)] {
+        let pts = [
+            Point2::new(-0.01, 0.0),
+            Point2::new(-0.003, 0.0),
+            Point2::new(0.003, sign * 0.003),
+        ];
+        let sec = bent(&pts, t, 0.0005, false).unwrap();
+        let c = super::section::cheek(&sec, up, t, 0.0045).unwrap();
+        closes(&c);
+        for k in [502, 503, 504] {
+            assert!(c.iter().any(|s| s.key.0 == k), "{up}: {k}");
+        }
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        ValidProfile::new(Profile {
+            frame,
+            loops: vec![Loop {
+                key: LoopKey(1),
+                segments: c,
+            }],
+        })
+        .unwrap();
+    }
+}

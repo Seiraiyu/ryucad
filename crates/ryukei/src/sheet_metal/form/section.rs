@@ -6,6 +6,11 @@
 //! `100 + k` the drawn line `k`, `200 + k` its offset, `300 + k` and
 //! `400 + k` corner `k`'s drawn and offset arcs, 1 and 2 the end and
 //! start caps.
+//!
+//! A cheek ([`cheek`]) is the region between a section's far side and
+//! the sheet's near plane: 501 its run out from the far side's end, 502
+//! its wall there, 503 its run along the near plane, 504 its wall at the
+//! start; the far side's segments keep their keys.
 
 use crate::geom::{Circle2, Curve2, Frame2, Line2, Point2, Vector2};
 use crate::math;
@@ -130,5 +135,48 @@ pub(crate) fn bent(pts: &[Point2], t: f64, r: f64, on_left: bool) -> Option<Vec<
         out.push(line(200 + k as u128, moved[k].1, moved[k].0)?);
     }
     out.push(line(2, moved[0].0, drawn[0].0)?);
+    Some(out)
+}
+
+/// A cheek's loop (ryucad 42.C): the region between `sec`'s far side
+/// (its drawn side for a form standing `up`, its offset side otherwise)
+/// and the sheet's near plane (`-t` up, `0` down), out along the walk to
+/// `end` (at or past the far side's end, where its wall stands). Each
+/// piece shorter than the resolution is left out; `None` where `sec`
+/// has no far side.
+pub(crate) fn cheek(sec: &[Segment], up: bool, t: f64, end: f64) -> Option<Vec<Segment>> {
+    let far = |k: u128| {
+        if up {
+            (100..200).contains(&k) || (300..400).contains(&k)
+        } else {
+            (200..300).contains(&k) || (400..500).contains(&k)
+        }
+    };
+    let mut out: Vec<Segment> = sec.iter().filter(|s| far(s.key.0)).cloned().collect();
+    let a = {
+        let f = out.first()?;
+        f.curve.point(f.t0)
+    };
+    let b = {
+        let l = out.last()?;
+        l.curve.point(l.t1)
+    };
+    if up {
+        // The drawn side runs from the start to the tip: out, down to
+        // the sheet's back, home.
+        let near = -t;
+        out.extend(line(501, b, Point2::new(end, b.y)));
+        out.extend(line(502, Point2::new(end, b.y), Point2::new(end, near)));
+        out.extend(line(503, Point2::new(end, near), Point2::new(a.x, near)));
+        out.extend(line(504, Point2::new(a.x, near), a));
+    } else {
+        // The offset side runs from the tip back to the start: up to the
+        // sheet's face, out, down to the tip.
+        let near = 0.0;
+        out.extend(line(504, b, Point2::new(b.x, near)));
+        out.extend(line(503, Point2::new(b.x, near), Point2::new(end, near)));
+        out.extend(line(502, Point2::new(end, near), Point2::new(end, a.y)));
+        out.extend(line(501, Point2::new(end, a.y), a));
+    }
     Some(out)
 }
