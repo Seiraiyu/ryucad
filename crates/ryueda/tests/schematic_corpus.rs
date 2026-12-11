@@ -7,6 +7,8 @@
 
 #[path = "support/breakout.rs"]
 mod breakout;
+#[path = "support/breakout_sim.rs"]
+mod breakout_sim;
 #[path = "support/buck.rs"]
 mod buck;
 #[path = "support/buck_board.rs"]
@@ -2489,7 +2491,9 @@ fn a_region_moved_on_one_side_and_edited_on_the_other_merge() {
 /// given its footprints and power class for a board round (7.G), and the
 /// RP2040 its footprints, pairs and class for a board round (8.D), and
 /// `buck-enclosure`, the buck with its bodies and 7.G's board, for the
-/// enclosure round (9.D), written into
+/// enclosure round (9.D), and `breakout-sim`, the breakout with its
+/// models, bindings and too weak pull-ups, for the testbench round
+/// (12.C), written into
 /// `RYUEDA_ROUND_OUT/<circuit>` for a round's sessions to start from (with
 /// each block's lint as `<circuit>/baseline.json`). Run by hand:
 /// `RYUEDA_ROUND_OUT=<dir> cargo test -p ryueda --test schematic_corpus -- --ignored round_projects`.
@@ -2565,6 +2569,26 @@ fn round_projects() {
             for args in buck_board::script() {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 ryueda(&fitted, 1, &args);
+            }
+        }
+        // The testbench round (ryueda 12.C) starts from the breakout with
+        // its models and bindings and pull-ups too weak for the bus
+        // (47 kΩ): `breakout-sim`, with no testbench, which the round
+        // writes.
+        if name == "breakout" {
+            let sim = out.join("breakout-sim");
+            copy_dir(&board, &sim);
+            for (path, text) in breakout_sim::files() {
+                let at = sim.join(path);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(at, text).unwrap();
+            }
+            for args in breakout_sim::bindings()
+                .into_iter()
+                .chain(breakout_sim::weak())
+            {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                ryueda(&sim, 1, &args);
             }
         }
         // The RP2040's round routes a board (ryueda 8.D): footprints, the
