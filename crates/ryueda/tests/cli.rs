@@ -2083,6 +2083,86 @@ fn testbench_findings_are_waived_by_their_ids() {
     assert_eq!(unused(&p), ["sim:div"]);
 }
 
+/// `check`'s report, whether it passed or failed.
+fn check_report(p: &Pair, args: &[&str]) -> Value {
+    let (code, v) = p.both_in("board", args);
+    match code {
+        0 => v["result"].clone(),
+        _ => {
+            assert_eq!(v["error"]["code"], "check_failed", "{v}");
+            v["error"]["details"]["report"].clone()
+        }
+    }
+}
+
+/// `check --sims` (ryueda 12.C), in process and through the daemon: every
+/// testbench run, a `sims` section with each one's verdict and findings,
+/// its unwaived errors counted; `erc configure --check-sims true` asks
+/// for it always (erc.json at format 2), false as before (format 1).
+#[test]
+fn check_runs_testbenches_when_asked() {
+    let p = Pair::with_testbench_design();
+    divider_bench(&p, json!({"max": 4}));
+    let plain = check_report(&p, &["check"]);
+    assert!(plain.get("sims").is_none(), "{plain}");
+    let with = check_report(&p, &["check", "--sims"]);
+    let sims = with["sims"].as_array().unwrap();
+    assert_eq!(sims.len(), 1, "{with}");
+    assert_eq!(
+        (
+            &sims[0]["sim"],
+            &sims[0]["design"],
+            &sims[0]["passed"],
+            &sims[0]["errors"],
+            &sims[0]["warnings"]
+        ),
+        (
+            &json!("div"),
+            &json!("d"),
+            &json!(false),
+            &json!(1),
+            &json!(1)
+        )
+    );
+    assert_eq!(sims[0]["findings"][0]["id"], "sim:div:half");
+    assert_eq!(
+        with["errors"].as_u64().unwrap(),
+        plain["errors"].as_u64().unwrap() + 1
+    );
+    assert_eq!(
+        with["warnings"].as_u64().unwrap(),
+        plain["warnings"].as_u64().unwrap() + 1
+    );
+    // Always, as erc.json says: written at format 2.
+    let c = p.ok(&["erc", "configure", "--check-sims", "true"]);
+    assert_eq!(c["erc"]["check"], json!({"sims": true}));
+    let erc: Value =
+        serde_json::from_slice(&fs::read(p.direct.join("board/erc.json")).unwrap()).unwrap();
+    assert_eq!(
+        (&erc["format"], &erc["check"]),
+        (&json!(2), &json!({"sims": true}))
+    );
+    let always = check_report(&p, &["check"]);
+    assert_eq!(always["sims"], with["sims"]);
+    // Waived, it passes.
+    p.ok(&["erc", "waive", "sim:div:half", "--reason", "10 V here"]);
+    let waived = check_report(&p, &["check"]);
+    assert_eq!(
+        (&waived["sims"][0]["passed"], &waived["sims"][0]["waived"]),
+        (&json!(true), &json!(1))
+    );
+    assert_eq!(waived["errors"], plain["errors"]);
+    // Off again: format 1, the waiver kept.
+    let c = p.ok(&["erc", "configure", "--check-sims", "false"]);
+    assert!(c["erc"].get("check").is_none(), "{c}");
+    let erc: Value =
+        serde_json::from_slice(&fs::read(p.direct.join("board/erc.json")).unwrap()).unwrap();
+    assert_eq!(erc["format"], 1);
+    assert!(erc["waivers"]["sim:div:half"].is_object());
+    assert!(check_report(&p, &["check"]).get("sims").is_none());
+    p.fails(&["erc", "configure"], "usage", 2);
+}
+
 /// Simulation bindings (ryueda 12.A), in process and through the daemon:
 /// a built-in with its pins filled in, a subcircuit in library/spice/,
 /// refusals with their places, show, clear, and undo.

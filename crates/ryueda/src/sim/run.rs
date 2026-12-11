@@ -34,6 +34,7 @@ use ryu_spice::core::{Limits, Work};
 use ryu_spice::netlist::{Circuit, Model, ParseOptions, parse};
 use ryu_spice::sim::Simulator;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// The engine's caps, each the testbench's or the default.
@@ -446,6 +447,100 @@ pub fn run(
 ) -> Result<(Value, Option<Cached>)> {
     let r = run_in(session, sim, job)?;
     Ok((r.answer(session.project(), ask), r.cached))
+}
+
+/// A run as `check` lists it (12.C): the testbench, its design and key,
+/// whether it passed, its unwaived errors and warnings, its waived
+/// findings, and its findings.
+pub fn summary(p: &Project, r: &Run) -> Value {
+    let a = r.answer(
+        p,
+        Ask {
+            brief: true,
+            files: false,
+        },
+    );
+    json!({
+        "sim": a["sim"], "name": a["name"], "design": a["design"], "key": a["key"],
+        "passed": a["passed"], "errors": a["errors"],
+        "warnings": finding::warnings(&a["findings"]), "waived": a["waived"],
+        "findings": a["findings"],
+    })
+}
+
+/// The errors a `check` entry of a testbench counts: its run's unwaived
+/// errors, or one when it didn't run.
+pub fn errors(entry: &Value) -> u64 {
+    match entry.get("error") {
+        Some(_) => 1,
+        None => entry["errors"].as_u64().unwrap_or(0),
+    }
+}
+
+/// Every testbench of `p`, in ID order, run ([`ran`]) through `memo`,
+/// each design's netlist from `nets` when it flattened: each as
+/// [`summary`] gives it, or `{sim, design, error}` for one that makes no
+/// circuit. A cancel stops them all.
+fn section(
+    p: &Project,
+    nets: &BTreeMap<Id, Arc<Netlist>>,
+    memo: &mut Memo,
+    job: &Job,
+) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    for (id, l) in &p.sims {
+        let b = match &l.item {
+            Ok(b) => b,
+            Err(e) => {
+                out.push(json!({"sim": id, "error": e}));
+                continue;
+            }
+        };
+        let n = nets.get(&b.design).map(|n| &**n);
+        match ran(p, id.as_str(), n, memo, job) {
+            Ok(r) => out.push(summary(p, &r)),
+            Err(e) if e.code == Code::Cancelled => return Err(e),
+            Err(e) => out.push(json!({"sim": id, "design": b.design, "error": e})),
+        }
+    }
+    Ok(out)
+}
+
+/// The designs `p`'s testbenches run on.
+fn designs(p: &Project) -> std::collections::BTreeSet<Id> {
+    p.sims
+        .values()
+        .filter_map(|l| l.item.as_ref().ok())
+        .map(|b| b.design.clone())
+        .collect()
+}
+
+/// Every testbench of the working files run through the session's
+/// caches and netlists ([`section`]): `check --sims`.
+pub fn all(session: &mut Session, job: &Job) -> Result<Vec<Value>> {
+    let mut nets = BTreeMap::new();
+    for d in designs(session.project()) {
+        if let Ok(n) = session.netlist(&d) {
+            nets.insert(d, n);
+        }
+    }
+    let mut memo = std::mem::take(&mut session.sims);
+    let out = section(session.project(), &nets, &mut memo, job);
+    session.sims = memo;
+    out
+}
+
+/// Every testbench of `p` (a revision's) run through the disk cache
+/// alone ([`section`]): `check --sims --rev`.
+pub fn all_in(p: &Project, job: &Job) -> Result<Vec<Value>> {
+    let nets = designs(p)
+        .into_iter()
+        .filter_map(|d| {
+            let n = crate::netlist::flatten(p, &d).ok()?;
+            Some((d, Arc::new(n)))
+        })
+        .collect();
+    section(p, &nets, &mut Memo::new(), job)
 }
 
 /// `sim.netlist`: the text a run of testbench `sim` runs, with its

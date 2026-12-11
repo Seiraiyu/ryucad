@@ -177,6 +177,15 @@ pub fn configured(p: &Project, findings: Vec<Finding>, outcomes: &mut [Outcome])
     findings
 }
 
+/// How many of an answer's `findings` are warnings no waiver accepts.
+pub fn warnings(findings: &Value) -> usize {
+    findings.as_array().map_or(0, |l| {
+        l.iter()
+            .filter(|f| f["severity"] == "warning" && f.get("waived").is_none())
+            .count()
+    })
+}
+
 /// What a set of findings says: `passed` when no error is left unwaived,
 /// with the counts of unwaived errors and of waived findings.
 pub fn summary(findings: &[Finding]) -> Value {

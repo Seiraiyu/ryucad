@@ -1202,6 +1202,7 @@ pub fn check(
     release: &[Value],
     deps: &[Value],
     bom: &[Value],
+    sims: Option<&[Value]>,
 ) -> Result<Value> {
     let p = Project::load(root)?;
     let doctor: Vec<Fault> = crate::doctor::diagnose(root, &p)
@@ -1217,7 +1218,7 @@ pub fn check(
         })
         .map(crate::doctor::Issue::fault)
         .collect();
-    check_project(&p, cats, &doctor, release, deps, bom)
+    check_project(&p, cats, &doctor, release, deps, bom, sims)
 }
 
 /// `check` of a loaded project, with doctor's issues `doctor`: the working
@@ -1227,6 +1228,11 @@ pub fn check(
 /// reports as it always has. `deps`, the library labels' findings
 /// (`crate::libdeps::findings`), are a `deps` section likewise, and
 /// `bom`, the BOM's findings (`crate::pdm::bom::findings`), a `bom` one.
+/// `sims`, every testbench's run when they were run
+/// (`crate::sim::run::all`, 12.C), is a `sims` section, each run's
+/// unwaived errors and warnings counted, and a testbench that didn't
+/// run an error; `None` leaves the report as it was before testbenches.
+#[allow(clippy::too_many_arguments)]
 pub fn check_project(
     p: &Project,
     cats: &crate::parts::Catalogues,
@@ -1234,6 +1240,7 @@ pub fn check_project(
     release: &[Value],
     deps: &[Value],
     bom: &[Value],
+    sims: Option<&[Value]>,
 ) -> Result<Value> {
     let faults = p.faults();
     let erc = erc(p, None)?;
@@ -1254,6 +1261,16 @@ pub fn check_project(
         .iter()
         .map(|b| b["warnings"].as_u64().unwrap_or(0))
         .sum();
+    let sim_errors: u64 = sims
+        .unwrap_or_default()
+        .iter()
+        .map(crate::sim::run::errors)
+        .sum();
+    let sim_warnings: u64 = sims
+        .unwrap_or_default()
+        .iter()
+        .map(|s| s["warnings"].as_u64().unwrap_or(0))
+        .sum();
     let errors = faults.iter().filter(|f| f.is_error()).count() as u64
         + erc["errors"].as_u64().unwrap_or(0)
         + schematic.iter().filter(|f| f.is_error()).count() as u64
@@ -1264,7 +1281,8 @@ pub fn check_project(
         + release_errors
         + deps_errors
         + bom_errors
-        + board_errors;
+        + board_errors
+        + sim_errors;
     let warnings = faults.iter().filter(|f| !f.is_error()).count() as u64
         + erc["warnings"].as_u64().unwrap_or(0)
         + schematic.iter().filter(|f| !f.is_error()).count() as u64
@@ -1275,7 +1293,8 @@ pub fn check_project(
         + (release.len() as u64 - release_errors)
         + (deps.len() as u64 - deps_errors)
         + (bom.len() as u64 - bom_errors)
-        + board_warnings;
+        + board_warnings
+        + sim_warnings;
     let mut report = json!({
         "schema": crate::OUTPUT_SCHEMA,
         "faults": fault::list(&faults),
@@ -1299,6 +1318,9 @@ pub fn check_project(
     }
     if !p.boards.is_empty() {
         report["boards"] = json!(boards);
+    }
+    if let Some(s) = sims {
+        report["sims"] = json!(s);
     }
     if errors > 0 {
         return Err(crate::error::Error::new(

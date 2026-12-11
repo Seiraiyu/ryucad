@@ -304,6 +304,10 @@ enum Command {
         against: Option<String>,
         #[command(flatten)]
         rev: Rev,
+        /// Run every testbench too, from the caches when their inputs
+        /// haven't moved (erc configure --check-sims true asks always).
+        #[arg(long)]
+        sims: bool,
     },
     /// What changed between two revisions, as values (HEAD and the
     /// working files by default): files by JSON pointer, each block's
@@ -5193,10 +5197,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             offline,
             against,
             rev,
+            sims,
         } => Request::Check {
             offline: *offline,
             against: against.clone(),
             rev: rev.rev.clone(),
+            sims: *sims,
         },
         Command::Diff {
             from,

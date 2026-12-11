@@ -2411,6 +2411,10 @@ pub enum Request {
         /// default): any Git revision expression.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
+        /// Run every testbench too (12.C), as `erc.json`'s `check.sims`
+        /// asks always: a `sims` section, its unwaived errors failing.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sims: bool,
     },
     /// What the project folder needs that no one file says, with repairs.
     #[serde(rename = "doctor")]

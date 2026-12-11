@@ -730,9 +730,13 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             "--against compares the working files with a revision; leave out --rev",
         )
         .with("param", "against")),
-        Request::Check { .. } => {
+        Request::Check { sims, .. } => {
             let cats = session.catalogues()?;
-            crate::erc::check_project(p, &cats, &[], &[], &[], &[]).map(Answer::json)
+            let sims = (sims || crate::erc::config(p).check.is_some_and(|c| c.sims))
+                .then(|| crate::sim::run::all_in(p, &ryu_session::job::Job::default()))
+                .transpose()?;
+            crate::erc::check_project(p, &cats, &[], &[], &[], &[], sims.as_deref())
+                .map(Answer::json)
         }
         Request::Describe {
             design,
@@ -2584,7 +2588,7 @@ fn dispatch(
                 layers: drc,
             },
         ),
-        Request::Check { against, .. } => {
+        Request::Check { against, sims, .. } => {
             let diff = match &against {
                 Some(rev) => Some(crate::diff::between(
                     session,
@@ -2612,8 +2616,23 @@ fn dispatch(
             let release = crate::pdm::release::findings(session, false).unwrap_or_default();
             let deps = crate::libdeps::findings(session).unwrap_or_default();
             let bom = crate::pdm::bom::findings(session);
+            // Every testbench, when asked or `erc.json` says so (12.C),
+            // through the session's caches.
+            let sims = (sims
+                || crate::erc::config(session.project())
+                    .check
+                    .is_some_and(|c| c.sims))
+            .then(|| crate::sim::run::all(session, job))
+            .transpose()?;
             match (
-                crate::erc::check(session.root(), &cats, &release, &deps, &bom),
+                crate::erc::check(
+                    session.root(),
+                    &cats,
+                    &release,
+                    &deps,
+                    &bom,
+                    sims.as_deref(),
+                ),
                 diff,
             ) {
                 (Ok(mut v), Some(d)) => {
@@ -3363,11 +3382,7 @@ pub fn publish_sim(
     if !live.hub.watches_topic(Topic::Sims) {
         return;
     }
-    let warnings = answer["findings"].as_array().map_or(0, |l| {
-        l.iter()
-            .filter(|f| f["severity"] == "warning" && f.get("waived").is_none())
-            .count()
-    });
+    let warnings = crate::sim::finding::warnings(&answer["findings"]);
     let params = json!({
         "sim": answer["sim"], "design": answer["design"], "key": answer["key"],
         "cached": cached, "passed": answer["passed"], "errors": answer["errors"],
