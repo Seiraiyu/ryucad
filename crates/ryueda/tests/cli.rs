@@ -6221,6 +6221,106 @@ fn place_help_lists_every_form() {
     }
 }
 
+/// Round sim-1: `sim create --help` and `sim edit --help` hold the
+/// whole op schema, so an agent writes a valid testbench without trial
+/// and error: every member and field, every wave form and PWL's shape,
+/// every measure's `what` with what it requires, and the thresholds.
+#[test]
+fn sim_create_and_edit_help_hold_the_op_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    for cmd in ["create", "edit"] {
+        let out = ryueda(&dir.path().join("run"))
+            .args(["sim", cmd, "--help"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "sim {cmd} --help");
+        let help = String::from_utf8(out.stdout).unwrap();
+        let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for word in [
+            // Members and their fields.
+            "source",
+            "load",
+            "model",
+            "analysis",
+            "probe",
+            "measure",
+            "\"kind\"",
+            "\"at\"",
+            "\"dc\"",
+            "\"ac\"",
+            "\"ac_phase\"",
+            "\"wave\"",
+            "\"value\"",
+            "\"file\"",
+            "\"net\"",
+            "\"pin\"",
+            "\"of\"",
+            "\"what\"",
+            "\"unit\"",
+            "\"limits\"",
+            "\"from\"",
+            "\"to\"",
+            "\"step\"",
+            "\"points_per_decade\"",
+            "\"stop\"",
+            "\"start\"",
+            "\"max_step\"",
+            "\"low\"",
+            "\"high\"",
+            "\"level\"",
+            "\"edge\"",
+            "\"band\"",
+            "\"reference\"",
+            "\"min\"",
+            "\"max\"",
+            "\"time_points\"",
+            "\"freq_points\"",
+            "\"sweep_points\"",
+            "\"elements\"",
+            "\"scope\"",
+            "\"ground\"",
+            // Kinds and forms.
+            "\"pulse\"",
+            "\"sin\"",
+            "\"exp\"",
+            "\"pwl\"",
+            "[time, value]",
+            "\"op\"",
+            "\"dc\"",
+            "\"tran\"",
+            "\"rise\"",
+            "\"fall\"",
+            "\"either\"",
+            // Every what.
+            "value_at",
+            "min",
+            "max",
+            "average",
+            "rms",
+            "rise_time",
+            "fall_time",
+            "delay",
+            "overshoot",
+            "settling",
+            "gain_at",
+            "phase_at",
+            "bandwidth_3db",
+            "crossing",
+            // What a threshold and a verdict are.
+            "fractions of the window's range",
+            "0.99 V",
+            "report",
+            "pass",
+            "fail",
+        ] {
+            assert!(
+                flat.contains(word),
+                "sim {cmd} --help lacks {word:?}:\n{help}"
+            );
+        }
+    }
+}
+
 /// A board command's help, its words joined by single spaces.
 fn board_help(args: &[&str]) -> String {
     let dir = tempfile::tempdir().unwrap();

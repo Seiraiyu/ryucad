@@ -1693,7 +1693,9 @@ enum SimCmd {
     /// A testbench of a design: sources, loads, model files, analyses
     /// (op, dc, ac, tran), probes and measures with limits, given as ops.
     /// Net references are the netlist's (sda, rail:gnd, s1/port:sda);
-    /// values carry their units (3.3 V, 10 ns, 50 pF).
+    /// values carry their units (3.3 V, 10 ns, 50 pF). --help lists every
+    /// op, field and measure.
+    #[command(after_long_help = ryueda::sim::bench::OPS_HELP)]
     Create {
         name: String,
         /// The design, by ID or name; the only one when left out.
@@ -1727,6 +1729,8 @@ enum SimCmd {
     /// Apply ops to a testbench in order, all or nothing: add, remove or
     /// set a source, load, probe, measure, analysis or model; set without
     /// one changes name, ground, scope or limits; null removes a field.
+    /// --help lists every op, field and measure.
+    #[command(after_long_help = ryueda::sim::bench::OPS_HELP)]
     Edit {
         sim: String,
         /// A new name.

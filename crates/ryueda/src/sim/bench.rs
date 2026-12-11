@@ -31,6 +31,128 @@ use ryu_doc::units::Dim;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The op schema, as `sim create --help` and `sim edit --help` print it
+/// (round sim-1): every member, field and form, so an agent writes a
+/// valid testbench without trial and error. The measures' table is
+/// checked against [`takes`].
+pub const OPS_HELP: &str = r#"Ops (a JSON list, applied in order, all or nothing):
+  {"op": "add", "<member>": "<id>", <fields>}   add a member
+  {"op": "set", "<member>": "<id>", <fields>}   change the fields given;
+                                               null removes an optional one
+  {"op": "remove", "<member>": "<id>"}          remove it
+  {"op": "set", "name"|"ground"|"scope"|"limits": ...}   the testbench's own
+<member> is one of source, load, model (named by its file), analysis,
+probe, measure. Net references are the netlist's IDs (sda, rail:gnd,
+s1/port:sda; `ryueda netlist` lists them). Values are text with their
+units ("3.3 V", "10 ns", "100 pF", "4k7", "1 kHz"); a bare number is in
+the SI unit ("10n"). IDs are 1 to 63 of a-z, 0-9, _ and -.
+
+Testbench's own fields:
+  "ground"   the net that is SPICE's node 0 (rail:gnd): required, never
+             guessed
+  "scope"    a block occurrence's instance path (s1): only its parts run
+  "limits"   caps on a run: {"time_points", "freq_points",
+             "sweep_points", "elements"}, positive integers
+
+source: an independent source between two nets
+  "kind"     "v" or "i"
+  "at"       [plus net, minus net]; a current flows from plus through the
+             source to minus
+  "dc"       its DC value ("3.3 V", "1 mA"); a dc analysis sweeps it.
+             Absent: 0 (a transient starts from the wave's value at 0)
+  "ac"       AC magnitude for an ac analysis ("1 V")
+  "ac_phase" AC phase in degrees, a number (needs "ac")
+  "wave"     its transient waveform, an object with one key:
+    {"pulse": [v1, v2, delay, rise, fall, width, period]}
+    {"sin":   [offset, amplitude, frequency, delay, damping, phase]}
+              damping in 1/s ("100 Hz"), phase in degrees ("90")
+    {"exp":   [v1, v2, rise delay, rise tau, fall delay, fall tau]}
+              each a list of text values: at least the first two, the
+              rest SPICE's defaults; v1, v2, offset and amplitude in the
+              source's unit, the rest times
+    {"pwl":   [[time, value], ...]}  pairs of text, at least one, times
+              not decreasing: {"pwl": [["0 s", "0 V"], ["1 us", "3.3 V"]]}
+
+load: a part the design lacks, between two nets
+  "kind"     "r", "c" or "l"
+  "at"       [net, net]
+  "value"    "4k7", "100 pF", "10 uH"
+
+model: an extra SPICE file, included before the parts' own
+  "model": "<file>"  x.lib (library/spice/x.lib) or lib/<alias>/spice/x.lib;
+             the file holds it as {"file": "<file>"}, with no other field
+
+analysis: run in the order written
+  "kind"     "op"   the operating point; no other fields
+             "dc"   "source" (a source's ID), "from", "to", "step" in its
+                    unit, all required
+             "ac"   "from", "to" (frequencies, from > 0), and
+                    "points_per_decade" (an integer), all required
+             "tran" "stop" (a time) required; "start" (the first time
+                    kept), "step" (the printing step) and "max_step"
+                    (the largest step taken) optional
+
+probe: exactly one of
+  "net"      a net reference: its voltage against ground
+  "pin"      <occurrence>/<pin number> (r1/1, s1/u1/3): the current into
+             the part at that pin
+  "source"   a source's ID: the current through it, plus to minus
+
+measure:
+  "of"       the probe it reads (required)
+  "what"     what it computes (required; below)
+  "analysis" the analysis it reads (required)
+  "unit"     its value's and limits' unit (required): s ms us ns ps,
+             V mV uV, A mA uA nA, Hz kHz MHz GHz, dB, deg, %
+  "limits"   {"min": n, "max": n}, numbers in "unit", either optional.
+             Verdicts: "pass" within them, "fail" outside (a sim_measure
+             finding that fails the run), "report" when it has no limits
+             (the value only), "unmeasured" when there is no value (a
+             sim_measure finding with its reason)
+  "from", "to"  the window, in the analysis's sweep unit (times for tran,
+             a dc source's unit, frequencies for ac); the whole sweep when
+             absent
+  "at"       a sweep value: a time (tran), a source value (dc), a
+             frequency (ac)
+  "level"    a level in the probe's unit ("1.65 V")
+  "edge"     "rise", "fall" or "either" (the default)
+  "band"     a fraction of the step, a number (0.02 is 2 %)
+  "reference"  another probe's ID
+  "low", "high"  rise_time and fall_time's thresholds: both bare numbers,
+             fractions of the window's range from its least to its
+             greatest value (0.1 and 0.9 when absent), or both levels with
+             units, absolute ("0.99 V", "2.31 V": I2C's 30 % and 70 % of a
+             3.3 V VDD); never one of each
+Each what: the analyses it reads; the fields it requires; the fields it
+takes (any other is refused); its unit's quantity:
+  value_at       op dc tran; requires at (none on op); takes at;
+                 the probe's
+  min, max, average, rms
+                 op dc tran; requires none; takes from, to; the probe's
+  rise_time, fall_time
+                 tran; requires none; takes from, to, low, high; a time.
+                 From the first crossing of low to the next of high
+                 (going down for fall_time)
+  delay          tran; requires reference; takes from, to, level, edge,
+                 reference; a time. From reference's first crossing of
+                 level to this probe's next (each probe's mid-range when
+                 no level)
+  overshoot      tran; requires none; takes from, to; a %. How far the
+                 peak passes the final value, of the step
+  settling       tran; requires band; takes from, to, band; a time. Until
+                 the value last enters band of its final value
+  gain_at, phase_at
+                 ac; requires at; takes at, reference; dB or deg. Of the
+                 probe, or the probe over reference
+  bandwidth_3db  ac; requires none; takes reference; a frequency. Where
+                 the magnitude first falls 3 dB below its first value
+  crossing       dc ac tran; requires level; takes from, to, level, edge;
+                 the sweep's unit. The first sweep value the probe
+                 crosses level at
+Example: {"op": "add", "measure": "rise", "of": "sda", "what":
+"rise_time", "analysis": "tran", "unit": "ns", "from": "1 us", "low":
+"0.99 V", "high": "2.31 V", "limits": {"max": 1000}}"#;
+
 /// The folder testbenches live in, below the project's root.
 pub const SIMS: &str = "sims";
 /// A testbench's kind and format.
@@ -1478,6 +1600,74 @@ pub(crate) mod tests {
         );
         assert_eq!(b.measures[0].what, What::RiseTime);
         assert_eq!(b.measures[0].limits.max, Some(1000.0));
+    }
+
+    /// Round sim-1: the help's measure table says, for every `what`, the
+    /// analyses it reads and the fields it requires and takes, as
+    /// [`takes`] does.
+    #[test]
+    fn the_ops_help_holds_what_each_measure_takes() {
+        // The table's rows: a line indented by two spaces starts one, its
+        // names before a wide gap (or the whole line), the rest its body.
+        let table = &OPS_HELP[OPS_HELP.find("Each what:").unwrap()..];
+        let table = table.split("\nExample:").next().unwrap();
+        let mut rows: Vec<(Vec<String>, String)> = Vec::new();
+        for line in table.lines().skip(2) {
+            if line.starts_with("  ") && !line.starts_with("   ") {
+                let line = line.trim();
+                let (names, body) = line.split_once("  ").unwrap_or((line, ""));
+                let names = names.split(", ").map(str::to_owned).collect();
+                rows.push((names, body.trim().to_owned()));
+            } else {
+                let row = rows.last_mut().unwrap();
+                row.1 = format!("{} {}", row.1, line.trim()).trim().to_owned();
+            }
+        }
+        let mut seen = 0;
+        for what in [
+            What::ValueAt,
+            What::Min,
+            What::Max,
+            What::Average,
+            What::Rms,
+            What::RiseTime,
+            What::FallTime,
+            What::Delay,
+            What::Overshoot,
+            What::Settling,
+            What::GainAt,
+            What::PhaseAt,
+            What::Bandwidth3db,
+            What::Crossing,
+        ] {
+            let name = json!(what).as_str().unwrap().to_owned();
+            let (kinds, required, allowed) = takes(what);
+            let kinds: Vec<String> = kinds
+                .iter()
+                .map(|k| json!(k).as_str().unwrap().to_owned())
+                .collect();
+            // `value_at` needs `at` everywhere but on an operating point,
+            // which `judge` checks beside `takes`.
+            let required = if what == What::ValueAt {
+                "at (none on op)".to_owned()
+            } else if required.is_empty() {
+                "none".to_owned()
+            } else {
+                required.join(", ")
+            };
+            let want = format!(
+                "{}; requires {required}; takes {};",
+                kinds.join(" "),
+                allowed.join(", ")
+            );
+            let (_, body) = rows
+                .iter()
+                .find(|(names, _)| names.contains(&name))
+                .unwrap_or_else(|| panic!("the help has no row for {name}: {rows:?}"));
+            assert!(body.starts_with(&want), "{name}: {body:?} against {want:?}");
+            seen += 1;
+        }
+        assert_eq!(seen, 14);
     }
 
     #[test]
