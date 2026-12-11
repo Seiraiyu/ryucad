@@ -12,6 +12,8 @@ mod altium_gen;
 mod breakout;
 #[path = "support/breakout_board.rs"]
 mod breakout_board;
+#[path = "support/breakout_sim.rs"]
+mod breakout_sim;
 #[path = "support/buck.rs"]
 mod buck;
 #[path = "support/buck_board.rs"]
@@ -44,6 +46,8 @@ mod rp2040;
 mod rp2040_board;
 #[path = "support/rp2040_parts.rs"]
 mod rp2040_parts;
+#[path = "support/sallen_key.rs"]
+mod sallen_key;
 
 use assert_cmd::Command;
 use serde_json::Value;
@@ -3915,4 +3919,142 @@ fn footprint_section(golden: &mut Golden, at: &Path) {
     golden.json("footprint.authored", &file);
     golden.got.insert("footprint.authored.svg".into(), svg);
     golden.json("footprint.authored.lint", &lint);
+}
+
+/// Testbenches (ryueda 12.C, design 1144) in `tests/golden/sim.txt`: the
+/// breakout's I²C bus (`support/breakout_sim.rs`), with its pull-ups and
+/// then too weak, and the Sallen-Key's AC sweep (`support/sallen_key.rs`),
+/// run in process on one thread and on eight (each in a folder and cache
+/// of its own, so both run the engine). For each run: its answer (every
+/// waveform, measure and finding; its `key` left out, since it names the
+/// build's commit, and its `revision`, which hashes the project's random
+/// ID), each file `--out` writes (the CSV's numbers are
+/// Rust's shortest round-trip text, so it holds every waveform bit for
+/// bit; the JSON, the plot's SVG, and the PNG the CLI rasterises from
+/// it), and `sim netlist`'s text and includes, the project's folder as
+/// `<root>` and its separators as `/`.
+#[test]
+fn testbenches_are_bit_exact() {
+    let one = testbenches(1);
+    assert_eq!(testbenches(8), one, "one thread and eight differ");
+    let mut golden = Golden::new("tests/golden/sim.txt");
+    golden.got = one;
+    golden.finish();
+}
+
+/// Every string of `v` naming a path below one of `roots`: the root as
+/// `<root>`, and the path's separators as `/`.
+fn rooted(v: &mut Value, roots: &[String]) {
+    match v {
+        Value::String(s) => {
+            for r in roots {
+                if s.contains(r.as_str()) {
+                    *s = s.replace(r.as_str(), "<root>").replace('\\', "/");
+                }
+            }
+        }
+        Value::Array(list) => list.iter_mut().for_each(|x| rooted(x, roots)),
+        Value::Object(map) => map.values_mut().for_each(|x| rooted(x, roots)),
+        _ => {}
+    }
+}
+
+/// The folder `dir` as a path may name it: as given, canonical, and
+/// canonical without Windows's `\\?\`.
+fn roots_of(dir: &Path) -> Vec<String> {
+    let canonical = dir.canonicalize().unwrap().to_str().unwrap().to_owned();
+    let plain = canonical
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&canonical)
+        .to_owned();
+    // The longest first, so a root inside another is never half replaced.
+    let mut out = vec![dir.to_str().unwrap().to_owned(), canonical, plain];
+    out.sort_by_key(|r| std::cmp::Reverse(r.len()));
+    out.dedup();
+    out
+}
+
+/// Testbench `sim` of the project in `dir` run on `threads` threads with
+/// `--out`, and its netlist: hashes under `name`.
+fn bench_hashes(dir: &Path, threads: usize, sim: &str, name: &str) -> BTreeMap<String, String> {
+    let hash = |v: &Value| {
+        blake3::hash(ryueda::canonical::to_string(v).as_bytes()).to_hex()[..32].to_owned()
+    };
+    let top = dir.parent().unwrap();
+    let roots = roots_of(top);
+    let files = top.join(format!("{name}.out"));
+    let mut out = BTreeMap::new();
+    let mut ran = ryueda(
+        dir,
+        threads,
+        &["sim", "run", sim, "--out", files.to_str().unwrap()],
+    );
+    assert!(ran["key"].is_string(), "{ran}");
+    // The key names the build's commit; the revision, the project's own
+    // random ID, as other sections leave it out.
+    for k in ["key", "revision"] {
+        ran.as_object_mut().unwrap().remove(k);
+    }
+    rooted(&mut ran, &roots);
+    out.insert(name.to_owned(), hash(&ran));
+    let mut written: Vec<_> = std::fs::read_dir(&files)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    written.sort();
+    assert_eq!(written.len(), 4, "{written:?}");
+    for f in written {
+        let bytes = std::fs::read(files.join(&f)).unwrap();
+        out.insert(
+            format!("{name}.files.{f}"),
+            blake3::hash(&bytes).to_hex()[..32].to_owned(),
+        );
+    }
+    let mut net = ryueda(dir, threads, &["sim", "netlist", sim]);
+    net.as_object_mut().unwrap().remove("revision");
+    rooted(&mut net, &roots);
+    out.insert(format!("{name}.netlist"), hash(&net));
+    out
+}
+
+/// The testbenches' hashes on `threads` threads, in a folder of their own.
+fn testbenches(threads: usize) -> BTreeMap<String, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut out = BTreeMap::new();
+    let run = |at: &Path, script: Vec<Vec<String>>| {
+        for args in script {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(at, threads, &args);
+        }
+    };
+    let write = |at: &Path, files: Vec<(String, String)>| {
+        for (path, text) in files {
+            let to = at.join(path);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::write(to, text).unwrap();
+        }
+    };
+
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    ryueda(&board, threads, &["init"]);
+    breakout_at(&board);
+    write(&board, breakout_sim::files());
+    run(&board, breakout_sim::script());
+    out.extend(bench_hashes(&board, threads, "i2c", "sim.breakout.i2c"));
+    run(&board, breakout_sim::weak());
+    out.extend(bench_hashes(
+        &board,
+        threads,
+        "i2c",
+        "sim.breakout.i2c_weak",
+    ));
+
+    let sk = dir.path().join("sk");
+    std::fs::create_dir_all(&sk).unwrap();
+    ryueda(&sk, threads, &["init"]);
+    write(&sk, sallen_key::files());
+    run(&sk, sallen_key::script());
+    out.extend(bench_hashes(&sk, threads, "ac", "sim.sallen_key.ac"));
+    out
 }
