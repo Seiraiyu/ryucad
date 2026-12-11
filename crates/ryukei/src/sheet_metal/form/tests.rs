@@ -328,3 +328,61 @@ fn a_cheek_closes_under_its_section_either_way() {
         .unwrap();
     }
 }
+
+fn louvre(open: Side) -> FormShape {
+    FormShape::Louvre {
+        length: 0.02,
+        width: 0.006,
+        height: 0.003,
+        kerf: 0.0001,
+        open,
+    }
+}
+
+#[test]
+fn a_louvres_piece_is_one_sound_body_and_its_cut_reaches_its_cheeks() {
+    for open in [Side::Left, Side::Right] {
+        for up in [true, false] {
+            let s = at(0.04, 0.02, up, louvre(open));
+            let (piece, cut, half) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+            assert!(crate::check::check(&piece).is_empty(), "{open:?} {up}");
+            assert!(crate::check::check(&cut).is_empty(), "{open:?} {up}");
+            // Its length and a cheek each side.
+            assert!((half - (0.01 + T)).abs() < 1e-15, "{half}");
+        }
+    }
+}
+
+#[test]
+fn a_louvres_sizes_out_of_range_are_refused() {
+    let size =
+        |shape| match super::tools::tools(OpKey(3), OpKey(4), &at(0.04, 0.02, true, shape), T) {
+            Err(crate::Error::InvalidSheetMetal(SheetMetalError::BadFormSize { what, .. })) => {
+                Some(what)
+            }
+            _ => None,
+        };
+    let l = |length, width, height, kerf| FormShape::Louvre {
+        length,
+        width,
+        height,
+        kerf,
+        open: Side::Left,
+    };
+    assert_eq!(
+        size(l(0.02, 0.006, T, 0.0001)),
+        Some(crate::FormSize::Height)
+    );
+    assert_eq!(
+        size(l(0.02, 0.006, 0.003, 0.0)),
+        Some(crate::FormSize::Kerf)
+    );
+    assert_eq!(
+        size(l(0.0, 0.006, 0.003, 0.0001)),
+        Some(crate::FormSize::Length)
+    );
+    assert_eq!(
+        size(l(0.02, 0.0005, 0.003, 0.0001)),
+        Some(crate::FormSize::Width)
+    );
+}
