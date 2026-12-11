@@ -1215,6 +1215,31 @@ const KNOWN_KICAD_IPC: &[(&str, &str, &str)] = &[
         PLACEHOLDER_REF,
     ),
     (
+        "osm-l-bmc-som",
+        "pin R45.2:",
+        "#1384: JTAG_{IN}.TDO, one net on the board, two in the direct import",
+    ),
+    (
+        "osm-l-bmc-som",
+        "pin R48.2:",
+        "#1384: JTAG_{IN}.TDO, one net on the board, two in the direct import",
+    ),
+    (
+        "osm-l-bmc-som",
+        "pin U19.R17:",
+        "#1384: JTAG_{IN}.TDO, one net on the board, two in the direct import",
+    ),
+    (
+        "osm-l-bmc-som",
+        "pin U19.AA18:",
+        "#1386: stacked V_BAT pins, two nets on the board, joined by the direct import",
+    ),
+    (
+        "osm-l-bmc-som",
+        "pin U19.AB18:",
+        "#1386: stacked V_BAT pins, two nets on the board, joined by the direct import",
+    ),
+    (
         "lpddr4-test-board",
         "MH",
         "MH1 to MH4 are board_only mounting holes: the direct import keeps them as holes \
@@ -1226,6 +1251,60 @@ const KNOWN_KICAD_IPC: &[(&str, &str, &str)] = &[
 const PLACEHOLDER_REF: &str = "a graphic footprint with a placeholder reference (G***, REF**, \
      kibuzzard-*): kicad-cli writes it as a component U?, the direct import keeps it as drawings";
 
+/// The bottom parts of an IPC-2581 file whose own pads are drawn half a
+/// turn from their rotation: each pin of the part's package placed by
+/// Mx·R(rot + 180°) lies within 10 µm of the pad the file draws for it,
+/// and placed by Mx·R(rot) doesn't. A part with no pad drawn is left be.
+fn turned_half(doc: &ryu_ipc2581::parse::Doc) -> BTreeSet<String> {
+    use ryu_ipc2581::parse::geom::{Xform, place};
+    let mut drawn: BTreeMap<(String, String), Vec<[i64; 2]>> = BTreeMap::new();
+    for f in &doc.step.features {
+        for s in &f.sets {
+            for p in &s.pads {
+                if let Some((c, pin)) = &p.pin {
+                    drawn
+                        .entry((c.clone(), pin.clone()))
+                        .or_default()
+                        .push(p.at);
+                }
+            }
+        }
+    }
+    let near =
+        |a: [i64; 2], b: [i64; 2]| (a[0] - b[0]).abs() <= 10_000 && (a[1] - b[1]).abs() <= 10_000;
+    let mut out = BTreeSet::new();
+    for c in doc.step.components.iter().filter(|c| c.xform.mirror) {
+        let Some(pkg) = doc.step.packages.get(&c.package) else {
+            continue;
+        };
+        let at = |extra: i64, local: [i64; 2]| {
+            let x = Xform {
+                offset: c.at,
+                rotation_mdeg: c.xform.rotation_mdeg + extra,
+                ..c.xform
+            };
+            place(local, &x)
+        };
+        let (mut plain, mut half, mut seen) = (0, 0, 0);
+        for pin in &pkg.pins {
+            let Some(pads) = drawn.get(&(c.refdes.clone(), pin.number.clone())) else {
+                continue;
+            };
+            seen += 1;
+            if pads.iter().any(|&q| near(q, at(0, pin.at))) {
+                plain += 1;
+            }
+            if pads.iter().any(|&q| near(q, at(180_000, pin.at))) {
+                half += 1;
+            }
+        }
+        if seen > 0 && half == seen && plain < seen {
+            out.insert(c.refdes.clone());
+        }
+    }
+    out
+}
+
 /// What KiCad's IPC-2581 export does to a board, undone before the two
 /// reads are compared, each as KiCad does it:
 /// - it makes every name in the file unique across kinds, appending
@@ -1234,11 +1313,12 @@ const PLACEHOLDER_REF: &str = "a graphic footprint with a placeholder reference 
 ///   C18 becomes C18_1): a name that ends so, which the direct read
 ///   doesn't have and whose stem it has and the export doesn't, is taken
 ///   back to its stem;
-/// - KiCad 9 writes a bottom part's rotation half a turn from where its
-///   own pads are drawn (its 9.0.9 export of a bottom R0603 draws them at
-///   Mx·R(rot + 180°); KiCad 10's PDNLab boards draw them at Mx·R(rot), as
-///   Allegro's do), so a KiCad 9 file's bottom parts are turned back.
-fn undo_kicad_export(ipc: &mut Summary, direct: &Summary, kicad9: bool) {
+/// - some KiCad 9 builds write a bottom part's rotation half a turn from
+///   where they draw its pads (9.0.8, the devcontainer's, and 9.0.9 draw
+///   them at Mx·R(rot + 180°); 9.0.6 and KiCad 10 at Mx·R(rot), as
+///   Allegro does): the parts in `turned`, found by `turned_half`, are
+///   turned back.
+fn undo_kicad_export(ipc: &mut Summary, direct: &Summary, turned: &BTreeSet<String>) {
     let stem = |n: &str| -> Option<String> {
         let (b, k) = n.rsplit_once('_')?;
         (!b.is_empty() && !k.is_empty() && k.bytes().all(|c| c.is_ascii_digit()))
@@ -1276,7 +1356,7 @@ fn undo_kicad_export(ipc: &mut Summary, direct: &Summary, kicad9: bool) {
     ipc.places = std::mem::take(&mut ipc.places)
         .into_iter()
         .map(|(r, (at, top, rot))| {
-            let rot = if kicad9 && !top {
+            let rot = if !top && turned.contains(&r) {
                 (rot + 180_000).rem_euclid(360_000)
             } else {
                 rot
@@ -1295,7 +1375,7 @@ fn undo_kicad_export(ipc: &mut Summary, direct: &Summary, kicad9: bool) {
 }
 
 #[test]
-fn kicads_unique_names_and_kicad9_bottom_turns_are_undone() {
+fn kicads_unique_names_and_half_turned_bottom_parts_are_undone() {
     let set = |v: &[&str]| {
         v.iter()
             .map(|x| x.to_string())
@@ -1323,21 +1403,21 @@ fn kicads_unique_names_and_kicad9_bottom_turns_are_undone() {
         nets: vec![set(&["C10_1.1", "U2.C10_1"]), set(&["R1.2", "C10_2.1"])],
         ..Summary::default()
     };
-    undo_kicad_export(&mut ipc, &direct, true);
+    undo_kicad_export(&mut ipc, &direct, &BTreeSet::from(["R1".to_owned()]));
     assert_eq!(
         ipc.places, direct.places,
-        "names back, KiCad 9's bottom turn undone"
+        "names back, a half-turned bottom part turned back"
     );
     assert_eq!(ipc.nets, direct.nets);
     assert!(summaries_differ(&direct, &ipc).is_empty());
-    // KiCad 10's bottom turns are taken as written.
+    // A part its pads don't show turned is taken as written.
     let mut ten = Summary {
         places: [("R1".to_owned(), ([5, 5], false, 270_000))]
             .into_iter()
             .collect(),
         ..Summary::default()
     };
-    undo_kicad_export(&mut ten, &direct, false);
+    undo_kicad_export(&mut ten, &direct, &BTreeSet::new());
     assert_eq!(ten.places["R1"].2, 270_000);
 }
 
@@ -1415,16 +1495,20 @@ fn kicad_boards_through_ipc2581_match_their_direct_import() {
                 continue;
             }
         };
-        let kicad9 = std::fs::read_to_string(xml)
+        let turned = std::fs::read_to_string(xml)
             .ok()
             .and_then(|t| ryu_ipc2581::parse::parse(&t).ok())
-            .and_then(|d| d.software)
-            .is_some_and(|(vendor, name, rev)| {
-                (vendor.contains("KiCad") || name.contains("KiCad")) && rev.starts_with("9.")
-            });
+            .map(|d| turned_half(&d))
+            .unwrap_or_default();
+        if !turned.is_empty() {
+            println!(
+                "{set}: {} bottom parts drawn half a turn from their rotation",
+                turned.len()
+            );
+        }
         let direct = summary(&k);
         let mut through = summary(&i);
-        undo_kicad_export(&mut through, &direct, kicad9);
+        undo_kicad_export(&mut through, &direct, &turned);
         let d = summaries_differ(&direct, &through);
         compared += 1;
         println!("{set}: {} differences", d.len());
