@@ -15,7 +15,7 @@ diff 304887481da7ed10
 display 0c2d81ffd3edf644
 draft_reports 384e08ae47e9729a
 drafts 40c270a0531dbacb
-drawing_annotations d103497a550932cb
+drawing_annotations fa4c8bb07e30777f
 drawing_sections fed567dddc71b12e
 drawings f37e39067af931d4
 envelope e557bd594fc0d746
