@@ -7,7 +7,10 @@
 # schematic_corpus's round_projects) into <round dir>/<name>/project, puts
 # the logging wrapper on a PATH of its own, and writes the session's brief
 # (brief.md, the breakout's, unless another is named: brief-buck.md for
-# the buck) and the environment to run it under.
+# the buck) and the environment to run it under. The testbench round
+# (ryueda 12.C) starts from `breakout-sim` with brief-sim.md, and keeps
+# its runs' cache in <name>/cache (RYUEDA_CACHE_DIR), so no run is
+# answered from another session's.
 set -eu
 round=$1 project=$2 name=$3 real=$4 brief=${5:-brief.md}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -32,6 +35,7 @@ export ROUND_RYUEDA="$real"
 export ROUND_LOG="$dir/calls.jsonl"
 export RYUEDA_CONFIG_DIR="$dir/config"
 export RYUEDA_RUNTIME_DIR="$dir/run"
+export RYUEDA_CACHE_DIR="$dir/cache"
 export RYUEDA_PARTICIPANT=round
 ENV
 if [ -n "${ROUND_RYUCAD:-}" ]; then
