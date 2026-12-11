@@ -3,7 +3,8 @@
 //!
 //! It is product-neutral: no kernel, no `serde`, no project. ryueda's
 //! schematic PDFs (design 236) are written through [`pdf`], and ryucad's
-//! drawings are [`Item`]s written by [`pdf`] and [`svg`].
+//! drawings are [`Item`]s written by [`pdf`] and [`svg`]. [`plot`] draws
+//! figures of traces on axes (ryueda's testbench waveforms).
 //!
 //! Coordinates are `f64` in a unit the caller chooses, y up: a writer is
 //! told how many points (PDF) or how many of its own units (SVG) one is.
@@ -15,6 +16,7 @@ pub mod geom;
 pub mod hatch;
 pub mod item;
 pub mod pdf;
+pub mod plot;
 pub mod style;
 pub mod svg;
 pub mod symbol;
