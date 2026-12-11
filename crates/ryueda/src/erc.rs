@@ -17,8 +17,10 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Every ERC code with its default severity, in the order output lists
-/// them.
-pub const CODES: [(Code, Severity); 18] = [
+/// them. The testbenches' findings (`sim_*`, design 1144) are listed
+/// here so `erc.json` can set their severities and waive them, though
+/// ERC itself never runs a testbench.
+pub const CODES: [(Code, Severity); 21] = [
     (Code::PinConflict, Severity::Error),
     (Code::PowerUndriven, Severity::Error),
     (Code::PinUnconnected, Severity::Warning),
@@ -36,6 +38,9 @@ pub const CODES: [(Code, Severity); 18] = [
     (Code::PartUnidentified, Severity::Warning),
     (Code::PartUnsourced, Severity::Warning),
     (Code::ParameterInvalid, Severity::Warning),
+    (Code::SimMeasure, Severity::Error),
+    (Code::SimFailed, Severity::Error),
+    (Code::SimModelMissing, Severity::Warning),
     (Code::WaiverUnused, Severity::Warning),
 ];
 
@@ -1281,6 +1286,24 @@ mod tests {
 
     fn id(s: &str) -> Id {
         Id::parse(s, "test").unwrap()
+    }
+
+    #[test]
+    fn testbench_findings_take_erc_severities() {
+        for (name, severity) in [
+            ("sim_measure", Severity::Error),
+            ("sim_failed", Severity::Error),
+            ("sim_model_missing", Severity::Warning),
+        ] {
+            let code = code_named(name).unwrap();
+            assert_eq!(
+                CODES.iter().find(|(c, _)| *c == code).map(|(_, s)| *s),
+                Some(severity),
+                "{name}"
+            );
+        }
+        // An engine refusal is a refusal, never an ERC finding.
+        assert_eq!(code_named("sim_no_convergence"), None);
     }
 
     #[test]
