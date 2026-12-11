@@ -86,7 +86,7 @@ pub fn code_named(name: &str) -> Option<Code> {
 
 impl Config {
     /// Severities name ERC codes; waivers name finding IDs (16 hex
-    /// digits) with a reason.
+    /// digits, or a testbench's `sim:<bench>[:<measure>]`) with a reason.
     pub fn check(&self) -> Vec<Fault> {
         let mut out = Vec::new();
         for name in self.severity.keys() {
@@ -102,11 +102,14 @@ impl Config {
                 && id
                     .bytes()
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
-            if !hex || w.reason.trim().is_empty() {
+            let sim = crate::sim::finding::parse_id(id).is_some();
+            if !(hex || sim) || w.reason.trim().is_empty() {
                 out.push(
                     Fault::error(
                         Code::InvalidDocument,
-                        format!("waiver {id} needs a finding's ID (16 hex digits) and a reason"),
+                        format!(
+                            "waiver {id} needs a finding's ID (16 hex digits, or sim:<testbench>[:<measure>]) and a reason"
+                        ),
                     )
                     .with("pointer", format!("/waivers/{id}")),
                 );
@@ -862,7 +865,9 @@ pub fn config(p: &Project) -> Config {
 }
 
 /// Waivers whose findings no design has, as findings of their own: judged
-/// only when every design's netlist reads.
+/// only when every design's netlist reads. A testbench finding's waiver
+/// is used while its testbench and measure are in the files
+/// (`sim::finding::stands`): ERC runs no testbench.
 fn unused(p: &Project, seen: &BTreeSet<String>) -> Vec<Value> {
     let c = config(p);
     let level = c.severity.get("waiver_unused").copied();
@@ -871,7 +876,7 @@ fn unused(p: &Project, seen: &BTreeSet<String>) -> Vec<Value> {
     }
     c.waivers
         .iter()
-        .filter(|(id, _)| !seen.contains(*id))
+        .filter(|(id, _)| !seen.contains(*id) && !crate::sim::finding::stands(p, id))
         .map(|(id, w)| {
             json!({
                 "id": id,
@@ -966,8 +971,10 @@ fn save(session: &mut crate::session::Session, c: &Config) -> Result<()> {
     crate::write::commit(session, "erc.json", w)
 }
 
-/// `erc.waive`: accepts a finding a design has now, with a reason, or
-/// with `remove` withdraws a waiver.
+/// `erc.waive`: accepts a finding a design has now, or a testbench's
+/// (`sim:<bench>:<measure>`, `sim:<bench>`) whose testbench and measure
+/// are in the files, with no run; with a reason, or with `remove`
+/// withdraws a waiver.
 pub fn waive(
     session: &mut crate::session::Session,
     finding: &str,
@@ -992,15 +999,23 @@ pub fn waive(
         let reason = reason.filter(|r| !r.trim().is_empty()).ok_or_else(|| {
             Error::new(Code::InvalidParam, "a waiver says why").with("param", "reason")
         })?;
-        let found = finding_ids(p)?;
-        let f = found.get(finding).ok_or_else(|| {
-            Error::new(
+        if crate::sim::finding::parse_id(finding).is_some() {
+            if !crate::sim::finding::stands(p, finding) {
+                return Err(Error::new(
+                    Code::NotFound,
+                    format!(
+                        "no testbench has finding {finding}: `ryueda sim list` lists the testbenches, `sim show` their measures"
+                    ),
+                )
+                .with("finding", finding));
+            }
+        } else if !finding_ids(p)?.contains_key(finding) {
+            return Err(Error::new(
                 Code::NotFound,
                 format!("no design has finding {finding} now"),
             )
-            .with("finding", finding)
-        })?;
-        let _ = f;
+            .with("finding", finding));
+        }
         c.waivers.insert(
             finding.to_owned(),
             Waiver {

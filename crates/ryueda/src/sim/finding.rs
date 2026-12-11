@@ -32,6 +32,36 @@ pub fn failed_id(sim: &Id) -> String {
     format!("sim:{sim}")
 }
 
+/// The testbench and measure a `sim_measure` ID (`sim:<bench>:<measure>`)
+/// names, or the testbench a `sim_failed` ID (`sim:<bench>`) names; none
+/// for any other text.
+pub fn parse_id(text: &str) -> Option<(Id, Option<Id>)> {
+    let rest = text.strip_prefix("sim:")?;
+    let mut parts = rest.split(':');
+    let sim = Id::parse(parts.next()?, "sim").ok()?;
+    let measure = match parts.next() {
+        None => None,
+        Some(m) => Some(Id::parse(m, "measure").ok()?),
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((sim, measure))
+}
+
+/// Whether a testbench finding's ID names what `p`'s files hold: its
+/// testbench, which reads, and its measure. A waiver of one stands
+/// without a run, as the ID is written from the files alone.
+pub fn stands(p: &Project, text: &str) -> bool {
+    let Some((sim, measure)) = parse_id(text) else {
+        return false;
+    };
+    let Some(Ok(b)) = p.sims.get(&sim).map(|l| l.item.as_ref()) else {
+        return false;
+    };
+    measure.is_none_or(|m| b.measures.iter().any(|x| x.id == m))
+}
+
 /// A code's default severity in `erc::CODES`.
 fn severity(code: Code) -> Severity {
     CODES
@@ -235,6 +265,30 @@ mod tests {
         assert_eq!(f.details["analysis"], "tran");
         assert_eq!(f.details["error"]["details"]["sim"], "i2c");
         assert_eq!(f.refs, ["sim/i2c", "sim/i2c/analysis/tran"]);
+    }
+
+    #[test]
+    fn sim_finding_ids_name_a_testbench_and_a_measure() {
+        assert_eq!(
+            parse_id("sim:i2c:rise"),
+            Some((id("i2c"), Some(id("rise"))))
+        );
+        assert_eq!(parse_id("sim:i2c"), Some((id("i2c"), None)));
+        for bad in [
+            "sim:",
+            "sim:i2c:",
+            "sim:i2c:rise:x",
+            "sim:I 2C",
+            "i2c:rise",
+            "0123456789abcdef",
+        ] {
+            assert_eq!(parse_id(bad), None, "{bad}");
+        }
+        assert_eq!(
+            parse_id(&measure_id(&id("i2c"), &id("rise"))),
+            Some((id("i2c"), Some(id("rise"))))
+        );
+        assert_eq!(parse_id(&failed_id(&id("i2c"))), Some((id("i2c"), None)));
     }
 
     #[test]

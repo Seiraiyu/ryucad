@@ -2019,6 +2019,70 @@ fn watchers_hear_of_testbench_runs() {
     assert_eq!(notes[1]["params"]["cached"], "session", "{v}");
 }
 
+/// Testbench findings waived by their IDs (ryueda 12.C, Q4), in process
+/// and through the daemon: `erc waive` takes `sim:<bench>:<measure>` and
+/// `sim:<bench>` while the testbench and measure are in the files, with
+/// no run; a waived `sim_measure` shows as waived and the testbench
+/// passes; ERC doesn't call such a waiver unused until its measure goes.
+#[test]
+fn testbench_findings_are_waived_by_their_ids() {
+    let p = Pair::with_testbench_design();
+    divider_bench(&p, json!({"max": 4}));
+    let unused = |p: &Pair| -> Vec<String> {
+        p.ok(&["erc"])["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "waiver_unused")
+            .map(|f| f["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // Before any run: the IDs are the files'.
+    p.ok(&[
+        "erc",
+        "waive",
+        "sim:div:half",
+        "--reason",
+        "a 10 V supply here",
+    ]);
+    p.ok(&["erc", "waive", "sim:div", "--reason", "known"]);
+    for nope in ["sim:div:nope", "sim:nope", "sim:nope:half"] {
+        let e = p.fails(&["erc", "waive", nope, "--reason", "x"], "not_found", 1);
+        assert_eq!(e["details"]["finding"], nope);
+    }
+    assert_eq!(unused(&p), Vec::<String>::new());
+    let ran = p.ok(&["sim", "run", "div"]);
+    let m = &ran["measures"][0];
+    assert_eq!(
+        (&m["verdict"], &m["finding"]),
+        (&json!("fail"), &json!("sim:div:half"))
+    );
+    let f = &ran["findings"][0];
+    assert_eq!(
+        (&f["id"], &f["waived"]["reason"]),
+        (&json!("sim:div:half"), &json!("a 10 V supply here"))
+    );
+    assert_eq!(
+        (&ran["passed"], &ran["errors"], &ran["waived"]),
+        (&json!(true), &json!(0), &json!(1))
+    );
+    // erc.json reads clean with them.
+    let shown = p.ok(&["sim", "show", "div"]);
+    assert_eq!(shown["faults"], json!([]));
+    // The measure gone: its waiver is unused; the testbench's isn't.
+    p.ok(&[
+        "sim",
+        "edit",
+        "div",
+        "--ops",
+        r#"[{"op": "remove", "measure": "half"}]"#,
+    ]);
+    assert_eq!(unused(&p), ["sim:div:half"]);
+    p.ok(&["erc", "waive", "sim:div:half", "--remove"]);
+    p.ok(&["sim", "delete", "div"]);
+    assert_eq!(unused(&p), ["sim:div"]);
+}
+
 /// Simulation bindings (ryueda 12.A), in process and through the daemon:
 /// a built-in with its pins filled in, a subcircuit in library/spice/,
 /// refusals with their places, show, clear, and undo.
