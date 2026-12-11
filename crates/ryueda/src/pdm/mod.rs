@@ -35,8 +35,9 @@ const LIB_FOOTPRINTS: &str = "library/footprints";
 /// The folders a part's revision reads besides the root files: what the
 /// content hashes read, what ERC reads to work a design's results out
 /// again at a commit (the whole library: a footprint's model must be
-/// there, though no hash reads its bytes), and the properties.
-const PART_FOLDERS: [&str; 8] = [
+/// there, though no hash reads its bytes), the properties, and a
+/// design's testbenches (12.C), which its results run.
+const PART_FOLDERS: [&str; 9] = [
     DESIGNS,
     BLOCKS,
     RAILS,
@@ -45,16 +46,19 @@ const PART_FOLDERS: [&str; 8] = [
     PROPERTIES,
     BOARDS,
     PRESETS,
+    SIMS,
 ];
 
 /// A design project's boards and its presets (design 1035, plan 14.D).
 const BOARDS: &str = crate::board::BOARDS;
 const PRESETS: &str = crate::board::preset::PRESETS;
+/// A design project's testbenches (design 1144, 12.C, Q3).
+const SIMS: &str = crate::sim::bench::SIMS;
 
 /// The folders one part's revision reads ([`Product::part_files`]).
 /// A board's revision reads its design and its preset too, and a design's
 /// its boards (plan 14.D): one list serves every part.
-const READ_FOLDERS: [&str; 7] = [
+const READ_FOLDERS: [&str; 8] = [
     BLOCKS,
     RAILS,
     CLASSES,
@@ -62,6 +66,7 @@ const READ_FOLDERS: [&str; 7] = [
     BOARDS,
     DESIGNS,
     PRESETS,
+    SIMS,
 ];
 
 /// The folders whose files may belong to any part ([`Product::shared`]).
@@ -278,13 +283,15 @@ impl Product for crate::Eda {
     /// The manifest, `erc.json`, blocks, rails, classes and the library's
     /// components, symbols and footprints: a design reaches blocks through
     /// instances and a footprint serves many components, so no one part
-    /// owns them. A library component is a part as well (`part_of`).
+    /// owns them. A library component is a part as well (`part_of`). A
+    /// testbench belongs to the design its file names (12.C), which its
+    /// path doesn't say.
     fn shared(path: &str) -> bool {
         path == MANIFEST
             || path == crate::project::ERC
             || SHARED_FOLDERS
                 .iter()
-                .chain(&[BOARDS, PRESETS])
+                .chain(&[BOARDS, PRESETS, SIMS])
                 .any(|d| path.strip_prefix(d).is_some_and(|r| r.starts_with('/')))
     }
 
@@ -416,6 +423,7 @@ pub(crate) mod tests {
             "library/footprints/f.json",
             "erc.json",
             "ryueda.json",
+            "sims/i2c.json",
         ] {
             assert!(<crate::Eda as Product>::shared(s), "{s}");
         }
@@ -434,7 +442,7 @@ pub(crate) mod tests {
             PartFiles {
                 files: vec!["designs/d.json".into(), "properties/d.json".into()],
                 folders: [
-                    "blocks", "rails", "classes", "library", "boards", "designs", "presets"
+                    "blocks", "rails", "classes", "library", "boards", "designs", "presets", "sims"
                 ]
                 .map(String::from)
                 .to_vec(),

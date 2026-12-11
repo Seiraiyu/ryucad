@@ -450,6 +450,33 @@ fn design(h: &mut Pieces, src: &dyn Source, m: &Manifest, part: &Id) -> Result<(
             h.piece(board_hash(src, &b)?.as_bytes());
         }
     }
+    // Each testbench whose design is this one, by path (design 1144,
+    // 12.C, Q3): a changed testbench is a new revision of its design,
+    // and a design without testbenches keeps its hash.
+    let sims = crate::sim::bench::SIMS;
+    if src.is_dir(sims)? {
+        let mut paths: Vec<String> = Vec::new();
+        for (name, kind) in src.list(sims)? {
+            if kind != crate::source::Kind::File || !name.ends_with(".json") {
+                continue;
+            }
+            let at = format!("{sims}/{name}");
+            let Some(bytes) = src.read(&at)? else {
+                continue;
+            };
+            let names_it = serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .is_some_and(|v| v["design"].as_str() == Some(part.as_str()));
+            if names_it {
+                paths.push(at);
+            }
+        }
+        paths.sort();
+        for at in paths {
+            h.piece(b"sim");
+            h.needed(src, &at)?;
+        }
+    }
     Ok(())
 }
 
@@ -527,6 +554,30 @@ pub(crate) mod tests {
             crate::canonical::to_string(&b).into_bytes(),
         );
         assert_eq!(hash(&other, &d).unwrap(), hash(&plain, &d).unwrap());
+    }
+
+    #[test]
+    fn a_designs_hash_covers_its_testbenches_only_when_it_has_them() {
+        let plain = board(ProjectKind::Design);
+        let d = id("d");
+        let first = hash(&plain, &d).unwrap();
+        let bench = |design: &str, ground: &str| {
+            crate::canonical::to_string(&json!({"kind": "ryueda.sim", "format": 1,
+                "name": "I2C", "design": design, "ground": ground}))
+            .into_bytes()
+        };
+        let mut with = plain.clone();
+        with.insert("sims/i2c.json".into(), bench("d", "rail:gnd"));
+        let second = hash(&with, &d).unwrap();
+        assert_ne!(second, first, "its testbench is a piece");
+        // A testbench edit revises the design.
+        with.insert("sims/i2c.json".into(), bench("d", "sda"));
+        assert_ne!(hash(&with, &d).unwrap(), second);
+        // Another design's testbench, or a file that isn't one, doesn't.
+        let mut other = plain.clone();
+        other.insert("sims/i2c.json".into(), bench("other", "rail:gnd"));
+        other.insert("sims/notes.txt".into(), b"notes".to_vec());
+        assert_eq!(hash(&other, &d).unwrap(), first);
     }
 
     #[test]
