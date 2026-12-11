@@ -20,8 +20,8 @@
 //! it has two pins and its value reads in that unit, as KiCad infers
 //! them; any other part is left out with `sim_model_missing`, a warning.
 //! A part whose binding excludes it, or whose own `sim` parameter is
-//! `exclude`, is left out. Every part inferred, excluded or left out is
-//! listed.
+//! `exclude`, is left out. Every part reached is listed with how it
+//! simulates, and those inferred, excluded or left out apart too.
 
 use super::bench::{AnalysisKind, Bench, LoadKind, SourceKind, Wave};
 use super::refusal::{LeftOut, LeftOutNet, Names};
@@ -80,6 +80,11 @@ pub struct Built {
     pub probes: Vec<(Id, Vector)>,
     /// The analyses, in the order of their cards.
     pub analyses: Vec<Id>,
+    /// Every part reached, in order of its reference, with how it
+    /// simulates (`how`: `bound`, `inferred`, `excluded` or `missing`)
+    /// and what it runs as: a built-in and its value, or a model and its
+    /// file (round sim-1).
+    pub parts: Vec<Value>,
     /// Parts given a built-in from their category and value.
     pub inferred: Vec<Value>,
     /// Parts left out on purpose.
@@ -460,7 +465,9 @@ fn part(me: &mut Builder, n: &Netlist, o: &Occurrence) -> Result<()> {
     if excluded_here {
         let mut v = listed();
         v["by"] = json!("parameter");
-        me.out.excluded.push(v);
+        me.out.excluded.push(v.clone());
+        v["how"] = json!("excluded");
+        me.out.parts.push(v);
         leave_out(me, o, "excluded");
         return Ok(());
     }
@@ -469,11 +476,14 @@ fn part(me: &mut Builder, n: &Netlist, o: &Occurrence) -> Result<()> {
     let (Some(lc), Some(lib)) = (lc, lib) else {
         return missing(me, o, listed(), "its library component doesn't read");
     };
+    let bound = lc.sim.is_some();
     let (model, pins, params) = match &lc.sim {
         Some(s) if s.exclude => {
             let mut v = listed();
             v["by"] = json!("binding");
-            me.out.excluded.push(v);
+            me.out.excluded.push(v.clone());
+            v["how"] = json!("excluded");
+            me.out.parts.push(v);
             leave_out(me, o, "excluded");
             return Ok(());
         }
@@ -514,7 +524,9 @@ fn part(me: &mut Builder, n: &Netlist, o: &Occurrence) -> Result<()> {
                 let mut v = listed();
                 v["builtin"] = json!(b.as_str());
                 v["value"] = json!(value);
-                me.out.inferred.push(v);
+                me.out.inferred.push(v.clone());
+                v["how"] = json!("inferred");
+                me.out.parts.push(v);
                 let mut pins: Vec<String> = o.pins.iter().map(|x| x.number.clone()).collect();
                 pins.sort_by(|a, z| crate::libcmd::natural(a, z));
                 (Model::Builtin(b), pins, BTreeMap::new())
@@ -600,8 +612,24 @@ fn part(me: &mut Builder, n: &Netlist, o: &Occurrence) -> Result<()> {
                         "{name} {nodes} {dc}{v}{}",
                         pairs(&params, Some(key))
                     ));
+                    if bound {
+                        let mut l = listed();
+                        l["how"] = json!("bound");
+                        l["builtin"] = json!(b.as_str());
+                        l["value"] = json!(text);
+                        me.out.parts.push(l);
+                    }
                 }
                 None => {
+                    if bound {
+                        let mut l = listed();
+                        l["how"] = json!("bound");
+                        l["builtin"] = json!(b.as_str());
+                        if !params.is_empty() {
+                            l["params"] = json!(params);
+                        }
+                        me.out.parts.push(l);
+                    }
                     let card = me.elements.take(format!("{name}_m"));
                     me.models
                         .push(format!(".model {card} d{}", pairs(&params, None)));
@@ -662,6 +690,18 @@ fn part(me: &mut Builder, n: &Netlist, o: &Occurrence) -> Result<()> {
                 model_name.to_ascii_lowercase(),
                 pairs(&params, None)
             ));
+            let mut l = listed();
+            l["how"] = json!("bound");
+            l["model"] = json!(model_name);
+            l["file"] = json!(if lib.alias == SELF {
+                format!("library/spice/{file}")
+            } else {
+                format!("lib/{}/spice/{file}", lib.alias)
+            });
+            if !params.is_empty() {
+                l["params"] = json!(params);
+            }
+            me.out.parts.push(l);
         }
     }
     Ok(())
@@ -700,7 +740,11 @@ fn leave_out(me: &mut Builder, o: &Occurrence, how: &'static str) {
 
 /// Leaves `o` out for want of a model: listed, and `sim_model_missing`.
 fn missing(me: &mut Builder, o: &Occurrence, listed: Value, why: &str) -> Result<()> {
-    me.out.missing.push(listed);
+    me.out.missing.push(listed.clone());
+    let mut v = listed;
+    v["how"] = json!("missing");
+    v["reason"] = json!(why);
+    me.out.parts.push(v);
     leave_out(me, o, "missing");
     me.out.warnings.push(
         Fault::warning(

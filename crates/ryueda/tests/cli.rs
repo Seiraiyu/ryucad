@@ -1750,6 +1750,42 @@ fn the_breakouts_i2c_bus_rises_in_time_with_its_pull_ups_and_not_with_weak_ones(
         ["board:c2", "board:c3", "board:s1/c1"],
         "{ran}"
     );
+    // Round sim-1: every part reached, bound ones too, with how it
+    // simulates and the value or model it runs with.
+    let parts = ran["parts"].as_array().unwrap();
+    let how: Vec<(&str, &str)> = parts
+        .iter()
+        .map(|x| (x["component"].as_str().unwrap(), x["how"].as_str().unwrap()))
+        .collect();
+    for (c, h) in [
+        ("board:c2", "inferred"),
+        ("board:c3", "inferred"),
+        ("board:s1/c1", "inferred"),
+        ("board:u2", "excluded"),
+        ("board:r1", "bound"),
+        ("board:r2", "bound"),
+    ] {
+        assert!(how.contains(&(c, h)), "{c} {h}: {how:?}");
+    }
+    let r1 = parts.iter().find(|x| x["component"] == "board:r1").unwrap();
+    assert_eq!(
+        (&r1["builtin"], &r1["value"], &r1["refdes"]),
+        (&json!("r"), &json!("4k7"), &json!("R1")),
+        "{r1}"
+    );
+    let models: Vec<&Value> = parts.iter().filter(|x| x["model"].is_string()).collect();
+    assert!(
+        models
+            .iter()
+            .any(|x| x["model"] == "BME280_PINS" && x["file"] == "library/spice/ryu_i2c.lib"),
+        "{models:?}"
+    );
+    let total = ["inferred", "excluded", "missing"]
+        .iter()
+        .map(|k| ran[*k].as_array().unwrap().len())
+        .sum::<usize>()
+        + how.iter().filter(|(_, h)| *h == "bound").count();
+    assert_eq!(parts.len(), total, "{ran}");
     let want = breakout_sim::rise_time(4.7e3) * 1e9;
     for id in ["sda_rise", "scl_rise"] {
         let (ns, verdict) = measured(&ran, id);

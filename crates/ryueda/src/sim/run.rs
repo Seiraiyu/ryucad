@@ -281,8 +281,9 @@ pub struct Ask {
 /// vectors and log; each measure's value, verdict and finding; the
 /// findings (`sim_failed`, `sim_measure`, `sim_model_missing`) as
 /// `erc.json` configures them, and whether the testbench `passed` (no
-/// error left unwaived); the parts inferred, excluded and left out; the
-/// other warnings.
+/// error left unwaived); every part reached with how it simulates
+/// (`parts`), and those inferred, excluded and left out; the other
+/// warnings.
 pub fn answer(p: &Project, id: &Id, b: &Bench, built: &Built, ran: &Ran, ask: Ask) -> Value {
     let analyses: Vec<Value> = built
         .analyses
@@ -340,6 +341,7 @@ pub fn answer(p: &Project, id: &Id, b: &Bench, built: &Built, ran: &Ran, ask: As
         "analyses": analyses,
         "measures": outcomes,
         "findings": findings,
+        "parts": built.parts,
         "inferred": built.inferred, "excluded": built.excluded, "missing": built.missing,
         "warnings": warnings,
         "revision": p.revision,
@@ -663,6 +665,7 @@ pub fn netlist(p: &Project, root: &std::path::Path, sim: &str) -> Result<Value> 
         "sim": id, "name": b.name, "design": b.design,
         "text": c.text_absolute(root),
         "includes": includes,
+        "parts": c.parts,
         "inferred": c.inferred, "excluded": c.excluded, "missing": c.missing,
         "warnings": warnings,
         "revision": p.revision,
