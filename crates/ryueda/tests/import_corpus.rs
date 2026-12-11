@@ -1264,8 +1264,20 @@ fn kicad_boards_through_ipc2581_match_their_direct_import() {
             println!("{set}: not fetched, skipped");
             continue;
         }
-        let (k, _) = ryueda::kicad::project::read_project(pcb, &job).unwrap();
-        let (i, _) = ryueda::ipc2581::read(xml, &job).unwrap();
+        // A read that fails is a difference, so one run shows every set's.
+        let (k, i) = match (
+            ryueda::kicad::project::read_project(pcb, &job),
+            ryueda::ipc2581::read(xml, &job),
+        ) {
+            (Ok((k, _)), Ok((i, _))) => (k, i),
+            (k, i) => {
+                for e in [k.err(), i.err()].into_iter().flatten() {
+                    println!("{set}: unreadable: {e}");
+                    failed.push(format!("{set}: unreadable: {e}"));
+                }
+                continue;
+            }
+        };
         let d = summaries_differ(&summary(&k), &summary(&i));
         compared += 1;
         println!("{set}: {} differences", d.len());

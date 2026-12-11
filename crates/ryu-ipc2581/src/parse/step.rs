@@ -352,9 +352,12 @@ pub(crate) fn stackup(
             .filter(|c| c.is_element() && name(*c) == "SpecRef")
         {
             let id = r.attribute("id").unwrap_or("");
-            let spec = specs
-                .get(id)
-                .ok_or_else(|| ParseError::new("reference", format!("no spec {id:?}")).at(r))?;
+            // A reference to no Spec (kicad-cli 9's SPEC_F.Silkscreen)
+            // carries nothing to read: passed over and counted.
+            let Some(spec) = specs.get(id) else {
+                cx.unknown("SpecRef (no such Spec)");
+                continue;
+            };
             s.material = s.material.or_else(|| spec.material.clone());
             s.er_ppm = s.er_ppm.or(spec.er_ppm);
             s.loss_ppm = s.loss_ppm.or(spec.loss_ppm);
@@ -980,8 +983,13 @@ mod tests {
     }
 
     #[test]
-    fn a_stackup_naming_a_missing_spec_is_refused() {
+    fn a_stackup_naming_a_missing_spec_passes_it_over_and_counts_it() {
+        // kicad-cli 9 writes SpecRefs to specs it never defines
+        // (SPEC_F.Silkscreen): the layer keeps what it has, and the file
+        // says what was passed over.
         let bad = STACK_DOC.replacen(r#"<SpecRef id="FR4"/>"#, r#"<SpecRef id="FR5"/>"#, 1);
-        assert_eq!(parse(&bad).unwrap_err().reason, "reference");
+        let d = parse(&bad).unwrap();
+        assert_eq!(d.unknown.get("SpecRef (no such Spec)"), Some(&1));
+        assert!(!d.stackup.is_empty());
     }
 }
