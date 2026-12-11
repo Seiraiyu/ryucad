@@ -130,6 +130,21 @@ RUN apt-get update \
     && xmllint --noout --schema /tmp/a.xsd /tmp/a.xml \
     && rm -f /tmp/a.xml /tmp/a.xsd
 
+# ngspice 44.2 (BSD-3-Clause, trixie's own package, pinned), only for
+# ryueda-bench's `ngspice` comparison (design 1144, question 1570): the
+# netlists ryu-spice and `ryueda sim netlist` run, read by ngspice in
+# batch mode and compared within stated tolerances. A reference, never a
+# product dependency; the image's build runs it on a divider and checks
+# it wrote a raw file.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ngspice=44.2+ds-1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && ngspice -v \
+    && printf 'divider\nv1 a 0 1\nr1 a b 1k\nr2 b 0 1k\n.op\n.end\n' > /tmp/s.cir \
+    && cd /tmp && ngspice -b -r /tmp/s.raw /tmp/s.cir \
+    && test -s /tmp/s.raw \
+    && rm -f /tmp/s.cir /tmp/s.raw
+
 RUN useradd -m -s /bin/bash ${USERNAME} \
     && echo "${USERNAME} ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/${USERNAME}
 
