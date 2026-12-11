@@ -5,6 +5,7 @@
 pub mod bench;
 pub mod benchcmd;
 pub mod check;
+pub mod circuit;
 pub mod edit;
 pub mod refusal;
 pub mod resolve;

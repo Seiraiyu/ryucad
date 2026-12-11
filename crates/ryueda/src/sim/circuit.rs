@@ -1,0 +1,979 @@
+//! A testbench's circuit (design 1144, 12.C): the design's flattened
+//! netlist, cut to the testbench's scope, with each placed part as its
+//! binding (or the R, C or L its category and value say it is), and the
+//! testbench's sources, loads and analyses, written as SPICE text with
+//! the model files it includes. What runs is that text, and `sim
+//! netlist` answers the same text with its includes made absolute, so
+//! another simulator reads what ryueda ran.
+//!
+//! Nothing in the text depends on the order files were read: parts go
+//! in order of their flat references, nets and elements are named from
+//! their references, and the same inputs always give the same bytes.
+//!
+//! A part is in the circuit by its binding: a built-in (`r c l v i d`)
+//! with its value (the binding's value parameter, else the placed value,
+//! which overrides the library's), or a model in its library's
+//! `library/spice/`, a subcircuit instantiated with the binding's pins
+//! in its ports' order. A placed parameter overrides the binding's
+//! parameter of the same name. A part without a binding is an R, C or L
+//! when its category says so (or its prefix, when it has no category),
+//! it has two pins and its value reads in that unit, as KiCad infers
+//! them; any other part is left out with `sim_model_missing`, a warning.
+//! A part whose binding excludes it, or whose own `sim` parameter is
+//! `exclude`, is left out. Every part inferred, excluded or left out is
+//! listed.
+
+use super::bench::{AnalysisKind, Bench, LoadKind, SourceKind, Wave};
+use super::refusal::Names;
+use super::resolve::{self, Def};
+use crate::error::{Code, Error, Result};
+use crate::fault::Fault;
+use crate::id::Id;
+use crate::libcomp::{Builtin, LibComp};
+use crate::library::Library;
+use crate::netlist::{Netlist, Occurrence};
+use crate::project::{Project, SELF};
+use crate::source::join;
+use ryu_doc::units::Dim;
+use ryueda_parts::category::Category;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+/// A model file a circuit includes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Included {
+    /// Its path from the project's root (`library/spice/ryu_i2c.lib`,
+    /// `../passives/library/spice/r.lib`).
+    pub path: String,
+    pub blake3: String,
+    pub bytes: Arc<[u8]>,
+}
+
+/// What a probe reads from a run's waveforms.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Vector {
+    /// A vector by the engine's name (`v(sda)`, `i(vp_rise)`).
+    Named(String),
+    /// The ground net's voltage: zero throughout.
+    Ground,
+}
+
+/// A testbench's circuit.
+#[derive(Clone, Debug, Default)]
+pub struct Built {
+    /// The text's title and its comments naming the nodes.
+    head: String,
+    /// The files the text includes at its top level, in order, by the
+    /// names it includes them by.
+    top: Vec<String>,
+    /// The rest: model cards, parts, the testbench's elements, the
+    /// analyses' cards and `.end`.
+    body: String,
+    /// Every file the run may include, by the name an include names it
+    /// by: the top level's (`library/spice/x.lib`, `lib/<alias>/spice/x.lib`)
+    /// and the plain names those files include (`x_parts.lib`).
+    pub includes: BTreeMap<String, Included>,
+    /// What the text's names stand for, for refusals.
+    pub names: Names,
+    /// Each probe's vector, in the testbench's order.
+    pub probes: Vec<(Id, Vector)>,
+    /// The analyses, in the order of their cards.
+    pub analyses: Vec<Id>,
+    /// Parts given a built-in from their category and value.
+    pub inferred: Vec<Value>,
+    /// Parts left out on purpose.
+    pub excluded: Vec<Value>,
+    /// Parts left out for want of a model.
+    pub missing: Vec<Value>,
+    /// What building it found that doesn't stop a run.
+    pub warnings: Vec<Fault>,
+}
+
+impl Built {
+    /// The text that runs: includes by their names.
+    pub fn text(&self) -> String {
+        self.text_with(|name, _| name.to_owned())
+    }
+
+    /// The text with each top-level include as an absolute path below
+    /// `root`, the project's folder, quoted: what another simulator
+    /// reads. Model files include each other by plain names, which
+    /// resolve beside the including file.
+    pub fn text_absolute(&self, root: &std::path::Path) -> String {
+        self.text_with(|_, f| format!("\"{}\"", absolute(root, &f.path).display()))
+    }
+
+    fn text_with(&self, path: impl Fn(&str, &Included) -> String) -> String {
+        let mut out = self.head.clone();
+        for name in &self.top {
+            out.push_str(&format!(".include {}\n", path(name, &self.includes[name])));
+        }
+        out.push_str(&self.body);
+        out
+    }
+}
+
+/// A project path (`library/spice/x.lib`, `../passives/library/...`)
+/// below `root`, the project's folder, in the platform's separators.
+pub fn absolute(root: &std::path::Path, path: &str) -> std::path::PathBuf {
+    path.split('/')
+        .fold(root.to_path_buf(), |at, part| at.join(part))
+}
+
+/// A SPICE word from a reference: lower-case ASCII letters, digits and
+/// `_`, anything else `_`.
+pub fn word(text: &str) -> String {
+    let w: String = text
+        .chars()
+        .map(|c| {
+            let c = c.to_ascii_lowercase();
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if w.is_empty() { "n".to_owned() } else { w }
+}
+
+/// Names given out once each: a name asked for twice gets `_2`, `_3`.
+#[derive(Default)]
+struct Taken(BTreeSet<String>);
+
+impl Taken {
+    fn take(&mut self, want: String) -> String {
+        if self.0.insert(want.clone()) {
+            return want;
+        }
+        (2..)
+            .map(|k| format!("{want}_{k}"))
+            .find(|c| self.0.insert(c.clone()))
+            .expect("a free name")
+    }
+}
+
+/// One line of text: control characters as spaces.
+fn line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// `text` in `dim`'s SI unit as SPICE reads it, or `invalid_document`
+/// at `pointer`.
+fn number(text: &str, dim: Dim, pointer: &str) -> Result<String> {
+    super::value::read(text, dim)
+        .map(|d| d.to_string())
+        .ok_or_else(|| {
+            Error::new(
+                Code::InvalidDocument,
+                format!("{text:?} at {pointer} isn't a {}", dim.name()),
+            )
+            .with("pointer", pointer)
+            .with("reason", "bad_value")
+        })
+}
+
+/// A placed component's own parameters, if its file reads.
+fn placed_parameters<'a>(p: &'a Project, o: &Occurrence) -> Option<&'a BTreeMap<String, String>> {
+    p.conn
+        .blocks
+        .get(&o.block)?
+        .components
+        .get(&o.component)?
+        .item
+        .as_ref()
+        .ok()
+        .map(|c| &c.parameters)
+}
+
+/// What building has made so far.
+struct Builder<'a> {
+    p: &'a Project,
+    design: &'a Id,
+    sim: &'a str,
+    nodes: Taken,
+    /// Each net's node, by the net's index in the netlist.
+    node_of: BTreeMap<usize, String>,
+    ground: Option<usize>,
+    elements: Taken,
+    /// Lines naming each node used, by node.
+    used: BTreeMap<String, String>,
+    out: Built,
+    models: Vec<String>,
+    parts: Vec<String>,
+    /// Pin probes by placed pin (`<occurrence>/<number>`, design-local).
+    pin_probes: BTreeMap<String, Id>,
+    /// Pin probes' vectors, by probe.
+    probed: BTreeMap<Id, String>,
+}
+
+impl Builder<'_> {
+    /// Net `i`'s node.
+    fn node(&mut self, n: &Netlist, i: usize) -> String {
+        if Some(i) == self.ground {
+            self.used.insert("0".to_owned(), n.nets[i].id.clone());
+            return "0".to_owned();
+        }
+        if let Some(x) = self.node_of.get(&i) {
+            return x.clone();
+        }
+        let local = crate::board::occ::local(self.design, &n.nets[i].id);
+        let x = self.nodes.take(word(&local));
+        self.node_of.insert(i, x.clone());
+        self.used.insert(x.clone(), n.nets[i].id.clone());
+        x
+    }
+
+    /// The node of net reference `text` (judged to resolve already).
+    fn net(&mut self, n: &Netlist, text: &str) -> Result<String> {
+        let local = crate::board::occ::local(self.design, text);
+        let i = n
+            .nets
+            .iter()
+            .position(|x| crate::board::occ::local(self.design, &x.id) == local)
+            .ok_or_else(|| {
+                Error::new(
+                    Code::SimNetNotFound,
+                    format!(
+                        "design {} has no net {text}; `ryueda netlist` lists its nets",
+                        self.design
+                    ),
+                )
+                .with("net", text)
+                .with("sim", self.sim)
+                .with("design", self.design)
+            })?;
+        Ok(self.node(n, i))
+    }
+
+    /// Includes `file` of `lib` at the top level, with every file it
+    /// reaches by its plain name; a name reached from two libraries with
+    /// different bytes is refused.
+    fn include(&mut self, lib: &Library, file: &str) -> Result<()> {
+        let name = if lib.alias == SELF {
+            format!("library/spice/{file}")
+        } else {
+            format!("lib/{}/spice/{file}", lib.alias)
+        };
+        if !self.out.top.contains(&name) {
+            self.out.top.push(name.clone());
+        }
+        let add = |me: &mut Builder, key: String, f: &str| -> Result<()> {
+            let Some(sf) = lib.spice.get(f) else {
+                return Ok(());
+            };
+            let path = join(&lib.base, &format!("library/spice/{f}"));
+            if let Some(had) = me.out.includes.get(&key) {
+                if had.blake3 != sf.blake3 {
+                    return Err(Error::new(
+                        Code::SimModelAmbiguous,
+                        format!(
+                            "testbench {}: {key} is both {} and {path}, which differ",
+                            me.sim, had.path
+                        ),
+                    )
+                    .with("name", &key)
+                    .with("defined", [had.path.clone(), path]));
+                }
+                return Ok(());
+            }
+            me.out.names.files.insert(key.clone(), path.clone());
+            me.out.includes.insert(
+                key,
+                Included {
+                    path,
+                    blake3: sf.blake3.clone(),
+                    bytes: sf.bytes.clone(),
+                },
+            );
+            Ok(())
+        };
+        add(self, name, file)?;
+        for f in resolve::reached(lib, file) {
+            add(self, f.clone(), &f)?;
+        }
+        Ok(())
+    }
+
+    /// An element's name: its letter, then its reference as a word.
+    fn element(&mut self, letter: char, reference: &str, stands_for: &str) -> String {
+        let name = self.elements.take(format!("{letter}_{}", word(reference)));
+        self.out
+            .names
+            .elements
+            .insert(name.clone(), stands_for.to_owned());
+        name
+    }
+}
+
+/// A part's binding as the circuit takes it.
+enum Model<'a> {
+    Builtin(Builtin),
+    /// A file of `lib` and the definition it reaches.
+    File(&'a Library, &'a str, Def<'a>),
+}
+
+/// Builds testbench `id`'s circuit from `n`, its design's netlist.
+/// The testbench is judged already (`benchcmd::judged`).
+pub fn build(p: &Project, n: &Netlist, id: &Id, b: &Bench) -> Result<Built> {
+    let mut me = Builder {
+        p,
+        design: &b.design,
+        sim: id.as_str(),
+        nodes: Taken(["0".to_owned(), "gnd".to_owned()].into()),
+        node_of: BTreeMap::new(),
+        ground: None,
+        elements: Taken::default(),
+        used: BTreeMap::new(),
+        out: Built::default(),
+        models: Vec::new(),
+        parts: Vec::new(),
+        pin_probes: BTreeMap::new(),
+        probed: BTreeMap::new(),
+    };
+    let ground = crate::board::occ::local(&b.design, &b.ground);
+    me.ground = n
+        .nets
+        .iter()
+        .position(|x| crate::board::occ::local(&b.design, &x.id) == ground);
+    me.net(n, &b.ground)?;
+    for pr in &b.probes {
+        if let Some(pin) = &pr.pin {
+            me.pin_probes
+                .insert(crate::board::occ::local(&b.design, pin), pr.id.clone());
+        }
+    }
+    for m in &b.models {
+        if let Some((alias, name)) = super::bench::model_path(&m.file)
+            && let Some(Ok(lib)) = p.libraries.get(alias)
+        {
+            me.include(lib, name)?;
+        }
+    }
+    let scope = b.scope.as_ref().map(|s| format!("{s}/"));
+    let mut occs: Vec<&Occurrence> = n
+        .occurrences
+        .iter()
+        .filter(|o| {
+            scope.as_ref().is_none_or(|s| {
+                crate::board::occ::local(&b.design, &o.reference).starts_with(s.as_str())
+            })
+        })
+        .collect();
+    occs.sort_by(|a, z| a.reference.cmp(&z.reference));
+    for o in occs {
+        part(&mut me, n, o)?;
+    }
+    for pr in &b.probes {
+        if let Some(pin) = &pr.pin
+            && !me.probed.contains_key(&pr.id)
+        {
+            return Err(Error::new(
+                Code::PinNotFound,
+                format!(
+                    "testbench {id}: probe {} reads pin {pin}, whose part isn't in the circuit",
+                    pr.id
+                ),
+            )
+            .with("pin", pin)
+            .with("sim", id));
+        }
+    }
+    let bench = bench_elements(&mut me, n, b)?;
+    let mut head = format!(
+        "* ryueda testbench {id} ({}), design {}\n",
+        line(&b.name),
+        b.design
+    );
+    for (node, net) in &me.used {
+        head.push_str(&format!("* node {node} = {net}\n"));
+    }
+    me.out.names.nodes = me.used.clone();
+    let mut body = String::new();
+    for m in &me.models {
+        body.push_str(m);
+        body.push('\n');
+    }
+    for l in &me.parts {
+        body.push_str(l);
+        body.push('\n');
+    }
+    for l in &bench {
+        body.push_str(l);
+        body.push('\n');
+    }
+    body.push_str(".end\n");
+    me.out.head = head;
+    me.out.body = body;
+    for pr in &b.probes {
+        let v = if let Some(net) = &pr.net {
+            let node = me.net(n, net)?;
+            if node == "0" {
+                Vector::Ground
+            } else {
+                Vector::Named(format!("v({node})"))
+            }
+        } else if pr.pin.is_some() {
+            Vector::Named(me.probed[&pr.id].clone())
+        } else {
+            let s = pr.source.as_ref().expect("a judged probe reads one thing");
+            Vector::Named(me.probed[s].clone())
+        };
+        me.out.probes.push((pr.id.clone(), v));
+    }
+    Ok(me.out)
+}
+
+/// The part `o` as elements of the circuit, or why it is left out.
+fn part(me: &mut Builder, n: &Netlist, o: &Occurrence) -> Result<()> {
+    let p = me.p;
+    let local = crate::board::occ::local(me.design, &o.reference);
+    let listed = || json!({"component": o.reference, "refdes": o.refdes, "libcomp": o.of});
+    let placed = placed_parameters(p, o);
+    let excluded_here = placed
+        .and_then(|ps| ps.get("sim"))
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("exclude"));
+    if excluded_here {
+        let mut v = listed();
+        v["by"] = json!("parameter");
+        me.out.excluded.push(v);
+        return Ok(());
+    }
+    let lc = crate::erc::placed_libcomp(p, &o.of).and_then(|l| l.item.as_ref().ok());
+    let lib = crate::erc::of_ref(&o.of).and_then(|r| p.home(&r).ok());
+    let (Some(lc), Some(lib)) = (lc, lib) else {
+        return missing(me, o, listed(), "its library component doesn't read");
+    };
+    let (model, pins, params) = match &lc.sim {
+        Some(s) if s.exclude => {
+            let mut v = listed();
+            v["by"] = json!("binding");
+            me.out.excluded.push(v);
+            return Ok(());
+        }
+        Some(s) => {
+            let mut params = s.params.clone();
+            if let Some(ps) = placed {
+                for (k, v) in params.iter_mut() {
+                    if let Some(x) = ps.get(k) {
+                        v.clone_from(x);
+                    }
+                }
+            }
+            let model = match (s.builtin, &s.model) {
+                (Some(b), _) => Model::Builtin(b),
+                (None, Some(m)) => {
+                    let found = resolve::find(lib, &m.file, &m.name)
+                        .map_err(|f| binding_fault(me, lib, o, f.error))?;
+                    me.include(lib, &m.file)?;
+                    Model::File(lib, found.file, found.def)
+                }
+                (None, None) => {
+                    return Err(binding_fault(
+                        me,
+                        lib,
+                        o,
+                        Error::new(
+                            Code::InvalidDocument,
+                            "a simulation binding is exactly one of builtin, model or exclude",
+                        )
+                        .with("pointer", "/sim"),
+                    ));
+                }
+            };
+            (model, s.pins.clone(), params)
+        }
+        None => match infer(lc, o) {
+            Some((b, value)) => {
+                let mut v = listed();
+                v["builtin"] = json!(b.as_str());
+                v["value"] = json!(value);
+                me.out.inferred.push(v);
+                let mut pins: Vec<String> = o.pins.iter().map(|x| x.number.clone()).collect();
+                pins.sort_by(|a, z| crate::libcmd::natural(a, z));
+                (Model::Builtin(b), pins, BTreeMap::new())
+            }
+            None => return missing(me, o, listed(), "it has no simulation binding"),
+        },
+    };
+    let mut nodes = Vec::new();
+    for (k, pin) in pins.iter().enumerate() {
+        let Some(at) = o.pins.iter().find(|x| &x.number == pin) else {
+            return Err(binding_fault(
+                me,
+                lib,
+                o,
+                Error::new(Code::SimPinMap, format!("the part has no pin {pin}"))
+                    .with("pin", pin)
+                    .with("pins", &pins)
+                    .with("pointer", format!("/sim/pins/{k}")),
+            ));
+        };
+        let node = match at.net {
+            Some(i) => me.node(n, i),
+            None => me.nodes.take(format!("nc_{}_{}", word(&local), word(pin))),
+        };
+        let key = format!("{local}/{pin}");
+        let node = match me.pin_probes.get(&key).cloned() {
+            Some(probe) => {
+                let inner = me.nodes.take(format!("{node}_{}", word(probe.as_str())));
+                if let Some(net) = me.used.get(&node).cloned() {
+                    me.used.insert(inner.clone(), net);
+                }
+                let name = me.element('v', &format!("probe_{probe}"), &o.reference);
+                me.parts.push(format!("{name} {node} {inner} 0"));
+                me.probed.insert(probe, format!("i({name})"));
+                inner
+            }
+            None => node,
+        };
+        nodes.push(node);
+    }
+    let pairs = |params: &BTreeMap<String, String>, skip: Option<&str>| -> String {
+        params
+            .iter()
+            .filter(|(k, _)| Some(k.as_str()) != skip)
+            .map(|(k, v)| format!(" {k}={v}"))
+            .collect()
+    };
+    match model {
+        Model::Builtin(b) => {
+            let letter = b.as_str().chars().next().expect("a letter");
+            let name = me.element(letter, &local, &o.reference);
+            let nodes = nodes.join(" ");
+            match super::check::value_key(b) {
+                Some((key, dim, unit)) => {
+                    let text = params
+                        .get(key)
+                        .map(String::as_str)
+                        .or(o.value.as_deref())
+                        .unwrap_or("");
+                    let Some(v) = super::value::read(text, dim) else {
+                        return Err(Error::new(
+                            Code::SimValueInvalid,
+                            format!(
+                                "testbench {}: {} ({}) has value {text:?}, which isn't a value in {unit}",
+                                me.sim,
+                                o.refdes.as_deref().unwrap_or(&o.reference),
+                                o.reference
+                            ),
+                        )
+                        .with("value", text)
+                        .with("builtin", b.as_str())
+                        .with("unit", unit)
+                        .with("element", &name)
+                        .with("component", &o.reference)
+                        .with("sim", me.sim));
+                    };
+                    let dc = if matches!(b, Builtin::V | Builtin::I) {
+                        "dc "
+                    } else {
+                        ""
+                    };
+                    me.parts.push(format!(
+                        "{name} {nodes} {dc}{v}{}",
+                        pairs(&params, Some(key))
+                    ));
+                }
+                None => {
+                    let card = me.elements.take(format!("{name}_m"));
+                    me.models
+                        .push(format!(".model {card} d{}", pairs(&params, None)));
+                    me.parts.push(format!("{name} {nodes} {card}"));
+                }
+            }
+        }
+        Model::File(lib, file, def) => {
+            let (letter, model_name, counts): (char, &str, Vec<usize>) = match def {
+                Def::Subckt(s) => ('x', &s.name, vec![s.ports.len()]),
+                Def::Model(card) => {
+                    let letter = match card.kind.as_str() {
+                        "d" => 'd',
+                        "npn" | "pnp" => 'q',
+                        "nmos" | "pmos" => 'm',
+                        _ => {
+                            return Err(binding_fault(
+                                me,
+                                lib,
+                                o,
+                                Error::new(
+                                    Code::SimModelUnsupported,
+                                    format!(
+                                        "{} is a .model of type {}, which ryueda doesn't simulate",
+                                        card.name, card.kind
+                                    ),
+                                )
+                                .with("file", file)
+                                .with("name", &card.name)
+                                .with("kind", &card.kind),
+                            ));
+                        }
+                    };
+                    let counts = super::check::card_nodes(&card.kind)
+                        .map(|x| x.counts)
+                        .unwrap_or_default();
+                    (letter, &card.name, counts)
+                }
+            };
+            if !counts.contains(&pins.len()) {
+                return Err(binding_fault(
+                    me,
+                    lib,
+                    o,
+                    Error::new(
+                        Code::SimPinMap,
+                        format!("{} pins for a model of {counts:?} nodes", pins.len()),
+                    )
+                    .with("pins", &pins)
+                    .with("expected", &counts)
+                    .with("pointer", "/sim/pins"),
+                ));
+            }
+            let name = me.element(letter, &local, &o.reference);
+            me.parts.push(format!(
+                "{name} {} {}{}",
+                nodes.join(" "),
+                model_name.to_ascii_lowercase(),
+                pairs(&params, None)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The built-in and value KiCad would infer for a part with no binding:
+/// a resistor, capacitor or inductor by category (or prefix), with two
+/// pins and a value that reads in its unit.
+fn infer(lc: &LibComp, o: &Occurrence) -> Option<(Builtin, String)> {
+    let b = match lc.category().0 {
+        Category::Resistor => Builtin::R,
+        Category::Capacitor => Builtin::C,
+        Category::Inductor => Builtin::L,
+        _ => return None,
+    };
+    let (_, dim, _) = super::check::value_key(b)?;
+    let value = o.value.as_deref()?;
+    (o.pins.len() == 2 && super::value::read(value, dim).is_some()).then(|| (b, value.to_owned()))
+}
+
+/// Leaves `o` out for want of a model: listed, and `sim_model_missing`.
+fn missing(me: &mut Builder, o: &Occurrence, listed: Value, why: &str) -> Result<()> {
+    me.out.missing.push(listed);
+    me.out.warnings.push(
+        Fault::warning(
+            Code::SimModelMissing,
+            format!(
+                "testbench {}: {} ({}) is left out of the circuit: {why}",
+                me.sim,
+                o.refdes.as_deref().unwrap_or(&o.reference),
+                o.of
+            ),
+        )
+        .with("sim", me.sim)
+        .with("component", &o.reference)
+        .with("refdes", o.refdes.as_deref().unwrap_or(""))
+        .with("libcomp", &o.of),
+    );
+    Ok(())
+}
+
+/// A binding's fault as the run's refusal: its message naming the part,
+/// and the library component's file as its `path`.
+fn binding_fault(me: &Builder, lib: &Library, o: &Occurrence, e: Error) -> Error {
+    let id = crate::erc::of_ref(&o.of).map(|r| r.id.to_string());
+    let path = join(
+        &lib.base,
+        &format!("library/components/{}.json", id.unwrap_or_default()),
+    );
+    let mut out = Error::new(
+        e.code,
+        format!(
+            "testbench {}: {} ({}): {}",
+            me.sim,
+            o.refdes.as_deref().unwrap_or(&o.reference),
+            o.of,
+            e.message
+        ),
+    );
+    out.details = e.details;
+    out.with("path", path)
+}
+
+/// The testbench's own sources, loads and analyses' cards.
+fn bench_elements(me: &mut Builder, n: &Netlist, b: &Bench) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    let mut source_names = BTreeMap::new();
+    for (i, s) in b.sources.iter().enumerate() {
+        let at = |k: &str| format!("/sources/{i}/{k}");
+        let dim = s.kind.dim();
+        let plus = me.net(n, &s.at[0])?;
+        let minus = me.net(n, &s.at[1])?;
+        let stands = format!("sim/{}/source/{}", me.sim, s.id);
+        let letter = match s.kind {
+            SourceKind::V => 'v',
+            SourceKind::I => 'i',
+        };
+        let name = me.element(letter, s.id.as_str(), &stands);
+        let probed = b.probes.iter().any(|p| p.source.as_ref() == Some(&s.id));
+        // A current source's current is read through a 0 V source in
+        // series, at its minus side.
+        let (to, ammeter) = if probed && s.kind == SourceKind::I {
+            let mid = me.nodes.take(format!("{}_{}", word(s.id.as_str()), "i"));
+            let am = me.element('v', &format!("{}_i", s.id), &stands);
+            (mid.clone(), Some(format!("{am} {mid} {minus} 0")))
+        } else {
+            (minus.clone(), None)
+        };
+        let mut text = format!("{name} {plus} {to}");
+        let dc = match &s.dc {
+            Some(v) => number(v, dim, &at("dc"))?,
+            None => "0".to_owned(),
+        };
+        text.push_str(&format!(" dc {dc}"));
+        if let Some(ac) = &s.ac {
+            text.push_str(&format!(" ac {}", number(ac, dim, &at("ac"))?));
+            if let Some(ph) = s.ac_phase {
+                text.push_str(&format!(" {ph}"));
+            }
+        }
+        if let Some(w) = &s.wave {
+            text.push(' ');
+            text.push_str(&wave(w, dim, &at("wave"))?);
+        }
+        out.push(text);
+        let vector = match &ammeter {
+            Some(a) => format!("i({})", a.split(' ').next().expect("a name")),
+            None => format!("i({name})"),
+        };
+        if let Some(a) = ammeter {
+            out.push(a);
+        }
+        if probed {
+            me.probed.insert(s.id.clone(), vector);
+        }
+        source_names.insert(s.id.clone(), name);
+    }
+    for (i, l) in b.loads.iter().enumerate() {
+        let a = me.net(n, &l.at[0])?;
+        let z = me.net(n, &l.at[1])?;
+        let letter = match l.kind {
+            LoadKind::R => 'r',
+            LoadKind::C => 'c',
+            LoadKind::L => 'l',
+        };
+        let name = me.element(
+            letter,
+            l.id.as_str(),
+            &format!("sim/{}/load/{}", me.sim, l.id),
+        );
+        let v = number(&l.value, l.kind.dim(), &format!("/loads/{i}/value"))?;
+        out.push(format!("{name} {a} {z} {v}"));
+    }
+    for (i, a) in b.analyses.iter().enumerate() {
+        let at = |k: &str| format!("/analyses/{i}/{k}");
+        let text = |k: &str, v: &Option<String>| -> Result<String> {
+            v.clone().ok_or_else(|| {
+                Error::new(
+                    Code::InvalidDocument,
+                    format!("analysis {} needs {k}", a.id),
+                )
+                .with("pointer", at(k))
+                .with("reason", "missing_param")
+            })
+        };
+        let card = match a.kind {
+            AnalysisKind::Op => ".op".to_owned(),
+            AnalysisKind::Dc => {
+                let dim = b.sweep_dim(a).unwrap_or(Dim::VOLTAGE);
+                let src = a
+                    .source
+                    .as_ref()
+                    .and_then(|s| source_names.get(s))
+                    .ok_or_else(|| {
+                        Error::new(
+                            Code::InvalidDocument,
+                            format!("analysis {} sweeps no source", a.id),
+                        )
+                        .with("pointer", at("source"))
+                        .with("reason", "missing_param")
+                    })?;
+                format!(
+                    ".dc {src} {} {} {}",
+                    number(&text("from", &a.from)?, dim, &at("from"))?,
+                    number(&text("to", &a.to)?, dim, &at("to"))?,
+                    number(&text("step", &a.step)?, dim, &at("step"))?
+                )
+            }
+            AnalysisKind::Ac => format!(
+                ".ac dec {} {} {}",
+                a.points_per_decade.unwrap_or(10),
+                number(&text("from", &a.from)?, Dim::FREQUENCY, &at("from"))?,
+                number(&text("to", &a.to)?, Dim::FREQUENCY, &at("to"))?
+            ),
+            AnalysisKind::Tran => {
+                let stop = number(&text("stop", &a.stop)?, Dim::TIME, &at("stop"))?;
+                let start = match &a.start {
+                    Some(s) => number(s, Dim::TIME, &at("start"))?,
+                    None => "0".to_owned(),
+                };
+                let step = match &a.step {
+                    Some(s) => number(s, Dim::TIME, &at("step"))?,
+                    None => {
+                        let f = |s: &str| s.parse::<f64>().unwrap_or(0.0);
+                        format!("{:e}", (f(&stop) - f(&start)) / 50.0)
+                    }
+                };
+                let mut card = format!(".tran {step} {stop}");
+                match &a.max_step {
+                    Some(m) => card.push_str(&format!(
+                        " {start} {}",
+                        number(m, Dim::TIME, &at("max_step"))?
+                    )),
+                    None if a.start.is_some() => card.push_str(&format!(" {start}")),
+                    None => {}
+                }
+                card
+            }
+        };
+        out.push(card);
+        me.out.analyses.push(a.id.clone());
+    }
+    Ok(out)
+}
+
+/// A transient waveform as SPICE writes it: `pulse(0 3.3 0 1e-8 ...)`.
+fn wave(w: &Wave, amp: Dim, pointer: &str) -> Result<String> {
+    let (name, values, dims): (&str, Vec<&String>, Vec<Dim>) = match w {
+        Wave::Pulse(v) => (
+            "pulse",
+            v.iter().collect(),
+            [amp, amp].into_iter().chain([Dim::TIME; 5]).collect(),
+        ),
+        Wave::Sin(v) => (
+            "sin",
+            v.iter().collect(),
+            vec![
+                amp,
+                amp,
+                Dim::FREQUENCY,
+                Dim::TIME,
+                Dim::FREQUENCY,
+                Dim::NUMBER,
+            ],
+        ),
+        Wave::Exp(v) => (
+            "exp",
+            v.iter().collect(),
+            [amp, amp].into_iter().chain([Dim::TIME; 4]).collect(),
+        ),
+        Wave::Pwl(pairs) => (
+            "pwl",
+            pairs.iter().flat_map(|[t, v]| [t, v]).collect(),
+            pairs.iter().flat_map(|_| [Dim::TIME, amp]).collect(),
+        ),
+    };
+    let words = values
+        .iter()
+        .zip(&dims)
+        .enumerate()
+        .map(|(k, (v, d))| number(v, *d, &format!("{pointer}/{name}/{k}")))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(format!("{name}({})", words.join(" ")))
+}
+
+#[cfg(test)]
+impl Built {
+    /// A circuit of `text`, its analyses named `analyses` in order and
+    /// its probes reading `(probe, vector)`.
+    pub(crate) fn for_tests(text: &str, analyses: &[&str], probes: &[(&str, &str)]) -> Built {
+        let id = |s: &str| Id::parse(s, "test").expect("an ID");
+        Built {
+            head: text.to_owned(),
+            analyses: analyses.iter().map(|a| id(a)).collect(),
+            probes: probes
+                .iter()
+                .map(|(p, v)| (id(p), Vector::Named((*v).to_owned())))
+                .collect(),
+            ..Built::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_are_lower_case_spice_names() {
+        assert_eq!(word("s1/port:SDA"), "s1_port_sda");
+        assert_eq!(word("rail:gnd"), "rail_gnd");
+        assert_eq!(word(""), "n");
+        assert_eq!(word("µ1"), "_1");
+    }
+
+    #[test]
+    fn includes_are_named_in_the_text_and_absolute_in_a_netlist() {
+        let mut b = Built::for_tests("* t\n", &[], &[]);
+        b.top.push("lib/passives/spice/a.lib".into());
+        b.includes.insert(
+            "lib/passives/spice/a.lib".into(),
+            Included {
+                path: "../passives/library/spice/a.lib".into(),
+                blake3: String::new(),
+                bytes: Arc::from(&b""[..]),
+            },
+        );
+        b.body = ".op\n.end\n".into();
+        assert_eq!(
+            b.text(),
+            "* t\n.include lib/passives/spice/a.lib\n.op\n.end\n"
+        );
+        let root = std::path::Path::new("board");
+        let abs = ["..", "passives", "library", "spice", "a.lib"]
+            .iter()
+            .fold(root.to_path_buf(), |at, p| at.join(p));
+        assert_eq!(
+            b.text_absolute(root),
+            format!("* t\n.include \"{}\"\n.op\n.end\n", abs.display())
+        );
+    }
+
+    #[test]
+    fn names_asked_for_twice_take_a_number() {
+        let mut t = Taken(["0".to_owned(), "gnd".to_owned()].into());
+        assert_eq!(t.take("sda".into()), "sda");
+        assert_eq!(t.take("sda".into()), "sda_2");
+        assert_eq!(t.take("sda".into()), "sda_3");
+        assert_eq!(t.take("gnd".into()), "gnd_2");
+    }
+
+    #[test]
+    fn waves_and_values_are_written_in_si_units() {
+        let w = Wave::Pulse(
+            ["0", "3.3 V", "0", "10 ns", "10n", "5 us", "10 us"]
+                .map(str::to_owned)
+                .to_vec(),
+        );
+        assert_eq!(
+            wave(&w, Dim::VOLTAGE, "/sources/0/wave").unwrap(),
+            "pulse(0 3.3 0 1e-8 1e-8 0.000005 0.00001)"
+        );
+        let pwl = Wave::Pwl(vec![
+            ["0".into(), "0".into()],
+            ["1 us".into(), "1 mA".into()],
+        ]);
+        assert_eq!(
+            wave(&pwl, Dim::CURRENT, "/w").unwrap(),
+            "pwl(0 0 0.000001 0.001)"
+        );
+        let e = number("lots", Dim::CAPACITANCE, "/loads/0/value").unwrap_err();
+        assert_eq!(
+            (e.code, &e.details["pointer"]),
+            (Code::InvalidDocument, &json!("/loads/0/value"))
+        );
+        assert_eq!(number("4k7", Dim::RESISTANCE, "/x").unwrap(), "4700");
+    }
+}

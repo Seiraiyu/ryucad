@@ -72,7 +72,7 @@ pub fn nodes(sim: &Sim, lib: &Library) -> Result<Option<Nodes>, Fault> {
 }
 
 /// The parameter a built-in's value may be given by, and its unit.
-fn value_key(b: Builtin) -> Option<(&'static str, Dim, &'static str)> {
+pub(crate) fn value_key(b: Builtin) -> Option<(&'static str, Dim, &'static str)> {
     match b {
         Builtin::R => Some(("r", Dim::RESISTANCE, "Ohm")),
         Builtin::C => Some(("c", Dim::CAPACITANCE, "F")),
