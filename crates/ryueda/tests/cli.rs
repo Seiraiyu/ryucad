@@ -34,6 +34,8 @@ mod rp2040;
 mod rp2040_board;
 #[path = "support/rp2040_parts.rs"]
 mod rp2040_parts;
+#[path = "support/sallen_key.rs"]
+mod sallen_key;
 
 use assert_cmd::Command;
 use serde_json::{Value, json};
@@ -1799,6 +1801,46 @@ fn the_breakouts_i2c_bus_rises_in_time_with_its_pull_ups_and_not_with_weak_ones(
         p.ok(&args);
     }
     assert_eq!(p.ok(&["sim", "run", "i2c"])["passed"], true);
+}
+
+/// The Sallen-Key low-pass (ryueda 12.C, `support/sallen_key.rs`), in
+/// process and through the daemon: its AC response through the
+/// GBW-limited macromodel is the ideal closed form's (f0 1.073 kHz, Q
+/// 0.742) within the tolerance the macromodel's 10 MHz allows, at 100 Hz,
+/// 1 kHz and 10 kHz and in its −3 dB bandwidth, and every limit passes.
+#[test]
+fn a_sallen_keys_response_is_its_closed_form() {
+    let p = Pair::projects();
+    for (path, text) in sallen_key::files() {
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in sallen_key::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ran = p.ok(&["sim", "run", "ac"]);
+    assert_eq!(ran["passed"], true, "{ran}");
+    assert_eq!(ran["analyses"][0]["points"], 401, "{ran}");
+    for (id, f) in [("g100", 100.0), ("g1k", 1e3), ("g10k", 1e4)] {
+        let (db, verdict) = measured(&ran, id);
+        let (want, tol) = (sallen_key::gain_db(f), sallen_key::gain_tolerance(f));
+        println!("{id}: {db} dB, ideally {want} ± {tol}");
+        assert!(
+            (db - want).abs() <= tol,
+            "{id}: {db} dB against {want} ± {tol}"
+        );
+        assert_eq!(verdict, "pass");
+    }
+    let (hz, verdict) = measured(&ran, "bw");
+    let want = sallen_key::bandwidth(10.0);
+    let tol = sallen_key::bandwidth_tolerance();
+    println!("bandwidth: {hz} Hz, ideally {want} ± {}", tol * want);
+    assert!(
+        (hz - want).abs() <= tol * want,
+        "bandwidth {hz} Hz against {want} ± {}",
+        tol * want
+    );
+    assert_eq!(verdict, "pass");
 }
 
 /// Testbenches' measures, findings and files (ryueda 12.C), in process
