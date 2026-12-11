@@ -141,6 +141,15 @@ pub(crate) fn from_given(
     if let Some(s) = &f.shape {
         o.insert("shape".into(), json!(s));
     }
+    match f.open_side.as_deref() {
+        Some("") => {
+            o.remove("open_side");
+        }
+        Some(s) => {
+            o.insert("open_side".into(), json!(s));
+        }
+        None => {}
+    }
     for (k, x) in [
         ("length", &f.length),
         ("width", &f.width),
