@@ -1736,6 +1736,25 @@ enum SimCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// Run a testbench: its design's parts with their models (R, C and L
+    /// without one inferred from their values), its sources, loads and
+    /// analyses. Answers each analysis's points and probes, the parts
+    /// inferred, excluded and left out, and the warnings.
+    Run {
+        sim: String,
+        #[command(flatten)]
+        long: LongArgs,
+    },
+    /// The SPICE text a run of the testbench runs, its model files
+    /// included by absolute paths, for another simulator (ngspice -b).
+    Netlist {
+        sim: String,
+        /// Write the text to FILE rather than into the answer.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[command(flatten)]
+        rev: Rev,
+    },
 }
 
 #[derive(Subcommand)]
@@ -4481,6 +4500,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.0.clone(),
             expected_revision: expect.expect.clone(),
         },
+        Command::Sim(SimCmd::Run { sim, long: _ }) => Request::SimRun { sim: sim.clone() },
+        Command::Sim(SimCmd::Netlist { sim, out: _, rev }) => Request::SimNetlist {
+            sim: sim.clone(),
+            rev: rev.rev.clone(),
+        },
         Command::Sim(SimCmd::Delete { sim, expect }) => Request::SimDelete {
             dry_run: false,
             brief: false,
@@ -6514,6 +6538,7 @@ fn long_ask(cmd: &Command) -> Option<ryu_session::job::Ask> {
             cmd: None,
             args: PackageArgs { long, .. },
         }) => long,
+        Command::Sim(SimCmd::Run { long, .. }) => long,
         _ => return None,
     };
     Some(ryu_session::job::Ask {

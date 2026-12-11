@@ -488,6 +488,17 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// A testbench run in the working files: each analysis's points and
+    /// probes, the parts inferred, excluded and left out, the warnings.
+    #[serde(rename = "sim.run")]
+    SimRun { sim: String },
+    /// The SPICE text a testbench's run runs, its includes absolute.
+    #[serde(rename = "sim.netlist")]
+    SimNetlist {
+        sim: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
     #[serde(rename = "libcomp.sim.show")]
     LibcompSimShow {
         libcomp: String,
@@ -2621,6 +2632,7 @@ impl Request {
             | Request::SimModelCheck { rev, .. }
             | Request::SimList { rev }
             | Request::SimShow { rev, .. }
+            | Request::SimNetlist { rev, .. }
             | Request::LibCheck { rev, .. }
             | Request::Scene { rev, .. } => rev.as_deref(),
             _ => None,
@@ -2909,7 +2921,8 @@ mod tests {
                 "import.update",
                 "import.check",
                 "release.package",
-                "release.package.verify"
+                "release.package.verify",
+                "sim.run"
             ]
         );
         let r = Request::from_rpc(

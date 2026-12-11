@@ -893,6 +893,9 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
         }
         Request::SimList { .. } => Ok(Answer::json(crate::sim::benchcmd::list(p))),
         Request::SimShow { sim, .. } => crate::sim::benchcmd::show(p, &sim).map(Answer::json),
+        Request::SimNetlist { sim, .. } => {
+            crate::sim::run::netlist(p, session.root(), &sim).map(Answer::json)
+        }
         Request::LibCheck {
             library,
             symbol,
@@ -1432,6 +1435,10 @@ fn dispatch(
         }
         Request::SimList { .. } => Ok(crate::sim::benchcmd::list(session.project())),
         Request::SimShow { sim, .. } => crate::sim::benchcmd::show(session.project(), &sim),
+        Request::SimRun { sim } => crate::sim::run::run(session, &sim, job),
+        Request::SimNetlist { sim, .. } => {
+            crate::sim::run::netlist(session.project(), session.root(), &sim)
+        }
         Request::SimCreate {
             dry_run: _,
             brief: _,

@@ -894,6 +894,8 @@ fn every_protocol_method_has_a_command() {
         ("sim.create", &["sim", "create"]),
         ("sim.edit", &["sim", "edit"]),
         ("sim.delete", &["sim", "delete"]),
+        ("sim.run", &["sim", "run"]),
+        ("sim.netlist", &["sim", "netlist"]),
         ("parts.search", &["parts", "search"]),
         ("parts.sync", &["parts", "sync"]),
         ("parts.refresh", &["parts", "refresh"]),
