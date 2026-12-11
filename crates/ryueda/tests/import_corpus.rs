@@ -1202,7 +1202,127 @@ fn summaries_differ(kicad: &Summary, ipc: &Summary) -> Vec<String> {
 }
 
 /// KiCad boards whose two reads differ, each difference's start and why.
-const KNOWN_KICAD_IPC: &[(&str, &str, &str)] = &[];
+const KNOWN_KICAD_IPC: &[(&str, &str, &str)] = &[(
+    "vna-se-probe",
+    "U?: only through IPC-2581",
+    "a footprint the board leaves unannotated (U?): kicad-cli writes it as U?, the direct \
+     import annotates it",
+)];
+
+/// What KiCad's IPC-2581 export does to a board, undone before the two
+/// reads are compared, each as KiCad does it:
+/// - it makes every name in the file unique across kinds, appending
+///   `_<n>` to a designator or pin name another name already took
+///   (osm-l-bmc-som's C10 becomes C10_1 beside U2's BGA pin C10, and U2's
+///   C18 becomes C18_1): a name that ends so, which the direct read
+///   doesn't have and whose stem it has and the export doesn't, is taken
+///   back to its stem;
+/// - KiCad 9 writes a bottom part's rotation half a turn from where its
+///   own pads are drawn (its 9.0.9 export of a bottom R0603 draws them at
+///   Mx·R(rot + 180°); KiCad 10's PDNLab boards draw them at Mx·R(rot), as
+///   Allegro's do), so a KiCad 9 file's bottom parts are turned back.
+fn undo_kicad_export(ipc: &mut Summary, direct: &Summary, kicad9: bool) {
+    let stem = |n: &str| -> Option<String> {
+        let (b, k) = n.rsplit_once('_')?;
+        (!b.is_empty() && !k.is_empty() && k.bytes().all(|c| c.is_ascii_digit()))
+            .then(|| b.to_owned())
+    };
+    let direct_pins: BTreeSet<&String> = direct.nets.iter().flatten().collect();
+    let ipc_refs: BTreeSet<String> = ipc.places.keys().cloned().collect();
+    let refdes = |r: &str| -> String {
+        match stem(r) {
+            Some(b)
+                if !direct.places.contains_key(r)
+                    && direct.places.contains_key(&b)
+                    && !ipc_refs.contains(&b) =>
+            {
+                b
+            }
+            _ => r.to_owned(),
+        }
+    };
+    let pin = |p: &str| -> String {
+        let Some((r, n)) = p.split_once('.') else {
+            return p.to_owned();
+        };
+        let r = refdes(r);
+        let whole = format!("{r}.{n}");
+        match stem(n) {
+            Some(b)
+                if !direct_pins.contains(&whole) && direct_pins.contains(&format!("{r}.{b}")) =>
+            {
+                format!("{r}.{b}")
+            }
+            _ => whole,
+        }
+    };
+    ipc.places = std::mem::take(&mut ipc.places)
+        .into_iter()
+        .map(|(r, (at, top, rot))| {
+            let rot = if kicad9 && !top {
+                (rot + 180_000).rem_euclid(360_000)
+            } else {
+                rot
+            };
+            (refdes(&r), (at, top, rot))
+        })
+        .collect();
+    ipc.nets = std::mem::take(&mut ipc.nets)
+        .into_iter()
+        .map(|n| n.iter().map(|p| pin(p)).collect())
+        .collect();
+    ipc.pours = std::mem::take(&mut ipc.pours)
+        .into_iter()
+        .map(|(l, n)| (l, n.iter().map(|p| pin(p)).collect()))
+        .collect();
+}
+
+#[test]
+fn kicads_unique_names_and_kicad9_bottom_turns_are_undone() {
+    let set = |v: &[&str]| {
+        v.iter()
+            .map(|x| x.to_string())
+            .collect::<BTreeSet<String>>()
+    };
+    let direct = Summary {
+        places: [
+            ("C10".to_owned(), ([0, 0], true, 0)),
+            ("R1".to_owned(), ([5, 5], false, 90_000)),
+            ("C10_2".to_owned(), ([9, 9], true, 0)),
+        ]
+        .into_iter()
+        .collect(),
+        nets: vec![set(&["C10.1", "U2.C10"]), set(&["R1.2", "C10_2.1"])],
+        ..Summary::default()
+    };
+    let mut ipc = Summary {
+        places: [
+            ("C10_1".to_owned(), ([0, 0], true, 0)),
+            ("R1".to_owned(), ([5, 5], false, 270_000)),
+            ("C10_2".to_owned(), ([9, 9], true, 0)),
+        ]
+        .into_iter()
+        .collect(),
+        nets: vec![set(&["C10_1.1", "U2.C10_1"]), set(&["R1.2", "C10_2.1"])],
+        ..Summary::default()
+    };
+    undo_kicad_export(&mut ipc, &direct, true);
+    assert_eq!(
+        ipc.places, direct.places,
+        "names back, KiCad 9's bottom turn undone"
+    );
+    assert_eq!(ipc.nets, direct.nets);
+    assert!(summaries_differ(&direct, &ipc).is_empty());
+    // KiCad 10's bottom turns are taken as written.
+    let mut ten = Summary {
+        places: [("R1".to_owned(), ([5, 5], false, 270_000))]
+            .into_iter()
+            .collect(),
+        ..Summary::default()
+    };
+    undo_kicad_export(&mut ten, &direct, false);
+    assert_eq!(ten.places["R1"].2, 270_000);
+}
 
 /// Each KiCad board read two ways (ryueda 11.E): directly, and through
 /// the IPC-2581 KiCad wrote of it (PDNLab's committed pairs; in the
@@ -1278,7 +1398,17 @@ fn kicad_boards_through_ipc2581_match_their_direct_import() {
                 continue;
             }
         };
-        let d = summaries_differ(&summary(&k), &summary(&i));
+        let kicad9 = std::fs::read_to_string(xml)
+            .ok()
+            .and_then(|t| ryu_ipc2581::parse::parse(&t).ok())
+            .and_then(|d| d.software)
+            .is_some_and(|(vendor, name, rev)| {
+                (vendor.contains("KiCad") || name.contains("KiCad")) && rev.starts_with("9.")
+            });
+        let direct = summary(&k);
+        let mut through = summary(&i);
+        undo_kicad_export(&mut through, &direct, kicad9);
+        let d = summaries_differ(&direct, &through);
         compared += 1;
         println!("{set}: {} differences", d.len());
         for x in &d {
