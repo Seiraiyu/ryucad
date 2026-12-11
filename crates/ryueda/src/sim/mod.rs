@@ -2,6 +2,7 @@
 //! (12.A), the engine's refusals as ryueda's (12.C); testbenches, SI
 //! and PI come with later plans.
 
+pub mod bench;
 pub mod check;
 pub mod refusal;
 pub mod resolve;
