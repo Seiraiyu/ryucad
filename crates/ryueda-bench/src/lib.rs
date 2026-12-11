@@ -14,5 +14,7 @@
 //! test (behind the feature of that name) runs ngspice, in the
 //! devcontainer.
 
+pub mod circuits;
 pub mod compare;
+pub mod ngspice;
 pub mod raw;
