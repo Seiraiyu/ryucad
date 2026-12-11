@@ -2551,8 +2551,9 @@ fn dispatch(
         }
         Request::ErcConfigure {
             severity,
+            check_sims,
             expected_revision,
-        } => crate::erc::configure(session, &severity, expected_revision.as_deref()),
+        } => crate::erc::configure(session, &severity, check_sims, expected_revision.as_deref()),
         Request::Diff {
             from,
             to,

@@ -2068,10 +2068,13 @@ pub enum Request {
         expected_revision: Option<String>,
     },
     /// Each ERC code's severity: `error`, `warning`, `off`, or `null` for
-    /// its default.
+    /// its default; and whether `check` runs every testbench (12.C).
     #[serde(rename = "erc.configure")]
     ErcConfigure {
+        #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
         severity: serde_json::Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check_sims: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },

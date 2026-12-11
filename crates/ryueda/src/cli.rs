@@ -3498,9 +3498,14 @@ enum ErcCmd {
         expect: Expect,
     },
     /// Set codes' severities: CODE=error|warning|off|default; repeat.
+    /// With --check-sims true, check runs every testbench (erc.json's
+    /// check.sims, which only a ryueda with testbenches reads).
+    #[command(group = clap::ArgGroup::new("what").required(true).multiple(true))]
     Configure {
-        #[arg(long = "severity", value_parser = pair, required = true)]
+        #[arg(long = "severity", value_parser = pair, group = "what")]
         severity: Vec<(String, String)>,
+        #[arg(long, value_name = "BOOL", group = "what")]
+        check_sims: Option<bool>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -5163,9 +5168,15 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expected_revision: expect.expect.clone(),
         },
         Command::Erc {
-            action: Some(ErcCmd::Configure { severity, expect }),
+            action:
+                Some(ErcCmd::Configure {
+                    severity,
+                    check_sims,
+                    expect,
+                }),
             ..
         } => Request::ErcConfigure {
+            check_sims: *check_sims,
             severity: severity
                 .iter()
                 .map(|(code, level)| {

@@ -45,7 +45,10 @@ pub const CODES: [(Code, Severity); 21] = [
 ];
 
 pub const KIND: &str = "ryueda.erc";
-pub const FORMAT: u64 = 1;
+/// The newest format read: 2 says what `check` runs beyond its own
+/// checks ([`CheckOpts`], 12.C). A file is written at 1 unless it says
+/// that ([`format_of`]), so a ryueda before 12.C reads every other.
+pub const FORMAT: u64 = 2;
 
 /// A code's severity as `erc.json` sets it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,8 +68,19 @@ pub struct Waiver {
     pub by: String,
 }
 
+/// What `check` runs beyond its own checks, as `erc.json` says (format
+/// 2, 12.C).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckOpts {
+    /// Every testbench, as `check --sims` does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sims: bool,
+}
+
 /// `erc.json` (kind `ryueda.erc`): severities by code and waivers by
-/// finding ID. The pin-type matrix is built in, never data.
+/// finding ID, and what `check` runs besides. The pin-type matrix is
+/// built in, never data.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -74,6 +88,14 @@ pub struct Config {
     pub severity: BTreeMap<String, Level>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub waivers: BTreeMap<String, Waiver>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckOpts>,
+}
+
+/// The format `c` is written at: 2 when it says what `check` runs, else
+/// 1, which every ryueda reads.
+pub fn format_of(c: &Config) -> u64 {
+    if c.check.is_some() { 2 } else { 1 }
 }
 
 /// The ERC code a name in `erc.json` names.
@@ -965,7 +987,7 @@ fn save(session: &mut crate::session::Session, c: &Config) -> Result<()> {
     } else {
         w.0.push((
             crate::project::ERC.to_owned(),
-            Some(crate::doc::to_string(c, KIND, FORMAT)),
+            Some(crate::doc::to_string(c, KIND, format_of(c))),
         ));
     }
     crate::write::commit(session, "erc.json", w)
@@ -1029,17 +1051,28 @@ pub fn waive(
 }
 
 /// `erc.configure`: each code's severity, `error`, `warning` or `off`, or
-/// `null` for its default.
+/// `null` for its default; with `check_sims`, whether `check` runs every
+/// testbench (12.C).
 pub fn configure(
     session: &mut crate::session::Session,
     severity: &serde_json::Map<String, Value>,
+    check_sims: Option<bool>,
     expected: Option<&str>,
 ) -> Result<Value> {
     use crate::error::Error;
+    if severity.is_empty() && check_sims.is_none() {
+        return Err(Error::new(
+            Code::Usage,
+            "erc configure sets severities (--severity) or what check runs (--check-sims)",
+        ));
+    }
     let p = session.project();
     crate::server::check_revision("the project", &p.revision, expected)?;
     p.erc.item.as_ref().map_err(|e| e.clone())?;
     let mut c = config(p);
+    if let Some(sims) = check_sims {
+        c.check = sims.then_some(CheckOpts { sims });
+    }
     for (name, v) in severity {
         if code_named(name).is_none() {
             return Err(
@@ -1763,6 +1796,40 @@ mod tests {
 
     fn erc_all(p: &Project) -> Value {
         erc(p, None).unwrap()
+    }
+
+    #[test]
+    fn what_check_runs_is_format_2_and_nothing_else_is() {
+        let plain = Config::default();
+        assert_eq!(format_of(&plain), 1);
+        let sims = Config {
+            check: Some(CheckOpts { sims: true }),
+            ..Config::default()
+        };
+        assert_eq!(format_of(&sims), 2);
+        let text = crate::doc::to_string(&sims, KIND, format_of(&sims));
+        assert!(
+            text.contains("\"format\": 2") && text.contains("\"sims\": true"),
+            "{text}"
+        );
+        let back: Config = crate::doc::read(text.as_bytes(), "erc.json", KIND, FORMAT).unwrap();
+        assert_eq!(back, sims);
+        // A ryueda before 12.C reads format 1 alone: format 2 is too new
+        // for it, not an unknown field.
+        let e = crate::doc::read::<Config>(text.as_bytes(), "erc.json", KIND, 1).unwrap_err();
+        assert_eq!(e.code, Code::FormatTooNew);
+        // Testbench findings' waivers are well formed.
+        let waived = json!({"kind": KIND, "format": 1, "waivers": {
+            "sim:i2c:rise": {"reason": "known", "by": "agent"},
+            "sim:i2c": {"reason": "known", "by": "agent"},
+            "sim:I2C": {"reason": "known", "by": "agent"}}});
+        let c: Config = serde_json::from_value(json!({"waivers": waived["waivers"]})).unwrap();
+        let faults: Vec<Value> = c
+            .check()
+            .iter()
+            .map(|f| f.error.details["pointer"].clone())
+            .collect();
+        assert_eq!(faults, [json!("/waivers/sim:I2C")]);
     }
 
     #[test]
