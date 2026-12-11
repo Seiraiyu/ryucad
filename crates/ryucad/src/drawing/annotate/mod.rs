@@ -771,6 +771,10 @@ fn build_one(
             out.thread = thread;
             Ok(out)
         }
+        Kind::FormCallout { .. } => Err(Error::new(
+            Code::InvalidParam,
+            "form callouts are drawn by task 19",
+        )),
         Kind::CentreMark { of } => {
             let r = get("of", of)?;
             let (c, rs) = match value::round(&m, &r.feat, true)? {
