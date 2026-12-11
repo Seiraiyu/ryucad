@@ -168,6 +168,9 @@ pub struct SheetBuilt {
     /// a view showing it, a wall's reference there, and whether it is
     /// tapped (for the lint).
     pub holes: Vec<(Id, Id, Key, String, bool)>,
+    /// The form features its views show, each once: its part, its form,
+    /// a view showing it and a face's reference there (for the lint).
+    pub forms: Vec<(Id, Id, Key, String)>,
 }
 
 /// A drawing built against the model.
@@ -1671,6 +1674,7 @@ pub fn build(session: &mut Session, part: &Id, id: &Id) -> Result<Built> {
             annotations: Vec::new(),
             sources,
             holes: Vec::new(),
+            forms: Vec::new(),
         });
     }
     marks(&plans, &mut sheets, style);

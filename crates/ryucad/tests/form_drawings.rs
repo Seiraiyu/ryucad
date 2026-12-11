@@ -180,3 +180,33 @@ fn a_flat_view_draws_forms_outlines_lances_and_notes() {
         "{texts:?}"
     );
 }
+
+fn codes(get: &Value, code: &str) -> usize {
+    get["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == code)
+        .count()
+}
+
+#[test]
+fn a_part_whose_forms_no_callout_names_is_linted_once() {
+    let (_d, mut s) = formed();
+    let g = must(&mut s, "drawing.get", json!({"part": "p", "drawing": "d"}));
+    assert_eq!(codes(&g, "dwg_form_uncalled"), 1, "{}", g["findings"]);
+    let fix = g["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "dwg_form_uncalled")
+        .unwrap()["fixes"][0]
+        .clone();
+    must(
+        &mut s,
+        "drawing.edit",
+        json!({"part": "p", "drawing": "d", "ops": fix}),
+    );
+    let g = must(&mut s, "drawing.get", json!({"part": "p", "drawing": "d"}));
+    assert_eq!(codes(&g, "dwg_form_uncalled"), 0, "{}", g["findings"]);
+}

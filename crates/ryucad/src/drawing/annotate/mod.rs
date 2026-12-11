@@ -393,6 +393,26 @@ pub(super) fn all(
                     }
                 }
             }
+            // A form's face (ryucad 42.C): its part's forms are shown.
+            if let Some((fname, fo)) = faces.iter().find_map(|f| {
+                src[*b]
+                    .0
+                    .origins
+                    .get(f)
+                    .and_then(|o| crate::form::form_origin(o))
+                    .map(|(_, o)| (f.clone(), o.clone()))
+            }) && let Some(form) = crate::form::owner_of(&fo)
+                && let Ok((part, _)) = part_of(session, plan, src, *b)
+                && !sheets[si]
+                    .forms
+                    .iter()
+                    .any(|(p, f, _, _)| *p == part && *f == form)
+            {
+                let label = src[*b].2.split_once('/').map_or("", |x| x.1);
+                sheets[si]
+                    .forms
+                    .push((part, form, plan.key, format!("{label}/{fname}")));
+            }
             let Some((name, o)) = faces.iter().find_map(|f| {
                 src[*b]
                     .0
