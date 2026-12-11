@@ -1143,6 +1143,7 @@ sim_measure exit 1 "Sim measure"
   unit str The unit of `value`, `min` and `max`.
   min num The lower limit, if any.
   max num The upper limit, if any.
+  reason str Why it has no value, when it has none (`no_crossing`, `outside_run`).
 
 sim_failed exit 1 "Sim failed"
   sim str The testbench.

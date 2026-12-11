@@ -1306,6 +1306,7 @@ details! {
         key("unit", Str, "The unit of `value`, `min` and `max`."),
         key("min", Num, "The lower limit, if any."),
         key("max", Num, "The upper limit, if any."),
+        key("reason", Str, "Why it has no value, when it has none (`no_crossing`, `outside_run`)."),
     ],
     SimFailed => [
         key("sim", Str, "The testbench."),

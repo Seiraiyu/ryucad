@@ -2673,7 +2673,9 @@ mod tests {
             assert!(c.keys().is_some(), "{c:?} declares its details");
         }
         let has = |c: Code, k: &str| c.keys().unwrap().iter().any(|x| x.name == k);
-        for k in ["value", "min", "max", "unit", "analysis", "sim", "measure"] {
+        for k in [
+            "value", "min", "max", "unit", "analysis", "sim", "measure", "reason",
+        ] {
             assert!(has(Code::SimMeasure, k), "sim_measure declares {k}");
         }
         for k in ["cause", "error", "sim"] {
