@@ -12,6 +12,8 @@ mod altium_project;
 mod breakout;
 #[path = "support/breakout_board.rs"]
 mod breakout_board;
+#[path = "support/breakout_sim.rs"]
+mod breakout_sim;
 #[path = "support/buck.rs"]
 mod buck;
 #[path = "support/buck_board.rs"]
@@ -1697,6 +1699,106 @@ fn testbenches_run_from_the_cli() {
     );
     p.fails(&["sim", "netlist", "bad"], "sim_net_not_found", 1);
     p.fails(&["sim", "run", "nope"], "not_found", 1);
+}
+
+/// A measure's value in a run's answer, and its verdict.
+fn measured(ran: &Value, id: &str) -> (f64, String) {
+    let m = ran["measures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == id)
+        .unwrap_or_else(|| panic!("no measure {id}: {ran}"));
+    (
+        m["value"].as_f64().unwrap(),
+        m["verdict"].as_str().unwrap().to_owned(),
+    )
+}
+
+/// The breakout's I²C bus (ryueda 12.C, `support/breakout_sim.rs`), in
+/// process and through the daemon: with its 4.7 kΩ pull-ups each line
+/// rises from 30 % to 70 % in 478 ns, its closed form within 1 %, under
+/// standard mode's 1000 ns; swapped to 47 kΩ, ten times slower, each
+/// measure fails as a `sim_measure` finding and the testbench with it;
+/// swapped back, it passes again.
+#[test]
+fn the_breakouts_i2c_bus_rises_in_time_with_its_pull_ups_and_not_with_weak_ones() {
+    let p = Pair::breakout();
+    for (path, text) in breakout_sim::files() {
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout_sim::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ran = p.ok(&["sim", "run", "i2c"]);
+    let listed = |key: &str| -> Vec<String> {
+        ran[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["component"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(listed("excluded"), ["board:u2"], "{ran}");
+    assert_eq!(listed("missing"), Vec::<String>::new(), "{ran}");
+    assert_eq!(
+        listed("inferred"),
+        ["board:c2", "board:c3", "board:s1/c1"],
+        "{ran}"
+    );
+    let want = breakout_sim::rise_time(4.7e3) * 1e9;
+    for id in ["sda_rise", "scl_rise"] {
+        let (ns, verdict) = measured(&ran, id);
+        println!("{id}: {ns} ns, ideally {want}");
+        assert!(
+            (ns - want).abs() < 0.01 * want,
+            "{id}: {ns} ns against {want}"
+        );
+        assert_eq!(verdict, "pass", "{ran}");
+    }
+    assert_eq!(
+        (&ran["passed"], &ran["findings"]),
+        (&json!(true), &json!([]))
+    );
+
+    // Too weak: ten times the time constant.
+    for args in breakout_sim::weak() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ran = p.ok(&["sim", "run", "i2c"]);
+    let want = breakout_sim::rise_time(47e3) * 1e9;
+    for id in ["sda_rise", "scl_rise"] {
+        let (ns, verdict) = measured(&ran, id);
+        println!("{id}, weak: {ns} ns, ideally {want}");
+        assert!(
+            (ns - want).abs() < 0.01 * want,
+            "{id}: {ns} ns against {want}"
+        );
+        assert_eq!(verdict, "fail", "{ran}");
+    }
+    let found: Vec<(&Value, &Value)> = ran["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (&f["id"], &f["code"]))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (&json!("sim:i2c:sda_rise"), &json!("sim_measure")),
+            (&json!("sim:i2c:scl_rise"), &json!("sim_measure"))
+        ],
+        "{ran}"
+    );
+    assert_eq!(ran["passed"], false);
+
+    for args in breakout_sim::strong() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    assert_eq!(p.ok(&["sim", "run", "i2c"])["passed"], true);
 }
 
 /// Testbenches' measures, findings and files (ryueda 12.C), in process
