@@ -113,8 +113,8 @@ enum Command {
     /// maker and supplier part numbers.
     #[command(subcommand)]
     Libcomp(LibcompCmd),
-    /// Simulation (ryueda 12): SPICE model files now; testbenches, SI
-    /// and PI with later plans.
+    /// Simulation (ryueda 12): SPICE model files and testbenches; SI and
+    /// PI with later plans.
     #[command(subcommand)]
     Sim(SimCmd),
     /// Find parts by category and typed parameters
@@ -1673,6 +1673,68 @@ enum SimCmd {
     Model {
         #[command(subcommand)]
         cmd: SimModelCmd,
+    },
+    /// The project's testbenches (sims/<id>.json): each's design,
+    /// analyses, measures and faults.
+    List {
+        #[command(flatten)]
+        rev: Rev,
+    },
+    /// A testbench's document and faults, by ID or name.
+    Show {
+        sim: String,
+        #[command(flatten)]
+        rev: Rev,
+    },
+    /// A testbench of a design: sources, loads, model files, analyses
+    /// (op, dc, ac, tran), probes and measures with limits, given as ops.
+    /// Net references are the netlist's (sda, rail:gnd, s1/port:sda);
+    /// values carry their units (3.3 V, 10 ns, 50 pF).
+    Create {
+        name: String,
+        /// The design, by ID or name; the only one when left out.
+        #[arg(long)]
+        design: Option<String>,
+        /// The net that is the circuit's ground (rail:gnd): never guessed.
+        #[arg(long)]
+        ground: String,
+        /// A block occurrence to simulate alone, by instance path (s1).
+        #[arg(long)]
+        scope: Option<String>,
+        /// The testbench's ID; a random one when left out.
+        #[arg(long)]
+        id: Option<String>,
+        /// A JSON list of ops: {"op": "add", "source": "v1", "kind": "v",
+        /// "at": ["sda", "rail:gnd"], "dc": "3.3 V"}, {"op": "add",
+        /// "analysis": "tran", "kind": "tran", "stop": "20 us"}, {"op":
+        /// "add", "probe": "sda", "net": "sda"}, {"op": "add", "measure":
+        /// "rise", "of": "sda", "what": "rise_time", "analysis": "tran",
+        /// "unit": "ns", "limits": {"max": 1000}}, ...
+        /// @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_parser = ops, default_value = "[]")]
+        ops: Ops,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Apply ops to a testbench in order, all or nothing: add, remove or
+    /// set a source, load, probe, measure, analysis or model; set without
+    /// one changes name, ground, scope or limits; null removes a field.
+    Edit {
+        sim: String,
+        /// A new name.
+        #[arg(long)]
+        name: Option<String>,
+        /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_parser = ops, default_value = "[]")]
+        ops: Ops,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Delete a testbench.
+    Delete {
+        sim: String,
+        #[command(flatten)]
+        expect: Expect,
     },
 }
 
@@ -4379,6 +4441,51 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             file: file.clone(),
             library: library.clone(),
             rev: rev.rev.clone(),
+        },
+        Command::Sim(SimCmd::List { rev }) => Request::SimList {
+            rev: rev.rev.clone(),
+        },
+        Command::Sim(SimCmd::Show { sim, rev }) => Request::SimShow {
+            sim: sim.clone(),
+            rev: rev.rev.clone(),
+        },
+        Command::Sim(SimCmd::Create {
+            name,
+            design,
+            ground,
+            scope,
+            id,
+            ops,
+            expect,
+        }) => Request::SimCreate {
+            dry_run: false,
+            brief: false,
+            name: name.clone(),
+            design: design.clone(),
+            ground: ground.clone(),
+            scope: scope.clone(),
+            id: id.clone(),
+            ops: ops.0.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Sim(SimCmd::Edit {
+            sim,
+            name,
+            ops,
+            expect,
+        }) => Request::SimEdit {
+            dry_run: false,
+            brief: false,
+            sim: sim.clone(),
+            name: name.clone(),
+            ops: ops.0.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Sim(SimCmd::Delete { sim, expect }) => Request::SimDelete {
+            dry_run: false,
+            brief: false,
+            sim: sim.clone(),
+            expected_revision: expect.expect.clone(),
         },
         Command::Libcomp(LibcompCmd::Sim { cmd }) => match cmd {
             LibcompSimCmd::Set {

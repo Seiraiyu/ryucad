@@ -421,6 +421,73 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
+    /// A design project's testbenches (12.C).
+    #[serde(rename = "sim.list")]
+    SimList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
+    /// A testbench's document and faults, by ID or name.
+    #[serde(rename = "sim.show")]
+    SimShow {
+        sim: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
+    /// A testbench of a design (`sims/<id>.json`), filled by ops.
+    #[serde(rename = "sim.create")]
+    SimCreate {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        name: String,
+        /// By ID or name; the only design when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        design: Option<String>,
+        /// The net that is SPICE's ground.
+        ground: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ops: Vec<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Ops applied to a testbench in order, all or nothing, and a new
+    /// name.
+    #[serde(rename = "sim.edit")]
+    SimEdit {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        sim: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ops: Vec<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "sim.delete")]
+    SimDelete {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        sim: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     #[serde(rename = "libcomp.sim.show")]
     LibcompSimShow {
         libcomp: String,
@@ -2552,6 +2619,8 @@ impl Request {
             | Request::LibcompShow { rev, .. }
             | Request::LibcompSimShow { rev, .. }
             | Request::SimModelCheck { rev, .. }
+            | Request::SimList { rev }
+            | Request::SimShow { rev, .. }
             | Request::LibCheck { rev, .. }
             | Request::Scene { rev, .. } => rev.as_deref(),
             _ => None,
@@ -2601,7 +2670,10 @@ impl Request {
             | Request::BoardWaive { dry_run, brief, .. }
             | Request::PresetCreate { dry_run, brief, .. }
             | Request::PresetDelete { dry_run, brief, .. }
-            | Request::PresetEdit { dry_run, brief, .. } => (*dry_run, *brief),
+            | Request::PresetEdit { dry_run, brief, .. }
+            | Request::SimCreate { dry_run, brief, .. }
+            | Request::SimEdit { dry_run, brief, .. }
+            | Request::SimDelete { dry_run, brief, .. } => (*dry_run, *brief),
             Request::BoardDrc { brief, .. } => (false, *brief),
             _ => (false, false),
         }
@@ -2651,7 +2723,10 @@ impl Request {
             | Request::BoardWaive { dry_run, brief, .. }
             | Request::PresetCreate { dry_run, brief, .. }
             | Request::PresetDelete { dry_run, brief, .. }
-            | Request::PresetEdit { dry_run, brief, .. } => {
+            | Request::PresetEdit { dry_run, brief, .. }
+            | Request::SimCreate { dry_run, brief, .. }
+            | Request::SimEdit { dry_run, brief, .. }
+            | Request::SimDelete { dry_run, brief, .. } => {
                 *dry_run = dry;
                 *brief = short;
                 Ok(())
@@ -2729,6 +2804,9 @@ impl Request {
                 | Request::PresetCreate { .. }
                 | Request::PresetEdit { .. }
                 | Request::PresetDelete { .. }
+                | Request::SimCreate { .. }
+                | Request::SimEdit { .. }
+                | Request::SimDelete { .. }
                 | Request::BoardCreate { .. }
                 | Request::BoardRulesSet { .. }
                 | Request::BoardRulesUnset { .. }
