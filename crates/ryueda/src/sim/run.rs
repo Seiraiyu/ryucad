@@ -7,11 +7,18 @@
 //! the engine reads but doesn't simulate, model parameters no device
 //! reads and parts left out are warnings beside the answer.
 //!
+//! A run the engine refuses isn't the request's refusal: the answer
+//! holds the analyses that ran and a `sim_failed` finding naming the
+//! refusal, as a measure outside its limits is a `sim_measure` one
+//! (`finding`). Only a testbench or design that makes no circuit (a net
+//! it no longer has, a model file gone) refuses the request.
+//!
 //! A run writes nothing to the project. `sim netlist` answers the text a
 //! run would run, its includes made absolute.
 
 use super::bench::{AnalysisKind, Bench, Caps};
 use super::circuit::{self, Built, Vector};
+use super::measure::{self, Data, Outcome};
 use super::refusal::refusal;
 use crate::error::{Code, Error, Result};
 use crate::fault::{Fault, Severity};
@@ -38,11 +45,21 @@ pub fn limits(caps: Option<&Caps>) -> Limits {
     }
 }
 
-/// A run's waveforms, one per analysis in order, and its warnings.
+/// A run's waveforms, one per analysis that ran, in order; its warnings;
+/// and the engine's refusal, when it refused.
 #[derive(Debug)]
 pub struct Ran {
     pub waves: Vec<Waveforms>,
     pub warnings: Vec<Fault>,
+    pub failed: Option<Failure>,
+}
+
+/// The engine's refusal of a run: the analysis it was running (none for
+/// a refusal of the text or its flattening) and the refusal.
+#[derive(Debug)]
+pub struct Failure {
+    pub analysis: Option<Id>,
+    pub error: Error,
 }
 
 /// Every `.model` card the text and its files define, subcircuits'
@@ -113,21 +130,34 @@ pub fn unused_params(c: &Circuit, sim: &str, built: &Built) -> Vec<Fault> {
 
 /// Runs `built`, testbench `sim`'s circuit, within `limits`: each
 /// analysis a step of `job` (phase `simulate`), the engine stopping at
-/// the job's cancel.
+/// the job's cancel. The engine's refusals are in the answer
+/// ([`Ran::failed`]); only a cancel refuses.
 pub fn simulate(built: &Built, sim: &str, limits: Limits, job: &Job) -> Result<Ran> {
     let text = built.text();
     let include =
         |path: &str, _section: Option<&str>| built.includes.get(path).map(|f| f.bytes.to_vec());
-    let c = parse(
+    let refused = |e: &ryu_spice::Error, analysis: Option<&Id>, warnings: Vec<Fault>, waves| Ran {
+        waves,
+        warnings,
+        failed: Some(Failure {
+            analysis: analysis.cloned(),
+            error: refusal(e, sim, &built.names),
+        }),
+    };
+    let c = match parse(
         text.as_bytes(),
         &ParseOptions {
             title: true,
             include: &include,
         },
-    )
-    .map_err(|e| refusal(&e, sim, &built.names))?;
-    let s =
-        Simulator::from_circuit_capped(&c, &limits).map_err(|e| refusal(&e, sim, &built.names))?;
+    ) {
+        Ok(c) => c,
+        Err(e) => return Ok(refused(&e, None, Vec::new(), Vec::new())),
+    };
+    let s = match Simulator::from_circuit_capped(&c, &limits) {
+        Ok(s) => s,
+        Err(e) => return Ok(refused(&e, None, Vec::new(), Vec::new())),
+    };
     let mut warnings: Vec<Fault> = c
         .warnings
         .iter()
@@ -141,7 +171,8 @@ pub fn simulate(built: &Built, sim: &str, limits: Limits, job: &Job) -> Result<R
     let stage = job.begin(Phase::Simulate, "analyses", c.analyses.len());
     let mut waves = Vec::new();
     for (k, (a, _line)) in c.analyses.iter().enumerate() {
-        let id = built.analyses.get(k).map_or("", Id::as_str);
+        let aid = built.analyses.get(k);
+        let id = aid.map_or("", Id::as_str);
         stage.step(|| format!("{sim}/{id}"))?;
         let work = Work {
             limits,
@@ -156,10 +187,61 @@ pub fn simulate(built: &Built, sim: &str, limits: Limits, job: &Job) -> Result<R
                     format!("testbench {sim} was cancelled"),
                 ));
             }
-            Err(e) => return Err(refusal(&e, sim, &built.names)),
+            Err(e) => return Ok(refused(&e, aid, warnings, waves)),
         }
     }
-    Ok(Ran { waves, warnings })
+    Ok(Ran {
+        waves,
+        warnings,
+        failed: None,
+    })
+}
+
+/// A probe's vector in a run's waveforms, typed: reals, or complex
+/// values for an AC sweep; zeros for the ground net.
+pub fn data(w: &Waveforms, v: &Vector) -> Data {
+    let n = w.x.len().max(1);
+    let ac = !w.complex.is_empty();
+    match v {
+        Vector::Ground if ac => Data::Complex(vec![ryu_spice::core::C64 { re: 0.0, im: 0.0 }; n]),
+        Vector::Ground => Data::Real(vec![0.0; n]),
+        Vector::Named(name) => match w.complex(name) {
+            Some(c) => Data::Complex(c.to_vec()),
+            None => Data::Real(w.real(name).unwrap_or(&[]).to_vec()),
+        },
+    }
+}
+
+/// Each measure of `b` judged against the run: computed from its
+/// analysis's waveforms when that analysis ran, rounded, and its limits
+/// applied.
+pub fn outcomes(b: &Bench, built: &Built, ran: &Ran) -> Vec<Outcome> {
+    let probe = |w: &Waveforms, id: &Id| {
+        built
+            .probes
+            .iter()
+            .find(|(p, _)| p == id)
+            .map(|(_, v)| data(w, v))
+    };
+    b.measures
+        .iter()
+        .map(|m| {
+            let w = built
+                .analyses
+                .iter()
+                .position(|a| *a == m.analysis)
+                .and_then(|k| ran.waves.get(k));
+            let computed = w.map(|w| {
+                let of = probe(w, &m.of).ok_or_else(|| measure::Unmeasured {
+                    reason: "bad_value",
+                    message: format!("no probe {}", m.of),
+                })?;
+                let r = m.reference.as_ref().and_then(|r| probe(w, r));
+                measure::compute(b, m, &w.x, &of, r.as_ref())
+            });
+            measure::judge(m, computed)
+        })
+        .collect()
 }
 
 /// A probe's values in a run's waveforms: reals, or for an AC sweep the
@@ -326,10 +408,133 @@ mod tests {
             time_points: Some(10),
             ..Caps::default()
         };
-        let e = simulate(&rc(), "rc", limits(Some(&caps)), &Job::default()).unwrap_err();
+        let ran = simulate(&rc(), "rc", limits(Some(&caps)), &Job::default()).unwrap();
+        // The operating point ran; the transient was refused.
+        assert_eq!(ran.waves.len(), 1);
+        let f = ran.failed.unwrap();
+        assert_eq!(f.analysis.as_ref().map(Id::as_str), Some("tran"));
+        let e = f.error;
         assert_eq!(e.code, Code::SimCapExceeded);
         assert_eq!(e.details["sim"], "rc");
         assert_eq!(e.details["cap"], "time_points");
+    }
+
+    /// A testbench of the analyses and measures `json` gives, with probes
+    /// `out` and `in`.
+    fn bench(analyses: Value, measures: Value) -> Bench {
+        serde_json::from_value(json!({
+            "name": "RC", "design": "d", "ground": "rail:gnd",
+            "analyses": analyses,
+            "probes": [{"id": "out", "net": "out"}, {"id": "in", "net": "in"}],
+            "measures": measures,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_rcs_measures_through_the_engine_are_their_closed_forms() {
+        // 1 kΩ into 1 nF: τ = 1 µs, stepped to 1 V, run for 20 τ.
+        let built = Built::for_tests(
+            "* rc\nv_in in 0 dc 0 pulse(0 1 0 1e-12 1e-12 1 2)\nr_r1 in out 1000\nc_c1 out 0 1e-9\n\
+             .tran 1e-8 2e-5 0 1e-8\n.end\n",
+            &["tran"],
+            &[("out", "v(out)"), ("in", "v(in)")],
+        );
+        let b = bench(
+            json!([{"id": "tran", "kind": "tran", "stop": "20 us", "max_step": "10 ns"}]),
+            json!([
+                {"id": "rise", "of": "out", "what": "rise_time", "analysis": "tran", "unit": "ns",
+                 "limits": {"max": 2000}},
+                {"id": "i2c", "of": "out", "what": "rise_time", "analysis": "tran", "unit": "ns",
+                 "low": 0.3, "high": 0.7},
+                {"id": "settle", "of": "out", "what": "settling", "analysis": "tran", "unit": "us",
+                 "band": 0.02},
+                {"id": "half", "of": "out", "what": "crossing", "analysis": "tran", "unit": "ns",
+                 "level": "0.5 V", "edge": "rise"},
+                {"id": "late", "of": "out", "what": "crossing", "analysis": "tran", "unit": "ns",
+                 "level": "2 V"}
+            ]),
+        );
+        let ran = simulate(&built, "rc", limits(None), &Job::default()).unwrap();
+        let o = outcomes(&b, &built, &ran);
+        let value = |k: usize| o[k].value.unwrap();
+        let ln = ryu_math::ln;
+        // 10 % to 90 %: RC·ln 9, 2197.2 ns; over its 2000 ns limit.
+        assert!((value(0) - 1000.0 * ln(9.0)).abs() < 2.0, "{:?}", o[0]);
+        assert_eq!(o[0].verdict, measure::Verdict::Fail);
+        // 30 % to 70 %: RC·ln(7/3), 847.3 ns; no limits, so reported.
+        assert!(
+            (value(1) - 1000.0 * ln(7.0 / 3.0)).abs() < 2.0,
+            "{:?}",
+            o[1]
+        );
+        assert_eq!(o[1].verdict, measure::Verdict::Report);
+        // Within 2 % after RC·ln 50, 3.912 µs.
+        assert!((value(2) - ln(50.0)).abs() < 0.01, "{:?}", o[2]);
+        // Half way at RC·ln 2, 693.1 ns.
+        assert!((value(3) - 1000.0 * ln(2.0)).abs() < 2.0, "{:?}", o[3]);
+        // Rounded once: a whole number of picoseconds, in nanoseconds.
+        let ps = value(3) * 1000.0;
+        assert_eq!(ps, ps.round(), "{ps}");
+        // A level the output never reaches has no value.
+        assert_eq!(
+            (o[4].verdict, o[4].reason),
+            (measure::Verdict::Unmeasured, Some("no_crossing"))
+        );
+    }
+
+    #[test]
+    fn a_low_pass_through_the_engine_is_3_db_down_at_its_corner() {
+        // 1 kΩ into 100 nF: fc = 1/(2πRC), 1591.55 Hz.
+        let built = Built::for_tests(
+            "* lp\nv_in in 0 dc 0 ac 1\nr_r1 in out 1000\nc_c1 out 0 1e-7\n.ac dec 20 1 1e7\n.end\n",
+            &["ac"],
+            &[("out", "v(out)"), ("in", "v(in)")],
+        );
+        let fc = 1.0 / (2.0 * std::f64::consts::PI * 1e-4);
+        let b = bench(
+            json!([{"id": "ac", "kind": "ac", "from": "1 Hz", "to": "10 MHz", "points_per_decade": 20}]),
+            json!([
+                {"id": "bw", "of": "out", "what": "bandwidth_3db", "analysis": "ac", "unit": "Hz",
+                 "reference": "in", "limits": {"min": 1500}},
+                {"id": "g", "of": "out", "what": "gain_at", "analysis": "ac", "unit": "dB",
+                 "at": format!("{fc}"), "reference": "in"},
+                {"id": "p", "of": "out", "what": "phase_at", "analysis": "ac", "unit": "deg",
+                 "at": format!("{fc}")},
+                {"id": "far", "of": "out", "what": "gain_at", "analysis": "ac", "unit": "dB",
+                 "at": "100 MHz"}
+            ]),
+        );
+        let ran = simulate(&built, "lp", limits(None), &Job::default()).unwrap();
+        let o = outcomes(&b, &built, &ran);
+        let bw = o[0].value.unwrap();
+        assert!((bw / fc - 1.0).abs() < 5e-3, "{bw} against {fc}");
+        assert_eq!(o[0].verdict, measure::Verdict::Pass);
+        assert!((o[1].value.unwrap() + 3.01).abs() < 0.03, "{:?}", o[1]);
+        assert!((o[2].value.unwrap() + 45.0).abs() < 0.3, "{:?}", o[2]);
+        assert_eq!(o[3].reason, Some("outside_run"));
+    }
+
+    #[test]
+    fn a_measure_of_an_analysis_that_didnt_run_isnt_judged() {
+        let caps = Caps {
+            time_points: Some(10),
+            ..Caps::default()
+        };
+        let b = bench(
+            json!([{"id": "op", "kind": "op"}, {"id": "tran", "kind": "tran", "stop": "5 us"}]),
+            json!([
+                {"id": "v", "of": "out", "what": "value_at", "analysis": "op", "unit": "V"},
+                {"id": "rise", "of": "out", "what": "rise_time", "analysis": "tran", "unit": "ns"}
+            ]),
+        );
+        let ran = simulate(&rc(), "rc", limits(Some(&caps)), &Job::default()).unwrap();
+        let o = outcomes(&b, &rc(), &ran);
+        assert_eq!(
+            (o[0].verdict, o[0].value),
+            (measure::Verdict::Report, Some(0.0))
+        );
+        assert_eq!(o[1].verdict, measure::Verdict::NotRun);
     }
 
     #[test]
