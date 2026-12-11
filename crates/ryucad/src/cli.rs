@@ -2741,7 +2741,7 @@ enum DrawingViewCmd {
 enum DrawingDimCmd {
     /// A dimension on a view: linear (--a, --b, --along), angular (--a,
     /// --b), radius or diameter (--of), ordinate (--datum, --of,
-    /// --along), chamfer or hole_callout (--of). Entities are
+    /// --along), chamfer, hole_callout or form_callout (--of). Entities are
     /// `<solid>/<name>` (in an assembly `<instance>/…/<solid>/<name>`) or
     /// a datum's ID.
     Add {
@@ -2749,7 +2749,7 @@ enum DrawingDimCmd {
         drawing: String,
         #[arg(long)]
         view: String,
-        #[arg(long = "type", required_unless_present = "measure", value_parser = ["linear", "angular", "radius", "diameter", "ordinate", "chamfer", "hole_callout"])]
+        #[arg(long = "type", required_unless_present = "measure", value_parser = ["linear", "angular", "radius", "diameter", "ordinate", "chamfer", "hole_callout", "form_callout"])]
         kind: Option<String>,
         /// A saved measurement as the dimension (35.E): its picks and mode
         /// give the type and references; a copy, not a link.
@@ -9144,6 +9144,27 @@ mod tests {
             pick_arg("@0,-5,10mm"),
             json!({"point": ["0", "-5", "10mm"]})
         );
+    }
+
+    #[test]
+    fn a_form_callout_is_a_dimension_type() {
+        on_cli_stack(|| {
+            Cli::try_parse_from([
+                "ryucad",
+                "drawing",
+                "dim",
+                "add",
+                "p",
+                "d",
+                "--view",
+                "v1",
+                "--type",
+                "form_callout",
+                "--of",
+                "plate/0123456789abcdef0123456789abcdef",
+            ])
+            .unwrap();
+        });
     }
 
     #[test]
