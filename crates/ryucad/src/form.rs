@@ -304,6 +304,53 @@ pub(crate) fn radius(part: &Part, x: &Form, t: f64) -> f64 {
         .unwrap_or(t)
 }
 
+/// The developed length of a form's quarter-turn bend (an extruded
+/// hole's collar): its solid's founder's allowance, or a K-factor of 0.5
+/// without a founder (or where its deduction doesn't apply).
+pub(crate) fn collar_allowance(part: &Part, x: &Form, t: f64, r: f64) -> f64 {
+    let quarter = core::f64::consts::FRAC_PI_2;
+    crate::sheet_metal::founder(part, &x.target)
+        .and_then(|b| crate::sheet_metal::allowance::developed(&b.allowance, r, t, quarter).ok())
+        .unwrap_or(quarter * (r + 0.5 * t))
+}
+
+/// An extruded hole's pilot radius in the blank (`None` for any other
+/// shape), in sheet `t` thick with bends of inner radius `r`.
+pub(crate) fn pilot(part: &Part, x: &Form, t: f64, r: f64) -> Option<f64> {
+    let FormShape::ExtrudedHole { diameter, height } = shape(x) else {
+        return None;
+    };
+    Some(ryukei::sheet_metal::pilot_radius(
+        diameter,
+        height,
+        !x.down,
+        t,
+        r,
+        collar_allowance(part, x, t, r),
+    ))
+}
+
+/// Refuses, as the kernel names a size out of range, an extruded hole
+/// whose pilot closes up (design 1320: `BadSize { Height }`).
+fn pilot_opens(
+    part: &Part,
+    x: &Form,
+    t: f64,
+    r: f64,
+    key: Name,
+) -> std::result::Result<(), ryukei::Error> {
+    match pilot(part, x, t, r) {
+        Some(p) if p <= ryukei::tol::LINEAR_RESOLUTION => {
+            Err(ryukei::SheetMetalError::BadFormSize {
+                what: ryukei::FormSize::Height,
+                form: key,
+            }
+            .into())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// A form: its places pressed into its target in one kernel call under
 /// the feature's key. The request's cancel is checked before and after.
 pub(crate) fn build(
@@ -332,6 +379,9 @@ pub(crate) fn build(
             radius,
         })
         .collect();
+    if let Some(first) = specs.first() {
+        pilot_opens(part, x, model.thickness, radius, first.key).map_err(refuse)?;
+    }
     run.job.check()?;
     let key = crate::rebuild::op_key(&part.id, id);
     let made = ryukei::sheet_metal::form(

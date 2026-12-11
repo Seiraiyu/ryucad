@@ -474,3 +474,23 @@ fn a_mirror_copy_keeps_its_forms() {
     let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
     assert_eq!(v["forms"].as_array().unwrap().len(), 2, "{v}");
 }
+
+/// An extruded hole whose collar is taller than its plate can give
+/// (its pilot closes up) is refused before pressing, as its height.
+#[test]
+fn an_extruded_hole_whose_pilot_closes_is_refused_as_its_height() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[50.0, 30.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "h", "sketch": "t", "points": ["p1"],
+               "shape": "extruded_hole", "diameter": "8 mm", "height": "12 mm"}),
+    );
+    let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap();
+    let (_, out) = r.features.iter().find(|(i, _)| i.as_str() == "h").unwrap();
+    let e = out.as_ref().unwrap_err();
+    assert_eq!(json!(e.code), "sheet_metal_failed", "{e:?}");
+    assert_eq!(e.details["reason"], "bad_form_size", "{e:?}");
+    assert_eq!(e.details["what"], "height", "{e:?}");
+}
