@@ -94,6 +94,8 @@ pub struct SpiceFile {
     pub len: usize,
     /// What it defines and includes.
     pub deck: Arc<ryu_spice::deck::Deck>,
+    /// Its bytes, which a testbench's run includes (12.C).
+    pub bytes: Arc<[u8]>,
 }
 
 /// Whether `name` may be a SPICE file's: letters, digits, `.`, `_`, `-`
@@ -296,6 +298,7 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
                     blake3,
                     len: bytes.len(),
                     deck,
+                    bytes: bytes.clone(),
                 },
             )
         })

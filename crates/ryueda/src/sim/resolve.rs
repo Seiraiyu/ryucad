@@ -234,6 +234,12 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_files_bytes_are_kept_for_a_run() {
+        let lib = lib_with(&[("m.lib", ".model DX D\n")]);
+        assert_eq!(&*lib.spice["m.lib"].bytes, b".model DX D\n");
+    }
+
+    #[test]
     fn paths_twice_cycles_and_secrets() {
         let lib = lib_with(&[
             ("a.lib", ".include b.lib\n.model X D\n"),
