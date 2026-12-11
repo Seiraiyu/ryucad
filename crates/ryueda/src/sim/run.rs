@@ -616,11 +616,40 @@ pub fn results(p: &Project, design: &Id, job: &Job) -> Result<BTreeMap<String, S
     Ok(out)
 }
 
+/// That every file circuit `c` of testbench `sim` includes is, below
+/// `root`, the bytes the run reads: a library pinned to a label is read
+/// at that label, which its folder needn't hold, and a revision's files
+/// needn't be the working copy's. Another simulator reading the text
+/// would read other models, so such a file is refused
+/// (`sim_model_path`), naming it: a netlist names files, never copies
+/// of them (12.C).
+pub fn on_disk(root: &std::path::Path, sim: &Id, c: &Built) -> Result<()> {
+    for (name, f) in &c.includes {
+        let at = circuit::absolute(root, &f.path);
+        let same = std::fs::read(&at).is_ok_and(|b| *blake3::hash(&b).to_hex() == *f.blake3);
+        if !same {
+            return Err(Error::new(
+                Code::SimModelPath,
+                format!(
+                    "testbench {sim}: the run reads {name} as its library's pinned label (or the revision asked) has it, and {} doesn't hold those bytes, so a netlist naming it would simulate other models: `ryueda sim run` runs the pinned ones; check the files out as the run reads them to write this netlist",
+                    at.display()
+                ),
+            )
+            .with("name", name)
+            .with("file", &f.path)
+            .with("path", at.display().to_string()));
+        }
+    }
+    Ok(())
+}
+
 /// `sim.netlist`: the text a run of testbench `sim` runs, with its
 /// top-level includes as absolute paths below `root`, and the files it
-/// includes.
+/// includes, each of which must hold there what the run reads
+/// ([`on_disk`]).
 pub fn netlist(p: &Project, root: &std::path::Path, sim: &str) -> Result<Value> {
     let (id, b, c) = built(p, sim, None)?;
+    on_disk(root, &id, &c)?;
     let includes: Vec<Value> = c
         .includes
         .iter()
@@ -812,6 +841,44 @@ mod tests {
             (measure::Verdict::Report, Some(0.0))
         );
         assert_eq!(o[1].verdict, measure::Verdict::NotRun);
+    }
+
+    #[test]
+    fn a_netlist_names_only_files_holding_what_the_run_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = dir.path().join("passives/library/spice");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("a.lib"), "* working\n").unwrap();
+        let root = dir.path().join("board");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut b = Built::for_tests("* t\n", &[], &[]);
+        let pinned = b"* at label A\n";
+        b.includes.insert(
+            "lib/passives/spice/a.lib".into(),
+            super::circuit::Included {
+                path: "../passives/library/spice/a.lib".into(),
+                blake3: blake3::hash(pinned).to_hex().to_string(),
+                bytes: Arc::from(&pinned[..]),
+            },
+        );
+        let sim = Id::parse("t", "t").unwrap();
+        let e = on_disk(&root, &sim, &b).unwrap_err();
+        assert_eq!(e.code, Code::SimModelPath);
+        assert_eq!(
+            (&e.details["name"], &e.details["file"]),
+            (
+                &json!("lib/passives/spice/a.lib"),
+                &json!("../passives/library/spice/a.lib")
+            )
+        );
+        // The working copy at the label's bytes: named.
+        std::fs::write(lib.join("a.lib"), pinned).unwrap();
+        on_disk(&root, &sim, &b).unwrap();
+        std::fs::remove_file(lib.join("a.lib")).unwrap();
+        assert_eq!(
+            on_disk(&root, &sim, &b).unwrap_err().code,
+            Code::SimModelPath
+        );
     }
 
     #[test]
