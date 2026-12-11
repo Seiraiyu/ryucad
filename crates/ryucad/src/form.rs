@@ -552,6 +552,23 @@ pub(crate) fn owner_of(o: &Value) -> Option<Id> {
     Id::parse(s, "feature").ok()
 }
 
+/// How many places of form feature `feature` `b` holds: its own, its
+/// patterns' instances of it, and mirrors' copies.
+pub(crate) fn count_of(b: &Built, feature: &Id) -> usize {
+    site_refs(b)
+        .iter()
+        .filter(|(_, site)| {
+            site.faces
+                .first()
+                .and_then(|n| b.origins.get(&n.to_string()))
+                .and_then(|o| form_origin(o))
+                .and_then(|(_, o)| owner_of(o))
+                .as_ref()
+                == Some(feature)
+        })
+        .count()
+}
+
 /// The forms `b` holds, as the kernel takes them.
 pub fn sites(b: &Built) -> Vec<ryukei::sheet_metal::Form> {
     site_refs(b).into_iter().map(|(_, f)| f).collect()

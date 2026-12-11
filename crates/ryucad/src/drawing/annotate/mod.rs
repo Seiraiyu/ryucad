@@ -91,6 +91,8 @@ pub struct Built {
     pub hole: Option<(Id, Id)>,
     /// Whether a hole callout calls its hole's thread out.
     pub thread: bool,
+    /// A form callout's form feature (and its part), for the lint.
+    pub form: Option<(Id, Id)>,
     /// The hole features (and their parts) a hole table lists, for the
     /// lint: each called out, its thread too.
     pub listed: Vec<(Id, Id)>,
@@ -115,6 +117,8 @@ struct Out {
     hole: Option<(Id, Id)>,
     /// Whether its hole callout calls out a thread (a tapped hole's).
     thread: bool,
+    /// A form callout's form feature (and its part).
+    form: Option<(Id, Id)>,
     /// The hole features (and their parts) a hole table lists.
     listed: Vec<(Id, Id)>,
 }
@@ -295,6 +299,7 @@ pub(super) fn all(
                     measure: out.measure,
                     hole: out.hole,
                     thread: out.thread,
+                    form: out.form,
                     listed: out.listed,
                     balloon: match &a.kind {
                         Kind::Balloon { of } => Some(of.clone()),
@@ -352,6 +357,7 @@ pub(super) fn all(
                     measure: None,
                     hole: None,
                     thread: false,
+                    form: None,
                     listed: Vec::new(),
                     balloon: None,
                 }
@@ -771,10 +777,26 @@ fn build_one(
             out.thread = thread;
             Ok(out)
         }
-        Kind::FormCallout { .. } => Err(Error::new(
-            Code::InvalidParam,
-            "form callouts are drawn by task 19",
-        )),
+        Kind::FormCallout { of } => {
+            let r = get("of", of)?;
+            let (mut lines, form, report) =
+                form_callout(session, plan, src, &r, units, ctx.standard)?;
+            let style = a.style.as_ref().expect("a callout");
+            if let Some(p) = &style.prefix {
+                lines[0].insert(0, Run::Text(format!("{p} ")));
+            }
+            if let Some(s) = &style.suffix
+                && let Some(l) = lines.last_mut()
+            {
+                l.push(Run::Text(format!(" {s}")));
+            }
+            let mut out = leader_text(ctx, vb, sheet, &lines, meet(&r), written, None, sz);
+            out.text = lines.iter().map(|l| plain(l)).collect::<Vec<_>>().join(" ");
+            out.report = report;
+            out.report["text"] = json!(out.text);
+            out.form = Some(form);
+            Ok(out)
+        }
         Kind::CentreMark { of } => {
             let r = get("of", of)?;
             let (c, rs) = match value::round(&m, &r.feat, true)? {
@@ -1871,6 +1893,104 @@ fn hole_callout(
     }
     let thread = row.sizes.thread.is_some();
     Ok((lines, (pid, hid), report, tip, thread))
+}
+
+/// A form callout (ryucad 42.C): one line, `[n× ]<NAME> <sizes> <UP|DOWN>`,
+/// its form the one whose piece's face the entity is (through the face's
+/// origin, as `hole_callout` finds its hole), `n` that feature's places
+/// in the entity's solid (patterns' instances and mirrors' copies too).
+#[allow(clippy::type_complexity)]
+fn form_callout(
+    session: &mut Session,
+    plan: &Plan,
+    src: &Source,
+    r: &Resolved,
+    units: &text::Units,
+    standard: Standard,
+) -> Result<(Vec<Vec<Run>>, (Id, Id), Value)> {
+    use crate::doc::form::Shape;
+    let not = || {
+        Error::new(Code::InvalidParam, format!("{} is no form's face", r.text))
+            .with("reason", "not_a_form")
+    };
+    let body = r.body.ok_or_else(not)?;
+    let name = r.name.clone().ok_or_else(not)?;
+    let built = src[body].0.clone();
+    let o = built.origins.get(&name).ok_or_else(not)?;
+    let (_, o) = crate::form::form_origin(o).ok_or_else(not)?;
+    let fid = crate::form::owner_of(o).ok_or_else(not)?;
+    let (pid, rev) = part_of(session, plan, src, body)?;
+    let (part, _, _) = session.node(&pid, &rev)?;
+    let Some(Ok(crate::doc::files::Feature::Form(x))) = part.features.get(&fid) else {
+        return Err(not());
+    };
+    let x = x.clone();
+    let n = crate::form::count_of(&built, &fid).max(1);
+    let times = hole::times(standard);
+    let by = format!(" {times} ");
+    let len = |q: &crate::units::Quantity| {
+        let v = q.meters();
+        units.number(
+            v,
+            units.precision.max(text::needs(v / units.unit.factor())),
+            false,
+        )
+    };
+    let deg = |a: f64| format!("{}°", text::decimal(a.to_degrees(), 0, false));
+    let mut line = Vec::new();
+    if n > 1 {
+        line.push(Run::Text(format!("{n}{times} ")));
+    }
+    match &x.shape {
+        Shape::LancedBridge {
+            length,
+            width,
+            height,
+            ..
+        } => line.push(Run::Text(format!(
+            "LANCED BRIDGE {}{by}{}{by}{}",
+            len(length),
+            len(width),
+            len(height)
+        ))),
+        Shape::Louvre {
+            length,
+            width,
+            height,
+            ..
+        } => line.push(Run::Text(format!(
+            "LOUVRE {}{by}{}{by}{}",
+            len(length),
+            len(width),
+            len(height)
+        ))),
+        Shape::Dimple {
+            diameter,
+            depth,
+            angle,
+            ..
+        } => {
+            line.push(Run::Text("DIMPLE ".into()));
+            line.push(Run::Symbol(Symbol::Diameter));
+            line.push(Run::Text(format!("{} ", len(diameter))));
+            line.push(Run::Symbol(Symbol::Depth));
+            let a = angle
+                .as_ref()
+                .map_or(core::f64::consts::FRAC_PI_2, |a| a.radians());
+            line.push(Run::Text(format!("{}{by}{}", len(depth), deg(a))));
+        }
+        Shape::ExtrudedHole { diameter, height } => {
+            line.push(Run::Text("EXTRUDED HOLE ".into()));
+            line.push(Run::Symbol(Symbol::Diameter));
+            line.push(Run::Text(format!("{}{by}{}", len(diameter), len(height))));
+        }
+    }
+    line.push(Run::Text(if x.down { " DOWN" } else { " UP" }.into()));
+    let report = json!({
+        "form": fid, "part": pid, "count": n, "shape": x.shape.as_str(),
+        "direction": if x.down { "down" } else { "up" },
+    });
+    Ok((vec![line], (pid, fid), report))
 }
 
 /// A note: its lines (fields filled as the title block's) at `at`, the
