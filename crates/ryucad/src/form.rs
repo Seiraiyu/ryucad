@@ -905,7 +905,87 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
                     },
                 )
             }
-            FormShape::Louvre { .. } | FormShape::ExtrudedHole { .. } => continue,
+            FormShape::Louvre {
+                length,
+                width,
+                height,
+                kerf,
+                ..
+            } => {
+                // In its frame, `+y` its lanced side (`frame_of`).
+                let lead = (r + t) + t;
+                let end = louvre_end(width, height, kerf, t);
+                let (hl, lo) = (0.5 * length + t, -(0.5 * width + lead));
+                let lance = end - 0.5 * kerf;
+                (
+                    "louvre",
+                    ryuformats::dxf::FormMark {
+                        note: format!(
+                            "LOUVRE {}×{}×{} {direction}",
+                            mm3(length),
+                            mm3(width),
+                            mm3(height)
+                        ),
+                        centre: flat(frame.origin()),
+                        outline: vec![at(-hl, lo), at(hl, lo), at(hl, end), at(-hl, end)],
+                        lances: vec![[at(-0.5 * length, lance), at(0.5 * length, lance)]],
+                        cuts: Vec::new(),
+                    },
+                )
+            }
+            FormShape::ExtrudedHole { diameter, height } => {
+                // As the kernel builds it: the collar, its bend's root, a
+                // thickness past it.
+                let up = !x.down;
+                let collar = 0.5 * diameter + if up { t } else { 0.0 };
+                let rim = collar + if up { r } else { r + t } + t;
+                let cuts = match pilot(part, x, t, r) {
+                    Some(p) if p > 0.0 => vec![circle(p)],
+                    _ => Vec::new(),
+                };
+                (
+                    "extruded_hole",
+                    ryuformats::dxf::FormMark {
+                        note: format!(
+                            "EXTRUDED HOLE ⌀{}×{} {direction}",
+                            mm3(diameter),
+                            mm3(height)
+                        ),
+                        centre: flat(frame.origin()),
+                        outline: circle(rim),
+                        lances: Vec::new(),
+                        cuts,
+                    },
+                )
+            }
+            FormShape::LancedBridge {
+                length,
+                width,
+                height,
+                kerf,
+                open: Some(_),
+                ..
+            } => {
+                // `+y` its lanced side; a cheek `t` on the other.
+                let half = 0.5 * length + (r + t) + t;
+                let (lo, hi) = (-(0.5 * width + t), 0.5 * width + kerf);
+                let lane = 0.5 * width + 0.5 * kerf;
+                (
+                    "lanced_bridge",
+                    ryuformats::dxf::FormMark {
+                        note: format!(
+                            "BRIDGE {}×{}×{} {direction}",
+                            mm3(length),
+                            mm3(width),
+                            mm3(height)
+                        ),
+                        centre: flat(frame.origin()),
+                        outline: vec![at(-half, lo), at(half, lo), at(half, hi), at(-half, hi)],
+                        lances: vec![[at(-half, lane), at(half, lane)]],
+                        cuts: Vec::new(),
+                    },
+                )
+            }
             FormShape::LancedBridge {
                 length,
                 width,

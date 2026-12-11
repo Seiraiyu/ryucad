@@ -494,3 +494,57 @@ fn an_extruded_hole_whose_pilot_closes_is_refused_as_its_height() {
     assert_eq!(e.details["reason"], "bad_form_size", "{e:?}");
     assert_eq!(e.details["what"], "height", "{e:?}");
 }
+
+#[test]
+fn a_louvres_and_an_extruded_holes_marks_and_the_pilot_cut() {
+    let (dir, mut s) = project();
+    plate_with_points(&mut s, &[[25.0, 30.0], [65.0, 30.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "l", "sketch": "t", "points": ["p1"], "shape": "louvre",
+               "length": "20 mm", "width": "6 mm", "height": "3 mm", "open_side": "left"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "h", "sketch": "t", "points": ["p2"], "shape": "extruded_hole",
+               "diameter": "8 mm", "height": "4 mm"}),
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    let forms = f["forms"].as_array().unwrap();
+    assert_eq!(forms.len(), 2, "{f}");
+    let words = |x: &Value| x["direction"].as_str().unwrap().to_uppercase();
+    let l = forms.iter().find(|x| x["shape"] == "louvre").unwrap();
+    assert_eq!(l["lances_mm"].as_array().unwrap().len(), 1, "{l}");
+    assert_eq!(l["note"], format!("LOUVRE 20×6×3 {}", words(l)));
+    let h = forms
+        .iter()
+        .find(|x| x["shape"] == "extruded_hole")
+        .unwrap();
+    assert_eq!(h["note"], format!("EXTRUDED HOLE ⌀8×4 {}", words(h)));
+    // The outline and the collar's pilot: up, 4 + 2 + 1 mm to the bend's
+    // root, less the bend (K 0.44) and the collar past it (4 − 1 mm).
+    let loops = f["loops"].as_array().unwrap();
+    assert_eq!(loops.len(), 2, "{f}");
+    assert_eq!(loops[1]["form"], "p/h/p2");
+    let ba = core::f64::consts::FRAC_PI_2 * (1.0 + 0.44 * 2.0);
+    let pilot = 7.0 - ba - 3.0;
+    // Its polyline's points lie on the pilot's circle about the centre.
+    let c = &h["centre_mm"];
+    let (cx, cy) = (c[0].as_f64().unwrap(), c[1].as_f64().unwrap());
+    for q in loops[1]["polyline_mm"].as_array().unwrap() {
+        let (x, y) = (q[0].as_f64().unwrap(), q[1].as_f64().unwrap());
+        let r = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+        assert!((r - pilot).abs() < 1e-6, "{r} {pilot}");
+    }
+    let out = dir.path().join("plate.dxf");
+    must(
+        &mut s,
+        "export",
+        json!({"part": "p", "out": out, "format": "dxf"}),
+    );
+    let text = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).into_owned();
+    assert!(
+        text.contains("LOUVRE 20×6×3") && text.contains("EXTRUDED HOLE"),
+        "DXF notes"
+    );
+}
