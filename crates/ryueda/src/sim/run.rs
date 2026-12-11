@@ -543,6 +543,39 @@ pub fn all_in(p: &Project, job: &Job) -> Result<Vec<Value>> {
     section(p, &nets, &mut Memo::new(), job)
 }
 
+/// A design's testbenches' results for a release record (12.C, Q3):
+/// for each testbench of `design` that reads, in ID order, `sim_<id>`,
+/// BLAKE3 in hex of its measures' rounded values and verdicts and the
+/// engine's refusal's code (`null` when it ran), so a run whose
+/// judgement moved moves it and a renamed testbench doesn't. Run through
+/// the disk cache; a testbench that makes no circuit is that error. A
+/// design without testbenches has none, and its results are as before.
+pub fn results(p: &Project, design: &Id, job: &Job) -> Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    let mine: Vec<&Id> = p
+        .sims
+        .iter()
+        .filter(|(_, l)| l.item.as_ref().is_ok_and(|b| b.design == *design))
+        .map(|(id, _)| id)
+        .collect();
+    if mine.is_empty() {
+        return Ok(out);
+    }
+    let n = crate::netlist::flatten(p, design)?;
+    for id in mine {
+        let r = ran(p, id.as_str(), Some(&n), &mut Memo::new(), job)?;
+        let measures: Vec<Value> = outcomes(&r.bench, &r.built, &r.ran)
+            .iter()
+            .map(|o| json!({"id": o.id, "value": o.value, "verdict": o.verdict}))
+            .collect();
+        let failed = r.ran.failed.as_ref().map(|f| f.error.code);
+        let v = json!({"measures": measures, "failed": failed});
+        let hash = blake3::hash(crate::canonical::to_string(&v).as_bytes());
+        out.insert(format!("sim_{id}"), hash.to_hex().to_string());
+    }
+    Ok(out)
+}
+
 /// `sim.netlist`: the text a run of testbench `sim` runs, with its
 /// top-level includes as absolute paths below `root`, and the files it
 /// includes.

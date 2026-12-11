@@ -98,8 +98,13 @@ pub struct Disk {
 
 impl Disk {
     /// The disk cache under ryueda's cache folder; none when no folder
-    /// can be found (no `HOME`), and runs then go uncached on disk.
+    /// can be found (no `HOME`), and runs then go uncached on disk. None
+    /// in this crate's unit tests, which write nothing outside their own
+    /// folders (the integration tests set `RYUEDA_CACHE_DIR`).
     pub fn open() -> Option<Disk> {
+        if cfg!(test) {
+            return None;
+        }
         ryueda_parts::cache::ryueda_dir()
             .ok()
             .map(|d| Disk::at(d.join(LAYOUT)))

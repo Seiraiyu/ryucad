@@ -398,9 +398,11 @@ fn hex(v: &Value) -> String {
 }
 
 /// A release's `results` (evidence, not identity): for a design,
-/// `netlist`, BLAKE3 of the flattened netlist's canonical JSON, and
-/// `erc`, of its configured findings; none for a component. Worked out
-/// over `src` (a part's files, [`part_source`]), the project at `root`.
+/// `netlist`, BLAKE3 of the flattened netlist's canonical JSON, `erc`, of
+/// its configured findings, and `sim_<testbench>` for each of its
+/// testbenches (12.C, `crate::sim::run::results`); none for a
+/// component. Worked out over `src` (a part's files, [`part_source`]),
+/// the project at `root`.
 pub fn results(
     root: &std::path::Path,
     src: &dyn crate::source::Source,
@@ -422,6 +424,11 @@ pub fn results(
             "erc".to_owned(),
             hex(&json!(crate::erc::check_design(&p, part)?)),
         );
+        out.extend(crate::sim::run::results(
+            &p,
+            part,
+            &ryu_session::job::Job::default(),
+        )?);
         // Each board of the design (plan 14.D), by flat names.
         for (bid, b) in &p.boards {
             if b.board
@@ -1099,6 +1106,60 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// Testbench `pull` of design `d` (12.C): 3.3 V on its rail, and the
+    /// pull-up's `sda` at the operating point (1.1 V, the sensors' parts
+    /// loading it) measured against `min`.
+    fn pull_bench(s: &mut Session, min: f64) {
+        let b = json!({"kind": "ryueda.sim", "format": 1, "name": "Pull-up", "design": "d",
+            "ground": "rail:gnd",
+            "sources": [{"id": "v33", "kind": "v", "at": ["rail:v3v3", "rail:gnd"], "dc": "3.3 V"}],
+            "analyses": [{"id": "op", "kind": "op"}],
+            "probes": [{"id": "sda", "net": "sda"}],
+            "measures": [{"id": "v", "of": "sda", "what": "value_at", "analysis": "op",
+                          "unit": "V", "limits": {"min": min}}]});
+        crate::source::write_atomic(
+            &s.root().join("sims/pull.json"),
+            crate::canonical::to_string(&b),
+        )
+        .unwrap();
+        s.reload().unwrap();
+    }
+
+    #[test]
+    fn a_designs_results_cover_its_testbenches_by_their_verdicts() {
+        let (_d, mut s) = session(ProjectKind::Design);
+        let before = results(s.root(), &s.snapshot(), &id("d"), &*s.pins).unwrap();
+        pull_bench(&mut s, 1.0);
+        let files = s.snapshot();
+        let r = results(s.root(), &files, &id("d"), &*s.pins).unwrap();
+        assert_eq!(r.keys().collect::<Vec<_>>(), ["erc", "netlist", "sim_pull"]);
+        assert_eq!(
+            (&r["erc"], &r["netlist"]),
+            (&before["erc"], &before["netlist"])
+        );
+        assert_eq!(
+            results(s.root(), &files, &id("d"), &*s.pins).unwrap(),
+            r,
+            "deterministic"
+        );
+        // A part's own files hold its testbenches.
+        let own = part_source(&files, &id("d"));
+        assert!(own.contains_key("sims/pull.json"));
+        assert_eq!(results(s.root(), &own, &id("d"), &*s.pins).unwrap(), r);
+        // A verdict moved moves it; a name doesn't. (A file of another
+        // size: the session sees it at once.)
+        pull_bench(&mut s, 2.5);
+        let failed = results(s.root(), &s.snapshot(), &id("d"), &*s.pins).unwrap();
+        assert_ne!(failed["sim_pull"], r["sim_pull"]);
+        let path = s.root().join("sims/pull.json");
+        let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        v["name"] = json!("Pull-up, renamed");
+        crate::source::write_atomic(&path, crate::canonical::to_string(&v)).unwrap();
+        s.reload().unwrap();
+        let renamed = results(s.root(), &s.snapshot(), &id("d"), &*s.pins).unwrap();
+        assert_eq!(renamed, failed);
     }
 
     pub(crate) fn in_git(s: &mut Session) {
