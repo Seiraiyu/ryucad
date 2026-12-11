@@ -17,7 +17,7 @@ use crate::write::{Writes, commit, new_id};
 use serde_json::{Value, json};
 
 /// The testbench `text` names, by ID or by its name (when one has it).
-fn find(p: &Project, text: &str) -> Result<Id> {
+pub(crate) fn find(p: &Project, text: &str) -> Result<Id> {
     if let Some(id) = p.sims.keys().find(|k| k.as_str() == text) {
         return Ok(id.clone());
     }
@@ -36,7 +36,7 @@ fn find(p: &Project, text: &str) -> Result<Id> {
 }
 
 /// A testbench as read, or its error naming it.
-fn read<'a>(p: &'a Project, id: &Id) -> Result<&'a Bench> {
+pub(crate) fn read<'a>(p: &'a Project, id: &Id) -> Result<&'a Bench> {
     p.sims[id].item.as_ref().map_err(Clone::clone)
 }
 
@@ -91,7 +91,7 @@ pub fn show(p: &Project, text: &str) -> Result<Value> {
 
 /// Refuses `b` with its first error, as [`bench::judge`] and
 /// [`bench::judge_in`] find them.
-fn judged(p: &Project, id: &Id, b: &Bench) -> Result<()> {
+pub(crate) fn judged(p: &Project, id: &Id, b: &Bench) -> Result<()> {
     let path = path_of(id);
     let first = bench::judge(b)
         .into_iter()
