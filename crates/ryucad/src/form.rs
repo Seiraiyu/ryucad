@@ -516,6 +516,42 @@ pub fn site_refs(b: &Built) -> Vec<(String, ryukei::sheet_metal::Form)> {
         .collect()
 }
 
+/// How far a louvre's cheeks and cut reach ahead of its centre, across,
+/// as the kernel builds them: its incline's tip and the tip's thickness,
+/// and the kerf.
+pub(crate) fn louvre_end(width: f64, height: f64, kerf: f64, t: f64) -> f64 {
+    let (sn, _) = ryukei::math::sin_cos(ryukei::math::atan2(height, width));
+    0.5 * width + t * sn + kerf
+}
+
+/// The form file that made a site (a pattern instance's seed, or the
+/// mirror's source's), from its first face's origin.
+pub(crate) fn file_of<'p>(
+    part: &'p Part,
+    b: &Built,
+    site: &ryukei::sheet_metal::Form,
+) -> Option<&'p Form> {
+    let o = site
+        .faces
+        .first()
+        .and_then(|n| b.origins.get(&n.to_string()))?;
+    let (_, o) = form_origin(o)?;
+    match part.features.get(&owner_of(o)?) {
+        Some(Ok(Feature::Form(x))) => Some(x),
+        _ => None,
+    }
+}
+
+/// The form feature an origin names: a pattern instance's seed, else its
+/// feature.
+pub(crate) fn owner_of(o: &Value) -> Option<Id> {
+    let s = o
+        .get("seed")
+        .or_else(|| o.get("feature"))
+        .and_then(Value::as_str)?;
+    Id::parse(s, "feature").ok()
+}
+
 /// The forms `b` holds, as the kernel takes them.
 pub fn sites(b: &Built) -> Vec<ryukei::sheet_metal::Form> {
     site_refs(b).into_iter().map(|(_, f)| f).collect()
@@ -655,16 +691,25 @@ pub(crate) fn build_pattern(
 /// its `x` the form's length (a dimple's, the side's own `x`); the flag
 /// is whether the form stands out along the side's normal. `None` if its
 /// faces no longer show it (a cut took them).
+///
+/// A louvre's or one-sided bridge's frame has its `y` towards its lanced
+/// side, whichever side its file says (ryucad 42.C): a louvre's bends run
+/// along its length, its centre [`louvre_end`] back from its cheeks'
+/// walls on its tip's side; a one-sided bridge's bends span its strip
+/// alone, its cheek a thickness past them on its closed side.
 pub(crate) fn frame_of(
     b: &ryukei::topo::Body,
     faces: &[Name],
     side: &ryukei::geom::Plane,
+    shape: &FormShape,
+    t: f64,
 ) -> Option<(Frame, bool)> {
     use ryukei::geom::{Point3, Surface};
     let n = side.frame().z().get();
     let o = side.frame().origin();
     let mut axes: Vec<(Point3, Vector3)> = Vec::new();
     let mut points: Vec<Point3> = Vec::new();
+    let mut bent: Vec<Vec<Point3>> = Vec::new();
     for f in b.faces() {
         let face = b.face(f)?;
         if !faces.contains(&face.name) {
@@ -678,12 +723,21 @@ pub(crate) fn frame_of(
             let fr = s.frame()?;
             axes.push((fr.origin(), fr.z().get()));
         }
+        let curved = matches!(
+            s,
+            Surface::Cone(_) | Surface::Torus(_) | Surface::Cylinder(_)
+        );
+        let mut own = Vec::new();
         for l in b.face_loops(f) {
             for fin in b.loop_fins(l) {
                 if let Some(v) = b.fin_start(fin).and_then(|v| b.vertex(v)) {
                     points.push(v.point);
+                    own.push(v.point);
                 }
             }
+        }
+        if curved {
+            bent.push(own);
         }
     }
     let &(p0, d0) = axes.first()?;
@@ -696,21 +750,80 @@ pub(crate) fn frame_of(
     let (centre, x) = if round {
         (on_side(p0), side.frame().x().get())
     } else {
-        // Along the width (the bends' axes) and the length, the middle of
-        // the piece's vertices.
-        let w = d0;
-        let l = w.cross(n);
-        let span = |u: Vector3| {
-            points
-                .iter()
+        let span_of = |pts: &[Point3], u: Vector3| {
+            pts.iter()
                 .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], p| {
                     let d = (*p - o).dot(u);
                     [lo.min(d), hi.max(d)]
                 })
         };
-        let (sw, sl) = (span(w), span(l));
-        let c = o + w * (0.5 * (sw[0] + sw[1])) + l * (0.5 * (sl[0] + sl[1]));
-        (on_side(c), l)
+        let mid = |s: [f64; 2]| 0.5 * (s[0] + s[1]);
+        match shape {
+            FormShape::Louvre {
+                width,
+                height,
+                kerf,
+                ..
+            } => {
+                // Its bends run along its length; across them, its tip
+                // (its farthest vertex from the side) is on its open side,
+                // where its cheeks' walls stand `louvre_end` from its
+                // centre (its lead's ends lie on the cut's walls, so they
+                // are no faces of its own).
+                let along = d0;
+                let across = n.cross(along);
+                let height_of = |p: &Point3| ((*p - o).dot(n)).abs();
+                let tip = points
+                    .iter()
+                    .copied()
+                    .max_by(|a, b| height_of(a).total_cmp(&height_of(b)))?;
+                let axis = (p0 - o).dot(across);
+                let open = if (tip - o).dot(across) > axis {
+                    1.0
+                } else {
+                    -1.0
+                };
+                let s = span_of(&points, across);
+                let lanced = if open > 0.0 { s[1] } else { s[0] };
+                let c = o
+                    + across * (lanced - open * louvre_end(*width, *height, *kerf, t))
+                    + along * mid(span_of(&points, along));
+                // y = n × x is `across * open`.
+                (on_side(c), across.cross(n) * open)
+            }
+            FormShape::LancedBridge { open: Some(_), .. } => {
+                // Across, its bends' near sides span the strip alone (their
+                // far sides run on over its cheek): the span every bend
+                // face covers is the strip's; its cheek reaches a thickness
+                // past it on its closed side.
+                let w = d0;
+                let l = w.cross(n);
+                let strip = bent
+                    .iter()
+                    .map(|f| span_of(f, w))
+                    .fold([f64::NEG_INFINITY, f64::INFINITY], |[lo, hi], s| {
+                        [lo.max(s[0]), hi.min(s[1])]
+                    });
+                let all = span_of(&points, w);
+                let open = if all[0] < strip[0] - 0.5 * t {
+                    1.0
+                } else {
+                    -1.0
+                };
+                let c = o + w * mid(strip) + l * mid(span_of(&points, l));
+                (on_side(c), w.cross(n) * open)
+            }
+            _ => {
+                // Along the width (the bends' axes) and the length, the
+                // middle of the piece's vertices.
+                let w = d0;
+                let l = w.cross(n);
+                let span = |u: Vector3| span_of(&points, u);
+                let (sw, sl) = (span(w), span(l));
+                let c = o + w * (0.5 * (sw[0] + sw[1])) + l * (0.5 * (sl[0] + sl[1]));
+                (on_side(c), l)
+            }
+        }
     };
     Some((Frame::new(centre, n, x).ok()?, far > 0.0))
 }
@@ -746,28 +859,13 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
     };
     let mut out = Vec::new();
     for (key, site) in site_refs(&f.body) {
-        let Some((_, o)) = site
-            .faces
-            .first()
-            .and_then(|n| f.body.origins.get(&n.to_string()))
-            .and_then(|o| form_origin(o))
-        else {
-            continue;
-        };
-        let owner = o
-            .get("seed")
-            .or_else(|| o.get("feature"))
-            .and_then(Value::as_str);
-        let Some(Ok(Feature::Form(x))) = owner
-            .and_then(|s| Id::parse(s, "feature").ok())
-            .and_then(|id| part.features.get(&id))
-        else {
-            continue;
-        };
-        let Some((frame, stands)) = frame_of(&f.body.body, &site.faces, &plane) else {
+        let Some(x) = file_of(part, &f.body, &site) else {
             continue;
         };
         let (shape, r) = (shape(x), radius(part, x, t));
+        let Some((frame, stands)) = frame_of(&f.body.body, &site.faces, &plane, &shape, t) else {
+            continue;
+        };
         let at = |u: f64, v: f64| flat(frame.origin() + frame.x().get() * u + frame.y().get() * v);
         let direction = if stands { "UP" } else { "DOWN" };
         let circle = |rad: f64| -> Vec<Point2> {
@@ -963,7 +1061,11 @@ pub fn request(
         };
         let flange = &model.flanges[fl];
         let side = Plane::new(*flange.sides[0].plane.frame());
-        let (centre, axis) = match frame_of(&built.body, &site.faces, &side) {
+        let framed = file_of(&p, &built, site).and_then(|x| {
+            let t = model.thickness;
+            frame_of(&built.body, &site.faces, &side, &shape(x), t)
+        });
+        let (centre, axis) = match framed {
             Some((fr, _)) => (Some(fr.origin()), Some(fr.z().get())),
             None => (None, None),
         };
@@ -1134,7 +1236,7 @@ mod tests {
                 hole: None,
             };
             let (b, faces, frame) = pressed(dimple, up, turn);
-            let (got, stands) = frame_of(&b, &faces, &top).unwrap();
+            let (got, stands) = frame_of(&b, &faces, &top, &dimple, 0.001).unwrap();
             assert!(got.origin().distance(frame.origin()) < 1e-9, "{up}");
             assert_eq!(stands, up);
             let bridge = FormShape::LancedBridge {
@@ -1146,7 +1248,7 @@ mod tests {
                 open: None,
             };
             let (b, faces, frame) = pressed(bridge, up, turn);
-            let (got, stands) = frame_of(&b, &faces, &top).unwrap();
+            let (got, stands) = frame_of(&b, &faces, &top, &bridge, 0.001).unwrap();
             assert!(
                 got.origin().distance(frame.origin()) < 1e-9,
                 "{up}: {:?}",
@@ -1155,5 +1257,60 @@ mod tests {
             assert!(got.x().get().cross(frame.x().get()).length() < 1e-9, "{up}");
             assert_eq!(stands, up);
         }
+    }
+
+    #[test]
+    fn a_one_sided_forms_frame_faces_its_open_side() {
+        use ryukei::sheet_metal::OpenSide as Side;
+        let top = Plane::new(
+            Frame::new(
+                Point3::new(0.0, 0.0, 0.001),
+                Vector3::new(0.0, 0.0, 1.0),
+                Vector3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+        );
+        let turn = 0.5;
+        for open in [Side::Left, Side::Right] {
+            for up in [true, false] {
+                for shape in [
+                    FormShape::Louvre {
+                        length: 0.012,
+                        width: 0.005,
+                        height: 0.003,
+                        kerf: 0.0001,
+                        open,
+                    },
+                    FormShape::LancedBridge {
+                        length: 0.012,
+                        width: 0.005,
+                        height: 0.003,
+                        run: 0.003,
+                        kerf: 0.0001,
+                        open: Some(open),
+                    },
+                ] {
+                    let (b, faces, frame) = pressed(shape, up, turn);
+                    let (got, stands) = frame_of(&b, &faces, &top, &shape, 0.001).unwrap();
+                    assert!(
+                        got.origin().distance(frame.origin()) < 1e-9,
+                        "{shape:?} {up}: {:?}",
+                        got.origin()
+                    );
+                    assert_eq!(stands, up, "{shape:?}");
+                    // Its `y` points at its lanced side.
+                    let want = frame.y().get() * if open == Side::Left { 1.0 } else { -1.0 };
+                    assert!(got.y().get().dot(want) > 1.0 - 1e-9, "{shape:?} {up}");
+                }
+            }
+        }
+        let shape = FormShape::ExtrudedHole {
+            diameter: 0.004,
+            height: 0.003,
+        };
+        let (b, faces, frame) = pressed(shape, true, turn);
+        let (got, stands) = frame_of(&b, &faces, &top, &shape, 0.001).unwrap();
+        assert!(got.origin().distance(frame.origin()) < 1e-9);
+        assert!(stands);
     }
 }
