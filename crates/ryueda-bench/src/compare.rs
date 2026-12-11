@@ -281,16 +281,14 @@ pub fn tran(
     Ok(w)
 }
 
-/// The time a waveform takes to rise from `low` to `high` of its range
-/// over `from` onwards (the fractions of its minimum to maximum there),
-/// each crossing interpolated linearly: the testbenches' `rise_time`.
+/// The time a waveform takes to rise from level `low` to level `high`
+/// (absolute, in its unit) over `from` onwards, each crossing
+/// interpolated linearly: the testbenches' `rise_time` with levels for
+/// thresholds, as the I²C bench's 0.99 V and 2.31 V are.
 pub fn rise_time(ts: &[f64], ys: &[f64], from: f64, low: f64, high: f64) -> Option<f64> {
     let start = ts.partition_point(|&t| t < from);
     let (ts, ys) = (&ts[start..], &ys[start..]);
-    let min = ys.iter().copied().fold(f64::INFINITY, f64::min);
-    let max = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let cross = |level: f64| {
-        let v = min + level * (max - min);
+    let cross = |v: f64| {
         ys.windows(2).zip(ts.windows(2)).find_map(|(y, t)| {
             (y[0] < v && y[1] >= v).then(|| t[0] + (t[1] - t[0]) * (v - y[0]) / (y[1] - y[0]))
         })
@@ -406,6 +404,11 @@ mod tests {
             .collect();
         let r = rise_time(&ts, &ys, 0.0, 0.3, 0.7).unwrap();
         assert!((r - 0.4 * 9e-7).abs() < 1e-15, "{r}");
+        // Levels, not fractions: the same ramp to 2 rises 0.3 to 0.7 in
+        // half the time.
+        let doubled: Vec<f64> = ys.iter().map(|y| 2.0 * y).collect();
+        let r = rise_time(&ts, &doubled, 0.0, 0.3, 0.7).unwrap();
+        assert!((r - 0.2 * 9e-7).abs() < 1e-15, "{r}");
         assert_eq!(rise_time(&ts, &vec![1.0; 101], 0.0, 0.3, 0.7), None);
     }
 

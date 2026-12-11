@@ -1,11 +1,11 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
-sim.breakout.i2c 3ebd2ef84130ec9e926ab5bb9b99935a
+sim.breakout.i2c c7d3854f400b5cc532b2145164407573
 sim.breakout.i2c.files.tran.csv fc765f5cc42257c8d3d9dc7e8aa7e5b4
 sim.breakout.i2c.files.tran.json f042672f434c37f708a89cf4a963d41b
 sim.breakout.i2c.files.tran.png 4e536c994fcf5e655b51c8ada21392b3
 sim.breakout.i2c.files.tran.svg 8aaae4fd006c31b33aec031bf135a548
 sim.breakout.i2c.netlist 84443d66d8daa72ff4ed19ad3f3107d1
-sim.breakout.i2c_weak 84e62af475f260fd33996c227d6c6ca6
+sim.breakout.i2c_weak d6c804048e5bc571d3e2d2a593bca3cd
 sim.breakout.i2c_weak.files.tran.csv e1d28a19a907aa45bb8c87114843d639
 sim.breakout.i2c_weak.files.tran.json 49ec2648fa1ea26191732d5830639d45
 sim.breakout.i2c_weak.files.tran.png 66e69b36429b2a218255fb393a97a6ab

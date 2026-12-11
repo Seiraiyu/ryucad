@@ -1719,7 +1719,8 @@ fn measured(ran: &Value, id: &str) -> (f64, String) {
 
 /// The breakout's I²C bus (ryueda 12.C, `support/breakout_sim.rs`), in
 /// process and through the daemon: with its 4.7 kΩ pull-ups each line
-/// rises from 30 % to 70 % in 478 ns, its closed form within 1 %, under
+/// rises from 0.99 V to 2.31 V (30 % and 70 % of its 3.3 V VDD) in
+/// 480 ns, its closed form within 1 %, under
 /// standard mode's 1000 ns; swapped to 47 kΩ, ten times slower, each
 /// measure fails as a `sim_measure` finding and the testbench with it;
 /// swapped back, it passes again.

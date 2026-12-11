@@ -288,8 +288,9 @@ pub enum What {
     /// The root mean square over the window, by the trapezoidal rule.
     Rms,
     /// The time from the first crossing of `low` to the next crossing of
-    /// `high` going up, both fractions of the window's range (its least
-    /// to its greatest value): 0.1 and 0.9 unless given.
+    /// `high` going up ([`Threshold`]): both fractions of the window's
+    /// range (its least to its greatest value), 0.1 and 0.9 unless given,
+    /// or both levels in the probe's unit (`"0.99 V"`).
     RiseTime,
     /// The same going down, from `high` to `low`.
     FallTime,
@@ -369,12 +370,15 @@ pub struct Measure {
     pub from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
-    /// `rise_time`, `fall_time`: the thresholds, as fractions of the
-    /// window's range (0.1 and 0.9 when absent; I²C's are 0.3 and 0.7).
+    /// `rise_time`, `fall_time`: the thresholds ([`Threshold`]), both
+    /// bare numbers, fractions of the window's range from its least to its
+    /// greatest value (0.1 and 0.9 when absent), or both levels in the
+    /// probe's unit (`"0.99 V"`, `"2.31 V"`: I²C's 30 % and 70 % of a 3.3 V
+    /// VDD, which UM10204 defines rise time against).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub low: Option<f64>,
+    pub low: Option<Threshold>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub high: Option<f64>,
+    pub high: Option<Threshold>,
     /// `crossing`, `delay`: the level crossed, in the probe's unit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<String>,
@@ -388,6 +392,19 @@ pub struct Measure {
     /// `phase_at`, `bandwidth_3db`: the probe divided by (an input).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<Id>,
+}
+
+/// A rise or fall time's threshold: a bare number is a fraction of the
+/// window's range, from its least to its greatest value (0.3 is 30 % of
+/// the way up the waveform's own swing); text with a unit is that level
+/// in the probe's unit (`"0.99 V"`, `"2 mA"`), absolute, as a standard
+/// defines a rise time against a supply. A measure's `low` and `high` are
+/// both of one form.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Threshold {
+    Fraction(f64),
+    Level(String),
 }
 
 /// A run's caps, each beside the engine's default when absent.
@@ -1104,15 +1121,7 @@ fn judge_measure(out: &mut Vec<Fault>, b: &Bench, i: usize, m: &Measure) {
     if let (Some(v), Some(p)) = (&m.level, probe) {
         value_fault(out, at("level"), v, p.dim());
     }
-    let low = m.low.unwrap_or(0.1);
-    let high = m.high.unwrap_or(0.9);
-    if !(low > 0.0 && low < high && high < 1.0) {
-        out.push(shape(
-            &at(if m.low.is_some() { "low" } else { "high" }),
-            "bad_value",
-            "thresholds are fractions with 0 < low < high < 1",
-        ));
-    }
+    thresholds(out, m, probe, &at);
     if let Some(band) = m.band
         && !(band > 0.0 && band < 1.0)
     {
@@ -1131,10 +1140,20 @@ fn judge_measure(out: &mut Vec<Fault>, b: &Bench, i: usize, m: &Measure) {
             "a measure's min limit is above its max",
         ));
     }
-    if [m.limits.min, m.limits.max, m.low, m.high, m.band]
-        .iter()
-        .flatten()
-        .any(|v| !v.is_finite())
+    let fraction = |t: &Option<Threshold>| match t {
+        Some(Threshold::Fraction(f)) => Some(*f),
+        _ => None,
+    };
+    if [
+        m.limits.min,
+        m.limits.max,
+        fraction(&m.low),
+        fraction(&m.high),
+        m.band,
+    ]
+    .iter()
+    .flatten()
+    .any(|v| !v.is_finite())
     {
         out.push(shape(
             &at("limits"),
@@ -1185,6 +1204,60 @@ fn judge_measure(out: &mut Vec<Fault>, b: &Bench, i: usize, m: &Measure) {
                 );
             }
         }
+    }
+}
+
+/// The faults of a rise or fall time's thresholds: both fractions of the
+/// window's range with 0 < low < high < 1, or both levels in the probe's
+/// unit with low below high; never one of each.
+fn thresholds(
+    out: &mut Vec<Fault>,
+    m: &Measure,
+    probe: Option<&Probe>,
+    at: &dyn Fn(&str) -> String,
+) {
+    use Threshold::{Fraction, Level};
+    match (&m.low, &m.high) {
+        (None | Some(Fraction(_)), None | Some(Fraction(_))) => {
+            let f = |t: &Option<Threshold>, or: f64| match t {
+                Some(Fraction(f)) => *f,
+                _ => or,
+            };
+            let (low, high) = (f(&m.low, 0.1), f(&m.high, 0.9));
+            if !(low > 0.0 && low < high && high < 1.0) {
+                out.push(shape(
+                    &at(if m.low.is_some() { "low" } else { "high" }),
+                    "bad_value",
+                    "thresholds as bare numbers are fractions of the window's range (from its \
+                     least to its greatest value) with 0 < low < high < 1; levels carry their \
+                     unit (\"0.99 V\")",
+                ));
+            }
+        }
+        (Some(Level(lo)), Some(Level(hi))) => {
+            let Some(p) = probe else { return };
+            let d = p.dim();
+            value_fault(out, at("low"), lo, d);
+            value_fault(out, at("high"), hi, d);
+            if let (Some(l), Some(h)) = (super::value::read(lo, d), super::value::read(hi, d))
+                && h <= l
+            {
+                out.push(shape(
+                    &at("high"),
+                    "reversed",
+                    "a measure's high threshold must be above its low one",
+                ));
+            }
+        }
+        _ => out.push(shape(
+            &at("high"),
+            "bad_value",
+            format!(
+                "measure {}'s low and high are both fractions of the window's range (bare \
+                 numbers) or both levels in the probe's unit (\"0.99 V\"), not one of each",
+                m.id
+            ),
+        )),
     }
 }
 
@@ -1483,6 +1556,73 @@ pub(crate) mod tests {
         .map(|(a, b)| (a.to_string(), b.to_string()))
         .collect();
         assert_eq!(got, want);
+    }
+
+    /// Round sim-1: `low` and `high` are both fractions of the window's
+    /// range (bare numbers) or both levels in the probe's unit (`"0.99
+    /// V"`), never one of each, and the message says what a fraction is
+    /// of.
+    #[test]
+    fn thresholds_are_both_fractions_or_both_levels() {
+        let mut v = i2c();
+        let m = |extra: Value| {
+            let mut m = json!({"id": "m", "of": "sda", "what": "rise_time",
+                               "analysis": "tran", "unit": "ns"});
+            for (k, x) in extra.as_object().unwrap() {
+                m[k] = x.clone();
+            }
+            m
+        };
+        v["measures"] = json!([
+            m(json!({"low": "0.99 V", "high": "2.31 V"})),
+            m(json!({"low": 0.3, "high": "2.31 V"})),
+            m(json!({"low": "0.99 V"})),
+            m(json!({"low": "0.99 A", "high": "2.31 V"})),
+            m(json!({"low": "2.31 V", "high": "0.99 V"})),
+            m(json!({"low": 0.3, "high": 0.7})),
+            {"id": "i", "of": "isup", "what": "fall_time", "analysis": "tran", "unit": "ns",
+             "low": "1 mA", "high": "5 mA"}
+        ]);
+        for (i, x) in v["measures"].as_array_mut().unwrap().iter_mut().enumerate() {
+            x["id"] = json!(format!("m{i}"));
+        }
+        let b = bench(v);
+        let got = reasons(&b);
+        let want: Vec<(String, String)> = [
+            ("/measures/1/high", "bad_value"),
+            ("/measures/2/high", "bad_value"),
+            ("/measures/3/low", "bad_value"),
+            ("/measures/4/high", "reversed"),
+        ]
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+        assert_eq!(got, want);
+        let mixed = &judge(&b)[0].error.message;
+        assert!(
+            mixed.contains("both fractions") && mixed.contains("both levels"),
+            "{mixed}"
+        );
+        assert_eq!(b.measures[0].low, Some(Threshold::Level("0.99 V".into())));
+        assert_eq!(b.measures[5].low, Some(Threshold::Fraction(0.3)));
+        // Written, a fraction stays a number and a level its text.
+        let w = serde_json::to_value(&b.measures[0]).unwrap();
+        assert_eq!(
+            (&w["low"], &w["high"]),
+            (&json!("0.99 V"), &json!("2.31 V"))
+        );
+        let w = serde_json::to_value(&b.measures[5]).unwrap();
+        assert_eq!((&w["low"], &w["high"]), (&json!(0.3), &json!(0.7)));
+        // A fraction outside (0, 1) says what it is a fraction of.
+        let mut v = i2c();
+        v["measures"][0]["low"] = json!(0.99);
+        v["measures"][0]["high"] = json!(2.31);
+        let f = judge(&bench(v));
+        assert!(
+            f[0].error.message.contains("of the window's range"),
+            "{}",
+            f[0].error.message
+        );
     }
 
     #[test]

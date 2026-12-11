@@ -1713,7 +1713,11 @@ enum SimCmd {
         /// "analysis": "tran", "kind": "tran", "stop": "20 us"}, {"op":
         /// "add", "probe": "sda", "net": "sda"}, {"op": "add", "measure":
         /// "rise", "of": "sda", "what": "rise_time", "analysis": "tran",
-        /// "unit": "ns", "limits": {"max": 1000}}, ...
+        /// "unit": "ns", "limits": {"max": 1000}}, ... A rise_time's or
+        /// fall_time's low and high are both bare numbers, fractions of
+        /// the window's range from its least to its greatest value (0.1
+        /// and 0.9 when absent), or both levels with units, absolute
+        /// ("0.99 V", "2.31 V": I2C's 30 % and 70 % of a 3.3 V VDD).
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = ops, default_value = "[]")]
         ops: Ops,
@@ -1728,7 +1732,11 @@ enum SimCmd {
         /// A new name.
         #[arg(long)]
         name: Option<String>,
-        /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
+        /// A JSON list of ops, as sim create takes them. A rise_time's or
+        /// fall_time's low and high are both bare numbers, fractions of
+        /// the window's range from its least to its greatest value, or
+        /// both levels with units, absolute ("0.99 V").
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = ops, default_value = "[]")]
         ops: Ops,
         #[command(flatten)]

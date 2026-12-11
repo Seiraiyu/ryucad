@@ -237,9 +237,9 @@ fn see(failed: &mut Vec<String>, what: &str, w: Worst) {
 /// The breakout's I²C bus and the Sallen-Key (`ryueda/tests/support`),
 /// each testbench's netlist run by ngspice against `sim run`'s
 /// waveforms: the I²C transient on ngspice's time points (each line's
-/// window 40 ns, a thousandth of the run), and its lines' 30 %-to-70 %
-/// rise times, computed alike from both, within 0.5 %; the Sallen-Key's
-/// OUT and IN at each of ngspice's frequencies. Ours runs first, so a
+/// window 40 ns, a thousandth of the run), and its lines' rise times
+/// from 0.99 V to 2.31 V (30 % and 70 % of VDD), computed alike from
+/// both, within 0.5 %; the Sallen-Key's OUT and IN at each of ngspice's frequencies. Ours runs first, so a
 /// machine without ngspice still checks that the netlists read and the
 /// probes name their nodes.
 #[test]
@@ -302,9 +302,11 @@ fn the_corpus_testbenches_are_ngspices() {
             compare::tran(vector, ts, ours, plot, 40e-9).unwrap(),
         );
         let from = 1e-6;
-        let mine = compare::rise_time(ts, ours, from, 0.3, 0.7).unwrap();
+        let (low, high) = breakout_sim::LEVELS;
+        let mine = compare::rise_time(ts, ours, from, low, high).unwrap();
         let theirs =
-            compare::rise_time(&plot.scale(), &plot.real(vector).unwrap(), from, 0.3, 0.7).unwrap();
+            compare::rise_time(&plot.scale(), &plot.real(vector).unwrap(), from, low, high)
+                .unwrap();
         let off = (mine - theirs).abs() / theirs;
         println!(
             "i2c: {probe}'s rise {:.3} ns, ngspice's {:.3} ns ({:.4} %)",

@@ -22,7 +22,10 @@
 //!
 //! Its measures are I²C's rise time (UM10204's bus-line characteristics:
 //! `t_r` from 30 % to 70 % of VDD, at most 1000 ns in standard mode): of
-//! each line, over the window from the release on, against 1000 ns.
+//! each line, over the window from the release on, against 1000 ns. The
+//! thresholds are levels, 0.99 V and 2.31 V (30 % and 70 % of 3.3 V), as
+//! the standard defines them, not fractions of the line's own swing,
+//! which the leakage leaves short of 3.3 V.
 
 #![allow(dead_code)]
 
@@ -121,13 +124,19 @@ pub fn bindings() -> Vec<Vec<String>> {
     ]
 }
 
+/// I²C's thresholds on a 3.3 V bus: 30 % and 70 % of VDD (UM10204), as
+/// the testbench writes them and in volts.
+pub const V_LOW: &str = "0.99 V";
+pub const V_HIGH: &str = "2.31 V";
+pub const LEVELS: (f64, f64) = (0.99, 2.31);
+
 /// The testbench's ops: the supplies, the trace's capacitance on each
 /// line, a transient of 40 µs (seven time constants of the weak
 /// pull-ups' bus), both lines probed and their rise times measured.
 pub fn ops() -> String {
     let rise = |id: &str, of: &str| {
         json!({"op": "add", "measure": id, "of": of, "what": "rise_time", "analysis": "tran",
-               "unit": "ns", "from": "1 us", "low": 0.3, "high": 0.7, "limits": {"max": 1000}})
+               "unit": "ns", "from": "1 us", "low": V_LOW, "high": V_HIGH, "limits": {"max": 1000}})
     };
     json!([
         {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"], "dc": "5 V"},
@@ -191,10 +200,20 @@ pub const LINE_C: f64 = 120e-12;
 /// Each line's leakage to ground: both pins', 3.3 MΩ each, in ohms.
 pub const LINE_LEAK: f64 = 1.65e6;
 
-/// A line's 30 %-to-70 % rise time through a pull-up of `r` ohms, in
-/// seconds: `τ ln(0.7/0.3)`, `τ` the bus's capacitance times the
-/// pull-up beside the leakage (which lowers the final value, and so the
-/// thresholds, but not the fractions' times).
+/// The bus's supply, in volts.
+pub const VDD: f64 = 3.3;
+
+/// A line's rise time from 0.99 V to 2.31 V (30 % and 70 % of VDD)
+/// through a pull-up of `r` ohms, in seconds. The pull-up and the
+/// leakage are a Thévenin source of `V = VDD·L/(r + L)` behind
+/// `R = r·L/(r + L)`, so from a discharged bus the line is
+/// `v(t) = V·(1 − e^(−t/τ))`, `τ = R·C`, and crosses `v` at
+/// `−τ·ln(1 − v/V)`: the rise is `τ·ln((V − 0.99)/(V − 2.31))`. At 4.7 kΩ,
+/// `V` = 3.2906 V and `τ` = 562.4 ns, so 479.6 ns (476.5 ns were 30 % to
+/// 70 % of the line's own swing, `τ·ln(7/3)`); at 47 kΩ, `V` = 3.2086 V
+/// and `τ` = 5.484 µs, so 4956 ns.
 pub fn rise_time(r: f64) -> f64 {
-    r * LINE_LEAK / (r + LINE_LEAK) * LINE_C * ryu_math::ln(0.7 / 0.3)
+    let v = VDD * LINE_LEAK / (r + LINE_LEAK);
+    let tau = r * LINE_LEAK / (r + LINE_LEAK) * LINE_C;
+    tau * ryu_math::ln((v - LEVELS.0) / (v - LEVELS.1))
 }

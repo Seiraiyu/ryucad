@@ -12,7 +12,7 @@
 //! can't be computed (no crossing in its window, a window outside the
 //! run, a flat signal) has no value: [`Unmeasured`], with a reason word.
 
-use super::bench::{AnalysisKind, Bench, Edge, Measure, Quantity, What, unit};
+use super::bench::{AnalysisKind, Bench, Edge, Measure, Quantity, Threshold, What, unit};
 use ryu_doc::units::Dim;
 use ryu_spice::core::C64;
 
@@ -382,12 +382,29 @@ fn real(
             ryu_math::sqrt(sum / w)
         }
         What::RiseTime | What::FallTime => {
-            let (lo, hi) = range(s);
-            if hi <= lo {
-                return Err(unmeasured("flat", "the signal is flat over the window"));
-            }
-            let l1 = lo + m.low.unwrap_or(0.1) * (hi - lo);
-            let l2 = lo + m.high.unwrap_or(0.9) * (hi - lo);
+            let (l1, l2) = match (&m.low, &m.high) {
+                (Some(Threshold::Level(a)), Some(Threshold::Level(b))) => {
+                    (si(a, probe_dim)?, si(b, probe_dim)?)
+                }
+                (low, high) => {
+                    let (lo, hi) = range(s);
+                    if hi <= lo {
+                        return Err(unmeasured("flat", "the signal is flat over the window"));
+                    }
+                    let f = |t: &Option<Threshold>, or: f64| match t {
+                        Some(Threshold::Fraction(f)) => Ok(*f),
+                        None => Ok(or),
+                        Some(Threshold::Level(_)) => Err(unmeasured(
+                            "bad_value",
+                            "low and high are both fractions or both levels",
+                        )),
+                    };
+                    (
+                        lo + f(low, 0.1)? * (hi - lo),
+                        lo + f(high, 0.9)? * (hi - lo),
+                    )
+                }
+            };
             let (start, end, e) = if m.what == What::RiseTime {
                 (l1, l2, Edge::Rise)
             } else {
@@ -691,6 +708,49 @@ mod tests {
         let got = tran("rise_time", "ns", json!({"low": 0.3, "high": 0.7}), &x, &y);
         let want = TAU * ryu_math::ln(7.0 / 3.0);
         assert!((got - want).abs() < 1e-11, "{got} against {want}");
+    }
+
+    /// Round sim-1: levels with units are absolute thresholds, as I²C's
+    /// are of VDD: an RC settling at 0.9 V crosses 0.3 V and 0.7 V
+    /// `τ·ln((0.9 − 0.3)/(0.9 − 0.7))` = `τ·ln 3` apart, where fractions
+    /// of its own swing would give `τ·ln(7/3)`.
+    #[test]
+    fn levels_are_absolute_thresholds() {
+        let (x, y) = sampled(20.0 * TAU, 20_000, |t| 0.9 * rc(t));
+        let got = tran(
+            "rise_time",
+            "ns",
+            json!({"low": "0.3 V", "high": "0.7 V"}),
+            &x,
+            &y,
+        );
+        let want = TAU * ryu_math::ln(3.0);
+        assert!((got - want).abs() < 1e-11, "{got} against {want}");
+        let got = tran("rise_time", "ns", json!({"low": 0.3, "high": 0.7}), &x, &y);
+        let want = TAU * ryu_math::ln(7.0 / 3.0);
+        assert!((got - want).abs() < 1e-11, "{got} against {want}");
+        // Falling from 0.9 V: from 0.7 V down to 0.3 V, `τ·ln(7/3)`.
+        let (x, y) = sampled(20.0 * TAU, 20_000, |t| 0.9 * (1.0 - rc(t)));
+        let got = tran(
+            "fall_time",
+            "ns",
+            json!({"low": "0.3 V", "high": "0.7 V"}),
+            &x,
+            &y,
+        );
+        let want = TAU * ryu_math::ln(7.0 / 3.0);
+        assert!((got - want).abs() < 1e-11, "{got} against {want}");
+        // A level never reached is no crossing.
+        let (x, y) = sampled(20.0 * TAU, 20_000, |t| 0.9 * rc(t));
+        let e = compute(
+            &bench("tran"),
+            &measure("rise_time", "ns", json!({"low": "0.3 V", "high": "0.95 V"})),
+            &x,
+            &y,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(e.reason, "no_crossing");
     }
 
     #[test]

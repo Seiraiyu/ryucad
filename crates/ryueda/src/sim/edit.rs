@@ -229,7 +229,7 @@ mod tests {
         assert_eq!(b.probes[2].id.as_str(), "scl");
         assert_eq!(b.probes[2].net.as_deref(), Some("scl"));
         assert_eq!(b.measures[0].limits.max, Some(300.0));
-        assert_eq!((b.measures[0].low, b.measures[0].high), (None, None));
+        assert_eq!((&b.measures[0].low, &b.measures[0].high), (&None, &None));
         assert!(b.loads.is_empty());
         assert_eq!(b.models[0].file, "ryu_i2c.lib");
         assert_eq!(b.analyses[0].stop.as_deref(), Some("40 us"));
