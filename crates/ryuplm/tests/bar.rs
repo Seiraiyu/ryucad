@@ -37,12 +37,16 @@ fn bar(d: Duration) -> Duration {
 }
 
 fn within(what: &str, took: Duration, limit: Duration) {
-    println!("{what}: {took:?} (bar {:?})", bar(limit));
-    assert!(
-        took <= bar(limit),
-        "{what} took {took:?}, over {:?}",
-        bar(limit)
-    );
+    within_or(what, took, limit, bar(limit));
+}
+
+/// [`within`] with a loose limit of its own: `limit` with `RYUPLM_BARS=1`
+/// (unchanged), else `loose`, sized from shared runners' recorded times
+/// where ten times `limit` isn't enough for their variance.
+fn within_or(what: &str, took: Duration, limit: Duration, loose: Duration) {
+    let bar = if strict() { limit } else { loose };
+    println!("{what}: {took:?} (bar {bar:?})");
+    assert!(took <= bar, "{what} took {took:?}, over {bar:?}");
 }
 
 /// `n` items written to `root` as a catalogue: `ryuplm init`'s manifest,
@@ -418,10 +422,13 @@ fn a_hundred_thousand_tree_records() {
                 expected_revision: None,
             },
         );
-        within(
+        // Strict: 20 s. Loose (#1528): windows-latest took 217 s against
+        // ten times that (release 12.B's dry run 48746208082), so 400 s.
+        within_or(
             &format!("first import of 100,000 {ext} records"),
             t.elapsed(),
             Duration::from_secs(20),
+            Duration::from_secs(400),
         );
         assert_eq!(first["created"]["count"], 100_000);
     }
@@ -474,10 +481,14 @@ fn where_used_across_ten_checkouts() {
             working: false,
         },
     );
-    within(
+    // Strict: 1 s. Loose (#1528): windows-latest took 13.07 s (release
+    // 12.B's dry run 48746208082) and macos-latest 12.57 s (#1148)
+    // against ten times that, so 25 s.
+    within_or(
         "where-used across 10 checkouts of 10,000 items",
         t.elapsed(),
         Duration::from_secs(1),
+        Duration::from_secs(25),
     );
     assert_eq!(
         v["searched"].as_array().unwrap().len(),
