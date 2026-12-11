@@ -3057,12 +3057,24 @@ fn an_altium_project_imports_and_updates_within_its_bars() {
 ///
 /// The breakout's I²C transient (`support/breakout_sim.rs`): two lines
 /// over 40 µs, about 4,000 points.
-const I2C_BAR_MS: Option<u64> = None;
+///
+/// Measured 2026-12-11 on cox-worker-5 (Intel Core Ultra 7 265KF, 8 CPUs
+/// in the container, 32 GB; load 1.82), release, at 8f18f9660:
+/// 13.18, 12.50 and 14.12 ms.
+const I2C_BAR_MS: Option<u64> = Some(30);
 /// The Sallen-Key's AC sweep (`support/sallen_key.rs`): 401 frequencies.
-const SALLEN_KEY_BAR_MS: Option<u64> = None;
+///
+/// Measured 2026-12-11 on cox-worker-5 (Intel Core Ultra 7 265KF, 8 CPUs
+/// in the container, 32 GB; load 1.82), release, at 8f18f9660:
+/// 5.45, 5.81 and 5.33 ms.
+const SALLEN_KEY_BAR_MS: Option<u64> = Some(20);
 /// A 1,000-element RC ladder's transient ([`ladder_script`]): ryu-spice's
 /// own bar's circuit, through ryueda.
-const LADDER_BAR_MS: Option<u64> = None;
+///
+/// Measured 2026-12-11 on cox-worker-5 (Intel Core Ultra 7 265KF, 8 CPUs
+/// in the container, 32 GB; load 1.82), release, at 8f18f9660:
+/// 30.86, 31.31 and 31.18 ms.
+const LADDER_BAR_MS: Option<u64> = Some(70);
 
 /// A warm daemon's `ryueda`, as [`warm`] returns it.
 type Ryueda<'a> = dyn Fn(&[&str]) -> serde_json::Value + 'a;
