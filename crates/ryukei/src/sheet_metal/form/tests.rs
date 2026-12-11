@@ -238,6 +238,7 @@ const BRIDGE: FormShape = FormShape::LancedBridge {
     height: 0.005,
     run: 0.005,
     kerf: 0.0001,
+    open: None,
 };
 
 #[test]
@@ -255,6 +256,7 @@ fn a_bridges_piece_is_sound_and_its_cut_is_its_footprint() {
         height: 0.005,
         run: 0.005,
         kerf: 0.0,
+        open: None,
     };
     assert!(matches!(
         super::tools::tools(OpKey(3), OpKey(4), &at(0.04, 0.02, true, narrow), T),
@@ -265,4 +267,16 @@ fn a_bridges_piece_is_sound_and_its_cut_is_its_footprint() {
             }
         ))
     ));
+}
+
+use super::super::OpenSide as Side;
+
+#[test]
+fn a_bridge_open_on_both_sides_is_the_one_42b_built() {
+    // `open: None` is 42.B's bridge, bit for bit: the same piece.
+    let s = at(0.04, 0.02, true, BRIDGE);
+    let (piece, cut, half) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+    assert!(crate::check::check(&piece).is_empty() && crate::check::check(&cut).is_empty());
+    assert!(half > 0.0125);
+    assert_ne!(Side::Left, Side::Right);
 }

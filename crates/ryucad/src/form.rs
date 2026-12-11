@@ -228,6 +228,7 @@ pub(crate) fn shape(x: &Form) -> FormShape {
                 height: h,
                 run,
                 kerf: kerf.as_ref().map_or(KERF_MM * 1e-3, |k| k.meters()),
+                open: None,
             }
         }
     }
@@ -721,6 +722,7 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
                     },
                 )
             }
+            FormShape::Louvre { .. } | FormShape::ExtrudedHole { .. } => continue,
             FormShape::LancedBridge {
                 length,
                 width,
@@ -1034,6 +1036,7 @@ mod tests {
                 height: 0.005,
                 run: 0.005,
                 kerf: 0.0001,
+                open: None,
             };
             let (b, faces, frame) = pressed(bridge, up, turn);
             let (got, stands) = frame_of(&b, &faces, &top).unwrap();

@@ -948,6 +948,7 @@ fn dimples_and_bridges_press_into_a_plate_that_stays_sheet_metal() {
                 height: 0.004,
                 run: 0.004,
                 kerf: 0.0001,
+                open: None,
             },
         ),
     ];
@@ -1023,6 +1024,7 @@ fn a_forms_volume_is_the_plate_less_its_footprint_plus_its_piece_and_sizes_renam
                 height: 0.004,
                 run: 0.004,
                 kerf: 0.0001,
+                open: None,
             },
             FormShape::LancedBridge {
                 length: 0.018,
@@ -1030,6 +1032,7 @@ fn a_forms_volume_is_the_plate_less_its_footprint_plus_its_piece_and_sizes_renam
                 height: 0.005,
                 run: 0.004,
                 kerf: 0.0001,
+                open: None,
             },
         ),
     ];

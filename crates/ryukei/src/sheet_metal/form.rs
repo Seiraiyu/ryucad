@@ -140,7 +140,7 @@ fn footprint(s: &FormSpec, reach: f64) -> Vec<Point3> {
     let f = s.frame;
     let (o, x, y) = (f.origin(), f.x().get(), f.y().get());
     match s.shape {
-        FormShape::Dimple { .. } => {
+        FormShape::Dimple { .. } | FormShape::ExtrudedHole { .. } => {
             let n = 64;
             let r = reach / crate::math::cos(core::f64::consts::PI / n as f64);
             (0..n)
@@ -151,6 +151,7 @@ fn footprint(s: &FormSpec, reach: f64) -> Vec<Point3> {
                 })
                 .collect()
         }
+        FormShape::Louvre { .. } => Vec::new(),
         FormShape::LancedBridge { width, kerf, .. } => {
             let w = 0.5 * width + kerf;
             [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]

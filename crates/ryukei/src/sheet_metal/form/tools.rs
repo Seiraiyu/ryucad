@@ -112,6 +112,8 @@ pub(crate) fn tools(
             Ok((piece, cut, rim))
         }
         FormShape::LancedBridge { .. } => bridge(piece, cut, s, t, (o, x, y, z), sign),
+        FormShape::Louvre { .. } => Err(bad(FormSize::Length, s)),
+        FormShape::ExtrudedHole { .. } => Err(bad(FormSize::Diameter, s)),
     }
 }
 
@@ -129,6 +131,7 @@ fn bridge(
         height,
         run,
         kerf,
+        ..
     } = s.shape
     else {
         unreachable!("a bridge");

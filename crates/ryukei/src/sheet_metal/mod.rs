@@ -415,19 +415,31 @@ pub struct FormSpec {
     pub radius: f64,
 }
 
+/// Which long side of a one-sided form is lanced open, seen from its
+/// sketched side: `Left` is its frame's `y` (`z × x`, left of its
+/// length), `Right` its `-y` (ryucad 42.C).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenSide {
+    Left,
+    Right,
+}
+
 /// A form's shape and sizes, in metres and radians.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FormShape {
     /// A strip pressed out between two lances along `x`: `length`
     /// between its ramps' roots (mould lines on the sketched side),
     /// `width` across, `height` to the top's mould line, each ramp
-    /// running `run` along `x`; the lances `kerf` wide.
+    /// running `run` along `x`; the lances `kerf` wide. `open` none:
+    /// lanced on both long sides; else lanced only on that side, the
+    /// other closed by a cheek `t` thick (ryucad 42.C).
     LancedBridge {
         length: f64,
         width: f64,
         height: f64,
         run: f64,
         kerf: f64,
+        open: Option<OpenSide>,
     },
     /// A round dimple: `diameter` at its mouth (mould line on the
     /// sketched side), `depth` to its floor's mould line, `angle` its
@@ -439,6 +451,22 @@ pub enum FormShape {
         angle: f64,
         hole: Option<f64>,
     },
+    /// A hood (ryucad 42.C): lanced along its `open` long side, rising
+    /// from the other (its root, `width / 2` behind the frame's origin)
+    /// through one bend to `height` at `width / 2` ahead, both the
+    /// drawn (sketched side's mould) line's; `length` along `x` between
+    /// its cheeks, which close its ends `t` thick; the lance `kerf` wide.
+    Louvre {
+        length: f64,
+        width: f64,
+        height: f64,
+        kerf: f64,
+        open: OpenSide,
+    },
+    /// A collar round a hole (ryucad 42.C): `diameter` the hole's (the
+    /// collar's inside), `height` from the sketched side to the collar's
+    /// end, through one 90 deg bend of the form's radius.
+    ExtrudedHole { diameter: f64, height: f64 },
 }
 
 /// A form as recognized: its name, its faces, and the flange it moves

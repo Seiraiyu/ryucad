@@ -4677,6 +4677,7 @@ fn forms_section(golden: &mut Golden) {
                 height: 0.005,
                 run: 0.005,
                 kerf: 0.0001,
+                open: None,
             },
         ),
     ];
