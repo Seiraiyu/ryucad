@@ -1295,6 +1295,126 @@ fn r0402(step: &str) -> String {
     ryueda::canonical::to_string(&v)
 }
 
+/// Testbenches from the CLI, both ways (ryueda 12.C): made by ops, net
+/// references written without the design's prefix, shown by ID or name
+/// and listed, edited, refused with their faults' codes and pointers,
+/// deleted, and the delete undone through the daemon's log.
+#[test]
+fn testbenches_from_the_cli() {
+    let p = Pair::breakout();
+    let ops = json!([
+        {"op": "add", "source": "vdd", "kind": "v", "at": ["rail:v3v3", "rail:gnd"], "dc": "3.3 V"},
+        {"op": "add", "load": "cbus", "kind": "c", "at": ["board:sda", "rail:gnd"], "value": "50 pF"},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "20 us"},
+        {"op": "add", "probe": "sda", "net": "sda"},
+        {"op": "add", "measure": "rise", "of": "sda", "what": "rise_time", "analysis": "tran",
+         "unit": "ns", "low": 0.3, "high": 0.7, "limits": {"max": 1000}}
+    ])
+    .to_string();
+    let made = p.ok(&[
+        "sim", "create", "I2C rise", "--design", "board", "--ground", "rail:gnd", "--id", "i2c",
+        "--ops", &ops,
+    ]);
+    assert_eq!(made["path"], "sims/i2c.json");
+    assert_eq!(made["bench"]["loads"][0]["at"], json!(["sda", "rail:gnd"]));
+    let shown = p.ok(&["sim", "show", "I2C rise"]);
+    assert_eq!(
+        (&shown["sim"], &shown["faults"]),
+        (&json!("i2c"), &json!([]))
+    );
+    assert_eq!(shown["bench"], made["bench"]);
+    let list = p.ok(&["sim", "list"]);
+    assert_eq!(
+        list["sims"],
+        json!([{"id": "i2c", "path": "sims/i2c.json", "name": "I2C rise", "design": "board",
+                "analyses": ["tran"], "measures": 1, "faults": []}])
+    );
+    let edited = p.ok(&[
+        "sim",
+        "edit",
+        "i2c",
+        "--name",
+        "I2C bus",
+        "--ops",
+        r#"[{"op": "set", "measure": "rise", "limits": {"max": 300}}]"#,
+    ]);
+    assert_eq!(edited["name"], "I2C bus");
+    assert_eq!(
+        edited["bench"]["measures"][0]["limits"]["max"].as_f64(),
+        Some(300.0)
+    );
+    // Refusals name the file's place, or the op's.
+    let e = p.fails(
+        &[
+            "sim",
+            "edit",
+            "i2c",
+            "--ops",
+            r#"[{"op": "add", "probe": "x", "net": "nope"}]"#,
+        ],
+        "sim_net_not_found",
+        1,
+    );
+    assert_eq!(
+        (
+            &e["details"]["net"],
+            &e["details"]["pointer"],
+            &e["details"]["path"]
+        ),
+        (
+            &json!("nope"),
+            &json!("/probes/1/net"),
+            &json!("sims/i2c.json")
+        )
+    );
+    let e = p.fails(
+        &[
+            "sim",
+            "edit",
+            "i2c",
+            "--ops",
+            r#"[{"op": "set", "measure": "rise", "analysis": "ac"}]"#,
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(e["details"]["reason"], "unknown_analysis");
+    let e = p.fails(
+        &[
+            "sim",
+            "edit",
+            "i2c",
+            "--ops",
+            r#"[{"op": "remove", "probe": "nope"}]"#,
+        ],
+        "not_found",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/0/probe");
+    p.fails(
+        &["sim", "create", "X", "--ground", "nope"],
+        "sim_net_not_found",
+        1,
+    );
+    p.fails(
+        &["sim", "create", "X", "--ground", "rail:gnd", "--id", "i2c"],
+        "duplicate_id",
+        1,
+    );
+    p.fails(&["sim", "show", "nope"], "not_found", 1);
+    p.fails(&["sim", "edit", "i2c"], "invalid_param", 1);
+    // Nothing refused was written.
+    assert_eq!(p.ok(&["sim", "show", "i2c"])["bench"], edited["bench"]);
+    let gone = p.ok(&["sim", "delete", "I2C bus"]);
+    assert_eq!(gone["deleted"], true);
+    assert_eq!(p.ok(&["sim", "list"])["sims"], json!([]));
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (code, back) = p.run_in(&p.daemon, "board", &["sim", "show", "i2c"]);
+    assert_eq!(code, 0, "{back}");
+    assert_eq!(back["result"]["bench"], edited["bench"]);
+}
+
 /// Simulation bindings (ryueda 12.A), in process and through the daemon:
 /// a built-in with its pins filled in, a subcircuit in library/spice/,
 /// refusals with their places, show, clear, and undo.
