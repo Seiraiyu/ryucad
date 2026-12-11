@@ -210,3 +210,34 @@ fn a_part_whose_forms_no_callout_names_is_linted_once() {
     let g = must(&mut s, "drawing.get", json!({"part": "p", "drawing": "d"}));
     assert_eq!(codes(&g, "dwg_form_uncalled"), 0, "{}", g["findings"]);
 }
+
+#[test]
+fn a_callout_on_a_face_no_form_made_is_refused() {
+    let (_d, mut s) = formed();
+    // The plate's sides: the base flange's faces, no form's. Whichever the
+    // top view draws is refused as no form's face.
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    let mut reasons = Vec::new();
+    for side in v["flanges"][0]["sides"].as_array().unwrap() {
+        for f in side.as_array().unwrap() {
+            let of = f.as_str().unwrap().split_once('/').unwrap().1.to_owned();
+            let e = callout(&mut s, "d1", &of).unwrap_err();
+            reasons.push(e.details["reason"].clone());
+        }
+    }
+    assert!(reasons.iter().any(|r| r == "not_a_form"), "{reasons:?}");
+}
+
+#[test]
+fn a_louvres_callout_reads_its_sizes() {
+    let (_d, mut s) = formed();
+    call_out(&mut s, "d1", "p/l/p4");
+    let a = ann(&mut s, "d1");
+    assert_eq!(a["value"]["count"], 1, "{a}");
+    assert_eq!(a["value"]["shape"], "louvre", "{a}");
+    let text = a["value"]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("LOUVRE 20") && text.ends_with("UP"),
+        "{text}"
+    );
+}
