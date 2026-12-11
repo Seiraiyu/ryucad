@@ -1031,6 +1031,28 @@ mod tests {
     }
 
     #[test]
+    fn a_louvres_file_is_the_kernels_louvre() {
+        let v = json!({"target": "plate", "sketch": "s", "points": ["p1"], "shape": "louvre",
+                       "length": "20 mm", "width": "6 mm", "height": "3 mm", "open_side": "right"});
+        let mut r = crate::doc::files::Obj::new(&v, "").unwrap();
+        let x =
+            Form::from_fields(&mut r, crate::units::Unit::Mm, &crate::expr::Env::empty()).unwrap();
+        let FormShape::Louvre {
+            length,
+            width,
+            height,
+            kerf,
+            open,
+        } = shape(&x)
+        else {
+            panic!("a louvre: {:?}", shape(&x));
+        };
+        assert_eq!((length, width, height), (0.02, 0.006, 0.003));
+        assert!((kerf - 0.0001).abs() < 1e-18, "{kerf}");
+        assert_eq!(open, ryukei::sheet_metal::OpenSide::Right);
+    }
+
+    #[test]
     fn the_clis_length_and_depth_become_a_forms() {
         let mut g = FeatureFields {
             extent: Some(json!({"length": "25mm"})),
