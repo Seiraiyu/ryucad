@@ -72,6 +72,13 @@ fn bar(d: Duration) -> Duration {
     bar_of(d, strict())
 }
 
+/// `strict` with `RYUEDA_BARS=1`, else `loose`: a loose limit sized from
+/// shared runners' recorded times where ten times the strict one isn't
+/// enough for their variance (the strict limit is unchanged).
+fn bar_or(strict_d: Duration, loose: Duration) -> Duration {
+    if strict() { strict_d } else { loose }
+}
+
 /// Whether this machine is set aside for measuring (`RYUEDA_BARS=1`).
 fn strict() -> bool {
     std::env::var("RYUEDA_BARS").is_ok_and(|v| v == "1")
@@ -1594,7 +1601,13 @@ fn a_plane_fills_within_its_bar() {
         f[0].thermals.len()
     );
     assert!(!f[0].regions.is_empty());
-    assert!(took < bar(Duration::from_millis(500)), "{took:?}");
+    // Strict: design 924's 500 ms. Loose (#1429): macos-latest's shared
+    // runners took 3.85, 4.96, 5.17 and 7.36 s against ten times that
+    // (release 12.B's dry run 48746208082), so 15 s, twice the worst seen.
+    assert!(
+        took < bar_or(Duration::from_millis(500), Duration::from_secs(15)),
+        "{took:?}"
+    );
 }
 
 /// Design 732's bar: a track write on the breakout as agent round 5.D
