@@ -547,6 +547,16 @@ class Code(str, Enum):
     SIM_MODEL_UNSUPPORTED = "sim_model_unsupported"
     SIM_PIN_MAP = "sim_pin_map"
     SIM_VALUE_INVALID = "sim_value_invalid"
+    SIM_PARSE = "sim_parse"
+    SIM_UNDEFINED = "sim_undefined"
+    SIM_NO_CONVERGENCE = "sim_no_convergence"
+    SIM_TIMESTEP_TOO_SMALL = "sim_timestep_too_small"
+    SIM_SINGULAR = "sim_singular"
+    SIM_CAP_EXCEEDED = "sim_cap_exceeded"
+    SIM_MEASURE = "sim_measure"
+    SIM_FAILED = "sim_failed"
+    SIM_MODEL_MISSING = "sim_model_missing"
+    SIM_NET_NOT_FOUND = "sim_net_not_found"
 
 
 #: Each code's exit class.
@@ -1087,4 +1097,14 @@ EXIT: dict[Code, int] = {
     Code.SIM_MODEL_UNSUPPORTED: 1,
     Code.SIM_PIN_MAP: 1,
     Code.SIM_VALUE_INVALID: 1,
+    Code.SIM_PARSE: 1,
+    Code.SIM_UNDEFINED: 1,
+    Code.SIM_NO_CONVERGENCE: 1,
+    Code.SIM_TIMESTEP_TOO_SMALL: 1,
+    Code.SIM_SINGULAR: 1,
+    Code.SIM_CAP_EXCEEDED: 1,
+    Code.SIM_MEASURE: 1,
+    Code.SIM_FAILED: 1,
+    Code.SIM_MODEL_MISSING: 1,
+    Code.SIM_NET_NOT_FOUND: 1,
 }
