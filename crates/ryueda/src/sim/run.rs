@@ -246,7 +246,7 @@ pub fn outcomes(b: &Bench, built: &Built, ran: &Ran) -> Vec<Outcome> {
 
 /// A probe's values in a run's waveforms: reals, or for an AC sweep the
 /// real and imaginary parts.
-fn probe_values(w: &Waveforms, v: &Vector) -> Value {
+pub(crate) fn probe_values(w: &Waveforms, v: &Vector) -> Value {
     let n = w.x.len().max(1);
     match v {
         Vector::Ground if w.complex.is_empty() => json!(vec![0.0; n]),

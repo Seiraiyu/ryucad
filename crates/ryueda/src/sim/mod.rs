@@ -7,6 +7,7 @@ pub mod benchcmd;
 pub mod check;
 pub mod circuit;
 pub mod edit;
+pub mod files;
 pub mod finding;
 pub mod measure;
 pub mod refusal;
