@@ -64,7 +64,7 @@ Design 1213, plan 26.B (#1261).
 
 ## The thin pass's cap (decided in release 12.B)
 
-#1496, the owner's decision (option 1, 2026-12-10).
+#1496, the owner's decisions: a hard cap at `1 << 25` (2026-12-10), then option (b), the cap with one pass per shape (2026-12-11; see `ryucad-solids.md`).
 
 - **What it bounds.** One body's thin-wall pass (`ryukei::measure::thin_with`): its pre-filter's mesh and the pairs it measures, at `measure::THIN_CAP` = `1 << 25` units. Past it the pairs left are unchecked, `ThinReport::capped` is set, and ryucad's `check` reports one `cannot_check` (`check: "thin"`, `reason: "budget"`, `unmeasured`, `cap`) beside the thin pairs already found.
 - **How.** The pairs are measured in chunks of 64, each a `Meter::par_map`, and the pass looks at what it has spent before each chunk, so a cap is passed by at most one chunk's work and the chunks don't depend on the thread count. A `Work` budget can't do this: under no Meter cap, `par_map` gives every task the whole budget and halts only after all of them (release 12.B's Switchwire run spent 13.4 G units, 25 times the budget, on one body). A `Meter::capped` scope can't either, yet: it reaches into each pair's `tessellate_in`, which isn't written to run under a cap (a capped charge leaves an edge unsampled and `mesh::assemble` panics on `expect("sampled")`).
