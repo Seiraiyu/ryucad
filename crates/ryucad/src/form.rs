@@ -193,6 +193,14 @@ pub fn place_key(part: &Id, feature: &Id, point: &Id) -> Name {
     )
 }
 
+/// The kernel's side of a file's.
+fn side(s: crate::doc::form::Side) -> ryukei::sheet_metal::OpenSide {
+    match s {
+        crate::doc::form::Side::Left => ryukei::sheet_metal::OpenSide::Left,
+        crate::doc::form::Side::Right => ryukei::sheet_metal::OpenSide::Right,
+    }
+}
+
 /// The kernel's shape of `x`'s sizes.
 pub(crate) fn shape(x: &Form) -> FormShape {
     use crate::doc::form::{KERF_MM, Ramp, Shape};
@@ -216,6 +224,7 @@ pub(crate) fn shape(x: &Form) -> FormShape {
             height,
             ramp,
             kerf,
+            open,
         } => {
             let h = height.meters();
             let run = match ramp {
@@ -228,9 +237,26 @@ pub(crate) fn shape(x: &Form) -> FormShape {
                 height: h,
                 run,
                 kerf: kerf.as_ref().map_or(KERF_MM * 1e-3, |k| k.meters()),
-                open: None,
+                open: open.map(side),
             }
         }
+        Shape::Louvre {
+            length,
+            width,
+            height,
+            kerf,
+            open,
+        } => FormShape::Louvre {
+            length: length.meters(),
+            width: width.meters(),
+            height: height.meters(),
+            kerf: kerf.as_ref().map_or(KERF_MM * 1e-3, |k| k.meters()),
+            open: side(*open),
+        },
+        Shape::ExtrudedHole { diameter, height } => FormShape::ExtrudedHole {
+            diameter: diameter.meters(),
+            height: height.meters(),
+        },
     }
 }
 
