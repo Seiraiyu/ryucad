@@ -581,7 +581,7 @@ jobs:
           push: never
 
   devcontainer-references:
-    # The OCCT, SMLib, lib3mf and USD comparisons, apart from the
+    # The OCCT, SMLib, lib3mf, USD and ngspice comparisons, apart from the
     # devcontainer's own tests. Together they ran 5 h 46 min (release
     # 10.A's dry run 46190509117) and 5 h 50 min (10.B's 46326438408) of
     # GitHub's 6 h, the references alone 1 h 32 min. This runner builds
@@ -623,7 +623,7 @@ jobs:
         with:
           path: .devcontainer/debs/*.deb
           key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
-      - name: the OCCT, SMLib, lib3mf and USD references
+      - name: the OCCT, SMLib, lib3mf, USD and ngspice references
         uses: devcontainers/ci@v0.3
         with:
           # The references, which only the devcontainer (with all of them
@@ -654,6 +654,11 @@ jobs:
             cargo test -p ryukei-bench --features dxf --release --test dxf -- --nocapture
             cargo test -p ryukei-bench --features occt,usd --release --test nurbs -- --skip race --nocapture
             cargo bench -p ryukei-bench --features occt,smlib --no-run
+            # ryu-spice and `ryueda sim run` against ngspice (ryueda 12.C): the
+            # corpus's testbenches replay through the ryueda binary.
+            cargo clippy -p ryueda-bench --features ngspice --all-targets -- -D warnings
+            cargo build -p ryueda --release
+            RYUEDA_EXE=target/release/ryueda RYUEDA_REQUIRE_NGSPICE=1 cargo test -p ryueda-bench --features ngspice --release --test ngspice -- --nocapture
             df -h / && free -m
           push: never
 
