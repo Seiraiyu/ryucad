@@ -483,3 +483,49 @@ fn a_pilot_is_the_plate_edge_less_the_bend_and_the_collar() {
         "{down}"
     );
 }
+
+#[test]
+fn louvres_whose_cheeks_meet_are_refused_and_apart_they_are_not() {
+    let l = FormShape::Louvre {
+        length: 0.01,
+        width: 0.004,
+        height: 0.002,
+        kerf: 0.0001,
+        open: Side::Left,
+    };
+    let two = |dx: f64| {
+        let mut b = at(0.02 + dx, 0.02, true, l);
+        b.key = Name::from_u128(10);
+        [at(0.02, 0.02, true, l), b]
+    };
+    // Each reaches 6 mm along: its length's half and a cheek.
+    let reach = [0.006, 0.006];
+    let refs = |s: &[FormSpec; 2]| [s[0], s[1]];
+    let meets = |s: [FormSpec; 2], r: &[f64]| super::meets(&[&s[0], &s[1]], r, T);
+    assert!(matches!(
+        meets(refs(&two(0.0115)), &reach),
+        Err(crate::Error::InvalidSheetMetal(
+            SheetMetalError::FormsMeet { .. }
+        ))
+    ));
+    assert!(meets(refs(&two(0.0125)), &reach).is_ok());
+    // A one-sided bridge's cheek side reaches a thickness, its open side
+    // a kerf: side by side across, closed sides facing, they meet sooner.
+    let b = |open| FormShape::LancedBridge {
+        length: 0.012,
+        width: 0.004,
+        height: 0.002,
+        run: 0.002,
+        kerf: 0.0001,
+        open: Some(open),
+    };
+    let pair = |dy: f64, lo: Side, hi: Side| {
+        let mut q = at(0.02, 0.02 + dy, true, b(hi));
+        q.key = Name::from_u128(10);
+        [at(0.02, 0.02, true, b(lo)), q]
+    };
+    let r = [0.0085, 0.0085];
+    // Closed sides facing: 2 + 1 + 1 + 2 mm, so 6.05 mm apart is clear.
+    assert!(meets(pair(0.00605, Side::Right, Side::Left), &r).is_ok());
+    assert!(meets(pair(0.00595, Side::Right, Side::Left), &r).is_err());
+}
