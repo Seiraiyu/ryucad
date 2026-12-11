@@ -128,3 +128,4 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
 - **Flat views** draw forms' marks: outlines phantom, lances and flat cuts visible, notes (with `notes`) at their centres. Flats without forms draw what they did.
 - **The lint** gains `dwg_form_uncalled` (weight 2, per part): a part whose views show forms (`SheetBuilt::forms`, from the faces drawn) with no form callout anywhere on the drawing. Its fix adds a callout on the face found.
 - The CLI (`drawing dim add --type form_callout --of …`) and the app (a dimension's form) know it.
+- **The one golden that moved.** `drawing_annotations`' plate lint line hashes `drawing.lint`'s `rules` list, which gains `dwg_form_uncalled`; with that rule left out it matches the old hash. No drawing, finding or score moved. Every new lint rule moves that line.
