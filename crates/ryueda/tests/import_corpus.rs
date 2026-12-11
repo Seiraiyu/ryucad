@@ -1202,12 +1202,29 @@ fn summaries_differ(kicad: &Summary, ipc: &Summary) -> Vec<String> {
 }
 
 /// KiCad boards whose two reads differ, each difference's start and why.
-const KNOWN_KICAD_IPC: &[(&str, &str, &str)] = &[(
-    "vna-se-probe",
-    "U?: only through IPC-2581",
-    "a footprint the board leaves unannotated (U?): kicad-cli writes it as U?, the direct \
-     import annotates it",
-)];
+const KNOWN_KICAD_IPC: &[(&str, &str, &str)] = &[
+    ("vna-se-probe", "U?: only through IPC-2581", PLACEHOLDER_REF),
+    (
+        "osm-l-bmc-som",
+        "U?: only through IPC-2581",
+        PLACEHOLDER_REF,
+    ),
+    (
+        "lpddr4-test-board",
+        "U?: only through IPC-2581",
+        PLACEHOLDER_REF,
+    ),
+    (
+        "lpddr4-test-board",
+        "MH",
+        "MH1 to MH4 are board_only mounting holes: the direct import keeps them as holes \
+         (11.A), kicad-cli writes them as components",
+    ),
+];
+
+/// Why a footprint named by a placeholder is a part only through IPC-2581.
+const PLACEHOLDER_REF: &str = "a graphic footprint with a placeholder reference (G***, REF**, \
+     kibuzzard-*): kicad-cli writes it as a component U?, the direct import keeps it as drawings";
 
 /// What KiCad's IPC-2581 export does to a board, undone before the two
 /// reads are compared, each as KiCad does it:
@@ -1411,6 +1428,23 @@ fn kicad_boards_through_ipc2581_match_their_direct_import() {
         let d = summaries_differ(&direct, &through);
         compared += 1;
         println!("{set}: {} differences", d.len());
+        if !d.is_empty() {
+            // What the IPC-2581 read left out, and each differing pin's net
+            // both ways, so a run in CI says why.
+            for n in &i.notes {
+                println!("  ipc2581 note: {}", n.0.error.message);
+            }
+            let (a, b) = (partition(&direct.nets), partition(&through.nets));
+            for x in &d {
+                if let Some(p) = x.strip_prefix("pin ").and_then(|x| x.split(':').next()) {
+                    println!(
+                        "  {p}: directly {:?}, through IPC-2581 {:?}",
+                        a.get(p),
+                        b.get(p)
+                    );
+                }
+            }
+        }
         for x in &d {
             println!("  {x}");
             let known = KNOWN_KICAD_IPC
