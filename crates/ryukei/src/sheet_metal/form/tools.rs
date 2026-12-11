@@ -177,7 +177,7 @@ fn bridge(
         height,
         run,
         kerf,
-        ..
+        open,
     } = s.shape
     else {
         unreachable!("a bridge");
@@ -197,6 +197,11 @@ fn bridge(
     if !(length.is_finite() && length > 2.0 * run) {
         return Err(bad(FormSize::Length, s));
     }
+    // Open on the right: the same bridge turned half a turn about `z`.
+    let (x, y) = match open {
+        Some(OpenSide::Right) => (x * -1.0, y * -1.0),
+        _ => (x, y),
+    };
     // A flat lead past each root: past the root's bend and a thickness.
     let lead = (s.radius + t) + t;
     let half = 0.5 * length + lead;
@@ -210,12 +215,26 @@ fn bridge(
     ];
     // Walking +x, the sheet (behind the sketched side) is on the right.
     let start = o - y * (0.5 * width);
-    let profile = section(s, start, x, &pts, t, false, FormSize::Length)?;
-    let (piece, _) = crate::sweep::extrude(piece, &profile, y, 0.0, width)?;
-    let corner = o - x * half - y * (0.5 * width + kerf) - z * (2.0 * t);
+    let profile_ = section(s, start, x, &pts, t, false, FormSize::Length)?;
+    let (strip, _) = crate::sweep::extrude(piece, &profile_, y, 0.0, width)?;
+    let Some(_) = open else {
+        let corner = o - x * half - y * (0.5 * width + kerf) - z * (2.0 * t);
+        let place = Rigid::from_frame(&Frame::new(corner, z, x)?);
+        let (cut, _) =
+            crate::primitive::block(cut, 2.0 * half, width + 2.0 * kerf, 3.0 * t, &place)?;
+        return Ok((strip, cut, half));
+    };
+    // The closed side's cheek, `t` thick behind the strip's `-y` side, in
+    // the strip's section's plane (`section`'s frame).
+    let sec = bent(&pts, t, s.radius, false).ok_or_else(|| bad(FormSize::Length, s))?;
+    let walls = cheek(&sec, sign > 0.0, t, half).ok_or_else(|| bad(FormSize::Length, s))?;
+    let frame = Frame::new(start, x.cross(z), x)?;
+    let (wall, _) = crate::sweep::extrude(part(piece, 1), &profile(frame, walls)?, y, -t, 0.0)?;
+    let body = joined(piece, &strip, &[(1, wall)])?;
+    let corner = o - x * half - y * (0.5 * width + t) - z * (2.0 * t);
     let place = Rigid::from_frame(&Frame::new(corner, z, x)?);
-    let (cut, _) = crate::primitive::block(cut, 2.0 * half, width + 2.0 * kerf, 3.0 * t, &place)?;
-    Ok((piece, cut, half))
+    let (cut, _) = crate::primitive::block(cut, 2.0 * half, width + t + kerf, 3.0 * t, &place)?;
+    Ok((body, cut, half))
 }
 
 fn louvre(

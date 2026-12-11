@@ -386,3 +386,38 @@ fn a_louvres_sizes_out_of_range_are_refused() {
         Some(crate::FormSize::Width)
     );
 }
+
+#[test]
+fn a_one_sided_bridges_piece_takes_a_cheek_and_its_cut_takes_room_for_it() {
+    let bridge = |open| FormShape::LancedBridge {
+        length: 0.012,
+        width: 0.006,
+        height: 0.003,
+        run: 0.003,
+        kerf: 0.0001,
+        open,
+    };
+    let vol = |b: &Body| {
+        crate::measure::mass(b, 1.0, &crate::measure::MassOptions::default())
+            .unwrap()
+            .volume
+            .value()
+    };
+    for open in [Side::Left, Side::Right] {
+        for up in [true, false] {
+            let s = at(0.04, 0.02, up, bridge(Some(open)));
+            let (piece, cut, _) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+            assert!(crate::check::check(&piece).is_empty(), "{open:?} {up}");
+            // The cut: the strip, a kerf on the open side and a thickness
+            // on the closed one.
+            let both = at(0.04, 0.02, up, bridge(None));
+            let (_, cut2, _) = super::tools::tools(OpKey(3), OpKey(4), &both, T).unwrap();
+            let grew = (vol(&cut) - vol(&cut2)) / (3.0 * T);
+            let half = 0.006 + (0.0005 + T) + T;
+            assert!(
+                (grew - 2.0 * half * (T - 0.0001)).abs() < 1e-12,
+                "{open:?} {up}: {grew}"
+            );
+        }
+    }
+}
