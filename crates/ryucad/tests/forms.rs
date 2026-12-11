@@ -533,7 +533,7 @@ fn a_louvres_and_an_extruded_holes_marks_and_the_pilot_cut() {
     let (cx, cy) = (c[0].as_f64().unwrap(), c[1].as_f64().unwrap());
     for q in loops[1]["polyline_mm"].as_array().unwrap() {
         let (x, y) = (q[0].as_f64().unwrap(), q[1].as_f64().unwrap());
-        let r = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+        let r = ryukei::math::hypot(x - cx, y - cy);
         assert!((r - pilot).abs() < 1e-6, "{r} {pilot}");
     }
     let out = dir.path().join("plate.dxf");
