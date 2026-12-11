@@ -213,11 +213,16 @@ fn undefined(line: usize, what: &'static str, name: &str) -> Error {
         line,
         what,
         name: name.to_owned(),
+        file: None,
     }
 }
 
 fn perr(line: usize, message: String) -> Error {
-    Error::Parse { line, message }
+    Error::Parse {
+        line,
+        message,
+        file: None,
+    }
 }
 
 impl<'a> Ctx<'a> {
@@ -336,6 +341,7 @@ impl<'a> Ctx<'a> {
             return Err(Error::Unsupported {
                 line: el.line,
                 what: format!("{}'s model {} of type {}", el.name, m.name, m.kind),
+                file: None,
             });
         }
         Ok(m)
@@ -1101,7 +1107,8 @@ mod tests {
             err("t\n.model qn pnp\nD1 1 0 qn\n"),
             Error::Unsupported {
                 line: 3,
-                what: "d1's model qn of type pnp".into()
+                what: "d1's model qn of type pnp".into(),
+                file: None,
             }
         );
         assert_eq!(
@@ -1131,10 +1138,17 @@ mod tests {
             },
         )
         .unwrap();
+        let e = flatten(&c, &Overrides::default()).unwrap_err();
         assert_eq!(
-            flatten(&c, &Overrides::default()),
-            Err(undefined(2, "param", "nope (in m.lib)"))
+            e,
+            Error::Undefined {
+                line: 2,
+                what: "param",
+                name: "nope (in m.lib)".into(),
+                file: Some("m.lib".into())
+            }
         );
+        assert_eq!(e.file(), Some("m.lib"));
     }
 
     /// Ten nested subcircuits of ten instances each would be 10^10

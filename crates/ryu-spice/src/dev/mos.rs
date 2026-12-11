@@ -112,6 +112,7 @@ impl MosModel {
                 return Err(Error::Unsupported {
                     line: model.line,
                     what: format!("MOSFET level {raw}"),
+                    file: None,
                 });
             }
         };
@@ -905,7 +906,8 @@ pub(crate) mod tests {
             e,
             Error::Unsupported {
                 line: 3,
-                what: "MOSFET level 4".into()
+                what: "MOSFET level 4".into(),
+                file: None,
             }
         );
     }

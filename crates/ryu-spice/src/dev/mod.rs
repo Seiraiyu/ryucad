@@ -95,6 +95,7 @@ impl Branches {
             line: element.line,
             what: "source",
             name: name.to_owned(),
+            file: None,
         })
     }
 
@@ -108,6 +109,7 @@ impl Branches {
                 line: element.line,
                 what: "inductor",
                 name: name.to_owned(),
+                file: None,
             })
     }
 }
@@ -153,6 +155,7 @@ fn unsupported(e: &FlatElement) -> Error {
     Error::Unsupported {
         line: e.line,
         what: format!("{} elements (a later 12.B task)", letter(&e.kind)),
+        file: None,
     }
 }
 
@@ -455,7 +458,8 @@ mod tests {
             Some(Error::Undefined {
                 line: 9,
                 what: "source",
-                name: "vx".into()
+                name: "vx".into(),
+                file: None,
             })
         );
     }
