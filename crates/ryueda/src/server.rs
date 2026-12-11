@@ -1437,6 +1437,7 @@ fn dispatch(
         Request::SimShow { sim, .. } => crate::sim::benchcmd::show(session.project(), &sim),
         Request::SimRun { sim, brief, files } => {
             crate::sim::run::run(session, &sim, crate::sim::run::Ask { brief, files }, job)
+                .map(|(v, _)| v)
         }
         Request::SimNetlist { sim, .. } => {
             crate::sim::run::netlist(session.project(), session.root(), &sim)

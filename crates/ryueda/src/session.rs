@@ -79,6 +79,10 @@ pub struct Session {
     /// most recently used first: dropped whenever the project is read
     /// again ([`Session::set_project`]).
     netlists: Vec<(crate::id::Id, std::sync::Arc<crate::netlist::Netlist>)>,
+    /// The last [`crate::sim::cache::SESSION`] testbench runs, by key,
+    /// most recently used first (12.C): a key names every input, so
+    /// nothing drops them but newer runs.
+    pub(crate) sims: crate::sim::cache::Memo,
     /// What the request's writes spent by phase (#1050), taken by the
     /// daemon into its timings.
     phases: Vec<(&'static str, std::time::Duration)>,
@@ -315,6 +319,7 @@ impl Session {
             dry: None,
             brief: false,
             netlists: Vec::new(),
+            sims: Vec::new(),
             phases: Vec::new(),
         })
     }

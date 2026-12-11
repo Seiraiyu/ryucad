@@ -1869,6 +1869,80 @@ fn testbench_measures_findings_and_files_from_the_cli() {
     );
 }
 
+/// The divider's testbench `div` (ryueda 12.C): 10 V across r1 and r2,
+/// 10k each, its operating point, and `out` measured against `limits`.
+fn divider_bench(p: &Pair, limits: Value) {
+    let ops = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"], "dc": "10 V"},
+        {"op": "add", "analysis": "op", "kind": "op"},
+        {"op": "add", "probe": "out", "net": "out"},
+        {"op": "add", "measure": "half", "of": "out", "what": "value_at", "analysis": "op",
+         "unit": "V", "limits": limits}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim", "create", "Divider", "--ground", "rail:gnd", "--id", "div", "--ops", &ops,
+    ]);
+}
+
+/// Testbench runs kept by their inputs (ryueda 12.C), in process and
+/// through the daemon, on one disk cache: a run's key names its entry; a
+/// testbench written again with the same bytes has the same key and
+/// answer; a value moved, in the testbench or the design, is another
+/// key; an entry that doesn't read is run again and written again.
+#[test]
+fn testbench_runs_are_kept_by_their_inputs() {
+    let p = Pair::with_testbench_design();
+    divider_bench(&p, json!({"min": 4.9, "max": 5.1}));
+    let first = p.ok(&["sim", "run", "div"]);
+    let key = first["key"].as_str().unwrap().to_owned();
+    assert_eq!(key.len(), 64);
+    let entry = p
+        .run
+        .with_file_name("cache")
+        .join("sims/v1")
+        .join(format!("{key}.json"));
+    let kept = fs::read(&entry).unwrap();
+    // The same bytes written again: the same key and answer.
+    for top in [&p.direct, &p.daemon] {
+        let f = top.join("board/sims/div.json");
+        let bytes = fs::read(&f).unwrap();
+        fs::write(&f, bytes).unwrap();
+    }
+    assert_eq!(p.ok(&["sim", "run", "div"]), first);
+    // A value moved in the testbench: another key, another answer.
+    p.ok(&[
+        "sim",
+        "edit",
+        "div",
+        "--ops",
+        r#"[{"op": "set", "source": "vin", "dc": "12 V"}]"#,
+    ]);
+    let moved = p.ok(&["sim", "run", "div"]);
+    assert_ne!(moved["key"], first["key"]);
+    assert_eq!(moved["measures"][0]["value"], 6.0);
+    assert_eq!(moved["errors"], 1);
+    // And back: the first key again, answered as before.
+    p.ok(&[
+        "sim",
+        "edit",
+        "div",
+        "--ops",
+        r#"[{"op": "set", "source": "vin", "dc": "10 V"}]"#,
+    ]);
+    assert_eq!(p.ok(&["sim", "run", "div"]), first);
+    // A value moved in the design: another key.
+    p.ok(&["component", "edit", "top/r2", "--value", "30k"]);
+    let design = p.ok(&["sim", "run", "div"]);
+    assert_ne!(design["key"], first["key"]);
+    assert_eq!(design["measures"][0]["value"], 7.5);
+    p.ok(&["component", "edit", "top/r2", "--value", "10k"]);
+    // An entry that doesn't read: a miss, run and written again.
+    fs::write(&entry, "{\"kind\": \"ryueda.sim-run\"").unwrap();
+    assert_eq!(p.ok(&["sim", "run", "div"]), first);
+    assert_eq!(fs::read(&entry).unwrap(), kept);
+}
+
 /// Simulation bindings (ryueda 12.A), in process and through the daemon:
 /// a built-in with its pins filled in, a subcircuit in library/spice/,
 /// refusals with their places, show, clear, and undo.

@@ -17,6 +17,7 @@
 //! run would run, its includes made absolute.
 
 use super::bench::{AnalysisKind, Bench, Caps};
+use super::cache::{self, Cached, Disk, Memo};
 use super::circuit::{self, Built, Vector};
 use super::finding;
 use super::measure::{self, Data, Outcome};
@@ -33,6 +34,7 @@ use ryu_spice::core::{Limits, Work};
 use ryu_spice::netlist::{Circuit, Model, ParseOptions, parse};
 use ryu_spice::sim::Simulator;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 /// The engine's caps, each the testbench's or the default.
 pub fn limits(caps: Option<&Caps>) -> Limits {
@@ -368,16 +370,82 @@ fn built(p: &Project, text: &str, n: Option<&Netlist>) -> Result<(Id, Bench, Bui
     Ok((id, b, c))
 }
 
-/// `sim.run`: testbench `sim` run in the working files.
-pub fn run(session: &mut Session, sim: &str, ask: Ask, job: &Job) -> Result<Value> {
+/// A testbench run: the testbench, its circuit, its key, the run, and
+/// where the run came from when the engine didn't make it now.
+pub struct Run {
+    pub id: Id,
+    pub bench: Bench,
+    pub built: Built,
+    pub key: String,
+    pub ran: Arc<Ran>,
+    pub cached: Option<Cached>,
+}
+
+impl Run {
+    /// Its answer ([`answer`]), with its key.
+    pub fn answer(&self, p: &Project, ask: Ask) -> Value {
+        let mut v = answer(p, &self.id, &self.bench, &self.built, &self.ran, ask);
+        v["key"] = json!(self.key);
+        v
+    }
+}
+
+/// Testbench `text` (by ID or name) of `p` run, its circuit built from
+/// `n`, its design's netlist (`None`: flattened here): from `memo` or
+/// the disk cache when either holds its key ([`cache::key`]; the
+/// testbench's text is its canonical form, as every write writes its
+/// file), else by the engine, kept in both.
+pub fn ran(
+    p: &Project,
+    text: &str,
+    n: Option<&Netlist>,
+    memo: &mut Memo,
+    job: &Job,
+) -> Result<Run> {
+    let (id, bench, built) = built(p, text, n)?;
+    let limits = limits(bench.limits.as_ref());
+    let key = cache::key(
+        &crate::doc::to_string(&bench, super::bench::KIND, super::bench::FORMAT),
+        &built,
+        &limits,
+    );
+    let disk = Disk::open();
+    let (ran, cached) = cache::cached(memo, disk.as_ref(), &key, || {
+        simulate(&built, id.as_str(), limits, job)
+    })?;
+    Ok(Run {
+        id,
+        bench,
+        built,
+        key,
+        ran,
+        cached,
+    })
+}
+
+/// Testbench `sim` of the working files run through the session's
+/// caches ([`ran`]), its design's netlist the session's.
+pub fn run_in(session: &mut Session, sim: &str, job: &Job) -> Result<Run> {
     let p = session.project();
     let id = super::benchcmd::find(p, sim)?;
     let design = super::benchcmd::read(p, &id)?.design.clone();
     let n = session.netlist(&design)?;
-    let p = session.project();
-    let (id, b, c) = built(p, id.as_str(), Some(&n))?;
-    let ran = simulate(&c, id.as_str(), limits(b.limits.as_ref()), job)?;
-    Ok(answer(p, &id, &b, &c, &ran, ask))
+    let mut memo = std::mem::take(&mut session.sims);
+    let r = ran(session.project(), id.as_str(), Some(&n), &mut memo, job);
+    session.sims = memo;
+    r
+}
+
+/// `sim.run`: testbench `sim` run in the working files, its answer with
+/// its key, and where the run came from.
+pub fn run(
+    session: &mut Session,
+    sim: &str,
+    ask: Ask,
+    job: &Job,
+) -> Result<(Value, Option<Cached>)> {
+    let r = run_in(session, sim, job)?;
+    Ok((r.answer(session.project(), ask), r.cached))
 }
 
 /// `sim.netlist`: the text a run of testbench `sim` runs, with its
