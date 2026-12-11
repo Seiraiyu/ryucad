@@ -13,7 +13,10 @@
 //! Design 1145's Altium bars (ryueda 11.D): a generated project of 1,000
 //! placed parts read and mapped in 5 s, the same model on one thread and
 //! eight, and imported through a warm daemon in 10 s and updated after one
-//! value changed in 2 s.
+//! value changed in 2 s. Design 1144's testbench bars (ryueda 12.C): the
+//! breakout's I²C transient, the Sallen-Key's AC sweep and a
+//! 1,000-element RC ladder's transient, each through `sim run` on a warm
+//! daemon, their bars set from a first measurement on a quiet machine.
 
 #[path = "support/altium_project.rs"]
 mod altium_project;
@@ -23,6 +26,8 @@ mod board_gen;
 mod breakout;
 #[path = "support/breakout_board.rs"]
 mod breakout_board;
+#[path = "support/breakout_sim.rs"]
+mod breakout_sim;
 #[path = "support/buck.rs"]
 mod buck;
 #[path = "support/buck_board.rs"]
@@ -41,6 +46,8 @@ mod rp2040;
 mod rp2040_board;
 #[path = "support/rp2040_parts.rs"]
 mod rp2040_parts;
+#[path = "support/sallen_key.rs"]
+mod sallen_key;
 
 use assert_cmd::Command;
 // `board_gen` includes the generated design; one copy of it serves both.
@@ -766,6 +773,16 @@ fn warm<'a>(
     run: &'a Path,
     top: &'a Path,
 ) -> impl Fn(&[&str]) -> serde_json::Value + 'a {
+    warm_with(board, run, top, Vec::new())
+}
+
+/// [`warm`] with `env` set too.
+fn warm_with<'a>(
+    board: &'a Path,
+    run: &'a Path,
+    top: &'a Path,
+    env: Vec<(String, String)>,
+) -> impl Fn(&[&str]) -> serde_json::Value + 'a {
     move |args: &[&str]| {
         let mut cmd = Command::cargo_bin("ryueda").unwrap();
         // No repository above the test's folder is found (#1004).
@@ -777,6 +794,9 @@ fn warm<'a>(
             .env_remove("RYUEDA_NO_DAEMON");
         for v in ryueda_parts::distributor::env_vars() {
             cmd.env_remove(v);
+        }
+        for (k, v) in &env {
+            cmd.env(k, v);
         }
         let out = cmd.args(args).output().unwrap();
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -3024,5 +3044,280 @@ fn an_altium_project_imports_and_updates_within_its_bars() {
     assert!(
         judged(&updates, strict) < bar(Duration::from_secs(2)),
         "{updates:?}"
+    );
+}
+
+/// Design 1144's testbench bars (ryueda 12.C), in milliseconds: each set
+/// from a first measurement on a quiet machine (`uptime`'s load under 1,
+/// nothing else building: `RYUEDA_BARS=1 cargo test -p ryueda --release
+/// --test bar testbench -- --test-threads=1 --nocapture` prints each
+/// time), twice the slowest of its three rounds rounded up to the next
+/// 10 ms, and recorded with the machine it was measured on. Unset, the
+/// test prints its times and fails saying so.
+///
+/// The breakout's I²C transient (`support/breakout_sim.rs`): two lines
+/// over 40 µs, about 4,000 points.
+const I2C_BAR_MS: Option<u64> = None;
+/// The Sallen-Key's AC sweep (`support/sallen_key.rs`): 401 frequencies.
+const SALLEN_KEY_BAR_MS: Option<u64> = None;
+/// A 1,000-element RC ladder's transient ([`ladder_script`]): ryu-spice's
+/// own bar's circuit, through ryueda.
+const LADDER_BAR_MS: Option<u64> = None;
+
+/// A warm daemon's `ryueda`, as [`warm`] returns it.
+type Ryueda<'a> = dyn Fn(&[&str]) -> serde_json::Value + 'a;
+
+/// Times `sim run <sim>` through a warm daemon over three rounds, each in
+/// a folder, daemon and disk cache of its own, so every round runs the
+/// engine: `setup` writes the project (after `init`), and a `netlist` of
+/// `design` warms the session's flattening first. Returns the rounds and
+/// the last answer.
+fn sim_rounds(
+    setup: &dyn Fn(&Path, &Ryueda),
+    design: &str,
+    sim: &str,
+) -> (Vec<Duration>, serde_json::Value) {
+    let mut rounds = Vec::new();
+    let mut last = serde_json::Value::Null;
+    for _ in 0..3 {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        let run = dir.path().join("run");
+        let cache = dir.path().join("cache").to_str().unwrap().to_owned();
+        let ryueda = warm_with(
+            &board,
+            &run,
+            dir.path(),
+            vec![("RYUEDA_CACHE_DIR".to_owned(), cache)],
+        );
+        ryueda(&["init"]);
+        setup(&board, &ryueda);
+        ryueda(&["netlist", design]);
+        let t = Instant::now();
+        last = ryueda(&["sim", "run", sim]);
+        rounds.push(t.elapsed());
+        ryueda(&["daemon", "stop"]);
+    }
+    (rounds, last)
+}
+
+/// A testbench bar's verdict: `rounds` judged ([`judged`]) against the
+/// bar `ms`, which must have been measured.
+fn sim_bar(what: &str, rounds: &[Duration], ms: Option<u64>) {
+    println!(
+        "{what} through sim run on a warm daemon: {rounds:?} ({})",
+        machine()
+    );
+    let ms = ms.unwrap_or_else(|| {
+        panic!(
+            "{what}'s bar is unset: measure it on a quiet machine with RYUEDA_BARS=1 cargo test \
+             -p ryueda --release --test bar testbench -- --test-threads=1 --nocapture, and set \
+             it to twice the slowest round, rounded up to the next 10 ms"
+        )
+    });
+    let got = judged(rounds, strict());
+    assert!(got < bar(Duration::from_millis(ms)), "{rounds:?}");
+}
+
+/// The breakout's I²C transient through `sim run` on a warm daemon
+/// (design 1144's bar, ryueda 12.C): its two rise times measured.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_breakouts_i2c_testbench_runs_within_its_bar() {
+    let setup = |board: &Path, ryueda: &Ryueda| {
+        for (path, text) in breakout::footprints()
+            .into_iter()
+            .chain(breakout_sim::files())
+        {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for args in breakout::script().into_iter().chain(breakout_sim::script()) {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&args);
+        }
+    };
+    let (rounds, ran) = sim_rounds(&setup, "board", "i2c");
+    assert_eq!(ran["passed"], true, "{}", ran["measures"]);
+    sim_bar("the breakout's I2C transient", &rounds, I2C_BAR_MS);
+}
+
+/// The Sallen-Key's AC sweep through `sim run` on a warm daemon (design
+/// 1144's bar, ryueda 12.C): its gains and bandwidth measured.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_sallen_keys_testbench_runs_within_its_bar() {
+    let setup = |board: &Path, ryueda: &Ryueda| {
+        for (path, text) in sallen_key::files() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for args in sallen_key::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&args);
+        }
+    };
+    let (rounds, ran) = sim_rounds(&setup, "sk", "ac");
+    assert_eq!(ran["passed"], true, "{}", ran["measures"]);
+    sim_bar("the Sallen-Key's AC sweep", &rounds, SALLEN_KEY_BAR_MS);
+}
+
+/// A ladder of 500 RC stages (a 1 kΩ resistor, then 1 pF to ground) as
+/// a design: block `st` one stage between ports IN and OUT, `x10` ten of
+/// them in a chain, `x100` ten of those, and the root `ladder` five, from
+/// net N0 to N5; and testbench `step`: 1 V stepped into N0 at 0, 100 µs
+/// printed every microsecond, N5 probed. ryu-spice's own bar's circuit
+/// (`crates/ryu-spice/tests/bar.rs`), whose far end ends at 0.5246 V.
+fn ladder_script() -> Vec<Vec<String>> {
+    let s = |list: &[&str]| -> Vec<String> { list.iter().map(|x| (*x).to_owned()).collect() };
+    let mut out = vec![
+        s(&[
+            "symbol",
+            "create",
+            "R",
+            "--id",
+            "r",
+            "--ops",
+            &draw::resistor(),
+        ]),
+        s(&[
+            "symbol",
+            "create",
+            "C",
+            "--id",
+            "c",
+            "--ops",
+            &draw::capacitor(),
+        ]),
+        s(&[
+            "libcomp", "create", "R 1k", "--id", "r_1k", "--symbol", "r", "--prefix", "R",
+            "--value", "1k",
+        ]),
+        s(&[
+            "libcomp", "create", "C 1p", "--id", "c_1p", "--symbol", "c", "--prefix", "C",
+            "--value", "1pF",
+        ]),
+        s(&["rail", "add", "GND", "--id", "gnd"]),
+        s(&["block", "create", "Stage", "--id", "st"]),
+        s(&[
+            "block",
+            "edit",
+            "st",
+            "--add-port",
+            "IN:passive",
+            "--add-port",
+            "OUT:passive",
+        ]),
+        s(&["component", "add", "st", "--of", "r_1k", "--id", "r1"]),
+        s(&["component", "add", "st", "--of", "c_1p", "--id", "c1"]),
+        s(&["connect", "st/r1/1", "port:IN"]),
+        s(&["connect", "st/r1/2", "port:OUT"]),
+        s(&["connect", "st/c1/1", "port:OUT"]),
+        s(&["connect", "st/c1/2", "rail:GND"]),
+    ];
+    // A chain of `n` of `child` in `block`, between its ports IN and OUT
+    // (`ports`), else between nets N0 and N<n>.
+    let mut chain = |block: &str, name: &str, child: &str, n: usize, ports: bool| {
+        out.push(s(&["block", "create", name, "--id", block]));
+        if ports {
+            out.push(s(&[
+                "block",
+                "edit",
+                block,
+                "--add-port",
+                "IN:passive",
+                "--add-port",
+                "OUT:passive",
+            ]));
+        }
+        let node = |k: usize| -> String {
+            match (ports, k) {
+                (true, 0) => "port:IN".to_owned(),
+                (true, k) if k == n => "port:OUT".to_owned(),
+                _ => format!("N{k}"),
+            }
+        };
+        for k in 0..=n {
+            if !node(k).starts_with("port:") {
+                out.push(s(&[
+                    "net",
+                    "add",
+                    block,
+                    &format!("N{k}"),
+                    "--id",
+                    &format!("n{k}"),
+                ]));
+            }
+        }
+        for k in 0..n {
+            out.push(s(&[
+                "instance",
+                "add",
+                block,
+                "--of",
+                child,
+                "--id",
+                &format!("x{k}"),
+                "--port",
+                &format!("IN={}", node(k)),
+                "--port",
+                &format!("OUT={}", node(k + 1)),
+            ]));
+        }
+    };
+    chain("x10", "Ten", "st", 10, true);
+    chain("x100", "Hundred", "x10", 10, true);
+    chain("ladder", "Ladder", "x100", 5, false);
+    out.push(s(&[
+        "design", "create", "Ladder", "--root", "ladder", "--id", "ladder",
+    ]));
+    let ops = serde_json::json!([
+        {"op": "add", "source": "v1", "kind": "v", "at": ["n0", "rail:gnd"],
+         "wave": {"pulse": ["0", "1 V", "0", "1 ns", "1 ns", "1 s", "2 s"]}},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "100 us", "step": "1 us"},
+        {"op": "add", "probe": "far", "net": "n5"}
+    ])
+    .to_string();
+    out.push(s(&[
+        "sim", "create", "Step", "--design", "ladder", "--ground", "rail:gnd", "--id", "step",
+        "--ops", &ops,
+    ]));
+    out
+}
+
+/// A 1,000-element RC ladder's transient through `sim run` on a warm
+/// daemon (design 1144's bar, ryueda 12.C): ryu-spice's own bar's
+/// circuit, end to end through ryueda (flattened from 500 placements,
+/// built, run and answered).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_1000_element_rc_ladders_testbench_runs_within_its_bar() {
+    let setup = |_: &Path, ryueda: &Ryueda| {
+        for args in ladder_script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&args);
+        }
+    };
+    let (rounds, ran) = sim_rounds(&setup, "ladder", "step");
+    assert_eq!(ran["inferred"].as_array().unwrap().len(), 1_000);
+    let far = ran["analyses"][0]["probes"]["far"].as_array().unwrap();
+    let end = far.last().unwrap().as_f64().unwrap();
+    assert!((end - 0.5246).abs() < 1e-3, "v(n5) ends at {end}");
+    sim_bar(
+        "a 1,000-element RC ladder's transient",
+        &rounds,
+        LADDER_BAR_MS,
     );
 }
