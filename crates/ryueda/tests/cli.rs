@@ -885,6 +885,10 @@ fn every_protocol_method_has_a_command() {
         ("libcomp.show", &["libcomp", "show"]),
         ("libcomp.list", &["libcomp", "list"]),
         ("libcomp.delete", &["libcomp", "delete"]),
+        ("libcomp.sim.set", &["libcomp", "sim", "set"]),
+        ("libcomp.sim.clear", &["libcomp", "sim", "clear"]),
+        ("libcomp.sim.show", &["libcomp", "sim", "show"]),
+        ("sim.model.check", &["sim", "model", "check"]),
         ("parts.search", &["parts", "search"]),
         ("parts.sync", &["parts", "sync"]),
         ("parts.refresh", &["parts", "refresh"]),
@@ -1284,6 +1288,164 @@ fn r0402(step: &str) -> String {
         "models": [{"model": {"step": {"path": "library/models/r_0402.step", "blake3": blake3::hash(step.as_bytes()).to_hex().to_string()}}}]
     });
     ryueda::canonical::to_string(&v)
+}
+
+/// Simulation bindings (ryueda 12.A), in process and through the daemon:
+/// a built-in with its pins filled in, a subcircuit in library/spice/,
+/// refusals with their places, show, clear, and undo.
+#[test]
+fn simulation_bindings_from_the_cli() {
+    let p = Pair::projects();
+    p.ok(&["symbol", "create", "R", "--ops", RESISTOR]);
+    p.ok(&[
+        "libcomp", "create", "R 10k", "--symbol", "r", "--prefix", "R", "--value", "10k",
+    ]);
+    let set = p.ok(&["libcomp", "sim", "set", "r_10k", "--builtin", "r"]);
+    assert_eq!(set["sim"], json!({"builtin": "r", "pins": ["1", "2"]}));
+    assert_eq!(
+        set["nodes"],
+        json!([{"node": "+", "pin": "1"}, {"node": "-", "pin": "2"}])
+    );
+    assert_eq!(set["faults"], json!([]));
+    let file: Value = serde_json::from_slice(
+        &fs::read(p.direct.join("board/library/components/r_10k.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(file["format"], 3);
+    // A model in library/spice/, pins given.
+    p.write("board/library/spice/two.lib", ".subckt TWO b a\n.ends\n");
+    let m = p.ok(&[
+        "libcomp",
+        "sim",
+        "set",
+        "r_10k",
+        "--model",
+        "two.lib:two",
+        "--pins",
+        "2,1",
+    ]);
+    assert_eq!(m["definition"], "subckt");
+    assert_eq!(m["files"], json!(["two.lib"]));
+    assert_eq!(
+        m["nodes"],
+        json!([{"node": "b", "pin": "2"}, {"node": "a", "pin": "1"}])
+    );
+    // Refusals say where.
+    let e = p.fails(
+        &[
+            "libcomp",
+            "sim",
+            "set",
+            "r_10k",
+            "--model",
+            "two.lib:NONE",
+            "--pins",
+            "1,2",
+        ],
+        "sim_model_not_found",
+        1,
+    );
+    assert_eq!(
+        e["details"]["faults"][0]["details"]["pointer"],
+        "/sim/model"
+    );
+    p.fails(
+        &[
+            "libcomp",
+            "sim",
+            "set",
+            "r_10k",
+            "--builtin",
+            "r",
+            "--pins",
+            "1,9",
+        ],
+        "sim_pin_map",
+        1,
+    );
+    p.fails(
+        &[
+            "libcomp",
+            "sim",
+            "set",
+            "r_10k",
+            "--builtin",
+            "c",
+            "--param",
+            "c=lots",
+        ],
+        "sim_value_invalid",
+        1,
+    );
+    p.fails(
+        &["libcomp", "sim", "set", "r_10k", "--builtin", "q"],
+        "invalid_param",
+        1,
+    );
+    p.fails(&["libcomp", "sim", "set", "r_10k"], "usage", 2);
+    // Without --pins, the model's own fault, not a pin map (#1484).
+    let e = p.fails(
+        &["libcomp", "sim", "set", "r_10k", "--model", "typo.lib:X"],
+        "sim_model_not_found",
+        1,
+    );
+    assert_eq!(e["details"]["file"], "typo.lib", "{e}");
+    p.write("board/library/spice/sw.lib", ".model SW1 sw\n");
+    let e = p.fails(
+        &["libcomp", "sim", "set", "r_10k", "--model", "sw.lib:SW1"],
+        "sim_model_unsupported",
+        1,
+    );
+    assert_eq!(e["details"]["kind"], "sw", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("--pins"), "{e}");
+    p.write("board/library/spice/bad.lib", ".include ../x.lib\n");
+    p.fails(
+        &[
+            "libcomp",
+            "sim",
+            "set",
+            "r_10k",
+            "--model",
+            "bad.lib:X",
+            "--pins",
+            "1,2",
+        ],
+        "sim_model_path",
+        1,
+    );
+    assert_eq!(
+        p.ok(&["libcomp", "sim", "show", "r_10k"])["sim"]["model"]["name"],
+        "two"
+    );
+    let checked = p.ok(&["sim", "model", "check"]);
+    let names: Vec<&str> = checked["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["bad.lib", "sw.lib", "two.lib"]);
+    assert_eq!(checked["files"][1]["models"][0]["supported"], false);
+    assert_eq!(
+        checked["files"][2]["subckts"],
+        json!([{"name": "TWO", "ports": ["b", "a"], "line": 1}])
+    );
+    assert_eq!(
+        checked["files"][0]["includes"][0],
+        json!({"path": "../x.lib", "line": 1, "found": false, "plain": false})
+    );
+    let one = p.ok(&["sim", "model", "check", "two.lib"]);
+    assert_eq!(one["files"].as_array().unwrap().len(), 1);
+    p.fails(&["sim", "model", "check", "nope.lib"], "not_found", 1);
+    let off = p.ok(&["libcomp", "sim", "set", "r_10k", "--exclude"]);
+    assert_eq!(off["sim"], json!({"exclude": true}));
+    let cleared = p.ok(&["libcomp", "sim", "clear", "r_10k"]);
+    assert_eq!(cleared["sim"], Value::Null);
+    // Undo, through the daemon, takes the clear back.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (_, shown) = p.run_in(&p.daemon, "board", &["libcomp", "sim", "show", "r_10k"]);
+    assert_eq!(shown["result"]["sim"], json!({"exclude": true}));
 }
 
 #[test]

@@ -60,6 +60,8 @@ pub struct FlatOf {
     pub bends: Vec<String>,
     /// Its display mesh, made the first time a render asks.
     pub mesh: OnceLock<Arc<crate::mesh::DisplayMesh>>,
+    /// Its forms' marks (ryucad 42.B), by reference.
+    pub marks: Vec<crate::form::Mark>,
 }
 
 impl FlatOf {
@@ -170,8 +172,10 @@ pub fn of(
                     format!("unfold {u} of {solid} is in force: its own allowances made this flat"),
                 ));
             }
-            let pattern = ryukei::sheet_metal::redraw(&built.body, &flat.pattern, &options)
-                .map_err(kernel)?;
+            let forms = crate::form::sites(&built);
+            let pattern =
+                ryukei::sheet_metal::redraw_with(&built.body, &flat.pattern, &options, &forms)
+                    .map_err(kernel)?;
             let bends = pattern
                 .bend_lines
                 .iter()
@@ -194,10 +198,13 @@ pub fn of(
                 pattern,
                 bends,
                 mesh: OnceLock::new(),
+                marks: Vec::new(),
             }
         }
         None => {
-            let model = ryukei::sheet_metal::recognize(&built.body, &options).map_err(kernel)?;
+            let forms = crate::form::sites(&built);
+            let model = ryukei::sheet_metal::recognize_with(&built.body, &options, &forms)
+                .map_err(kernel)?;
             // A name of the solid from a reference given as text.
             let name = |text: &str, pointer: &str| -> Result<Name> {
                 let r = Reference::parse(text, &pid).map_err(|e| e.with("pointer", pointer))?;
@@ -315,9 +322,12 @@ pub fn of(
                 pattern: u.pattern,
                 bends,
                 mesh: OnceLock::new(),
+                marks: Vec::new(),
             }
         }
     };
+    let mut f = f;
+    f.marks = crate::form::marks(&p, &f);
     let f = Arc::new(f);
     s.caches_mut().flats_mut().put(key, Arc::clone(&f));
     Ok((commit, f))
@@ -462,6 +472,34 @@ pub fn get(
         "loops": loops,
         "bend_lines": bend_lines,
     });
+    // Forms (ryucad 42.B): their marks, and the holes a shop cuts for
+    // them as loops of the flat.
+    if !f.marks.is_empty() {
+        let pts = |q: &[ryukei::geom::Point2]| Value::Array(q.iter().map(|x| mm(*x)).collect());
+        let mut extra = Vec::new();
+        let forms: Vec<Value> = f
+            .marks
+            .iter()
+            .map(|m| {
+                for c in &m.mark.cuts {
+                    extra.push(json!({"outer": false, "form": m.reference, "polyline_mm": pts(c)}));
+                }
+                json!({
+                    "ref": m.reference,
+                    "shape": m.shape,
+                    "direction": m.direction,
+                    "note": m.mark.note,
+                    "centre_mm": mm(m.mark.centre),
+                    "outline_mm": pts(&m.mark.outline),
+                    "lances_mm": m.mark.lances.iter().map(|l| pts(l)).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        if let Value::Array(ls) = &mut v["loops"] {
+            ls.extend(extra);
+        }
+        v["forms"] = Value::Array(forms);
+    }
     if let From::Unfold(u) = &f.from {
         v["unfold"] = json!(u);
     }

@@ -23,6 +23,11 @@ pub const SYMBOLS: &str = "symbols";
 pub const FOOTPRINTS: &str = "footprints";
 pub const COMPONENTS: &str = "components";
 pub const MODELS: &str = "models";
+/// SPICE model files (ryueda 12.A), flat, named as their authors name them.
+pub const SPICE: &str = "spice";
+
+/// The extensions a SPICE file in `library/spice/` may have, any case.
+pub const SPICE_EXTENSIONS: [&str; 8] = ["cir", "inc", "lib", "mod", "sp", "spi", "spice", "sub"];
 
 /// What the protocol calls each kind of library object in references
 /// (`lib/<alias>/<kind>/<id>`).
@@ -82,6 +87,46 @@ pub struct ModelFile {
     pub unreadable: Option<String>,
 }
 
+/// A SPICE file under `library/spice/` (ryueda 12.A).
+#[derive(Clone, Debug)]
+pub struct SpiceFile {
+    pub blake3: String,
+    pub len: usize,
+    /// What it defines and includes.
+    pub deck: Arc<ryu_spice::deck::Deck>,
+}
+
+/// Whether `name` may be a SPICE file's: letters, digits, `.`, `_`, `-`
+/// and `+`, not starting with `.`, ending in a SPICE extension.
+pub fn spice_name(name: &str) -> bool {
+    let ok_chars = name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'));
+    let ext = name
+        .rsplit_once('.')
+        .map(|(stem, e)| (stem, e.to_ascii_lowercase()));
+    ok_chars
+        && !name.starts_with('.')
+        && ext.is_some_and(|(stem, e)| !stem.is_empty() && SPICE_EXTENSIONS.contains(&e.as_str()))
+}
+
+/// Each deck by BLAKE3, read once per process (under a `Mutex` map, never
+/// inside `OnceLock::get_or_init`, so no rayon job runs in the cell's
+/// initialiser).
+fn deck(blake3: &str, bytes: &[u8]) -> Arc<ryu_spice::deck::Deck> {
+    type Seen = Mutex<BTreeMap<String, Arc<ryu_spice::deck::Deck>>>;
+    static SEEN: OnceLock<Seen> = OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some(d) = seen.lock().unwrap_or_else(|p| p.into_inner()).get(blake3) {
+        return d.clone();
+    }
+    let d = Arc::new(ryu_spice::deck::read(bytes));
+    seen.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(blake3.to_owned(), d.clone());
+    d
+}
+
 #[derive(Clone, Debug)]
 pub struct Library {
     /// `self`, or the alias this project names it by.
@@ -96,6 +141,8 @@ pub struct Library {
     pub components: BTreeMap<Id, Loaded<LibComp>>,
     /// By file name (`r_0402.step`).
     pub models: BTreeMap<String, ModelFile>,
+    /// SPICE files by name (`opamp.lib`).
+    pub spice: BTreeMap<String, SpiceFile>,
     /// `library/standards.json` as read, if the library has one.
     pub standards: Option<Loaded<Standards>>,
     /// Files in the library that are none of these: a bad name, or a
@@ -153,7 +200,7 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
             standards_bytes = Some(bytes);
             continue;
         }
-        let known = [SYMBOLS, FOOTPRINTS, COMPONENTS, MODELS]
+        let known = [SYMBOLS, FOOTPRINTS, COMPONENTS, MODELS, SPICE]
             .into_iter()
             .find(|f| *f == name);
         let (Some(folder), Kind::Dir) = (known, kind) else {
@@ -228,6 +275,31 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
     for (file, why) in checked {
         models.get_mut(&file).expect("listed").unreadable = why;
     }
+    let spice_files: Vec<Named> = take(SPICE)
+        .into_iter()
+        .filter(|(file, _)| {
+            let ok = spice_name(file);
+            if !ok {
+                faults.push(unknown(&join(&join(&dir, SPICE), file)));
+            }
+            ok
+        })
+        .collect();
+    let spice: BTreeMap<String, SpiceFile> = spice_files
+        .par_iter()
+        .map(|(file, bytes)| {
+            let blake3 = blake3::hash(bytes).to_hex().to_string();
+            let deck = deck(&blake3, bytes);
+            (
+                file.clone(),
+                SpiceFile {
+                    blake3,
+                    len: bytes.len(),
+                    deck,
+                },
+            )
+        })
+        .collect();
     let footprints = read_all(&take(FOOTPRINTS), &dir, FOOTPRINTS, &mut faults, |b, p| {
         let f: Footprint = doc::read(b, p, footprint::KIND, footprint::FORMAT)?;
         let mut faults = f.check();
@@ -246,6 +318,7 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
         footprints,
         components,
         models,
+        spice,
         standards,
         faults,
     })
@@ -449,10 +522,13 @@ pub(crate) fn judge_own(lib: &mut Library) {
             })
             .collect();
         let path = lib.path(ObjKind::Libcomp, id);
+        let sym = symbol.as_ref().ok().copied();
+        let sim = crate::sim::check::check(c, sym, lib);
         let faults: Vec<Fault> = c
             .check(symbol, &fps)
             .into_iter()
             .chain(c.check_data())
+            .chain(sim)
             .map(|f| f.with("path", &path))
             .collect();
         found.push((id.clone(), faults));
@@ -508,6 +584,35 @@ pub(crate) mod tests {
         .into_iter()
         .map(|(p, b)| (p.to_owned(), b))
         .collect()
+    }
+
+    #[test]
+    fn spice_files_are_read_once_each_and_named_plainly() {
+        let mut fs = files(STEP);
+        fs.insert(
+            "library/spice/Opamp.LIB".into(),
+            b".subckt OP a b\n.ends\n".to_vec(),
+        );
+        fs.insert("library/spice/notes.txt".into(), b"x".to_vec());
+        fs.insert("library/spice/sub/x.lib".into(), b"x".to_vec());
+        let lib = load(&fs, "self", "").unwrap();
+        let f = &lib.spice["Opamp.LIB"];
+        assert_eq!(f.deck.subckts[0].name, "OP");
+        assert_eq!(f.len, 21);
+        let unknown: Vec<&str> = lib
+            .faults
+            .iter()
+            .map(|f| f.error.details["path"].as_str().unwrap())
+            .collect();
+        // The folder is faulted while listing, the bad name after.
+        assert_eq!(unknown, ["library/spice/sub", "library/spice/notes.txt"]);
+        assert!(
+            spice_name("a-b_c.1.sp")
+                && spice_name("X.CIR")
+                && !spice_name(".lib")
+                && !spice_name("a b.lib")
+                && !spice_name("x.txt")
+        );
     }
 
     #[test]

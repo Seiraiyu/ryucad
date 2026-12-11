@@ -172,7 +172,8 @@ impl Follow {
             | Feature::Import(_)
             | Feature::BoardBlank(_)
             | Feature::Sew(_)
-            | Feature::BaseFlange(_) => None,
+            | Feature::BaseFlange(_)
+            | Feature::Form(_) => None,
         }
     }
 

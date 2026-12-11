@@ -97,6 +97,7 @@ pub mod export;
 pub mod feature;
 pub mod file_props;
 pub mod file_styles;
+pub mod form;
 pub mod geometry;
 pub mod git;
 pub mod graph;

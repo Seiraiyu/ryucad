@@ -1608,6 +1608,28 @@ pub enum Code {
     /// island holding none of its pads, while the net's pads lie elsewhere
     /// (`details.net`, `details.at`, `details.layers`, `details.connections`).
     CopperDangling,
+    /// A simulation binding names a SPICE file that isn't in its library's
+    /// `library/spice/`, or a model or subcircuit no file it reaches
+    /// defines (ryueda 12.A). `details.file`, `details.name`.
+    SimModelNotFound,
+    /// The name a binding names is defined more than once among the files
+    /// it reaches (`details.defined`).
+    SimModelAmbiguous,
+    /// A binding's file or an include in one that isn't a plain name in
+    /// `library/spice/`: a folder, `..` or an absolute path.
+    SimModelPath,
+    /// A binding reaches an encrypted model (`details.file`,
+    /// `details.line`); ryueda never decrypts one.
+    SimModelEncrypted,
+    /// A model ryueda's engine doesn't simulate (a warning):
+    /// `details.kind`.
+    SimModelUnsupported,
+    /// A binding's pins don't map the model's nodes: a pin the symbol
+    /// lacks, a pin twice, or the wrong count (`details.expected`).
+    SimPinMap,
+    /// A built-in model's value doesn't read in its unit
+    /// (`details.value`, `details.unit`).
+    SimValueInvalid,
 }
 
 impl Code {
@@ -2147,6 +2169,13 @@ impl Code {
         Code::UndoReleased,
         Code::RequestTemplateDiffers,
         Code::CopperDangling,
+        Code::SimModelNotFound,
+        Code::SimModelAmbiguous,
+        Code::SimModelPath,
+        Code::SimModelEncrypted,
+        Code::SimModelUnsupported,
+        Code::SimPinMap,
+        Code::SimValueInvalid,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2569,6 +2598,25 @@ mod tests {
             keys.iter().any(|k| k.name == "chain"),
             "route_blocked names its chain"
         );
+    }
+
+    #[test]
+    fn simulation_model_codes() {
+        for (c, s) in [
+            (Code::SimModelNotFound, "sim_model_not_found"),
+            (Code::SimModelAmbiguous, "sim_model_ambiguous"),
+            (Code::SimModelPath, "sim_model_path"),
+            (Code::SimModelEncrypted, "sim_model_encrypted"),
+            (Code::SimModelUnsupported, "sim_model_unsupported"),
+            (Code::SimPinMap, "sim_pin_map"),
+            (Code::SimValueInvalid, "sim_value_invalid"),
+            (Code::ImportSimModelDropped, "import_sim_model_dropped"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
     }
 
     #[test]

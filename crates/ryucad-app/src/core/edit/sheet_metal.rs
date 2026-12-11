@@ -666,6 +666,9 @@ pub(crate) fn icon(ty: &str, _op: Option<&str>, _form: Option<&str>) -> Option<&
         "flange" => "edge-flange",
         "unfold" => "unfold",
         "refold" => "refold",
+        // A form (ryucad 42.B) shows as a flange until it has a glyph and
+        // a panel of its own (#1510).
+        "form" => "edge-flange",
         _ => return None,
     })
 }

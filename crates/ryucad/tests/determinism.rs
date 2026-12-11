@@ -3555,6 +3555,186 @@ fn sheet_metal_flat_section(golden: &mut Golden) {
     s.str(&format!("{:x}", md(&buf[..info.buffer_size()])));
 }
 
+/// A formed plate (ryucad 42.B): a 2 mm plate with a pierced dimple
+/// pressed down and a lanced bridge patterned to three, rebuilt on one
+/// thread and four alike; its sheet report, flat (marks and lances),
+/// forms list, CSV and DXF answered on one thread and four alike, each a
+/// fresh session.
+fn formed_flat_section(golden: &mut Golden) {
+    use serde_json::json;
+    flat_of_forms(
+        golden,
+        "formed_flat",
+        "fm",
+        &[("p1", [80, 30]), ("p2", [25, 10])],
+        &[
+            json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
+                   "diameter": "12 mm", "depth": "2.5 mm", "hole_diameter": "3 mm", "direction": "down"}),
+            json!({"type": "form", "id": "b", "sketch": "t", "points": ["p2"], "shape": "lanced_bridge",
+                   "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"}}),
+            json!({"type": "pattern", "id": "row", "form": "linear", "features": ["b"],
+                   "direction": "y", "spacing": "20 mm", "count": 3}),
+        ],
+    );
+}
+
+/// A 100 × 60 × 2 mm plate (sketch `s`, base flange `plate`, sketch `t`
+/// on its top with fixed `points`) in part `part`, `forms` added in
+/// order; rebuilt on one thread and four alike; its sheet report, flat,
+/// forms list, CSV and DXF answered on one thread and four alike, each a
+/// fresh session, into section `section`.
+fn flat_of_forms(
+    golden: &mut Golden,
+    section: &str,
+    part: &str,
+    points: &[(&str, [i64; 2])],
+    forms: &[serde_json::Value],
+) {
+    use serde_json::json;
+    let mut s = golden.section(section);
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut session = ryucad::session::Session::open(dir.path()).unwrap();
+    let call = |s: &mut ryucad::session::Session, m: &str, p: serde_json::Value| {
+        ryucad::server::handle(s, ryucad::proto::Request::from_rpc(m, Some(p)).unwrap())
+            .unwrap_or_else(|e| panic!("{m}: {e}"))
+    };
+    let add = |s: &mut ryucad::session::Session, f: serde_json::Value| {
+        let mut f = f;
+        f["part"] = json!(part);
+        call(s, "feature.add", f);
+    };
+    let fixed = |pts: &[(&str, [i64; 2])]| {
+        let mut ops = Vec::new();
+        for (id, at) in pts {
+            ops.push(json!({"op": "add", "id": id, "type": "point", "at": at}));
+            ops.push(json!({"op": "add", "type": "fix", "a": id}));
+        }
+        ops
+    };
+    call(&mut session, "part.create", json!({"part": part}));
+    add(
+        &mut session,
+        json!({"type": "sketch", "id": "s", "plane": "xy"}),
+    );
+    let mut ops = fixed(&[
+        ("q1", [0, 0]),
+        ("q2", [100, 0]),
+        ("q3", [100, 60]),
+        ("q4", [0, 60]),
+    ]);
+    for i in 1..=4 {
+        ops.push(json!({"op": "add", "id": format!("l{i}"), "type": "line",
+                        "start": format!("q{i}"), "end": format!("q{}", i % 4 + 1)}));
+    }
+    call(
+        &mut session,
+        "sketch.edit",
+        json!({"part": part, "sketch": "s", "ops": ops}),
+    );
+    add(
+        &mut session,
+        json!({"type": "base_flange", "id": "plate", "sketch": "s", "thickness": "2 mm",
+               "radius": "1 mm", "allowance": {"k_factor": "0.44"}}),
+    );
+    add(
+        &mut session,
+        json!({"type": "sketch", "id": "t", "placement": {"origin": [0, 0, 2]}}),
+    );
+    call(
+        &mut session,
+        "sketch.edit",
+        json!({"part": part, "sketch": "t", "ops": fixed(points)}),
+    );
+    for f in forms {
+        add(&mut session, f.clone());
+    }
+    let p = session
+        .project()
+        .part(&Id::parse(part, "part").unwrap())
+        .unwrap()
+        .clone();
+    let on = |n: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap()
+            .install(|| ryucad::rebuild::rebuild_part(&p))
+    };
+    let (one, four) = (on(1), on(4));
+    assert_eq!(one.failed(), 0, "{:?}", one.features);
+    assert_eq!(one.hash, four.hash);
+    for (id, o) in &one.features {
+        let o = o.as_ref().unwrap();
+        s.str(id.as_str());
+        for (solid, b) in o.solids() {
+            s.str(solid.as_str());
+            s.str(&b.body.dump());
+        }
+        if o.solids().is_empty() {
+            s.str(o.hash());
+        }
+    }
+    s.str(&one.hash);
+    let mut session = Some(session);
+    let mut answer = |threads: usize, m: &str, params: serde_json::Value| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let req = ryucad::proto::Request::from_rpc(m, Some(params)).unwrap();
+        let a = pool
+            .install(|| ryucad::server::answer_live(session.as_mut().unwrap(), None, None, req))
+            .unwrap_or_else(|e| panic!("{m}: {e}"));
+        // A fresh session for the next question, so nothing is cached.
+        session = Some(ryucad::session::Session::open(dir.path()).unwrap());
+        a
+    };
+    for (m, params) in [
+        ("sheet.get", json!({"part": part, "solid": "plate"})),
+        ("flat.get", json!({"part": part, "solid": "plate"})),
+        ("forms.list", json!({"part": part})),
+        ("forms.list", json!({"part": part, "csv": true})),
+    ] {
+        let (a, b) = (answer(1, m, params.clone()), answer(4, m, params));
+        assert_eq!(a.result, b.result, "{m}: one thread and four");
+        s.str(&ryucad::doc::canonical::to_string(&a.result));
+    }
+    let params = json!({"part": part, "solid": "plate", "format": "dxf"});
+    let (a, b) = (
+        answer(1, "export", params.clone()),
+        answer(4, "export", params),
+    );
+    let (a, b) = (a.binary.unwrap(), b.binary.unwrap());
+    assert_eq!(a, b, "DXF: one thread and four");
+    assert!(String::from_utf8_lossy(&a).contains("LANCE"));
+    s.str(&format!("{:x}", md(&a)));
+}
+
+/// Louvres, a one-sided bridge and a collar (ryucad 42.C): a louvre
+/// patterned to two, a bridge open on the right, an extruded hole down
+/// with its pilot; built and answered on one thread and four alike.
+fn louvred_flat_section(golden: &mut Golden) {
+    use serde_json::json;
+    flat_of_forms(
+        golden,
+        "louvred_flat",
+        "lv",
+        &[("p1", [25, 15]), ("p2", [70, 15]), ("p3", [70, 45])],
+        &[
+            json!({"type": "form", "id": "l", "sketch": "t", "points": ["p1"], "shape": "louvre",
+                   "length": "20 mm", "width": "6 mm", "height": "3 mm", "open_side": "left"}),
+            json!({"type": "form", "id": "b", "sketch": "t", "points": ["p2"], "shape": "lanced_bridge",
+                   "length": "20 mm", "width": "6 mm", "height": "4 mm", "ramp": {"angle": "45 deg"},
+                   "open_side": "right"}),
+            json!({"type": "form", "id": "h", "sketch": "t", "points": ["p3"], "shape": "extruded_hole",
+                   "diameter": "8 mm", "height": "4 mm", "direction": "down"}),
+            json!({"type": "pattern", "id": "row", "form": "linear", "features": ["l"],
+                   "direction": "y", "spacing": "20 mm", "count": 2}),
+        ],
+    );
+}
+
 /// How the swept part's sketch is drawn: `sketch.get` at each quality,
 /// and renders with its dimensions labelled and an entity highlighted.
 fn sketch_drawing_section(golden: &mut Golden) {
@@ -7802,6 +7982,8 @@ sections! {
     sheet_metal => sheet_metal_section(&mut golden),
     sheet_metal_report => sheet_metal_report_section(&mut golden),
     sheet_metal_flat => sheet_metal_flat_section(&mut golden),
+    formed_flat => formed_flat_section(&mut golden),
+    louvred_flat => louvred_flat_section(&mut golden),
     holes => drilled_section(&mut golden, "holes", true),
     patterns => drilled_section(&mut golden, "patterns", false),
     hole_specs => hole_specs_section(&mut golden),

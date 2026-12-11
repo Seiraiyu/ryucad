@@ -885,6 +885,12 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
         }
         Request::SymbolShow { symbol, .. } => libcmd::symbol_show(p, &symbol).map(Answer::json),
         Request::LibcompShow { libcomp, .. } => libcmd::libcomp_show(p, &libcomp).map(Answer::json),
+        Request::LibcompSimShow { libcomp, .. } => {
+            libcmd::libcomp_sim_show(p, &libcomp).map(Answer::json)
+        }
+        Request::SimModelCheck { file, library, .. } => {
+            libcmd::sim_model_check(p, file.as_deref(), library.as_deref()).map(Answer::json)
+        }
         Request::LibCheck {
             library,
             symbol,
@@ -1256,6 +1262,7 @@ fn dispatch(
             paths,
             footprints,
             models,
+            spice,
             into,
             dry_run,
             expected_revision,
@@ -1282,6 +1289,7 @@ fn dispatch(
                 paths: abs(paths)?,
                 footprints: abs(footprints)?,
                 models: abs(models)?,
+                spice: abs(spice)?,
                 into,
                 dry_run,
             };
@@ -1420,6 +1428,21 @@ fn dispatch(
             )
         }
         Request::LibcompShow { libcomp, .. } => libcmd::libcomp_show(session.project(), &libcomp),
+        Request::LibcompSimSet {
+            libcomp,
+            fields,
+            expected_revision,
+        } => libcmd::libcomp_sim_set(session, &libcomp, &fields, expected_revision.as_deref()),
+        Request::LibcompSimClear {
+            libcomp,
+            expected_revision,
+        } => libcmd::libcomp_sim_clear(session, &libcomp, expected_revision.as_deref()),
+        Request::LibcompSimShow { libcomp, .. } => {
+            libcmd::libcomp_sim_show(session.project(), &libcomp)
+        }
+        Request::SimModelCheck { file, library, .. } => {
+            libcmd::sim_model_check(session.project(), file.as_deref(), library.as_deref())
+        }
         Request::LibcompList { library } => {
             libcmd::libcomp_list(session.project(), library.as_deref())
         }

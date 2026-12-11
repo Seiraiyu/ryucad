@@ -356,7 +356,7 @@ import_sim_model_dropped exit 1 "Import sim model dropped"
   source str The source file, as the import names it.
   item str The source item the model or field belongs to.
   field str The field or model dropped (`Sim.Device`).
-  reason str Why, as a word agents branch on (`no_binding`, `unmapped`).
+  reason str Why, as a word agents branch on: `no_binding` (a design import), `sim_model` (Altium), or a KiCad library import's `spice6`, `no_device`, `kicad_builtin`, `unreadable`, `waveform`, `pin_map`, `no_library`, `unsupported`, `not_defined`, `kind_mismatch`, `extension`, `name_taken`.
 
 import_part_moved exit 1 "Import part moved"
   source str The source file, as the import names it.
@@ -1060,3 +1060,39 @@ copper_dangling exit 1 "Copper dangling"
   at arr Where it lies, [x, y] nm: a via's centre, else a track's first point.
   layers arr The copper layers it lies on.
   connections arr The connections that would join it to its net's pads: `a`, `b`, their layers and points, and `distance_nm`.
+
+sim_model_not_found exit 1 "Sim model not found"
+  file str The SPICE file, as the binding or an include names it.
+  name str The model or subcircuit looked for.
+  included_by str The file whose include names a missing file.
+  searched arr The files searched, in the order reached.
+
+sim_model_ambiguous exit 1 "Sim model ambiguous"
+  name str The name defined more than once.
+  defined arr Each definition as file:line.
+
+sim_model_path exit 1 "Sim model path"
+  file str The path as written.
+  included_by str The file whose include wrote it, if any.
+  line num That include's line.
+  name str The model or subcircuit looked for.
+
+sim_model_encrypted exit 1 "Sim model encrypted"
+  file str The encrypted file.
+  line num Where its encrypted block starts.
+
+sim_model_unsupported exit 1 "Sim model unsupported"
+  file str The file defining it.
+  name str The model's name.
+  kind str Its type, as SPICE names it.
+
+sim_pin_map exit 1 "Sim pin map"
+  pin str The pin at fault, if one is.
+  pins arr The binding's pins.
+  expected arr The node counts the model takes.
+  nodes arr The model's node names in order.
+
+sim_value_invalid exit 1 "Sim value invalid"
+  value str The text read.
+  builtin str The built-in model.
+  unit str The unit it must be in.

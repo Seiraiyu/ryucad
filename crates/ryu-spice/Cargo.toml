@@ -1,0 +1,19 @@
+[package]
+name = "ryu-spice"
+description = "SPICE for every ryu product, product-neutral: decks and netlists read, circuits flattened, and a deterministic engine (operating point, DC sweep, AC, transient)"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+ryu-math = { path = "../ryu-math" }
+# Independent frequency points run in parallel, each its own solve.
+rayon = "1"
+
+[dev-dependencies]
+divan = "0.1"
+
+[[bench]]
+name = "spice"
+harness = false

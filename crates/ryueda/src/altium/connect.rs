@@ -108,6 +108,7 @@ fn marker_item() -> Item {
         }),
         properties: vec![("Reference".into(), "#DIR".into())],
         hidden: BTreeSet::new(),
+        exclude_from_sim: false,
     }
 }
 
@@ -282,6 +283,7 @@ fn power_item() -> Item {
         }),
         properties: vec![("Reference".into(), "#PWR".into())],
         hidden: BTreeSet::new(),
+        exclude_from_sim: false,
     }
 }
 
@@ -440,6 +442,7 @@ pub fn sheet(
                 }),
                 properties: vec![("Reference".into(), part.designator.clone())],
                 hidden: BTreeSet::new(),
+                exclude_from_sim: false,
             },
         );
         s.symbols.push(inst(

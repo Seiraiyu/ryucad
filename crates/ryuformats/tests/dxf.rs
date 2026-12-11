@@ -262,3 +262,27 @@ fn the_same_pattern_the_same_bytes() {
         write(&kinds(), &mm()).unwrap()
     );
 }
+
+#[test]
+fn form_marks_go_on_their_layers_and_none_adds_no_bytes() {
+    use ryuformats::dxf::{FormMark, write_with};
+    let pt = kinds();
+    let o = mm();
+    assert_eq!(write_with(&pt, &[], &o).unwrap(), write(&pt, &o).unwrap());
+    let q = |x: f64, y: f64| ryukei::geom::Point2::new(x, y);
+    let mark = FormMark {
+        note: "BRIDGE 25×6×5 UP".into(),
+        centre: q(0.02, 0.01),
+        outline: vec![q(0.0, 0.0), q(0.04, 0.0), q(0.04, 0.02), q(0.0, 0.02)],
+        lances: vec![[q(0.0, 0.0), q(0.04, 0.0)], [q(0.0, 0.02), q(0.04, 0.02)]],
+        cuts: vec![vec![q(0.019, 0.009), q(0.021, 0.009), q(0.021, 0.011)]],
+    };
+    let d = read(&write_with(&pt, &[mark], &o).unwrap());
+    assert_eq!(d.on("LANCE").len(), 2);
+    // Four outline sides and the centre's two strokes.
+    assert_eq!(d.on("FORMS").len(), 6);
+    assert_eq!(d.on("FORM_NOTES").len(), 1);
+    assert_eq!(d.on("FORM_NOTES")[0].text(1), "BRIDGE 25×6×5 UP");
+    let inner_before = read(&write(&pt, &o).unwrap()).on("INNER").len();
+    assert_eq!(d.on("INNER").len(), inner_before + 3);
+}

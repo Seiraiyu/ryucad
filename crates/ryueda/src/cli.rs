@@ -113,6 +113,10 @@ enum Command {
     /// maker and supplier part numbers.
     #[command(subcommand)]
     Libcomp(LibcompCmd),
+    /// Simulation (ryueda 12): SPICE model files now; testbenches, SI
+    /// and PI with later plans.
+    #[command(subcommand)]
+    Sim(SimCmd),
     /// Find parts by category and typed parameters
     /// (capacitance=100nF voltage_rating>=16V package=0402) in the
     /// project's libraries.
@@ -738,6 +742,11 @@ enum ImportCmd {
         /// ${KIPRJMOD}, ...) stand for, tried in turn (repeatable).
         #[arg(long = "models", value_name = "DIR")]
         models: Vec<PathBuf>,
+        /// What Sim.Library paths' variables (${KICAD9_SYMBOL_DIR}, ...)
+        /// stand for, and where relative ones are also looked for after
+        /// the symbol file's folder (repeatable).
+        #[arg(long = "spice", value_name = "DIR")]
+        spice: Vec<PathBuf>,
         /// A library project's alias to write instead of this project's
         /// library.
         #[arg(long, value_name = "ALIAS")]
@@ -1658,6 +1667,73 @@ enum LibcompCmd {
         libcomp: String,
         #[command(flatten)]
         expect: Expect,
+    },
+    /// A component's simulation model (ryueda 12).
+    Sim {
+        #[command(subcommand)]
+        cmd: LibcompSimCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum SimCmd {
+    /// SPICE model files in library/spice/.
+    Model {
+        #[command(subcommand)]
+        cmd: SimModelCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum SimModelCmd {
+    /// What each SPICE file defines (subcircuits and their ports, models
+    /// and whether ryueda simulates them), includes and lacks. FILE is a
+    /// name, or lib/<alias>/spice/<name>; every file of the library
+    /// without it.
+    Check {
+        file: Option<String>,
+        #[arg(long)]
+        library: Option<String>,
+        #[command(flatten)]
+        rev: Rev,
+    },
+}
+
+#[derive(Subcommand)]
+enum LibcompSimCmd {
+    /// Bind a model: a built-in (r, c, l, v, i, d; its value the
+    /// component's), a SPICE model in library/spice/ (--model FILE:NAME),
+    /// or --exclude. --pins lists symbol pins in the model's node order
+    /// (r c l v i: + -; d: A K; a subcircuit: its ports); left out, the
+    /// symbol's pins in order when their count fits.
+    Set {
+        libcomp: String,
+        #[arg(long)]
+        builtin: Option<String>,
+        #[arg(long, value_name = "FILE:NAME")]
+        model: Option<String>,
+        #[arg(long)]
+        exclude: bool,
+        #[arg(long, value_delimiter = ',')]
+        pins: Option<Vec<String>>,
+        /// A model parameter, NAME=VALUE (repeat).
+        #[arg(long = "param", value_parser = pair)]
+        params: Vec<(String, String)>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Remove the binding.
+    Clear {
+        libcomp: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// The binding: its model's nodes, the pins on them, the files it
+    /// reaches, and its faults.
+    Show {
+        libcomp: String,
+        #[command(flatten)]
+        rev: Rev,
     },
 }
 
@@ -3872,6 +3948,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             paths,
             footprints,
             models,
+            spice,
             into,
             dry_run,
             expect,
@@ -3879,6 +3956,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             paths: all(paths),
             footprints: all(footprints),
             models: all(models),
+            spice: all(spice),
             into: into.clone(),
             dry_run: *dry_run,
             expected_revision: expect.expect.clone(),
@@ -4299,6 +4377,47 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Libcomp(LibcompCmd::Delete { libcomp, expect }) => Request::LibcompDelete {
             libcomp: libcomp.clone(),
             expected_revision: expect.expect.clone(),
+        },
+        Command::Sim(SimCmd::Model {
+            cmd:
+                SimModelCmd::Check {
+                    file,
+                    library,
+                    rev,
+                },
+        }) => Request::SimModelCheck {
+            file: file.clone(),
+            library: library.clone(),
+            rev: rev.rev.clone(),
+        },
+        Command::Libcomp(LibcompCmd::Sim { cmd }) => match cmd {
+            LibcompSimCmd::Set {
+                libcomp,
+                builtin,
+                model,
+                exclude,
+                pins,
+                params,
+                expect,
+            } => Request::LibcompSimSet {
+                libcomp: libcomp.clone(),
+                fields: ryueda::libcmd::SimFields {
+                    builtin: builtin.clone(),
+                    model: model.clone(),
+                    exclude: *exclude,
+                    pins: pins.clone(),
+                    params: params.iter().cloned().collect(),
+                },
+                expected_revision: expect.expect.clone(),
+            },
+            LibcompSimCmd::Clear { libcomp, expect } => Request::LibcompSimClear {
+                libcomp: libcomp.clone(),
+                expected_revision: expect.expect.clone(),
+            },
+            LibcompSimCmd::Show { libcomp, rev } => Request::LibcompSimShow {
+                libcomp: libcomp.clone(),
+                rev: rev.rev.clone(),
+            },
         },
         Command::Parts(PartsCmd::Sync { source, .. }) => Request::PartsSync {
             source: source.clone(),
@@ -6929,9 +7048,11 @@ mod tests {
         fn walk(c: &clap::Command, path: &str, bad: &mut Vec<String>, seen: &mut usize) {
             for a in c.get_arguments() {
                 let id = a.get_id().as_str();
-                // `import kicad --footprints` is a folder, not JSON.
+                // `import kicad --footprints` is a folder, and `libcomp
+                // sim set --pins` a comma list of pin numbers, not JSON.
                 let json = (a.get_long().is_some_and(|l| LONGS.contains(&l))
-                    && !path.ends_with(" import kicad"))
+                    && !path.ends_with(" import kicad")
+                    && !path.ends_with(" libcomp sim set"))
                     || (path.ends_with(" pdm configure") && id == "properties")
                     || (path.ends_with(" standards set") && id == "patch")
                     || (path.ends_with(" merge resolve") && id == "value");

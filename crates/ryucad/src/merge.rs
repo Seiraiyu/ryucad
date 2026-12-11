@@ -235,6 +235,11 @@ fn feature(walk: &mut Walk, base: Option<&Value>, ours: &Value, theirs: &Value) 
             theirs,
             &["thread", "fastener", "fit", "tolerance", "near", "far"],
         ),
+        // A form's ramp is one value: its angle and its run are one
+        // choice (ryucad 42.B).
+        Some(b) if same_type && ty(b).0 == Some(json!("form")) => {
+            atomic(walk, b, ours, theirs, &["ramp"])
+        }
         // A cosmetic thread's thread is one value, as a hole's is, and so is
         // its start.
         Some(b) if same_type && ty(b).0 == Some(json!("cosmetic_thread")) => {
@@ -1289,6 +1294,57 @@ mod tests {
             &flange(json!({"length": "25 mm"})),
         );
         assert!(m.conflicts.is_empty());
+    }
+
+    #[test]
+    fn a_forms_ramp_is_one_value_and_its_points_and_sizes_merge() {
+        let form = |extra: Value| {
+            let mut v = json!({"format": 29, "kind": "ryucad.feature", "type": "form",
+                               "target": "plate", "sketch": "t", "points": ["p1"],
+                               "shape": "lanced_bridge", "length": "25 mm", "width": "6 mm",
+                               "height": "5 mm", "ramp": {"angle": "45 deg"}});
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            v
+        };
+        let base = form(json!({}));
+        // An angle one way and a run the other: one conflict at /ramp.
+        let m = merge(
+            Some(&base),
+            &form(json!({"ramp": {"angle": "50 deg"}})),
+            &form(json!({"ramp": {"length": "4 mm"}})),
+        );
+        assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/ramp"]);
+        // Points one way and a size the other merge cleanly.
+        let m = merge(
+            Some(&base),
+            &form(json!({"points": ["p1", "p2"]})),
+            &form(json!({"height": "6 mm"})),
+        );
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+    }
+
+    #[test]
+    fn a_louvres_open_side_and_height_merge_per_key() {
+        let louvre = |extra: Value| {
+            let mut v = json!({"format": 29, "kind": "ryucad.feature", "type": "form",
+                               "target": "plate", "sketch": "t", "points": ["p1"],
+                               "shape": "louvre", "length": "20 mm", "width": "6 mm",
+                               "height": "3 mm", "open_side": "left"});
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            v
+        };
+        let m = merge(
+            Some(&louvre(json!({}))),
+            &louvre(json!({"open_side": "right"})),
+            &louvre(json!({"height": "4 mm"})),
+        );
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert_eq!(m.value["open_side"], "right");
+        assert_eq!(m.value["height"], "4 mm");
     }
 
     #[test]

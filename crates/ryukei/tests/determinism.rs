@@ -4164,6 +4164,8 @@ sections! {
     global_offsets => global_offsets_section,
     sheet_metal => sheet_metal_section,
     bend_ends => bend_ends_section,
+    forms => forms_section,
+    louvres_and_collars => louvres_and_collars_section,
     flat_patterns => flat_patterns_section,
     bent => bent_section,
     silhouettes => silhouettes_section,
@@ -4625,6 +4627,187 @@ fn bend_ends_section(golden: &mut Golden) {
         let (back, j) = refold(key, &u.body, &u.map, &RefoldSpec::default()).unwrap();
         hash_body(&mut s, &back, &j);
     }
+}
+
+/// Forms (ryucad 42.B): a plate pressed with a holed dimple down and a
+/// lanced bridge up; its model with the forms, the flat and its pattern,
+/// and the refold.
+fn forms_section(golden: &mut Golden) {
+    use core::f64::consts::FRAC_PI_2;
+    use ryukei::sheet_metal::{
+        Allowance, Form, FormShape, FormSpec, RefoldSpec, SheetOptions, UnfoldSpec, form,
+        recognize_with, refold, unfold,
+    };
+    let mut s = golden.section("forms");
+    let key = OpKey(0x666f_726d);
+    let t = 0.001;
+    let plate = primitive::block(key, 0.06, 0.04, t, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let at = |k: u128, x: f64, up: bool, shape| FormSpec {
+        key: ryukei::name::Name::from_u128(k),
+        frame: Frame::new(
+            Point3::new(x, 0.02, t),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        up,
+        shape,
+        radius: 0.0005,
+    };
+    let specs = [
+        at(
+            1,
+            0.015,
+            false,
+            FormShape::Dimple {
+                diameter: 0.008,
+                depth: 0.0015,
+                angle: FRAC_PI_2,
+                hole: Some(0.002),
+            },
+        ),
+        at(
+            2,
+            0.04,
+            true,
+            FormShape::LancedBridge {
+                length: 0.025,
+                width: 0.006,
+                height: 0.005,
+                run: 0.005,
+                kerf: 0.0001,
+                open: None,
+            },
+        ),
+    ];
+    let opts = SheetOptions::default();
+    let (out, j) = form(key, &plate, &specs, &opts, &[]).unwrap();
+    hash_body(&mut s, &out, &j);
+    let forms: Vec<Form> = specs
+        .iter()
+        .map(|sp| {
+            let mut faces: Vec<_> = j
+                .events()
+                .iter()
+                .filter_map(|e| match e {
+                    ryukei::name::Event::Placed { tool, to, .. } if tool.0 == sp.key.to_u128() => {
+                        Some(*to)
+                    }
+                    _ => None,
+                })
+                .collect();
+            faces.sort();
+            faces.dedup();
+            Form {
+                name: sp.key,
+                faces,
+            }
+        })
+        .collect();
+    let m = recognize_with(&out, &opts, &forms).unwrap();
+    s.str(&format!("{m:?}"));
+    let u = unfold(key, &out, &m, &UnfoldSpec::all(Allowance::KFactor(0.44))).unwrap();
+    hash_body(&mut s, &u.body, &u.journal);
+    s.str(&format!("{:?}", u.pattern));
+    let (back, j) = refold(key, &u.body, &u.map, &RefoldSpec::default()).unwrap();
+    hash_body(&mut s, &back, &j);
+}
+
+/// Louvres, collars and one-sided bridges (ryucad 42.C): a plate pressed
+/// with a louvre open on the left, an extruded hole down and a bridge
+/// open on the right; its model, flat and pattern, and refold.
+fn louvres_and_collars_section(golden: &mut Golden) {
+    use ryukei::sheet_metal::{
+        Allowance, Form, FormShape, FormSpec, OpenSide, RefoldSpec, SheetOptions, UnfoldSpec, form,
+        recognize_with, refold, unfold,
+    };
+    let mut s = golden.section("louvres_and_collars");
+    let key = OpKey(0x6c6f_7576);
+    let t = 0.001;
+    let plate = primitive::block(key, 0.08, 0.04, t, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let at = |k: u128, x: f64, up: bool, shape| FormSpec {
+        key: ryukei::name::Name::from_u128(k),
+        frame: Frame::new(
+            Point3::new(x, 0.02, t),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        up,
+        shape,
+        radius: 0.0005,
+    };
+    let specs = [
+        at(
+            1,
+            0.015,
+            true,
+            FormShape::Louvre {
+                length: 0.012,
+                width: 0.005,
+                height: 0.003,
+                kerf: 0.0001,
+                open: OpenSide::Left,
+            },
+        ),
+        at(
+            2,
+            0.04,
+            false,
+            FormShape::ExtrudedHole {
+                diameter: 0.004,
+                height: 0.003,
+            },
+        ),
+        at(
+            3,
+            0.062,
+            true,
+            FormShape::LancedBridge {
+                length: 0.012,
+                width: 0.005,
+                height: 0.003,
+                run: 0.003,
+                kerf: 0.0001,
+                open: Some(OpenSide::Right),
+            },
+        ),
+    ];
+    let opts = SheetOptions::default();
+    let (out, j) = form(key, &plate, &specs, &opts, &[]).unwrap();
+    hash_body(&mut s, &out, &j);
+    let forms: Vec<Form> = specs
+        .iter()
+        .map(|sp| {
+            let mut faces: Vec<_> = j
+                .events()
+                .iter()
+                .filter_map(|e| match e {
+                    ryukei::name::Event::Placed { tool, to, .. } if tool.0 == sp.key.to_u128() => {
+                        Some(*to)
+                    }
+                    _ => None,
+                })
+                .collect();
+            faces.sort();
+            faces.dedup();
+            Form {
+                name: sp.key,
+                faces,
+            }
+        })
+        .collect();
+    let m = recognize_with(&out, &opts, &forms).unwrap();
+    s.str(&format!("{m:?}"));
+    let u = unfold(key, &out, &m, &UnfoldSpec::all(Allowance::KFactor(0.44))).unwrap();
+    hash_body(&mut s, &u.body, &u.journal);
+    s.str(&format!("{:?}", u.pattern));
+    let (back, j) = refold(key, &u.body, &u.map, &RefoldSpec::default()).unwrap();
+    hash_body(&mut s, &back, &j);
 }
 
 /// Flat patterns kept and redrawn (ryucad plan 16.B): a jog's pattern

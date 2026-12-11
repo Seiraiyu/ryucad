@@ -1220,6 +1220,38 @@ pub(crate) fn render_flat(session: &mut Session, ask: RenderAsk, solid: String) 
             });
         }
     }
+    // Forms (ryucad 42.B): outlines dashed, lances solid, notes labelled.
+    for m in &f.marks {
+        let mut stroke = |pts: &[ryukei::geom::Point2], closed: bool, color, dash| {
+            let at = g.positions.len() as u32;
+            for q in pts {
+                g.positions.push(lift(*q));
+            }
+            let mut points: Vec<u32> = (0..pts.len() as u32).map(|k| at + k).collect();
+            if closed {
+                points.push(at);
+            }
+            g.lines.push(Line {
+                points,
+                color,
+                width: 2.0,
+                dash,
+            });
+        };
+        stroke(&m.mark.outline, true, r::FORM, true);
+        for l in &m.mark.lances {
+            stroke(l, false, r::LANCE, false);
+        }
+        for c in &m.mark.cuts {
+            stroke(c, true, r::LANCE, false);
+        }
+        if ask.labels {
+            g.labels.push(Label {
+                at: lift(m.mark.centre),
+                text: m.mark.note.clone(),
+            });
+        }
+    }
     let camera = match ask.camera {
         Some(c) => c.resolve(session.project().manifest.default_unit)?,
         None => {

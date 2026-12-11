@@ -607,9 +607,33 @@ pub struct FeatureFields {
     /// A helix's number of turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turns: Option<Value>,
-    /// A helix's height along its axis.
+    /// A helix's height along its axis; a form's height (a bridge's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<Value>,
+    /// A form's shape: `lanced_bridge`, `dimple`, `louvre` or
+    /// `extruded_hole`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
+    /// A form's width (a bridge's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<Value>,
+    /// A bridge's lances' kerf.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kerf: Option<Value>,
+    /// A bridge's ramp: `{angle}` or `{length}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ramp: Option<Value>,
+    /// How far a form's length turns from its sketch's x.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Value>,
+    /// A dimple's pierced hole's diameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hole_diameter: Option<Value>,
+    /// The side a louvre or one-sided bridge is lanced open on: `left` or
+    /// `right` of its length, seen from its sketch's side; `""` for both
+    /// (a bridge's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_side: Option<String>,
     /// A helix's hand: `right` (the default) or `left`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hand: Option<String>,
@@ -1372,6 +1396,20 @@ pub enum Request {
         path: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         depth: Option<u32>,
+    },
+    /// Every form of a part's sheet-metal solid (`forms`, ryucad 42.B):
+    /// its shape, sizes, direction, centre, flange, faces and clearances
+    /// in the flat; or as CSV.
+    #[serde(rename = "forms.list")]
+    FormsList {
+        part: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        solid: Option<String>,
+        /// One row per form as CSV text, in `csv`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        csv: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
     },
     /// Every hole of a part (`holes`): each place of each hole feature,
     /// with patterns and mirrors expanded, in a fixed order; or one by its

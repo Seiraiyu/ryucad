@@ -5009,6 +5009,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryu-spice"
+version = "0.0.0"
+dependencies = [
+ "divan",
+ "rayon",
+ "ryu-math",
+]
+
+[[package]]
 name = "ryu-standards"
 version = "0.0.0"
 
@@ -5165,6 +5174,7 @@ dependencies = [
  "ryu-review",
  "ryu-route",
  "ryu-session",
+ "ryu-spice",
  "ryueda-parts",
  "ryupdm",
  "ryusch",

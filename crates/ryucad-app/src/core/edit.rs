@@ -1114,6 +1114,7 @@ mod tests {
             "flange",
             "unfold",
             "refold",
+            "form",
             "planar",
             "fill",
             "extract",

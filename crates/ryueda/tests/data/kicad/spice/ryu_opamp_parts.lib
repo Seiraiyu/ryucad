@@ -1,0 +1,3 @@
+* Parts for RYU_OPAMP, written for ryueda's tests
+.model DLIM D(IS=1e-14 N=1)
+.model RYU_DIODE D(IS=2.52n RS=0.568 N=1.752)

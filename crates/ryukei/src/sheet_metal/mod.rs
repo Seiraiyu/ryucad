@@ -38,6 +38,7 @@ mod cells;
 pub(crate) mod curve2;
 mod flange;
 mod flanges;
+mod form;
 mod graph;
 mod imprint;
 mod pairs;
@@ -53,9 +54,10 @@ mod unfold;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub use flange::{bend_ends, flange, notch_key};
-pub use pattern::{BendLine, FlatPattern, PatternLoop, PatternSegment, redraw};
-pub use recognize::recognize;
+pub use flange::{bend_ends, flange, flange_with, notch_key};
+pub use form::{cut_key, form, form_renamed, form_tools, pilot_radius};
+pub use pattern::{BendLine, FlatPattern, PatternLoop, PatternSegment, redraw, redraw_with};
+pub use recognize::{recognize, recognize_with};
 pub use refold::refold;
 pub use unfold::unfold;
 
@@ -86,7 +88,7 @@ impl Default for SheetOptions {
 }
 
 /// A body read as sheet metal.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct SheetModel {
     pub thickness: f64,
     /// The tolerance it was recognized within: what unfolding adds to an
@@ -102,6 +104,27 @@ pub struct SheetModel {
     /// The first loop the flanges and bends make, if they make one. A body
     /// with a loop is recognized, but can't be unfolded.
     pub cycle: Option<Cycle>,
+    /// The forms set aside (ryucad 42.B), by name, each with the flange
+    /// it moves with.
+    pub forms: Vec<FormIn>,
+}
+
+/// The derived text, with `forms` written only when there are some: the
+/// golden sections hash a model's `Debug` text.
+impl core::fmt::Debug for SheetModel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut d = f.debug_struct("SheetModel");
+        d.field("thickness", &self.thickness)
+            .field("tolerance", &self.tolerance)
+            .field("flanges", &self.flanges)
+            .field("bends", &self.bends)
+            .field("fixed", &self.fixed)
+            .field("cycle", &self.cycle);
+        if !self.forms.is_empty() {
+            d.field("forms", &self.forms);
+        }
+        d.finish()
+    }
 }
 
 impl SheetModel {
@@ -366,4 +389,91 @@ pub struct RefoldSpec {
     /// The strips to fold, by their bends' names; `None` folds them all.
     /// A strip left flat is carried rigidly with the flange before it.
     pub bends: Option<Vec<Name>>,
+}
+
+/// A form pressed into a sheet-metal solid (ryucad 42.B): its name (its
+/// place's key) and its faces' names. Recognition sets these faces aside
+/// and gives the form to the flange it borders; unfolding moves them
+/// with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Form {
+    pub name: Name,
+    pub faces: Vec<Name>,
+}
+
+/// One form to press: `key` keys its piece (and, derived, its cut) and
+/// names the form; `frame`'s origin lies on a flange's side, its `z` that
+/// side's outward normal and its `x` the form's length; the form stands
+/// out along `z` (`up`) or `-z`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FormSpec {
+    pub key: Name,
+    pub frame: Frame,
+    pub up: bool,
+    pub shape: FormShape,
+    /// The inner radius of its bends.
+    pub radius: f64,
+}
+
+/// Which long side of a one-sided form is lanced open, seen from its
+/// sketched side: `Left` is its frame's `y` (`z × x`, left of its
+/// length), `Right` its `-y` (ryucad 42.C).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenSide {
+    Left,
+    Right,
+}
+
+/// A form's shape and sizes, in metres and radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FormShape {
+    /// A strip pressed out between two lances along `x`: `length`
+    /// between its ramps' roots (mould lines on the sketched side),
+    /// `width` across, `height` to the top's mould line, each ramp
+    /// running `run` along `x`; the lances `kerf` wide. `open` none:
+    /// lanced on both long sides; else lanced only on that side, the
+    /// other closed by a cheek `t` thick (ryucad 42.C).
+    LancedBridge {
+        length: f64,
+        width: f64,
+        height: f64,
+        run: f64,
+        kerf: f64,
+        open: Option<OpenSide>,
+    },
+    /// A round dimple: `diameter` at its mouth (mould line on the
+    /// sketched side), `depth` to its floor's mould line, `angle` its
+    /// walls' included angle (`π / 2` for a 90 deg countersink), and a
+    /// pierced `hole` in its floor.
+    Dimple {
+        diameter: f64,
+        depth: f64,
+        angle: f64,
+        hole: Option<f64>,
+    },
+    /// A hood (ryucad 42.C): lanced along its `open` long side, rising
+    /// from the other (its root, `width / 2` behind the frame's origin)
+    /// through one bend to `height` at `width / 2` ahead, both the
+    /// drawn (sketched side's mould) line's; `length` along `x` between
+    /// its cheeks, which close its ends `t` thick; the lance `kerf` wide.
+    Louvre {
+        length: f64,
+        width: f64,
+        height: f64,
+        kerf: f64,
+        open: OpenSide,
+    },
+    /// A collar round a hole (ryucad 42.C): `diameter` the hole's (the
+    /// collar's inside), `height` from the sketched side to the collar's
+    /// end, through one 90 deg bend of the form's radius.
+    ExtrudedHole { diameter: f64, height: f64 },
+}
+
+/// A form as recognized: its name, its faces, and the flange it moves
+/// with (an index into [`SheetModel::flanges`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormIn {
+    pub name: Name,
+    pub faces: Vec<Name>,
+    pub flange: usize,
 }

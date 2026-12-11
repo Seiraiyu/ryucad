@@ -110,6 +110,29 @@ pub const LAYERS: [(&str, i64, bool); 5] = [
     ("BEND_NOTES", 7, false),
 ];
 
+/// The layers a flat with forms adds after [`LAYERS`] (ryucad 42.B):
+/// lance cuts, forms' outlines and centres (dashed), and their notes.
+/// Written only when there are marks, so a flat without forms keeps its
+/// bytes.
+pub const FORM_LAYERS: [(&str, i64, bool); 3] = [
+    ("LANCE", 1, false),
+    ("FORMS", 3, true),
+    ("FORM_NOTES", 7, false),
+];
+
+/// A form's mark in a flat pattern (ryucad 42.B), in the pattern's
+/// frame: its note, centre, footprint outline (a closed polyline), lance
+/// lines, and the loops a shop cuts in the blank for it (a dimple's
+/// pierced hole), each a closed polyline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormMark {
+    pub note: String,
+    pub centre: Point2,
+    pub outline: Vec<Point2>,
+    pub lances: Vec<[Point2; 2]>,
+    pub cuts: Vec<Vec<Point2>>,
+}
+
 /// `x` to three decimals, trailing zeros and a bare point dropped, `-0`
 /// as `0`.
 fn three(x: f64) -> String {
@@ -328,6 +351,13 @@ impl Out {
 
 /// `p` as R2000 DXF bytes.
 pub fn write(p: &FlatPattern, o: &DxfOptions) -> io::Result<Vec<u8>> {
+    write_with(p, &[], o)
+}
+
+/// `p` with its forms' `marks` as R2000 DXF bytes: with no marks, what
+/// [`write`] gives, byte for byte.
+pub fn write_with(p: &FlatPattern, marks: &[FormMark], o: &DxfOptions) -> io::Result<Vec<u8>> {
+    let extra: &[(&str, i64, bool)] = if marks.is_empty() { &[] } else { &FORM_LAYERS };
     let k = o.unit.per_meter();
     let mut b = Out::default();
     // Handles in a fixed order: tables, their records, blocks, entities,
@@ -387,8 +417,11 @@ pub fn write(p: &FlatPattern, o: &DxfOptions) -> io::Result<Vec<u8>> {
     }
     b.pair(0, "ENDTAB");
     // LAYER: 0 and ours.
-    let t = table(&mut b, "LAYER", 1 + LAYERS.len() as i64);
-    for (name, colour, dashed) in std::iter::once(("0", 7, false)).chain(LAYERS) {
+    let t = table(&mut b, "LAYER", 1 + (LAYERS.len() + extra.len()) as i64);
+    for (name, colour, dashed) in std::iter::once(("0", 7, false))
+        .chain(LAYERS)
+        .chain(extra.iter().copied())
+    {
         record(&mut b, "LAYER", &t, "AcDbLayerTableRecord");
         b.pair(2, name);
         b.int(70, 0);
@@ -574,6 +607,58 @@ pub fn write(p: &FlatPattern, o: &DxfOptions) -> io::Result<Vec<u8>> {
             b.num(40, h)?;
             b.pair(1, &note(l, o.unit, "%%d"));
             b.num(50, degrees(ryukei::math::atan2(uy, ux)))?;
+            b.int(72, 1);
+            b.xy(11, anchor)?;
+            b.pair(100, "AcDbText");
+            b.int(73, 1);
+        }
+    }
+    for m in marks {
+        let line = |b: &mut Out, layer: &str, a: Point2, c: Point2| -> io::Result<()> {
+            b.entity("LINE", &model, layer, "AcDbLine");
+            b.xy(10, at(a, k))?;
+            b.xy(11, at(c, k))
+        };
+        let closed = |pts: &[Point2]| {
+            pts.iter()
+                .zip(pts.iter().cycle().skip(1))
+                .map(|(a, c)| (*a, *c))
+                .collect::<Vec<_>>()
+        };
+        for (a, c) in closed(&m.outline) {
+            line(&mut b, "FORMS", a, c)?;
+        }
+        // The centre's cross, a text height each way.
+        let h = o.unit.text_height() / k;
+        let c = m.centre;
+        line(
+            &mut b,
+            "FORMS",
+            Point2::new(c.x - h, c.y),
+            Point2::new(c.x + h, c.y),
+        )?;
+        line(
+            &mut b,
+            "FORMS",
+            Point2::new(c.x, c.y - h),
+            Point2::new(c.x, c.y + h),
+        )?;
+        for l in &m.lances {
+            line(&mut b, "LANCE", l[0], l[1])?;
+        }
+        for cut in &m.cuts {
+            for (a, c) in closed(cut) {
+                line(&mut b, "INNER", a, c)?;
+            }
+        }
+        if o.notes {
+            let th = o.unit.text_height();
+            let anchor = [c.x * k, c.y * k + th];
+            b.entity("TEXT", &model, "FORM_NOTES", "AcDbText");
+            b.xy(10, anchor)?;
+            b.num(40, th)?;
+            b.pair(1, &m.note.replace('°', "%%d"));
+            b.num(50, 0.0)?;
             b.int(72, 1);
             b.xy(11, anchor)?;
             b.pair(100, "AcDbText");

@@ -103,6 +103,19 @@ enum Command {
     /// Hole tools that need no model.
     #[command(subcommand)]
     Hole(HoleCmd),
+    /// Every form of a part's sheet-metal solid, patterns expanded: its ref,
+    /// shape, direction, note, centre, flange, faces, and its least
+    /// clearances in the flat to a bend line, the outline, a hole and another form.
+    Forms {
+        part: String,
+        /// Only this solid's forms.
+        solid: Option<String>,
+        /// One row per form as CSV.
+        #[arg(long)]
+        csv: bool,
+        #[command(flatten)]
+        rev: RevArg,
+    },
     /// Every hole of a part, patterns and mirrors expanded: its ref, spec, type,
     /// position, axis, sizes, depths, thread, faces and feature.
     Holes {
@@ -1647,7 +1660,13 @@ enum FeatureCmd {
     /// edges; an unfold (--target, --fixed-face, --only repeated,
     /// --k-factor, --deduction or --bend-allowance, --bend FACE=FORM:VALUE
     /// repeated) laying a sheet metal solid flat; a refold (--target,
-    /// --unfold, --only) folding it back; a fill (--edge, --curve in
+    /// --unfold, --only) folding it back; a form (--sketch, --point
+    /// repeated, --shape lanced_bridge with --length --width --height
+    /// --ramp-angle or --ramp-length [--kerf] [--open-side], --shape louvre
+    /// with --length --width --height --open-side [--kerf], --shape dimple
+    /// with --diameter --depth [--angle] [--hole-diameter], or --shape
+    /// extruded_hole with --diameter --height; [--rotation]
+    /// [--direction down] [--radius]) pressed into one; a fill (--edge, --curve in
     /// order, --tangent after an edge, --tolerance, --angle) spanning
     /// edges and curves; an extract (--face, repeated) of a body's faces as
     /// a sheet; a sew (--sheet, repeated, --tolerance, --no-solid) of
@@ -2722,7 +2741,7 @@ enum DrawingViewCmd {
 enum DrawingDimCmd {
     /// A dimension on a view: linear (--a, --b, --along), angular (--a,
     /// --b), radius or diameter (--of), ordinate (--datum, --of,
-    /// --along), chamfer or hole_callout (--of). Entities are
+    /// --along), chamfer, hole_callout or form_callout (--of). Entities are
     /// `<solid>/<name>` (in an assembly `<instance>/…/<solid>/<name>`) or
     /// a datum's ID.
     Add {
@@ -2730,7 +2749,7 @@ enum DrawingDimCmd {
         drawing: String,
         #[arg(long)]
         view: String,
-        #[arg(long = "type", required_unless_present = "measure", value_parser = ["linear", "angular", "radius", "diameter", "ordinate", "chamfer", "hole_callout"])]
+        #[arg(long = "type", required_unless_present = "measure", value_parser = ["linear", "angular", "radius", "diameter", "ordinate", "chamfer", "hole_callout", "form_callout"])]
         kind: Option<String>,
         /// A saved measurement as the dimension (35.E): its picks and mode
         /// give the type and references; a copy, not a link.
@@ -3746,9 +3765,38 @@ struct FieldArgs {
     /// A helix's number of turns.
     #[arg(long, value_name = "NUMBER")]
     turns: Option<String>,
-    /// A helix's height along its axis.
+    /// A helix's height along its axis; a bridge's height.
     #[arg(long, value_name = "QUANTITY")]
     height: Option<String>,
+    /// A form's shape: lanced_bridge, dimple, louvre or extruded_hole.
+    #[arg(long, value_name = "SHAPE")]
+    shape: Option<String>,
+    /// A bridge's width.
+    #[arg(long, value_name = "QUANTITY")]
+    width: Option<String>,
+    /// A bridge's lances' kerf (0.1 mm unless given).
+    #[arg(long, value_name = "QUANTITY")]
+    kerf: Option<String>,
+    /// A bridge's ramps' angle from the sheet.
+    #[arg(
+        long = "ramp-angle",
+        value_name = "ANGLE",
+        conflicts_with = "ramp_length"
+    )]
+    ramp_angle: Option<String>,
+    /// A bridge's ramps' run along the sheet.
+    #[arg(long = "ramp-length", value_name = "QUANTITY")]
+    ramp_length: Option<String>,
+    /// How far a form's length turns from its sketch's x.
+    #[arg(long, value_name = "ANGLE")]
+    rotation: Option<String>,
+    /// A dimple's pierced hole's diameter.
+    #[arg(long = "hole-diameter", value_name = "QUANTITY")]
+    hole_diameter: Option<String>,
+    /// The side a louvre or one-sided bridge is lanced open on: left or right of its
+    /// length, seen from its sketch's side ("" for both, a bridge's).
+    #[arg(long = "open-side", value_name = "SIDE")]
+    open_side: Option<String>,
     /// A helix's hand: right (the default) or left.
     #[arg(long, value_name = "HAND")]
     hand: Option<String>,
@@ -4489,6 +4537,17 @@ impl FieldArgs {
             pitch: self.pitch.clone().map(Value::String),
             turns: self.turns.clone().map(Value::String),
             height: self.height.clone().map(Value::String),
+            shape: self.shape.clone(),
+            width: self.width.clone().map(Value::String),
+            kerf: self.kerf.clone().map(Value::String),
+            ramp: match (&self.ramp_angle, &self.ramp_length) {
+                (Some(a), _) => Some(json!({ "angle": a })),
+                (None, Some(l)) => Some(json!({ "length": l })),
+                _ => None,
+            },
+            rotation: self.rotation.clone().map(Value::String),
+            hole_diameter: self.hole_diameter.clone().map(Value::String),
+            open_side: self.open_side.clone(),
             // A helix's --hand, or a tapped hole's --left-hand/--right-hand.
             hand: if self.left_hand {
                 Some("left".into())
@@ -5372,6 +5431,17 @@ fn request(cmd: &Command) -> Option<Request> {
             offline: *offline,
             dry_run: *dry_run,
             expected_revision: expect.clone(),
+        },
+        Command::Forms {
+            part,
+            solid,
+            csv,
+            rev,
+        } => Request::FormsList {
+            part: part.clone(),
+            solid: solid.clone(),
+            csv: *csv,
+            rev: rev.rev.clone(),
         },
         Command::Holes {
             part,
@@ -9074,5 +9144,116 @@ mod tests {
             pick_arg("@0,-5,10mm"),
             json!({"point": ["0", "-5", "10mm"]})
         );
+    }
+
+    #[test]
+    fn a_form_callout_is_a_dimension_type() {
+        on_cli_stack(|| {
+            Cli::try_parse_from([
+                "ryucad",
+                "drawing",
+                "dim",
+                "add",
+                "p",
+                "d",
+                "--view",
+                "v1",
+                "--type",
+                "form_callout",
+                "--of",
+                "plate/0123456789abcdef0123456789abcdef",
+            ])
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn a_louvres_open_side_and_an_extruded_holes_sizes_are_flags() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct W {
+            #[command(flatten)]
+            f: FieldArgs,
+        }
+        let w = W::try_parse_from([
+            "x",
+            "--shape",
+            "louvre",
+            "--sketch",
+            "s",
+            "--point",
+            "p1",
+            "--length",
+            "20mm",
+            "--width",
+            "6mm",
+            "--height",
+            "3mm",
+            "--open-side",
+            "right",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["shape"], "louvre");
+        assert_eq!(v["open_side"], "right");
+        let w = W::try_parse_from([
+            "x",
+            "--shape",
+            "extruded_hole",
+            "--sketch",
+            "s",
+            "--point",
+            "p1",
+            "--diameter",
+            "6mm",
+            "--height",
+            "3mm",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["diameter"], "6mm");
+        assert_eq!(v["height"], "3mm");
+    }
+
+    #[test]
+    fn a_forms_flags_become_its_fields() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct W {
+            #[command(flatten)]
+            f: FieldArgs,
+        }
+        let w = W::try_parse_from([
+            "x",
+            "--shape",
+            "lanced_bridge",
+            "--sketch",
+            "s",
+            "--point",
+            "p1",
+            "--length",
+            "25mm",
+            "--width",
+            "6mm",
+            "--height",
+            "5mm",
+            "--ramp-angle",
+            "45deg",
+            "--kerf",
+            "0.2mm",
+            "--rotation",
+            "30deg",
+            "--direction",
+            "down",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["shape"], "lanced_bridge");
+        assert_eq!(v["width"], "6mm");
+        assert_eq!(v["ramp"], serde_json::json!({"angle": "45deg"}));
+        assert_eq!(v["kerf"], "0.2mm");
+        assert_eq!(v["rotation"], "30deg");
+        assert_eq!(v["direction"], "down");
+        assert_eq!(v["points"], serde_json::json!(["p1"]));
     }
 }
