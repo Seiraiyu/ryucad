@@ -548,3 +548,54 @@ fn a_louvres_and_an_extruded_holes_marks_and_the_pilot_cut() {
         "DXF notes"
     );
 }
+
+/// A louvre, a one-sided bridge and an extruded hole down: sheet.get
+/// lists them; forms.list centres each on its point; a louvre patterned
+/// three times is three forms.
+#[test]
+fn louvres_bridges_and_collars_list_and_pattern() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[25.0, 15.0], [70.0, 15.0], [70.0, 45.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "l", "sketch": "t", "points": ["p1"], "shape": "louvre",
+               "length": "20 mm", "width": "6 mm", "height": "3 mm", "open_side": "right",
+               "direction": "down"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "points": ["p2"], "shape": "lanced_bridge",
+               "length": "20 mm", "width": "6 mm", "height": "4 mm", "ramp": {"angle": "45 deg"},
+               "open_side": "left"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "h", "sketch": "t", "points": ["p3"], "shape": "extruded_hole",
+               "diameter": "8 mm", "height": "4 mm", "direction": "down"}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["forms"].as_array().unwrap().len(), 3, "{v}");
+    let list = must(&mut s, "forms.list", json!({"part": "p"}));
+    for (r, at) in [
+        ("p/l/p1", [25.0, 15.0]),
+        ("p/b/p2", [70.0, 15.0]),
+        ("p/h/p3", [70.0, 45.0]),
+    ] {
+        let row = list["forms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["ref"] == r)
+            .unwrap_or_else(|| panic!("no {r} in {list}"));
+        let c = &row["centre_mm"];
+        assert!((c[0].as_f64().unwrap() - at[0]).abs() < 1e-6, "{row}");
+        assert!((c[1].as_f64().unwrap() - at[1]).abs() < 1e-6, "{row}");
+    }
+    add(
+        &mut s,
+        json!({"type": "pattern", "id": "row", "form": "linear", "features": ["l"],
+               "direction": "y", "spacing": "15 mm", "count": 3}),
+    );
+    let list = must(&mut s, "forms.list", json!({"part": "p"}));
+    assert_eq!(list["forms"].as_array().unwrap().len(), 5, "{list}");
+}
