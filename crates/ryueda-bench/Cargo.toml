@@ -1,0 +1,12 @@
+[package]
+name = "ryueda-bench"
+description = "ryueda's simulators against their references: behind `ngspice`, ryu-spice and `ryueda sim run` against ngspice"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ryu-math = { path = "../ryu-math" }
+ryu-spice = { path = "../ryu-spice" }
