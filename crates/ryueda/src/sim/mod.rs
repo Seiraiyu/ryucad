@@ -4,6 +4,7 @@
 
 pub mod bench;
 pub mod check;
+pub mod edit;
 pub mod refusal;
 pub mod resolve;
 pub mod value;
