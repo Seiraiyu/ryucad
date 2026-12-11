@@ -1526,13 +1526,23 @@ fn testbenches_run_from_the_cli() {
         (&json!("binding"), &json!("parameter"))
     );
     assert_eq!(refs(&ran["missing"]), ["d:u1"]);
-    let warned: Vec<(&Value, &Value)> = ran["warnings"]
+    // A part left out is a finding (12.C part 4), not a warning beside it.
+    assert_eq!(ran["warnings"], json!([]));
+    let found: Vec<(&Value, &Value, &Value)> = ran["findings"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|w| (&w["code"], &w["details"]["component"]))
+        .map(|w| (&w["code"], &w["severity"], &w["details"]["component"]))
         .collect();
-    assert_eq!(warned, [(&json!("sim_model_missing"), &json!("d:u1"))]);
+    assert_eq!(
+        found,
+        [(
+            &json!("sim_model_missing"),
+            &json!("warning"),
+            &json!("d:u1")
+        )]
+    );
+    assert_eq!(ran["passed"], true);
 
     // The RC: 10 V through 5 kΩ (r1 beside r2) into 1 nF, a 5 µs step.
     let rc = json!([
@@ -1687,6 +1697,133 @@ fn testbenches_run_from_the_cli() {
     );
     p.fails(&["sim", "netlist", "bad"], "sim_net_not_found", 1);
     p.fails(&["sim", "run", "nope"], "not_found", 1);
+}
+
+/// Testbenches' measures, findings and files (ryueda 12.C), in process
+/// and through the daemon: an RC's rise time against RC·ln 9, a limit
+/// failed as `sim_measure` with its deterministic ID, a crossing never
+/// reached as `sim_measure` with no value, a run the engine refuses as
+/// `sim_failed`, and `--brief` without vectors.
+#[test]
+fn testbench_measures_findings_and_files_from_the_cli() {
+    let p = Pair::with_testbench_design();
+    // 10 V through r1 into r2 beside c1: 5 V through 5 kΩ into 1 nF, τ = 5 µs.
+    let rc = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"],
+         "wave": {"pulse": ["0", "10 V", "0", "1 ns", "1 ns", "1 s", "2 s"]}},
+        {"op": "add", "analysis": "op", "kind": "op"},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "100 us", "max_step": "50 ns"},
+        {"op": "add", "probe": "out", "net": "out"},
+        {"op": "add", "measure": "rise", "of": "out", "what": "rise_time", "analysis": "tran",
+         "unit": "ns", "limits": {"max": 20000}},
+        {"op": "add", "measure": "slow", "of": "out", "what": "rise_time", "analysis": "tran",
+         "unit": "us", "limits": {"max": 10}},
+        {"op": "add", "measure": "late", "of": "out", "what": "crossing", "analysis": "tran",
+         "unit": "us", "level": "9 V"},
+        {"op": "add", "measure": "top", "of": "out", "what": "max", "analysis": "tran",
+         "unit": "V"}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim", "create", "RC", "--ground", "rail:gnd", "--id", "rc", "--ops", &rc,
+    ]);
+    let ran = p.ok(&["sim", "run", "rc"]);
+    let m = |id: &str| -> Value {
+        ran["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    // 5 µs·ln 9 is 10.986 µs: within 20 µs, over 10 µs.
+    let rise = m("rise");
+    assert!(
+        (rise["value"].as_f64().unwrap() - 5000.0 * ryu_math::ln(9.0)).abs() < 10.0,
+        "{rise}"
+    );
+    assert_eq!(
+        (&rise["verdict"], rise.get("finding")),
+        (&json!("pass"), None)
+    );
+    let slow = m("slow");
+    assert_eq!(
+        (&slow["verdict"], &slow["finding"]),
+        (&json!("fail"), &json!("sim:rc:slow"))
+    );
+    let late = m("late");
+    assert_eq!(
+        (&late["verdict"], &late["reason"], late.get("value")),
+        (&json!("unmeasured"), &json!("no_crossing"), None)
+    );
+    assert_eq!(m("top")["verdict"], "report");
+    assert!((m("top")["value"].as_f64().unwrap() - 5.0).abs() < 1e-3);
+    let codes: Vec<(&str, &str)> = ran["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["code"].as_str().unwrap(), f["id"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        codes[..2],
+        [
+            ("sim_measure", "sim:rc:slow"),
+            ("sim_measure", "sim:rc:late")
+        ]
+    );
+    assert_eq!(codes[2].0, "sim_model_missing");
+    let f = &ran["findings"][0];
+    assert_eq!(
+        (
+            &f["severity"],
+            &f["design"],
+            &f["details"]["max"],
+            &f["details"]["unit"]
+        ),
+        (&json!("error"), &json!("d"), &json!(10.0), &json!("us"))
+    );
+    assert_eq!(f["details"]["value"], slow["value"]);
+    assert_eq!(
+        (&ran["passed"], &ran["errors"], &ran["waived"]),
+        (&json!(false), &json!(2), &json!(0))
+    );
+
+    // --brief: measures and verdicts, no vectors.
+    let brief = p.ok(&["sim", "run", "rc", "--brief"]);
+    assert_eq!(brief["measures"], ran["measures"]);
+    assert_eq!(brief["findings"], ran["findings"]);
+    assert_eq!(brief["analyses"][1]["points"], ran["analyses"][1]["points"]);
+    assert!(
+        brief["analyses"][1].get("x").is_none() && brief["analyses"][1].get("probes").is_none()
+    );
+
+    // A run the engine refuses: sim_failed, with the refusal as its cause.
+    p.write(
+        "board/sims/capped.json",
+        "{\n  \"analyses\": [\n    {\n      \"id\": \"tran\",\n      \"kind\": \"tran\",\n      \"stop\": \"100 us\"\n    }\n  ],\n  \"design\": \"d\",\n  \"format\": 1,\n  \"ground\": \"rail:gnd\",\n  \"kind\": \"ryueda.sim\",\n  \"limits\": {\n    \"time_points\": 10\n  },\n  \"name\": \"Capped\"\n}\n",
+    );
+    let ran = p.ok(&["sim", "run", "capped"]);
+    let f = &ran["findings"][0];
+    assert_eq!(
+        (
+            &f["code"],
+            &f["id"],
+            &f["details"]["cause"],
+            &f["details"]["analysis"]
+        ),
+        (
+            &json!("sim_failed"),
+            &json!("sim:capped"),
+            &json!("sim_cap_exceeded"),
+            &json!("tran")
+        )
+    );
+    assert_eq!(f["details"]["error"]["details"]["cap"], "time_points");
+    assert_eq!(
+        (&ran["passed"], &ran["analyses"]),
+        (&json!(false), &json!([]))
+    );
 }
 
 /// Simulation bindings (ryueda 12.A), in process and through the daemon:

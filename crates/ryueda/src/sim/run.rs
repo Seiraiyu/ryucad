@@ -18,6 +18,7 @@
 
 use super::bench::{AnalysisKind, Bench, Caps};
 use super::circuit::{self, Built, Vector};
+use super::finding;
 use super::measure::{self, Data, Outcome};
 use super::refusal::refusal;
 use crate::error::{Code, Error, Result};
@@ -264,49 +265,89 @@ pub(crate) fn probe_values(w: &Waveforms, v: &Vector) -> Value {
     }
 }
 
-/// A run's answer: per analysis its points, scale, probes' vectors and
-/// log; the parts inferred, excluded and left out; the warnings.
-pub fn answer(p: &Project, id: &Id, b: &Bench, built: &Built, ran: &Ran) -> Value {
+/// What a run's answer holds beside its measures and findings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ask {
+    /// Measures and verdicts only: no sweep values or probes' vectors.
+    pub brief: bool,
+    /// Each analysis's CSV, JSON and plot's SVG as `files` (`--out`).
+    pub files: bool,
+}
+
+/// A run's answer: per analysis that ran its points, scale, probes'
+/// vectors and log; each measure's value, verdict and finding; the
+/// findings (`sim_failed`, `sim_measure`, `sim_model_missing`) as
+/// `erc.json` configures them, and whether the testbench `passed` (no
+/// error left unwaived); the parts inferred, excluded and left out; the
+/// other warnings.
+pub fn answer(p: &Project, id: &Id, b: &Bench, built: &Built, ran: &Ran, ask: Ask) -> Value {
     let analyses: Vec<Value> = built
         .analyses
         .iter()
         .zip(&ran.waves)
         .map(|(aid, w)| {
             let kind = b.analysis(aid).map(|a| a.kind);
-            let probes: serde_json::Map<String, Value> = built
-                .probes
-                .iter()
-                .map(|(pid, v)| (pid.to_string(), probe_values(w, v)))
-                .collect();
-            json!({
+            let mut a = json!({
                 "id": aid,
                 "kind": kind,
                 "scale": if kind == Some(AnalysisKind::Op) { "" } else { w.scale.as_str() },
                 "points": w.x.len().max(usize::from(kind == Some(AnalysisKind::Op))),
-                "x": w.x,
-                "probes": probes,
                 "log": {
                     "iterations": w.log.iterations,
                     "continuations": w.log.continuations,
                     "accepted": w.log.accepted,
                     "rejected": w.log.rejected,
                 },
-            })
+            });
+            if !ask.brief {
+                let probes: serde_json::Map<String, Value> = built
+                    .probes
+                    .iter()
+                    .map(|(pid, v)| (pid.to_string(), probe_values(w, v)))
+                    .collect();
+                a["x"] = json!(w.x);
+                a["probes"] = json!(probes);
+            }
+            a
         })
         .collect();
+    let mut outcomes = outcomes(b, built, ran);
+    let mut found = Vec::new();
+    if let Some(f) = &ran.failed {
+        found.push(finding::failed(id, b, f.analysis.as_ref(), &f.error));
+    }
+    found.extend(outcomes.iter().filter_map(|o| finding::measure(id, b, o)));
+    found.extend(
+        built
+            .warnings
+            .iter()
+            .filter_map(|w| finding::missing(id, b, w)),
+    );
+    let findings = finding::configured(p, found, &mut outcomes);
+    // Parts left out are findings; the other warnings stay warnings.
     let warnings: Vec<&Error> = built
         .warnings
         .iter()
         .chain(&ran.warnings)
         .map(|f| &f.error)
+        .filter(|e| e.code != Code::SimModelMissing)
         .collect();
-    json!({
+    let mut out = json!({
         "sim": id, "name": b.name, "design": b.design,
         "analyses": analyses,
+        "measures": outcomes,
+        "findings": findings,
         "inferred": built.inferred, "excluded": built.excluded, "missing": built.missing,
         "warnings": warnings,
         "revision": p.revision,
-    })
+    });
+    if let (Some(o), Value::Object(s)) = (out.as_object_mut(), finding::summary(&findings)) {
+        o.extend(s);
+    }
+    if ask.files {
+        out["files"] = json!(super::files::files(id, b, built, ran));
+    }
+    out
 }
 
 /// Testbench `text` (by ID or name), judged, with its circuit built from
@@ -328,7 +369,7 @@ fn built(p: &Project, text: &str, n: Option<&Netlist>) -> Result<(Id, Bench, Bui
 }
 
 /// `sim.run`: testbench `sim` run in the working files.
-pub fn run(session: &mut Session, sim: &str, job: &Job) -> Result<Value> {
+pub fn run(session: &mut Session, sim: &str, ask: Ask, job: &Job) -> Result<Value> {
     let p = session.project();
     let id = super::benchcmd::find(p, sim)?;
     let design = super::benchcmd::read(p, &id)?.design.clone();
@@ -336,7 +377,7 @@ pub fn run(session: &mut Session, sim: &str, job: &Job) -> Result<Value> {
     let p = session.project();
     let (id, b, c) = built(p, id.as_str(), Some(&n))?;
     let ran = simulate(&c, id.as_str(), limits(b.limits.as_ref()), job)?;
-    Ok(answer(p, &id, &b, &c, &ran))
+    Ok(answer(p, &id, &b, &c, &ran, ask))
 }
 
 /// `sim.netlist`: the text a run of testbench `sim` runs, with its

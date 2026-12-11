@@ -489,9 +489,20 @@ pub enum Request {
         expected_revision: Option<String>,
     },
     /// A testbench run in the working files: each analysis's points and
-    /// probes, the parts inferred, excluded and left out, the warnings.
+    /// probes, each measure's value and verdict, the findings, the parts
+    /// inferred, excluded and left out, the warnings.
     #[serde(rename = "sim.run")]
-    SimRun { sim: String },
+    SimRun {
+        sim: String,
+        /// Measures, verdicts and findings only: no sweep values or
+        /// probes' vectors.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        /// Each analysis's CSV, JSON and plot's SVG as text in `files`,
+        /// for the CLI's `--out` to write.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        files: bool,
+    },
     /// The SPICE text a testbench's run runs, its includes absolute.
     #[serde(rename = "sim.netlist")]
     SimNetlist {
@@ -2686,7 +2697,7 @@ impl Request {
             | Request::SimCreate { dry_run, brief, .. }
             | Request::SimEdit { dry_run, brief, .. }
             | Request::SimDelete { dry_run, brief, .. } => (*dry_run, *brief),
-            Request::BoardDrc { brief, .. } => (false, *brief),
+            Request::BoardDrc { brief, .. } | Request::SimRun { brief, .. } => (false, *brief),
             _ => (false, false),
         }
     }
@@ -2759,13 +2770,13 @@ impl Request {
             {
                 Ok(())
             }
-            Request::BoardDrc { brief, .. } if !dry => {
+            Request::BoardDrc { brief, .. } | Request::SimRun { brief, .. } if !dry => {
                 *brief = short;
                 Ok(())
             }
             _ => Err(crate::error::Error::new(
                 crate::error::Code::InvalidParam,
-                "--dry-run and --brief are for board writes (and --brief for board drc)",
+                "--dry-run and --brief are for board writes (and --brief for board drc and sim run)",
             )
             .with("flag", if dry { "--dry-run" } else { "--brief" })),
         }

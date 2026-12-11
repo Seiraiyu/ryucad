@@ -1738,8 +1738,11 @@ enum SimCmd {
     },
     /// Run a testbench: its design's parts with their models (R, C and L
     /// without one inferred from their values), its sources, loads and
-    /// analyses. Answers each analysis's points and probes, the parts
-    /// inferred, excluded and left out, and the warnings.
+    /// analyses. Answers each analysis's points and probes, each
+    /// measure's value and verdict, the findings (sim_measure, sim_failed,
+    /// sim_model_missing) and whether it passed, the parts inferred,
+    /// excluded and left out, and the warnings. --brief answers measures
+    /// and verdicts only.
     Run {
         sim: String,
         #[command(flatten)]
@@ -4500,7 +4503,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.0.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Sim(SimCmd::Run { sim, long: _ }) => Request::SimRun { sim: sim.clone() },
+        Command::Sim(SimCmd::Run { sim, long: _ }) => Request::SimRun {
+            sim: sim.clone(),
+            brief: false,
+            files: false,
+        },
         Command::Sim(SimCmd::Netlist { sim, out: _, rev }) => Request::SimNetlist {
             sim: sim.clone(),
             rev: rev.rev.clone(),
