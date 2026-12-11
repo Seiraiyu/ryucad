@@ -1164,6 +1164,34 @@ fn drawn_flat(flat: &crate::sheet_metal::flat::FlatOf, notes: bool) -> Drawn {
             ));
         }
     }
+    // Forms (ryucad 42.C): outlines phantom, lances and flat cuts as
+    // visible lines, notes at their centres.
+    let mv = |p: ryukei::geom::Point2| [p.x - m[0], p.y - m[1]];
+    for mk in &flat.marks {
+        let f = &mk.mark;
+        let outline: Vec<P> = f.outline.iter().map(|p| mv(*p)).collect();
+        lines.push((
+            Path::polyline(&outline, true),
+            LineKind::Phantom,
+            false,
+            None,
+        ));
+        for l in &f.lances {
+            lines.push((
+                Path::polyline(&[mv(l[0]), mv(l[1])], false),
+                LineKind::Visible,
+                false,
+                None,
+            ));
+        }
+        for c in &f.cuts {
+            let c: Vec<P> = c.iter().map(|p| mv(*p)).collect();
+            lines.push((Path::polyline(&c, true), LineKind::Visible, false, None));
+        }
+        if notes {
+            texts.push((f.note.clone(), mv(f.centre), 0.0));
+        }
+    }
     Drawn {
         lines,
         texts,

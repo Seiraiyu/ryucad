@@ -149,3 +149,34 @@ fn a_form_callout_counts_its_features_places() {
         "{text}"
     );
 }
+
+#[test]
+fn a_flat_view_draws_forms_outlines_lances_and_notes() {
+    let (_d, mut s) = formed();
+    must(
+        &mut s,
+        "drawing.edit",
+        json!({"part": "p", "drawing": "d", "ops": [
+            {"op": "add", "kind": "view", "id": "v2", "value": {"type": "flat", "sheet": "s1"}}]}),
+    );
+    let g = must(
+        &mut s,
+        "drawing.get",
+        json!({"part": "p", "drawing": "d", "items": true}),
+    );
+    let texts: Vec<&str> = g["sheets"][0]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["text"].as_str())
+        .collect();
+    assert!(
+        texts.iter().any(|t| t.starts_with("LOUVRE 20×6×3")),
+        "{texts:?}"
+    );
+    assert_eq!(
+        texts.iter().filter(|t| t.starts_with("DIMPLE")).count(),
+        3,
+        "{texts:?}"
+    );
+}
