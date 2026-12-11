@@ -5212,6 +5212,11 @@ version = "0.0.0"
 dependencies = [
  "ryu-math",
  "ryu-spice",
+ "ryueda",
+ "ryueda-parts",
+ "ryusch",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

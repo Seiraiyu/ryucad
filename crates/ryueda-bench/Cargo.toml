@@ -7,6 +7,29 @@ repository.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# The ngspice comparison (design 1144, question 1570): ngspice
+# (BSD-3-Clause) run in batch mode as a process, which only the
+# devcontainer installs. A reference, never a dependency; off by
+# default, so no build needs it.
+ngspice = []
+
 [dependencies]
 ryu-math = { path = "../ryu-math" }
 ryu-spice = { path = "../ryu-spice" }
+
+[dev-dependencies]
+# The corpus's scripts (ryueda's tests/support, which write canonical
+# JSON through ryueda's library) replayed through the ryueda binary
+# `RYUEDA_EXE` names.
+ryueda = { path = "../ryueda" }
+ryueda-parts = { path = "../ryueda-parts" }
+# The corpus's symbols are drawn with ryusch's font (`support/draw.rs`).
+ryusch = { path = "../ryusch" }
+serde_json = "1"
+tempfile = "3"
+
+# ryu-spice and `ryueda sim run` against ngspice (ryueda 12.C).
+[[test]]
+name = "ngspice"
+required-features = ["ngspice"]
