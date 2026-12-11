@@ -245,6 +245,11 @@ pub fn diff_with(
     if let Some(p) = crate::board::diff::presets(from.files, to.files, opts.all) {
         out.insert("presets".into(), p);
     }
+    // Testbenches (design 1144): listed as presets are, when any differ.
+    let sims = folder(from.files, to.files, crate::sim::bench::SIMS, opts.all);
+    if !sims.is_empty() {
+        out.insert("sims".into(), json!(sims));
+    }
     if opts.netlist {
         out.insert("netlist".into(), json!(netlist(from, to, opts)?));
     }

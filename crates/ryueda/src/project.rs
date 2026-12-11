@@ -562,6 +562,11 @@ pub struct Project {
     pub presets: BTreeMap<Id, Loaded<crate::board::preset::Preset>>,
     /// Design imports' records (design 1145), by name; in the revision.
     pub imports: BTreeMap<Id, Loaded<crate::import::record::Record>>,
+    /// Testbenches (design 1144, 12.C), by ID, each with its own faults;
+    /// in the revision when there are any.
+    pub sims: BTreeMap<Id, Loaded<crate::sim::bench::Bench>>,
+    /// The faults of files in `sims/` that aren't testbenches.
+    pub sim_faults: Vec<Fault>,
 }
 
 /// The organisation's style: the library project `schematic.style_from`
@@ -644,6 +649,7 @@ impl Project {
         // boards' as the presets' are.
         let (imports, import_faults) = crate::import::record::load(src)?;
         board_faults.extend(import_faults);
+        let (sims, sim_faults) = crate::sim::bench::load(src)?;
         let mut h = blake3::Hasher::new();
         h.update(b"ryueda.project.1");
         design::piece(&mut h, &bytes);
@@ -684,6 +690,16 @@ impl Project {
             h.update(b"ryueda.imports");
             for id in imports.keys() {
                 let path = crate::import::record::path_of(id);
+                design::piece(&mut h, id.as_str().as_bytes());
+                design::piece(&mut h, &src.read(&path)?.unwrap_or_default());
+            }
+        }
+        // And its testbenches (design 1144), when it has any, so a
+        // project without them keeps its revision.
+        if !sims.is_empty() {
+            h.update(b"ryueda.sims");
+            for id in sims.keys() {
+                let path = crate::sim::bench::path_of(id);
                 design::piece(&mut h, id.as_str().as_bytes());
                 design::piece(&mut h, &src.read(&path)?.unwrap_or_default());
             }
@@ -845,6 +861,8 @@ impl Project {
             board_faults: Vec::new(),
             presets,
             imports,
+            sims,
+            sim_faults,
         };
         let builtin = crate::style::builtin();
         let org_palette: Vec<String> = p
@@ -1338,6 +1356,16 @@ impl Project {
             }
             out.extend(l.faults.iter().cloned());
         }
+        out.extend(self.sim_faults.iter().cloned());
+        for l in self.sims.values() {
+            if let Err(e) = &l.item {
+                out.push(Fault {
+                    severity: Severity::Error,
+                    error: e.clone(),
+                });
+            }
+            out.extend(l.faults.iter().cloned());
+        }
         out
     }
 
@@ -1363,6 +1391,7 @@ impl Project {
             crate::conn::CLASSES,
             crate::board::preset::PRESETS,
             crate::import::record::IMPORTS,
+            crate::sim::bench::SIMS,
         ] {
             out.extend(files_of(root, folder));
         }
