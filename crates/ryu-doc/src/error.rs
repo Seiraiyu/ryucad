@@ -1621,6 +1621,41 @@ pub enum Code {
     /// A built-in model's value doesn't read in its unit
     /// (`details.value`, `details.unit`).
     SimValueInvalid,
+    /// A line of a testbench's circuit, or of a model file it includes,
+    /// that doesn't read (ryueda 12.C): `details.line`, `details.file`.
+    SimParse,
+    /// A name nothing defines in a testbench's circuit: a model, a
+    /// subcircuit, a parameter, a file (`details.what`, `details.name`,
+    /// `details.line`, `details.file`).
+    SimUndefined,
+    /// Newton didn't converge after every continuation tried
+    /// (`details.analysis`, `details.node`, `details.device`,
+    /// `details.time`).
+    SimNoConvergence,
+    /// A transient's time step fell below its floor (`details.time`,
+    /// `details.step`, `details.device`).
+    SimTimestepTooSmall,
+    /// A testbench's circuit has no usable pivot for an unknown: a
+    /// floating net, a loop of voltage sources (`details.unknown`,
+    /// `details.net`).
+    SimSingular,
+    /// A run passed one of its caps (`details.cap`, `details.limit`).
+    SimCapExceeded,
+    /// ryueda finding (an error, waivable): a testbench's measure outside
+    /// its limits (`details.value`, `details.min`, `details.max`,
+    /// `details.unit`, `details.analysis`).
+    SimMeasure,
+    /// ryueda finding (an error): a testbench whose run was refused
+    /// (`details.cause`, the refusal's code, and `details.error`).
+    SimFailed,
+    /// ryueda finding (a warning): a placed part a testbench reaches has
+    /// no simulation binding and isn't an R, C or L that can be inferred,
+    /// so it was left out of the circuit (`details.component`,
+    /// `details.refdes`).
+    SimModelMissing,
+    /// A testbench's net reference names no net of its design
+    /// (`details.net`, `details.sim`).
+    SimNetNotFound,
 }
 
 impl Code {
@@ -2165,6 +2200,16 @@ impl Code {
         Code::SimModelUnsupported,
         Code::SimPinMap,
         Code::SimValueInvalid,
+        Code::SimParse,
+        Code::SimUndefined,
+        Code::SimNoConvergence,
+        Code::SimTimestepTooSmall,
+        Code::SimSingular,
+        Code::SimCapExceeded,
+        Code::SimMeasure,
+        Code::SimFailed,
+        Code::SimModelMissing,
+        Code::SimNetNotFound,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2605,6 +2650,49 @@ mod tests {
             assert_eq!(c.exit_code(), 1);
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
             assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+    }
+
+    #[test]
+    fn simulation_run_codes() {
+        for (c, s) in [
+            (Code::SimParse, "sim_parse"),
+            (Code::SimUndefined, "sim_undefined"),
+            (Code::SimNoConvergence, "sim_no_convergence"),
+            (Code::SimTimestepTooSmall, "sim_timestep_too_small"),
+            (Code::SimSingular, "sim_singular"),
+            (Code::SimCapExceeded, "sim_cap_exceeded"),
+            (Code::SimMeasure, "sim_measure"),
+            (Code::SimFailed, "sim_failed"),
+            (Code::SimModelMissing, "sim_model_missing"),
+            (Code::SimNetNotFound, "sim_net_not_found"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+        let has = |c: Code, k: &str| c.keys().unwrap().iter().any(|x| x.name == k);
+        for k in ["value", "min", "max", "unit", "analysis", "sim", "measure"] {
+            assert!(has(Code::SimMeasure, k), "sim_measure declares {k}");
+        }
+        for k in ["cause", "error", "sim"] {
+            assert!(has(Code::SimFailed, k), "sim_failed declares {k}");
+        }
+        for k in ["component", "refdes", "sim"] {
+            assert!(
+                has(Code::SimModelMissing, k),
+                "sim_model_missing declares {k}"
+            );
+        }
+        assert!(has(Code::SimNetNotFound, "net"));
+        // A refusal inside an included model file names it.
+        for c in [
+            Code::SimParse,
+            Code::SimUndefined,
+            Code::SimModelUnsupported,
+        ] {
+            assert!(has(c, "file") && has(c, "line"), "{c:?} names its file");
         }
     }
 

@@ -1227,11 +1227,16 @@ details! {
     SimModelEncrypted => [
         key("file", Str, "The encrypted file."),
         key("line", Num, "Where its encrypted block starts."),
+        key("sim", Str, "The testbench whose run reached it (12.C)."),
     ],
     SimModelUnsupported => [
         key("file", Str, "The file defining it."),
         key("name", Str, "The model's name."),
         key("kind", Str, "Its type, as SPICE names it."),
+        key("line", Num, "The line of the file, or of the testbench's circuit, at fault."),
+        key("what", Str, "What isn't taken, as the engine names it (`MOSFET level 4`, `.control`)."),
+        key("params", Arr, "Model parameters the engine doesn't read, which a run ignores."),
+        key("sim", Str, "The testbench whose run reached it (12.C)."),
     ],
     SimPinMap => [
         key("pin", Str, "The pin at fault, if one is."),
@@ -1243,6 +1248,81 @@ details! {
         key("value", Str, "The text read."),
         key("builtin", Str, "The built-in model."),
         key("unit", Str, "The unit it must be in."),
+        key("element", Str, "The circuit's element at fault, as the engine names it (`r1`, `x2.c1`)."),
+        key("component", Str, "The placed part it stands for, as a flat reference (`board:s1/u1`)."),
+        key("sim", Str, "The testbench whose run reached it (12.C)."),
+    ],
+    // Testbenches (ryueda 12.C, design 1144). The engine's refusals name
+    // the circuit's line, element or unknown; ryueda maps them back to
+    // the model file, the placed part and the net.
+    SimParse => [
+        key("line", Num, "The line at fault: of `file` when given, else of the testbench's circuit (`sim netlist`)."),
+        key("file", Str, "The included model file the line is in, as a project path."),
+        key("sim", Str, "The testbench."),
+    ],
+    SimUndefined => [
+        key("what", Str, "What is missing: `model`, `subckt`, `param`, `source`, `inductor`, `node`, `file` or `lib section`."),
+        key("name", Str, "The name nothing defines."),
+        key("line", Num, "The line naming it: of `file` when given, else of the testbench's circuit."),
+        key("file", Str, "The included model file the line is in, as a project path."),
+        key("sim", Str, "The testbench."),
+    ],
+    SimNoConvergence => [
+        key("analysis", Str, "The analysis (`op`, `dc`, `ac`, `tran`)."),
+        key("node", Str, "The unknown with the largest change, as the engine names it (`v(n3)`)."),
+        key("net", Str, "That unknown's net, as a flat reference, when it is a net's voltage."),
+        key("device", Str, "The device last unconverged, as the engine names it."),
+        key("component", Str, "The placed part that device stands for."),
+        key("iterations", Num, "Newton iterations at the last attempt."),
+        key("continuations", Arr, "The continuations tried (`gmin`, `source`)."),
+        key("time", Num, "The transient's time, in seconds, if a transient."),
+        key("sim", Str, "The testbench."),
+    ],
+    SimTimestepTooSmall => [
+        key("time", Num, "The transient's time, in seconds."),
+        key("step", Num, "The step that was too small, in seconds."),
+        key("device", Str, "The device that cut the step, as the engine names it."),
+        key("component", Str, "The placed part that device stands for."),
+        key("sim", Str, "The testbench."),
+    ],
+    SimSingular => [
+        key("unknown", Str, "The unknown with no pivot, as the engine names it (`v(n3)`, `i(v1)`)."),
+        key("net", Str, "That unknown's net, as a flat reference, when it is a net's voltage."),
+        key("component", Str, "The placed part or source whose branch it is, when it is a current."),
+        key("sim", Str, "The testbench."),
+    ],
+    SimCapExceeded => [
+        key("cap", Str, "The cap passed: `time_points`, `newton`, `freq_points`, `sweep_points` or `elements`."),
+        key("limit", Num, "Its value."),
+        key("sim", Str, "The testbench."),
+    ],
+    SimMeasure => [
+        key("sim", Str, "The testbench."),
+        key("measure", Str, "The measure's ID."),
+        key("analysis", Str, "The analysis it reads."),
+        key("what", Str, "What it measures (`rise_time`, `gain_at`)."),
+        key("of", Str, "The probe it reads."),
+        key("value", Num, "The value, rounded once to its unit's grid."),
+        key("unit", Str, "The unit of `value`, `min` and `max`."),
+        key("min", Num, "The lower limit, if any."),
+        key("max", Num, "The upper limit, if any."),
+    ],
+    SimFailed => [
+        key("sim", Str, "The testbench."),
+        key("analysis", Str, "The analysis refused, if one was."),
+        key("cause", Str, "The refusal's code (`sim_no_convergence`)."),
+        key("error", Obj, "The refusal: `{code, message, details}`."),
+    ],
+    SimModelMissing => [
+        key("sim", Str, "The testbench that reached it."),
+        key("component", Str, "The placed part, as a flat reference (`board:s1/u1`)."),
+        key("refdes", Str, "Its reference designator."),
+        key("libcomp", Str, "Its library component (`lib/<alias>/libcomp/<id>`)."),
+    ],
+    SimNetNotFound => [
+        key("net", Str, "The reference as written."),
+        key("sim", Str, "The testbench."),
+        key("design", Str, "The design it was looked for in."),
     ],
 }
 

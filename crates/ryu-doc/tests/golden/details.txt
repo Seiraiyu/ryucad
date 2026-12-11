@@ -1067,11 +1067,16 @@ sim_model_path exit 1 "Sim model path"
 sim_model_encrypted exit 1 "Sim model encrypted"
   file str The encrypted file.
   line num Where its encrypted block starts.
+  sim str The testbench whose run reached it (12.C).
 
 sim_model_unsupported exit 1 "Sim model unsupported"
   file str The file defining it.
   name str The model's name.
   kind str Its type, as SPICE names it.
+  line num The line of the file, or of the testbench's circuit, at fault.
+  what str What isn't taken, as the engine names it (`MOSFET level 4`, `.control`).
+  params arr Model parameters the engine doesn't read, which a run ignores.
+  sim str The testbench whose run reached it (12.C).
 
 sim_pin_map exit 1 "Sim pin map"
   pin str The pin at fault, if one is.
@@ -1083,3 +1088,75 @@ sim_value_invalid exit 1 "Sim value invalid"
   value str The text read.
   builtin str The built-in model.
   unit str The unit it must be in.
+  element str The circuit's element at fault, as the engine names it (`r1`, `x2.c1`).
+  component str The placed part it stands for, as a flat reference (`board:s1/u1`).
+  sim str The testbench whose run reached it (12.C).
+
+sim_parse exit 1 "Sim parse"
+  line num The line at fault: of `file` when given, else of the testbench's circuit (`sim netlist`).
+  file str The included model file the line is in, as a project path.
+  sim str The testbench.
+
+sim_undefined exit 1 "Sim undefined"
+  what str What is missing: `model`, `subckt`, `param`, `source`, `inductor`, `node`, `file` or `lib section`.
+  name str The name nothing defines.
+  line num The line naming it: of `file` when given, else of the testbench's circuit.
+  file str The included model file the line is in, as a project path.
+  sim str The testbench.
+
+sim_no_convergence exit 1 "Sim no convergence"
+  analysis str The analysis (`op`, `dc`, `ac`, `tran`).
+  node str The unknown with the largest change, as the engine names it (`v(n3)`).
+  net str That unknown's net, as a flat reference, when it is a net's voltage.
+  device str The device last unconverged, as the engine names it.
+  component str The placed part that device stands for.
+  iterations num Newton iterations at the last attempt.
+  continuations arr The continuations tried (`gmin`, `source`).
+  time num The transient's time, in seconds, if a transient.
+  sim str The testbench.
+
+sim_timestep_too_small exit 1 "Sim timestep too small"
+  time num The transient's time, in seconds.
+  step num The step that was too small, in seconds.
+  device str The device that cut the step, as the engine names it.
+  component str The placed part that device stands for.
+  sim str The testbench.
+
+sim_singular exit 1 "Sim singular"
+  unknown str The unknown with no pivot, as the engine names it (`v(n3)`, `i(v1)`).
+  net str That unknown's net, as a flat reference, when it is a net's voltage.
+  component str The placed part or source whose branch it is, when it is a current.
+  sim str The testbench.
+
+sim_cap_exceeded exit 1 "Sim cap exceeded"
+  cap str The cap passed: `time_points`, `newton`, `freq_points`, `sweep_points` or `elements`.
+  limit num Its value.
+  sim str The testbench.
+
+sim_measure exit 1 "Sim measure"
+  sim str The testbench.
+  measure str The measure's ID.
+  analysis str The analysis it reads.
+  what str What it measures (`rise_time`, `gain_at`).
+  of str The probe it reads.
+  value num The value, rounded once to its unit's grid.
+  unit str The unit of `value`, `min` and `max`.
+  min num The lower limit, if any.
+  max num The upper limit, if any.
+
+sim_failed exit 1 "Sim failed"
+  sim str The testbench.
+  analysis str The analysis refused, if one was.
+  cause str The refusal's code (`sim_no_convergence`).
+  error obj The refusal: `{code, message, details}`.
+
+sim_model_missing exit 1 "Sim model missing"
+  sim str The testbench that reached it.
+  component str The placed part, as a flat reference (`board:s1/u1`).
+  refdes str Its reference designator.
+  libcomp str Its library component (`lib/<alias>/libcomp/<id>`).
+
+sim_net_not_found exit 1 "Sim net not found"
+  net str The reference as written.
+  sim str The testbench.
+  design str The design it was looked for in.
