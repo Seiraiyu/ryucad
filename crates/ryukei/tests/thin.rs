@@ -235,3 +235,100 @@ fn a_cancel_stops_thin() {
     let e = ryukei::measure::thin_with(&tube(5.0 * UM), &ten_um(), &w).unwrap_err();
     assert!(matches!(e, ryukei::Error::Cancelled), "{e:?}");
 }
+
+/// #1494: faces whose tolerances are wider than the gap between them
+/// can't be certified clear of the threshold (the lower bound stays at
+/// zero). A pair measured at or past the threshold is unchecked, never
+/// thin; one measured under it is still thin.
+#[test]
+fn tolerances_wider_than_the_gap_leave_a_far_pair_unchecked_not_thin() {
+    let x = Vector3::new(1.0, 0.0, 0.0);
+    // A bore's wall beside the plate's side: a cylinder and a plane, which
+    // only the mesh measures (planes alone have a closed form).
+    let wide = |gap: f64| {
+        let body = bored_near_the_side(4.0 * MM, gap);
+        ryukei_testkit::tolerant_bytes::tolerant_with(OpKey(9), &body, 3e-5, |_| x, |_| x).unwrap()
+    };
+    let far = thin(&wide(50.0 * UM), &ten_um()).unwrap();
+    assert!(
+        far.thin.iter().all(|t| t.distance.value() < 10.0 * UM),
+        "a pair measured at or past 10 µm is thin: {far:?}"
+    );
+    assert!(!far.unchecked.is_empty(), "{far:?}");
+    let near = thin(&wide(3.0 * UM), &ten_um()).unwrap();
+    assert!(
+        near.thin.iter().any(|t| t.distance.value() < 10.0 * UM),
+        "{near:?}"
+    );
+}
+
+/// A plate with a row of `n` ⌀2 mm bores, each wall `gap` from the next.
+fn bores_in_a_row(n: usize, gap: f64) -> Body {
+    let plate = primitive::block(
+        OpKey(1),
+        4.0 * MM + n as f64 * 2.1 * MM,
+        20.0 * MM,
+        6.0 * MM,
+        &Rigid::IDENTITY,
+    )
+    .unwrap()
+    .0;
+    let bore = primitive::cylinder(OpKey(2), 1.0 * MM, 10.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let tools: Vec<(&Body, Rigid)> = (0..n)
+        .map(|i| {
+            (
+                &bore,
+                at(3.0 * MM + i as f64 * (2.0 * MM + gap), 10.0 * MM, -2.0 * MM),
+            )
+        })
+        .collect();
+    run(BooleanOp::Subtract, &plate, &tools)
+}
+
+/// #1496: a pass past its cap stops, the pairs left unmeasured once its
+/// chunks have spent it: on a row of 12 bores (11 thin pairs) measured
+/// two pairs at a time under a quarter of the whole pass's work, it
+/// spends under half of it, leaves at least half its pairs unchecked and
+/// says it was capped; the same bits on one thread and four.
+#[test]
+fn a_capped_pass_stops_within_its_cap() {
+    use ryukei::measure::{thin_with, thin_with_cap};
+    use ryukei::work::Work;
+    let x = Vector3::new(1.0, 0.0, 0.0);
+    // Tolerances wider than the walls: every pair goes to the mesh.
+    let body = ryukei_testkit::tolerant_bytes::tolerant_with(
+        OpKey(9),
+        &bores_in_a_row(12, 5.0 * UM),
+        3e-5,
+        |_| x,
+        |_| x,
+    )
+    .unwrap();
+    let free = Work::unlimited();
+    let whole = thin_with(&body, &ten_um(), &free).unwrap();
+    assert!(!whole.capped, "{whole:?}");
+    assert_eq!(whole.thin.len(), 11, "{whole:?}");
+    let all = free.spent();
+    let cap = all / 4;
+    let run = || {
+        let w = Work::unlimited();
+        let r = thin_with_cap(&body, &ten_um(), &w, cap, 2).unwrap();
+        (r, w.spent())
+    };
+    let (r, spent) = run();
+    assert!(r.capped, "{r:?}");
+    assert!(r.unchecked.len() >= 5, "{r:?}");
+    assert!(
+        spent < all / 2,
+        "spent {spent} under a cap of {cap} ({all} uncapped)"
+    );
+    let pool = |n| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap()
+    };
+    assert_eq!(pool(1).install(run), pool(4).install(run));
+}
