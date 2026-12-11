@@ -1,8 +1,9 @@
 //! Simulation in ryueda (design 1144): library components' models
-//! (12.A), the engine's refusals as ryueda's (12.C); testbenches, SI
+//! (12.A), the engine's refusals as ryueda's and testbenches (12.C); SI
 //! and PI come with later plans.
 
 pub mod bench;
+pub mod benchcmd;
 pub mod check;
 pub mod edit;
 pub mod refusal;
