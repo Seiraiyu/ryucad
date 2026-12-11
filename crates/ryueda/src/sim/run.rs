@@ -543,6 +543,46 @@ pub fn all_in(p: &Project, job: &Job) -> Result<Vec<Value>> {
     section(p, &nets, &mut Memo::new(), job)
 }
 
+/// What stops a release (12.C, Q3): each testbench of `design` (every
+/// testbench, for `None`) that reads, run through the session's caches,
+/// gives its unwaived `sim_measure` and `sim_failed` errors as findings,
+/// or its refusal when it makes no circuit; each with the testbench's
+/// design. A cancel stops them all.
+pub fn blocking(session: &mut Session, design: Option<&Id>, job: &Job) -> Result<Vec<(Id, Value)>> {
+    let benches: Vec<(Id, Id)> = session
+        .project()
+        .sims
+        .iter()
+        .filter_map(|(id, l)| Some((id.clone(), l.item.as_ref().ok()?.design.clone())))
+        .filter(|(_, d)| design.is_none_or(|x| x == d))
+        .collect();
+    let mut out = Vec::new();
+    for (id, d) in benches {
+        match run_in(session, id.as_str(), job) {
+            Ok(r) => {
+                let a = r.answer(
+                    session.project(),
+                    Ask {
+                        brief: true,
+                        files: false,
+                    },
+                );
+                for f in a["findings"].as_array().into_iter().flatten() {
+                    let stops = matches!(f["code"].as_str(), Some("sim_measure" | "sim_failed"))
+                        && f["severity"] == "error"
+                        && f.get("waived").is_none();
+                    if stops {
+                        out.push((d.clone(), f.clone()));
+                    }
+                }
+            }
+            Err(e) if e.code == Code::Cancelled => return Err(e),
+            Err(e) => out.push((d.clone(), json!(e))),
+        }
+    }
+    Ok(out)
+}
+
 /// A design's testbenches' results for a release record (12.C, Q3):
 /// for each testbench of `design` that reads, in ID order, `sim_<id>`,
 /// BLAKE3 in hex of its measures' rounded values and verdicts and the

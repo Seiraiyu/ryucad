@@ -202,7 +202,8 @@ pub(crate) fn board_problems(session: &mut Session, part: &Id, out: &mut Vec<Val
 /// errors for it, waivers applied; another project's component placed
 /// at `working`; every populated occurrence whose component has no maker
 /// part number (raw `part_unidentified`, whatever severity it is given);
-/// supply findings `parts.json` raises to `error`.
+/// supply findings `parts.json` raises to `error`; its testbenches'
+/// unwaived `sim_measure` and `sim_failed` errors, each run (12.C).
 fn design_problems(session: &mut Session, part: &Id, r: &mut Readiness) -> Result<()> {
     use crate::fault::Fault;
     let cats = session.catalogues()?;
@@ -340,6 +341,10 @@ fn design_problems(session: &mut Session, part: &Id, r: &mut Readiness) -> Resul
         })
         .filter_map(|(id, _)| Id::parse(id.as_str(), "part").ok())
         .collect();
+    let job = ryu_session::job::Job::default();
+    for (_, f) in crate::sim::run::blocking(session, Some(part), &job)? {
+        r.problems.push(f);
+    }
     if boards.is_empty() {
         return Ok(());
     }
@@ -913,10 +918,20 @@ pub fn findings(session: &mut Session, again: bool) -> Result<Vec<Value>> {
         .collect())
 }
 
-/// `release.check`: the release checks alone, reported as `check`
-/// reports; fails with `check_failed` when any finding is an error.
+/// `release.check`: the release checks, reported as `check` reports,
+/// and every testbench run (12.C): an unwaived `sim_measure` or
+/// `sim_failed` error, or a testbench that makes no circuit, is a
+/// finding of its design. Fails with `check_failed` when any finding is
+/// an error.
 pub fn check(session: &mut Session, again: bool) -> Result<Value> {
-    let findings = findings(session, again)?;
+    let mut findings = findings(session, again)?;
+    let job = ryu_session::job::Job::default();
+    for (design, mut f) in crate::sim::run::blocking(session, None, &job)? {
+        f["severity"] = json!("error");
+        f["source"] = json!("release");
+        f["part"] = json!(design);
+        findings.push(f);
+    }
     let errors = findings.iter().filter(|f| f["severity"] == "error").count();
     let report = json!({
         "schema": ryupdm::check::SCHEMA,
@@ -1125,6 +1140,62 @@ mod tests {
         )
         .unwrap();
         s.reload().unwrap();
+    }
+
+    #[test]
+    fn a_failing_testbench_stops_a_release_until_fixed_or_waived() {
+        let (_d, mut s) = session(ProjectKind::Design);
+        crate::pdm::cmd::init(&mut s).unwrap();
+        in_git(&mut s);
+        let sim = |s: &mut Session| -> Vec<Value> {
+            readiness(s, &id("d"))
+                .unwrap()
+                .problems
+                .into_iter()
+                .filter(|p| p["code"] == "sim_measure")
+                .collect()
+        };
+        assert_eq!(check(&mut s, false).unwrap()["passed"], true);
+        pull_bench(&mut s, 2.5);
+        let found = sim(&mut s);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0]["id"], "sim:pull:v");
+        // A proposal is refused with it among its problems.
+        let dry = propose(&mut s, "agent", &one("d"), false, None, None, true).unwrap();
+        let problems = dry["parts"][0]["problems"].as_array().unwrap();
+        assert!(problems.iter().any(|p| p["id"] == "sim:pull:v"), "{dry}");
+        assert_eq!(
+            propose(&mut s, "agent", &one("d"), false, None, None, false)
+                .unwrap_err()
+                .code,
+            Code::ReleaseNotReady
+        );
+        // `release check` runs it too, and names it.
+        let e = check(&mut s, false).unwrap_err();
+        assert_eq!(e.code, Code::CheckFailed);
+        let f = &e.details["findings"][0];
+        assert_eq!(
+            (&f["code"], &f["id"], &f["part"], &f["source"]),
+            (
+                &json!("sim_measure"),
+                &json!("sim:pull:v"),
+                &json!("d"),
+                &json!("release")
+            )
+        );
+        // Waived: no longer.
+        let erc = json!({"kind": "ryueda.erc", "format": 1,
+            "waivers": {"sim:pull:v": {"reason": "the sensors load it", "by": "agent"}}});
+        let at = s.root().join("erc.json");
+        crate::source::write_atomic(&at, crate::canonical::to_string(&erc)).unwrap();
+        s.reload().unwrap();
+        assert_eq!(sim(&mut s), Vec::<Value>::new());
+        assert_eq!(check(&mut s, false).unwrap()["passed"], true);
+        // Fixed, the waiver gone: no longer either.
+        std::fs::remove_file(&at).unwrap();
+        pull_bench(&mut s, 1.0);
+        assert_eq!(sim(&mut s), Vec::<Value>::new());
+        assert_eq!(check(&mut s, false).unwrap()["passed"], true);
     }
 
     #[test]
