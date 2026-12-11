@@ -6598,6 +6598,17 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
         result["out"] = json!(out);
         return Ok(result);
     }
+    if let Command::Sim(SimCmd::Netlist { out: Some(out), .. }) = cmd {
+        let mut result = a.result;
+        let text = result
+            .as_object_mut()
+            .and_then(|o| o.remove("text"))
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .ok_or_else(|| Error::new(Code::Internal, "sim.netlist answered with no text"))?;
+        ryueda::source::write_atomic(&here.join(out), text.as_bytes())?;
+        result["out"] = json!(out);
+        return Ok(result);
+    }
     if let Command::Bom {
         cmd: None,
         show: BomShow { out: Some(out), .. },

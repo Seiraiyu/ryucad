@@ -1417,6 +1417,278 @@ fn testbenches_from_the_cli() {
     assert_eq!(back["result"]["bench"], edited["bench"]);
 }
 
+impl Pair {
+    /// [`Pair::projects`] with a design `d` (root block `top`) for
+    /// testbenches: rails `vin` and `gnd`; `l1` (1 uH, inferred) from vin
+    /// to `a`, `r1` (10k, inferred) from `a` to `out`; `r2`, a built-in R
+    /// whose library value is KiCad's placeholder `R`, placed as 10k from
+    /// `out` to gnd; `c1` (1 nF, inferred) across it; `u1` with no
+    /// binding; `r3` excluded by its own `sim` parameter; `h1` excluded
+    /// by its binding.
+    fn with_testbench_design() -> Pair {
+        let p = Pair::projects();
+        p.ok(&["symbol", "create", "R", "--ops", RESISTOR]);
+        for (name, prefix, value) in [
+            ("R 10k", "R", "10k"),
+            ("C 1n", "C", "1nF"),
+            ("L 1u", "L", "1uH"),
+            ("R", "R", "R"),
+        ] {
+            p.ok(&[
+                "libcomp", "create", name, "--symbol", "r", "--prefix", prefix, "--value", value,
+            ]);
+        }
+        for (name, prefix) in [("U", "U"), ("MH", "H")] {
+            p.ok(&[
+                "libcomp", "create", name, "--symbol", "r", "--prefix", prefix,
+            ]);
+        }
+        p.ok(&["libcomp", "sim", "set", "r", "--builtin", "r"]);
+        p.ok(&["libcomp", "sim", "set", "mh", "--exclude"]);
+        p.ok(&["rail", "add", "VIN", "--id", "vin", "--voltage", "10 V"]);
+        p.ok(&["rail", "add", "GND", "--id", "gnd"]);
+        p.ok(&["block", "create", "Top", "--id", "top"]);
+        p.ok(&["net", "add", "top", "A", "--id", "a"]);
+        p.ok(&["net", "add", "top", "OUT", "--id", "out"]);
+        let parts: [(&str, &str, &[&str], [&str; 2]); 7] = [
+            ("l1", "l_1u", &[], ["rail:vin", "A"]),
+            ("r1", "r_10k", &[], ["A", "OUT"]),
+            ("r2", "r", &["--value", "10k"], ["OUT", "rail:gnd"]),
+            ("c1", "c_1n", &[], ["OUT", "rail:gnd"]),
+            ("u1", "u", &[], ["OUT", "rail:gnd"]),
+            (
+                "r3",
+                "r_10k",
+                &["--param", "sim=exclude"],
+                ["rail:vin", "rail:gnd"],
+            ),
+            ("h1", "mh", &[], ["rail:vin", "rail:gnd"]),
+        ];
+        for (id, of, extra, [one, two]) in parts {
+            let mut args = vec!["component", "add", "top", "--of", of, "--id", id];
+            args.extend(extra);
+            p.ok(&args);
+            p.ok(&["connect", &format!("top/{id}/1"), one]);
+            p.ok(&["connect", &format!("top/{id}/2"), two]);
+        }
+        p.ok(&["design", "create", "Divider", "--root", "top", "--id", "d"]);
+        p
+    }
+}
+
+/// Testbenches run (ryueda 12.C), in process and through the daemon: a
+/// divider's operating point with a pin's and a source's current, the
+/// parts inferred, excluded and left out, a placed value over a
+/// library's, an RC's step against its closed form, a model file that
+/// includes another, refusals naming the part or the net, and `sim
+/// netlist`'s text the same bytes every time.
+#[test]
+fn testbenches_run_from_the_cli() {
+    let p = Pair::with_testbench_design();
+    let div = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"], "dc": "10 V"},
+        {"op": "add", "analysis": "op", "kind": "op"},
+        {"op": "add", "probe": "out", "net": "out"},
+        {"op": "add", "probe": "ir2", "pin": "r2/1"},
+        {"op": "add", "probe": "iv", "source": "vin"}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim", "create", "Divider", "--ground", "rail:gnd", "--id", "div", "--ops", &div,
+    ]);
+    let ran = p.ok(&["sim", "run", "div"]);
+    let op = &ran["analyses"][0];
+    assert_eq!(
+        (&op["id"], &op["kind"], &op["points"]),
+        (&json!("op"), &json!("op"), &json!(1))
+    );
+    let at = |probe: &str| op["probes"][probe][0].as_f64().unwrap();
+    assert!((at("out") - 5.0).abs() < 1e-9, "{op}");
+    // 0.5 mA into r2 at pin 1, and out of the source's plus side.
+    assert!((at("ir2") - 5e-4).abs() < 1e-12, "{op}");
+    assert!((at("iv") + 5e-4).abs() < 1e-12, "{op}");
+    let refs = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["component"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(refs(&ran["inferred"]), ["d:c1", "d:l1", "d:r1"]);
+    assert_eq!(
+        ran["inferred"][0],
+        json!({"component": "d:c1", "refdes": "C1", "libcomp": "lib/self/libcomp/c_1n",
+               "builtin": "c", "value": "1nF"})
+    );
+    assert_eq!(refs(&ran["excluded"]), ["d:h1", "d:r3"]);
+    assert_eq!(
+        (&ran["excluded"][0]["by"], &ran["excluded"][1]["by"]),
+        (&json!("binding"), &json!("parameter"))
+    );
+    assert_eq!(refs(&ran["missing"]), ["d:u1"]);
+    let warned: Vec<(&Value, &Value)> = ran["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| (&w["code"], &w["details"]["component"]))
+        .collect();
+    assert_eq!(warned, [(&json!("sim_model_missing"), &json!("d:u1"))]);
+
+    // The RC: 10 V through 5 kΩ (r1 beside r2) into 1 nF, a 5 µs step.
+    let rc = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"],
+         "wave": {"pulse": ["0", "10 V", "0", "1 ns", "1 ns", "1 s", "2 s"]}},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "25 us", "max_step": "50 ns"},
+        {"op": "add", "probe": "out", "net": "out"}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim", "create", "RC", "--ground", "rail:gnd", "--id", "rc", "--ops", &rc,
+    ]);
+    let ran = p.ok(&["sim", "run", "RC"]);
+    let tran = &ran["analyses"][0];
+    assert_eq!(tran["scale"], "time");
+    let (x, out) = (
+        tran["x"].as_array().unwrap(),
+        tran["probes"]["out"].as_array().unwrap(),
+    );
+    assert!(x.len() > 100 && x.len() == out.len(), "{}", x.len());
+    for (t, v) in x.iter().zip(out) {
+        let (t, v) = (t.as_f64().unwrap(), v.as_f64().unwrap());
+        let want = 5.0 * (1.0 - ryu_math::exp(-t / 5e-6));
+        assert!((v - want).abs() < 0.02, "t {t}: {v} against {want}");
+    }
+    assert!(tran["log"]["accepted"].as_u64().unwrap() > 0);
+
+    // A placement without its own value reads the library's placeholder.
+    p.ok(&["component", "add", "top", "--of", "r", "--id", "r5"]);
+    p.ok(&["connect", "top/r5/1", "OUT"]);
+    p.ok(&["connect", "top/r5/2", "rail:gnd"]);
+    let e = p.fails(&["sim", "run", "div"], "sim_value_invalid", 1);
+    assert_eq!(
+        (
+            &e["details"]["component"],
+            &e["details"]["value"],
+            &e["details"]["sim"]
+        ),
+        (&json!("d:r5"), &json!("R"), &json!("div"))
+    );
+    p.ok(&["component", "delete", "top/r5"]);
+
+    // A subcircuit in a file another includes: a buffer of gain 2.
+    p.write(
+        "board/library/spice/amp.lib",
+        "* buffers\n.include amp_parts.lib\n",
+    );
+    p.write(
+        "board/library/spice/amp_parts.lib",
+        ".subckt BUF in out\ne1 out 0 in 0 2\nrl out 0 1k\n.ends\n",
+    );
+    p.ok(&["libcomp", "create", "Buf", "--symbol", "r", "--prefix", "U"]);
+    p.ok(&[
+        "libcomp",
+        "sim",
+        "set",
+        "buf",
+        "--model",
+        "amp.lib:BUF",
+        "--pins",
+        "1,2",
+    ]);
+    p.ok(&["component", "add", "top", "--of", "buf", "--id", "a1"]);
+    p.ok(&["net", "add", "top", "AMP", "--id", "amp"]);
+    p.ok(&["connect", "top/a1/1", "OUT"]);
+    p.ok(&["connect", "top/a1/2", "AMP"]);
+    p.ok(&[
+        "sim",
+        "edit",
+        "div",
+        "--ops",
+        r#"[{"op": "add", "probe": "amp", "net": "amp"}]"#,
+    ]);
+    let ran = p.ok(&["sim", "run", "div"]);
+    let amp = ran["analyses"][0]["probes"]["amp"][0].as_f64().unwrap();
+    assert!((amp - 10.0).abs() < 1e-9, "{ran}");
+
+    // The text a run runs, its includes absolute: the same bytes again,
+    // and in a file with --out.
+    let net = p.ok(&["sim", "netlist", "div"]);
+    assert_eq!(p.ok(&["sim", "netlist", "div"]), net);
+    let abs = |file: &str| {
+        let sep = std::path::MAIN_SEPARATOR;
+        format!("<root>{sep}board{sep}library{sep}spice{sep}{file}")
+    };
+    assert_eq!(
+        net["text"],
+        format!(
+            "* ryueda testbench div (Divider), design d\n\
+         * node 0 = d:rail:gnd\n\
+         * node a = d:a\n\
+         * node amp = d:amp\n\
+         * node out = d:out\n\
+         * node out_ir2 = d:out\n\
+         * node rail_vin = d:rail:vin\n\
+         .include \"{}\"\n\
+         x_a1 out amp buf\n\
+         c_c1 out 0 1e-9\n\
+         l_l1 rail_vin a 0.000001\n\
+         r_r1 a out 10000\n\
+         v_probe_ir2 out out_ir2 0\n\
+         r_r2 out_ir2 0 10000\n\
+         v_vin rail_vin 0 dc 10\n\
+         .op\n\
+         .end\n",
+            abs("amp.lib")
+        )
+    );
+    assert_eq!(
+        net["includes"],
+        json!([
+            {"name": "amp.lib", "path": "library/spice/amp.lib",
+             "file": abs("amp.lib"),
+             "blake3": blake3::hash(b"* buffers\n.include amp_parts.lib\n").to_hex().to_string()},
+            {"name": "amp_parts.lib", "path": "library/spice/amp_parts.lib",
+             "file": abs("amp_parts.lib"),
+             "blake3": blake3::hash(b".subckt BUF in out\ne1 out 0 in 0 2\nrl out 0 1k\n.ends\n").to_hex().to_string()},
+            {"name": "library/spice/amp.lib", "path": "library/spice/amp.lib",
+             "file": abs("amp.lib"),
+             "blake3": blake3::hash(b"* buffers\n.include amp_parts.lib\n").to_hex().to_string()},
+        ])
+    );
+    let written = p.ok(&["sim", "netlist", "div", "--out", "div.cir"]);
+    assert_eq!(
+        (&written["out"], written.get("text")),
+        (&json!("div.cir"), None)
+    );
+    let file = fs::read_to_string(p.direct.join("board/div.cir")).unwrap();
+    assert_eq!(
+        file.replace(p.direct.to_str().unwrap(), "<root>"),
+        net["text"].as_str().unwrap()
+    );
+
+    // A model file that no longer defines the binding's subcircuit: the
+    // refusal names the part's library component.
+    p.write("board/library/spice/amp_parts.lib", "* nothing\n");
+    let e = p.fails(&["sim", "run", "div"], "sim_model_not_found", 1);
+    assert_eq!(e["details"]["path"], "library/components/buf.json");
+    p.write(
+        "board/library/spice/amp_parts.lib",
+        ".subckt BUF in out\ne1 out 0 in 0 2\nrl out 0 1k\n.ends\n",
+    );
+    // A net the testbench names that the design no longer has.
+    p.write(
+        "board/sims/bad.json",
+        "{\n  \"design\": \"d\",\n  \"format\": 1,\n  \"ground\": \"nope\",\n  \"kind\": \"ryueda.sim\",\n  \"name\": \"Bad\"\n}\n",
+    );
+    let e = p.fails(&["sim", "run", "bad"], "sim_net_not_found", 1);
+    assert_eq!(
+        (&e["details"]["net"], &e["details"]["path"]),
+        (&json!("nope"), &json!("sims/bad.json"))
+    );
+    p.fails(&["sim", "netlist", "bad"], "sim_net_not_found", 1);
+    p.fails(&["sim", "run", "nope"], "not_found", 1);
+}
+
 /// Simulation bindings (ryueda 12.A), in process and through the daemon:
 /// a built-in with its pins filled in, a subcircuit in library/spice/,
 /// refusals with their places, show, clear, and undo.
