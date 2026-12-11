@@ -159,7 +159,31 @@ pub(crate) fn tools(
         }
         FormShape::LancedBridge { .. } => bridge(piece, cut, s, t, (o, x, y, z), sign),
         FormShape::Louvre { .. } => louvre(piece, cut, s, t, (o, x, y, z), sign),
-        FormShape::ExtrudedHole { .. } => Err(bad(FormSize::Diameter, s)),
+        FormShape::ExtrudedHole { diameter, height } => {
+            if !(diameter.is_finite() && diameter > 0.0) {
+                return Err(bad(FormSize::Diameter, s));
+            }
+            if !(height.is_finite() && height > t) {
+                return Err(bad(FormSize::Height, s));
+            }
+            // In (ρ, z): from the rim in along the plate, bent through a
+            // quarter turn, up (or down) the collar; the material on the
+            // left of that walk, so inside the collar's drawn line up and
+            // outside it down, the hole's radius either way.
+            let collar = 0.5 * diameter + if s.up { t } else { 0.0 };
+            let root = collar + if s.up { s.radius } else { s.radius + t };
+            let rim = root + t;
+            let pts = [
+                Point2::new(rim, 0.0),
+                Point2::new(collar, 0.0),
+                Point2::new(collar, sign * height),
+            ];
+            let profile = section(s, o, x, &pts, t, true, FormSize::Height)?;
+            let (piece, _) = revolve(piece, &profile, Axis::new(o, z)?, 0.0, TAU)?;
+            let place = Rigid::from_frame(&Frame::new(o - z * (2.0 * t), z, x)?);
+            let (cut, _) = crate::primitive::cylinder(cut, rim, 3.0 * t, &place)?;
+            Ok((piece, cut, rim))
+        }
     }
 }
 

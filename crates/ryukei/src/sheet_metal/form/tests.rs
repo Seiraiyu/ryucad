@@ -421,3 +421,65 @@ fn a_one_sided_bridges_piece_takes_a_cheek_and_its_cut_takes_room_for_it() {
         }
     }
 }
+
+#[test]
+fn an_extruded_holes_piece_is_a_collar_and_its_rim_clears_its_bend() {
+    for up in [true, false] {
+        let s = at(
+            0.04,
+            0.02,
+            up,
+            FormShape::ExtrudedHole {
+                diameter: 0.006,
+                height: 0.003,
+            },
+        );
+        let (piece, cut, rim) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+        assert!(crate::check::check(&piece).is_empty(), "{up}");
+        assert!(crate::check::check(&cut).is_empty(), "{up}");
+        // Hole, collar, bend, a thickness past it.
+        assert!(
+            (rim - (0.003 + T + 0.0005 + T)).abs() < 1e-15,
+            "{up}: {rim}"
+        );
+    }
+    let size =
+        |shape| match super::tools::tools(OpKey(3), OpKey(4), &at(0.04, 0.02, true, shape), T) {
+            Err(crate::Error::InvalidSheetMetal(SheetMetalError::BadFormSize { what, .. })) => {
+                Some(what)
+            }
+            _ => None,
+        };
+    assert_eq!(
+        size(FormShape::ExtrudedHole {
+            diameter: 0.0,
+            height: 0.003
+        }),
+        Some(crate::FormSize::Diameter)
+    );
+    assert_eq!(
+        size(FormShape::ExtrudedHole {
+            diameter: 0.006,
+            height: T
+        }),
+        Some(crate::FormSize::Height)
+    );
+}
+
+#[test]
+fn a_pilot_is_the_plate_edge_less_the_bend_and_the_collar() {
+    let (t, r) = (0.002, 0.001);
+    let ba = core::f64::consts::FRAC_PI_2 * (r + 0.44 * t);
+    // Up: the collar outside the hole, its bend's drawn side r.
+    let up = super::pilot_radius(0.008, 0.004, true, t, r, ba);
+    assert!(
+        (up - (0.004 + t + r - ba - (0.004 - r))).abs() < 1e-15,
+        "{up}"
+    );
+    // Down: the collar at the hole, its bend's drawn side r + t.
+    let down = super::pilot_radius(0.008, 0.004, false, t, r, ba);
+    assert!(
+        (down - (0.004 + r + t - ba - (0.004 - r - t))).abs() < 1e-15,
+        "{down}"
+    );
+}

@@ -31,6 +31,19 @@ pub fn cut_key(form: Name) -> u128 {
     .to_u128()
 }
 
+/// An extruded hole's pilot radius in the blank (design 1320, The flat
+/// pattern's forms): the plate's edge at `ρ_b − (ba + straight)`, `ρ_b`
+/// where its bend meets the plate, `ba` its quarter-turn bend's developed
+/// length, `straight` its collar past the bend, built as `tools` builds
+/// it (`up` the form's direction, `r` its inner radius). Not positive: the
+/// pilot closes up.
+pub fn pilot_radius(diameter: f64, height: f64, up: bool, t: f64, r: f64, ba: f64) -> f64 {
+    let collar = 0.5 * diameter + if up { t } else { 0.0 };
+    // The bend's drawn side: inside the turn up, outside it down.
+    let drawn = if up { r } else { r + t };
+    (collar + drawn) - ba - (height - drawn)
+}
+
 /// A form's piece, cut and reach (see [`tools::tools`]), keyed as
 /// [`form`] keys them: for tests and for callers drawing a form's
 /// footprint.
