@@ -4,7 +4,8 @@
 # each project's KiCad files checked against its SHA-256, and with the pinned
 # kicad-cli exports what tests/import_corpus.rs compares with:
 # <dir>/<name>/netlist.d356 (IPC-D-356), drc.json (KiCad's DRC at the
-# project's own rules, zones as filled) and gerber/ (every copper layer).
+# project's own rules, zones as filled), gerber/ (every copper layer) and
+# ipc2581.xml (the board as IPC-2581).
 # Every project gets <dir>/<name>/SOURCE and PROJECT (the .kicad_pro's
 # absolute path). With --no-kicad only the sources are fetched. Its pinned
 # Altium libraries (ryueda 11.C) go to <dir>/altium/<set>/, each file checked
@@ -93,7 +94,7 @@ grep -E '^kicad ' "$list" | while read -r _ name repo commit project licence has
     echo "$src/$project" >"$out/PROJECT"
     [ "$kicad" = 1 ] || continue
     pcb=$src/${project%.kicad_pro}.kicad_pcb
-    if [ ! -f "$out/EXPORTED" ] || [ "$(cat "$out/EXPORTED")" != "$stamp kicad $have" ]; then
+    if [ ! -f "$out/EXPORTED" ] || [ "$(cat "$out/EXPORTED")" != "$stamp kicad $have ipc2581" ]; then
         echo "exporting $name"
         rm -rf "$out/gerber"
         mkdir -p "$out/gerber"
@@ -102,7 +103,10 @@ grep -E '^kicad ' "$list" | while read -r _ name repo commit project licence has
         kicad-cli pcb drc --format json --severity-all --units mm -o "$out/drc.json" "$pcb" || true
         layers=$(sed -n 's/^[[:space:]]*([0-9]* "\([^"]*\.Cu\)".*/\1/p' "$pcb" | paste -sd, -)
         kicad-cli pcb export gerbers --no-protel-ext -l "$layers" -o "$out/gerber/" "$pcb"
-        echo "$stamp kicad $have" >"$out/EXPORTED"
+        # The board as IPC-2581, read back by ryueda against its direct
+        # import (ryueda 11.E).
+        kicad-cli pcb export ipc2581 --units mm -o "$out/ipc2581.xml" "$pcb"
+        echo "$stamp kicad $have ipc2581" >"$out/EXPORTED"
     fi
 done
 

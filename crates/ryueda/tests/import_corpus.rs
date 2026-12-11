@@ -983,30 +983,79 @@ fn summary(m: &ryueda::import::model::Import) -> Summary {
     use ryueda::board::file::Op;
     use ryueda::import::model::{NetRef, To};
     let d = m.design.as_ref().unwrap();
-    let root = &d.blocks[&d.root];
     let b = m.boards.values().next().unwrap();
     let mut s = Summary::default();
     let mut refdes = BTreeMap::new();
     let mut nets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (k, c) in &root.components {
-        refdes.insert(vec![k.clone()], c.refdes.clone());
-        if let Some(pl) = b.placements.get(&vec![k.clone()]) {
+    // Every occurrence: its path from the root (instances, then the
+    // component), its designator (the root-most instance's override, else
+    // its own) and each pin's net resolved up through instance ports to
+    // the net or rail it is at the root (a net by its block's path).
+    #[allow(clippy::too_many_arguments)]
+    fn walk(
+        d: &ryueda::import::model::Design,
+        block: &ryueda::import::model::Key,
+        path: &[ryueda::import::model::Key],
+        ports: &BTreeMap<ryueda::import::model::Key, Option<String>>,
+        overrides: &[(usize, &BTreeMap<Vec<ryueda::import::model::Key>, String>)],
+        refdes: &mut BTreeMap<Vec<ryueda::import::model::Key>, String>,
+        nets: &mut BTreeMap<String, BTreeSet<String>>,
+    ) {
+        let b = &d.blocks[block];
+        let node = |to: &To| -> Option<String> {
+            match to {
+                To::Net(k) => Some(format!("{path:?}/{k:?}")),
+                To::Rail(r) => Some(format!("rail {r}")),
+                To::Port(p) => ports.get(p).cloned().flatten(),
+                To::Nc => None,
+            }
+        };
+        for (k, c) in &b.components {
+            let mut full = path.to_vec();
+            full.push(k.clone());
+            let r = overrides
+                .iter()
+                .find_map(|(at, o)| o.get(&full[*at..]).cloned())
+                .unwrap_or_else(|| c.refdes.clone());
+            for (pin, to) in &c.pins {
+                if let Some(n) = node(to) {
+                    nets.entry(n).or_default().insert(format!("{r}.{pin}"));
+                }
+            }
+            refdes.insert(full, r);
+        }
+        for (k, i) in &b.instances {
+            let mut full = path.to_vec();
+            full.push(k.clone());
+            let inner = i
+                .ports
+                .iter()
+                .map(|(p, to)| (p.clone(), node(to)))
+                .collect();
+            let mut o = overrides.to_vec();
+            o.push((full.len(), &i.overrides));
+            walk(d, &i.of, &full, &inner, &o, refdes, nets);
+        }
+    }
+    walk(
+        d,
+        &d.root,
+        &[],
+        &BTreeMap::new(),
+        &[],
+        &mut refdes,
+        &mut nets,
+    );
+    for (path, pl) in &b.placements {
+        if let Some(r) = refdes.get(path) {
             s.places.insert(
-                c.refdes.clone(),
+                r.clone(),
                 (
                     pl.at,
                     pl.side.is_top(),
                     pl.rotation_mdeg.rem_euclid(360_000),
                 ),
             );
-        }
-        for (pin, to) in &c.pins {
-            if matches!(to, To::Nc) {
-                continue;
-            }
-            nets.entry(format!("{to:?}"))
-                .or_default()
-                .insert(format!("{}.{pin}", c.refdes));
         }
     }
     // A net reference as the pins of its net (a rail's own name when it
@@ -1022,7 +1071,7 @@ fn summary(m: &ryueda::import::model::Import) -> Summary {
                     .unwrap_or_else(|| BTreeSet::from([p]))
             }
             NetRef::Rail(r) => nets
-                .get(&format!("{:?}", To::Rail(r.clone())))
+                .get(&format!("rail {r}"))
                 .cloned()
                 .unwrap_or_else(|| BTreeSet::from([format!("rail {r}")])),
         }
@@ -1192,12 +1241,10 @@ fn kicad_boards_through_ipc2581_match_their_direct_import() {
     for name in pinned() {
         let dir = corpus().join(&name);
         let xml = dir.join("ipc2581.xml");
-        let pro = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .find(|p| p.extension().is_some_and(|e| e == "kicad_pro"));
+        // The fetch records the project's .kicad_pro in PROJECT.
+        let pro = std::fs::read_to_string(dir.join("PROJECT"))
+            .ok()
+            .map(|p| PathBuf::from(p.trim()));
         if let (true, Some(pro)) = (xml.is_file(), pro) {
             pairs.push((name, pro, xml));
         } else if std::env::var_os("RYUEDA_REQUIRE_KICAD_CLI").is_some() {
