@@ -1,0 +1,4 @@
+IPC-2581 of two pinned KiCad boards for ryueda 11.E, exported with Docker image kicad/kicad:9.0.6 (sha256:3371f20b29f2fce4c0ee118fcf7f37a1237028321a5ada949512bc92781825d9; build in VERSION):
+  kicad-cli pcb export ipc2581 --units mm -o osm-l-bmc-som.xml bmc-reference-osm.kicad_pcb        (antmicro/osm-l-bmc-som @ 241e7d299ee2facb4149a8df5f21f0102b09e6a9)
+  kicad-cli pcb export ipc2581 --units mm -o lpddr4-test-board.xml lpddr4-test-board.kicad_pcb    (antmicro/lpddr4-test-board @ 5c8b5d3c27d6f3e802dc2d9022a1b1e87b725e5b)
+Gzipped (gzip -9) because lpddr4-test-board.xml is 103 MB, over GitHub's 100 MB file limit; SHA256SUMS is of the uncompressed XML. Unpack with gunzip -k *.xml.gz.
