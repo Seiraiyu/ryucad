@@ -1745,6 +1745,10 @@ enum SimCmd {
     /// and verdicts only.
     Run {
         sim: String,
+        /// Write each analysis's <analysis>.csv, .json, .svg and .png
+        /// into DIR (made when missing), and list them.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
         #[command(flatten)]
         long: LongArgs,
     },
@@ -4503,10 +4507,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.0.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Sim(SimCmd::Run { sim, long: _ }) => Request::SimRun {
+        Command::Sim(SimCmd::Run { sim, out, long: _ }) => Request::SimRun {
             sim: sim.clone(),
             brief: false,
-            files: false,
+            files: out.is_some(),
         },
         Command::Sim(SimCmd::Netlist { sim, out: _, rev }) => Request::SimNetlist {
             sim: sim.clone(),
@@ -6605,6 +6609,12 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
         result["out"] = json!(out);
         return Ok(result);
     }
+    if let Command::Sim(SimCmd::Run { out: Some(out), .. }) = cmd {
+        let mut result = a.result;
+        write_sim_files(&here.join(out), &mut result)?;
+        result["out"] = json!(out);
+        return Ok(result);
+    }
     if let Command::Sim(SimCmd::Netlist { out: Some(out), .. }) = cmd {
         let mut result = a.result;
         let text = result
@@ -6787,6 +6797,44 @@ fn write_mcad(dir: &std::path::Path, result: &mut Value) -> Result<()> {
         }
     }
     ryueda::source::write_atomic(&dir.join(&name), text.as_bytes())?;
+    Ok(())
+}
+
+/// Pixels a millimetre of a testbench's plots' PNGs: a 160 mm figure is
+/// 1280 pixels wide.
+const PLOT_PX_PER_MM: f32 = 8.0;
+
+/// `sim run --out`'s files into `dir` (made when missing), each
+/// atomically: the answer's CSV, JSON and SVG text, and each SVG
+/// rasterised to a PNG beside it through the schematics' renderer. The
+/// answer's `files` becomes the names written, in order.
+fn write_sim_files(dir: &std::path::Path, result: &mut Value) -> Result<()> {
+    std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, &e))?;
+    let files = result
+        .as_object_mut()
+        .and_then(|o| o.remove("files"))
+        .unwrap_or_default();
+    let mut written = Vec::new();
+    for f in files.as_array().into_iter().flatten() {
+        let (Some(name), Some(text)) = (f["name"].as_str(), f["text"].as_str()) else {
+            continue;
+        };
+        if name.contains(['/', '\\']) || name.starts_with('.') {
+            return Err(Error::new(
+                Code::Internal,
+                format!("sim.run answered a file named {name:?}"),
+            ));
+        }
+        ryueda::source::write_atomic(&dir.join(name), text.as_bytes())?;
+        written.push(name.to_owned());
+        if let Some(stem) = name.strip_suffix(".svg") {
+            let png = format!("{stem}.png");
+            let bytes = ryueda::schemcmd::png(text, PLOT_PX_PER_MM)?;
+            ryueda::source::write_atomic(&dir.join(&png), &bytes)?;
+            written.push(png);
+        }
+    }
+    result["files"] = json!(written);
     Ok(())
 }
 

@@ -1703,7 +1703,8 @@ fn testbenches_run_from_the_cli() {
 /// and through the daemon: an RC's rise time against RC·ln 9, a limit
 /// failed as `sim_measure` with its deterministic ID, a crossing never
 /// reached as `sim_measure` with no value, a run the engine refuses as
-/// `sim_failed`, and `--brief` without vectors.
+/// `sim_failed`, `--brief` without vectors, and `--out` writing each
+/// analysis's CSV, JSON, SVG and PNG.
 #[test]
 fn testbench_measures_findings_and_files_from_the_cli() {
     let p = Pair::with_testbench_design();
@@ -1797,6 +1798,48 @@ fn testbench_measures_findings_and_files_from_the_cli() {
     assert!(
         brief["analyses"][1].get("x").is_none() && brief["analyses"][1].get("probes").is_none()
     );
+
+    // --out: each analysis's CSV and JSON, and each sweep's SVG and PNG.
+    let out = p.ok(&["sim", "run", "rc", "--out", "plots"]);
+    assert_eq!(out["out"], "plots");
+    assert_eq!(
+        out["files"],
+        json!([
+            "op.csv",
+            "op.json",
+            "tran.csv",
+            "tran.json",
+            "tran.svg",
+            "tran.png"
+        ])
+    );
+    for top in [&p.direct, &p.daemon] {
+        let dir = top.join("board/plots");
+        let csv = fs::read_to_string(dir.join("tran.csv")).unwrap();
+        let rows: Vec<&str> = csv.lines().collect();
+        assert_eq!(rows[0], "time,out");
+        assert_eq!(
+            rows.len() - 1,
+            ran["analyses"][1]["points"].as_u64().unwrap() as usize
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("op.csv"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        let j: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("tran.json")).unwrap()).unwrap();
+        assert_eq!(j["x"], ran["analyses"][1]["x"]);
+        assert_eq!(j["probes"]["out"], ran["analyses"][1]["probes"]["out"]);
+        let svg = fs::read_to_string(dir.join("tran.svg")).unwrap();
+        assert!(svg.contains(">RC (rc): tran</text>") && svg.contains(">time (\u{b5}s)</text>"));
+        let png = fs::read(dir.join("tran.png")).unwrap();
+        assert_eq!(&png[1..4], b"PNG");
+    }
+    let png = |top: &std::path::Path| fs::read(top.join("board/plots/tran.png")).unwrap();
+    assert_eq!(png(&p.direct), png(&p.daemon));
 
     // A run the engine refuses: sim_failed, with the refusal as its cause.
     p.write(
