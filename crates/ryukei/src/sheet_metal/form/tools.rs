@@ -167,7 +167,8 @@ pub(crate) fn tools(
             Err(bad(FormSize::Length, s))
         }
         FormShape::Bead { .. } => bead(piece, cut, s, t, sign),
-        FormShape::Offset { .. } | FormShape::FlangedCutout { .. } => Err(bad(FormSize::Width, s)),
+        FormShape::Offset { .. } => offset(piece, cut, s, t, sign),
+        FormShape::FlangedCutout { .. } => Err(bad(FormSize::Width, s)),
         FormShape::ExtrudedHole { diameter, height } => {
             if !(diameter.is_finite() && diameter > 0.0) {
                 return Err(bad(FormSize::Diameter, s));
@@ -508,4 +509,84 @@ fn bead(
         rect(0.0, half, -2.0 * t, t),
     )?;
     Ok((body, cut_body, half))
+}
+
+/// The region inside `lp` (a counterclockwise loop in the spec's frame),
+/// from `z0` to `z0 + h` along its normal, keyed `key`.
+fn slab(key: OpKey, s: &FormSpec, lp: Vec<Segment>, z0: f64, h: f64) -> Result<Body, Error> {
+    let f = s.frame;
+    let z = f.z().get();
+    let base = Frame::new(f.origin() + z * z0, z, f.x().get())?;
+    Ok(crate::sweep::extrude(key, &profile(base, lp)?, z, 0.0, h)?.0)
+}
+
+/// The loop's start and its unit tangent, in the world.
+fn start_of(s: &FormSpec, lp: &[Segment]) -> Result<(Point3, Vector3), Error> {
+    let f = s.frame;
+    let g = &lp[0];
+    let p = chain::ends(g).0;
+    let v = chain::tangent(g, g.t0).ok_or(Error::Degenerate)?;
+    Ok((
+        f.to_world(p.x, p.y, 0.0),
+        f.x().get() * v.x + f.y().get() * v.y,
+    ))
+}
+
+/// The loop as a closed path on the side.
+fn loop_path(s: &FormSpec, lp: &[Segment]) -> Result<Path, Error> {
+    let segments = lp
+        .iter()
+        .map(|g| {
+            Ok(PathSegment {
+                key: g.key,
+                curve: crate::sweep::place::curve(&s.frame, &g.curve)?,
+                range: [g.t0, g.t1],
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    Ok(Path { segments })
+}
+
+fn offset(
+    piece: OpKey,
+    cut: OpKey,
+    s: &FormSpec,
+    t: f64,
+    sign: f64,
+) -> Result<(Body, Body, f64), Error> {
+    let FormShape::Offset { height, run } = s.shape else {
+        unreachable!("an offset");
+    };
+    if !(height.is_finite() && height > t) {
+        return Err(bad(FormSize::Height, s));
+    }
+    if !(run.is_finite() && run > 0.0) {
+        return Err(bad(FormSize::Ramp, s));
+    }
+    let lp = chain::counterclockwise(&s.chain, 10).ok_or_else(|| bad(FormSize::Width, s))?;
+    let lead = (s.radius + t) + t;
+    // Across the loop, walking inward (left of a counterclockwise loop):
+    // the sheet's lead, the ramp up (or down) to the raised plate's lead;
+    // the sheet behind, on the walk's right.
+    let pts = [
+        Point2::new(-(run + lead), 0.0),
+        Point2::new(-run, 0.0),
+        Point2::new(0.0, sign * height),
+        Point2::new(lead, sign * height),
+    ];
+    let sec = bent(&pts, t, s.radius, false).ok_or_else(|| bad(FormSize::Ramp, s))?;
+    let z = s.frame.z().get();
+    let (p0, t0) = start_of(s, &lp)?;
+    let (ring, _) = along(
+        piece,
+        &across(p0, z.cross(t0), z, sec)?,
+        &loop_path(s, &lp)?,
+        &AlongOptions::default(),
+    )?;
+    let inner = chain::offset(&lp, lead, 30).ok_or_else(|| bad(FormSize::Width, s))?;
+    let plate = slab(part(piece, 1), s, inner, sign * height - t, t)?;
+    let body = joined(piece, &ring, &[(1, plate)])?;
+    let outer = chain::offset(&lp, -(run + lead), 40).ok_or_else(|| bad(FormSize::Width, s))?;
+    let cut_body = slab(cut, s, outer, -2.0 * t, 3.0 * t)?;
+    Ok((body, cut_body, run + lead))
 }

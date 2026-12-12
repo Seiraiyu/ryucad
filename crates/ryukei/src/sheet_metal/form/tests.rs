@@ -722,3 +722,42 @@ fn a_flat_bead_too_narrow_for_its_ends_is_refused_as_its_width() {
         ))
     ));
 }
+
+fn region_at(up: bool, shape: FormShape) -> FormSpec {
+    FormSpec {
+        chain: rounded_rect(0.0, 0.0, 0.03, 0.02, 0.005, true),
+        ..at(0.06, 0.04, up, shape)
+    }
+}
+
+#[test]
+fn an_offsets_piece_is_a_ramp_round_a_raised_plate() {
+    for up in [true, false] {
+        let s = region_at(
+            up,
+            FormShape::Offset {
+                height: 0.002,
+                run: 0.002,
+            },
+        );
+        let (piece, cut, reach) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+        assert!(crate::check::check(&piece).is_empty(), "{up}");
+        assert!(crate::check::check(&cut).is_empty(), "{up}");
+        assert!(
+            (reach - (0.002 + (0.0005 + T) + T)).abs() < 1e-15,
+            "{reach}"
+        );
+    }
+    // A region too tight for the plate inside its ramp.
+    let tight = FormSpec {
+        chain: rounded_rect(0.0, 0.0, 0.004, 0.004, 0.0015, true),
+        ..region_at(
+            true,
+            FormShape::Offset {
+                height: 0.002,
+                run: 0.002,
+            },
+        )
+    };
+    assert!(super::tools::tools(OpKey(3), OpKey(4), &tight, T).is_err());
+}
