@@ -1156,3 +1156,184 @@ fn louvres_one_sided_bridges_and_extruded_holes_press_recognize_unfold_and_refol
         }
     }
 }
+
+fn big_plate() -> Body {
+    block(OpKey(1), 0.12, 0.08, T, &Rigid::IDENTITY).unwrap().0
+}
+
+/// Each new kind: a bead along `bend_chain()` from (30, 20) mm, round
+/// 5 × 1.5 and flat 10 × 1.5 mm; an offset 2 mm with a 2 mm run and a
+/// flanged cut-out 3 mm, each round the 30 × 20 mm rounded rectangle
+/// about (60, 40) mm.
+fn path_forms() -> Vec<FormSpec> {
+    use ryukei::sheet_metal::BeadProfile::{Flat, Round};
+    let with = |x: f64, y: f64, chain: Vec<ryukei::sweep::Segment>, shape| FormSpec {
+        chain,
+        ..form_at(1, x, y, true, shape)
+    };
+    vec![
+        with(
+            0.03,
+            0.02,
+            bend_chain(),
+            FormShape::Bead {
+                width: 0.005,
+                depth: 0.0015,
+                profile: Round,
+            },
+        ),
+        with(
+            0.03,
+            0.02,
+            bend_chain(),
+            FormShape::Bead {
+                width: 0.010,
+                depth: 0.0015,
+                profile: Flat,
+            },
+        ),
+        with(
+            0.06,
+            0.04,
+            rounded_rect(0.0, 0.0, 0.03, 0.02, 0.005),
+            FormShape::Offset {
+                height: 0.002,
+                run: 0.002,
+            },
+        ),
+        with(
+            0.06,
+            0.04,
+            rounded_rect(0.0, 0.0, 0.03, 0.02, 0.005),
+            FormShape::FlangedCutout { height: 0.003 },
+        ),
+    ]
+}
+
+/// A 30 mm line, a 20 mm-radius left turn and a 20 mm line from the
+/// frame's origin along its x (as `form/tests.rs`' `bend_chain`).
+fn bend_chain() -> Vec<ryukei::sweep::Segment> {
+    vec![
+        seg_line(1, (0.0, 0.0), (0.03, 0.0)),
+        seg_arc(2, (0.03, 0.02), 0.02, -FRAC_PI_2, 0.0),
+        seg_line(3, (0.05, 0.02), (0.05, 0.04)),
+    ]
+}
+
+/// A counterclockwise rounded rectangle `w` × `h` about `(cx, cy)`, its
+/// corners `rc`.
+fn rounded_rect(cx: f64, cy: f64, w: f64, h: f64, rc: f64) -> Vec<ryukei::sweep::Segment> {
+    let (x0, x1, y0, y1) = (cx - 0.5 * w, cx + 0.5 * w, cy - 0.5 * h, cy + 0.5 * h);
+    vec![
+        seg_line(10, (x0 + rc, y0), (x1 - rc, y0)),
+        seg_arc(11, (x1 - rc, y0 + rc), rc, -FRAC_PI_2, 0.0),
+        seg_line(12, (x1, y0 + rc), (x1, y1 - rc)),
+        seg_arc(13, (x1 - rc, y1 - rc), rc, 0.0, FRAC_PI_2),
+        seg_line(14, (x1 - rc, y1), (x0 + rc, y1)),
+        seg_arc(15, (x0 + rc, y1 - rc), rc, FRAC_PI_2, PI),
+        seg_line(16, (x0, y1 - rc), (x0, y0 + rc)),
+        seg_arc(17, (x0 + rc, y0 + rc), rc, PI, 1.5 * PI),
+    ]
+}
+
+fn seg_line(k: u128, a: (f64, f64), b: (f64, f64)) -> ryukei::sweep::Segment {
+    use ryukei::geom::{Curve2, Line2, Point2};
+    let (a, b) = (Point2::new(a.0, a.1), Point2::new(b.0, b.1));
+    ryukei::sweep::Segment {
+        key: ryukei::sweep::SegmentKey(k),
+        curve: Curve2::Line2(Line2::through(a, b).unwrap()),
+        t0: 0.0,
+        t1: a.distance(b),
+    }
+}
+
+/// A counterclockwise arc about `c` from angle `a0` to `a1`.
+fn seg_arc(k: u128, c: (f64, f64), rho: f64, a0: f64, a1: f64) -> ryukei::sweep::Segment {
+    use ryukei::geom::{Circle2, Curve2, Frame2, Point2, Vector2};
+    let (s, co) = ryukei::math::sin_cos(a0);
+    let frame = Frame2::new(Point2::new(c.0, c.1), Vector2::new(co, s), true).unwrap();
+    ryukei::sweep::Segment {
+        key: ryukei::sweep::SegmentKey(k),
+        curve: Curve2::Circle2(Circle2::new(frame, rho).unwrap()),
+        t0: 0.0,
+        t1: a1 - a0,
+    }
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn beads_offsets_and_flanged_cutouts_press_recognize_unfold_and_refold() {
+    let b = big_plate();
+    for mut s in path_forms() {
+        for up in [true, false] {
+            s.up = up;
+            let specs = [s.clone()];
+            let (out, j) = form(K, &b, &specs, &SheetOptions::default(), &[])
+                .unwrap_or_else(|e| panic!("{:?} {up}: {e:?}", s.shape));
+            assert!(ryukei::check::check(&out).is_empty(), "{:?} {up}", s.shape);
+            let forms = forms_of(&j, &specs);
+            let m = recognize_with(&out, &SheetOptions::default(), &forms).unwrap();
+            assert_eq!(
+                (m.flanges.len(), m.forms.len()),
+                (1, 1),
+                "{:?} {up}",
+                s.shape
+            );
+            let u = unfold(K, &out, &m, &UnfoldSpec::all(Allowance::KFactor(0.5))).unwrap();
+            assert_eq!(u.pattern.loops.len(), 1, "{:?} {up}", s.shape);
+            let (back, _) = refold(K, &u.body, &u.map, &RefoldSpec::default()).unwrap();
+            same_shape(&back, &out, 1e-9);
+        }
+    }
+}
+
+/// A path or region form's solid is the plate less its footprint plus its
+/// piece, and a deeper or taller one renames no face the other had.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn path_forms_volumes_are_the_plate_less_their_footprints_and_sizes_rename_nothing() {
+    use ryukei::sheet_metal::BeadProfile::Round;
+    let b = big_plate();
+    let vol = |x: &Body| {
+        mass(x, 1.0, &MassOptions::default())
+            .unwrap()
+            .volume
+            .value()
+    };
+    let names = |x: &Body| {
+        x.faces()
+            .map(|f| x.face(f).unwrap().name)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let forms = path_forms();
+    let deeper = [
+        FormShape::Bead {
+            width: 0.005,
+            depth: 0.002,
+            profile: Round,
+        },
+        FormShape::Offset {
+            height: 0.0025,
+            run: 0.002,
+        },
+        FormShape::FlangedCutout { height: 0.0035 },
+    ];
+    for (s, other) in [&forms[0], &forms[2], &forms[3]].into_iter().zip(deeper) {
+        let (out, _) = form(K, &b, &[s.clone()], &SheetOptions::default(), &[]).unwrap();
+        let (piece, cut, _) = ryukei::sheet_metal::form_tools(s, T).unwrap();
+        let want = vol(&b) - vol(&cut) / 3.0 + vol(&piece);
+        assert!(
+            (vol(&out) - want).abs() < 1e-12,
+            "{:?}: {} {}",
+            s.shape,
+            vol(&out),
+            want
+        );
+        let s2 = FormSpec {
+            shape: other,
+            ..s.clone()
+        };
+        let (out2, _) = form(K, &b, &[s2], &SheetOptions::default(), &[]).unwrap();
+        assert_eq!(names(&out), names(&out2), "{:?}", s.shape);
+    }
+}
