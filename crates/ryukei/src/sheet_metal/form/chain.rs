@@ -31,6 +31,33 @@ pub(crate) fn tangent(s: &Segment, t: f64) -> Option<Vector2> {
     s.curve.tangent(t).map(unit)
 }
 
+/// Each segment run by increasing parameter from where it starts to where
+/// it ends (a sketch's segment walked backwards has `t0 > t1`), its key
+/// kept. `None` for a curve that isn't a line or an arc.
+pub(crate) fn forward(chain: &[Segment]) -> Option<Vec<Segment>> {
+    chain
+        .iter()
+        .map(|s| {
+            if s.t0 <= s.t1 {
+                return Some(s.clone());
+            }
+            let (a, b) = ends(s);
+            match &s.curve {
+                Curve2::Line2(_) => line(s.key.0, a, b),
+                Curve2::Circle2(c) => arc(
+                    s.key.0,
+                    c.frame().origin(),
+                    c.radius(),
+                    a,
+                    b,
+                    !c.frame().is_ccw(),
+                ),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 /// `s` run the other way, keyed `key`.
 pub(crate) fn reversed(s: &Segment, key: u128) -> Option<Segment> {
     let (a, b) = ends(s);

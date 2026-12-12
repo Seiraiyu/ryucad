@@ -212,6 +212,13 @@ fn footprint(s: &FormSpec, reach: f64, t: f64) -> Vec<Point3> {
 /// outward. Empty where the chain can't be offset.
 fn path_outline(s: &FormSpec, reach: f64) -> Vec<Point3> {
     use crate::geom::{Point2, Vector2};
+    let Some(fwd) = chain::forward(&s.chain) else {
+        return Vec::new();
+    };
+    let s = &FormSpec {
+        chain: fwd,
+        ..s.clone()
+    };
     let f = s.frame;
     let world = |p: Point2| f.to_world(p.x, p.y, 0.0);
     if s.chain.is_empty() {

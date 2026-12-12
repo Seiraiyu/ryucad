@@ -791,3 +791,26 @@ fn a_bead_and_a_dimple_meet_by_their_outlines() {
     assert!(gap(0.02 - half - rim - 0.0005).is_ok());
     assert!(gap(0.02 - half - rim + 0.0005).is_err());
 }
+
+#[test]
+fn a_chain_walked_backwards_is_made_forward() {
+    use super::chain::{ends, forward};
+    let back: Vec<crate::sweep::Segment> = bend_chain()
+        .iter()
+        .rev()
+        .map(|s| crate::sweep::Segment {
+            t0: s.t1,
+            t1: s.t0,
+            ..s.clone()
+        })
+        .collect();
+    let f = forward(&back).unwrap();
+    for w in f.windows(2) {
+        assert!(ends(&w[0]).1.distance(ends(&w[1]).0) < 1e-15);
+    }
+    for (a, b) in f.iter().zip(&back) {
+        assert!(a.t0 < a.t1);
+        let (p, q) = (ends(a), ends(b));
+        assert!(p.0.distance(q.0) < 1e-15 && p.1.distance(q.1) < 1e-15);
+    }
+}
