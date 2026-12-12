@@ -61,6 +61,7 @@ fn dielectric(subs: &[Sub]) -> StackLayer {
         material: subs.iter().find_map(|s| s.1.clone()),
         er_ppm: weighted(|s| s.2),
         loss_ppm: weighted(|s| s.3),
+        er_at_hz: None,
     }
 }
 
@@ -230,7 +231,10 @@ pub fn layers(
             }
         }
     }
-    let s = Stackup { layers };
+    let s = Stackup {
+        layers,
+        ..Default::default()
+    };
     if crate::board::stackup::judge(&s).is_empty() {
         out.stackup = Some(s);
     } else if order.len() > 2 {

@@ -19,9 +19,10 @@ pub const FORMAT: u64 = 1;
 /// what format 1 can't (a stackup, a bottom placement, an inner track, a
 /// via's span).
 pub const NEWEST: u64 = 2;
-/// The newest board format read: 3 when an envelope set its shape
-/// (`mcad`, ryueda 9.C), else as `NEWEST` says.
-pub const BOARD_NEWEST: u64 = 3;
+/// The newest board format read: 4 when its stackup holds loss data
+/// (`roughness_nm`, `er_at_hz`, ryueda 12.D), 3 when an envelope set its
+/// shape (`mcad`, ryueda 9.C), else as `NEWEST` says.
+pub const BOARD_NEWEST: u64 = 4;
 /// The newest hole and keepout format read: 2 when an envelope wrote the
 /// item (`mcad`), or a keepout has a height or side (ryueda 9.C).
 pub const NEWEST_ITEM: u64 = 2;
@@ -657,7 +658,7 @@ mod tests {
             crate::conn::format_of(KEEPOUT_KIND, &json!({"keeps": []})),
             1
         );
-        assert_eq!(crate::merge::newest(BOARD_KIND), Some(3));
+        assert_eq!(crate::merge::newest(BOARD_KIND), Some(4));
         assert_eq!(crate::merge::newest(HOLE_KIND), Some(2));
         assert_eq!(crate::merge::newest(KEEPOUT_KIND), Some(2));
     }

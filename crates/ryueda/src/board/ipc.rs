@@ -324,6 +324,7 @@ fn stackup(st: &super::stackup::Stackup, names: &[String]) -> Vec<ipc::StackLaye
                 material,
                 er_ppm,
                 loss_ppm,
+                ..
             } => {
                 k += 1;
                 ipc::StackLayer::Dielectric {
