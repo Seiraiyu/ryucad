@@ -803,3 +803,106 @@ fn a_beads_and_an_offsets_marks() {
     assert_eq!(o["note"], format!("OFFSET 3 {}", words(o)));
     assert!(o["outline_mm"].as_array().unwrap().len() > 8, "{o}");
 }
+
+/// #1508 acceptance 2: on a 400 × 100 × 2 mm plate, a bead 300 mm long (a
+/// 200 mm line, a 30 mm-radius half turn, a 100 - 30π mm line) builds;
+/// flat.get lists it as one form whose note is the bead's and whose path
+/// is 300 mm long; the DXF holds its note once; a flanged cut-out beside
+/// it lists its pilot as a loop.
+#[test]
+fn acceptance_2_a_300_mm_bead_is_one_note_with_its_path() {
+    let (dir, mut s) = project();
+    add(&mut s, json!({"type": "sketch", "id": "s", "plane": "xy"}));
+    let mut ops = Vec::new();
+    for (i, at) in [[0.0, 0.0], [400.0, 0.0], [400.0, 100.0], [0.0, 100.0]]
+        .iter()
+        .enumerate()
+    {
+        ops.push(json!({"op": "add", "id": format!("q{}", i + 1), "type": "point", "at": at}));
+        ops.push(json!({"op": "add", "type": "fix", "a": format!("q{}", i + 1)}));
+    }
+    for i in 1..=4 {
+        ops.push(json!({"op": "add", "id": format!("l{i}"), "type": "line",
+                        "start": format!("q{i}"), "end": format!("q{}", i % 4 + 1)}));
+    }
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "s", "ops": ops}),
+    );
+    add(
+        &mut s,
+        json!({"type": "base_flange", "id": "plate", "sketch": "s", "thickness": "2 mm",
+               "radius": "1 mm", "allowance": {"k_factor": "0.44"}}),
+    );
+    add(
+        &mut s,
+        json!({"type": "sketch", "id": "t", "placement": {"origin": [0, 0, 2]}}),
+    );
+    let last = 100.0 - 30.0 * core::f64::consts::PI;
+    let mut ops = Vec::new();
+    for (id, at, fixed) in [
+        ("e1", [50.0, 20.0], true),
+        ("e2", [250.0, 20.0], true),
+        ("e3", [250.0, 50.0], true),
+        ("e4", [250.0, 80.0], false),
+        ("e5", [250.0 - last, 80.0], true),
+        ("e6", [350.0, 50.0], true),
+    ] {
+        ops.push(json!({"op": "add", "id": id, "type": "point", "at": at}));
+        if fixed {
+            ops.push(json!({"op": "add", "type": "fix", "a": id}));
+        }
+    }
+    ops.push(json!({"op": "add", "id": "b1", "type": "line", "start": "e1", "end": "e2"}));
+    ops.push(
+        json!({"op": "add", "id": "b2", "type": "arc", "center": "e3", "start": "e2", "end": "e4"}),
+    );
+    ops.push(json!({"op": "add", "id": "b3", "type": "line", "start": "e4", "end": "e5"}));
+    ops.push(json!({"op": "add", "id": "o1", "type": "circle", "center": "e6", "r": "8 mm"}));
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "t", "ops": ops}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "bead", "sketch": "t", "path": "b1,b2,b3",
+               "shape": "bead", "width": "6 mm", "depth": "2 mm"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "cut", "sketch": "t", "loops": ["o1"],
+               "shape": "flanged_cutout", "height": "3 mm"}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["flanges"].as_array().unwrap().len(), 1, "{v}");
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    let forms = f["forms"].as_array().unwrap();
+    assert_eq!(forms.len(), 2, "{f}");
+    let b = forms.iter().find(|x| x["shape"] == "bead").unwrap();
+    assert!(b["note"].as_str().unwrap().starts_with("BEAD 6×2 R"), "{b}");
+    let path = b["path_mm"].as_array().unwrap();
+    let len: f64 = path
+        .windows(2)
+        .map(|w| {
+            ryukei::math::hypot(
+                w[1][0].as_f64().unwrap() - w[0][0].as_f64().unwrap(),
+                w[1][1].as_f64().unwrap() - w[0][1].as_f64().unwrap(),
+            )
+        })
+        .sum();
+    assert!((len - 300.0).abs() < 0.1, "{len}");
+    let loops = f["loops"].as_array().unwrap();
+    assert!(loops.iter().any(|l| l["form"] == "p/cut/o1"), "{f}");
+    let list = must(&mut s, "forms.list", json!({"part": "p"}));
+    assert_eq!(list["forms"].as_array().unwrap().len(), 2, "{list}");
+    let out = dir.path().join("plate.dxf");
+    must(
+        &mut s,
+        "export",
+        json!({"part": "p", "out": out, "format": "dxf"}),
+    );
+    let text = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).into_owned();
+    assert_eq!(text.matches("BEAD 6").count(), 1, "one bead note");
+}
