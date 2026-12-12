@@ -415,8 +415,8 @@ pub fn vias(
     }
     left.notes(source, "vias", notes);
     let mut stray = Left::default();
-    for (i, (at, d, plated, comp)) in holes.list.iter().enumerate() {
-        if used.contains(&i) || comp.is_some() {
+    for (i, (at, d, plated, _)) in holes.list.iter().enumerate() {
+        if used.contains(&i) {
             continue;
         }
         if *plated {
@@ -816,6 +816,34 @@ mod tests {
                 [25_400_000, 0],
                 [25_400_000, 25_400_000]
             ]
+        );
+    }
+
+    #[test]
+    fn a_parts_unplated_hole_at_no_pin_is_a_board_hole() {
+        // A connector's unplated mounting hole: a Hole in a set naming the
+        // part, at none of its pins.
+        let text = samples::SETS_DOC.replace(
+            r#"<Set net="ZEROCROSS" geometry="VIA"><ColorRef id="COLOR_DRILL_1-6"/>"#,
+            r#"<Set componentRef="J1"><Hole name="M2" diameter="0.1" platingStatus="NONPLATED" x="2.5" y="2.5"/></Set><Set net="ZEROCROSS" geometry="VIA"><ColorRef id="COLOR_DRILL_1-6"/>"#,
+        );
+        let (doc, layers, refs) = board(&text);
+        let mut b = empty();
+        vias(
+            &doc,
+            &layers,
+            &refs,
+            &BTreeSet::new(),
+            &mut b,
+            "b.xml",
+            &mut Vec::new(),
+        );
+        assert!(
+            b.holes
+                .values()
+                .any(|h| h.at == [63_500_000, 63_500_000] && h.drill_nm == 2_540_000),
+            "{:?}",
+            b.holes
         );
     }
 
