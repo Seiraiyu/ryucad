@@ -2129,6 +2129,12 @@ fn testbench_measures_findings_and_files_from_the_cli() {
     assert!(
         brief["analyses"][1].get("x").is_none() && brief["analyses"][1].get("probes").is_none()
     );
+    // Round sim-2: brief means brief: no parts lists and no warnings, only
+    // the measures, the findings and whether it passed.
+    for k in ["parts", "inferred", "excluded", "missing", "warnings"] {
+        assert!(brief.get(k).is_none(), "{k} in a brief answer: {brief}");
+    }
+    assert_eq!(brief["passed"], ran["passed"]);
 
     // --out: each analysis's CSV and JSON, and each sweep's SVG and PNG.
     let out = p.ok(&["sim", "run", "rc", "--out", "plots"]);

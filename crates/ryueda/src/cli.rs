@@ -1759,8 +1759,9 @@ enum SimCmd {
     /// sim_model_missing) and whether it passed, every part reached with
     /// how it simulates (bound, inferred, excluded, missing) and the value
     /// or model it runs with, the parts inferred, excluded and left out
-    /// apart too, and the warnings. --brief answers measures and verdicts
-    /// only.
+    /// apart too, and the warnings. --brief answers only each measure's
+    /// value and verdict, the findings and whether it passed: no vectors,
+    /// no parts lists, no warnings.
     Run {
         sim: String,
         /// Write each analysis's <analysis>.csv, .json, .svg and .png

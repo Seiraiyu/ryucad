@@ -271,7 +271,8 @@ pub(crate) fn probe_values(w: &Waveforms, v: &Vector) -> Value {
 /// What a run's answer holds beside its measures and findings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ask {
-    /// Measures and verdicts only: no sweep values or probes' vectors.
+    /// Measures and verdicts only: no sweep values or probes' vectors, no
+    /// parts lists and no warnings.
     pub brief: bool,
     /// Each analysis's CSV, JSON and plot's SVG as `files` (`--out`).
     pub files: bool,
@@ -348,6 +349,16 @@ pub fn answer(p: &Project, id: &Id, b: &Bench, built: &Built, ran: &Ran, ask: As
     });
     if let (Some(o), Value::Object(s)) = (out.as_object_mut(), finding::summary(&findings)) {
         o.extend(s);
+    }
+    if ask.brief {
+        // Brief means the verdicts alone (round sim-2): no parts lists
+        // and no warnings beside the measures, the findings and whether
+        // it passed.
+        if let Some(o) = out.as_object_mut() {
+            for k in ["parts", "inferred", "excluded", "missing", "warnings"] {
+                o.remove(k);
+            }
+        }
     }
     if ask.files {
         out["files"] = json!(super::files::files(id, b, built, ran));
