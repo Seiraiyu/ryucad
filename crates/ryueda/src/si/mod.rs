@@ -4,5 +4,6 @@
 
 pub mod binding;
 pub mod build;
+pub mod cache;
 pub mod channel;
 pub mod path;
