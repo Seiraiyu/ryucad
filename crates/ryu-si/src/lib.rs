@@ -7,6 +7,7 @@
 //! (`fft`, `time`). Every value is `f64` through `ryu_math`, sums in a
 //! fixed order, so the same inputs give the same bits everywhere.
 
+pub mod channel;
 pub mod checks;
 pub mod complex;
 pub mod connect;
