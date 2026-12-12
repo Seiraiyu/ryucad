@@ -430,6 +430,173 @@ pub(crate) fn radius(part: &Part, x: &Form, t: f64) -> f64 {
         .unwrap_or(t)
 }
 
+/// The seed's place a site of `x` was made from (its origin's
+/// `form_at`) as the kernel's spec, at the sketch.
+pub(crate) fn home_spec(
+    part: &Part,
+    b: &Built,
+    site: &ryukei::sheet_metal::Form,
+    x: &Form,
+    before: &dyn Results,
+    t: f64,
+) -> Option<FormSpec> {
+    let o = site
+        .faces
+        .first()
+        .and_then(|n| b.origins.get(&n.to_string()))?;
+    let (_, o) = form_origin(o)?;
+    let owner = owner_of(o)?;
+    let at = Id::parse(o.get("form_at")?.as_str()?, "entity").ok()?;
+    let (_, frame, chain) = places(part, &owner, x, before)
+        .ok()?
+        .into_iter()
+        .find(|(p, _, _)| *p == at)?;
+    Some(FormSpec {
+        key: site.name,
+        frame,
+        up: !x.down,
+        shape: shape(x),
+        radius: radius(part, x, t),
+        chain,
+    })
+}
+
+/// A polyline along a chain of plane segments, 64 steps a turn.
+fn sample_chain(chain: &[ryukei::sweep::Segment]) -> Vec<ryukei::geom::Point2> {
+    let mut out = Vec::new();
+    for s in chain {
+        let n = match &s.curve {
+            ryukei::geom::Curve2::Line2(_) => 1,
+            _ => ((s.t1 - s.t0).abs() / (core::f64::consts::TAU / 64.0))
+                .ceil()
+                .max(1.0) as usize,
+        };
+        let from = if out.is_empty() { 0 } else { 1 };
+        for i in from..=n {
+            out.push(s.curve.point(s.t0 + (s.t1 - s.t0) * i as f64 / n as f64));
+        }
+    }
+    out
+}
+
+/// A path or region form's mark (ryucad 42.D): its outline and a bead's
+/// path, from its seed's place carried by [`motion_of`] to the flat; its
+/// note at a bead's path's middle (by length) or the outline's box centre;
+/// a flanged cut-out's pilot as a flat cut.
+#[allow(clippy::too_many_arguments)]
+fn path_mark(
+    part: &Part,
+    f: &crate::sheet_metal::flat::FlatOf,
+    before: &dyn Results,
+    site: &ryukei::sheet_metal::Form,
+    x: &Form,
+    shape: FormShape,
+    r: f64,
+    t: f64,
+) -> Option<(&'static str, &'static str, ryuformats::dxf::FormMark)> {
+    use ryukei::geom::Point2;
+    let p = &f.pattern;
+    let n = p.frame.z().get();
+    let flat = |q: ryukei::geom::Point3| {
+        let l = p.frame.to_local(q);
+        Point2::new(l.x, l.y)
+    };
+    let home = home_spec(part, &f.body, site, x, before, t)?;
+    let fit = motion_of(&f.body.body, &site.faces, &home, n)?;
+    // Standing towards the flat's viewer: the side's normal carried.
+    let o = home.frame.origin();
+    let up_dir = fit.apply(o + home.frame.z().get() * 1e-3) - fit.apply(o);
+    let stands = (up_dir.dot(n) > 0.0) == !x.down;
+    let direction = if stands { "UP" } else { "DOWN" };
+    let outline: Vec<Point2> = ryukei::sheet_metal::form_outline(&home, t)
+        .ok()?
+        .into_iter()
+        .map(|q| flat(fit.apply(q)))
+        .collect();
+    let world = |q: Point2| fit.apply(home.frame.to_world(q.x, q.y, 0.0));
+    let mm = mm3;
+    let (name, note, path, cuts) = match shape {
+        FormShape::Bead {
+            width,
+            depth,
+            profile,
+        } => {
+            let path: Vec<Point2> = sample_chain(&home.chain)
+                .into_iter()
+                .map(|q| flat(world(q)))
+                .collect();
+            let kind = match profile {
+                ryukei::sheet_metal::BeadProfile::Round => "R",
+                ryukei::sheet_metal::BeadProfile::Flat => "F",
+            };
+            (
+                "bead",
+                format!("BEAD {}×{} {kind} {direction}", mm(width), mm(depth)),
+                path,
+                Vec::new(),
+            )
+        }
+        FormShape::Offset { height, .. } => (
+            "offset",
+            format!("OFFSET {} {direction}", mm(height)),
+            Vec::new(),
+            Vec::new(),
+        ),
+        FormShape::FlangedCutout { height } => {
+            let cuts =
+                match pilot(part, x, t, r).and_then(|k| ryukei::sheet_metal::form_loop(&home, k)) {
+                    Some(l) => vec![l.into_iter().map(|q| flat(fit.apply(q))).collect()],
+                    None => Vec::new(),
+                };
+            (
+                "flanged_cutout",
+                format!("FLANGED CUT-OUT {} {direction}", mm(height)),
+                Vec::new(),
+                cuts,
+            )
+        }
+        _ => return None,
+    };
+    let centre = if path.len() >= 2 {
+        // The path's middle, by length.
+        let len: f64 = path.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let mut left = 0.5 * len;
+        let mut at = path[0];
+        for w in path.windows(2) {
+            let d = w[0].distance(w[1]);
+            if d >= left {
+                let u = if d > 0.0 { left / d } else { 0.0 };
+                at = Point2::new(
+                    w[0].x + (w[1].x - w[0].x) * u,
+                    w[0].y + (w[1].y - w[0].y) * u,
+                );
+                break;
+            }
+            left -= d;
+        }
+        at
+    } else {
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for q in &outline {
+            lo = [lo[0].min(q.x), lo[1].min(q.y)];
+            hi = [hi[0].max(q.x), hi[1].max(q.y)];
+        }
+        Point2::new(0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]))
+    };
+    Some((
+        name,
+        if stands { "up" } else { "down" },
+        ryuformats::dxf::FormMark {
+            note,
+            centre,
+            outline,
+            lances: Vec::new(),
+            cuts,
+            path,
+        },
+    ))
+}
+
 /// The developed length of a form's quarter-turn bend (an extruded
 /// hole's collar): its solid's founder's allowance, or a K-factor of 0.5
 /// without a founder (or where its deduction doesn't apply).
@@ -443,8 +610,12 @@ pub(crate) fn collar_allowance(part: &Part, x: &Form, t: f64, r: f64) -> f64 {
 /// An extruded hole's pilot radius in the blank (`None` for any other
 /// shape), in sheet `t` thick with bends of inner radius `r`.
 pub(crate) fn pilot(part: &Part, x: &Form, t: f64, r: f64) -> Option<f64> {
-    let FormShape::ExtrudedHole { diameter, height } = shape(x) else {
-        return None;
+    // An extruded hole's pilot radius; a flanged cut-out's offset of its
+    // loop (a hole of no diameter's), negative inward (ryucad 42.D).
+    let (diameter, height) = match shape(x) {
+        FormShape::ExtrudedHole { diameter, height } => (diameter, height),
+        FormShape::FlangedCutout { height } => (0.0, height),
+        _ => return None,
     };
     Some(ryukei::sheet_metal::pilot_radius(
         diameter,
@@ -463,9 +634,22 @@ fn pilot_opens(
     x: &Form,
     t: f64,
     r: f64,
-    key: Name,
+    spec: &FormSpec,
 ) -> std::result::Result<(), ryukei::Error> {
+    let key = spec.key;
     match pilot(part, x, t, r) {
+        // A flanged cut-out's pilot is its loop moved by the offset: it
+        // closes where the loop can't be moved so far (ryucad 42.D).
+        Some(k) if matches!(spec.shape, FormShape::FlangedCutout { .. }) => {
+            match ryukei::sheet_metal::form_loop(spec, k) {
+                Some(_) => Ok(()),
+                None => Err(ryukei::SheetMetalError::BadFormSize {
+                    what: ryukei::FormSize::Height,
+                    form: key,
+                }
+                .into()),
+            }
+        }
         Some(p) if p <= ryukei::tol::LINEAR_RESOLUTION => {
             Err(ryukei::SheetMetalError::BadFormSize {
                 what: ryukei::FormSize::Height,
@@ -506,8 +690,8 @@ pub(crate) fn build(
             chain: chain.clone(),
         })
         .collect();
-    if let Some(first) = specs.first() {
-        pilot_opens(part, x, model.thickness, radius, first.key).map_err(refuse)?;
+    for spec in &specs {
+        pilot_opens(part, x, model.thickness, radius, spec).map_err(refuse)?;
     }
     run.job.check()?;
     let key = crate::rebuild::op_key(&part.id, id);
@@ -1134,7 +1318,11 @@ fn mm3(x: f64) -> String {
 /// The marks of `f`'s forms, read from its flat body's faces: each form's
 /// frame from its faces ([`frame_of`]), its footprint and lances from its
 /// file's sizes, in the pattern's frame; by reference.
-pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Mark> {
+pub(crate) fn marks(
+    part: &Part,
+    f: &crate::sheet_metal::flat::FlatOf,
+    before: &dyn Results,
+) -> Vec<Mark> {
     use ryukei::geom::{Plane, Point2};
     let p = &f.pattern;
     let plane = Plane::new(p.frame);
@@ -1149,6 +1337,18 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
             continue;
         };
         let (shape, r) = (shape(x), radius(part, x, t));
+        if !x.shape.at_points() {
+            if let Some((name, direction, mark)) = path_mark(part, f, before, &site, x, shape, r, t)
+            {
+                out.push(Mark {
+                    reference: format!("{}/{key}", part.id),
+                    shape: name,
+                    direction,
+                    mark,
+                });
+            }
+            continue;
+        }
         let Some((frame, stands)) = frame_of(&f.body.body, &site.faces, &plane, &shape, t) else {
             continue;
         };
@@ -1163,6 +1363,10 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
                 .collect()
         };
         let (name, mark) = match shape {
+            // Handled above.
+            FormShape::Bead { .. } | FormShape::Offset { .. } | FormShape::FlangedCutout { .. } => {
+                continue;
+            }
             FormShape::Dimple {
                 diameter,
                 depth,
@@ -1188,11 +1392,9 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
                         outline: circle(rim),
                         lances: Vec::new(),
                         cuts: hole.map(|h| vec![circle(0.5 * h)]).unwrap_or_default(),
+                        path: Vec::new(),
                     },
                 )
-            }
-            FormShape::Bead { .. } | FormShape::Offset { .. } | FormShape::FlangedCutout { .. } => {
-                continue;
             }
             FormShape::Louvre {
                 length,
@@ -1219,6 +1421,7 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
                         outline: vec![at(-hl, lo), at(hl, lo), at(hl, end), at(-hl, end)],
                         lances: vec![[at(-0.5 * length, lance), at(0.5 * length, lance)]],
                         cuts: Vec::new(),
+                        path: Vec::new(),
                     },
                 )
             }
@@ -1244,6 +1447,7 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
                         outline: circle(rim),
                         lances: Vec::new(),
                         cuts,
+                        path: Vec::new(),
                     },
                 )
             }
@@ -1272,6 +1476,7 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
                         outline: vec![at(-half, lo), at(half, lo), at(half, hi), at(-half, hi)],
                         lances: vec![[at(-half, lane), at(half, lane)]],
                         cuts: Vec::new(),
+                        path: Vec::new(),
                     },
                 )
             }
@@ -1300,6 +1505,7 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
                             [at(-half, lane), at(half, lane)],
                         ],
                         cuts: Vec::new(),
+                        path: Vec::new(),
                     },
                 )
             }

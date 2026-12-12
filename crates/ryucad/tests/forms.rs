@@ -606,7 +606,7 @@ fn louvres_bridges_and_collars_list_and_pattern() {
 fn chains(s: &mut Session) {
     let mut ops = Vec::new();
     // An arc's end isn't fixed: the arc holds it on its circle already.
-    let mut pt = |ops: &mut Vec<Value>, id: &str, at: [f64; 2]| {
+    let pt = |ops: &mut Vec<Value>, id: &str, at: [f64; 2]| {
         ops.push(json!({"op": "add", "id": id, "type": "point", "at": at}));
         if !["e4", "k1", "k3", "k5", "k7"].contains(&id) {
             ops.push(json!({"op": "add", "type": "fix", "a": id}));
@@ -761,4 +761,45 @@ fn beads_and_offsets_pattern() {
     }
     let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
     assert_eq!(v["forms"].as_array().unwrap().len(), 6, "{v}");
+}
+
+/// A bead's and an offset's marks: their notes, the bead's path in the
+/// flat, as long as the sketch's (30 + 10π + 15 mm).
+#[test]
+fn a_beads_and_an_offsets_marks() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    chains(&mut s);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "l1,a1,l2",
+               "shape": "bead", "width": "6 mm", "depth": "2 mm"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "o", "sketch": "t", "loops": ["r1"],
+               "shape": "offset", "height": "3 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    let forms = f["forms"].as_array().unwrap();
+    assert_eq!(forms.len(), 2, "{f}");
+    let words = |x: &Value| x["direction"].as_str().unwrap().to_uppercase();
+    let b = forms.iter().find(|x| x["shape"] == "bead").unwrap();
+    assert_eq!(b["note"], format!("BEAD 6×2 R {}", words(b)));
+    let path = b["path_mm"].as_array().unwrap();
+    let len: f64 = path
+        .windows(2)
+        .map(|w| {
+            let (p, q) = (&w[0], &w[1]);
+            ryukei::math::hypot(
+                q[0].as_f64().unwrap() - p[0].as_f64().unwrap(),
+                q[1].as_f64().unwrap() - p[1].as_f64().unwrap(),
+            )
+        })
+        .sum();
+    let want = 30.0 + 10.0 * core::f64::consts::PI + 15.0;
+    assert!((len - want).abs() < 0.05, "{len} {want}");
+    let o = forms.iter().find(|x| x["shape"] == "offset").unwrap();
+    assert_eq!(o["note"], format!("OFFSET 3 {}", words(o)));
+    assert!(o["outline_mm"].as_array().unwrap().len() > 8, "{o}");
 }

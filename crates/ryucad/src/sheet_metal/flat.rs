@@ -327,7 +327,7 @@ pub fn of(
         }
     };
     let mut f = f;
-    f.marks = crate::form::marks(&p, &f);
+    f.marks = crate::form::marks(&p, &f, &r);
     let f = Arc::new(f);
     s.caches_mut().flats_mut().put(key, Arc::clone(&f));
     Ok((commit, f))
@@ -493,6 +493,14 @@ pub fn get(
                     "outline_mm": pts(&m.mark.outline),
                     "lances_mm": m.mark.lances.iter().map(|l| pts(l)).collect::<Vec<_>>(),
                 })
+            })
+            .map(|mut v| {
+                if let Some(m) = f.marks.iter().find(|m| v["ref"] == m.reference.as_str())
+                    && !m.mark.path.is_empty()
+                {
+                    v["path_mm"] = pts(&m.mark.path);
+                }
+                v
             })
             .collect();
         if let Value::Array(ls) = &mut v["loops"] {

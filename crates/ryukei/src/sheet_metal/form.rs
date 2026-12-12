@@ -264,6 +264,21 @@ fn path_outline(s: &FormSpec, reach: f64) -> Vec<Point3> {
     }
 }
 
+/// A region form's loop moved `outward` (inward when negative), sampled
+/// 64 sides a turn, in the world (ryucad 42.D: a flanged cut-out's
+/// pilot); `None` where it can't be offset so far.
+pub fn form_loop(s: &FormSpec, outward: f64) -> Option<Vec<Point3>> {
+    let f = s.frame;
+    let lp = chain::counterclockwise(&chain::forward(&s.chain)?, 10)?;
+    let moved = chain::offset(&lp, -outward, 40)?;
+    Some(
+        chain::sample(&moved)
+            .into_iter()
+            .map(|p| f.to_world(p.x, p.y, 0.0))
+            .collect(),
+    )
+}
+
 /// A form's footprint on its side as a closed polygon in the world: a
 /// point form's convex one, a path or region form's outline (ryucad
 /// 42.D), for ryucad's marks.
