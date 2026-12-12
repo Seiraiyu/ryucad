@@ -115,7 +115,7 @@ pub fn plan_over(
     if let Some(d) = &m.design {
         {
             let _s = crate::profile::stage("import.plan.design");
-            plan_design(p, name, d, opts, &mut out)?;
+            plan_design(p, name, d, &m.footprint_names, opts, &mut out)?;
         }
         {
             let _s = crate::profile::stage("import.plan.layouts");
@@ -426,10 +426,36 @@ fn taken(id: &Id, key: &Key, path: &str) -> Error {
     .with("path", path)
 }
 
+/// The one footprint named `want` in the project's own library or a
+/// library it names, as a reference; `None` when none or several are.
+fn footprint_by_name(p: &Project, want: &str) -> Option<LibRef> {
+    let mut found = Vec::new();
+    for (alias, lib) in &p.libraries {
+        let Ok(lib) = lib else { continue };
+        for (id, f) in &lib.footprints {
+            if f.item.as_ref().is_ok_and(|f| f.name == want) {
+                found.push(if alias == crate::project::SELF {
+                    LibRef::local(id.clone())
+                } else {
+                    LibRef {
+                        library: Id::parse(alias, "library").ok(),
+                        id: id.clone(),
+                    }
+                });
+            }
+        }
+    }
+    match found.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
+
 fn plan_design(
     p: &Project,
     name: &Id,
     d: &model::Design,
+    names: &BTreeMap<(Key, Key), (String, String)>,
     opts: &Options,
     out: &mut Planned,
 ) -> Result<()> {
@@ -643,7 +669,26 @@ fn plan_design(
                         )
                     },
                 )?)),
-                None => None,
+                None => match names.get(&(bk.clone(), k.clone())) {
+                    Some((want, source)) => {
+                        let found = footprint_by_name(p, want);
+                        if found.is_none() {
+                            out.notes.push(
+                                Note::warning(
+                                    Code::ImportFootprintMissing,
+                                    source,
+                                    &c.refdes,
+                                    &format!(
+                                        "its PCB Footprint {want:?} is neither in the import nor, as one footprint of that name, in the project's libraries: give its board with --pcb, or place one"
+                                    ),
+                                )
+                                .with("footprint", want.as_str()),
+                            );
+                        }
+                        found
+                    }
+                    None => None,
+                },
             };
             let pins = c
                 .pins

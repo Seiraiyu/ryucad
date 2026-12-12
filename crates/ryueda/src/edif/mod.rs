@@ -68,7 +68,8 @@ fn read_design(path: &Path, job: &Job) -> Result<(Import, FootprintNames)> {
 }
 
 /// Parts whose footprint the import doesn't hold (none in `placed`, by
-/// component key): their `PCB Footprint` kept as a parameter, said.
+/// component key): their `PCB Footprint` kept as a parameter and
+/// recorded for the writer to find by name.
 fn missing_footprints(
     m: &mut Import,
     names: &FootprintNames,
@@ -88,14 +89,11 @@ fn missing_footprints(
             continue;
         };
         c.parameters.insert("PCB Footprint".into(), name.clone());
-        m.notes.push(
-            Note::warning(
-                Code::ImportFootprintMissing,
-                source,
-                &c.refdes,
-                &format!("its PCB Footprint {name:?} isn't in the import: give its board with --pcb, or place one"),
-            )
-            .with("footprint", name),
+        // Found by name in the project's libraries by the writer, else
+        // said missing there.
+        m.footprint_names.insert(
+            (block.clone(), comp.clone()),
+            (name.clone(), source.to_owned()),
         );
     }
 }

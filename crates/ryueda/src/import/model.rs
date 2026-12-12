@@ -230,6 +230,11 @@ pub struct Import {
     pub design: Option<Design>,
     pub boards: BTreeMap<Key, Board>,
     pub notes: Vec<Note>,
+    /// Footprints the source names that the import doesn't hold, by
+    /// (block, component): each its name and the source naming it. The
+    /// writer finds each by name in the project's libraries (EDIF's
+    /// `PCB Footprint`, ryueda 11.E), else says it is missing.
+    pub footprint_names: BTreeMap<(Key, Key), (String, String)>,
 }
 
 impl Import {
@@ -240,6 +245,7 @@ impl Import {
             design: None,
             boards: BTreeMap::new(),
             notes: Vec::new(),
+            footprint_names: BTreeMap::new(),
         }
     }
 

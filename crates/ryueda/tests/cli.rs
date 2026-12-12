@@ -10778,6 +10778,43 @@ fn a_capture_edif_design_imports() {
 }
 
 #[test]
+fn an_edif_parts_footprint_is_found_by_name_in_the_projects_library() {
+    // U1's PCB Footprint is SOIC8: one footprint of that name in the
+    // project's library is its footprint; the others are still missing.
+    let p = with_edif_fixture("capture-small.edf");
+    p.ok(&["footprint", "create", "SOIC8"]);
+    let a = p.ok(&["import", "design", "../src/capture-small.edf"]);
+    let missing: Vec<&str> = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["code"] == "import_footprint_missing")
+        .map(|n| n["details"]["item"].as_str().unwrap())
+        .collect();
+    assert!(!missing.contains(&"U1"), "{missing:?}");
+    assert!(missing.contains(&"J1"), "{missing:?}");
+    // U1's component file names the project's SOIC8.
+    let u1: Value = a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .filter(|w| w.contains("/components/"))
+        .map(|w| {
+            serde_json::from_str::<Value>(
+                &fs::read_to_string(p.direct.join("board").join(w)).unwrap(),
+            )
+            .unwrap()
+        })
+        .find(|c| c["refdes"] == "U1")
+        .unwrap();
+    // `footprint create SOIC8` made footprint soic8.
+    assert_eq!(u1["footprint"], json!({"id": "soic8"}), "{u1}");
+    let c = p.ok(&["import", "check", a["name"].as_str().unwrap()]);
+    assert_eq!(c["ok"], true, "{c}");
+}
+
+#[test]
 fn an_edif_design_with_its_board() {
     let p = with_edif_fixture("capture-small.edf");
     let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/capture-small.xml");
