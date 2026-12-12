@@ -2004,6 +2004,16 @@ fn form_callout(
             line.push(Run::Symbol(Symbol::Diameter));
             line.push(Run::Text(format!("{}{by}{}", len(diameter), len(height))));
         }
+        Shape::Bead { width, depth, flat } => line.push(Run::Text(format!(
+            "BEAD {}{by}{} {}",
+            len(width),
+            len(depth),
+            if *flat { "F" } else { "R" }
+        ))),
+        Shape::Offset { height, .. } => line.push(Run::Text(format!("OFFSET {}", len(height)))),
+        Shape::FlangedCutout { height } => {
+            line.push(Run::Text(format!("FLANGED CUT-OUT {}", len(height))))
+        }
     }
     line.push(Run::Text(if x.down { " DOWN" } else { " UP" }.into()));
     let report = json!({

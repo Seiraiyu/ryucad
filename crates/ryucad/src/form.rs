@@ -266,6 +266,28 @@ pub(crate) fn shape(x: &Form) -> FormShape {
             diameter: diameter.meters(),
             height: height.meters(),
         },
+        Shape::Bead { width, depth, flat } => FormShape::Bead {
+            width: width.meters(),
+            depth: depth.meters(),
+            profile: if *flat {
+                ryukei::sheet_metal::BeadProfile::Flat
+            } else {
+                ryukei::sheet_metal::BeadProfile::Round
+            },
+        },
+        Shape::Offset { height, ramp } => {
+            let h = height.meters();
+            FormShape::Offset {
+                height: h,
+                run: match ramp {
+                    Ramp::Angle(a) => h / ryukei::math::tan(a.radians()),
+                    Ramp::Length(l) => l.meters(),
+                },
+            }
+        }
+        Shape::FlangedCutout { height } => FormShape::FlangedCutout {
+            height: height.meters(),
+        },
     }
 }
 
