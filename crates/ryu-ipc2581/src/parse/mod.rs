@@ -21,6 +21,12 @@ pub const MAX_BYTES: usize = 512 << 20;
 /// The most XML nodes a file may hold.
 pub const MAX_ELEMENTS: usize = 50_000_000;
 
+/// The deepest nesting of elements read. Every writer's files nest a few
+/// dozen deep; the readers below recurse into some elements (a
+/// `UserSpecial` in a `UserSpecial`), so a hostile file is refused before
+/// it can exhaust the stack.
+pub const MAX_DEPTH: usize = 256;
+
 /// IPC-2581's namespace.
 pub const NAMESPACE: &str = "http://webstds.ipc.org/2581";
 
@@ -331,6 +337,18 @@ pub fn parse(text: &str) -> Result<Doc, ParseError> {
         line: Some(e.pos().row),
     })?;
     let root = xml.root_element();
+    // Its depth, walked with a stack of our own.
+    let mut stack = vec![(root, 1usize)];
+    while let Some((n, d)) = stack.pop() {
+        if d > MAX_DEPTH {
+            return Err(ParseError::new(
+                "too_large",
+                format!("elements nest more than {MAX_DEPTH} deep"),
+            )
+            .at(n));
+        }
+        stack.extend(n.children().filter(|c| c.is_element()).map(|c| (c, d + 1)));
+    }
     let ns = root.tag_name().namespace();
     if root.tag_name().name() != "IPC-2581" || !matches!(ns, None | Some(NAMESPACE)) {
         return Err(ParseError::new(
@@ -387,6 +405,20 @@ pub fn parse(text: &str) -> Result<Doc, ParseError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nesting_deeper_than_any_writer_is_refused_not_recursed() {
+        // UserSpecial in UserSpecial, as deep as a few hundred KB allows:
+        // drawn() would recurse once a level.
+        let depth = 20_000;
+        let text = format!(
+            r#"<IPC-2581 revision="C" xmlns="http://webstds.ipc.org/2581"><Content><DictionaryUser units="MILLIMETER"><EntryUser id="U"><UserSpecial>{}{}</UserSpecial></EntryUser></DictionaryUser></Content></IPC-2581>"#,
+            "<UserSpecial>".repeat(depth),
+            "</UserSpecial>".repeat(depth)
+        );
+        let e = parse(&text).unwrap_err();
+        assert_eq!(e.reason, "too_large", "{e:?}");
+    }
 
     #[test]
     fn lengths_are_exact_in_every_unit_and_finer_decimals_are_counted() {
