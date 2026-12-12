@@ -174,10 +174,15 @@ pub fn unit_nm(technology: Option<&Sexpr>) -> Result<i64> {
     if a <= 0 || m <= 0 || !(-30..=30).contains(&p) {
         return Err(refuse("a scale ryueda can't read"));
     }
+    // Checked: a mantissa of i64::MAX times 10^30 is past i128.
+    let ten = |k: i32| 10i128.checked_pow(k.unsigned_abs());
     let (num, den) = if p >= 0 {
-        (m * 10i128.pow(p as u32), a)
+        (ten(p).and_then(|t| m.checked_mul(t)), Some(a))
     } else {
-        (m, a * 10i128.pow((-p) as u32))
+        (Some(m), ten(p).and_then(|t| a.checked_mul(t)))
+    };
+    let (Some(num), Some(den)) = (num, den) else {
+        return Err(refuse("a scale ryueda can't read"));
     };
     if num % den != 0 {
         return Err(refuse("a unit that isn't a whole number of nanometres"));
@@ -203,7 +208,7 @@ pub fn pt(s: &Sexpr, unit: i64) -> Result<[i64; 2]> {
             .get(k)
             .ok_or_else(|| bad(s.pos(), "a point short of a coordinate"))?)?;
         v.checked_mul(unit)
-            .filter(|v| v.abs() <= LIMIT)
+            .filter(|v| v.unsigned_abs() <= LIMIT as u64)
             .ok_or_else(|| bad(s.pos(), "a point past 2^40 nm"))
     };
     Ok([c(0)?, c(1)?])
@@ -216,6 +221,23 @@ mod tests {
 
     fn sx(t: &str) -> Sexpr {
         parse_with(t, Dialect::Edif).unwrap()
+    }
+
+    #[test]
+    fn a_scale_too_large_for_i128_is_refused_not_overflowed() {
+        for t in [
+            "(technology (numberDefinition (scale 1 (e 9223372036854775807 21) (unit DISTANCE))))",
+            "(technology (numberDefinition (scale (e 9223372036854775807 30) (e 1 -9) (unit DISTANCE))))",
+        ] {
+            let e = unit_nm(Some(&sx(t))).unwrap_err();
+            assert_eq!(e.details["reason"], "scale", "{t}: {e:?}");
+        }
+    }
+
+    #[test]
+    fn a_point_at_i64_min_is_refused_not_overflowed() {
+        let e = pt(&sx("(pt -9223372036854775808 0)"), 1).unwrap_err();
+        assert!(e.message.contains("2^40"), "{e:?}");
     }
 
     #[test]

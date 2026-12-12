@@ -449,7 +449,7 @@ impl Cx<'_, '_> {
                 let pos: u32 = prop("PositionInPackage")
                     .and_then(|v| v.trim().parse().ok())
                     .unwrap_or(0);
-                let u = (pos + 1).min(devices.max(1));
+                let u = pos.saturating_add(1).min(devices.max(1));
                 let mut refdes = designator.unwrap_or_else(|| format!("{}?", icell.prefix()));
                 // A section's designator carries its letter (U1A).
                 if devices > 1 {
@@ -940,6 +940,22 @@ mod tests {
             .values()
             .map(|c| (c.refdes.clone(), c))
             .collect()
+    }
+
+    #[test]
+    fn a_position_in_package_at_u32_max_is_read_not_overflowed() {
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/edif/capture-small.edf"),
+        )
+        .unwrap();
+        let at = text.find("(rename POSITIONINPACKAGE \"PositionInPackage\")").unwrap();
+        let open = at + text[at..].find("(string \"").unwrap() + "(string \"".len();
+        let close = open + text[open..].find('"').unwrap();
+        let text = format!("{}4294967295{}", &text[..open], &text[close..]);
+        let e = parse_with(&text, Dialect::Edif).unwrap();
+        let cells = super::super::symbol::cells(&e).unwrap();
+        build(&e, &cells, "x.edf", &mut Vec::new()).unwrap();
     }
 
     #[test]
