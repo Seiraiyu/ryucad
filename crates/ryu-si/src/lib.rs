@@ -8,7 +8,11 @@
 //! fixed order, so the same inputs give the same bits everywhere.
 
 pub mod complex;
+pub mod error;
 pub mod matrix;
+pub mod network;
 
 pub use complex::C64;
+pub use error::Error;
 pub use matrix::Mat;
+pub use network::Network;
