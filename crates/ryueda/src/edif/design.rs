@@ -7,7 +7,7 @@ use super::symbol::{Cell, has_pages, property, symbol, view_type};
 use super::tree::{Name, bad, children, first, first_string, is, name, own_name, pt};
 use crate::error::{Code, Result};
 use crate::import::model::{
-    Block, Component, Design, Drawing, Drawn, Instance, Key, LibCompSpec, Net, Note, To,
+    Block, Bus, Component, Design, Drawing, Drawn, Instance, Key, LibCompSpec, Net, Note, To,
 };
 use crate::kicad::sexpr::Sexpr;
 use crate::symbol::{PinType, Symbol};
@@ -356,6 +356,9 @@ impl Cx<'_, '_> {
         let mut blocks_of: BTreeMap<(usize, String), Key> = BTreeMap::new();
         let mut nets: BTreeMap<String, BTreeSet<End>> = BTreeMap::new();
         let mut net_order: Vec<String> = Vec::new();
+        // Each bundle's name and its member nets' names, in the pages'
+        // order.
+        let mut bundles: Vec<(String, Vec<String>)> = Vec::new();
         // Multi-section packages: (base designator, package) → key.
         let mut packages: BTreeMap<(String, String), Key> = BTreeMap::new();
         for (pi, (page, drawn_page)) in pages.iter().enumerate() {
@@ -515,8 +518,31 @@ impl Cx<'_, '_> {
                     );
                 }
             }
-            // Nets.
-            for n in children(page, "net") {
+            // Nets: the page's own, and each bundle's members (a bus,
+            // made once the nets are).
+            let mut members: Vec<&Sexpr> = Vec::new();
+            for nb in children(page, "netBundle") {
+                let bname = own_name(nb).map(|n| n.text).unwrap_or_default();
+                let inner: Vec<&Sexpr> = first(nb, "listOfNets")
+                    .map(|l| children(l, "net").collect())
+                    .unwrap_or_default();
+                if inner.is_empty() {
+                    self.note(
+                        Code::ImportDropped,
+                        &bname,
+                        "a bus (netBundle) with no list of nets: left out",
+                        Some("bus"),
+                    );
+                    continue;
+                }
+                let names = inner
+                    .iter()
+                    .filter_map(|n| own_name(n).ok().map(|n| n.text))
+                    .collect();
+                bundles.push((bname, names));
+                members.extend(inner);
+            }
+            for n in children(page, "net").chain(members) {
                 let nm = own_name(n)?;
                 let text = nm.text.clone();
                 if !nets.contains_key(&text) {
@@ -532,6 +558,19 @@ impl Cx<'_, '_> {
                 }
                 for r in refs {
                     if !(is(r, "portRef") || is(r, "globalPortRef")) {
+                        continue;
+                    }
+                    // A bus port's member, `(portRef (member D 3) …)`:
+                    // array ports aren't expanded, so it is said and the
+                    // rest of the net read.
+                    if r.items().first().is_some_and(|m| is(m, "member")) {
+                        let net_name = nm.text.clone();
+                        self.note(
+                            Code::ImportDropped,
+                            &net_name,
+                            "a bus port's member (an array port's): left out of the net",
+                            Some("bus"),
+                        );
                         continue;
                     }
                     let port = own_name(r)?;
@@ -558,15 +597,6 @@ impl Cx<'_, '_> {
                         }
                     }
                 }
-            }
-            for nb in children(page, "netBundle") {
-                let n = own_name(nb).map(|n| n.text).unwrap_or_default();
-                self.note(
-                    Code::ImportDropped,
-                    &n,
-                    "a bus (netBundle): its member nets are read where they are drawn as nets",
-                    Some("bus"),
-                );
             }
         }
         // Nets: a page port joins the net of its name (an off-page
@@ -662,6 +692,34 @@ impl Cx<'_, '_> {
                     End::PagePort(_) => {}
                 }
             }
+        }
+        // Buses: each bundle over its members' nets (a member on a rail or
+        // a port is no net of the block's, and left out of it).
+        for (bname, names) in bundles {
+            let mut keys: Vec<Key> = Vec::new();
+            for n in &names {
+                let Some(g) = group.get(n) else { continue };
+                let k = Key::new("net", format!("{}:{g}", key.key));
+                if b.nets.contains_key(&k) && !keys.contains(&k) {
+                    keys.push(k);
+                }
+            }
+            if keys.is_empty() {
+                self.note(
+                    Code::ImportDropped,
+                    &bname,
+                    "a bus (netBundle) whose members are no nets of the page: left out",
+                    Some("bus"),
+                );
+                continue;
+            }
+            b.buses.insert(
+                Key::new("bus", format!("{}:{bname}", key.key)),
+                Bus {
+                    name: crate::kicad::names::sanitize(&bname),
+                    nets: keys,
+                },
+            );
         }
         // Components, their hidden power pins on their rails.
         for (ck, p) in parts {
@@ -949,13 +1007,101 @@ mod tests {
                 .join("tests/data/edif/capture-small.edf"),
         )
         .unwrap();
-        let at = text.find("(rename POSITIONINPACKAGE \"PositionInPackage\")").unwrap();
+        let at = text
+            .find("(rename POSITIONINPACKAGE \"PositionInPackage\")")
+            .unwrap();
         let open = at + text[at..].find("(string \"").unwrap() + "(string \"".len();
         let close = open + text[open..].find('"').unwrap();
         let text = format!("{}4294967295{}", &text[..open], &text[close..]);
         let e = parse_with(&text, Dialect::Edif).unwrap();
         let cells = super::super::symbol::cells(&e).unwrap();
         build(&e, &cells, "x.edf", &mut Vec::new()).unwrap();
+    }
+
+    #[test]
+    fn a_bus_member_reference_is_said_not_refused() {
+        // (portRef (member D 3) …): an array port's member, which the
+        // reader doesn't expand: the rest of the net and the design read.
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/edif/capture-small.edf"),
+        )
+        .unwrap()
+        .replacen(
+            "(net N25749\n              (joined\n",
+            "(net N25749\n              (joined\n                (portRef (member D 3) (instanceRef INS101))\n",
+            1,
+        );
+        assert!(text.contains("(member D 3)"));
+        let e = parse_with(&text, Dialect::Edif).unwrap();
+        let cells = super::super::symbol::cells(&e).unwrap();
+        let mut notes = Vec::new();
+        let d = build(&e, &cells, "x.edf", &mut notes)
+            .unwrap()
+            .design
+            .unwrap();
+        let c = by_refdes(&d);
+        assert_eq!(c["R1"].pins["2"], c["C1"].pins["1"]);
+        assert!(
+            notes.iter().any(|n| n.0.error.details["reason"] == "bus"),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn a_net_bundle_is_a_bus_over_its_member_nets() {
+        // N25749 drawn inside a netBundle DATA: its member net is read as
+        // any net is (R1.2 with C1.1), and DATA is a bus over it.
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/edif/capture-small.edf"),
+        )
+        .unwrap();
+        let at = text.find("(net N25749").unwrap();
+        let mut depth = 0;
+        let mut end = at;
+        for (i, ch) in text[at..].char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = at + i + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let text = format!(
+            "{}(netBundle DATA (listOfNets {})){}",
+            &text[..at],
+            &text[at..end],
+            &text[end..]
+        );
+        let e = parse_with(&text, Dialect::Edif).unwrap();
+        let cells = super::super::symbol::cells(&e).unwrap();
+        let mut notes = Vec::new();
+        let d = build(&e, &cells, "x.edf", &mut notes)
+            .unwrap()
+            .design
+            .unwrap();
+        let root = &d.blocks[&d.root];
+        let c = by_refdes(&d);
+        assert_eq!(c["R1"].pins["2"], c["C1"].pins["1"], "{notes:?}");
+        let To::Net(n) = &c["R1"].pins["2"] else {
+            panic!("{:?}", c["R1"].pins)
+        };
+        let bus = root
+            .buses
+            .values()
+            .find(|b| b.name == "DATA")
+            .expect("a bus");
+        assert_eq!(bus.nets, std::slice::from_ref(n));
+        assert!(
+            !notes.iter().any(|n| n.0.error.details["reason"] == "bus"),
+            "{notes:?}"
+        );
     }
 
     #[test]

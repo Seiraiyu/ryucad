@@ -10815,6 +10815,58 @@ fn an_edif_parts_footprint_is_found_by_name_in_the_projects_library() {
 }
 
 #[test]
+fn an_edif_net_bundle_imports_as_a_bus() {
+    let p = with_edif_fixture("capture-small.edf");
+    for top in [&p.direct, &p.daemon] {
+        let t = fs::read_to_string(top.join("src/capture-small.edf")).unwrap();
+        let at = t.find("(net N25749").unwrap();
+        let mut depth = 0;
+        let mut end = at;
+        for (i, ch) in t[at..].char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = at + i + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let t = format!(
+            "{}(netBundle DATA (listOfNets {})){}",
+            &t[..at],
+            &t[at..end],
+            &t[end..]
+        );
+        fs::write(top.join("src/capture-small.edf"), t).unwrap();
+    }
+    let a = p.ok(&["import", "design", "../src/capture-small.edf"]);
+    // The block holds the bus, over one net.
+    let block = a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .find(|w| w.ends_with("/block.json"))
+        .unwrap();
+    let b: Value =
+        serde_json::from_str(&fs::read_to_string(p.direct.join("board").join(block)).unwrap())
+            .unwrap();
+    let buses = b["buses"].as_object().unwrap_or_else(|| panic!("{b}"));
+    assert!(
+        buses
+            .values()
+            .any(|x| x["name"] == "DATA" && x["nets"].as_array().unwrap().len() == 1),
+        "{b}"
+    );
+    let c = p.ok(&["import", "check", a["name"].as_str().unwrap()]);
+    assert_eq!(c["ok"], true, "{c}");
+}
+
+#[test]
 fn a_board_net_joining_two_design_nets_is_said_and_checked() {
     // The board puts R1.2 on SIG as well as N25749: one board net with
     // pins of two of the design's nets.
