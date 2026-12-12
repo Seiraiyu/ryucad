@@ -11,6 +11,7 @@ pub mod complex;
 pub mod connect;
 pub mod elements;
 pub mod error;
+pub mod fft;
 pub mod matrix;
 pub mod mixed;
 pub mod network;
