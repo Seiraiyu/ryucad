@@ -325,8 +325,11 @@ pub(crate) fn places(
     id: &Id,
     x: &Form,
     before: &dyn Results,
-) -> Result<Vec<(Id, Frame)>> {
+) -> Result<Vec<(Id, Frame, Vec<ryukei::sweep::Segment>)>> {
     let solved = crate::rebuild::sketch_input(part, id, &x.sketch, before)?;
+    if !x.shape.at_points() {
+        return path_places(part, id, x, solved);
+    }
     let at = crate::hole::sketch_points("form", id, &x.sketch, &x.points, solved)?;
     let rot = x.rotation.as_ref().map_or(0.0, |r| r.radians());
     let (sn, cs) = ryukei::math::sin_cos(rot);
@@ -338,7 +341,81 @@ pub(crate) fn places(
             let frame = Frame::new(q, ez, ex).map_err(|e| {
                 Error::new(Code::InvalidParam, format!("form {id}: {e}")).with("feature", id)
             })?;
-            Ok((p, frame))
+            Ok((p, frame, Vec::new()))
+        })
+        .collect()
+}
+
+/// A path or region form's places (ryucad 42.D), each in the sketch's
+/// frame: a bead's one, keyed by its first entity, its chain the path's
+/// entities joined end to end; an offset's or cut-out's one per entry of
+/// `loops`, keyed by that entity, its chain the closed loop holding it.
+fn path_places(
+    part: &Part,
+    id: &Id,
+    x: &Form,
+    solved: &crate::sketch::Solved,
+) -> Result<Vec<(Id, Frame, Vec<ryukei::sweep::Segment>)>> {
+    use ryukei::sweep::SegmentKey;
+    let frame = Frame::from_rigid(&solved.frame).map_err(|e| {
+        Error::new(Code::Internal, "a sketch frame that isn't one").with("kernel", format!("{e:?}"))
+    })?;
+    if !x.path.is_empty() {
+        let key = |e: &Id| SegmentKey(crate::profile::entity_key(&part.id, &x.sketch, e));
+        let not_joined = |a: &Id, b: &Id| {
+            Error::new(
+                Code::InvalidParam,
+                format!("form {id}: {a} and {b} don't meet end to end"),
+            )
+            .with("pointer", "/path")
+            .with("entities", [a.clone(), b.clone()])
+        };
+        let ends = |s: &ryukei::sweep::Segment| (s.curve.point(s.t0), s.curve.point(s.t1));
+        let near = |p: ryukei::geom::Point2, q: ryukei::geom::Point2| p.distance(q) <= 1e-9;
+        let mut chain = Vec::with_capacity(x.path.len());
+        for (k, e) in x.path.iter().enumerate() {
+            let fwd = crate::profile::segment(solved, e, false, key(e))?;
+            let (a, b) = ends(&fwd);
+            let reversed = match chain.last() {
+                Some(prev) => {
+                    let end = ends(prev).1;
+                    if near(a, end) {
+                        false
+                    } else if near(b, end) {
+                        true
+                    } else {
+                        return Err(not_joined(&x.path[k - 1], e));
+                    }
+                }
+                None => match x.path.get(1) {
+                    Some(next) => {
+                        let n = crate::profile::segment(solved, next, false, key(next))?;
+                        let (c, d) = ends(&n);
+                        if near(b, c) || near(b, d) {
+                            false
+                        } else if near(a, c) || near(a, d) {
+                            true
+                        } else {
+                            return Err(not_joined(e, next));
+                        }
+                    }
+                    None => false,
+                },
+            };
+            chain.push(crate::profile::segment(solved, e, reversed, key(e))?);
+        }
+        return Ok(vec![(x.path[0].clone(), frame, chain)]);
+    }
+    x.loops
+        .iter()
+        .map(|e| {
+            let (valid, _) =
+                crate::profile::profile(&part.id, &x.sketch, solved, std::slice::from_ref(e))?;
+            let lump = valid.lumps().first().ok_or_else(|| {
+                Error::new(Code::ProfileInvalid, format!("{e} is on no closed loop"))
+                    .with("entities", [e.clone()])
+            })?;
+            Ok((e.clone(), frame, lump.outer.segments.clone()))
         })
         .collect()
 }
@@ -420,13 +497,13 @@ pub(crate) fn build(
     let at = places(part, id, x, before)?;
     let specs: Vec<FormSpec> = at
         .iter()
-        .map(|(p, frame)| FormSpec {
+        .map(|(p, frame, chain)| FormSpec {
             key: place_key(&part.id, id, p),
             frame: *frame,
             up: !x.down,
             shape,
             radius,
-            chain: Vec::new(),
+            chain: chain.clone(),
         })
         .collect();
     if let Some(first) = specs.first() {
@@ -445,7 +522,7 @@ pub(crate) fn build(
     run.job.check()?;
     let labels: BTreeMap<Name, Value> = at
         .iter()
-        .map(|(p, _)| {
+        .map(|(p, _, _)| {
             (
                 place_key(&part.id, id, p),
                 json!({"feature": id, "form_at": p}),
@@ -660,7 +737,7 @@ pub(crate) fn build_pattern(
             continue;
         };
         let (shape, radius) = (shape(x), radius(part, x, model.thickness));
-        for (pt, frame) in places(part, seed, x, before)? {
+        for (pt, frame, chain) in places(part, seed, x, before)? {
             for (instance, m) in &motions {
                 let Motion::Rigid(m) = m else {
                     continue;
@@ -683,7 +760,7 @@ pub(crate) fn build_pattern(
                         up: !x.down,
                         shape,
                         radius,
-                        chain: Vec::new(),
+                        chain: chain.clone(),
                     },
                     label,
                 ));

@@ -213,6 +213,20 @@ pub fn refusal(
     let x = match &e {
         ryukei::Error::InvalidSheetMetal(x) => x,
         ryukei::Error::InvalidBoolean(b) => return boolean(part, id, ty, solid, &entity, b, &e),
+        // A form's path or loop with a sharp corner (ryucad 42.D).
+        ryukei::Error::InvalidSweep(ryukei::SweepError::PathNotG1 { .. }) => {
+            return Error::new(
+                Code::SheetMetalFailed,
+                format!("{ty} {id}: its path turns a sharp corner ({e})"),
+            )
+            .with("feature", id)
+            .with("solid", solid)
+            .with("reason", "path_not_g1")
+            .with(
+                "hint",
+                "round the path's corners with arcs tangent to both sides",
+            );
+        }
         _ => {
             return Error::new(
                 Code::SheetMetalFailed,

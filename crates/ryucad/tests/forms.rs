@@ -599,3 +599,121 @@ fn louvres_bridges_and_collars_list_and_pattern() {
     let list = must(&mut s, "forms.list", json!({"part": "p"}));
     assert_eq!(list["forms"].as_array().unwrap().len(), 5, "{list}");
 }
+
+/// Sketch `t`'s chains (mm): a path `l1` (20, 15)-(50, 15), `a1` about
+/// (50, 35) to (70, 35), `l2` to (70, 50); and a loop `r1`…`r8`, a
+/// 26 × 16 rectangle about (25, 40) with 6 mm corners, counterclockwise.
+fn chains(s: &mut Session) {
+    let mut ops = Vec::new();
+    // An arc's end isn't fixed: the arc holds it on its circle already.
+    let mut pt = |ops: &mut Vec<Value>, id: &str, at: [f64; 2]| {
+        ops.push(json!({"op": "add", "id": id, "type": "point", "at": at}));
+        if !["e4", "k1", "k3", "k5", "k7"].contains(&id) {
+            ops.push(json!({"op": "add", "type": "fix", "a": id}));
+        }
+    };
+    for (id, at) in [
+        ("e1", [20.0, 15.0]),
+        ("e2", [50.0, 15.0]),
+        ("e3", [50.0, 35.0]),
+        ("e4", [70.0, 35.0]),
+        ("e5", [70.0, 50.0]),
+    ] {
+        pt(&mut ops, id, at);
+    }
+    ops.push(json!({"op": "add", "id": "l1", "type": "line", "start": "e1", "end": "e2"}));
+    ops.push(
+        json!({"op": "add", "id": "a1", "type": "arc", "center": "e3", "start": "e2", "end": "e4"}),
+    );
+    ops.push(json!({"op": "add", "id": "l2", "type": "line", "start": "e4", "end": "e5"}));
+    let (cx, cy, hw, hh, rc) = (25.0, 40.0, 13.0, 8.0, 6.0);
+    let (x0, x1, y0, y1) = (cx - hw, cx + hw, cy - hh, cy + hh);
+    let corners = [
+        ("k1", [x0 + rc, y0]),
+        ("k2", [x1 - rc, y0]),
+        ("k3", [x1, y0 + rc]),
+        ("k4", [x1, y1 - rc]),
+        ("k5", [x1 - rc, y1]),
+        ("k6", [x0 + rc, y1]),
+        ("k7", [x0, y1 - rc]),
+        ("k8", [x0, y0 + rc]),
+        ("m1", [x1 - rc, y0 + rc]),
+        ("m2", [x1 - rc, y1 - rc]),
+        ("m3", [x0 + rc, y1 - rc]),
+        ("m4", [x0 + rc, y0 + rc]),
+    ];
+    for (id, at) in corners {
+        pt(&mut ops, id, at);
+    }
+    for (id, a, b) in [
+        ("r1", "k1", "k2"),
+        ("r3", "k3", "k4"),
+        ("r5", "k5", "k6"),
+        ("r7", "k7", "k8"),
+    ] {
+        ops.push(json!({"op": "add", "id": id, "type": "line", "start": a, "end": b}));
+    }
+    for (id, c, a, b) in [
+        ("r2", "m1", "k2", "k3"),
+        ("r4", "m2", "k4", "k5"),
+        ("r6", "m3", "k6", "k7"),
+        ("r8", "m4", "k8", "k1"),
+    ] {
+        ops.push(json!({"op": "add", "id": id, "type": "arc", "center": c, "start": a, "end": b}));
+    }
+    must(
+        s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "t", "ops": ops}),
+    );
+}
+
+#[test]
+fn a_bead_an_offset_and_a_flanged_cutout_build_and_list() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    chains(&mut s);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "l1,a1,l2",
+               "shape": "bead", "width": "6 mm", "depth": "2 mm"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "o", "sketch": "t", "loops": ["r1"],
+               "shape": "offset", "height": "3 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap();
+    assert_eq!(r.failed(), 0, "{:?}", r.features);
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["forms"].as_array().unwrap().len(), 2, "{v}");
+}
+
+/// A bead whose path turns a sharp corner is refused with a hint to round
+/// it.
+#[test]
+fn a_bead_round_a_sharp_corner_is_refused_with_a_hint() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    chains(&mut s);
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "t", "ops": [
+            {"op": "add", "id": "e6", "type": "point", "at": [65.0, 5.0]},
+            {"op": "add", "type": "fix", "a": "e6"},
+            {"op": "add", "id": "l3", "type": "line", "start": "e2", "end": "e6"}]}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "l1,l3",
+               "shape": "bead", "width": "6 mm", "depth": "2 mm"}),
+    );
+    let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap();
+    let (_, out) = r.features.iter().find(|(i, _)| i.as_str() == "b").unwrap();
+    let e = out.as_ref().unwrap_err();
+    assert_eq!(e.details["reason"], "path_not_g1", "{e:?}");
+    assert!(e.details["hint"].as_str().unwrap().contains("arc"), "{e:?}");
+}
