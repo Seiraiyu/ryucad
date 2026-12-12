@@ -773,3 +773,21 @@ fn a_flanged_cutouts_piece_is_a_collar_round_its_loop() {
         assert!((rim - want).abs() < 1e-15, "{up}: {rim}");
     }
 }
+
+#[test]
+fn a_bead_and_a_dimple_meet_by_their_outlines() {
+    let mut b = bead_at(true, 0.005, super::super::BeadProfile::Round);
+    b.key = Name::from_u128(10);
+    // The bead's first leg runs along y = 20 mm from x = 30 mm; its
+    // footprint reaches about 5.3 mm either side.
+    let half = super::tools::tools(OpKey(3), OpKey(4), &b, T).unwrap().2;
+    let rim = super::tools::tools(OpKey(3), OpKey(4), &at(0.04, 0.0, true, DIMPLE), T)
+        .unwrap()
+        .2;
+    let gap = |y: f64| {
+        let d = at(0.04, y, true, DIMPLE);
+        super::meets(&[&b, &d], &[half, rim], T)
+    };
+    assert!(gap(0.02 - half - rim - 0.0005).is_ok());
+    assert!(gap(0.02 - half - rim + 0.0005).is_err());
+}
