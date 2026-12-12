@@ -3,3 +3,4 @@
 //! S-parameters, TDR and TDT, and the findings judged from them.
 
 pub mod binding;
+pub mod channel;
