@@ -698,6 +698,16 @@ pub fn check_with(session: &Session, name: &str, job: &Job, read: Reader) -> Res
         };
         differs = netlist_differs(&src, &here);
     }
+    // What the reader found its sources disagree on (an EDIF design and
+    // its board, ryueda 11.E): the same in the project as in the source,
+    // so said here again.
+    differs.extend(
+        model
+            .notes
+            .iter()
+            .filter(|n| n.0.error.code == Code::ImportNetlistDiffers)
+            .map(|n| n.0.clone()),
+    );
     let (mut opens, mut shorts) = (Vec::new(), Vec::new());
     for (n, k) in model.boards.keys().enumerate() {
         let bid = super::write::board_id(&id, k, n, &r.options)?;

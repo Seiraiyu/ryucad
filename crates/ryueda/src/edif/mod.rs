@@ -98,6 +98,55 @@ fn missing_footprints(
     }
 }
 
+/// Each occurrence's pins' nets in the design, by occurrence (instance
+/// keys from the root, then its component): a net as its block path and
+/// key, resolved up through instance ports to the net it is at its
+/// highest; a rail by its name; no-connects left out.
+fn pin_design_nets(
+    d: &crate::import::model::Design,
+) -> BTreeMap<Vec<Key>, BTreeMap<String, String>> {
+    use crate::import::model::To;
+    let mut out = BTreeMap::new();
+    // (block, its occurrence path, its ports' nets above).
+    type Frame = (Key, Vec<Key>, BTreeMap<Key, Option<String>>);
+    let mut stack: Vec<Frame> = vec![(d.root.clone(), Vec::new(), BTreeMap::new())];
+    while let Some((bk, path, ports)) = stack.pop() {
+        let Some(b) = d.blocks.get(&bk) else { continue };
+        if path.len() > 32 {
+            continue;
+        }
+        let node = |to: &To| -> Option<String> {
+            match to {
+                To::Net(n) => Some(format!("{path:?}/{n:?}")),
+                To::Rail(r) => Some(format!("rail {r}")),
+                To::Port(p) => ports.get(p).cloned().flatten(),
+                To::Nc => None,
+            }
+        };
+        for (ck, c) in &b.components {
+            let mut full = path.clone();
+            full.push(ck.clone());
+            let pins = c
+                .pins
+                .iter()
+                .filter_map(|(pin, to)| Some((pin.clone(), node(to)?)))
+                .collect();
+            out.insert(full, pins);
+        }
+        for (ik, i) in &b.instances {
+            let inner = i
+                .ports
+                .iter()
+                .map(|(p, to)| (p.clone(), node(to)))
+                .collect();
+            let mut full = path.clone();
+            full.push(ik.clone());
+            stack.push((i.of.clone(), full, inner));
+        }
+    }
+    out
+}
+
 /// Every component of the design with its occurrence (the instance keys
 /// from the root, then its own) and block, depth first.
 fn occurrences(d: &crate::import::model::Design) -> Vec<(String, Vec<Key>, Key, Key)> {
@@ -140,16 +189,23 @@ pub fn read_with_board(path: &Path, pcb: &Path, job: &Job) -> Result<(Import, Ve
     let placed = board::placements(&doc, &layers, &fps, &bsource, &mut notes);
     let fkey = |pkg: &str| format!("{bstem} {pkg}");
     let mut design = m.design.take().expect("a design");
-    let by_refdes: BTreeMap<String, (Vec<Key>, Key, Key)> = occurrences(&design)
-        .into_iter()
-        .map(|(r, p, b, c)| (r, (p, b, c)))
-        .collect();
+    // Every occurrence of a designator, in the design's order: two parts
+    // may share one (an unannotated R?, a block placed twice), and each
+    // board component of it joins the next.
+    let mut by_refdes: BTreeMap<String, Vec<(Vec<Key>, Key, Key)>> = BTreeMap::new();
+    for (r, p, b, c) in occurrences(&design) {
+        by_refdes.entry(r).or_default().push((p, b, c));
+    }
+    let mut taken: BTreeMap<String, usize> = BTreeMap::new();
     let mut occ: BTreeMap<String, Vec<Key>> = BTreeMap::new();
     let mut joined: BTreeSet<Key> = BTreeSet::new();
     let mut board_only = Vec::new();
     let pin_nets = copper::pin_nets(&doc);
     for (c, _) in &placed {
-        match by_refdes.get(&c.refdes) {
+        let next = taken.entry(c.refdes.clone()).or_default();
+        let found = by_refdes.get(&c.refdes).and_then(|v| v.get(*next));
+        *next += 1;
+        match found {
             Some((path, bk, ck)) => {
                 occ.insert(c.refdes.clone(), path.clone());
                 joined.insert(ck.clone());
@@ -204,16 +260,57 @@ pub fn read_with_board(path: &Path, pcb: &Path, job: &Job) -> Result<(Import, Ve
             }
         }
     }
-    for (r, (_, _, ck)) in &by_refdes {
-        if !joined.contains(ck) {
+    for (r, all) in &by_refdes {
+        for (_, _, ck) in all {
+            if !joined.contains(ck) {
+                let what = if all.len() > 1 {
+                    format!(
+                        "a part of the design the board doesn't place ({} parts share this designator)",
+                        all.len()
+                    )
+                } else {
+                    "a part of the design the board doesn't place".to_owned()
+                };
+                notes.push(
+                    Note::warning(Code::ImportJoinMissing, &source, r, &what).with("side", "board"),
+                );
+            }
+        }
+    }
+    // The board's nets against the design's: a board net whose pins are on
+    // two of the design's nets is said (Task 28), and import check says it
+    // again.
+    let design_nets = pin_design_nets(&design);
+    for (net, pins) in &pin_nets {
+        let mut on: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (r, pin) in pins {
+            let Some(path) = occ.get(r) else { continue };
+            if let Some(n) = design_nets.get(path).and_then(|m| m.get(pin)) {
+                on.entry(n.clone())
+                    .or_default()
+                    .insert(format!("{r}.{pin}"));
+            }
+        }
+        if on.len() > 1 {
+            let count = on.len();
+            let all: BTreeSet<String> = on.values().flatten().cloned().collect();
+            let mut groups = on.into_values();
+            let first = groups.next().unwrap_or_default();
+            let moved: Vec<String> = groups.flatten().collect();
             notes.push(
                 Note::warning(
-                    Code::ImportJoinMissing,
-                    &source,
-                    r,
-                    "a part of the design the board doesn't place",
+                    Code::ImportNetlistDiffers,
+                    &bsource,
+                    net,
+                    &format!(
+                        "the board's net joins pins the design keeps on {} nets: {}",
+                        count,
+                        moved.join(", ")
+                    ),
                 )
-                .with("side", "board"),
+                .with("pins", &moved)
+                .with("source", &all)
+                .with("now", &first),
             );
         }
     }

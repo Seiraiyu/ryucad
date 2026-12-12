@@ -10815,6 +10815,85 @@ fn an_edif_parts_footprint_is_found_by_name_in_the_projects_library() {
 }
 
 #[test]
+fn a_board_net_joining_two_design_nets_is_said_and_checked() {
+    // The board puts R1.2 on SIG as well as N25749: one board net with
+    // pins of two of the design's nets.
+    let p = with_edif_fixture("capture-small.edf");
+    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/capture-small.xml");
+    let text = fs::read_to_string(&board).unwrap().replace(
+        r#"<LogicalNet name="SIG"><PinRef pin="1" componentRef="R1"/>"#,
+        r#"<LogicalNet name="SIG"><PinRef pin="1" componentRef="R1"/><PinRef pin="2" componentRef="R1"/>"#,
+    );
+    for top in [&p.direct, &p.daemon] {
+        fs::write(top.join("src/capture-small.xml"), &text).unwrap();
+    }
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-small.edf",
+        "--pcb",
+        "../src/capture-small.xml",
+    ]);
+    let n = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["code"] == "import_netlist_differs")
+        .unwrap_or_else(|| panic!("{a}"));
+    assert!(
+        n["details"]["source"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == "R1.2"),
+        "{n}"
+    );
+    let c = p.fails(
+        &["import", "check", a["name"].as_str().unwrap()],
+        "check_failed",
+        1,
+    );
+    assert!(c.to_string().contains("import_netlist_differs"), "{c}");
+}
+
+#[test]
+fn a_designator_two_parts_share_joins_one_and_says_the_other() {
+    // R2 renamed R1 in the design: two parts of one designator, one
+    // board component R1. One joins; the other is a join missing.
+    let p = with_edif_fixture("capture-small.edf");
+    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/capture-small.xml");
+    let text = fs::read_to_string(&board).unwrap();
+    for top in [&p.direct, &p.daemon] {
+        fs::write(top.join("src/capture-small.xml"), &text).unwrap();
+        let e = fs::read_to_string(top.join("src/capture-small.edf"))
+            .unwrap()
+            .replace(r#"(stringDisplay "R2""#, r#"(stringDisplay "R1""#);
+        fs::write(top.join("src/capture-small.edf"), e).unwrap();
+    }
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-small.edf",
+        "--pcb",
+        "../src/capture-small.xml",
+    ]);
+    let joins: Vec<(String, String)> = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["code"] == "import_join_missing")
+        .map(|n| {
+            (
+                n["details"]["side"].as_str().unwrap().to_owned(),
+                n["details"]["item"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert!(joins.contains(&("board".into(), "R1".into())), "{joins:?}");
+    assert!(joins.contains(&("design".into(), "R2".into())), "{joins:?}");
+}
+
+#[test]
 fn an_edif_design_with_its_board() {
     let p = with_edif_fixture("capture-small.edf");
     let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/capture-small.xml");
