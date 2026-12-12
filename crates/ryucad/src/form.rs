@@ -377,6 +377,7 @@ pub(crate) fn build(
             up: !x.down,
             shape,
             radius,
+            chain: Vec::new(),
         })
         .collect();
     if let Some(first) = specs.first() {
@@ -633,6 +634,7 @@ pub(crate) fn build_pattern(
                         up: !x.down,
                         shape,
                         radius,
+                        chain: Vec::new(),
                     },
                     label,
                 ));
@@ -650,7 +652,7 @@ pub(crate) fn build_pattern(
             .with("feature", id));
         }
         run.job.check()?;
-        let kernel: Vec<FormSpec> = specs.iter().map(|(s, _)| *s).collect();
+        let kernel: Vec<FormSpec> = specs.iter().map(|(s, _)| s.clone()).collect();
         match ryukei::sheet_metal::form(
             key,
             &target.body,
@@ -921,6 +923,9 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
                         cuts: hole.map(|h| vec![circle(0.5 * h)]).unwrap_or_default(),
                     },
                 )
+            }
+            FormShape::Bead { .. } | FormShape::Offset { .. } | FormShape::FlangedCutout { .. } => {
+                continue;
             }
             FormShape::Louvre {
                 length,
@@ -1264,6 +1269,7 @@ mod tests {
             up,
             shape,
             radius: 0.0005,
+            chain: Vec::new(),
         };
         let (body, j) =
             ryukei::sheet_metal::form(OpKey(2), &plate, &[spec], &SheetOptions::default(), &[])

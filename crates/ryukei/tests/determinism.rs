@@ -4655,6 +4655,7 @@ fn forms_section(golden: &mut Golden) {
         up,
         shape,
         radius: 0.0005,
+        chain: Vec::new(),
     };
     let specs = [
         at(
@@ -4740,6 +4741,7 @@ fn louvres_and_collars_section(golden: &mut Golden) {
         up,
         shape,
         radius: 0.0005,
+        chain: Vec::new(),
     };
     let specs = [
         at(

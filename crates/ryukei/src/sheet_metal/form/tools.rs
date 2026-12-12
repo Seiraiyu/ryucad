@@ -159,6 +159,14 @@ pub(crate) fn tools(
         }
         FormShape::LancedBridge { .. } => bridge(piece, cut, s, t, (o, x, y, z), sign),
         FormShape::Louvre { .. } => louvre(piece, cut, s, t, (o, x, y, z), sign),
+        FormShape::Bead { .. } | FormShape::Offset { .. } | FormShape::FlangedCutout { .. }
+            if s.chain.is_empty() =>
+        {
+            Err(bad(FormSize::Length, s))
+        }
+        FormShape::Bead { .. } | FormShape::Offset { .. } | FormShape::FlangedCutout { .. } => {
+            Err(bad(FormSize::Width, s))
+        }
         FormShape::ExtrudedHole { diameter, height } => {
             if !(diameter.is_finite() && diameter > 0.0) {
                 return Err(bad(FormSize::Diameter, s));

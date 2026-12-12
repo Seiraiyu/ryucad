@@ -900,6 +900,7 @@ fn form_at(key: u128, x: f64, y: f64, up: bool, shape: FormShape) -> FormSpec {
         up,
         shape,
         radius: 0.0005,
+        chain: Vec::new(),
     }
 }
 
@@ -1050,7 +1051,7 @@ fn a_forms_volume_is_the_plate_less_its_footprint_plus_its_piece_and_sizes_renam
     ];
     for (shape, deeper) in shapes {
         let s = form_at(1, 0.02, 0.015, true, shape);
-        let (out, _) = form(K, &b, &[s], &SheetOptions::default(), &[]).unwrap();
+        let (out, _) = form(K, &b, &[s.clone()], &SheetOptions::default(), &[]).unwrap();
         let (piece, cut, _) = ryukei::sheet_metal::form_tools(&s, T).unwrap();
         // The cut is 3 t high: its footprint times t is a third of it.
         let footprint = vol(&cut) / 3.0;
@@ -1077,7 +1078,7 @@ fn a_forms_volume_is_the_plate_less_its_footprint_plus_its_piece_and_sizes_renam
 fn a_flange_beside_a_form_keeps_it() {
     let b = plate();
     let s = form_at(1, 0.012, 0.015, false, DIMPLE);
-    let (formed, j) = form(K, &b, &[s], &SheetOptions::default(), &[]).unwrap();
+    let (formed, j) = form(K, &b, &[s.clone()], &SheetOptions::default(), &[]).unwrap();
     let forms = forms_of(&j, &[s]);
     let e = top_edges(&formed)[0];
     let (out, j2) = ryukei::sheet_metal::flange_with(

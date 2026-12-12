@@ -173,6 +173,9 @@ fn footprint(s: &FormSpec, reach: f64, t: f64) -> Vec<Point3> {
                 })
                 .collect()
         }
+        FormShape::Bead { .. } | FormShape::Offset { .. } | FormShape::FlangedCutout { .. } => {
+            Vec::new()
+        }
         FormShape::LancedBridge {
             width, kerf, open, ..
         } => {

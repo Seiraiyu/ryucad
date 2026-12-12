@@ -405,7 +405,7 @@ pub struct Form {
 /// names the form; `frame`'s origin lies on a flange's side, its `z` that
 /// side's outward normal and its `x` the form's length; the form stands
 /// out along `z` (`up`) or `-z`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FormSpec {
     pub key: Name,
     pub frame: Frame,
@@ -413,6 +413,9 @@ pub struct FormSpec {
     pub shape: FormShape,
     /// The inner radius of its bends.
     pub radius: f64,
+    /// A path or region form's path or loop, as plane segments in
+    /// `frame`'s xy plane (lines and arcs, G1); empty for point forms.
+    pub chain: Vec<crate::sweep::Segment>,
 }
 
 /// Which long side of a one-sided form is lanced open, seen from its
@@ -422,6 +425,15 @@ pub struct FormSpec {
 pub enum OpenSide {
     Left,
     Right,
+}
+
+/// A bead's cross-section (ryucad 42.D).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BeadProfile {
+    /// A crown arc between root fillets.
+    Round,
+    /// A floor between 45 deg walls.
+    Flat,
 }
 
 /// A form's shape and sizes, in metres and radians.
@@ -467,6 +479,24 @@ pub enum FormShape {
     /// collar's inside), `height` from the sketched side to the collar's
     /// end, through one 90 deg bend of the form's radius.
     ExtrudedHole { diameter: f64, height: f64 },
+    /// A bead along the spec's `chain` (an open G1 chain): `width` and
+    /// `depth` its drawn line's (the sketched side's mould line), round
+    /// or flat, each end closed by its half-section turned half a turn
+    /// (ryucad 42.D).
+    Bead {
+        width: f64,
+        depth: f64,
+        profile: BeadProfile,
+    },
+    /// The region the spec's `chain` (a closed G1 loop, the raised
+    /// plate's outline at its upper root) bounds, raised `height` (the
+    /// drawn line's), its ramp running `run` out from the loop (ryucad
+    /// 42.D).
+    Offset { height: f64, run: f64 },
+    /// A collar round the spec's `chain` (a closed G1 loop, the hole's
+    /// edge), `height` from the sketched side: the extruded hole's
+    /// section swept round the loop (ryucad 42.D).
+    FlangedCutout { height: f64 },
 }
 
 /// A form as recognized: its name, its faces, and the flange it moves

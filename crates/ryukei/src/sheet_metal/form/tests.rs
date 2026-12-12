@@ -178,6 +178,7 @@ fn at(x: f64, y: f64, up: bool, shape: FormShape) -> FormSpec {
         up,
         shape,
         radius: 0.0005,
+        chain: Vec::new(),
     }
 }
 
@@ -500,7 +501,7 @@ fn louvres_whose_cheeks_meet_are_refused_and_apart_they_are_not() {
     };
     // Each reaches 6 mm along: its length's half and a cheek.
     let reach = [0.006, 0.006];
-    let refs = |s: &[FormSpec; 2]| [s[0], s[1]];
+    let refs = |s: &[FormSpec; 2]| [s[0].clone(), s[1].clone()];
     let meets = |s: [FormSpec; 2], r: &[f64]| super::meets(&[&s[0], &s[1]], r, T);
     assert!(matches!(
         meets(refs(&two(0.0115)), &reach),
@@ -641,4 +642,27 @@ fn a_loop_offset_in_and_out_keeps_its_corners_concentric() {
         let outer = offset(&lp, -0.002, 30).unwrap();
         closes(&outer);
     }
+}
+
+#[test]
+fn a_path_form_without_its_path_is_refused_as_its_length() {
+    let s = at(
+        0.04,
+        0.02,
+        true,
+        FormShape::Bead {
+            width: 0.006,
+            depth: 0.0015,
+            profile: super::super::BeadProfile::Round,
+        },
+    );
+    assert!(matches!(
+        super::tools::tools(OpKey(3), OpKey(4), &s, T),
+        Err(crate::Error::InvalidSheetMetal(
+            SheetMetalError::BadFormSize {
+                what: crate::FormSize::Length,
+                ..
+            }
+        ))
+    ));
 }
