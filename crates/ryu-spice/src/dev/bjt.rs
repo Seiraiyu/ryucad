@@ -115,6 +115,7 @@ impl BjtModel {
             return Err(Error::Unsupported {
                 line: model.line,
                 what: format!("model {}'s excess phase ptf = {ptf}", model.name),
+                file: None,
             });
         }
         let rb = p(&["rb"], 0.0, non_negative, "not negative")?;
@@ -728,7 +729,8 @@ mod tests {
             e,
             Error::Unsupported {
                 line: 4,
-                what: "model qm's excess phase ptf = 30".into()
+                what: "model qm's excess phase ptf = 30".into(),
+                file: None,
             }
         );
         assert!(matches!(

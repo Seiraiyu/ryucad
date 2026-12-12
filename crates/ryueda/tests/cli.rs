@@ -12,6 +12,8 @@ mod altium_project;
 mod breakout;
 #[path = "support/breakout_board.rs"]
 mod breakout_board;
+#[path = "support/breakout_sim.rs"]
+mod breakout_sim;
 #[path = "support/buck.rs"]
 mod buck;
 #[path = "support/buck_board.rs"]
@@ -32,6 +34,8 @@ mod rp2040;
 mod rp2040_board;
 #[path = "support/rp2040_parts.rs"]
 mod rp2040_parts;
+#[path = "support/sallen_key.rs"]
+mod sallen_key;
 
 use assert_cmd::Command;
 use serde_json::{Value, json};
@@ -889,6 +893,13 @@ fn every_protocol_method_has_a_command() {
         ("libcomp.sim.clear", &["libcomp", "sim", "clear"]),
         ("libcomp.sim.show", &["libcomp", "sim", "show"]),
         ("sim.model.check", &["sim", "model", "check"]),
+        ("sim.list", &["sim", "list"]),
+        ("sim.show", &["sim", "show"]),
+        ("sim.create", &["sim", "create"]),
+        ("sim.edit", &["sim", "edit"]),
+        ("sim.delete", &["sim", "delete"]),
+        ("sim.run", &["sim", "run"]),
+        ("sim.netlist", &["sim", "netlist"]),
         ("parts.search", &["parts", "search"]),
         ("parts.sync", &["parts", "sync"]),
         ("parts.refresh", &["parts", "refresh"]),
@@ -1288,6 +1299,1205 @@ fn r0402(step: &str) -> String {
         "models": [{"model": {"step": {"path": "library/models/r_0402.step", "blake3": blake3::hash(step.as_bytes()).to_hex().to_string()}}}]
     });
     ryueda::canonical::to_string(&v)
+}
+
+/// Testbenches from the CLI, both ways (ryueda 12.C): made by ops, net
+/// references written without the design's prefix, shown by ID or name
+/// and listed, edited, refused with their faults' codes and pointers,
+/// deleted, and the delete undone through the daemon's log.
+#[test]
+fn testbenches_from_the_cli() {
+    let p = Pair::breakout();
+    let ops = json!([
+        {"op": "add", "source": "vdd", "kind": "v", "at": ["rail:v3v3", "rail:gnd"], "dc": "3.3 V"},
+        {"op": "add", "load": "cbus", "kind": "c", "at": ["board:sda", "rail:gnd"], "value": "50 pF"},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "20 us"},
+        {"op": "add", "probe": "sda", "net": "sda"},
+        {"op": "add", "measure": "rise", "of": "sda", "what": "rise_time", "analysis": "tran",
+         "unit": "ns", "low": 0.3, "high": 0.7, "limits": {"max": 1000}}
+    ])
+    .to_string();
+    let made = p.ok(&[
+        "sim", "create", "I2C rise", "--design", "board", "--ground", "rail:gnd", "--id", "i2c",
+        "--ops", &ops,
+    ]);
+    assert_eq!(made["path"], "sims/i2c.json");
+    assert_eq!(made["bench"]["loads"][0]["at"], json!(["sda", "rail:gnd"]));
+    let shown = p.ok(&["sim", "show", "I2C rise"]);
+    assert_eq!(
+        (&shown["sim"], &shown["faults"]),
+        (&json!("i2c"), &json!([]))
+    );
+    assert_eq!(shown["bench"], made["bench"]);
+    let list = p.ok(&["sim", "list"]);
+    assert_eq!(
+        list["sims"],
+        json!([{"id": "i2c", "path": "sims/i2c.json", "name": "I2C rise", "design": "board",
+                "analyses": ["tran"], "measures": 1, "faults": []}])
+    );
+    let edited = p.ok(&[
+        "sim",
+        "edit",
+        "i2c",
+        "--name",
+        "I2C bus",
+        "--ops",
+        r#"[{"op": "set", "measure": "rise", "limits": {"max": 300}}]"#,
+    ]);
+    assert_eq!(edited["name"], "I2C bus");
+    assert_eq!(
+        edited["bench"]["measures"][0]["limits"]["max"].as_f64(),
+        Some(300.0)
+    );
+    // Refusals name the file's place, or the op's.
+    let e = p.fails(
+        &[
+            "sim",
+            "edit",
+            "i2c",
+            "--ops",
+            r#"[{"op": "add", "probe": "x", "net": "nope"}]"#,
+        ],
+        "sim_net_not_found",
+        1,
+    );
+    assert_eq!(
+        (
+            &e["details"]["net"],
+            &e["details"]["pointer"],
+            &e["details"]["path"]
+        ),
+        (
+            &json!("nope"),
+            &json!("/probes/1/net"),
+            &json!("sims/i2c.json")
+        )
+    );
+    let e = p.fails(
+        &[
+            "sim",
+            "edit",
+            "i2c",
+            "--ops",
+            r#"[{"op": "set", "measure": "rise", "analysis": "ac"}]"#,
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(e["details"]["reason"], "unknown_analysis");
+    let e = p.fails(
+        &[
+            "sim",
+            "edit",
+            "i2c",
+            "--ops",
+            r#"[{"op": "remove", "probe": "nope"}]"#,
+        ],
+        "not_found",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/0/probe");
+    p.fails(
+        &["sim", "create", "X", "--ground", "nope"],
+        "sim_net_not_found",
+        1,
+    );
+    p.fails(
+        &["sim", "create", "X", "--ground", "rail:gnd", "--id", "i2c"],
+        "duplicate_id",
+        1,
+    );
+    p.fails(&["sim", "show", "nope"], "not_found", 1);
+    p.fails(&["sim", "edit", "i2c"], "invalid_param", 1);
+    // Nothing refused was written.
+    assert_eq!(p.ok(&["sim", "show", "i2c"])["bench"], edited["bench"]);
+    let gone = p.ok(&["sim", "delete", "I2C bus"]);
+    assert_eq!(gone["deleted"], true);
+    assert_eq!(p.ok(&["sim", "list"])["sims"], json!([]));
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (code, back) = p.run_in(&p.daemon, "board", &["sim", "show", "i2c"]);
+    assert_eq!(code, 0, "{back}");
+    assert_eq!(back["result"]["bench"], edited["bench"]);
+}
+
+impl Pair {
+    /// [`Pair::projects`] with a design `d` (root block `top`) for
+    /// testbenches: rails `vin` and `gnd`; `l1` (1 uH, inferred) from vin
+    /// to `a`, `r1` (10k, inferred) from `a` to `out`; `r2`, a built-in R
+    /// whose library value is KiCad's placeholder `R`, placed as 10k from
+    /// `out` to gnd; `c1` (1 nF, inferred) across it; `u1` with no
+    /// binding; `r3` excluded by its own `sim` parameter; `h1` excluded
+    /// by its binding.
+    fn with_testbench_design() -> Pair {
+        let p = Pair::projects();
+        p.ok(&["symbol", "create", "R", "--ops", RESISTOR]);
+        for (name, prefix, value) in [
+            ("R 10k", "R", "10k"),
+            ("C 1n", "C", "1nF"),
+            ("L 1u", "L", "1uH"),
+            ("R", "R", "R"),
+        ] {
+            p.ok(&[
+                "libcomp", "create", name, "--symbol", "r", "--prefix", prefix, "--value", value,
+            ]);
+        }
+        for (name, prefix) in [("U", "U"), ("MH", "H")] {
+            p.ok(&[
+                "libcomp", "create", name, "--symbol", "r", "--prefix", prefix,
+            ]);
+        }
+        p.ok(&["libcomp", "sim", "set", "r", "--builtin", "r"]);
+        p.ok(&["libcomp", "sim", "set", "mh", "--exclude"]);
+        p.ok(&["rail", "add", "VIN", "--id", "vin", "--voltage", "10 V"]);
+        p.ok(&["rail", "add", "GND", "--id", "gnd"]);
+        p.ok(&["block", "create", "Top", "--id", "top"]);
+        p.ok(&["net", "add", "top", "A", "--id", "a"]);
+        p.ok(&["net", "add", "top", "OUT", "--id", "out"]);
+        let parts: [(&str, &str, &[&str], [&str; 2]); 7] = [
+            ("l1", "l_1u", &[], ["rail:vin", "A"]),
+            ("r1", "r_10k", &[], ["A", "OUT"]),
+            ("r2", "r", &["--value", "10k"], ["OUT", "rail:gnd"]),
+            ("c1", "c_1n", &[], ["OUT", "rail:gnd"]),
+            ("u1", "u", &[], ["OUT", "rail:gnd"]),
+            (
+                "r3",
+                "r_10k",
+                &["--param", "sim=exclude"],
+                ["rail:vin", "rail:gnd"],
+            ),
+            ("h1", "mh", &[], ["rail:vin", "rail:gnd"]),
+        ];
+        for (id, of, extra, [one, two]) in parts {
+            let mut args = vec!["component", "add", "top", "--of", of, "--id", id];
+            args.extend(extra);
+            p.ok(&args);
+            p.ok(&["connect", &format!("top/{id}/1"), one]);
+            p.ok(&["connect", &format!("top/{id}/2"), two]);
+        }
+        p.ok(&["design", "create", "Divider", "--root", "top", "--id", "d"]);
+        p
+    }
+}
+
+/// Testbenches run (ryueda 12.C), in process and through the daemon: a
+/// divider's operating point with a pin's and a source's current, the
+/// parts inferred, excluded and left out, a placed value over a
+/// library's, an RC's step against its closed form, a model file that
+/// includes another, refusals naming the part or the net, and `sim
+/// netlist`'s text the same bytes every time.
+#[test]
+fn testbenches_run_from_the_cli() {
+    let p = Pair::with_testbench_design();
+    let div = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"], "dc": "10 V"},
+        {"op": "add", "analysis": "op", "kind": "op"},
+        {"op": "add", "probe": "out", "net": "out"},
+        {"op": "add", "probe": "ir2", "pin": "r2/1"},
+        {"op": "add", "probe": "iv", "source": "vin"}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim", "create", "Divider", "--ground", "rail:gnd", "--id", "div", "--ops", &div,
+    ]);
+    let ran = p.ok(&["sim", "run", "div"]);
+    let op = &ran["analyses"][0];
+    assert_eq!(
+        (&op["id"], &op["kind"], &op["points"]),
+        (&json!("op"), &json!("op"), &json!(1))
+    );
+    let at = |probe: &str| op["probes"][probe][0].as_f64().unwrap();
+    assert!((at("out") - 5.0).abs() < 1e-9, "{op}");
+    // 0.5 mA into r2 at pin 1, and out of the source's plus side.
+    assert!((at("ir2") - 5e-4).abs() < 1e-12, "{op}");
+    assert!((at("iv") + 5e-4).abs() < 1e-12, "{op}");
+    let refs = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["component"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(refs(&ran["inferred"]), ["d:c1", "d:l1", "d:r1"]);
+    assert_eq!(
+        ran["inferred"][0],
+        json!({"component": "d:c1", "refdes": "C1", "libcomp": "lib/self/libcomp/c_1n",
+               "builtin": "c", "value": "1nF"})
+    );
+    assert_eq!(refs(&ran["excluded"]), ["d:h1", "d:r3"]);
+    assert_eq!(
+        (&ran["excluded"][0]["by"], &ran["excluded"][1]["by"]),
+        (&json!("binding"), &json!("parameter"))
+    );
+    assert_eq!(refs(&ran["missing"]), ["d:u1"]);
+    // A part left out is a finding (12.C part 4), not a warning beside it.
+    assert_eq!(ran["warnings"], json!([]));
+    let found: Vec<(&Value, &Value, &Value)> = ran["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| (&w["code"], &w["severity"], &w["details"]["component"]))
+        .collect();
+    assert_eq!(
+        found,
+        [(
+            &json!("sim_model_missing"),
+            &json!("warning"),
+            &json!("d:u1")
+        )]
+    );
+    assert_eq!(ran["passed"], true);
+
+    // The RC: 10 V through 5 kΩ (r1 beside r2) into 1 nF, a 5 µs step.
+    let rc = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"],
+         "wave": {"pulse": ["0", "10 V", "0", "1 ns", "1 ns", "1 s", "2 s"]}},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "25 us", "max_step": "50 ns"},
+        {"op": "add", "probe": "out", "net": "out"}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim", "create", "RC", "--ground", "rail:gnd", "--id", "rc", "--ops", &rc,
+    ]);
+    let ran = p.ok(&["sim", "run", "RC"]);
+    let tran = &ran["analyses"][0];
+    assert_eq!(tran["scale"], "time");
+    let (x, out) = (
+        tran["x"].as_array().unwrap(),
+        tran["probes"]["out"].as_array().unwrap(),
+    );
+    assert!(x.len() > 100 && x.len() == out.len(), "{}", x.len());
+    for (t, v) in x.iter().zip(out) {
+        let (t, v) = (t.as_f64().unwrap(), v.as_f64().unwrap());
+        let want = 5.0 * (1.0 - ryu_math::exp(-t / 5e-6));
+        assert!((v - want).abs() < 0.02, "t {t}: {v} against {want}");
+    }
+    assert!(tran["log"]["accepted"].as_u64().unwrap() > 0);
+
+    // A placement without its own value reads the library's placeholder.
+    p.ok(&["component", "add", "top", "--of", "r", "--id", "r5"]);
+    p.ok(&["connect", "top/r5/1", "OUT"]);
+    p.ok(&["connect", "top/r5/2", "rail:gnd"]);
+    let e = p.fails(&["sim", "run", "div"], "sim_value_invalid", 1);
+    assert_eq!(
+        (
+            &e["details"]["component"],
+            &e["details"]["value"],
+            &e["details"]["sim"]
+        ),
+        (&json!("d:r5"), &json!("R"), &json!("div"))
+    );
+    p.ok(&["component", "delete", "top/r5"]);
+
+    // A subcircuit in a file another includes: a buffer of gain 2.
+    p.write(
+        "board/library/spice/amp.lib",
+        "* buffers\n.include amp_parts.lib\n",
+    );
+    p.write(
+        "board/library/spice/amp_parts.lib",
+        ".subckt BUF in out\ne1 out 0 in 0 2\nrl out 0 1k\n.ends\n",
+    );
+    p.ok(&["libcomp", "create", "Buf", "--symbol", "r", "--prefix", "U"]);
+    p.ok(&[
+        "libcomp",
+        "sim",
+        "set",
+        "buf",
+        "--model",
+        "amp.lib:BUF",
+        "--pins",
+        "1,2",
+    ]);
+    p.ok(&["component", "add", "top", "--of", "buf", "--id", "a1"]);
+    p.ok(&["net", "add", "top", "AMP", "--id", "amp"]);
+    p.ok(&["connect", "top/a1/1", "OUT"]);
+    p.ok(&["connect", "top/a1/2", "AMP"]);
+    p.ok(&[
+        "sim",
+        "edit",
+        "div",
+        "--ops",
+        r#"[{"op": "add", "probe": "amp", "net": "amp"}]"#,
+    ]);
+    let ran = p.ok(&["sim", "run", "div"]);
+    let amp = ran["analyses"][0]["probes"]["amp"][0].as_f64().unwrap();
+    assert!((amp - 10.0).abs() < 1e-9, "{ran}");
+
+    // The text a run runs, its includes absolute: the same bytes again,
+    // and in a file with --out.
+    let net = p.ok(&["sim", "netlist", "div"]);
+    assert_eq!(p.ok(&["sim", "netlist", "div"]), net);
+    let abs = |file: &str| {
+        let sep = std::path::MAIN_SEPARATOR;
+        format!("<root>{sep}board{sep}library{sep}spice{sep}{file}")
+    };
+    assert_eq!(
+        net["text"],
+        format!(
+            "* ryueda testbench div (Divider), design d\n\
+         * node 0 = d:rail:gnd\n\
+         * node a = d:a\n\
+         * node amp = d:amp\n\
+         * node out = d:out\n\
+         * node out_ir2 = d:out\n\
+         * node rail_vin = d:rail:vin\n\
+         .include \"{}\"\n\
+         x_a1 out amp buf\n\
+         c_c1 out 0 1e-9\n\
+         l_l1 rail_vin a 0.000001\n\
+         r_r1 a out 10000\n\
+         v_probe_ir2 out out_ir2 0\n\
+         r_r2 out_ir2 0 10000\n\
+         v_vin rail_vin 0 dc 10\n\
+         .op\n\
+         .end\n",
+            abs("amp.lib")
+        )
+    );
+    assert_eq!(
+        net["includes"],
+        json!([
+            {"name": "amp.lib", "path": "library/spice/amp.lib",
+             "file": abs("amp.lib"),
+             "blake3": blake3::hash(b"* buffers\n.include amp_parts.lib\n").to_hex().to_string()},
+            {"name": "amp_parts.lib", "path": "library/spice/amp_parts.lib",
+             "file": abs("amp_parts.lib"),
+             "blake3": blake3::hash(b".subckt BUF in out\ne1 out 0 in 0 2\nrl out 0 1k\n.ends\n").to_hex().to_string()},
+            {"name": "library/spice/amp.lib", "path": "library/spice/amp.lib",
+             "file": abs("amp.lib"),
+             "blake3": blake3::hash(b"* buffers\n.include amp_parts.lib\n").to_hex().to_string()},
+        ])
+    );
+    let written = p.ok(&["sim", "netlist", "div", "--out", "div.cir"]);
+    assert_eq!(
+        (&written["out"], written.get("text")),
+        (&json!("div.cir"), None)
+    );
+    let file = fs::read_to_string(p.direct.join("board/div.cir")).unwrap();
+    assert_eq!(
+        file.replace(p.direct.to_str().unwrap(), "<root>"),
+        net["text"].as_str().unwrap()
+    );
+
+    // A model file that no longer defines the binding's subcircuit: the
+    // refusal names the part's library component.
+    p.write("board/library/spice/amp_parts.lib", "* nothing\n");
+    let e = p.fails(&["sim", "run", "div"], "sim_model_not_found", 1);
+    assert_eq!(e["details"]["path"], "library/components/buf.json");
+    p.write(
+        "board/library/spice/amp_parts.lib",
+        ".subckt BUF in out\ne1 out 0 in 0 2\nrl out 0 1k\n.ends\n",
+    );
+    // A net the testbench names that the design no longer has.
+    p.write(
+        "board/sims/bad.json",
+        "{\n  \"design\": \"d\",\n  \"format\": 1,\n  \"ground\": \"nope\",\n  \"kind\": \"ryueda.sim\",\n  \"name\": \"Bad\"\n}\n",
+    );
+    let e = p.fails(&["sim", "run", "bad"], "sim_net_not_found", 1);
+    assert_eq!(
+        (&e["details"]["net"], &e["details"]["path"]),
+        (&json!("nope"), &json!("sims/bad.json"))
+    );
+    p.fails(&["sim", "netlist", "bad"], "sim_net_not_found", 1);
+    p.fails(&["sim", "run", "nope"], "not_found", 1);
+}
+
+/// A measure's value in a run's answer, and its verdict.
+fn measured(ran: &Value, id: &str) -> (f64, String) {
+    let m = ran["measures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == id)
+        .unwrap_or_else(|| panic!("no measure {id}: {ran}"));
+    (
+        m["value"].as_f64().unwrap(),
+        m["verdict"].as_str().unwrap().to_owned(),
+    )
+}
+
+/// Round sim-1's finding: an open-drain driver letting go, written as
+/// an agent would, with a switch load (12.C Task 55). SDA is held low
+/// through 10 Ω until 1 µs, then the pull-up charges the line: its rise
+/// from 0.99 V to 2.31 V is the closed form's, 479.58 ns with 4k7, and
+/// 4956.2 ns with 47 kΩ, with nothing tuned to the pull-up.
+#[test]
+fn a_switch_load_lets_an_open_drain_line_go_whatever_its_pull_up() {
+    let p = Pair::breakout();
+    for (path, text) in breakout_sim::files() {
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout_sim::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ops = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"], "dc": "5 V"},
+        {"op": "add", "source": "vdd", "kind": "v", "at": ["rail:v3v3", "rail:gnd"], "dc": "3.3 V"},
+        {"op": "add", "load": "c_sda", "kind": "c", "at": ["sda", "rail:gnd"], "value": "100 pF"},
+        {"op": "add", "load": "od", "kind": "s", "at": ["sda", "rail:gnd"], "off": "1 us", "ron": "10 ohm"},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "40 us", "max_step": "2 ns"},
+        {"op": "add", "probe": "sda", "net": "sda"},
+        {"op": "add", "measure": "rise", "of": "sda", "what": "rise_time", "analysis": "tran",
+         "unit": "ns", "from": "1 us", "low": "0.99 V", "high": "2.31 V", "limits": {"max": 1000}}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim",
+        "create",
+        "Open drain",
+        "--design",
+        "board",
+        "--ground",
+        "rail:gnd",
+        "--id",
+        "od",
+        "--ops",
+        &ops,
+    ]);
+    let rise = |ran: &Value| -> f64 {
+        let m = ran["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == "rise")
+            .unwrap_or_else(|| panic!("{ran}"));
+        m["value"].as_f64().unwrap_or_else(|| panic!("{m}"))
+    };
+    let ran = p.ok(&["sim", "run", "od"]);
+    let t = rise(&ran);
+    assert!((t - 479.58).abs() < 0.01 * 479.58, "{t} ns: {ran}");
+    assert_eq!(ran["passed"], true, "{ran}");
+    // The netlist: a switch, its model and its control, 1 V until 1 µs.
+    let net = p.ok(&["sim", "netlist", "od"]);
+    let text = net["text"].as_str().unwrap_or_else(|| panic!("{net}"));
+    assert!(text.contains(" sw vt=0.5 vh=0 ron=10 roff="), "{text}");
+    assert!(
+        text.contains("pwl(0.0 1.0 1e-6 1.0 1.000001e-6 0.0)"),
+        "{text}"
+    );
+    // The weak pull-ups: the same switch, nothing retuned, a slow rise.
+    for args in breakout_sim::weak() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ran = p.ok(&["sim", "run", "od"]);
+    let t = rise(&ran);
+    assert!((t - 4956.2).abs() < 0.01 * 4956.2, "{t} ns: {ran}");
+    assert_eq!(ran["passed"], false, "{ran}");
+    // A switch with neither time, a value, or ron above roff is refused.
+    for (load, reason) in [
+        (
+            json!({"op": "add", "load": "s2", "kind": "s", "at": ["scl", "rail:gnd"]}),
+            "missing_param",
+        ),
+        (
+            json!({"op": "add", "load": "s2", "kind": "s", "at": ["scl", "rail:gnd"], "on": "1 us", "value": "1k"}),
+            "not_taken",
+        ),
+        (
+            json!({"op": "add", "load": "s2", "kind": "s", "at": ["scl", "rail:gnd"], "on": "1 us", "ron": "1 Mohm", "roff": "1k"}),
+            "reversed",
+        ),
+    ] {
+        let e = p.fails(
+            &["sim", "edit", "od", "--ops", &json!([load]).to_string()],
+            "invalid_document",
+            1,
+        );
+        assert!(e.to_string().contains(reason), "{reason}: {e}");
+    }
+}
+
+/// The breakout's I²C bus (ryueda 12.C, `support/breakout_sim.rs`), in
+/// process and through the daemon: with its 4.7 kΩ pull-ups each line
+/// rises from 0.99 V to 2.31 V (30 % and 70 % of its 3.3 V VDD) in
+/// 480 ns, its closed form within 1 %, under
+/// standard mode's 1000 ns; swapped to 47 kΩ, ten times slower, each
+/// measure fails as a `sim_measure` finding and the testbench with it;
+/// swapped back, it passes again.
+#[test]
+fn the_breakouts_i2c_bus_rises_in_time_with_its_pull_ups_and_not_with_weak_ones() {
+    let p = Pair::breakout();
+    for (path, text) in breakout_sim::files() {
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout_sim::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ran = p.ok(&["sim", "run", "i2c"]);
+    let listed = |key: &str| -> Vec<String> {
+        ran[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["component"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(listed("excluded"), ["board:u2"], "{ran}");
+    assert_eq!(listed("missing"), Vec::<String>::new(), "{ran}");
+    assert_eq!(
+        listed("inferred"),
+        ["board:c2", "board:c3", "board:s1/c1"],
+        "{ran}"
+    );
+    // Round sim-1: every part reached, bound ones too, with how it
+    // simulates and the value or model it runs with.
+    let parts = ran["parts"].as_array().unwrap();
+    let how: Vec<(&str, &str)> = parts
+        .iter()
+        .map(|x| (x["component"].as_str().unwrap(), x["how"].as_str().unwrap()))
+        .collect();
+    for (c, h) in [
+        ("board:c2", "inferred"),
+        ("board:c3", "inferred"),
+        ("board:s1/c1", "inferred"),
+        ("board:u2", "excluded"),
+        ("board:r1", "bound"),
+        ("board:r2", "bound"),
+    ] {
+        assert!(how.contains(&(c, h)), "{c} {h}: {how:?}");
+    }
+    let r1 = parts.iter().find(|x| x["component"] == "board:r1").unwrap();
+    assert_eq!(
+        (&r1["builtin"], &r1["value"], &r1["refdes"]),
+        (&json!("r"), &json!("4k7"), &json!("R1")),
+        "{r1}"
+    );
+    let models: Vec<&Value> = parts.iter().filter(|x| x["model"].is_string()).collect();
+    assert!(
+        models
+            .iter()
+            .any(|x| x["model"] == "BME280_PINS" && x["file"] == "library/spice/ryu_i2c.lib"),
+        "{models:?}"
+    );
+    let total = ["inferred", "excluded", "missing"]
+        .iter()
+        .map(|k| ran[*k].as_array().unwrap().len())
+        .sum::<usize>()
+        + how.iter().filter(|(_, h)| *h == "bound").count();
+    assert_eq!(parts.len(), total, "{ran}");
+    let want = breakout_sim::rise_time(4.7e3) * 1e9;
+    for id in ["sda_rise", "scl_rise"] {
+        let (ns, verdict) = measured(&ran, id);
+        println!("{id}: {ns} ns, ideally {want}");
+        assert!(
+            (ns - want).abs() < 0.01 * want,
+            "{id}: {ns} ns against {want}"
+        );
+        assert_eq!(verdict, "pass", "{ran}");
+    }
+    assert_eq!(
+        (&ran["passed"], &ran["findings"]),
+        (&json!(true), &json!([]))
+    );
+
+    // Too weak: ten times the time constant.
+    for args in breakout_sim::weak() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ran = p.ok(&["sim", "run", "i2c"]);
+    let want = breakout_sim::rise_time(47e3) * 1e9;
+    for id in ["sda_rise", "scl_rise"] {
+        let (ns, verdict) = measured(&ran, id);
+        println!("{id}, weak: {ns} ns, ideally {want}");
+        assert!(
+            (ns - want).abs() < 0.01 * want,
+            "{id}: {ns} ns against {want}"
+        );
+        assert_eq!(verdict, "fail", "{ran}");
+    }
+    let found: Vec<(&Value, &Value)> = ran["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (&f["id"], &f["code"]))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (&json!("sim:i2c:sda_rise"), &json!("sim_measure")),
+            (&json!("sim:i2c:scl_rise"), &json!("sim_measure"))
+        ],
+        "{ran}"
+    );
+    assert_eq!(ran["passed"], false);
+
+    for args in breakout_sim::strong() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    assert_eq!(p.ok(&["sim", "run", "i2c"])["passed"], true);
+}
+
+/// Round sim-1: the breakout with its LDO excluded and no source on VIN
+/// leaves VIN holding only C2, and the run is refused as `sim_singular`
+/// there. The refusal names U2, the part left out that touches VIN, and
+/// suggests a source on `rail:vin`.
+#[test]
+fn a_singular_net_names_the_parts_left_out_on_it() {
+    let p = Pair::breakout();
+    for (path, text) in breakout_sim::files() {
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout_sim::bindings() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ops = json!([
+        {"op": "add", "source": "vdd", "kind": "v", "at": ["rail:v3v3", "rail:gnd"], "dc": "3.3 V"},
+        {"op": "add", "analysis": "op", "kind": "op"},
+        {"op": "add", "probe": "sda", "net": "sda"}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim",
+        "create",
+        "VIN floats",
+        "--design",
+        "board",
+        "--ground",
+        "rail:gnd",
+        "--id",
+        "nvin",
+        "--ops",
+        &ops,
+    ]);
+    let ran = p.ok(&["sim", "run", "nvin"]);
+    assert_eq!(ran["passed"], false, "{ran}");
+    let f = &ran["findings"][0];
+    assert_eq!(
+        (&f["code"], &f["details"]["cause"]),
+        (&json!("sim_failed"), &json!("sim_singular")),
+        "{ran}"
+    );
+    let e = &f["details"]["error"];
+    assert_eq!(e["details"]["net"], "board:rail:vin", "{e}");
+    assert_eq!(
+        e["details"]["left_out"],
+        json!([{"component": "board:u2", "refdes": "U2", "how": "excluded"}]),
+        "{e}"
+    );
+    for m in [&e["message"], &f["message"]] {
+        let m = m.as_str().unwrap();
+        assert!(
+            m.contains("U2") && m.contains("excluded") && m.contains("a source on rail:vin"),
+            "{m}"
+        );
+    }
+}
+
+/// The Sallen-Key low-pass (ryueda 12.C, `support/sallen_key.rs`), in
+/// process and through the daemon: its AC response through the
+/// GBW-limited macromodel is the ideal closed form's (f0 1.073 kHz, Q
+/// 0.742) within the tolerance the macromodel's 10 MHz allows, at 100 Hz,
+/// 1 kHz and 10 kHz and in its −3 dB bandwidth, and every limit passes.
+#[test]
+fn a_sallen_keys_response_is_its_closed_form() {
+    let p = Pair::projects();
+    for (path, text) in sallen_key::files() {
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in sallen_key::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ran = p.ok(&["sim", "run", "ac"]);
+    assert_eq!(ran["passed"], true, "{ran}");
+    assert_eq!(ran["analyses"][0]["points"], 401, "{ran}");
+    for (id, f) in [("g100", 100.0), ("g1k", 1e3), ("g10k", 1e4)] {
+        let (db, verdict) = measured(&ran, id);
+        let (want, tol) = (sallen_key::gain_db(f), sallen_key::gain_tolerance(f));
+        println!("{id}: {db} dB, ideally {want} ± {tol}");
+        assert!(
+            (db - want).abs() <= tol,
+            "{id}: {db} dB against {want} ± {tol}"
+        );
+        assert_eq!(verdict, "pass");
+    }
+    let (hz, verdict) = measured(&ran, "bw");
+    let want = sallen_key::bandwidth(10.0);
+    let tol = sallen_key::bandwidth_tolerance();
+    println!("bandwidth: {hz} Hz, ideally {want} ± {}", tol * want);
+    assert!(
+        (hz - want).abs() <= tol * want,
+        "bandwidth {hz} Hz against {want} ± {}",
+        tol * want
+    );
+    assert_eq!(verdict, "pass");
+}
+
+/// Testbenches' measures, findings and files (ryueda 12.C), in process
+/// and through the daemon: an RC's rise time against RC·ln 9, a limit
+/// failed as `sim_measure` with its deterministic ID, a crossing never
+/// reached as `sim_measure` with no value, a run the engine refuses as
+/// `sim_failed`, `--brief` without vectors, and `--out` writing each
+/// analysis's CSV, JSON, SVG and PNG.
+#[test]
+fn testbench_measures_findings_and_files_from_the_cli() {
+    let p = Pair::with_testbench_design();
+    // 10 V through r1 into r2 beside c1: 5 V through 5 kΩ into 1 nF, τ = 5 µs.
+    let rc = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"],
+         "wave": {"pulse": ["0", "10 V", "0", "1 ns", "1 ns", "1 s", "2 s"]}},
+        {"op": "add", "analysis": "op", "kind": "op"},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "100 us", "max_step": "50 ns"},
+        {"op": "add", "probe": "out", "net": "out"},
+        {"op": "add", "measure": "rise", "of": "out", "what": "rise_time", "analysis": "tran",
+         "unit": "ns", "limits": {"max": 20000}},
+        {"op": "add", "measure": "slow", "of": "out", "what": "rise_time", "analysis": "tran",
+         "unit": "us", "limits": {"max": 10}},
+        {"op": "add", "measure": "late", "of": "out", "what": "crossing", "analysis": "tran",
+         "unit": "us", "level": "9 V"},
+        {"op": "add", "measure": "top", "of": "out", "what": "max", "analysis": "tran",
+         "unit": "V"}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim", "create", "RC", "--ground", "rail:gnd", "--id", "rc", "--ops", &rc,
+    ]);
+    let ran = p.ok(&["sim", "run", "rc"]);
+    let m = |id: &str| -> Value {
+        ran["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    // 5 µs·ln 9 is 10.986 µs: within 20 µs, over 10 µs.
+    let rise = m("rise");
+    assert!(
+        (rise["value"].as_f64().unwrap() - 5000.0 * ryu_math::ln(9.0)).abs() < 10.0,
+        "{rise}"
+    );
+    assert_eq!(
+        (&rise["verdict"], rise.get("finding")),
+        (&json!("pass"), None)
+    );
+    let slow = m("slow");
+    assert_eq!(
+        (&slow["verdict"], &slow["finding"]),
+        (&json!("fail"), &json!("sim:rc:slow"))
+    );
+    let late = m("late");
+    assert_eq!(
+        (&late["verdict"], &late["reason"], late.get("value")),
+        (&json!("unmeasured"), &json!("no_crossing"), None)
+    );
+    assert_eq!(m("top")["verdict"], "report");
+    assert!((m("top")["value"].as_f64().unwrap() - 5.0).abs() < 1e-3);
+    let codes: Vec<(&str, &str)> = ran["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["code"].as_str().unwrap(), f["id"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        codes[..2],
+        [
+            ("sim_measure", "sim:rc:slow"),
+            ("sim_measure", "sim:rc:late")
+        ]
+    );
+    assert_eq!(codes[2].0, "sim_model_missing");
+    let f = &ran["findings"][0];
+    assert_eq!(
+        (
+            &f["severity"],
+            &f["design"],
+            &f["details"]["max"],
+            &f["details"]["unit"]
+        ),
+        (&json!("error"), &json!("d"), &json!(10.0), &json!("us"))
+    );
+    assert_eq!(f["details"]["value"], slow["value"]);
+    assert_eq!(
+        (&ran["passed"], &ran["errors"], &ran["waived"]),
+        (&json!(false), &json!(2), &json!(0))
+    );
+
+    // --brief: measures and verdicts, no vectors.
+    let brief = p.ok(&["sim", "run", "rc", "--brief"]);
+    assert_eq!(brief["measures"], ran["measures"]);
+    assert_eq!(brief["findings"], ran["findings"]);
+    assert_eq!(brief["analyses"][1]["points"], ran["analyses"][1]["points"]);
+    assert!(
+        brief["analyses"][1].get("x").is_none() && brief["analyses"][1].get("probes").is_none()
+    );
+    // Round sim-2: brief means brief: no parts lists and no warnings, only
+    // the measures, the findings and whether it passed.
+    for k in ["parts", "inferred", "excluded", "missing", "warnings"] {
+        assert!(brief.get(k).is_none(), "{k} in a brief answer: {brief}");
+    }
+    assert_eq!(brief["passed"], ran["passed"]);
+
+    // --out: each analysis's CSV and JSON, and each sweep's SVG and PNG.
+    let out = p.ok(&["sim", "run", "rc", "--out", "plots"]);
+    assert_eq!(out["out"], "plots");
+    assert_eq!(
+        out["files"],
+        json!([
+            "op.csv",
+            "op.json",
+            "tran.csv",
+            "tran.json",
+            "tran.svg",
+            "tran.png"
+        ])
+    );
+    for top in [&p.direct, &p.daemon] {
+        let dir = top.join("board/plots");
+        let csv = fs::read_to_string(dir.join("tran.csv")).unwrap();
+        let rows: Vec<&str> = csv.lines().collect();
+        assert_eq!(rows[0], "time,out");
+        assert_eq!(
+            rows.len() - 1,
+            ran["analyses"][1]["points"].as_u64().unwrap() as usize
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("op.csv"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        let j: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("tran.json")).unwrap()).unwrap();
+        assert_eq!(j["x"], ran["analyses"][1]["x"]);
+        assert_eq!(j["probes"]["out"], ran["analyses"][1]["probes"]["out"]);
+        let svg = fs::read_to_string(dir.join("tran.svg")).unwrap();
+        assert!(svg.contains(">RC (rc): tran</text>") && svg.contains(">time (\u{b5}s)</text>"));
+        let png = fs::read(dir.join("tran.png")).unwrap();
+        assert_eq!(&png[1..4], b"PNG");
+    }
+    let png = |top: &std::path::Path| fs::read(top.join("board/plots/tran.png")).unwrap();
+    assert_eq!(png(&p.direct), png(&p.daemon));
+
+    // A run the engine refuses: sim_failed, with the refusal as its cause.
+    p.write(
+        "board/sims/capped.json",
+        "{\n  \"analyses\": [\n    {\n      \"id\": \"tran\",\n      \"kind\": \"tran\",\n      \"stop\": \"100 us\"\n    }\n  ],\n  \"design\": \"d\",\n  \"format\": 1,\n  \"ground\": \"rail:gnd\",\n  \"kind\": \"ryueda.sim\",\n  \"limits\": {\n    \"time_points\": 10\n  },\n  \"name\": \"Capped\"\n}\n",
+    );
+    let ran = p.ok(&["sim", "run", "capped"]);
+    let f = &ran["findings"][0];
+    assert_eq!(
+        (
+            &f["code"],
+            &f["id"],
+            &f["details"]["cause"],
+            &f["details"]["analysis"]
+        ),
+        (
+            &json!("sim_failed"),
+            &json!("sim:capped"),
+            &json!("sim_cap_exceeded"),
+            &json!("tran")
+        )
+    );
+    assert_eq!(f["details"]["error"]["details"]["cap"], "time_points");
+    assert_eq!(
+        (&ran["passed"], &ran["analyses"]),
+        (&json!(false), &json!([]))
+    );
+}
+
+/// The divider's testbench `div` (ryueda 12.C): 10 V across r1 and r2,
+/// 10k each, its operating point, and `out` measured against `limits`.
+fn divider_bench(p: &Pair, limits: Value) {
+    let ops = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"], "dc": "10 V"},
+        {"op": "add", "analysis": "op", "kind": "op"},
+        {"op": "add", "probe": "out", "net": "out"},
+        {"op": "add", "measure": "half", "of": "out", "what": "value_at", "analysis": "op",
+         "unit": "V", "limits": limits}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim", "create", "Divider", "--ground", "rail:gnd", "--id", "div", "--ops", &ops,
+    ]);
+}
+
+/// Testbench runs kept by their inputs (ryueda 12.C), in process and
+/// through the daemon, on one disk cache: a run's key names its entry; a
+/// testbench written again with the same bytes has the same key and
+/// answer; a value moved, in the testbench or the design, is another
+/// key; an entry that doesn't read is run again and written again.
+#[test]
+fn testbench_runs_are_kept_by_their_inputs() {
+    let p = Pair::with_testbench_design();
+    divider_bench(&p, json!({"min": 4.9, "max": 5.1}));
+    let first = p.ok(&["sim", "run", "div"]);
+    let key = first["key"].as_str().unwrap().to_owned();
+    assert_eq!(key.len(), 64);
+    let entry = p
+        .run
+        .with_file_name("cache")
+        .join("sims/v1")
+        .join(format!("{key}.json"));
+    let kept = fs::read(&entry).unwrap();
+    // The same bytes written again: the same key and answer.
+    for top in [&p.direct, &p.daemon] {
+        let f = top.join("board/sims/div.json");
+        let bytes = fs::read(&f).unwrap();
+        fs::write(&f, bytes).unwrap();
+    }
+    assert_eq!(p.ok(&["sim", "run", "div"]), first);
+    // A value moved in the testbench: another key, another answer.
+    p.ok(&[
+        "sim",
+        "edit",
+        "div",
+        "--ops",
+        r#"[{"op": "set", "source": "vin", "dc": "12 V"}]"#,
+    ]);
+    let moved = p.ok(&["sim", "run", "div"]);
+    assert_ne!(moved["key"], first["key"]);
+    assert_eq!(moved["measures"][0]["value"], 6.0);
+    assert_eq!(moved["errors"], 1);
+    // And back: the first key again, answered as before.
+    p.ok(&[
+        "sim",
+        "edit",
+        "div",
+        "--ops",
+        r#"[{"op": "set", "source": "vin", "dc": "10 V"}]"#,
+    ]);
+    assert_eq!(p.ok(&["sim", "run", "div"]), first);
+    // A value moved in the design: another key.
+    p.ok(&["component", "edit", "top/r2", "--value", "30k"]);
+    let design = p.ok(&["sim", "run", "div"]);
+    assert_ne!(design["key"], first["key"]);
+    assert_eq!(design["measures"][0]["value"], 7.5);
+    p.ok(&["component", "edit", "top/r2", "--value", "10k"]);
+    // An entry that doesn't read: a miss, run and written again.
+    fs::write(&entry, "{\"kind\": \"ryueda.sim-run\"").unwrap();
+    assert_eq!(p.ok(&["sim", "run", "div"]), first);
+    assert_eq!(fs::read(&entry).unwrap(), kept);
+}
+
+/// Watchers of `sims` hear each testbench run (ryueda 12.C): its
+/// testbench, design, key and verdict, and, run again, that the
+/// session's cache answered.
+#[test]
+fn watchers_hear_of_testbench_runs() {
+    let p = Pair::with_testbench_design();
+    divider_bench(&p, json!({"max": 4}));
+    let board = p.daemon.join("board");
+    let mut watch = ryueda_std(&p.run);
+    watch.current_dir(&board).args([
+        "--as",
+        "watcher",
+        "watch",
+        "--topic",
+        "sims",
+        "--count",
+        "2",
+        "--timeout",
+        "20",
+    ]);
+    let child = watch
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let waiting = std::thread::spawn(move || child.wait_with_output().unwrap());
+    let attached = || {
+        let (_, v) = p.run_in(&p.daemon, "board", &["participants"]);
+        v["result"]["participants"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|x| x["name"] == "watcher"))
+    };
+    for _ in 0..200 {
+        if attached() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    // Nothing says when the watcher has subscribed: run until it has
+    // heard two.
+    let mut key = Value::Null;
+    while !waiting.is_finished() {
+        let (code, v) = p.run_in(&p.daemon, "board", &["--as", "runner", "sim", "run", "div"]);
+        assert_eq!(code, 0, "{v}");
+        key = v["result"]["key"].clone();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (code, v) = parse(waiting.join().unwrap(), &p.daemon);
+    assert_eq!(code, 0, "{v}");
+    let notes = v["result"]["notifications"].as_array().unwrap();
+    assert_eq!(notes.len(), 2, "{v}");
+    for n in notes {
+        assert_eq!(n["method"], "sim.ran", "{v}");
+        let params = &n["params"];
+        assert_eq!(
+            (
+                &params["sim"],
+                &params["design"],
+                &params["key"],
+                &params["passed"]
+            ),
+            (&json!("div"), &json!("d"), &key, &json!(false)),
+            "{v}"
+        );
+        assert_eq!(
+            (&params["errors"], &params["warnings"], &params["waived"]),
+            (&json!(1), &json!(1), &json!(0)),
+            "{v}"
+        );
+        assert!(params["participant"].is_string(), "{v}");
+    }
+    // The second at least was the session's.
+    assert_eq!(notes[1]["params"]["cached"], "session", "{v}");
+}
+
+/// Testbench findings waived by their IDs (ryueda 12.C, Q4), in process
+/// and through the daemon: `erc waive` takes `sim:<bench>:<measure>` and
+/// `sim:<bench>` while the testbench and measure are in the files, with
+/// no run; a waived `sim_measure` shows as waived and the testbench
+/// passes; ERC doesn't call such a waiver unused until its measure goes.
+#[test]
+fn testbench_findings_are_waived_by_their_ids() {
+    let p = Pair::with_testbench_design();
+    divider_bench(&p, json!({"max": 4}));
+    let unused = |p: &Pair| -> Vec<String> {
+        p.ok(&["erc"])["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "waiver_unused")
+            .map(|f| f["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // Before any run: the IDs are the files'.
+    p.ok(&[
+        "erc",
+        "waive",
+        "sim:div:half",
+        "--reason",
+        "a 10 V supply here",
+    ]);
+    p.ok(&["erc", "waive", "sim:div", "--reason", "known"]);
+    for nope in ["sim:div:nope", "sim:nope", "sim:nope:half"] {
+        let e = p.fails(&["erc", "waive", nope, "--reason", "x"], "not_found", 1);
+        assert_eq!(e["details"]["finding"], nope);
+    }
+    assert_eq!(unused(&p), Vec::<String>::new());
+    let ran = p.ok(&["sim", "run", "div"]);
+    let m = &ran["measures"][0];
+    assert_eq!(
+        (&m["verdict"], &m["finding"]),
+        (&json!("fail"), &json!("sim:div:half"))
+    );
+    let f = &ran["findings"][0];
+    assert_eq!(
+        (&f["id"], &f["waived"]["reason"]),
+        (&json!("sim:div:half"), &json!("a 10 V supply here"))
+    );
+    assert_eq!(
+        (&ran["passed"], &ran["errors"], &ran["waived"]),
+        (&json!(true), &json!(0), &json!(1))
+    );
+    // erc.json reads clean with them.
+    let shown = p.ok(&["sim", "show", "div"]);
+    assert_eq!(shown["faults"], json!([]));
+    // The measure gone: its waiver is unused; the testbench's isn't.
+    p.ok(&[
+        "sim",
+        "edit",
+        "div",
+        "--ops",
+        r#"[{"op": "remove", "measure": "half"}]"#,
+    ]);
+    assert_eq!(unused(&p), ["sim:div:half"]);
+    p.ok(&["erc", "waive", "sim:div:half", "--remove"]);
+    p.ok(&["sim", "delete", "div"]);
+    assert_eq!(unused(&p), ["sim:div"]);
+}
+
+/// `check`'s report, whether it passed or failed.
+fn check_report(p: &Pair, args: &[&str]) -> Value {
+    let (code, v) = p.both_in("board", args);
+    match code {
+        0 => v["result"].clone(),
+        _ => {
+            assert_eq!(v["error"]["code"], "check_failed", "{v}");
+            v["error"]["details"]["report"].clone()
+        }
+    }
+}
+
+/// `check --sims` (ryueda 12.C), in process and through the daemon: every
+/// testbench run, a `sims` section with each one's verdict and findings,
+/// its unwaived errors counted; `erc configure --check-sims true` asks
+/// for it always (erc.json at format 2), false as before (format 1).
+#[test]
+fn check_runs_testbenches_when_asked() {
+    let p = Pair::with_testbench_design();
+    divider_bench(&p, json!({"max": 4}));
+    let plain = check_report(&p, &["check"]);
+    assert!(plain.get("sims").is_none(), "{plain}");
+    let with = check_report(&p, &["check", "--sims"]);
+    let sims = with["sims"].as_array().unwrap();
+    assert_eq!(sims.len(), 1, "{with}");
+    assert_eq!(
+        (
+            &sims[0]["sim"],
+            &sims[0]["design"],
+            &sims[0]["passed"],
+            &sims[0]["errors"],
+            &sims[0]["warnings"]
+        ),
+        (
+            &json!("div"),
+            &json!("d"),
+            &json!(false),
+            &json!(1),
+            &json!(1)
+        )
+    );
+    assert_eq!(sims[0]["findings"][0]["id"], "sim:div:half");
+    assert_eq!(
+        with["errors"].as_u64().unwrap(),
+        plain["errors"].as_u64().unwrap() + 1
+    );
+    assert_eq!(
+        with["warnings"].as_u64().unwrap(),
+        plain["warnings"].as_u64().unwrap() + 1
+    );
+    // Always, as erc.json says: written at format 2.
+    let c = p.ok(&["erc", "configure", "--check-sims", "true"]);
+    assert_eq!(c["erc"]["check"], json!({"sims": true}));
+    let erc: Value =
+        serde_json::from_slice(&fs::read(p.direct.join("board/erc.json")).unwrap()).unwrap();
+    assert_eq!(
+        (&erc["format"], &erc["check"]),
+        (&json!(2), &json!({"sims": true}))
+    );
+    let always = check_report(&p, &["check"]);
+    assert_eq!(always["sims"], with["sims"]);
+    // Waived, it passes.
+    p.ok(&["erc", "waive", "sim:div:half", "--reason", "10 V here"]);
+    let waived = check_report(&p, &["check"]);
+    assert_eq!(
+        (&waived["sims"][0]["passed"], &waived["sims"][0]["waived"]),
+        (&json!(true), &json!(1))
+    );
+    assert_eq!(waived["errors"], plain["errors"]);
+    // Off again: format 1, the waiver kept.
+    let c = p.ok(&["erc", "configure", "--check-sims", "false"]);
+    assert!(c["erc"].get("check").is_none(), "{c}");
+    let erc: Value =
+        serde_json::from_slice(&fs::read(p.direct.join("board/erc.json")).unwrap()).unwrap();
+    assert_eq!(erc["format"], 1);
+    assert!(erc["waivers"]["sim:div:half"].is_object());
+    assert!(check_report(&p, &["check"]).get("sims").is_none());
+    p.fails(&["erc", "configure"], "usage", 2);
 }
 
 /// Simulation bindings (ryueda 12.A), in process and through the daemon:
@@ -5199,6 +6409,106 @@ fn place_help_lists_every_form() {
                 .collect::<Vec<_>>()
                 .join(" ");
             assert!(flat.contains(&head), "place --help lacks {head:?} ({form})");
+        }
+    }
+}
+
+/// Round sim-1: `sim create --help` and `sim edit --help` hold the
+/// whole op schema, so an agent writes a valid testbench without trial
+/// and error: every member and field, every wave form and PWL's shape,
+/// every measure's `what` with what it requires, and the thresholds.
+#[test]
+fn sim_create_and_edit_help_hold_the_op_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    for cmd in ["create", "edit"] {
+        let out = ryueda(&dir.path().join("run"))
+            .args(["sim", cmd, "--help"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "sim {cmd} --help");
+        let help = String::from_utf8(out.stdout).unwrap();
+        let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for word in [
+            // Members and their fields.
+            "source",
+            "load",
+            "model",
+            "analysis",
+            "probe",
+            "measure",
+            "\"kind\"",
+            "\"at\"",
+            "\"dc\"",
+            "\"ac\"",
+            "\"ac_phase\"",
+            "\"wave\"",
+            "\"value\"",
+            "\"file\"",
+            "\"net\"",
+            "\"pin\"",
+            "\"of\"",
+            "\"what\"",
+            "\"unit\"",
+            "\"limits\"",
+            "\"from\"",
+            "\"to\"",
+            "\"step\"",
+            "\"points_per_decade\"",
+            "\"stop\"",
+            "\"start\"",
+            "\"max_step\"",
+            "\"low\"",
+            "\"high\"",
+            "\"level\"",
+            "\"edge\"",
+            "\"band\"",
+            "\"reference\"",
+            "\"min\"",
+            "\"max\"",
+            "\"time_points\"",
+            "\"freq_points\"",
+            "\"sweep_points\"",
+            "\"elements\"",
+            "\"scope\"",
+            "\"ground\"",
+            // Kinds and forms.
+            "\"pulse\"",
+            "\"sin\"",
+            "\"exp\"",
+            "\"pwl\"",
+            "[time, value]",
+            "\"op\"",
+            "\"dc\"",
+            "\"tran\"",
+            "\"rise\"",
+            "\"fall\"",
+            "\"either\"",
+            // Every what.
+            "value_at",
+            "min",
+            "max",
+            "average",
+            "rms",
+            "rise_time",
+            "fall_time",
+            "delay",
+            "overshoot",
+            "settling",
+            "gain_at",
+            "phase_at",
+            "bandwidth_3db",
+            "crossing",
+            // What a threshold and a verdict are.
+            "fractions of the window's range",
+            "0.99 V",
+            "report",
+            "pass",
+            "fail",
+        ] {
+            assert!(
+                flat.contains(word),
+                "sim {cmd} --help lacks {word:?}:\n{help}"
+            );
         }
     }
 }

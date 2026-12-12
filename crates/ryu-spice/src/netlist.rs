@@ -420,6 +420,7 @@ fn perr(line: usize, message: impl Into<String>) -> Error {
     Error::Parse {
         line,
         message: message.into(),
+        file: None,
     }
 }
 
@@ -427,6 +428,7 @@ fn unsup(line: usize, what: impl Into<String>) -> Error {
     Error::Unsupported {
         line,
         what: what.into(),
+        file: None,
     }
 }
 
@@ -979,22 +981,41 @@ fn assignment_eq(raw: &str) -> Option<usize> {
     None
 }
 
-/// `e` as it reads from inside `file`: the file named in its text.
+/// `e` as it reads from inside `file`: the file named in its text, and
+/// in its `file` when no inner include named one first (so `file` is
+/// the innermost, the one `line` is in).
 pub(crate) fn in_file(e: Error, file: Option<&str>) -> Error {
     let Some(f) = file else { return e };
+    let inner = |given: Option<String>| given.or_else(|| Some(f.to_owned()));
     match e {
-        Error::Parse { line, message } => Error::Parse {
+        Error::Parse {
+            line,
+            message,
+            file,
+        } => Error::Parse {
             line,
             message: format!("{f}: {message}"),
+            file: inner(file),
         },
-        Error::Unsupported { line, what } => Error::Unsupported {
+        Error::Unsupported { line, what, file } => Error::Unsupported {
             line,
             what: format!("{f}: {what}"),
+            file: inner(file),
         },
-        Error::Undefined { line, what, name } => Error::Undefined {
+        Error::Undefined {
+            line,
+            what,
+            name,
+            file,
+        } => Error::Undefined {
             line,
             what,
             name: format!("{name} (in {f})"),
+            file: inner(file),
+        },
+        Error::Encrypted { line, file } => Error::Encrypted {
+            line,
+            file: inner(file),
         },
         other => other,
     }
@@ -1093,7 +1114,7 @@ impl Reader<'_> {
         commands: bool,
     ) -> Result<(), Error> {
         if let Some(line) = deck::read(bytes).encrypted {
-            return Err(Error::Encrypted { line });
+            return Err(Error::Encrypted { line, file: None });
         }
         let open = self.frames.len();
         let mut section: Option<String> = None;
@@ -1162,6 +1183,7 @@ impl Reader<'_> {
                 line: 1,
                 what: "lib section",
                 name: w.to_ascii_lowercase(),
+                file: None,
             });
         }
         if self.frames.len() > open {
@@ -1194,6 +1216,7 @@ impl Reader<'_> {
             line,
             what: "file",
             name: path.to_owned(),
+            file: None,
         })?;
         self.depth += 1;
         let r = self.read(&bytes, Some(path), section, false, commands);
@@ -1851,7 +1874,8 @@ mod tests {
                 e,
                 Error::Unsupported {
                     line: 2,
-                    what: what.into()
+                    what: what.into(),
+                    file: None
                 },
                 "{text}"
             );
@@ -1877,7 +1901,8 @@ mod tests {
                 e,
                 Error::Parse {
                     line: 2,
-                    message: message.into()
+                    message: message.into(),
+                    file: None
                 },
                 "{text}"
             );
@@ -2073,7 +2098,8 @@ mod tests {
             Error::Undefined {
                 line: 3,
                 what: "file",
-                name: "nope.lib".into()
+                name: "nope.lib".into(),
+                file: None
             }
         );
         assert_eq!(
@@ -2081,24 +2107,33 @@ mod tests {
             Error::Undefined {
                 line: 1,
                 what: "lib section",
-                name: "ss (in models.lib)".into()
+                name: "ss (in models.lib)".into(),
+                file: Some("models.lib".into())
             }
         );
         assert_eq!(
             err("t\n.include bad.lib\n"),
             Error::Parse {
                 line: 3,
-                message: "bad.lib: R1 has no value".into()
+                message: "bad.lib: R1 has no value".into(),
+                file: Some("bad.lib".into())
             }
         );
         assert_eq!(
             err("t\n.include nested.lib\n"),
             Error::Parse {
                 line: 3,
-                message: "nested.lib: bad.lib: R1 has no value".into()
+                message: "nested.lib: bad.lib: R1 has no value".into(),
+                file: Some("bad.lib".into())
             }
         );
-        assert_eq!(err("t\n.include enc.lib\n"), Error::Encrypted { line: 2 });
+        assert_eq!(
+            err("t\n.include enc.lib\n"),
+            Error::Encrypted {
+                line: 2,
+                file: Some("enc.lib".into())
+            }
+        );
         assert!(matches!(
             err("t\n.include loop.lib\n"),
             Error::Parse { line: 1, .. }
@@ -2109,7 +2144,8 @@ mod tests {
             e,
             Error::Unsupported {
                 line: 1,
-                what: "an analysis in a model file".into()
+                what: "an analysis in a model file".into(),
+                file: None
             }
         );
         let e = read_with_files(".include an.lib\n", false).unwrap_err();
@@ -2119,7 +2155,8 @@ mod tests {
             e,
             Error::Unsupported {
                 line: 3,
-                what: "an analysis in a subcircuit".into()
+                what: "an analysis in a subcircuit".into(),
+                file: None
             }
         );
         let e = err("t\n.subckt a 1\n.options gmin=1\n.ends\n");
@@ -2127,7 +2164,8 @@ mod tests {
             e,
             Error::Unsupported {
                 line: 3,
-                what: ".options in a subcircuit".into()
+                what: ".options in a subcircuit".into(),
+                file: None
             }
         );
     }
@@ -2147,7 +2185,8 @@ mod tests {
                 e,
                 Error::Unsupported {
                     line: 2,
-                    what: what.into()
+                    what: what.into(),
+                    file: None
                 },
                 "{text}"
             );
@@ -2177,7 +2216,8 @@ mod tests {
                 e,
                 Error::Parse {
                     line: 2,
-                    message: message.into()
+                    message: message.into(),
+                    file: None
                 },
                 "{text}"
             );

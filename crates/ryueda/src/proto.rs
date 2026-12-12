@@ -421,6 +421,95 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
+    /// A design project's testbenches (12.C).
+    #[serde(rename = "sim.list")]
+    SimList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
+    /// A testbench's document and faults, by ID or name.
+    #[serde(rename = "sim.show")]
+    SimShow {
+        sim: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
+    /// A testbench of a design (`sims/<id>.json`), filled by ops.
+    #[serde(rename = "sim.create")]
+    SimCreate {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        name: String,
+        /// By ID or name; the only design when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        design: Option<String>,
+        /// The net that is SPICE's ground.
+        ground: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ops: Vec<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Ops applied to a testbench in order, all or nothing, and a new
+    /// name.
+    #[serde(rename = "sim.edit")]
+    SimEdit {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        sim: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ops: Vec<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "sim.delete")]
+    SimDelete {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        sim: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A testbench run in the working files: each analysis's points and
+    /// probes, each measure's value and verdict, the findings, the parts
+    /// inferred, excluded and left out, the warnings.
+    #[serde(rename = "sim.run")]
+    SimRun {
+        sim: String,
+        /// Measures, verdicts and findings only: no sweep values or
+        /// probes' vectors.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        /// Each analysis's CSV, JSON and plot's SVG as text in `files`,
+        /// for the CLI's `--out` to write.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        files: bool,
+    },
+    /// The SPICE text a testbench's run runs, its includes absolute.
+    #[serde(rename = "sim.netlist")]
+    SimNetlist {
+        sim: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
     #[serde(rename = "libcomp.sim.show")]
     LibcompSimShow {
         libcomp: String,
@@ -1979,10 +2068,13 @@ pub enum Request {
         expected_revision: Option<String>,
     },
     /// Each ERC code's severity: `error`, `warning`, `off`, or `null` for
-    /// its default.
+    /// its default; and whether `check` runs every testbench (12.C).
     #[serde(rename = "erc.configure")]
     ErcConfigure {
+        #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
         severity: serde_json::Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check_sims: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -2319,6 +2411,10 @@ pub enum Request {
         /// default): any Git revision expression.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
+        /// Run every testbench too (12.C), as `erc.json`'s `check.sims`
+        /// asks always: a `sims` section, its unwaived errors failing.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sims: bool,
     },
     /// What the project folder needs that no one file says, with repairs.
     #[serde(rename = "doctor")]
@@ -2552,6 +2648,9 @@ impl Request {
             | Request::LibcompShow { rev, .. }
             | Request::LibcompSimShow { rev, .. }
             | Request::SimModelCheck { rev, .. }
+            | Request::SimList { rev }
+            | Request::SimShow { rev, .. }
+            | Request::SimNetlist { rev, .. }
             | Request::LibCheck { rev, .. }
             | Request::Scene { rev, .. } => rev.as_deref(),
             _ => None,
@@ -2601,8 +2700,11 @@ impl Request {
             | Request::BoardWaive { dry_run, brief, .. }
             | Request::PresetCreate { dry_run, brief, .. }
             | Request::PresetDelete { dry_run, brief, .. }
-            | Request::PresetEdit { dry_run, brief, .. } => (*dry_run, *brief),
-            Request::BoardDrc { brief, .. } => (false, *brief),
+            | Request::PresetEdit { dry_run, brief, .. }
+            | Request::SimCreate { dry_run, brief, .. }
+            | Request::SimEdit { dry_run, brief, .. }
+            | Request::SimDelete { dry_run, brief, .. } => (*dry_run, *brief),
+            Request::BoardDrc { brief, .. } | Request::SimRun { brief, .. } => (false, *brief),
             _ => (false, false),
         }
     }
@@ -2651,7 +2753,10 @@ impl Request {
             | Request::BoardWaive { dry_run, brief, .. }
             | Request::PresetCreate { dry_run, brief, .. }
             | Request::PresetDelete { dry_run, brief, .. }
-            | Request::PresetEdit { dry_run, brief, .. } => {
+            | Request::PresetEdit { dry_run, brief, .. }
+            | Request::SimCreate { dry_run, brief, .. }
+            | Request::SimEdit { dry_run, brief, .. }
+            | Request::SimDelete { dry_run, brief, .. } => {
                 *dry_run = dry;
                 *brief = short;
                 Ok(())
@@ -2672,13 +2777,13 @@ impl Request {
             {
                 Ok(())
             }
-            Request::BoardDrc { brief, .. } if !dry => {
+            Request::BoardDrc { brief, .. } | Request::SimRun { brief, .. } if !dry => {
                 *brief = short;
                 Ok(())
             }
             _ => Err(crate::error::Error::new(
                 crate::error::Code::InvalidParam,
-                "--dry-run and --brief are for board writes (and --brief for board drc)",
+                "--dry-run and --brief are for board writes (and --brief for board drc and sim run)",
             )
             .with("flag", if dry { "--dry-run" } else { "--brief" })),
         }
@@ -2729,6 +2834,9 @@ impl Request {
                 | Request::PresetCreate { .. }
                 | Request::PresetEdit { .. }
                 | Request::PresetDelete { .. }
+                | Request::SimCreate { .. }
+                | Request::SimEdit { .. }
+                | Request::SimDelete { .. }
                 | Request::BoardCreate { .. }
                 | Request::BoardRulesSet { .. }
                 | Request::BoardRulesUnset { .. }
@@ -2831,7 +2939,8 @@ mod tests {
                 "import.update",
                 "import.check",
                 "release.package",
-                "release.package.verify"
+                "release.package.verify",
+                "sim.run"
             ]
         );
         let r = Request::from_rpc(
@@ -2848,6 +2957,9 @@ mod tests {
         let topics =
             ryu_session::notify::topics::<crate::notify::Topic>(&["progress".to_owned()]).unwrap();
         assert_eq!(topics, [crate::notify::Topic::Progress]);
+        let topics =
+            ryu_session::notify::topics::<crate::notify::Topic>(&["sims".to_owned()]).unwrap();
+        assert_eq!(topics, [crate::notify::Topic::Sims]);
     }
 
     #[test]

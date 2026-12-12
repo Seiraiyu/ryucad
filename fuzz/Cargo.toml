@@ -301,6 +301,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "sim"
+path = "fuzz_targets/sim.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "kicad_project"
 path = "fuzz_targets/kicad_project.rs"
 test = false

@@ -79,6 +79,10 @@ pub struct Session {
     /// most recently used first: dropped whenever the project is read
     /// again ([`Session::set_project`]).
     netlists: Vec<(crate::id::Id, std::sync::Arc<crate::netlist::Netlist>)>,
+    /// The last [`crate::sim::cache::SESSION`] testbench runs, by key,
+    /// most recently used first (12.C): a key names every input, so
+    /// nothing drops them but newer runs.
+    pub(crate) sims: crate::sim::cache::Memo,
     /// What the request's writes spent by phase (#1050), taken by the
     /// daemon into its timings.
     phases: Vec<(&'static str, std::time::Duration)>,
@@ -168,6 +172,7 @@ pub fn tracks(rel: &str) -> bool {
     use crate::import::record::IMPORTS;
     use crate::library::DIR as LIBRARY;
     use crate::pdm::{PROPERTIES, RELEASES};
+    use crate::sim::bench::SIMS;
     let p: Vec<&str> = rel.split('/').collect();
     if p.iter().any(|s| s.is_empty() || *s == "..") {
         return false;
@@ -175,7 +180,7 @@ pub fn tracks(rel: &str) -> bool {
     match p.as_slice() {
         [f] => crate::project::ROOT_FILES.contains(f),
         [d, _] => [
-            DESIGNS, RAILS, CLASSES, PRESETS, IMPORTS, PROPERTIES, LIBRARY, BLOCKS, BOARDS,
+            DESIGNS, RAILS, CLASSES, PRESETS, IMPORTS, SIMS, PROPERTIES, LIBRARY, BLOCKS, BOARDS,
         ]
         .contains(d),
         [d, _, _] => [RELEASES, BLOCKS, BOARDS, LIBRARY].contains(d),
@@ -201,10 +206,7 @@ impl ryu_session::fresh::Tracked for crate::Eda {
 
     fn keep(rel: &str) -> bool {
         let first = rel.split('/').next().unwrap_or_default();
-        crate::project::ROOT_FILES.contains(&rel)
-            || crate::git::FOLDERS.contains(&first)
-            || first == crate::board::preset::PRESETS
-            || first == crate::import::record::IMPORTS
+        crate::project::ROOT_FILES.contains(&rel) || crate::git::FOLDERS.contains(&first)
     }
 
     fn listed_at(root: &Path, rel: &str) -> Result<Vec<(PathBuf, std::fs::Metadata)>> {
@@ -317,6 +319,7 @@ impl Session {
             dry: None,
             brief: false,
             netlists: Vec::new(),
+            sims: Vec::new(),
             phases: Vec::new(),
         })
     }

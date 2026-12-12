@@ -730,9 +730,13 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             "--against compares the working files with a revision; leave out --rev",
         )
         .with("param", "against")),
-        Request::Check { .. } => {
+        Request::Check { sims, .. } => {
             let cats = session.catalogues()?;
-            crate::erc::check_project(p, &cats, &[], &[], &[], &[]).map(Answer::json)
+            let sims = (sims || crate::erc::config(p).check.is_some_and(|c| c.sims))
+                .then(|| crate::sim::run::all_in(p, &ryu_session::job::Job::default()))
+                .transpose()?;
+            crate::erc::check_project(p, &cats, &[], &[], &[], &[], sims.as_deref())
+                .map(Answer::json)
         }
         Request::Describe {
             design,
@@ -890,6 +894,11 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
         }
         Request::SimModelCheck { file, library, .. } => {
             libcmd::sim_model_check(p, file.as_deref(), library.as_deref()).map(Answer::json)
+        }
+        Request::SimList { .. } => Ok(Answer::json(crate::sim::benchcmd::list(p))),
+        Request::SimShow { sim, .. } => crate::sim::benchcmd::show(p, &sim).map(Answer::json),
+        Request::SimNetlist { sim, .. } => {
+            crate::sim::run::netlist(p, session.root(), &sim).map(Answer::json)
         }
         Request::LibCheck {
             library,
@@ -1428,6 +1437,61 @@ fn dispatch(
         Request::SimModelCheck { file, library, .. } => {
             libcmd::sim_model_check(session.project(), file.as_deref(), library.as_deref())
         }
+        Request::SimList { .. } => Ok(crate::sim::benchcmd::list(session.project())),
+        Request::SimShow { sim, .. } => crate::sim::benchcmd::show(session.project(), &sim),
+        Request::SimRun { sim, brief, files } => {
+            let (v, cached) =
+                crate::sim::run::run(session, &sim, crate::sim::run::Ask { brief, files }, job)?;
+            if let Some(l) = live {
+                publish_sim(l, me, &v, cached);
+            }
+            Ok(v)
+        }
+        Request::SimNetlist { sim, .. } => {
+            crate::sim::run::netlist(session.project(), session.root(), &sim)
+        }
+        Request::SimCreate {
+            dry_run: _,
+            brief: _,
+            name,
+            design,
+            ground,
+            scope,
+            id,
+            ops,
+            expected_revision,
+        } => crate::sim::benchcmd::create(
+            session,
+            &crate::sim::benchcmd::Create {
+                name: &name,
+                design: design.as_deref(),
+                ground: &ground,
+                scope: scope.as_deref(),
+                id: id.as_deref(),
+                ops: &ops,
+            },
+            expected_revision.as_deref(),
+        ),
+        Request::SimEdit {
+            dry_run: _,
+            brief: _,
+            sim,
+            name,
+            ops,
+            expected_revision,
+        } => crate::sim::benchcmd::edit(
+            session,
+            &sim,
+            name.as_deref(),
+            &ops,
+            expected_revision.as_deref(),
+        ),
+        Request::SimDelete {
+            dry_run: _,
+            brief: _,
+            sim,
+            expected_revision,
+        } => crate::sim::benchcmd::delete(session, &sim, expected_revision.as_deref()),
         Request::LibcompList { library } => {
             libcmd::libcomp_list(session.project(), library.as_deref())
         }
@@ -2491,8 +2555,9 @@ fn dispatch(
         }
         Request::ErcConfigure {
             severity,
+            check_sims,
             expected_revision,
-        } => crate::erc::configure(session, &severity, expected_revision.as_deref()),
+        } => crate::erc::configure(session, &severity, check_sims, expected_revision.as_deref()),
         Request::Diff {
             from,
             to,
@@ -2523,7 +2588,7 @@ fn dispatch(
                 layers: drc,
             },
         ),
-        Request::Check { against, .. } => {
+        Request::Check { against, sims, .. } => {
             let diff = match &against {
                 Some(rev) => Some(crate::diff::between(
                     session,
@@ -2551,8 +2616,23 @@ fn dispatch(
             let release = crate::pdm::release::findings(session, false).unwrap_or_default();
             let deps = crate::libdeps::findings(session).unwrap_or_default();
             let bom = crate::pdm::bom::findings(session);
+            // Every testbench, when asked or `erc.json` says so (12.C),
+            // through the session's caches.
+            let sims = (sims
+                || crate::erc::config(session.project())
+                    .check
+                    .is_some_and(|c| c.sims))
+            .then(|| crate::sim::run::all(session, job))
+            .transpose()?;
             match (
-                crate::erc::check(session.root(), &cats, &release, &deps, &bom),
+                crate::erc::check(
+                    session.root(),
+                    &cats,
+                    &release,
+                    &deps,
+                    &bom,
+                    sims.as_deref(),
+                ),
                 diff,
             ) {
                 (Ok(mut v), Some(d)) => {
@@ -3286,6 +3366,30 @@ fn lib_add(
         "library": library_json(p, alias),
         "revision": p.revision,
     }))
+}
+
+/// Tells `sims` subscribers that a testbench run answered (`sim.ran`,
+/// 12.C): the testbench, its design and key, where the run came from
+/// (`cached`: `session`, `disk`, or `null` for the engine), whether it
+/// passed, its unwaived errors and warnings and its waived findings, and
+/// the participant who asked (`null` for none attached).
+pub fn publish_sim(
+    live: &mut Live<Eda>,
+    me: Option<&str>,
+    answer: &Value,
+    cached: Option<crate::sim::cache::Cached>,
+) {
+    if !live.hub.watches_topic(Topic::Sims) {
+        return;
+    }
+    let warnings = crate::sim::finding::warnings(&answer["findings"]);
+    let params = json!({
+        "sim": answer["sim"], "design": answer["design"], "key": answer["key"],
+        "cached": cached, "passed": answer["passed"], "errors": answer["errors"],
+        "warnings": warnings, "waived": answer["waived"],
+        "participant": me,
+    });
+    live.hub.send(Topic::Sims, "sim.ran", &params);
 }
 
 /// Tells subscribers what moved since they were last told: the project's

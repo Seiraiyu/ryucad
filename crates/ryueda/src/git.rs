@@ -11,8 +11,9 @@ use ryu_session::fresh::Files;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// The folders a project is made of, below its root.
-pub const FOLDERS: [&str; 8] = [
+/// The folders a project is made of, below its root: what a revision
+/// read from Git holds (`check --rev`, `diff --from`, release results).
+pub const FOLDERS: [&str; 11] = [
     crate::conn::DESIGNS,
     crate::conn::RAILS,
     crate::conn::CLASSES,
@@ -21,6 +22,9 @@ pub const FOLDERS: [&str; 8] = [
     crate::pdm::PROPERTIES,
     crate::pdm::RELEASES,
     crate::board::BOARDS,
+    crate::board::preset::PRESETS,
+    crate::import::record::IMPORTS,
+    crate::sim::bench::SIMS,
 ];
 
 impl ryu_git::Layout for crate::Eda {
@@ -58,6 +62,7 @@ pub fn project_file(rel: &str) -> bool {
             crate::pdm::PROPERTIES,
             crate::board::preset::PRESETS,
             crate::import::record::IMPORTS,
+            crate::sim::bench::SIMS,
         ]
         .contains(d),
         [d, _, f] if *d == crate::board::BOARDS => {
@@ -253,6 +258,8 @@ pub(crate) mod tests {
             "boards/b/placements/r1.json",
             "boards/b/rules.json",
             "presets/acme-2l.json",
+            "imports/kicad.json",
+            "sims/i2c.json",
         ] {
             assert!(super::project_file(f), "{f}");
         }
