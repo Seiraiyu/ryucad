@@ -1,0 +1,9 @@
+# ryueda's Capture EDIF corpus (tests/import_corpus.rs,
+# pinned_capture_designs_import): a block per design, written by
+# `UPDATE_MANIFEST=1`: the files the import wrote by kind and its
+# notes by code.
+
+project edif clay
+  written blocks/*=12 blocks/*/components=18 blocks/*/instances=10 blocks/*/nets=24 designs=1 library/components=8 library/symbols=8 rails=4
+  notes import_dropped=11 import_footprint_missing=18 import_ignored=1 import_part_moved=13
+  board-check errors 0 warnings 0

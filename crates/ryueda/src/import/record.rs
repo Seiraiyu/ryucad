@@ -44,6 +44,9 @@ pub struct Options {
     pub design: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<String>,
+    /// An EDIF design's IPC-2581 board (`--pcb`), as `files` names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pcb: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +73,8 @@ impl Record {
         let exts: &[&str] = match self.source {
             SourceKind::Kicad => &["kicad_pro", "kicad_sch", "kicad_pcb"],
             SourceKind::Altium => &["prjpcb", "schdoc", "pcbdoc"],
+            SourceKind::Ipc2581 => &["xml", "cvg"],
+            SourceKind::Edif => &["edf", "edn", "edif", "edo"],
         };
         exts.iter().find_map(|ext| {
             self.files
@@ -150,6 +155,7 @@ mod tests {
                 layout: Layout::Keep,
                 design: None,
                 board: None,
+                pcb: None,
             },
             ryueda: "0.0.0".into(),
             written: [("designs/x.json".to_owned(), "cd".repeat(32))].into(),

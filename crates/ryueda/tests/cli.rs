@@ -10617,6 +10617,561 @@ fn with_altium_fixture() -> Pair {
     p
 }
 
+/// A pair of projects at `board`, the hand-written Allegro-style
+/// IPC-2581 board copied into each's `src/` (ryueda 11.E).
+fn with_ipc2581_fixture() -> Pair {
+    let p = Pair::new();
+    assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
+    for f in ["ryueda.json", ".gitattributes"] {
+        let m = fs::read(p.direct.join("board").join(f)).unwrap();
+        fs::write(p.daemon.join("board").join(f), m).unwrap();
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/allegro-small.xml");
+    for top in [&p.direct, &p.daemon] {
+        fs::create_dir_all(top.join("src")).unwrap();
+        fs::copy(&src, top.join("src/allegro-small.xml")).unwrap();
+    }
+    p
+}
+
+#[test]
+fn an_ipc2581_board_imports_as_a_board_only_design() {
+    let p = with_ipc2581_fixture();
+    let a = p.ok(&["import", "design", "../src/allegro-small.xml"]);
+    assert_eq!(a["source"], "ipc2581");
+    assert_eq!(a["boards"].as_array().unwrap().len(), 1, "{a}");
+    assert!(
+        a["faults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["severity"] != "error"),
+        "{a}"
+    );
+    let codes: Vec<&str> = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["code"].as_str().unwrap())
+        .collect();
+    for want in [
+        "import_shape_as_pour",
+        "import_rule_dropped",
+        "import_feature_dropped",
+    ] {
+        assert!(codes.contains(&want), "{want}: {codes:?}");
+    }
+    // Its three nets, each with its pins, as the file's LogicalNets say.
+    let n = p.ok(&["netlist", a["design"].as_str().unwrap()]);
+    let mut nets: Vec<Vec<String>> = n["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|net| {
+            let mut m: Vec<String> = net["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| {
+                    format!(
+                        "{}.{}",
+                        m["refdes"].as_str().unwrap(),
+                        m["number"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            m.sort();
+            m
+        })
+        .collect();
+    nets.sort();
+    assert_eq!(
+        nets,
+        [
+            vec!["J1.1", "R1.1", "R3.1"],
+            vec!["J1.2", "R1.2", "R2.2"],
+            vec!["R2.1", "R3.2"],
+        ]
+    );
+    // Its copper joins what its nets say: the check finds nothing, DRC
+    // nothing, and an update nothing to change.
+    let name = a["name"].as_str().unwrap();
+    let c = p.ok(&["import", "check", name]);
+    assert_eq!(c["ok"], true, "{c}");
+    let board = a["boards"][0].as_str().unwrap();
+    let d = p.ok(&["board", "drc", board]);
+    assert!(d["findings"].as_array().unwrap().is_empty(), "{d}");
+    let u = p.ok(&["import", "update", name]);
+    assert!(u["changed"].as_array().unwrap().is_empty(), "{u}");
+}
+
+/// A pair of projects at `board`, an EDIF fixture copied into each's
+/// `src/` (ryueda 11.E).
+fn with_edif_fixture(name: &str) -> Pair {
+    let p = Pair::new();
+    assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
+    for f in ["ryueda.json", ".gitattributes"] {
+        let m = fs::read(p.direct.join("board").join(f)).unwrap();
+        fs::write(p.daemon.join("board").join(f), m).unwrap();
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/edif")
+        .join(name);
+    for top in [&p.direct, &p.daemon] {
+        fs::create_dir_all(top.join("src")).unwrap();
+        fs::copy(&src, top.join("src").join(name)).unwrap();
+    }
+    p
+}
+
+#[test]
+fn a_capture_edif_design_imports() {
+    let p = with_edif_fixture("capture-small.edf");
+    let a = p.ok(&["import", "design", "../src/capture-small.edf"]);
+    assert_eq!(a["source"], "edif");
+    let d = a["design"].as_str().unwrap();
+    let n = p.ok(&["netlist", d]);
+    let nets = n["nets"].as_array().unwrap();
+    let members = |name: &str| -> Vec<String> {
+        let net = nets
+            .iter()
+            .find(|x| {
+                x["members"].as_array().unwrap().iter().any(|m| {
+                    format!(
+                        "{}.{}",
+                        m["refdes"].as_str().unwrap(),
+                        m["number"].as_str().unwrap()
+                    ) == name
+                })
+            })
+            .unwrap();
+        let mut m: Vec<String> = net["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| {
+                format!(
+                    "{}.{}",
+                    m["refdes"].as_str().unwrap(),
+                    m["number"].as_str().unwrap()
+                )
+            })
+            .collect();
+        m.sort();
+        m
+    };
+    // N25749, SIG across both pages, and U1's sections' nets.
+    assert_eq!(members("R1.2"), ["C1.1", "R1.2"]);
+    assert_eq!(members("R1.1"), ["J1.1", "R1.1", "R2.1", "U1.5"]);
+    assert_eq!(members("R2.2"), ["R2.2", "U1.6", "U1.7"]);
+    assert!(
+        a["notes"]["counts"]["import_footprint_missing"]
+            .as_u64()
+            .unwrap()
+            >= 1,
+        "{a}"
+    );
+    let c = p.ok(&["import", "check", a["name"].as_str().unwrap()]);
+    assert_eq!(c["ok"], true, "{c}");
+    let u = p.ok(&["import", "update", a["name"].as_str().unwrap()]);
+    assert!(u["changed"].as_array().unwrap().is_empty(), "{u}");
+}
+
+#[test]
+fn an_edif_parts_footprint_is_found_by_name_in_the_projects_library() {
+    // U1's PCB Footprint is SOIC8: one footprint of that name in the
+    // project's library is its footprint; the others are still missing.
+    let p = with_edif_fixture("capture-small.edf");
+    p.ok(&["footprint", "create", "SOIC8"]);
+    let a = p.ok(&["import", "design", "../src/capture-small.edf"]);
+    let missing: Vec<&str> = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["code"] == "import_footprint_missing")
+        .map(|n| n["details"]["item"].as_str().unwrap())
+        .collect();
+    assert!(!missing.contains(&"U1"), "{missing:?}");
+    assert!(missing.contains(&"J1"), "{missing:?}");
+    // U1's component file names the project's SOIC8.
+    let u1: Value = a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .filter(|w| w.contains("/components/"))
+        .map(|w| {
+            serde_json::from_str::<Value>(
+                &fs::read_to_string(p.direct.join("board").join(w)).unwrap(),
+            )
+            .unwrap()
+        })
+        .find(|c| c["refdes"] == "U1")
+        .unwrap();
+    // `footprint create SOIC8` made footprint soic8.
+    assert_eq!(u1["footprint"], json!({"id": "soic8"}), "{u1}");
+    let c = p.ok(&["import", "check", a["name"].as_str().unwrap()]);
+    assert_eq!(c["ok"], true, "{c}");
+}
+
+#[test]
+fn an_edif_net_bundle_imports_as_a_bus() {
+    let p = with_edif_fixture("capture-small.edf");
+    for top in [&p.direct, &p.daemon] {
+        let t = fs::read_to_string(top.join("src/capture-small.edf")).unwrap();
+        let at = t.find("(net N25749").unwrap();
+        let mut depth = 0;
+        let mut end = at;
+        for (i, ch) in t[at..].char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = at + i + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let t = format!(
+            "{}(netBundle DATA (listOfNets {})){}",
+            &t[..at],
+            &t[at..end],
+            &t[end..]
+        );
+        fs::write(top.join("src/capture-small.edf"), t).unwrap();
+    }
+    let a = p.ok(&["import", "design", "../src/capture-small.edf"]);
+    // The block holds the bus, over one net.
+    let block = a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .find(|w| w.ends_with("/block.json"))
+        .unwrap();
+    let b: Value =
+        serde_json::from_str(&fs::read_to_string(p.direct.join("board").join(block)).unwrap())
+            .unwrap();
+    let buses = b["buses"].as_object().unwrap_or_else(|| panic!("{b}"));
+    assert!(
+        buses
+            .values()
+            .any(|x| x["name"] == "DATA" && x["nets"].as_array().unwrap().len() == 1),
+        "{b}"
+    );
+    let c = p.ok(&["import", "check", a["name"].as_str().unwrap()]);
+    assert_eq!(c["ok"], true, "{c}");
+}
+
+#[test]
+fn a_board_net_joining_two_design_nets_is_said_and_checked() {
+    // The board puts R1.2 on SIG as well as N25749: one board net with
+    // pins of two of the design's nets.
+    let p = with_edif_fixture("capture-small.edf");
+    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/capture-small.xml");
+    let text = fs::read_to_string(&board).unwrap().replace(
+        r#"<LogicalNet name="SIG"><PinRef pin="1" componentRef="R1"/>"#,
+        r#"<LogicalNet name="SIG"><PinRef pin="1" componentRef="R1"/><PinRef pin="2" componentRef="R1"/>"#,
+    );
+    for top in [&p.direct, &p.daemon] {
+        fs::write(top.join("src/capture-small.xml"), &text).unwrap();
+    }
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-small.edf",
+        "--pcb",
+        "../src/capture-small.xml",
+    ]);
+    let n = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["code"] == "import_netlist_differs")
+        .unwrap_or_else(|| panic!("{a}"));
+    assert!(
+        n["details"]["source"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == "R1.2"),
+        "{n}"
+    );
+    let c = p.fails(
+        &["import", "check", a["name"].as_str().unwrap()],
+        "check_failed",
+        1,
+    );
+    assert!(c.to_string().contains("import_netlist_differs"), "{c}");
+}
+
+#[test]
+fn a_designator_two_parts_share_joins_one_and_says_the_other() {
+    // R2 renamed R1 in the design: two parts of one designator, one
+    // board component R1. One joins; the other is a join missing.
+    let p = with_edif_fixture("capture-small.edf");
+    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/capture-small.xml");
+    let text = fs::read_to_string(&board).unwrap();
+    for top in [&p.direct, &p.daemon] {
+        fs::write(top.join("src/capture-small.xml"), &text).unwrap();
+        let e = fs::read_to_string(top.join("src/capture-small.edf"))
+            .unwrap()
+            .replace(r#"(stringDisplay "R2""#, r#"(stringDisplay "R1""#);
+        fs::write(top.join("src/capture-small.edf"), e).unwrap();
+    }
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-small.edf",
+        "--pcb",
+        "../src/capture-small.xml",
+    ]);
+    let joins: Vec<(String, String)> = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["code"] == "import_join_missing")
+        .map(|n| {
+            (
+                n["details"]["side"].as_str().unwrap().to_owned(),
+                n["details"]["item"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert!(joins.contains(&("board".into(), "R1".into())), "{joins:?}");
+    assert!(joins.contains(&("design".into(), "R2".into())), "{joins:?}");
+}
+
+#[test]
+fn an_edif_design_with_its_board() {
+    let p = with_edif_fixture("capture-small.edf");
+    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/capture-small.xml");
+    let text = fs::read_to_string(&board).unwrap();
+    for top in [&p.direct, &p.daemon] {
+        fs::write(top.join("src/capture-small.xml"), &text).unwrap();
+        // A second board with a component the design lacks.
+        fs::write(
+            top.join("src/extra.xml"),
+            text.replace(
+                "<LayerFeature layerRef=\"DRILL\">",
+                "<Component refDes=\"X1\" packageRef=\"R0603\" layerRef=\"TOP\" part=\"0R\" mountType=\"SMT\"><Location x=\"45\" y=\"35\"/></Component><LayerFeature layerRef=\"DRILL\">",
+            ),
+        )
+        .unwrap();
+    }
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-small.edf",
+        "--pcb",
+        "../src/capture-small.xml",
+    ]);
+    assert_eq!(a["boards"].as_array().unwrap().len(), 1, "{a}");
+    let counts = &a["notes"]["counts"];
+    assert!(counts["import_join_missing"].is_null(), "{a}");
+    assert!(counts["import_footprint_missing"].is_null(), "{a}");
+    let name = a["name"].as_str().unwrap();
+    let rec: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(p.direct.join(format!("board/imports/{name}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rec["options"]["pcb"], "../src/capture-small.xml", "{rec}");
+    assert_eq!(rec["files"].as_object().unwrap().len(), 2, "{rec}");
+    let c = p.ok(&["import", "check", name]);
+    assert_eq!(c["ok"], true, "{c}");
+    let u = p.ok(&["import", "update", name]);
+    assert!(u["changed"].as_array().unwrap().is_empty(), "{u}");
+    // Every part placed: the board shows five occurrences.
+    let b = p.ok(&["board", "show", a["boards"][0].as_str().unwrap()]);
+    assert_eq!(b["occurrences"].as_array().map_or(0, Vec::len), 5, "{b}");
+    // The extra component: one join missing, a part of the board's own.
+    let x = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-small.edf",
+        "--pcb",
+        "../src/extra.xml",
+        "--name",
+        "extra",
+    ]);
+    assert_eq!(x["notes"]["counts"]["import_join_missing"], 1, "{x}");
+    // --pcb is for EDIF designs only.
+    p.fails(
+        &[
+            "import",
+            "design",
+            "../src/extra.xml",
+            "--pcb",
+            "../src/capture-small.xml",
+            "--name",
+            "y",
+        ],
+        "invalid_param",
+        1,
+    );
+}
+
+#[test]
+fn importing_an_ipc2581_board_from_the_cli() {
+    let p = with_ipc2581_fixture();
+    let dry = p.ok(&["import", "design", "../src/allegro-small.xml", "--dry-run"]);
+    assert_eq!(
+        (dry["dry_run"].as_bool(), dry["source"].as_str()),
+        (Some(true), Some("ipc2581"))
+    );
+    assert!(!p.direct.join("board/imports").exists());
+    p.fails(
+        &[
+            "import",
+            "design",
+            "../src/allegro-small.xml",
+            "--format",
+            "kicad",
+        ],
+        "import_unsupported",
+        1,
+    );
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/allegro-small.xml",
+        "--format",
+        "ipc2581",
+    ]);
+    assert_eq!(a["written"], dry["written"]);
+    // Undo takes it all back, redo puts it again; a second import of the
+    // name is refused.
+    let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(!p.daemon.join("board/imports/allegro-small.json").exists());
+    let (code, v) = p.run_in(&p.daemon, "board", &["redo"]);
+    assert_eq!(code, 0, "{v}");
+    p.fails(
+        &["import", "design", "../src/allegro-small.xml"],
+        "import_exists",
+        1,
+    );
+}
+
+#[test]
+fn an_ipc2581_import_updates_from_its_changed_source() {
+    let p = with_ipc2581_fixture();
+    let a = p.ok(&["import", "design", "../src/allegro-small.xml"]);
+    let name = a["name"].as_str().unwrap();
+    // The source gives R2 another value.
+    for top in [&p.direct, &p.daemon] {
+        let f = top.join("src/allegro-small.xml");
+        let t = fs::read_to_string(&f)
+            .unwrap()
+            .replace(r#"part="4K7""#, r#"part="5K6""#);
+        fs::write(&f, t).unwrap();
+    }
+    // A value isn't connectivity: the check still passes; the update
+    // takes it.
+    let u = p.ok(&["import", "update", name]);
+    assert!(!u["changed"].as_array().unwrap().is_empty(), "{u}");
+    let c = p.ok(&["import", "check", name]);
+    assert_eq!(c["ok"], true, "{c}");
+    let again = p.ok(&["import", "update", name]);
+    assert!(again["changed"].as_array().unwrap().is_empty(), "{again}");
+}
+
+/// `import update` of an IPC-2581 board (ryueda 11.E): a track we
+/// widened stays ours while the source changes a value elsewhere.
+#[test]
+fn an_ipc2581_import_updates_keeping_our_edits() {
+    let p = with_ipc2581_fixture();
+    let a = p.ok(&["import", "design", "../src/allegro-small.xml"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let tracks = p.ok(&["board", "show", &board, "--tracks"]);
+    let ours = tracks["tracks"][0]["id"].as_str().unwrap().to_owned();
+    p.ok(&["board", "track", "edit", &board, &ours, "--width", "0.3"]);
+    edit_src(&p, "allegro-small.xml", r#"part="4K7""#, r#"part="5K6""#);
+    let u = p.ok(&["import", "update", &name]);
+    assert!(!listed(&u["changed"]).is_empty(), "{u}");
+    assert!(listed(&u["kept"]).iter().any(|x| x.contains(&ours)), "{u}");
+    assert_eq!(u["conflicts"], json!([]), "{u}");
+    assert_eq!(track_width(&p, &board, &ours), 300_000);
+}
+
+/// `import check` of an IPC-2581 board: clean as imported; a track
+/// deleted opens its net, and the check fails saying so.
+#[test]
+fn import_check_compares_an_ipc2581_import_with_its_source() {
+    let p = with_ipc2581_fixture();
+    let a = p.ok(&["import", "design", "../src/allegro-small.xml"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    assert_eq!(p.ok(&["import", "check", &name])["ok"], true);
+    let tracks = p.ok(&["board", "show", &board, "--tracks"]);
+    let t = tracks["tracks"][0]["id"].as_str().unwrap().to_owned();
+    p.ok(&["board", "track", "delete", &board, &t]);
+    let e = p.fails(&["import", "check", &name], "check_failed", 1);
+    assert!(
+        !e["details"]["report"]["copper"]["opens"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{e}"
+    );
+}
+
+/// Undo takes an EDIF import back whole; redo puts it again.
+#[test]
+fn an_edif_import_is_undone_and_redone() {
+    let p = with_edif_fixture("capture-small.edf");
+    p.ok(&["import", "design", "../src/capture-small.edf"]);
+    let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(!p.daemon.join("board/imports/capture-small.json").exists());
+    let (code, v) = p.run_in(&p.daemon, "board", &["redo"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(p.daemon.join("board/imports/capture-small.json").exists());
+}
+
+#[test]
+fn an_edif_import_with_its_board_updates_both() {
+    let p = with_edif_fixture("capture-small.edf");
+    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/capture-small.xml");
+    for top in [&p.direct, &p.daemon] {
+        fs::copy(&board, top.join("src/capture-small.xml")).unwrap();
+    }
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-small.edf",
+        "--pcb",
+        "../src/capture-small.xml",
+    ]);
+    let name = a["name"].as_str().unwrap();
+    // The board moves J1; the design gives R1 another value.
+    for top in [&p.direct, &p.daemon] {
+        let f = top.join("src/capture-small.xml");
+        let t = fs::read_to_string(&f).unwrap().replace(
+            r#"part="CON2" mountType="THMT"><Location x="40" y="10"/>"#,
+            r#"part="CON2" mountType="THMT"><Location x="42" y="12"/>"#,
+        );
+        fs::write(&f, t).unwrap();
+        let f = top.join("src/capture-small.edf");
+        let t = fs::read_to_string(&f).unwrap().replacen(
+            "(stringDisplay \"10K\"\n                    (display PARTVALUE))",
+            "(stringDisplay \"12K\"\n                    (display PARTVALUE))",
+            1,
+        );
+        fs::write(&f, t).unwrap();
+    }
+    let u = p.ok(&["import", "update", name]);
+    let changed = u["changed"].to_string();
+    assert!(changed.contains("placements"), "the board's move: {u}");
+    assert!(changed.contains("components"), "the design's value: {u}");
+    let c = p.ok(&["import", "check", name]);
+    assert_eq!(c["ok"], true, "{c}");
+}
+
 #[test]
 fn importing_an_altium_project_from_the_cli() {
     let p = with_altium_fixture();

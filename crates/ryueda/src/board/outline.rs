@@ -171,6 +171,39 @@ pub fn judge(b: &Board) -> Vec<Fault> {
 }
 
 /// Whether two rings share a point: any two of their edges meet (exact).
+/// Which of `cutouts` `outline` can keep, as [`judge`] judges them, in
+/// order: each sound, inside the outline and not touching it, meeting no
+/// cutout kept before it (an import leaves the rest out, ryueda 11.E).
+pub(crate) fn keepable_cutouts(outline: &FileContour, cutouts: &[FileContour]) -> Vec<bool> {
+    let Some(o) = contour(outline).ok().map(|k| ring(&k)) else {
+        return vec![false; cutouts.len()];
+    };
+    let op = polygons(&o);
+    let mut kept: Vec<(Vec<Point>, poly::Polygons)> = Vec::new();
+    cutouts
+        .iter()
+        .map(|c| {
+            let Ok(k) = contour(c) else { return false };
+            let r = ring(&k);
+            if r.len() < 3 || !simple(&r) {
+                return false;
+            }
+            let p = polygons(&r);
+            if !poly::difference(&p, &op).is_empty() || touches(&o, &r) {
+                return false;
+            }
+            if kept
+                .iter()
+                .any(|(kr, kp)| !poly::intersection(&p, kp).is_empty() || touches(kr, &r))
+            {
+                return false;
+            }
+            kept.push((r, p));
+            true
+        })
+        .collect()
+}
+
 fn touches(a: &[Point], b: &[Point]) -> bool {
     let (n, m) = (a.len(), b.len());
     let p = |q: Point| [q.x, q.y];

@@ -782,15 +782,18 @@ enum ImportCmd {
         expect: Expect,
     },
     /// Another tool's design: a KiCad project (.kicad_pro, or a folder
-    /// holding one), schematic or board, or an Altium project (.PrjPcb),
-    /// schematic (.SchDoc) or board (.PcbDoc). Its symbols and footprints join
+    /// holding one), schematic or board, an Altium project (.PrjPcb),
+    /// schematic (.SchDoc) or board (.PcbDoc), or an IPC-2581 board
+    /// (.xml or .cvg, from Allegro or any writer), or a Capture design as
+    /// EDIF 2 0 0 (.edf). Its symbols and footprints join
     /// this project's library; its schematic becomes a design, drawn from
     /// the source's places (--layout fresh lays it out anew); its board a
     /// board of that design. One logged change, recorded in
     /// imports/<name>.json.
     Design {
         path: PathBuf,
-        /// kicad or altium (the extension says it when left out).
+        /// kicad, altium, ipc2581 or edif (the extension, and an .xml
+        /// file's root element, say it when left out).
         #[arg(long)]
         format: Option<String>,
         /// The import's name (the project file's name when left out).
@@ -802,6 +805,11 @@ enum ImportCmd {
         /// The board's ID (derived from the import's name when left out).
         #[arg(long, value_name = "ID")]
         board: Option<String>,
+        /// An EDIF design's board: an IPC-2581 file (Allegro's), its
+        /// components joined to the design's parts by designator, its
+        /// packages their footprints.
+        #[arg(long, value_name = "FILE")]
+        pcb: Option<PathBuf>,
         /// keep: the source's places as the starting layout; fresh: laid
         /// out from nothing.
         #[arg(long, value_parser = ["keep", "fresh"])]
@@ -3979,12 +3987,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             layout,
             design,
             board,
+            pcb,
             dry_run,
             expect,
             ..
         }) => Request::ImportDesign {
             design: design.clone(),
             board: board.clone(),
+            pcb: pcb.as_ref().map(|p| absolute(here, p)),
             path: absolute(here, path),
             format: format.clone(),
             name: name.clone(),

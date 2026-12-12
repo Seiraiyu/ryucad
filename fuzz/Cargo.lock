@@ -2458,6 +2458,7 @@ dependencies = [
 name = "ryu-ipc2581"
 version = "0.0.0"
 dependencies = [
+ "roxmltree 0.21.2",
  "ryu-board",
 ]
 

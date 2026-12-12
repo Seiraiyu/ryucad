@@ -1,7 +1,6 @@
-//! A reader of exactly what this crate writes (one element a line,
-//! attributes in double quotes), for its tests, ryueda's and the fuzz
-//! target. Not a general reader: the schema check in the devcontainer is
-//! the third-party one.
+//! What this crate writes, read back for its tests, ryueda's and the fuzz
+//! target: a summary over the general reader ([`crate::parse`]). The
+//! schema check in the devcontainer is the third-party one.
 
 use std::collections::BTreeMap;
 
@@ -24,47 +23,6 @@ pub struct Read {
     pub holes: BTreeMap<String, Vec<([i64; 2], i64, String)>>,
 }
 
-fn unescape(s: &str) -> String {
-    s.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&#9;", "\t")
-        .replace("&#10;", "\n")
-        .replace("&#13;", "\r")
-        .replace("&amp;", "&")
-}
-
-/// An element line: its name, attributes and whether it closes itself.
-fn element(line: &str) -> Result<(String, BTreeMap<String, String>, bool), String> {
-    let inner = line
-        .strip_prefix('<')
-        .ok_or_else(|| format!("not an element: {line}"))?;
-    let (inner, empty) = match inner.strip_suffix("/>") {
-        Some(i) => (i, true),
-        None => (
-            inner
-                .strip_suffix('>')
-                .ok_or_else(|| format!("unclosed: {line}"))?,
-            false,
-        ),
-    };
-    let (name, mut rest) = inner.split_once(' ').unwrap_or((inner, ""));
-    let mut attrs = BTreeMap::new();
-    while !rest.trim().is_empty() {
-        let (k, r) = rest
-            .trim_start()
-            .split_once("=\"")
-            .ok_or_else(|| format!("bad attribute in {line}"))?;
-        let (v, r) = r
-            .split_once('"')
-            .ok_or_else(|| format!("unquoted value in {line}"))?;
-        attrs.insert(k.to_owned(), unescape(v));
-        rest = r;
-    }
-    Ok((name.to_owned(), attrs, empty))
-}
-
 /// A decimal with at most `places` decimals as an integer of that many.
 fn fixed(s: &str, places: usize) -> Result<i64, String> {
     let (neg, s) = s.strip_prefix('-').map_or((false, s), |t| (true, t));
@@ -84,103 +42,71 @@ pub fn nm(s: &str) -> Result<i64, String> {
     fixed(s, 6)
 }
 
-/// Reads a file this crate wrote.
+/// Reads a file this crate wrote, through the general reader
+/// ([`crate::parse`], ryueda 11.E): its non-drill layers in the file's
+/// order, components as written, logical nets, each layer's sets with
+/// their polygons', cutouts' and polylines' vertices, and holes.
 pub fn read(text: &str) -> Result<Read, String> {
+    use crate::parse::geom::{Drawn, Path};
+    use crate::parse::step::Function;
+    let doc = crate::parse::parse(text).map_err(|e| e.to_string())?;
     let mut out = Read::default();
-    let mut stack: Vec<(String, BTreeMap<String, String>)> = Vec::new();
-    let mut layer: Option<String> = None;
-    let mut ring: Option<Vec<[i64; 2]>> = None;
-    let get =
-        |a: &BTreeMap<String, String>, k: &str| a.get(k).cloned().ok_or_else(|| format!("no {k}"));
-    for line in text.lines().skip(1) {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Some(name) = line.strip_prefix("</") {
-            let name = name.trim_end_matches('>');
-            let (open, _) = stack.pop().ok_or("a close with nothing open")?;
-            if open != name {
-                return Err(format!("{name} closes {open}"));
-            }
-            if matches!(name, "Polygon" | "Cutout" | "Polyline")
-                && let (Some(r), Some(l)) = (ring.take(), &layer)
-                && let Some(set) = out.features.get_mut(l).and_then(|v| v.last_mut())
-            {
-                set.1.push(r);
-            }
-            if name == "LayerFeature" {
-                layer = None;
-            }
-            continue;
-        }
-        let (name, a, empty) = element(line)?;
-        let parent = stack.last().map(|(n, _)| n.as_str()).unwrap_or("");
-        match name.as_str() {
-            "Layer" if a.get("layerFunction").map(String::as_str) != Some("DRILL") => {
-                out.layers.push(get(&a, "name")?)
-            }
-            "Component" => {
-                out.components
-                    .push((get(&a, "refDes")?, get(&a, "packageRef")?, [0, 0], 0, false))
-            }
-            "Xform" if parent == "Component" => {
-                let c = out.components.last_mut().ok_or("an Xform outside")?;
-                c.3 = fixed(&get(&a, "rotation")?, 3)?;
-                c.4 = a.get("mirror").map(String::as_str) == Some("true");
-            }
-            "Location" if parent == "Component" => {
-                let c = out.components.last_mut().ok_or("a Location outside")?;
-                c.2 = [nm(&get(&a, "x")?)?, nm(&get(&a, "y")?)?];
-            }
-            "LogicalNet" => {
-                out.nets.entry(get(&a, "name")?).or_default();
-            }
-            "PinRef" if parent == "LogicalNet" => {
-                let net = stack
-                    .last()
-                    .and_then(|(_, a)| a.get("name").cloned())
-                    .unwrap_or_default();
-                out.nets
-                    .entry(net)
-                    .or_default()
-                    .push((get(&a, "componentRef")?, get(&a, "pin")?));
-            }
-            "LayerFeature" => {
-                let l = get(&a, "layerRef")?;
-                out.features.entry(l.clone()).or_default();
-                layer = Some(l);
-            }
-            "Set" => {
-                if let Some(l) = &layer {
-                    out.features
-                        .get_mut(l)
-                        .ok_or("a Set outside")?
-                        .push((a.get("net").cloned(), Vec::new()));
+    let drill: BTreeMap<&str, bool> = doc
+        .layers
+        .iter()
+        .map(|l| {
+            (
+                l.name.as_str(),
+                matches!(l.function, Function::Drill { .. }),
+            )
+        })
+        .collect();
+    out.layers = doc
+        .layer_order
+        .iter()
+        .filter(|l| !drill.get(l.as_str()).copied().unwrap_or(false))
+        .cloned()
+        .collect();
+    for c in &doc.step.components {
+        out.components.push((
+            c.refdes.clone(),
+            c.package.clone(),
+            c.at,
+            c.xform.rotation_mdeg,
+            c.xform.mirror,
+        ));
+    }
+    for (n, pins) in &doc.step.nets {
+        out.nets.insert(n.clone(), pins.clone());
+    }
+    let vertices = |p: &Path| -> Vec<[i64; 2]> {
+        std::iter::once(p.start)
+            .chain(p.steps.iter().map(|s| s.to()))
+            .collect()
+    };
+    for f in &doc.step.features {
+        let sets = out.features.entry(f.layer.clone()).or_default();
+        for s in &f.sets {
+            let mut rings = Vec::new();
+            for d in s.pads.iter().flat_map(|p| &p.features).chain(&s.features) {
+                match d {
+                    Drawn::Stroke { path, .. } => rings.push(vertices(path)),
+                    Drawn::Area { contour, .. } => {
+                        rings.push(vertices(&contour.outer));
+                        rings.extend(contour.holes.iter().map(vertices));
+                    }
+                    Drawn::Shape { .. } | Drawn::Primitive { .. } => {}
                 }
             }
-            "Polygon" | "Cutout" | "Polyline" => ring = Some(Vec::new()),
-            "PolyBegin" | "PolyStepSegment" | "PolyStepCurve" => {
-                if let Some(r) = &mut ring {
-                    r.push([nm(&get(&a, "x")?)?, nm(&get(&a, "y")?)?]);
-                }
-            }
-            "Hole" => {
-                let l = layer.clone().ok_or("a Hole outside a LayerFeature")?;
-                out.holes.entry(l).or_default().push((
-                    [nm(&get(&a, "x")?)?, nm(&get(&a, "y")?)?],
-                    nm(&get(&a, "diameter")?)?,
-                    get(&a, "platingStatus")?,
+            sets.push((s.net.clone(), rings));
+            for h in &s.holes {
+                out.holes.entry(f.layer.clone()).or_default().push((
+                    h.at,
+                    h.diameter,
+                    h.plating.clone(),
                 ));
             }
-            _ => {}
         }
-        if !empty {
-            stack.push((name, a));
-        }
-    }
-    if !stack.is_empty() {
-        return Err(format!("{} left open", stack.len()));
     }
     Ok(out)
 }
@@ -191,9 +117,6 @@ mod tests {
 
     #[test]
     fn attributes_unescape_and_numbers_read_exactly() {
-        let (n, a, e) = element("<A b=\"&lt;&amp;&#10;\" c=\"1\"/>").unwrap();
-        assert_eq!((n.as_str(), e), ("A", true));
-        assert_eq!(a["b"], "<&\n");
         assert_eq!(nm("-0.000123").unwrap(), -123);
         assert_eq!(nm("1.5").unwrap(), 1_500_000);
         assert!(nm("0.0000001").is_err());

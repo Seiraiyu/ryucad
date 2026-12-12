@@ -532,6 +532,15 @@ pub enum Code {
     /// Import: a copper shape taken as a pour of its net (a note; details
     /// `source`, `item`, `net`, `layer`).
     ImportShapeAsPour,
+    /// Import: IPC-2581 copper that is neither a pad, a track, a via nor a
+    /// pour (a teardrop, text on copper, thieving, a slot), left out and
+    /// counted (a warning; details `source`, `item`, `layer`, `reason`,
+    /// `count`).
+    ImportFeatureDropped,
+    /// Import: an EDIF design and its IPC-2581 board disagree: a part with
+    /// no component of its designator, or a component with no part (a
+    /// warning; details `source`, `item`, `side`: `design` or `board`).
+    ImportJoinMissing,
     /// A warning: a daemon can't watch its project folder for file events
     /// (a filesystem without them, a watch limit reached), so it checks
     /// every file on every request. Why is in the details.
@@ -1818,6 +1827,8 @@ impl Code {
         Code::ImportCodepageAssumed,
         Code::ImportConnectionAmbiguous,
         Code::ImportShapeAsPour,
+        Code::ImportFeatureDropped,
+        Code::ImportJoinMissing,
         Code::WatchUnavailable,
         Code::MemoryBudgetTooSmall,
         Code::ExportMeshFaults,
@@ -3204,6 +3215,8 @@ mod tests {
                 "import_connection_ambiguous",
             ),
             (Code::ImportShapeAsPour, "import_shape_as_pour"),
+            (Code::ImportFeatureDropped, "import_feature_dropped"),
+            (Code::ImportJoinMissing, "import_join_missing"),
         ] {
             assert_eq!(serde_json::to_value(c).unwrap(), text);
             // The agent can act on each: forget, rename, or accept.

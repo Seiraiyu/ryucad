@@ -200,6 +200,8 @@ class Code(str, Enum):
     IMPORT_CODEPAGE_ASSUMED = "import_codepage_assumed"
     IMPORT_CONNECTION_AMBIGUOUS = "import_connection_ambiguous"
     IMPORT_SHAPE_AS_POUR = "import_shape_as_pour"
+    IMPORT_FEATURE_DROPPED = "import_feature_dropped"
+    IMPORT_JOIN_MISSING = "import_join_missing"
     WATCH_UNAVAILABLE = "watch_unavailable"
     MEMORY_BUDGET_TOO_SMALL = "memory_budget_too_small"
     EXPORT_MESH_FAULTS = "export_mesh_faults"
@@ -740,6 +742,8 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_CODEPAGE_ASSUMED: 1,
     Code.IMPORT_CONNECTION_AMBIGUOUS: 1,
     Code.IMPORT_SHAPE_AS_POUR: 1,
+    Code.IMPORT_FEATURE_DROPPED: 1,
+    Code.IMPORT_JOIN_MISSING: 1,
     Code.WATCH_UNAVAILABLE: 1,
     Code.MEMORY_BUDGET_TOO_SMALL: 1,
     Code.EXPORT_MESH_FAULTS: 1,

@@ -28,6 +28,8 @@ pub struct Ask {
     /// The design's ID, and the board's, in place of the derived ones.
     pub design: Option<String>,
     pub board: Option<String>,
+    /// An EDIF design's IPC-2581 board (absolute).
+    pub pcb: Option<PathBuf>,
     pub dry_run: bool,
 }
 
@@ -37,17 +39,86 @@ pub type Reader = fn(&Path, &Job) -> Result<(Import, Vec<PathBuf>)>;
 /// The extensions each format's files take, matched case-free.
 const KICAD: [&str; 3] = ["kicad_pro", "kicad_sch", "kicad_pcb"];
 const ALTIUM: [&str; 3] = ["prjpcb", "schdoc", "pcbdoc"];
+const IPC2581: [&str; 2] = ["xml", "cvg"];
+const EDIF: [&str; 4] = ["edf", "edn", "edif", "edo"];
 
-/// The format a file's extension says, case-free.
+/// The format a file's extension says, case-free; an `.xml` or `.cvg`
+/// file is IPC-2581 when its root element says so.
 fn kind_of(path: &Path) -> Option<SourceKind> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     if KICAD.contains(&ext.as_str()) {
         Some(SourceKind::Kicad)
     } else if ALTIUM.contains(&ext.as_str()) {
         Some(SourceKind::Altium)
+    } else if IPC2581.contains(&ext.as_str()) && is_ipc2581(path) {
+        Some(SourceKind::Ipc2581)
+    } else if EDIF.contains(&ext.as_str()) && is_edif(path) {
+        Some(SourceKind::Edif)
     } else {
         None
     }
+}
+
+/// Whether a file's first form, in its first 4 KiB, is headed `edif`
+/// (case-free, as EDIF's keywords are).
+fn is_edif(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(4096);
+    if std::fs::File::open(path)
+        .and_then(|f| f.take(4096).read_to_end(&mut head))
+        .is_err()
+    {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&head);
+    let rest = text.trim_start_matches('\u{feff}').trim_start();
+    let Some(r) = rest.strip_prefix('(') else {
+        return false;
+    };
+    let word: String = r
+        .trim_start()
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '(' && *c != ')')
+        .collect();
+    word.eq_ignore_ascii_case("edif")
+}
+
+/// Whether the first element in a file's first 4 KiB, past its byte-order
+/// mark, declaration, comments and doctype, is `IPC-2581` (with or
+/// without a prefix).
+fn is_ipc2581(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(4096);
+    let read = std::fs::File::open(path).and_then(|f| f.take(4096).read_to_end(&mut head));
+    if read.is_err() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&head);
+    let mut rest = text.trim_start_matches('\u{feff}');
+    loop {
+        rest = rest.trim_start();
+        let skip = if rest.starts_with("<?") {
+            rest.find("?>").map(|i| i + 2)
+        } else if rest.starts_with("<!--") {
+            rest.find("-->").map(|i| i + 3)
+        } else if rest.starts_with("<!") {
+            rest.find('>').map(|i| i + 1)
+        } else {
+            break;
+        };
+        match skip {
+            Some(i) => rest = &rest[i..],
+            None => return false,
+        }
+    }
+    let Some(tag) = rest.strip_prefix('<') else {
+        return false;
+    };
+    let name: String = tag
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '>' && *c != '/')
+        .collect();
+    name.rsplit(':').next() == Some("IPC-2581")
 }
 
 /// The format's name in `--format` and messages.
@@ -55,6 +126,8 @@ fn format_name(k: SourceKind) -> &'static str {
     match k {
         SourceKind::Kicad => "kicad",
         SourceKind::Altium => "altium",
+        SourceKind::Ipc2581 => "ipc2581",
+        SourceKind::Edif => "edif",
     }
 }
 
@@ -126,13 +199,23 @@ fn format_of(ask: &Ask) -> Result<(SourceKind, PathBuf)> {
                 match k {
                     SourceKind::Kicad => "a KiCad",
                     SourceKind::Altium => "an Altium",
+                    SourceKind::Ipc2581 => "an IPC-2581",
+                    SourceKind::Edif => "an EDIF",
                 }
             ),
         )),
+        (None, _) if IPC2581.contains(&ext.to_ascii_lowercase().as_str()) => Err(unsupported(
+            &ext,
+            format!(
+                "{} is no IPC-2581 file: its root element isn't IPC-2581",
+                path.display()
+            ),
+        )
+        .with("reason", "not_ipc2581")),
         (None, _) => Err(unsupported(
             &ext,
             format!(
-                "ryueda doesn't import .{ext} files yet: KiCad projects (.kicad_pro, .kicad_sch, .kicad_pcb) and Altium projects (.PrjPcb, .SchDoc, .PcbDoc)"
+                "ryueda doesn't import .{ext} files yet: KiCad projects (.kicad_pro, .kicad_sch, .kicad_pcb), Altium projects (.PrjPcb, .SchDoc, .PcbDoc), IPC-2581 boards (.xml, .cvg) and EDIF designs (.edf)"
             ),
         )),
     }
@@ -206,16 +289,35 @@ pub fn design_with(
         .with("name", name.as_str())
         .with("path", &rec_path));
     }
+    if ask.pcb.is_some() && kind != SourceKind::Edif {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "--pcb names an EDIF design's board; this source isn't EDIF",
+        )
+        .with("param", "pcb"));
+    }
     job.check()?;
     let (model, read_files) = {
         let _s = crate::profile::stage("import.read");
-        read(&path, job)?
+        match &ask.pcb {
+            Some(pcb) => crate::edif::read_with_board(&path, pcb, job)?,
+            None => read(&path, job)?,
+        }
     };
-    let _ = kind;
+    let pcb = match &ask.pcb {
+        Some(p) => {
+            let canon = |p: &Path| {
+                crate::source::plain(p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
+            };
+            Some(relative(&canon(session.root()), &canon(p)))
+        }
+        None => None,
+    };
     let opts = Options {
         layout: ask.layout,
         design: ask.design.clone(),
         board: ask.board.clone(),
+        pcb,
     };
     let mut planned = {
         let _s = crate::profile::stage("import.plan");
@@ -375,7 +477,10 @@ pub(crate) fn again(
         .with("path", entry));
     }
     job.check()?;
-    let (model, read_files) = read(&path, job)?;
+    let (model, read_files) = match &r.options.pcb {
+        Some(pcb) => crate::edif::read_with_board(&path, &session.root().join(pcb), job)?,
+        None => read(&path, job)?,
+    };
     let base = super::write::baseline(r);
     let planned = super::write::plan_over(session, id, &model, &r.options, &base)?;
     let files = hashes_of(session.root(), &read_files)?;
@@ -593,6 +698,16 @@ pub fn check_with(session: &Session, name: &str, job: &Job, read: Reader) -> Res
         };
         differs = netlist_differs(&src, &here);
     }
+    // What the reader found its sources disagree on (an EDIF design and
+    // its board, ryueda 11.E): the same in the project as in the source,
+    // so said here again.
+    differs.extend(
+        model
+            .notes
+            .iter()
+            .filter(|n| n.0.error.code == Code::ImportNetlistDiffers)
+            .map(|n| n.0.clone()),
+    );
     let (mut opens, mut shorts) = (Vec::new(), Vec::new());
     for (n, k) in model.boards.keys().enumerate() {
         let bid = super::write::board_id(&id, k, n, &r.options)?;
@@ -636,6 +751,8 @@ fn read_any(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
     job.phase(Phase::Import);
     match kind_of(path) {
         Some(SourceKind::Altium) => crate::altium::project::read(path, job),
+        Some(SourceKind::Ipc2581) => crate::ipc2581::read(path, job),
+        Some(SourceKind::Edif) => crate::edif::read(path, job),
         _ => crate::kicad::project::read_project(path, job),
     }
 }
@@ -754,8 +871,57 @@ mod tests {
             layout: Layout::Keep,
             design: None,
             board: None,
+            pcb: None,
             dry_run: false,
         }
+    }
+
+    #[test]
+    fn edif_is_known_by_its_first_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("design.EDF");
+        std::fs::write(&a, "  (EDIF X (edifVersion 2 0 0))").unwrap();
+        assert_eq!(kind_of(&a), Some(SourceKind::Edif));
+        let b = dir.path().join("other.edf");
+        std::fs::write(&b, "(kicad_sch)").unwrap();
+        assert_eq!(kind_of(&b), None);
+        assert_eq!(format_name(SourceKind::Edif), "edif");
+        assert_eq!(serde_json::to_value(SourceKind::Edif).unwrap(), "edif");
+    }
+
+    #[test]
+    fn ipc2581_is_known_by_its_root_element() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("board.xml");
+        std::fs::write(
+            &a,
+            "\u{feff}<?xml version=\"1.0\"?>\n<!-- x -->\n<IPC-2581 revision=\"C\" xmlns=\"http://webstds.ipc.org/2581\"/>",
+        )
+        .unwrap();
+        assert_eq!(kind_of(&a), Some(SourceKind::Ipc2581));
+        let z = dir.path().join("zuken.CVG");
+        std::fs::write(&z, "<ns:IPC-2581 xmlns:ns=\"x\">").unwrap();
+        assert_eq!(kind_of(&z), Some(SourceKind::Ipc2581));
+        let b = dir.path().join("other.xml");
+        std::fs::write(&b, "<svg/>").unwrap();
+        assert_eq!(kind_of(&b), None);
+        assert_eq!(kind_of(&dir.path().join("missing.xml")), None);
+        assert_eq!(format_name(SourceKind::Ipc2581), "ipc2581");
+        let (k, p) = format_of(&ask(&a, Some("ipc2581"))).unwrap();
+        assert_eq!((k, p), (SourceKind::Ipc2581, a.clone()));
+        let e = format_of(&ask(&a, Some("altium"))).unwrap_err();
+        assert!(
+            e.message.contains("an IPC-2581 file, not altium"),
+            "{}",
+            e.message
+        );
+        let e = format_of(&ask(&b, None)).unwrap_err();
+        assert_eq!(e.code, Code::ImportUnsupported);
+        assert_eq!(e.details["reason"], "not_ipc2581");
+        assert_eq!(
+            serde_json::to_value(SourceKind::Ipc2581).unwrap(),
+            "ipc2581"
+        );
     }
 
     #[test]
@@ -800,6 +966,7 @@ mod tests {
                 layout: Layout::Keep,
                 design: None,
                 board: None,
+                pcb: None,
             },
             ryueda: "0.0.0".into(),
             written: Default::default(),
