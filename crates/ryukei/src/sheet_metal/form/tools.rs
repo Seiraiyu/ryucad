@@ -168,7 +168,7 @@ pub(crate) fn tools(
         }
         FormShape::Bead { .. } => bead(piece, cut, s, t, sign),
         FormShape::Offset { .. } => offset(piece, cut, s, t, sign),
-        FormShape::FlangedCutout { .. } => Err(bad(FormSize::Width, s)),
+        FormShape::FlangedCutout { .. } => cutout(piece, cut, s, t, sign),
         FormShape::ExtrudedHole { diameter, height } => {
             if !(diameter.is_finite() && diameter > 0.0) {
                 return Err(bad(FormSize::Diameter, s));
@@ -589,4 +589,44 @@ fn offset(
     let outer = chain::offset(&lp, -(run + lead), 40).ok_or_else(|| bad(FormSize::Width, s))?;
     let cut_body = slab(cut, s, outer, -2.0 * t, 3.0 * t)?;
     Ok((body, cut_body, run + lead))
+}
+
+fn cutout(
+    piece: OpKey,
+    cut: OpKey,
+    s: &FormSpec,
+    t: f64,
+    sign: f64,
+) -> Result<(Body, Body, f64), Error> {
+    let FormShape::FlangedCutout { height } = s.shape else {
+        unreachable!("a flanged cut-out");
+    };
+    if !(height.is_finite() && height > t) {
+        return Err(bad(FormSize::Height, s));
+    }
+    let lp = chain::counterclockwise(&s.chain, 10).ok_or_else(|| bad(FormSize::Width, s))?;
+    let up = sign > 0.0;
+    // As an extruded hole's: the collar outside the hole's edge up, at it
+    // down; the bend's root; a thickness past it. Walking inward, the
+    // sheet on the right.
+    let collar = if up { t } else { 0.0 };
+    let root = collar + if up { s.radius } else { s.radius + t };
+    let rim = root + t;
+    let pts = [
+        Point2::new(-rim, 0.0),
+        Point2::new(-collar, 0.0),
+        Point2::new(-collar, sign * height),
+    ];
+    let sec = bent(&pts, t, s.radius, false).ok_or_else(|| bad(FormSize::Height, s))?;
+    let z = s.frame.z().get();
+    let (p0, t0) = start_of(s, &lp)?;
+    let (body, _) = along(
+        piece,
+        &across(p0, z.cross(t0), z, sec)?,
+        &loop_path(s, &lp)?,
+        &AlongOptions::default(),
+    )?;
+    let outer = chain::offset(&lp, -rim, 40).ok_or_else(|| bad(FormSize::Width, s))?;
+    let cut_body = slab(cut, s, outer, -2.0 * t, 3.0 * t)?;
+    Ok((body, cut_body, rim))
 }

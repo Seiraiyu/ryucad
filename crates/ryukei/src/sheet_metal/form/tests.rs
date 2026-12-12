@@ -761,3 +761,15 @@ fn an_offsets_piece_is_a_ramp_round_a_raised_plate() {
     };
     assert!(super::tools::tools(OpKey(3), OpKey(4), &tight, T).is_err());
 }
+
+#[test]
+fn a_flanged_cutouts_piece_is_a_collar_round_its_loop() {
+    for up in [true, false] {
+        let s = region_at(up, FormShape::FlangedCutout { height: 0.003 });
+        let (piece, cut, rim) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+        assert!(crate::check::check(&piece).is_empty(), "{up}");
+        assert!(crate::check::check(&cut).is_empty(), "{up}");
+        let want = if up { T + 0.0005 } else { 0.0005 + T } + T;
+        assert!((rim - want).abs() < 1e-15, "{up}: {rim}");
+    }
+}
