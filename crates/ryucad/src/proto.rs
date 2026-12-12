@@ -634,6 +634,10 @@ pub struct FeatureFields {
     /// (a bridge's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_side: Option<String>,
+    /// A bead's cross-section: `round` (the default) or `flat`; `""`
+    /// for round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     /// A helix's hand: `right` (the default) or `left`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hand: Option<String>,

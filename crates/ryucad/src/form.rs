@@ -141,6 +141,33 @@ pub(crate) fn from_given(
     if let Some(s) = &f.shape {
         o.insert("shape".into(), json!(s));
     }
+    // A bead's path: entities in order, given as `l1,a1,l2`.
+    match f.path.as_deref() {
+        Some("") => {
+            o.remove("path");
+        }
+        Some(p) => {
+            let ids: Vec<&str> = p.split(',').map(str::trim).collect();
+            o.insert("path".into(), json!(ids));
+        }
+        None => {}
+    }
+    if let Some(l) = &f.loops {
+        if l.is_empty() {
+            o.remove("loops");
+        } else {
+            o.insert("loops".into(), json!(l));
+        }
+    }
+    match f.profile.as_deref() {
+        Some("") => {
+            o.remove("profile");
+        }
+        Some(p) => {
+            o.insert("profile".into(), json!(p));
+        }
+        None => {}
+    }
     match f.open_side.as_deref() {
         Some("") => {
             o.remove("open_side");
