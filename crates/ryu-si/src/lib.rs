@@ -12,6 +12,7 @@ pub mod connect;
 pub mod elements;
 pub mod error;
 pub mod matrix;
+pub mod mixed;
 pub mod network;
 
 pub use complex::C64;
