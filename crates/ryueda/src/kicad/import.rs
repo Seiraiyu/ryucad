@@ -263,6 +263,7 @@ pub(crate) fn component(
         alternates: Vec::new(),
         footprints,
         sim: None,
+        si: None,
     };
     for (k, v) in props {
         let key = squash(k);

@@ -1387,6 +1387,7 @@ pub fn libcomp_create(
         alternates: Vec::new(),
         footprints: Vec::new(),
         sim: None,
+        si: None,
     };
     fill(&mut c, fields)?;
     let errors = added_errors(&[], &comp_faults(p, &c));
