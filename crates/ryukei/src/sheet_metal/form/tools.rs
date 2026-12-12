@@ -7,10 +7,12 @@
 
 use super::super::flange::plan::SHORTEST;
 use super::super::{FormShape, FormSpec, OpenSide};
+use super::chain;
 use super::section::{bent, cheek};
 use crate::boolean::{BooleanOp, Tool, boolean};
 use crate::geom::{Axis, Frame, Point2, Point3, Rigid, Vector3};
 use crate::name::{Name, OpKey, Role, SheetMetalRole, ToolKey};
+use crate::sweep::{AlongOptions, Path, PathSegment, along};
 use crate::sweep::{Loop, LoopKey, Profile, Segment, ValidProfile, revolve};
 use crate::topo::Body;
 use crate::{Error, FormSize, SheetMetalError};
@@ -164,9 +166,8 @@ pub(crate) fn tools(
         {
             Err(bad(FormSize::Length, s))
         }
-        FormShape::Bead { .. } | FormShape::Offset { .. } | FormShape::FlangedCutout { .. } => {
-            Err(bad(FormSize::Width, s))
-        }
+        FormShape::Bead { .. } => bead(piece, cut, s, t, sign),
+        FormShape::Offset { .. } | FormShape::FlangedCutout { .. } => Err(bad(FormSize::Width, s)),
         FormShape::ExtrudedHole { diameter, height } => {
             if !(diameter.is_finite() && diameter > 0.0) {
                 return Err(bad(FormSize::Diameter, s));
@@ -332,4 +333,179 @@ fn louvre(
         &place,
     )?;
     Ok((body, cut, 0.5 * length + t))
+}
+
+/// The spec's chain as a path on its side, and its ends: each point and
+/// unit tangent.
+fn path_of(s: &FormSpec) -> Result<(Path, [(Point3, Vector3); 2]), Error> {
+    let f = s.frame;
+    let segments = s
+        .chain
+        .iter()
+        .map(|g| {
+            Ok(PathSegment {
+                key: g.key,
+                curve: crate::sweep::place::curve(&f, &g.curve)?,
+                range: [g.t0, g.t1],
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    let world = |p: Point2| f.to_world(p.x, p.y, 0.0);
+    let dir = |v: crate::geom::Vector2| f.x().get() * v.x + f.y().get() * v.y;
+    let (first, last) = (&s.chain[0], &s.chain[s.chain.len() - 1]);
+    let t0 = chain::tangent(first, first.t0).ok_or(Error::Degenerate)?;
+    let t1 = chain::tangent(last, last.t1).ok_or(Error::Degenerate)?;
+    Ok((
+        Path { segments },
+        [
+            (world(chain::ends(first).0), dir(t0)),
+            (world(chain::ends(last).1), dir(t1)),
+        ],
+    ))
+}
+
+/// The profile of `segments` in the plane through `o` spanned by `u`
+/// (its first coordinate) and `z` (its second).
+fn across(
+    o: Point3,
+    u: Vector3,
+    z: Vector3,
+    segments: Vec<Segment>,
+) -> Result<ValidProfile, Error> {
+    profile(Frame::new(o, u.cross(z), u)?, segments)
+}
+
+/// `full` swept along `path`, closed at each end by `half` (from the
+/// centre line out) turned half a turn about `z` there: the sweep keyed
+/// `key`, the caps `part(key, 1)` and `part(key, 2)`, made one body by
+/// `part(key, 3)`.
+fn capped(
+    key: OpKey,
+    path: &Path,
+    [(p0, t0), (p1, t1)]: [(Point3, Vector3); 2],
+    z: Vector3,
+    full: Vec<Segment>,
+    half: Vec<Segment>,
+) -> Result<Body, Error> {
+    let u0 = z.cross(t0);
+    let (body, _) = along(
+        key,
+        &across(p0, u0, z, full)?,
+        path,
+        &AlongOptions::default(),
+    )?;
+    let (start, _) = revolve(
+        part(key, 1),
+        &across(p0, u0, z, half.clone())?,
+        Axis::new(p0, z)?,
+        0.0,
+        PI,
+    )?;
+    let u1 = z.cross(t1);
+    let (end, _) = revolve(
+        part(key, 2),
+        &across(p1, u1, z, half)?,
+        Axis::new(p1, z * -1.0)?,
+        0.0,
+        PI,
+    )?;
+    joined(key, &body, &[(1, start), (2, end)])
+}
+
+/// The rectangle `[a0, a1] × [b0, b1]` as a loop.
+fn rect(a0: f64, a1: f64, b0: f64, b1: f64) -> Vec<Segment> {
+    let p = [
+        Point2::new(a0, b0),
+        Point2::new(a1, b0),
+        Point2::new(a1, b1),
+        Point2::new(a0, b1),
+    ];
+    (0..4)
+        .map(|k| super::section::line(10 + k as u128, p[k], p[(k + 1) % 4]).expect("a side"))
+        .collect()
+}
+
+fn bead(
+    piece: OpKey,
+    cut: OpKey,
+    s: &FormSpec,
+    t: f64,
+    sign: f64,
+) -> Result<(Body, Body, f64), Error> {
+    let FormShape::Bead {
+        width,
+        depth,
+        profile: kind,
+    } = s.shape
+    else {
+        unreachable!("a bead");
+    };
+    if !(width.is_finite() && width > t) {
+        return Err(bad(FormSize::Width, s));
+    }
+    if !(depth.is_finite() && depth > 0.0) {
+        return Err(bad(FormSize::Depth, s));
+    }
+    let up = sign > 0.0;
+    let (full, half_sec, half) = match kind {
+        super::super::BeadProfile::Round => {
+            let (f, h) = chain::round_drawn(width, depth, t, s.radius, up, false)
+                .ok_or_else(|| bad(FormSize::Depth, s))?;
+            let (hd, _) = chain::round_drawn(width, depth, t, s.radius, up, true)
+                .ok_or_else(|| bad(FormSize::Depth, s))?;
+            let full = chain::section_of(&f, t, false).ok_or_else(|| bad(FormSize::Depth, s))?;
+            let hs = chain::section_of(&hd, t, false).ok_or_else(|| bad(FormSize::Depth, s))?;
+            (full, hs, h)
+        }
+        super::super::BeadProfile::Flat => {
+            if !(depth > t && 0.5 * width > depth) {
+                return Err(bad(FormSize::Depth, s));
+            }
+            let lead = (s.radius + t) + t;
+            let h = 0.5 * width + lead;
+            let pts = |from_axis: bool| {
+                let mut v = Vec::new();
+                if !from_axis {
+                    v.push(Point2::new(-h, 0.0));
+                    v.push(Point2::new(-0.5 * width, 0.0));
+                    v.push(Point2::new(-0.5 * width + depth, sign * depth));
+                } else {
+                    v.push(Point2::new(0.0, sign * depth));
+                }
+                v.push(Point2::new(0.5 * width - depth, sign * depth));
+                v.push(Point2::new(0.5 * width, 0.0));
+                v.push(Point2::new(h, 0.0));
+                v
+            };
+            let full =
+                bent(&pts(false), t, s.radius, false).ok_or_else(|| bad(FormSize::Width, s))?;
+            let hs = bent(&pts(true), t, s.radius, false).ok_or_else(|| bad(FormSize::Width, s))?;
+            (full, hs, h)
+        }
+    };
+    // Turned about the end's axis, a bend nearer the axis than its radius
+    // would be a spindle: no exact pcurves at the half turn's section.
+    let spindle = half_sec.iter().any(|g| match &g.curve {
+        // A centre on the axis turns to a sphere, which is sound.
+        crate::geom::Curve2::Circle2(c) => {
+            let x = c.frame().origin().x.abs();
+            x > SHORTEST && x <= c.radius() + SHORTEST
+        }
+        _ => false,
+    });
+    if spindle {
+        return Err(bad(FormSize::Width, s));
+    }
+    let (path, ends) = path_of(s)?;
+    let z = s.frame.z().get();
+    let body = capped(piece, &path, ends, z, full, half_sec)?;
+    let cut_body = capped(
+        cut,
+        &path,
+        ends,
+        z,
+        rect(-half, half, -2.0 * t, t),
+        rect(0.0, half, -2.0 * t, t),
+    )?;
+    Ok((body, cut_body, half))
 }

@@ -666,3 +666,59 @@ fn a_path_form_without_its_path_is_refused_as_its_length() {
         ))
     ));
 }
+
+/// A 30 mm line, a 20 mm-radius left turn and a 20 mm line, from the
+/// frame's origin along its x.
+fn bend_chain() -> Vec<crate::sweep::Segment> {
+    use super::section::{arc, line};
+    let p = Point2::new;
+    vec![
+        line(1, p(0.0, 0.0), p(0.03, 0.0)).unwrap(),
+        arc(2, p(0.03, 0.02), 0.02, p(0.03, 0.0), p(0.05, 0.02), true).unwrap(),
+        line(3, p(0.05, 0.02), p(0.05, 0.04)).unwrap(),
+    ]
+}
+
+fn bead_at(up: bool, width: f64, profile: super::super::BeadProfile) -> FormSpec {
+    FormSpec {
+        chain: bend_chain(),
+        ..at(
+            0.03,
+            0.02,
+            up,
+            FormShape::Bead {
+                width,
+                depth: 0.0015,
+                profile,
+            },
+        )
+    }
+}
+
+#[test]
+fn a_beads_piece_is_one_sound_body_round_or_flat() {
+    use super::super::BeadProfile::{Flat, Round};
+    for up in [true, false] {
+        for (w, p) in [(0.005, Round), (0.010, Flat)] {
+            let (piece, cut, half) =
+                super::tools::tools(OpKey(3), OpKey(4), &bead_at(up, w, p), T).unwrap();
+            assert!(crate::check::check(&piece).is_empty(), "{up} {p:?}");
+            assert!(crate::check::check(&cut).is_empty(), "{up} {p:?}");
+            assert!(half > 0.5 * w, "{half}");
+        }
+    }
+}
+
+#[test]
+fn a_flat_bead_too_narrow_for_its_ends_is_refused_as_its_width() {
+    let s = bead_at(true, 0.005, super::super::BeadProfile::Flat);
+    assert!(matches!(
+        super::tools::tools(OpKey(3), OpKey(4), &s, T),
+        Err(crate::Error::InvalidSheetMetal(
+            SheetMetalError::BadFormSize {
+                what: crate::FormSize::Width,
+                ..
+            }
+        ))
+    ));
+}
