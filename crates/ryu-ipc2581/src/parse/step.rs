@@ -92,6 +92,10 @@ pub struct Step {
     /// `Profile`: the outline and its cutouts.
     pub profile: Option<Contour>,
     pub packages: BTreeMap<String, Package>,
+    /// Packages written again under a name already taken, with other
+    /// pins: each kept as `<name>~<n>`, in the file's order (a component
+    /// naming the name places the first).
+    pub repeated_packages: Vec<String>,
     pub padstacks: BTreeMap<String, PadStack>,
     pub components: Vec<Component>,
     /// Each `LogicalNet`'s pins: (component, pin).
@@ -661,7 +665,18 @@ pub(crate) fn step(cx: &mut Cx, cad: roxmltree::Node) -> Result<Step, ParseError
                 s.profile = Some(Contour { outer, holes });
             }
             "Package" => {
-                let p = package(cx, c)?;
+                let mut p = package(cx, c)?;
+                if let Some(first) = s.packages.get(&p.name) {
+                    if first.pins == p.pins {
+                        continue;
+                    }
+                    let mut n = 2;
+                    while s.packages.contains_key(&format!("{}~{n}", p.name)) {
+                        n += 1;
+                    }
+                    p.name = format!("{}~{n}", p.name);
+                    s.repeated_packages.push(p.name.clone());
+                }
                 s.packages.insert(p.name.clone(), p);
             }
             "PadStackDef" => {
@@ -980,6 +995,35 @@ mod tests {
         assert_eq!(pin.hole, None);
         assert_eq!(pin.pads[0].1.pin, Some((String::new(), "2".into())));
         assert_eq!(pin.pads[0].1.xform.rotation_mdeg, 90_000);
+    }
+
+    #[test]
+    fn a_package_written_twice_with_other_pins_is_kept_as_name_2() {
+        // Two Packages named ELECTROMECH: the second with one pin. The
+        // first keeps the name; the second is ELECTROMECH~2. A second
+        // written the same is the same package.
+        let doc = step_doc();
+        let second = r#"<Package name="ELECTROMECH" type="OTHER"><Pin number="1" type="THRU"><Location x="0.0" y="0.0"/><StandardPrimitiveRef id="CIRCLE_3"/></Pin></Package>"#;
+        let twice = doc.replacen(
+            r#"<Package name="PLCC28""#,
+            &format!(r#"{second}<Package name="PLCC28""#),
+            1,
+        );
+        let s = parse(&twice).unwrap().step;
+        assert_eq!(s.packages["ELECTROMECH"].pins.len(), 2);
+        assert_eq!(s.packages["ELECTROMECH~2"].pins.len(), 1);
+        assert_eq!(s.packages["ELECTROMECH~2"].name, "ELECTROMECH~2");
+        assert_eq!(s.repeated_packages, ["ELECTROMECH~2"]);
+        let i = doc.find(r#"<Package name="ELECTROMECH""#).unwrap();
+        let j = i + doc[i..].find("</Package>").unwrap() + "</Package>".len();
+        let same = doc.replacen(
+            r#"<Package name="PLCC28""#,
+            &format!(r#"{}<Package name="PLCC28""#, &doc[i..j]),
+            1,
+        );
+        let s = parse(&same).unwrap().step;
+        assert!(s.repeated_packages.is_empty());
+        assert!(!s.packages.contains_key("ELECTROMECH~2"));
     }
 
     #[test]

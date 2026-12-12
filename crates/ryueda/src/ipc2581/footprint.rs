@@ -818,6 +818,19 @@ pub fn footprints(
             .with("kind", "drill"),
         );
     }
+    // A package written again under its name with other pins (11.D's
+    // rule): a second form, which no component places.
+    for name in &doc.step.repeated_packages {
+        notes.push(
+            Note::warning(
+                Code::ImportSymbolDiffers,
+                source,
+                name,
+                &format!("a package written again with other pins: imported as {name}"),
+            )
+            .with("kind", "footprint"),
+        );
+    }
     out
 }
 
@@ -977,6 +990,24 @@ mod tests {
             "{:?}",
             j.check()
         );
+    }
+
+    #[test]
+    fn a_package_written_twice_is_a_second_form_and_said() {
+        let doc = samples::step_doc().replacen(
+            r#"<Package name="PLCC28""#,
+            r#"<Package name="ELECTROMECH" type="OTHER"><Pin number="1" type="THRU"><Location x="0.0" y="0.0"/><StandardPrimitiveRef id="CIRCLE_3"/></Pin></Package><Package name="PLCC28""#,
+            1,
+        );
+        let (f, notes) = fps(&parse(&doc).unwrap());
+        assert_eq!(f["ELECTROMECH~2"].footprint.pads.len(), 1);
+        assert_eq!(f["ELECTROMECH"].footprint.pads.len(), 2);
+        let n = notes
+            .iter()
+            .find(|n| n.0.error.code == Code::ImportSymbolDiffers)
+            .expect("said");
+        assert_eq!(n.0.error.details["kind"], "footprint");
+        assert!(n.0.error.message.contains("ELECTROMECH~2"), "{n:?}");
     }
 
     #[test]
