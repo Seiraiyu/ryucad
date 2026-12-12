@@ -5008,6 +5008,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryu-si"
+version = "0.0.0"
+dependencies = [
+ "rayon",
+ "ryu-board",
+ "ryu-math",
+]
+
+[[package]]
 name = "ryu-spice"
 version = "0.0.0"
 dependencies = [
