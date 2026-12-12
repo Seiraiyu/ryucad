@@ -3314,6 +3314,17 @@ mod tests {
     }
 
     #[test]
+    fn a_louvre_textconvs_its_open_side() {
+        let v = json!({"format": 29, "kind": "ryucad.feature", "type": "form", "target": "plate",
+                       "sketch": "t", "points": ["p1"], "shape": "louvre", "length": "20 mm",
+                       "width": "6 mm", "height": "3 mm", "open_side": "left"});
+        let t = text(v);
+        for line in ["shape = louvre", "open_side = left", "height = 3 mm"] {
+            assert!(t.contains(line), "{line}: {t}");
+        }
+    }
+
+    #[test]
     fn a_form_textconvs_one_line_a_field() {
         let v = json!({"format": 29, "kind": "ryucad.feature", "type": "form", "target": "plate",
                        "sketch": "t", "points": ["p1", "p2"], "shape": "lanced_bridge",

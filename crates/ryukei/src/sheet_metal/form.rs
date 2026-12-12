@@ -12,7 +12,7 @@ mod tests;
 
 use super::flange::plan::SHORTEST;
 use super::recognize::read;
-use super::{Form, FormShape, FormSpec, SheetModel, SheetOptions};
+use super::{Form, FormShape, FormSpec, OpenSide, SheetModel, SheetOptions};
 use crate::boolean::{BooleanOp, Tool, boolean};
 use crate::geom::{Point3, Rigid};
 use crate::name::{Event, Journal, Name, OpKey, Role, SheetMetalRole, ToolKey};
@@ -29,6 +29,19 @@ pub fn cut_key(form: Name) -> u128 {
         &[],
     )
     .to_u128()
+}
+
+/// An extruded hole's pilot radius in the blank (design 1320, The flat
+/// pattern's forms): the plate's edge at `ρ_b − (ba + straight)`, `ρ_b`
+/// where its bend meets the plate, `ba` its quarter-turn bend's developed
+/// length, `straight` its collar past the bend, built as `tools` builds
+/// it (`up` the form's direction, `r` its inner radius). Not positive: the
+/// pilot closes up.
+pub fn pilot_radius(diameter: f64, height: f64, up: bool, t: f64, r: f64, ba: f64) -> f64 {
+    let collar = 0.5 * diameter + if up { t } else { 0.0 };
+    // The bend's drawn side: inside the turn up, outside it down.
+    let drawn = if up { r } else { r + t };
+    (collar + drawn) - ba - (height - drawn)
 }
 
 /// A form's piece, cut and reach (see [`tools::tools`]), keyed as
@@ -103,7 +116,7 @@ pub fn form(
         cuts.push((ToolKey(cut_key(s.key)), cut));
         pieces.push((ToolKey(k), piece));
     }
-    meets(&specs, &reach)?;
+    meets(&specs, &reach, t)?;
     inside(key, body, &model, &specs, &cuts)?;
     let mut journal = Journal::new();
     let cut_op = OpKey(Name::derive(key, Role::SheetMetal(SheetMetalRole::FormCut), &[]).to_u128());
@@ -135,12 +148,20 @@ pub fn form(
 }
 
 /// A form's footprint on its side, as a convex polygon in world space: a
-/// dimple's rim circumscribed by 64 sides, a bridge's rectangle.
-fn footprint(s: &FormSpec, reach: f64) -> Vec<Point3> {
+/// dimple's or collar's rim circumscribed by 64 sides; a bridge's or
+/// louvre's rectangle, `reach` along its length either way, across from
+/// `lo` to `hi` (a cheek `t` on a closed side, a kerf on a lanced one).
+fn footprint(s: &FormSpec, reach: f64, t: f64) -> Vec<Point3> {
     let f = s.frame;
     let (o, x, y) = (f.origin(), f.x().get(), f.y().get());
+    let rect = |lo: f64, hi: f64| -> Vec<Point3> {
+        [(-reach, lo), (reach, lo), (reach, hi), (-reach, hi)]
+            .iter()
+            .map(|&(a, b)| o + x * a + y * b)
+            .collect()
+    };
     match s.shape {
-        FormShape::Dimple { .. } => {
+        FormShape::Dimple { .. } | FormShape::ExtrudedHole { .. } => {
             let n = 64;
             let r = reach / crate::math::cos(core::f64::consts::PI / n as f64);
             (0..n)
@@ -151,12 +172,32 @@ fn footprint(s: &FormSpec, reach: f64) -> Vec<Point3> {
                 })
                 .collect()
         }
-        FormShape::LancedBridge { width, kerf, .. } => {
-            let w = 0.5 * width + kerf;
-            [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-                .iter()
-                .map(|&(a, b)| o + x * (a * reach) + y * (b * w))
-                .collect()
+        FormShape::LancedBridge {
+            width, kerf, open, ..
+        } => {
+            let (lanced, closed) = (0.5 * width + kerf, 0.5 * width + t);
+            match open {
+                None => rect(-lanced, lanced),
+                Some(OpenSide::Left) => rect(-closed, lanced),
+                Some(OpenSide::Right) => rect(-lanced, closed),
+            }
+        }
+        FormShape::Louvre {
+            width,
+            height,
+            kerf,
+            open,
+            ..
+        } => {
+            let lead = (s.radius + t) + t;
+            let (lo, hi) = (
+                -(0.5 * width + lead),
+                tools::louvre_end(width, height, kerf, t),
+            );
+            match open {
+                OpenSide::Left => rect(lo, hi),
+                OpenSide::Right => rect(-hi, -lo),
+            }
         }
     }
 }
@@ -164,11 +205,11 @@ fn footprint(s: &FormSpec, reach: f64) -> Vec<Point3> {
 /// Refuses two forms whose footprints overlap or come within
 /// `SHORTEST`: separating axes over both polygons' sides, in the first
 /// one's plane. Forms on different planes are left to the booleans.
-fn meets(specs: &[&FormSpec], reach: &[f64]) -> Result<(), Error> {
+fn meets(specs: &[&FormSpec], reach: &[f64], t: f64) -> Result<(), Error> {
     let polys: Vec<Vec<Point3>> = specs
         .iter()
         .zip(reach)
-        .map(|(s, &r)| footprint(s, r))
+        .map(|(s, &r)| footprint(s, r, t))
         .collect();
     for i in 0..specs.len() {
         for j in i + 1..specs.len() {

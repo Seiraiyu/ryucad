@@ -92,3 +92,27 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
     - a mirror's copy keeping its forms.
   - Unit tests cover the file, `Feature::Form`, the CLI's flags, frames, textconv, merge and renumbering.
   - The fuzz seed `feature/4b8ad0ca…` has its regression test.
+
+## Louvres, extruded holes and one-sided bridges (decided in ryucad 42.C)
+
+The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; this is its plan 42.C (phases 5 and 6, issue #1508). The plan is document 1332.
+
+- **The file.**
+  - `shape` gains `louvre` (`length`, `width`, `height`, `kerf`, `open_side`) and `extruded_hole` (`diameter`, `height`).
+  - A bridge takes `open_side` too. Written as nothing, it is lanced on both sides.
+  - Still format 29: forms weren't released before 42.C, so no format moved.
+  - The field is `open_side` (`--open-side left|right`), not `open`, which is already a shell's open faces in the protocol and the CLI: design 1320's departure 8, the owner's on question 1832. A louvre must say it.
+- **The pilot.** `form::pilot` uses `ryukei::sheet_metal::pilot_radius` with the founder's allowance for a quarter turn (`K` 0.5 without a founder, or where its deduction doesn't apply). A pilot that closes up is refused before pressing as the kernel's `BadFormSize { Height }` (`sheet_metal_failed`, `reason: bad_form_size`, `what: height`). A pattern needs no check of its own: its seed was refused first.
+- **Frames** (`form::frame_of`, which no longer takes a radius).
+  - A louvre's and a one-sided bridge's frame has its `y` towards its lanced side, whichever side the file says.
+  - A louvre's bends run along its length. Its centre is `louvre_end` back from its cheeks' walls on its tip's side; its lead's ends lie on the cut's walls, so they are no faces of its own.
+  - A one-sided bridge's strip is the span every bend face covers. The far sides' cylinders run on over its cheek; the near sides' don't.
+  - Two-sided bridges and round forms keep 42.B's arithmetic: `formed_flat` didn't move.
+- **Marks.**
+  - A louvre: its footprint, one lance on the kerf's centre at `end − kerf/2` between its cheeks, and `LOUVRE 20×6×3 UP`.
+  - An extruded hole: its rim circle, its pilot as a flat cut (a loop `{outer: false, form}` in `flat.get`, `INNER` in DXF), and `EXTRUDED HOLE ⌀8×4 UP`.
+  - A one-sided bridge: its footprint and one lance. Its note is a bridge's.
+- **Testing.**
+  - `tests/forms.rs` covers the closing pilot, marks and the pilot's radius against the closed form, and a louvre, a one-sided bridge and a collar listed with their centres and patterned.
+  - The `louvred_flat` golden section shares `flat_of_forms` with `formed_flat`, factored without moving it.
+  - The fuzz seeds `feature/ebada010…` (a louvre) and `feature/188060c7…` (an extruded hole) are pinned.

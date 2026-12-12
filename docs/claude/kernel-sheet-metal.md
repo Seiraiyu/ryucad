@@ -210,3 +210,30 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
   - Bridges are lanced on both sides only (a one-sided bridge needs 42.C's cheeks).
   - No form lies across a bend.
   - The kernel never finds a form from geometry alone: a form is the names it is given.
+
+## Louvres, one-sided bridges and collars (decided in ryucad 42.C)
+
+The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; this is its plan 42.C (phase 5, issue #1508). The plan is document 1332.
+
+- **Shapes.**
+  - `FormShape::Louvre { length, width, height, kerf, open }`, `ExtrudedHole { diameter, height }`, and `LancedBridge`'s `open: Option<OpenSide>` (none: lanced on both sides, as in 42.B).
+  - `OpenSide::Left` is the form's frame's `y` (`z × x`, left of its length seen from the sketched side), `Right` its `−y`. It is not called `Side`, which a flange's side already is. A form open on the right is built as the same form turned half a turn about `z`.
+- **Cheeks** (`form/section.rs` `cheek`): the region between a section's far side (its drawn side up, its offset side down) and the sheet's near plane (`−t` up, `0` down), out along the walk to an `end`. The far side's segments keep their keys. 501 is the run out to `end`, 502 the wall there, 503 the run along the near plane, 504 the wall at the start. Runs of no length are left out.
+- **The louvre.**
+  - Its section across its width is a flat lead (`r + 2t`, the bridge's), one bend at the root `width/2` behind the centre, then an incline to `height` at `width/2` ahead (the drawn line's).
+  - The hood is that section extruded `length` along `x`, closed at both ends by cheeks `t` thick. The cheeks reach `end = width/2 + t·sin θ + kerf` (`θ = atan(height / width)`, `tools::louvre_end`).
+  - The cut runs `length/2 + t` each way, and from the lead's end to `end`; the sheet's wall at `end` is the lance.
+  - Refusals: `height ≤ t` (its tip's underside must clear the sheet), `width ≤ t`, `length` or `kerf` below `SHORTEST`.
+- **One-sided bridges.** 42.B's strip, plus a cheek `t` thick along the closed side under the whole section. The cut is a thickness wider on that side and a kerf on the open one. The two-sided path is untouched: the `forms` golden didn't move.
+- **The extruded hole.**
+  - An L section revolved a whole turn: in `(ρ, z)`, from the rim in along the plate, a quarter-turn bend of `r`, then the collar to `height`.
+  - `diameter` is the hole's (the collar's inside): the collar's drawn line is at `diameter/2 + t` up, `diameter/2` down.
+  - The rim is a thickness past the bend's root. Refused at `diameter ≤ 0` or `height ≤ t`.
+  - `sheet_metal::pilot_radius(diameter, height, up, t, r, ba)` is its pilot in the blank: `ρ_b − ba − straight`. The kernel's `form` takes no allowance, so ryucad refuses a closing pilot (design 1320's departure 9, the owner's on question 1832).
+- **One body a piece.** A hood or strip and its cheeks are united first (`joined`), the cheeks keyed `Name::derive(piece, Form, [k])` (1 and 2) and the union by part 3, so `form`'s unite still places one tool a form.
+- **Footprints** (`meets`): a collar's rim as a dimple's; a bridge's and louvre's rectangles reach a cheek `t` on a closed side and a kerf on a lanced one.
+- **Testing.**
+  - `form/tests.rs` covers cheeks, each piece and cut sound both ways and both sides, refusals, the one-sided cut's extra area, footprints meeting, and the pilot's closed forms.
+  - `tests/sheet_metal.rs` presses each, both ways and both sides, recognizes, unfolds to one loop and refolds, and adds volumes and names across sizes.
+  - The `louvres_and_collars` golden section holds a louvre, a collar down and a bridge open on the right. No other golden moved.
+- **Limits.** Planning proved every construction with a scratch test before it was written (all checked clean, recognized and unfolded). Louvres have one incline and no flat top; neither kind has a ramp option.

@@ -610,7 +610,8 @@ pub struct FeatureFields {
     /// A helix's height along its axis; a form's height (a bridge's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<Value>,
-    /// A form's shape: `lanced_bridge` or `dimple`.
+    /// A form's shape: `lanced_bridge`, `dimple`, `louvre` or
+    /// `extruded_hole`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<String>,
     /// A form's width (a bridge's).
@@ -628,6 +629,11 @@ pub struct FeatureFields {
     /// A dimple's pierced hole's diameter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hole_diameter: Option<Value>,
+    /// The side a louvre or one-sided bridge is lanced open on: `left` or
+    /// `right` of its length, seen from its sketch's side; `""` for both
+    /// (a bridge's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_side: Option<String>,
     /// A helix's hand: `right` (the default) or `left`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hand: Option<String>,

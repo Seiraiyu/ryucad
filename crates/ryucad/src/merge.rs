@@ -1326,6 +1326,28 @@ mod tests {
     }
 
     #[test]
+    fn a_louvres_open_side_and_height_merge_per_key() {
+        let louvre = |extra: Value| {
+            let mut v = json!({"format": 29, "kind": "ryucad.feature", "type": "form",
+                               "target": "plate", "sketch": "t", "points": ["p1"],
+                               "shape": "louvre", "length": "20 mm", "width": "6 mm",
+                               "height": "3 mm", "open_side": "left"});
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            v
+        };
+        let m = merge(
+            Some(&louvre(json!({}))),
+            &louvre(json!({"open_side": "right"})),
+            &louvre(json!({"height": "4 mm"})),
+        );
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert_eq!(m.value["open_side"], "right");
+        assert_eq!(m.value["height"], "4 mm");
+    }
+
+    #[test]
     fn an_unfolds_allowance_only_and_bends_are_one_value_each() {
         let r = |n: u8| json!({"feature": "f1", "name": format!("{n:032x}")});
         let unfold = |extra: Value| {

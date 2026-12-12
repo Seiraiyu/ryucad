@@ -1,12 +1,16 @@
 //! A form (ryucad 42.B, design 1320): sheet-metal forms pressed into a
 //! sheet-metal solid at each of a sketch's points, the sketch lying on a
-//! flange's side. `shape` is `lanced_bridge` or `dimple`, its sizes
+//! flange's side. `shape` is `lanced_bridge`, `dimple`, `louvre` or
+//! `extruded_hole` (ryucad 42.C), its sizes
 //! top-level fields (a file's `kind` is its header, so the shape can't be
 //! called that); `rotation` turns every place's length from the sketch's
 //! `x`; `direction` `up` (out of the sketched side, written as nothing)
 //! or `down`; `radius` the inner radius of its bends (the founder's
-//! unless written); `kerf` a bridge's lances' width (0.1 mm unless
-//! written).
+//! unless written); `kerf` a bridge's or louvre's lances' width (0.1 mm
+//! unless written); `open_side` (`left` or `right` of its length, seen
+//! from the sketched side) the side a louvre (always) or a bridge (lanced
+//! on both sides unless written) is lanced on; it is not called `open`,
+//! which a shell's request field already is.
 
 use super::files::{Obj, invalid};
 use super::id::Id;
@@ -29,6 +33,23 @@ pub enum Ramp {
     Length(Quantity),
 }
 
+/// Which long side a one-sided form is lanced on, seen from its sketched
+/// side: left of its length, or right (ryucad 42.C).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Side::Left => "left",
+            Side::Right => "right",
+        }
+    }
+}
+
 /// A form's shape and its sizes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
@@ -38,12 +59,24 @@ pub enum Shape {
         height: Quantity,
         ramp: Ramp,
         kerf: Option<Quantity>,
+        open: Option<Side>,
     },
     Dimple {
         diameter: Quantity,
         depth: Quantity,
         angle: Option<Quantity>,
         hole: Option<Quantity>,
+    },
+    Louvre {
+        length: Quantity,
+        width: Quantity,
+        height: Quantity,
+        kerf: Option<Quantity>,
+        open: Side,
+    },
+    ExtrudedHole {
+        diameter: Quantity,
+        height: Quantity,
     },
 }
 
@@ -52,6 +85,8 @@ impl Shape {
         match self {
             Shape::LancedBridge { .. } => "lanced_bridge",
             Shape::Dimple { .. } => "dimple",
+            Shape::Louvre { .. } => "louvre",
+            Shape::ExtrudedHole { .. } => "extruded_hole",
         }
     }
 }
@@ -84,10 +119,24 @@ pub const REQUEST_FIELDS: &[&str] = &[
     "depth",
     "angle",
     "hole_diameter",
+    "open_side",
     "rotation",
     "direction",
     "radius",
 ];
+
+fn side(o: &mut Obj) -> Result<Option<Side>> {
+    word(
+        o,
+        "open_side",
+        |w| match w {
+            "left" => Some(Side::Left),
+            "right" => Some(Side::Right),
+            _ => None,
+        },
+        "open_side is left or right",
+    )
+}
 
 fn angle(v: &Value, env: &Env, at: &str) -> Result<Quantity> {
     Quantity::from_json_as(v, Field::Angle, &|n| env.get(n)).map_err(|e| e.with("pointer", at))
@@ -106,6 +155,7 @@ impl Form {
                 height,
                 ramp,
                 kerf,
+                open,
             } => {
                 v["length"] = json!(length.text());
                 v["width"] = json!(width.text());
@@ -117,6 +167,28 @@ impl Form {
                 if let Some(k) = kerf {
                     v["kerf"] = json!(k.text());
                 }
+                if let Some(s) = open {
+                    v["open_side"] = json!(s.as_str());
+                }
+            }
+            Shape::Louvre {
+                length,
+                width,
+                height,
+                kerf,
+                open,
+            } => {
+                v["length"] = json!(length.text());
+                v["width"] = json!(width.text());
+                v["height"] = json!(height.text());
+                if let Some(k) = kerf {
+                    v["kerf"] = json!(k.text());
+                }
+                v["open_side"] = json!(open.as_str());
+            }
+            Shape::ExtrudedHole { diameter, height } => {
+                v["diameter"] = json!(diameter.text());
+                v["height"] = json!(height.text());
             }
             Shape::Dimple {
                 diameter,
@@ -194,6 +266,7 @@ impl Form {
                         .take_opt("kerf")
                         .map(|v| positive(&v, default, env, "/kerf", "a kerf"))
                         .transpose()?,
+                    open: side(o)?,
                 }
             }
             Some("dimple") => Shape::Dimple {
@@ -220,7 +293,61 @@ impl Form {
                     .map(|v| positive(&v, default, env, "/hole_diameter", "a hole's diameter"))
                     .transpose()?,
             },
-            _ => return Err(invalid("/shape", "shape is lanced_bridge or dimple")),
+            Some("louvre") => Shape::Louvre {
+                length: positive(
+                    &o.take("length")?,
+                    default,
+                    env,
+                    "/length",
+                    "a louvre's length",
+                )?,
+                width: positive(
+                    &o.take("width")?,
+                    default,
+                    env,
+                    "/width",
+                    "a louvre's width",
+                )?,
+                height: positive(
+                    &o.take("height")?,
+                    default,
+                    env,
+                    "/height",
+                    "a louvre's height",
+                )?,
+                kerf: o
+                    .take_opt("kerf")
+                    .map(|v| positive(&v, default, env, "/kerf", "a kerf"))
+                    .transpose()?,
+                open: side(o)?.ok_or_else(|| {
+                    invalid(
+                        "/open_side",
+                        "a louvre is open on one side: open_side is left or right",
+                    )
+                })?,
+            },
+            Some("extruded_hole") => Shape::ExtrudedHole {
+                diameter: positive(
+                    &o.take("diameter")?,
+                    default,
+                    env,
+                    "/diameter",
+                    "an extruded hole's diameter",
+                )?,
+                height: positive(
+                    &o.take("height")?,
+                    default,
+                    env,
+                    "/height",
+                    "an extruded hole's height",
+                )?,
+            },
+            _ => {
+                return Err(invalid(
+                    "/shape",
+                    "shape is lanced_bridge, dimple, louvre or extruded_hole",
+                ));
+            }
         };
         let rotation = o
             .take_opt("rotation")
@@ -311,7 +438,7 @@ mod tests {
                 "/points",
             ),
             (
-                json!({"target": "p", "sketch": "s", "points": ["a"], "shape": "louvre"}),
+                json!({"target": "p", "sketch": "s", "points": ["a"], "shape": "hat"}),
                 "/shape",
             ),
             (
@@ -331,6 +458,53 @@ mod tests {
             (
                 json!({"target": "p", "sketch": "s", "points": ["a", "a"], "shape": "dimple", "diameter": "8 mm", "depth": "1 mm"}),
                 "/points/1",
+            ),
+        ] {
+            let e = read(v.clone()).unwrap_err();
+            assert_eq!(e.details["pointer"], at, "{v} {e:?}");
+        }
+    }
+
+    #[test]
+    fn louvres_extruded_holes_and_one_sided_bridges_round_trip() {
+        for v in [
+            json!({"target": "plate", "sketch": "s", "points": ["p1"], "shape": "louvre",
+                   "length": "20 mm", "width": "6 mm", "height": "3 mm", "open_side": "left"}),
+            json!({"target": "plate", "sketch": "s", "points": ["p1"], "shape": "louvre",
+                   "length": "20 mm", "width": "6 mm", "height": "3 mm", "kerf": "0.2 mm",
+                   "open_side": "right", "direction": "down"}),
+            json!({"target": "plate", "sketch": "s", "points": ["p1", "p2"], "shape": "extruded_hole",
+                   "diameter": "6 mm", "height": "3 mm"}),
+            json!({"target": "plate", "sketch": "s", "points": ["p1"], "shape": "lanced_bridge",
+                   "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"},
+                   "open_side": "left"}),
+        ] {
+            assert_eq!(read(v.clone()).unwrap().fields(), v);
+        }
+    }
+
+    #[test]
+    fn a_louvre_needs_its_open_side_and_a_dimple_takes_none() {
+        for (v, at) in [
+            (
+                json!({"target": "p", "sketch": "s", "points": ["a"], "shape": "louvre",
+                       "length": "20 mm", "width": "6 mm", "height": "3 mm"}),
+                "/open_side",
+            ),
+            (
+                json!({"target": "p", "sketch": "s", "points": ["a"], "shape": "louvre",
+                       "length": "20 mm", "width": "6 mm", "height": "3 mm", "open_side": "both"}),
+                "/open_side",
+            ),
+            (
+                json!({"target": "p", "sketch": "s", "points": ["a"], "shape": "dimple", "diameter": "8 mm",
+                       "depth": "1 mm", "open_side": "left"}),
+                "/open_side",
+            ),
+            (
+                json!({"target": "p", "sketch": "s", "points": ["a"], "shape": "extruded_hole",
+                       "diameter": "6 mm"}),
+                "/height",
             ),
         ] {
             let e = read(v.clone()).unwrap_err();

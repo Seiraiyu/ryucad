@@ -3562,7 +3562,36 @@ fn sheet_metal_flat_section(golden: &mut Golden) {
 /// fresh session.
 fn formed_flat_section(golden: &mut Golden) {
     use serde_json::json;
-    let mut s = golden.section("formed_flat");
+    flat_of_forms(
+        golden,
+        "formed_flat",
+        "fm",
+        &[("p1", [80, 30]), ("p2", [25, 10])],
+        &[
+            json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
+                   "diameter": "12 mm", "depth": "2.5 mm", "hole_diameter": "3 mm", "direction": "down"}),
+            json!({"type": "form", "id": "b", "sketch": "t", "points": ["p2"], "shape": "lanced_bridge",
+                   "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"}}),
+            json!({"type": "pattern", "id": "row", "form": "linear", "features": ["b"],
+                   "direction": "y", "spacing": "20 mm", "count": 3}),
+        ],
+    );
+}
+
+/// A 100 × 60 × 2 mm plate (sketch `s`, base flange `plate`, sketch `t`
+/// on its top with fixed `points`) in part `part`, `forms` added in
+/// order; rebuilt on one thread and four alike; its sheet report, flat,
+/// forms list, CSV and DXF answered on one thread and four alike, each a
+/// fresh session, into section `section`.
+fn flat_of_forms(
+    golden: &mut Golden,
+    section: &str,
+    part: &str,
+    points: &[(&str, [i64; 2])],
+    forms: &[serde_json::Value],
+) {
+    use serde_json::json;
+    let mut s = golden.section(section);
     let dir = tempfile::tempdir().unwrap();
     ryucad::server::init(dir.path(), None).unwrap();
     let mut session = ryucad::session::Session::open(dir.path()).unwrap();
@@ -3572,7 +3601,7 @@ fn formed_flat_section(golden: &mut Golden) {
     };
     let add = |s: &mut ryucad::session::Session, f: serde_json::Value| {
         let mut f = f;
-        f["part"] = json!("fm");
+        f["part"] = json!(part);
         call(s, "feature.add", f);
     };
     let fixed = |pts: &[(&str, [i64; 2])]| {
@@ -3583,7 +3612,7 @@ fn formed_flat_section(golden: &mut Golden) {
         }
         ops
     };
-    call(&mut session, "part.create", json!({"part": "fm"}));
+    call(&mut session, "part.create", json!({"part": part}));
     add(
         &mut session,
         json!({"type": "sketch", "id": "s", "plane": "xy"}),
@@ -3601,7 +3630,7 @@ fn formed_flat_section(golden: &mut Golden) {
     call(
         &mut session,
         "sketch.edit",
-        json!({"part": "fm", "sketch": "s", "ops": ops}),
+        json!({"part": part, "sketch": "s", "ops": ops}),
     );
     add(
         &mut session,
@@ -3615,26 +3644,14 @@ fn formed_flat_section(golden: &mut Golden) {
     call(
         &mut session,
         "sketch.edit",
-        json!({"part": "fm", "sketch": "t", "ops": fixed(&[("p1", [80, 30]), ("p2", [25, 10])])}),
+        json!({"part": part, "sketch": "t", "ops": fixed(points)}),
     );
-    add(
-        &mut session,
-        json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
-               "diameter": "12 mm", "depth": "2.5 mm", "hole_diameter": "3 mm", "direction": "down"}),
-    );
-    add(
-        &mut session,
-        json!({"type": "form", "id": "b", "sketch": "t", "points": ["p2"], "shape": "lanced_bridge",
-               "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"}}),
-    );
-    add(
-        &mut session,
-        json!({"type": "pattern", "id": "row", "form": "linear", "features": ["b"],
-               "direction": "y", "spacing": "20 mm", "count": 3}),
-    );
+    for f in forms {
+        add(&mut session, f.clone());
+    }
     let p = session
         .project()
-        .part(&Id::parse("fm", "part").unwrap())
+        .part(&Id::parse(part, "part").unwrap())
         .unwrap()
         .clone();
     let on = |n: usize| {
@@ -3674,16 +3691,16 @@ fn formed_flat_section(golden: &mut Golden) {
         a
     };
     for (m, params) in [
-        ("sheet.get", json!({"part": "fm", "solid": "plate"})),
-        ("flat.get", json!({"part": "fm", "solid": "plate"})),
-        ("forms.list", json!({"part": "fm"})),
-        ("forms.list", json!({"part": "fm", "csv": true})),
+        ("sheet.get", json!({"part": part, "solid": "plate"})),
+        ("flat.get", json!({"part": part, "solid": "plate"})),
+        ("forms.list", json!({"part": part})),
+        ("forms.list", json!({"part": part, "csv": true})),
     ] {
         let (a, b) = (answer(1, m, params.clone()), answer(4, m, params));
         assert_eq!(a.result, b.result, "{m}: one thread and four");
         s.str(&ryucad::doc::canonical::to_string(&a.result));
     }
-    let params = json!({"part": "fm", "solid": "plate", "format": "dxf"});
+    let params = json!({"part": part, "solid": "plate", "format": "dxf"});
     let (a, b) = (
         answer(1, "export", params.clone()),
         answer(4, "export", params),
@@ -3692,6 +3709,30 @@ fn formed_flat_section(golden: &mut Golden) {
     assert_eq!(a, b, "DXF: one thread and four");
     assert!(String::from_utf8_lossy(&a).contains("LANCE"));
     s.str(&format!("{:x}", md(&a)));
+}
+
+/// Louvres, a one-sided bridge and a collar (ryucad 42.C): a louvre
+/// patterned to two, a bridge open on the right, an extruded hole down
+/// with its pilot; built and answered on one thread and four alike.
+fn louvred_flat_section(golden: &mut Golden) {
+    use serde_json::json;
+    flat_of_forms(
+        golden,
+        "louvred_flat",
+        "lv",
+        &[("p1", [25, 15]), ("p2", [70, 15]), ("p3", [70, 45])],
+        &[
+            json!({"type": "form", "id": "l", "sketch": "t", "points": ["p1"], "shape": "louvre",
+                   "length": "20 mm", "width": "6 mm", "height": "3 mm", "open_side": "left"}),
+            json!({"type": "form", "id": "b", "sketch": "t", "points": ["p2"], "shape": "lanced_bridge",
+                   "length": "20 mm", "width": "6 mm", "height": "4 mm", "ramp": {"angle": "45 deg"},
+                   "open_side": "right"}),
+            json!({"type": "form", "id": "h", "sketch": "t", "points": ["p3"], "shape": "extruded_hole",
+                   "diameter": "8 mm", "height": "4 mm", "direction": "down"}),
+            json!({"type": "pattern", "id": "row", "form": "linear", "features": ["l"],
+                   "direction": "y", "spacing": "20 mm", "count": 2}),
+        ],
+    );
 }
 
 /// How the swept part's sketch is drawn: `sketch.get` at each quality,
@@ -7942,6 +7983,7 @@ sections! {
     sheet_metal_report => sheet_metal_report_section(&mut golden),
     sheet_metal_flat => sheet_metal_flat_section(&mut golden),
     formed_flat => formed_flat_section(&mut golden),
+    louvred_flat => louvred_flat_section(&mut golden),
     holes => drilled_section(&mut golden, "holes", true),
     patterns => drilled_section(&mut golden, "patterns", false),
     hole_specs => hole_specs_section(&mut golden),

@@ -474,3 +474,128 @@ fn a_mirror_copy_keeps_its_forms() {
     let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
     assert_eq!(v["forms"].as_array().unwrap().len(), 2, "{v}");
 }
+
+/// An extruded hole whose collar is taller than its plate can give
+/// (its pilot closes up) is refused before pressing, as its height.
+#[test]
+fn an_extruded_hole_whose_pilot_closes_is_refused_as_its_height() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[50.0, 30.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "h", "sketch": "t", "points": ["p1"],
+               "shape": "extruded_hole", "diameter": "8 mm", "height": "12 mm"}),
+    );
+    let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap();
+    let (_, out) = r.features.iter().find(|(i, _)| i.as_str() == "h").unwrap();
+    let e = out.as_ref().unwrap_err();
+    assert_eq!(json!(e.code), "sheet_metal_failed", "{e:?}");
+    assert_eq!(e.details["reason"], "bad_form_size", "{e:?}");
+    assert_eq!(e.details["what"], "height", "{e:?}");
+}
+
+#[test]
+fn a_louvres_and_an_extruded_holes_marks_and_the_pilot_cut() {
+    let (dir, mut s) = project();
+    plate_with_points(&mut s, &[[25.0, 30.0], [65.0, 30.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "l", "sketch": "t", "points": ["p1"], "shape": "louvre",
+               "length": "20 mm", "width": "6 mm", "height": "3 mm", "open_side": "left"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "h", "sketch": "t", "points": ["p2"], "shape": "extruded_hole",
+               "diameter": "8 mm", "height": "4 mm"}),
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    let forms = f["forms"].as_array().unwrap();
+    assert_eq!(forms.len(), 2, "{f}");
+    let words = |x: &Value| x["direction"].as_str().unwrap().to_uppercase();
+    let l = forms.iter().find(|x| x["shape"] == "louvre").unwrap();
+    assert_eq!(l["lances_mm"].as_array().unwrap().len(), 1, "{l}");
+    assert_eq!(l["note"], format!("LOUVRE 20×6×3 {}", words(l)));
+    let h = forms
+        .iter()
+        .find(|x| x["shape"] == "extruded_hole")
+        .unwrap();
+    assert_eq!(h["note"], format!("EXTRUDED HOLE ⌀8×4 {}", words(h)));
+    // The outline and the collar's pilot: up, 4 + 2 + 1 mm to the bend's
+    // root, less the bend (K 0.44) and the collar past it (4 − 1 mm).
+    let loops = f["loops"].as_array().unwrap();
+    assert_eq!(loops.len(), 2, "{f}");
+    assert_eq!(loops[1]["form"], "p/h/p2");
+    let ba = core::f64::consts::FRAC_PI_2 * (1.0 + 0.44 * 2.0);
+    let pilot = 7.0 - ba - 3.0;
+    // Its polyline's points lie on the pilot's circle about the centre.
+    let c = &h["centre_mm"];
+    let (cx, cy) = (c[0].as_f64().unwrap(), c[1].as_f64().unwrap());
+    for q in loops[1]["polyline_mm"].as_array().unwrap() {
+        let (x, y) = (q[0].as_f64().unwrap(), q[1].as_f64().unwrap());
+        let r = ryukei::math::hypot(x - cx, y - cy);
+        assert!((r - pilot).abs() < 1e-6, "{r} {pilot}");
+    }
+    let out = dir.path().join("plate.dxf");
+    must(
+        &mut s,
+        "export",
+        json!({"part": "p", "out": out, "format": "dxf"}),
+    );
+    let text = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).into_owned();
+    assert!(
+        text.contains("LOUVRE 20×6×3") && text.contains("EXTRUDED HOLE"),
+        "DXF notes"
+    );
+}
+
+/// A louvre, a one-sided bridge and an extruded hole down: sheet.get
+/// lists them; forms.list centres each on its point; a louvre patterned
+/// three times is three forms.
+#[test]
+fn louvres_bridges_and_collars_list_and_pattern() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[25.0, 15.0], [70.0, 15.0], [70.0, 45.0]]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "l", "sketch": "t", "points": ["p1"], "shape": "louvre",
+               "length": "20 mm", "width": "6 mm", "height": "3 mm", "open_side": "right",
+               "direction": "down"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "points": ["p2"], "shape": "lanced_bridge",
+               "length": "20 mm", "width": "6 mm", "height": "4 mm", "ramp": {"angle": "45 deg"},
+               "open_side": "left"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "h", "sketch": "t", "points": ["p3"], "shape": "extruded_hole",
+               "diameter": "8 mm", "height": "4 mm", "direction": "down"}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["forms"].as_array().unwrap().len(), 3, "{v}");
+    let list = must(&mut s, "forms.list", json!({"part": "p"}));
+    for (r, at) in [
+        ("p/l/p1", [25.0, 15.0]),
+        ("p/b/p2", [70.0, 15.0]),
+        ("p/h/p3", [70.0, 45.0]),
+    ] {
+        let row = list["forms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["ref"] == r)
+            .unwrap_or_else(|| panic!("no {r} in {list}"));
+        let c = &row["centre_mm"];
+        assert!((c[0].as_f64().unwrap() - at[0]).abs() < 1e-6, "{row}");
+        assert!((c[1].as_f64().unwrap() - at[1]).abs() < 1e-6, "{row}");
+    }
+    add(
+        &mut s,
+        json!({"type": "pattern", "id": "row", "form": "linear", "features": ["l"],
+               "direction": "y", "spacing": "15 mm", "count": 3}),
+    );
+    let list = must(&mut s, "forms.list", json!({"part": "p"}));
+    assert_eq!(list["forms"].as_array().unwrap().len(), 5, "{list}");
+}

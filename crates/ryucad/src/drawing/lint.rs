@@ -25,7 +25,7 @@ pub struct Rule {
     pub fix: &'static str,
 }
 
-pub const RULES: [Rule; 12] = [
+pub const RULES: [Rule; 13] = [
     Rule {
         code: "dwg_view_overlap",
         weight: 10,
@@ -113,6 +113,14 @@ pub const RULES: [Rule; 12] = [
         what: "A tapped hole the drawing shows is sized (by a diameter) but its thread is called out nowhere: no hole callout, no hole table.",
         why: "The drill's size doesn't say the hole is tapped, nor to what thread and class.",
         fix: "Add a hole_callout on one of its faces in a view that shows it.",
+    },
+    Rule {
+        code: "dwg_form_uncalled",
+        weight: 2,
+        per: "part",
+        what: "A part whose views show forms has no form callout on the drawing.",
+        why: "A form's kind, sizes and count are nowhere on the drawing; the flat's notes don't reach the folded part's reader.",
+        fix: "Add a form_callout on one of its forms' faces in a view that shows it.",
     },
     Rule {
         code: "dwg_balloon_missing",
@@ -298,6 +306,12 @@ pub(crate) fn run(
         .map(key)
         .collect();
     let mut judged: std::collections::BTreeSet<(String, String)> = Default::default();
+    // Parts some form callout names (ryucad 42.C).
+    let forms_called: std::collections::BTreeSet<String> = ok()
+        .filter_map(|a| a.form.as_ref())
+        .map(|(p, _)| p.to_string())
+        .collect();
+    let mut forms_judged: std::collections::BTreeSet<String> = Default::default();
     for s in sheets {
         let sk = s.key.to_string();
         // Views over each other.
@@ -596,6 +610,21 @@ pub(crate) fn run(
                     fix,
                 );
             }
+        }
+        // Forms uncalled: a part whose forms no callout names, judged once
+        // where its forms are first shown.
+        for (part, form, view, face) in &s.forms {
+            if forms_called.contains(&part.to_string()) || !forms_judged.insert(part.to_string()) {
+                continue;
+            }
+            push(
+                "dwg_form_uncalled",
+                &sk,
+                format!("part {part} shows forms in view {view} with no form callout"),
+                json!({"part": part, "form": form, "view": view.to_string()}),
+                vec![json!([{"op": "add", "kind": "annotation",
+                    "value": {"type": "form_callout", "view": view.to_string(), "of": face}}])],
+            );
         }
     }
     // Datums named but not given.
