@@ -241,3 +241,28 @@ fn a_louvres_callout_reads_its_sizes() {
         "{text}"
     );
 }
+
+#[test]
+fn a_beads_callout_reads_its_sizes() {
+    let (_d, mut s) = formed();
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "t", "ops": [
+            {"op": "add", "id": "g1", "type": "point", "at": [45.0, 50.0]},
+            {"op": "add", "type": "fix", "a": "g1"},
+            {"op": "add", "id": "g2", "type": "point", "at": [85.0, 50.0]},
+            {"op": "add", "type": "fix", "a": "g2"},
+            {"op": "add", "id": "s1", "type": "line", "start": "g1", "end": "g2"}]}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "s1",
+               "shape": "bead", "width": "8 mm", "depth": "1.5 mm"}),
+    );
+    call_out(&mut s, "d1", "p/b/s1");
+    let a = ann(&mut s, "d1");
+    assert_eq!(a["value"]["shape"], "bead", "{a}");
+    let text = a["value"]["text"].as_str().unwrap();
+    assert!(text.starts_with("BEAD 8") && text.contains(" R "), "{text}");
+}

@@ -906,3 +906,39 @@ fn acceptance_2_a_300_mm_bead_is_one_note_with_its_path() {
     let text = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).into_owned();
     assert_eq!(text.matches("BEAD 6").count(), 1, "one bead note");
 }
+
+/// forms.list centres an offset on its region and a bead on its path's
+/// middle (by length), round its turn too.
+#[test]
+fn forms_list_centres_path_and_region_forms() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    chains(&mut s);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "l1,a1,l2",
+               "shape": "bead", "width": "6 mm", "depth": "2 mm"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "o", "sketch": "t", "loops": ["r1"],
+               "shape": "offset", "height": "3 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    let list = must(&mut s, "forms.list", json!({"part": "p"}));
+    // The path's middle: 30 + 10π + 15 mm long, its half 8.2 mm into the
+    // arc about (50, 35) from (50, 15).
+    let into = (0.5 * (30.0 + 10.0 * core::f64::consts::PI + 15.0) - 30.0) / 20.0;
+    let (sn, cs) = ryukei::math::sin_cos(into);
+    let middle = [50.0 + 20.0 * sn, 35.0 - 20.0 * cs];
+    for (r, at) in [("p/o/r1", [25.0, 40.0]), ("p/b/l1", middle)] {
+        let row = list["forms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["ref"] == r)
+            .unwrap_or_else(|| panic!("no {r} in {list}"));
+        let c = &row["centre_mm"];
+        assert!((c[0].as_f64().unwrap() - at[0]).abs() < 1e-6, "{row}");
+        assert!((c[1].as_f64().unwrap() - at[1]).abs() < 1e-6, "{row}");
+    }
+}

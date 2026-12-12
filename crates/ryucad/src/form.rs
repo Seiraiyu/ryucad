@@ -479,6 +479,30 @@ fn sample_chain(chain: &[ryukei::sweep::Segment]) -> Vec<ryukei::geom::Point2> {
     out
 }
 
+/// The point half way along a chain of lines and arcs, by length, exactly
+/// (a line's parameter is its length, an arc's its angle).
+fn chain_middle(chain: &[ryukei::sweep::Segment]) -> Option<ryukei::geom::Point2> {
+    use ryukei::geom::Curve2;
+    let speed = |s: &ryukei::sweep::Segment| match &s.curve {
+        Curve2::Circle2(c) => Some(c.radius()),
+        Curve2::Line2(_) => Some(1.0),
+        _ => None,
+    };
+    let mut lens = Vec::with_capacity(chain.len());
+    for s in chain {
+        lens.push(speed(s)? * (s.t1 - s.t0).abs());
+    }
+    let mut left = 0.5 * lens.iter().sum::<f64>();
+    for (s, l) in chain.iter().zip(&lens) {
+        if *l >= left {
+            let u = if *l > 0.0 { left / l } else { 0.0 };
+            return Some(s.curve.point(s.t0 + (s.t1 - s.t0) * u));
+        }
+        left -= l;
+    }
+    chain.last().map(|s| s.curve.point(s.t1))
+}
+
 /// A path or region form's mark (ryucad 42.D): its outline and a bead's
 /// path, from its seed's place carried by [`motion_of`] to the flat; its
 /// note at a bead's path's middle (by length) or the outline's box centre;
@@ -557,24 +581,9 @@ fn path_mark(
         }
         _ => return None,
     };
-    let centre = if path.len() >= 2 {
+    let centre = if let (true, Some(q)) = (path.len() >= 2, chain_middle(&home.chain)) {
         // The path's middle, by length.
-        let len: f64 = path.windows(2).map(|w| w[0].distance(w[1])).sum();
-        let mut left = 0.5 * len;
-        let mut at = path[0];
-        for w in path.windows(2) {
-            let d = w[0].distance(w[1]);
-            if d >= left {
-                let u = if d > 0.0 { left / d } else { 0.0 };
-                at = Point2::new(
-                    w[0].x + (w[1].x - w[0].x) * u,
-                    w[0].y + (w[1].y - w[0].y) * u,
-                );
-                break;
-            }
-            left -= d;
-        }
-        at
+        flat(world(q))
     } else {
         let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
         for q in &outline {
@@ -1638,7 +1647,36 @@ pub fn request(
         let side = Plane::new(*flange.sides[0].plane.frame());
         let framed = file_of(&p, &built, site).and_then(|x| {
             let t = model.thickness;
-            frame_of(&built.body, &site.faces, &side, &shape(x), t)
+            if x.shape.at_points() {
+                return frame_of(&built.body, &site.faces, &side, &shape(x), t);
+            }
+            // A path or region form: its seed's place carried (ryucad 42.D),
+            // centred on a bead's path's middle or its outline's centre.
+            let n = side.frame().z().get();
+            let home = home_spec(&p, &built, site, x, &r, t)?;
+            let fit = motion_of(&built.body, &site.faces, &home, n)?;
+            let on = |q: ryukei::geom::Point3| {
+                let o = side.frame().origin();
+                q - n * (q - o).dot(n)
+            };
+            let centre = if matches!(home.shape, FormShape::Bead { .. }) {
+                let q = chain_middle(&home.chain)?;
+                fit.apply(home.frame.to_world(q.x, q.y, 0.0))
+            } else {
+                // The outline's box centre, in the side's plane.
+                let sf = side.frame();
+                let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+                for q in ryukei::sheet_metal::form_outline(&home, t).ok()? {
+                    let l = sf.to_local(fit.apply(q));
+                    lo = [lo[0].min(l.x), lo[1].min(l.y)];
+                    hi = [hi[0].max(l.x), hi[1].max(l.y)];
+                }
+                sf.to_world(0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.0)
+            };
+            Some((
+                Frame::new(on(centre), n, side.frame().x().get()).ok()?,
+                true,
+            ))
         });
         let (centre, axis) = match framed {
             Some((fr, _)) => (Some(fr.origin()), Some(fr.z().get())),
