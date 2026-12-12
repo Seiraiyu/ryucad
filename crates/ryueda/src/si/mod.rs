@@ -4,3 +4,4 @@
 
 pub mod binding;
 pub mod channel;
+pub mod path;
