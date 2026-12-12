@@ -1717,6 +1717,99 @@ fn measured(ran: &Value, id: &str) -> (f64, String) {
     )
 }
 
+/// Round sim-1's finding: an open-drain driver letting go, written as
+/// an agent would, with a switch load (12.C Task 55). SDA is held low
+/// through 10 Ω until 1 µs, then the pull-up charges the line: its rise
+/// from 0.99 V to 2.31 V is the closed form's, 479.58 ns with 4k7, and
+/// 4956.2 ns with 47 kΩ, with nothing tuned to the pull-up.
+#[test]
+fn a_switch_load_lets_an_open_drain_line_go_whatever_its_pull_up() {
+    let p = Pair::breakout();
+    for (path, text) in breakout_sim::files() {
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout_sim::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ops = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"], "dc": "5 V"},
+        {"op": "add", "source": "vdd", "kind": "v", "at": ["rail:v3v3", "rail:gnd"], "dc": "3.3 V"},
+        {"op": "add", "load": "c_sda", "kind": "c", "at": ["sda", "rail:gnd"], "value": "100 pF"},
+        {"op": "add", "load": "od", "kind": "s", "at": ["sda", "rail:gnd"], "off": "1 us", "ron": "10 ohm"},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "40 us", "max_step": "2 ns"},
+        {"op": "add", "probe": "sda", "net": "sda"},
+        {"op": "add", "measure": "rise", "of": "sda", "what": "rise_time", "analysis": "tran",
+         "unit": "ns", "from": "1 us", "low": "0.99 V", "high": "2.31 V", "limits": {"max": 1000}}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim",
+        "create",
+        "Open drain",
+        "--design",
+        "board",
+        "--ground",
+        "rail:gnd",
+        "--id",
+        "od",
+        "--ops",
+        &ops,
+    ]);
+    let rise = |ran: &Value| -> f64 {
+        let m = ran["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == "rise")
+            .unwrap_or_else(|| panic!("{ran}"));
+        m["value"].as_f64().unwrap_or_else(|| panic!("{m}"))
+    };
+    let ran = p.ok(&["sim", "run", "od"]);
+    let t = rise(&ran);
+    assert!((t - 479.58).abs() < 0.01 * 479.58, "{t} ns: {ran}");
+    assert_eq!(ran["passed"], true, "{ran}");
+    // The netlist: a switch, its model and its control, 1 V until 1 µs.
+    let net = p.ok(&["sim", "netlist", "od"]);
+    let text = net["text"].as_str().unwrap_or_else(|| panic!("{net}"));
+    assert!(text.contains(" sw vt=0.5 vh=0 ron=10 roff="), "{text}");
+    assert!(
+        text.contains("pwl(0.0 1.0 1e-6 1.0 1.000001e-6 0.0)"),
+        "{text}"
+    );
+    // The weak pull-ups: the same switch, nothing retuned, a slow rise.
+    for args in breakout_sim::weak() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ran = p.ok(&["sim", "run", "od"]);
+    let t = rise(&ran);
+    assert!((t - 4956.2).abs() < 0.01 * 4956.2, "{t} ns: {ran}");
+    assert_eq!(ran["passed"], false, "{ran}");
+    // A switch with neither time, a value, or ron above roff is refused.
+    for (load, reason) in [
+        (
+            json!({"op": "add", "load": "s2", "kind": "s", "at": ["scl", "rail:gnd"]}),
+            "missing_param",
+        ),
+        (
+            json!({"op": "add", "load": "s2", "kind": "s", "at": ["scl", "rail:gnd"], "on": "1 us", "value": "1k"}),
+            "not_taken",
+        ),
+        (
+            json!({"op": "add", "load": "s2", "kind": "s", "at": ["scl", "rail:gnd"], "on": "1 us", "ron": "1 Mohm", "roff": "1k"}),
+            "reversed",
+        ),
+    ] {
+        let e = p.fails(
+            &["sim", "edit", "od", "--ops", &json!([load]).to_string()],
+            "invalid_document",
+            1,
+        );
+        assert!(e.to_string().contains(reason), "{reason}: {e}");
+    }
+}
+
 /// The breakout's I²C bus (ryueda 12.C, `support/breakout_sim.rs`), in
 /// process and through the daemon: with its 4.7 kΩ pull-ups each line
 /// rises from 0.99 V to 2.31 V (30 % and 70 % of its 3.3 V VDD) in

@@ -74,9 +74,20 @@ source: an independent source between two nets
               not decreasing: {"pwl": [["0 s", "0 V"], ["1 us", "3.3 V"]]}
 
 load: a part the design lacks, between two nets
-  "kind"     "r", "c" or "l"
+  "kind"     "r", "c" or "l", or "s", a switch the clock drives
   "at"       [net, net]
-  "value"    "4k7", "100 pF", "10 uH"
+  "value"    "4k7", "100 pF", "10 uH" (r, c and l; a switch takes none)
+  A switch ("s") is closed from "on" until "off", open otherwise: an
+  open-drain driver letting go is {"kind": "s", "at": ["sda",
+  "rail:gnd"], "off": "1 us", "ron": "10 ohm"}, closed from the start
+  until 1 us. Its fields:
+  "on"       a time it closes ("0 s" when only "off" is given: closed
+             from the start)
+  "off"      a time it opens (absent: it stays closed once on); at least
+             one of on and off; off before on opens first, then closes
+  "ron"      its resistance closed (1 ohm by default)
+  "roff"     its resistance open ("1000 Gohm", 1e12 ohm, by default); ron <
+             roff
 
 model: an extra SPICE file, included before the parts' own
   "model": "<file>"  x.lib (library/spice/x.lib) or lib/<alias>/spice/x.lib;
@@ -275,6 +286,8 @@ pub enum LoadKind {
     R,
     C,
     L,
+    /// A switch the clock drives: closed from `on` until `off`.
+    S,
 }
 
 impl LoadKind {
@@ -284,11 +297,20 @@ impl LoadKind {
             LoadKind::R => Dim::RESISTANCE,
             LoadKind::C => Dim::CAPACITANCE,
             LoadKind::L => Dim::INDUCTANCE,
+            LoadKind::S => Dim::RESISTANCE,
         }
     }
 }
 
-/// A resistor, capacitor or inductor between two nets.
+/// A switch's resistance closed, by default: 1 Ω.
+pub const SWITCH_RON: &str = "1 ohm";
+/// A switch's resistance open, by default: 1e12 Ω (`1/gmin`).
+pub const SWITCH_ROFF: &str = "1000 Gohm";
+
+/// A resistor, capacitor or inductor between two nets, or a switch the
+/// clock drives (`s`): closed from `on` until `off` (`on` 0 s when only
+/// `off` is given; `off` absent, closed from `on` on), `ron` closed and
+/// `roff` open, as SPICE's voltage-controlled switch driven by a pulse.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Load {
@@ -296,8 +318,21 @@ pub struct Load {
     pub id: Id,
     pub kind: LoadKind,
     pub at: [String; 2],
-    /// `100 pF`, `4k7`.
+    /// `100 pF`, `4k7`: an r, c or l's value; a switch takes none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub value: String,
+    /// A switch's time it closes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+    /// A switch's time it opens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off: Option<String>,
+    /// A switch's resistance closed (`SWITCH_RON` when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ron: Option<String>,
+    /// A switch's resistance open (`SWITCH_ROFF` when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roff: Option<String>,
 }
 
 /// An extra model file: `x.lib` names `library/spice/x.lib` of the
@@ -772,6 +807,88 @@ fn value_fault(out: &mut Vec<Fault>, pointer: String, text: &str, dim: Dim) {
     }
 }
 
+/// A load's faults: an r, c or l's value in its unit and no switch
+/// fields; a switch's times and resistances, at least one of `on` and
+/// `off`, `ron` below `roff`, and no value.
+fn judge_load(out: &mut Vec<Fault>, i: usize, l: &Load) {
+    let at = |k: &str| format!("/loads/{i}/{k}");
+    let switch_fields = [
+        ("on", &l.on),
+        ("off", &l.off),
+        ("ron", &l.ron),
+        ("roff", &l.roff),
+    ];
+    if l.kind != LoadKind::S {
+        value_fault(out, at("value"), &l.value, l.kind.dim());
+        for (k, v) in switch_fields {
+            if v.is_some() {
+                out.push(shape(
+                    &at(k),
+                    "not_taken",
+                    format!("load {} is no switch: it takes no {k}", l.id),
+                ));
+            }
+        }
+        return;
+    }
+    if !l.value.is_empty() {
+        out.push(shape(
+            &at("value"),
+            "not_taken",
+            format!(
+                "load {} is a switch: it takes no value, but on, off, ron and roff",
+                l.id
+            ),
+        ));
+    }
+    if l.on.is_none() && l.off.is_none() {
+        out.push(shape(
+            &at("on"),
+            "missing_param",
+            format!(
+                "switch {} needs on or off (or both): the times it closes and opens",
+                l.id
+            ),
+        ));
+    }
+    for (k, v) in [("on", &l.on), ("off", &l.off)] {
+        if let Some(t) = v {
+            value_fault(out, at(k), t, Dim::TIME);
+        }
+    }
+    let ron = l.ron.as_deref().unwrap_or(SWITCH_RON);
+    let roff = l.roff.as_deref().unwrap_or(SWITCH_ROFF);
+    let read = |k: &str, t: &str, out: &mut Vec<Fault>| match super::value::read(t, Dim::RESISTANCE)
+    {
+        Some(v) if v.mantissa() > 0 => Some(v),
+        Some(_) => {
+            out.push(shape(
+                &at(k),
+                "bad_value",
+                format!("{k} of switch {} must be positive", l.id),
+            ));
+            None
+        }
+        None => {
+            value_fault(out, at(k), t, Dim::RESISTANCE);
+            None
+        }
+    };
+    let (a, b) = (read("ron", ron, out), read("roff", roff, out));
+    if let (Some(a), Some(b)) = (a, b)
+        && a >= b
+    {
+        out.push(shape(
+            &at("ron"),
+            "reversed",
+            format!(
+                "switch {}'s ron ({ron}) must be below its roff ({roff})",
+                l.id
+            ),
+        ));
+    }
+}
+
 /// The faults of IDs given twice in `ids`, under `what`.
 fn duplicates<'a>(out: &mut Vec<Fault>, ids: impl Iterator<Item = (String, &'a Id)>, what: &str) {
     let mut seen = BTreeSet::new();
@@ -840,12 +957,7 @@ pub fn judge(b: &Bench) -> Vec<Fault> {
         judge_source(&mut out, i, s);
     }
     for (i, l) in b.loads.iter().enumerate() {
-        value_fault(
-            &mut out,
-            format!("/loads/{i}/value"),
-            &l.value,
-            l.kind.dim(),
-        );
+        judge_load(&mut out, i, l);
     }
     let mut files = BTreeSet::new();
     for (i, m) in b.models.iter().enumerate() {

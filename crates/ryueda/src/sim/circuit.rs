@@ -23,7 +23,9 @@
 //! `exclude`, is left out. Every part reached is listed with how it
 //! simulates, and those inferred, excluded or left out apart too.
 
-use super::bench::{AnalysisKind, Bench, LoadKind, SourceDef, SourceKind, Wave};
+use super::bench::{
+    AnalysisKind, Bench, Load, LoadKind, SWITCH_ROFF, SWITCH_RON, SourceDef, SourceKind, Wave,
+};
 use super::refusal::{LeftOut, LeftOutNet, Names};
 use super::resolve::{self, Def};
 use crate::error::{Code, Error, Result};
@@ -179,6 +181,78 @@ fn number(text: &str, dim: Dim, pointer: &str) -> Result<String> {
             .with("pointer", pointer)
             .with("reason", "bad_value")
         })
+}
+
+/// The time a switch's control takes to change: short beside any step a
+/// testbench takes, so the switch flips at its time.
+const SWITCH_EDGE: f64 = 1e-12;
+
+/// A switch load's cards (`LoadKind::S`): SPICE's voltage-controlled
+/// switch between `a` and `z`, its `.model` (`vt` 0.5 V, no hysteresis,
+/// the load's `ron` and `roff`), and a PWL source on a control node of its
+/// own, 1 V while closed and 0 V while open, each change taking
+/// `SWITCH_EDGE` from its time.
+fn switch(me: &mut Builder, i: usize, l: &Load, a: &str, z: &str) -> Result<Vec<String>> {
+    let at = |k: &str| format!("/loads/{i}/{k}");
+    let time = |k: &str, t: &Option<String>| -> Result<Option<f64>> {
+        t.as_ref()
+            .map(|t| {
+                number(t, Dim::TIME, &at(k))
+                    .map(|v| v.parse::<f64>().expect("a decimal reads as a number"))
+            })
+            .transpose()
+    };
+    let (on, off) = (time("on", &l.on)?, time("off", &l.off)?);
+    let ron = number(
+        l.ron.as_deref().unwrap_or(SWITCH_RON),
+        Dim::RESISTANCE,
+        &at("ron"),
+    )?;
+    let roff = number(
+        l.roff.as_deref().unwrap_or(SWITCH_ROFF),
+        Dim::RESISTANCE,
+        &at("roff"),
+    )?;
+    // Its states in time: closed (1 V) or open (0 V) from each change on.
+    let mut points: Vec<(f64, f64)> = Vec::new();
+    let change = |points: &mut Vec<(f64, f64)>, t: f64, to: f64| {
+        let from = points.last().map_or(1.0 - to, |p| p.1);
+        if t <= 0.0 {
+            points.clear();
+            points.push((0.0, to));
+        } else {
+            if points.is_empty() {
+                points.push((0.0, from));
+            }
+            points.push((t, from));
+            points.push((t + SWITCH_EDGE, to));
+        }
+    };
+    match (on, off) {
+        (Some(on), Some(off)) if off < on => {
+            change(&mut points, 0.0, 1.0);
+            change(&mut points, off, 0.0);
+            change(&mut points, on, 1.0);
+        }
+        (on, off) => {
+            change(&mut points, 0.0, 0.0);
+            change(&mut points, on.unwrap_or(0.0), 1.0);
+            if let Some(off) = off {
+                change(&mut points, off, 0.0);
+            }
+        }
+    }
+    let stands = format!("sim/{}/load/{}", me.sim, l.id);
+    let name = me.element('s', l.id.as_str(), &stands);
+    let ctl = me.nodes.take(format!("{}_ctl", word(l.id.as_str())));
+    let source = me.element('v', &format!("{}_ctl", l.id), &stands);
+    let model = format!("sw_{}", word(l.id.as_str()));
+    let pwl: Vec<String> = points.iter().map(|(t, v)| format!("{t:?} {v:?}")).collect();
+    Ok(vec![
+        format!(".model {model} sw vt=0.5 vh=0 ron={ron} roff={roff}"),
+        format!("{source} {ctl} 0 pwl({})", pwl.join(" ")),
+        format!("{name} {a} {z} {ctl} 0 {model}"),
+    ])
 }
 
 /// A placed component's own parameters, if its file reads.
@@ -854,10 +928,15 @@ fn bench_elements(me: &mut Builder, n: &Netlist, b: &Bench) -> Result<Vec<String
     for (i, l) in b.loads.iter().enumerate() {
         let a = me.net(n, &l.at[0])?;
         let z = me.net(n, &l.at[1])?;
+        if l.kind == LoadKind::S {
+            out.extend(switch(me, i, l, &a, &z)?);
+            continue;
+        }
         let letter = match l.kind {
             LoadKind::R => 'r',
             LoadKind::C => 'c',
             LoadKind::L => 'l',
+            LoadKind::S => unreachable!("a switch is written above"),
         };
         let name = me.element(
             letter,
