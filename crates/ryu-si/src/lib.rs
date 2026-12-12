@@ -15,6 +15,7 @@ pub mod fft;
 pub mod matrix;
 pub mod mixed;
 pub mod network;
+pub mod time;
 pub mod touchstone;
 
 pub use complex::C64;
