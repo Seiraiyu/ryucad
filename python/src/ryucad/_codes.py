@@ -557,6 +557,21 @@ class Code(str, Enum):
     SIM_FAILED = "sim_failed"
     SIM_MODEL_MISSING = "sim_model_missing"
     SIM_NET_NOT_FOUND = "sim_net_not_found"
+    SI_TOUCHSTONE_PARSE = "si_touchstone_parse"
+    SI_TOUCHSTONE_UNSUPPORTED = "si_touchstone_unsupported"
+    SI_NETWORK_INVALID = "si_network_invalid"
+    SI_SINGULAR = "si_singular"
+    SI_CAP_EXCEEDED = "si_cap_exceeded"
+    SI_PORT_MAP = "si_port_map"
+    SI_IMPEDANCE = "si_impedance"
+    SI_RETURN_LOSS = "si_return_loss"
+    SI_INSERTION_LOSS = "si_insertion_loss"
+    SI_STUB = "si_stub"
+    SI_SKEW = "si_skew"
+    SI_OPEN = "si_open"
+    SI_OUT_OF_RANGE = "si_out_of_range"
+    SI_NOT_PASSIVE = "si_not_passive"
+    SI_NOT_CAUSAL = "si_not_causal"
 
 
 #: Each code's exit class.
@@ -1107,4 +1122,19 @@ EXIT: dict[Code, int] = {
     Code.SIM_FAILED: 1,
     Code.SIM_MODEL_MISSING: 1,
     Code.SIM_NET_NOT_FOUND: 1,
+    Code.SI_TOUCHSTONE_PARSE: 1,
+    Code.SI_TOUCHSTONE_UNSUPPORTED: 1,
+    Code.SI_NETWORK_INVALID: 1,
+    Code.SI_SINGULAR: 1,
+    Code.SI_CAP_EXCEEDED: 1,
+    Code.SI_PORT_MAP: 1,
+    Code.SI_IMPEDANCE: 1,
+    Code.SI_RETURN_LOSS: 1,
+    Code.SI_INSERTION_LOSS: 1,
+    Code.SI_STUB: 1,
+    Code.SI_SKEW: 1,
+    Code.SI_OPEN: 1,
+    Code.SI_OUT_OF_RANGE: 1,
+    Code.SI_NOT_PASSIVE: 1,
+    Code.SI_NOT_CAUSAL: 1,
 }
