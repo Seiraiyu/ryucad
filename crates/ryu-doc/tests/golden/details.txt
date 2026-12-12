@@ -1162,3 +1162,91 @@ sim_net_not_found exit 1 "Sim net not found"
   net str The reference as written.
   sim str The testbench.
   design str The design it was looked for in.
+
+si_touchstone_parse exit 1 "Si touchstone parse"
+  line num The line at fault.
+  file str The Touchstone file, as a project path.
+  message str What doesn't read.
+
+si_touchstone_unsupported exit 1 "Si touchstone unsupported"
+  line num The line at fault.
+  what str What isn't read (`H parameters`, `[Begin Model]`).
+  file str The Touchstone file, as a project path.
+
+si_network_invalid exit 1 "Si network invalid"
+  channel str The channel, as a board reference (`pico:channel/usb`).
+  reason str Why it can't be built.
+  file str The Touchstone file involved, if one is.
+
+si_singular exit 1 "Si singular"
+  channel str The channel.
+  freq_hz num The frequency with no solution.
+
+si_cap_exceeded exit 1 "Si cap exceeded"
+  cap str The cap passed: `points` or `ports`.
+  limit num Its value.
+  channel str The channel, if one ran.
+
+si_port_map exit 1 "Si port map"
+  file str The Touchstone file it names.
+  ports num How many ports the file has.
+  pin str The pin at fault, if one is.
+
+si_impedance exit 1 "Si impedance"
+  channel str The channel.
+  at_nm num Where the stretch starts, along the path from its first end.
+  length_nm num How long it is.
+  ohms num Its impedance furthest from the target, rounded to the milliohm.
+  target_ohms num The target.
+  tolerance_ppm num The tolerance, millionths.
+  segment str The segment there: a track, a via or a part (`track/t3`, `via/v1`, `J2`).
+
+si_return_loss exit 1 "Si return loss"
+  channel str The channel.
+  freq_hz num The worst frequency.
+  db num The return loss there, dB, rounded to the hundredth.
+  limit_db num The limit.
+  to_hz num The limit's top frequency.
+
+si_insertion_loss exit 1 "Si insertion loss"
+  channel str The channel.
+  freq_hz num The worst frequency.
+  db num The insertion loss there, dB, rounded to the hundredth.
+  limit_db num The limit.
+  to_hz num The limit's top frequency.
+
+si_stub exit 1 "Si stub"
+  channel str The channel.
+  resonance_hz num The stub's quarter-wave resonance.
+  length_nm num The stub's length.
+  segment str The stub: a branch's first track, or a via.
+  to_hz num The top of the channel's band.
+
+si_skew exit 1 "Si skew"
+  channel str The channel.
+  skew_ps num The halves' TDT delays apart, picoseconds.
+  max_ps num The rule's skew, converted at the line's velocity.
+  max_nm num The rule's skew as written.
+
+si_open exit 1 "Si open"
+  channel str The channel.
+  net str The net not routed from end to end.
+  from str The end it starts at.
+  to str The end it doesn't reach.
+
+si_out_of_range exit 1 "Si out of range"
+  channel str The channel.
+  segment str The segment outside its range.
+  model str Its model (`via`, `microstrip`).
+  range str The stated range, as text.
+
+si_not_passive exit 1 "Si not passive"
+  file str The Touchstone file.
+  freq_hz num The worst frequency.
+  value num Its largest singular value there.
+
+si_not_causal exit 1 "Si not causal"
+  file str The Touchstone file.
+  freq_hz num The worst frequency.
+  residual num The residual there, a fraction of the entry's largest magnitude.
+  entry str The entry (`S21`).

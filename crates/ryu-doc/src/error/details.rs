@@ -1326,6 +1326,96 @@ details! {
         key("sim", Str, "The testbench."),
         key("design", Str, "The design it was looked for in."),
     ],
+    // Signal integrity (ryueda 12.D, design 1144): Touchstone files,
+    // channels from the routed board, and their findings.
+    SiTouchstoneParse => [
+        key("line", Num, "The line at fault."),
+        key("file", Str, "The Touchstone file, as a project path."),
+        key("message", Str, "What doesn't read."),
+    ],
+    SiTouchstoneUnsupported => [
+        key("line", Num, "The line at fault."),
+        key("what", Str, "What isn't read (`H parameters`, `[Begin Model]`)."),
+        key("file", Str, "The Touchstone file, as a project path."),
+    ],
+    SiNetworkInvalid => [
+        key("channel", Str, "The channel, as a board reference (`pico:channel/usb`)."),
+        key("reason", Str, "Why it can't be built."),
+        key("file", Str, "The Touchstone file involved, if one is."),
+    ],
+    SiSingular => [
+        key("channel", Str, "The channel."),
+        key("freq_hz", Num, "The frequency with no solution."),
+    ],
+    SiCapExceeded => [
+        key("cap", Str, "The cap passed: `points` or `ports`."),
+        key("limit", Num, "Its value."),
+        key("channel", Str, "The channel, if one ran."),
+    ],
+    SiPortMap => [
+        key("file", Str, "The Touchstone file it names."),
+        key("ports", Num, "How many ports the file has."),
+        key("pin", Str, "The pin at fault, if one is."),
+    ],
+    SiImpedance => [
+        key("channel", Str, "The channel."),
+        key("at_nm", Num, "Where the stretch starts, along the path from its first end."),
+        key("length_nm", Num, "How long it is."),
+        key("ohms", Num, "Its impedance furthest from the target, rounded to the milliohm."),
+        key("target_ohms", Num, "The target."),
+        key("tolerance_ppm", Num, "The tolerance, millionths."),
+        key("segment", Str, "The segment there: a track, a via or a part (`track/t3`, `via/v1`, `J2`)."),
+    ],
+    SiReturnLoss => [
+        key("channel", Str, "The channel."),
+        key("freq_hz", Num, "The worst frequency."),
+        key("db", Num, "The return loss there, dB, rounded to the hundredth."),
+        key("limit_db", Num, "The limit."),
+        key("to_hz", Num, "The limit's top frequency."),
+    ],
+    SiInsertionLoss => [
+        key("channel", Str, "The channel."),
+        key("freq_hz", Num, "The worst frequency."),
+        key("db", Num, "The insertion loss there, dB, rounded to the hundredth."),
+        key("limit_db", Num, "The limit."),
+        key("to_hz", Num, "The limit's top frequency."),
+    ],
+    SiStub => [
+        key("channel", Str, "The channel."),
+        key("resonance_hz", Num, "The stub's quarter-wave resonance."),
+        key("length_nm", Num, "The stub's length."),
+        key("segment", Str, "The stub: a branch's first track, or a via."),
+        key("to_hz", Num, "The top of the channel's band."),
+    ],
+    SiSkew => [
+        key("channel", Str, "The channel."),
+        key("skew_ps", Num, "The halves' TDT delays apart, picoseconds."),
+        key("max_ps", Num, "The rule's skew, converted at the line's velocity."),
+        key("max_nm", Num, "The rule's skew as written."),
+    ],
+    SiOpen => [
+        key("channel", Str, "The channel."),
+        key("net", Str, "The net not routed from end to end."),
+        key("from", Str, "The end it starts at."),
+        key("to", Str, "The end it doesn't reach."),
+    ],
+    SiOutOfRange => [
+        key("channel", Str, "The channel."),
+        key("segment", Str, "The segment outside its range."),
+        key("model", Str, "Its model (`via`, `microstrip`)."),
+        key("range", Str, "The stated range, as text."),
+    ],
+    SiNotPassive => [
+        key("file", Str, "The Touchstone file."),
+        key("freq_hz", Num, "The worst frequency."),
+        key("value", Num, "Its largest singular value there."),
+    ],
+    SiNotCausal => [
+        key("file", Str, "The Touchstone file."),
+        key("freq_hz", Num, "The worst frequency."),
+        key("residual", Num, "The residual there, a fraction of the entry's largest magnitude."),
+        key("entry", Str, "The entry (`S21`)."),
+    ],
 }
 
 /// Words written their own way in titles.
