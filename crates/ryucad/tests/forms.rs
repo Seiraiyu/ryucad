@@ -717,3 +717,48 @@ fn a_bead_round_a_sharp_corner_is_refused_with_a_hint() {
     assert_eq!(e.details["reason"], "path_not_g1", "{e:?}");
     assert!(e.details["hint"].as_str().unwrap().contains("arc"), "{e:?}");
 }
+
+/// A straight bead and a flanged cut-out, each patterned three times
+/// 19 mm apart in y, are three forms each.
+#[test]
+fn beads_and_offsets_pattern() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "t", "ops": [
+            {"op": "add", "id": "g1", "type": "point", "at": [55.0, 11.0]},
+            {"op": "add", "type": "fix", "a": "g1"},
+            {"op": "add", "id": "g2", "type": "point", "at": [90.0, 11.0]},
+            {"op": "add", "type": "fix", "a": "g2"},
+            {"op": "add", "id": "s1", "type": "line", "start": "g1", "end": "g2"},
+            {"op": "add", "id": "g3", "type": "point", "at": [20.0, 11.0]},
+            {"op": "add", "type": "fix", "a": "g3"},
+            {"op": "add", "id": "o1", "type": "circle", "center": "g3", "r": "4 mm"}]}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "s1",
+               "shape": "bead", "width": "8 mm", "depth": "1.5 mm"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "o", "sketch": "t", "loops": ["o1"],
+               "shape": "flanged_cutout", "height": "3 mm"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "pattern", "id": "row", "form": "linear", "features": ["b", "o"],
+               "direction": "y", "spacing": "19 mm", "count": 3}),
+    );
+    let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap();
+    for (id, o) in &r.features {
+        if let Err(e) = o {
+            panic!("{id}: {e:?}");
+        }
+    }
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["forms"].as_array().unwrap().len(), 6, "{v}");
+}
