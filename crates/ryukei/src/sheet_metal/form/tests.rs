@@ -529,3 +529,32 @@ fn louvres_whose_cheeks_meet_are_refused_and_apart_they_are_not() {
     assert!(meets(pair(0.00605, Side::Right, Side::Left), &r).is_ok());
     assert!(meets(pair(0.00595, Side::Right, Side::Left), &r).is_err());
 }
+
+#[test]
+fn a_section_along_a_crown_closes_and_offsets_its_arcs() {
+    use super::chain::{round_drawn, section_of};
+    for up in [true, false] {
+        let (drawn, half) = round_drawn(0.005, 0.0015, T, 0.0005, up, false).unwrap();
+        assert!(half > 0.0025, "{half}");
+        let sec = section_of(&drawn, T, false).unwrap();
+        closes(&sec);
+        // Each drawn arc and its offset share a centre, `t` apart.
+        let arcs: Vec<_> = sec
+            .iter()
+            .filter_map(|s| match &s.curve {
+                crate::geom::Curve2::Circle2(c) => Some((s.key.0, c.frame().origin(), c.radius())),
+                _ => None,
+            })
+            .collect();
+        for (k, c, r) in arcs.iter().filter(|a| (100..200).contains(&a.0)) {
+            let (_, c2, r2) = arcs.iter().find(|a| a.0 == k + 100).unwrap();
+            assert!(
+                c.distance(*c2) < 1e-15 && ((r - r2).abs() - T).abs() < 1e-15,
+                "{up} {k}"
+            );
+        }
+        // The half-section starts on the axis, at the crown.
+        let (h, _) = round_drawn(0.005, 0.0015, T, 0.0005, up, true).unwrap();
+        assert!(h[0].curve.point(h[0].t0).x.abs() < 1e-15);
+    }
+}

@@ -4,6 +4,7 @@
 //! every other form's; the result must recognize with the forms already
 //! in it and the new ones.
 
+pub(crate) mod chain;
 pub(crate) mod section;
 pub(crate) mod tools;
 
