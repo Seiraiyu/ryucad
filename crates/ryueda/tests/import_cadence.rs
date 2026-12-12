@@ -107,3 +107,39 @@ fn the_hand_written_fixtures_read_as_they_say() {
             .all(|n| n.0.error.code != ryueda::error::Code::ImportJoinMissing)
     );
 }
+
+/// A cancelled job stops each Cadence reader at its first check, with
+/// `cancelled` (ryueda 11.E): an IPC-2581 board, an EDIF design, and an
+/// EDIF design with its board.
+#[test]
+fn a_cancelled_job_stops_each_cadence_reader() {
+    use ryu_session::job::Job;
+    let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let xml = data.join("ipc2581/allegro-small.xml");
+    let edf = data.join("edif/capture-small.edf");
+    let pcb = data.join("ipc2581/capture-small.xml");
+    let code = |r: ryueda::error::Result<_>| {
+        r.map(|_: (ryueda::import::model::Import, _)| ())
+            .unwrap_err()
+            .code
+    };
+    assert_eq!(
+        code(ryueda::ipc2581::read(&xml, &Job::cancelled_at(1))),
+        ryueda::error::Code::Cancelled
+    );
+    assert_eq!(
+        code(ryueda::edif::read(&edf, &Job::cancelled_at(1))),
+        ryueda::error::Code::Cancelled
+    );
+    assert_eq!(
+        code(ryueda::edif::read_with_board(
+            &edf,
+            &pcb,
+            &Job::cancelled_at(1)
+        )),
+        ryueda::error::Code::Cancelled
+    );
+    // Uncancelled, each reads.
+    assert!(ryueda::ipc2581::read(&xml, &Job::default()).is_ok());
+    assert!(ryueda::edif::read_with_board(&edf, &pcb, &Job::default()).is_ok());
+}

@@ -119,7 +119,7 @@ altium-ref us-plus-cpm antmicro/ultrascale-plus-processing-module 8e71dc712335f3
 #
 # Cadence boards and designs (ryueda 11.E), fetched to <dir>/cadence/<set>/,
 # never committed; tests/import_corpus.rs imports each set against
-# tests/import/cadence-manifest.txt:
+# tests/import/ipc2581-manifest.txt and tests/import/edif-manifest.txt:
 #
 #   ipc2581 <set> <repo> <commit> <path> <licence> <sha256>
 #       an IPC-2581 file from GitHub at a commit, as altium lines are.

@@ -11079,6 +11079,60 @@ fn an_ipc2581_import_updates_from_its_changed_source() {
     assert!(again["changed"].as_array().unwrap().is_empty(), "{again}");
 }
 
+/// `import update` of an IPC-2581 board (ryueda 11.E): a track we
+/// widened stays ours while the source changes a value elsewhere.
+#[test]
+fn an_ipc2581_import_updates_keeping_our_edits() {
+    let p = with_ipc2581_fixture();
+    let a = p.ok(&["import", "design", "../src/allegro-small.xml"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let tracks = p.ok(&["board", "show", &board, "--tracks"]);
+    let ours = tracks["tracks"][0]["id"].as_str().unwrap().to_owned();
+    p.ok(&["board", "track", "edit", &board, &ours, "--width", "0.3"]);
+    edit_src(&p, "allegro-small.xml", r#"part="4K7""#, r#"part="5K6""#);
+    let u = p.ok(&["import", "update", &name]);
+    assert!(!listed(&u["changed"]).is_empty(), "{u}");
+    assert!(listed(&u["kept"]).iter().any(|x| x.contains(&ours)), "{u}");
+    assert_eq!(u["conflicts"], json!([]), "{u}");
+    assert_eq!(track_width(&p, &board, &ours), 300_000);
+}
+
+/// `import check` of an IPC-2581 board: clean as imported; a track
+/// deleted opens its net, and the check fails saying so.
+#[test]
+fn import_check_compares_an_ipc2581_import_with_its_source() {
+    let p = with_ipc2581_fixture();
+    let a = p.ok(&["import", "design", "../src/allegro-small.xml"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    assert_eq!(p.ok(&["import", "check", &name])["ok"], true);
+    let tracks = p.ok(&["board", "show", &board, "--tracks"]);
+    let t = tracks["tracks"][0]["id"].as_str().unwrap().to_owned();
+    p.ok(&["board", "track", "delete", &board, &t]);
+    let e = p.fails(&["import", "check", &name], "check_failed", 1);
+    assert!(
+        !e["details"]["report"]["copper"]["opens"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{e}"
+    );
+}
+
+/// Undo takes an EDIF import back whole; redo puts it again.
+#[test]
+fn an_edif_import_is_undone_and_redone() {
+    let p = with_edif_fixture("capture-small.edf");
+    p.ok(&["import", "design", "../src/capture-small.edf"]);
+    let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(!p.daemon.join("board/imports/capture-small.json").exists());
+    let (code, v) = p.run_in(&p.daemon, "board", &["redo"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(p.daemon.join("board/imports/capture-small.json").exists());
+}
+
 #[test]
 fn an_edif_import_with_its_board_updates_both() {
     let p = with_edif_fixture("capture-small.edf");
