@@ -558,3 +558,87 @@ fn a_section_along_a_crown_closes_and_offsets_its_arcs() {
         assert!(h[0].curve.point(h[0].t0).x.abs() < 1e-15);
     }
 }
+
+fn rounded_rect(
+    cx: f64,
+    cy: f64,
+    w: f64,
+    h: f64,
+    rc: f64,
+    ccw: bool,
+) -> Vec<crate::sweep::Segment> {
+    use super::section::{arc, line};
+    let (x0, x1, y0, y1) = (cx - 0.5 * w, cx + 0.5 * w, cy - 0.5 * h, cy + 0.5 * h);
+    let p = Point2::new;
+    let lp = vec![
+        line(10, p(x0 + rc, y0), p(x1 - rc, y0)).unwrap(),
+        arc(
+            11,
+            p(x1 - rc, y0 + rc),
+            rc,
+            p(x1 - rc, y0),
+            p(x1, y0 + rc),
+            true,
+        )
+        .unwrap(),
+        line(12, p(x1, y0 + rc), p(x1, y1 - rc)).unwrap(),
+        arc(
+            13,
+            p(x1 - rc, y1 - rc),
+            rc,
+            p(x1, y1 - rc),
+            p(x1 - rc, y1),
+            true,
+        )
+        .unwrap(),
+        line(14, p(x1 - rc, y1), p(x0 + rc, y1)).unwrap(),
+        arc(
+            15,
+            p(x0 + rc, y1 - rc),
+            rc,
+            p(x0 + rc, y1),
+            p(x0, y1 - rc),
+            true,
+        )
+        .unwrap(),
+        line(16, p(x0, y1 - rc), p(x0, y0 + rc)).unwrap(),
+        arc(
+            17,
+            p(x0 + rc, y0 + rc),
+            rc,
+            p(x0, y0 + rc),
+            p(x0 + rc, y0),
+            true,
+        )
+        .unwrap(),
+    ];
+    if ccw {
+        lp
+    } else {
+        lp.iter()
+            .rev()
+            .enumerate()
+            .map(|(k, s)| super::chain::reversed(s, 20 + k as u128).unwrap())
+            .collect()
+    }
+}
+
+#[test]
+fn a_loop_offset_in_and_out_keeps_its_corners_concentric() {
+    use super::chain::{area2, counterclockwise, offset, sample};
+    for ccw in [true, false] {
+        let lp = counterclockwise(&rounded_rect(0.06, 0.04, 0.03, 0.02, 0.005, ccw), 10).unwrap();
+        assert!(area2(&sample(&lp)) > 0.0, "{ccw}");
+        closes(&lp);
+        // Inward 2 mm (left of a counterclockwise loop): 26 × 16 with 3 mm corners.
+        let inner = offset(&lp, 0.002, 30).unwrap();
+        closes(&inner);
+        let want = 0.026 * 0.016 - (4.0 - core::f64::consts::PI) * 0.003 * 0.003;
+        assert!((0.5 * area2(&sample(&inner)) - want).abs() < 2e-7, "{ccw}");
+        // Inward past the corners' radius: refused.
+        assert!(offset(&lp, 0.006, 30).is_none());
+        // Outward 2 mm: 34 × 24 with 7 mm corners.
+        let outer = offset(&lp, -0.002, 30).unwrap();
+        closes(&outer);
+    }
+}
