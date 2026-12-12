@@ -848,6 +848,50 @@ mod tests {
     }
 
     #[test]
+    fn a_blind_vias_span_is_its_drill_layers() {
+        // A drill layer spanning TOP to IS1 holding the via's hole: the
+        // via runs from top to in1, not through the board.
+        let text = samples::SETS_DOC
+            .replace(
+                "<Content roleRef=\"Owner\">",
+                "<Content roleRef=\"Owner\"><DictionaryStandard units=\"INCH\"><EntryStandard id=\"CIRCLE_1\"><Circle diameter=\"0.035\"/></EntryStandard></DictionaryStandard>",
+            )
+            .replace(
+                "<LayerFeature layerRef=\"DRILL_1-6\">",
+                r#"<LayerFeature layerRef="IS1"><Set net="ZEROCROSS" padUsage="VIA"><Pad padstackDefRef="VIA"><Location x="1.650" y="0.475"/><StandardPrimitiveRef id="CIRCLE_1"/></Pad></Set></LayerFeature><LayerFeature layerRef="DRILL_1-2"><Set net="ZEROCROSS" geometry="VIA"><Hole name="B1" diameter="0.010" platingStatus="VIA" x="1.650" y="0.475"/></Set></LayerFeature><LayerFeature layerRef="DRILL_1-6">"#,
+            );
+        let text = text.replace(
+            "<CadData>",
+            r#"<CadData><Layer name="DRILL_1-2" layerFunction="DRILL" side="ALL" polarity="POSITIVE"><Span fromLayer="TOP" toLayer="IS1"/></Layer>"#,
+        );
+        let (doc, layers, refs) = board(&text);
+        let mut b = empty();
+        vias(
+            &doc,
+            &layers,
+            &refs,
+            &BTreeSet::new(),
+            &mut b,
+            "b.xml",
+            &mut Vec::new(),
+        );
+        let spans: Vec<_> = b
+            .vias
+            .values()
+            .map(|(_, v)| (v.at, v.drill_nm, v.from, v.to))
+            .collect();
+        assert!(
+            spans.contains(&(
+                [41_910_000, 12_065_000],
+                254_000,
+                Some(CopperLayer::Top),
+                Some(CopperLayer::Inner(1))
+            )),
+            "{spans:?}"
+        );
+    }
+
+    #[test]
     fn via_pads_and_their_holes_are_vias_and_free_holes_board_holes() {
         let text = samples::SETS_DOC
             .replace(
