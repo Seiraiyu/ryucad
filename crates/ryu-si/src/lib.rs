@@ -8,6 +8,8 @@
 //! fixed order, so the same inputs give the same bits everywhere.
 
 pub mod complex;
+pub mod connect;
+pub mod elements;
 pub mod error;
 pub mod matrix;
 pub mod network;
