@@ -19,6 +19,7 @@ pub mod mixed;
 pub mod network;
 pub mod time;
 pub mod touchstone;
+pub mod via;
 
 pub use complex::C64;
 pub use error::Error;
