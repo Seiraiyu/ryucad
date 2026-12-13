@@ -3547,10 +3547,41 @@ fn a_net_drawn_only_through_a_bus_has_an_owner() {
     assert!(found, "mitayi/qspi_sd1 is owned on some sheet");
 }
 
+/// The board's DRC errors not waived, by code and references: `board drc`
+/// fails (and `ryueda` with it) on any, its report in the error's
+/// details.
+fn drc_errors(board: &Path) -> std::collections::BTreeSet<(String, Vec<String>)> {
+    let v = ryueda_envelope(board, &["board", "drc", buck_board::BOARD]);
+    let report = if v["ok"] == true {
+        &v["result"]
+    } else {
+        assert_eq!(v["error"]["code"], "check_failed", "{v}");
+        &v["error"]["details"]["report"]
+    };
+    report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["severity"] == "error" && f["waived"].is_null())
+        .map(|f| {
+            let mut refs: Vec<String> = f["refs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r.as_str().unwrap().to_owned())
+                .collect();
+            refs.sort();
+            (f["code"].as_str().unwrap().to_owned(), refs)
+        })
+        .collect()
+}
+
 /// The buck laid out (ryueda 7.G's fixture) and merged on two branches
 /// (plan 14.C, `buck_board::sides`): each side's track clears the
 /// other's too little, and ours moves TP3 onto theirs' track. Settled by
-/// first repairs, the merged board has no DRC error, as neither side had.
+/// first repairs, the merged board has no DRC error that neither side
+/// had. (Each side's tracks touch no pad, so since `copper_dangling`
+/// became an error, ryueda release 3.A, each side has those; #1545.)
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -3588,26 +3619,25 @@ fn corpus_board_branches_merge_by_their_first_repairs() {
     gitrepo::git(&top, &["checkout", "-q", "-b", "theirs"]);
     run(&theirs);
     commit("theirs");
+    let theirs_errors = drc_errors(&board);
     gitrepo::git(&top, &["checkout", "-q", "main"]);
     run(&ours);
     commit("ours");
+    let ours_errors = drc_errors(&board);
     let _ = gitrepo::git_try(&top, &[], &["merge", "--no-commit", "-q", "theirs"]);
     let met = settle_by_first_repairs(&board);
     assert!(
         met.iter().filter(|k| *k == "board_clash").count() >= 2,
         "{met:?}"
     );
-    // `board drc` fails (and `ryueda` with it) on any error not waived.
-    let report = ryueda(&board, 1, &["board", "drc", buck_board::BOARD]);
-    let errors: Vec<&Value> = report["findings"]
-        .as_array()
-        .unwrap()
+    let merged = drc_errors(&board);
+    let new: Vec<&(String, Vec<String>)> = merged
         .iter()
-        .filter(|f| f["severity"] == "error" && f["waived"].is_null())
+        .filter(|e| !ours_errors.contains(e) && !theirs_errors.contains(e))
         .collect();
     assert!(
-        errors.is_empty(),
-        "the buck was DRC clean on each side: {errors:?}"
+        new.is_empty(),
+        "the merge's errors that neither side had: {new:?} (ours {ours_errors:?}, theirs {theirs_errors:?})"
     );
     gitrepo::git(&top, &["add", "-A"]);
     let (committed, said) = gitrepo::git_try(&top, &[], &["commit", "-q", "-m", "merge"]);
