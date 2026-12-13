@@ -270,6 +270,13 @@ fn pair(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<Fault> {
     let tangent = tangent(body, a, b, &shared);
     let mut traced = None;
     if tangent {
+        // The section plane first, under a small part limit: a pair it
+        // parts settles in a few dozen units (#303's OKI-78SR). Such a
+        // pair is apart by the late call's plane too, after every search:
+        // only what is spent before the verdict changes.
+        if apart_beside_by(body, a, b, &shared, &[], true, m) {
+            return None;
+        }
         if apart_beside_by(body, a, b, &shared, &LADDER[..2], false, m) {
             return None;
         }
@@ -857,7 +864,8 @@ fn apart_beside(body: &Body, a: FaceId, b: FaceId, shared: &[EdgeId], m: &Meter)
 }
 
 /// [`apart_beside`] under the part limits `rungs` only, and the section
-/// plane only when `plane` says.
+/// plane only when `plane` says. With no `rungs`, only the section plane
+/// is tried, under [`PLANE_FIRST_CELLS`].
 fn apart_beside_by(
     body: &Body,
     a: FaceId,
@@ -925,8 +933,12 @@ fn apart_beside_by(
         .collect();
     rails.sort();
     rails.dedup();
-    let on_plane =
-        |x: FaceId| face_beside(body, x, &plane, &rails, &[], strip, BESIDE_CELLS, m).ok();
+    let cells = if rungs.is_empty() {
+        PLANE_FIRST_CELLS
+    } else {
+        BESIDE_CELLS
+    };
+    let on_plane = |x: FaceId| face_beside(body, x, &plane, &rails, &[], strip, cells, m).ok();
     match (on_plane(a), on_plane(b)) {
         (Some(sa), Some(sb)) => crate::intersect::opposite_sides(sa, sb),
         _ => false,
@@ -1104,6 +1116,14 @@ const WITHIN_LAST: u64 = 1 << 18;
 /// units, then `apart_beside`) or are settled cheaper by the certificate
 /// (a DIP socket's carried traces, 300,000 units each).
 const SHARED_TRACE_FIRST: u64 = 1 << 17;
+
+/// The parts each face's search against the section plane gets when the
+/// plane is tried first, for faces tangent along an edge they share: a
+/// pair the plane parts settles in a few dozen units, where each face's
+/// search apart can take seconds (#303: Murata's OKI-78SR, six cylinder
+/// and torus pairs, 3.5 to 7 s each). Larger, it costs pairs the plane
+/// doesn't part (NIST CTC 05, 1.46 M to 2.19 M units at the full 32,768).
+const PLANE_FIRST_CELLS: usize = 1 << 9;
 
 /// How many strips, each a quarter of the last, [`crossing_pieces`]
 /// tries before it withholds the certificate (six: DirectFET_ST's
@@ -1322,6 +1342,14 @@ mod tests {
             k: 1200.0,
         };
         assert_eq!(piece_verdict(&plane, &bent, 1e-5, tol), Piece::Neither);
+    }
+
+    /// The section plane's first try for tangent faces is a small search:
+    /// it runs before every other search on such a pair (#303's OKI-78SR),
+    /// so it must cost no more than the ladder's first rung.
+    #[test]
+    fn the_planes_first_try_is_small() {
+        const { assert!(PLANE_FIRST_CELLS <= LADDER[0]) };
     }
 
     #[test]
