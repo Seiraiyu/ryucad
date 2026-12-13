@@ -474,7 +474,7 @@ pub fn run_one(session: &mut Session, bid: &Id, cid: &Id, files: bool) -> Result
         answer,
         findings,
         files: if files {
-            super::run::files(cid.as_str(), &r)
+            super::run::files(cid.as_str(), &r)?
         } else {
             Vec::new()
         },

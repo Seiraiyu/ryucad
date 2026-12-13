@@ -1227,6 +1227,7 @@ si_skew exit 1 "Si skew"
   skew_ps num The halves' TDT delays apart, picoseconds.
   max_ps num The rule's skew, converted at the line's velocity.
   max_nm num The rule's skew as written.
+  reason str Why the skew has no value, when it has none (`no_delay`: a half's TDT never reaches half its final value).
 
 si_open exit 1 "Si open"
   channel str The channel.

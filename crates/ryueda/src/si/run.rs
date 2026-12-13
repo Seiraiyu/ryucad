@@ -28,7 +28,7 @@ pub struct Ran {
     pub profile: Step,
     pub rise_s: f64,
     /// The delay through (the `p` half's for a pair), and each half's.
-    pub delays: Vec<f64>,
+    pub delays: Vec<Option<f64>>,
     pub to_hz: f64,
 }
 
@@ -99,7 +99,9 @@ pub fn ran(built: &Built, net: &Network, to_hz: f64, points: usize) -> Result<Ra
     let mut delays = Vec::new();
     for (to, from) in (0..k).map(|c| (k + c, c)) {
         let t = tdt(&closed, to, from).map_err(|e| si_error(e, None))?;
-        delays.push(delay(&t).unwrap_or(f64::NAN));
+        // `None` when the step never crosses half its final value (no
+        // transmission through the band): reported, never a NaN.
+        delays.push(delay(&t));
     }
     Ok(Ran {
         network: closed,
@@ -306,20 +308,36 @@ pub fn judge(
     }
     if let (Some(max_nm), [dp, dn]) = (skew_max_nm, r.delays.as_slice()) {
         let max = super::build::delay_of(max_nm as f64, built.eeff);
-        let skew = (dp - dn).abs();
-        if ps(skew) > ps(max) {
-            out.push(finding(
+        match (dp, dn) {
+            (Some(dp), Some(dn)) => {
+                let skew = (dp - dn).abs();
+                if ps(skew) > ps(max) {
+                    out.push(finding(
+                        Code::SiSkew,
+                        Severity::Error,
+                        board,
+                        vec![me.clone()],
+                        format!(
+                            "channel {cid}'s halves arrive {} ps apart, past its pair's skew of {max_nm} nm ({} ps)",
+                            ps(skew),
+                            ps(max)
+                        ),
+                        json!({"channel": me, "skew_ps": ps(skew), "max_ps": ps(max), "max_nm": max_nm}),
+                    ));
+                }
+            }
+            // A half whose delay can't be measured can't be held to the
+            // rule: a finding, never a skip.
+            _ => out.push(finding(
                 Code::SiSkew,
                 Severity::Error,
                 board,
                 vec![me.clone()],
                 format!(
-                    "channel {cid}'s halves arrive {} ps apart, past its pair's skew of {max_nm} nm ({} ps)",
-                    ps(skew),
-                    ps(max)
+                    "channel {cid}'s skew can't be measured: a half's TDT never reaches half its final value, so its pair's skew of {max_nm} nm can't be judged"
                 ),
-                json!({"channel": me, "skew_ps": ps(skew), "max_ps": ps(max), "max_nm": max_nm}),
-            ));
+                json!({"channel": me, "max_ps": ps(max), "max_nm": max_nm, "reason": "no_delay"}),
+            )),
         }
     }
     for o in &built.out_of_range {
@@ -378,10 +396,19 @@ pub fn answer(built: &Built, r: &Ran, target: Option<f64>, tol_ppm: i64) -> Valu
                 .collect::<Vec<_>>()
         );
     }
-    let mut tdt = json!({"delay_ps": ps(r.delays[0])});
+    let mut tdt = json!({"delay_ps": r.delays[0].map(ps)});
     if let [dp, dn] = r.delays.as_slice() {
-        tdt["halves_ps"] = json!([ps(*dp), ps(*dn)]);
-        tdt["skew_ps"] = json!(ps((dp - dn).abs()));
+        tdt["halves_ps"] = json!([dp.map(ps), dn.map(ps)]);
+        if let (Some(dp), Some(dn)) = (dp, dn) {
+            tdt["skew_ps"] = json!(ps((dp - dn).abs()));
+        }
+    }
+    let mut notes = built.notes.clone();
+    if r.delays.iter().any(Option::is_none) {
+        notes.push(
+            "a TDT never reaches half its final value (nothing passes through the band): its delay is null"
+                .into(),
+        );
     }
     json!({
         "band": {"to_hz": r.to_hz, "points": seen.freqs().len(), "rise_ps": ps(r.rise_s)},
@@ -404,24 +431,25 @@ pub fn answer(built: &Built, r: &Ran, target: Option<f64>, tol_ppm: i64) -> Valu
             "return_db_min_at_hz": worst_rl.map(|x| *x.0),
             "insertion_db_at_top": il.last().map(|x| decibels(*x)),
         },
-        "notes": built.notes,
+        "notes": notes,
     })
 }
 
 /// The run's files: the channel's Touchstone file (single-ended, closed by
 /// its terminations), its TDR as CSV, S11 and S21 as CSV, and the plots
-/// as SVG, each `{name, text}`.
-pub fn files(cid: &str, r: &Ran) -> Vec<Value> {
+/// as SVG, each `{name, text}`. A Touchstone file that can't be written
+/// refuses the run's files, never leaves one out.
+pub fn files(cid: &str, r: &Ran) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     let n = &r.network;
     let ext = format!("s{}p", n.ports());
-    if let Ok(t) = ryu_si::touchstone::write(
+    let t = ryu_si::touchstone::write(
         n,
         ryu_si::touchstone::Version::V2,
         &[&format!("ryueda channel {cid}")],
-    ) {
-        out.push(json!({"name": format!("{cid}.{ext}"), "text": t}));
-    }
+    )
+    .map_err(|e| si_error(e, Some(cid)))?;
+    out.push(json!({"name": format!("{cid}.{ext}"), "text": t}));
     let seen = r.mixed.as_ref().unwrap_or(n);
     let k = if r.mixed.is_some() {
         1
@@ -489,7 +517,7 @@ pub fn files(cid: &str, r: &Ran) -> Vec<Value> {
         }],
     };
     out.push(json!({"name": format!("{cid}.s.svg"), "text": ryu_draw::plot::svg(&fig)}));
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -609,6 +637,7 @@ mod tests {
         assert_eq!(a["tdr"]["stretches"], json!([]));
         assert!(a["tdt"]["delay_ps"].as_f64().unwrap() > 250.0);
         let names: Vec<String> = files("c", &r)
+            .unwrap()
             .iter()
             .map(|x| x["name"].as_str().unwrap().to_owned())
             .collect();
@@ -616,5 +645,30 @@ mod tests {
             names,
             ["c.s2p", "c.tdr.csv", "c.s.csv", "c.tdr.svg", "c.s.svg"]
         );
+    }
+
+    #[test]
+    fn a_skew_that_cant_be_measured_is_a_finding_and_a_null() {
+        let b = built(&[(0.38e-3, 0.05)]);
+        let mut r = run(&b);
+        r.delays = vec![Some(3e-10), None];
+        let ch: Channel = serde_json::from_value(json!({
+            "pair": "p", "from": {"pads": ["a/1", "a/2"]}, "to": {"pads": ["b/1", "b/2"]}
+        }))
+        .unwrap();
+        let j = Judged {
+            target: None,
+            tol_ppm: 100_000,
+            skew_max_nm: Some(127_000),
+        };
+        let f = judge("b", "c", &ch, &b, &r, j);
+        assert_eq!(
+            (f[0].code, &f[0].details["reason"]),
+            (Code::SiSkew, &json!("no_delay"))
+        );
+        let a = answer(&b, &r, None, 100_000);
+        assert_eq!(a["tdt"]["halves_ps"], json!([300.0, null]));
+        assert!(a["tdt"].get("skew_ps").is_none());
+        assert!(a["notes"].to_string().contains("delay is null"), "{a}");
     }
 }

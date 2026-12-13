@@ -1392,6 +1392,7 @@ details! {
         key("skew_ps", Num, "The halves' TDT delays apart, picoseconds."),
         key("max_ps", Num, "The rule's skew, converted at the line's velocity."),
         key("max_nm", Num, "The rule's skew as written."),
+        key("reason", Str, "Why the skew has no value, when it has none (`no_delay`: a half's TDT never reaches half its final value)."),
     ],
     SiOpen => [
         key("channel", Str, "The channel."),
