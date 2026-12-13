@@ -3453,8 +3453,13 @@ fn the_rp2040s_usb_channel_runs_within_its_bar() {
 /// as the channel's is: the buck's rails (`buck_board::pi`), the 3V3
 /// rail's 3 A over its pour to the 1 mV refinement and the 5V rail's,
 /// and C1 to C3's decoupling loops, through `board pi run` on a warm
-/// daemon. Unset until measured on a quiet machine.
-const BUCK_PI_BAR_MS: Option<u64> = None;
+/// daemon.
+///
+/// Measured 2026-12-13 on cox-worker-5 (Intel Core Ultra 7 265KF, 8 CPUs,
+/// 32 GB; load 0.92 to 0.97 before each run), release, at b19be217d,
+/// three runs of three rounds: 209.23, 192.66 and 192.43 ms; 206.85,
+/// 196.78 and 196.65 ms; 191.53, 203.94 and 192.86 ms.
+const BUCK_PI_BAR_MS: Option<u64> = Some(420);
 
 /// The buck's rails through `board pi run` on a warm daemon (design 1144's
 /// bar, ryueda 12.E): the board replayed once, then three rounds each on
