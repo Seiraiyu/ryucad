@@ -1470,6 +1470,74 @@ details! {
         key("refinement_mv", Num, "How far the finest refinement moved a load, millivolts."),
         key("iterations", Num, "The solve's iterations."),
     ],
+    ReviewBusPullup => [
+        key("net", Str, "The line's net (`SDA`)."),
+        key("reason", Str, "`missing` (no pull-up to a rail) or `two_sets` (more than one)."),
+        key("pullups", Arr, "The pull-up resistors found."),
+    ],
+    ReviewResetFloating => [
+        key("pin", Str, "The input (`U3/26`, named `RUN`)."),
+        key("net", Str, "Its net, when it has one."),
+    ],
+    ReviewRegulatorCaps => [
+        key("regulator", Str, "The regulator (`U2`)."),
+        key("side", Str, "`input` or `output`."),
+        key("pin", Str, "The pin with no capacitor to ground."),
+        key("net", Str, "Its net."),
+    ],
+    ReviewCrystalLoad => [
+        key("crystal", Str, "The crystal (`Y1`)."),
+        key("load_pf", Num, "Its load: the two capacitors in series plus the stray, picofarads."),
+        key("required_pf", Num, "Its `load_capacitance`, picofarads."),
+        key("stray_pf", Num, "The stray assumed, picofarads."),
+        key("capacitors", Arr, "The two load capacitors."),
+    ],
+    ReviewUsbCCc => [
+        key("connector", Str, "The USB-C connector."),
+        key("pin", Str, "The CC pin."),
+        key("net", Str, "Its net, when it has one."),
+        key("reason", Str, "`missing` (no resistor to ground) or `value` (one not 5.1 kΩ)."),
+        key("ohms", Num, "The resistor's value, when it has one."),
+    ],
+    ReviewConnectorEsd => [
+        key("connector", Str, "The external connector."),
+        key("pin", Str, "The signal's pin."),
+        key("net", Str, "Its net."),
+    ],
+    ReviewUnusedInput => [
+        key("pin", Str, "The input left open."),
+    ],
+    ReviewLedCurrent => [
+        key("led", Str, "The LED."),
+        key("resistor", Str, "Its series resistor."),
+        key("amps", Num, "Its current: the rail's voltage less its forward voltage, over the resistor."),
+        key("rating_amps", Num, "Its `current_rating`."),
+    ],
+    ReviewDividerRatio => [
+        key("regulator", Str, "The regulator."),
+        key("pin", Str, "Its feedback pin."),
+        key("set_volts", Num, "What the divider sets: its `reference_voltage` times one plus top over bottom."),
+        key("rail", Str, "The rail it regulates."),
+        key("rail_volts", Num, "The rail's voltage intent."),
+        key("top", Str, "The divider's top resistor."),
+        key("bottom", Str, "Its bottom resistor."),
+    ],
+    ReviewChecklist => [
+        key("checklist", Str, "The checklist file's ID."),
+        key("check", Str, "The check's ID in it."),
+    ],
+    ReviewNote => [
+        key("review", Str, "The review that records it."),
+    ],
+    ReviewStale => [
+        key("review", Str, "The review."),
+        key("finding", Str, "The finding."),
+        key("refs", Arr, "Its references that no longer resolve."),
+    ],
+    ReviewRecordNotFound => [
+        key("review", Str, "The review asked for."),
+        key("finding", Str, "The finding asked for, when one was."),
+    ],
 }
 
 /// Words written their own way in titles.

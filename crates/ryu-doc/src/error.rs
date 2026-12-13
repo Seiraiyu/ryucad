@@ -1741,6 +1741,53 @@ pub enum Code {
     /// ryueda finding (an error): a rail's solve that didn't settle under
     /// its caps (`details.rail`, `details.reason`).
     PiUnconverged,
+    /// ryueda checklist finding (design 1144, ryueda 12.F): an I²C line with no
+    /// pull-up to a rail, or with two (`details.net`, `details.reason`,
+    /// `details.pullups`).
+    ReviewBusPullup,
+    /// ryueda checklist finding: a reset or enable input with no defined
+    /// state: nothing drives it and nothing pulls it to a rail
+    /// (`details.pin`, `details.net`).
+    ReviewResetFloating,
+    /// ryueda checklist finding: a regulator's input or output with no
+    /// capacitor to ground (`details.regulator`, `details.side`,
+    /// `details.pin`).
+    ReviewRegulatorCaps,
+    /// ryueda checklist finding: a crystal's load capacitors, in series with
+    /// the stated stray, off its load capacitance (`details.crystal`,
+    /// `details.load_pf`, `details.required_pf`).
+    ReviewCrystalLoad,
+    /// ryueda checklist finding: a USB-C CC pin without its 5.1 kΩ pull-down
+    /// (`details.connector`, `details.pin`, `details.reason`).
+    ReviewUsbCCc,
+    /// ryueda checklist finding: an external connector's signal with no
+    /// protection diode on its net (`details.connector`, `details.pin`,
+    /// `details.net`).
+    ReviewConnectorEsd,
+    /// ryueda checklist finding: an IC's input pin left open
+    /// (`details.pin`).
+    ReviewUnusedInput,
+    /// ryueda checklist finding: an LED's current from its resistor and rail
+    /// past its rating (`details.led`, `details.amps`,
+    /// `details.rating_amps`).
+    ReviewLedCurrent,
+    /// ryueda checklist finding: a feedback divider whose set voltage is off
+    /// its rail's intent (`details.regulator`, `details.set_volts`,
+    /// `details.rail_volts`).
+    ReviewDividerRatio,
+    /// ryueda checklist finding: a check of a checklist file that doesn't
+    /// hold (`details.checklist`, `details.check`).
+    ReviewChecklist,
+    /// A recorded review finding of a reviewer's own (ryueda 12.F), not a
+    /// checklist's (`details.review`).
+    ReviewNote,
+    /// ryueda `check` warning: a recorded review finding whose references
+    /// no longer resolve (`details.review`, `details.finding`,
+    /// `details.refs`).
+    ReviewStale,
+    /// A recorded review or finding that doesn't exist (ryueda 12.F,
+    /// `details.review`, `details.finding`).
+    ReviewRecordNotFound,
 }
 
 impl Code {
@@ -2317,6 +2364,19 @@ impl Code {
         Code::PiDecouplingFar,
         Code::PiNoData,
         Code::PiUnconverged,
+        Code::ReviewBusPullup,
+        Code::ReviewResetFloating,
+        Code::ReviewRegulatorCaps,
+        Code::ReviewCrystalLoad,
+        Code::ReviewUsbCCc,
+        Code::ReviewConnectorEsd,
+        Code::ReviewUnusedInput,
+        Code::ReviewLedCurrent,
+        Code::ReviewDividerRatio,
+        Code::ReviewChecklist,
+        Code::ReviewNote,
+        Code::ReviewStale,
+        Code::ReviewRecordNotFound,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2752,6 +2812,30 @@ mod tests {
             (Code::SimPinMap, "sim_pin_map"),
             (Code::SimValueInvalid, "sim_value_invalid"),
             (Code::ImportSimModelDropped, "import_sim_model_dropped"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+    }
+
+    #[test]
+    fn design_review_codes() {
+        for (c, s) in [
+            (Code::ReviewBusPullup, "review_bus_pullup"),
+            (Code::ReviewResetFloating, "review_reset_floating"),
+            (Code::ReviewRegulatorCaps, "review_regulator_caps"),
+            (Code::ReviewCrystalLoad, "review_crystal_load"),
+            (Code::ReviewUsbCCc, "review_usb_c_cc"),
+            (Code::ReviewConnectorEsd, "review_connector_esd"),
+            (Code::ReviewUnusedInput, "review_unused_input"),
+            (Code::ReviewLedCurrent, "review_led_current"),
+            (Code::ReviewDividerRatio, "review_divider_ratio"),
+            (Code::ReviewChecklist, "review_checklist"),
+            (Code::ReviewNote, "review_note"),
+            (Code::ReviewStale, "review_stale"),
+            (Code::ReviewRecordNotFound, "review_record_not_found"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
