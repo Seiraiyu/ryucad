@@ -535,16 +535,18 @@ fn trace_boxes(body: &Body, a: FaceId, b: FaceId, boxes: Vec<Box3>, m: &Meter) -
     })
 }
 
-/// The fault faces crossing at an angle along edges they share make, if
-/// any, certified beside those edges where every trace and search apart
-/// has failed (#698: a flat-sided thread's swept sides, crossing at 48°
-/// along their three-turn helical edge). It doesn't settle KiCad's
-/// MSOP-8-1EP (#303): its NURBS faces turn tangent at or beside the
-/// shared edge, bending about 2e6 a metre there, so no strip is
-/// certified.
+/// The fault faces crossing at edges they share make, if any, certified
+/// beside those edges (#698: a flat-sided thread's swept sides, crossing
+/// at 48° along their three-turn helical edge; #303: KiCad's NURBS faces
+/// crossing at an edge and turning tangent along part of it).
 ///
-/// **Inside a strip of width `w`** round the edges the faces meet only
-/// along them ([`crossing_pieces`]). Take `p` in both faces near an
+/// **Inside the strips**, each piece of the edges is crossing or
+/// touching ([`piece_verdict`], [`crossing_pieces`]): within `2 (w +
+/// tol)` of it the faces meet only along the edge, or stay within the
+/// touch reach of each other. The strips start at `sqrt(2 × size ×
+/// reach)` and are quartered where a piece is neither, so the pieces'
+/// boxes have different sizes, each grown by half its own strip. For a
+/// crossing piece of strip `w`: take `p` in both faces near an
 /// edge, and `x` the nearest point to it of the curve the surfaces share
 /// there, within the edge's tolerance of the edge, at `d = |p - x|`.
 /// Within the pieces' grown boxes each face bends away from
@@ -559,7 +561,9 @@ fn trace_boxes(body: &Body, a: FaceId, b: FaceId, boxes: Vec<Box3>, m: &Meter) -
 /// `tol ≤ w / 4`.
 ///
 /// **Outside the strip**, either face keeping off the other's surface
-/// ([`face_beside`], strip `w`) settles the pair as apart. Failing that,
+/// outside the narrowest strip and the pieces' boxes
+/// ([`face_beside_skipping`], the ladder's limits in turn) settles the
+/// pair as apart. Failing that,
 /// the pair is traced over its region less the pieces' boxes, each
 /// grown by `w / 2` ([`trace_boxes`]), and judged as a trace is. The
 /// boxes left out must lie within the radius the certificate covers,
@@ -571,8 +575,8 @@ fn trace_boxes(body: &Body, a: FaceId, b: FaceId, boxes: Vec<Box3>, m: &Meter) -
 ///
 /// `w` starts at `sqrt(2 × size × reach)`, the width the touch rule
 /// already allows a tangent wedge at a shared vertex, so nothing new is
-/// accepted where a shared edge ends. It is quartered, at most
-/// [`CROSSING_ROUNDS`] times, while a piece can't be certified.
+/// accepted where a shared edge ends. It is quartered, for the pieces
+/// that are neither, up to [`CROSSING_ROUNDS`] strips.
 /// `None`, which leaves the pair to the check's other steps, where the
 /// certificate is withheld, the search outside fails and the trace
 /// would cut more than [`TRACED_PIECES`] boxes, or the meter halts.
@@ -593,19 +597,8 @@ fn crossing_beside(
         let bx = face_box(body, a).union(&face_box(body, b));
         (bx.max() - bx.min()).length()
     };
-    let mut w = (2.0 * size * reach).sqrt();
-    let mut pieces = None;
-    for _ in 0..CROSSING_ROUNDS {
-        if w < 4.0 * tol || m.halted() {
-            return None;
-        }
-        pieces = crossing_pieces(body, a, b, shared, w, tol, m);
-        if pieces.is_some() {
-            break;
-        }
-        w /= 4.0;
-    }
-    let pieces = pieces?;
+    let w0 = (2.0 * size * reach).sqrt();
+    let (pieces, w) = crossing_pieces(body, a, b, shared, w0, tol, m)?;
     let surface = |f: FaceId| &body.surfaces[body.faces[f].surface];
     for (x, y) in [(a, b), (b, a)] {
         if face_beside(body, x, surface(y), shared, &[], w, BESIDE_CELLS, m).is_ok() {
@@ -673,70 +666,117 @@ fn piece_verdict(ca: &Cone, cb: &Cone, w: f64, tol: f64) -> Piece {
     Piece::Neither
 }
 
-/// The boxes of pieces of `shared`'s curves, each grown by `w / 2` (so
-/// within `2 w` of the curves, inside the radius certified; see
-/// [`crossing_beside`]), within which the faces are certified to meet
-/// only along those edges: each edge's range halved (20 times at most)
-/// until its piece's box ([`crate::geom::Curve::piece_bounds`]) is no
-/// wider than `w`, then both faces' cones ([`normal_cones`]) over the box
-/// grown by `3 w + 2 tol` (which holds every `x` and the ball of radius `d`
-/// round it for every `p` within `w` of the piece). They must cross at
-/// `sin θ ≥ 4 K (w + tol)`. `None` where a piece fails that, a piece is
-/// still wider than `w` after 20 halvings, a cone can't be had, more than
-/// [`CROSSING_PIECES`] pieces are needed, or the
-/// meter halts.
+/// The boxes of pieces of `shared`'s curves within which the faces are
+/// certified to meet only along those edges or to touch
+/// ([`piece_verdict`]), each grown by half its own strip, and the
+/// narrowest strip used. Each edge's range is cut into pieces no wider
+/// than `w` (halved, 20 times at most), starting at `w0`. A piece inside
+/// the touch cube of a vertex both faces share (half side `TOUCH × tol /
+/// 2`, `outside_vertices`' cube) is a touch by the cube, and parts of
+/// either face inside a cube need no cone. Each other piece is judged by
+/// both faces' cones over its box grown by `3 w + 2 tol`; the pieces
+/// that are neither are cut again at a quarter of the strip, up to
+/// [`CROSSING_ROUNDS`] strips. A piece certified at a wider strip covers
+/// the narrower ones its range would be cut into. `None` where a piece is
+/// still uncertified after the last round, the strip falls under `4 tol`,
+/// a piece is still wider than its strip after 20 halvings, more than
+/// [`CROSSING_PIECES`] pieces are needed, or the meter halts.
 fn crossing_pieces(
     body: &Body,
     a: FaceId,
     b: FaceId,
     shared: &[EdgeId],
-    w: f64,
+    w0: f64,
     tol: f64,
     m: &Meter,
-) -> Option<Vec<Box3>> {
-    let mut boxes = Vec::new();
-    for &e in shared {
-        let x = &body.edges[e];
-        let curve = &body.curves[x.curve];
-        let mut stack = vec![(x.interval, 0u32)];
-        while let Some((iv, depth)) = stack.pop() {
-            let bx = curve.piece_bounds(iv);
-            if (bx.max() - bx.min()).length() > w {
-                // A piece still wider than `w` after 20 halvings would
-                // break the bound the trace's cut boxes rely on (within
-                // `2 w` of the curve): withhold the certificate instead.
-                if depth >= 20 {
-                    return None;
-                }
-                let mid = (iv[0] + iv[1]) / 2.0;
-                stack.push(([iv[0], mid], depth + 1));
-                stack.push(([mid, iv[1]], depth + 1));
-                continue;
-            }
-            boxes.push(bx);
-            if boxes.len() > CROSSING_PIECES {
-                return None;
-            }
-        }
-    }
-    // Both faces' cones over every piece at once ([`normal_cones`]): one
-    // search a face, not one a piece.
-    let nears: Vec<Box3> = boxes
-        .iter()
-        .map(|bx| bx.grow(3.0 * w + 2.0 * tol))
+) -> Option<(Vec<Box3>, f64)> {
+    let half = 0.5 * TOUCH * tol;
+    let cubes: Vec<Box3> = shared_vertices(body, a, b)
+        .into_iter()
+        .map(|v| {
+            let p = body.vertices[v].point;
+            Box3::new(
+                crate::geom::Point3::new(p.x - half, p.y - half, p.z - half),
+                crate::geom::Point3::new(p.x + half, p.y + half, p.z + half),
+            )
+        })
         .collect();
-    let parts = CONE_PARTS.saturating_mul(nears.len());
-    let cones = |f: FaceId| normal_cones(body, f, &nears, &[], parts, m).ok();
-    let (ca, cb) = (cones(a)?, cones(b)?);
-    for (ca, cb) in ca.into_iter().zip(cb) {
-        let (ca, cb) = (ca?, cb?);
-        let sine = sine_apart(&ca.n, &cb.n);
-        let bend = ca.k.max(cb.k);
-        if !(sine > 0.0 && 4.0 * bend * (w + tol) <= sine) {
+    let inside = |bx: &Box3| {
+        cubes.iter().any(|c| {
+            let (x, y, u, v) = (bx.min(), bx.max(), c.min(), c.max());
+            x.x >= u.x && x.y >= u.y && x.z >= u.z && y.x <= v.x && y.y <= v.y && y.z <= v.z
+        })
+    };
+    let mut done: Vec<Box3> = Vec::new();
+    let mut todo: Vec<(EdgeId, [f64; 2])> = shared
+        .iter()
+        .map(|&e| (e, body.edges[e].interval))
+        .collect();
+    let mut w = w0;
+    for _ in 0..CROSSING_ROUNDS {
+        if w < 4.0 * tol || m.halted() {
             return None;
         }
+        let mut open: Vec<(EdgeId, [f64; 2], Box3)> = Vec::new();
+        for &(e, range) in &todo {
+            let curve = &body.curves[body.edges[e].curve];
+            let mut stack = vec![(range, 0u32)];
+            while let Some((iv, depth)) = stack.pop() {
+                let bx = curve.piece_bounds(iv);
+                if (bx.max() - bx.min()).length() > w {
+                    // A piece still wider than `w` after 20 halvings would
+                    // break the bound the cut boxes rely on (within `2 w`
+                    // of the curve): withhold the certificate instead.
+                    if depth >= 20 {
+                        return None;
+                    }
+                    let mid = (iv[0] + iv[1]) / 2.0;
+                    stack.push(([iv[0], mid], depth + 1));
+                    stack.push(([mid, iv[1]], depth + 1));
+                    continue;
+                }
+                if inside(&bx) {
+                    done.push(bx.grow(w / 2.0));
+                } else {
+                    open.push((e, iv, bx));
+                }
+                if done.len() + open.len() > CROSSING_PIECES {
+                    return None;
+                }
+            }
+        }
+        // Both faces' cones over every open piece at once
+        // ([`normal_cones`]): one search a face, not one a piece. A face
+        // whose search fails leaves every piece to the next strip.
+        let nears: Vec<Box3> = open
+            .iter()
+            .map(|(_, _, bx)| bx.grow(3.0 * w + 2.0 * tol))
+            .collect();
+        let parts = CONE_PARTS.saturating_mul(nears.len().max(1));
+        let cones = |f: FaceId| normal_cones(body, f, &nears, &cubes, parts, m).ok();
+        let (ca, cb) = match (cones(a), cones(b)) {
+            (Some(x), Some(y)) => (x, y),
+            _ => (vec![None; open.len()], vec![None; open.len()]),
+        };
+        let mut failed = Vec::new();
+        for ((e, iv, bx), (ca, cb)) in open.into_iter().zip(ca.into_iter().zip(cb)) {
+            let certified = match (ca, cb) {
+                (Some(ca), Some(cb)) => piece_verdict(&ca, &cb, w, tol) != Piece::Neither,
+                _ => false,
+            };
+            if certified {
+                done.push(bx.grow(w / 2.0));
+            } else {
+                failed.push((e, iv));
+            }
+        }
+        if failed.is_empty() {
+            return Some((done, w));
+        }
+        todo = failed;
+        w /= 4.0;
     }
-    Some(boxes.into_iter().map(|bx| bx.grow(w / 2.0)).collect())
+    None
 }
 
 /// The edges two faces both use, each once.
@@ -1035,9 +1075,10 @@ const WITHIN_FIRST: u64 = 1 << 16;
 /// committed body's check reaches it.
 const WITHIN_LAST: u64 = 1 << 18;
 
-/// How many times [`crossing_beside`] quarters its strip before it
-/// withholds the certificate.
-const CROSSING_ROUNDS: usize = 3;
+/// How many strips, each a quarter of the last, [`crossing_pieces`]
+/// tries before it withholds the certificate (six: DirectFET_ST's
+/// cylinder and NURBS pairs, #303, are certified at the sixth).
+const CROSSING_ROUNDS: usize = 6;
 
 /// The most pieces of shared edges [`crossing_pieces`] certifies.
 const CROSSING_PIECES: usize = 1 << 12;
