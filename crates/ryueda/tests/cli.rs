@@ -12796,6 +12796,37 @@ fn listed(v: &Value) -> Vec<String> {
 /// source come in; a track we edited stays ours; both edited is a
 /// conflict, said once and kept, then taken with --take source; undo takes
 /// the update back; a dry run writes nothing.
+/// An imported project's rails have derived IDs (`rail:owv5eudw3z`), so a
+/// board command takes a rail by its name too, in any case (ryueda 11.F,
+/// round gate-kicad-1: `board route --net rail:+5V` was refused).
+#[test]
+fn a_board_command_takes_a_rail_by_its_name() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let rails = p.ok(&["rail", "list"]);
+    let gnd = rails["rails"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "GND")
+        .and_then(|r| r["id"].as_str())
+        .expect("a GND rail")
+        .to_owned();
+    assert_ne!(gnd, "gnd", "the import derives the rail's ID");
+    let by_id = p.ok(&["board", "length", &board, "--net", &format!("rail:{gnd}")]);
+    for name in ["rail:GND", "rail:gnd", "rail:+3V3"] {
+        p.ok(&["board", "length", &board, "--net", name]);
+    }
+    let by_name = p.ok(&["board", "length", &board, "--net", "rail:GND"]);
+    assert_eq!(by_name, by_id);
+    p.fails(
+        &["board", "length", &board, "--net", "rail:nothing"],
+        "board_net_not_found",
+        1,
+    );
+}
+
 #[test]
 fn a_kicad_import_updates_keeping_our_edits() {
     let p = with_kicad_demo();
