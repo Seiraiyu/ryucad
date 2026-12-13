@@ -3353,7 +3353,12 @@ fn a_1000_element_rc_ladders_testbench_runs_within_its_bar() {
 /// testbench bars are: the RP2040's USB channel (`support/usb_si.rs`), its
 /// pair from the USB-C's Touchstone file to R5 and R6, S-parameters and TDR
 /// at 2,001 points, through `board si run` on a warm daemon.
-const USB_CHANNEL_BAR_MS: Option<u64> = None;
+///
+/// Measured 2026-12-13 on cox-worker-5 (Intel Core Ultra 7 265KF, 8 CPUs
+/// in the container, 32 GB; load 0.77 to 0.98 before each run), release,
+/// at e63bc8c79, three runs of three rounds: 40.85, 35.00 and 34.34 ms;
+/// 34.97, 36.79 and 39.85 ms; 37.45, 35.97 and 35.88 ms.
+const USB_CHANNEL_BAR_MS: Option<u64> = Some(90);
 
 /// The RP2040's USB channel through `board si run` on a warm daemon
 /// (design 1144's bar, ryueda 12.D): the board replayed once, then three
