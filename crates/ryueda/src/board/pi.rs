@@ -1,0 +1,536 @@
+//! Power integrity on a board (design 1144, ryueda 12.E): each rail's DC
+//! voltages solved over its copper (`ryu_copper::pi`), its items'
+//! currents against their capacity, and decoupling loops.
+//!
+//! - **A rail** is solved when it has a voltage (the rail's intent), a
+//!   source on it (`pi.sources`), loads on it (`pi.loads`, else its
+//!   power-input pins) and their currents (a load's own `=CURRENT`, else
+//!   the rail's `current` intent shared equally, said so); otherwise it
+//!   is `pi_no_data` naming what it lacks.
+//! - **Its copper**: each layer's pads and pour regions on the net as a
+//!   sheet, its tracks as strips (an arc by its chord), its vias as
+//!   barrels of [`PLATING_NM`] plating between the layers' centres. The
+//!   conductance comes from each layer's copper thickness and copper's
+//!   resistivity, [`RHO_20`] Ω·m at 20 °C with [`ALPHA`] per °C, at
+//!   `pi.temperature`.
+//! - **The mesh's honesty**: solved at [`CELL_NM`], then at half the cell
+//!   and half again while a load moves more than [`REFINE_MV`]; the last
+//!   change is `refinement_mv`. A rail still moving at [`MIN_CELL_NM`], or
+//!   past the node cap, is `pi_unconverged`, never a number.
+//! - **Capacity**: IPC-2221's published form, `I = k·ΔT^0.44·A^0.725`
+//!   (A in square mils; k 0.048 on an outer layer, 0.024 within), for a
+//!   track's cross-section `w·t` and a via's barrel annulus (as within).
+//! - **Decoupling**: a capacitor between a supply rail (a voltage above 0)
+//!   and a ground rail (0 V, or a rail named GND, AGND, DGND or PGND)
+//!   serves the nearest power-input pin on its supply rail; its loop is
+//!   the way through the supply's copper from that pin's pad to the
+//!   capacitor's, plus the way through the ground's copper from its other
+//!   pad to the nearest ground via (`ryu_copper::pi::distance`).
+
+use super::drc::{Finding, finding};
+use super::shapes::{BoardShapes, PadInfo};
+use super::stackup::{StackLayer, Stackup};
+use crate::error::Code;
+use crate::fault::Severity;
+use ryu_board::geom::{Edge, Point};
+use ryu_copper::pi::{Barrel, PiError, Problem, Sheet, Solution, Strip, Tap};
+use ryu_doc::units::Dim;
+use serde_json::{Value, json};
+
+/// Copper's resistivity at 20 °C (annealed, IACS 100 %), Ω·m.
+pub const RHO_20: f64 = 1.724e-8;
+/// Its temperature coefficient, per °C.
+pub const ALPHA: f64 = 0.00393;
+/// A via barrel's plating, nanometres (IPC-6012 class 2's mean, 25 µm).
+pub const PLATING_NM: i64 = 25_000;
+/// The first mesh's cell.
+pub const CELL_NM: i64 = 100_000;
+/// The finest cell a refinement goes to.
+pub const MIN_CELL_NM: i64 = 25_000;
+/// How far halving the cell may move a load, millivolts.
+pub const REFINE_MV: f64 = 1.0;
+/// The most nodes a rail's mesh may have.
+pub const MAX_NODES: usize = 4_000_000;
+
+/// A load as resolved: its pad, where it is, and what it draws.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Load {
+    pub pad: String,
+    pub tap: Tap,
+    pub amps: f64,
+    pub shared: bool,
+}
+
+/// What a rail's solve gives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RailRun {
+    /// The net's key on the board (`rail:v3v3`) and its name (`+3V3`).
+    pub net: String,
+    pub name: String,
+    pub volts: f64,
+    pub sources: Vec<String>,
+    pub loads: Vec<Load>,
+    pub solution: Solution,
+    pub cell_nm: i64,
+    pub refinement_mv: f64,
+    /// Each strip's track and each barrel's via, in the solution's order.
+    pub tracks: Vec<(String, usize, i64)>,
+    pub vias: Vec<(String, i64, i64)>,
+}
+
+/// Why a rail wasn't solved.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotRun {
+    NoData(&'static str),
+    Unconverged {
+        reason: &'static str,
+        refinement_mv: Option<f64>,
+        iterations: Option<usize>,
+    },
+}
+
+/// A pad's tap: its anchor on the first layer it is on.
+pub fn tap(p: &PadInfo, n: usize) -> Tap {
+    let layer = (0..n).find(|l| p.on(*l, n)).unwrap_or(0);
+    Tap { at: p.at, layer }
+}
+
+/// Each copper layer's thickness, nm, top to bottom.
+fn thicknesses(st: &Stackup) -> Vec<i64> {
+    st.layers
+        .iter()
+        .filter_map(|l| match l {
+            StackLayer::Copper { thickness_nm } => Some(*thickness_nm),
+            _ => None,
+        })
+        .collect()
+}
+
+fn depths(st: &Stackup) -> Vec<f64> {
+    let (mut c, mut d) = (Vec::new(), Vec::new());
+    for l in &st.layers {
+        match l {
+            StackLayer::Copper { thickness_nm } => c.push(*thickness_nm),
+            StackLayer::Dielectric { thickness_nm, .. } => d.push(*thickness_nm),
+        }
+    }
+    ryu_route::length::depths(&c, &d)
+}
+
+/// Copper's resistivity at `t_mc` millidegrees.
+pub fn rho(t_mc: i64) -> f64 {
+    RHO_20 * (1.0 + ALPHA * (t_mc as f64 / 1000.0 - 20.0))
+}
+
+/// A net's copper as a problem with no taps yet: each strip's track (its
+/// ID, layer and width), each barrel's via (its ID, drill and diameter)
+/// and each barrel's spans' lengths (nm).
+pub struct Copper {
+    pub problem: Problem,
+    pub tracks: Vec<(String, usize, i64)>,
+    pub vias: Vec<(String, i64, i64)>,
+    pub spans: Vec<Vec<f64>>,
+}
+
+/// `net`'s copper at `cell`.
+pub fn copper(s: &BoardShapes, st: &Stackup, net: &str, t_mc: i64, cell: i64) -> Copper {
+    let n = s.n();
+    let r = rho(t_mc);
+    let th = thicknesses(st);
+    let z = depths(st);
+    let g_of = |l: usize| th.get(l).copied().unwrap_or(35_000) as f64 * 1e-9 / r;
+    let opts = ryu_copper::fill::opts();
+    let mut sheets = Vec::new();
+    for l in 0..n {
+        let mut parts = Vec::new();
+        for p in s
+            .pads
+            .iter()
+            .filter(|p| p.net.as_deref() == Some(net) && p.on(l, n))
+        {
+            parts.extend(ryu_copper::poly::flatten_shape(&p.copper, &opts));
+        }
+        for pour in s.pours.iter().filter(|x| x.net == net && x.layer == l) {
+            for region in &pour.regions {
+                parts.extend(ryu_copper::poly::flatten_shape(region, &opts));
+            }
+        }
+        if parts.is_empty() {
+            continue;
+        }
+        sheets.push(Sheet {
+            layer: l,
+            copper: ryu_copper::poly::merge_layer(&parts, &[]),
+            g_square: g_of(l),
+        });
+    }
+    let mut strips = Vec::new();
+    let mut tracks = Vec::new();
+    for t in s.tracks.iter().filter(|t| t.net == net) {
+        let l = t.layer.index(n).unwrap_or(0);
+        let edges = super::pairs::edges(t);
+        let mut path: Vec<Point> = edges.first().map(Edge::start).into_iter().collect();
+        path.extend(edges.iter().map(Edge::end));
+        tracks.push((t.id.to_string(), l, t.width_nm));
+        strips.push(Strip {
+            layer: l,
+            path,
+            width_nm: t.width_nm,
+            g_square: g_of(l),
+        });
+    }
+    let mut barrels = Vec::new();
+    let mut vias = Vec::new();
+    let mut spans = Vec::new();
+    for v in s.vias.iter().filter(|v| v.net == net) {
+        let layers: Vec<usize> = (v.from..=v.to).collect();
+        let annulus = std::f64::consts::PI * (v.drill_nm + PLATING_NM) as f64 * PLATING_NM as f64;
+        let lens: Vec<f64> = layers
+            .windows(2)
+            .map(|w| (z[w[1]] - z[w[0]]).abs())
+            .collect();
+        let g = lens
+            .iter()
+            .map(|dz| annulus * 1e-9 / (r * dz.max(1.0)))
+            .collect();
+        vias.push((v.id.to_string(), v.drill_nm, v.diameter_nm));
+        spans.push(lens);
+        barrels.push(Barrel {
+            at: v.at,
+            layers,
+            g,
+        });
+    }
+    let p = Problem {
+        sheets,
+        strips,
+        barrels,
+        sources: Vec::new(),
+        loads: Vec::new(),
+        cell_nm: cell,
+        reach_nm: 500_000,
+        max_nodes: MAX_NODES,
+    };
+    Copper {
+        problem: p,
+        tracks,
+        vias,
+        spans,
+    }
+}
+
+/// The rail `net`'s voltage, sources and loads, or what it lacks.
+pub struct Rail {
+    pub net: String,
+    pub name: String,
+    pub volts: f64,
+    pub sources: Vec<(String, Tap)>,
+    pub loads: Vec<Load>,
+}
+
+/// Solves a rail: at [`CELL_NM`], then halving the cell while a load
+/// moves more than [`REFINE_MV`].
+pub fn run(s: &BoardShapes, st: &Stackup, rail: &Rail, t_mc: i64) -> Result<RailRun, NotRun> {
+    let mut cell = CELL_NM;
+    let mut last: Option<RailRun> = None;
+    loop {
+        let Copper {
+            problem: mut p,
+            tracks,
+            vias,
+            ..
+        } = copper(s, st, &rail.net, t_mc, cell);
+        p.sources = rail.sources.iter().map(|(_, t)| (*t, rail.volts)).collect();
+        p.loads = rail.loads.iter().map(|l| (l.tap, l.amps)).collect();
+        let solution = match &last {
+            Some(l) => ryu_copper::pi::solve_from(&p, &l.solution.maps),
+            None => ryu_copper::pi::solve(&p),
+        };
+        let solution = match solution {
+            Ok(x) => x,
+            Err(PiError::CapExceeded { .. }) => {
+                return Err(NotRun::Unconverged {
+                    reason: "cells",
+                    refinement_mv: last.map(|l| l.refinement_mv),
+                    iterations: None,
+                });
+            }
+            Err(PiError::Unconverged { iterations, .. }) => {
+                return Err(NotRun::Unconverged {
+                    reason: "iterations",
+                    refinement_mv: None,
+                    iterations: Some(iterations),
+                });
+            }
+            Err(PiError::SourceOff { .. }) | Err(PiError::NoSource) => {
+                return Err(NotRun::NoData("no_source"));
+            }
+        };
+        let moved = last.as_ref().map(|l| {
+            l.solution
+                .loads
+                .iter()
+                .zip(&solution.loads)
+                .map(|(a, b)| match (a, b) {
+                    (Some(a), Some(b)) => (a - b).abs() * 1000.0,
+                    _ => 0.0,
+                })
+                .fold(0.0, f64::max)
+        });
+        let run = RailRun {
+            net: rail.net.clone(),
+            name: rail.name.clone(),
+            volts: rail.volts,
+            sources: rail.sources.iter().map(|x| x.0.clone()).collect(),
+            loads: rail.loads.clone(),
+            solution,
+            cell_nm: cell,
+            refinement_mv: moved.unwrap_or(f64::INFINITY),
+            tracks,
+            vias,
+        };
+        match moved {
+            Some(m) if m <= REFINE_MV => return Ok(run),
+            _ if cell / 2 < MIN_CELL_NM => {
+                return Err(NotRun::Unconverged {
+                    reason: "refinement",
+                    refinement_mv: moved,
+                    iterations: None,
+                });
+            }
+            _ => {
+                cell /= 2;
+                last = Some(run);
+            }
+        }
+    }
+}
+
+/// IPC-2221's capacity, A, of a cross-section of `area_mil2` at a rise of
+/// `rise_c` °C, on an outer layer or within.
+pub fn capacity(area_mil2: f64, rise_c: f64, outer: bool) -> f64 {
+    let k = if outer { 0.048 } else { 0.024 };
+    k * ryu_math::pow(rise_c, 0.44) * ryu_math::pow(area_mil2, 0.725)
+}
+
+const MIL_NM: f64 = 25_400.0;
+
+fn round6(x: f64) -> f64 {
+    (x * 1e6).round() / 1e6
+}
+
+/// A run's findings: each load past the drop, each item past its capacity.
+pub fn judge(
+    board: &str,
+    run: &RailRun,
+    st: &Stackup,
+    n: usize,
+    drop_ppm: i64,
+    rise_mc: i64,
+) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let rail = &run.name;
+    let key = &run.net;
+    let limit = run.volts * drop_ppm as f64 / 1e6;
+    for (l, v) in run.loads.iter().zip(&run.solution.loads) {
+        let refs = vec![format!("{board}:net:{key}"), format!("{board}:{}", l.pad)];
+        match v {
+            None => out.push(finding(
+                Code::PiIrDrop,
+                Severity::Error,
+                board,
+                refs,
+                format!(
+                    "rail {rail}'s load {} isn't reached from its sources",
+                    l.pad
+                ),
+                json!({"rail": rail, "pad": l.pad, "amps": l.amps, "shared": l.shared,
+                       "limit_mv": round6(limit * 1000.0), "reason": "not_reached"}),
+            )),
+            Some(v) if run.volts - v > limit => {
+                let drop = round6((run.volts - v) * 1000.0);
+                out.push(finding(
+                    Code::PiIrDrop,
+                    Severity::Error,
+                    board,
+                    refs,
+                    format!(
+                        "rail {rail}'s load {} sees {} V, {drop} mV under its {} V, past the {} mV allowed",
+                        l.pad,
+                        round6(*v),
+                        run.volts,
+                        round6(limit * 1000.0)
+                    ),
+                    json!({"rail": rail, "pad": l.pad, "volts": round6(*v), "drop_mv": drop,
+                           "limit_mv": round6(limit * 1000.0), "amps": l.amps, "shared": l.shared}),
+                ));
+            }
+            _ => {}
+        }
+    }
+    let rise = rise_mc as f64 / 1000.0;
+    let th = thicknesses(st);
+    for ((id, l, w), amps) in run.tracks.iter().zip(&run.solution.strips) {
+        let t = th.get(*l).copied().unwrap_or(35_000) as f64;
+        let area = (*w as f64 / MIL_NM) * (t / MIL_NM);
+        let cap = capacity(area, rise, *l == 0 || *l + 1 == n);
+        if *amps > cap {
+            out.push(finding(
+                Code::PiCurrentDensity,
+                Severity::Warning,
+                board,
+                vec![format!("{board}:track/{id}")],
+                format!(
+                    "track {id} of rail {rail} carries {} A, past its {} A for a {rise} °C rise",
+                    round6(*amps),
+                    round6(cap)
+                ),
+                json!({"rail": rail, "item": format!("track/{id}"), "amps": round6(*amps),
+                       "capacity_amps": round6(cap), "rise_c": rise, "area_mil2": round6(area)}),
+            ));
+        }
+    }
+    for ((id, drill, _), amps) in run.vias.iter().zip(&run.solution.barrels) {
+        let r0 = *drill as f64 / 2.0 / MIL_NM;
+        let r1 = (*drill + 2 * PLATING_NM) as f64 / 2.0 / MIL_NM;
+        let area = std::f64::consts::PI * (r1 * r1 - r0 * r0);
+        let cap = capacity(area, rise, false);
+        if *amps > cap {
+            out.push(finding(
+                Code::PiCurrentDensity,
+                Severity::Warning,
+                board,
+                vec![format!("{board}:via/{id}")],
+                format!(
+                    "via {id} of rail {rail} carries {} A, past its {} A for a {rise} °C rise",
+                    round6(*amps),
+                    round6(cap)
+                ),
+                json!({"rail": rail, "item": format!("via/{id}"), "amps": round6(*amps),
+                       "capacity_amps": round6(cap), "rise_c": rise, "area_mil2": round6(area)}),
+            ));
+        }
+    }
+    out
+}
+
+/// A run's answer: each load's voltage and drop, the items carrying most,
+/// the mesh.
+pub fn answer(run: &RailRun) -> Value {
+    let mut items: Vec<(String, f64)> = run
+        .tracks
+        .iter()
+        .zip(&run.solution.strips)
+        .map(|(t, a)| (format!("track/{}", t.0), *a))
+        .chain(
+            run.vias
+                .iter()
+                .zip(&run.solution.barrels)
+                .map(|(v, a)| (format!("via/{}", v.0), *a)),
+        )
+        .collect();
+    items.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    items.truncate(16);
+    json!({
+        "rail": run.name,
+        "net": run.net,
+        "volts": run.volts,
+        "sources": run.sources,
+        "loads": run.loads.iter().zip(&run.solution.loads).map(|(l, v)| json!({
+            "pad": l.pad, "amps": l.amps, "shared": l.shared,
+            "volts": v.map(round6),
+            "drop_mv": v.map(|v| round6((run.volts - v) * 1000.0)),
+        })).collect::<Vec<_>>(),
+        "items": items.iter().map(|(i, a)| json!({"item": i, "amps": round6(*a)})).collect::<Vec<_>>(),
+        "mesh": {"cell_nm": run.cell_nm, "nodes": run.solution.nodes,
+                 "iterations": run.solution.iterations,
+                 "refinement_mv": round6(run.refinement_mv)},
+    })
+}
+
+/// A rail's drop map on each layer as SVG: each cell's drop from the
+/// rail's voltage, shaded from none (white) to the worst (red), at most
+/// 400 cells a side (the largest drop of each block of cells).
+pub fn map_svg(run: &RailRun) -> Vec<(usize, String)> {
+    let worst = run
+        .solution
+        .maps
+        .iter()
+        .flat_map(|m| m.volts.iter().flatten())
+        .map(|v| run.volts - v)
+        .fold(0.0, f64::max)
+        .max(1e-12);
+    run.solution
+        .maps
+        .iter()
+        .map(|m| {
+            let k = m.nx.max(m.ny).div_ceil(400).max(1);
+            let (w, h) = (m.nx.div_ceil(k), m.ny.div_ceil(k));
+            let mut svg = format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\" shape-rendering=\"crispEdges\">\n"
+            );
+            for by in 0..h {
+                for bx in 0..w {
+                    let mut d: Option<f64> = None;
+                    for j in by * k..((by + 1) * k).min(m.ny) {
+                        for i in bx * k..((bx + 1) * k).min(m.nx) {
+                            if let Some(v) = m.volts[j * m.nx + i] {
+                                d = Some(d.map_or(run.volts - v, |x: f64| x.max(run.volts - v)));
+                            }
+                        }
+                    }
+                    if let Some(d) = d {
+                        let f = (d / worst).clamp(0.0, 1.0);
+                        let g = (255.0 * (1.0 - f)).round() as u8;
+                        // y grows up on the board, down in SVG.
+                        svg.push_str(&format!(
+                            "<rect x=\"{bx}\" y=\"{}\" width=\"1\" height=\"1\" fill=\"#ff{g:02x}{g:02x}\"/>\n",
+                            h - 1 - by
+                        ));
+                    }
+                }
+            }
+            svg.push_str("</svg>\n");
+            (m.layer, svg)
+        })
+        .collect()
+}
+
+/// A rail's voltage from its intent.
+pub fn rail_volts(text: Option<&str>) -> Option<f64> {
+    let t = text?;
+    crate::si::channel::quantity(t, Dim::VOLTAGE)
+}
+
+/// Whether a rail is ground: 0 V, or named GND, AGND, DGND or PGND.
+pub fn is_ground(name: &str, volts: Option<f64>) -> bool {
+    volts == Some(0.0)
+        || ["GND", "AGND", "DGND", "PGND"].contains(&name.to_ascii_uppercase().as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copper_resistivity_and_capacity_take_their_published_forms() {
+        assert_eq!(rho(20_000), RHO_20);
+        assert!((rho(70_000) / RHO_20 - (1.0 + 0.00393 * 50.0)).abs() < 1e-12);
+        // IPC-2221: a 10 mil, 1 oz (1.378 mil) outer track at a 10 °C rise
+        // carries 0.048 · 10^0.44 · 13.78^0.725 = 0.885 A.
+        let c = capacity(13.78, 10.0, true);
+        assert!(
+            (c - 0.048 * ryu_math::pow(10.0, 0.44) * ryu_math::pow(13.78, 0.725)).abs() < 1e-12
+        );
+        assert!((c - 0.8855).abs() < 0.0001, "{c}");
+        assert!((capacity(13.78, 10.0, false) - c / 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn ground_rails_and_voltages_read_as_written() {
+        assert!(is_ground("GND", None) && is_ground("agnd", None) && is_ground("0V", Some(0.0)));
+        assert!(!is_ground("+3V3", Some(3.3)));
+        assert_eq!(rail_volts(Some("3.3 V")), Some(3.3));
+        assert_eq!(rail_volts(None), None);
+    }
+}
