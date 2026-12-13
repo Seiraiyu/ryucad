@@ -48,6 +48,8 @@ mod rp2040_board;
 mod rp2040_parts;
 #[path = "support/sallen_key.rs"]
 mod sallen_key;
+#[path = "support/usb_si.rs"]
+mod usb_si;
 
 use assert_cmd::Command;
 use serde_json::Value;
@@ -4056,5 +4058,76 @@ fn testbenches(threads: usize) -> BTreeMap<String, String> {
     write(&sk, sallen_key::files());
     run(&sk, sallen_key::script());
     out.extend(bench_hashes(&sk, threads, "ac", "sim.sallen_key.ac"));
+    out
+}
+
+/// The RP2040's channels (ryueda 12.D): `board si run`'s answer and every
+/// file `--out` writes (Touchstone, CSV, SVG and PNG), hashed in
+/// `tests/golden/si.txt`, on one thread and eight. Release only, as the
+/// board's replay is.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test determinism"
+)]
+fn the_rp2040s_channels_are_bit_exact() {
+    let one = channels(1);
+    assert_eq!(channels(8), one, "one thread and eight differ");
+    let mut golden = Golden::new("tests/golden/si.txt");
+    golden.got = one;
+    golden.finish();
+}
+
+/// The RP2040's channels run on `threads` threads, in a folder of their
+/// own: the answer's and each file's hash.
+fn channels(threads: usize) -> BTreeMap<String, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let rp = dir.path().join("rp2040");
+    std::fs::create_dir_all(&rp).unwrap();
+    ryueda(&rp, threads, &["init"]);
+    for (path, text) in rp2040_parts::footprints()
+        .into_iter()
+        .chain(usb_si::files())
+    {
+        let at = rp.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let id = rp2040_board::BOARD;
+    for args in rp2040::script()
+        .into_iter()
+        .chain(rp2040_parts::script())
+        .chain(rp2040_board::script())
+        .chain(usb_si::script(id))
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&rp, threads, &args);
+    }
+    let files = dir.path().join("si");
+    let ran = ryueda(
+        &rp,
+        threads,
+        &["board", "si", "run", id, "--out", files.to_str().unwrap()],
+    );
+    let mut out = BTreeMap::new();
+    let mut ran = ran;
+    ran.as_object_mut().unwrap().remove("out");
+    out.insert(
+        "si.rp2040.run".to_owned(),
+        blake3::hash(ryueda::canonical::to_string(&ran).as_bytes()).to_hex()[..32].to_owned(),
+    );
+    let mut written: Vec<_> = std::fs::read_dir(&files)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    written.sort();
+    assert_eq!(written.len(), 14, "{written:?}");
+    for f in written {
+        let bytes = std::fs::read(files.join(&f)).unwrap();
+        out.insert(
+            format!("si.rp2040.files.{f}"),
+            blake3::hash(&bytes).to_hex()[..32].to_owned(),
+        );
+    }
     out
 }
