@@ -21,9 +21,12 @@ fn left(h: Vector2) -> Vector2 {
     Vector2::new(-h.y, h.x)
 }
 
-/// Whether `s` is a whole period of its curve (a sketch's circle).
+/// Whether `s` is a whole period of its curve (a sketch's circle), within
+/// the angular resolution: `θ + 2π − θ` can miss 2π by a rounding.
 pub(crate) fn whole(s: &Segment) -> bool {
-    s.curve.period() == Some((s.t1 - s.t0).abs())
+    s.curve
+        .period()
+        .is_some_and(|p| ((s.t1 - s.t0).abs() - p).abs() <= crate::tol::ANGULAR_RESOLUTION)
 }
 
 /// A segment's ends: one point twice for a whole circle, so the arcs
@@ -41,12 +44,12 @@ pub(crate) fn tangent(s: &Segment, t: f64) -> Option<Vector2> {
 
 /// Each segment run by increasing parameter from where it starts to where
 /// it ends (a sketch's segment walked backwards has `t0 > t1`), its key
-/// kept. `None` for a curve that isn't a line or an arc.
+/// kept. A whole circle is made again from its start, exactly `0..2π`. `None` for a curve that isn't a line or an arc.
 pub(crate) fn forward(chain: &[Segment]) -> Option<Vec<Segment>> {
     chain
         .iter()
         .map(|s| {
-            if s.t0 <= s.t1 {
+            if s.t0 <= s.t1 && !whole(s) {
                 return Some(s.clone());
             }
             let (a, b) = ends(s);

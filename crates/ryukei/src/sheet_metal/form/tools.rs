@@ -102,9 +102,10 @@ pub(crate) fn tools(
     if !(s.radius.is_finite() && s.radius >= SHORTEST) {
         return Err(bad(FormSize::Radius, s));
     }
-    // A path or loop run by increasing parameter throughout.
+    // A path or loop run by increasing parameter throughout, a whole
+    // circle exactly one turn.
     let normal;
-    let s = if s.chain.iter().any(|g| g.t0 > g.t1) {
+    let s = if s.chain.iter().any(|g| g.t0 > g.t1 || chain::whole(g)) {
         normal = FormSpec {
             chain: chain::forward(&s.chain).ok_or_else(|| bad(FormSize::Length, s))?,
             ..s.clone()

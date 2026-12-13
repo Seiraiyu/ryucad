@@ -696,6 +696,7 @@ fn bead_at(up: bool, width: f64, profile: super::super::BeadProfile) -> FormSpec
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a bead's tools: minutes in debug (#1541)")]
 fn a_beads_piece_is_one_sound_body_round_or_flat() {
     use super::super::BeadProfile::{Flat, Round};
     for up in [true, false] {
@@ -774,9 +775,11 @@ fn a_flanged_cutouts_piece_is_a_collar_round_its_loop() {
     }
 }
 
-/// A sketch's circle: one segment, a whole turn, walked backwards when
-/// `back` (`t0 > t1`, as a profile's clockwise loop holds it).
-fn whole_circle(r: f64, back: bool) -> Vec<crate::sweep::Segment> {
+/// A sketch's circle: one segment, a whole turn from `start`, walked
+/// backwards when `back` (`t0 > t1`, as a profile's clockwise loop holds
+/// it). From 2.96, `start + 2π − start` misses 2π by a rounding.
+fn whole_circle(r: f64, back: bool, start: f64) -> Vec<crate::sweep::Segment> {
+    let (a, b) = (start, start + core::f64::consts::TAU);
     let frame = crate::geom::Frame2::new(
         Point2::new(0.0, 0.0),
         crate::geom::Vector2::new(1.0, 0.0),
@@ -786,14 +789,21 @@ fn whole_circle(r: f64, back: bool) -> Vec<crate::sweep::Segment> {
     vec![crate::sweep::Segment {
         key: crate::sweep::SegmentKey(1),
         curve: crate::geom::Curve2::Circle2(crate::geom::Circle2::new(frame, r).unwrap()),
-        t0: if back { core::f64::consts::TAU } else { 0.0 },
-        t1: if back { 0.0 } else { core::f64::consts::TAU },
+        t0: if back { b } else { a },
+        t1: if back { a } else { b },
     }]
 }
 
 #[test]
 fn an_offset_and_a_flanged_cutout_go_round_a_whole_circle() {
-    for (up, back) in [(true, false), (false, false), (true, true), (false, true)] {
+    for (up, back, start) in [
+        (true, false, 0.0),
+        (false, false, 0.0),
+        (true, true, 0.0),
+        (false, true, 0.0),
+        (true, false, 2.96),
+        (false, true, 2.96),
+    ] {
         for shape in [
             FormShape::Offset {
                 height: 0.002,
@@ -802,11 +812,11 @@ fn an_offset_and_a_flanged_cutout_go_round_a_whole_circle() {
             FormShape::FlangedCutout { height: 0.003 },
         ] {
             let s = FormSpec {
-                chain: whole_circle(0.009, back),
+                chain: whole_circle(0.009, back, start),
                 ..at(0.06, 0.04, up, shape)
             };
             let (piece, cut, _) = super::tools::tools(OpKey(3), OpKey(4), &s, T)
-                .unwrap_or_else(|e| panic!("{up} {back} {shape:?}: {e}"));
+                .unwrap_or_else(|e| panic!("{up} {back} {start} {shape:?}: {e}"));
             assert!(crate::check::check(&piece).is_empty(), "{up} {shape:?}");
             assert!(crate::check::check(&cut).is_empty(), "{up} {shape:?}");
         }
@@ -814,6 +824,7 @@ fn an_offset_and_a_flanged_cutout_go_round_a_whole_circle() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a bead's tools: minutes in debug (#1541)")]
 fn a_bead_and_a_dimple_meet_by_their_outlines() {
     let mut b = bead_at(true, 0.005, super::super::BeadProfile::Round);
     b.key = Name::from_u128(10);
@@ -858,9 +869,7 @@ fn a_chain_walked_backwards_is_made_forward() {
 fn a_path_forms_outline_reaches_as_its_tools_do() {
     use super::super::BeadProfile::{Flat, Round};
     for up in [true, false] {
-        for s in [
-            bead_at(up, 0.005, Round),
-            bead_at(up, 0.010, Flat),
+        let mut specs = vec![
             region_at(
                 up,
                 FormShape::Offset {
@@ -869,7 +878,13 @@ fn a_path_forms_outline_reaches_as_its_tools_do() {
                 },
             ),
             region_at(up, FormShape::FlangedCutout { height: 0.003 }),
-        ] {
+        ];
+        // A bead's tools take minutes in a debug build (#1541).
+        if !cfg!(debug_assertions) {
+            specs.push(bead_at(up, 0.005, Round));
+            specs.push(bead_at(up, 0.010, Flat));
+        }
+        for s in specs {
             let reach = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap().2;
             assert_eq!(
                 super::form_outline(&s, T).unwrap(),
