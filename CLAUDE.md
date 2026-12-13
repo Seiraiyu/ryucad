@@ -99,6 +99,7 @@ cargo run -p ryueda -- import design <board.xml|design.edf> [--pcb board.xml]   
 sh scripts/fetch-import-corpus.sh [--no-kicad]            # ryueda's pinned KiCad projects into target/import-corpus, checked by SHA-256, with kicad-cli's exports (devcontainer)
 cargo test -p ryueda --release --test import_corpus -- --ignored   # the pinned projects imported, checked and updated, to their manifest (UPDATE_MANIFEST=1 after a deliberate change)
 RYUEDA_REQUIRE_ALTIUM=1 cargo test -p ryueda --release --test import_corpus -- --ignored pinned_altium   # the pinned Altium libraries and projects, after the fetch, against their manifests and their own boards' netlists
+RYUEDA_REQUIRE_ALTIUM=1 cargo test -p ryueda --release --test import_corpus -- --ignored the_gate_rounds_replay --nocapture   # the gate's two agent rounds (11.F) replayed over the fetched corpus
 RYUEDA_REQUIRE_IPC2581=1 RYUEDA_REQUIRE_EDIF=1 cargo test -p ryueda --release --test import_corpus -- --ignored pinned_ipc2581 kicad_boards_through_ipc2581 pinned_capture --test-threads=1   # the pinned IPC-2581 boards against their PhyNets and revisions, KiCad's both ways, and Clay, after the fetch (about 30 minutes)
 RYUEDA_REQUIRE_KICAD_CLI=1 cargo test -p ryueda --release --test import_kicad_cli -- --ignored --nocapture   # the import fixture read by kicad-cli, its nets and pads against ryueda's; devcontainer only
 UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism   # after a deliberate change to ryueda's netlists, ERC or imports
@@ -253,7 +254,7 @@ What each phase decided is recorded per area under `docs/claude/`. Read the guid
 - `docs/claude/ryueda-app.md` — the ryueda window: the scene drawn, picking, marks, follow, the lists, `ryueda open`, shipping the app
 - `docs/claude/ryueda-board.md` — ryueda boards: board files, placements, shapes, the stroke font, renders, routes and DRC, fabrication outputs, the breakout, the buck, routing, pairs and impedance, the RP2040
 - `docs/claude/ryueda-sim.md` — ryueda simulation: models on library components, SPICE files, testbenches, SI and PI, design review
-- `docs/claude/ryueda-import.md` — ryueda design import: the import model and writer, KiCad projects, updates and checks, Altium, Cadence
+- `docs/claude/ryueda-import.md` — ryueda design import: the import model and writer, KiCad projects, updates and checks, Altium, Cadence, the gate
 
 When a plan records what it decided, it edits or adds only its area's file under `docs/claude/`. It doesn't touch CLAUDE.md, except to add one import line here for a new area, and it never writes project status anywhere in the repo.
 

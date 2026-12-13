@@ -104,3 +104,64 @@ Design 1145's phase 7, plan 11.E (plan document 1240). An Allegro board arrives 
 - **Fuzz**: `ipc2581_read` (whole files, and one element's attributes swapped into a fixture) 155,351 runs in 600 s, no crash; `edif` (whole files, and one form replaced in a fixture) 172,785 runs in 600 s, no crash (both on cox-worker-3, Core Ultra 5 250K Plus). Hostile seeds (`i64` extremes in coordinates, `scale` and `e`, nesting past `MAX_DEPTH`) are under `fuzz/corpus/{ipc2581_read,edif}/hostile-*`.
 - **Bars** (`bar.rs`, design 1145's, held for Cadence): a generated 1,000-part four-layer IPC-2581 board read and mapped in 5 s, one thread and eight alike; the board alone and a 1,000-part EDIF design with it (`--pcb`) each imported through a warm daemon in 10 s and updated after one value changed in 2 s. With `RYUEDA_BARS=1` on cox-worker-3 (Core Ultra 5 250K Plus, 18 threads, load about 3), the worst of three: a read 18.5 ms, the board imported in 162 ms and updated in 135 ms, the design imported in 186 ms and updated in 673 ms. The consortium's testcase1 (1,656 parts, fetched) is timed, not judged: 1.28 s.
 - **Waits for**: Allegro `.brd` and Capture `.DSN` read directly, ODB++ as a design source, impedance specs as rules, vias of no net (#1520), small zone fills poured (#1534), array ports (#1535), cancelling an import from another CLI process through the daemon (#1536), and more Capture designs (#1519).
+
+## The gate (decided in ryueda 11.F)
+
+Design 1145's phase 8, plan 11.F (plan document 1346).
+
+- **The projects.** GB-CART256K-A (KiCad, Gekkio, CC-BY-4.0) and gbpp (Altium, marshallh, MIT): the smallest pinned project of each kind with its designer's own Gerbers, 26 parts each. The change asked for: C4 (100 nF) 0603 → 0805 and C8 (1 µF) 0603 → 0805, the 0805 already in each library.
+- **The kit.**
+  - `scripts/board-round/gate-projects.sh <corpus> <out> <ryueda>` writes an empty project and a source folder for each from the fetched corpus (`--no-kicad` is enough).
+  - `session.sh` copies `ROUND_SOURCE` beside the round's project and fills the brief's `{{SOURCE}}`.
+  - `fixture.py` keeps `import design` (its path as `{source}/…`, so give it the round's project folder), `import update`, `libcomp create`, `libcomp edit` and `component edit`. An import round's fixture names no board.
+  - Briefs: `brief-gate-kicad.md` and `brief-gate-altium.md`. They name no command, forbid waivers, and allow a rule change only to the source's own value.
+- **The rounds.** Each was one fresh session per project, started by the coxswain on the member's box with exactly the prepared prompt (the brief and its `env.sh` line), and never contacted (question 1862, as 12.C).
+  - gate-kicad-1: finished in about 4 minutes (75 calls, 10 refused).
+  - gate-altium-1: didn't finish. It removed U2's thermal-via pads from the footprint to clear an import fault, a circuit change.
+  - gate-altium-2, after the fixes: finished in about 6 minutes (80 calls, 7 refused).
+  - Each finished round ended with `import check` clean, no DRC error and no waiver, the swapped part on its 0805, and the package exported without `--allow-errors`.
+- **What the source carries.** gbpp imports with 7 DRC errors the source has itself:
+  - P1 and P2 sit 0.4 mm from the edge under its own 0.5 mm BoardOutlineClearance;
+  - a track and a via are 30 nm closer than its own 6 mil clearance (the source's geometry; our rounding is at most 2.5 nm);
+  - one track is under ryueda's 90 µm mask-to-trace rule, which Altium doesn't state.
+
+  The rounds cleared them with board edits: P1 and P2 moved 0.1 mm inward (for the team to confirm mechanically), a via moved, a track dragged. Question 1864 kept waivers out. Marking such findings at import is #1552.
+- **The Gerbers** (question 1863). No command reads a Gerber. Both agents compared by rasterisers of their own:
+  - KiCad: drills 125/125 and 5/5, every pad flash, and 604/604 tracks by width matched.
+  - Altium: drills 60/60 within 20 µm and the outline matched; copper differs, all of it ryueda's extra copper, from the dropped polygon rules (#1549).
+
+  The harness's comparison is the devcontainer's: `pinned_projects_against_kicad` and `pinned_altium_projects_against_their_outputs`, proved in the release dry run.
+- **Fixed from the rounds** (each with its test):
+  - **Rails and nets by name.** Board commands and `board render --net` take a rail by name (`rail:+5V`) and a net by its own name, as well as by ID. A name two nets share is refused by name.
+  - **Routes.** `board route` takes its net from its ends when `--net` is left out.
+  - **Designators.** Component commands take a designator where no ID matches.
+  - **Tracks at a part.** `board show --tracks` gives each track's ends, and `--ref C4` (or `C4/1`) keeps those ending on that part's or pad's copper.
+  - **`import_part_moved`** names the hard rule broken and its message.
+  - **One import.** `import check` and `import show` default to the project's one import.
+  - **Board text.**
+    - A text of several lines stacks them, 5/3 of a height apart, as GB-CART256K-A's own silkscreen Gerber measures.
+    - KiCad's overbar markup `~{…}` is a bar over its characters.
+    - KiCad board text keeps its `(justify …)`.
+  - **KiCad fields stay readable.** A footprint field that would read in (90°, 270°] is turned half round, as KiCad draws them.
+  - **`copper_contact_uncertain`** is said only between two islands, since within one it decides nothing.
+  - **Route certificate.** A net_short or net_claim_mismatch counts as new only if it joins nets no earlier finding joined. Its ID hashes references that grow with the island.
+  - **Altium footprints.** Vias in a footprint lying in a numbered pad take its number. An Altium import's pad-ring minimum is no stricter than the source's own plated pads.
+  - **Altium pour order.** Pour priorities are the rank of POURINDEX, not its value (gbpp's run 42 to 47).
+  - **Placeholders.** An import numbers its placeholder designators (`CHG?` → `CHG1`), as its notes always said.
+  - **Not faults:** `board render --window` was exact, the `--ops` rotation unit is in the help, and ERC's `footprint_missing` already reports a footprint a library component no longer lists.
+- **The corpus.** The manifests moved with these fixes, every line explained in d64267e4f:
+  - errors fell on six Altium projects (rings, shorts and opens);
+  - `copper_contact_uncertain` went everywhere;
+  - mirocard gained 18 `pour_thermal_starved`, its pad vias now on their pads' nets.
+- **The replay.** `tests/support/gate_kicad.rs` (gate-kicad-1) and `gate_altium.rs` (gate-altium-2) are replayed by `import_corpus.rs`'s `the_gate_rounds_replay` over the fetched corpus. It checks: the import is clean, the part is 0805, no error, no waiver, and the export goes without `--allow-errors`. The same holds under `RYUEDA_ID_SEED=7`.
+- **What waits:**
+  - a footprint swap keeping its connections as ratsnest (#1546);
+  - `--dry-run` for library writes (#1548);
+  - Altium polygon rules scoped by layer queries (#1549);
+  - board commands defaulting to a project's one board (#1551);
+  - marking the findings an import's source carries (#1552);
+  - a Gerber compare command (question 1863);
+  - a `track nudge` that moves a whole segment;
+  - preset floor values' sources in `board rules show`;
+  - `board place` saying a no-op;
+  - ryueda's stroke font wider than KiCad's and Altium's (silk overlaps and off-board silk: fonts are out of design 1145's scope).
