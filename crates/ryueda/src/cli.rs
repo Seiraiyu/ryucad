@@ -854,9 +854,10 @@ enum ImportCmd {
     },
     /// Compare the project with its source as ryueda reads it: the same
     /// pins on the same nets, and no copper open or joined that the source
-    /// has whole. Fails when they differ.
+    /// has whole. Fails when they differ. NAME may be left out when the
+    /// project has one import.
     Check {
-        name: String,
+        name: Option<String>,
         #[command(flatten)]
         long: LongArgs,
     },
@@ -864,9 +865,10 @@ enum ImportCmd {
     /// moved since it was imported.
     List,
     /// One design import's record: its source files then and now. With
-    /// --check, fail when the source has moved.
+    /// --check, fail when the source has moved. NAME may be left out when
+    /// the project has one import.
     Show {
-        name: String,
+        name: Option<String>,
         #[arg(long)]
         check: bool,
     },

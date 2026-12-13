@@ -742,8 +742,40 @@ pub fn check_with(session: &Session, name: &str, job: &Job, read: Reader) -> Res
 }
 
 /// `import.check`: the reader its format's.
-pub fn check(session: &Session, name: &str, job: &Job) -> Result<Value> {
-    check_with(session, name, job, read_any)
+pub fn check(session: &Session, name: Option<&str>, job: &Job) -> Result<Value> {
+    let name = the_import(session, name)?;
+    check_with(session, &name, job, read_any)
+}
+
+/// The import a request names, or, named by none, the project's one
+/// (ryueda 11.F, round gate-altium-1: `import check` asked for the name
+/// of the only import).
+pub fn the_import(session: &Session, name: Option<&str>) -> Result<String> {
+    if let Some(n) = name {
+        return Ok(n.to_owned());
+    }
+    let names: Vec<String> = session
+        .project()
+        .imports
+        .keys()
+        .map(ToString::to_string)
+        .collect();
+    match names.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err(Error::new(
+            Code::NotFound,
+            "the project has no design import; `ryueda import design` makes one",
+        )),
+        many => Err(Error::new(
+            Code::InvalidParam,
+            format!(
+                "the project has {} imports ({}): name one",
+                many.len(),
+                many.join(", ")
+            ),
+        )
+        .with("param", "name")),
+    }
 }
 
 /// The reader for a path's format.
@@ -816,7 +848,8 @@ pub fn list(session: &Session) -> Value {
 
 /// `import.show`: one import's record, each source file now; with
 /// `check`, `check_failed` when the source moved.
-pub fn show(session: &Session, name: &str, check: bool) -> Result<Value> {
+pub fn show(session: &Session, name: Option<&str>, check: bool) -> Result<Value> {
+    let name = &the_import(session, name)?;
     let p = session.project();
     let (id, r) = find(p, name)?;
     let (files, moved) = files_of(session.root(), r);
@@ -1237,17 +1270,17 @@ mod tests {
         let l = list(&s);
         assert_eq!(l["imports"][0]["name"], "demo");
         assert_eq!(l["imports"][0]["moved"], false);
-        assert_eq!(show(&s, "demo", true).unwrap()["moved"], false);
+        assert_eq!(show(&s, Some("demo"), true).unwrap()["moved"], false);
         std::fs::write(dir.path().join("src/demo.kicad_pro"), "{\"x\": 1}").unwrap();
         assert_eq!(list(&s)["imports"][0]["moved"], true);
-        let e = show(&s, "demo", true).unwrap_err();
+        let e = show(&s, Some("demo"), true).unwrap_err();
         assert_eq!(e.code, Code::CheckFailed);
         assert_eq!(
             e.details["report"]["files"][0]["path"],
             "../src/demo.kicad_pro"
         );
         assert_eq!(
-            show(&s, "nope", false).unwrap_err().code,
+            show(&s, Some("nope"), false).unwrap_err().code,
             Code::ImportNotFound
         );
         forget(&mut s, "demo", None).unwrap();

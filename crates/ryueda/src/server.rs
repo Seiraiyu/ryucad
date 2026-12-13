@@ -1279,9 +1279,13 @@ fn dispatch(
             expected_revision.as_deref(),
             job,
         ),
-        Request::ImportCheck { name } => crate::import::request::check(session, &name, job),
+        Request::ImportCheck { name } => {
+            crate::import::request::check(session, name.as_deref(), job)
+        }
         Request::ImportList {} => Ok(crate::import::request::list(session)),
-        Request::ImportShow { name, check } => crate::import::request::show(session, &name, check),
+        Request::ImportShow { name, check } => {
+            crate::import::request::show(session, name.as_deref(), check)
+        }
         Request::ImportForget {
             name,
             expected_revision,

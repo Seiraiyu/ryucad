@@ -1492,10 +1492,22 @@ pub fn render_of(
         }
         _ => (Vec::new(), Vec::new()),
     };
+    // A net by its ID or name, a rail by `rail:<name>`, as board commands
+    // take them (ryueda 11.F, round gate-altium-1: `--net rail:GBVDD`
+    // said no pad was on it). A text no net is passes through, to be
+    // refused by name below.
+    let net: Option<String> = match (ask.net, board_of(b)) {
+        (Some(t), Ok(file)) => Some(
+            super::route::nets(p, &file.design)
+                .and_then(|n| super::route::net_of(&n, &file.design, t))
+                .unwrap_or_else(|_| t.to_owned()),
+        ),
+        (t, _) => t.map(str::to_owned),
+    };
     let ask = super::render::Ask {
         layers: ask.layers,
         bottom,
-        net: ask.net,
+        net: net.as_deref(),
         window,
         size: ask.size.unwrap_or(super::render::DEFAULT_SIZE),
         svg,

@@ -767,7 +767,9 @@ pub enum Request {
     /// source has moved.
     #[serde(rename = "import.show")]
     ImportShow {
-        name: String,
+        /// Left out: the project's one import.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         check: bool,
     },
@@ -794,7 +796,11 @@ pub enum Request {
     /// copper open or joined that the source has whole; `check_failed`
     /// with the report when they differ.
     #[serde(rename = "import.check")]
-    ImportCheck { name: String },
+    ImportCheck {
+        /// Left out: the project's one import.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// A design import's record deleted; the files it wrote stay, as the
     /// project's own.
     #[serde(rename = "import.forget")]

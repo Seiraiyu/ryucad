@@ -12823,6 +12823,39 @@ fn listed(v: &Value) -> Vec<String> {
 /// source come in; a track we edited stays ours; both edited is a
 /// conflict, said once and kept, then taken with --take source; undo takes
 /// the update back; a dry run writes nothing.
+/// `import check` and `import show` take the project's one import when
+/// none is named; with two they ask which (ryueda 11.F, round
+/// gate-altium-1: "the following required arguments were not provided:
+/// <NAME>" with one import).
+#[test]
+fn import_check_and_show_default_to_the_one_import() {
+    let p = with_kicad_demo();
+    p.fails(&["import", "check"], "not_found", 1);
+    p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let c = p.ok(&["import", "check"]);
+    assert_eq!(
+        (c["name"].as_str(), &c["ok"]),
+        (Some("ryu_demo"), &json!(true)),
+        "{c}"
+    );
+    let s = p.ok(&["import", "show"]);
+    assert_eq!(s["name"], "ryu_demo", "{s}");
+    p.ok(&[
+        "import",
+        "design",
+        "../src/ryu_demo.kicad_pro",
+        "--name",
+        "again",
+        "--design",
+        "again",
+        "--board",
+        "again",
+    ]);
+    let e = p.fails(&["import", "check"], "invalid_param", 1);
+    assert!(e["message"].as_str().unwrap().contains("again"), "{e}");
+    p.ok(&["import", "check", "again"]);
+}
+
 /// `board show --tracks --ref C4`: the tracks with an end on a part's or
 /// pad's copper, with their ends, as an agent deletes them to re-route a
 /// part (ryueda 11.F, round gate-kicad-1 filtered `board scene` by hand).
@@ -12945,6 +12978,12 @@ fn a_board_command_takes_a_rail_by_its_name() {
         "board_net_not_found",
         1,
     );
+    // And a render's --net (gate-altium-1: `board render --net rail:GBVDD`).
+    let r = p.ok(&[
+        "board", "render", &board, "--net", "rail:GND", "--out", "gnd.png",
+    ]);
+    assert!(r["net"].as_str().unwrap().starts_with("rail:"), "{r}");
+    assert_ne!(r["net"], "rail:GND", "the rail's ID, as the board names it");
 }
 
 #[test]
