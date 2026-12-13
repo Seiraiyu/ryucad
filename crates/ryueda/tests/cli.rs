@@ -12823,6 +12823,41 @@ fn listed(v: &Value) -> Vec<String> {
 /// source come in; a track we edited stays ours; both edited is a
 /// conflict, said once and kept, then taken with --take source; undo takes
 /// the update back; a dry run writes nothing.
+/// An imported project's components have derived IDs, so a component is
+/// named by its designator too, where its ID isn't given (ryueda 11.F,
+/// round gate-kicad-1: `component show <block>/C4` was refused).
+#[test]
+fn a_component_is_named_by_its_designator() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let design = a["design"].as_str().unwrap().to_owned();
+    let designs = p.ok(&["design", "list"]);
+    let root = designs["designs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == design.as_str())
+        .and_then(|d| d["root"].as_str())
+        .unwrap()
+        .to_owned();
+    let r1 = p.ok(&["component", "show", &format!("{root}/R1")]);
+    assert_eq!(r1["component"]["refdes"], "R1", "{r1}");
+    let id = r1["reference"].as_str().unwrap().to_owned();
+    assert_ne!(id, format!("{root}/R1"), "the import derives the ID");
+    let by_id = p.ok(&["component", "show", &id]);
+    assert_eq!(by_id["reference"], r1["reference"]);
+    p.ok(&["component", "edit", &format!("{root}/R1"), "--value", "2k2"]);
+    let after = p.ok(&["component", "show", &id]);
+    assert_eq!(after["component"]["value"], "2k2", "{after}");
+    // A pin by designator too.
+    p.ok(&["disconnect", &format!("{root}/R1/1")]);
+    p.fails(
+        &["component", "show", &format!("{root}/R99")],
+        "not_found",
+        1,
+    );
+}
+
 /// An imported project's rails have derived IDs (`rail:owv5eudw3z`), so a
 /// board command takes a rail by its name too, in any case (ryueda 11.F,
 /// round gate-kicad-1: `board route --net rail:+5V` was refused).
