@@ -172,6 +172,55 @@ fn path_to(ctx: &Ctx, target: &str) -> Option<Vec<Key>> {
     walk(ctx, &ctx.files.root, target, &mut path, 0).then_some(path)
 }
 
+/// A board text's centre, as ryueda places text, from KiCad's place and
+/// `(justify …)`: `left` starts the text at its place, `right` ends it
+/// there, `top` and `bottom` put its top or bottom edge there; the centre
+/// moves by half the drawn size along the text's own axes (ryueda 11.F:
+/// GB-CART256K-A's left-justified silk was centred on its place).
+fn justified(
+    g: &super::sexpr::Sexpr,
+    at: [i64; 2],
+    rotation_mdeg: i64,
+    size_nm: [i64; 2],
+) -> [i64; 2] {
+    let words: Vec<&str> = g
+        .child("effects")
+        .and_then(|e| e.child("justify"))
+        .map(|j| {
+            j.items()
+                .iter()
+                .filter_map(super::sexpr::Sexpr::text)
+                .collect()
+        })
+        .unwrap_or_default();
+    if words.is_empty() {
+        return at;
+    }
+    let [w, h] = crate::board::text::drawn_size(g.arg(0, "the text").unwrap_or(""), size_nm);
+    let dx = if words.contains(&"left") {
+        w / 2
+    } else if words.contains(&"right") {
+        -w / 2
+    } else {
+        0
+    };
+    let dy = if words.contains(&"top") {
+        -h / 2
+    } else if words.contains(&"bottom") {
+        h / 2
+    } else {
+        0
+    };
+    let p = ryu_board::geom::Place {
+        at: ryu_board::geom::Point::new(at[0], at[1]),
+        rot: ryu_board::geom::Mdeg::new(rotation_mdeg),
+        mirror: false,
+        scale: None,
+    }
+    .point(ryu_board::geom::Point::new(dx, dy));
+    [p.x, p.y]
+}
+
 /// A field's rotation turned half round when, on a part turned by
 /// `placement` (on the bottom, seen from the bottom), it would read upside
 /// down: its angle as read in (90°, 270°]. `None` when it reads as it is.
@@ -755,7 +804,7 @@ pub fn map(
                 layer: fl.layer,
                 shape: Shape::Text {
                     text: g.arg(0, "the text").unwrap_or("").to_owned(),
-                    at: fl.at,
+                    at: justified(g, fl.at, fl.rotation_mdeg, fl.size_nm),
                     rotation_mdeg: fl.rotation_mdeg,
                     size_nm: fl.size_nm,
                     thickness_nm: fl.thickness_nm,
@@ -1432,6 +1481,48 @@ mod tests {
             .map(|n| n.0.error.details["item"].as_str().unwrap())
             .collect();
         assert_eq!(said, ["h1:1"]);
+    }
+
+    #[test]
+    fn a_justified_board_text_is_centred_where_kicad_draws_it() {
+        // GB-CART256K-A's "+3V3" is `(justify left)`: it starts at its
+        // place, so its centre lies half its drawn width along its
+        // direction (ryueda 11.F; the import centred it on its place).
+        let text = |name: &str, at: &str, justify: &str| {
+            format!(
+                r#"(gr_text "ABCD" (at {at}) (layer "F.SilkS") (uuid "{name}") (effects (font (size 1 1) (thickness 0.15)) {justify}))"#
+            )
+        };
+        let items = [
+            text("c", "10 5", ""),
+            text("l", "10 5", "(justify left)"),
+            text("r", "10 5", "(justify right)"),
+            text("u", "10 5 90", "(justify left)"),
+            text("t", "10 5", "(justify top)"),
+            fp_on("R1", "(path \"/u1\")", 30.0, 0.0, "F.Cu", "", 0.5),
+        ]
+        .join("\n");
+        let (b, _, _, _) = map_items(&one_sheet(), &items).unwrap();
+        let at = |uuid: &str| {
+            let (_, g) = b
+                .drawings
+                .iter()
+                .find(|(k, _)| k.key == format!("gr_text:{uuid}"))
+                .unwrap_or_else(|| panic!("{uuid}: {:?}", b.drawings.keys()));
+            match &g.shape {
+                Shape::Text { at, .. } => *at,
+                other => panic!("{other:?}"),
+            }
+        };
+        let [w, h] = crate::board::text::drawn_size("ABCD", [1_000_000, 1_000_000]);
+        let c = at("c");
+        assert_eq!(c, [10_000_000, -5_000_000]);
+        assert_eq!(at("l"), [c[0] + w / 2, c[1]]);
+        assert_eq!(at("r"), [c[0] - w / 2, c[1]]);
+        // Turned 90°: its direction is up the board.
+        assert_eq!(at("u"), [c[0], c[1] + w / 2]);
+        // Top: the place is its top edge; its centre half a height below.
+        assert_eq!(at("t"), [c[0], c[1] - h / 2]);
     }
 
     #[test]

@@ -124,6 +124,30 @@ fn overbars(text: &str) -> (String, Vec<(usize, usize)>) {
     (out, bars)
 }
 
+/// The size `centred` draws a text at, characters' boxes only: the
+/// longest line's width and every line's height with the pitch between
+/// them (markup taken out).
+pub fn drawn_size(string: &str, size_nm: [i64; 2]) -> [i64; 2] {
+    let f = builtin_font();
+    let [w, h] = size_nm;
+    let advance = i128::from(f.width + f.offset) * i128::from(w) / i128::from(f.width);
+    let lines: Vec<&str> = string.split('\n').collect();
+    let width = lines
+        .iter()
+        .map(|l| {
+            let n = overbars(l).0.chars().count() as i128;
+            if n == 0 {
+                0
+            } else {
+                advance * (n - 1) + i128::from(w)
+            }
+        })
+        .max()
+        .unwrap_or(0);
+    let pitch = h * LINE_PITCH.0 / LINE_PITCH.1;
+    [width as i64, h + (lines.len() as i64 - 1) * pitch]
+}
+
 /// `${REFERENCE}` and `${VALUE}` in a footprint's text, filled in.
 pub fn substitute(text: &str, refdes: &str, value: &str) -> String {
     text.replace("${REFERENCE}", refdes)
