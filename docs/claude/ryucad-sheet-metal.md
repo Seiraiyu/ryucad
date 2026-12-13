@@ -149,3 +149,8 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
   | Machine | ryucad cold | kernel | ratio (≤ 1.5) | warm flat.get (≤ 0.5 s) |
   |---|---|---|---|---|
   | cox-worker-1, load 8 (loose) | 72.47 s | 67.44 s | 1.07 | 0.009 s |
+  | cox-worker-5 (Core Ultra 7 265KF), run 1, load 1.8 | 16.35 s | 15.11 s | 1.08 | 0.003 s |
+  | cox-worker-5, run 2, load 1.8 | 16.35 s | 15.11 s | 1.08 | 0.003 s |
+  | cox-worker-5, run 3, load 1.7 | 16.35 s | 14.88 s | 1.10 | 0.003 s |
+
+  The cold time is measured on every run: a session opened in-process has no disk cache (only the daemon attaches one), so it rebuilds every feature. Its repeat to the hundredth is a deterministic one-thread workload; the bar now prints milliseconds.
