@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written for ryueda's tests in the shape Allegro 17.x writes
+     IPC-2581 revision C (ryueda 11.E): inch units, a dictionary of pads,
+     PinRef'd pin pads, VIA sets with drill holes, a plane-style pour, a
+     teardrop, a mirrored part on the bottom. Not written by Allegro. -->
+<IPC-2581 revision="C" xmlns="http://webstds.ipc.org/2581">
+  <Content roleRef="Owner">
+    <FunctionMode mode="FABRICATION"/>
+    <StepRef name="small"/>
+    <DictionaryStandard units="INCH">
+      <EntryStandard id="RECTCENTER_R"><RectCenter width="0.030" height="0.030"/></EntryStandard>
+      <EntryStandard id="CIRCLE_J"><Circle diameter="0.060"/></EntryStandard>
+      <EntryStandard id="CIRCLE_V"><Circle diameter="0.024"/></EntryStandard>
+    </DictionaryStandard>
+    <DictionaryLineDesc units="INCH">
+      <EntryLineDesc id="ROUND_8"><LineDesc lineWidth="0.008" lineEnd="ROUND"/></EntryLineDesc>
+      <EntryLineDesc id="ROUND_5"><LineDesc lineWidth="0.005" lineEnd="ROUND"/></EntryLineDesc>
+    </DictionaryLineDesc>
+    <DictionaryFillDesc units="INCH">
+      <EntryFillDesc id="SOLID_FILL"><FillDesc fillProperty="FILL"/></EntryFillDesc>
+    </DictionaryFillDesc>
+  </Content>
+  <HistoryRecord number="1" origination="2026-12-07T12:00:00" software="hand-written" lastChange="2026-12-07T12:00:00">
+    <FileRevision fileRevisionId="1" comment="" label="">
+      <SoftwarePackage name="hand-written in Allegro's style" revision="1" vendor="ryueda tests"/>
+    </FileRevision>
+  </HistoryRecord>
+  <Ecad name="small">
+    <CadHeader units="INCH">
+      <Spec name="SPEC_CU"><General type="MATERIAL"><Property text="COPPER"/></General></Spec>
+      <Spec name="SPEC_FR4"><General type="MATERIAL"><Property text="FR-4"/></General>
+        <Dielectric type="DIELECTRIC_CONSTANT"><Property value="4.500"/></Dielectric>
+        <Dielectric type="LOSS_TANGENT"><Property value="0.020"/></Dielectric></Spec>
+    </CadHeader>
+    <CadData>
+      <Layer name="TOP" layerFunction="CONDUCTOR" side="TOP" polarity="POSITIVE"/>
+      <Layer name="DIELECTRIC_INDEX_2" layerFunction="DIELCORE" side="INTERNAL" polarity="POSITIVE"/>
+      <Layer name="BOTTOM" layerFunction="CONDUCTOR" side="BOTTOM" polarity="POSITIVE"/>
+      <Layer name="DRILL_1-2" layerFunction="DRILL" side="ALL" polarity="POSITIVE"><Span fromLayer="TOP" toLayer="BOTTOM"/></Layer>
+      <Layer name="SS_TOP" layerFunction="SILKSCREEN" side="TOP" polarity="POSITIVE"/>
+      <Stackup name="PRIMARY" overallThickness="0.0618" tolPlus="0.0" tolMinus="0.0" whereMeasured="METAL" stackupStatus="PROPOSED">
+        <StackupGroup name="GROUP_PRIMARY" thickness="0.0618" tolPlus="0.0" tolMinus="0.0">
+          <StackupLayer layerOrGroupRef="TOP" thickness="0.0014" tolPlus="0.0" tolMinus="0.0" sequence="1"><SpecRef id="SPEC_CU"/></StackupLayer>
+          <StackupLayer layerOrGroupRef="DIELECTRIC_INDEX_2" thickness="0.059" tolPlus="0.0" tolMinus="0.0" sequence="2"><SpecRef id="SPEC_FR4"/></StackupLayer>
+          <StackupLayer layerOrGroupRef="BOTTOM" thickness="0.0014" tolPlus="0.0" tolMinus="0.0" sequence="3"><SpecRef id="SPEC_CU"/></StackupLayer>
+        </StackupGroup>
+      </Stackup>
+      <Step name="small">
+        <Datum x="0.0" y="0.0"/>
+        <Profile>
+          <Polygon>
+            <PolyBegin x="0.0" y="0.0"/>
+            <PolyStepSegment x="2.000" y="0.0"/>
+            <PolyStepSegment x="2.000" y="1.400"/>
+            <PolyStepCurve x="1.900" y="1.500" centerX="1.900000" centerY="1.400000" clockwise="false"/>
+            <PolyStepSegment x="0.0" y="1.500"/>
+            <PolyStepSegment x="0.0" y="0.0"/>
+          </Polygon>
+        </Profile>
+        <Package name="R0603" type="OTHER" pinOne="1" pinOneOrientation="OTHER" height="0.020">
+          <Outline><Polygon><PolyBegin x="-0.060" y="-0.030"/><PolyStepSegment x="0.060" y="-0.030"/><PolyStepSegment x="0.060" y="0.030"/><PolyStepSegment x="-0.060" y="0.030"/><PolyStepSegment x="-0.060" y="-0.030"/></Polygon><LineDescRef id="ROUND_5"/></Outline>
+          <PickupPoint x="0.0" y="0.0"/>
+          <SilkScreen><Marking markingUsage="NONE"><Location x="0.0" y="0.0"/><Polyline><PolyBegin x="-0.010" y="0.025"/><PolyStepSegment x="0.010" y="0.025"/><LineDescRef id="ROUND_5"/></Polyline></Marking></SilkScreen>
+          <Pin number="1" type="SURFACE" electricalType="ELECTRICAL"><Location x="-0.030" y="0.0"/><StandardPrimitiveRef id="RECTCENTER_R"/></Pin>
+          <Pin number="2" type="SURFACE" electricalType="ELECTRICAL"><Location x="0.030" y="0.0"/><StandardPrimitiveRef id="RECTCENTER_R"/></Pin>
+        </Package>
+        <Package name="CONN2" type="OTHER" pinOne="1" pinOneOrientation="OTHER" height="0.250">
+          <Outline><Polygon><PolyBegin x="-0.050" y="-0.050"/><PolyStepSegment x="0.150" y="-0.050"/><PolyStepSegment x="0.150" y="0.050"/><PolyStepSegment x="-0.050" y="0.050"/><PolyStepSegment x="-0.050" y="-0.050"/></Polygon><LineDescRef id="ROUND_5"/></Outline>
+          <Pin number="1" type="THRU" electricalType="ELECTRICAL"><Location x="0.0" y="0.0"/><StandardPrimitiveRef id="CIRCLE_J"/></Pin>
+          <Pin number="2" type="THRU" electricalType="ELECTRICAL"><Location x="0.100" y="0.0"/><StandardPrimitiveRef id="CIRCLE_J"/></Pin>
+        </Package>
+        <Component refDes="R1" packageRef="R0603" layerRef="TOP" part="10K" mountType="SMT" standoff="0.0" height="0.020"><Location x="0.500" y="1.000"/></Component>
+        <Component refDes="R2" packageRef="R0603" layerRef="TOP" part="4K7" mountType="SMT" standoff="0.0" height="0.020"><Location x="0.500" y="0.500"/></Component>
+        <Component refDes="R3" packageRef="R0603" layerRef="BOTTOM" part="1K" mountType="SMT" standoff="0.0" height="0.020"><Xform rotation="90.000" mirror="true"/><Location x="1.000" y="1.000"/></Component>
+        <Component refDes="J1" packageRef="CONN2" layerRef="TOP" part="HEADER2" mountType="THMT" standoff="0.0" height="0.250"><Location x="1.500" y="0.750"/></Component>
+        <LogicalNet name="SIG"><PinRef pin="1" componentRef="R1"/><PinRef pin="1" componentRef="R3"/><PinRef pin="1" componentRef="J1"/></LogicalNet>
+        <LogicalNet name="VO"><PinRef pin="1" componentRef="R2"/><PinRef pin="2" componentRef="R3"/></LogicalNet>
+        <LogicalNet name="GND"><PinRef pin="2" componentRef="R1"/><PinRef pin="2" componentRef="R2"/><PinRef pin="2" componentRef="J1"/></LogicalNet>
+        <LayerFeature layerRef="TOP">
+          <Set net="SIG" padUsage="TERMINATION" componentRef="R1"><Pad><Location x="0.470" y="1.000"/><StandardPrimitiveRef id="RECTCENTER_R"/><PinRef pin="1" componentRef="R1"/></Pad></Set>
+          <Set net="GND" padUsage="TERMINATION" componentRef="R1"><Pad><Location x="0.530" y="1.000"/><StandardPrimitiveRef id="RECTCENTER_R"/><PinRef pin="2" componentRef="R1"/></Pad></Set>
+          <Set net="VO" padUsage="TERMINATION" componentRef="R2"><Pad><Location x="0.470" y="0.500"/><StandardPrimitiveRef id="RECTCENTER_R"/><PinRef pin="1" componentRef="R2"/></Pad></Set>
+          <Set net="GND" padUsage="TERMINATION" componentRef="R2"><Pad><Location x="0.530" y="0.500"/><StandardPrimitiveRef id="RECTCENTER_R"/><PinRef pin="2" componentRef="R2"/></Pad></Set>
+          <Set net="SIG" padUsage="TERMINATION" componentRef="J1"><Pad><Location x="1.500" y="0.750"/><StandardPrimitiveRef id="CIRCLE_J"/><PinRef pin="1" componentRef="J1"/></Pad></Set>
+          <Set net="GND" padUsage="TERMINATION" componentRef="J1"><Pad><Location x="1.600" y="0.750"/><StandardPrimitiveRef id="CIRCLE_J"/><PinRef pin="2" componentRef="J1"/></Pad></Set>
+          <Set net="SIG"><Features><Location x="0.0" y="0.0"/><Polyline><PolyBegin x="0.470" y="1.000"/><PolyStepSegment x="0.400" y="1.000"/><PolyStepSegment x="0.400" y="1.200"/><PolyStepSegment x="0.800" y="1.200"/><LineDescRef id="ROUND_8"/></Polyline></Features></Set>
+          <Set net="VO"><Features><Location x="0.0" y="0.0"/><Polyline><PolyBegin x="0.470" y="0.500"/><PolyStepSegment x="0.350" y="0.500"/><PolyStepSegment x="0.350" y="1.250"/><PolyStepCurve x="0.450" y="1.350" centerX="0.450000" centerY="1.250000" clockwise="true"/><PolyStepSegment x="1.000" y="1.350"/><LineDescRef id="ROUND_8"/></Polyline></Features></Set>
+          <Set net="GND"><Features><Location x="0.0" y="0.0"/><Polyline><PolyBegin x="0.530" y="1.000"/><PolyStepSegment x="0.600" y="1.000"/><PolyStepSegment x="0.600" y="0.500"/><PolyStepSegment x="0.530" y="0.500"/><LineDescRef id="ROUND_8"/></Polyline></Features></Set>
+          <Set net="SIG" geometryUsage="TEARDROP"><Features><Location x="0.0" y="0.0"/><Contour><Polygon><PolyBegin x="0.790" y="1.196"/><PolyStepSegment x="0.800" y="1.188"/><PolyStepSegment x="0.800" y="1.212"/><PolyStepSegment x="0.790" y="1.204"/><PolyStepSegment x="0.790" y="1.196"/><FillDescRef id="SOLID_FILL"/></Polygon></Contour></Features></Set>
+          <Set net="SIG" testPoint="false" plate="true" padUsage="VIA" geometry="VIA"><Pad padstackDefRef="VIA"><Location x="0.800" y="1.200"/><StandardPrimitiveRef id="CIRCLE_V"/></Pad></Set>
+          <Set net="VO" testPoint="false" plate="true" padUsage="VIA" geometry="VIA"><Pad padstackDefRef="VIA"><Location x="1.000" y="1.350"/><StandardPrimitiveRef id="CIRCLE_V"/></Pad></Set>
+          <Set net="GND" testPoint="false" plate="true" padUsage="VIA" geometry="VIA"><Pad padstackDefRef="VIA"><Location x="0.600" y="0.750"/><StandardPrimitiveRef id="CIRCLE_V"/></Pad></Set>
+        </LayerFeature>
+        <LayerFeature layerRef="BOTTOM">
+          <Set net="SIG" padUsage="TERMINATION" componentRef="R3"><Pad><Xform rotation="90.000" mirror="true"/><Location x="1.000" y="0.970"/><StandardPrimitiveRef id="RECTCENTER_R"/><PinRef pin="1" componentRef="R3"/></Pad></Set>
+          <Set net="VO" padUsage="TERMINATION" componentRef="R3"><Pad><Xform rotation="90.000" mirror="true"/><Location x="1.000" y="1.030"/><StandardPrimitiveRef id="RECTCENTER_R"/><PinRef pin="2" componentRef="R3"/></Pad></Set>
+          <Set net="SIG" padUsage="TERMINATION" componentRef="J1"><Pad><Location x="1.500" y="0.750"/><StandardPrimitiveRef id="CIRCLE_J"/><PinRef pin="1" componentRef="J1"/></Pad></Set>
+          <Set net="GND" padUsage="TERMINATION" componentRef="J1"><Pad><Location x="1.600" y="0.750"/><StandardPrimitiveRef id="CIRCLE_J"/><PinRef pin="2" componentRef="J1"/></Pad></Set>
+          <Set net="SIG"><Features><Location x="0.0" y="0.0"/><Polyline><PolyBegin x="0.800" y="1.200"/><PolyStepSegment x="0.800" y="0.970"/><PolyStepSegment x="1.000" y="0.970"/><PolyStepSegment x="1.300" y="0.970"/><PolyStepSegment x="1.300" y="0.750"/><PolyStepSegment x="1.500" y="0.750"/><LineDescRef id="ROUND_8"/></Polyline></Features></Set>
+          <Set net="VO"><Features><Location x="0.0" y="0.0"/><Polyline><PolyBegin x="1.000" y="1.350"/><PolyStepSegment x="1.000" y="1.030"/><LineDescRef id="ROUND_8"/></Polyline></Features></Set>
+          <Set net="GND"><Features><Location x="0.0" y="0.0"/><Contour><Polygon><PolyBegin x="0.100" y="0.100"/><PolyStepSegment x="1.900" y="0.100"/><PolyStepSegment x="1.900" y="0.850"/><PolyStepSegment x="0.100" y="0.850"/><PolyStepSegment x="0.100" y="0.100"/><FillDescRef id="SOLID_FILL"/></Polygon></Contour></Features></Set>
+          <Set net="SIG" testPoint="false" plate="true" padUsage="VIA" geometry="VIA"><Pad padstackDefRef="VIA"><Location x="0.800" y="1.200"/><StandardPrimitiveRef id="CIRCLE_V"/></Pad></Set>
+          <Set net="VO" testPoint="false" plate="true" padUsage="VIA" geometry="VIA"><Pad padstackDefRef="VIA"><Location x="1.000" y="1.350"/><StandardPrimitiveRef id="CIRCLE_V"/></Pad></Set>
+          <Set net="GND" testPoint="false" plate="true" padUsage="VIA" geometry="VIA"><Pad padstackDefRef="VIA"><Location x="0.600" y="0.750"/><StandardPrimitiveRef id="CIRCLE_V"/></Pad></Set>
+        </LayerFeature>
+        <LayerFeature layerRef="DRILL_1-2">
+          <Set net="SIG" geometry="VIA"><Hole name="H1" diameter="0.012" platingStatus="VIA" plusTol="0.0" minusTol="0.0" x="0.800" y="1.200"/></Set>
+          <Set net="VO" geometry="VIA"><Hole name="H2" diameter="0.012" platingStatus="VIA" plusTol="0.0" minusTol="0.0" x="1.000" y="1.350"/></Set>
+          <Set net="GND" geometry="VIA"><Hole name="H3" diameter="0.012" platingStatus="VIA" plusTol="0.0" minusTol="0.0" x="0.600" y="0.750"/></Set>
+          <Set net="SIG" geometry="CIR60D35P" componentRef="J1"><Hole name="H4" diameter="0.035" platingStatus="PLATED" plusTol="0.0" minusTol="0.0" x="1.500" y="0.750"/></Set>
+          <Set net="GND" geometry="CIR60D35P" componentRef="J1"><Hole name="H5" diameter="0.035" platingStatus="PLATED" plusTol="0.0" minusTol="0.0" x="1.600" y="0.750"/></Set>
+          <Set><Hole name="H6" diameter="0.125" platingStatus="NONPLATED" plusTol="0.0" minusTol="0.0" x="1.850" y="1.300"/></Set>
+        </LayerFeature>
+        <LayerFeature layerRef="SS_TOP">
+          <Set><Features><Location x="0.0" y="0.0"/><Polyline><PolyBegin x="0.100" y="1.400"/><PolyStepSegment x="0.300" y="1.400"/><LineDescRef id="ROUND_5"/></Polyline></Features></Set>
+        </LayerFeature>
+      </Step>
+    </CadData>
+  </Ecad>
+</IPC-2581>

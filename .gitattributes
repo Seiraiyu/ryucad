@@ -26,3 +26,5 @@ crates/ryueda/fonts/*.ttf binary
 crates/ryueda/tests/schematic_corpus/references/** binary
 design/app/png/** binary
 design/app/model/*.png binary
+crates/ryueda/tests/data/ipc2581/* -text
+crates/ryueda/tests/data/edif/* -text

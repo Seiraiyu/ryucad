@@ -1132,7 +1132,7 @@ details! {
         key("extension", Str, "The file's extension."),
         key("item", Str, "The source item at fault, when one is."),
         key("files", Arr, "The source files concerned."),
-        key("reason", Str, "What ryueda can't hold yet, when the item says it: `square_hole`, `slot_rotation`, `pad_shape`, `pad_layer`, `pad_hole` (an Altium footprint)."),
+        key("reason", Str, "What ryueda can't hold yet, when the item says it: `square_hole`, `slot_rotation`, `pad_shape`, `pad_layer`, `pad_hole` (an Altium footprint); `not_ipc2581` (an `.xml` file whose root isn't IPC-2581), `copper_count` (an IPC-2581 board of more than 32 copper layers)."),
     ],
     ImportDropped => [
         key("source", Str, "The source file, as the import names it."),
@@ -1184,7 +1184,7 @@ details! {
     ImportUnreadable => [
         key("stream", Str, "The stream inside a compound file (`Comp/Data`); empty for the file itself."),
         key("offset", Num, "Where in the stream, or the file, the fault is, in bytes."),
-        key("reason", Str, "What is wrong: `not_compound`, `corrupt`, `record`, `text`, `inflate`."),
+        key("reason", Str, "What is wrong: `not_compound`, `corrupt`, `record`, `text`, `inflate`; an IPC-2581 file's `not_xml`, `not_ipc2581`, `too_large`, `missing`, `number`, `reference`."),
     ],
     ImportCodepageAssumed => [
         key("count", Num, "How many values held bytes outside ASCII."),
@@ -1197,8 +1197,21 @@ details! {
     ImportShapeAsPour => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The shape (`Fills6 3`, `Regions6 12`)."),
-        key("net", Str, "The net the pour takes."),
+        key("net", Str, "The net the pour takes (an IPC-2581 layer's note: its first)."),
         key("layer", Str, "Its copper layer (`top`, `in2`)."),
+        key("count", Num, "An IPC-2581 layer's note: how many nets' shapes on it became pours."),
+    ],
+    ImportFeatureDropped => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The feature (`set 12`), or the kind when counted (`teardrops`)."),
+        key("layer", Str, "Its layer, as the source names it."),
+        key("reason", Str, "Why, as a word agents branch on (`teardrop`, `text`, `thieving`, `primitive`, `slot`)."),
+        key("count", Num, "How many of the kind were left out."),
+    ],
+    ImportJoinMissing => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The designator."),
+        key("side", Str, "Where it is missing from: `design` or `board`."),
     ],
     ImportSimModelDropped => [
         key("source", Str, "The source file, as the import names it."),
