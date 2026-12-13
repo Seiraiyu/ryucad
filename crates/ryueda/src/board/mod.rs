@@ -35,6 +35,8 @@ pub mod outline;
 pub mod pad;
 pub mod paircmd;
 pub mod pairs;
+pub mod pi;
+pub mod picmd;
 pub mod place;
 pub mod pour;
 pub mod pourcmd;

@@ -202,6 +202,13 @@ has '"reference":"main:channel/out"' "the channel is added"
 run board si run main --out si
 has '"passed":true' "the channel runs clean"
 [ -s si/out.s2p ] || { echo "FAIL board si run wrote no Touchstone file" && exit 1; }
+# Power integrity (ryueda 12.E): VIN fed at R1 and drawing 100 mA at R3,
+# its drop solved clean, its loads' CSV written.
+run board rules set main pi.sources=R1/1 "pi.loads=R3/1=100 mA"
+run board pi run main --out pi
+has '"passed":true' "the rails run clean"
+has '"rail":"VIN"' "VIN is solved"
+[ -s pi/pi-VIN.csv ] || { echo "FAIL board pi run wrote no CSV" && exit 1; }
 # R3 turned over to the bottom: its tracks end on the top, so its two nets
 # open; its pick and place row says bottom.
 run board place main R3 --at 4.5,6 --side bottom

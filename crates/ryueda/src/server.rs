@@ -1494,6 +1494,9 @@ fn dispatch(
         Request::BoardSiTouchstoneCheck { file, .. } => {
             crate::si::cmd::touchstone_check(session.project(), &file)
         }
+        Request::BoardPiRun { board, rail, files } => {
+            crate::board::picmd::run(session, &board, rail.as_deref(), files)
+        }
         Request::BoardSiRun {
             board,
             channel,
