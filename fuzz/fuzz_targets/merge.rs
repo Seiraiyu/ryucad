@@ -11,7 +11,7 @@
 //! flange or flange, `0xef` a planar face or a surface extrude, `0xee` an
 //! unfold or refold, `0xed` a face tweak, `0xec` a thicken or a fill (by the
 //! parity of the edit bytes), `0xeb` a draft, `0xea` a split by a tool, `0xe8` a delete_face or a tweak's topology and blends, each at the format a build writes, `0xe7` a blend edit, `0xe6` an insert or a delete of bodies (by
-//! the parity of the edit bytes), `0xe5` an instance pattern that follows a part's places, `0xe4` a hole's geometry (ryucad 28.B), `0xe3` a hole's places (ryucad 28.C). Merging must never panic, must give the same bytes twice,
+//! the parity of the edit bytes), `0xe5` an instance pattern that follows a part's places, `0xe4` a hole's geometry (ryucad 28.B), `0xe3` a hole's places (ryucad 28.C), `0xe2` a form (ryucad 42). Merging must never panic, must give the same bytes twice,
 //! must be canonical JSON whose record holds as many conflicts as it says
 //! unless it fell back to lines, and readable files never fall back. A
 //! side that changed nothing gives the other, an instance's pose never
@@ -1514,6 +1514,73 @@ fn edit_hole_geometry(v: &mut Value, op: u8, arg: u8) {
     v["format"] = json!(format);
 }
 
+/// One side's edit to a form (ryucad 42): a size, its direction, its
+/// rotation, its open side, its points, or its shape turned into another
+/// (a bead along a path, an offset or flanged cut-out round loops, a
+/// louvre at points).
+fn edit_form(v: &mut Value, op: u8, arg: u8) {
+    let o = v.as_object_mut().expect("an object");
+    let mm = |x: u8| json!(format!("{} mm", 1 + x % 9));
+    match op % 8 {
+        0 => {
+            let k = ["diameter", "depth", "width", "height", "length"][usize::from(arg % 5)];
+            o.insert(k.into(), mm(arg));
+        }
+        1 => {
+            if o.remove("direction").is_none() {
+                o.insert("direction".into(), json!("down"));
+            }
+        }
+        2 => {
+            o.insert("rotation".into(), json!(format!("{} deg", arg)));
+        }
+        3 => {
+            o.insert(
+                "open_side".into(),
+                json!(["left", "right"][usize::from(arg % 2)]),
+            );
+        }
+        4 => {
+            for k in ["points", "loops", "rotation", "diameter", "depth"] {
+                o.remove(k);
+            }
+            o.insert("shape".into(), json!("bead"));
+            o.insert("path".into(), json!(["l1", "a1", "l2"][..usize::from(1 + arg % 3)]));
+            o.insert("width".into(), mm(arg));
+            o.insert("depth".into(), mm(arg / 2));
+        }
+        5 => {
+            for k in ["points", "path", "rotation", "diameter", "depth", "width"] {
+                o.remove(k);
+            }
+            let shape = ["offset", "flanged_cutout"][usize::from(arg % 2)];
+            o.insert("shape".into(), json!(shape));
+            o.insert("loops".into(), json!([format!("r{}", 1 + arg % 4)]));
+            o.insert("height".into(), mm(arg));
+            if shape == "offset" {
+                o.insert("ramp".into(), json!({"angle": "45 deg"}));
+            }
+        }
+        6 => {
+            if let Some(p) = o.get_mut("points").and_then(Value::as_array_mut) {
+                p.push(json!(format!("p{}", 2 + arg % 5)));
+            }
+        }
+        _ => {
+            for k in ["path", "loops", "width", "depth", "ramp", "height", "profile"] {
+                o.remove(k);
+            }
+            o.insert("shape".into(), json!("louvre"));
+            o.insert("points".into(), json!(["p1"]));
+            o.insert("length".into(), json!("20 mm"));
+            o.insert("width".into(), json!("6 mm"));
+            o.insert("height".into(), json!("3 mm"));
+            o.insert("open_side".into(), json!("left"));
+        }
+    }
+    v["format"] = json!(ryucad::doc::files::feature_format(v));
+}
+
 /// A hole's places (ryucad 28.C): a place set to a point, one taken out
 /// (never `a`, so every merge keeps one), a direction given to one that
 /// isn't coaxial, or one reversed. Restamped as the driver writes it.
@@ -1691,9 +1758,10 @@ fuzz_target!(|data: &[u8]| {
     // delete_face or a tweak's topology and blends (32), `0xe7` a blend
     // edit (33), `0xe6` an insert or a delete of bodies (34), `0xe5` a
     // following instance pattern (35), `0xe4` a hole's geometry (36,
-    // ryucad 28.B), `0xe3` a hole's places (37, ryucad 28.C); every other
-    // byte picks as it did before them.
+    // ryucad 28.B), `0xe3` a hole's places (37, ryucad 28.C), `0xe2` a
+    // form (38, ryucad 42); every other byte picks as it did before them.
     let kind = match mode {
+        0xe2 => 38,
         0xe3 => 37,
         0xe4 => 36,
         0xe5 => 35,
@@ -1801,6 +1869,9 @@ fuzz_target!(|data: &[u8]| {
                          "target": "h", "tool": {"body": "t"}}),
             32 => json!({"format": 20, "kind": "ryucad.feature", "type": "delete_face",
                          "target": "b", "faces": [{"feature": "b", "name": format!("{:032x}", 1)}]}),
+            38 => json!({"format": 29, "kind": "ryucad.feature", "type": "form",
+                "target": "plate", "sketch": "t", "points": ["p1"], "shape": "dimple",
+                "diameter": "8 mm", "depth": "2 mm"}),
             37 => json!({"format": 26, "kind": "ryucad.feature", "type": "hole",
                 "form": "simple", "diameter": "5 mm", "depth": "through_all", "targets": ["b"],
                 "places": {"a": {"at": {"feature": "p1"}},
@@ -1931,6 +2002,7 @@ fuzz_target!(|data: &[u8]| {
             35 => edit_driven(v, op, arg),
             36 => edit_hole_geometry(v, op, arg),
             37 => edit_hole_places(v, op, arg),
+            38 => edit_form(v, op, arg),
             _ => edit_record(v, op, arg),
         };
         // Edits alternate between the sides: the high bit of `op` says which.
