@@ -191,7 +191,7 @@ fn plan_layouts(
                 .unwrap_or_default();
             let drawing = b.drawing.as_ref().expect("drawn");
             let (seed, left, _snapped) = super::seed::layout(&built.input, drawing, &keys);
-            for key in left {
+            for (key, rule, why) in left {
                 let refdes = built
                     .input
                     .parts
@@ -203,9 +203,12 @@ fn plan_layouts(
                         Code::ImportPartMoved,
                         &b.name,
                         &refdes,
-                        "where the source drew it breaks a hard rule here: placed by the formatter",
+                        &format!(
+                            "where the source drew it breaks the schematic's hard rule {rule} here ({why}): placed by the formatter"
+                        ),
                     )
-                    .with("block", bid.as_str()),
+                    .with("block", bid.as_str())
+                    .with("rule", rule),
                 );
             }
             out.writes
