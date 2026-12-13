@@ -312,6 +312,15 @@ pub fn read(text: &str, ports: Option<usize>) -> Result<Read, Error> {
     for rec in data.chunks(width) {
         let line = rec[0].1;
         let f = rec[0].0 * unit;
+        if !f.is_finite() {
+            return Err(Error::Parse {
+                line,
+                message: format!(
+                    "frequency {} in its unit isn't a finite frequency",
+                    rec[0].0
+                ),
+            });
+        }
         if let Some(prev) = freqs.last()
             && f <= *prev
         {
@@ -353,6 +362,14 @@ pub fn read(text: &str, ports: Option<usize>) -> Result<Read, Error> {
             line,
             message: "parameters with no S-parameters (singular)".into(),
         })?;
+        // A finite number can still give an infinite one (a magnitude of
+        // 10⁶ dB, a Z near its singular point): refused, never kept.
+        if (0..n).any(|i| (0..n).any(|j| !(s[(i, j)].re.is_finite() && s[(i, j)].im.is_finite()))) {
+            return Err(Error::Parse {
+                line,
+                message: "its values give an S-parameter that isn't finite".into(),
+            });
+        }
         freqs.push(f);
         mats.push(s);
     }
@@ -618,6 +635,13 @@ mod tests {
         assert!(read("# Hz S RI\n2 0 0\n1 0 0\n", Some(1)).is_err());
         assert!(read("[Version] 2.0\n[Number of Ports] 2\n", Some(4)).is_err());
         assert!(read("# Hz S RI\n1 0 0\n", None).is_err());
+        // Finite numbers whose values aren't (the fuzz target's first find).
+        let e = read("# Hz S DB\n1 58888888 0\n", Some(1)).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "line 2: its values give an S-parameter that isn't finite"
+        );
+        assert!(read("# GHz S RI\n1e300 0 0\n", Some(1)).is_err());
     }
 
     #[test]
