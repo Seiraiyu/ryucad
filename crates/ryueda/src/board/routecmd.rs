@@ -396,10 +396,10 @@ pub fn route(
     let file = board_of(b)?;
     let n = super::stackup::copper_count(file);
     let board_s = id.to_string();
-    let net_text = field(ask, "net")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("a route needs --net", "net"))?;
-    let net = net_of(&nets(p, &file.design)?, &file.design, net_text)?;
+    let given = match field(ask, "net").and_then(Value::as_str) {
+        Some(t) => Some(net_of(&nets(p, &file.design)?, &file.design, t)?),
+        None => None,
+    };
     let mode = mode(ask)?;
     // The ends.
     let (from, to) = match field(ask, "connection").and_then(Value::as_str) {
@@ -467,6 +467,38 @@ pub fn route(
                 anchor(need("from")?, unit, &board_s, &check, n)?,
                 anchor(need("to")?, unit, &board_s, &check, n)?,
             )
+        }
+    };
+    // Without --net, the net its ends are on (ryueda 11.F, round
+    // gate-kicad-1: a route between two pads of one net asked for it).
+    let net = match given {
+        Some(n) => n,
+        None => {
+            let on: BTreeSet<&String> = [&from, &to]
+                .into_iter()
+                .filter_map(|a| a.net.as_ref())
+                .collect();
+            match on.into_iter().collect::<Vec<_>>().as_slice() {
+                [one] => (*one).clone(),
+                [] => {
+                    return Err(invalid(
+                        "a route needs --net: neither end is on a net",
+                        "net",
+                    ));
+                }
+                [a, b, ..] => {
+                    return Err(Error::new(
+                        Code::RouteNetMismatch,
+                        format!(
+                            "{} is on {a} and {} on {b}: a route joins one net",
+                            from.text, to.text
+                        ),
+                    )
+                    .with("anchor", to.text.as_str())
+                    .with("net", a.as_str())
+                    .with("anchor_net", b.as_str()));
+                }
+            }
         }
     };
     for a in [&from, &to] {

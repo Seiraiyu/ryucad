@@ -2407,7 +2407,8 @@ enum BoardCmd {
     /// [{"through": [x, y]}, {"via": [x, y] | "near:R1/1", "to_layer": "bottom"}].
     Route {
         board: String,
-        /// The net: sda, s1/<net>, rail:gnd.
+        /// The net: sda, s1/<net>, rail:gnd (a rail by its name or ID). Left
+        /// out, the net the ends are on.
         #[arg(long)]
         net: Option<String>,
         /// A pad (R1/1), a via (via/<id>), a track's end (track/<id>:end) or point (track/<id>@X,Y), or X,Y.

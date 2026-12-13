@@ -7562,6 +7562,33 @@ fn board_route_from_the_cli() {
     );
     assert_eq!(off["details"]["param"], "layer", "{off}");
     assert!(off["message"].as_str().unwrap().contains("R1/2"), "{off}");
+    // Without --net, the net its ends are on (ryueda 11.F, gate-kicad-1):
+    // R1/2 to R2/2 is v33's and strict finds the same block; ends on two
+    // nets are a mismatch; ends on none ask for --net.
+    let e = p.fails(
+        &[
+            "board", "route", "main", "--from", "R1/2", "--to", "R2/2", "--layer", "top", "--mode",
+            "strict",
+        ],
+        "route_blocked",
+        1,
+    );
+    assert_eq!(e["details"]["by"], "main:R2/1", "{e}");
+    p.fails(
+        &[
+            "board", "route", "main", "--from", "R1/2", "--to", "R2/1", "--layer", "top",
+        ],
+        "route_net_mismatch",
+        1,
+    );
+    let none = p.fails(
+        &[
+            "board", "route", "main", "--from", "15,15", "--to", "16,16", "--layer", "top",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(none["details"]["param"], "net", "{none}");
     let open = p.ok(&["board", "ratsnest", "main", "--net", &v33]);
     assert_eq!(open["connections"].as_array().unwrap().len(), 1, "{open}");
     let conn = format!("ratsnest:{v33}:0");
