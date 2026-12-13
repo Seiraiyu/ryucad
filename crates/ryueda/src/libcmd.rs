@@ -1104,6 +1104,11 @@ fn comp_faults(p: &Project, c: &crate::libcomp::LibComp) -> Vec<Fault> {
             p.symbol(SELF, &c.symbol).ok(),
             lib,
         ));
+        out.extend(crate::si::binding::check(
+            c,
+            p.symbol(SELF, &c.symbol).ok(),
+            lib,
+        ));
     }
     out
 }
@@ -2214,6 +2219,126 @@ pub fn libcomp_sim_show(p: &Project, target: &str) -> Result<Value> {
             v[k] = x.clone();
         }
     }
+    if let Some(o) = v.as_object_mut() {
+        o.remove("libcomp");
+    }
+    Ok(v)
+}
+
+/// The binding `libcomp.si.set` asks for: a Touchstone file's name and
+/// its ports in order, each `PIN:a` or `PIN:b`.
+pub fn si_binding(file: &str, ports: &[String]) -> Result<crate::libcomp::Si> {
+    use crate::libcomp::{Si, SiPort, Side};
+    let ports = ports
+        .iter()
+        .map(|p| {
+            let (pin, side) = p
+                .rsplit_once(':')
+                .filter(|(pin, _)| !pin.is_empty())
+                .ok_or_else(|| {
+                    Error::new(Code::InvalidParam, format!("{p:?} isn't PIN:a or PIN:b"))
+                        .with("param", "port")
+                })?;
+            let side = match side {
+                "a" => Side::A,
+                "b" => Side::B,
+                _ => {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        format!("{p:?}: a port faces side a or b"),
+                    )
+                    .with("param", "port"));
+                }
+            };
+            Ok(SiPort {
+                pin: pin.to_owned(),
+                side,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Si {
+        file: file.to_owned(),
+        ports,
+    })
+}
+
+/// `libcomp.si.set` (ryueda 12.D): binds a component to a Touchstone file
+/// of its library, each port at a pin and a side; refused when the
+/// binding finds an error (`si_port_map`, a file that doesn't read).
+pub fn libcomp_si_set(
+    session: &mut Session,
+    target: &str,
+    file: &str,
+    ports: &[String],
+    expected: Option<&str>,
+) -> Result<Value> {
+    let p = session.project();
+    let (alias, id) = self::target(target, ObjKind::Libcomp)?;
+    let lib = writable(p, &alias)?;
+    check_revision("library self", &lib.revision, expected)?;
+    let at = ref_text(SELF, ObjKind::Libcomp, &id);
+    let loaded = lib.components.get(&id).ok_or_else(|| {
+        Error::new(Code::NotFound, format!("{at} isn't in the library")).with("reference", &at)
+    })?;
+    let mut c = loaded.item.clone().map_err(|e| e.with("reference", &at))?;
+    c.si = Some(si_binding(file, ports)?);
+    let errors = added_errors(&loaded.faults, &comp_faults(p, &c));
+    if !errors.is_empty() {
+        return Err(refused(&format!("libcomp {id}"), &errors));
+    }
+    let path = lib.path(ObjKind::Libcomp, &id);
+    save(
+        session,
+        &path,
+        &c,
+        crate::libcomp::KIND,
+        crate::libcomp::format_of(&c),
+    )?;
+    libcomp_si_show(session.project(), &at)
+}
+
+/// `libcomp.si.clear`: removes the binding (a no-op answer when none).
+pub fn libcomp_si_clear(
+    session: &mut Session,
+    target: &str,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let p = session.project();
+    let (alias, id) = self::target(target, ObjKind::Libcomp)?;
+    let lib = writable(p, &alias)?;
+    check_revision("library self", &lib.revision, expected)?;
+    let at = ref_text(SELF, ObjKind::Libcomp, &id);
+    let loaded = lib.components.get(&id).ok_or_else(|| {
+        Error::new(Code::NotFound, format!("{at} isn't in the library")).with("reference", &at)
+    })?;
+    let mut c = loaded.item.clone().map_err(|e| e.with("reference", &at))?;
+    if c.si.take().is_some() {
+        let path = lib.path(ObjKind::Libcomp, &id);
+        save(
+            session,
+            &path,
+            &c,
+            crate::libcomp::KIND,
+            crate::libcomp::format_of(&c),
+        )?;
+    }
+    libcomp_si_show(session.project(), &at)
+}
+
+/// A component's `si` binding (or `null`) and what it finds.
+pub fn libcomp_si_show(p: &Project, target: &str) -> Result<Value> {
+    let (alias, id) = self::target(target, ObjKind::Libcomp)?;
+    let lib = p.library(&alias)?;
+    let mut v = comp_json(lib, &id)?;
+    let c = lib.components[&id].item.as_ref().map_err(Clone::clone)?;
+    let faults = crate::si::binding::check(c, p.symbol(&alias, &c.symbol).ok(), lib);
+    v["si"] = json!(c.si);
+    v["si_faults"] = json!(
+        faults
+            .iter()
+            .map(|f| json!({"severity": f.severity, "error": f.error}))
+            .collect::<Vec<_>>()
+    );
     if let Some(o) = v.as_object_mut() {
         o.remove("libcomp");
     }

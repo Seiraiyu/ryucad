@@ -846,11 +846,19 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             board,
             codes,
             brief,
+            si,
             ..
         } => {
+            if si {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    "--si runs the working files' channels: give no --rev",
+                )
+                .with("param", "si"));
+            }
             let b = crate::board::cmd::find(p, &board)?;
             let c = crate::board::drc::check(p, b)?;
-            crate::board::cmd::drc_of(b, &c, &codes, brief).map(Answer::json)
+            crate::board::cmd::drc_of(b, &c, &codes, brief, &[]).map(Answer::json)
         }
         Request::BoardRender {
             board,
@@ -894,6 +902,15 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
         }
         Request::SimModelCheck { file, library, .. } => {
             libcmd::sim_model_check(p, file.as_deref(), library.as_deref()).map(Answer::json)
+        }
+        Request::BoardSiChannelList { board, .. } => {
+            crate::si::cmd::list(p, &board).map(Answer::json)
+        }
+        Request::BoardSiChannelShow { board, channel, .. } => {
+            crate::si::cmd::show(p, &board, &channel).map(Answer::json)
+        }
+        Request::BoardSiTouchstoneCheck { file, .. } => {
+            crate::si::cmd::touchstone_check(p, &file).map(Answer::json)
         }
         Request::SimList { .. } => Ok(Answer::json(crate::sim::benchcmd::list(p))),
         Request::SimShow { sim, .. } => crate::sim::benchcmd::show(p, &sim).map(Answer::json),
@@ -1427,6 +1444,22 @@ fn dispatch(
             fields,
             expected_revision,
         } => libcmd::libcomp_sim_set(session, &libcomp, &fields, expected_revision.as_deref()),
+        Request::LibcompSiSet {
+            libcomp,
+            file,
+            ports,
+            expected_revision,
+        } => libcmd::libcomp_si_set(
+            session,
+            &libcomp,
+            &file,
+            &ports,
+            expected_revision.as_deref(),
+        ),
+        Request::LibcompSiClear {
+            libcomp,
+            expected_revision,
+        } => libcmd::libcomp_si_clear(session, &libcomp, expected_revision.as_deref()),
         Request::LibcompSimClear {
             libcomp,
             expected_revision,
@@ -1437,6 +1470,97 @@ fn dispatch(
         Request::SimModelCheck { file, library, .. } => {
             libcmd::sim_model_check(session.project(), file.as_deref(), library.as_deref())
         }
+        Request::BoardSiChannelList { board, .. } => {
+            crate::si::cmd::list(session.project(), &board)
+        }
+        Request::BoardSiChannelShow { board, channel, .. } => {
+            crate::si::cmd::show(session.project(), &board, &channel)
+        }
+        Request::BoardSiTouchstoneCheck { file, .. } => {
+            crate::si::cmd::touchstone_check(session.project(), &file)
+        }
+        Request::BoardSiRun {
+            board,
+            channel,
+            files,
+        } => crate::si::cmd::run(session, &board, channel.as_deref(), files),
+        Request::BoardSiChannelAdd {
+            dry_run: _,
+            brief: _,
+            board,
+            net,
+            pair,
+            from,
+            to,
+            from_model,
+            to_model,
+            from_termination,
+            to_termination,
+            band,
+            limits,
+            all_controlled,
+            id,
+            expected_revision,
+        } => crate::si::cmd::add(
+            session,
+            &board,
+            id.as_deref(),
+            &crate::si::cmd::Fields {
+                net,
+                pair,
+                from: (!from.is_empty()).then_some(from),
+                to: (!to.is_empty()).then_some(to),
+                from_model: Some(from_model),
+                to_model: Some(to_model),
+                from_termination,
+                to_termination,
+                band,
+                limits,
+            },
+            all_controlled,
+            expected_revision.as_deref(),
+        ),
+        Request::BoardSiChannelEdit {
+            dry_run: _,
+            brief: _,
+            board,
+            channel,
+            net,
+            pair,
+            from,
+            to,
+            from_model,
+            to_model,
+            from_termination,
+            to_termination,
+            band,
+            limits,
+            expected_revision,
+        } => crate::si::cmd::edit(
+            session,
+            &board,
+            &channel,
+            &crate::si::cmd::Fields {
+                net,
+                pair,
+                from: (!from.is_empty()).then_some(from),
+                to: (!to.is_empty()).then_some(to),
+                from_model,
+                to_model,
+                from_termination,
+                to_termination,
+                band,
+                limits,
+            },
+            expected_revision.as_deref(),
+        ),
+        Request::BoardSiChannelDelete {
+            dry_run: _,
+            brief: _,
+            board,
+            channels,
+            expected_revision,
+        } => crate::si::cmd::delete(session, &board, &channels, expected_revision.as_deref()),
         Request::SimList { .. } => Ok(crate::sim::benchcmd::list(session.project())),
         Request::SimShow { sim, .. } => crate::sim::benchcmd::show(session.project(), &sim),
         Request::SimRun { sim, brief, files } => {
@@ -2051,7 +2175,9 @@ fn dispatch(
         } => {
             crate::board::route::hole_delete(session, &board, &holes, expected_revision.as_deref())
         }
-        Request::BoardDrc { board, codes, .. } => crate::board::cmd::drc(session, &board, &codes),
+        Request::BoardDrc {
+            board, codes, si, ..
+        } => crate::board::cmd::drc(session, &board, &codes, si),
         Request::BoardStatus { board } => crate::board::cmd::status(session, &board),
         Request::BoardRulesShow { board } => crate::board::rulecmd::show(session.project(), &board),
         Request::BoardRulesSet {
