@@ -197,18 +197,24 @@ pub fn read_with_board(path: &Path, pcb: &Path, job: &Job) -> Result<(Import, Ve
         by_refdes.entry(r).or_default().push((p, b, c));
     }
     let mut taken: BTreeMap<String, usize> = BTreeMap::new();
-    let mut occ: BTreeMap<String, Vec<Key>> = BTreeMap::new();
-    let mut joined: BTreeSet<Key> = BTreeSet::new();
+    // Each placed component's occurrence, in `placed`'s order: a block
+    // placed twice gives its components two occurrences of one key, so
+    // what joined is said by occurrence, what has a footprint by component.
+    let mut occ: Vec<Option<Vec<Key>>> = vec![None; placed.len()];
+    let mut joined: BTreeSet<Vec<Key>> = BTreeSet::new();
+    let mut with_footprint: BTreeSet<Key> = BTreeSet::new();
     let mut board_only = Vec::new();
+    let mut board_only_at = Vec::new();
     let pin_nets = copper::pin_nets(&doc);
-    for (c, _) in &placed {
+    for (i, (c, _)) in placed.iter().enumerate() {
         let next = taken.entry(c.refdes.clone()).or_default();
         let found = by_refdes.get(&c.refdes).and_then(|v| v.get(*next));
         *next += 1;
         match found {
             Some((path, bk, ck)) => {
-                occ.insert(c.refdes.clone(), path.clone());
-                joined.insert(ck.clone());
+                occ[i] = Some(path.clone());
+                joined.insert(path.clone());
+                with_footprint.insert(ck.clone());
                 let key = fkey(&c.package);
                 if let Some(comp) = design
                     .blocks
@@ -234,6 +240,7 @@ pub fn read_with_board(path: &Path, pcb: &Path, job: &Job) -> Result<(Import, Ve
                     .with("side", "design"),
                 );
                 let fp = &fps[&c.package].footprint;
+                board_only_at.push(i);
                 board_only.push(crate::import::board_only::Part {
                     uid: c.refdes.clone(),
                     refdes: c.refdes.clone(),
@@ -261,8 +268,8 @@ pub fn read_with_board(path: &Path, pcb: &Path, job: &Job) -> Result<(Import, Ve
         }
     }
     for (r, all) in &by_refdes {
-        for (_, _, ck) in all {
-            if !joined.contains(ck) {
+        for (path, _, _) in all {
+            if !joined.contains(path) {
                 let what = if all.len() > 1 {
                     format!(
                         "a part of the design the board doesn't place ({} parts share this designator)",
@@ -279,12 +286,18 @@ pub fn read_with_board(path: &Path, pcb: &Path, job: &Job) -> Result<(Import, Ve
     }
     // The board's nets against the design's: a board net whose pins are on
     // two of the design's nets is said (Task 28), and import check says it
-    // again.
+    // again. The board names a pin's component by designator only, so a
+    // designator the board places twice isn't compared: which of its
+    // occurrences a pin is can't be told.
     let design_nets = pin_design_nets(&design);
+    let once = crate::ipc2581::by_refdes(&placed, &occ);
     for (net, pins) in &pin_nets {
         let mut on: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for (r, pin) in pins {
-            let Some(path) = occ.get(r) else { continue };
+            if taken.get(r).is_some_and(|n| *n > 1) {
+                continue;
+            }
+            let Some(path) = once.get(r) else { continue };
             if let Some(n) = design_nets.get(path).and_then(|m| m.get(pin)) {
                 on.entry(n.clone())
                     .or_default()
@@ -321,8 +334,8 @@ pub fn read_with_board(path: &Path, pcb: &Path, job: &Job) -> Result<(Import, Ve
         &bsource,
         &mut notes,
     );
-    for (p, o) in board_only.iter().zip(extra) {
-        occ.insert(p.uid.clone(), o);
+    for (i, o) in board_only_at.into_iter().zip(extra) {
+        occ[i] = Some(o);
     }
     let b = build_board(
         &doc,
@@ -341,7 +354,7 @@ pub fn read_with_board(path: &Path, pcb: &Path, job: &Job) -> Result<(Import, Ve
     }
     m.design = Some(design);
     m.boards.insert(Key::new("board", &bsource), b);
-    missing_footprints(&mut m, &names, &source, &joined);
+    missing_footprints(&mut m, &names, &source, &with_footprint);
     m.notes.extend(notes);
     Ok((m, vec![path.to_path_buf(), pcb.to_path_buf()]))
 }

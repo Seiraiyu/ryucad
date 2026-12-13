@@ -113,9 +113,11 @@ pub fn load(path: &Path, job: &Job) -> Result<(ryu_ipc2581::parse::Doc, String, 
 }
 
 /// The board of a parsed file whose placed components (`placed`) have
-/// taken the occurrences `occ` (by designator, as the file writes it):
-/// placements, copper on the nets those occurrences' pads give, holes,
-/// pours, drawings, the preset's rules said.
+/// taken the occurrences `occ` (one each, in `placed`'s order; `None` for
+/// one that took none): placements, copper on the nets those
+/// occurrences' pads give, holes, pours, drawings, the preset's rules
+/// said. The file names a pad's component by designator only, so where
+/// two placed components share one its pads are the first's (`by_refdes`).
 #[allow(clippy::too_many_arguments)]
 pub fn build_board(
     doc: &ryu_ipc2581::parse::Doc,
@@ -131,11 +133,11 @@ pub fn build_board(
         &ryu_ipc2581::parse::step::Component,
         crate::board::file::Placement,
     )],
-    occ: &BTreeMap<String, Vec<Key>>,
+    occ: &[Option<Vec<Key>>],
     rails: &BTreeSet<String>,
     notes: &mut Vec<Note>,
 ) -> Board {
-    let refs = copper::net_refs(doc, occ, rails);
+    let refs = copper::net_refs(doc, &by_refdes(placed, occ), rails);
     let copper_count = layers
         .stackup
         .as_ref()
@@ -158,8 +160,8 @@ pub fn build_board(
     };
     // The holes placed pins took.
     let mut pin_places = Vec::new();
-    for (c, pl) in placed {
-        let Some(o) = occ.get(&c.refdes) else {
+    for ((c, pl), o) in placed.iter().zip(occ) {
+        let Some(o) = o else {
             continue;
         };
         let fp = &footprints[&c.package].footprint;
@@ -200,6 +202,24 @@ pub fn build_board(
         );
     }
     b
+}
+
+/// Each designator's occurrence: that of the first placed component of
+/// it that took one (the file's pads name their component by designator).
+pub fn by_refdes(
+    placed: &[(
+        &ryu_ipc2581::parse::step::Component,
+        crate::board::file::Placement,
+    )],
+    occ: &[Option<Vec<Key>>],
+) -> BTreeMap<String, Vec<Key>> {
+    let mut out = BTreeMap::new();
+    for ((c, _), o) in placed.iter().zip(occ) {
+        if let Some(o) = o {
+            out.entry(c.refdes.clone()).or_insert_with(|| o.clone());
+        }
+    }
+    out
 }
 
 /// An IPC-2581 file into the import model, and the files read (the one).
@@ -250,11 +270,7 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
         })
         .collect();
     let occ_list = add(&parts, &mut design, &mut library, &source, &mut notes);
-    let occ: BTreeMap<String, Vec<Key>> = placed
-        .iter()
-        .zip(&occ_list)
-        .map(|((c, _), o)| (c.refdes.clone(), o.clone()))
-        .collect();
+    let occ: Vec<Option<Vec<Key>>> = occ_list.into_iter().map(Some).collect();
     let b = build_board(
         &doc,
         &source,

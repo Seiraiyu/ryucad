@@ -523,9 +523,21 @@ impl Cx<'_, '_> {
             let mut members: Vec<&Sexpr> = Vec::new();
             for nb in children(page, "netBundle") {
                 let bname = own_name(nb).map(|n| n.text).unwrap_or_default();
-                let inner: Vec<&Sexpr> = first(nb, "listOfNets")
+                let list = first(nb, "listOfNets");
+                let inner: Vec<&Sexpr> = list
                     .map(|l| children(l, "net").collect())
                     .unwrap_or_default();
+                for nested in list.into_iter().flat_map(|l| children(l, "netBundle")) {
+                    let nname = own_name(nested).map(|n| n.text).unwrap_or_default();
+                    self.note(
+                        Code::ImportDropped,
+                        &nname,
+                        &format!(
+                            "a bus (netBundle) inside bus {bname}'s list of nets: left out, its nets with it"
+                        ),
+                        Some("bus"),
+                    );
+                }
                 if inner.is_empty() {
                     self.note(
                         Code::ImportDropped,
@@ -713,13 +725,20 @@ impl Cx<'_, '_> {
                 );
                 continue;
             }
-            b.buses.insert(
-                Key::new("bus", format!("{}:{bname}", key.key)),
-                Bus {
+            // A bundle of one name on two pages is one bus over both
+            // pages' members, as nets of one name are one net.
+            let bus = b
+                .buses
+                .entry(Key::new("bus", format!("{}:{bname}", key.key)))
+                .or_insert_with(|| Bus {
                     name: crate::kicad::names::sanitize(&bname),
-                    nets: keys,
-                },
-            );
+                    nets: Vec::new(),
+                });
+            for k in keys {
+                if !bus.nets.contains(&k) {
+                    bus.nets.push(k);
+                }
+            }
         }
         // Components, their hidden power pins on their rails.
         for (ck, p) in parts {
@@ -1102,6 +1121,98 @@ mod tests {
             !notes.iter().any(|n| n.0.error.details["reason"] == "bus"),
             "{notes:?}"
         );
+    }
+
+    /// capture-small with the net `net` (its first of the name from
+    /// `from`) drawn inside `(netBundle {bundle} (listOfNets …))`, `extra`
+    /// after the net in the list.
+    fn bundled(text: &str, from: usize, net: &str, bundle: &str, extra: &str) -> String {
+        let at = from + text[from..].find(&format!("(net {net}")).unwrap();
+        let mut depth = 0;
+        let mut end = at;
+        for (i, ch) in text[at..].char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = at + i + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        format!(
+            "{}(netBundle {bundle} (listOfNets {}{extra})){}",
+            &text[..at],
+            &text[at..end],
+            &text[end..]
+        )
+    }
+
+    #[test]
+    fn a_net_bundle_on_two_pages_is_one_bus_over_both() {
+        // DATA over N25749 on page 1 and over VOUT on page 2: one bus over
+        // both, not page 2's alone.
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/edif/capture-small.edf"),
+        )
+        .unwrap();
+        let text = bundled(&text, 0, "N25749", "DATA", "");
+        let page2 = text.find("(page PAGE2").unwrap();
+        let text = bundled(&text, page2, "VOUT", "DATA", "");
+        let e = parse_with(&text, Dialect::Edif).unwrap();
+        let cells = super::super::symbol::cells(&e).unwrap();
+        let mut notes = Vec::new();
+        let d = build(&e, &cells, "x.edf", &mut notes)
+            .unwrap()
+            .design
+            .unwrap();
+        let root = &d.blocks[&d.root];
+        let c = by_refdes(&d);
+        let To::Net(a) = &c["R1"].pins["2"] else {
+            panic!("{:?}", c["R1"].pins)
+        };
+        let To::Net(v) = &c["R2"].pins["2"] else {
+            panic!("{:?}", c["R2"].pins)
+        };
+        let buses: Vec<_> = root.buses.values().filter(|b| b.name == "DATA").collect();
+        assert_eq!(buses.len(), 1, "{:?}", root.buses);
+        assert_eq!(buses[0].nets, vec![a.clone(), v.clone()], "{notes:?}");
+    }
+
+    #[test]
+    fn a_net_bundle_inside_a_list_of_nets_is_said() {
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/edif/capture-small.edf"),
+        )
+        .unwrap();
+        let text = bundled(
+            &text,
+            0,
+            "N25749",
+            "DATA",
+            " (netBundle INNER (listOfNets (net LOST (joined))))",
+        );
+        let e = parse_with(&text, Dialect::Edif).unwrap();
+        let cells = super::super::symbol::cells(&e).unwrap();
+        let mut notes = Vec::new();
+        let d = build(&e, &cells, "x.edf", &mut notes)
+            .unwrap()
+            .design
+            .unwrap();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.0.error.details["reason"] == "bus"
+                    && n.0.error.details["item"] == "INNER"),
+            "{notes:?}"
+        );
+        // The outer bundle is still a bus.
+        assert!(d.blocks[&d.root].buses.values().any(|b| b.name == "DATA"));
     }
 
     #[test]

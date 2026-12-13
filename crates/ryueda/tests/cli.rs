@@ -12273,6 +12273,98 @@ fn a_designator_two_parts_share_joins_one_and_says_the_other() {
 }
 
 #[test]
+fn a_block_placed_twice_joins_each_occurrence() {
+    // capture-hier's PWR block placed twice: two occurrences of its U1.
+    // A board placing U1 once joins the first and says the second; a
+    // board placing it twice places both.
+    let p = with_edif_fixture("capture-hier.edf");
+    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/capture-small.xml");
+    let text = fs::read_to_string(&board).unwrap();
+    let keep = |l: &&str| {
+        !["R1", "R2", "C1", "U1"]
+            .iter()
+            .any(|r| l.contains(&format!("<Component refDes=\"{r}\"")))
+            && !l.contains("<LogicalNet")
+    };
+    let base: String = text
+        .lines()
+        .filter(keep)
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let u1 = |x: u32| {
+        format!(
+            "<Component refDes=\"U1\" packageRef=\"SOIC8\" layerRef=\"TOP\" part=\"LM1117\" mountType=\"SMT\"><Location x=\"{x}\" y=\"30\"/></Component>"
+        )
+    };
+    let drill = "<LayerFeature layerRef=\"DRILL\">";
+    let once = base.replacen(drill, &format!("{}{drill}", u1(30)), 1);
+    let twice = base.replacen(drill, &format!("{}{}{drill}", u1(20), u1(30)), 1);
+    for top in [&p.direct, &p.daemon] {
+        fs::write(top.join("src/once.xml"), &once).unwrap();
+        fs::write(top.join("src/twice.xml"), &twice).unwrap();
+        let e = fs::read_to_string(top.join("src/capture-hier.edf")).unwrap();
+        let at = e.find("            (instance LOST1").unwrap();
+        let second = "            (instance PWR2\n              (viewRef PWR_SCH\n                (cellRef PWR))\n              (designator\n                (stringDisplay \"PWR2\"))\n              (property HIERARCHICALBLOCK\n                (string \"YES\")))\n";
+        fs::write(
+            top.join("src/capture-hier.edf"),
+            format!("{}{second}{}", &e[..at], &e[at..]),
+        )
+        .unwrap();
+    }
+    let joins = |a: &serde_json::Value| -> Vec<(String, String)> {
+        a["notes"]["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["code"] == "import_join_missing")
+            .map(|n| {
+                (
+                    n["details"]["side"].as_str().unwrap().to_owned(),
+                    n["details"]["item"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-hier.edf",
+        "--pcb",
+        "../src/once.xml",
+        "--name",
+        "once",
+    ]);
+    assert_eq!(
+        joins(&a),
+        vec![("board".to_owned(), "U1".to_owned())],
+        "{a}"
+    );
+    let b = p.ok(&["board", "show", a["boards"][0].as_str().unwrap()]);
+    assert_eq!(b["occurrences"].as_array().map_or(0, Vec::len), 3, "{b}");
+    assert_eq!(b["unplaced"], 1, "{b}");
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-hier.edf",
+        "--pcb",
+        "../src/twice.xml",
+        "--name",
+        "twice",
+    ]);
+    assert!(joins(&a).is_empty(), "{a}");
+    let b = p.ok(&["board", "show", a["boards"][0].as_str().unwrap()]);
+    assert_eq!(b["unplaced"], 0, "{b}");
+    let at: std::collections::BTreeSet<String> = b["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["refdes"] == "U1")
+        .map(|o| o["placement"]["at"].to_string())
+        .collect();
+    assert_eq!(at.len(), 2, "{b}");
+}
+
+#[test]
 fn an_edif_design_with_its_board() {
     let p = with_edif_fixture("capture-small.edf");
     let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/capture-small.xml");
