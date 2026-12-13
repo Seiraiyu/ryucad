@@ -28,6 +28,8 @@ mod draw;
 mod enclosure_board;
 #[path = "support/notch_board.rs"]
 mod notch_board;
+#[path = "support/review_round.rs"]
+mod review_round;
 #[path = "support/rp2040.rs"]
 mod rp2040;
 #[path = "support/rp2040_board.rs"]
@@ -14089,5 +14091,210 @@ fn the_bucks_rails_are_solved_and_their_faults_found() {
     assert_eq!(
         csv,
         fs::read_to_string(p.daemon.join("board/pi/pi-3V3.csv")).unwrap()
+    );
+}
+
+/// Design review on the buck (ryueda 12.F): the built-in checks judge
+/// what the parts' data lets them (nothing before the regulator is one),
+/// a checklist file's checks hold or don't, a recorded review's open
+/// error fails `check` until it is waived, a finding naming what was
+/// deleted is `review_stale`, and the brief holds it all, alike in
+/// process and through the daemon.
+#[test]
+fn the_bucks_review_checks_records_and_brief() {
+    let p = Pair::buck();
+    let r = p.ok(&["review", "checklist", "run"]);
+    assert_eq!(r["findings"], json!([]));
+    let judged = |r: &Value, code: &str| -> u64 {
+        r["coverage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["code"] == code)
+            .and_then(|c| c["judged"].as_u64())
+            .unwrap_or(0)
+    };
+    assert_eq!(judged(&r, "review_divider_ratio"), 0);
+    for args in review_round::buck() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let r = p.ok(&["review", "checklist", "run"]);
+    assert_eq!(r["findings"], json!([]), "R8 and R7 over R9 set 3.3 V");
+    assert_eq!(judged(&r, "review_divider_ratio"), 1);
+    assert_eq!(judged(&r, "review_regulator_caps"), 1);
+    // R9 10 kΩ: the divider sets 1.63 V.
+    p.ok(&["component", "edit", "buck/r9", "--value", "10 kOhm"]);
+    let r = p.ok(&["review", "checklist", "run"]);
+    let f = &r["findings"][0];
+    assert_eq!(
+        (&f["code"], &f["details"]["top"], &f["details"]["bottom"]),
+        (
+            &json!("review_divider_ratio"),
+            &json!("R8+R7"),
+            &json!("R9")
+        )
+    );
+    assert_eq!(f["details"]["set_volts"], 1.626);
+    assert_eq!(f["severity"], "warning");
+    p.ok(&["component", "edit", "buck/r9", "--value", "3.3 kOhm"]);
+    // A checklist file: VIN's capacitor holds, a 10 µF bulk doesn't, nor
+    // EN's pull-up to +5V (R22 pulls it down).
+    p.write(
+        "board/review/checklists/power.json",
+        r#"{"kind": "ryueda.checklist", "format": 1, "name": "Power", "checks": [
+            {"id": "vin-cap", "message": "VIN wants a capacitor to ground",
+             "select": {"category": "regulator", "pin_name": "VIN"},
+             "require": {"part_on_net": {"category": "capacitor", "to": "ground", "min": "4.7 uF"}}},
+            {"id": "vin-bulk", "message": "VIN wants 10 uF of bulk",
+             "select": {"category": "regulator", "pin_name": "VIN"},
+             "require": {"part_on_net": {"category": "capacitor", "to": "ground", "min": "10 uF"}}},
+            {"id": "en-pulled", "message": "EN wants a pull-up to +5V",
+             "select": {"category": "regulator", "pin_name": "EN"},
+             "require": {"pulled_to": {"rail": "+5V"}}}]}"#,
+    );
+    let l = p.ok(&["review", "checklist", "list"]);
+    assert_eq!(l["builtin"].as_array().unwrap().len(), 9);
+    assert_eq!(
+        l["checklists"][0]["checks"],
+        json!(["vin-cap", "vin-bulk", "en-pulled"])
+    );
+    let r = p.ok(&["review", "checklist", "run"]);
+    let checks: Vec<&Value> = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["details"]["check"])
+        .collect();
+    // By code, then references: U1/2 before U1/3.
+    assert_eq!(checks, [&json!("vin-bulk"), &json!("en-pulled")], "{r}");
+    // A checklist that doesn't read is a fault `check` reports.
+    p.write(
+        "board/review/checklists/bad.json",
+        r#"{"kind": "ryueda.checklist", "format": 1, "name": "Bad", "checks": [
+            {"id": "x", "message": "m", "select": {"category": "resistor"},
+             "require": {"pulled_to": {"rail": "+5V"}}}]}"#,
+    );
+    let e = p.fails(&["check"], "check_failed", 1);
+    assert!(
+        e.to_string().contains("pulled_to needs pins or nets"),
+        "{e}"
+    );
+    for top in [&p.direct, &p.daemon] {
+        fs::remove_file(top.join("board/review/checklists/bad.json")).unwrap();
+    }
+    // A review: a finding recorded, refused twice, with a code no review
+    // takes or a reference that doesn't resolve.
+    let a = p.ok(&["review", "record", "add", "--id", "r1"]);
+    assert_eq!(a["record"]["author"], "agent");
+    assert!(a["record"]["revisions"]["project"].is_string());
+    let finding = [
+        "review",
+        "record",
+        "finding",
+        "r1",
+        "--code",
+        "review_divider_ratio",
+        "--severity",
+        "error",
+        "--ref",
+        "buck/u1/5",
+        "--ref",
+        "buck/r9",
+        "--message",
+        "the divider needs a second look",
+    ];
+    let f = p.ok(&finding);
+    let fid = f["finding"].as_str().unwrap().to_owned();
+    p.fails(&finding, "duplicate_id", 1);
+    let mut bad = finding;
+    bad[5] = "drc_clearance";
+    p.fails(&bad, "invalid_param", 1);
+    let mut bad = finding;
+    bad[11] = "buck/r99";
+    p.fails(&bad, "ref_unresolved", 1);
+    // `check` lists the open error until it is waived.
+    let e = p.fails(&["check"], "check_failed", 1);
+    let review = &e["details"]["report"]["review"];
+    assert_eq!(review[0]["code"], "review_divider_ratio", "{e}");
+    assert_eq!(review[0]["details"]["finding"], json!(fid));
+    p.fails(
+        &["review", "record", "waive", "r1", &fid, "--reason", " "],
+        "invalid_param",
+        1,
+    );
+    p.ok(&[
+        "review",
+        "record",
+        "waive",
+        "r1",
+        &fid,
+        "--reason",
+        "the ratio is the datasheet's",
+    ]);
+    let c = p.ok(&["check"]);
+    assert!(c.get("review").is_none(), "{c}");
+    // A finding naming R22, which is then deleted: review_stale.
+    let f = p.ok(&[
+        "review",
+        "record",
+        "finding",
+        "r1",
+        "--code",
+        "review_note",
+        "--ref",
+        "buck/r22",
+        "--message",
+        "R22 could go",
+    ]);
+    let note = f["finding"].as_str().unwrap().to_owned();
+    p.ok(&["disconnect", "buck/r22/1"]);
+    p.ok(&["disconnect", "buck/r22/2"]);
+    p.ok(&["component", "delete", "buck/r22"]);
+    let c = p.ok(&["check"]);
+    assert_eq!(c["review"][0]["code"], "review_stale", "{c}");
+    assert_eq!(c["review"][0]["details"]["refs"], json!(["buck/r22"]));
+    let s = p.ok(&["review", "record", "show", "r1"]);
+    let shown = s["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == note.as_str())
+        .unwrap();
+    assert_eq!(shown["stale"], json!(["buck/r22"]));
+    p.ok(&[
+        "review",
+        "record",
+        "resolve",
+        "r1",
+        &note,
+        "--reason",
+        "R22 is gone",
+    ]);
+    let l = p.ok(&["review", "record", "list"]);
+    assert_eq!(
+        l["reviews"][0]["findings"],
+        json!({"open": 0, "resolved": 1, "waived": 1})
+    );
+    p.fails(
+        &["review", "record", "show", "r9"],
+        "review_record_not_found",
+        1,
+    );
+    // The brief: the design whole, the checklists and the review, and its
+    // sheets drawn.
+    let b = p.ok(&["review", "brief", "--out", "brief"]);
+    assert_eq!(b["reviews"][0]["review"], "r1");
+    assert!(
+        b["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["refdes"] == "U1" && c["category"] == "regulator")
+    );
+    assert_eq!(b["files"], json!(["sheets-buck.svg", "sheets-buck.png"]));
+    assert_eq!(
+        fs::read(p.direct.join("board/brief/sheets-buck.svg")).unwrap(),
+        fs::read(p.daemon.join("board/brief/sheets-buck.svg")).unwrap()
     );
 }
