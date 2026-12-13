@@ -148,7 +148,9 @@ fn the_forms_bar() {
                "direction": "x", "spacing": "25 mm", "count": 10,
                "direction2": "y", "spacing2": "12 mm", "count2": 10}),
     );
-    // ryucad, cold: a session of its own, one thread.
+    // ryucad, cold: a session of its own, one thread. A session opened
+    // in-process has no disk cache (only the daemon attaches one), so this
+    // rebuilds every feature.
     let pid = Id::parse("p", "part").unwrap();
     let mut cold = Session::open(dir.path()).unwrap();
     let t = Instant::now();
@@ -219,7 +221,7 @@ fn the_forms_bar() {
     let flat_s = t.elapsed().as_secs_f64();
     assert_eq!(f["forms"].as_array().unwrap().len(), 300);
     eprintln!(
-        "forms bar: ryucad cold {ryucad_s:.2} s, the kernel's own {kernel_s:.2} s \
+        "forms bar: ryucad cold {ryucad_s:.3} s, the kernel's own {kernel_s:.3} s \
          (ratio {:.2}, bar 1.5), warm flat.get {flat_s:.3} s (bar 0.5 s)",
         ryucad_s / kernel_s
     );
