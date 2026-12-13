@@ -13,7 +13,7 @@ use std::path::Path;
 
 /// The folders a project is made of, below its root: what a revision
 /// read from Git holds (`check --rev`, `diff --from`, release results).
-pub const FOLDERS: [&str; 11] = [
+pub const FOLDERS: [&str; 12] = [
     crate::conn::DESIGNS,
     crate::conn::RAILS,
     crate::conn::CLASSES,
@@ -25,6 +25,7 @@ pub const FOLDERS: [&str; 11] = [
     crate::board::preset::PRESETS,
     crate::import::record::IMPORTS,
     crate::sim::bench::SIMS,
+    crate::dreview::record::REVIEW,
 ];
 
 impl ryu_git::Layout for crate::Eda {
@@ -63,8 +64,12 @@ pub fn project_file(rel: &str) -> bool {
             crate::board::preset::PRESETS,
             crate::import::record::IMPORTS,
             crate::sim::bench::SIMS,
+            crate::dreview::record::REVIEW,
         ]
         .contains(d),
+        [d, c, _] if *d == crate::dreview::record::REVIEW => {
+            *c == crate::dreview::checklist::CHECKLISTS_DIR
+        }
         [d, _, f] if *d == crate::board::BOARDS => {
             *f == crate::board::BOARD_FILE || *f == crate::board::RULES_FILE
         }
@@ -261,9 +266,12 @@ pub(crate) mod tests {
             "presets/acme-2l.json",
             "imports/kicad.json",
             "sims/i2c.json",
+            "review/r1.json",
+            "review/checklists/power.json",
         ] {
             assert!(super::project_file(f), "{f}");
         }
+        assert!(!super::project_file("review/notes/x.json"));
         assert!(!super::project_file("boards/b/notes/x.json"));
     }
 
