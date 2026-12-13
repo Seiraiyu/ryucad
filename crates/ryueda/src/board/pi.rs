@@ -228,22 +228,40 @@ pub struct Rail {
     pub loads: Vec<Load>,
 }
 
-/// Solves a rail: at [`CELL_NM`], then halving the cell while a load
-/// moves more than [`REFINE_MV`].
-pub fn run(s: &BoardShapes, st: &Stackup, rail: &Rail, t_mc: i64) -> Result<RailRun, NotRun> {
-    let mut cell = CELL_NM;
-    let mut last: Option<RailRun> = None;
+/// The mesh's limits: the first cell, the finest a refinement goes to,
+/// how far halving the cell may move a load, and the node cap.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mesh {
+    pub cell_nm: i64,
+    pub min_cell_nm: i64,
+    pub refine_mv: f64,
+    pub max_nodes: usize,
+}
+
+/// The limits every run takes.
+pub const MESH: Mesh = Mesh {
+    cell_nm: CELL_NM,
+    min_cell_nm: MIN_CELL_NM,
+    refine_mv: REFINE_MV,
+    max_nodes: MAX_NODES,
+};
+
+/// A problem solved at `mesh.cell_nm`, then at half the cell while a load
+/// moves more than `mesh.refine_mv`: the last solution, its cell and the
+/// last change (mV). `at(cell)` gives the problem at a cell, taps and all;
+/// the node cap is `mesh.max_nodes`. Still moving at `mesh.min_cell_nm`
+/// is `Unconverged` (`refinement`); past the cap, `cells`.
+pub fn refine(
+    mesh: Mesh,
+    mut at: impl FnMut(i64) -> Problem,
+) -> Result<(Solution, i64, f64), NotRun> {
+    let mut cell = mesh.cell_nm;
+    let mut last: Option<(Solution, f64)> = None;
     loop {
-        let Copper {
-            problem: mut p,
-            tracks,
-            vias,
-            ..
-        } = copper(s, st, &rail.net, t_mc, cell);
-        p.sources = rail.sources.iter().map(|(_, t)| (*t, rail.volts)).collect();
-        p.loads = rail.loads.iter().map(|l| (l.tap, l.amps)).collect();
+        let mut p = at(cell);
+        p.max_nodes = mesh.max_nodes;
         let solution = match &last {
-            Some(l) => ryu_copper::pi::solve_from(&p, &l.solution.maps),
+            Some((l, _)) => ryu_copper::pi::solve_from(&p, &l.maps),
             None => ryu_copper::pi::solve(&p),
         };
         let solution = match solution {
@@ -251,7 +269,7 @@ pub fn run(s: &BoardShapes, st: &Stackup, rail: &Rail, t_mc: i64) -> Result<Rail
             Err(PiError::CapExceeded { .. }) => {
                 return Err(NotRun::Unconverged {
                     reason: "cells",
-                    refinement_mv: last.map(|l| l.refinement_mv),
+                    refinement_mv: last.map(|l| l.1).filter(|x| x.is_finite()),
                     iterations: None,
                 });
             }
@@ -266,9 +284,8 @@ pub fn run(s: &BoardShapes, st: &Stackup, rail: &Rail, t_mc: i64) -> Result<Rail
                 return Err(NotRun::NoData("no_source"));
             }
         };
-        let moved = last.as_ref().map(|l| {
-            l.solution
-                .loads
+        let moved = last.as_ref().map(|(l, _)| {
+            l.loads
                 .iter()
                 .zip(&solution.loads)
                 .map(|(a, b)| match (a, b) {
@@ -277,21 +294,9 @@ pub fn run(s: &BoardShapes, st: &Stackup, rail: &Rail, t_mc: i64) -> Result<Rail
                 })
                 .fold(0.0, f64::max)
         });
-        let run = RailRun {
-            net: rail.net.clone(),
-            name: rail.name.clone(),
-            volts: rail.volts,
-            sources: rail.sources.iter().map(|x| x.0.clone()).collect(),
-            loads: rail.loads.clone(),
-            solution,
-            cell_nm: cell,
-            refinement_mv: moved.unwrap_or(f64::INFINITY),
-            tracks,
-            vias,
-        };
         match moved {
-            Some(m) if m <= REFINE_MV => return Ok(run),
-            _ if cell / 2 < MIN_CELL_NM => {
+            Some(m) if m <= mesh.refine_mv => return Ok((solution, cell, m)),
+            _ if cell / 2 < mesh.min_cell_nm => {
                 return Err(NotRun::Unconverged {
                     reason: "refinement",
                     refinement_mv: moved,
@@ -300,9 +305,103 @@ pub fn run(s: &BoardShapes, st: &Stackup, rail: &Rail, t_mc: i64) -> Result<Rail
             }
             _ => {
                 cell /= 2;
-                last = Some(run);
+                last = Some((solution, moved.unwrap_or(f64::INFINITY)));
             }
         }
+    }
+}
+
+/// Solves a rail by [`refine`] at [`MESH`].
+pub fn run(s: &BoardShapes, st: &Stackup, rail: &Rail, t_mc: i64) -> Result<RailRun, NotRun> {
+    let (mut tracks, mut vias) = (Vec::new(), Vec::new());
+    let (solution, cell, refinement_mv) = refine(MESH, |cell| {
+        let c = copper(s, st, &rail.net, t_mc, cell);
+        (tracks, vias) = (c.tracks, c.vias);
+        let mut p = c.problem;
+        p.sources = rail.sources.iter().map(|(_, t)| (*t, rail.volts)).collect();
+        p.loads = rail.loads.iter().map(|l| (l.tap, l.amps)).collect();
+        p
+    })?;
+    Ok(RailRun {
+        net: rail.net.clone(),
+        name: rail.name.clone(),
+        volts: rail.volts,
+        sources: rail.sources.iter().map(|x| x.0.clone()).collect(),
+        loads: rail.loads.clone(),
+        solution,
+        cell_nm: cell,
+        refinement_mv,
+        tracks,
+        vias,
+    })
+}
+
+/// A rail's `pi_unconverged` finding, from why [`refine`] gave up.
+pub fn unconverged(board: &str, net: &str, rail: &str, why: &NotRun) -> Option<Finding> {
+    let NotRun::Unconverged {
+        reason,
+        refinement_mv,
+        iterations,
+    } = why
+    else {
+        return None;
+    };
+    Some(finding(
+        Code::PiUnconverged,
+        Severity::Error,
+        board,
+        vec![format!("{board}:net:{net}")],
+        format!("rail {rail}'s solve didn't settle ({reason}), so it gives no drop"),
+        json!({"rail": rail, "reason": reason,
+               "refinement_mv": refinement_mv.filter(|x| x.is_finite()).map(round6),
+               "iterations": iterations}),
+    ))
+}
+
+/// A decoupling capacitor's `pi_decoupling_far` finding: its loop
+/// (`supply_nm` + `return_nm`) past `limit_nm`, or no way through the
+/// copper for either half (`no_supply`, else `no_return`).
+pub fn decoupling_far(
+    board: &str,
+    capacitor: &str,
+    pin: &str,
+    rail: &str,
+    limit_nm: i64,
+    supply_nm: Option<f64>,
+    return_nm: Option<f64>,
+) -> Option<Finding> {
+    let refs = vec![format!("{board}:{capacitor}"), format!("{board}:{pin}")];
+    match (supply_nm, return_nm) {
+        (Some(a), Some(b)) => {
+            let total = (a + b).round() as i64;
+            (total > limit_nm).then(|| {
+                finding(
+                    Code::PiDecouplingFar,
+                    Severity::Warning,
+                    board,
+                    refs,
+                    format!(
+                        "{capacitor}'s loop to {pin} on {rail} is {} mm, past the {} mm allowed",
+                        total as f64 / 1e6,
+                        limit_nm as f64 / 1e6
+                    ),
+                    json!({"capacitor": capacitor, "pin": pin, "rail": rail, "loop_nm": total,
+                           "limit_nm": limit_nm, "supply_nm": a.round() as i64,
+                           "return_nm": b.round() as i64}),
+                )
+            })
+        }
+        _ => Some(finding(
+            Code::PiDecouplingFar,
+            Severity::Warning,
+            board,
+            refs,
+            format!(
+                "{capacitor} has no way through the copper to {pin} on {rail} and back to a via on its other net"
+            ),
+            json!({"capacitor": capacitor, "pin": pin, "rail": rail, "limit_nm": limit_nm,
+                   "reason": if supply_nm.is_none() { "no_supply" } else { "no_return" }}),
+        )),
     }
 }
 
@@ -524,6 +623,124 @@ mod tests {
         );
         assert!((c - 0.8855).abs() < 0.0001, "{c}");
         assert!((capacity(13.78, 10.0, false) - c / 2.0).abs() < 1e-12);
+    }
+
+    const MM: i64 = 1_000_000;
+    /// 35 µm of copper at 20 °C: the conductance per square.
+    const G: f64 = 35e-6 / RHO_20;
+
+    /// A 4 mm square pour fed at one corner, drawing 5 A at the other, at
+    /// `cell`: halving its cell moves the load by tenths of a millivolt.
+    fn pour(cell: i64) -> Problem {
+        let r = ryu_copper::poly::Rings {
+            rings: vec![vec![
+                Point::new(0, 0),
+                Point::new(4 * MM, 0),
+                Point::new(4 * MM, 4 * MM),
+                Point::new(0, 4 * MM),
+            ]],
+            bound: 0,
+        };
+        Problem {
+            sheets: vec![Sheet {
+                layer: 0,
+                copper: ryu_copper::poly::merge_layer(
+                    &[(ryu_board::model::Polarity::Positive, r)],
+                    &[],
+                ),
+                g_square: G,
+            }],
+            strips: Vec::new(),
+            barrels: Vec::new(),
+            sources: vec![(
+                Tap {
+                    at: Point::new(MM / 10, MM / 10),
+                    layer: 0,
+                },
+                3.3,
+            )],
+            loads: vec![(
+                Tap {
+                    at: Point::new(4 * MM - MM / 10, 4 * MM - MM / 10),
+                    layer: 0,
+                },
+                5.0,
+            )],
+            cell_nm: cell,
+            reach_nm: 500_000,
+            max_nodes: MAX_NODES,
+        }
+    }
+
+    #[test]
+    fn a_rail_refines_until_its_loads_settle_else_is_unconverged() {
+        // Settled within the run's bound: the cell halved at least once.
+        let (s, cell, moved) = refine(MESH, pour).unwrap();
+        assert!(cell < CELL_NM && moved <= REFINE_MV, "{cell} {moved}");
+        assert!(s.loads[0].unwrap() < 3.3);
+        // A bound no halving meets, and no finer cell than the second:
+        // `refinement`, with the last change.
+        let tight = Mesh {
+            refine_mv: 1e-9,
+            min_cell_nm: CELL_NM / 2,
+            ..MESH
+        };
+        let why = refine(tight, pour).unwrap_err();
+        let NotRun::Unconverged {
+            reason,
+            refinement_mv,
+            ..
+        } = &why
+        else {
+            panic!("{why:?}")
+        };
+        assert_eq!(*reason, "refinement");
+        assert!(refinement_mv.is_some_and(|m| m > 1e-9), "{why:?}");
+        let f = unconverged("b", "rail:v", "+3V3", &why).unwrap();
+        assert_eq!((f.code, f.severity), (Code::PiUnconverged, Severity::Error));
+        assert_eq!(
+            (&f.details["rail"], &f.details["reason"]),
+            (&json!("+3V3"), &json!("refinement"))
+        );
+        assert_eq!(f.refs, ["b:net:rail:v"]);
+        // A node cap the first mesh passes: `cells`, no change yet.
+        let capped = Mesh {
+            max_nodes: 100,
+            ..MESH
+        };
+        let why = refine(capped, pour).unwrap_err();
+        assert_eq!(
+            why,
+            NotRun::Unconverged {
+                reason: "cells",
+                refinement_mv: None,
+                iterations: None,
+            }
+        );
+        let f = unconverged("b", "rail:v", "+3V3", &why).unwrap();
+        assert_eq!(f.details["reason"], "cells");
+        assert_eq!(
+            unconverged("b", "rail:v", "+3V3", &NotRun::NoData("no_load")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_decoupling_loop_with_no_way_through_the_copper_says_which_half() {
+        let f = |s, r| decoupling_far("b", "C1", "U1/2", "+5V", 10 * MM, s, r);
+        let no_supply = f(None, Some(1e6)).unwrap();
+        assert_eq!(
+            (no_supply.code, &no_supply.details["reason"]),
+            (Code::PiDecouplingFar, &json!("no_supply"))
+        );
+        assert_eq!(no_supply.refs, ["b:C1", "b:U1/2"]);
+        assert_eq!(f(Some(1e6), None).unwrap().details["reason"], "no_return");
+        assert_eq!(f(None, None).unwrap().details["reason"], "no_supply");
+        // Under the limit, nothing; past it, the loop without a reason.
+        assert_eq!(f(Some(4e6), Some(1e6)), None);
+        let far = f(Some(9e6), Some(2e6)).unwrap();
+        assert_eq!(far.details["loop_nm"], 11_000_000);
+        assert!(far.details.get("reason").is_none());
     }
 
     #[test]

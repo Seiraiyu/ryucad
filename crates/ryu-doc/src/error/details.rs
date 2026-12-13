@@ -1441,11 +1441,11 @@ details! {
         key("capacitor", Str, "The capacitor (`C1`)."),
         key("pin", Str, "The power pin it serves (`U1/2`)."),
         key("rail", Str, "The rail."),
-        key("loop_nm", Num, "The loop's routed length."),
+        key("loop_nm", Num, "The loop's length through the copper: `supply_nm` plus `return_nm`."),
         key("limit_nm", Num, "The rule's length."),
         key("supply_nm", Num, "From the pin's pad to the capacitor's, along the rail's copper."),
         key("return_nm", Num, "From the capacitor's other pad to its ground return."),
-        key("reason", Str, "`not_routed` when either half has no routed length."),
+        key("reason", Str, "When it has no loop: `no_supply` (no way through the supply's copper from the pin's pad to the capacitor's) or `no_return` (none from its other pad to a via on its other net)."),
     ],
     PiNoData => [
         key("rail", Str, "The rail."),

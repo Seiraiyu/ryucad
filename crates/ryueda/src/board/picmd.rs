@@ -341,44 +341,16 @@ fn decoupling(
             })
             .collect();
         let return_nm = graphs[&gkey].as_ref().and_then(|g| g.distance(gtap, &vias));
-        let capr = format!("{board}:{refdes}");
         let mut v = json!({"capacitor": refdes, "pin": pin, "rail": rail,
                            "supply_nm": supply_nm.map(|x| x.round() as i64),
                            "return_nm": return_nm.map(|x| x.round() as i64),
                            "limit_nm": lim});
-        match (supply_nm, return_nm) {
-            (Some(a), Some(b)) => {
-                let total = (a + b).round() as i64;
-                v["loop_nm"] = json!(total);
-                if total > lim {
-                    findings.push(finding(
-                        Code::PiDecouplingFar,
-                        Severity::Warning,
-                        board,
-                        vec![capr, format!("{board}:{pin}")],
-                        format!(
-                            "{refdes}'s loop to {pin} on {rail} is {} mm, past the {} mm allowed",
-                            total as f64 / 1e6,
-                            lim as f64 / 1e6
-                        ),
-                        json!({"capacitor": refdes, "pin": pin, "rail": rail, "loop_nm": total,
-                               "limit_nm": lim, "supply_nm": a.round() as i64,
-                               "return_nm": b.round() as i64}),
-                    ));
-                }
-            }
-            _ => findings.push(finding(
-                Code::PiDecouplingFar,
-                Severity::Warning,
-                board,
-                vec![capr, format!("{board}:{pin}")],
-                format!(
-                    "{refdes} has no way through the copper to {pin} on {rail} and back to a via on its other net"
-                ),
-                json!({"capacitor": refdes, "pin": pin, "rail": rail, "limit_nm": lim,
-                       "reason": if supply_nm.is_none() { "no_supply" } else { "no_return" }}),
-            )),
+        if let (Some(a), Some(b)) = (supply_nm, return_nm) {
+            v["loop_nm"] = json!((a + b).round() as i64);
         }
+        findings.extend(pi::decoupling_far(
+            board, refdes, &pin, &rail, lim, supply_nm, return_nm,
+        ));
         out.push(v);
     }
     (out, findings)
@@ -508,24 +480,8 @@ fn ran(session: &mut Session, bid: &Id, only: Option<&str>, files: bool) -> Resu
                 ));
                 answers.push(json!({"rail": r.name, "solved": false, "reason": reason}));
             }
-            Err(NotRun::Unconverged {
-                reason,
-                refinement_mv,
-                iterations,
-            }) => {
-                findings.push(finding(
-                    Code::PiUnconverged,
-                    Severity::Error,
-                    b,
-                    refs,
-                    format!(
-                        "rail {}'s solve didn't settle ({reason}), so it gives no drop",
-                        r.name
-                    ),
-                    json!({"rail": r.name, "reason": reason,
-                           "refinement_mv": refinement_mv.filter(|x| x.is_finite()),
-                           "iterations": iterations}),
-                ));
+            Err(why @ NotRun::Unconverged { reason, .. }) => {
+                findings.extend(pi::unconverged(b, &r.key, &r.name, &why));
                 answers.push(json!({"rail": r.name, "solved": false, "reason": reason}));
             }
         }
