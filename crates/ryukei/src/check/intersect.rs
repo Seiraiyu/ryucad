@@ -40,9 +40,9 @@ use crate::intersect::Cone;
 use crate::intersect::broad::BoxTree;
 use crate::intersect::coincide::coincident;
 use crate::intersect::{
-    BESIDE_CELLS, CONE_PARTS, FaceMeet, Place, face_beside, face_box, face_face_in,
-    face_face_within, face_off_ball, faces_apart, normal_cones, point_in_face, sine_apart,
-    sine_most,
+    BESIDE_CELLS, CONE_PARTS, FaceMeet, Place, face_beside, face_beside_skipping, face_box,
+    face_face_in, face_face_within, face_off_ball, faces_apart, normal_cones, point_in_face,
+    sine_apart, sine_most,
 };
 use crate::topo::{Body, EdgeId, FaceId, VertexId};
 use crate::work::{Meter, Work};
@@ -599,13 +599,22 @@ fn crossing_beside(
     };
     let w0 = (2.0 * size * reach).sqrt();
     let (pieces, w) = crossing_pieces(body, a, b, shared, w0, tol, m)?;
+    // Each face's search under a growing part limit, the other's between,
+    // as `apart_beside_by` climbs: the face that keeps off the other's
+    // surface usually does in a few parts, while the other runs on to the
+    // limit. Parts inside the pieces' boxes are certified already, and
+    // left out, so the search resolves no strip narrower than its piece's
+    // (DirectFET_ST 39 s to 21 s, #303).
     let surface = |f: FaceId| &body.surfaces[body.faces[f].surface];
-    for (x, y) in [(a, b), (b, a)] {
-        if face_beside(body, x, surface(y), shared, &[], w, BESIDE_CELLS, m).is_ok() {
-            return Some(None);
-        }
-        if m.halted() {
-            return None;
+    for cells in LADDER {
+        for (x, y) in [(a, b), (b, a)] {
+            if face_beside_skipping(body, x, surface(y), shared, &[], &pieces, w, cells, m).is_ok()
+            {
+                return Some(None);
+            }
+            if m.halted() {
+                return None;
+            }
         }
     }
     if pieces.len() > TRACED_PIECES {
