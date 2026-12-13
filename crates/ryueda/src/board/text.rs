@@ -9,10 +9,10 @@ use ryu_board::geom::{Mdeg, Place, Point};
 use ryu_board::model::Text;
 use ryu_board::shape::{BUILTIN_FONT, Shape, ShapeError, builtin_font, text_shape};
 
-/// Lines of a text are this many character heights apart, in tenths
-/// (ryueda's own choice, ryueda 11.F: 1.6 heights leaves a stroke
-/// font's descenders and the next line's caps clear).
-const LINE_PITCH_TENTHS: i64 = 16;
+/// Lines of a text are 5/3 of a character height apart: GB-CART256K-A's
+/// designer's own silkscreen Gerber has its two-line board text's
+/// baselines 2.0 mm apart at 1.2 mm (ryueda 11.F, round gate-kicad-1).
+const LINE_PITCH: (i64, i64) = (5, 3);
 
 /// A centred text in the footprint's frame. A text of several lines
 /// (`\n`) stacks them down the text's own frame, the first on top, each
@@ -27,7 +27,7 @@ pub fn centred(
 ) -> Result<Shape, ShapeError> {
     if string.contains('\n') {
         let lines: Vec<&str> = string.split('\n').collect();
-        let pitch = size_nm[1] * LINE_PITCH_TENTHS / 10;
+        let pitch = size_nm[1] * LINE_PITCH.0 / LINE_PITCH.1;
         let turn = Place {
             at: Point::new(at[0], at[1]),
             rot: Mdeg::new(rotation_mdeg),
