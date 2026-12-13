@@ -35,6 +35,7 @@ pub mod diff;
 pub mod distributors;
 pub mod doc;
 pub mod doctor;
+pub mod dreview;
 pub mod drivers;
 pub mod edif;
 pub mod edit;
