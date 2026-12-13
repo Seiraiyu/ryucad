@@ -368,6 +368,7 @@ fn path_places(
                 format!("form {id}: {a} and {b} don't meet end to end"),
             )
             .with("pointer", "/path")
+            .with("feature", id)
             .with("entities", [a.clone(), b.clone()])
         };
         let ends = |s: &ryukei::sweep::Segment| (s.curve.point(s.t0), s.curve.point(s.t1));
@@ -384,6 +385,7 @@ fn path_places(
                     format!("form {id}: {e} is no line or arc of sketch {}", x.sketch),
                 )
                 .with("pointer", "/path")
+                .with("feature", id)
                 .with("entities", [e.clone()]));
             }
         }
@@ -423,11 +425,18 @@ fn path_places(
     x.loops
         .iter()
         .map(|e| {
+            let at_loops = |err: Error| err.with("pointer", "/loops").with("feature", id);
             let (valid, _) =
-                crate::profile::profile(&part.id, &x.sketch, solved, std::slice::from_ref(e))?;
+                crate::profile::profile(&part.id, &x.sketch, solved, std::slice::from_ref(e))
+                    .map_err(at_loops)?;
             let lump = valid.lumps().first().ok_or_else(|| {
-                Error::new(Code::ProfileInvalid, format!("{e} is on no closed loop"))
-                    .with("entities", [e.clone()])
+                at_loops(
+                    Error::new(
+                        Code::ProfileInvalid,
+                        format!("form {id}: {e} is on no closed loop"),
+                    )
+                    .with("entities", [e.clone()]),
+                )
             })?;
             Ok((e.clone(), frame, lump.outer.segments.clone()))
         })

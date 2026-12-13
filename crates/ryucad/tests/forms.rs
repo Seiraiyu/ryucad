@@ -669,6 +669,7 @@ fn chains(s: &mut Session) {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a bead: minutes in debug (#1541)")]
 fn a_bead_an_offset_and_a_flanged_cutout_build_and_list() {
     let (_dir, mut s) = project();
     plate_with_points(&mut s, &[]);
@@ -735,6 +736,30 @@ fn a_beads_path_of_no_curve_is_refused() {
         let e = out.as_ref().unwrap_err();
         assert_eq!(e.code, ryucad::error::Code::ProfileInvalid, "{path}: {e:?}");
         assert_eq!(e.details["pointer"], "/path", "{path}: {e:?}");
+        assert_eq!(e.details["feature"], "b", "{path}: {e:?}");
+    }
+}
+
+/// An offset whose loop names an entity on no closed loop of its sketch
+/// (an open line, or one it doesn't hold) is refused at `/loops`.
+#[test]
+fn an_offsets_loop_of_no_closed_loop_is_refused() {
+    for lp in ["l1", "zz"] {
+        let (_dir, mut s) = project();
+        plate_with_points(&mut s, &[]);
+        chains(&mut s);
+        add(
+            &mut s,
+            json!({"type": "form", "id": "o", "sketch": "t", "loops": [lp], "shape": "offset",
+                   "height": "3 mm", "ramp": {"angle": "45 deg"}}),
+        );
+        let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
+        let r = s.rebuilt(&part).unwrap();
+        let (_, out) = r.features.iter().find(|(i, _)| i.as_str() == "o").unwrap();
+        let e = out.as_ref().unwrap_err();
+        assert_eq!(e.code, ryucad::error::Code::ProfileInvalid, "{lp}: {e:?}");
+        assert_eq!(e.details["pointer"], "/loops", "{lp}: {e:?}");
+        assert_eq!(e.details["feature"], "o", "{lp}: {e:?}");
     }
 }
 
@@ -769,6 +794,7 @@ fn a_bead_round_a_sharp_corner_is_refused_with_a_hint() {
 /// A straight bead and a flanged cut-out, each patterned three times
 /// 19 mm apart in y, are three forms each.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a bead: minutes in debug (#1541)")]
 fn beads_and_offsets_pattern() {
     let (_dir, mut s) = project();
     plate_with_points(&mut s, &[]);
@@ -814,6 +840,7 @@ fn beads_and_offsets_pattern() {
 /// A bead's and an offset's marks: their notes, the bead's path in the
 /// flat, as long as the sketch's (30 + 10π + 15 mm).
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a bead: minutes in debug (#1541)")]
 fn a_beads_and_an_offsets_marks() {
     let (_dir, mut s) = project();
     plate_with_points(&mut s, &[]);
@@ -858,6 +885,7 @@ fn a_beads_and_an_offsets_marks() {
 /// is 300 mm long; the DXF holds its note once; a flanged cut-out beside
 /// it lists its pilot as a loop.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a bead: minutes in debug (#1541)")]
 fn acceptance_2_a_300_mm_bead_is_one_note_with_its_path() {
     let (dir, mut s) = project();
     add(&mut s, json!({"type": "sketch", "id": "s", "plane": "xy"}));
@@ -958,6 +986,7 @@ fn acceptance_2_a_300_mm_bead_is_one_note_with_its_path() {
 /// forms.list centres an offset on its region and a bead on its path's
 /// middle (by length), round its turn too.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a bead: minutes in debug (#1541)")]
 fn forms_list_centres_path_and_region_forms() {
     let (_dir, mut s) = project();
     plate_with_points(&mut s, &[]);

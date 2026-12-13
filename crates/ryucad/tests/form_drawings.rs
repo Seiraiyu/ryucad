@@ -243,6 +243,7 @@ fn a_louvres_callout_reads_its_sizes() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "a bead: minutes in debug (#1541)")]
 fn a_beads_callout_reads_its_sizes() {
     let (_d, mut s) = formed();
     must(
