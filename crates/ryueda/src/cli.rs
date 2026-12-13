@@ -2601,6 +2601,10 @@ enum BoardCmd {
     /// runs (S-parameters, TDR, TDT, SI findings), and Touchstone files.
     #[command(subcommand)]
     Si(SiCmd),
+    /// Power integrity (ryueda 12.E): each rail's DC drop over its copper,
+    /// its tracks' and vias' currents, and decoupling loops.
+    #[command(subcommand)]
+    Pi(PiCmd),
     /// A board's shape from MCAD (ryueda 9.C): `apply` an envelope `ryucad
     /// envelope` wrote (outline, cutouts, NPTH holes up to the preset's largest
     /// drill, keepouts, all MCAD's until detached), or `detach` it.
@@ -3056,6 +3060,29 @@ enum SiCmd {
     /// Touchstone files in library/touchstone/.
     #[command(subcommand)]
     Touchstone(TouchstoneCmd),
+}
+
+#[derive(Subcommand)]
+enum PiCmd {
+    /// Solve a board's rails (or --rail one) for their DC drop: each rail's
+    /// copper (pads, pours, tracks, vias) meshed, its sources (pi.sources)
+    /// held at its voltage and its loads (pi.loads, else its power-input
+    /// pins sharing its current) drawing current, refined until halving the
+    /// cell moves a load under 1 mV. Findings: pi_ir_drop (past pi.drop_max,
+    /// 3 % by default), pi_current_density (past IPC-2221's capacity for
+    /// pi.rise_max, 10 °C), pi_decoupling_far (a capacitor's loop past
+    /// pi.decoupling_loop_max, 10 mm), pi_no_data and pi_unconverged, with
+    /// the board's waivers; `passed` is false when one is an error not
+    /// waived.
+    Run {
+        board: String,
+        #[arg(long)]
+        rail: Option<String>,
+        /// Write each rail's pi-<rail>.csv and its drop map per layer
+        /// (.svg and .png) into DIR (made when missing), and list them.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -6320,6 +6347,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             channel: channel.clone(),
             files: out.is_some(),
         },
+        Command::Board(BoardCmd::Pi(PiCmd::Run { board, rail, out })) => Request::BoardPiRun {
+            board: board.clone(),
+            rail: rail.clone(),
+            files: out.is_some(),
+        },
         Command::Board(BoardCmd::Si(SiCmd::Touchstone(TouchstoneCmd::Check { file, rev }))) => {
             Request::BoardSiTouchstoneCheck {
                 file: file.clone(),
@@ -6957,7 +6989,8 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
         return Ok(result);
     }
     if let Command::Sim(SimCmd::Run { out: Some(out), .. })
-    | Command::Board(BoardCmd::Si(SiCmd::Run { out: Some(out), .. })) = cmd
+    | Command::Board(BoardCmd::Si(SiCmd::Run { out: Some(out), .. }))
+    | Command::Board(BoardCmd::Pi(PiCmd::Run { out: Some(out), .. })) = cmd
     {
         let mut result = a.result;
         write_sim_files(&here.join(out), &mut result)?;

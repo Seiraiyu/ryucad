@@ -974,6 +974,7 @@ fn every_protocol_method_has_a_command() {
         ("board.scene", &["board", "scene"]),
         ("board.group.list", &["board", "group", "list"]),
         ("board.keepout.add", &["board", "keepout", "add"]),
+        ("board.pi.run", &["board", "pi", "run"]),
         ("board.si.channel.add", &["board", "si", "channel", "add"]),
         ("board.si.channel.edit", &["board", "si", "channel", "edit"]),
         (
