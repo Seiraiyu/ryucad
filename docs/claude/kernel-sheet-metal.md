@@ -271,10 +271,11 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
   - For comparison: an offset round a circle takes 64 ms, a flanged cut-out 39 ms, a dimple 9 ms.
   - Design 1320 sets no time for beads; the forms bar is dimples and bridges.
 - **Testing.**
-  - `form/tests.rs` covers chains, sections along arcs, each piece and cut sound both ways, both bead profiles, refusals, whole circles both ways round, and footprints meeting.
+  - `form/tests.rs` covers chains, sections along arcs, each piece and cut sound both ways, both bead profiles, refusals, whole circles both ways round and from any start (`chain::whole` compares within `ANGULAR_RESOLUTION`; `forward` makes one again exactly `0..2π`), and footprints meeting.
   - `tests/sheet_metal.rs` presses beads, offsets and cut-outs, recognizes, unfolds and refolds them, and checks volumes and names across sizes (release only).
   - The `beads_and_offsets` golden section holds a round bead, an offset and a flanged cut-out. No other golden moved.
-  - Seeded parts (`sheet_metal_bytes`) now press up to three dimples or bridges before the unfold, cut and refold. The trip renames each form through the journals and recognizes it again: 9 of 59 held parts are formed.
+  - Every test that builds a bead's tools is ignored in debug builds, where a bead takes minutes and CI's tests time out at 300 s. That covers the unit tests and `tests/sheet_metal.rs`'s path forms; offsets and cut-outs stay. `full.yml`'s release suites run them (`--lib sheet_metal::form`, `--test sheet_metal`). The golden runs in every build.
+  - Seeded parts (`sheet_metal_bytes`) now press up to two dimples or bridges before the unfold, cut and refold. The trip renames each form through the journals and recognizes it again: 9 of 59 held parts are formed.
 - **Limits.**
   - No open ends: beads are round at both ends, and offsets have a ramp all round. Open ends are #1538 (question 1850, departure 10).
   - Flat beads' walls are 45° only.
