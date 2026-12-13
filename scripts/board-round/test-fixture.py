@@ -427,5 +427,52 @@ class Ryucad(unittest.TestCase):
         self.assertIn("\"{pcba}/buck.pcba.json\"", text)
 
 
+class Gate(unittest.TestCase):
+    """The gate's rounds (ryueda 11.F): the import's writes and the source."""
+
+    base = os.path.join(os.sep, "r", "gate-kicad-1", "project")
+
+    def test_import_and_footprint_writes_are_found(self):
+        for args, cmd in (
+            (["import", "design", "../source/a.kicad_pro", "--name", "a"], ("import", "design")),
+            (["import", "update", "a", "--take", "source"], ("import", "update")),
+            (["libcomp", "edit", "c", "--footprint", "f1", "--footprint", "f2"],
+             ("libcomp", "edit")),
+            (["component", "edit", "b/c", "--footprint", "f2"], ("component", "edit")),
+        ):
+            self.assertEqual(fx.command(args), cmd, args)
+
+    def test_import_reads_are_not_writes(self):
+        for args in (["import", "check", "a"], ["import", "list"], ["import", "show", "a"],
+                     ["component", "show", "b/c"], ["libcomp", "show", "c"],
+                     ["import", "design", "--help"]):
+            self.assertIsNone(fx.command(args), args)
+
+    def test_the_source_is_named_by_its_placeholder(self):
+        source = os.path.join(os.sep, "r", "gate-kicad-1", "source")
+        for path, want in (("../source/a.kicad_pro", "{source}/a.kicad_pro"),
+                           (os.path.join(source, "sub", "a.kicad_pro"), "{source}/sub/a.kicad_pro"),
+                           ("../source", "{source}")):
+            calls = [call(["import", "design", path, "--name", "a"], result={"boards": ["bb"]})]
+            applied, _ = fx.fixture(calls, self.base)
+            self.assertEqual(applied[0][1], ["import", "design", want, "--name", "a"], path)
+
+    def test_a_source_outside_its_folder_is_refused(self):
+        calls = [call(["import", "design", "/elsewhere/a.kicad_pro"])]
+        with self.assertRaises(SystemExit):
+            fx.fixture(calls, self.base)
+
+    def test_a_gate_fixture_names_no_board(self):
+        applied = [(("import", "design"), ["import", "design", "{source}/a.kicad_pro"]),
+                   (("component", "edit"), ["component", "edit", "b/c", "--footprint", "f"])]
+        for circuit, part in (("gate-kicad", "C4"), ("gate-altium", "C8")):
+            text = fx.render(applied, "gate-1", circuit)
+            self.assertNotIn("pub const BOARD", text)
+            self.assertIn('"{source}/a.kicad_pro"', text)
+            self.assertIn("agent round `gate-1`", text)
+            self.assertIn("`{source}`", text)
+            self.assertIn(f"{part} is 0805", text)
+
+
 if __name__ == "__main__":
     unittest.main()
