@@ -145,6 +145,17 @@ RUN apt-get update \
     && test -s /tmp/s.raw \
     && rm -f /tmp/s.cir /tmp/s.raw
 
+# scikit-rf 1.6.2 (BSD-3-Clause, trixie's own package, pinned), only for
+# ryueda-bench's `skrf` comparison (design 1144, question 1570; ryueda
+# 12.D): the Touchstone files ryu-si writes, read, cascaded, connected,
+# renormalized and seen in mixed mode by scikit-rf and compared within
+# stated tolerances. A reference, never a product dependency; the image's
+# build checks it imports.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3-scikit-rf=1.6.2-1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -c "import skrf; assert skrf.__version__ == '1.6.2', skrf.__version__"
+
 RUN useradd -m -s /bin/bash ${USERNAME} \
     && echo "${USERNAME} ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/${USERNAME}
 
