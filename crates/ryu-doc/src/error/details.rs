@@ -1417,6 +1417,46 @@ details! {
         key("residual", Num, "The residual there, a fraction of the entry's largest magnitude."),
         key("entry", Str, "The entry (`S21`)."),
     ],
+    // Power integrity (ryueda 12.E, design 1144): a rail's copper solved
+    // for its DC voltages, its items' currents, and decoupling loops.
+    PiIrDrop => [
+        key("rail", Str, "The rail's name (`+3V3`); the finding's refs name its net (`net:rail:v3v3`)."),
+        key("pad", Str, "The load's pad (`J4/2`)."),
+        key("volts", Num, "Its voltage, rounded to the microvolt; absent when no source reaches it."),
+        key("drop_mv", Num, "The rail's voltage less it, millivolts, rounded to the microvolt."),
+        key("limit_mv", Num, "The drop allowed, millivolts."),
+        key("amps", Num, "The current it draws."),
+        key("shared", Bool, "Whether its current is the rail's shared among its loads."),
+        key("reason", Str, "`not_reached` when no source reaches it."),
+    ],
+    PiCurrentDensity => [
+        key("rail", Str, "The rail."),
+        key("item", Str, "The track or via (`track/t3`, `via/v1`)."),
+        key("amps", Num, "Its largest current, amperes, rounded to the microampere."),
+        key("capacity_amps", Num, "Its capacity for the rule's temperature rise."),
+        key("rise_c", Num, "The temperature rise allowed, °C."),
+        key("area_mil2", Num, "Its cross-section, square mils."),
+    ],
+    PiDecouplingFar => [
+        key("capacitor", Str, "The capacitor (`C1`)."),
+        key("pin", Str, "The power pin it serves (`U1/2`)."),
+        key("rail", Str, "The rail."),
+        key("loop_nm", Num, "The loop's routed length."),
+        key("limit_nm", Num, "The rule's length."),
+        key("supply_nm", Num, "From the pin's pad to the capacitor's, along the rail's copper."),
+        key("return_nm", Num, "From the capacitor's other pad to its ground return."),
+        key("reason", Str, "`not_routed` when either half has no routed length."),
+    ],
+    PiNoData => [
+        key("rail", Str, "The rail."),
+        key("reason", Str, "Why it isn't solved: `no_voltage`, `no_source`, `no_load`, `no_current`."),
+    ],
+    PiUnconverged => [
+        key("rail", Str, "The rail."),
+        key("reason", Str, "Why: `iterations` (the solve's), `cells` (the mesh's cap), `refinement` (halving the cells moved a load past the bound)."),
+        key("refinement_mv", Num, "How far the finest refinement moved a load, millivolts."),
+        key("iterations", Num, "The solve's iterations."),
+    ],
 }
 
 /// Words written their own way in titles.
