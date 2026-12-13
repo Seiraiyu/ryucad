@@ -133,6 +133,9 @@ fn seeded_boards_parse_back_as_written() {
     use ryu_ipc2581::parse::geom::{Drawn, Path, Step};
     use ryu_ipc2581::{Hole, Item, Usage};
     use std::collections::{BTreeMap, BTreeSet};
+    /// Per (layer, net, pin): each item's contour points.
+    type Items =
+        BTreeMap<(String, Option<String>, Option<(String, String)>), Vec<BTreeSet<[i64; 2]>>>;
 
     let mut seed = 11u64;
     let mut next = |m: u64| {
@@ -168,10 +171,7 @@ fn seeded_boards_parse_back_as_written() {
         b.components.clear();
         b.layers[0].items.clear();
         b.layers[1].items.clear();
-        let mut want: BTreeMap<
-            (String, Option<String>, Option<(String, String)>),
-            Vec<BTreeSet<[i64; 2]>>,
-        > = BTreeMap::new();
+        let mut want: Items = BTreeMap::new();
         for k in 0..(2 + next(5) as usize) {
             let refdes = format!("R{}", k + 1);
             let bottom = next(2) == 0;
@@ -274,10 +274,7 @@ fn seeded_boards_parse_back_as_written() {
             }
         }
         // Copper: every item as written.
-        let mut got: BTreeMap<
-            (String, Option<String>, Option<(String, String)>),
-            Vec<BTreeSet<[i64; 2]>>,
-        > = BTreeMap::new();
+        let mut got: Items = BTreeMap::new();
         for f in d
             .step
             .features
