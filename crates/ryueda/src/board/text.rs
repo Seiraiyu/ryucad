@@ -2,7 +2,8 @@
 //! text graphics, through `ryu-board`'s built-in stroke font. KiCad places
 //! text by its centre, ryu-board by its first character's bottom left:
 //! the origin moves back by half the drawn width and height in the text's
-//! own frame.
+//! own frame. KiCad's overbar markup (`~{RES}`) is a bar over its
+//! characters (ryueda 11.F).
 
 use ryu_board::geom::{Mdeg, Place, Point};
 use ryu_board::model::Text;
@@ -48,6 +49,8 @@ pub fn centred(
         return Ok(out);
     }
     let f = builtin_font();
+    let (plain, bars) = overbars(string);
+    let string = plain.as_str();
     let n = string.chars().count() as i128;
     if n == 0 {
         return Ok(Shape::default());
@@ -72,7 +75,53 @@ pub fn centred(
         line_width: thickness_nm.max(1),
         string: string.to_owned(),
     };
-    text_shape(&text, f)
+    let mut shape = text_shape(&text, f)?;
+    // Each bar over its characters' boxes, a fifth of a height above them,
+    // drawn with the text's line width.
+    for (a, z) in bars {
+        let x0 = advance * a as i128 - drawn / 2;
+        let x1 = advance * (z as i128 - 1) + i128::from(w) - drawn / 2;
+        let y = h / 2 + h / 5;
+        let p = |x: i128| turn.point(Point::new(x as i64, y));
+        shape.parts.push(ryu_board::shape::Part {
+            polarity: ryu_board::model::Polarity::Positive,
+            piece: ryu_board::shape::Piece::Stroke(ryu_board::geom::Stroke {
+                path: vec![ryu_board::geom::Edge::line(p(x0), p(x1))],
+                pen: ryu_board::geom::Pen::Round(thickness_nm.max(1)),
+            }),
+        });
+    }
+    Ok(shape)
+}
+
+/// KiCad's overbar markup taken out of a text: the text as drawn, and each
+/// barred run as its characters' range in it. `~{…}` is barred; a tilde
+/// not followed by a brace, or a run never closed, is written as it is.
+fn overbars(text: &str) -> (String, Vec<(usize, usize)>) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut n = 0;
+    let mut bars = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '~'
+            && chars.get(i + 1) == Some(&'{')
+            && let Some(close) = chars[i + 2..].iter().position(|c| *c == '}')
+        {
+            let inner = &chars[i + 2..i + 2 + close];
+            if !inner.is_empty() {
+                bars.push((n, n + inner.len()));
+            }
+            out.extend(inner);
+            n += inner.len();
+            i += close + 3;
+            continue;
+        }
+        out.push(chars[i]);
+        n += 1;
+        i += 1;
+    }
+    (out, bars)
 }
 
 /// `${REFERENCE}` and `${VALUE}` in a footprint's text, filled in.
@@ -136,6 +185,31 @@ mod tests {
             .bounds()
             .unwrap();
         assert!(second.max.y < 0 && second.max.x - second.min.x < one.max.x - one.min.x);
+    }
+
+    #[test]
+    fn an_overbar_is_drawn_over_its_characters() {
+        // KiCad's `~{RES}` is RES with a bar over it, not the braces
+        // (ryueda 11.F, round gate-kicad-1: "1/~{RES}" was drawn literally).
+        let size = [1_000_000, 1_000_000];
+        let plain = centred("1/RES", [0, 0], 0, size, 150_000).unwrap();
+        let barred = centred("1/~{RES}", [0, 0], 0, size, 150_000).unwrap();
+        let (p, b) = (plain.bounds().unwrap(), barred.bounds().unwrap());
+        // As wide as the plain text, taller by the bar, centred alike.
+        assert_eq!((b.min.x, b.max.x), (p.min.x, p.max.x), "{b:?} {p:?}");
+        assert!(b.max.y > p.max.y, "{b:?} {p:?}");
+        assert_eq!(b.min.y, p.min.y);
+        assert!(barred.missing.is_empty(), "{:?}", barred.missing);
+        assert_eq!(barred.parts.len(), plain.parts.len() + 1);
+        // A tilde without its braces is a tilde: no bar.
+        let ab = centred("AB", [0, 0], 0, size, 150_000)
+            .unwrap()
+            .bounds()
+            .unwrap();
+        for literal in ["A~B", "A~{B"] {
+            let t = centred(literal, [0, 0], 0, size, 150_000).unwrap();
+            assert!(t.bounds().unwrap().max.y <= ab.max.y, "{literal}");
+        }
     }
 
     #[test]
