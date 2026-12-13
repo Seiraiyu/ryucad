@@ -1,0 +1,480 @@
+//! Recorded reviews (design 1144, ryueda 12.F): `review/<id>.json`, kind
+//! `ryueda.review`. A review's author, the revisions it looked at, and its
+//! findings by ID, so two branches' reviews merge finding by finding.
+//! Each finding's references are stable references (`<block>/<object>`),
+//! so it follows its object through renames; one whose references no
+//! longer resolve is `review_stale` in `check`.
+
+use crate::error::{Code, Error, Result};
+use crate::fault::{Fault, Severity};
+use crate::id::Id;
+use crate::library::Loaded;
+use crate::project::Project;
+use crate::session::Session;
+use crate::source::{Kind, Source, join};
+use crate::write::{Writes, commit, new_id};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// The folder reviews (and, below it, checklists) live in.
+pub const REVIEW: &str = "review";
+pub const KIND: &str = "ryueda.review";
+pub const FORMAT: u64 = 1;
+
+/// A finding's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Open,
+    Resolved,
+    Waived,
+}
+
+/// A recorded finding.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recorded {
+    pub code: Code,
+    pub severity: Severity,
+    pub refs: Vec<String>,
+    pub message: String,
+    pub status: Status,
+    /// Why it was resolved or waived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// A review.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Review {
+    /// The participant who opened it.
+    pub author: String,
+    pub design: Id,
+    /// What it looked at: `project` and `board:<id>`, each a revision.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub revisions: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub findings: BTreeMap<String, Recorded>,
+}
+
+/// The codes a recorded finding may carry: a checklist's, or a note.
+pub const CODES: [Code; 11] = [
+    Code::ReviewBusPullup,
+    Code::ReviewResetFloating,
+    Code::ReviewRegulatorCaps,
+    Code::ReviewCrystalLoad,
+    Code::ReviewUsbCCc,
+    Code::ReviewConnectorEsd,
+    Code::ReviewUnusedInput,
+    Code::ReviewLedCurrent,
+    Code::ReviewDividerRatio,
+    Code::ReviewChecklist,
+    Code::ReviewNote,
+];
+
+pub fn path_of(id: &Id) -> String {
+    join(REVIEW, &format!("{id}.json"))
+}
+
+/// What is wrong with a review: a code no review takes.
+pub fn judge(r: &Review) -> Vec<Fault> {
+    r.findings
+        .iter()
+        .filter(|(_, f)| !CODES.contains(&f.code))
+        .map(|(id, f)| {
+            Fault::error(
+                Code::InvalidDocument,
+                format!(
+                    "finding {id} has code {}: a review's findings take a checklist's code or review_note",
+                    json!(f.code).as_str().unwrap_or_default()
+                ),
+            )
+            .with("pointer", format!("/findings/{id}/code"))
+        })
+        .collect()
+}
+
+/// Every review in `review/`, and the faults of files there that aren't
+/// reviews (the `checklists` folder aside).
+#[allow(clippy::type_complexity)]
+pub fn load(src: &dyn Source) -> Result<(BTreeMap<Id, Loaded<Review>>, Vec<Fault>)> {
+    let mut out = BTreeMap::new();
+    let mut faults = Vec::new();
+    for (file, kind) in src.list(REVIEW)? {
+        let path = join(REVIEW, &file);
+        if kind == Kind::Dir && file == super::checklist::CHECKLISTS_DIR {
+            continue;
+        }
+        let id = file
+            .strip_suffix(".json")
+            .and_then(|s| Id::parse(s, "review").ok());
+        let (Kind::File, Some(id)) = (kind, id) else {
+            faults.push(
+                Fault::warning(
+                    Code::UnknownFile,
+                    format!("{path} isn't a review (review/<id>.json)"),
+                )
+                .with("path", &path),
+            );
+            continue;
+        };
+        let Some(bytes) = src.read(&path)? else {
+            continue;
+        };
+        let loaded = match crate::doc::read::<Review>(&bytes, &path, KIND, FORMAT) {
+            Ok(r) => Loaded {
+                faults: judge(&r)
+                    .into_iter()
+                    .map(|f| f.with("path", &path))
+                    .collect(),
+                item: Ok(r),
+            },
+            Err(e) => Loaded {
+                item: Err(e.with("path", &path)),
+                faults: Vec::new(),
+            },
+        };
+        out.insert(id, loaded);
+    }
+    Ok((out, faults))
+}
+
+/// Which of `refs` no longer resolve: a block reference
+/// (`<block>/<object>`, as `ryueda resolve` reads it), or an occurrence of
+/// design `design` as ERC's and the checklists' findings name them (a
+/// component `<design>:<path>`, a pin `<design>:<path>/<pin>`, a net by
+/// its flattened ID).
+pub fn unresolved<'a>(p: &Project, design: &Id, refs: &'a [String]) -> Vec<&'a String> {
+    let mut known: Option<std::collections::BTreeSet<String>> = None;
+    refs.iter()
+        .filter(|r| {
+            if crate::refs::resolve(p, r).is_ok() {
+                return false;
+            }
+            let set = known.get_or_insert_with(|| {
+                let mut set = std::collections::BTreeSet::new();
+                if let Ok(nl) = crate::netlist::flatten(p, design) {
+                    for (c, o) in nl.occurrences.iter().enumerate() {
+                        set.insert(o.reference.clone());
+                        for i in 0..o.pins.len() {
+                            set.insert(nl.pin_ref(c, i));
+                        }
+                    }
+                    set.extend(nl.nets.iter().map(|n| n.id.clone()));
+                }
+                set
+            });
+            !set.contains(r.as_str())
+        })
+        .collect()
+}
+
+fn not_found(review: &str, finding: Option<&str>) -> Error {
+    let mut e = Error::new(
+        Code::ReviewRecordNotFound,
+        match finding {
+            Some(f) => format!(
+                "review {review} has no finding {f}: `ryueda review record show {review}` lists them"
+            ),
+            None => format!("no review {review}: `ryueda review record list` lists them"),
+        },
+    )
+    .with("review", review);
+    if let Some(f) = finding {
+        e = e.with("finding", f);
+    }
+    e
+}
+
+fn find<'a>(p: &'a Project, review: &str) -> Result<(Id, &'a Review)> {
+    let (id, l) = p
+        .reviews
+        .iter()
+        .find(|(k, _)| k.as_str() == review)
+        .ok_or_else(|| not_found(review, None))?;
+    Ok((id.clone(), l.item.as_ref().map_err(Clone::clone)?))
+}
+
+fn write(session: &mut Session, id: &Id, r: &Review, what: &str) -> Result<Value> {
+    let mut w = Writes::default();
+    w.put(path_of(id), r, KIND);
+    commit(session, &format!("review {id} {what}"), w)?;
+    Ok(json!({"review": id, "path": path_of(id), "record": r,
+              "revision": session.project().revision}))
+}
+
+/// `review.record.add`: a new review of a design, by `author`, noting the
+/// project's revision and the board's when one is named.
+pub fn add(
+    session: &mut Session,
+    author: &str,
+    design: Option<&str>,
+    board: Option<&str>,
+    id: Option<&str>,
+) -> Result<Value> {
+    let p = session.project();
+    let design = crate::netlist::one_design(p, design)?;
+    let id = new_id(id, "review", |s| p.reviews.keys().any(|k| k.as_str() == s))?;
+    let mut revisions = BTreeMap::from([("project".to_owned(), p.revision.clone())]);
+    if let Some(b) = board {
+        let b = crate::board::cmd::find(p, b)?;
+        revisions.insert(format!("board:{}", b.id), b.revision.clone());
+    }
+    let r = Review {
+        author: author.to_owned(),
+        design,
+        revisions,
+        findings: BTreeMap::new(),
+    };
+    write(session, &id, &r, "opened")
+}
+
+/// What `review.record.finding` records.
+pub struct New<'a> {
+    pub code: &'a str,
+    pub severity: Option<&'a str>,
+    pub refs: &'a [String],
+    pub message: &'a str,
+    pub id: Option<&'a str>,
+}
+
+/// `review.record.finding`: a finding recorded in a review, open. Its
+/// references must resolve now; its ID, unless given, is ERC's form over
+/// its code, design and references, so the same finding twice is refused.
+pub fn finding(session: &mut Session, review: &str, n: &New) -> Result<Value> {
+    let p = session.project();
+    let (rid, before) = find(p, review)?;
+    let code = CODES
+        .iter()
+        .copied()
+        .find(|c| json!(c).as_str() == Some(n.code))
+        .ok_or_else(|| {
+            Error::new(
+                Code::InvalidParam,
+                format!(
+                    "{} isn't a review finding's code: {}",
+                    n.code,
+                    CODES
+                        .iter()
+                        .map(|c| json!(c).as_str().unwrap_or_default().to_owned())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
+            .with("param", "code")
+        })?;
+    let severity = match n.severity.unwrap_or("warning") {
+        "error" => Severity::Error,
+        "warning" => Severity::Warning,
+        other => {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!("a finding's severity is error or warning, not {other}"),
+            )
+            .with("param", "severity"));
+        }
+    };
+    if n.refs.is_empty() {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "a finding names what it is about: give --ref",
+        )
+        .with("param", "ref"));
+    }
+    if let Some(r) = unresolved(p, &before.design, n.refs).first() {
+        // Refused as `ryueda resolve` refuses it, with its closest names.
+        crate::refs::resolve(p, r)?;
+    }
+    if n.message.trim().is_empty() {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "a finding says what it found: give --message",
+        )
+        .with("param", "message"));
+    }
+    let fid = match n.id {
+        Some(i) => Id::parse(i, "finding")?.to_string(),
+        None => crate::erc::finding_id(code, &before.design, n.refs),
+    };
+    if before.findings.contains_key(&fid) {
+        return Err(Error::new(
+            Code::DuplicateId,
+            format!("review {rid} already records finding {fid}"),
+        )
+        .with("id", &fid));
+    }
+    let mut r = before.clone();
+    r.findings.insert(
+        fid.clone(),
+        Recorded {
+            code,
+            severity,
+            refs: n.refs.to_vec(),
+            message: n.message.trim().to_owned(),
+            status: Status::Open,
+            reason: None,
+        },
+    );
+    let mut v = write(session, &rid, &r, &format!("finding {fid}"))?;
+    v["finding"] = json!(fid);
+    Ok(v)
+}
+
+/// `review.record.resolve` and `review.record.waive`: a finding closed,
+/// with why (a waiver must say).
+pub fn close(
+    session: &mut Session,
+    review: &str,
+    finding: &str,
+    status: Status,
+    reason: Option<&str>,
+) -> Result<Value> {
+    let p = session.project();
+    let (rid, before) = find(p, review)?;
+    let Some(f) = before.findings.get(finding) else {
+        return Err(not_found(review, Some(finding)));
+    };
+    let reason = reason.map(str::trim).filter(|r| !r.is_empty());
+    if status == Status::Waived && reason.is_none() {
+        return Err(
+            Error::new(Code::InvalidParam, "a waiver says why: give --reason")
+                .with("param", "reason"),
+        );
+    }
+    let mut r = before.clone();
+    r.findings.insert(
+        finding.to_owned(),
+        Recorded {
+            status,
+            reason: reason.map(str::to_owned),
+            ..f.clone()
+        },
+    );
+    let what = match status {
+        Status::Resolved => "resolved",
+        Status::Waived => "waived",
+        Status::Open => "reopened",
+    };
+    write(session, &rid, &r, &format!("finding {finding} {what}"))
+}
+
+fn counts(r: &Review) -> Value {
+    let n = |s: Status| r.findings.values().filter(|f| f.status == s).count();
+    json!({"open": n(Status::Open), "resolved": n(Status::Resolved), "waived": n(Status::Waived)})
+}
+
+/// `review.record.list`: each review, its author, design and counts.
+pub fn list(p: &Project) -> Value {
+    let reviews: Vec<Value> = p
+        .reviews
+        .iter()
+        .map(|(id, l)| match &l.item {
+            Ok(r) => json!({"review": id, "path": path_of(id), "author": r.author,
+                            "design": r.design, "findings": counts(r)}),
+            Err(e) => json!({"review": id, "path": path_of(id), "error": e}),
+        })
+        .collect();
+    json!({"reviews": reviews})
+}
+
+/// `review.record.show`: a review whole, each finding with whether its
+/// references still resolve.
+pub fn show(p: &Project, review: &str) -> Result<Value> {
+    let (id, r) = find(p, review)?;
+    let findings: Vec<Value> = r
+        .findings
+        .iter()
+        .map(|(fid, f)| {
+            let stale = unresolved(p, &r.design, &f.refs);
+            let mut v = json!({"id": fid, "code": f.code, "severity": f.severity, "refs": f.refs,
+                               "message": f.message, "status": f.status, "reason": f.reason});
+            if !stale.is_empty() {
+                v["stale"] = json!(stale);
+            }
+            v
+        })
+        .collect();
+    Ok(
+        json!({"review": id, "path": path_of(&id), "author": r.author, "design": r.design,
+              "revisions": r.revisions, "findings": findings, "counts": counts(r)}),
+    )
+}
+
+/// What `check` lists of recorded reviews (of `design`, or every one):
+/// each open finding of severity error, as the error it is; and each open
+/// finding whose references no longer resolve, as `review_stale`, a
+/// warning.
+pub fn check_faults(p: &Project, design: Option<&Id>) -> Vec<Fault> {
+    let mut out = Vec::new();
+    for (id, l) in &p.reviews {
+        let Ok(r) = &l.item else { continue };
+        if design.is_some_and(|d| *d != r.design) {
+            continue;
+        }
+        for (fid, f) in &r.findings {
+            if f.status != Status::Open {
+                continue;
+            }
+            let stale = unresolved(p, &r.design, &f.refs);
+            if !stale.is_empty() {
+                out.push(
+                    Fault::warning(
+                        Code::ReviewStale,
+                        format!(
+                            "review {id}'s finding {fid} names what no longer exists: {}",
+                            stale
+                                .iter()
+                                .map(|s| s.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    )
+                    .with("review", id.as_str())
+                    .with("finding", fid)
+                    .with("refs", json!(stale)),
+                );
+            }
+            if f.severity == Severity::Error {
+                out.push(Fault {
+                    severity: Severity::Error,
+                    error: Error::new(f.code, format!("review {id}: {}", f.message))
+                        .with("review", id.as_str())
+                        .with("finding", fid)
+                        .with("refs", json!(f.refs)),
+                });
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_review_takes_checklist_codes_and_notes_only() {
+        let r: Review = serde_json::from_str(
+            r#"{"author": "agent", "design": "d", "findings": {
+                "f1": {"code": "review_note", "severity": "warning", "refs": ["b/r1"],
+                       "message": "m", "status": "open"},
+                "f2": {"code": "drc_clearance", "severity": "error", "refs": ["b/r1"],
+                       "message": "m", "status": "waived", "reason": "r"}}}"#,
+        )
+        .unwrap();
+        let f = judge(&r);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].error.details["pointer"], "/findings/f2/code");
+        // A status no finding has doesn't read.
+        assert!(
+            serde_json::from_str::<Recorded>(
+                r#"{"code": "review_note", "severity": "warning", "refs": [], "message": "m", "status": "maybe"}"#
+            )
+            .is_err()
+        );
+        assert_eq!(CODES.len(), 11);
+        assert_eq!(CODES[10], Code::ReviewNote);
+    }
+}
