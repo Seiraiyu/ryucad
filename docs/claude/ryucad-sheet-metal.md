@@ -116,3 +116,36 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
   - `tests/forms.rs` covers the closing pilot, marks and the pilot's radius against the closed form, and a louvre, a one-sided bridge and a collar listed with their centres and patterned.
   - The `louvred_flat` golden section shares `flat_of_forms` with `formed_flat`, factored without moving it.
   - The fuzz seeds `feature/ebada010…` (a louvre) and `feature/188060c7…` (an extruded hole) are pinned.
+
+## Beads, offsets and flanged cut-outs (decided in ryucad 42.D)
+
+The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; this is its plan 42.D (phases 7 and 8, issue #1508). The plan is document 1340.
+
+- **The file.**
+  - `shape` gains `bead` (`width`, `depth`, `profile` `round` or `flat`, written only when flat), `offset` (`height`, `ramp`) and `flanged_cutout` (`height`).
+  - A bead names its sketch entities in `path`, in order. An offset or cut-out names its loops in `loops`, one form per loop.
+  - `points` and `rotation` are for point forms only. Still format 29.
+  - In a request (`feature.add`, `feature.edit`), `path` is one string, `"l1,a1,l2"`, as the CLI's `--path` gives it. In the file it is a list. `--profile` is new; `--loops` is reused.
+- **Places** (`form::places`) give each place's id, frame and chain.
+  - A bead's chain is its entities' segments (`profile::segment`) joined end to end, each reversed where needed, at the place named by the path's first entity.
+  - A loop's chain is the outer loop of its profile, at the place named by that entity.
+  - A path that turns a corner is the kernel's `PathNotG1`, mapped to `sheet_metal_failed` with `reason: path_not_g1` and a hint to round the corners with tangent arcs.
+- **Patterns** repeat path and region forms as they do point forms: the chain moves with the frame.
+- **Where a form is now** (`motion_of` → `Fit`, a rigid motion or a mirror). It is fitted to its faces' axes: those of tori, spheres, cones and cylinders whose axes are parallel to the side's normal. `turned_about` gives a bead's path ends and every arc centre. forms.list puts a bead's centre at the exact middle of its path by length (`chain_middle`), and a region's at the centre of its outline's box.
+- **Marks.** A bead draws its footprint and its path (`FormMark.path`, on FORMS in DXF); an offset its footprint; a cut-out its footprint and its pilot as a flat cut. Notes read `BEAD 6×2 R UP`, `OFFSET 3 DOWN`, `FLANGED CUT-OUT 3 UP`.
+- **Acceptance 2.** A 300 mm bead along three entities, on a 400 × 100 mm plate, is one form with one note and its path, beside a flanged cut-out (`tests/forms.rs`).
+- **Git.** Renumbering renames ids under `/path` as under `/loops`. Textconv and merges carry both, and `merge`'s fuzz target has a form mode (`0xe2`).
+- **Performance.** A bead takes about 25 s to rebuild in release, almost all of it the kernel's tangent union of its end caps (#1541). Offsets and cut-outs take tens of milliseconds.
+- **Goldens.**
+  - The `beaded_flat` section (sharing `flat_of_forms` with `formed_flat` and `louvred_flat`) holds an offset round a circle and a flanged cut-out, flattened. It has no bead because of the bead's time; ryukei's `beads_and_offsets` holds one.
+  - `flat_of_forms` takes its extra sketch ops as `extra`; the name no longer shadows the plate sketch's `ops`.
+  - No other golden moved.
+- **Fuzzing.**
+  - The feature seeds for a bead, an offset and a flanged cut-out on `w` are refused typed, because `t` holds only a point.
+  - The merge has a seed for its form mode.
+  - sheet_metal has one seed, 36, which presses a form. It is one rather than two because under ASan every formed seed takes minutes (36: 95 s; 33: 481 s), and the nightly runs for 600 s.
+- **The forms bar** (`tests/forms_bar.rs`, `RYUCAD_BARS=1` for the strict bars, release only). A 400 × 300 × 2 mm plate with 200 dimples and 100 lanced bridges, each from a seed patterned. On one thread, the part rebuilt cold must take at most 1.5 times the kernel's own two `form` calls on the same specs, and a warm `flat.get` at most 0.5 s.
+
+  | Machine | ryucad cold | kernel | ratio (≤ 1.5) | warm flat.get (≤ 0.5 s) |
+  |---|---|---|---|---|
+  | cox-worker-1, load 8 (loose) | 72.47 s | 67.44 s | 1.07 | 0.009 s |
