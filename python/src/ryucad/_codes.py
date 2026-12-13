@@ -572,6 +572,11 @@ class Code(str, Enum):
     SI_OUT_OF_RANGE = "si_out_of_range"
     SI_NOT_PASSIVE = "si_not_passive"
     SI_NOT_CAUSAL = "si_not_causal"
+    PI_IR_DROP = "pi_ir_drop"
+    PI_CURRENT_DENSITY = "pi_current_density"
+    PI_DECOUPLING_FAR = "pi_decoupling_far"
+    PI_NO_DATA = "pi_no_data"
+    PI_UNCONVERGED = "pi_unconverged"
 
 
 #: Each code's exit class.
@@ -1137,4 +1142,9 @@ EXIT: dict[Code, int] = {
     Code.SI_OUT_OF_RANGE: 1,
     Code.SI_NOT_PASSIVE: 1,
     Code.SI_NOT_CAUSAL: 1,
+    Code.PI_IR_DROP: 1,
+    Code.PI_CURRENT_DENSITY: 1,
+    Code.PI_DECOUPLING_FAR: 1,
+    Code.PI_NO_DATA: 1,
+    Code.PI_UNCONVERGED: 1,
 }
