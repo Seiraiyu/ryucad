@@ -12823,6 +12823,64 @@ fn listed(v: &Value) -> Vec<String> {
 /// source come in; a track we edited stays ours; both edited is a
 /// conflict, said once and kept, then taken with --take source; undo takes
 /// the update back; a dry run writes nothing.
+/// `board show --tracks --ref C4`: the tracks with an end on a part's or
+/// pad's copper, with their ends, as an agent deletes them to re-route a
+/// part (ryueda 11.F, round gate-kicad-1 filtered `board scene` by hand).
+#[test]
+fn board_show_lists_the_tracks_at_a_part() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let all = p.ok(&["board", "show", &board, "--tracks"]);
+    let all = all["tracks"].as_array().unwrap().clone();
+    assert!(
+        all.iter()
+            .all(|t| t["ends"].as_array().is_some_and(|e| e.len() == 2))
+    );
+    let pads = p.ok(&["board", "show", &board, "--pads"]);
+    let pad = |r: &str| {
+        pads["pads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == format!("{board}:{r}"))
+            .cloned()
+            .unwrap_or_else(|| panic!("no pad {r}"))
+    };
+    let r1 = p.ok(&["board", "show", &board, "--tracks", "--ref", "R1"]);
+    let r1 = r1["tracks"].as_array().unwrap().clone();
+    assert!(
+        !r1.is_empty() && r1.len() < all.len(),
+        "{} of {}",
+        r1.len(),
+        all.len()
+    );
+    // Each listed track is on R1's net at one of its pads, and ends there.
+    for t in &r1 {
+        let near = ["R1/1", "R1/2"].iter().any(|r| {
+            let pd = pad(r);
+            pd["net"] == t["net"]
+                && t["ends"].as_array().unwrap().iter().any(|e| {
+                    let d =
+                        |i: usize| (e[i].as_i64().unwrap() - pd["at"][i].as_i64().unwrap()).abs();
+                    d(0) <= 2_000_000 && d(1) <= 2_000_000
+                })
+        });
+        assert!(near, "{t}");
+    }
+    let one = p.ok(&["board", "show", &board, "--tracks", "--ref", "R1/1"]);
+    let one = one["tracks"].as_array().unwrap();
+    assert!(
+        one.len() <= r1.len() && one.iter().all(|t| r1.contains(t)),
+        "{one:?}"
+    );
+    p.fails(
+        &["board", "show", &board, "--tracks", "--ref", "R99"],
+        "not_found",
+        1,
+    );
+}
+
 /// An imported project's components have derived IDs, so a component is
 /// named by its designator too, where its ID isn't given (ryueda 11.F,
 /// round gate-kicad-1: `component show <block>/C4` was refused).

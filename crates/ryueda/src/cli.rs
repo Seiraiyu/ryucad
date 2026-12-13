@@ -2334,7 +2334,7 @@ enum BoardCmd {
     },
     /// A board: its file, each occurrence's placement, with --pads every
     /// pad, with --pours every pour as filled, with --tracks every track
-    /// and with --vias every via.
+    /// (with its ends) and with --vias every via.
     Show {
         board: String,
         #[arg(long)]
@@ -2345,6 +2345,10 @@ enum BoardCmd {
         tracks: bool,
         #[arg(long)]
         vias: bool,
+        /// With --tracks: only the tracks with an end on this part's (C4)
+        /// or pad's (C4/1) copper, as you'd delete them to re-route it.
+        #[arg(long = "ref", value_name = "REF", requires = "tracks")]
+        at: Option<String>,
         #[command(flatten)]
         rev: Rev,
     },
@@ -5933,6 +5937,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             pours,
             tracks,
             vias,
+            at,
             rev,
         }) => Request::BoardShow {
             board: board.clone(),
@@ -5940,6 +5945,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             pours: *pours,
             tracks: *tracks,
             vias: *vias,
+            at: at.clone(),
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Route {

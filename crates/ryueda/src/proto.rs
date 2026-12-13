@@ -1209,6 +1209,10 @@ pub enum Request {
         tracks: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         vias: bool,
+        /// With `tracks`: only those with an end on this part's (`C4`) or
+        /// pad's (`C4/1`) copper.
+        #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
@@ -3176,6 +3180,7 @@ mod tests {
                 pours: true,
                 tracks: true,
                 vias: true,
+                at: None,
                 rev: None,
             },
             Request::BoardTrackAdd {
