@@ -21,9 +21,17 @@ fn left(h: Vector2) -> Vector2 {
     Vector2::new(-h.y, h.x)
 }
 
-/// A segment's ends.
+/// Whether `s` is a whole period of its curve (a sketch's circle).
+pub(crate) fn whole(s: &Segment) -> bool {
+    s.curve.period() == Some((s.t1 - s.t0).abs())
+}
+
+/// A segment's ends: one point twice for a whole circle, so the arcs
+/// made from them are whole again (`section::arc` turns a full turn
+/// between equal ends), not a turn short by a rounding at the seam.
 pub(crate) fn ends(s: &Segment) -> (Point2, Point2) {
-    (s.curve.point(s.t0), s.curve.point(s.t1))
+    let a = s.curve.point(s.t0);
+    (a, if whole(s) { a } else { s.curve.point(s.t1) })
 }
 
 /// Its unit tangent at `t`.
@@ -85,7 +93,12 @@ pub(crate) fn offset(chain: &[Segment], d: f64, base: u128) -> Option<Vec<Segmen
         .map(|(k, s)| {
             let key = base + k as u128;
             let (a, b) = ends(s);
-            let (na, nb) = (left(tangent(s, s.t0)?), left(tangent(s, s.t1)?));
+            let na = left(tangent(s, s.t0)?);
+            let nb = if whole(s) {
+                na
+            } else {
+                left(tangent(s, s.t1)?)
+            };
             match &s.curve {
                 Curve2::Line2(_) => line(key, a + na * d, b + nb * d),
                 Curve2::Circle2(c) => {

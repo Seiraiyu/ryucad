@@ -774,6 +774,45 @@ fn a_flanged_cutouts_piece_is_a_collar_round_its_loop() {
     }
 }
 
+/// A sketch's circle: one segment, a whole turn, walked backwards when
+/// `back` (`t0 > t1`, as a profile's clockwise loop holds it).
+fn whole_circle(r: f64, back: bool) -> Vec<crate::sweep::Segment> {
+    let frame = crate::geom::Frame2::new(
+        Point2::new(0.0, 0.0),
+        crate::geom::Vector2::new(1.0, 0.0),
+        true,
+    )
+    .unwrap();
+    vec![crate::sweep::Segment {
+        key: crate::sweep::SegmentKey(1),
+        curve: crate::geom::Curve2::Circle2(crate::geom::Circle2::new(frame, r).unwrap()),
+        t0: if back { core::f64::consts::TAU } else { 0.0 },
+        t1: if back { 0.0 } else { core::f64::consts::TAU },
+    }]
+}
+
+#[test]
+fn an_offset_and_a_flanged_cutout_go_round_a_whole_circle() {
+    for (up, back) in [(true, false), (false, false), (true, true), (false, true)] {
+        for shape in [
+            FormShape::Offset {
+                height: 0.002,
+                run: 0.002,
+            },
+            FormShape::FlangedCutout { height: 0.003 },
+        ] {
+            let s = FormSpec {
+                chain: whole_circle(0.009, back),
+                ..at(0.06, 0.04, up, shape)
+            };
+            let (piece, cut, _) = super::tools::tools(OpKey(3), OpKey(4), &s, T)
+                .unwrap_or_else(|e| panic!("{up} {back} {shape:?}: {e}"));
+            assert!(crate::check::check(&piece).is_empty(), "{up} {shape:?}");
+            assert!(crate::check::check(&cut).is_empty(), "{up} {shape:?}");
+        }
+    }
+}
+
 #[test]
 fn a_bead_and_a_dimple_meet_by_their_outlines() {
     let mut b = bead_at(true, 0.005, super::super::BeadProfile::Round);

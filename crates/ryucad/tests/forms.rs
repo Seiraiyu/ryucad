@@ -690,6 +690,32 @@ fn a_bead_an_offset_and_a_flanged_cutout_build_and_list() {
     assert_eq!(v["forms"].as_array().unwrap().len(), 2, "{v}");
 }
 
+/// An offset round a sketch's circle (one segment, a whole turn) builds,
+/// up and down: its ramp's loops stay whole circles.
+#[test]
+fn an_offset_round_a_circle_builds() {
+    for dir in ["up", "down"] {
+        let (_dir, mut s) = project();
+        plate_with_points(&mut s, &[]);
+        must(
+            &mut s,
+            "sketch.edit",
+            json!({"part": "p", "sketch": "t", "ops": [
+                {"op": "add", "id": "g1", "type": "point", "at": [30.0, 30.0]},
+                {"op": "add", "type": "fix", "a": "g1"},
+                {"op": "add", "id": "o1", "type": "circle", "center": "g1", "r": "9 mm"}]}),
+        );
+        add(
+            &mut s,
+            json!({"type": "form", "id": "o", "sketch": "t", "loops": ["o1"], "shape": "offset",
+                   "height": "3 mm", "ramp": {"angle": "45 deg"}, "direction": dir}),
+        );
+        let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
+        let r = s.rebuilt(&part).unwrap();
+        assert_eq!(r.failed(), 0, "{dir}: {:?}", r.features);
+    }
+}
+
 /// A bead whose path turns a sharp corner is refused with a hint to round
 /// it.
 #[test]
