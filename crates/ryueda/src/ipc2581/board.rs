@@ -50,6 +50,8 @@ fn dielectric(subs: &[&StackupLayer]) -> StackLayer {
         material: subs.iter().find_map(|s| s.material.clone()),
         er_ppm: weighted(|s| s.er_ppm),
         loss_ppm: weighted(|s| s.loss_ppm),
+        // IPC-2581's specs give no measurement frequency.
+        er_at_hz: None,
     }
 }
 
@@ -105,7 +107,11 @@ fn stackup(doc: &Doc, copper: &[String]) -> Result<Stackup, &'static str> {
     if seen != copper {
         return Err("the stackup's copper isn't the board's");
     }
-    let s = Stackup { layers };
+    // IPC-2581 carries no copper roughness ryueda reads.
+    let s = Stackup {
+        layers,
+        roughness_nm: None,
+    };
     if judge(&s).is_empty() {
         Ok(s)
     } else {
@@ -497,6 +503,7 @@ mod tests {
                 material: Some("FR-4".into()),
                 er_ppm: Some(4_200_000),
                 loss_ppm: Some(20_000),
+                er_at_hz: None,
             }
         );
         assert!(notes.is_empty(), "{notes:?}");
@@ -524,6 +531,7 @@ mod tests {
                 material: Some("core".into()),
                 er_ppm: Some(3_250_000),
                 loss_ppm: None,
+                er_at_hz: None,
             }
         );
     }
@@ -548,6 +556,7 @@ mod tests {
                 material: Some("FR-4".into()),
                 er_ppm: None,
                 loss_ppm: None,
+                er_at_hz: None,
             }
         );
     }

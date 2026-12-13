@@ -78,6 +78,16 @@ pub enum Shape {
         diameter: Quantity,
         height: Quantity,
     },
+    /// Along `path` (ryucad 42.D): round unless `flat`.
+    Bead {
+        width: Quantity,
+        depth: Quantity,
+        flat: bool,
+    },
+    /// Round each of `loops` (ryucad 42.D).
+    Offset { height: Quantity, ramp: Ramp },
+    /// Round each of `loops` (ryucad 42.D).
+    FlangedCutout { height: Quantity },
 }
 
 impl Shape {
@@ -87,7 +97,18 @@ impl Shape {
             Shape::Dimple { .. } => "dimple",
             Shape::Louvre { .. } => "louvre",
             Shape::ExtrudedHole { .. } => "extruded_hole",
+            Shape::Bead { .. } => "bead",
+            Shape::Offset { .. } => "offset",
+            Shape::FlangedCutout { .. } => "flanged_cutout",
         }
+    }
+
+    /// Whether it is placed at points (not along a path or round loops).
+    pub fn at_points(&self) -> bool {
+        !matches!(
+            self,
+            Shape::Bead { .. } | Shape::Offset { .. } | Shape::FlangedCutout { .. }
+        )
     }
 }
 
@@ -96,7 +117,12 @@ impl Shape {
 pub struct Form {
     pub target: Id,
     pub sketch: Id,
+    /// A point form's places (empty for a path or region form).
     pub points: Vec<Id>,
+    /// A bead's path: sketch entities in order (ryucad 42.D).
+    pub path: Vec<Id>,
+    /// An offset's or flanged cut-out's loops: an entity on each.
+    pub loops: Vec<Id>,
     pub shape: Shape,
     pub rotation: Option<Quantity>,
     pub down: bool,
@@ -120,6 +146,9 @@ pub const REQUEST_FIELDS: &[&str] = &[
     "angle",
     "hole_diameter",
     "open_side",
+    "path",
+    "loops",
+    "profile",
     "rotation",
     "direction",
     "radius",
@@ -138,6 +167,24 @@ fn side(o: &mut Obj) -> Result<Option<Side>> {
     )
 }
 
+fn ramp(o: &mut Obj, default: Unit, env: &Env) -> Result<Ramp> {
+    let ramp = o.take("ramp")?;
+    let mut r = Obj::new(&ramp, "/ramp")?;
+    let ramp = match (r.take_opt("angle"), r.take_opt("length")) {
+        (Some(a), None) => Ramp::Angle(angle(&a, env, "/ramp/angle")?),
+        (None, Some(l)) => Ramp::Length(positive(
+            &l,
+            default,
+            env,
+            "/ramp/length",
+            "a ramp's length",
+        )?),
+        _ => return Err(invalid("/ramp", "ramp is {angle} or {length}, one of them")),
+    };
+    r.finish()?;
+    Ok(ramp)
+}
+
 fn angle(v: &Value, env: &Env, at: &str) -> Result<Quantity> {
     Quantity::from_json_as(v, Field::Angle, &|n| env.get(n)).map_err(|e| e.with("pointer", at))
 }
@@ -146,7 +193,7 @@ impl Form {
     /// Its fields; up, the founder's radius, the default kerf and no
     /// rotation written as nothing.
     pub fn fields(&self) -> Value {
-        let mut v = json!({"target": self.target, "sketch": self.sketch, "points": self.points,
+        let mut v = json!({"target": self.target, "sketch": self.sketch,
                            "shape": self.shape.as_str()});
         match &self.shape {
             Shape::LancedBridge {
@@ -190,6 +237,23 @@ impl Form {
                 v["diameter"] = json!(diameter.text());
                 v["height"] = json!(height.text());
             }
+            Shape::Bead { width, depth, flat } => {
+                v["width"] = json!(width.text());
+                v["depth"] = json!(depth.text());
+                if *flat {
+                    v["profile"] = json!("flat");
+                }
+            }
+            Shape::Offset { height, ramp } => {
+                v["height"] = json!(height.text());
+                v["ramp"] = match ramp {
+                    Ramp::Angle(a) => json!({"angle": a.text()}),
+                    Ramp::Length(l) => json!({"length": l.text()}),
+                };
+            }
+            Shape::FlangedCutout { height } => {
+                v["height"] = json!(height.text());
+            }
             Shape::Dimple {
                 diameter,
                 depth,
@@ -205,6 +269,11 @@ impl Form {
                     v["hole_diameter"] = json!(h.text());
                 }
             }
+        }
+        match &self.shape {
+            Shape::Bead { .. } => v["path"] = json!(self.path),
+            Shape::Offset { .. } | Shape::FlangedCutout { .. } => v["loops"] = json!(self.loops),
+            _ => v["points"] = json!(self.points),
         }
         if let Some(r) = &self.rotation {
             v["rotation"] = json!(r.text());
@@ -222,23 +291,9 @@ impl Form {
     pub fn from_fields(o: &mut Obj, default: Unit, env: &Env) -> Result<Form> {
         let target = id_field(o, "target")?;
         let sketch = id_field(o, "sketch")?;
-        let points = points(o.take("points")?)?;
         let shape = match o.take("shape")?.as_str() {
             Some("lanced_bridge") => {
-                let ramp = o.take("ramp")?;
-                let mut r = Obj::new(&ramp, "/ramp")?;
-                let ramp = match (r.take_opt("angle"), r.take_opt("length")) {
-                    (Some(a), None) => Ramp::Angle(angle(&a, env, "/ramp/angle")?),
-                    (None, Some(l)) => Ramp::Length(positive(
-                        &l,
-                        default,
-                        env,
-                        "/ramp/length",
-                        "a ramp's length",
-                    )?),
-                    _ => return Err(invalid("/ramp", "ramp is {angle} or {length}, one of them")),
-                };
-                r.finish()?;
+                let ramp = ramp(o, default, env)?;
                 Shape::LancedBridge {
                     length: positive(
                         &o.take("length")?,
@@ -342,17 +397,63 @@ impl Form {
                     "an extruded hole's height",
                 )?,
             },
+            Some("bead") => Shape::Bead {
+                width: positive(&o.take("width")?, default, env, "/width", "a bead's width")?,
+                depth: positive(&o.take("depth")?, default, env, "/depth", "a bead's depth")?,
+                flat: word(
+                    o,
+                    "profile",
+                    |w| match w {
+                        "round" => Some(false),
+                        "flat" => Some(true),
+                        _ => None,
+                    },
+                    "profile is round or flat",
+                )?
+                .unwrap_or(false),
+            },
+            Some("offset") => Shape::Offset {
+                height: positive(
+                    &o.take("height")?,
+                    default,
+                    env,
+                    "/height",
+                    "an offset's height",
+                )?,
+                ramp: ramp(o, default, env)?,
+            },
+            Some("flanged_cutout") => Shape::FlangedCutout {
+                height: positive(
+                    &o.take("height")?,
+                    default,
+                    env,
+                    "/height",
+                    "a flanged cut-out's height",
+                )?,
+            },
             _ => {
                 return Err(invalid(
                     "/shape",
-                    "shape is lanced_bridge, dimple, louvre or extruded_hole",
+                    "shape is lanced_bridge, dimple, louvre, extruded_hole, bead, offset or flanged_cutout",
                 ));
             }
         };
-        let rotation = o
-            .take_opt("rotation")
-            .map(|v| angle(&v, env, "/rotation"))
-            .transpose()?;
+        let (mut points_, mut path, mut loops) = (Vec::new(), Vec::new(), Vec::new());
+        match &shape {
+            Shape::Bead { .. } => path = entities(o.take("path")?, "/path", "path")?,
+            Shape::Offset { .. } | Shape::FlangedCutout { .. } => {
+                loops = entities(o.take("loops")?, "/loops", "loops")?
+            }
+            _ => points_ = points(o.take("points")?)?,
+        }
+        let points = points_;
+        let rotation = if !shape.at_points() {
+            None
+        } else {
+            o.take_opt("rotation")
+                .map(|v| angle(&v, env, "/rotation"))
+                .transpose()?
+        };
         let down = word(
             o,
             "direction",
@@ -372,12 +473,38 @@ impl Form {
             target,
             sketch,
             points,
+            path,
+            loops,
             shape,
             rotation,
             down,
             radius,
         })
     }
+}
+
+/// A bead's path or a form's loops: a non-empty list of sketch entity
+/// IDs, each once.
+fn entities(v: Value, at: &str, what: &str) -> Result<Vec<Id>> {
+    let a = v.as_array().filter(|a| !a.is_empty()).ok_or_else(|| {
+        invalid(
+            at,
+            &format!("{what} is a non-empty array of the sketch's entities"),
+        )
+    })?;
+    let mut out: Vec<Id> = Vec::with_capacity(a.len());
+    for (i, x) in a.iter().enumerate() {
+        let at = format!("{at}/{i}");
+        let id = x
+            .as_str()
+            .and_then(|s| Id::parse(s, "entity").ok())
+            .ok_or_else(|| invalid(&at, "an entity is a sketch entity's ID"))?;
+        if out.contains(&id) {
+            return Err(invalid(&at, &format!("{id} is listed twice")));
+        }
+        out.push(id);
+    }
+    Ok(out)
 }
 
 /// A form's points: a non-empty list of sketch point IDs, each once.
@@ -505,6 +632,54 @@ mod tests {
                 json!({"target": "p", "sketch": "s", "points": ["a"], "shape": "extruded_hole",
                        "diameter": "6 mm"}),
                 "/height",
+            ),
+        ] {
+            let e = read(v.clone()).unwrap_err();
+            assert_eq!(e.details["pointer"], at, "{v} {e:?}");
+        }
+    }
+    #[test]
+    fn beads_offsets_and_flanged_cutouts_round_trip() {
+        for v in [
+            json!({"target": "plate", "sketch": "s", "path": ["l1", "a1", "l2"], "shape": "bead",
+                   "width": "6 mm", "depth": "2 mm"}),
+            json!({"target": "plate", "sketch": "s", "path": ["l1"], "shape": "bead",
+                   "width": "10 mm", "depth": "2 mm", "profile": "flat", "direction": "down"}),
+            json!({"target": "plate", "sketch": "s", "loops": ["l5"], "shape": "offset",
+                   "height": "2 mm", "ramp": {"angle": "45 deg"}}),
+            json!({"target": "plate", "sketch": "s", "loops": ["l5", "c1"], "shape": "flanged_cutout",
+                   "height": "3 mm"}),
+        ] {
+            assert_eq!(read(v.clone()).unwrap().fields(), v);
+        }
+    }
+
+    #[test]
+    fn a_path_form_needs_its_path_and_takes_no_points() {
+        for (v, at) in [
+            (
+                json!({"target": "p", "sketch": "s", "shape": "bead", "width": "6 mm", "depth": "2 mm"}),
+                "/path",
+            ),
+            (
+                json!({"target": "p", "sketch": "s", "points": ["p1"], "path": ["l1"], "shape": "bead",
+                    "width": "6 mm", "depth": "2 mm"}),
+                "/points",
+            ),
+            (
+                json!({"target": "p", "sketch": "s", "shape": "offset", "height": "2 mm",
+                    "ramp": {"angle": "45 deg"}}),
+                "/loops",
+            ),
+            (
+                json!({"target": "p", "sketch": "s", "path": ["l1"], "shape": "bead", "width": "6 mm",
+                    "depth": "2 mm", "profile": "square"}),
+                "/profile",
+            ),
+            (
+                json!({"target": "p", "sketch": "s", "path": ["l1"], "shape": "bead", "width": "6 mm",
+                    "depth": "2 mm", "rotation": "10 deg"}),
+                "/rotation",
             ),
         ] {
             let e = read(v.clone()).unwrap_err();

@@ -5009,6 +5009,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryu-si"
+version = "0.0.0"
+dependencies = [
+ "rayon",
+ "ryu-board",
+ "ryu-math",
+]
+
+[[package]]
 name = "ryu-spice"
 version = "0.0.0"
 dependencies = [
@@ -5174,6 +5183,7 @@ dependencies = [
  "ryu-review",
  "ryu-route",
  "ryu-session",
+ "ryu-si",
  "ryu-spice",
  "ryueda-parts",
  "ryupdm",
@@ -5206,6 +5216,21 @@ dependencies = [
  "serde_json",
  "tempfile",
  "winit",
+]
+
+[[package]]
+name = "ryueda-bench"
+version = "0.0.0"
+dependencies = [
+ "ryu-board",
+ "ryu-math",
+ "ryu-si",
+ "ryu-spice",
+ "ryueda",
+ "ryueda-parts",
+ "ryusch",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

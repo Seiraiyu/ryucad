@@ -1,0 +1,16 @@
+# ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
+si.rp2040.files.n_r5_2.s.csv 8d652cb53cfc1fed8913ab9d43b6718b
+si.rp2040.files.n_r5_2.s.png a40c389b228b0d53b3b7e43856515a86
+si.rp2040.files.n_r5_2.s.svg fb1dd3a1853e3c668e6c3c283280d81f
+si.rp2040.files.n_r5_2.s4p 83951b6c484225e7e8c1e24ce51abb6f
+si.rp2040.files.n_r5_2.tdr.csv dd2e2c45eb5417d8c3b5813379c5a09c
+si.rp2040.files.n_r5_2.tdr.png 1a16b6bcc5f946d177cc95c6808a82ed
+si.rp2040.files.n_r5_2.tdr.svg 9093f15dcd94990e6b906df68810602c
+si.rp2040.files.usb.s.csv 72e8480aea2652fcaca70318d19a6459
+si.rp2040.files.usb.s.png 3f0c4afa435ed38a27b79276eba31746
+si.rp2040.files.usb.s.svg 37b4186fcf945c73af6bcccd50cc3782
+si.rp2040.files.usb.s4p c534680076b2e19e728c5fe9577de4c5
+si.rp2040.files.usb.tdr.csv e0c6474f4a235da1160dc89196223d0c
+si.rp2040.files.usb.tdr.png dac568035e6f2a3c7c8d0ff0c0cc9926
+si.rp2040.files.usb.tdr.svg 29494a387edd66a5c68db1fc9dcfe716
+si.rp2040.run c4b09430f4767898b9a9e3fb022ac7d1

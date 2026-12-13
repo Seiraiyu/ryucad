@@ -1,0 +1,13 @@
+[package]
+name = "ryu-si"
+description = "Signal integrity for every ryu product, product-neutral: S-parameter networks, Touchstone files, connection, mixed mode, passivity and causality, and time-domain reflectometry"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+ryu-math = { path = "../ryu-math" }
+ryu-board = { path = "../ryu-board" }
+# Independent frequency points and channels run in parallel.
+rayon = "1"

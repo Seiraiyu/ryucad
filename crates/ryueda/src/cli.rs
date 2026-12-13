@@ -113,8 +113,8 @@ enum Command {
     /// maker and supplier part numbers.
     #[command(subcommand)]
     Libcomp(LibcompCmd),
-    /// Simulation (ryueda 12): SPICE model files now; testbenches, SI
-    /// and PI with later plans.
+    /// Simulation (ryueda 12): SPICE model files and testbenches; SI and
+    /// PI with later plans.
     #[command(subcommand)]
     Sim(SimCmd),
     /// Find parts by category and typed parameters
@@ -304,6 +304,10 @@ enum Command {
         against: Option<String>,
         #[command(flatten)]
         rev: Rev,
+        /// Run every testbench too, from the caches when their inputs
+        /// haven't moved (erc configure --check-sims true asks always).
+        #[arg(long)]
+        sims: bool,
     },
     /// What changed between two revisions, as values (HEAD and the
     /// working files by default): files by JSON pointer, each block's
@@ -635,8 +639,8 @@ enum Command {
     Cancel { token: String },
     /// Wait for the daemon's notifications.
     Watch {
-        /// project, participants, activity, progress, merge, pdm, boards; all
-        /// when none.
+        /// project, participants, activity, progress, merge, pdm, boards,
+        /// sims; all when none.
         #[arg(long = "topic")]
         topics: Vec<String>,
         #[arg(long, default_value_t = 1)]
@@ -1673,6 +1677,12 @@ enum LibcompCmd {
         #[command(subcommand)]
         cmd: LibcompSimCmd,
     },
+    /// Its S-parameters in a channel (ryueda 12.D): a Touchstone file in
+    /// library/touchstone/ and which pin and side each port is at.
+    Si {
+        #[command(subcommand)]
+        cmd: LibcompSiCmd,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1681,6 +1691,109 @@ enum SimCmd {
     Model {
         #[command(subcommand)]
         cmd: SimModelCmd,
+    },
+    /// The project's testbenches (sims/<id>.json): each's design,
+    /// analyses, measures and faults.
+    List {
+        #[command(flatten)]
+        rev: Rev,
+    },
+    /// A testbench's document and faults, by ID or name.
+    Show {
+        sim: String,
+        #[command(flatten)]
+        rev: Rev,
+    },
+    /// A testbench of a design: sources, loads, model files, analyses
+    /// (op, dc, ac, tran), probes and measures with limits, given as ops.
+    /// Net references are the netlist's (sda, rail:gnd, s1/port:sda);
+    /// values carry their units (3.3 V, 10 ns, 50 pF). --help lists every
+    /// op, field and measure.
+    #[command(after_long_help = ryueda::sim::bench::OPS_HELP)]
+    Create {
+        name: String,
+        /// The design, by ID or name; the only one when left out.
+        #[arg(long)]
+        design: Option<String>,
+        /// The net that is the circuit's ground (rail:gnd): never guessed.
+        #[arg(long)]
+        ground: String,
+        /// A block occurrence to simulate alone, by instance path (s1).
+        #[arg(long)]
+        scope: Option<String>,
+        /// The testbench's ID; a random one when left out.
+        #[arg(long)]
+        id: Option<String>,
+        /// A JSON list of ops: {"op": "add", "source": "v1", "kind": "v",
+        /// "at": ["sda", "rail:gnd"], "dc": "3.3 V"}, {"op": "add",
+        /// "analysis": "tran", "kind": "tran", "stop": "20 us"}, {"op":
+        /// "add", "probe": "sda", "net": "sda"}, {"op": "add", "measure":
+        /// "rise", "of": "sda", "what": "rise_time", "analysis": "tran",
+        /// "unit": "ns", "limits": {"max": 1000}}, ... A rise_time's or
+        /// fall_time's low and high are both bare numbers, fractions of
+        /// the window's range from its least to its greatest value (0.1
+        /// and 0.9 when absent), or both levels with units, absolute
+        /// ("0.99 V", "2.31 V": I2C's 30 % and 70 % of a 3.3 V VDD).
+        /// @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_parser = ops, default_value = "[]")]
+        ops: Ops,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Apply ops to a testbench in order, all or nothing: add, remove or
+    /// set a source, load, probe, measure, analysis or model; set without
+    /// one changes name, ground, scope or limits; null removes a field.
+    /// --help lists every op, field and measure.
+    #[command(after_long_help = ryueda::sim::bench::OPS_HELP)]
+    Edit {
+        sim: String,
+        /// A new name.
+        #[arg(long)]
+        name: Option<String>,
+        /// A JSON list of ops, as sim create takes them. A rise_time's or
+        /// fall_time's low and high are both bare numbers, fractions of
+        /// the window's range from its least to its greatest value, or
+        /// both levels with units, absolute ("0.99 V").
+        /// @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_parser = ops, default_value = "[]")]
+        ops: Ops,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Delete a testbench.
+    Delete {
+        sim: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Run a testbench: its design's parts with their models (R, C and L
+    /// without one inferred from their values), its sources, loads and
+    /// analyses. Answers each analysis's points and probes, each
+    /// measure's value and verdict, the findings (sim_measure, sim_failed,
+    /// sim_model_missing) and whether it passed, every part reached with
+    /// how it simulates (bound, inferred, excluded, missing) and the value
+    /// or model it runs with, the parts inferred, excluded and left out
+    /// apart too, and the warnings. --brief answers only each measure's
+    /// value and verdict, the findings and whether it passed: no vectors,
+    /// no parts lists, no warnings.
+    Run {
+        sim: String,
+        /// Write each analysis's <analysis>.csv, .json, .svg and .png
+        /// into DIR (made when missing), and list them.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+        #[command(flatten)]
+        long: LongArgs,
+    },
+    /// The SPICE text a run of the testbench runs, its model files
+    /// included by absolute paths, for another simulator (ngspice -b).
+    Netlist {
+        sim: String,
+        /// Write the text to FILE rather than into the answer.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[command(flatten)]
+        rev: Rev,
     },
 }
 
@@ -1696,6 +1809,29 @@ enum SimModelCmd {
         library: Option<String>,
         #[command(flatten)]
         rev: Rev,
+    },
+}
+
+#[derive(Subcommand)]
+enum LibcompSiCmd {
+    /// Bind a Touchstone file: FILE its name in library/touchstone/
+    /// (usb_c.s4p), --port PIN:SIDE for each of its ports in order (repeat),
+    /// SIDE a (away from the board's path: a connector's cable) or b
+    /// (toward it, at the pin's pad). A part in a channel has as many ports
+    /// facing each side.
+    Set {
+        libcomp: String,
+        file: String,
+        #[arg(long = "port", required = true)]
+        ports: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Remove the binding.
+    Clear {
+        libcomp: String,
+        #[command(flatten)]
+        expect: Expect,
     },
 }
 
@@ -2043,8 +2179,12 @@ enum BoardCmd {
         #[arg(long, value_name = "N", conflicts_with = "stackup")]
         layers: Option<u32>,
         /// The stackup as JSON: {layers: [{kind: copper, thickness_nm} | {kind:
-        /// dielectric, thickness_nm, material?, er_ppm?, loss_ppm?}]}, top to
-        /// bottom; integers are nanometres, strings lengths.
+        /// dielectric, thickness_nm, material?, er_ppm?, loss_ppm?,
+        /// er_at_hz?}], roughness_nm?}, top to bottom; integers are
+        /// nanometres, strings lengths. loss_ppm is the loss tangent in
+        /// millionths, er_at_hz the frequency εr and it were measured at
+        /// (then the Djordjevic-Sarkar model), roughness_nm the copper's RMS
+        /// roughness: what channels lose (board si run).
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         stackup: Option<String>,
@@ -2448,6 +2588,10 @@ enum BoardCmd {
         /// Only findings of this code; repeat for more.
         #[arg(long = "code")]
         codes: Vec<String>,
+        /// The `si` group too: every channel run (board si run), its
+        /// findings beside DRC's (ryueda 12.D).
+        #[arg(long)]
+        si: bool,
         #[command(flatten)]
         rev: Rev,
     },
@@ -2461,6 +2605,10 @@ enum BoardCmd {
     /// parts or holes out.
     #[command(subcommand)]
     Keepout(KeepoutCmd),
+    /// Signal integrity (ryueda 12.D): channels on the routed board, their
+    /// runs (S-parameters, TDR, TDT, SI findings), and Touchstone files.
+    #[command(subcommand)]
+    Si(SiCmd),
     /// A board's shape from MCAD (ryueda 9.C): `apply` an envelope `ryucad
     /// envelope` wrote (outline, cutouts, NPTH holes up to the preset's largest
     /// drill, keepouts, all MCAD's until detached), or `detach` it.
@@ -2891,6 +3039,144 @@ enum EnvelopeCmd {
 }
 
 #[derive(Subcommand)]
+enum SiCmd {
+    /// Channels: a net or a pair between two ends, in
+    /// boards/<b>/channels/<id>.json.
+    #[command(subcommand)]
+    Channel(ChannelCmd),
+    /// Run a board's channels (or --channel one): each's S-parameters on
+    /// its band (DC to 10 GHz in 1,001 points by default), closed by its
+    /// terminations; its TDR (impedance along the path, one way, with the
+    /// stretches off its target), its TDT (delay, and a pair's skew), its
+    /// losses; and the findings (si_impedance, si_return_loss,
+    /// si_insertion_loss, si_stub, si_skew, si_open, si_out_of_range),
+    /// with the board's waivers; `passed` is false when one is an error
+    /// not waived.
+    Run {
+        board: String,
+        #[arg(long)]
+        channel: Option<String>,
+        /// Write each channel's <id>.sNp, .tdr.csv, .s.csv and their plots
+        /// (.svg and .png) into DIR (made when missing), and list them.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+    },
+    /// Touchstone files in library/touchstone/.
+    #[command(subcommand)]
+    Touchstone(TouchstoneCmd),
+}
+
+#[derive(Subcommand)]
+enum TouchstoneCmd {
+    /// A Touchstone file read and checked: version, ports, references,
+    /// band and points, passivity (largest singular value) and causality
+    /// (Kramers-Kronig residual) with their worst frequencies. FILE is a
+    /// name in library/touchstone/, or lib/<alias>/touchstone/<name>.
+    Check {
+        file: String,
+        #[command(flatten)]
+        rev: Rev,
+    },
+}
+
+#[derive(Subcommand)]
+enum ChannelCmd {
+    /// A channel: --net N or --pair P (a pair by its p half), --from and
+    /// --to its ends' pads (REF/PAD; a pair's p pad then its n pad,
+    /// comma-separated). --from-model or --to-model puts that end's part
+    /// in as its Touchstone file (its library component's si binding);
+    /// --from-termination and --to-termination close the ends (an
+    /// impedance per conductor, 50 ohm by default). --band and --limits
+    /// as JSON. --all-controlled writes one channel per controlled net
+    /// and pair that has none, between the pads its routed length runs
+    /// between.
+    Add {
+        board: String,
+        #[arg(long, conflicts_with = "pair")]
+        net: Option<String>,
+        #[arg(long)]
+        pair: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        from: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
+        to: Vec<String>,
+        #[arg(long)]
+        from_model: bool,
+        #[arg(long)]
+        to_model: bool,
+        #[arg(long)]
+        from_termination: Option<String>,
+        #[arg(long)]
+        to_termination: Option<String>,
+        /// JSON: {"to": "5 GHz", "points": 2001}.
+        #[arg(long, value_name = "JSON")]
+        band: Option<String>,
+        /// JSON: {"impedance_tolerance_ppm": 100000, "return_loss": [{"to":
+        /// "480 MHz", "db": "10"}], "insertion_loss": [{"to": "1 GHz",
+        /// "db": "3"}]}. Return loss must be at least, insertion loss at
+        /// most, its decibels up to its frequency.
+        #[arg(long, value_name = "JSON")]
+        limits: Option<String>,
+        #[arg(long, conflicts_with_all = ["net", "pair", "from", "to", "id"])]
+        all_controlled: bool,
+        #[arg(long)]
+        id: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Replace a channel's fields: each given one. --from-termination none
+    /// takes a termination off; --band none and --limits none take those
+    /// off.
+    Edit {
+        board: String,
+        channel: String,
+        #[arg(long, conflicts_with = "pair")]
+        net: Option<String>,
+        #[arg(long)]
+        pair: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        from: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
+        to: Vec<String>,
+        #[arg(long)]
+        from_model: Option<bool>,
+        #[arg(long)]
+        to_model: Option<bool>,
+        #[arg(long)]
+        from_termination: Option<String>,
+        #[arg(long)]
+        to_termination: Option<String>,
+        #[arg(long, value_name = "JSON")]
+        band: Option<String>,
+        #[arg(long, value_name = "JSON")]
+        limits: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Delete channels by ID.
+    Delete {
+        board: String,
+        #[arg(required = true)]
+        channels: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// A board's channels: each's kind, net, ends and faults.
+    List {
+        board: String,
+        #[command(flatten)]
+        rev: Rev,
+    },
+    /// A channel's document and faults.
+    Show {
+        board: String,
+        channel: String,
+        #[command(flatten)]
+        rev: Rev,
+    },
+}
+
+#[derive(Subcommand)]
 enum KeepoutCmd {
     /// A keepout by --rect X0,Y0,X1,Y1 or --contour JSON, keeping --keep
     /// kinds (copper, tracks, vias, pads, pours, placements, holes; repeat)
@@ -3178,6 +3464,14 @@ fn path_arg(list: &[String]) -> Result<Vec<serde_json::Value>> {
 
 /// JSON given on the command line, or in `@FILE` or stdin (`-`, #1196),
 /// or `invalid_param` naming the flag.
+/// A JSON argument, or the word `none` (taking a field off) as itself.
+fn json_or_none(flag: &str, text: &str) -> Result<serde_json::Value> {
+    if text.trim() == "none" {
+        return Ok(json!("none"));
+    }
+    json_arg(flag, text)
+}
+
 fn json_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
     let text = json_text(text)
         .map_err(|e| Error::new(Code::InvalidParam, format!("{flag}: {e}")).with("flag", flag))?;
@@ -3418,9 +3712,14 @@ enum ErcCmd {
         expect: Expect,
     },
     /// Set codes' severities: CODE=error|warning|off|default; repeat.
+    /// With --check-sims true, check runs every testbench (erc.json's
+    /// check.sims, which only a ryueda with testbenches reads).
+    #[command(group = clap::ArgGroup::new("what").required(true).multiple(true))]
     Configure {
-        #[arg(long = "severity", value_parser = pair, required = true)]
+        #[arg(long = "severity", value_parser = pair, group = "what")]
         severity: Vec<(String, String)>,
+        #[arg(long, value_name = "BOOL", group = "what")]
+        check_sims: Option<bool>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -4390,6 +4689,77 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             library: library.clone(),
             rev: rev.rev.clone(),
         },
+        Command::Sim(SimCmd::List { rev }) => Request::SimList {
+            rev: rev.rev.clone(),
+        },
+        Command::Sim(SimCmd::Show { sim, rev }) => Request::SimShow {
+            sim: sim.clone(),
+            rev: rev.rev.clone(),
+        },
+        Command::Sim(SimCmd::Create {
+            name,
+            design,
+            ground,
+            scope,
+            id,
+            ops,
+            expect,
+        }) => Request::SimCreate {
+            dry_run: false,
+            brief: false,
+            name: name.clone(),
+            design: design.clone(),
+            ground: ground.clone(),
+            scope: scope.clone(),
+            id: id.clone(),
+            ops: ops.0.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Sim(SimCmd::Edit {
+            sim,
+            name,
+            ops,
+            expect,
+        }) => Request::SimEdit {
+            dry_run: false,
+            brief: false,
+            sim: sim.clone(),
+            name: name.clone(),
+            ops: ops.0.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Sim(SimCmd::Run { sim, out, long: _ }) => Request::SimRun {
+            sim: sim.clone(),
+            brief: false,
+            files: out.is_some(),
+        },
+        Command::Sim(SimCmd::Netlist { sim, out: _, rev }) => Request::SimNetlist {
+            sim: sim.clone(),
+            rev: rev.rev.clone(),
+        },
+        Command::Sim(SimCmd::Delete { sim, expect }) => Request::SimDelete {
+            dry_run: false,
+            brief: false,
+            sim: sim.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Libcomp(LibcompCmd::Si { cmd }) => match cmd {
+            LibcompSiCmd::Set {
+                libcomp,
+                file,
+                ports,
+                expect,
+            } => Request::LibcompSiSet {
+                libcomp: libcomp.clone(),
+                file: file.clone(),
+                ports: ports.clone(),
+                expected_revision: expect.expect.clone(),
+            },
+            LibcompSiCmd::Clear { libcomp, expect } => Request::LibcompSiClear {
+                libcomp: libcomp.clone(),
+                expected_revision: expect.expect.clone(),
+            },
+        },
         Command::Libcomp(LibcompCmd::Sim { cmd }) => match cmd {
             LibcompSimCmd::Set {
                 libcomp,
@@ -5031,9 +5401,15 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expected_revision: expect.expect.clone(),
         },
         Command::Erc {
-            action: Some(ErcCmd::Configure { severity, expect }),
+            action:
+                Some(ErcCmd::Configure {
+                    severity,
+                    check_sims,
+                    expect,
+                }),
             ..
         } => Request::ErcConfigure {
+            check_sims: *check_sims,
             severity: severity
                 .iter()
                 .map(|(code, level)| {
@@ -5050,10 +5426,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             offline,
             against,
             rev,
+            sims,
         } => Request::Check {
             offline: *offline,
             against: against.clone(),
             rev: rev.rev.clone(),
+            sims: *sims,
         },
         Command::Diff {
             from,
@@ -5732,10 +6110,16 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             holes: holes.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Drc { board, codes, rev }) => Request::BoardDrc {
+        Command::Board(BoardCmd::Drc {
+            board,
+            codes,
+            si,
+            rev,
+        }) => Request::BoardDrc {
             brief: false,
             board: board.clone(),
             codes: codes.clone(),
+            si: *si,
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Scene {
@@ -5847,6 +6231,111 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             drawings: drawings.clone(),
             expected_revision: expect.expect.clone(),
         },
+        Command::Board(BoardCmd::Si(SiCmd::Channel(ChannelCmd::Add {
+            board,
+            net,
+            pair,
+            from,
+            to,
+            from_model,
+            to_model,
+            from_termination,
+            to_termination,
+            band,
+            limits,
+            all_controlled,
+            id,
+            expect,
+        }))) => Request::BoardSiChannelAdd {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            net: net.clone(),
+            pair: pair.clone(),
+            from: from.clone(),
+            to: to.clone(),
+            from_model: *from_model,
+            to_model: *to_model,
+            from_termination: from_termination.clone(),
+            to_termination: to_termination.clone(),
+            band: band.as_deref().map(|b| json_or_none("--band", b)).transpose()?,
+            limits: limits.as_deref().map(|l| json_or_none("--limits", l)).transpose()?,
+            all_controlled: *all_controlled,
+            id: id.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Si(SiCmd::Channel(ChannelCmd::Edit {
+            board,
+            channel,
+            net,
+            pair,
+            from,
+            to,
+            from_model,
+            to_model,
+            from_termination,
+            to_termination,
+            band,
+            limits,
+            expect,
+        }))) => Request::BoardSiChannelEdit {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            channel: channel.clone(),
+            net: net.clone(),
+            pair: pair.clone(),
+            from: from.clone(),
+            to: to.clone(),
+            from_model: *from_model,
+            to_model: *to_model,
+            from_termination: from_termination.clone(),
+            to_termination: to_termination.clone(),
+            band: band.as_deref().map(|b| json_or_none("--band", b)).transpose()?,
+            limits: limits.as_deref().map(|l| json_or_none("--limits", l)).transpose()?,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Si(SiCmd::Channel(ChannelCmd::Delete {
+            board,
+            channels,
+            expect,
+        }))) => Request::BoardSiChannelDelete {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            channels: channels.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Si(SiCmd::Channel(ChannelCmd::List { board, rev }))) => {
+            Request::BoardSiChannelList {
+                board: board.clone(),
+                rev: rev.rev.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Si(SiCmd::Channel(ChannelCmd::Show {
+            board,
+            channel,
+            rev,
+        }))) => Request::BoardSiChannelShow {
+            board: board.clone(),
+            channel: channel.clone(),
+            rev: rev.rev.clone(),
+        },
+        Command::Board(BoardCmd::Si(SiCmd::Run {
+            board,
+            channel,
+            out,
+        })) => Request::BoardSiRun {
+            board: board.clone(),
+            channel: channel.clone(),
+            files: out.is_some(),
+        },
+        Command::Board(BoardCmd::Si(SiCmd::Touchstone(TouchstoneCmd::Check { file, rev }))) => {
+            Request::BoardSiTouchstoneCheck {
+                file: file.clone(),
+                rev: rev.rev.clone(),
+            }
+        }
         Command::Board(BoardCmd::Keepout(KeepoutCmd::Add {
             board,
             contour,
@@ -6417,6 +6906,7 @@ fn long_ask(cmd: &Command) -> Option<ryu_session::job::Ask> {
             cmd: None,
             args: PackageArgs { long, .. },
         }) => long,
+        Command::Sim(SimCmd::Run { long, .. }) => long,
         _ => return None,
     };
     Some(ryu_session::job::Ask {
@@ -6473,6 +6963,25 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     if let Command::Board(BoardCmd::Export { out, .. }) = cmd {
         let mut result = a.result;
         write_package(&here.join(out), &mut result)?;
+        result["out"] = json!(out);
+        return Ok(result);
+    }
+    if let Command::Sim(SimCmd::Run { out: Some(out), .. })
+    | Command::Board(BoardCmd::Si(SiCmd::Run { out: Some(out), .. })) = cmd
+    {
+        let mut result = a.result;
+        write_sim_files(&here.join(out), &mut result)?;
+        result["out"] = json!(out);
+        return Ok(result);
+    }
+    if let Command::Sim(SimCmd::Netlist { out: Some(out), .. }) = cmd {
+        let mut result = a.result;
+        let text = result
+            .as_object_mut()
+            .and_then(|o| o.remove("text"))
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .ok_or_else(|| Error::new(Code::Internal, "sim.netlist answered with no text"))?;
+        ryueda::source::write_atomic(&here.join(out), text.as_bytes())?;
         result["out"] = json!(out);
         return Ok(result);
     }
@@ -6647,6 +7156,44 @@ fn write_mcad(dir: &std::path::Path, result: &mut Value) -> Result<()> {
         }
     }
     ryueda::source::write_atomic(&dir.join(&name), text.as_bytes())?;
+    Ok(())
+}
+
+/// Pixels a millimetre of a testbench's plots' PNGs: a 160 mm figure is
+/// 1280 pixels wide.
+const PLOT_PX_PER_MM: f32 = 8.0;
+
+/// `sim run --out`'s files into `dir` (made when missing), each
+/// atomically: the answer's CSV, JSON and SVG text, and each SVG
+/// rasterised to a PNG beside it through the schematics' renderer. The
+/// answer's `files` becomes the names written, in order.
+fn write_sim_files(dir: &std::path::Path, result: &mut Value) -> Result<()> {
+    std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, &e))?;
+    let files = result
+        .as_object_mut()
+        .and_then(|o| o.remove("files"))
+        .unwrap_or_default();
+    let mut written = Vec::new();
+    for f in files.as_array().into_iter().flatten() {
+        let (Some(name), Some(text)) = (f["name"].as_str(), f["text"].as_str()) else {
+            continue;
+        };
+        if name.contains(['/', '\\']) || name.starts_with('.') {
+            return Err(Error::new(
+                Code::Internal,
+                format!("sim.run answered a file named {name:?}"),
+            ));
+        }
+        ryueda::source::write_atomic(&dir.join(name), text.as_bytes())?;
+        written.push(name.to_owned());
+        if let Some(stem) = name.strip_suffix(".svg") {
+            let png = format!("{stem}.png");
+            let bytes = ryueda::schemcmd::png(text, PLOT_PX_PER_MM)?;
+            ryueda::source::write_atomic(&dir.join(&png), &bytes)?;
+            written.push(png);
+        }
+    }
+    result["files"] = json!(written);
     Ok(())
 }
 

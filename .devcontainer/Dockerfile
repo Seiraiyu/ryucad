@@ -130,6 +130,32 @@ RUN apt-get update \
     && xmllint --noout --schema /tmp/a.xsd /tmp/a.xml \
     && rm -f /tmp/a.xml /tmp/a.xsd
 
+# ngspice 44.2 (BSD-3-Clause, trixie's own package, pinned), only for
+# ryueda-bench's `ngspice` comparison (design 1144, question 1570): the
+# netlists ryu-spice and `ryueda sim netlist` run, read by ngspice in
+# batch mode and compared within stated tolerances. A reference, never a
+# product dependency; the image's build runs it on a divider and checks
+# it wrote a raw file.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ngspice=44.2+ds-1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && ngspice -v \
+    && printf 'divider\nv1 a 0 1\nr1 a b 1k\nr2 b 0 1k\n.op\n.end\n' > /tmp/s.cir \
+    && cd /tmp && ngspice -b -r /tmp/s.raw /tmp/s.cir \
+    && test -s /tmp/s.raw \
+    && rm -f /tmp/s.cir /tmp/s.raw
+
+# scikit-rf 1.6.2 (BSD-3-Clause, trixie's own package, pinned), only for
+# ryueda-bench's `skrf` comparison (design 1144, question 1570; ryueda
+# 12.D): the Touchstone files ryu-si writes, read, cascaded, connected,
+# renormalized and seen in mixed mode by scikit-rf and compared within
+# stated tolerances. A reference, never a product dependency; the image's
+# build checks it imports.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3-scikit-rf=1.6.2-1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -c "import skrf; assert skrf.__version__ == '1.6.2', skrf.__version__"
+
 RUN useradd -m -s /bin/bash ${USERNAME} \
     && echo "${USERNAME} ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/${USERNAME}
 

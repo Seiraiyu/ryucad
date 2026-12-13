@@ -131,7 +131,7 @@ jobs:
             os: windows-latest
             tests: --workspace --lib --bins --test determinism --partition hash:3/3
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 45 }}
+    timeout-minutes: ${{ (matrix.os == 'windows-latest' || matrix.os == 'macos-latest') && 60 || 45 }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install

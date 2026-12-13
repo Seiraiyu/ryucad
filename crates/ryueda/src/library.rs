@@ -26,6 +26,9 @@ pub const MODELS: &str = "models";
 /// SPICE model files (ryueda 12.A), flat, named as their authors name them.
 pub const SPICE: &str = "spice";
 
+/// Touchstone files (ryueda 12.D), flat, named `<name>.s<N>p`.
+pub const TOUCHSTONE: &str = "touchstone";
+
 /// The extensions a SPICE file in `library/spice/` may have, any case.
 pub const SPICE_EXTENSIONS: [&str; 8] = ["cir", "inc", "lib", "mod", "sp", "spi", "spice", "sub"];
 
@@ -94,6 +97,67 @@ pub struct SpiceFile {
     pub len: usize,
     /// What it defines and includes.
     pub deck: Arc<ryu_spice::deck::Deck>,
+    /// Its bytes, which a testbench's run includes (12.C).
+    pub bytes: Arc<[u8]>,
+}
+
+/// A Touchstone file under `library/touchstone/` (ryueda 12.D).
+#[derive(Clone, Debug)]
+pub struct TouchstoneFile {
+    pub blake3: String,
+    pub len: usize,
+    /// Its port count, from its extension.
+    pub ports: usize,
+    /// Its network, or the refusal reading it gave (`si_touchstone_*`,
+    /// its line).
+    pub read: Result<Arc<ryu_si::touchstone::Read>, ryu_si::Error>,
+}
+
+/// The port count a Touchstone file's name gives (`usb.s4p` is 4), when
+/// it is one: letters, digits, `.`, `_`, `-` and `+`, not starting with
+/// `.`, ending in `.s<N>p` (any case) with N from 1 to 64.
+pub fn touchstone_ports(name: &str) -> Option<usize> {
+    let ok_chars = name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'));
+    let (stem, ext) = name.rsplit_once('.')?;
+    let ext = ext.to_ascii_lowercase();
+    let n: usize = ext.strip_prefix('s')?.strip_suffix('p')?.parse().ok()?;
+    (ok_chars
+        && !name.starts_with('.')
+        && !stem.is_empty()
+        && (1..=ryu_si::network::MAX_PORTS).contains(&n))
+    .then_some(n)
+}
+
+/// Each Touchstone file by BLAKE3, read once per process (as [`deck`]).
+fn touchstone(
+    blake3: &str,
+    bytes: &[u8],
+    ports: usize,
+) -> Result<Arc<ryu_si::touchstone::Read>, ryu_si::Error> {
+    type Seen =
+        Mutex<BTreeMap<(String, usize), Result<Arc<ryu_si::touchstone::Read>, ryu_si::Error>>>;
+    static SEEN: OnceLock<Seen> = OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    let key = (blake3.to_owned(), ports);
+    if let Some(r) = seen.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
+        return r.clone();
+    }
+    let r = match std::str::from_utf8(bytes) {
+        Ok(t) => ryu_si::touchstone::read(t, Some(ports)).map(Arc::new),
+        Err(e) => Err(ryu_si::Error::Parse {
+            line: 1 + bytes[..e.valid_up_to()]
+                .iter()
+                .filter(|b| **b == b'\n')
+                .count(),
+            message: "not UTF-8 text".into(),
+        }),
+    };
+    seen.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key, r.clone());
+    r
 }
 
 /// Whether `name` may be a SPICE file's: letters, digits, `.`, `_`, `-`
@@ -143,6 +207,8 @@ pub struct Library {
     pub models: BTreeMap<String, ModelFile>,
     /// SPICE files by name (`opamp.lib`).
     pub spice: BTreeMap<String, SpiceFile>,
+    /// Touchstone files by name (`usb_c.s4p`, ryueda 12.D).
+    pub touchstone: BTreeMap<String, TouchstoneFile>,
     /// `library/standards.json` as read, if the library has one.
     pub standards: Option<Loaded<Standards>>,
     /// Files in the library that are none of these: a bad name, or a
@@ -200,7 +266,7 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
             standards_bytes = Some(bytes);
             continue;
         }
-        let known = [SYMBOLS, FOOTPRINTS, COMPONENTS, MODELS, SPICE]
+        let known = [SYMBOLS, FOOTPRINTS, COMPONENTS, MODELS, SPICE, TOUCHSTONE]
             .into_iter()
             .find(|f| *f == name);
         let (Some(folder), Kind::Dir) = (known, kind) else {
@@ -296,6 +362,33 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
                     blake3,
                     len: bytes.len(),
                     deck,
+                    bytes: bytes.clone(),
+                },
+            )
+        })
+        .collect();
+    let touchstone_files: Vec<(Named, usize)> = take(TOUCHSTONE)
+        .into_iter()
+        .filter_map(|named| match touchstone_ports(&named.0) {
+            Some(n) => Some((named, n)),
+            None => {
+                faults.push(unknown(&join(&join(&dir, TOUCHSTONE), &named.0)));
+                None
+            }
+        })
+        .collect();
+    let touchstone: BTreeMap<String, TouchstoneFile> = touchstone_files
+        .par_iter()
+        .map(|((file, bytes), ports)| {
+            let blake3 = blake3::hash(bytes).to_hex().to_string();
+            let read = touchstone(&blake3, bytes, *ports);
+            (
+                file.clone(),
+                TouchstoneFile {
+                    blake3,
+                    len: bytes.len(),
+                    ports: *ports,
+                    read,
                 },
             )
         })
@@ -319,6 +412,7 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
         components,
         models,
         spice,
+        touchstone,
         standards,
         faults,
     })
@@ -524,11 +618,13 @@ pub(crate) fn judge_own(lib: &mut Library) {
         let path = lib.path(ObjKind::Libcomp, id);
         let sym = symbol.as_ref().ok().copied();
         let sim = crate::sim::check::check(c, sym, lib);
+        let si = crate::si::binding::check(c, sym, lib);
         let faults: Vec<Fault> = c
             .check(symbol, &fps)
             .into_iter()
             .chain(c.check_data())
             .chain(sim)
+            .chain(si)
             .map(|f| f.with("path", &path))
             .collect();
         found.push((id.clone(), faults));

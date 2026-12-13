@@ -220,9 +220,11 @@ impl Preset {
                     material: Some("FR-4".into()),
                     er_ppm: None,
                     loss_ppm: None,
+                    er_at_hz: None,
                 },
                 cu,
             ],
+            ..Default::default()
         }
     }
 }
@@ -424,6 +426,7 @@ pub fn jlc_4l_stackup() -> super::stackup::Stackup {
         material: Some(m.to_owned()),
         er_ppm: Some(er),
         loss_ppm: None,
+        er_at_hz: None,
     };
     Stackup {
         layers: vec![
@@ -435,6 +438,7 @@ pub fn jlc_4l_stackup() -> super::stackup::Stackup {
             di(210_400, "7628", 4_400_000),
             cu(35_000),
         ],
+        ..Default::default()
     }
 }
 

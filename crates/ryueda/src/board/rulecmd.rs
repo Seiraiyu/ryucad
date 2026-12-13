@@ -422,13 +422,24 @@ pub fn waive(
             .filter(|r| !r.trim().is_empty())
             .ok_or_else(|| invalid("a waiver needs --reason", "reason"))?;
         let c = session.board_check(&id)?;
-        let found = c.findings.iter().find(|x| x.id == finding).ok_or_else(|| {
-            Error::new(
-                Code::FindingNotFound,
-                format!("board {id} has no finding {finding}; `ryueda board drc {id}` lists them"),
-            )
-            .with("finding", finding)
-        })?;
+        // A channel's finding (ryueda 12.D) when DRC has none of that ID:
+        // channels run on demand, so they run here.
+        let si;
+        let found = match c.findings.iter().find(|x| x.id == finding) {
+            Some(f) => f,
+            None => {
+                si = crate::si::cmd::findings(session, &id)?;
+                si.iter().find(|x| x.id == finding).ok_or_else(|| {
+                    Error::new(
+                        Code::FindingNotFound,
+                        format!(
+                            "board {id} has no finding {finding}; `ryueda board drc {id}` and `ryueda board si run {id}` list them"
+                        ),
+                    )
+                    .with("finding", finding)
+                })?
+            }
+        };
         if rules::NOT_WAIVABLE.contains(&found.code) {
             return Err(Error::new(
                 Code::FindingNotWaivable,

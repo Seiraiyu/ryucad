@@ -30,6 +30,7 @@ pub mod mos;
 pub mod mos1;
 pub mod mos2;
 pub mod mos3;
+pub mod params;
 pub mod passive;
 pub mod source;
 pub mod switch;
@@ -48,6 +49,9 @@ use passive::{Capacitor, Inductor, Resistor};
 use source::{Isource, Vsource};
 use std::collections::BTreeMap;
 use switch::{Control, Switch, SwitchModel};
+
+/// The model parameters a device of a kind takes ([`params::known`]).
+pub use params::known as known_params;
 
 /// A flat circuit's devices, ready to load.
 pub struct Built {
@@ -95,6 +99,7 @@ impl Branches {
             line: element.line,
             what: "source",
             name: name.to_owned(),
+            file: None,
         })
     }
 
@@ -108,6 +113,7 @@ impl Branches {
                 line: element.line,
                 what: "inductor",
                 name: name.to_owned(),
+                file: None,
             })
     }
 }
@@ -153,6 +159,7 @@ fn unsupported(e: &FlatElement) -> Error {
     Error::Unsupported {
         line: e.line,
         what: format!("{} elements (a later 12.B task)", letter(&e.kind)),
+        file: None,
     }
 }
 
@@ -455,7 +462,8 @@ mod tests {
             Some(Error::Undefined {
                 line: 9,
                 what: "source",
-                name: "vx".into()
+                name: "vx".into(),
+                file: None,
             })
         );
     }

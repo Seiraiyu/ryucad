@@ -94,7 +94,8 @@ pub(crate) fn not_released(alias: &Id, id: &Id, what: &str) -> Error {
     .with("component", id)
 }
 
-/// A library component's symbol and footprints, in that order.
+/// A library component's symbol and footprints, in that order, then its
+/// SPICE files and its Touchstone file (ryueda 12.D).
 pub(crate) fn objects(h: &mut Pieces, src: &dyn Source, id: &Id, c: &LibComp) -> Result<()> {
     let what = format!("component {id}");
     h.needed(
@@ -111,6 +112,15 @@ pub(crate) fn objects(h: &mut Pieces, src: &dyn Source, id: &Id, c: &LibComp) ->
         for path in spice_files(src, &m.file)? {
             h.needed(src, &path)?;
         }
+    }
+    if let Some(si) = &c.si {
+        h.needed(
+            src,
+            &crate::source::join(
+                crate::library::DIR,
+                &crate::source::join(crate::library::TOUCHSTONE, &si.file),
+            ),
+        )?;
     }
     Ok(())
 }
@@ -450,6 +460,33 @@ fn design(h: &mut Pieces, src: &dyn Source, m: &Manifest, part: &Id) -> Result<(
             h.piece(board_hash(src, &b)?.as_bytes());
         }
     }
+    // Each testbench whose design is this one, by path (design 1144,
+    // 12.C, Q3): a changed testbench is a new revision of its design,
+    // and a design without testbenches keeps its hash.
+    let sims = crate::sim::bench::SIMS;
+    if src.is_dir(sims)? {
+        let mut paths: Vec<String> = Vec::new();
+        for (name, kind) in src.list(sims)? {
+            if kind != crate::source::Kind::File || !name.ends_with(".json") {
+                continue;
+            }
+            let at = format!("{sims}/{name}");
+            let Some(bytes) = src.read(&at)? else {
+                continue;
+            };
+            let names_it = serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .is_some_and(|v| v["design"].as_str() == Some(part.as_str()));
+            if names_it {
+                paths.push(at);
+            }
+        }
+        paths.sort();
+        for at in paths {
+            h.piece(b"sim");
+            h.needed(src, &at)?;
+        }
+    }
     Ok(())
 }
 
@@ -527,6 +564,30 @@ pub(crate) mod tests {
             crate::canonical::to_string(&b).into_bytes(),
         );
         assert_eq!(hash(&other, &d).unwrap(), hash(&plain, &d).unwrap());
+    }
+
+    #[test]
+    fn a_designs_hash_covers_its_testbenches_only_when_it_has_them() {
+        let plain = board(ProjectKind::Design);
+        let d = id("d");
+        let first = hash(&plain, &d).unwrap();
+        let bench = |design: &str, ground: &str| {
+            crate::canonical::to_string(&json!({"kind": "ryueda.sim", "format": 1,
+                "name": "I2C", "design": design, "ground": ground}))
+            .into_bytes()
+        };
+        let mut with = plain.clone();
+        with.insert("sims/i2c.json".into(), bench("d", "rail:gnd"));
+        let second = hash(&with, &d).unwrap();
+        assert_ne!(second, first, "its testbench is a piece");
+        // A testbench edit revises the design.
+        with.insert("sims/i2c.json".into(), bench("d", "sda"));
+        assert_ne!(hash(&with, &d).unwrap(), second);
+        // Another design's testbench, or a file that isn't one, doesn't.
+        let mut other = plain.clone();
+        other.insert("sims/i2c.json".into(), bench("other", "rail:gnd"));
+        other.insert("sims/notes.txt".into(), b"notes".to_vec());
+        assert_eq!(hash(&other, &d).unwrap(), first);
     }
 
     #[test]
@@ -700,6 +761,31 @@ pub(crate) mod tests {
         f.insert("library/spice/other.lib".into(), b".model Y D\n".to_vec());
         assert_eq!(hash(&f, &id("r_100k")).unwrap(), now);
         f.remove("library/spice/b.lib");
+        assert_eq!(hash(&f, &id("r_100k")).unwrap_err().code, Code::NotFound);
+    }
+
+    #[test]
+    fn a_bound_touchstone_file_is_part_of_a_components_content() {
+        let mut f = board(ProjectKind::Library);
+        let unbound = hash(&f, &id("r_100k")).unwrap();
+        let path = "library/components/r_100k.json";
+        let mut v: serde_json::Value = serde_json::from_slice(&f[path]).unwrap();
+        v["format"] = 4.into();
+        v["si"] = serde_json::json!({"file": "r.s2p", "ports": [
+            {"pin": "1", "side": "a"}, {"pin": "2", "side": "b"}]});
+        f.insert(path.into(), crate::canonical::to_string(&v).into_bytes());
+        f.insert(
+            "library/touchstone/r.s2p".into(),
+            b"# Hz S RI\n1 0 0 1 0 1 0 0 0\n".to_vec(),
+        );
+        let bound = hash(&f, &id("r_100k")).unwrap();
+        assert_ne!(bound, unbound);
+        f.insert(
+            "library/touchstone/r.s2p".into(),
+            b"# Hz S RI\n1 0 0 0.9 0 0.9 0 0 0\n".to_vec(),
+        );
+        assert_ne!(hash(&f, &id("r_100k")).unwrap(), bound);
+        f.remove("library/touchstone/r.s2p");
         assert_eq!(hash(&f, &id("r_100k")).unwrap_err().code, Code::NotFound);
     }
 

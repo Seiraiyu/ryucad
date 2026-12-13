@@ -62,13 +62,51 @@ fn on_segment(a: Point, b: Point, q: Point, half: i64) -> Option<Point> {
     (dx * dx + dy * dy <= (half as i128) * (half as i128)).then_some(m)
 }
 
+/// What an edge of a net's graph is (ryueda 12.D): a piece of a track,
+/// a via's barrel between two neighbouring layers, or a joint of no
+/// length (a tee, a track's end in a pad or a via's disc).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Link {
+    Track {
+        id: crate::id::Id,
+        layer: usize,
+        width_nm: i64,
+    },
+    Barrel {
+        id: crate::id::Id,
+        from: usize,
+        to: usize,
+    },
+    Joint,
+}
+
+/// A net's copper as a graph: its nodes and edges, each edge's link and
+/// length by its two nodes (the shortest where two join the same nodes),
+/// and its pads' nodes with each pad's index in the shapes.
+pub struct NetGraph {
+    pub g: Graph,
+    pub links: BTreeMap<(usize, usize), (Link, f64)>,
+    pub pads: Vec<(usize, usize)>,
+    per_layer: BTreeMap<String, i64>,
+    vias_nm: f64,
+}
+
 /// Joints: each point (and layer) a track vertex or via stands on.
 struct Joints {
     g: Graph,
     at: BTreeMap<(i64, i64, usize), usize>,
+    links: BTreeMap<(usize, usize), (Link, f64)>,
 }
 
 impl Joints {
+    fn link(&mut self, a: usize, b: usize, len: f64, l: Link) {
+        self.g.edge(a, b, len);
+        let k = (a.min(b), a.max(b));
+        if self.links.get(&k).is_none_or(|(_, x)| len < *x) {
+            self.links.insert(k, (l, len));
+        }
+    }
+
     fn node(&mut self, p: Point, l: usize) -> usize {
         if let Some(i) = self.at.get(&(p.x, p.y, l)) {
             return *i;
@@ -80,11 +118,55 @@ impl Joints {
 }
 
 pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
+    let NetGraph {
+        g,
+        pads: pad_at,
+        per_layer,
+        vias_nm,
+        ..
+    } = graph_of(s, stackup, net, false);
+    let pad_nodes: Vec<usize> = pad_at.iter().map(|x| x.0).collect();
+    let pads: Vec<_> = pad_at.iter().map(|x| &s.pads[x.1]).collect();
+    let pairs: Vec<(String, String, Option<i64>)> = g
+        .pad_pairs(&pad_nodes)
+        .into_iter()
+        .map(|((a, b), d)| {
+            let ia = pad_nodes.iter().position(|x| *x == a).expect("a pad");
+            let ib = pad_nodes.iter().position(|x| *x == b).expect("a pad");
+            (pads[ia].reference.clone(), pads[ib].reference.clone(), d)
+        })
+        .collect();
+    let all = pairs.iter().all(|(_, _, d)| d.is_some());
+    let length_nm = if pads.len() < 2 || !all {
+        None
+    } else {
+        pairs.iter().filter_map(|x| x.2).max()
+    };
+    let through_pour = pads.len() >= 2 && !all && s.pours.iter().any(|p| p.net == net);
+    let reached_nm = pairs.iter().filter_map(|x| x.2).max();
+    NetLength {
+        net: net.to_owned(),
+        length_nm,
+        through_pour,
+        reached_nm,
+        per_layer,
+        vias_nm: (vias_nm + 0.5) as i64,
+        pairs,
+    }
+}
+
+/// A net's graph: its tracks split where another's end tees into them,
+/// its vias' barrels, and its pads joined to the track ends inside them.
+/// With `vias_on_segments` (a channel's path, ryueda 12.D), a via standing
+/// on a straight segment splits it too; 8.C's lengths never take that, so
+/// no routed length moves.
+pub fn graph_of(s: &BoardShapes, stackup: &Stackup, net: &str, vias_on_segments: bool) -> NetGraph {
     let n = s.n();
     let z = depths_of(stackup);
     let mut j = Joints {
         g: Graph::new(0),
         at: BTreeMap::new(),
+        links: BTreeMap::new(),
     };
     let tracks: Vec<_> = s.tracks.iter().filter(|t| t.net == net).collect();
     let edges: Vec<Vec<Edge>> = tracks.iter().map(|t| super::pairs::edges(t)).collect();
@@ -116,6 +198,27 @@ pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
             }
         }
     }
+    // A via standing on a track's straight segment (not at its end) splits
+    // it there, the via joined at the nearest point (ryueda 12.D: a via
+    // dropped on a run is a stub; DRC's connectivity already joins them).
+    for v in s.vias.iter().filter(|v| vias_on_segments && v.net == net) {
+        for (k, u) in tracks.iter().enumerate() {
+            let l = layer(k);
+            if !(v.from..=v.to).contains(&l) {
+                continue;
+            }
+            for (e, f) in edges[k].iter().enumerate() {
+                if let Edge::Segment(sg) = f
+                    && let Some(m) = on_segment(sg.a, sg.b, v.at, (u.width_nm + v.diameter_nm) / 2)
+                    && m != sg.a
+                    && m != sg.b
+                {
+                    splits.entry((k, e)).or_default().push(m);
+                    tees.push((v.at, m, l));
+                }
+            }
+        }
+    }
     // Where tracks end: only these join pads and vias (a meander's or a
     // corner's vertex inside a pad is not a way into it).
     let mut ends: std::collections::BTreeSet<(i64, i64, usize)> = Default::default();
@@ -141,6 +244,11 @@ pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
     let mut per_layer: BTreeMap<String, i64> = BTreeMap::new();
     for (i, track_edges) in edges.iter().enumerate() {
         let l = layer(i);
+        let piece = || Link::Track {
+            id: tracks[i].id.clone(),
+            layer: l,
+            width_nm: tracks[i].width_nm,
+        };
         *per_layer
             .entry(super::file::CopperLayer::at(l, n).short())
             .or_default() += ryu_route::length::edges(track_edges);
@@ -159,12 +267,12 @@ pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
                         .collect();
                     for w in chain.windows(2) {
                         let (a, b) = (j.node(w[0], l), j.node(w[1], l));
-                        j.g.edge(a, b, edges_f(&[Edge::line(w[0], w[1])]));
+                        j.link(a, b, edges_f(&[Edge::line(w[0], w[1])]), piece());
                     }
                 }
                 _ => {
                     let (a, b) = (j.node(x.start(), l), j.node(x.end(), l));
-                    j.g.edge(a, b, edges_f(std::slice::from_ref(x)));
+                    j.link(a, b, edges_f(std::slice::from_ref(x)), piece());
                 }
             }
         }
@@ -172,7 +280,7 @@ pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
     for (q, m, l) in tees {
         let (a, b) = (j.node(q, l), j.node(m, l));
         if a != b {
-            j.g.edge(a, b, 0.0);
+            j.link(a, b, 0.0, Link::Joint);
         }
     }
     // Vias: a node on each layer of the span, barrels between, joined to
@@ -181,7 +289,12 @@ pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
     for v in s.vias.iter().filter(|v| v.net == net) {
         for l in v.from..v.to {
             let (a, b) = (j.node(v.at, l), j.node(v.at, l + 1));
-            j.g.edge(a, b, barrel(&z, l, l + 1));
+            let link = Link::Barrel {
+                id: v.id.clone(),
+                from: l,
+                to: l + 1,
+            };
+            j.link(a, b, barrel(&z, l, l + 1), link);
         }
         vias_nm += barrel(&z, v.from, v.to);
         let r2 = (v.diameter_nm as i128 / 2).pow(2);
@@ -196,20 +309,19 @@ pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
         for (p, l) in near {
             if p != v.at {
                 let (a, b) = (j.node(p, l), j.node(v.at, l));
-                j.g.edge(a, b, 0.0);
+                j.link(a, b, 0.0, Link::Joint);
             }
         }
     }
     // Pads: a node each, joined to every track end inside its copper on a
     // layer it is on, and to a track vertex on its anchor (#1364).
     let opts = BodyOptions::default();
-    let pads: Vec<_> = s
-        .pads
-        .iter()
-        .filter(|p| p.net.as_deref() == Some(net))
+    let pads: Vec<usize> = (0..s.pads.len())
+        .filter(|i| s.pads[*i].net.as_deref() == Some(net))
         .collect();
     let mut pad_nodes = Vec::new();
-    for p in &pads {
+    for &pi in &pads {
+        let p = &s.pads[pi];
         let body = Body::of_shape(&p.copper, &opts);
         let mut inside: Vec<usize> = ends
             .iter()
@@ -229,36 +341,17 @@ pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
             }
         }
         let me = j.g.add_node();
-        pad_nodes.push(me);
+        pad_nodes.push((me, pi));
         for i in inside {
-            j.g.edge(me, i, 0.0);
+            j.link(me, i, 0.0, Link::Joint);
         }
     }
-    let pairs: Vec<(String, String, Option<i64>)> =
-        j.g.pad_pairs(&pad_nodes)
-            .into_iter()
-            .map(|((a, b), d)| {
-                let ia = pad_nodes.iter().position(|x| *x == a).expect("a pad");
-                let ib = pad_nodes.iter().position(|x| *x == b).expect("a pad");
-                (pads[ia].reference.clone(), pads[ib].reference.clone(), d)
-            })
-            .collect();
-    let all = pairs.iter().all(|(_, _, d)| d.is_some());
-    let length_nm = if pads.len() < 2 || !all {
-        None
-    } else {
-        pairs.iter().filter_map(|x| x.2).max()
-    };
-    let through_pour = pads.len() >= 2 && !all && s.pours.iter().any(|p| p.net == net);
-    let reached_nm = pairs.iter().filter_map(|x| x.2).max();
-    NetLength {
-        net: net.to_owned(),
-        length_nm,
-        through_pour,
-        reached_nm,
+    NetGraph {
+        g: j.g,
+        links: j.links,
+        pads: pad_nodes,
         per_layer,
-        vias_nm: (vias_nm + 0.5) as i64,
-        pairs,
+        vias_nm,
     }
 }
 
@@ -354,7 +447,7 @@ pub fn judge(s: &BoardShapes, stackup: &Stackup, board: &str, rules: &Rules) -> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::board::pairs::tests::track;
     use crate::board::shapes::{PadInfo, ViaInfo};
@@ -368,7 +461,7 @@ mod tests {
         )
     }
 
-    fn pad_on(r: &str, net: &str, at: [i64; 2], top: bool, bottom: bool) -> PadInfo {
+    pub(crate) fn pad_on(r: &str, net: &str, at: [i64; 2], top: bool, bottom: bool) -> PadInfo {
         PadInfo {
             reference: r.into(),
             occurrence: String::new(),
@@ -392,7 +485,7 @@ mod tests {
         pad_on(r, net, at, true, false)
     }
 
-    fn via(id: &str, net: &str, at: [i64; 2], from: usize, to: usize) -> ViaInfo {
+    pub(crate) fn via(id: &str, net: &str, at: [i64; 2], from: usize, to: usize) -> ViaInfo {
         ViaInfo {
             id: crate::id::Id::parse(id, "via").unwrap(),
             from,
@@ -406,7 +499,7 @@ mod tests {
         }
     }
 
-    fn shapes(
+    pub(crate) fn shapes(
         pads: Vec<PadInfo>,
         tracks: Vec<crate::board::shapes::TrackInfo>,
         vias: Vec<ViaInfo>,
@@ -420,7 +513,7 @@ mod tests {
         }
     }
 
-    fn st() -> Stackup {
+    pub(crate) fn st() -> Stackup {
         crate::board::preset::jlc_4l_stackup()
     }
 

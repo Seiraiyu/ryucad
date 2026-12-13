@@ -141,6 +141,33 @@ pub(crate) fn from_given(
     if let Some(s) = &f.shape {
         o.insert("shape".into(), json!(s));
     }
+    // A bead's path: entities in order, given as `l1,a1,l2`.
+    match f.path.as_deref() {
+        Some("") => {
+            o.remove("path");
+        }
+        Some(p) => {
+            let ids: Vec<&str> = p.split(',').map(str::trim).collect();
+            o.insert("path".into(), json!(ids));
+        }
+        None => {}
+    }
+    if let Some(l) = &f.loops {
+        if l.is_empty() {
+            o.remove("loops");
+        } else {
+            o.insert("loops".into(), json!(l));
+        }
+    }
+    match f.profile.as_deref() {
+        Some("") => {
+            o.remove("profile");
+        }
+        Some(p) => {
+            o.insert("profile".into(), json!(p));
+        }
+        None => {}
+    }
     match f.open_side.as_deref() {
         Some("") => {
             o.remove("open_side");
@@ -266,6 +293,28 @@ pub(crate) fn shape(x: &Form) -> FormShape {
             diameter: diameter.meters(),
             height: height.meters(),
         },
+        Shape::Bead { width, depth, flat } => FormShape::Bead {
+            width: width.meters(),
+            depth: depth.meters(),
+            profile: if *flat {
+                ryukei::sheet_metal::BeadProfile::Flat
+            } else {
+                ryukei::sheet_metal::BeadProfile::Round
+            },
+        },
+        Shape::Offset { height, ramp } => {
+            let h = height.meters();
+            FormShape::Offset {
+                height: h,
+                run: match ramp {
+                    Ramp::Angle(a) => h / ryukei::math::tan(a.radians()),
+                    Ramp::Length(l) => l.meters(),
+                },
+            }
+        }
+        Shape::FlangedCutout { height } => FormShape::FlangedCutout {
+            height: height.meters(),
+        },
     }
 }
 
@@ -276,8 +325,11 @@ pub(crate) fn places(
     id: &Id,
     x: &Form,
     before: &dyn Results,
-) -> Result<Vec<(Id, Frame)>> {
+) -> Result<Vec<(Id, Frame, Vec<ryukei::sweep::Segment>)>> {
     let solved = crate::rebuild::sketch_input(part, id, &x.sketch, before)?;
+    if !x.shape.at_points() {
+        return path_places(part, id, x, solved);
+    }
     let at = crate::hole::sketch_points("form", id, &x.sketch, &x.points, solved)?;
     let rot = x.rotation.as_ref().map_or(0.0, |r| r.radians());
     let (sn, cs) = ryukei::math::sin_cos(rot);
@@ -289,7 +341,104 @@ pub(crate) fn places(
             let frame = Frame::new(q, ez, ex).map_err(|e| {
                 Error::new(Code::InvalidParam, format!("form {id}: {e}")).with("feature", id)
             })?;
-            Ok((p, frame))
+            Ok((p, frame, Vec::new()))
+        })
+        .collect()
+}
+
+/// A path or region form's places (ryucad 42.D), each in the sketch's
+/// frame: a bead's one, keyed by its first entity, its chain the path's
+/// entities joined end to end; an offset's or cut-out's one per entry of
+/// `loops`, keyed by that entity, its chain the closed loop holding it.
+fn path_places(
+    part: &Part,
+    id: &Id,
+    x: &Form,
+    solved: &crate::sketch::Solved,
+) -> Result<Vec<(Id, Frame, Vec<ryukei::sweep::Segment>)>> {
+    use ryukei::sweep::SegmentKey;
+    let frame = Frame::from_rigid(&solved.frame).map_err(|e| {
+        Error::new(Code::Internal, "a sketch frame that isn't one").with("kernel", format!("{e:?}"))
+    })?;
+    if !x.path.is_empty() {
+        let key = |e: &Id| SegmentKey(crate::profile::entity_key(&part.id, &x.sketch, e));
+        let not_joined = |a: &Id, b: &Id| {
+            Error::new(
+                Code::InvalidParam,
+                format!("form {id}: {a} and {b} don't meet end to end"),
+            )
+            .with("pointer", "/path")
+            .with("feature", id)
+            .with("entities", [a.clone(), b.clone()])
+        };
+        let ends = |s: &ryukei::sweep::Segment| (s.curve.point(s.t0), s.curve.point(s.t1));
+        let near = |p: ryukei::geom::Point2, q: ryukei::geom::Point2| p.distance(q) <= 1e-9;
+        let mut chain = Vec::with_capacity(x.path.len());
+        for e in &x.path {
+            use crate::doc::sketch::Geometry;
+            if !matches!(
+                solved.sketch.entities.get(e).map(|x| &x.geometry),
+                Some(Geometry::Line { .. } | Geometry::Arc { .. })
+            ) {
+                return Err(Error::new(
+                    Code::ProfileInvalid,
+                    format!("form {id}: {e} is no line or arc of sketch {}", x.sketch),
+                )
+                .with("pointer", "/path")
+                .with("feature", id)
+                .with("entities", [e.clone()]));
+            }
+        }
+        for (k, e) in x.path.iter().enumerate() {
+            let fwd = crate::profile::segment(solved, e, false, key(e))?;
+            let (a, b) = ends(&fwd);
+            let reversed = match chain.last() {
+                Some(prev) => {
+                    let end = ends(prev).1;
+                    if near(a, end) {
+                        false
+                    } else if near(b, end) {
+                        true
+                    } else {
+                        return Err(not_joined(&x.path[k - 1], e));
+                    }
+                }
+                None => match x.path.get(1) {
+                    Some(next) => {
+                        let n = crate::profile::segment(solved, next, false, key(next))?;
+                        let (c, d) = ends(&n);
+                        if near(b, c) || near(b, d) {
+                            false
+                        } else if near(a, c) || near(a, d) {
+                            true
+                        } else {
+                            return Err(not_joined(e, next));
+                        }
+                    }
+                    None => false,
+                },
+            };
+            chain.push(crate::profile::segment(solved, e, reversed, key(e))?);
+        }
+        return Ok(vec![(x.path[0].clone(), frame, chain)]);
+    }
+    x.loops
+        .iter()
+        .map(|e| {
+            let at_loops = |err: Error| err.with("pointer", "/loops").with("feature", id);
+            let (valid, _) =
+                crate::profile::profile(&part.id, &x.sketch, solved, std::slice::from_ref(e))
+                    .map_err(at_loops)?;
+            let lump = valid.lumps().first().ok_or_else(|| {
+                at_loops(
+                    Error::new(
+                        Code::ProfileInvalid,
+                        format!("form {id}: {e} is on no closed loop"),
+                    )
+                    .with("entities", [e.clone()]),
+                )
+            })?;
+            Ok((e.clone(), frame, lump.outer.segments.clone()))
         })
         .collect()
 }
@@ -302,6 +451,182 @@ pub(crate) fn radius(part: &Part, x: &Form, t: f64) -> f64 {
         .map(|r| r.meters())
         .or_else(|| crate::sheet_metal::founder(part, &x.target).map(|b| b.radius.meters()))
         .unwrap_or(t)
+}
+
+/// The seed's place a site of `x` was made from (its origin's
+/// `form_at`) as the kernel's spec, at the sketch.
+pub(crate) fn home_spec(
+    part: &Part,
+    b: &Built,
+    site: &ryukei::sheet_metal::Form,
+    x: &Form,
+    before: &dyn Results,
+    t: f64,
+) -> Option<FormSpec> {
+    let o = site
+        .faces
+        .first()
+        .and_then(|n| b.origins.get(&n.to_string()))?;
+    let (_, o) = form_origin(o)?;
+    let owner = owner_of(o)?;
+    let at = Id::parse(o.get("form_at")?.as_str()?, "entity").ok()?;
+    let (_, frame, chain) = places(part, &owner, x, before)
+        .ok()?
+        .into_iter()
+        .find(|(p, _, _)| *p == at)?;
+    Some(FormSpec {
+        key: site.name,
+        frame,
+        up: !x.down,
+        shape: shape(x),
+        radius: radius(part, x, t),
+        chain,
+    })
+}
+
+/// A polyline along a chain of plane segments, 64 steps a turn.
+fn sample_chain(chain: &[ryukei::sweep::Segment]) -> Vec<ryukei::geom::Point2> {
+    let mut out = Vec::new();
+    for s in chain {
+        let n = match &s.curve {
+            ryukei::geom::Curve2::Line2(_) => 1,
+            _ => ((s.t1 - s.t0).abs() / (core::f64::consts::TAU / 64.0))
+                .ceil()
+                .max(1.0) as usize,
+        };
+        let from = if out.is_empty() { 0 } else { 1 };
+        for i in from..=n {
+            out.push(s.curve.point(s.t0 + (s.t1 - s.t0) * i as f64 / n as f64));
+        }
+    }
+    out
+}
+
+/// The point half way along a chain of lines and arcs, by length, exactly
+/// (a line's parameter is its length, an arc's its angle).
+fn chain_middle(chain: &[ryukei::sweep::Segment]) -> Option<ryukei::geom::Point2> {
+    use ryukei::geom::Curve2;
+    let speed = |s: &ryukei::sweep::Segment| match &s.curve {
+        Curve2::Circle2(c) => Some(c.radius()),
+        Curve2::Line2(_) => Some(1.0),
+        _ => None,
+    };
+    let mut lens = Vec::with_capacity(chain.len());
+    for s in chain {
+        lens.push(speed(s)? * (s.t1 - s.t0).abs());
+    }
+    let mut left = 0.5 * lens.iter().sum::<f64>();
+    for (s, l) in chain.iter().zip(&lens) {
+        if *l >= left {
+            let u = if *l > 0.0 { left / l } else { 0.0 };
+            return Some(s.curve.point(s.t0 + (s.t1 - s.t0) * u));
+        }
+        left -= l;
+    }
+    chain.last().map(|s| s.curve.point(s.t1))
+}
+
+/// A path or region form's mark (ryucad 42.D): its outline and a bead's
+/// path, from its seed's place carried by [`motion_of`] to the flat; its
+/// note at a bead's path's middle (by length) or the outline's box centre;
+/// a flanged cut-out's pilot as a flat cut.
+#[allow(clippy::too_many_arguments)]
+fn path_mark(
+    part: &Part,
+    f: &crate::sheet_metal::flat::FlatOf,
+    before: &dyn Results,
+    site: &ryukei::sheet_metal::Form,
+    x: &Form,
+    shape: FormShape,
+    r: f64,
+    t: f64,
+) -> Option<(&'static str, &'static str, ryuformats::dxf::FormMark)> {
+    use ryukei::geom::Point2;
+    let p = &f.pattern;
+    let n = p.frame.z().get();
+    let flat = |q: ryukei::geom::Point3| {
+        let l = p.frame.to_local(q);
+        Point2::new(l.x, l.y)
+    };
+    let home = home_spec(part, &f.body, site, x, before, t)?;
+    let fit = motion_of(&f.body.body, &site.faces, &home, n)?;
+    // Standing towards the flat's viewer: the side's normal carried.
+    let o = home.frame.origin();
+    let up_dir = fit.apply(o + home.frame.z().get() * 1e-3) - fit.apply(o);
+    let stands = (up_dir.dot(n) > 0.0) == !x.down;
+    let direction = if stands { "UP" } else { "DOWN" };
+    let outline: Vec<Point2> = ryukei::sheet_metal::form_outline(&home, t)
+        .ok()?
+        .into_iter()
+        .map(|q| flat(fit.apply(q)))
+        .collect();
+    let world = |q: Point2| fit.apply(home.frame.to_world(q.x, q.y, 0.0));
+    let mm = mm3;
+    let (name, note, path, cuts) = match shape {
+        FormShape::Bead {
+            width,
+            depth,
+            profile,
+        } => {
+            let path: Vec<Point2> = sample_chain(&home.chain)
+                .into_iter()
+                .map(|q| flat(world(q)))
+                .collect();
+            let kind = match profile {
+                ryukei::sheet_metal::BeadProfile::Round => "R",
+                ryukei::sheet_metal::BeadProfile::Flat => "F",
+            };
+            (
+                "bead",
+                format!("BEAD {}×{} {kind} {direction}", mm(width), mm(depth)),
+                path,
+                Vec::new(),
+            )
+        }
+        FormShape::Offset { height, .. } => (
+            "offset",
+            format!("OFFSET {} {direction}", mm(height)),
+            Vec::new(),
+            Vec::new(),
+        ),
+        FormShape::FlangedCutout { height } => {
+            let cuts =
+                match pilot(part, x, t, r).and_then(|k| ryukei::sheet_metal::form_loop(&home, k)) {
+                    Some(l) => vec![l.into_iter().map(|q| flat(fit.apply(q))).collect()],
+                    None => Vec::new(),
+                };
+            (
+                "flanged_cutout",
+                format!("FLANGED CUT-OUT {} {direction}", mm(height)),
+                Vec::new(),
+                cuts,
+            )
+        }
+        _ => return None,
+    };
+    let centre = if let (true, Some(q)) = (path.len() >= 2, chain_middle(&home.chain)) {
+        // The path's middle, by length.
+        flat(world(q))
+    } else {
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for q in &outline {
+            lo = [lo[0].min(q.x), lo[1].min(q.y)];
+            hi = [hi[0].max(q.x), hi[1].max(q.y)];
+        }
+        Point2::new(0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]))
+    };
+    Some((
+        name,
+        if stands { "up" } else { "down" },
+        ryuformats::dxf::FormMark {
+            note,
+            centre,
+            outline,
+            lances: Vec::new(),
+            cuts,
+            path,
+        },
+    ))
 }
 
 /// The developed length of a form's quarter-turn bend (an extruded
@@ -317,8 +642,12 @@ pub(crate) fn collar_allowance(part: &Part, x: &Form, t: f64, r: f64) -> f64 {
 /// An extruded hole's pilot radius in the blank (`None` for any other
 /// shape), in sheet `t` thick with bends of inner radius `r`.
 pub(crate) fn pilot(part: &Part, x: &Form, t: f64, r: f64) -> Option<f64> {
-    let FormShape::ExtrudedHole { diameter, height } = shape(x) else {
-        return None;
+    // An extruded hole's pilot radius; a flanged cut-out's offset of its
+    // loop (a hole of no diameter's), negative inward (ryucad 42.D).
+    let (diameter, height) = match shape(x) {
+        FormShape::ExtrudedHole { diameter, height } => (diameter, height),
+        FormShape::FlangedCutout { height } => (0.0, height),
+        _ => return None,
     };
     Some(ryukei::sheet_metal::pilot_radius(
         diameter,
@@ -337,9 +666,22 @@ fn pilot_opens(
     x: &Form,
     t: f64,
     r: f64,
-    key: Name,
+    spec: &FormSpec,
 ) -> std::result::Result<(), ryukei::Error> {
+    let key = spec.key;
     match pilot(part, x, t, r) {
+        // A flanged cut-out's pilot is its loop moved by the offset: it
+        // closes where the loop can't be moved so far (ryucad 42.D).
+        Some(k) if matches!(spec.shape, FormShape::FlangedCutout { .. }) => {
+            match ryukei::sheet_metal::form_loop(spec, k) {
+                Some(_) => Ok(()),
+                None => Err(ryukei::SheetMetalError::BadFormSize {
+                    what: ryukei::FormSize::Height,
+                    form: key,
+                }
+                .into()),
+            }
+        }
         Some(p) if p <= ryukei::tol::LINEAR_RESOLUTION => {
             Err(ryukei::SheetMetalError::BadFormSize {
                 what: ryukei::FormSize::Height,
@@ -371,16 +713,17 @@ pub(crate) fn build(
     let at = places(part, id, x, before)?;
     let specs: Vec<FormSpec> = at
         .iter()
-        .map(|(p, frame)| FormSpec {
+        .map(|(p, frame, chain)| FormSpec {
             key: place_key(&part.id, id, p),
             frame: *frame,
             up: !x.down,
             shape,
             radius,
+            chain: chain.clone(),
         })
         .collect();
-    if let Some(first) = specs.first() {
-        pilot_opens(part, x, model.thickness, radius, first.key).map_err(refuse)?;
+    for spec in &specs {
+        pilot_opens(part, x, model.thickness, radius, spec).map_err(refuse)?;
     }
     run.job.check()?;
     let key = crate::rebuild::op_key(&part.id, id);
@@ -395,7 +738,7 @@ pub(crate) fn build(
     run.job.check()?;
     let labels: BTreeMap<Name, Value> = at
         .iter()
-        .map(|(p, _)| {
+        .map(|(p, _, _)| {
             (
                 place_key(&part.id, id, p),
                 json!({"feature": id, "form_at": p}),
@@ -610,7 +953,7 @@ pub(crate) fn build_pattern(
             continue;
         };
         let (shape, radius) = (shape(x), radius(part, x, model.thickness));
-        for (pt, frame) in places(part, seed, x, before)? {
+        for (pt, frame, chain) in places(part, seed, x, before)? {
             for (instance, m) in &motions {
                 let Motion::Rigid(m) = m else {
                     continue;
@@ -633,6 +976,7 @@ pub(crate) fn build_pattern(
                         up: !x.down,
                         shape,
                         radius,
+                        chain: chain.clone(),
                     },
                     label,
                 ));
@@ -650,7 +994,7 @@ pub(crate) fn build_pattern(
             .with("feature", id));
         }
         run.job.check()?;
-        let kernel: Vec<FormSpec> = specs.iter().map(|(s, _)| *s).collect();
+        let kernel: Vec<FormSpec> = specs.iter().map(|(s, _)| s.clone()).collect();
         match ryukei::sheet_metal::form(
             key,
             &target.body,
@@ -845,6 +1189,147 @@ pub(crate) fn frame_of(
     Some((Frame::new(centre, n, x).ok()?, far > 0.0))
 }
 
+/// A path or region form's file placement carried to where its faces are
+/// now (ryucad 42.D): a rigid motion, mirrored when `mirror`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Fit {
+    from: Frame,
+    to: Frame,
+    mirror: bool,
+}
+
+impl Fit {
+    pub(crate) fn apply(&self, p: ryukei::geom::Point3) -> ryukei::geom::Point3 {
+        let l = self.from.to_local(p);
+        let y = if self.mirror { -l.y } else { l.y };
+        self.to.to_world(l.x, y, l.z)
+    }
+}
+
+/// The points a path or region form's faces turn about (in the world, on
+/// its spec's side): a bead's path's ends and its arcs' centres, a loop's
+/// arcs' centres, each once.
+fn turned_about(spec: &FormSpec) -> Vec<ryukei::geom::Point3> {
+    use ryukei::geom::Curve2;
+    let f = spec.frame;
+    let mut out: Vec<ryukei::geom::Point3> = Vec::new();
+    let mut put = |p: ryukei::geom::Point2| {
+        let q = f.to_world(p.x, p.y, 0.0);
+        if !out.iter().any(|o| o.distance(q) <= 1e-9) {
+            out.push(q);
+        }
+    };
+    if let (FormShape::Bead { .. }, Some(first), Some(last)) =
+        (spec.shape, spec.chain.first(), spec.chain.last())
+    {
+        put(first.curve.point(first.t0));
+        put(last.curve.point(last.t1));
+    }
+    for g in &spec.chain {
+        if let Curve2::Circle2(c) = &g.curve {
+            put(c.frame().origin());
+        }
+    }
+    out
+}
+
+/// Where a path or region form's file placement (`spec`: its seed's
+/// frame and chain as built at the sketch) is now, fitted to the axes of
+/// its faces (`faces`) that turn about the side's normal `n`: a bead's
+/// end caps about its path's ends, every arc's sweep about its centre.
+/// Candidates pair the spec's first two such points with each ordered
+/// pair of axes the same distance apart, both ways up and mirrored or
+/// not; the first that carries every one of the spec's points onto an
+/// axis within 1e-7 m wins. A loop of one circle has any turn about its
+/// centre: the spec's own.
+pub(crate) fn motion_of(
+    b: &ryukei::topo::Body,
+    faces: &[Name],
+    spec: &FormSpec,
+    n: Vector3,
+) -> Option<Fit> {
+    use ryukei::geom::{Point3, Surface};
+    let n = n.normalize()?.get();
+    let mut lines: Vec<Point3> = Vec::new();
+    for f in b.faces() {
+        let face = b.face(f)?;
+        if !faces.contains(&face.name) {
+            continue;
+        }
+        let s = b.surface(face.surface)?;
+        if !matches!(
+            s,
+            Surface::Cone(_) | Surface::Torus(_) | Surface::Sphere(_) | Surface::Cylinder(_)
+        ) {
+            continue;
+        }
+        let fr = s.frame()?;
+        if fr.z().get().cross(n).length() > 1e-9 {
+            continue;
+        }
+        let o = fr.origin();
+        let off = |p: Point3| {
+            let d = p - o;
+            (d - n * d.dot(n)).length()
+        };
+        if !lines.iter().any(|q| off(*q) <= 1e-9) {
+            lines.push(o);
+        }
+    }
+    let to_line = |p: Point3, o: Point3| {
+        let d = p - o;
+        (d - n * d.dot(n)).length()
+    };
+    let want = turned_about(spec);
+    let e0 = *want.first()?;
+    let z = spec.frame.z().get();
+    let fits = |fit: &Fit| {
+        want.iter()
+            .all(|e| lines.iter().any(|o| to_line(fit.apply(*e), *o) <= 1e-7))
+    };
+    let Some(&e1) = want.iter().find(|e| e.distance(e0) > 1e-6) else {
+        // One centre (a circle): the spec's own turn about it.
+        let o = *lines.first()?;
+        for sigma in [1.0, -1.0] {
+            let x = spec.frame.x().get();
+            let x = x - n * x.dot(n);
+            let fit = Fit {
+                from: Frame::new(e0, z, spec.frame.x().get()).ok()?,
+                to: Frame::new(o, n * sigma, x).ok()?,
+                mirror: false,
+            };
+            if fits(&fit) {
+                return Some(fit);
+            }
+        }
+        return None;
+    };
+    let from_x = e1 - e0;
+    let gap = from_x.length();
+    for &f0 in &lines {
+        for &f1 in &lines {
+            let q1 = f1 - n * (f1 - f0).dot(n);
+            let along = q1 - f0;
+            if (along.length() - gap).abs() > 1e-7 || along.length() < 1e-9 {
+                continue;
+            }
+            for sigma in [1.0, -1.0] {
+                for mirror in [false, true] {
+                    let fit = Fit {
+                        from: Frame::new(e0, z, from_x).ok()?,
+                        to: Frame::new(f0, n * sigma, along).ok()?,
+                        mirror,
+                    };
+                    if fits(&fit) {
+                        return Some(fit);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// A form's mark in a flat (ryucad 42.B): its reference, shape and
 /// direction as seen from the pattern's viewer, and what DXF draws.
 #[derive(Clone, Debug, PartialEq)]
@@ -865,7 +1350,11 @@ fn mm3(x: f64) -> String {
 /// The marks of `f`'s forms, read from its flat body's faces: each form's
 /// frame from its faces ([`frame_of`]), its footprint and lances from its
 /// file's sizes, in the pattern's frame; by reference.
-pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Mark> {
+pub(crate) fn marks(
+    part: &Part,
+    f: &crate::sheet_metal::flat::FlatOf,
+    before: &dyn Results,
+) -> Vec<Mark> {
     use ryukei::geom::{Plane, Point2};
     let p = &f.pattern;
     let plane = Plane::new(p.frame);
@@ -880,6 +1369,18 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
             continue;
         };
         let (shape, r) = (shape(x), radius(part, x, t));
+        if !x.shape.at_points() {
+            if let Some((name, direction, mark)) = path_mark(part, f, before, &site, x, shape, r, t)
+            {
+                out.push(Mark {
+                    reference: format!("{}/{key}", part.id),
+                    shape: name,
+                    direction,
+                    mark,
+                });
+            }
+            continue;
+        }
         let Some((frame, stands)) = frame_of(&f.body.body, &site.faces, &plane, &shape, t) else {
             continue;
         };
@@ -894,6 +1395,10 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
                 .collect()
         };
         let (name, mark) = match shape {
+            // Handled above.
+            FormShape::Bead { .. } | FormShape::Offset { .. } | FormShape::FlangedCutout { .. } => {
+                continue;
+            }
             FormShape::Dimple {
                 diameter,
                 depth,
@@ -919,6 +1424,7 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
                         outline: circle(rim),
                         lances: Vec::new(),
                         cuts: hole.map(|h| vec![circle(0.5 * h)]).unwrap_or_default(),
+                        path: Vec::new(),
                     },
                 )
             }
@@ -947,6 +1453,7 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
                         outline: vec![at(-hl, lo), at(hl, lo), at(hl, end), at(-hl, end)],
                         lances: vec![[at(-0.5 * length, lance), at(0.5 * length, lance)]],
                         cuts: Vec::new(),
+                        path: Vec::new(),
                     },
                 )
             }
@@ -972,6 +1479,7 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
                         outline: circle(rim),
                         lances: Vec::new(),
                         cuts,
+                        path: Vec::new(),
                     },
                 )
             }
@@ -1000,6 +1508,7 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
                         outline: vec![at(-half, lo), at(half, lo), at(half, hi), at(-half, hi)],
                         lances: vec![[at(-half, lane), at(half, lane)]],
                         cuts: Vec::new(),
+                        path: Vec::new(),
                     },
                 )
             }
@@ -1028,6 +1537,7 @@ pub(crate) fn marks(part: &Part, f: &crate::sheet_metal::flat::FlatOf) -> Vec<Ma
                             [at(-half, lane), at(half, lane)],
                         ],
                         cuts: Vec::new(),
+                        path: Vec::new(),
                     },
                 )
             }
@@ -1160,7 +1670,36 @@ pub fn request(
         let side = Plane::new(*flange.sides[0].plane.frame());
         let framed = file_of(&p, &built, site).and_then(|x| {
             let t = model.thickness;
-            frame_of(&built.body, &site.faces, &side, &shape(x), t)
+            if x.shape.at_points() {
+                return frame_of(&built.body, &site.faces, &side, &shape(x), t);
+            }
+            // A path or region form: its seed's place carried (ryucad 42.D),
+            // centred on a bead's path's middle or its outline's centre.
+            let n = side.frame().z().get();
+            let home = home_spec(&p, &built, site, x, &r, t)?;
+            let fit = motion_of(&built.body, &site.faces, &home, n)?;
+            let on = |q: ryukei::geom::Point3| {
+                let o = side.frame().origin();
+                q - n * (q - o).dot(n)
+            };
+            let centre = if matches!(home.shape, FormShape::Bead { .. }) {
+                let q = chain_middle(&home.chain)?;
+                fit.apply(home.frame.to_world(q.x, q.y, 0.0))
+            } else {
+                // The outline's box centre, in the side's plane.
+                let sf = side.frame();
+                let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+                for q in ryukei::sheet_metal::form_outline(&home, t).ok()? {
+                    let l = sf.to_local(fit.apply(q));
+                    lo = [lo[0].min(l.x), lo[1].min(l.y)];
+                    hi = [hi[0].max(l.x), hi[1].max(l.y)];
+                }
+                sf.to_world(0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.0)
+            };
+            Some((
+                Frame::new(on(centre), n, side.frame().x().get()).ok()?,
+                true,
+            ))
         });
         let (centre, axis) = match framed {
             Some((fr, _)) => (Some(fr.origin()), Some(fr.z().get())),
@@ -1264,6 +1803,7 @@ mod tests {
             up,
             shape,
             radius: 0.0005,
+            chain: Vec::new(),
         };
         let (body, j) =
             ryukei::sheet_metal::form(OpKey(2), &plate, &[spec], &SheetOptions::default(), &[])
@@ -1409,5 +1949,135 @@ mod tests {
         let (got, stands) = frame_of(&b, &faces, &top, &shape, 0.001).unwrap();
         assert!(got.origin().distance(frame.origin()) < 1e-9);
         assert!(stands);
+    }
+
+    /// A 30 × 20 mm rectangle about the origin with 5 mm corners,
+    /// counterclockwise.
+    fn rounded_rect() -> Vec<ryukei::sweep::Segment> {
+        use core::f64::consts::{FRAC_PI_2, PI};
+        use ryukei::geom::{Circle2, Curve2, Frame2, Line2, Point2, Vector2};
+        use ryukei::sweep::{Segment, SegmentKey};
+        let line = |k: u128, a: (f64, f64), b: (f64, f64)| {
+            let (a, b) = (Point2::new(a.0, a.1), Point2::new(b.0, b.1));
+            Segment {
+                key: SegmentKey(k),
+                curve: Curve2::Line2(Line2::through(a, b).unwrap()),
+                t0: 0.0,
+                t1: a.distance(b),
+            }
+        };
+        let arc = |k: u128, c: (f64, f64), a0: f64| {
+            let (sn, cs) = ryukei::math::sin_cos(a0);
+            let f = Frame2::new(Point2::new(c.0, c.1), Vector2::new(cs, sn), true).unwrap();
+            Segment {
+                key: SegmentKey(k),
+                curve: Curve2::Circle2(Circle2::new(f, 0.005).unwrap()),
+                t0: 0.0,
+                t1: FRAC_PI_2,
+            }
+        };
+        vec![
+            line(10, (-0.01, -0.01), (0.01, -0.01)),
+            arc(11, (0.01, -0.005), -FRAC_PI_2),
+            line(12, (0.015, -0.005), (0.015, 0.005)),
+            arc(13, (0.01, 0.005), 0.0),
+            line(14, (0.01, 0.01), (-0.01, 0.01)),
+            arc(15, (-0.01, 0.005), FRAC_PI_2),
+            line(16, (-0.015, 0.005), (-0.015, -0.005)),
+            arc(17, (-0.01, -0.005), PI),
+        ]
+    }
+
+    /// A 30 mm line, a 20 mm left turn and a 20 mm line from the origin.
+    fn bend_chain() -> Vec<ryukei::sweep::Segment> {
+        use ryukei::geom::{Circle2, Curve2, Frame2, Line2, Point2, Vector2};
+        use ryukei::sweep::{Segment, SegmentKey};
+        let line = |k: u128, a: (f64, f64), b: (f64, f64)| {
+            let (a, b) = (Point2::new(a.0, a.1), Point2::new(b.0, b.1));
+            Segment {
+                key: SegmentKey(k),
+                curve: Curve2::Line2(Line2::through(a, b).unwrap()),
+                t0: 0.0,
+                t1: a.distance(b),
+            }
+        };
+        let frame = Frame2::new(Point2::new(0.03, 0.02), Vector2::new(0.0, -1.0), true).unwrap();
+        vec![
+            line(1, (0.0, 0.0), (0.03, 0.0)),
+            Segment {
+                key: SegmentKey(2),
+                curve: Curve2::Circle2(Circle2::new(frame, 0.02).unwrap()),
+                t0: 0.0,
+                t1: core::f64::consts::FRAC_PI_2,
+            },
+            line(3, (0.05, 0.02), (0.05, 0.04)),
+        ]
+    }
+
+    #[test]
+    fn a_path_forms_motion_is_fitted_to_its_axes() {
+        let t = 0.001;
+        let plate = ryukei::primitive::block(OpKey(1), 0.12, 0.12, t, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let z = Vector3::new(0.0, 0.0, 1.0);
+        let (sn, cs) = ryukei::math::sin_cos(0.5);
+        let bead = FormShape::Bead {
+            width: 0.005,
+            depth: 0.0015,
+            profile: ryukei::sheet_metal::BeadProfile::Round,
+        };
+        let offset = FormShape::Offset {
+            height: 0.002,
+            run: 0.002,
+        };
+        for (shape, at, chain) in [
+            (bead, (0.03, 0.02), bend_chain()),
+            (offset, (0.08, 0.08), rounded_rect()),
+        ] {
+            let frame =
+                Frame::new(Point3::new(at.0, at.1, t), z, Vector3::new(cs, sn, 0.0)).unwrap();
+            let spec = FormSpec {
+                key: Name::from_u128(9),
+                frame,
+                up: true,
+                shape,
+                radius: 0.0005,
+                chain,
+            };
+            let (body, j) = ryukei::sheet_metal::form(
+                OpKey(2),
+                &plate,
+                std::slice::from_ref(&spec),
+                &SheetOptions::default(),
+                &[],
+            )
+            .unwrap();
+            let faces: Vec<Name> = j
+                .events()
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Placed { tool, to, .. } if tool.0 == 9 => Some(*to),
+                    _ => None,
+                })
+                .collect();
+            let home = FormSpec {
+                frame: Frame::new(Point3::new(0.0, 0.0, 0.0), z, Vector3::new(1.0, 0.0, 0.0))
+                    .unwrap(),
+                ..spec.clone()
+            };
+            let m = motion_of(&body, &faces, &home, z).unwrap();
+            // The form's own points land on the pressed form's (a shape
+            // the same turned, as a rounded rectangle half a turn, may fit
+            // either way: its marks are the same).
+            let pressed = turned_about(&spec);
+            for p in turned_about(&home) {
+                let got = m.apply(p);
+                assert!(
+                    pressed.iter().any(|q| (got - *q).cross(z).length() < 1e-9),
+                    "{shape:?}: {got:?} {pressed:?}"
+                );
+            }
+        }
     }
 }

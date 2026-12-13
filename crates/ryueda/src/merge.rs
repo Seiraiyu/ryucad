@@ -107,6 +107,15 @@ fn pour_atom(at: &str) -> bool {
     matches!(segs(at).as_slice(), ["contour"] | ["cutouts"] | ["thermal"])
 }
 
+/// A channel's pad lists and loss limits are each one value (ryueda
+/// 12.D): an end's pads name one place, and a limit list is one spec.
+fn channel_atom(at: &str) -> bool {
+    matches!(
+        segs(at).as_slice(),
+        [_, "pads"] | ["limits", "return_loss"] | ["limits", "insertion_loss"]
+    )
+}
+
 /// A track's path is one value (ryueda 8.A): two edits of one track's
 /// geometry conflict whole, never interleave their edges.
 fn track_atom(at: &str) -> bool {
@@ -142,6 +151,7 @@ fn atoms(kind: &str) -> fn(&str) -> bool {
         crate::board::HOLE_KIND => hole_atom,
         crate::board::file::POUR_KIND => pour_atom,
         crate::board::TRACK_KIND => track_atom,
+        crate::si::channel::KIND => channel_atom,
         crate::project::LOCK_KIND => ryupdm::git::lock_atom,
         _ => no_atom,
     }
@@ -413,6 +423,8 @@ pub fn newest(kind: &str) -> Option<u64> {
         crate::board::file::DRAWING_KIND | crate::board::file::POUR_KIND => crate::board::FORMAT,
         crate::board::preset::KIND => crate::board::preset::FORMAT,
         crate::import::record::KIND => crate::import::record::FORMAT,
+        crate::sim::bench::KIND => crate::sim::bench::FORMAT,
+        crate::si::channel::KIND => crate::si::channel::FORMAT,
         crate::board::RULES_KIND => crate::board::rules::FORMAT,
         _ => return None,
     })

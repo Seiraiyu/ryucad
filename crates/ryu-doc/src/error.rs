@@ -1630,6 +1630,97 @@ pub enum Code {
     /// A built-in model's value doesn't read in its unit
     /// (`details.value`, `details.unit`).
     SimValueInvalid,
+    /// A line of a testbench's circuit, or of a model file it includes,
+    /// that doesn't read (ryueda 12.C): `details.line`, `details.file`.
+    SimParse,
+    /// A name nothing defines in a testbench's circuit: a model, a
+    /// subcircuit, a parameter, a file (`details.what`, `details.name`,
+    /// `details.line`, `details.file`).
+    SimUndefined,
+    /// Newton didn't converge after every continuation tried
+    /// (`details.analysis`, `details.node`, `details.device`,
+    /// `details.time`).
+    SimNoConvergence,
+    /// A transient's time step fell below its floor (`details.time`,
+    /// `details.step`, `details.device`).
+    SimTimestepTooSmall,
+    /// A testbench's circuit has no usable pivot for an unknown: a
+    /// floating net, a loop of voltage sources (`details.unknown`,
+    /// `details.net`).
+    SimSingular,
+    /// A run passed one of its caps (`details.cap`, `details.limit`).
+    SimCapExceeded,
+    /// ryueda finding (an error, waivable): a testbench's measure outside
+    /// its limits (`details.value`, `details.min`, `details.max`,
+    /// `details.unit`, `details.analysis`).
+    SimMeasure,
+    /// ryueda finding (an error): a testbench whose run was refused
+    /// (`details.cause`, the refusal's code, and `details.error`).
+    SimFailed,
+    /// ryueda finding (a warning): a placed part a testbench reaches has
+    /// no simulation binding and isn't an R, C or L that can be inferred,
+    /// so it was left out of the circuit (`details.component`,
+    /// `details.refdes`).
+    SimModelMissing,
+    /// A testbench's net reference names no net of its design
+    /// (`details.net`, `details.sim`).
+    SimNetNotFound,
+    /// A Touchstone file that doesn't read (ryueda 12.D): `details.line`,
+    /// `details.file`.
+    SiTouchstoneParse,
+    /// A Touchstone keyword or option ryueda doesn't read: G and H
+    /// parameters, mixed-mode data, version 2.1's keywords
+    /// (`details.line`, `details.what`, `details.file`).
+    SiTouchstoneUnsupported,
+    /// A network or a channel that can't be built: grids that differ, a
+    /// port out of range, a band that isn't one (`details.channel`,
+    /// `details.reason`).
+    SiNetworkInvalid,
+    /// A channel's connection with no solution at a frequency
+    /// (`details.channel`, `details.freq_hz`).
+    SiSingular,
+    /// A channel's run passed one of its caps (`details.cap`,
+    /// `details.limit`).
+    SiCapExceeded,
+    /// A library component's `si` binding that doesn't fit its Touchstone
+    /// file or its symbol: a port count, a pin, a side
+    /// (`details.pointer`, `details.file`, `details.ports`).
+    SiPortMap,
+    /// ryueda finding (an error, waivable): a stretch of a channel's TDR
+    /// off its target by more than the tolerance and longer than the
+    /// rise time resolves (`details.channel`, `details.at_nm`,
+    /// `details.length_nm`, `details.ohms`, `details.target_ohms`).
+    SiImpedance,
+    /// ryueda finding (an error, waivable): a channel's return loss under
+    /// its limit at a frequency (`details.channel`, `details.freq_hz`,
+    /// `details.db`, `details.limit_db`).
+    SiReturnLoss,
+    /// ryueda finding (an error, waivable): a channel's insertion loss
+    /// past its limit at a frequency (`details.channel`,
+    /// `details.freq_hz`, `details.db`, `details.limit_db`).
+    SiInsertionLoss,
+    /// ryueda finding (an error, waivable): a stub whose quarter-wave
+    /// resonance lies in a channel's band (`details.channel`,
+    /// `details.resonance_hz`, `details.length_nm`).
+    SiStub,
+    /// ryueda finding (an error, waivable): a pair's TDT skew past its
+    /// rule (`details.channel`, `details.skew_ps`, `details.max_ps`).
+    SiSkew,
+    /// ryueda finding (an error): a channel's net not routed from end to
+    /// end, so it isn't simulated (`details.channel`, `details.net`).
+    SiOpen,
+    /// ryueda finding (a warning): a segment outside its model's stated
+    /// range; the channel ran with it flagged (`details.channel`,
+    /// `details.segment`, `details.model`, `details.range`).
+    SiOutOfRange,
+    /// ryueda finding (a warning): a Touchstone file whose largest
+    /// singular value passes 1 (`details.file`, `details.freq_hz`,
+    /// `details.value`).
+    SiNotPassive,
+    /// ryueda finding (a warning): a Touchstone file whose Kramers-Kronig
+    /// residual passes its tolerance (`details.file`, `details.freq_hz`,
+    /// `details.residual`, `details.entry`).
+    SiNotCausal,
 }
 
 impl Code {
@@ -2176,6 +2267,31 @@ impl Code {
         Code::SimModelUnsupported,
         Code::SimPinMap,
         Code::SimValueInvalid,
+        Code::SimParse,
+        Code::SimUndefined,
+        Code::SimNoConvergence,
+        Code::SimTimestepTooSmall,
+        Code::SimSingular,
+        Code::SimCapExceeded,
+        Code::SimMeasure,
+        Code::SimFailed,
+        Code::SimModelMissing,
+        Code::SimNetNotFound,
+        Code::SiTouchstoneParse,
+        Code::SiTouchstoneUnsupported,
+        Code::SiNetworkInvalid,
+        Code::SiSingular,
+        Code::SiCapExceeded,
+        Code::SiPortMap,
+        Code::SiImpedance,
+        Code::SiReturnLoss,
+        Code::SiInsertionLoss,
+        Code::SiStub,
+        Code::SiSkew,
+        Code::SiOpen,
+        Code::SiOutOfRange,
+        Code::SiNotPassive,
+        Code::SiNotCausal,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2616,6 +2732,96 @@ mod tests {
             assert_eq!(c.exit_code(), 1);
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
             assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+    }
+
+    #[test]
+    fn signal_integrity_codes() {
+        for (c, s) in [
+            (Code::SiTouchstoneParse, "si_touchstone_parse"),
+            (Code::SiTouchstoneUnsupported, "si_touchstone_unsupported"),
+            (Code::SiNetworkInvalid, "si_network_invalid"),
+            (Code::SiSingular, "si_singular"),
+            (Code::SiCapExceeded, "si_cap_exceeded"),
+            (Code::SiPortMap, "si_port_map"),
+            (Code::SiImpedance, "si_impedance"),
+            (Code::SiReturnLoss, "si_return_loss"),
+            (Code::SiInsertionLoss, "si_insertion_loss"),
+            (Code::SiStub, "si_stub"),
+            (Code::SiSkew, "si_skew"),
+            (Code::SiOpen, "si_open"),
+            (Code::SiOutOfRange, "si_out_of_range"),
+            (Code::SiNotPassive, "si_not_passive"),
+            (Code::SiNotCausal, "si_not_causal"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+        let has = |c: Code, k: &str| c.keys().unwrap().iter().any(|x| x.name == k);
+        for c in [
+            Code::SiImpedance,
+            Code::SiReturnLoss,
+            Code::SiInsertionLoss,
+            Code::SiStub,
+            Code::SiSkew,
+            Code::SiOpen,
+            Code::SiOutOfRange,
+        ] {
+            assert!(has(c, "channel"), "{c:?} names its channel");
+        }
+        for c in [
+            Code::SiTouchstoneParse,
+            Code::SiNotPassive,
+            Code::SiNotCausal,
+        ] {
+            assert!(has(c, "file"), "{c:?} names its file");
+        }
+    }
+
+    #[test]
+    fn simulation_run_codes() {
+        for (c, s) in [
+            (Code::SimParse, "sim_parse"),
+            (Code::SimUndefined, "sim_undefined"),
+            (Code::SimNoConvergence, "sim_no_convergence"),
+            (Code::SimTimestepTooSmall, "sim_timestep_too_small"),
+            (Code::SimSingular, "sim_singular"),
+            (Code::SimCapExceeded, "sim_cap_exceeded"),
+            (Code::SimMeasure, "sim_measure"),
+            (Code::SimFailed, "sim_failed"),
+            (Code::SimModelMissing, "sim_model_missing"),
+            (Code::SimNetNotFound, "sim_net_not_found"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+        let has = |c: Code, k: &str| c.keys().unwrap().iter().any(|x| x.name == k);
+        for k in [
+            "value", "min", "max", "unit", "analysis", "sim", "measure", "reason",
+        ] {
+            assert!(has(Code::SimMeasure, k), "sim_measure declares {k}");
+        }
+        for k in ["cause", "error", "sim"] {
+            assert!(has(Code::SimFailed, k), "sim_failed declares {k}");
+        }
+        for k in ["component", "refdes", "sim"] {
+            assert!(
+                has(Code::SimModelMissing, k),
+                "sim_model_missing declares {k}"
+            );
+        }
+        assert!(has(Code::SimNetNotFound, "net"));
+        // A refusal inside an included model file names it.
+        for c in [
+            Code::SimParse,
+            Code::SimUndefined,
+            Code::SimModelUnsupported,
+        ] {
+            assert!(has(c, "file") && has(c, "line"), "{c:?} names its file");
         }
     }
 

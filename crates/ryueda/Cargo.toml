@@ -45,6 +45,7 @@ ryu-mcad = { path = "../ryu-mcad" }
 ryu-copper = { path = "../ryu-copper" }
 ryu-route = { path = "../ryu-route" }
 ryu-spice = { path = "../ryu-spice" }
+ryu-si = { path = "../ryu-si" }
 # Fabrication outputs (design 732): Gerber X2 and Excellon, product-neutral.
 ryu-gerber = { path = "../ryu-gerber" }
 # Product data management (design 629): ryupdm's core only. Its `cad`

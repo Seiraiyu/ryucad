@@ -1326,6 +1326,21 @@ mod tests {
     }
 
     #[test]
+    fn a_beads_path_is_one_value() {
+        let bead = |path: Value| {
+            json!({"format": 29, "kind": "ryucad.feature", "type": "form", "target": "plate",
+                   "sketch": "t", "path": path, "shape": "bead",
+                   "width": "6 mm", "depth": "2 mm"})
+        };
+        let m = merge(
+            Some(&bead(json!(["l1"]))),
+            &bead(json!(["l1", "a1"])),
+            &bead(json!(["l1", "l2"])),
+        );
+        assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/path"]);
+    }
+
+    #[test]
     fn a_louvres_open_side_and_height_merge_per_key() {
         let louvre = |extra: Value| {
             let mut v = json!({"format": 29, "kind": "ryucad.feature", "type": "form",

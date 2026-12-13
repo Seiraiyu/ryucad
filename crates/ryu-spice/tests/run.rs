@@ -78,7 +78,8 @@ fn a_netlist_without_an_analysis_is_refused_at_its_first_line() {
         run("none\nR1 a 0 1k\n").unwrap_err(),
         Error::Parse {
             line: 1,
-            message: "no analysis".into()
+            message: "no analysis".into(),
+            file: None
         }
     );
 }
@@ -255,7 +256,8 @@ fn a_sweep_of_an_undefined_parameter_is_undefined() {
         Error::Undefined {
             line: 0,
             what: "param",
-            name: "nope".into()
+            name: "nope".into(),
+            file: None
         }
     );
 }

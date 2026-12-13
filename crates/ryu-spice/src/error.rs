@@ -9,19 +9,36 @@ use std::fmt;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Error {
     /// A line that doesn't read: `sim_parse`.
-    Parse { line: usize, message: String },
+    Parse {
+        line: usize,
+        message: String,
+        /// The included file `line` is in (the innermost, as its
+        /// `.include` names it); `None` for the text itself (12.C).
+        file: Option<String>,
+    },
     /// An element, model, parameter or dot-command the engine doesn't
     /// take: `sim_model_unsupported`.
-    Unsupported { line: usize, what: String },
+    Unsupported {
+        line: usize,
+        what: String,
+        /// As `Parse`'s.
+        file: Option<String>,
+    },
     /// A name nothing defines (`what`: `model`, `subckt`, `param`,
     /// `source`, `inductor`, `node`): `sim_undefined`.
     Undefined {
         line: usize,
         what: &'static str,
         name: String,
+        /// As `Parse`'s.
+        file: Option<String>,
     },
     /// An encrypted block, never read: `sim_model_encrypted`.
-    Encrypted { line: usize },
+    Encrypted {
+        line: usize,
+        /// As `Parse`'s.
+        file: Option<String>,
+    },
     /// A value the element can't take (a zero resistance, a negative
     /// capacitance, a coupling of 1 or more): `sim_value_invalid`.
     Invalid { element: String, message: String },
@@ -76,7 +93,21 @@ impl Error {
             Error::Parse { line, .. }
             | Error::Unsupported { line, .. }
             | Error::Undefined { line, .. }
-            | Error::Encrypted { line } => Some(*line),
+            | Error::Encrypted { line, .. } => Some(*line),
+            _ => None,
+        }
+    }
+
+    /// The included file the line at fault is in, as the `.include` or
+    /// `.lib` that reached it names it; `None` for the text itself or a
+    /// refusal with no line. The text names it as well, so this never
+    /// changes what a refusal prints.
+    pub fn file(&self) -> Option<&str> {
+        match self {
+            Error::Parse { file, .. }
+            | Error::Unsupported { file, .. }
+            | Error::Undefined { file, .. }
+            | Error::Encrypted { file, .. } => file.as_deref(),
             _ => None,
         }
     }
@@ -85,14 +116,16 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Parse { line, message } => write!(f, "line {line}: {message}"),
-            Error::Unsupported { line, what } => {
+            Error::Parse { line, message, .. } => write!(f, "line {line}: {message}"),
+            Error::Unsupported { line, what, .. } => {
                 write!(f, "line {line}: {what} isn't supported")
             }
-            Error::Undefined { line, what, name } => {
+            Error::Undefined {
+                line, what, name, ..
+            } => {
                 write!(f, "line {line}: no {what} {name}")
             }
-            Error::Encrypted { line } => {
+            Error::Encrypted { line, .. } => {
                 write!(f, "line {line}: an encrypted model, which is never read")
             }
             Error::Invalid { element, message } => write!(f, "{element}: {message}"),
@@ -145,9 +178,19 @@ mod tests {
         let e = Error::Parse {
             line: 3,
             message: "R1 has no value".into(),
+            file: None,
         };
-        assert_eq!((e.code(), e.line()), ("sim_parse", Some(3)));
+        assert_eq!((e.code(), e.line(), e.file()), ("sim_parse", Some(3), None));
         assert_eq!(e.to_string(), "line 3: R1 has no value");
+        let e = Error::Encrypted {
+            line: 2,
+            file: Some("enc.lib".into()),
+        };
+        assert_eq!((e.line(), e.file()), (Some(2), Some("enc.lib")));
+        assert_eq!(
+            e.to_string(),
+            "line 2: an encrypted model, which is never read"
+        );
         let e = Error::NoConvergence {
             analysis: "op",
             node: "v(out)".into(),

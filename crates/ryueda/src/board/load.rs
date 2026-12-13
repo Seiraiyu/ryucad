@@ -33,6 +33,8 @@ pub struct BoardFiles {
     pub drawings: BTreeMap<Id, Loaded<super::drawing::Graphic>>,
     /// By ID (ryueda 7.D).
     pub pours: BTreeMap<Id, Loaded<super::pour::Pour>>,
+    /// By ID (ryueda 12.D).
+    pub channels: BTreeMap<Id, Loaded<crate::si::channel::Channel>>,
 }
 
 fn unknown(path: &str) -> Fault {
@@ -156,6 +158,7 @@ fn load_one(
     let mut keepouts = BTreeMap::new();
     let mut drawings = BTreeMap::new();
     let mut pours = BTreeMap::new();
+    let mut channels = BTreeMap::new();
     let mut any = false;
     for (name, kind) in src.list(dir)? {
         let path = join(dir, &name);
@@ -276,6 +279,19 @@ fn load_one(
                     |_| Vec::new(),
                 )?;
             }
+            (crate::si::channel::CHANNELS, Kind::Dir) => {
+                any |= routes(
+                    src,
+                    &path,
+                    crate::si::channel::CHANNELS,
+                    crate::si::channel::KIND,
+                    "channel",
+                    &mut h,
+                    faults,
+                    &mut channels,
+                    crate::si::channel::Channel::check,
+                )?;
+            }
             (RULES_FILE, Kind::File) => {
                 any = true;
                 let bytes = read(src, &path)?;
@@ -378,6 +394,7 @@ fn load_one(
         keepouts,
         drawings,
         pours,
+        channels,
     }))
 }
 
@@ -411,7 +428,7 @@ fn routes<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
         piece(h, &bytes);
         // Drawings and pours have no format 2; holes and keepouts an
         // envelope wrote do (ryueda 9.C).
-        let newest = if [DRAWING_KIND, POUR_KIND].contains(&kind) {
+        let newest = if [DRAWING_KIND, POUR_KIND, crate::si::channel::KIND].contains(&kind) {
             FORMAT
         } else if [HOLE_KIND, KEEPOUT_KIND].contains(&kind) {
             super::file::NEWEST_ITEM
@@ -613,6 +630,9 @@ impl BoardFiles {
         }
         for p in self.pours.values() {
             one(p.item.as_ref().err(), &p.faults);
+        }
+        for c in self.channels.values() {
+            one(c.item.as_ref().err(), &c.faults);
         }
         out
     }

@@ -234,6 +234,7 @@ impl Simulator {
                 what: format!(
                     "a sweep of the parameter {s} without the circuit's text (Simulator::from_circuit)"
                 ),
+                file: None,
             });
         };
         let outer_values = values.get(1).cloned().unwrap_or_else(|| vec![f64::NAN]);
@@ -531,6 +532,7 @@ pub fn run_netlist(bytes: &[u8], include: &Include, work: &Work) -> Result<Vec<W
         return Err(Error::Parse {
             line: 1,
             message: "no analysis".into(),
+            file: None,
         });
     }
     let sim = Simulator::from_circuit_capped(&c, &work.limits)?;
@@ -610,6 +612,7 @@ pub fn read_options(written: &[(String, f64)]) -> Result<(Options, Vec<Error>), 
             _ => warnings.push(Error::Unsupported {
                 line: 0,
                 what: format!(".options {name}"),
+                file: None,
             }),
         }
     }
@@ -720,6 +723,7 @@ impl Swept {
             line: 0,
             what: "source",
             name: name.to_owned(),
+            file: None,
         };
         let element = flat
             .elements
