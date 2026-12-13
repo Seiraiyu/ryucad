@@ -36,11 +36,13 @@
 
 use super::Fault;
 use crate::geom::{Box3, Surface};
+use crate::intersect::Cone;
 use crate::intersect::broad::BoxTree;
 use crate::intersect::coincide::coincident;
 use crate::intersect::{
     BESIDE_CELLS, CONE_PARTS, FaceMeet, Place, face_beside, face_box, face_face_in,
     face_face_within, face_off_ball, faces_apart, normal_cones, point_in_face, sine_apart,
+    sine_most,
 };
 use crate::topo::{Body, EdgeId, FaceId, VertexId};
 use crate::work::{Meter, Work};
@@ -626,6 +628,51 @@ fn crossing_beside(
     Some(fault(a, b, &prune(body, a, b, meet)))
 }
 
+/// What a piece of a shared edge is ([`piece_verdict`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Piece {
+    /// Within `2 (w + tol)` of the piece the faces meet only along the
+    /// edge.
+    Crossing,
+    /// Within `2 (w + tol)` of the piece the faces stay within the touch
+    /// reach of each other: a touch, as faces tangent along an edge are
+    /// taken to touch within their strip.
+    Touching,
+    /// Neither can be certified at this strip.
+    Neither,
+}
+
+/// A piece of a shared edge no wider than `w`, given both faces' cones
+/// over its box grown by `3 w + 2 tol` ([`normal_cones`]).
+///
+/// **Crossing** when `4 K (w + tol) ≤ sin θ_lo` ([`crossing_beside`]'s
+/// argument: no common point within `2 (w + tol)` of the edge but the
+/// edge's own).
+///
+/// **Touching** when `sin θ_hi D + K D² ≤ reach`, `D = 2 (w + tol)`, the
+/// reach `TOUCH × tol`. Take `p` on one face within `D` of `x`, the point
+/// of the shared curve nearest it. `p - x` leaves that face's tangent
+/// plane at `x` by at most `K |p - x|`, so `p` lies within `|p - x| (sin θ
+/// + K |p - x|)` of the other's tangent plane, and the other face lies
+/// within `K D² / 2` of its tangent plane there: `p` is within `sin θ_hi D
+/// + K D²` of the other face. So the faces are within the touch reach of
+/// each other all through that ball, the rule `apart_beside`'s strip
+/// takes for faces tangent along an edge, here with the faces' own bend
+/// instead of the strip's `1 / size`.
+fn piece_verdict(ca: &Cone, cb: &Cone, w: f64, tol: f64) -> Piece {
+    let bend = ca.k.max(cb.k);
+    let d = w + tol;
+    let low = sine_apart(&ca.n, &cb.n);
+    if low > 0.0 && 4.0 * bend * d <= low {
+        return Piece::Crossing;
+    }
+    let far = 2.0 * d;
+    if sine_most(&ca.n, &cb.n) * far + bend * far * far <= TOUCH * tol {
+        return Piece::Touching;
+    }
+    Piece::Neither
+}
+
 /// The boxes of pieces of `shared`'s curves, each grown by `w / 2` (so
 /// within `2 w` of the curves, inside the radius certified; see
 /// [`crossing_beside`]), within which the faces are certified to meet
@@ -1143,6 +1190,65 @@ mod tests {
         const { assert!(TANGENT_TRACE_FIRST < WITHIN_FIRST) };
         const { assert!(WITHIN_FIRST < WITHIN_LAST) };
         assert!(WITHIN_LAST < trace / 64);
+    }
+
+    /// The three verdicts of a piece, and the fold the certificate must
+    /// never accept (#303, design 1345): a plane crossing a cylinder of
+    /// radius `r` at `θ` along a line meets it again along a second line
+    /// `2 r sin θ` away. A piece is certified only where that second line
+    /// lies beyond twice its strip.
+    #[test]
+    fn a_piece_is_crossing_touching_or_neither() {
+        use crate::interval::Interval;
+        let dir = |x: f64, y: f64| [Interval::point(x), Interval::point(y), Interval::point(0.0)];
+        let tol = 1e-8;
+        let (s, c) = crate::math::sin_cos(0.5);
+        // Planes crossing at 0.5 rad: crossing at any strip.
+        let plane = Cone {
+            n: dir(0.0, 1.0),
+            k: 0.0,
+        };
+        let tilted = Cone {
+            n: dir(-s, c),
+            k: 0.0,
+        };
+        assert_eq!(piece_verdict(&plane, &tilted, 1e-3, tol), Piece::Crossing);
+        // Tangent planes: touching.
+        assert_eq!(piece_verdict(&plane, &plane, 1e-6, tol), Piece::Touching);
+        // The fold: a cylinder of radius 1e-4 crossing a plane at 0.5 rad
+        // meets it again 2 r sin θ (9.6e-5) away. At a strip of 5e-5 the
+        // piece is neither; at a strip under r sin θ / 4 it is crossing,
+        // and the second line lies beyond the certified radius.
+        let r = 1e-4;
+        let cylinder = Cone {
+            n: dir(-s, c),
+            k: 1.0 / r,
+        };
+        assert_eq!(piece_verdict(&plane, &cylinder, 5e-5, tol), Piece::Neither);
+        let w = r * s / 4.0 * 0.9;
+        assert_eq!(piece_verdict(&plane, &cylinder, w, tol), Piece::Crossing);
+        assert!(2.0 * (w + tol) < 2.0 * r * s);
+        // A cone holding directions from the plane's to 0.5 rad off it:
+        // its least angle is zero, so it isn't crossing, and its greatest
+        // too large to be touching.
+        let wide = Cone {
+            n: [
+                Interval::new(-s, 0.0).unwrap(),
+                Interval::new(c, 1.0).unwrap(),
+                Interval::point(0.0),
+            ],
+            k: 0.0,
+        };
+        assert_eq!(piece_verdict(&plane, &wide, 1e-4, tol), Piece::Neither);
+        // At the touch reach's edge (100 tol = 1e-6): 0.03 rad off and a
+        // bend of 1,200 a metre at a strip of 1e-5 part by 1.08e-6 within
+        // twice the strip, just past the reach, and bend too much to cross.
+        let (sp, cp) = crate::math::sin_cos(0.03);
+        let bent = Cone {
+            n: dir(-sp, cp),
+            k: 1200.0,
+        };
+        assert_eq!(piece_verdict(&plane, &bent, 1e-5, tol), Piece::Neither);
     }
 
     #[test]
