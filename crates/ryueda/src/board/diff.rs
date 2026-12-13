@@ -97,10 +97,15 @@ pub fn objects(from: &Files, to: &Files, board: &str, all: bool) -> Vec<Object> 
 }
 
 /// Objects counted by kind: `{<kind>: {added, removed, changed}}`, every
-/// kind present (an invalid file counts as changed).
+/// kind present (an invalid file counts as changed) but channels (ryueda
+/// 12.D), present only when one differs, so no earlier board's answer
+/// moves.
 pub fn counts(objects: &[Object]) -> Value {
     let mut out = Map::new();
     for (kind, _, _) in KINDS {
+        if kind == "channels" && !objects.iter().any(|o| o.kind == kind) {
+            continue;
+        }
         let n = |s: &str| {
             objects
                 .iter()
@@ -1019,6 +1024,8 @@ mod tests {
         let c = counts(&objs);
         assert_eq!(c["tracks"], json!({"added": 1, "removed": 1, "changed": 1}));
         assert_eq!(c["vias"], json!({"added": 0, "removed": 0, "changed": 0}));
+        // Channels only when one differs (ryueda 12.D): no earlier answer moves.
+        assert_eq!(c.get("channels"), None);
         assert_eq!(board_ids(&a, &b), BTreeSet::from(["b".to_string()]));
         assert_eq!(objects(&a, &b, "b", true).len(), 4);
     }
