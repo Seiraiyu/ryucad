@@ -1265,6 +1265,8 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
         Code::DrcImpedance => Some((get("impedance_mohm")?, details["high"] == true)),
         Code::DrcAnnularRing => Some((get("ring_nm")?, false)),
         Code::PlacementConstraintUnmet => Some((get("distance_nm")?, true)),
+        // 12.E's: a longer decoupling loop is worse.
+        Code::PiDecouplingFar => Some((get("loop_nm")?, true)),
         Code::DrcDrill => {
             let d = get("drill_nm")?;
             Some((d, get("max_nm").is_some_and(|m| d > m)))
@@ -1318,11 +1320,13 @@ pub fn apply_waivers(
     waivers
         .iter()
         // A channel's finding's waiver (ryueda 12.D) is judged by `board si
-        // run`, which DRC doesn't run: never unused here.
+        // run`, and a rail's (12.E) by `board pi run`, which DRC doesn't
+        // run: never unused here.
         .filter(|(id, w)| {
             !used.contains(*id)
                 && !NOT_WAIVABLE.contains(&w.code)
                 && !crate::si::FINDINGS.contains(&w.code)
+                && !crate::board::picmd::FINDINGS.contains(&w.code)
         })
         .map(|(id, w)| {
             crate::board::drc::finding(

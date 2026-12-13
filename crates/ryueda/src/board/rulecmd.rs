@@ -488,18 +488,22 @@ pub fn waive(
             .filter(|r| !r.trim().is_empty())
             .ok_or_else(|| invalid("a waiver needs --reason", "reason"))?;
         let c = session.board_check(&id)?;
-        // A channel's finding (ryueda 12.D) when DRC has none of that ID:
-        // channels run on demand, so they run here.
-        let si;
+        // A channel's finding (ryueda 12.D) or a rail's (12.E) when DRC
+        // has none of that ID: both run on demand, so they run here.
+        let other;
         let found = match c.findings.iter().find(|x| x.id == finding) {
             Some(f) => f,
             None => {
-                si = crate::si::cmd::findings(session, &id)?;
-                si.iter().find(|x| x.id == finding).ok_or_else(|| {
+                let mut more = crate::si::cmd::findings(session, &id)?;
+                if !more.iter().any(|x| x.id == finding) {
+                    more = crate::board::picmd::findings(session, &id)?;
+                }
+                other = more;
+                other.iter().find(|x| x.id == finding).ok_or_else(|| {
                     Error::new(
                         Code::FindingNotFound,
                         format!(
-                            "board {id} has no finding {finding}; `ryueda board drc {id}` and `ryueda board si run {id}` list them"
+                            "board {id} has no finding {finding}; `ryueda board drc {id}`, `ryueda board si run {id}` and `ryueda board pi run {id}` list them"
                         ),
                     )
                     .with("finding", finding)
