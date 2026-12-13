@@ -94,7 +94,8 @@ pub(crate) fn not_released(alias: &Id, id: &Id, what: &str) -> Error {
     .with("component", id)
 }
 
-/// A library component's symbol and footprints, in that order.
+/// A library component's symbol and footprints, in that order, then its
+/// SPICE files and its Touchstone file (ryueda 12.D).
 pub(crate) fn objects(h: &mut Pieces, src: &dyn Source, id: &Id, c: &LibComp) -> Result<()> {
     let what = format!("component {id}");
     h.needed(
@@ -111,6 +112,15 @@ pub(crate) fn objects(h: &mut Pieces, src: &dyn Source, id: &Id, c: &LibComp) ->
         for path in spice_files(src, &m.file)? {
             h.needed(src, &path)?;
         }
+    }
+    if let Some(si) = &c.si {
+        h.needed(
+            src,
+            &crate::source::join(
+                crate::library::DIR,
+                &crate::source::join(crate::library::TOUCHSTONE, &si.file),
+            ),
+        )?;
     }
     Ok(())
 }
@@ -751,6 +761,31 @@ pub(crate) mod tests {
         f.insert("library/spice/other.lib".into(), b".model Y D\n".to_vec());
         assert_eq!(hash(&f, &id("r_100k")).unwrap(), now);
         f.remove("library/spice/b.lib");
+        assert_eq!(hash(&f, &id("r_100k")).unwrap_err().code, Code::NotFound);
+    }
+
+    #[test]
+    fn a_bound_touchstone_file_is_part_of_a_components_content() {
+        let mut f = board(ProjectKind::Library);
+        let unbound = hash(&f, &id("r_100k")).unwrap();
+        let path = "library/components/r_100k.json";
+        let mut v: serde_json::Value = serde_json::from_slice(&f[path]).unwrap();
+        v["format"] = 4.into();
+        v["si"] = serde_json::json!({"file": "r.s2p", "ports": [
+            {"pin": "1", "side": "a"}, {"pin": "2", "side": "b"}]});
+        f.insert(path.into(), crate::canonical::to_string(&v).into_bytes());
+        f.insert(
+            "library/touchstone/r.s2p".into(),
+            b"# Hz S RI\n1 0 0 1 0 1 0 0 0\n".to_vec(),
+        );
+        let bound = hash(&f, &id("r_100k")).unwrap();
+        assert_ne!(bound, unbound);
+        f.insert(
+            "library/touchstone/r.s2p".into(),
+            b"# Hz S RI\n1 0 0 0.9 0 0.9 0 0 0\n".to_vec(),
+        );
+        assert_ne!(hash(&f, &id("r_100k")).unwrap(), bound);
+        f.remove("library/touchstone/r.s2p");
         assert_eq!(hash(&f, &id("r_100k")).unwrap_err().code, Code::NotFound);
     }
 

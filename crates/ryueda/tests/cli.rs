@@ -36,6 +36,8 @@ mod rp2040_board;
 mod rp2040_parts;
 #[path = "support/sallen_key.rs"]
 mod sallen_key;
+#[path = "support/usb_si.rs"]
+mod usb_si;
 
 use assert_cmd::Command;
 use serde_json::{Value, json};
@@ -892,6 +894,8 @@ fn every_protocol_method_has_a_command() {
         ("libcomp.sim.set", &["libcomp", "sim", "set"]),
         ("libcomp.sim.clear", &["libcomp", "sim", "clear"]),
         ("libcomp.sim.show", &["libcomp", "sim", "show"]),
+        ("libcomp.si.set", &["libcomp", "si", "set"]),
+        ("libcomp.si.clear", &["libcomp", "si", "clear"]),
         ("sim.model.check", &["sim", "model", "check"]),
         ("sim.list", &["sim", "list"]),
         ("sim.show", &["sim", "show"]),
@@ -970,6 +974,19 @@ fn every_protocol_method_has_a_command() {
         ("board.scene", &["board", "scene"]),
         ("board.group.list", &["board", "group", "list"]),
         ("board.keepout.add", &["board", "keepout", "add"]),
+        ("board.si.channel.add", &["board", "si", "channel", "add"]),
+        ("board.si.channel.edit", &["board", "si", "channel", "edit"]),
+        (
+            "board.si.channel.delete",
+            &["board", "si", "channel", "delete"],
+        ),
+        ("board.si.channel.list", &["board", "si", "channel", "list"]),
+        ("board.si.channel.show", &["board", "si", "channel", "show"]),
+        ("board.si.run", &["board", "si", "run"]),
+        (
+            "board.si.touchstone.check",
+            &["board", "si", "touchstone", "check"],
+        ),
         ("board.text.add", &["board", "text", "add"]),
         ("board.drawing.add", &["board", "drawing", "add"]),
         ("board.drawing.edit", &["board", "drawing", "edit"]),
@@ -12892,4 +12909,319 @@ fn a_height_keepout_at_its_edges() {
             .any(|(o, _)| *o == r("R2")),
         "{v}"
     );
+}
+
+/// Channels from the CLI (ryueda 12.D), both ways: the breakout's `sda`
+/// from U1 to J1, its branch to R1 a stub; refused on jlc-2l's stackup,
+/// which gives no εr; run once the stackup does, with a stub finding at a
+/// low enough band top, waived; written files; edits, refusals, deletes;
+/// and a Touchstone file bound, checked and refused.
+#[test]
+fn channels_are_added_run_and_judged_from_the_cli() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let a = p.ok(&[
+        "board", "si", "channel", "add", id, "--net", "sda", "--from", "U1/3", "--to", "J1/4",
+        "--id", "sda",
+    ]);
+    assert_eq!(a["channels"][0]["reference"], format!("{id}:channel/sda"));
+    assert_eq!(
+        a["channels"][0]["channel"],
+        json!({"kind": "ryueda.channel", "format": 1, "net": "sda",
+               "from": {"pads": ["U1/3"]}, "to": {"pads": ["J1/4"]}})
+    );
+    p.fails(
+        &[
+            "board", "si", "channel", "add", id, "--net", "nope", "--from", "U1/3", "--to", "J1/4",
+        ],
+        "board_net_not_found",
+        1,
+    );
+    let e = p.fails(
+        &[
+            "board", "si", "channel", "add", id, "--pair", "sda", "--from", "U1/3", "--to", "J1/4",
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/from/pads");
+    let l = p.ok(&["board", "si", "channel", "list", id]);
+    assert_eq!(l["channels"][0]["kind"], "net");
+    assert_eq!(l["channels"][0]["faults"], json!([]));
+    // jlc-2l's stackup gives no εr: no line to run.
+    let e = p.fails(&["board", "si", "run", id], "si_network_invalid", 1);
+    assert_eq!(e["details"]["channel"], format!("{id}:channel/sda"));
+    let st = r#"{"layers": [{"kind": "copper", "thickness_nm": 35000},
+        {"kind": "dielectric", "thickness_nm": 1530000, "er_ppm": 4300000, "loss_ppm": 20000,
+         "er_at_hz": 1000000000},
+        {"kind": "copper", "thickness_nm": 35000}], "roughness_nm": 500}"#;
+    let b = p.ok(&["board", "edit", id, "--stackup", st]);
+    assert_eq!(b["board"]["format"], 4);
+    let r = p.ok(&["board", "si", "run", id]);
+    let c = &r["channels"][0];
+    assert_eq!(
+        (&c["kind"], &c["tdr"]["mode"]),
+        (&json!("net"), &json!("single"))
+    );
+    assert_eq!(c["stubs"][0]["segment"], "track/sda_r1");
+    assert_eq!(
+        r["findings"],
+        json!([]),
+        "R1's branch resonates above 10 GHz"
+    );
+    // A band to 100 GHz takes its resonance in.
+    p.ok(&[
+        "board",
+        "si",
+        "channel",
+        "edit",
+        id,
+        "sda",
+        "--band",
+        r#"{"to": "100 GHz", "points": 2001}"#,
+    ]);
+    let r = p.ok(&["board", "si", "run", id, "--channel", "sda"]);
+    let f = &r["findings"][0];
+    assert_eq!(
+        (&f["code"], &r["passed"]),
+        (&json!("si_stub"), &json!(false))
+    );
+    assert_eq!(
+        f["refs"],
+        json!([format!("{id}:channel/sda"), format!("{id}:track/sda_r1")])
+    );
+    let fid = f["id"].as_str().unwrap().to_owned();
+    p.ok(&["board", "waive", id, &fid, "--reason", "a pull-up's stub"]);
+    let r = p.ok(&["board", "si", "run", id]);
+    assert_eq!(
+        (&r["passed"], &r["findings"][0]["waived"]["reason"]),
+        (&json!(true), &json!("a pull-up's stub"))
+    );
+    // The waiver isn't DRC's to call unused.
+    let d = p.ok(&["board", "drc", id]);
+    assert!(!d.to_string().contains("waiver_unused"), "{d}");
+    // `--si` adds the channels' findings, waived as the board waives them.
+    let d = p.ok(&["board", "drc", id, "--si"]);
+    assert!(
+        d["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "si_stub" && f["waived"]["reason"] == "a pull-up's stub"),
+        "{d}"
+    );
+    // Files: Touchstone, CSV, SVG and PNG.
+    let out = p.ok(&["board", "si", "run", id, "--out", "si"]);
+    assert_eq!(
+        out["files"],
+        json!([
+            "sda.s2p",
+            "sda.tdr.csv",
+            "sda.s.csv",
+            "sda.tdr.svg",
+            "sda.tdr.png",
+            "sda.s.svg",
+            "sda.s.png"
+        ])
+    );
+    let s2p = fs::read_to_string(p.direct.join("board/si/sda.s2p")).unwrap();
+    assert!(s2p.starts_with("! ryueda channel sda\n[Version] 2.0\n"));
+    assert_eq!(
+        s2p,
+        fs::read_to_string(p.daemon.join("board/si/sda.s2p")).unwrap()
+    );
+    // Termination and limits edited and taken off.
+    let e = p.ok(&[
+        "board",
+        "si",
+        "channel",
+        "edit",
+        id,
+        "sda",
+        "--to-termination",
+        "1 kohm",
+        "--limits",
+        r#"{"insertion_loss": [{"to": "1 GHz", "db": "0.01"}]}"#,
+    ]);
+    assert_eq!(e["channels"][0]["channel"]["to"]["termination"], "1 kohm");
+    let r = p.ok(&["board", "si", "run", id]);
+    assert!(
+        r["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "si_insertion_loss"),
+        "{r}"
+    );
+    p.ok(&[
+        "board",
+        "si",
+        "channel",
+        "edit",
+        id,
+        "sda",
+        "--to-termination",
+        "none",
+        "--limits",
+        "none",
+        "--band",
+        "none",
+    ]);
+    let s = p.ok(&["board", "si", "channel", "show", id, "sda"]);
+    assert_eq!(s["channel"]["to"], json!({"pads": ["J1/4"]}));
+    // A route cut: open, a finding.
+    p.ok(&["board", "track", "delete", id, "sda"]);
+    let r = p.ok(&["board", "si", "run", id]);
+    assert_eq!(r["findings"][0]["code"], "si_open");
+    p.ok(&["board", "si", "channel", "delete", id, "sda"]);
+    assert_eq!(
+        p.ok(&["board", "si", "channel", "list", id])["channels"],
+        json!([])
+    );
+    // A Touchstone file: checked, bound, refused when it doesn't fit.
+    p.write(
+        "board/library/touchstone/thru.s2p",
+        "! a matched through\n# GHz S MA R 50\n1 0 0 1 -36 1 -36 0 0\n2 0 0 1 -72 1 -72 0 0\n",
+    );
+    let t = p.ok(&["board", "si", "touchstone", "check", "thru.s2p"]);
+    assert_eq!(
+        (&t["ports"], &t["version"], &t["passivity"]["passive"]),
+        (&json!(2), &json!("1.1"), &json!(true))
+    );
+    assert_eq!(t["comments"], json!([" a matched through"]));
+    p.fails(
+        &["board", "si", "touchstone", "check", "nope.s2p"],
+        "not_found",
+        1,
+    );
+    let lc = "r_4k7";
+    let set = p.ok(&[
+        "libcomp", "si", "set", lc, "thru.s2p", "--port", "1:a", "--port", "2:b",
+    ]);
+    assert_eq!(set["si"]["ports"][1], json!({"pin": "2", "side": "b"}));
+    let e = p.fails(
+        &["libcomp", "si", "set", lc, "thru.s2p", "--port", "1:a"],
+        "si_port_map",
+        1,
+    );
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("1 ports listed for a 2-port file"),
+        "{e}"
+    );
+    p.fails(
+        &[
+            "libcomp", "si", "set", lc, "thru.s2p", "--port", "1:c", "--port", "2:b",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(p.ok(&["libcomp", "si", "clear", lc])["si"], Value::Null);
+}
+
+/// The RP2040's USB channels (ryueda 12.D, design 1144's acceptance):
+/// `usb` from the USB-C through its Touchstone file to R5 and R6, and
+/// `n_r5_2` from R5 and R6 to the RP2040; both TDRs clean within their
+/// tolerances, J6's waived stubs the only findings; then the seeded
+/// faults: a ground void under the run (`si_impedance`, beside 8.C's
+/// `drc_reference_void`) and a stub through a via (`si_stub`). Release
+/// only, as the board's replay is.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test cli the_rp2040s_usb"
+)]
+fn the_rp2040s_usb_channels_run_clean_and_find_seeded_faults() {
+    let p = Pair::rp2040();
+    for (path, text) in usb_si::files() {
+        p.write(&format!("board/{path}"), &text);
+    }
+    let id = rp2040_board::BOARD;
+    for args in rp2040_board::script().into_iter().chain(usb_si::script(id)) {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let r = p.ok(&["board", "si", "run", id]);
+    assert_eq!(r["passed"], true, "{r}");
+    let ids: Vec<&str> = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, usb_si::J6_STUBS);
+    for c in r["channels"].as_array().unwrap() {
+        assert_eq!(c["tdr"]["stretches"], json!([]), "{}", c["channel"]);
+        assert_eq!(c["tdr"]["mode"], "differential");
+    }
+    // Channels in their IDs' order: n_r5_2, then usb.
+    let c = &r["channels"][0];
+    assert_eq!(
+        (&c["channel"], &c["tdt"]["skew_ps"]),
+        (&json!("n_r5_2"), &json!(0.0))
+    );
+    // A void in GND under the run.
+    p.ok(&[
+        "board",
+        "keepout",
+        "add",
+        id,
+        "--rect",
+        "12,10.5,16,12.5",
+        "--layer",
+        "in1",
+        "--keep",
+        "pours",
+        "--id",
+        "void",
+    ]);
+    let r = p.ok(&["board", "si", "run", id, "--channel", "n_r5_2"]);
+    let f = &r["findings"][0];
+    assert_eq!(
+        (&f["code"], &f["details"]["segment"]),
+        (&json!("si_impedance"), &json!("track/usb2-p0"))
+    );
+    assert!(f["details"]["ohms"].as_f64().unwrap() > 99.0, "{f}");
+    p.ok(&["board", "keepout", "delete", id, "void"]);
+    // A stub: a via on the run and 4 mm on the bottom.
+    p.ok(&[
+        "board",
+        "via",
+        "add",
+        id,
+        "--net",
+        "n_r5_2",
+        "--at",
+        "13,11.470996",
+        "--id",
+        "stubv",
+    ]);
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        id,
+        "--net",
+        "n_r5_2",
+        "--layer",
+        "bottom",
+        "--path",
+        "13,11.470996",
+        "13,15.5",
+        "--id",
+        "stub",
+    ]);
+    let r = p.ok(&["board", "si", "run", id, "--channel", "n_r5_2"]);
+    let f = &r["findings"][0];
+    assert_eq!(
+        (&f["code"], &f["details"]["segment"]),
+        (&json!("si_stub"), &json!("via/stubv"))
+    );
+    assert_eq!(r["findings"].as_array().unwrap().len(), 1, "{r}");
 }

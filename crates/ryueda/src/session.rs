@@ -83,6 +83,9 @@ pub struct Session {
     /// most recently used first (12.C): a key names every input, so
     /// nothing drops them but newer runs.
     pub(crate) sims: crate::sim::cache::Memo,
+    /// The last [`crate::si::cache::SESSION`] channel networks, by key,
+    /// most recently used first (ryueda 12.D).
+    pub(crate) channels: crate::si::cache::Memo,
     /// What the request's writes spent by phase (#1050), taken by the
     /// daemon into its timings.
     phases: Vec<(&'static str, std::time::Duration)>,
@@ -320,6 +323,7 @@ impl Session {
             brief: false,
             netlists: Vec::new(),
             sims: Vec::new(),
+            channels: Vec::new(),
             phases: Vec::new(),
         })
     }

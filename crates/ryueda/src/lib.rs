@@ -73,6 +73,7 @@ pub mod schem;
 pub mod schemcmd;
 pub mod server;
 pub mod session;
+pub mod si;
 pub mod sim;
 pub mod sourcing;
 pub mod standards;

@@ -194,6 +194,14 @@ n=$(find fab4 -type f | wc -l | tr -d ' ')
 # files, the manifest.
 [ "$n" = 17 ] || { echo "FAIL the four-layer package has $n files, not 17: $(find fab4 -type f)" && exit 1; }
 [ -s fab4/main-copper-in1.g2 ] || { echo "FAIL no in1 copper file" && exit 1; }
+# Signal integrity (ryueda 12.D): the stackup given its dielectrics'
+# εr, OUT a channel from R1 to R2, run clean, its Touchstone file written.
+run board edit main --stackup '{"layers":[{"kind":"copper","thickness_nm":35000},{"kind":"dielectric","thickness_nm":200000,"er_ppm":4400000},{"kind":"copper","thickness_nm":35000},{"kind":"dielectric","thickness_nm":1065000,"er_ppm":4400000},{"kind":"copper","thickness_nm":35000},{"kind":"dielectric","thickness_nm":200000,"er_ppm":4400000},{"kind":"copper","thickness_nm":35000}]}'
+run board si channel add main --net out --from R1/2 --to R2/1 --id out
+has '"reference":"main:channel/out"' "the channel is added"
+run board si run main --out si
+has '"passed":true' "the channel runs clean"
+[ -s si/out.s2p ] || { echo "FAIL board si run wrote no Touchstone file" && exit 1; }
 # R3 turned over to the bottom: its tracks end on the top, so its two nets
 # open; its pick and place row says bottom.
 run board place main R3 --at 4.5,6 --side bottom

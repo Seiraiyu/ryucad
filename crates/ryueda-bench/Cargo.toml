@@ -13,10 +13,15 @@ publish = false
 # devcontainer installs. A reference, never a dependency; off by
 # default, so no build needs it.
 ngspice = []
+# The scikit-rf comparison (ryueda 12.D): scikit-rf (BSD-3-Clause) run as
+# a Python process, which only the devcontainer installs.
+skrf = []
 
 [dependencies]
 ryu-math = { path = "../ryu-math" }
 ryu-spice = { path = "../ryu-spice" }
+ryu-si = { path = "../ryu-si" }
+ryu-board = { path = "../ryu-board" }
 
 [dev-dependencies]
 # The corpus's scripts (ryueda's tests/support, which write canonical
@@ -33,3 +38,8 @@ tempfile = "3"
 [[test]]
 name = "ngspice"
 required-features = ["ngspice"]
+
+# ryu-si against scikit-rf (ryueda 12.D).
+[[test]]
+name = "skrf"
+required-features = ["skrf"]

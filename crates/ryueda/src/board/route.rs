@@ -320,6 +320,7 @@ pub(crate) fn delete(
             KEEPOUTS => b.keepouts.contains_key(&rid),
             DRAWINGS => b.drawings.contains_key(&rid),
             super::file::POURS => b.pours.contains_key(&rid),
+            crate::si::channel::CHANNELS => b.channels.contains_key(&rid),
             _ => b.holes.contains_key(&rid),
         };
         if !held {

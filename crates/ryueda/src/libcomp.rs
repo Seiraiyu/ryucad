@@ -16,9 +16,9 @@ pub use ryueda_parts::category::Category;
 pub use ryueda_parts::record::Offer;
 
 pub const KIND: &str = "ryueda.libcomp";
-/// The newest format read: 2 holds `category` and `alternates`, 3 `sim`;
-/// each written only by files that have them ([`format_of`]).
-pub const FORMAT: u64 = 3;
+/// The newest format read: 2 holds `category` and `alternates`, 3 `sim`,
+/// 4 `si`; each written only by files that have them ([`format_of`]).
+pub const FORMAT: u64 = 4;
 
 /// A built-in simulation model: its value is the component's (or a
 /// `params` entry: `r`, `c`, `l`, `dc`), its nodes `+ -`, a diode's `A K`.
@@ -97,6 +97,34 @@ pub struct Sim {
     pub params: BTreeMap<String, String>,
 }
 
+/// Which side of a channel a Touchstone port faces (ryueda 12.D): `a`
+/// away from the board's routed path (a connector's cable, the far side
+/// of a part in line), `b` toward it, at its pin's pad.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    A,
+    B,
+}
+
+/// One Touchstone port: the symbol pin it is at and the side it faces.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiPort {
+    pub pin: String,
+    pub side: Side,
+}
+
+/// How a component sits in a channel (format 4, ryueda 12.D): a
+/// Touchstone file in `library/touchstone/`, by its name, and each of its
+/// ports in the file's order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Si {
+    pub file: String,
+    pub ports: Vec<SiPort>,
+}
+
 /// A library object a file names: in another library by its alias, or
 /// (no `library`) in the library the file is in.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -151,6 +179,9 @@ pub struct LibComp {
     /// Its simulation model (format 3, ryueda 12.A).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sim: Option<Sim>,
+    /// Its S-parameters in a channel (format 4, ryueda 12.D).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub si: Option<Si>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,11 +193,13 @@ pub struct Alternate {
     pub offers: Vec<Offer>,
 }
 
-/// The format a component's file is written at: 3 with a simulation
-/// binding, else 2 with a category or alternates, else 1, so every other
-/// file reads in older ryuedas.
+/// The format a component's file is written at: 4 with S-parameters, 3
+/// with a simulation binding, else 2 with a category or alternates, else
+/// 1, so every other file reads in older ryuedas.
 pub fn format_of(c: &LibComp) -> u64 {
-    if c.sim.is_some() {
+    if c.si.is_some() {
+        4
+    } else if c.sim.is_some() {
         3
     } else if c.category.is_some() || !c.alternates.is_empty() {
         2
@@ -451,6 +484,48 @@ pub(crate) mod tests {
         assert_eq!(
             serde_json::to_value(&off).unwrap(),
             json!({"exclude": true})
+        );
+    }
+
+    #[test]
+    fn format_4_holds_s_parameters() {
+        let mut c = r_100k();
+        c.si = Some(Si {
+            file: "r.s2p".into(),
+            ports: vec![
+                SiPort {
+                    pin: "1".into(),
+                    side: Side::A,
+                },
+                SiPort {
+                    pin: "2".into(),
+                    side: Side::B,
+                },
+            ],
+        });
+        assert_eq!(format_of(&c), 4);
+        let text = doc::to_string(&c, KIND, format_of(&c));
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            v["si"],
+            json!({"file": "r.s2p", "ports": [{"pin": "1", "side": "a"}, {"pin": "2", "side": "b"}]})
+        );
+        assert_eq!(
+            doc::read::<LibComp>(text.as_bytes(), "c.json", KIND, FORMAT).unwrap(),
+            c
+        );
+        assert_eq!(
+            doc::read::<LibComp>(text.as_bytes(), "c.json", KIND, 3)
+                .unwrap_err()
+                .code,
+            Code::FormatTooNew
+        );
+        let bad = text.replace("\"b\"", "\"c\"");
+        assert_eq!(
+            doc::read::<LibComp>(bad.as_bytes(), "c.json", KIND, FORMAT)
+                .unwrap_err()
+                .code,
+            Code::InvalidDocument
         );
     }
 

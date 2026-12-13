@@ -76,6 +76,7 @@ pub fn project_file(rel: &str) -> bool {
             crate::board::file::KEEPOUTS,
             crate::board::file::DRAWINGS,
             crate::board::file::POURS,
+            crate::si::channel::CHANNELS,
         ]
         .contains(p),
         [d, _, _] => *d == crate::conn::BLOCKS || *d == library::DIR || *d == crate::pdm::RELEASES,
@@ -400,6 +401,7 @@ pub(crate) mod tests {
             "boards/b/keepouts/k1.json",
             "boards/b/drawings/d1.json",
             "boards/b/pours/p1.json",
+            "boards/b/channels/usb.json",
         ] {
             assert!(project_file(f), "{f}");
         }

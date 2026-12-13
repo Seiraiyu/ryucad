@@ -48,6 +48,8 @@ mod rp2040_board;
 mod rp2040_parts;
 #[path = "support/sallen_key.rs"]
 mod sallen_key;
+#[path = "support/usb_si.rs"]
+mod usb_si;
 
 use assert_cmd::Command;
 // `board_gen` includes the generated design; one copy of it serves both.
@@ -3344,5 +3346,105 @@ fn a_1000_element_rc_ladders_testbench_runs_within_its_bar() {
         "a 1,000-element RC ladder's transient",
         &rounds,
         LADDER_BAR_MS,
+    );
+}
+
+/// Design 1144's channel bar (ryueda 12.D), in milliseconds, set as the
+/// testbench bars are: the RP2040's USB channel (`support/usb_si.rs`), its
+/// pair from the USB-C's Touchstone file to R5 and R6, S-parameters and TDR
+/// at 2,001 points, through `board si run` on a warm daemon.
+///
+/// Measured 2026-12-13 on cox-worker-5 (Intel Core Ultra 7 265KF, 8 CPUs
+/// in the container, 32 GB; load 0.77 to 0.98 before each run), release,
+/// at e63bc8c79, three runs of three rounds: 40.85, 35.00 and 34.34 ms;
+/// 34.97, 36.79 and 39.85 ms; 37.45, 35.97 and 35.88 ms.
+const USB_CHANNEL_BAR_MS: Option<u64> = Some(90);
+
+/// The RP2040's USB channel through `board si run` on a warm daemon
+/// (design 1144's bar, ryueda 12.D): the board replayed once, then three
+/// rounds each on a daemon and disk cache of its own, its board check
+/// warmed by `board drc`, so every round builds the network.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_rp2040s_usb_channel_runs_within_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let run = dir.path().join("run");
+    let cache = |k: usize| {
+        dir.path()
+            .join(format!("cache{k}"))
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    {
+        let ryueda = warm_with(
+            &board,
+            &run,
+            dir.path(),
+            vec![("RYUEDA_CACHE_DIR".to_owned(), cache(9))],
+        );
+        ryueda(&["init"]);
+        for (path, text) in rp2040_parts::footprints()
+            .into_iter()
+            .chain(usb_si::files())
+        {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        let id = rp2040_board::BOARD;
+        for args in rp2040::script()
+            .into_iter()
+            .chain(rp2040_parts::script())
+            .chain(rp2040_board::script())
+            .chain(usb_si::script(id))
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&args);
+        }
+        ryueda(&["daemon", "stop"]);
+    }
+    let mut rounds = Vec::new();
+    let mut last = serde_json::Value::Null;
+    for k in 0..3 {
+        let ryueda = warm_with(
+            &board,
+            &run,
+            dir.path(),
+            vec![("RYUEDA_CACHE_DIR".to_owned(), cache(k))],
+        );
+        ryueda(&["board", "drc", rp2040_board::BOARD]);
+        let t = Instant::now();
+        last = ryueda(&[
+            "board",
+            "si",
+            "run",
+            rp2040_board::BOARD,
+            "--channel",
+            "usb",
+        ]);
+        rounds.push(t.elapsed());
+        ryueda(&["daemon", "stop"]);
+    }
+    assert_eq!(last["channels"][0]["band"]["points"], 2001, "{last}");
+    println!(
+        "the RP2040's USB channel through board si run on a warm daemon: {rounds:?} ({})",
+        machine()
+    );
+    let ms = USB_CHANNEL_BAR_MS.unwrap_or_else(|| {
+        panic!(
+            "the USB channel's bar is unset: measure it on a quiet machine with RYUEDA_BARS=1 \
+             cargo test -p ryueda --release --test bar usb_channel -- --test-threads=1 \
+             --nocapture, and set it to twice the slowest round, rounded up to the next 10 ms"
+        )
+    });
+    assert!(
+        judged(&rounds, strict()) < bar(Duration::from_millis(ms)),
+        "{rounds:?}"
     );
 }

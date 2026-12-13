@@ -1656,6 +1656,62 @@ pub enum Code {
     /// A testbench's net reference names no net of its design
     /// (`details.net`, `details.sim`).
     SimNetNotFound,
+    /// A Touchstone file that doesn't read (ryueda 12.D): `details.line`,
+    /// `details.file`.
+    SiTouchstoneParse,
+    /// A Touchstone keyword or option ryueda doesn't read: G and H
+    /// parameters, mixed-mode data, version 2.1's keywords
+    /// (`details.line`, `details.what`, `details.file`).
+    SiTouchstoneUnsupported,
+    /// A network or a channel that can't be built: grids that differ, a
+    /// port out of range, a band that isn't one (`details.channel`,
+    /// `details.reason`).
+    SiNetworkInvalid,
+    /// A channel's connection with no solution at a frequency
+    /// (`details.channel`, `details.freq_hz`).
+    SiSingular,
+    /// A channel's run passed one of its caps (`details.cap`,
+    /// `details.limit`).
+    SiCapExceeded,
+    /// A library component's `si` binding that doesn't fit its Touchstone
+    /// file or its symbol: a port count, a pin, a side
+    /// (`details.pointer`, `details.file`, `details.ports`).
+    SiPortMap,
+    /// ryueda finding (an error, waivable): a stretch of a channel's TDR
+    /// off its target by more than the tolerance and longer than the
+    /// rise time resolves (`details.channel`, `details.at_nm`,
+    /// `details.length_nm`, `details.ohms`, `details.target_ohms`).
+    SiImpedance,
+    /// ryueda finding (an error, waivable): a channel's return loss under
+    /// its limit at a frequency (`details.channel`, `details.freq_hz`,
+    /// `details.db`, `details.limit_db`).
+    SiReturnLoss,
+    /// ryueda finding (an error, waivable): a channel's insertion loss
+    /// past its limit at a frequency (`details.channel`,
+    /// `details.freq_hz`, `details.db`, `details.limit_db`).
+    SiInsertionLoss,
+    /// ryueda finding (an error, waivable): a stub whose quarter-wave
+    /// resonance lies in a channel's band (`details.channel`,
+    /// `details.resonance_hz`, `details.length_nm`).
+    SiStub,
+    /// ryueda finding (an error, waivable): a pair's TDT skew past its
+    /// rule (`details.channel`, `details.skew_ps`, `details.max_ps`).
+    SiSkew,
+    /// ryueda finding (an error): a channel's net not routed from end to
+    /// end, so it isn't simulated (`details.channel`, `details.net`).
+    SiOpen,
+    /// ryueda finding (a warning): a segment outside its model's stated
+    /// range; the channel ran with it flagged (`details.channel`,
+    /// `details.segment`, `details.model`, `details.range`).
+    SiOutOfRange,
+    /// ryueda finding (a warning): a Touchstone file whose largest
+    /// singular value passes 1 (`details.file`, `details.freq_hz`,
+    /// `details.value`).
+    SiNotPassive,
+    /// ryueda finding (a warning): a Touchstone file whose Kramers-Kronig
+    /// residual passes its tolerance (`details.file`, `details.freq_hz`,
+    /// `details.residual`, `details.entry`).
+    SiNotCausal,
 }
 
 impl Code {
@@ -2210,6 +2266,21 @@ impl Code {
         Code::SimFailed,
         Code::SimModelMissing,
         Code::SimNetNotFound,
+        Code::SiTouchstoneParse,
+        Code::SiTouchstoneUnsupported,
+        Code::SiNetworkInvalid,
+        Code::SiSingular,
+        Code::SiCapExceeded,
+        Code::SiPortMap,
+        Code::SiImpedance,
+        Code::SiReturnLoss,
+        Code::SiInsertionLoss,
+        Code::SiStub,
+        Code::SiSkew,
+        Code::SiOpen,
+        Code::SiOutOfRange,
+        Code::SiNotPassive,
+        Code::SiNotCausal,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2650,6 +2721,51 @@ mod tests {
             assert_eq!(c.exit_code(), 1);
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
             assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+    }
+
+    #[test]
+    fn signal_integrity_codes() {
+        for (c, s) in [
+            (Code::SiTouchstoneParse, "si_touchstone_parse"),
+            (Code::SiTouchstoneUnsupported, "si_touchstone_unsupported"),
+            (Code::SiNetworkInvalid, "si_network_invalid"),
+            (Code::SiSingular, "si_singular"),
+            (Code::SiCapExceeded, "si_cap_exceeded"),
+            (Code::SiPortMap, "si_port_map"),
+            (Code::SiImpedance, "si_impedance"),
+            (Code::SiReturnLoss, "si_return_loss"),
+            (Code::SiInsertionLoss, "si_insertion_loss"),
+            (Code::SiStub, "si_stub"),
+            (Code::SiSkew, "si_skew"),
+            (Code::SiOpen, "si_open"),
+            (Code::SiOutOfRange, "si_out_of_range"),
+            (Code::SiNotPassive, "si_not_passive"),
+            (Code::SiNotCausal, "si_not_causal"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+        let has = |c: Code, k: &str| c.keys().unwrap().iter().any(|x| x.name == k);
+        for c in [
+            Code::SiImpedance,
+            Code::SiReturnLoss,
+            Code::SiInsertionLoss,
+            Code::SiStub,
+            Code::SiSkew,
+            Code::SiOpen,
+            Code::SiOutOfRange,
+        ] {
+            assert!(has(c, "channel"), "{c:?} names its channel");
+        }
+        for c in [
+            Code::SiTouchstoneParse,
+            Code::SiNotPassive,
+            Code::SiNotCausal,
+        ] {
+            assert!(has(c, "file"), "{c:?} names its file");
         }
     }
 

@@ -111,6 +111,56 @@ impl Graph {
         dist
     }
 
+    /// The shortest path from `s` to `t` as its nodes, `s` first; `None`
+    /// when `t` isn't reached. As [`Graph::from`]: the next node the
+    /// nearest, ties by index, and a node's predecessor replaced only by a
+    /// strictly shorter way, so the path is the same everywhere (ryueda
+    /// 12.D: a channel's path).
+    pub fn path(&self, s: usize, t: usize) -> Option<Vec<usize>> {
+        let n = self.adj.len();
+        let mut dist: Vec<Option<f64>> = vec![None; n];
+        let mut prev: Vec<Option<usize>> = vec![None; n];
+        let mut done = vec![false; n];
+        dist[s] = Some(0.0);
+        loop {
+            let mut u: Option<(usize, f64)> = None;
+            for i in 0..n {
+                if done[i] {
+                    continue;
+                }
+                if let Some(d) = dist[i]
+                    && u.is_none_or(|(_, du)| d < du)
+                {
+                    u = Some((i, d));
+                }
+            }
+            let Some((u, du)) = u else { break };
+            if u == t {
+                break;
+            }
+            done[u] = true;
+            for &(v, w) in &self.adj[u] {
+                let nd = du + w;
+                if dist[v].is_none_or(|dv| nd < dv) {
+                    dist[v] = Some(nd);
+                    prev[v] = Some(u);
+                }
+            }
+        }
+        dist[t]?;
+        let mut out = vec![t];
+        while let Some(p) = prev[*out.last().expect("a node")] {
+            out.push(p);
+        }
+        out.reverse();
+        (out[0] == s).then_some(out)
+    }
+
+    /// Every node's neighbours, in the order their edges were added.
+    pub fn neighbours(&self, u: usize) -> impl Iterator<Item = usize> + '_ {
+        self.adj[u].iter().map(|x| x.0)
+    }
+
     /// Every pair of `pads` (in order) with the length of the shortest
     /// path between them, rounded once.
     pub fn pad_pairs(&self, pads: &[usize]) -> Vec<((usize, usize), Option<i64>)> {
@@ -153,6 +203,21 @@ mod tests {
         );
         assert_eq!(z, [17_500.0, 253_000.0, 1_333_200.0, 1_568_700.0]);
         assert_eq!(barrel(&z, 0, 3), 1_551_200.0);
+    }
+
+    #[test]
+    fn a_path_is_the_shortest_way_and_its_nodes() {
+        // 0-1 (1), 1-3 (1), 0-2 (1.5), 2-3 (0.4); 4 alone.
+        let mut g = Graph::new(5);
+        g.edge(0, 1, 1.0);
+        g.edge(1, 3, 1.0);
+        g.edge(0, 2, 1.5);
+        g.edge(2, 3, 0.4);
+        assert_eq!(g.path(0, 3), Some(vec![0, 2, 3]));
+        assert_eq!(g.path(3, 0), Some(vec![3, 2, 0]));
+        assert_eq!(g.path(0, 0), Some(vec![0]));
+        assert_eq!(g.path(0, 4), None);
+        assert_eq!(g.neighbours(0).collect::<Vec<_>>(), [1, 2]);
     }
 
     #[test]

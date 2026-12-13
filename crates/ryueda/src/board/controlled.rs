@@ -265,6 +265,47 @@ impl<'a> Flat<'a> {
     }
 }
 
+/// How far apart [`void_share`]'s samples are: 100 µm.
+pub const VOID_SAMPLE_NM: i64 = 100_000;
+
+/// The share of track `t`'s centreline over no copper of reference layer
+/// `r` (ryueda 12.D: a channel's line over a void): each edge sampled
+/// every [`VOID_SAMPLE_NM`] along its chord, ends included, against the
+/// layer's copper near it with the holes round the net's own vias filled
+/// (as [`judge`] judges a reference); a sample within an edge's bound of
+/// copper counts as covered.
+pub(crate) fn void_share(
+    s: &BoardShapes,
+    layout: &Layout<Key>,
+    rules: &Rules,
+    t: &TrackInfo,
+    r: usize,
+) -> f64 {
+    let n = s.n();
+    let (mut total, mut void) = (0u64, 0u64);
+    for (e, region) in edges(t).iter().zip(grown(t, 0.0)) {
+        let holes = own_via_holes(s, rules, &t.net, r, n, &region);
+        let cover = copper_near(layout, r, &region, &holes);
+        let (a, b) = (e.start(), e.end());
+        let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+        let len = ryu_math::sqrt(dx * dx + dy * dy);
+        let k = ((len / VOID_SAMPLE_NM as f64).ceil() as i64).max(1);
+        for i in 0..=k {
+            let f = i as f64 / k as f64;
+            let p = Point::new(a.x + (dx * f).round() as i64, a.y + (dy * f).round() as i64);
+            total += 1;
+            if cover.contains(p) == Verdict::No {
+                void += 1;
+            }
+        }
+    }
+    if total == 0 {
+        0.0
+    } else {
+        void as f64 / total as f64
+    }
+}
+
 /// How far past a region's box its copper is cut: well beyond the
 /// fill's bounds, so the cut's rounding never reaches the region.
 const MARGIN: i64 = 10_000;

@@ -623,7 +623,7 @@ jobs:
         with:
           path: .devcontainer/debs/*.deb
           key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
-      - name: the OCCT, SMLib, lib3mf, USD and ngspice references
+      - name: the OCCT, SMLib, lib3mf, USD, ngspice and scikit-rf references
         uses: devcontainers/ci@v0.3
         with:
           # The references, which only the devcontainer (with all of them
@@ -659,6 +659,9 @@ jobs:
             cargo clippy -p ryueda-bench --features ngspice --all-targets -- -D warnings
             cargo build -p ryueda --release
             RYUEDA_EXE=target/release/ryueda RYUEDA_REQUIRE_NGSPICE=1 cargo test -p ryueda-bench --features ngspice --release --test ngspice -- --nocapture
+            # ryu-si against scikit-rf (ryueda 12.D).
+            cargo clippy -p ryueda-bench --features skrf --all-targets -- -D warnings
+            RYUEDA_REQUIRE_SKRF=1 cargo test -p ryueda-bench --features skrf --release --test skrf -- --nocapture
             df -h / && free -m
           push: never
 

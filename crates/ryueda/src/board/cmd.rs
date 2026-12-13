@@ -338,10 +338,26 @@ pub(crate) fn counts(f: &[super::drc::Finding]) -> Value {
 
 /// `board drc`: the board's findings (those of `codes` when given); fails
 /// with `check_failed`, the answer in its details, when one is an error.
-pub fn drc(session: &mut Session, board: &str, codes: &[String]) -> Result<Value> {
+pub fn drc(session: &mut Session, board: &str, codes: &[String], si: bool) -> Result<Value> {
     let id = find(session.project(), board)?.id.clone();
     let c = session.board_check(&id)?;
-    drc_of(&session.project().boards[&id], &c, codes, session.brief)
+    // The `si` group (ryueda 12.D): every channel run, on demand, its
+    // findings with the board's waivers beside DRC's.
+    let extra = if si {
+        let mut f = crate::si::cmd::findings(session, &id)?;
+        let waivers = c.rules.file.waivers.clone();
+        super::rules::apply_waivers(&mut f, &waivers, id.as_str());
+        f
+    } else {
+        Vec::new()
+    };
+    drc_of(
+        &session.project().boards[&id],
+        &c,
+        codes,
+        session.brief,
+        &extra,
+    )
 }
 
 /// `board drc`'s answer for `b` (in the working files or a revision's
@@ -352,6 +368,7 @@ pub fn drc_of(
     c: &super::drc::BoardCheck,
     codes: &[String],
     brief: bool,
+    extra: &[super::drc::Finding],
 ) -> Result<Value> {
     let id = &b.id;
     let wanted: Vec<Code> = codes
@@ -366,6 +383,7 @@ pub fn drc_of(
     let findings: Vec<&super::drc::Finding> = c
         .findings
         .iter()
+        .chain(extra)
         .filter(|f| wanted.is_empty() || wanted.contains(&f.code))
         .collect();
     let errors = findings.iter().filter(|f| f.is_error()).count();

@@ -70,6 +70,14 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
                 || v["refdes"].as_str().is_some_and(refdes_placeholder)
         }
         NET_KIND | RAIL_KIND => v.get("tags").is_some(),
+        crate::board::BOARD_KIND
+            if v["stackup"].get("roughness_nm").is_some()
+                || v["stackup"]["layers"]
+                    .as_array()
+                    .is_some_and(|l| l.iter().any(|x| x.get("er_at_hz").is_some())) =>
+        {
+            return 4;
+        }
         crate::board::BOARD_KIND if v.get("mcad").is_some() => return 3,
         crate::board::BOARD_KIND => v.get("stackup").is_some(),
         crate::board::HOLE_KIND => v.get("mcad").is_some(),

@@ -1669,6 +1669,12 @@ enum LibcompCmd {
         #[command(subcommand)]
         cmd: LibcompSimCmd,
     },
+    /// Its S-parameters in a channel (ryueda 12.D): a Touchstone file in
+    /// library/touchstone/ and which pin and side each port is at.
+    Si {
+        #[command(subcommand)]
+        cmd: LibcompSiCmd,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1795,6 +1801,29 @@ enum SimModelCmd {
         library: Option<String>,
         #[command(flatten)]
         rev: Rev,
+    },
+}
+
+#[derive(Subcommand)]
+enum LibcompSiCmd {
+    /// Bind a Touchstone file: FILE its name in library/touchstone/
+    /// (usb_c.s4p), --port PIN:SIDE for each of its ports in order (repeat),
+    /// SIDE a (away from the board's path: a connector's cable) or b
+    /// (toward it, at the pin's pad). A part in a channel has as many ports
+    /// facing each side.
+    Set {
+        libcomp: String,
+        file: String,
+        #[arg(long = "port", required = true)]
+        ports: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Remove the binding.
+    Clear {
+        libcomp: String,
+        #[command(flatten)]
+        expect: Expect,
     },
 }
 
@@ -2142,8 +2171,12 @@ enum BoardCmd {
         #[arg(long, value_name = "N", conflicts_with = "stackup")]
         layers: Option<u32>,
         /// The stackup as JSON: {layers: [{kind: copper, thickness_nm} | {kind:
-        /// dielectric, thickness_nm, material?, er_ppm?, loss_ppm?}]}, top to
-        /// bottom; integers are nanometres, strings lengths.
+        /// dielectric, thickness_nm, material?, er_ppm?, loss_ppm?,
+        /// er_at_hz?}], roughness_nm?}, top to bottom; integers are
+        /// nanometres, strings lengths. loss_ppm is the loss tangent in
+        /// millionths, er_at_hz the frequency εr and it were measured at
+        /// (then the Djordjevic-Sarkar model), roughness_nm the copper's RMS
+        /// roughness: what channels lose (board si run).
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         stackup: Option<String>,
@@ -2547,6 +2580,10 @@ enum BoardCmd {
         /// Only findings of this code; repeat for more.
         #[arg(long = "code")]
         codes: Vec<String>,
+        /// The `si` group too: every channel run (board si run), its
+        /// findings beside DRC's (ryueda 12.D).
+        #[arg(long)]
+        si: bool,
         #[command(flatten)]
         rev: Rev,
     },
@@ -2560,6 +2597,10 @@ enum BoardCmd {
     /// parts or holes out.
     #[command(subcommand)]
     Keepout(KeepoutCmd),
+    /// Signal integrity (ryueda 12.D): channels on the routed board, their
+    /// runs (S-parameters, TDR, TDT, SI findings), and Touchstone files.
+    #[command(subcommand)]
+    Si(SiCmd),
     /// A board's shape from MCAD (ryueda 9.C): `apply` an envelope `ryucad
     /// envelope` wrote (outline, cutouts, NPTH holes up to the preset's largest
     /// drill, keepouts, all MCAD's until detached), or `detach` it.
@@ -2990,6 +3031,144 @@ enum EnvelopeCmd {
 }
 
 #[derive(Subcommand)]
+enum SiCmd {
+    /// Channels: a net or a pair between two ends, in
+    /// boards/<b>/channels/<id>.json.
+    #[command(subcommand)]
+    Channel(ChannelCmd),
+    /// Run a board's channels (or --channel one): each's S-parameters on
+    /// its band (DC to 10 GHz in 1,001 points by default), closed by its
+    /// terminations; its TDR (impedance along the path, one way, with the
+    /// stretches off its target), its TDT (delay, and a pair's skew), its
+    /// losses; and the findings (si_impedance, si_return_loss,
+    /// si_insertion_loss, si_stub, si_skew, si_open, si_out_of_range),
+    /// with the board's waivers; `passed` is false when one is an error
+    /// not waived.
+    Run {
+        board: String,
+        #[arg(long)]
+        channel: Option<String>,
+        /// Write each channel's <id>.sNp, .tdr.csv, .s.csv and their plots
+        /// (.svg and .png) into DIR (made when missing), and list them.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+    },
+    /// Touchstone files in library/touchstone/.
+    #[command(subcommand)]
+    Touchstone(TouchstoneCmd),
+}
+
+#[derive(Subcommand)]
+enum TouchstoneCmd {
+    /// A Touchstone file read and checked: version, ports, references,
+    /// band and points, passivity (largest singular value) and causality
+    /// (Kramers-Kronig residual) with their worst frequencies. FILE is a
+    /// name in library/touchstone/, or lib/<alias>/touchstone/<name>.
+    Check {
+        file: String,
+        #[command(flatten)]
+        rev: Rev,
+    },
+}
+
+#[derive(Subcommand)]
+enum ChannelCmd {
+    /// A channel: --net N or --pair P (a pair by its p half), --from and
+    /// --to its ends' pads (REF/PAD; a pair's p pad then its n pad,
+    /// comma-separated). --from-model or --to-model puts that end's part
+    /// in as its Touchstone file (its library component's si binding);
+    /// --from-termination and --to-termination close the ends (an
+    /// impedance per conductor, 50 ohm by default). --band and --limits
+    /// as JSON. --all-controlled writes one channel per controlled net
+    /// and pair that has none, between the pads its routed length runs
+    /// between.
+    Add {
+        board: String,
+        #[arg(long, conflicts_with = "pair")]
+        net: Option<String>,
+        #[arg(long)]
+        pair: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        from: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
+        to: Vec<String>,
+        #[arg(long)]
+        from_model: bool,
+        #[arg(long)]
+        to_model: bool,
+        #[arg(long)]
+        from_termination: Option<String>,
+        #[arg(long)]
+        to_termination: Option<String>,
+        /// JSON: {"to": "5 GHz", "points": 2001}.
+        #[arg(long, value_name = "JSON")]
+        band: Option<String>,
+        /// JSON: {"impedance_tolerance_ppm": 100000, "return_loss": [{"to":
+        /// "480 MHz", "db": "10"}], "insertion_loss": [{"to": "1 GHz",
+        /// "db": "3"}]}. Return loss must be at least, insertion loss at
+        /// most, its decibels up to its frequency.
+        #[arg(long, value_name = "JSON")]
+        limits: Option<String>,
+        #[arg(long, conflicts_with_all = ["net", "pair", "from", "to", "id"])]
+        all_controlled: bool,
+        #[arg(long)]
+        id: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Replace a channel's fields: each given one. --from-termination none
+    /// takes a termination off; --band none and --limits none take those
+    /// off.
+    Edit {
+        board: String,
+        channel: String,
+        #[arg(long, conflicts_with = "pair")]
+        net: Option<String>,
+        #[arg(long)]
+        pair: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        from: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
+        to: Vec<String>,
+        #[arg(long)]
+        from_model: Option<bool>,
+        #[arg(long)]
+        to_model: Option<bool>,
+        #[arg(long)]
+        from_termination: Option<String>,
+        #[arg(long)]
+        to_termination: Option<String>,
+        #[arg(long, value_name = "JSON")]
+        band: Option<String>,
+        #[arg(long, value_name = "JSON")]
+        limits: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Delete channels by ID.
+    Delete {
+        board: String,
+        #[arg(required = true)]
+        channels: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// A board's channels: each's kind, net, ends and faults.
+    List {
+        board: String,
+        #[command(flatten)]
+        rev: Rev,
+    },
+    /// A channel's document and faults.
+    Show {
+        board: String,
+        channel: String,
+        #[command(flatten)]
+        rev: Rev,
+    },
+}
+
+#[derive(Subcommand)]
 enum KeepoutCmd {
     /// A keepout by --rect X0,Y0,X1,Y1 or --contour JSON, keeping --keep
     /// kinds (copper, tracks, vias, pads, pours, placements, holes; repeat)
@@ -3277,6 +3456,14 @@ fn path_arg(list: &[String]) -> Result<Vec<serde_json::Value>> {
 
 /// JSON given on the command line, or in `@FILE` or stdin (`-`, #1196),
 /// or `invalid_param` naming the flag.
+/// A JSON argument, or the word `none` (taking a field off) as itself.
+fn json_or_none(flag: &str, text: &str) -> Result<serde_json::Value> {
+    if text.trim() == "none" {
+        return Ok(json!("none"));
+    }
+    json_arg(flag, text)
+}
+
 fn json_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
     let text = json_text(text)
         .map_err(|e| Error::new(Code::InvalidParam, format!("{flag}: {e}")).with("flag", flag))?;
@@ -4545,6 +4732,23 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             brief: false,
             sim: sim.clone(),
             expected_revision: expect.expect.clone(),
+        },
+        Command::Libcomp(LibcompCmd::Si { cmd }) => match cmd {
+            LibcompSiCmd::Set {
+                libcomp,
+                file,
+                ports,
+                expect,
+            } => Request::LibcompSiSet {
+                libcomp: libcomp.clone(),
+                file: file.clone(),
+                ports: ports.clone(),
+                expected_revision: expect.expect.clone(),
+            },
+            LibcompSiCmd::Clear { libcomp, expect } => Request::LibcompSiClear {
+                libcomp: libcomp.clone(),
+                expected_revision: expect.expect.clone(),
+            },
         },
         Command::Libcomp(LibcompCmd::Sim { cmd }) => match cmd {
             LibcompSimCmd::Set {
@@ -5896,10 +6100,16 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             holes: holes.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Drc { board, codes, rev }) => Request::BoardDrc {
+        Command::Board(BoardCmd::Drc {
+            board,
+            codes,
+            si,
+            rev,
+        }) => Request::BoardDrc {
             brief: false,
             board: board.clone(),
             codes: codes.clone(),
+            si: *si,
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Scene {
@@ -6011,6 +6221,111 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             drawings: drawings.clone(),
             expected_revision: expect.expect.clone(),
         },
+        Command::Board(BoardCmd::Si(SiCmd::Channel(ChannelCmd::Add {
+            board,
+            net,
+            pair,
+            from,
+            to,
+            from_model,
+            to_model,
+            from_termination,
+            to_termination,
+            band,
+            limits,
+            all_controlled,
+            id,
+            expect,
+        }))) => Request::BoardSiChannelAdd {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            net: net.clone(),
+            pair: pair.clone(),
+            from: from.clone(),
+            to: to.clone(),
+            from_model: *from_model,
+            to_model: *to_model,
+            from_termination: from_termination.clone(),
+            to_termination: to_termination.clone(),
+            band: band.as_deref().map(|b| json_or_none("--band", b)).transpose()?,
+            limits: limits.as_deref().map(|l| json_or_none("--limits", l)).transpose()?,
+            all_controlled: *all_controlled,
+            id: id.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Si(SiCmd::Channel(ChannelCmd::Edit {
+            board,
+            channel,
+            net,
+            pair,
+            from,
+            to,
+            from_model,
+            to_model,
+            from_termination,
+            to_termination,
+            band,
+            limits,
+            expect,
+        }))) => Request::BoardSiChannelEdit {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            channel: channel.clone(),
+            net: net.clone(),
+            pair: pair.clone(),
+            from: from.clone(),
+            to: to.clone(),
+            from_model: *from_model,
+            to_model: *to_model,
+            from_termination: from_termination.clone(),
+            to_termination: to_termination.clone(),
+            band: band.as_deref().map(|b| json_or_none("--band", b)).transpose()?,
+            limits: limits.as_deref().map(|l| json_or_none("--limits", l)).transpose()?,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Si(SiCmd::Channel(ChannelCmd::Delete {
+            board,
+            channels,
+            expect,
+        }))) => Request::BoardSiChannelDelete {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            channels: channels.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Si(SiCmd::Channel(ChannelCmd::List { board, rev }))) => {
+            Request::BoardSiChannelList {
+                board: board.clone(),
+                rev: rev.rev.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Si(SiCmd::Channel(ChannelCmd::Show {
+            board,
+            channel,
+            rev,
+        }))) => Request::BoardSiChannelShow {
+            board: board.clone(),
+            channel: channel.clone(),
+            rev: rev.rev.clone(),
+        },
+        Command::Board(BoardCmd::Si(SiCmd::Run {
+            board,
+            channel,
+            out,
+        })) => Request::BoardSiRun {
+            board: board.clone(),
+            channel: channel.clone(),
+            files: out.is_some(),
+        },
+        Command::Board(BoardCmd::Si(SiCmd::Touchstone(TouchstoneCmd::Check { file, rev }))) => {
+            Request::BoardSiTouchstoneCheck {
+                file: file.clone(),
+                rev: rev.rev.clone(),
+            }
+        }
         Command::Board(BoardCmd::Keepout(KeepoutCmd::Add {
             board,
             contour,
@@ -6641,7 +6956,9 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
         result["out"] = json!(out);
         return Ok(result);
     }
-    if let Command::Sim(SimCmd::Run { out: Some(out), .. }) = cmd {
+    if let Command::Sim(SimCmd::Run { out: Some(out), .. })
+    | Command::Board(BoardCmd::Si(SiCmd::Run { out: Some(out), .. })) = cmd
+    {
         let mut result = a.result;
         write_sim_files(&here.join(out), &mut result)?;
         result["out"] = json!(out);

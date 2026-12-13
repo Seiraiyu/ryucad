@@ -183,7 +183,7 @@ impl Disk {
 }
 
 /// Marks a file used now: the trim drops the least recently used.
-fn touch(path: &Path) {
+pub(crate) fn touch(path: &Path) {
     if let Ok(f) = std::fs::File::options().write(true).open(path) {
         let _ = f.set_modified(std::time::SystemTime::now());
     }

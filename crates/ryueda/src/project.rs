@@ -1216,11 +1216,13 @@ impl Project {
                     .collect();
                 let path = lib.path(ObjKind::Libcomp, id);
                 let sim = crate::sim::check::check(c, symbol.as_ref().ok().copied(), lib);
+                let si = crate::si::binding::check(c, symbol.as_ref().ok().copied(), lib);
                 let faults = c
                     .check(symbol, &footprints)
                     .into_iter()
                     .chain(c.check_data())
                     .chain(sim)
+                    .chain(si)
                     .map(|f| f.with("path", &path))
                     .collect();
                 found.push((alias.clone(), id.clone(), faults));

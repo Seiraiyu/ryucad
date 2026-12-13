@@ -4,8 +4,9 @@
 //! unitless, ohms. Every transcendental function is `ryu_math`'s and the
 //! order of operations is fixed, so a result has the same bits on every
 //! platform. An outer layer under a solder mask is [`coated_microstrip`]
-//! (#1246); losses and frequency dependence aren't modelled (ryueda 12's
-//! field solver will be): every value is the static, lossless line's.
+//! (#1246). Impedances are the static, lossless line's; losses enter
+//! through [`Geometry::rlgc`] and [`Geometry::pair_rlgc`] (ryueda 12.D),
+//! the line's per-metre R, L, G and C at a frequency.
 //!
 //! The models' stated accuracy over their published ranges is about 1 %
 //! to 3 % ([`Model::accuracy`]); outside a range nothing is extrapolated
@@ -607,6 +608,322 @@ pub fn solve_pair_width(g: &Geometry, target_mohm: i64, s: i64, floor: i64) -> S
 /// narrower than `floor` (the clearance).
 pub fn solve_pair_gap(g: &Geometry, target_mohm: i64, w: i64, floor: i64) -> Solve {
     solve(|s| g.diff(w as f64, s).1, target_mohm, floor, false)
+}
+
+/// The magnetic constant, H/m (CODATA 2018).
+pub const MU0: f64 = 1.256_637_062_12e-6;
+/// The speed of light, m/s.
+pub const C0: f64 = 299_792_458.0;
+/// Annealed copper's conductivity, S/m (IACS 100 %).
+pub const COPPER_SIGMA: f64 = 5.8e7;
+/// The Djordjevic-Sarkar model's corner frequencies, rad/s: 10⁴ and
+/// 10¹² (their paper's choice; the band of interest lies between).
+pub const DS_M1: f64 = 4.0;
+pub const DS_M2: f64 = 12.0;
+
+/// What a line loses: the conductor's conductivity (S/m) and RMS
+/// roughness (m), the dielectric's loss tangent, and the frequency its εr
+/// and loss tangent were measured at, when the stackup gives it (then
+/// the Djordjevic-Sarkar wideband model; else εr and the loss tangent
+/// are held constant over frequency).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Loss {
+    pub sigma: f64,
+    pub rough_rms: f64,
+    pub tan_d: f64,
+    pub at_hz: Option<f64>,
+}
+
+impl Loss {
+    /// Smooth copper and a lossless dielectric.
+    pub const NONE: Loss = Loss {
+        sigma: f64::INFINITY,
+        rough_rms: 0.0,
+        tan_d: 0.0,
+        at_hz: None,
+    };
+}
+
+/// A line's distributed parameters at a frequency, per metre: series
+/// resistance `r` and internal reactance `x` (ohms; the skin effect's
+/// surface impedance makes them equal above the DC floor), external
+/// inductance `l` (H), shunt conductance `g` (S) and capacitance `c` (F).
+/// The series impedance is `r + j(x + ωl)`, the shunt admittance
+/// `g + jωc`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rlgc {
+    pub r: f64,
+    pub x: f64,
+    pub l: f64,
+    pub g: f64,
+    pub c: f64,
+}
+
+/// The skin depth, m: `δ = 1/√(π·f·μ0·σ)`.
+pub fn skin_depth(f: f64, sigma: f64) -> f64 {
+    1.0 / sqrt(PI * f * MU0 * sigma)
+}
+
+/// The surface resistance, ohms: `Rs = √(π·f·μ0/σ)`.
+pub fn surface_resistance(f: f64, sigma: f64) -> f64 {
+    sqrt(PI * f * MU0 / sigma)
+}
+
+/// Hammerstad and Jensen (1980), eq. (24)'s roughness factor: the
+/// conductor loss of copper with RMS roughness `rms`, over smooth
+/// copper's, at skin depth `delta`: `1 + (2/π)·atan(1.4·(Δ/δ)²)`. It
+/// tends to 2 as the roughness passes the skin depth.
+pub fn hammerstad_roughness(rms: f64, delta: f64) -> f64 {
+    let q = rms / delta;
+    1.0 + 2.0 / PI * atan2(1.4 * q * q, 1.0)
+}
+
+/// Djordjevic, Biljić, Likar-Smiljanić and Sarkar, "Wideband
+/// Frequency-Domain Characterization of FR-4 and Time-Domain Causality",
+/// IEEE Trans. EMC 43(4), 2001, eq. (8): a dielectric measured at `at_hz`
+/// as `er` with loss tangent `tan_d` is
+/// `ε(ω) = ε∞ + Δε/((m2 − m1)·ln 10) · ln((ω2 + jω)/(ω1 + jω))`, `Δε` and
+/// `ε∞` fitted to the measurement. Its εr and loss tangent at `f`.
+pub fn djordjevic_sarkar(er: f64, tan_d: f64, at_hz: f64, f: f64) -> (f64, f64) {
+    if tan_d == 0.0 {
+        return (er, 0.0);
+    }
+    let (w1, w2) = (pow(10.0, DS_M1), pow(10.0, DS_M2));
+    let k = 1.0 / ((DS_M2 - DS_M1) * core::f64::consts::LN_10);
+    // ln((w2 + jw)/(w1 + jw)) = ln|…| + j·(atan(w/w2) − atan(w/w1)).
+    let log = |w: f64| {
+        let re = 0.5 * ln((w2 * w2 + w * w) / (w1 * w1 + w * w));
+        let im = atan2(w, w2) - atan2(w, w1);
+        (re * k, im * k)
+    };
+    let (lr, li) = log(2.0 * PI * at_hz);
+    // ε = er·(1 − j·tanδ) at the measurement: −er·tanδ = Δε·li.
+    let de = -er * tan_d / li;
+    let einf = er - de * lr;
+    let (r, i) = log(2.0 * PI * f);
+    let re = einf + de * r;
+    (re, -de * i / re)
+}
+
+impl Geometry {
+    /// The same geometry with every length times `k` (nanometres to
+    /// metres is `1e-9`).
+    pub fn scaled(&self, k: f64) -> Geometry {
+        match *self {
+            Geometry::Microstrip { h, t, er } => Geometry::Microstrip {
+                h: h * k,
+                t: t * k,
+                er,
+            },
+            Geometry::CoatedMicrostrip { h, t, er, mask } => Geometry::CoatedMicrostrip {
+                h: h * k,
+                t: t * k,
+                er,
+                mask: Mask {
+                    c: mask.c * k,
+                    er: mask.er,
+                },
+            },
+            Geometry::Stripline { h1, h2, t, er } => Geometry::Stripline {
+                h1: h1 * k,
+                h2: h2 * k,
+                t: t * k,
+                er,
+            },
+        }
+    }
+
+    fn er(&self) -> f64 {
+        match *self {
+            Geometry::Microstrip { er, .. }
+            | Geometry::CoatedMicrostrip { er, .. }
+            | Geometry::Stripline { er, .. } => er,
+        }
+    }
+
+    fn t(&self) -> f64 {
+        match *self {
+            Geometry::Microstrip { t, .. }
+            | Geometry::CoatedMicrostrip { t, .. }
+            | Geometry::Stripline { t, .. } => t,
+        }
+    }
+
+    /// The geometry with the dielectric's εr replaced (the mask's too
+    /// when `air`).
+    fn with_er(&self, er: f64, air: bool) -> Geometry {
+        match *self {
+            Geometry::Microstrip { h, t, .. } => Geometry::Microstrip { h, t, er },
+            Geometry::CoatedMicrostrip { h, t, mask, .. } => Geometry::CoatedMicrostrip {
+                h,
+                t,
+                er,
+                mask: Mask {
+                    c: mask.c,
+                    er: if air { 1.0 } else { mask.er },
+                },
+            },
+            Geometry::Stripline { h1, h2, t, .. } => Geometry::Stripline { h1, h2, t, er },
+        }
+    }
+
+    /// Every conductor wall receded by `n` (Wheeler's rule): the strip
+    /// `2n` narrower and thinner, each dielectric `2n` thicker (the strip's
+    /// face and the plane's both recede). The width is the caller's.
+    fn receded(&self, n: f64) -> Geometry {
+        match *self {
+            Geometry::Microstrip { h, t, er } => Geometry::Microstrip {
+                h: h + 2.0 * n,
+                t: t - 2.0 * n,
+                er,
+            },
+            Geometry::CoatedMicrostrip { h, t, er, mask } => Geometry::CoatedMicrostrip {
+                h: h + 2.0 * n,
+                t: t - 2.0 * n,
+                er,
+                mask,
+            },
+            Geometry::Stripline { h1, h2, t, er } => Geometry::Stripline {
+                h1: h1 + 2.0 * n,
+                h2: h2 + 2.0 * n,
+                t: t - 2.0 * n,
+                er,
+            },
+        }
+    }
+
+    /// A single line of width `w`: its impedance and effective εr.
+    pub fn line(&self, w: f64) -> Line {
+        match *self {
+            Geometry::Microstrip { h, t, er } => microstrip(w, h, t, er),
+            Geometry::CoatedMicrostrip { h, t, er, mask } => coated_microstrip(w, h, t, er, mask),
+            Geometry::Stripline { h1, h2, t, er } if h1 == h2 => stripline(w, h1 + h2 + t, t, er),
+            Geometry::Stripline { h1, h2, t, er } => offset_stripline(w, h1, h2, t, er),
+        }
+    }
+
+    /// A pair of width `w`, `s` apart: its modes.
+    pub fn coupled(&self, w: f64, s: f64) -> Coupled {
+        match *self {
+            Geometry::Microstrip { h, t, er } => coupled_microstrip(w, s, h, t, er),
+            Geometry::CoatedMicrostrip { h, t, er, mask } => {
+                coupled_coated_microstrip(w, s, h, t, er, mask)
+            }
+            Geometry::Stripline { h1, h2, t, er } if h1 == h2 => {
+                coupled_stripline(w, s, h1 + h2 + t, t, er)
+            }
+            Geometry::Stripline { h1, h2, t, er } => offset_coupled_stripline(w, s, h1, h2, t, er),
+        }
+    }
+
+    /// A single line's distributed parameters at `f`, the geometry and
+    /// `w` in metres.
+    ///
+    /// - L and C from the lossless line at the frequency's εr:
+    ///   `l = Z0·√εeff/c0`, `c = √εeff/(c0·Z0)`.
+    /// - Conductor loss by Wheeler's incremental inductance rule
+    ///   (Wheeler, "Formulas for the Skin Effect", Proc. IRE 30, 1942):
+    ///   `R = (Rs/η0)·∂Z0,air/∂n`, the derivative of the air line's
+    ///   impedance as every wall recedes by `n`, taken as a central
+    ///   difference at `n = t/1000`; times Hammerstad's roughness factor.
+    ///   The internal reactance equals it. Below the frequency where it
+    ///   falls under the strip's DC resistance `1/(σ·w·t)`, the DC
+    ///   resistance holds (`r = √(Rdc² + Rac²)`).
+    /// - Dielectric loss through the filling factor (Pozar, Microwave
+    ///   Engineering, 4th ed., eq. 3.199's ratio):
+    ///   `g = ω·c·tanδ·εr(εeff − 1)/(εeff(εr − 1))`, which is `ω·c·tanδ`
+    ///   for a stripline.
+    pub fn rlgc(&self, w: f64, loss: &Loss, f: f64) -> Rlgc {
+        let (er, tan_d) = match loss.at_hz {
+            Some(at) if f > 0.0 => djordjevic_sarkar(self.er(), loss.tan_d, at, f),
+            Some(at) => djordjevic_sarkar(self.er(), loss.tan_d, at, 1.0),
+            None => (self.er(), loss.tan_d),
+        };
+        let g = self.with_er(er, false);
+        let line = g.line(w);
+        let se = sqrt(line.eeff);
+        let air = |geo: &Geometry, w: f64| geo.with_er(1.0, true).line(w).z0;
+        let r = self.conductor_r(w, loss, f, |geo, w| air(geo, w));
+        let c = se / (C0 * line.z0);
+        let fill = if er > 1.0 {
+            er * (line.eeff - 1.0) / (line.eeff * (er - 1.0))
+        } else {
+            1.0
+        };
+        Rlgc {
+            r: r.0,
+            x: r.1,
+            l: line.z0 * se / C0,
+            g: 2.0 * PI * f * c * tan_d * fill,
+            c,
+        }
+    }
+
+    /// A pair's distributed parameters at `f` for its even and odd modes,
+    /// as [`Geometry::rlgc`] gives a single line's: each mode's L and C
+    /// from its impedance and εeff, its conductor loss by Wheeler's rule
+    /// on its air impedance (the gap widening by `2n` as the walls
+    /// recede), its dielectric loss through its own filling factor.
+    pub fn pair_rlgc(&self, w: f64, s: f64, loss: &Loss, f: f64) -> (Rlgc, Rlgc) {
+        let (er, tan_d) = match loss.at_hz {
+            Some(at) => djordjevic_sarkar(self.er(), loss.tan_d, at, f.max(1.0)),
+            None => (self.er(), loss.tan_d),
+        };
+        let geo = self.with_er(er, false);
+        let modes = geo.coupled(w, s);
+        let mode = |z: f64, ee: f64, odd: bool| {
+            let se = sqrt(ee);
+            let c = se / (C0 * z);
+            let fill = if er > 1.0 {
+                er * (ee - 1.0) / (ee * (er - 1.0))
+            } else {
+                1.0
+            };
+            let r = self.conductor_r(w, loss, f, |g, wn| {
+                // The gap grows as the strips narrow: s + (w − wn).
+                let a = g.with_er(1.0, true).coupled(wn, s + (w - wn));
+                if odd { a.odd } else { a.even }
+            });
+            Rlgc {
+                r: r.0,
+                x: r.1,
+                l: z * se / C0,
+                g: 2.0 * PI * f * c * tan_d * fill,
+                c,
+            }
+        };
+        (
+            mode(modes.even, modes.eeff_even, false),
+            mode(modes.odd, modes.eeff_odd, true),
+        )
+    }
+
+    /// Wheeler's rule's resistance and internal reactance per metre, with
+    /// the roughness factor and the DC floor.
+    fn conductor_r(
+        &self,
+        w: f64,
+        loss: &Loss,
+        f: f64,
+        z_air: impl Fn(&Geometry, f64) -> f64,
+    ) -> (f64, f64) {
+        if !loss.sigma.is_finite() {
+            return (0.0, 0.0);
+        }
+        let t = self.t();
+        let rdc = 1.0 / (loss.sigma * w * t);
+        if f <= 0.0 {
+            return (rdc, 0.0);
+        }
+        let n = t / 1000.0;
+        let dz = (z_air(&self.receded(n), w - 2.0 * n) - z_air(&self.receded(-n), w + 2.0 * n))
+            / (2.0 * n);
+        let delta = skin_depth(f, loss.sigma);
+        let rac = surface_resistance(f, loss.sigma) / ETA0
+            * dz
+            * hammerstad_roughness(loss.rough_rms, delta);
+        (sqrt(rdc * rdc + rac * rac), rac)
+    }
 }
 
 #[cfg(test)]
