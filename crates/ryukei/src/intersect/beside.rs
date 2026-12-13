@@ -141,6 +141,26 @@ pub(crate) fn face_beside(
     cells: usize,
     m: &Meter,
 ) -> Result<[bool; 2], Failure> {
+    face_beside_skipping(body, face, other, edges, vertices, &[], strip, cells, m)
+}
+
+/// [`face_beside`] leaving out, too, every part whose certified box lies
+/// inside one of `skip`: regions the caller has certified some other way
+/// (the crossing certificate's pieces, each grown by half its own strip,
+/// #303). `Ok` then certifies that the face meets `other` nowhere outside
+/// the strip and the boxes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn face_beside_skipping(
+    body: &Body,
+    face: FaceId,
+    other: &Surface,
+    edges: &[EdgeId],
+    vertices: &[VertexId],
+    skip: &[Box3],
+    strip: f64,
+    cells: usize,
+    m: &Meter,
+) -> Result<[bool; 2], Failure> {
     // `cells` bounds the parts examined (at most [`CELLS`]): a search that
     // ends within a smaller bound gives what it gives under a larger one.
     let surface = &body.surfaces[body.faces[face].surface];
@@ -168,7 +188,14 @@ pub(crate) fn face_beside(
     }
     let points: Vec<Point3> = vertices.iter().map(|&v| body.vertices[v].point).collect();
     let (pu, pv) = surface.periods();
-    let keep = |c: Cell| !outside(body, face, &boundary, (pu, pv), c);
+    let sheet = Sheet::of(surface);
+    let skipped = |c: Cell| {
+        !skip.is_empty()
+            && sheet
+                .jet_box_in(c, m.enclosures())
+                .is_some_and(|j| skip.iter().any(|s| within(&image_box(&j), s)))
+    };
+    let keep = |c: Cell| !skipped(c) && !outside(body, face, &boundary, (pu, pv), c);
     run(
         surface,
         other,
@@ -1544,6 +1571,39 @@ mod cone_tests {
         assert!(with[0].is_some());
         let without = normal_cones(&block, top, &[near], &[skip], CONE_PARTS, &m).unwrap();
         assert!(without[0].is_none());
+    }
+
+    /// `face_beside_skipping` leaves out parts inside the skipped boxes
+    /// and signs the rest: skipping nothing it is `face_beside`, and
+    /// skipping the whole face leaves nothing to sign.
+    #[test]
+    fn face_beside_skips_the_boxes_it_is_given() {
+        // unmetered: a test, its fixtures small and bounded
+        let m = Meter::free();
+        let (body, _) = primitive::cylinder(OpKey(1), 1.0, 2.0, &Rigid::IDENTITY).unwrap();
+        let side = body
+            .faces()
+            .find(|&f| matches!(body.surfaces[body.faces[f].surface], Surface::Cylinder(_)))
+            .unwrap();
+        let cap = body.faces().find(|&f| f != side).unwrap();
+        let edges: Vec<EdgeId> = body
+            .face_loops(cap)
+            .flat_map(|l| {
+                body.loop_fins(l)
+                    .map(|fin| body.fins[fin].edge)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let surface = &body.surfaces[body.faces[side].surface];
+        let plain = face_beside(&body, cap, surface, &edges, &[], 0.01, CELLS, &m).unwrap();
+        let none =
+            face_beside_skipping(&body, cap, surface, &edges, &[], &[], 0.01, CELLS, &m).unwrap();
+        assert_eq!(plain, none);
+        let all = Box3::new(Point3::new(-2.0, -2.0, -1.0), Point3::new(2.0, 2.0, 3.0));
+        let skipped =
+            face_beside_skipping(&body, cap, surface, &edges, &[], &[all], 0.01, CELLS, &m)
+                .unwrap();
+        assert_eq!(skipped, [false, false]);
     }
 
     #[test]
