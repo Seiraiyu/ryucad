@@ -1700,6 +1700,18 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         files: bool,
     },
+    /// A board's rails (or one) solved for their DC drop, their items'
+    /// currents against capacity, and its decoupling loops (ryueda 12.E).
+    #[serde(rename = "board.pi.run")]
+    BoardPiRun {
+        board: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rail: Option<String>,
+        /// Each rail's CSV and drop maps as text in `files`, for the CLI's
+        /// `--out` to write.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        files: bool,
+    },
     /// A library's Touchstone file read and checked: ports, references,
     /// band, passivity and causality.
     #[serde(rename = "board.si.touchstone.check")]

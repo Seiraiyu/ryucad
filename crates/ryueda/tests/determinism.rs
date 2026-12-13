@@ -4258,3 +4258,64 @@ fn channels(threads: usize) -> BTreeMap<String, String> {
     }
     out
 }
+
+/// The buck's rails (ryueda 12.E): `board pi run`'s answer and every file
+/// `--out` writes (CSV, SVG and PNG), clean and with its faults seeded,
+/// hashed in `tests/golden/pi.txt`, on one thread and eight. Release
+/// only, as the board's replay is.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test determinism"
+)]
+fn the_bucks_rails_are_bit_exact() {
+    let one = rails(1);
+    assert_eq!(rails(8), one, "one thread and eight differ");
+    let mut golden = Golden::new("tests/golden/pi.txt");
+    golden.got = one;
+    golden.finish();
+}
+
+/// The buck's rails run on `threads` threads, clean and then with its
+/// faults: each answer's and each file's hash.
+fn rails(threads: usize) -> BTreeMap<String, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    make_buck(&board, threads);
+    let id = buck_board::BOARD;
+    let mut out = BTreeMap::new();
+    for (name, script) in [
+        ("clean", buck_board::pi()),
+        ("faults", buck_board::pi_faults()),
+    ] {
+        for args in script {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, threads, &args);
+        }
+        let files = dir.path().join(format!("pi-{name}"));
+        let mut ran = ryueda(
+            &board,
+            threads,
+            &["board", "pi", "run", id, "--out", files.to_str().unwrap()],
+        );
+        ran.as_object_mut().unwrap().remove("out");
+        out.insert(
+            format!("pi.buck.{name}.run"),
+            blake3::hash(ryueda::canonical::to_string(&ran).as_bytes()).to_hex()[..32].to_owned(),
+        );
+        let mut written: Vec<_> = std::fs::read_dir(&files)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        written.sort();
+        assert_eq!(written.len(), 12, "{written:?}");
+        for f in written {
+            let bytes = std::fs::read(files.join(&f)).unwrap();
+            out.insert(
+                format!("pi.buck.{name}.files.{f}"),
+                blake3::hash(&bytes).to_hex()[..32].to_owned(),
+            );
+        }
+    }
+    out
+}

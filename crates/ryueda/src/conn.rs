@@ -79,6 +79,12 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
             return 4;
         }
         crate::board::BOARD_KIND if v.get("mcad").is_some() => return 3,
+        crate::board::RULES_KIND => {
+            v["defaults"].get("pi").is_some()
+                || v["classes"]
+                    .as_object()
+                    .is_some_and(|c| c.values().any(|x| x.get("pi").is_some()))
+        }
         crate::board::BOARD_KIND => v.get("stackup").is_some(),
         crate::board::HOLE_KIND => v.get("mcad").is_some(),
         crate::board::file::KEEPOUT_KIND => ["mcad", "max_height_nm", "side"]

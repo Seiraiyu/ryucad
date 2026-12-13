@@ -10,7 +10,9 @@ use crate::id::Id;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const FORMAT: u64 = 1;
+/// The newest format read: 2 holds `pi` (ryueda 12.E), written only by
+/// files that have it (`conn::format_of`).
+pub const FORMAT: u64 = 2;
 
 /// A via's size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +65,31 @@ pub struct LengthRule {
     /// Every net of the class within this of the class's longest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub match_nm: Option<i64>,
+}
+
+/// Power integrity's rules (design 1144, ryueda 12.E): the pads holding
+/// rails at their voltage (`sources`) and drawing current (`loads`, each
+/// `PAD` or `PAD=CURRENT`), every rail taking the ones on its net; the
+/// drop a load may see (default 3 %), the temperature rise a track or via
+/// may take (default 10 °C), the copper's temperature (default 20 °C) and
+/// how long a decoupling loop may be (default 10 mm).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PiRule {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loads: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drop_max_ppm: Option<i64>,
+    /// Millidegrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rise_max_mc: Option<i64>,
+    /// Millidegrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature_mc: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decoupling_loop_max_nm: Option<i64>,
 }
 
 /// Meanders' shape (design 1036; default three and two track widths).
@@ -135,12 +162,26 @@ pub struct RuleSet {
     /// (default 100,000: 10 %).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub impedance_tolerance_ppm: Option<i64>,
+    /// Power integrity's (ryueda 12.E, format 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pi: Option<PiRule>,
 }
 
 impl RuleSet {
     pub fn is_empty(&self) -> bool {
         *self == RuleSet::default()
     }
+}
+
+/// A rail's power integrity rules, resolved ([`Rules::pi_of`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PiResolved {
+    pub sources: Vec<String>,
+    pub loads: Vec<String>,
+    pub drop_max_ppm: i64,
+    pub rise_max_mc: i64,
+    pub temperature_mc: i64,
+    pub decoupling_loop_max_nm: i64,
 }
 
 /// A waived finding (Task 13 reads these).
@@ -850,6 +891,38 @@ impl Rules {
         }
     }
 
+    /// A rail's power integrity rules (ryueda 12.E): each field the
+    /// class's, else the board's, else its default; `sources` and `loads`
+    /// the class's list when it has one, else the board's.
+    pub fn pi_of(&self, net: &str) -> PiResolved {
+        let class = self.class_set(Some(net)).and_then(|(_, s)| s.pi.clone());
+        let board = self.file.defaults.pi.clone();
+        let list = |f: fn(&PiRule) -> &Vec<String>| -> Vec<String> {
+            class
+                .as_ref()
+                .map(f)
+                .filter(|l| !l.is_empty())
+                .or_else(|| board.as_ref().map(f))
+                .cloned()
+                .unwrap_or_default()
+        };
+        let num = |f: fn(&PiRule) -> Option<i64>, d: i64| {
+            class
+                .as_ref()
+                .and_then(f)
+                .or_else(|| board.as_ref().and_then(f))
+                .unwrap_or(d)
+        };
+        PiResolved {
+            sources: list(|r| &r.sources),
+            loads: list(|r| &r.loads),
+            drop_max_ppm: num(|r| r.drop_max_ppm, 30_000),
+            rise_max_mc: num(|r| r.rise_max_mc, 10_000),
+            temperature_mc: num(|r| r.temperature_mc, 20_000),
+            decoupling_loop_max_nm: num(|r| r.decoupling_loop_max_nm, 10_000_000),
+        }
+    }
+
     /// How far off its target a controlled track may be, millionths
     /// (default 10 %).
     pub fn impedance_tolerance(&self, net: Option<&str>) -> Resolved {
@@ -1192,6 +1265,8 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
         Code::DrcImpedance => Some((get("impedance_mohm")?, details["high"] == true)),
         Code::DrcAnnularRing => Some((get("ring_nm")?, false)),
         Code::PlacementConstraintUnmet => Some((get("distance_nm")?, true)),
+        // 12.E's: a longer decoupling loop is worse.
+        Code::PiDecouplingFar => Some((get("loop_nm")?, true)),
         Code::DrcDrill => {
             let d = get("drill_nm")?;
             Some((d, get("max_nm").is_some_and(|m| d > m)))
@@ -1245,11 +1320,13 @@ pub fn apply_waivers(
     waivers
         .iter()
         // A channel's finding's waiver (ryueda 12.D) is judged by `board si
-        // run`, which DRC doesn't run: never unused here.
+        // run`, and a rail's (12.E) by `board pi run`, which DRC doesn't
+        // run: never unused here.
         .filter(|(id, w)| {
             !used.contains(*id)
                 && !NOT_WAIVABLE.contains(&w.code)
                 && !crate::si::FINDINGS.contains(&w.code)
+                && !crate::board::picmd::FINDINGS.contains(&w.code)
         })
         .map(|(id, w)| {
             crate::board::drc::finding(
@@ -1377,6 +1454,61 @@ mod tests {
 
     fn stack() -> super::super::stackup::Stackup {
         crate::board::preset::jlc_4l_stackup()
+    }
+
+    #[test]
+    fn a_rails_pi_rules_take_its_class_over_the_board_and_defaults_under_both() {
+        let power = Id::parse("power", "class").unwrap();
+        let mut file = RulesFile::default();
+        file.defaults.pi = Some(PiRule {
+            sources: vec!["L1/2".into()],
+            loads: vec!["J4/2".into()],
+            drop_max_ppm: Some(10_000),
+            ..PiRule::default()
+        });
+        file.classes.insert(
+            power.clone(),
+            RuleSet {
+                pi: Some(PiRule {
+                    loads: vec!["U1/2=1 A".into()],
+                    temperature_mc: Some(40_000),
+                    ..PiRule::default()
+                }),
+                ..RuleSet::default()
+            },
+        );
+        let class_of = BTreeMap::from([("rail:v5v".to_owned(), power)]);
+        let r = Rules::from_parts(
+            std::sync::Arc::new(JLC_2L.clone()),
+            Some(file.clone()),
+            class_of,
+        );
+        let v5 = r.pi_of("rail:v5v");
+        assert_eq!(
+            (v5.sources, v5.loads),
+            (vec!["L1/2".to_owned()], vec!["U1/2=1 A".to_owned()])
+        );
+        assert_eq!(
+            (
+                v5.drop_max_ppm,
+                v5.temperature_mc,
+                v5.rise_max_mc,
+                v5.decoupling_loop_max_nm
+            ),
+            (10_000, 40_000, 10_000, 10_000_000)
+        );
+        let v3 = r.pi_of("rail:v3v3");
+        assert_eq!(
+            (v3.loads, v3.temperature_mc, v3.drop_max_ppm),
+            (vec!["J4/2".to_owned()], 20_000, 10_000)
+        );
+        // A file with `pi` is format 2; one without stays 1.
+        let v = serde_json::to_value(&file).unwrap();
+        assert_eq!(crate::conn::format_of(crate::board::RULES_KIND, &v), 2);
+        file.defaults.pi = None;
+        file.classes.clear();
+        let v = serde_json::to_value(&file).unwrap();
+        assert_eq!(crate::conn::format_of(crate::board::RULES_KIND, &v), 1);
     }
 
     #[test]
