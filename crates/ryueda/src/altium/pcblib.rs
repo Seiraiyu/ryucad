@@ -662,6 +662,56 @@ fn unsupported(name: &str, reason: &str, what: String) -> Error {
         .with("reason", reason)
 }
 
+/// A footprint's numberless plated holes (Altium's vias in a footprint)
+/// that lie in one numbered pad's copper take its number, so its net, as
+/// Altium joins them (ryueda 11.F: gbpp's U2 had three thermal vias in its
+/// exposed pad, netless and shorted to GND). A hole in no numbered pad, or
+/// in pads of two numbers, keeps none.
+fn in_numbered_pads(f: &mut Footprint) {
+    let numbered: Vec<(String, [i64; 2], [i64; 2], i64)> = f
+        .pads
+        .values()
+        .filter_map(|p| Some((p.number.clone()?, p.at, p.size, p.rotation_mdeg)))
+        .collect();
+    for p in f.pads.values_mut() {
+        if p.number.is_some() || p.kind != PadKind::Through {
+            continue;
+        }
+        let mut found: Option<&String> = None;
+        let mut two = false;
+        for (n, at, size, rot) in &numbered {
+            let local = turn([p.at[0] - at[0], p.at[1] - at[1]], -rot);
+            if 2 * local[0].abs() <= size[0] && 2 * local[1].abs() <= size[1] {
+                match found {
+                    Some(m) if m != n => two = true,
+                    _ => found = Some(n),
+                }
+            }
+        }
+        if !two && let Some(n) = found {
+            p.number = Some(n.clone());
+        }
+    }
+}
+
+/// The smallest ring a footprint's plated round holes leave: the pad's
+/// lesser side less the drill, halved. Altium states no pad-ring rule, so
+/// an import's preset is no stricter than the source's own pads (ryueda
+/// 11.F: gbpp's U2 thermal vias, 0.1016 mm, against the preset's 0.15).
+pub fn least_ring(f: &Footprint) -> Option<i64> {
+    f.pads
+        .values()
+        .filter(|p| p.kind == PadKind::Through)
+        .filter_map(|p| match p.drill {
+            Some(Drill::Round { diameter_nm, .. }) => {
+                Some((p.size[0].min(p.size[1]) - diameter_nm) / 2)
+            }
+            _ => None,
+        })
+        .filter(|r| *r > 0)
+        .min()
+}
+
 /// `p` turned by `mdeg` about the origin, rounded half to even.
 fn turn(p: [i64; 2], mdeg: i64) -> [i64; 2] {
     if mdeg.rem_euclid(360_000) == 0 {
@@ -1148,6 +1198,7 @@ pub fn to_footprint(
     if f.height_nm.is_none() {
         f.height_nm = bodies.iter().filter_map(|b| b.overall_height_nm).max();
     }
+    in_numbered_pads(&mut f);
     Ok((f, bodies))
 }
 
@@ -1460,6 +1511,46 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(e.code, Code::ImportUnsupported);
         assert_eq!(e.details["reason"], "square_hole");
+    }
+
+    #[test]
+    fn a_via_in_a_numbered_pad_takes_its_number() {
+        // gbpp's U2 (WSON-10): three vias in the exposed pad 11, which
+        // Altium joins to the pad's net. Numberless, they were netless
+        // copper shorted to GND (ryueda 11.F, round gate-altium-1). One
+        // outside every pad stays numberless.
+        let data = [
+            string_block("WSON"),
+            pad("1", 1, [-60_000, 0], [10_000, 30_000], 0, 2, true, None),
+            pad("11", 1, [0, 0], [40_000, 90_000], 0, 2, true, None),
+            via([0, 20_000], 21_000, 13_000),
+            via([0, -20_000], 21_000, 13_000),
+            via([200_000, 0], 21_000, 13_000),
+        ]
+        .concat();
+        let (name, p) = prims("WSON/Data", &data, &mut Text::default()).unwrap();
+        let raw = Raw {
+            name,
+            params: Props::default(),
+            wide: Vec::new(),
+            prims: p,
+        };
+        let (f, _) = to_footprint(
+            &raw,
+            &Mechanical::new(),
+            &mut Rounding::default(),
+            &mut Noted::default(),
+        )
+        .unwrap();
+        let vias: Vec<Option<&str>> = f
+            .pads
+            .values()
+            .filter(|p| p.kind == PadKind::Through)
+            .map(|p| p.number.as_deref())
+            .collect();
+        assert_eq!(vias, [Some("11"), Some("11"), None]);
+        // Their ring, (21,000 - 13,000) / 2 tenths of a µil, is the least.
+        assert_eq!(least_ring(&f), Some(10_160));
     }
 
     #[test]
