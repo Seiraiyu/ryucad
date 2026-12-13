@@ -303,6 +303,22 @@ fn pair(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<Fault> {
     // in 19,000 units, #303). Either succeeding settles the pair, as
     // before; only the order changed, and the trace that ran minutes runs
     // only after the search apart has failed.
+    // Faces crossing at edges they share are traced under a first cap;
+    // failing that, each piece of the edges is certified crossing or
+    // touching before any longer trace (#303: the pairs whose traces fail
+    // turn tangent along part of the edge, and traced minutes before
+    // `apart_beside` accepted them). A trace under the cap gives what it
+    // gives uncapped. Past the certificate, today's ladder runs as it did.
+    if !tangent && !shared.is_empty() {
+        match m.capped_by(SHARED_TRACE_FIRST, || face_face_in((body, a), (body, b), m)) {
+            Ok(meet) => traced = Some(meet),
+            Err(_) => {
+                if let Some(verdict) = crossing_beside(body, a, b, &shared, m) {
+                    return verdict;
+                }
+            }
+        }
+    }
     let mut vertices_tried = false;
     let meet = traced
         .map_or_else(|| face_face_in((body, a), (body, b), m), Ok)
@@ -340,13 +356,9 @@ fn pair(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<Fault> {
         // pipe cut off at its spine's end), or touching at vertices they
         // share, apart beside them all the same.
         Err(_) if !tangent && !shared.is_empty() && apart_beside(body, a, b, &shared, m) => None,
-        // Else certified to cross only along the edge within a strip and
-        // apart, or traced, outside it (#698: a thread's flat sides along
-        // their helical edge). Only where the pair was `CannotCheck`, so no
-        // verdict that settled before moves, nor what it spent.
-        Err(_) if !tangent && !shared.is_empty() => {
-            crossing_beside(body, a, b, &shared, m).unwrap_or(Some(Fault::CannotCheck { a, b }))
-        }
+        // Else the pair can't be checked: the certificate was tried after
+        // the capped trace and gave no verdict.
+        Err(_) if !tangent && !shared.is_empty() => Some(Fault::CannotCheck { a, b }),
         Err(_)
             if shared.is_empty()
                 && !vertices_tried
@@ -1084,6 +1096,15 @@ const WITHIN_FIRST: u64 = 1 << 16;
 /// committed body's check reaches it.
 const WITHIN_LAST: u64 = 1 << 18;
 
+/// The units a pair crossing at edges it shares (not tangent) is first
+/// traced under, before its edges' pieces are certified (#303): most such
+/// pairs trace in a few thousand; NIST CTC 05's three slowest that settle
+/// by a trace take 65,965, so a cap of `1 << 16` traced them twice.
+/// Pairs whose trace runs longer either fail (DirectFET_ST: up to 25 M
+/// units, then `apart_beside`) or are settled cheaper by the certificate
+/// (a DIP socket's carried traces, 300,000 units each).
+const SHARED_TRACE_FIRST: u64 = 1 << 17;
+
 /// How many strips, each a quarter of the last, [`crossing_pieces`]
 /// tries before it withholds the certificate (six: DirectFET_ST's
 /// cylinder and NURBS pairs, #303, are certified at the sixth).
@@ -1239,6 +1260,8 @@ mod tests {
         let trace = crate::work::Scope::Trace.limit();
         const { assert!(TANGENT_TRACE_FIRST < WITHIN_FIRST) };
         const { assert!(WITHIN_FIRST < WITHIN_LAST) };
+        const { assert!(WITHIN_FIRST < SHARED_TRACE_FIRST) };
+        const { assert!(SHARED_TRACE_FIRST < WITHIN_LAST) };
         assert!(WITHIN_LAST < trace / 64);
     }
 
