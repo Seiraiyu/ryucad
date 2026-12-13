@@ -814,3 +814,30 @@ fn a_chain_walked_backwards_is_made_forward() {
         assert!(p.0.distance(q.0) < 1e-15 && p.1.distance(q.1) < 1e-15);
     }
 }
+
+#[test]
+fn a_path_forms_outline_reaches_as_its_tools_do() {
+    use super::super::BeadProfile::{Flat, Round};
+    for up in [true, false] {
+        for s in [
+            bead_at(up, 0.005, Round),
+            bead_at(up, 0.010, Flat),
+            region_at(
+                up,
+                FormShape::Offset {
+                    height: 0.002,
+                    run: 0.002,
+                },
+            ),
+            region_at(up, FormShape::FlangedCutout { height: 0.003 }),
+        ] {
+            let reach = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap().2;
+            assert_eq!(
+                super::form_outline(&s, T).unwrap(),
+                super::footprint(&s, reach, T),
+                "{:?} {up}",
+                s.shape
+            );
+        }
+    }
+}

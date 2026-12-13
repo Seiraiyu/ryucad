@@ -283,7 +283,28 @@ pub fn form_loop(s: &FormSpec, outward: f64) -> Option<Vec<Point3>> {
 /// point form's convex one, a path or region form's outline (ryucad
 /// 42.D), for ryucad's marks.
 pub fn form_outline(s: &FormSpec, t: f64) -> Result<Vec<Point3>, Error> {
-    let (_, _, reach) = form_tools(s, t)?;
+    // A path or region form's reach is a closed form of its sizes, so its
+    // outline needs no sweep (a bead's takes a minute in a debug build).
+    let reach = match s.shape {
+        FormShape::Bead {
+            width,
+            depth,
+            profile,
+        } => match profile {
+            super::BeadProfile::Round => {
+                chain::round_drawn(width, depth, t, s.radius, s.up, false)
+                    .ok_or(Error::Degenerate)?
+                    .1
+            }
+            super::BeadProfile::Flat => 0.5 * width + ((s.radius + t) + t),
+        },
+        FormShape::Offset { run, .. } => run + ((s.radius + t) + t),
+        FormShape::FlangedCutout { .. } => {
+            let collar = if s.up { t } else { 0.0 };
+            collar + if s.up { s.radius } else { s.radius + t } + t
+        }
+        _ => form_tools(s, t)?.2,
+    };
     Ok(footprint(s, reach, t))
 }
 
