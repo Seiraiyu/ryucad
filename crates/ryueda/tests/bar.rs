@@ -3448,3 +3448,76 @@ fn the_rp2040s_usb_channel_runs_within_its_bar() {
         "{rounds:?}"
     );
 }
+
+/// Design 1144's power-integrity bar (ryueda 12.E), in milliseconds, set
+/// as the channel's is: the buck's rails (`buck_board::pi`), the 3V3
+/// rail's 3 A over its pour to the 1 mV refinement and the 5V rail's,
+/// and C1 to C3's decoupling loops, through `board pi run` on a warm
+/// daemon. Unset until measured on a quiet machine.
+const BUCK_PI_BAR_MS: Option<u64> = None;
+
+/// The buck's rails through `board pi run` on a warm daemon (design 1144's
+/// bar, ryueda 12.E): the board replayed once, then three rounds each on
+/// a daemon of its own, its board check warmed by `board drc`, so every
+/// round meshes and solves.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_bucks_ir_drop_runs_within_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let run = dir.path().join("run");
+    let id = buck_board::BOARD;
+    {
+        let ryueda = warm(&board, &run, dir.path());
+        ryueda(&["init"]);
+        for (path, text) in buck_parts::footprints() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for args in buck::script()
+            .into_iter()
+            .chain(buck_parts::script())
+            .chain(buck_board::script())
+            .chain(buck_board::pi())
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&args);
+        }
+        ryueda(&["daemon", "stop"]);
+    }
+    let mut rounds = Vec::new();
+    let mut last = serde_json::Value::Null;
+    for _ in 0..3 {
+        let ryueda = warm(&board, &run, dir.path());
+        ryueda(&["board", "drc", id]);
+        let t = Instant::now();
+        last = ryueda(&["board", "pi", "run", id]);
+        rounds.push(t.elapsed());
+        ryueda(&["daemon", "stop"]);
+    }
+    assert_eq!(
+        (&last["passed"], &last["rails"][0]["solved"]),
+        (&serde_json::json!(true), &serde_json::json!(true)),
+        "{last}"
+    );
+    println!(
+        "the buck's rails through board pi run on a warm daemon: {rounds:?} ({})",
+        machine()
+    );
+    let ms = BUCK_PI_BAR_MS.unwrap_or_else(|| {
+        panic!(
+            "the buck's PI bar is unset: measure it on a quiet machine with RYUEDA_BARS=1 \
+             cargo test -p ryueda --release --test bar bucks_ir_drop -- --test-threads=1 \
+             --nocapture, and set it to twice the slowest round, rounded up to the next 10 ms"
+        )
+    });
+    assert!(
+        judged(&rounds, strict()) < bar(Duration::from_millis(ms)),
+        "{rounds:?}"
+    );
+}
