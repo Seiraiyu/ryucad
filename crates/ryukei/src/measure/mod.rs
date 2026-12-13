@@ -31,7 +31,7 @@ pub use farthest::{farthest, farthest_with};
 pub use mass::{MassOptions, MassProperties, mass, mass_with, principal};
 pub use meshes::{MeshNear, MeshTree};
 pub use props::{DEFAULT_TOLERANCE, EdgeShape, FaceShape, Properties, properties};
-pub use thin::{Thin, ThinKind, ThinOptions, ThinReport, thin, thin_with};
+pub use thin::{THIN_CAP, Thin, ThinKind, ThinOptions, ThinReport, thin, thin_with, thin_with_cap};
 
 use crate::geom::Curve;
 use crate::topo::{EdgeId, FaceId, VertexId};
