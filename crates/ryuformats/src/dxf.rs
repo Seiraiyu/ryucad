@@ -131,6 +131,8 @@ pub struct FormMark {
     pub outline: Vec<Point2>,
     pub lances: Vec<[Point2; 2]>,
     pub cuts: Vec<Vec<Point2>>,
+    /// A bead's path (ryucad 42.D), drawn on `FORMS` when it has one.
+    pub path: Vec<Point2>,
 }
 
 /// `x` to three decimals, trailing zeros and a bare point dropped, `-0`
@@ -645,6 +647,9 @@ pub fn write_with(p: &FlatPattern, marks: &[FormMark], o: &DxfOptions) -> io::Re
         )?;
         for l in &m.lances {
             line(&mut b, "LANCE", l[0], l[1])?;
+        }
+        for w in m.path.windows(2) {
+            line(&mut b, "FORMS", w[0], w[1])?;
         }
         for cut in &m.cuts {
             for (a, c) in closed(cut) {

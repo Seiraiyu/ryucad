@@ -29,7 +29,7 @@ fn left(h: Vector2) -> Vector2 {
     Vector2::new(-h.y, h.x)
 }
 
-fn line(key: u128, a: Point2, b: Point2) -> Option<Segment> {
+pub(super) fn line(key: u128, a: Point2, b: Point2) -> Option<Segment> {
     let l = a.distance(b);
     if l < SHORTEST {
         return None;
@@ -42,7 +42,7 @@ fn line(key: u128, a: Point2, b: Point2) -> Option<Segment> {
     })
 }
 
-fn arc(
+pub(super) fn arc(
     key: u128,
     centre: Point2,
     radius: f64,

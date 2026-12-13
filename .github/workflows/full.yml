@@ -189,6 +189,12 @@ jobs:
         run: cargo test -p ryukei --release --test sheet_metal_props
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test sheet_metal_bar -- --nocapture
+      # Beads (ryucad 42.D): a bead's tools take minutes in debug (#1541),
+      # so its unit and integration tests are ignored there and run here.
+      - if: matrix.part != 2
+        run: cargo test -p ryukei --release --lib sheet_metal::form
+      - if: matrix.part != 2
+        run: cargo test -p ryukei --release --test sheet_metal
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test thicken_props
       - if: matrix.part != 2
@@ -246,6 +252,10 @@ jobs:
         run: cargo test -p ryucad --release --test fuzz_regressions -- --nocapture
       - if: matrix.part != 1
         run: cargo test -p ryucad --release --test sheet_metal_flat_bar -- --nocapture
+      - if: matrix.part != 1
+        run: cargo test -p ryucad --release --test forms --test form_drawings
+      - if: matrix.part != 1
+        run: cargo test -p ryucad --release --test forms_bar -- --nocapture
       - if: matrix.part != 1
         run: cargo test -p ryucad --release --test drawing_bar -- --nocapture
       - if: matrix.part != 1

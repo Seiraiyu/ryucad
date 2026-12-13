@@ -3567,6 +3567,7 @@ fn formed_flat_section(golden: &mut Golden) {
         "formed_flat",
         "fm",
         &[("p1", [80, 30]), ("p2", [25, 10])],
+        &[],
         &[
             json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
                    "diameter": "12 mm", "depth": "2.5 mm", "hole_diameter": "3 mm", "direction": "down"}),
@@ -3588,6 +3589,7 @@ fn flat_of_forms(
     section: &str,
     part: &str,
     points: &[(&str, [i64; 2])],
+    extra: &[serde_json::Value],
     forms: &[serde_json::Value],
 ) {
     use serde_json::json;
@@ -3641,10 +3643,12 @@ fn flat_of_forms(
         &mut session,
         json!({"type": "sketch", "id": "t", "placement": {"origin": [0, 0, 2]}}),
     );
+    let mut all = fixed(points);
+    all.extend(extra.iter().cloned());
     call(
         &mut session,
         "sketch.edit",
-        json!({"part": part, "sketch": "t", "ops": fixed(points)}),
+        json!({"part": part, "sketch": "t", "ops": all}),
     );
     for f in forms {
         add(&mut session, f.clone());
@@ -3721,6 +3725,7 @@ fn louvred_flat_section(golden: &mut Golden) {
         "louvred_flat",
         "lv",
         &[("p1", [25, 15]), ("p2", [70, 15]), ("p3", [70, 45])],
+        &[],
         &[
             json!({"type": "form", "id": "l", "sketch": "t", "points": ["p1"], "shape": "louvre",
                    "length": "20 mm", "width": "6 mm", "height": "3 mm", "open_side": "left"}),
@@ -3731,6 +3736,31 @@ fn louvred_flat_section(golden: &mut Golden) {
                    "diameter": "8 mm", "height": "4 mm", "direction": "down"}),
             json!({"type": "pattern", "id": "row", "form": "linear", "features": ["l"],
                    "direction": "y", "spacing": "20 mm", "count": 2}),
+        ],
+    );
+}
+
+/// Offsets and flanged cut-outs (ryucad 42.D): an offset down round a
+/// circle and a flanged cut-out round another; built and answered on one
+/// thread and four alike. Beads are left to ryukei's `beads_and_offsets`:
+/// a bead's end caps take seconds to unite even in release, and this
+/// section builds its part once an answer.
+fn beaded_flat_section(golden: &mut Golden) {
+    use serde_json::json;
+    flat_of_forms(
+        golden,
+        "beaded_flat",
+        "bf",
+        &[("e3", [30, 30]), ("e4", [75, 30])],
+        &[
+            json!({"op": "add", "id": "o1", "type": "circle", "center": "e3", "r": "9 mm"}),
+            json!({"op": "add", "id": "o2", "type": "circle", "center": "e4", "r": "5 mm"}),
+        ],
+        &[
+            json!({"type": "form", "id": "o", "sketch": "t", "loops": ["o1"], "shape": "offset",
+                   "height": "3 mm", "ramp": {"angle": "45 deg"}, "direction": "down"}),
+            json!({"type": "form", "id": "c", "sketch": "t", "loops": ["o2"],
+                   "shape": "flanged_cutout", "height": "3 mm"}),
         ],
     );
 }
@@ -7984,6 +8014,7 @@ sections! {
     sheet_metal_flat => sheet_metal_flat_section(&mut golden),
     formed_flat => formed_flat_section(&mut golden),
     louvred_flat => louvred_flat_section(&mut golden),
+    beaded_flat => beaded_flat_section(&mut golden),
     holes => drilled_section(&mut golden, "holes", true),
     patterns => drilled_section(&mut golden, "patterns", false),
     hole_specs => hole_specs_section(&mut golden),

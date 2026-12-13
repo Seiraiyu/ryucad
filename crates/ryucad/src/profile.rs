@@ -124,7 +124,12 @@ fn point(solved: &Solved, id: &Id) -> Point2 {
 }
 
 /// The trimmed curve a sketch curve is, walked backwards when `reversed`.
-fn segment(solved: &Solved, id: &Id, reversed: bool, key: SegmentKey) -> Result<Segment> {
+pub(crate) fn segment(
+    solved: &Solved,
+    id: &Id,
+    reversed: bool,
+    key: SegmentKey,
+) -> Result<Segment> {
     let degenerate = |e: ryukei::Error| {
         Error::new(
             Code::ProfileInvalid,

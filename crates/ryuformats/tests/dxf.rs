@@ -276,6 +276,7 @@ fn form_marks_go_on_their_layers_and_none_adds_no_bytes() {
         outline: vec![q(0.0, 0.0), q(0.04, 0.0), q(0.04, 0.02), q(0.0, 0.02)],
         lances: vec![[q(0.0, 0.0), q(0.04, 0.0)], [q(0.0, 0.02), q(0.04, 0.02)]],
         cuts: vec![vec![q(0.019, 0.009), q(0.021, 0.009), q(0.021, 0.011)]],
+        path: Vec::new(),
     };
     let d = read(&write_with(&pt, &[mark], &o).unwrap());
     assert_eq!(d.on("LANCE").len(), 2);

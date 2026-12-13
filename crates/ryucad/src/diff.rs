@@ -3314,6 +3314,21 @@ mod tests {
     }
 
     #[test]
+    fn a_bead_textconvs_its_path() {
+        let v = json!({"format": 29, "kind": "ryucad.feature", "type": "form", "target": "plate",
+                       "sketch": "t", "path": ["l1", "a1", "l2"], "shape": "bead",
+                       "width": "6 mm", "depth": "2 mm", "profile": "flat"});
+        let t = text(v);
+        for line in ["shape = bead", "profile = flat", "width = 6 mm"] {
+            assert!(t.contains(line), "{line}: {t}");
+        }
+        assert!(
+            t.contains("path = l1, a1, l2") || t.contains("path = [l1, a1, l2]"),
+            "{t}"
+        );
+    }
+
+    #[test]
     fn a_louvre_textconvs_its_open_side() {
         let v = json!({"format": 29, "kind": "ryucad.feature", "type": "form", "target": "plate",
                        "sketch": "t", "points": ["p1"], "shape": "louvre", "length": "20 mm",

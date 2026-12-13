@@ -1664,8 +1664,11 @@ enum FeatureCmd {
     /// repeated, --shape lanced_bridge with --length --width --height
     /// --ramp-angle or --ramp-length [--kerf] [--open-side], --shape louvre
     /// with --length --width --height --open-side [--kerf], --shape dimple
-    /// with --diameter --depth [--angle] [--hole-diameter], or --shape
-    /// extruded_hole with --diameter --height; [--rotation]
+    /// with --diameter --depth [--angle] [--hole-diameter], --shape
+    /// extruded_hole with --diameter --height, --shape bead with --path
+    /// E1,E2 --width --depth [--profile flat], --shape offset with --loop
+    /// (repeated) --height --ramp-angle or --ramp-length, or --shape
+    /// flanged_cutout with --loop --height; [--rotation]
     /// [--direction down] [--radius]) pressed into one; a fill (--edge, --curve in
     /// order, --tangent after an edge, --tolerance, --angle) spanning
     /// edges and curves; an extract (--face, repeated) of a body's faces as
@@ -3768,7 +3771,8 @@ struct FieldArgs {
     /// A helix's height along its axis; a bridge's height.
     #[arg(long, value_name = "QUANTITY")]
     height: Option<String>,
-    /// A form's shape: lanced_bridge, dimple, louvre or extruded_hole.
+    /// A form's shape: lanced_bridge, dimple, louvre, extruded_hole, bead, offset or
+    /// flanged_cutout.
     #[arg(long, value_name = "SHAPE")]
     shape: Option<String>,
     /// A bridge's width.
@@ -3797,6 +3801,9 @@ struct FieldArgs {
     /// length, seen from its sketch's side ("" for both, a bridge's).
     #[arg(long = "open-side", value_name = "SIDE")]
     open_side: Option<String>,
+    /// A bead's cross-section: round (the default) or flat.
+    #[arg(long, value_name = "PROFILE")]
+    profile: Option<String>,
     /// A helix's hand: right (the default) or left.
     #[arg(long, value_name = "HAND")]
     hand: Option<String>,
@@ -4548,6 +4555,7 @@ impl FieldArgs {
             rotation: self.rotation.clone().map(Value::String),
             hole_diameter: self.hole_diameter.clone().map(Value::String),
             open_side: self.open_side.clone(),
+            profile: self.profile.clone(),
             // A helix's --hand, or a tapped hole's --left-hand/--right-hand.
             hand: if self.left_hand {
                 Some("left".into())
@@ -9165,6 +9173,51 @@ mod tests {
             ])
             .unwrap();
         });
+    }
+
+    #[test]
+    fn a_beads_path_and_an_offsets_loop_are_flags() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct W {
+            #[command(flatten)]
+            f: FieldArgs,
+        }
+        let w = W::try_parse_from([
+            "x",
+            "--shape",
+            "bead",
+            "--sketch",
+            "s",
+            "--path",
+            "l1,a1,l2",
+            "--width",
+            "6mm",
+            "--depth",
+            "2mm",
+            "--profile",
+            "flat",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["path"], "l1,a1,l2");
+        assert_eq!(v["profile"], "flat");
+        let w = W::try_parse_from([
+            "x",
+            "--shape",
+            "offset",
+            "--sketch",
+            "s",
+            "--loop",
+            "l5",
+            "--height",
+            "2mm",
+            "--ramp-angle",
+            "45deg",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["loops"], serde_json::json!(["l5"]));
     }
 
     #[test]

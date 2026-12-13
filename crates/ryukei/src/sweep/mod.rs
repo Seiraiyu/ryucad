@@ -15,7 +15,7 @@ mod loft;
 mod names;
 mod nest;
 mod path;
-mod place;
+pub(crate) mod place;
 mod planar;
 mod profile;
 mod revolve;

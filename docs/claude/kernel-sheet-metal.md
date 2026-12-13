@@ -237,3 +237,45 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
   - `tests/sheet_metal.rs` presses each, both ways and both sides, recognizes, unfolds to one loop and refolds, and adds volumes and names across sizes.
   - The `louvres_and_collars` golden section holds a louvre, a collar down and a bridge open on the right. No other golden moved.
 - **Limits.** Planning proved every construction with a scratch test before it was written (all checked clean, recognized and unfolded). Louvres have one incline and no flat top; neither kind has a ramp option.
+
+## Beads, offsets and flanged cut-outs (decided in ryucad 42.D)
+
+The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; this is its plan 42.D (phases 7 and 8, issue #1508). The plan is document 1340.
+
+- **Shapes.**
+  - `FormShape::Bead { width, depth, profile: BeadProfile::{Round, Flat} }` runs along a path.
+  - `Offset { height, run }` and `FlangedCutout { height }` run round a closed loop.
+  - `FormSpec` gains `chain: Vec<sweep::Segment>`, plane lines and arcs in the form's frame: empty for point forms, a G1 path for a bead, a closed loop for an offset or cut-out. `FormSpec` is therefore no longer `Copy`.
+- **Chains** (`form/chain.rs`):
+  - `offset` moves lines and makes arcs concentric.
+  - `sample` gives a polyline, 64 sides a turn.
+  - `counterclockwise` turns a loop to run counterclockwise.
+  - `forward` runs every segment by increasing parameter. A sketch's segment walked backwards has `t0 > t1`; `tools` and the outlines call `forward` first.
+  - `section_of` is `section::bent` generalized to arcs: the closed section `t` thick on one side of a drawn line.
+  - `round_drawn` gives a round bead's drawn line across its width.
+  - A whole circle (one segment, a whole turn) keeps one point for both ends, so the arcs rebuilt from it are whole again rather than a rounding short of a turn. Without that, an offset round a sketch's circle walked backwards was refused as a seam loop; found by the `beaded_flat` golden.
+- **The bead.**
+  - Its section across the width is swept along the path (`sweep::along`). Each end is closed by the half section turned half a turn about `z` (`capped`).
+  - The sweep, the caps and their union are keyed `part(key, 0..3)` as a bridge's cheeks are, so `form`'s unite still places one tool per form.
+  - A round bead's crown is an arc. A flat bead has a flat top and walls at 45°: design 1320 gives no angle, and 45° is the dimple's default of 90° included, halved (departure 11).
+  - **The spindle rule.** A half section's arc whose centre lies off the axis, but nearer to it than its radius, would turn into a spindle and is refused as `Width`. Arcs centred on the axis (a sphere's) are fine. Planning found two problems with such spindles: their half turn's pcurves, and an `Uncertain` tangent union with a NURBS revolution.
+  - A path that isn't G1 is the sweep's own refusal, `SweepError::PathNotG1` (ryucad's `path_not_g1`).
+- **The offset.** Seen walking inward, its section across the loop is the sheet's lead, a ramp `run` across up (or down) `height`, then the raised plate's lead. That section is swept round the loop (`loop_path`). The raised plate inside it is a slab (`slab`) of the loop offset inward. A loop too tight for the plate inside its ramp is refused.
+- **The flanged cut-out.** An extruded hole's L section is swept round the loop rather than revolved. `form_loop` is the loop offset to the pilot, which ryucad checks for closing, as it does a collar's.
+- **Footprints** (`form_outline`, `path_outline`, `apart_outlines`):
+  - Path and region forms compare as polylines (64 sides a turn), not certified (departure 12). Convex pairs are still separated exactly, as in 42.B.
+  - A pair the polylines miss by less than a polyline's sag is refused later, by recognition (`NotSheetAfter`).
+  - `form_outline` gives the reach in closed form, with no sweep. It matches the tools' float association: `0.5·width + ((r + t) + t)` for a bead, `run + ((r + t) + t)` for an offset.
+- **Performance.**
+  - A bead takes about 25 s in release. Of that, 23.9 s is the union of its sweep with its two caps, which meet it tangentially (a sphere against a cylinder). The idea is to build sewn sheets instead (#1541).
+  - For comparison: an offset round a circle takes 64 ms, a flanged cut-out 39 ms, a dimple 9 ms.
+  - Design 1320 sets no time for beads; the forms bar is dimples and bridges.
+- **Testing.**
+  - `form/tests.rs` covers chains, sections along arcs, each piece and cut sound both ways, both bead profiles, refusals, whole circles both ways round and from any start (`chain::whole` compares within `ANGULAR_RESOLUTION`; `forward` makes one again exactly `0..2π`), and footprints meeting.
+  - `tests/sheet_metal.rs` presses beads, offsets and cut-outs, recognizes, unfolds and refolds them, and checks volumes and names across sizes (release only).
+  - The `beads_and_offsets` golden section holds a round bead, an offset and a flanged cut-out. No other golden moved.
+  - Every test that builds a bead's tools is ignored in debug builds, where a bead takes minutes and CI's tests time out at 300 s. That covers the unit tests and `tests/sheet_metal.rs`'s path forms; offsets and cut-outs stay. `full.yml`'s release suites run them (`--lib sheet_metal::form`, `--test sheet_metal`). The golden runs in every build.
+  - Seeded parts (`sheet_metal_bytes`) now press up to two dimples or bridges before the unfold, cut and refold. The trip renames each form through the journals and recognizes it again: 9 of 59 held parts are formed.
+- **Limits.**
+  - No open ends: beads are round at both ends, and offsets have a ramp all round. Open ends are #1538 (question 1850, departure 10).
+  - Flat beads' walls are 45° only.

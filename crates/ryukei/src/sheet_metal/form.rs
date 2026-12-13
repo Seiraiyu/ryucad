@@ -4,6 +4,7 @@
 //! every other form's; the result must recognize with the forms already
 //! in it and the new ones.
 
+pub(crate) mod chain;
 pub(crate) mod section;
 pub(crate) mod tools;
 
@@ -172,6 +173,9 @@ fn footprint(s: &FormSpec, reach: f64, t: f64) -> Vec<Point3> {
                 })
                 .collect()
         }
+        FormShape::Bead { .. } | FormShape::Offset { .. } | FormShape::FlangedCutout { .. } => {
+            path_outline(s, reach)
+        }
         FormShape::LancedBridge {
             width, kerf, open, ..
         } => {
@@ -202,6 +206,162 @@ fn footprint(s: &FormSpec, reach: f64, t: f64) -> Vec<Point3> {
     }
 }
 
+/// A path or region form's footprint as a closed polyline in the world
+/// (64 sides a turn, ryucad 42.D): a bead's path offset `reach` either
+/// side, joined by half-circles about its ends; a loop's offset `reach`
+/// outward. Empty where the chain can't be offset.
+fn path_outline(s: &FormSpec, reach: f64) -> Vec<Point3> {
+    use crate::geom::{Point2, Vector2};
+    let Some(fwd) = chain::forward(&s.chain) else {
+        return Vec::new();
+    };
+    let s = &FormSpec {
+        chain: fwd,
+        ..s.clone()
+    };
+    let f = s.frame;
+    let world = |p: Point2| f.to_world(p.x, p.y, 0.0);
+    if s.chain.is_empty() {
+        return Vec::new();
+    }
+    if let FormShape::Bead { .. } = s.shape {
+        let (Some(l), Some(r)) = (
+            chain::offset(&s.chain, reach, 50),
+            chain::offset(&s.chain, -reach, 60),
+        ) else {
+            return Vec::new();
+        };
+        // Half a turn clockwise about `c` from the side `n` points to.
+        let cap = |c: Point2, n: Vector2| -> Vec<Point2> {
+            let a0 = crate::math::atan2(n.y, n.x);
+            (1..32)
+                .map(|k| {
+                    let (sn, cs) =
+                        crate::math::sin_cos(a0 - core::f64::consts::PI * k as f64 / 32.0);
+                    Point2::new(c.x + reach * cs, c.y + reach * sn)
+                })
+                .collect()
+        };
+        let (first, last) = (&s.chain[0], &s.chain[s.chain.len() - 1]);
+        let (Some(t0), Some(t1)) = (
+            chain::tangent(first, first.t0),
+            chain::tangent(last, last.t1),
+        ) else {
+            return Vec::new();
+        };
+        let left = |t: Vector2| Vector2::new(-t.y, t.x);
+        let mut pts = chain::sample(&l);
+        pts.extend(cap(chain::ends(last).1, left(t1)));
+        let mut right = chain::sample(&r);
+        right.reverse();
+        pts.extend(right);
+        pts.extend(cap(chain::ends(first).0, left(t0) * -1.0));
+        return pts.into_iter().map(world).collect();
+    }
+    match chain::counterclockwise(&s.chain, 10).and_then(|lp| chain::offset(&lp, -reach, 40)) {
+        Some(outer) => chain::sample(&outer).into_iter().map(world).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// A region form's loop moved `outward` (inward when negative), sampled
+/// 64 sides a turn, in the world (ryucad 42.D: a flanged cut-out's
+/// pilot); `None` where it can't be offset so far.
+pub fn form_loop(s: &FormSpec, outward: f64) -> Option<Vec<Point3>> {
+    let f = s.frame;
+    let lp = chain::counterclockwise(&chain::forward(&s.chain)?, 10)?;
+    let moved = chain::offset(&lp, -outward, 40)?;
+    Some(
+        chain::sample(&moved)
+            .into_iter()
+            .map(|p| f.to_world(p.x, p.y, 0.0))
+            .collect(),
+    )
+}
+
+/// A form's footprint on its side as a closed polygon in the world: a
+/// point form's convex one, a path or region form's outline (ryucad
+/// 42.D), for ryucad's marks.
+pub fn form_outline(s: &FormSpec, t: f64) -> Result<Vec<Point3>, Error> {
+    // A path or region form's reach is a closed form of its sizes, so its
+    // outline needs no sweep (a bead's takes a minute in a debug build).
+    let reach = match s.shape {
+        FormShape::Bead {
+            width,
+            depth,
+            profile,
+        } => match profile {
+            super::BeadProfile::Round => {
+                chain::round_drawn(width, depth, t, s.radius, s.up, false)
+                    .ok_or(Error::Degenerate)?
+                    .1
+            }
+            super::BeadProfile::Flat => 0.5 * width + ((s.radius + t) + t),
+        },
+        FormShape::Offset { run, .. } => run + ((s.radius + t) + t),
+        FormShape::FlangedCutout { .. } => {
+            let collar = if s.up { t } else { 0.0 };
+            collar + if s.up { s.radius } else { s.radius + t } + t
+        }
+        _ => form_tools(s, t)?.2,
+    };
+    Ok(footprint(s, reach, t))
+}
+
+/// The least distance between two segments in the plane.
+fn seg_seg(a: [(f64, f64); 2], b: [(f64, f64); 2]) -> f64 {
+    let d = |p: (f64, f64), s: [(f64, f64); 2]| {
+        let (dx, dy) = (s[1].0 - s[0].0, s[1].1 - s[0].1);
+        let l2 = dx * dx + dy * dy;
+        let u = if l2 == 0.0 {
+            0.0
+        } else {
+            (((p.0 - s[0].0) * dx + (p.1 - s[0].1) * dy) / l2).clamp(0.0, 1.0)
+        };
+        crate::math::hypot(p.0 - s[0].0 - u * dx, p.1 - s[0].1 - u * dy)
+    };
+    let cross = |o: (f64, f64), p: (f64, f64), q: (f64, f64)| {
+        (p.0 - o.0) * (q.1 - o.1) - (p.1 - o.1) * (q.0 - o.0)
+    };
+    if cross(b[0], b[1], a[0]) * cross(b[0], b[1], a[1]) < 0.0
+        && cross(a[0], a[1], b[0]) * cross(a[0], a[1], b[1]) < 0.0
+    {
+        return 0.0;
+    }
+    d(a[0], b).min(d(a[1], b)).min(d(b[0], a)).min(d(b[1], a))
+}
+
+/// Whether `p` lies inside the closed polygon `poly` (even-odd).
+fn within(p: (f64, f64), poly: &[(f64, f64)]) -> bool {
+    let mut odd = false;
+    for k in 0..poly.len() {
+        let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0) {
+            odd = !odd;
+        }
+    }
+    odd
+}
+
+/// Whether two closed polygons, either not convex, are at least
+/// `SHORTEST` apart: no side of one within it of a side of the other,
+/// and neither inside the other.
+fn apart_outlines(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return true;
+    }
+    let sides = |p: &[(f64, f64)]| {
+        (0..p.len())
+            .map(|k| [p[k], p[(k + 1) % p.len()]])
+            .collect::<Vec<_>>()
+    };
+    let (sa, sb) = (sides(a), sides(b));
+    let near = sa
+        .iter()
+        .any(|x| sb.iter().any(|y| seg_seg(*x, *y) < SHORTEST));
+    !near && !within(a[0], b) && !within(b[0], a)
+}
+
 /// Refuses two forms whose footprints overlap or come within
 /// `SHORTEST`: separating axes over both polygons' sides, in the first
 /// one's plane. Forms on different planes are left to the booleans.
@@ -227,7 +387,13 @@ fn meets(specs: &[&FormSpec], reach: &[f64], t: f64) -> Result<(), Error> {
                 polys[i].iter().map(flat).collect(),
                 polys[j].iter().map(flat).collect(),
             );
-            if !apart(&pa, &pb) {
+            let points = specs[i].chain.is_empty() && specs[j].chain.is_empty();
+            let clear = if points {
+                apart(&pa, &pb)
+            } else {
+                apart_outlines(&pa, &pb)
+            };
+            if !clear {
                 let mut names = [specs[i].key, specs[j].key];
                 names.sort();
                 return Err(SheetMetalError::FormsMeet { forms: names }.into());
