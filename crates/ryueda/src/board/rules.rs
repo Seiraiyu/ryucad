@@ -1244,7 +1244,13 @@ pub fn apply_waivers(
     }
     waivers
         .iter()
-        .filter(|(id, w)| !used.contains(*id) && !NOT_WAIVABLE.contains(&w.code))
+        // A channel's finding's waiver (ryueda 12.D) is judged by `board si
+        // run`, which DRC doesn't run: never unused here.
+        .filter(|(id, w)| {
+            !used.contains(*id)
+                && !NOT_WAIVABLE.contains(&w.code)
+                && !crate::si::FINDINGS.contains(&w.code)
+        })
         .map(|(id, w)| {
             crate::board::drc::finding(
                 Code::WaiverUnused,
