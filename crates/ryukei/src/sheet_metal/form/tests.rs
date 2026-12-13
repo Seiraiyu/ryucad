@@ -769,7 +769,7 @@ fn a_flanged_cutouts_piece_is_a_collar_round_its_loop() {
         let (piece, cut, rim) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
         assert!(crate::check::check(&piece).is_empty(), "{up}");
         assert!(crate::check::check(&cut).is_empty(), "{up}");
-        let want = if up { T + 0.0005 } else { 0.0005 + T } + T;
+        let want = T + 0.0005 + T;
         assert!((rim - want).abs() < 1e-15, "{up}: {rim}");
     }
 }
