@@ -9,12 +9,15 @@
 //! - `circuits`: the circuits compared beside the corpus's testbenches,
 //!   one analysis each, with the vectors compared.
 //! - `ngspice`: finding ngspice and running it in batch mode.
+//! - `skrf`: scikit-rf run on Touchstone files ryu-si writes (ryueda
+//!   12.D), its answers compared with ryu-si's.
 //!
 //! All of it builds and is unit tested everywhere; only the `ngspice`
-//! test (behind the feature of that name) runs ngspice, in the
-//! devcontainer.
+//! and `skrf` tests (behind the features of those names) run their
+//! references, in the devcontainer.
 
 pub mod circuits;
 pub mod compare;
 pub mod ngspice;
 pub mod raw;
+pub mod skrf;

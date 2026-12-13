@@ -5220,7 +5220,9 @@ dependencies = [
 name = "ryueda-bench"
 version = "0.0.0"
 dependencies = [
+ "ryu-board",
  "ryu-math",
+ "ryu-si",
  "ryu-spice",
  "ryueda",
  "ryueda-parts",
