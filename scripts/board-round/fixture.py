@@ -14,8 +14,8 @@ document named `{pcba}/<file>`, and its last `envelope` call.
 
 An import round (ryueda 11.F) keeps `import design` (its path as
 `{source}/<path in the round's source folder>`, so give the round's
-project folder as the fourth argument), `import update`, `libcomp edit`
-and `component edit`; its fixture (`gate-kicad`, `gate-altium`) names no
+project folder as the fourth argument), `import update`, `libcomp create`,
+`libcomp edit` and `component edit`; its fixture (`gate-kicad`, `gate-altium`) names no
 board.
 
 Keeps every call that succeeded and wrote the board (`board create`,
@@ -60,6 +60,9 @@ VALUED = {
     "--board", "--layout", "--init", "--take", "--into", "--pcb", "--token",
     "--footprint", "--footprints", "--of", "--refdes", "--value", "--param",
     "--unset-param", "--category", "--description",
+    # `libcomp create` (ryueda 11.F, round gate-kicad-1).
+    "--symbol", "--prefix", "--alternate", "--alternate-offer", "--datasheet",
+    "--manufacturer", "--mpn", "--offer", "--remove-alternate",
 }
 # Flags left out of the fixture: how many values each takes.
 DROPPED = {"-C": 1, "--as": 1, "--expect": 1, "--pretty": 0, "--no-daemon": 0,
@@ -86,7 +89,7 @@ WRITES = [
     # The gate (design 1145, plan 11.F): the import, its update, and the
     # one circuit change the briefs ask for, a part's footprint.
     ("import", "design"), ("import", "update"),
-    ("libcomp", "edit"), ("component", "edit"),
+    ("libcomp", "create"), ("libcomp", "edit"), ("component", "edit"),
 ]
 # What stands for the round's source folder in an `import design` (ryueda
 # 11.F): the replay names the fetched corpus's copy.

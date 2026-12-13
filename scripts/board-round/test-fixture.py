@@ -439,6 +439,9 @@ class Gate(unittest.TestCase):
             (["libcomp", "edit", "c", "--footprint", "f1", "--footprint", "f2"],
              ("libcomp", "edit")),
             (["component", "edit", "b/c", "--footprint", "f2"], ("component", "edit")),
+            # gate-kicad-1 made C4's 0805 as a library component of its own.
+            (["libcomp", "create", "C 100nF 0805", "--id", "c_0805", "--symbol", "device_c",
+              "--prefix", "C", "--footprint", "f2"], ("libcomp", "create")),
         ):
             self.assertEqual(fx.command(args), cmd, args)
 
@@ -456,6 +459,14 @@ class Gate(unittest.TestCase):
             calls = [call(["import", "design", path, "--name", "a"], result={"boards": ["bb"]})]
             applied, _ = fx.fixture(calls, self.base)
             self.assertEqual(applied[0][1], ["import", "design", want, "--name", "a"], path)
+
+    def test_a_libcomp_create_is_kept_with_its_id(self):
+        create = ["libcomp", "create", "C 100nF 0805", "--id", "c_0805", "--symbol", "device_c",
+                  "--prefix", "C", "--value", "100nF", "--footprint", "f2"]
+        edit = ["component", "edit", "b/c", "--of", "c_0805"]
+        applied, other = fx.fixture([call(create), call(edit)], self.base)
+        self.assertEqual([a for _, a in applied], [create, edit])
+        self.assertEqual(other, [])
 
     def test_a_source_outside_its_folder_is_refused(self):
         calls = [call(["import", "design", "/elsewhere/a.kicad_pro"])]
