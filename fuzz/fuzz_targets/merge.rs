@@ -1545,7 +1545,10 @@ fn edit_form(v: &mut Value, op: u8, arg: u8) {
                 o.remove(k);
             }
             o.insert("shape".into(), json!("bead"));
-            o.insert("path".into(), json!(["l1", "a1", "l2"][..usize::from(1 + arg % 3)]));
+            o.insert(
+                "path".into(),
+                json!(["l1", "a1", "l2"][..usize::from(1 + arg % 3)]),
+            );
             o.insert("width".into(), mm(arg));
             o.insert("depth".into(), mm(arg / 2));
         }
@@ -1567,7 +1570,9 @@ fn edit_form(v: &mut Value, op: u8, arg: u8) {
             }
         }
         _ => {
-            for k in ["path", "loops", "width", "depth", "ramp", "height", "profile"] {
+            for k in [
+                "path", "loops", "width", "depth", "ramp", "height", "profile",
+            ] {
                 o.remove(k);
             }
             o.insert("shape".into(), json!("louvre"));
