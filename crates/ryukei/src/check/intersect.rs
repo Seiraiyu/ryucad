@@ -1736,6 +1736,35 @@ mod tests {
         assert_eq!(tried, 2);
     }
 
+    /// A piece is certified by both faces' cones unless it lies inside a
+    /// shared vertex's touch cube: a cylinder's side and cap (radius 1,
+    /// bend 1, crossing at 90°) can't be certified at a strip of 0.5
+    /// (`4 K (w + tol) > sin θ`), so the edge is cut again until its
+    /// pieces are (at 0.03125: the cones are hulls over boxes grown by
+    /// `3 w`). Only the pieces round the seam's one vertex, within its
+    /// cube, skip the cones.
+    #[test]
+    fn pieces_outside_the_cubes_are_cut_until_certified() {
+        // unmetered: a test, its fixtures small and bounded
+        let m = Meter::free();
+        let body = loosened(
+            primitive::cylinder(OpKey(1), 1.0, 2.0, &Rigid::IDENTITY)
+                .unwrap()
+                .0,
+            1e-5,
+        );
+        let side = body
+            .faces()
+            .find(|&f| matches!(body.surfaces[body.faces[f].surface], Surface::Cylinder(_)))
+            .unwrap();
+        let cap = body.faces().find(|&f| f != side).unwrap();
+        let shared = shared_edges(&body, side, cap);
+        let tol = slack(&body, side).max(slack(&body, cap));
+        let (pieces, w) = crossing_pieces(&body, side, cap, &shared, 0.5, tol, &m).unwrap();
+        assert!(w < 0.5, "{w}");
+        assert!(pieces.len() > 8, "{}", pieces.len());
+    }
+
     /// Faces sharing an edge that also cross well outside the strip: two
     /// notched planar faces, one in `z = 0` and one in `y = 0`, sharing
     /// the edge from `(0, 0, 0)` to `(1, 0, 0)` and both holding the line
