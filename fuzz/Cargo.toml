@@ -24,6 +24,8 @@ ryu-copper = { path = "../crates/ryu-copper" }
 ryu-route = { path = "../crates/ryu-route" }
 # SPICE text and the engine (ryueda 12.A and 12.B).
 ryu-spice = { path = "../crates/ryu-spice" }
+# Touchstone files and networks (ryueda 12.D).
+ryu-si = { path = "../crates/ryu-si" }
 ryucad = { path = "../crates/ryucad" }
 ryucad-doc = { path = "../crates/ryucad-doc", features = ["test-support"] }
 ryuformats = { path = "../crates/ryuformats" }
@@ -303,6 +305,13 @@ bench = false
 [[bin]]
 name = "sim"
 path = "fuzz_targets/sim.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "touchstone"
+path = "fuzz_targets/touchstone.rs"
 test = false
 doc = false
 bench = false
