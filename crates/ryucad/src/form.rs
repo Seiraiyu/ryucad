@@ -373,6 +373,20 @@ fn path_places(
         let ends = |s: &ryukei::sweep::Segment| (s.curve.point(s.t0), s.curve.point(s.t1));
         let near = |p: ryukei::geom::Point2, q: ryukei::geom::Point2| p.distance(q) <= 1e-9;
         let mut chain = Vec::with_capacity(x.path.len());
+        for e in &x.path {
+            use crate::doc::sketch::Geometry;
+            if !matches!(
+                solved.sketch.entities.get(e).map(|x| &x.geometry),
+                Some(Geometry::Line { .. } | Geometry::Arc { .. })
+            ) {
+                return Err(Error::new(
+                    Code::ProfileInvalid,
+                    format!("form {id}: {e} is no line or arc of sketch {}", x.sketch),
+                )
+                .with("pointer", "/path")
+                .with("entities", [e.clone()]));
+            }
+        }
         for (k, e) in x.path.iter().enumerate() {
             let fwd = crate::profile::segment(solved, e, false, key(e))?;
             let (a, b) = ends(&fwd);

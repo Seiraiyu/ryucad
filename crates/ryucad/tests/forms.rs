@@ -716,6 +716,28 @@ fn an_offset_round_a_circle_builds() {
     }
 }
 
+/// A bead whose path names what isn't a line or arc of its sketch (an
+/// entity it doesn't hold, or a point) is refused, never a panic.
+#[test]
+fn a_beads_path_of_no_curve_is_refused() {
+    for path in ["zz", "e1", "l1,zz"] {
+        let (_dir, mut s) = project();
+        plate_with_points(&mut s, &[]);
+        chains(&mut s);
+        add(
+            &mut s,
+            json!({"type": "form", "id": "b", "sketch": "t", "path": path,
+                   "shape": "bead", "width": "6 mm", "depth": "2 mm"}),
+        );
+        let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
+        let r = s.rebuilt(&part).unwrap();
+        let (_, out) = r.features.iter().find(|(i, _)| i.as_str() == "b").unwrap();
+        let e = out.as_ref().unwrap_err();
+        assert_eq!(e.code, ryucad::error::Code::ProfileInvalid, "{path}: {e:?}");
+        assert_eq!(e.details["pointer"], "/path", "{path}: {e:?}");
+    }
+}
+
 /// A bead whose path turns a sharp corner is refused with a hint to round
 /// it.
 #[test]
