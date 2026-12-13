@@ -204,3 +204,93 @@ pub fn sides() -> (Vec<Vec<String>>, Vec<Vec<String>>) {
     ])];
     (ours, theirs)
 }
+
+/// The buck's power intent for power integrity (ryueda 12.E): the 3V3
+/// rail delivers 3 A to J4 from L1, the 5V rail 1 A to U1's VIN (its
+/// power-input pin, the default load) from C1, the input's bulk capacitor
+/// (the board has no 5V connector).
+pub fn pi() -> Vec<Vec<String>> {
+    let commands: &[&[&str]] = &[
+        &["rail", "edit", "v3v3", "--current", "3 A"],
+        &["rail", "edit", "v5v", "--current", "1 A"],
+        &[
+            "board",
+            "rules",
+            "set",
+            BOARD,
+            "pi.sources=L1/2,C1/1",
+            "pi.loads=J4/2",
+        ],
+    ];
+    commands
+        .iter()
+        .map(|c| c.iter().map(|s| (*s).to_owned()).collect())
+        .collect()
+}
+
+/// [`pi`]'s faults, seeded: the 3V3 pour cut across, joined again only by
+/// a 1 mm track (`neck`, past IPC-2221's 2.39 A at a 10 °C rise), under a
+/// drop budget of 0.3 %; and C1 moved below the 5V pour, joined to it by
+/// a track, so its loop to U1's VIN is past 10 mm.
+pub fn pi_faults() -> Vec<Vec<String>> {
+    let commands: &[&[&str]] = &[
+        &[
+            "board",
+            "pour",
+            "edit",
+            BOARD,
+            "v3v3_top",
+            "--cutouts",
+            r#"[{"start":["26mm","7mm"],"edges":[{"type":"line","to":["31.8mm","7mm"]},{"type":"line","to":["31.8mm","8mm"]},{"type":"line","to":["26mm","8mm"]},{"type":"line","to":["26mm","7mm"]}]}]"#,
+        ],
+        &[
+            "board",
+            "track",
+            "add",
+            BOARD,
+            "--net",
+            "rail:v3v3",
+            "--layer",
+            "top",
+            "--width",
+            "1mm",
+            "--path",
+            "28.5mm,6.4mm",
+            "28.5mm,8.6mm",
+            "--id",
+            "neck",
+        ],
+        &["board", "rules", "set", BOARD, "pi.drop_max=0.3%"],
+        &[
+            "board",
+            "place",
+            BOARD,
+            "C1",
+            "--at",
+            "5.2,4.5",
+            "--rotation",
+            "270",
+        ],
+        &[
+            "board",
+            "track",
+            "add",
+            BOARD,
+            "--net",
+            "rail:v5v",
+            "--layer",
+            "top",
+            "--width",
+            "1mm",
+            "--path",
+            "C1/1",
+            "5.2mm,9.5mm",
+            "--id",
+            "c1feed",
+        ],
+    ];
+    commands
+        .iter()
+        .map(|c| c.iter().map(|s| (*s).to_owned()).collect())
+        .collect()
+}

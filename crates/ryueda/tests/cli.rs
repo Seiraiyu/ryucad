@@ -13226,3 +13226,213 @@ fn the_rp2040s_usb_channels_run_clean_and_find_seeded_faults() {
     );
     assert_eq!(r["findings"].as_array().unwrap().len(), 1, "{r}");
 }
+
+/// Power integrity on the buck (ryueda 12.E): its rails want a source and
+/// a current before they're solved; given them (`buck_board::pi`), the
+/// 3V3 rail's 3 A drops 7 mV over its pour and the 5V rail's 1 A 2 mV,
+/// every decoupling loop is under 10 mm, and the run passes. Its faults
+/// (`buck_board::pi_faults`) give each finding, a waiver takes one, and
+/// `--out` writes the drop maps.
+#[test]
+fn the_bucks_rails_are_solved_and_their_faults_found() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    // No source yet: neither rail is solved, and GND never is.
+    let r = p.ok(&["board", "pi", "run", id]);
+    assert_eq!(
+        r["rails"],
+        json!([{"rail": "+3V3", "solved": false, "reason": "no_source"},
+               {"rail": "+5V", "solved": false, "reason": "no_source"}])
+    );
+    assert_eq!(r["findings"][0]["code"], "pi_no_data");
+    assert_eq!(r["passed"], true);
+    // A load's current must be a current.
+    let e = p.fails(
+        &["board", "rules", "set", id, "pi.loads=J4/2=3 V"],
+        "invalid_param",
+        1,
+    );
+    assert!(
+        e["message"].as_str().unwrap().contains("isn't a current"),
+        "{e}"
+    );
+    p.fails(
+        &["board", "rules", "set", id, "pi.sources=L1/2=3 A"],
+        "invalid_param",
+        1,
+    );
+    // Sources and loads, and the 5V rail's current not yet given.
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "pi.sources=L1/2,C1/1",
+        "pi.loads=J4/2",
+    ]);
+    let r = p.ok(&["board", "pi", "run", id]);
+    assert_eq!(
+        r["rails"][1],
+        json!({"rail": "+5V", "solved": false, "reason": "no_current"})
+    );
+    assert_eq!(r["rails"][0]["reason"], "no_current");
+    for args in buck_board::pi() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let r = p.ok(&["board", "pi", "run", id]);
+    assert_eq!(
+        (&r["passed"], &r["findings"]),
+        (&json!(true), &json!([])),
+        "{r}"
+    );
+    let v3 = &r["rails"][0];
+    assert_eq!(
+        (
+            &v3["rail"],
+            &v3["sources"],
+            &v3["loads"][0]["pad"],
+            &v3["loads"][0]["amps"]
+        ),
+        (
+            &json!("+3V3"),
+            &json!(["L1/2"]),
+            &json!("J4/2"),
+            &json!(3.0)
+        )
+    );
+    let drop = v3["loads"][0]["drop_mv"].as_f64().unwrap();
+    assert!((6.5..7.5).contains(&drop), "{v3}");
+    assert!(v3["mesh"]["refinement_mv"].as_f64().unwrap() < 1.0, "{v3}");
+    // U1's VIN is the 5V rail's load: its power-input pin, sharing the
+    // rail's 1 A.
+    let v5 = &r["rails"][1];
+    assert_eq!(
+        (&v5["loads"][0]["pad"], &v5["loads"][0]["shared"]),
+        (&json!("U1/2"), &json!(true))
+    );
+    let caps: Vec<(&str, i64)> = r["decoupling"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["capacitor"].as_str().unwrap(),
+                c["loop_nm"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        caps.iter().map(|c| c.0).collect::<Vec<_>>(),
+        ["C1", "C2", "C3"]
+    );
+    assert!(caps.iter().all(|c| c.1 < 10_000_000), "{caps:?}");
+    // A component's own current (`pi.current`) over the rail's share.
+    p.ok(&[
+        "component",
+        "edit",
+        "buck/u1",
+        "--param",
+        "pi.current=750 mA",
+    ]);
+    let one = p.ok(&["board", "pi", "run", id, "--rail", "+5V"]);
+    assert_eq!(
+        (
+            &one["rails"][0]["loads"][0]["amps"],
+            &one["rails"][0]["loads"][0]["shared"]
+        ),
+        (&json!(0.75), &json!(false))
+    );
+    p.ok(&[
+        "component",
+        "edit",
+        "buck/u1",
+        "--unset-param",
+        "pi.current",
+    ]);
+    // One rail by name; decoupling is the whole board's.
+    let one = p.ok(&["board", "pi", "run", id, "--rail", "+5V"]);
+    assert_eq!(
+        (one["rails"].as_array().unwrap().len(), &one["decoupling"]),
+        (1, &json!([]))
+    );
+    p.fails(
+        &["board", "pi", "run", id, "--rail", "+12V"],
+        "invalid_param",
+        1,
+    );
+    // The faults.
+    for args in buck_board::pi_faults() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let r = p.ok(&["board", "pi", "run", id]);
+    let codes: Vec<&str> = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        codes,
+        ["pi_ir_drop", "pi_current_density", "pi_decoupling_far"],
+        "{r}"
+    );
+    assert_eq!(r["passed"], false);
+    let f = &r["findings"][1];
+    assert_eq!(
+        (&f["details"]["item"], &f["details"]["amps"]),
+        (&json!("track/neck"), &json!(3.0))
+    );
+    let cap = f["details"]["capacity_amps"].as_f64().unwrap();
+    assert!((2.3..2.5).contains(&cap), "{f}");
+    let far = &r["findings"][2]["details"];
+    assert_eq!(
+        (&far["capacitor"], &far["pin"]),
+        (&json!("C1"), &json!("U1/2"))
+    );
+    // The drop waived, the run passes.
+    let fid = r["findings"][0]["id"].as_str().unwrap().to_owned();
+    p.ok(&[
+        "board",
+        "waive",
+        id,
+        &fid,
+        "--reason",
+        "the neck is the test's",
+    ]);
+    let r = p.ok(&["board", "pi", "run", id]);
+    assert_eq!(r["passed"], true, "{r}");
+    // The waiver isn't DRC's to call unused.
+    let d = p.ok(&["board", "drc", id]);
+    assert!(!d.to_string().contains("waiver_unused"), "{d}");
+    // Files: the loads' CSV and a drop map per layer the rail's copper is on.
+    let out = p.ok(&["board", "pi", "run", id, "--rail", "+3V3", "--out", "pi"]);
+    assert_eq!(
+        out["files"],
+        json!([
+            "pi-3V3.csv",
+            "pi-3V3.L0.svg",
+            "pi-3V3.L0.png",
+            "pi-3V3.L1.svg",
+            "pi-3V3.L1.png",
+            "pi-3V3.L2.svg",
+            "pi-3V3.L2.png",
+            "pi-3V3.L3.svg",
+            "pi-3V3.L3.png"
+        ])
+    );
+    let csv = fs::read_to_string(p.direct.join("board/pi/pi-3V3.csv")).unwrap();
+    assert!(
+        csv.starts_with("pad,amps,volts,drop_mv\nJ4/2,3.0,"),
+        "{csv}"
+    );
+    assert_eq!(
+        csv,
+        fs::read_to_string(p.daemon.join("board/pi/pi-3V3.csv")).unwrap()
+    );
+}
