@@ -679,7 +679,7 @@ fn crossing_pieces(
         .map(|bx| bx.grow(3.0 * w + 2.0 * tol))
         .collect();
     let parts = CONE_PARTS.saturating_mul(nears.len());
-    let cones = |f: FaceId| normal_cones(body, f, &nears, parts, m).ok();
+    let cones = |f: FaceId| normal_cones(body, f, &nears, &[], parts, m).ok();
     let (ca, cb) = (cones(a)?, cones(b)?);
     for (ca, cb) in ca.into_iter().zip(cb) {
         let (ca, cb) = (ca?, cb?);
