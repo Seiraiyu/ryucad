@@ -1,0 +1,574 @@
+//! `board pi run` (design 1144, ryueda 12.E): each rail of a board
+//! resolved from its intent and `pi.*` rules, solved
+//! ([`super::pi::run`]) and judged, and each decoupling capacitor's loop
+//! measured.
+
+use super::drc::{Finding, finding, unique};
+use super::pi::{self, Load, NotRun, Rail, tap};
+use super::shapes::{BoardShapes, PadInfo};
+use super::stackup::{self, Stackup};
+use crate::error::{Code, Error, Result};
+use crate::fault::Severity;
+use crate::id::Id;
+use crate::netlist::Netlist;
+use crate::project::{Project, SELF};
+use crate::session::Session;
+use ryu_copper::pi::Tap;
+use ryu_doc::units::Dim;
+use serde_json::{Value, json};
+
+/// The codes `board pi run` gives: their waivers are never DRC's to call
+/// unused.
+pub const FINDINGS: [Code; 5] = [
+    Code::PiIrDrop,
+    Code::PiCurrentDensity,
+    Code::PiDecouplingFar,
+    Code::PiNoData,
+    Code::PiUnconverged,
+];
+
+fn local(p: &PadInfo) -> &str {
+    p.reference
+        .split_once(':')
+        .map_or(p.reference.as_str(), |x| x.1)
+}
+
+fn pads_on<'a>(s: &'a BoardShapes, net: &str) -> Vec<&'a PadInfo> {
+    s.pads
+        .iter()
+        .filter(|p| p.net.as_deref() == Some(net))
+        .collect()
+}
+
+/// A rail as written: its net's name, its voltage, whether it is ground.
+struct RailNet {
+    index: usize,
+    /// The net's key on the board (`rail:v3v3`): what shapes and rules
+    /// name it by.
+    key: String,
+    name: String,
+    volts: Option<f64>,
+    current: Option<f64>,
+    ground: bool,
+}
+
+fn rail_nets(p: &Project, design: &Id, nl: &Netlist) -> Vec<RailNet> {
+    nl.nets
+        .iter()
+        .enumerate()
+        .filter_map(|(index, n)| {
+            let r = p.conn.rails.get(n.rail.as_ref()?)?.item.as_ref().ok()?;
+            let volts = pi::rail_volts(r.voltage.as_deref());
+            let current = r
+                .current
+                .as_deref()
+                .and_then(|t| crate::si::channel::quantity(t, Dim::CURRENT));
+            Some(RailNet {
+                index,
+                key: super::occ::local(design, &n.id),
+                name: n.name.clone(),
+                volts,
+                current,
+                ground: pi::is_ground(&r.name, volts) || pi::is_ground(&n.name, volts),
+            })
+        })
+        .collect()
+}
+
+/// Each power-input pin's pads on net `index`, as `REF/PAD`, with the
+/// occurrence it is of.
+fn power_inputs(nl: &Netlist, index: usize) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    for (k, o) in nl.occurrences.iter().enumerate() {
+        let Some(r) = &o.refdes else { continue };
+        for pin in &o.pins {
+            if pin.net == Some(index) && pin.ty == Some(crate::symbol::PinType::PowerIn) {
+                out.extend(pin.pads.iter().map(|pad| (format!("{r}/{pad}"), k)));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// What occurrence `o`'s component declares it draws (`pi.current` in its
+/// parameters, over its library component's), A.
+fn declared(p: &Project, o: &crate::netlist::Occurrence) -> Option<f64> {
+    let c = p
+        .conn
+        .blocks
+        .get(&o.block)?
+        .components
+        .get(&o.component)?
+        .item
+        .as_ref()
+        .ok()?;
+    let text = match c.parameters.get(CURRENT_PARAMETER) {
+        Some(t) => t.clone(),
+        None => p
+            .libcomp(SELF, &c.of)
+            .ok()?
+            .parameters
+            .get(CURRENT_PARAMETER)?
+            .clone(),
+    };
+    crate::si::channel::quantity(&text, Dim::CURRENT).filter(|a| *a > 0.0)
+}
+
+/// The component parameter a load's current is declared in.
+pub const CURRENT_PARAMETER: &str = "pi.current";
+
+/// A rail's sources and loads, or what it lacks.
+fn resolve(
+    p: &Project,
+    s: &BoardShapes,
+    nl: &Netlist,
+    r: &RailNet,
+    sources: &[String],
+    loads: &[String],
+) -> std::result::Result<Rail, &'static str> {
+    let volts = r.volts.ok_or("no_voltage")?;
+    let n = s.n();
+    let on = pads_on(s, &r.key);
+    let pad = |name: &str| on.iter().find(|p| local(p) == name).copied();
+    let srcs: Vec<(String, Tap)> = sources
+        .iter()
+        .filter_map(|x| pad(x).map(|p| (x.clone(), tap(p, n))))
+        .collect();
+    if srcs.is_empty() {
+        return Err("no_source");
+    }
+    // Each load's current: its own (`REF/PAD=CURRENT`), else its
+    // component's `pi.current` shared by its power-input pads on the rail,
+    // else a share of the rail's current.
+    let inputs = power_inputs(nl, r.index);
+    let of_component = |name: &str| -> Option<f64> {
+        let (_, k) = inputs.iter().find(|x| x.0 == name)?;
+        let amps = declared(p, &nl.occurrences[*k])?;
+        let count = inputs.iter().filter(|x| x.1 == *k).count();
+        Some(amps / count as f64)
+    };
+    let mut given: Vec<(String, Option<f64>)> = loads
+        .iter()
+        .filter_map(|x| {
+            let (name, amps) = match x.split_once('=') {
+                Some((a, b)) => (a, crate::si::channel::quantity(b, Dim::CURRENT)),
+                None => (x.as_str(), None),
+            };
+            pad(name).map(|_| (name.to_string(), amps.or_else(|| of_component(name))))
+        })
+        .collect();
+    if given.is_empty() {
+        given = inputs
+            .iter()
+            .filter(|x| pad(&x.0).is_some())
+            .map(|x| (x.0.clone(), of_component(&x.0)))
+            .collect();
+    }
+    if given.is_empty() {
+        return Err("no_load");
+    }
+    let open = given.iter().filter(|x| x.1.is_none()).count();
+    let share = if open == 0 {
+        0.0
+    } else {
+        r.current.ok_or("no_current")? / open as f64
+    };
+    let loads = given
+        .into_iter()
+        .map(|(name, amps)| Load {
+            tap: tap(pad(&name).expect("on the net"), n),
+            pad: name,
+            amps: amps.unwrap_or(share),
+            shared: amps.is_none(),
+        })
+        .collect();
+    Ok(Rail {
+        net: r.key.clone(),
+        name: r.name.clone(),
+        volts,
+        sources: srcs,
+        loads,
+    })
+}
+
+/// The schematic's decoupling idioms (`ryusch::idiom::find`, as its
+/// layout finds them, the layout's idiom choices taken): each capacitor's
+/// occurrence, and the occurrence and pin number it serves, in the same
+/// instance of its block.
+fn decouplers(p: &Project, nl: &Netlist) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let blocks: std::collections::BTreeSet<&Id> = nl.occurrences.iter().map(|o| &o.block).collect();
+    for bid in blocks {
+        let Some(files) = p.conn.blocks.get(bid) else {
+            continue;
+        };
+        let Ok(built) = crate::schem::build(p, files) else {
+            continue;
+        };
+        let choices = ryusch::instr::resolve(&built.input)
+            .map(|r| r.idiom)
+            .unwrap_or_default();
+        let component = |k: usize| match built.of.get(k) {
+            Some(crate::schem::Of::Unit { component, .. }) => Some(component),
+            _ => None,
+        };
+        for i in ryusch::idiom::find(&built.input, &choices) {
+            if i.kind != ryusch::layout::IdiomKind::Decoupling {
+                continue;
+            }
+            let (Some(&c), Some((q, k))) = (i.parts.first(), i.anchor) else {
+                continue;
+            };
+            let (Some(cap), Some(served)) = (component(c), component(q)) else {
+                continue;
+            };
+            let number = built.input.parts[q].pins[k].number.clone();
+            // Each instance of the block: the capacitor's occurrence and
+            // the served part's beside it.
+            for (a, o) in nl.occurrences.iter().enumerate() {
+                if &o.block != bid || &o.component != cap {
+                    continue;
+                }
+                let at = o.reference.rsplit_once('/').map_or("", |x| x.0);
+                if let Some(b) = nl.occurrences.iter().position(|x| {
+                    &x.block == bid
+                        && &x.component == served
+                        && x.reference.rsplit_once('/').map_or("", |y| y.0) == at
+                }) {
+                    out.push((a, b, number.clone()));
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Each decoupling capacitor's loop judged against `limit(net)`: from the
+/// pin it serves through its supply's copper to its pad there, and from
+/// its other pad through that net's copper to the nearest via on it.
+fn decoupling(
+    p: &Project,
+    s: &BoardShapes,
+    st: &Stackup,
+    nl: &Netlist,
+    rails: &[RailNet],
+    board: &str,
+    limit: impl Fn(&str) -> (i64, i64),
+) -> (Vec<Value>, Vec<Finding>) {
+    let n = s.n();
+    let mut out = Vec::new();
+    let mut findings = Vec::new();
+    let mut graphs: std::collections::BTreeMap<String, Option<ryu_copper::pi::Paths>> =
+        std::collections::BTreeMap::new();
+    let key_of = |index: usize| -> Option<String> {
+        rails
+            .iter()
+            .find(|r| r.index == index)
+            .map(|r| r.key.clone())
+            .or_else(|| {
+                nl.nets
+                    .get(index)
+                    .map(|x| super::occ::local(&nl.design, &x.id))
+            })
+    };
+    let name_of = |index: usize| nl.nets.get(index).map_or(String::new(), |x| x.name.clone());
+    for (ci, si, number) in decouplers(p, nl) {
+        let (cap, served) = (&nl.occurrences[ci], &nl.occurrences[si]);
+        let (Some(refdes), Some(sref)) = (&cap.refdes, &served.refdes) else {
+            continue;
+        };
+        let Some(spin) = served.pins.iter().find(|x| x.number == number) else {
+            continue;
+        };
+        let Some(supply) = spin.net else { continue };
+        let Some(spad) = spin.pads.first() else {
+            continue;
+        };
+        let pin = format!("{sref}/{spad}");
+        // The capacitor's pad on the supply, and its other one.
+        let mut on = None;
+        let mut other = None;
+        for x in &cap.pins {
+            for pad in &x.pads {
+                if x.net == Some(supply) {
+                    on = on.or(Some(pad.clone()));
+                } else if let Some(net) = x.net {
+                    other = other.or(Some((pad.clone(), net)));
+                }
+            }
+        }
+        let (Some(cpad), Some((gpad, ground))) = (on, other) else {
+            continue;
+        };
+        let (Some(skey), Some(gkey)) = (key_of(supply), key_of(ground)) else {
+            continue;
+        };
+        let find = |net: &str, name: &str| pads_on(s, net).into_iter().find(|x| local(x) == name);
+        let (Some(pp), Some(cs), Some(cg)) = (
+            find(&skey, &pin),
+            find(&skey, &format!("{refdes}/{cpad}")),
+            find(&gkey, &format!("{refdes}/{gpad}")),
+        ) else {
+            continue;
+        };
+        let rail = name_of(supply);
+        let (lim, t_mc) = limit(&skey);
+        // Distances don't depend on the copper's conductance: each net's
+        // graph is built once.
+        for key in [&skey, &gkey] {
+            if !graphs.contains_key(key) {
+                let c = pi::copper(s, st, key, t_mc, pi::CELL_NM);
+                graphs.insert(
+                    key.clone(),
+                    ryu_copper::pi::Paths::new(&c.problem, &c.spans),
+                );
+            }
+        }
+        let supply_nm = graphs[&skey]
+            .as_ref()
+            .and_then(|g| g.distance(tap(pp, n), &[tap(cs, n)]));
+        let gtap = tap(cg, n);
+        let vias: Vec<Tap> = s
+            .vias
+            .iter()
+            .filter(|v| v.net == gkey)
+            .map(|v| Tap {
+                at: v.at,
+                layer: gtap.layer,
+            })
+            .collect();
+        let return_nm = graphs[&gkey].as_ref().and_then(|g| g.distance(gtap, &vias));
+        let capr = format!("{board}:{refdes}");
+        let mut v = json!({"capacitor": refdes, "pin": pin, "rail": rail,
+                           "supply_nm": supply_nm.map(|x| x.round() as i64),
+                           "return_nm": return_nm.map(|x| x.round() as i64),
+                           "limit_nm": lim});
+        match (supply_nm, return_nm) {
+            (Some(a), Some(b)) => {
+                let total = (a + b).round() as i64;
+                v["loop_nm"] = json!(total);
+                if total > lim {
+                    findings.push(finding(
+                        Code::PiDecouplingFar,
+                        Severity::Warning,
+                        board,
+                        vec![capr, format!("{board}:{pin}")],
+                        format!(
+                            "{refdes}'s loop to {pin} on {rail} is {} mm, past the {} mm allowed",
+                            total as f64 / 1e6,
+                            lim as f64 / 1e6
+                        ),
+                        json!({"capacitor": refdes, "pin": pin, "rail": rail, "loop_nm": total,
+                               "limit_nm": lim, "supply_nm": a.round() as i64,
+                               "return_nm": b.round() as i64}),
+                    ));
+                }
+            }
+            _ => findings.push(finding(
+                Code::PiDecouplingFar,
+                Severity::Warning,
+                board,
+                vec![capr, format!("{board}:{pin}")],
+                format!(
+                    "{refdes} has no way through the copper to {pin} on {rail} and back to a via on its other net"
+                ),
+                json!({"capacitor": refdes, "pin": pin, "rail": rail, "limit_nm": lim,
+                       "reason": if supply_nm.is_none() { "no_supply" } else { "no_return" }}),
+            )),
+        }
+        out.push(v);
+    }
+    (out, findings)
+}
+
+/// A run's rails, decoupling loops, findings (before waivers) and files.
+struct Ran {
+    rails: Vec<Value>,
+    decoupling: Vec<Value>,
+    findings: Vec<Finding>,
+    files: Vec<Value>,
+}
+
+/// `board.pi.run`: a board's rails (or one) solved and judged, and its
+/// decoupling loops; with `files`, each rail's CSV and drop maps.
+pub fn run(session: &mut Session, board: &str, only: Option<&str>, files: bool) -> Result<Value> {
+    let bid: Id = crate::board::cmd::find(session.project(), board)?
+        .id
+        .clone();
+    let ran = ran(session, &bid, only, files)?;
+    let mut findings = ran.findings;
+    let waivers = session
+        .project()
+        .boards
+        .get(&bid)
+        .and_then(|b| b.rules.as_ref())
+        .and_then(|r| r.item.as_ref().ok())
+        .map(|r| r.waivers.clone())
+        .unwrap_or_default();
+    drop(crate::board::rules::apply_waivers(
+        &mut findings,
+        &waivers,
+        bid.as_str(),
+    ));
+    let passed = !findings.iter().any(Finding::is_error);
+    let mut v = json!({
+        "board": format!("board/{bid}"),
+        "rails": ran.rails,
+        "decoupling": ran.decoupling,
+        "findings": findings,
+        "passed": passed,
+    });
+    if files {
+        v["files"] = json!(ran.files);
+    }
+    Ok(v)
+}
+
+/// Every rail's and decoupling loop's findings of a board, before
+/// waivers: what `board waive` finds a PI finding among.
+pub fn findings(session: &mut Session, bid: &Id) -> Result<Vec<Finding>> {
+    Ok(ran(session, bid, None, false)?.findings)
+}
+
+fn ran(session: &mut Session, bid: &Id, only: Option<&str>, files: bool) -> Result<Ran> {
+    let bid = bid.clone();
+    let check = session.board_check(&bid)?;
+    let design = crate::board::cmd::board_of(&session.project().boards[&bid])?
+        .design
+        .clone();
+    let nl = session.netlist(&design)?;
+    let p = session.project();
+    let file = crate::board::cmd::board_of(&p.boards[&bid])?;
+    let st = stackup::of(file);
+    let s = &check.shapes;
+    let rails = rail_nets(p, &design, &nl);
+    if let Some(o) = only
+        && !rails.iter().any(|r| r.name == o || r.key == o)
+    {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("the board's design has no rail {o}"),
+        )
+        .with("param", "rail"));
+    }
+    let b = bid.as_str();
+    let mut answers = Vec::new();
+    let mut findings = Vec::new();
+    let mut out_files = Vec::new();
+    for r in rails
+        .iter()
+        .filter(|r| !r.ground && only.is_none_or(|o| o == r.name || o == r.key))
+    {
+        let rule = check.rules.pi_of(&r.key);
+        let refs = vec![format!("{b}:net:{}", r.key)];
+        let rail = match resolve(p, s, &nl, r, &rule.sources, &rule.loads) {
+            Ok(x) => x,
+            Err(reason) => {
+                findings.push(finding(
+                    Code::PiNoData,
+                    Severity::Warning,
+                    b,
+                    refs,
+                    format!("rail {} isn't solved: {}", r.name, reason.replace('_', " ")),
+                    json!({"rail": r.name, "reason": reason}),
+                ));
+                answers.push(json!({"rail": r.name, "solved": false, "reason": reason}));
+                continue;
+            }
+        };
+        let got = pi::run(s, &st, &rail, rule.temperature_mc);
+        match got {
+            Ok(run) => {
+                findings.extend(pi::judge(
+                    b,
+                    &run,
+                    &st,
+                    s.n(),
+                    rule.drop_max_ppm,
+                    rule.rise_max_mc,
+                ));
+                let mut a = pi::answer(&run);
+                a["solved"] = json!(true);
+                answers.push(a);
+                if files {
+                    out_files.extend(rail_files(&run)?);
+                }
+            }
+            Err(NotRun::NoData(reason)) => {
+                findings.push(finding(
+                    Code::PiNoData,
+                    Severity::Warning,
+                    b,
+                    refs,
+                    format!("rail {} isn't solved: {}", r.name, reason.replace('_', " ")),
+                    json!({"rail": r.name, "reason": reason}),
+                ));
+                answers.push(json!({"rail": r.name, "solved": false, "reason": reason}));
+            }
+            Err(NotRun::Unconverged {
+                reason,
+                refinement_mv,
+                iterations,
+            }) => {
+                findings.push(finding(
+                    Code::PiUnconverged,
+                    Severity::Error,
+                    b,
+                    refs,
+                    format!(
+                        "rail {}'s solve didn't settle ({reason}), so it gives no drop",
+                        r.name
+                    ),
+                    json!({"rail": r.name, "reason": reason,
+                           "refinement_mv": refinement_mv.filter(|x| x.is_finite()),
+                           "iterations": iterations}),
+                ));
+                answers.push(json!({"rail": r.name, "solved": false, "reason": reason}));
+            }
+        }
+    }
+    // Decoupling is the whole board's, so a run of one rail skips it.
+    let (caps, dfind) = match only {
+        None => decoupling(p, s, &st, &nl, &rails, b, |net| {
+            let r = check.rules.pi_of(net);
+            (r.decoupling_loop_max_nm, r.temperature_mc)
+        }),
+        Some(_) => (Vec::new(), Vec::new()),
+    };
+    findings.extend(dfind);
+    Ok(Ran {
+        rails: answers,
+        decoupling: caps,
+        findings: unique(findings),
+        files: out_files,
+    })
+}
+
+/// A rail's files: each load's voltage as CSV, and a drop map per layer.
+fn rail_files(run: &pi::RailRun) -> Result<Vec<Value>> {
+    let name = run
+        .name
+        .trim_start_matches('+')
+        .replace(['/', '\\', ' '], "_");
+    let mut csv = String::from("pad,amps,volts,drop_mv\n");
+    for (l, v) in run.loads.iter().zip(&run.solution.loads) {
+        match v {
+            Some(v) => csv.push_str(&format!(
+                "{},{:?},{:?},{:?}\n",
+                l.pad,
+                l.amps,
+                v,
+                (run.volts - v) * 1000.0
+            )),
+            None => csv.push_str(&format!("{},{:?},,\n", l.pad, l.amps)),
+        }
+    }
+    let mut out = vec![json!({"name": format!("pi-{name}.csv"), "text": csv})];
+    for (layer, svg) in pi::map_svg(run) {
+        out.push(json!({"name": format!("pi-{name}.L{layer}.svg"), "text": svg}));
+    }
+    Ok(out)
+}
