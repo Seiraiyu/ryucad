@@ -3,8 +3,8 @@
 
 use super::cmd::{board_of, find};
 use super::rules::{
-    self, LayerPair, LayerRule, LengthRule, PairRule, PourRule, RuleSet, RulesFile, TuneRule,
-    ViaRule,
+    self, LayerPair, LayerRule, LengthRule, PairRule, PiRule, PourRule, RuleSet, RulesFile,
+    TuneRule, ViaRule,
 };
 use super::{RULES_FILE, RULES_KIND};
 use crate::coord;
@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 24] = [
+pub const KEYS: [&str; 30] = [
     "clearance",
     "track_width",
     "via",
@@ -41,6 +41,12 @@ pub const KEYS: [&str; 24] = [
     "tune.amplitude",
     "tune.spacing",
     "impedance_tolerance",
+    "pi.sources",
+    "pi.loads",
+    "pi.drop_max",
+    "pi.rise_max",
+    "pi.temperature",
+    "pi.decoupling_loop_max",
     "layer.<L>.track_width",
     "layer.<L>.pair.gap|width",
 ];
@@ -175,6 +181,66 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
         }
         ("impedance_tolerance", v) => {
             s.impedance_tolerance_ppm = v.map(tolerance).transpose()?;
+        }
+        (k, v) if k.starts_with("pi.") => {
+            let mut r = s.pi.clone().unwrap_or_default();
+            // Degrees as a plain number, or with C or °C.
+            let degrees = |t: &str| -> Result<i64> {
+                let t = t.trim().trim_end_matches('C').trim_end_matches('°').trim();
+                t.parse::<f64>()
+                    .ok()
+                    .filter(|x| x.is_finite())
+                    .map(|x| (x * 1000.0).round() as i64)
+                    .ok_or_else(|| invalid(format!("{k}: {t:?} isn't degrees (10, 10 C)"), "set"))
+            };
+            let pads = |t: &str| -> Result<Vec<String>> {
+                let l: Vec<String> = t
+                    .split(',')
+                    .map(|x| x.trim().to_owned())
+                    .filter(|x| !x.is_empty())
+                    .collect();
+                for x in &l {
+                    let pad = x.split_once('=').map_or(x.as_str(), |y| y.0);
+                    if pad
+                        .split_once('/')
+                        .is_none_or(|(a, b)| a.is_empty() || b.is_empty())
+                    {
+                        return Err(invalid(
+                            format!(
+                                "{k}: {x:?} isn't a pad (REF/PAD, or REF/PAD=CURRENT for a load)"
+                            ),
+                            "set",
+                        ));
+                    }
+                    if k == "pi.sources" && x.contains('=') {
+                        return Err(invalid(
+                            format!("{k}: a source takes no current ({x})"),
+                            "set",
+                        ));
+                    }
+                    if let Some((_, amps)) = x.split_once('=')
+                        && crate::si::channel::quantity(amps, ryu_doc::units::Dim::CURRENT)
+                            .filter(|a| *a > 0.0)
+                            .is_none()
+                    {
+                        return Err(invalid(
+                            format!("{k}: {amps:?} isn't a current above zero (3 A, 250 mA)"),
+                            "set",
+                        ));
+                    }
+                }
+                Ok(l)
+            };
+            match &k[3..] {
+                "sources" => r.sources = v.map(pads).transpose()?.unwrap_or_default(),
+                "loads" => r.loads = v.map(pads).transpose()?.unwrap_or_default(),
+                "drop_max" => r.drop_max_ppm = v.map(tolerance).transpose()?,
+                "rise_max" => r.rise_max_mc = v.map(degrees).transpose()?,
+                "temperature" => r.temperature_mc = v.map(degrees).transpose()?,
+                "decoupling_loop_max" => r.decoupling_loop_max_nm = v.map(len).transpose()?,
+                _ => return Err(unknown(k)),
+            }
+            s.pi = (r != PiRule::default()).then_some(r);
         }
         (k, v) if k.starts_with("layer.") => {
             let (layer, field) = k[6..].split_once('.').ok_or_else(|| {
@@ -467,4 +533,55 @@ pub fn waive(
     let mut v = show(session.project(), id.as_str())?;
     v["drc"] = super::drc::delta(session, &id, before);
     Ok(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pi_keys_read_their_values() {
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "pi.sources", Some("L1/2, C1/1"), mm).unwrap();
+        apply(&mut s, "pi.loads", Some("J4/2=3 A,U1/2"), mm).unwrap();
+        apply(&mut s, "pi.drop_max", Some("2%"), mm).unwrap();
+        apply(&mut s, "pi.rise_max", Some("20 °C"), mm).unwrap();
+        apply(&mut s, "pi.temperature", Some("45C"), mm).unwrap();
+        apply(&mut s, "pi.decoupling_loop_max", Some("8mm"), mm).unwrap();
+        let r = s.pi.clone().unwrap();
+        assert_eq!(r.sources, ["L1/2", "C1/1"]);
+        assert_eq!(r.loads, ["J4/2=3 A", "U1/2"]);
+        assert_eq!(
+            (
+                r.drop_max_ppm,
+                r.rise_max_mc,
+                r.temperature_mc,
+                r.decoupling_loop_max_nm
+            ),
+            (Some(20_000), Some(20_000), Some(45_000), Some(8_000_000))
+        );
+        for (k, v) in [
+            ("pi.sources", "L1/2=3 A"),
+            ("pi.loads", "J4"),
+            ("pi.loads", "J4/2=3 V"),
+            ("pi.loads", "J4/2=0 A"),
+            ("pi.rise_max", "hot"),
+        ] {
+            let e = apply(&mut s, k, Some(v), mm).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam, "{k}={v}");
+        }
+        // Unset, one by one, and the rule goes when it is empty.
+        for k in [
+            "pi.sources",
+            "pi.loads",
+            "pi.drop_max",
+            "pi.rise_max",
+            "pi.temperature",
+            "pi.decoupling_loop_max",
+        ] {
+            apply(&mut s, k, None, mm).unwrap();
+        }
+        assert_eq!(s.pi, None);
+    }
 }
