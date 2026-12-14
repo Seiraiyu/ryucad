@@ -10,7 +10,8 @@
 # the buck) and the environment to run it under. The testbench round
 # (ryueda 12.C) starts from `breakout-sim` with brief-sim.md, and keeps
 # its runs' cache in <name>/cache (RYUEDA_CACHE_DIR), so no run is
-# answered from another session's.
+# answered from another session's. The review round (ryueda 12.F) starts
+# from `rp2040-review` with brief-review.md.
 set -eu
 round=$1 project=$2 name=$3 real=$4 brief=${5:-brief.md}
 here=$(cd "$(dirname "$0")" && pwd)
