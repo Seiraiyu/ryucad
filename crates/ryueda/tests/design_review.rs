@@ -124,7 +124,7 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
             .unwrap_or(0)
     };
     for (code, n) in [
-        ("review_reset_floating", 2),
+        ("review_reset_floating", 1),
         ("review_regulator_caps", 1),
         ("review_crystal_load", 1),
         ("review_usb_c_cc", 2),
@@ -132,6 +132,14 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
     ] {
         assert_eq!(judged(code), n, "{code}");
     }
+    // RUN has the RP2040's on-chip pull-up: skipped, and said so.
+    let reset = clean["checklists"]["coverage"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["code"] == "review_reset_floating")
+        .unwrap();
+    assert_eq!(reset["skipped"][0]["ref"], "pico:u3/26", "{reset}");
     let pi_clean: Vec<String> = clean["board"]["pi"]
         .as_array()
         .unwrap()
@@ -153,7 +161,7 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
         )
     };
     has("review_bus_pullup", "I2C0_SCL");
-    has("review_reset_floating", "RUN");
+    has("review_reset_floating", "U2/3 (EN)");
     has("review_regulator_caps", "U2's output");
     has("review_crystal_load", "Y1's load is 55 pF");
     has("si_stub", "via/stubv");

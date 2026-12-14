@@ -212,7 +212,26 @@ fn defined(m: &Model, n: usize) -> bool {
         })
 }
 
-/// Reset and enable inputs (by name) with no defined state.
+/// The pins (by name, normalised) a component's part pulls up inside it,
+/// as its `review.pulled_up` parameter lists them (`RUN`, or `RUN, EN`):
+/// the RP2040's RUN has an on-chip pull-up, so it is never floating.
+pub const PULLED_UP: &str = "review.pulled_up";
+
+fn pulled_up(m: &Model, c: usize) -> Vec<String> {
+    m.comps[c]
+        .params
+        .get(PULLED_UP)
+        .map(|v| {
+            v.split(|ch: char| ch == ',' || ch.is_whitespace())
+                .filter(|w| !w.is_empty())
+                .map(super::model::norm)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Reset and enable inputs (by name) with no defined state, unless their
+/// part pulls them up inside ([`PULLED_UP`]).
 fn reset_floating(o: &mut Out, m: &Model) {
     use crate::symbol::PinType;
     let k = o.cover(Code::ReviewResetFloating);
@@ -222,6 +241,11 @@ fn reset_floating(o: &mut Out, m: &Model) {
         }
         for (i, pin) in occ.pins.iter().enumerate() {
             if pin.ty != Some(PinType::Input) || !RESETS.contains(&m.pin_name(c, i).as_str()) {
+                continue;
+            }
+            if pulled_up(m, c).contains(&m.pin_name(c, i)) {
+                o.coverage[k].skipped.push(json!({"ref": m.pin_ref(c, i),
+                    "reason": format!("pulled up inside its part ({PULLED_UP})")}));
                 continue;
             }
             o.coverage[k].judged += 1;
@@ -863,6 +887,23 @@ mod tests {
         assert_eq!(f[0].0, "review_reset_floating");
         assert_eq!(f[0].1["pin"], "U1/1");
         assert!(found(&[mcu, r("R1", "10k", "RUN", "3V3")]).is_empty());
+    }
+
+    #[test]
+    fn a_reset_its_part_pulls_up_inside_is_defined() {
+        // The RP2040's RUN has an on-chip pull-up: its library component
+        // says so, and a bare RUN is no finding.
+        let mcu = part(
+            "U1",
+            Category::Ic,
+            &[("review.pulled_up", "RUN, nEN")],
+            &[("RUN", Input, "RUN"), ("EN", Input, "EN2")],
+        );
+        let f = found(std::slice::from_ref(&mcu));
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].1["pin"], "U1/2");
+        let bare = part("U1", Category::Ic, &[], &[("RUN", Input, "RUN")]);
+        assert_eq!(found(&[bare])[0].0, "review_reset_floating");
     }
 
     #[test]

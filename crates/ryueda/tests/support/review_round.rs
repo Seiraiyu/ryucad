@@ -24,13 +24,23 @@ pub fn buck() -> Vec<Vec<String>> {
     ])]
 }
 
-/// The RP2040's parts as the checks read them: the MIC5219 a regulator,
+/// The RP2040's parts as the checks read them: RUN pulled up inside the
+/// RP2040 (`review.pulled_up`), the MIC5219 a regulator,
 /// the 12 MHz crystal's load 20 pF (YIC's 12M20P2), the LEDs' forward
 /// voltage and rating; and its decoupling loops held to 20 mm (its
 /// RP2040's capacitors sit up to 19 mm from the pins the schematic's
 /// idiom gives them).
 pub fn rp2040(board: &str) -> Vec<Vec<String>> {
     vec![
+        // RUN has an on-chip pull-up (the RP2040 datasheet's RUN pin; the
+        // Pico datasheet's ~50 kΩ to 3.3 V), so it never floats.
+        s(&[
+            "libcomp",
+            "edit",
+            "rp2040_rp2040",
+            "--param",
+            "review.pulled_up=RUN",
+        ]),
         s(&[
             "libcomp",
             "edit",
@@ -98,7 +108,9 @@ pub fn adjustable_symbol(root: &std::path::Path) {
 /// after [`rp2040`] and [`adjustable_symbol`]:
 /// 1. GPIO4 and GPIO5 moved onto nets of an I²C bus, I2C0_SDA and
 ///    I2C0_SCL, with a pull-up on SDA only;
-/// 2. RUN's pull-up R9 not fitted;
+/// 2. the regulator's enable left floating: JP4, which ties EN to VSYS,
+///    not fitted (design 1144 named a floating RUN pin, but the RP2040
+///    pulls RUN up on chip: the round's first agent rightly refused it);
 /// 3. the regulator's output capacitors (C5, C14, C15) not fitted;
 /// 4. the crystal's load capacitors 100 pF;
 /// 5. a stub on the USB pair (n_r5_2): a via and 4 mm on the bottom;
@@ -129,7 +141,7 @@ pub fn faults(board: &str) -> Vec<Vec<String>> {
         s(&["connect", "mitayi/r20/1", "I2C0_SDA"]),
         s(&["connect", "mitayi/r20/2", "rail:+3V3"]),
         // 2.
-        s(&["component", "edit", "mitayi/r9", "--param", "dnp=yes"]),
+        s(&["component", "edit", "mitayi/jp4", "--param", "dnp=yes"]),
         // 3.
         s(&["component", "edit", "mitayi/c5", "--param", "dnp=yes"]),
         s(&["component", "edit", "mitayi/c14", "--param", "dnp=yes"]),
