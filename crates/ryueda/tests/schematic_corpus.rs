@@ -25,10 +25,16 @@ mod ethernet;
 mod frontend;
 #[path = "support/gitrepo.rs"]
 mod gitrepo;
+#[path = "support/review_round.rs"]
+mod review_round;
 #[path = "support/rp2040.rs"]
 mod rp2040;
+#[path = "support/rp2040_board.rs"]
+mod rp2040_board;
 #[path = "support/rp2040_parts.rs"]
 mod rp2040_parts;
+#[path = "support/usb_si.rs"]
+mod usb_si;
 
 use assert_cmd::Command;
 use serde_json::Value;
@@ -2493,7 +2499,9 @@ fn a_region_moved_on_one_side_and_edited_on_the_other_merge() {
 /// `buck-enclosure`, the buck with its bodies and 7.G's board, for the
 /// enclosure round (9.D), and `breakout-sim`, the breakout with its
 /// models, bindings and too weak pull-ups, for the testbench round
-/// (12.C), written into
+/// (12.C), and `rp2040-review`, the routed RP2040 with its channels,
+/// review data and eight seeded faults, for the review round (12.F),
+/// written into
 /// `RYUEDA_ROUND_OUT/<circuit>` for a round's sessions to start from (with
 /// each block's lint as `<circuit>/baseline.json`). Run by hand:
 /// `RYUEDA_ROUND_OUT=<dir> cargo test -p ryueda --test schematic_corpus -- --ignored round_projects`.
@@ -2602,6 +2610,30 @@ fn round_projects() {
             for args in rp2040_parts::script() {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 ryueda(&board, 1, &args);
+            }
+            // The review round (ryueda 12.F) starts from the RP2040 routed
+            // (8.D's fixture), its channels (12.D), its review data and
+            // the round's eight seeded faults: `rp2040-review`.
+            let review = out.join("rp2040-review");
+            copy_dir(&board, &review);
+            for (path, text) in usb_si::files() {
+                let at = review.join(path);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(at, text).unwrap();
+            }
+            let id = rp2040_board::BOARD;
+            for args in rp2040_board::script()
+                .into_iter()
+                .chain(usb_si::script(id))
+                .chain(review_round::rp2040(id))
+            {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                ryueda(&review, 1, &args);
+            }
+            review_round::adjustable_symbol(&review);
+            for args in review_round::faults(id) {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                ryueda(&review, 1, &args);
             }
         }
     }

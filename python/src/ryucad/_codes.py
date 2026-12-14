@@ -579,6 +579,19 @@ class Code(str, Enum):
     PI_DECOUPLING_FAR = "pi_decoupling_far"
     PI_NO_DATA = "pi_no_data"
     PI_UNCONVERGED = "pi_unconverged"
+    REVIEW_BUS_PULLUP = "review_bus_pullup"
+    REVIEW_RESET_FLOATING = "review_reset_floating"
+    REVIEW_REGULATOR_CAPS = "review_regulator_caps"
+    REVIEW_CRYSTAL_LOAD = "review_crystal_load"
+    REVIEW_USB_C_CC = "review_usb_c_cc"
+    REVIEW_CONNECTOR_ESD = "review_connector_esd"
+    REVIEW_UNUSED_INPUT = "review_unused_input"
+    REVIEW_LED_CURRENT = "review_led_current"
+    REVIEW_DIVIDER_RATIO = "review_divider_ratio"
+    REVIEW_CHECKLIST = "review_checklist"
+    REVIEW_NOTE = "review_note"
+    REVIEW_STALE = "review_stale"
+    REVIEW_RECORD_NOT_FOUND = "review_record_not_found"
 
 
 #: Each code's exit class.
@@ -1151,4 +1164,17 @@ EXIT: dict[Code, int] = {
     Code.PI_DECOUPLING_FAR: 1,
     Code.PI_NO_DATA: 1,
     Code.PI_UNCONVERGED: 1,
+    Code.REVIEW_BUS_PULLUP: 1,
+    Code.REVIEW_RESET_FLOATING: 1,
+    Code.REVIEW_REGULATOR_CAPS: 1,
+    Code.REVIEW_CRYSTAL_LOAD: 1,
+    Code.REVIEW_USB_C_CC: 1,
+    Code.REVIEW_CONNECTOR_ESD: 1,
+    Code.REVIEW_UNUSED_INPUT: 1,
+    Code.REVIEW_LED_CURRENT: 1,
+    Code.REVIEW_DIVIDER_RATIO: 1,
+    Code.REVIEW_CHECKLIST: 1,
+    Code.REVIEW_NOTE: 1,
+    Code.REVIEW_STALE: 1,
+    Code.REVIEW_RECORD_NOT_FOUND: 1,
 }

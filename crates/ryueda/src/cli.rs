@@ -4119,6 +4119,113 @@ enum ReviewCmd {
     /// share it.
     #[command(subcommand)]
     Package(ReviewPackageCmd),
+    /// A design's review brief (ryueda 12.F), the project's only design
+    /// unless named: what a reviewer needs in one answer (blocks,
+    /// components with their part data and datasheets, nets with their
+    /// intent, ERC, testbench, and with --board DRC, SI and PI findings with
+    /// waivers, the checklists' findings and coverage, recorded reviews).
+    /// --out DIR writes each block's sheets and the board as SVG and PNG.
+    /// Read-only; the same project gives the same brief, byte for byte.
+    Brief {
+        #[arg(long)]
+        design: Option<String>,
+        #[arg(long)]
+        board: Option<String>,
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+    },
+    /// Design review's checklists (ryueda 12.F): the built-in checks every
+    /// design gets and the project's checklist files.
+    #[command(subcommand)]
+    Checklist(ReviewChecklistCmd),
+    /// Recorded reviews (ryueda 12.F): review/<id>.json, a reviewer's
+    /// findings against stable references (<block>/<object>). `check`
+    /// lists each open finding of severity error as an error, and one
+    /// whose references no longer resolve as review_stale.
+    #[command(subcommand)]
+    Record(ReviewRecordCmd),
+}
+
+#[derive(Subcommand)]
+enum ReviewRecordCmd {
+    /// Open a review of a design (the project's only one unless named),
+    /// by you (its author is your participant name: RYUEDA_PARTICIPANT,
+    /// or `agent`): it notes the project's revision, and --board's.
+    Add {
+        #[arg(long)]
+        design: Option<String>,
+        #[arg(long)]
+        board: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Record a finding in a review, open: --code a checklist's
+    /// (review_bus_pullup, …, review_checklist) or review_note,
+    /// --severity error or warning (warning by default), --ref what it is
+    /// about (repeat; each must resolve: <block>/<component>,
+    /// <block>/<component>/<pin>, <block>/<net>, a check finding's
+    /// <design>:<path> or <design>:<path>/<pin>, or a board's object as
+    /// its findings name it: <board>:<refdes>, <board>:<refdes>/<pad>,
+    /// <board>:track/<id>, <board>:via/<id>, …), --message what you found.
+    /// --dry-run judges it without recording it.
+    Finding {
+        review: String,
+        #[arg(long)]
+        code: String,
+        #[arg(long)]
+        severity: Option<String>,
+        #[arg(long = "ref", required = true, value_name = "REF")]
+        refs: Vec<String>,
+        #[arg(long)]
+        message: String,
+        #[arg(long)]
+        id: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Resolve a recorded finding (it was fixed), optionally saying how.
+    Resolve {
+        review: String,
+        finding: String,
+        #[arg(long)]
+        reason: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Waive a recorded finding: accepted as it is, with --reason.
+    Waive {
+        review: String,
+        finding: String,
+        #[arg(long)]
+        reason: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Each recorded review: its author, design and findings' counts.
+    List,
+    /// A recorded review whole, each finding with any references that no
+    /// longer resolve.
+    Show { review: String },
+}
+
+#[derive(Subcommand)]
+enum ReviewChecklistCmd {
+    /// Run a design's checklists (the project's only design unless named):
+    /// each finding (review_bus_pullup, review_reset_floating,
+    /// review_regulator_caps, review_crystal_load, review_usb_c_cc,
+    /// review_connector_esd, review_unused_input, review_led_current,
+    /// review_divider_ratio, review_checklist), all warnings, and each
+    /// check's coverage: what it judged and what it skipped for want of
+    /// data. Read-only.
+    Run {
+        #[arg(long)]
+        design: Option<String>,
+    },
+    /// The built-in checks' codes and the project's checklist files
+    /// (review/checklists/<id>.json), each with its checks and faults.
+    List,
 }
 
 #[derive(Subcommand)]
@@ -6357,6 +6464,85 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             channel: channel.clone(),
             files: out.is_some(),
         },
+        Command::Review(ReviewCmd::Checklist(ReviewChecklistCmd::Run { design })) => {
+            Request::ReviewChecklistRun {
+                design: design.clone(),
+            }
+        }
+        Command::Review(ReviewCmd::Checklist(ReviewChecklistCmd::List)) => {
+            Request::ReviewChecklistList {}
+        }
+        Command::Review(ReviewCmd::Brief { design, board, out }) => Request::ReviewBrief {
+            design: design.clone(),
+            board: board.clone(),
+            files: out.is_some(),
+        },
+        Command::Review(ReviewCmd::Record(r)) => match r {
+            ReviewRecordCmd::Add {
+                design,
+                board,
+                id,
+                expect,
+            } => Request::ReviewRecordAdd {
+                design: design.clone(),
+                board: board.clone(),
+                id: id.clone(),
+                expected_revision: expect.expect.clone(),
+                dry_run: false,
+                brief: false,
+            },
+            ReviewRecordCmd::Finding {
+                review,
+                code,
+                severity,
+                refs,
+                message,
+                id,
+                expect,
+            } => Request::ReviewRecordFinding {
+                review: review.clone(),
+                code: code.clone(),
+                severity: severity.clone(),
+                refs: refs.clone(),
+                message: message.clone(),
+                id: id.clone(),
+                expected_revision: expect.expect.clone(),
+                dry_run: false,
+                brief: false,
+            },
+            ReviewRecordCmd::Resolve {
+                review,
+                finding,
+                reason,
+                expect,
+            } => Request::ReviewRecordClose {
+                review: review.clone(),
+                finding: finding.clone(),
+                waive: false,
+                reason: reason.clone(),
+                expected_revision: expect.expect.clone(),
+                dry_run: false,
+                brief: false,
+            },
+            ReviewRecordCmd::Waive {
+                review,
+                finding,
+                reason,
+                expect,
+            } => Request::ReviewRecordClose {
+                review: review.clone(),
+                finding: finding.clone(),
+                waive: true,
+                reason: Some(reason.clone()),
+                expected_revision: expect.expect.clone(),
+                dry_run: false,
+                brief: false,
+            },
+            ReviewRecordCmd::List => Request::ReviewRecordList {},
+            ReviewRecordCmd::Show { review } => Request::ReviewRecordShow {
+                review: review.clone(),
+            },
+        },
         Command::Board(BoardCmd::Pi(PiCmd::Run { board, rail, out })) => Request::BoardPiRun {
             board: board.clone(),
             rail: rail.clone(),
@@ -6679,6 +6865,15 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
     }))
 }
 
+/// Whether a review command is design review's (ryueda 12.F), answered
+/// by the project's session rather than the hosted service.
+fn local_review(cmd: &ReviewCmd) -> bool {
+    matches!(
+        cmd,
+        ReviewCmd::Checklist(_) | ReviewCmd::Record(_) | ReviewCmd::Brief { .. }
+    )
+}
+
 fn no_daemon(cli: &Cli) -> bool {
     cli.no_daemon || std::env::var("RYUEDA_NO_DAEMON").is_ok_and(|v| v == "1")
 }
@@ -6724,7 +6919,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             org: true,
             ..
         } => ryueda::review::where_used_org(&find_root(&here)?, part, label.as_deref(), *direct),
-        Command::Review(cmd) => {
+        Command::Review(cmd) if !local_review(cmd) => {
             use ryu_review::Action;
             if let ReviewCmd::Package(p) = cmd {
                 let s = ryueda::review::session(&here)?;
@@ -6795,6 +6990,9 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 },
                 ReviewCmd::Approvals { pr } => Action::Approvals { pr: *pr },
                 ReviewCmd::Package(_) => unreachable!("answered above"),
+                ReviewCmd::Checklist(_) | ReviewCmd::Record(_) | ReviewCmd::Brief { .. } => {
+                    unreachable!("a local review command")
+                }
             };
             ryueda::review::run(&here, action)
         }
@@ -7000,7 +7198,8 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     }
     if let Command::Sim(SimCmd::Run { out: Some(out), .. })
     | Command::Board(BoardCmd::Si(SiCmd::Run { out: Some(out), .. }))
-    | Command::Board(BoardCmd::Pi(PiCmd::Run { out: Some(out), .. })) = cmd
+    | Command::Board(BoardCmd::Pi(PiCmd::Run { out: Some(out), .. }))
+    | Command::Review(ReviewCmd::Brief { out: Some(out), .. }) = cmd
     {
         let mut result = a.result;
         write_sim_files(&here.join(out), &mut result)?;

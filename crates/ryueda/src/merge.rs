@@ -426,6 +426,8 @@ pub fn newest(kind: &str) -> Option<u64> {
         crate::sim::bench::KIND => crate::sim::bench::FORMAT,
         crate::si::channel::KIND => crate::si::channel::FORMAT,
         crate::board::RULES_KIND => crate::board::rules::FORMAT,
+        crate::dreview::record::KIND => crate::dreview::record::FORMAT,
+        crate::dreview::checklist::KIND => crate::dreview::checklist::FORMAT,
         _ => return None,
     })
 }
@@ -578,6 +580,31 @@ mod tests {
             newest(crate::board::HOLE_KIND),
             Some(crate::board::file::NEWEST_ITEM)
         );
+    }
+
+    #[test]
+    fn reviews_merge_by_finding() {
+        let f = |status: &str| {
+            json!({"code": "review_note", "severity": "warning", "refs": ["top/r1"],
+                   "message": "m", "status": status})
+        };
+        let review = |findings: Value| {
+            json!({"format": 1, "kind": crate::dreview::record::KIND, "author": "a",
+                   "design": "main", "findings": findings})
+        };
+        let base = review(json!({"f1": f("open")}));
+        let ours = review(json!({"f1": f("resolved"), "f2": f("open")}));
+        let theirs = review(json!({"f1": f("open"), "f3": f("open")}));
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert_eq!(
+            m.value,
+            review(json!({"f1": f("resolved"), "f2": f("open"), "f3": f("open")}))
+        );
+        // One finding resolved on one side and waived on the other conflicts.
+        let theirs = review(json!({"f1": f("waived")}));
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(!m.conflicts.is_empty());
     }
 
     #[test]

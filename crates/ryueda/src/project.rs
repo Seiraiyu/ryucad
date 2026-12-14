@@ -567,6 +567,14 @@ pub struct Project {
     pub sims: BTreeMap<Id, Loaded<crate::sim::bench::Bench>>,
     /// The faults of files in `sims/` that aren't testbenches.
     pub sim_faults: Vec<Fault>,
+    /// Design review's checklist files (ryueda 12.F), by ID; in the
+    /// revision when there are any.
+    pub checklists: BTreeMap<Id, Loaded<crate::dreview::checklist::Checklist>>,
+    /// Recorded reviews (ryueda 12.F), by ID; in the revision when there
+    /// are any.
+    pub reviews: BTreeMap<Id, Loaded<crate::dreview::record::Review>>,
+    /// The faults of files in `review/` that are neither.
+    pub review_faults: Vec<Fault>,
 }
 
 /// The organisation's style: the library project `schematic.style_from`
@@ -650,6 +658,9 @@ impl Project {
         let (imports, import_faults) = crate::import::record::load(src)?;
         board_faults.extend(import_faults);
         let (sims, sim_faults) = crate::sim::bench::load(src)?;
+        let (checklists, mut review_faults) = crate::dreview::checklist::load(src)?;
+        let (reviews, record_faults) = crate::dreview::record::load(src)?;
+        review_faults.extend(record_faults);
         let mut h = blake3::Hasher::new();
         h.update(b"ryueda.project.1");
         design::piece(&mut h, &bytes);
@@ -701,6 +712,20 @@ impl Project {
             for id in sims.keys() {
                 let path = crate::sim::bench::path_of(id);
                 design::piece(&mut h, id.as_str().as_bytes());
+                design::piece(&mut h, &src.read(&path)?.unwrap_or_default());
+            }
+        }
+        // And design review's files (ryueda 12.F), when it has any.
+        if !checklists.is_empty() || !reviews.is_empty() {
+            h.update(b"ryueda.review");
+            for id in checklists.keys() {
+                let path = crate::dreview::checklist::path_of(id);
+                design::piece(&mut h, path.as_bytes());
+                design::piece(&mut h, &src.read(&path)?.unwrap_or_default());
+            }
+            for id in reviews.keys() {
+                let path = crate::dreview::record::path_of(id);
+                design::piece(&mut h, path.as_bytes());
                 design::piece(&mut h, &src.read(&path)?.unwrap_or_default());
             }
         }
@@ -863,6 +888,9 @@ impl Project {
             imports,
             sims,
             sim_faults,
+            checklists,
+            reviews,
+            review_faults,
         };
         let builtin = crate::style::builtin();
         let org_palette: Vec<String> = p
@@ -1368,6 +1396,25 @@ impl Project {
             }
             out.extend(l.faults.iter().cloned());
         }
+        out.extend(self.review_faults.iter().cloned());
+        let errs = self
+            .checklists
+            .values()
+            .map(|l| (l.item.as_ref().err(), &l.faults))
+            .chain(
+                self.reviews
+                    .values()
+                    .map(|l| (l.item.as_ref().err(), &l.faults)),
+            );
+        for (e, faults) in errs {
+            if let Some(e) = e {
+                out.push(Fault {
+                    severity: Severity::Error,
+                    error: e.clone(),
+                });
+            }
+            out.extend(faults.iter().cloned());
+        }
         out
     }
 
@@ -1394,9 +1441,11 @@ impl Project {
             crate::board::preset::PRESETS,
             crate::import::record::IMPORTS,
             crate::sim::bench::SIMS,
+            crate::dreview::record::REVIEW,
         ] {
             out.extend(files_of(root, folder));
         }
+        out.extend(files_of(root, &crate::dreview::checklist::folder()));
         // PDM: properties, and each part's release records.
         out.extend(files_of(root, crate::pdm::PROPERTIES));
         for (part, meta) in listed(root, crate::pdm::RELEASES) {

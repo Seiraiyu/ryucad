@@ -1494,6 +1494,90 @@ fn dispatch(
         Request::BoardSiTouchstoneCheck { file, .. } => {
             crate::si::cmd::touchstone_check(session.project(), &file)
         }
+        Request::ReviewChecklistRun { design } => {
+            crate::dreview::checklist_run(session, design.as_deref())
+        }
+        Request::ReviewChecklistList {} => Ok(crate::dreview::checklist_list(session.project())),
+        Request::ReviewBrief {
+            design,
+            board,
+            files,
+        } => crate::dreview::brief::brief(session, design.as_deref(), board.as_deref(), files),
+        Request::ReviewRecordAdd {
+            design,
+            board,
+            id,
+            expected_revision,
+            dry_run: _,
+            brief: _,
+        } => {
+            let by = caller_name(live, me);
+            check_revision(
+                "the project",
+                &session.project().revision,
+                expected_revision.as_deref(),
+            )?;
+            crate::dreview::record::add(
+                session,
+                &by,
+                design.as_deref(),
+                board.as_deref(),
+                id.as_deref(),
+            )
+        }
+        Request::ReviewRecordFinding {
+            review,
+            code,
+            severity,
+            refs,
+            message,
+            id,
+            expected_revision,
+            dry_run: _,
+            brief: _,
+        } => {
+            check_revision(
+                "the project",
+                &session.project().revision,
+                expected_revision.as_deref(),
+            )?;
+            crate::dreview::record::finding(
+                session,
+                &review,
+                &crate::dreview::record::New {
+                    code: &code,
+                    severity: severity.as_deref(),
+                    refs: &refs,
+                    message: &message,
+                    id: id.as_deref(),
+                },
+            )
+        }
+        Request::ReviewRecordClose {
+            review,
+            finding,
+            waive,
+            reason,
+            expected_revision,
+            dry_run: _,
+            brief: _,
+        } => {
+            check_revision(
+                "the project",
+                &session.project().revision,
+                expected_revision.as_deref(),
+            )?;
+            let status = if waive {
+                crate::dreview::record::Status::Waived
+            } else {
+                crate::dreview::record::Status::Resolved
+            };
+            crate::dreview::record::close(session, &review, &finding, status, reason.as_deref())
+        }
+        Request::ReviewRecordList {} => Ok(crate::dreview::record::list(session.project())),
+        Request::ReviewRecordShow { review } => {
+            crate::dreview::record::show(session.project(), &review)
+        }
         Request::BoardPiRun { board, rail, files } => {
             crate::board::picmd::run(session, &board, rail.as_deref(), files)
         }

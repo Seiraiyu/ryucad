@@ -172,11 +172,44 @@ fn readiness_in(session: &mut Session, part: &Id, shared: &Shared) -> Result<Rea
 /// A board's DRC problems (design 1035, plan 14.D): each error not waived
 /// as `board_unplaced`, `board_footprint_unsupported` (a warning too:
 /// its pads are left out) or `board_drc_error`, with the board and the
-/// finding; the board's own error when it doesn't check.
+/// finding; the board's own error when it doesn't check. Its channels'
+/// and rails' unwaived errors too (ryueda 12.F), each a `board_drc_error`
+/// holding the SI or PI finding.
 pub(crate) fn board_problems(session: &mut Session, part: &Id, out: &mut Vec<Value>) {
     let Ok(bid) = Id::parse(part.as_str(), "board") else {
         return;
     };
+    // The board's channels and rails (ryueda 12.F): their unwaived errors.
+    let waivers = session
+        .project()
+        .boards
+        .get(&bid)
+        .and_then(|b| b.rules.as_ref())
+        .and_then(|r| r.item.as_ref().ok())
+        .map(|r| r.waivers.clone())
+        .unwrap_or_default();
+    for got in [
+        crate::si::cmd::findings(session, &bid),
+        crate::board::picmd::findings(session, &bid),
+    ] {
+        match got {
+            Err(e) => out.push(json!(e)),
+            Ok(mut fs) => {
+                drop(crate::board::rules::apply_waivers(
+                    &mut fs,
+                    &waivers,
+                    bid.as_str(),
+                ));
+                for f in fs.iter().filter(|f| f.is_error() && f.waived.is_none()) {
+                    out.push(json!(
+                        Error::new(Code::BoardDrcError, format!("board {part}: {}", f.message))
+                            .with("board", part)
+                            .with("finding", f)
+                    ));
+                }
+            }
+        }
+    }
     match session.board_check(&bid) {
         Err(e) => out.push(json!(e)),
         Ok(c) => {
@@ -203,7 +236,8 @@ pub(crate) fn board_problems(session: &mut Session, part: &Id, out: &mut Vec<Val
 /// at `working`; every populated occurrence whose component has no maker
 /// part number (raw `part_unidentified`, whatever severity it is given);
 /// supply findings `parts.json` raises to `error`; its testbenches'
-/// unwaived `sim_measure` and `sim_failed` errors, each run (12.C).
+/// unwaived `sim_measure` and `sim_failed` errors, each run (12.C); its
+/// recorded reviews' open findings of severity error (12.F).
 fn design_problems(session: &mut Session, part: &Id, r: &mut Readiness) -> Result<()> {
     use crate::fault::Fault;
     let cats = session.catalogues()?;
@@ -216,6 +250,9 @@ fn design_problems(session: &mut Session, part: &Id, r: &mut Readiness) -> Resul
             .collect()
     };
     r.problems.extend(errors(p.faults()));
+    // Its recorded reviews' open errors (ryueda 12.F).
+    r.problems
+        .extend(errors(crate::dreview::record::check_faults(p, Some(part))));
     r.problems.extend(errors(
         crate::doctor::diagnose(&root, p)
             .iter()

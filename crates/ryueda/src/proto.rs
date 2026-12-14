@@ -1690,6 +1690,94 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         files: bool,
     },
+    /// A design's built-in review checks and checklists (ryueda 12.F):
+    /// their findings and what each judged and skipped.
+    #[serde(rename = "review.checklist.run")]
+    ReviewChecklistRun {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        design: Option<String>,
+    },
+    /// A design's review brief (ryueda 12.F): its blocks, components with
+    /// their part data, nets with their intent, every finding (ERC,
+    /// testbenches, and with `board` DRC, channels and rails), the
+    /// checklists and recorded reviews; with `files`, each block's canvas
+    /// and the board as SVG text in `files`.
+    #[serde(rename = "review.brief")]
+    ReviewBrief {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        design: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        files: bool,
+    },
+    /// The built-in checks' codes and the project's checklist files.
+    #[serde(rename = "review.checklist.list")]
+    ReviewChecklistList {},
+    /// A recorded review opened (ryueda 12.F): its author the caller, the
+    /// project's revision noted (and the board's when named).
+    #[serde(rename = "review.record.add")]
+    ReviewRecordAdd {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        design: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A finding recorded in a review, open.
+    #[serde(rename = "review.record.finding")]
+    ReviewRecordFinding {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        review: String,
+        code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        severity: Option<String>,
+        refs: Vec<String>,
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A recorded finding resolved (or, with `waive`, waived: a waiver
+    /// gives its reason).
+    #[serde(rename = "review.record.close")]
+    ReviewRecordClose {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        review: String,
+        finding: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        waive: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Each recorded review and its findings' counts.
+    #[serde(rename = "review.record.list")]
+    ReviewRecordList {},
+    /// A recorded review whole.
+    #[serde(rename = "review.record.show")]
+    ReviewRecordShow { review: String },
     /// A board's rails (or one) solved for their DC drop, their items'
     /// currents against capacity, and its decoupling loops (ryueda 12.E).
     #[serde(rename = "board.pi.run")]
@@ -2871,6 +2959,9 @@ impl Request {
             | Request::PresetEdit { dry_run, brief, .. }
             | Request::SimCreate { dry_run, brief, .. }
             | Request::SimEdit { dry_run, brief, .. }
+            | Request::ReviewRecordAdd { dry_run, brief, .. }
+            | Request::ReviewRecordFinding { dry_run, brief, .. }
+            | Request::ReviewRecordClose { dry_run, brief, .. }
             | Request::SimDelete { dry_run, brief, .. }
             | Request::BoardSiChannelAdd { dry_run, brief, .. }
             | Request::BoardSiChannelEdit { dry_run, brief, .. }
@@ -2927,6 +3018,9 @@ impl Request {
             | Request::PresetEdit { dry_run, brief, .. }
             | Request::SimCreate { dry_run, brief, .. }
             | Request::SimEdit { dry_run, brief, .. }
+            | Request::ReviewRecordAdd { dry_run, brief, .. }
+            | Request::ReviewRecordFinding { dry_run, brief, .. }
+            | Request::ReviewRecordClose { dry_run, brief, .. }
             | Request::SimDelete { dry_run, brief, .. }
             | Request::BoardSiChannelAdd { dry_run, brief, .. }
             | Request::BoardSiChannelEdit { dry_run, brief, .. }
@@ -2957,7 +3051,7 @@ impl Request {
             }
             _ => Err(crate::error::Error::new(
                 crate::error::Code::InvalidParam,
-                "--dry-run and --brief are for board writes (and --brief for board drc and sim run)",
+                "--dry-run and --brief are for board, testbench and review record writes (and --brief for board drc and sim run)",
             )
             .with("flag", if dry { "--dry-run" } else { "--brief" })),
         }
@@ -3013,6 +3107,9 @@ impl Request {
                 | Request::SimCreate { .. }
                 | Request::SimEdit { .. }
                 | Request::SimDelete { .. }
+                | Request::ReviewRecordAdd { .. }
+                | Request::ReviewRecordFinding { .. }
+                | Request::ReviewRecordClose { .. }
                 | Request::BoardCreate { .. }
                 | Request::BoardRulesSet { .. }
                 | Request::BoardRulesUnset { .. }

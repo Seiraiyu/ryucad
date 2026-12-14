@@ -1302,3 +1302,71 @@ pi_unconverged exit 1 "Pi unconverged"
   reason str Why: `iterations` (the solve's), `cells` (the mesh's cap), `refinement` (halving the cells moved a load past the bound).
   refinement_mv num How far the finest refinement moved a load, millivolts.
   iterations num The solve's iterations.
+
+review_bus_pullup exit 1 "Review bus pullup"
+  net str The line's net (`SDA`).
+  reason str `missing` (no pull-up to a rail) or `two_sets` (more than one).
+  pullups arr The pull-up resistors found.
+
+review_reset_floating exit 1 "Review reset floating"
+  pin str The input (`U3/26`, named `RUN`).
+  net str Its net, when it has one.
+
+review_regulator_caps exit 1 "Review regulator caps"
+  regulator str The regulator (`U2`).
+  side str `input` or `output`.
+  pin str The pin with no capacitor to ground.
+  net str Its net.
+
+review_crystal_load exit 1 "Review crystal load"
+  crystal str The crystal (`Y1`).
+  load_pf num Its load: the two capacitors in series plus the stray, picofarads.
+  required_pf num Its `load_capacitance`, picofarads.
+  stray_pf num The stray assumed, picofarads.
+  capacitors arr The two load capacitors.
+
+review_usb_c_cc exit 1 "Review usb c cc"
+  connector str The USB-C connector.
+  pin str The CC pin.
+  net str Its net, when it has one.
+  reason str `missing` (no resistor to ground) or `value` (one not 5.1 kΩ).
+  ohms num The resistor's value, when it has one.
+
+review_connector_esd exit 1 "Review connector esd"
+  connector str The external connector.
+  pin str The signal's pin.
+  net str Its net.
+
+review_unused_input exit 1 "Review unused input"
+  pin str The input left open.
+
+review_led_current exit 1 "Review led current"
+  led str The LED.
+  resistor str Its series resistor.
+  amps num Its current: the rail's voltage less its forward voltage, over the resistor.
+  rating_amps num Its `current_rating`.
+
+review_divider_ratio exit 1 "Review divider ratio"
+  regulator str The regulator.
+  pin str Its feedback pin.
+  set_volts num What the divider sets: its `reference_voltage` times one plus top over bottom.
+  rail str The rail it regulates.
+  rail_volts num The rail's voltage intent.
+  top str The divider's top resistor.
+  bottom str Its bottom resistor.
+
+review_checklist exit 1 "Review checklist"
+  checklist str The checklist file's ID.
+  check str The check's ID in it.
+
+review_note exit 1 "Review note"
+  review str The review that records it.
+
+review_stale exit 1 "Review stale"
+  review str The review.
+  finding str The finding.
+  refs arr Its references that no longer resolve.
+
+review_record_not_found exit 1 "Review record not found"
+  review str The review asked for.
+  finding str The finding asked for, when one was.

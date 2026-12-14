@@ -40,6 +40,8 @@ mod generated;
 mod notch_board;
 #[path = "support/parts.rs"]
 mod parts;
+#[path = "support/review_round.rs"]
+mod review_round;
 #[path = "support/rp2040.rs"]
 mod rp2040;
 #[path = "support/rp2040_board.rs"]
@@ -4316,6 +4318,97 @@ fn rails(threads: usize) -> BTreeMap<String, String> {
                 blake3::hash(&bytes).to_hex()[..32].to_owned(),
             );
         }
+    }
+    out
+}
+
+/// The RP2040's design review (ryueda 12.F): its review data and the
+/// review round's faults seeded, `review checklist run`'s answer and
+/// `review brief`'s with its board, and every file `--out` writes, hashed
+/// in `tests/golden/review.txt`, on one thread and eight. Release only,
+/// as the board's replay is.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test determinism"
+)]
+fn the_rp2040s_review_is_bit_exact() {
+    let one = review(1);
+    assert_eq!(review(8), one, "one thread and eight differ");
+    let mut golden = Golden::new("tests/golden/review.txt");
+    golden.got = one;
+    golden.finish();
+}
+
+/// The RP2040 seeded for review on `threads` threads: its checklists'
+/// and brief's hashes and each brief file's.
+fn review(threads: usize) -> BTreeMap<String, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let rp = dir.path().join("rp2040");
+    std::fs::create_dir_all(&rp).unwrap();
+    ryueda(&rp, threads, &["init"]);
+    for (path, text) in rp2040_parts::footprints()
+        .into_iter()
+        .chain(usb_si::files())
+    {
+        let at = rp.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let id = rp2040_board::BOARD;
+    for args in rp2040::script()
+        .into_iter()
+        .chain(rp2040_parts::script())
+        .chain(rp2040_board::script())
+        .chain(usb_si::script(id))
+        .chain(review_round::rp2040(id))
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&rp, threads, &args);
+    }
+    review_round::adjustable_symbol(&rp);
+    for args in review_round::faults(id) {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&rp, threads, &args);
+    }
+    let hash = |v: &Value| {
+        blake3::hash(ryueda::canonical::to_string(v).as_bytes()).to_hex()[..32].to_owned()
+    };
+    let mut out = BTreeMap::new();
+    out.insert(
+        "review.rp2040.checklists".to_owned(),
+        hash(&ryueda(&rp, threads, &["review", "checklist", "run"])),
+    );
+    let files = dir.path().join("brief");
+    let mut brief = ryueda(
+        &rp,
+        threads,
+        &[
+            "review",
+            "brief",
+            "--board",
+            id,
+            "--out",
+            files.to_str().unwrap(),
+        ],
+    );
+    // The golden is of what the brief says: revisions hash file bytes.
+    for k in ["out", "revision"] {
+        brief.as_object_mut().unwrap().remove(k);
+    }
+    out.insert("review.rp2040.brief".to_owned(), hash(&brief));
+    let mut written: Vec<_> = std::fs::read_dir(&files)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    written.sort();
+    assert_eq!(written.len(), 4, "{written:?}");
+    for f in written {
+        let bytes = std::fs::read(files.join(&f)).unwrap();
+        out.insert(
+            format!("review.rp2040.files.{f}"),
+            blake3::hash(&bytes).to_hex()[..32].to_owned(),
+        );
     }
     out
 }
