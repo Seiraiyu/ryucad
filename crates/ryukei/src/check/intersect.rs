@@ -729,13 +729,19 @@ fn crossing_pieces(
             )
         })
         .collect();
+    // The cube holding a piece, if one does.
     let inside = |bx: &Box3| {
-        cubes.iter().any(|c| {
+        cubes.iter().position(|c| {
             let (x, y, u, v) = (bx.min(), bx.max(), c.min(), c.max());
             x.x >= u.x && x.y >= u.y && x.z >= u.z && y.x <= v.x && y.y <= v.y && y.z <= v.z
         })
     };
     let mut done: Vec<Box3> = Vec::new();
+    // A cube is left out of the searches outside the strips once, and as
+    // itself: its pieces are a touch by the cube's own argument, which
+    // covers the cube and nothing past it (a piece's box grown by half
+    // its strip could reach far past a small cube, #1553's review).
+    let mut cubes_done = vec![false; cubes.len()];
     let mut todo: Vec<(EdgeId, [f64; 2])> = shared
         .iter()
         .map(|&e| (e, body.edges[e].interval))
@@ -763,8 +769,11 @@ fn crossing_pieces(
                     stack.push(([mid, iv[1]], depth + 1));
                     continue;
                 }
-                if inside(&bx) {
-                    done.push(bx.grow(w / 2.0));
+                if let Some(k) = inside(&bx) {
+                    if !cubes_done[k] {
+                        cubes_done[k] = true;
+                        done.push(cubes[k]);
+                    }
                 } else {
                     open.push((e, iv, bx));
                 }
@@ -781,7 +790,7 @@ fn crossing_pieces(
             .map(|(_, _, bx)| bx.grow(3.0 * w + 2.0 * tol))
             .collect();
         let parts = CONE_PARTS.saturating_mul(nears.len().max(1));
-        let cones = |f: FaceId| normal_cones(body, f, &nears, &cubes, parts, m).ok();
+        let cones = |f: FaceId| normal_cones(body, f, &nears, parts, m).ok();
         let (ca, cb) = match (cones(a), cones(b)) {
             (Some(x), Some(y)) => (x, y),
             _ => (vec![None; open.len()], vec![None; open.len()]),
@@ -1763,6 +1772,50 @@ mod tests {
         let (pieces, w) = crossing_pieces(&body, side, cap, &shared, 0.5, tol, &m).unwrap();
         assert!(w < 0.5, "{w}");
         assert!(pieces.len() > 8, "{}", pieces.len());
+    }
+
+    /// A piece inside a shared vertex's touch cube is left out of the
+    /// searches as the cube itself, never as its own box grown by half its
+    /// strip, which could reach past the cube where nothing certifies it
+    /// (#1553's review): a cylinder's side and cap with loose tolerances,
+    /// so the cube round the seam's vertex holds pieces.
+    #[test]
+    fn a_cube_piece_is_left_out_as_its_cube() {
+        // unmetered: a test, its fixtures small and bounded
+        let m = Meter::free();
+        let body = loosened(
+            primitive::cylinder(OpKey(1), 1.0, 2.0, &Rigid::IDENTITY)
+                .unwrap()
+                .0,
+            1e-3,
+        );
+        let side = body
+            .faces()
+            .find(|&f| matches!(body.surfaces[body.faces[f].surface], Surface::Cylinder(_)))
+            .unwrap();
+        let cap = body.faces().find(|&f| f != side).unwrap();
+        let shared = shared_edges(&body, side, cap);
+        let tol = slack(&body, side).max(slack(&body, cap));
+        let v = shared_vertices(&body, side, cap);
+        assert_eq!(v.len(), 1);
+        let p = body.vertices[v[0]].point;
+        let half = 0.5 * TOUCH * tol;
+        let cube = Box3::new(
+            Point3::new(p.x - half, p.y - half, p.z - half),
+            Point3::new(p.x + half, p.y + half, p.z + half),
+        );
+        let (pieces, _) = crossing_pieces(&body, side, cap, &shared, 0.5, tol, &m).unwrap();
+        let holding: Vec<&Box3> = pieces
+            .iter()
+            .filter(|b| {
+                let (lo, hi) = (b.min(), b.max());
+                (lo.x..=hi.x).contains(&p.x)
+                    && (lo.y..=hi.y).contains(&p.y)
+                    && (lo.z..=hi.z).contains(&p.z)
+            })
+            .collect();
+        assert!(holding.contains(&&cube), "{holding:?}");
+        assert!(holding.iter().all(|b| **b == cube), "{holding:?}");
     }
 
     /// Faces sharing an edge that also cross well outside the strip: two

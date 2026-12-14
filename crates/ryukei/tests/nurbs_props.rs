@@ -193,9 +193,6 @@ fn query(g: &mut Lcg) -> Point3 {
     )
 }
 
-/// The projection of a random point onto a random curve is a point of the
-/// curve at its distance, inside the domain, among the local minima, and
-/// no sample of the curve is nearer.
 /// [`curve_refinement_clamping_and_splitting_are_invisible`] for one seed.
 fn refinement_clamping_and_splitting(seed: u64) -> Result<(), TestCaseError> {
     let mut g = Lcg::new(seed);
@@ -222,6 +219,9 @@ fn clamping_a_periodic_quartic_is_invisible() {
     refinement_clamping_and_splitting(16824293198315030226).unwrap();
 }
 
+/// The projection of a random point onto a random curve is a point of the
+/// curve at its distance, inside the domain, among the local minima, and
+/// no sample of the curve is nearer.
 fn curve_projection(seed: u64) -> Result<(), TestCaseError> {
     let mut g = Lcg::new(seed);
     let c = any_curve(&mut g);
