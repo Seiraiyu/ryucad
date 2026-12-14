@@ -142,15 +142,16 @@ pub fn load(src: &dyn Source) -> Result<(BTreeMap<Id, Loaded<Review>>, Vec<Fault
 }
 
 /// Which of `refs` no longer resolve: a block reference
-/// (`<block>/<object>`, as `ryueda resolve` reads it), or an occurrence of
+/// (`<block>/<object>`, as `ryueda resolve` reads it), an occurrence of
 /// design `design` as ERC's and the checklists' findings name them (a
 /// component `<design>:<path>`, a pin `<design>:<path>/<pin>`, a net by
-/// its flattened ID).
+/// its flattened ID), or an object of a board as DRC's, SI's and PI's
+/// findings name them ([`on_board`]).
 pub fn unresolved<'a>(p: &Project, design: &Id, refs: &'a [String]) -> Vec<&'a String> {
     let mut known: Option<std::collections::BTreeSet<String>> = None;
     refs.iter()
         .filter(|r| {
-            if crate::refs::resolve(p, r).is_ok() {
+            if crate::refs::resolve(p, r).is_ok() || on_board(p, r) {
                 return false;
             }
             let set = known.get_or_insert_with(|| {
@@ -169,6 +170,59 @@ pub fn unresolved<'a>(p: &Project, design: &Id, refs: &'a [String]) -> Vec<&'a S
             !set.contains(r.as_str())
         })
         .collect()
+}
+
+/// Whether `r` names an object a board of the project holds, as the
+/// board's findings name it (ryueda 12.F's round): `<board>:outline`, a
+/// part by its reference designator or occurrence (`<board>:C11`) or a
+/// pad of it (`<board>:C11/2`, `<board>:J2/S1@p2`), or a track, via,
+/// hole, pour, keepout, drawing or channel by ID (`<board>:via/stubv`,
+/// `#hole` and the like after it). Nets and layers on a board are named
+/// by their block references instead.
+pub fn on_board(p: &Project, r: &str) -> bool {
+    let Some((b, rest)) = r.split_once(':') else {
+        return false;
+    };
+    let Some(board) = Id::parse(b, "board").ok().and_then(|id| p.boards.get(&id)) else {
+        return false;
+    };
+    if rest == "outline" {
+        return true;
+    }
+    if let Some((word, id)) = rest.split_once('/') {
+        let id = id.split(['/', '#']).next().unwrap_or_default();
+        let has = |ids: Vec<&Id>| ids.iter().any(|k| k.as_str() == id);
+        let found = match word {
+            "track" => Some(has(board.tracks.keys().collect())),
+            "via" => Some(has(board.vias.keys().collect())),
+            "hole" => Some(has(board.holes.keys().collect())),
+            "pour" => Some(has(board.pours.keys().collect())),
+            "keepout" => Some(has(board.keepouts.keys().collect())),
+            "drawing" => Some(has(board.drawings.keys().collect())),
+            "channel" => Some(has(board.channels.keys().collect())),
+            _ => None,
+        };
+        if let Some(found) = found {
+            return found;
+        }
+    }
+    if rest.starts_with("net:") || rest.starts_with("layer/") {
+        return false;
+    }
+    // A part, or a pad of it: the longest leading path that names one
+    // placed on the board.
+    let names = crate::board::clash::occurrence_names(&[p], &board.id);
+    let parts: Vec<&str> = rest
+        .split('@')
+        .next()
+        .unwrap_or_default()
+        .split('/')
+        .collect();
+    (1..=parts.len()).rev().any(|n| {
+        names
+            .get(&parts[..n].join("/"))
+            .is_some_and(|occ| board.placements.contains_key(occ))
+    })
 }
 
 fn not_found(review: &str, finding: Option<&str>) -> Error {

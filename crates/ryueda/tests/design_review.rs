@@ -19,10 +19,17 @@ mod rp2040_parts;
 mod usb_si;
 
 use assert_cmd::Command;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::Path;
 
 fn ryueda(dir: &Path, args: &[&str]) -> Value {
+    let v = envelope(dir, args);
+    assert_eq!(v["ok"], true, "{args:?}: {v}");
+    v["result"].clone()
+}
+
+/// `ryueda args` in `dir`, its whole envelope, whether it succeeded or not.
+fn envelope(dir: &Path, args: &[&str]) -> Value {
     let mut cmd = Command::cargo_bin("ryueda").unwrap();
     cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
     cmd.current_dir(dir)
@@ -34,9 +41,7 @@ fn ryueda(dir: &Path, args: &[&str]) -> Value {
         cmd.env_remove(v);
     }
     let out = cmd.args(args).output().unwrap();
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["ok"], true, "{args:?}: {v}");
-    v["result"].clone()
+    serde_json::from_slice(&out.stdout).unwrap()
 }
 
 fn run(dir: &Path, script: Vec<Vec<String>>) {
@@ -185,4 +190,40 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
             "{f}"
         );
     }
+    // A finding may name the board's objects as its DRC and SI findings
+    // do (the round's first agent couldn't): the stub's via and a pad of
+    // C11 resolve, a via the board doesn't have and a net on the board
+    // don't, and the via deleted leaves the finding stale.
+    ryueda(&rp, &["review", "record", "add", "--id", "r1"]);
+    let finding = |refs: &[&str]| -> Value {
+        let mut args = vec!["review", "record", "finding", "r1", "--code", "review_note"];
+        for r in refs {
+            args.extend(["--ref", r]);
+        }
+        args.extend(["--message", "the stub"]);
+        envelope(&rp, &args)
+    };
+    let via = format!("{id}:via/stubv");
+    let pad = format!("{id}:C11/2");
+    let f = finding(&[&via, &pad]);
+    assert_eq!(f["ok"], true, "{f}");
+    for bad in [
+        format!("{id}:via/nope"),
+        format!("{id}:net:usb_d+"),
+        "nope:via/stubv".to_owned(),
+    ] {
+        let e = finding(&[&bad]);
+        assert_eq!(e["error"]["code"], "ref_unresolved", "{bad}: {e}");
+    }
+    ryueda(&rp, &["board", "via", "delete", id, "stubv"]);
+    let c = envelope(&rp, &["check"]);
+    let review = &c["error"]["details"]["report"]["review"];
+    assert!(
+        review
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "review_stale" && f["details"]["refs"] == json!([via])),
+        "{c}"
+    );
 }
