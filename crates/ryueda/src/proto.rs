@@ -1718,6 +1718,12 @@ pub enum Request {
     /// project's revision noted (and the board's when named).
     #[serde(rename = "review.record.add")]
     ReviewRecordAdd {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         design: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1730,6 +1736,12 @@ pub enum Request {
     /// A finding recorded in a review, open.
     #[serde(rename = "review.record.finding")]
     ReviewRecordFinding {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
         review: String,
         code: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1745,6 +1757,12 @@ pub enum Request {
     /// gives its reason).
     #[serde(rename = "review.record.close")]
     ReviewRecordClose {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
         review: String,
         finding: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2941,6 +2959,9 @@ impl Request {
             | Request::PresetEdit { dry_run, brief, .. }
             | Request::SimCreate { dry_run, brief, .. }
             | Request::SimEdit { dry_run, brief, .. }
+            | Request::ReviewRecordAdd { dry_run, brief, .. }
+            | Request::ReviewRecordFinding { dry_run, brief, .. }
+            | Request::ReviewRecordClose { dry_run, brief, .. }
             | Request::SimDelete { dry_run, brief, .. }
             | Request::BoardSiChannelAdd { dry_run, brief, .. }
             | Request::BoardSiChannelEdit { dry_run, brief, .. }
@@ -2997,6 +3018,9 @@ impl Request {
             | Request::PresetEdit { dry_run, brief, .. }
             | Request::SimCreate { dry_run, brief, .. }
             | Request::SimEdit { dry_run, brief, .. }
+            | Request::ReviewRecordAdd { dry_run, brief, .. }
+            | Request::ReviewRecordFinding { dry_run, brief, .. }
+            | Request::ReviewRecordClose { dry_run, brief, .. }
             | Request::SimDelete { dry_run, brief, .. }
             | Request::BoardSiChannelAdd { dry_run, brief, .. }
             | Request::BoardSiChannelEdit { dry_run, brief, .. }
@@ -3027,7 +3051,7 @@ impl Request {
             }
             _ => Err(crate::error::Error::new(
                 crate::error::Code::InvalidParam,
-                "--dry-run and --brief are for board writes (and --brief for board drc and sim run)",
+                "--dry-run and --brief are for board, testbench and review record writes (and --brief for board drc and sim run)",
             )
             .with("flag", if dry { "--dry-run" } else { "--brief" })),
         }

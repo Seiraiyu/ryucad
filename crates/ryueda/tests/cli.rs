@@ -14204,7 +14204,16 @@ fn the_bucks_review_checks_records_and_brief() {
         "--message",
         "the divider needs a second look",
     ];
+    // A dry run judges the finding (its refs resolved, its ID) and
+    // writes nothing (the round's first agent wanted to try refs first).
+    let mut dry = finding.to_vec();
+    dry.push("--dry-run");
+    let d = p.ok(&dry);
+    assert_eq!(d["dry_run"], true, "{d}");
+    let shown = p.ok(&["review", "record", "show", "r1"]);
+    assert_eq!(shown["findings"], json!([]), "{shown}");
     let f = p.ok(&finding);
+    assert_eq!(f["finding"], d["finding"]);
     let fid = f["finding"].as_str().unwrap().to_owned();
     p.fails(&finding, "duplicate_id", 1);
     let mut bad = finding;

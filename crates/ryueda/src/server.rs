@@ -1508,6 +1508,8 @@ fn dispatch(
             board,
             id,
             expected_revision,
+            dry_run: _,
+            brief: _,
         } => {
             let by = caller_name(live, me);
             check_revision(
@@ -1531,6 +1533,8 @@ fn dispatch(
             message,
             id,
             expected_revision,
+            dry_run: _,
+            brief: _,
         } => {
             check_revision(
                 "the project",
@@ -1555,6 +1559,8 @@ fn dispatch(
             waive,
             reason,
             expected_revision,
+            dry_run: _,
+            brief: _,
         } => {
             check_revision(
                 "the project",

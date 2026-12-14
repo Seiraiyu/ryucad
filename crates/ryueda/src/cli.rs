@@ -4149,7 +4149,8 @@ enum ReviewCmd {
 #[derive(Subcommand)]
 enum ReviewRecordCmd {
     /// Open a review of a design (the project's only one unless named),
-    /// by you: it notes the project's revision, and --board's.
+    /// by you (its author is your participant name: RYUEDA_PARTICIPANT,
+    /// or `agent`): it notes the project's revision, and --board's.
     Add {
         #[arg(long)]
         design: Option<String>,
@@ -4164,7 +4165,11 @@ enum ReviewRecordCmd {
     /// (review_bus_pullup, …, review_checklist) or review_note,
     /// --severity error or warning (warning by default), --ref what it is
     /// about (repeat; each must resolve: <block>/<component>,
-    /// <block>/<component>/<pin>, <block>/<net>), --message what you found.
+    /// <block>/<component>/<pin>, <block>/<net>, a check finding's
+    /// <design>:<path> or <design>:<path>/<pin>, or a board's object as
+    /// its findings name it: <board>:<refdes>, <board>:<refdes>/<pad>,
+    /// <board>:track/<id>, <board>:via/<id>, …), --message what you found.
+    /// --dry-run judges it without recording it.
     Finding {
         review: String,
         #[arg(long)]
@@ -6483,6 +6488,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 board: board.clone(),
                 id: id.clone(),
                 expected_revision: expect.expect.clone(),
+                dry_run: false,
+                brief: false,
             },
             ReviewRecordCmd::Finding {
                 review,
@@ -6500,6 +6507,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 message: message.clone(),
                 id: id.clone(),
                 expected_revision: expect.expect.clone(),
+                dry_run: false,
+                brief: false,
             },
             ReviewRecordCmd::Resolve {
                 review,
@@ -6512,6 +6521,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 waive: false,
                 reason: reason.clone(),
                 expected_revision: expect.expect.clone(),
+                dry_run: false,
+                brief: false,
             },
             ReviewRecordCmd::Waive {
                 review,
@@ -6524,6 +6535,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 waive: true,
                 reason: Some(reason.clone()),
                 expected_revision: expect.expect.clone(),
+                dry_run: false,
+                brief: false,
             },
             ReviewRecordCmd::List => Request::ReviewRecordList {},
             ReviewRecordCmd::Show { review } => Request::ReviewRecordShow {
