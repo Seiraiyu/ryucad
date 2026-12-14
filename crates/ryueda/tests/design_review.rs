@@ -207,10 +207,18 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
     let pad = format!("{id}:C11/2");
     let f = finding(&[&via, &pad]);
     assert_eq!(f["ok"], true, "{f}");
+    // As DRC's and ERC's findings name them too (the round's second
+    // agent): an unplaced part on the board (R20 is the I²C fault's) and
+    // a library component.
+    let unplaced = format!("{id}:R20");
+    let f = finding(&[&unplaced, "lib/self/libcomp/c_0_1uf"]);
+    assert_eq!(f["ok"], true, "{f}");
     for bad in [
         format!("{id}:via/nope"),
         format!("{id}:net:usb_d+"),
+        format!("{id}:R99"),
         "nope:via/stubv".to_owned(),
+        "lib/self/libcomp/nope".to_owned(),
     ] {
         let e = finding(&[&bad]);
         assert_eq!(e["error"]["code"], "ref_unresolved", "{bad}: {e}");

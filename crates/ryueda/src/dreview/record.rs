@@ -146,12 +146,16 @@ pub fn load(src: &dyn Source) -> Result<(BTreeMap<Id, Loaded<Review>>, Vec<Fault
 /// design `design` as ERC's and the checklists' findings name them (a
 /// component `<design>:<path>`, a pin `<design>:<path>/<pin>`, a net by
 /// its flattened ID), or an object of a board as DRC's, SI's and PI's
-/// findings name them ([`on_board`]).
+/// findings name them ([`on_board`]), or a library component as ERC's
+/// part findings name it (`lib/<alias>/libcomp/<id>`).
 pub fn unresolved<'a>(p: &Project, design: &Id, refs: &'a [String]) -> Vec<&'a String> {
     let mut known: Option<std::collections::BTreeSet<String>> = None;
     refs.iter()
         .filter(|r| {
-            if crate::refs::resolve(p, r).is_ok() || on_board(p, r) {
+            if crate::refs::resolve(p, r).is_ok()
+                || on_board(p, r)
+                || crate::erc::placed_libcomp(p, r).is_some()
+            {
                 return false;
             }
             let set = known.get_or_insert_with(|| {
@@ -174,8 +178,9 @@ pub fn unresolved<'a>(p: &Project, design: &Id, refs: &'a [String]) -> Vec<&'a S
 
 /// Whether `r` names an object a board of the project holds, as the
 /// board's findings name it (ryueda 12.F's round): `<board>:outline`, a
-/// part by its reference designator or occurrence (`<board>:C11`) or a
-/// pad of it (`<board>:C11/2`, `<board>:J2/S1@p2`), or a track, via,
+/// part of its design by its reference designator or occurrence
+/// (`<board>:C11`, placed or not, as `board_unplaced` names it) or a pad
+/// of it (`<board>:C11/2`, `<board>:J2/S1@p2`), or a track, via,
 /// hole, pour, keepout, drawing or channel by ID (`<board>:via/stubv`,
 /// `#hole` and the like after it). Nets and layers on a board are named
 /// by their block references instead.
@@ -209,8 +214,8 @@ pub fn on_board(p: &Project, r: &str) -> bool {
     if rest.starts_with("net:") || rest.starts_with("layer/") {
         return false;
     }
-    // A part, or a pad of it: the longest leading path that names one
-    // placed on the board.
+    // A part of the board's design, or a pad of it: the longest leading
+    // path that names one.
     let names = crate::board::clash::occurrence_names(&[p], &board.id);
     let parts: Vec<&str> = rest
         .split('@')
@@ -218,11 +223,9 @@ pub fn on_board(p: &Project, r: &str) -> bool {
         .unwrap_or_default()
         .split('/')
         .collect();
-    (1..=parts.len()).rev().any(|n| {
-        names
-            .get(&parts[..n].join("/"))
-            .is_some_and(|occ| board.placements.contains_key(occ))
-    })
+    (1..=parts.len())
+        .rev()
+        .any(|n| names.contains_key(&parts[..n].join("/")))
 }
 
 fn not_found(review: &str, finding: Option<&str>) -> Error {
