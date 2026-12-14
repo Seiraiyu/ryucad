@@ -584,13 +584,21 @@ fn trace_boxes(body: &Body, a: FaceId, b: FaceId, boxes: Vec<Box3>, m: &Meter) -
 /// ([`face_beside_skipping`], the ladder's limits in turn) settles the
 /// pair as apart. Failing that,
 /// the pair is traced over its region less the pieces' boxes, each
-/// grown by `w / 2` ([`trace_boxes`]), and judged as a trace is. The
-/// boxes left out must lie within the radius the certificate covers,
-/// `2 (w + tol)`: a point of a piece's box grown by `w / 2` on each axis
-/// is within `w √3 / 2` of the box, which is no wider than `w`, so within
-/// `(1 + √3 / 2) w ≈ 1.87 w < 2 w` of the edge. Grown by `w`, a corner
-/// would be `(1 + √3) w ≈ 2.73 w` away, and a crossing there neither
-/// certified nor traced.
+/// grown by `w / 2` ([`trace_boxes`]), and judged as a trace is. Two
+/// regions are left out: the final strip, within `w` of the shared
+/// edges' rails, ends included, which the searches skip, and the pieces'
+/// boxes grown by `w / 2`, which the trace skips. Each must lie where
+/// some piece's certificate covers it. A cone piece's covers the ball of
+/// `2 (w_i + tol)` round it, `w_i` its own strip: a point of its box
+/// grown by `w_i / 2` on each axis is within `w_i √3 / 2` of the box,
+/// which is no wider than `w_i`, so within `(1 + √3 / 2) w_i ≈ 1.87 w_i
+/// < 2 w_i` of the edge, and the final strip, no wider than `w_i`, lies
+/// within that ball too. Grown by `w_i`, a corner would be `(1 + √3) w_i
+/// ≈ 2.73 w_i` away, and a crossing there neither certified nor traced.
+/// A vertex piece's covers only the touch reach of its vertex, so
+/// [`reach_box`] takes it only where its box grown by its whole strip,
+/// which holds both its trace box and every later strip, lies within
+/// that reach.
 ///
 /// `w` starts at `sqrt(2 × size × reach)`, the width the touch rule
 /// already allows a tangent wedge at a shared vertex, so nothing new is
@@ -649,14 +657,18 @@ fn crossing_beside(
     Some(fault(a, b, &prune(body, a, b, meet)))
 }
 
-/// A piece's box grown by half its strip `w`, if that lies wholly within
-/// `reach` of one of `vertices`: there whatever two faces sharing the
-/// vertex share is a touch (`prune`'s rule), so the piece needs no cone
-/// and the grown box may be left out of the searches outside the strips.
-/// `None` where any corner of it is farther.
+/// A piece's box grown by half its strip `w`, if the box grown by the
+/// whole strip lies wholly within `reach` of one of `vertices`: there
+/// whatever two faces sharing the vertex share is a touch (`prune`'s
+/// rule), so the piece needs no cone. The box grown by `w / 2` is left
+/// out of the trace, and the final strip, never wider than `w`, out of
+/// the searches outside the strips ([`face_beside_skipping`]); the box
+/// grown by `w` holds both, so every point left out near the piece is
+/// within the reach (#1553's review, round 2). `None` where any corner of
+/// it is farther.
 fn reach_box(bx: &Box3, w: f64, vertices: &[crate::geom::Point3], reach: f64) -> Option<Box3> {
-    let grown = bx.grow(w / 2.0);
-    let (lo, hi) = (grown.min(), grown.max());
+    let strip = bx.grow(w);
+    let (lo, hi) = (strip.min(), strip.max());
     let far = |l: f64, h: f64, c: f64| (c - l).abs().max((h - c).abs());
     vertices
         .iter()
@@ -668,7 +680,7 @@ fn reach_box(bx: &Box3, w: f64, vertices: &[crate::geom::Point3], reach: f64) ->
             );
             crate::math::sqrt(dx * dx + dy * dy + dz * dz) <= reach
         })
-        .then_some(grown)
+        .then(|| bx.grow(w / 2.0))
 }
 
 /// What a piece of a shared edge is ([`piece_verdict`]).
@@ -721,7 +733,7 @@ fn piece_verdict(ca: &Cone, cb: &Cone, w: f64, tol: f64) -> Piece {
 /// ([`piece_verdict`]), each grown by half its own strip, and the
 /// narrowest strip used. Each edge's range is cut into pieces no wider
 /// than `w` (halved, 20 times at most), starting at `w0`. A piece whose
-/// box grown by half its strip lies within the touch reach of a vertex
+/// box grown by its whole strip lies within the touch reach of a vertex
 /// both faces share is a touch ([`reach_box`]). Each other piece is judged
 /// by both faces' cones over its box grown by `3 w + 2 tol`: a cone
 /// covers every part of the face meeting that box, or there is none
@@ -744,10 +756,10 @@ fn crossing_pieces(
 ) -> Option<(Vec<Box3>, f64)> {
     // Within the touch reach of a vertex both faces share, whatever the
     // faces share is a touch (`prune`'s rule, which `outside_vertices`'
-    // cube also rests on). A piece whose box grown by half its strip lies
-    // wholly within that reach needs no cone, and that grown box, all of
-    // it within the reach, is what the searches outside the strips leave
-    // out. Near such a vertex a face's parameter square may collapse,
+    // cube also rests on). A piece whose box grown by its whole strip lies
+    // wholly within that reach needs no cone, and its box grown by half
+    // the strip, all of it within the reach, is what the trace leaves
+    // out; the final strip, no wider, stays within the reach too. Near such a vertex a face's parameter square may collapse,
     // where its cones can't be bounded (#303's DirectFETs).
     let reach = TOUCH * tol;
     let vertices: Vec<crate::geom::Point3> = shared_vertices(body, a, b)
@@ -1784,12 +1796,13 @@ mod tests {
         assert!(pieces.len() > 8, "{}", pieces.len());
     }
 
-    /// A piece is taken as a touch only when its box grown by half its
-    /// strip, which the searches outside the strips then leave out, lies
-    /// wholly within the touch reach of a shared vertex: never a grown box
-    /// reaching past it, where nothing certifies it (#1553's review). A
-    /// piece well inside the cube of half the reach, as `outside_vertices`
-    /// takes it, but on a wide strip, would reach past.
+    /// A piece is taken as a touch only when its box grown by its whole
+    /// strip lies wholly within the touch reach of a shared vertex: the
+    /// trace leaves out its box grown by half the strip, and the searches
+    /// the final strip, no wider, so never a region reaching past the
+    /// reach, where nothing certifies it (#1553's review, rounds 1 and 2).
+    /// A piece well inside the cube of half the reach, as
+    /// `outside_vertices` takes it, but on a wide strip, would reach past.
     #[test]
     fn a_vertex_piece_is_left_out_only_within_reach() {
         let q = Point3::new(1.0, 2.0, 3.0);
@@ -1806,6 +1819,10 @@ mod tests {
         // Inside the half-reach cube, but a strip of the reach itself: the
         // grown box reaches past, so no touch.
         assert_eq!(reach_box(&at(0.0, 0.2 * reach), reach, &[q], reach), None);
+        // A point box at the vertex, strip 1.1 reach: grown by half the
+        // strip it lies within the reach (√3 × 0.55 ≈ 0.95), but the strip
+        // runs to 1.1 reach from the vertex along an axis, past it.
+        assert_eq!(reach_box(&at(0.0, 0.0), 1.1 * reach, &[q], reach), None);
         // Far from the vertex: no touch.
         assert_eq!(
             reach_box(&at(3.0 * reach, 0.1 * reach), 0.1 * reach, &[q], reach),
@@ -1816,7 +1833,9 @@ mod tests {
             let d = reach * f64::from(k) / 40.0;
             for w in [0.01, 0.1, 0.5].map(|f| f * reach) {
                 if let Some(b) = reach_box(&at(d, w / 2.0), w, &[q], reach) {
-                    let (lo, hi) = (b.min(), b.max());
+                    assert_eq!(b, at(d, w / 2.0).grow(w / 2.0));
+                    let strip = at(d, w / 2.0).grow(w);
+                    let (lo, hi) = (strip.min(), strip.max());
                     for c in [lo.x, hi.x] {
                         for e in [lo.y, hi.y] {
                             for f in [lo.z, hi.z] {
