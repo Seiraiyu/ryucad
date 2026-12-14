@@ -649,6 +649,28 @@ fn crossing_beside(
     Some(fault(a, b, &prune(body, a, b, meet)))
 }
 
+/// A piece's box grown by half its strip `w`, if that lies wholly within
+/// `reach` of one of `vertices`: there whatever two faces sharing the
+/// vertex share is a touch (`prune`'s rule), so the piece needs no cone
+/// and the grown box may be left out of the searches outside the strips.
+/// `None` where any corner of it is farther.
+fn reach_box(bx: &Box3, w: f64, vertices: &[crate::geom::Point3], reach: f64) -> Option<Box3> {
+    let grown = bx.grow(w / 2.0);
+    let (lo, hi) = (grown.min(), grown.max());
+    let far = |l: f64, h: f64, c: f64| (c - l).abs().max((h - c).abs());
+    vertices
+        .iter()
+        .any(|q| {
+            let (dx, dy, dz) = (
+                far(lo.x, hi.x, q.x),
+                far(lo.y, hi.y, q.y),
+                far(lo.z, hi.z, q.z),
+            );
+            crate::math::sqrt(dx * dx + dy * dy + dz * dz) <= reach
+        })
+        .then_some(grown)
+}
+
 /// What a piece of a shared edge is ([`piece_verdict`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Piece {
@@ -698,11 +720,13 @@ fn piece_verdict(ca: &Cone, cb: &Cone, w: f64, tol: f64) -> Piece {
 /// certified to meet only along those edges or to touch
 /// ([`piece_verdict`]), each grown by half its own strip, and the
 /// narrowest strip used. Each edge's range is cut into pieces no wider
-/// than `w` (halved, 20 times at most), starting at `w0`. A piece inside
-/// the touch cube of a vertex both faces share (half side `TOUCH × tol /
-/// 2`, `outside_vertices`' cube) is a touch by the cube, and parts of
-/// either face inside a cube need no cone. Each other piece is judged by
-/// both faces' cones over its box grown by `3 w + 2 tol`; the pieces
+/// than `w` (halved, 20 times at most), starting at `w0`. A piece whose
+/// box grown by half its strip lies within the touch reach of a vertex
+/// both faces share is a touch ([`reach_box`]). Each other piece is judged
+/// by both faces' cones over its box grown by `3 w + 2 tol`: a cone
+/// covers every part of the face meeting that box, or there is none
+/// ([`normal_cones`]), so the bend bound holds all through the ball the
+/// verdict speaks for. The pieces
 /// that are neither are cut again at a quarter of the strip, up to
 /// [`CROSSING_ROUNDS`] strips. A piece certified at a wider strip covers
 /// the narrower ones its range would be cut into. `None` where a piece is
@@ -718,30 +742,19 @@ fn crossing_pieces(
     tol: f64,
     m: &Meter,
 ) -> Option<(Vec<Box3>, f64)> {
-    let half = 0.5 * TOUCH * tol;
-    let cubes: Vec<Box3> = shared_vertices(body, a, b)
+    // Within the touch reach of a vertex both faces share, whatever the
+    // faces share is a touch (`prune`'s rule, which `outside_vertices`'
+    // cube also rests on). A piece whose box grown by half its strip lies
+    // wholly within that reach needs no cone, and that grown box, all of
+    // it within the reach, is what the searches outside the strips leave
+    // out. Near such a vertex a face's parameter square may collapse,
+    // where its cones can't be bounded (#303's DirectFETs).
+    let reach = TOUCH * tol;
+    let vertices: Vec<crate::geom::Point3> = shared_vertices(body, a, b)
         .into_iter()
-        .map(|v| {
-            let p = body.vertices[v].point;
-            Box3::new(
-                crate::geom::Point3::new(p.x - half, p.y - half, p.z - half),
-                crate::geom::Point3::new(p.x + half, p.y + half, p.z + half),
-            )
-        })
+        .map(|v| body.vertices[v].point)
         .collect();
-    // The cube holding a piece, if one does.
-    let inside = |bx: &Box3| {
-        cubes.iter().position(|c| {
-            let (x, y, u, v) = (bx.min(), bx.max(), c.min(), c.max());
-            x.x >= u.x && x.y >= u.y && x.z >= u.z && y.x <= v.x && y.y <= v.y && y.z <= v.z
-        })
-    };
     let mut done: Vec<Box3> = Vec::new();
-    // A cube is left out of the searches outside the strips once, and as
-    // itself: its pieces are a touch by the cube's own argument, which
-    // covers the cube and nothing past it (a piece's box grown by half
-    // its strip could reach far past a small cube, #1553's review).
-    let mut cubes_done = vec![false; cubes.len()];
     let mut todo: Vec<(EdgeId, [f64; 2])> = shared
         .iter()
         .map(|&e| (e, body.edges[e].interval))
@@ -769,11 +782,8 @@ fn crossing_pieces(
                     stack.push(([mid, iv[1]], depth + 1));
                     continue;
                 }
-                if let Some(k) = inside(&bx) {
-                    if !cubes_done[k] {
-                        cubes_done[k] = true;
-                        done.push(cubes[k]);
-                    }
+                if let Some(touch) = reach_box(&bx, w, &vertices, reach) {
+                    done.push(touch);
                 } else {
                     open.push((e, iv, bx));
                 }
@@ -1745,15 +1755,15 @@ mod tests {
         assert_eq!(tried, 2);
     }
 
-    /// A piece is certified by both faces' cones unless it lies inside a
-    /// shared vertex's touch cube: a cylinder's side and cap (radius 1,
-    /// bend 1, crossing at 90°) can't be certified at a strip of 0.5
-    /// (`4 K (w + tol) > sin θ`), so the edge is cut again until its
-    /// pieces are (at 0.03125: the cones are hulls over boxes grown by
+    /// A piece is certified by both faces' cones unless it lies within
+    /// the touch reach of a shared vertex: a cylinder's side and cap
+    /// (radius 1, bend 1, crossing at 90°) can't be certified at a strip
+    /// of 0.5 (`4 K (w + tol) > sin θ`), so the edge is cut again until
+    /// its pieces are (at 0.03125: the cones are hulls over boxes grown by
     /// `3 w`). Only the pieces round the seam's one vertex, within its
-    /// cube, skip the cones.
+    /// reach, skip the cones.
     #[test]
-    fn pieces_outside_the_cubes_are_cut_until_certified() {
+    fn pieces_outside_the_reach_are_cut_until_certified() {
         // unmetered: a test, its fixtures small and bounded
         let m = Meter::free();
         let body = loosened(
@@ -1774,48 +1784,49 @@ mod tests {
         assert!(pieces.len() > 8, "{}", pieces.len());
     }
 
-    /// A piece inside a shared vertex's touch cube is left out of the
-    /// searches as the cube itself, never as its own box grown by half its
-    /// strip, which could reach past the cube where nothing certifies it
-    /// (#1553's review): a cylinder's side and cap with loose tolerances,
-    /// so the cube round the seam's vertex holds pieces.
+    /// A piece is taken as a touch only when its box grown by half its
+    /// strip, which the searches outside the strips then leave out, lies
+    /// wholly within the touch reach of a shared vertex: never a grown box
+    /// reaching past it, where nothing certifies it (#1553's review). A
+    /// piece well inside the cube of half the reach, as `outside_vertices`
+    /// takes it, but on a wide strip, would reach past.
     #[test]
-    fn a_cube_piece_is_left_out_as_its_cube() {
-        // unmetered: a test, its fixtures small and bounded
-        let m = Meter::free();
-        let body = loosened(
-            primitive::cylinder(OpKey(1), 1.0, 2.0, &Rigid::IDENTITY)
-                .unwrap()
-                .0,
-            1e-3,
+    fn a_vertex_piece_is_left_out_only_within_reach() {
+        let q = Point3::new(1.0, 2.0, 3.0);
+        let reach = 1e-6;
+        let at = |d: f64, s: f64| {
+            Box3::new(
+                Point3::new(q.x + d - s, q.y - s, q.z - s),
+                Point3::new(q.x + d + s, q.y + s, q.z + s),
+            )
+        };
+        // Inside the half-reach cube, strip a tenth of the reach: within.
+        let small = reach_box(&at(0.0, 0.1 * reach), 0.1 * reach, &[q], reach).unwrap();
+        assert_eq!(small, at(0.0, 0.1 * reach).grow(0.05 * reach));
+        // Inside the half-reach cube, but a strip of the reach itself: the
+        // grown box reaches past, so no touch.
+        assert_eq!(reach_box(&at(0.0, 0.2 * reach), reach, &[q], reach), None);
+        // Far from the vertex: no touch.
+        assert_eq!(
+            reach_box(&at(3.0 * reach, 0.1 * reach), 0.1 * reach, &[q], reach),
+            None
         );
-        let side = body
-            .faces()
-            .find(|&f| matches!(body.surfaces[body.faces[f].surface], Surface::Cylinder(_)))
-            .unwrap();
-        let cap = body.faces().find(|&f| f != side).unwrap();
-        let shared = shared_edges(&body, side, cap);
-        let tol = slack(&body, side).max(slack(&body, cap));
-        let v = shared_vertices(&body, side, cap);
-        assert_eq!(v.len(), 1);
-        let p = body.vertices[v[0]].point;
-        let half = 0.5 * TOUCH * tol;
-        let cube = Box3::new(
-            Point3::new(p.x - half, p.y - half, p.z - half),
-            Point3::new(p.x + half, p.y + half, p.z + half),
-        );
-        let (pieces, _) = crossing_pieces(&body, side, cap, &shared, 0.5, tol, &m).unwrap();
-        let holding: Vec<&Box3> = pieces
-            .iter()
-            .filter(|b| {
-                let (lo, hi) = (b.min(), b.max());
-                (lo.x..=hi.x).contains(&p.x)
-                    && (lo.y..=hi.y).contains(&p.y)
-                    && (lo.z..=hi.z).contains(&p.z)
-            })
-            .collect();
-        assert!(holding.contains(&&cube), "{holding:?}");
-        assert!(holding.iter().all(|b| **b == cube), "{holding:?}");
+        // Whatever it gives lies within the reach, every corner.
+        for k in 0..40 {
+            let d = reach * f64::from(k) / 40.0;
+            for w in [0.01, 0.1, 0.5].map(|f| f * reach) {
+                if let Some(b) = reach_box(&at(d, w / 2.0), w, &[q], reach) {
+                    let (lo, hi) = (b.min(), b.max());
+                    for c in [lo.x, hi.x] {
+                        for e in [lo.y, hi.y] {
+                            for f in [lo.z, hi.z] {
+                                assert!(Point3::new(c, e, f).distance(q) <= reach);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Faces sharing an edge that also cross well outside the strip: two
