@@ -3746,9 +3746,14 @@ fn the_bucks_ir_drop_runs_within_its_bar() {
 
 /// Design 1144's review bar (ryueda 12.F), in milliseconds: the RP2040's
 /// review brief with its board (its review data and the round's faults
-/// seeded), through `review brief` on a warm daemon. Unset until measured
-/// on a quiet machine.
-const REVIEW_BRIEF_BAR_MS: Option<u64> = None;
+/// seeded), through `review brief` on a warm daemon: twice the slowest
+/// round, rounded up to the next 10 ms.
+///
+/// Measured 2026-12-14 on cox-worker-5 (Intel Core Ultra 7 265KF, 8 CPUs;
+/// load 2.77 to 3.26 before each run, left from the build), release, at
+/// dab02dfe6, three runs of three rounds: 140.12, 146.68 and 159.34 ms;
+/// 158.54, 156.26 and 140.00 ms; 147.73, 140.92 and 157.09 ms.
+const REVIEW_BRIEF_BAR_MS: Option<u64> = Some(320);
 
 /// The RP2040's review brief on a warm daemon (design 1144's bar, ryueda
 /// 12.F): the board replayed and seeded once, then three rounds each on a
