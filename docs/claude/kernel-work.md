@@ -62,6 +62,14 @@ Design 1213, plan 26.B (#1261).
 - **Testing.** `beside`'s `a_rails_searchs_part_is_charged_its_five_tests` (one part of a rails search spends 5 units; it failed at 1 before the change) and `plain_searches_charge_one_unit_a_part` (a face all on one side of a plane, `face_keeps_off`, and all outside a ball, `face_off_ball`, each signed in one part for one unit; `beside` over a pipe 9,459 units); `tests/work.rs`' `a_stopped_delete_is_bounded` (between 1,000,000 and 1,100,000 units); `work`'s `a_gap_is_a_scope_its_rungs_share` (`GAP` at least four and under eight times 1,036,455).
 - **Mutations**, eight, one changed place each, all caught: `RAIL_COST` at 1 or 8, `rails_in` passing 1, and `signs` ignoring its weight (`a_rails_searchs_part_is_charged_its_five_tests` and `a_stopped_delete_is_bounded`); a plain search passing `RAIL_COST`, for each of the four: `beside_in`'s, `face_keeps_off`'s and `face_off_ball`'s (`plain_searches_charge_one_unit_a_part`, added when the first run found nothing in the lib, `tests/work.rs` or the goldens catching them) and `face_beside`'s (`a_stopped_delete_is_bounded`: the bent rod's result is checked through it).
 
+## The budgets after the shared-edge pairs (measured in ryukei phase 28.A)
+
+Design 1345, plan 28.A (#303). The self-intersection check runs inside every re-trim, and 28.A changed its order (`kernel-general-intersections.md`, the same phase). Re-measured by the rules on cox-worker-2, 2026-12-13, with 26.A's hook (never committed) over ryukei's re-trim suites and `edit_props`, ryustep's committed and pinned `defeature` and ryucad's `direct_edits`:
+
+- **Largest ladders that build**: a pinned body's 1,003,272 (1,002,740 before), the bent rod's rim 945,313 (1,036,455: its tangent pairs settle by the section plane first), the committed corpus's and `direct_edits`' 938,955. `tests/work.rs`' stopped delete is 945,342 units, its range `900,000..1,000,000`.
+- **`GAP`** stays `1 << 22`: four times 1,003,272 is 4,013,088, 4.3% under it (1.2% before). `a_gap_is_a_scope_its_rungs_share` holds it between four and eight times 1,003,272.
+- **`RUNG`** stays `1 << 24` (largest build that builds 1,003,272). **`MEET`** stays `1 << 23`: 28.A changes the check's order, not the table's meeting of a pair.
+
 ## The thin pass's cap (decided in release 12.B)
 
 #1496, the owner's decisions: a hard cap at `1 << 25` (2026-12-10), then option (b), the cap with one pass per shape (2026-12-11; see `ryucad-solids.md`).

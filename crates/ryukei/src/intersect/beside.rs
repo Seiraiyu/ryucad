@@ -141,6 +141,26 @@ pub(crate) fn face_beside(
     cells: usize,
     m: &Meter,
 ) -> Result<[bool; 2], Failure> {
+    face_beside_skipping(body, face, other, edges, vertices, &[], strip, cells, m)
+}
+
+/// [`face_beside`] leaving out, too, every part whose certified box lies
+/// inside one of `skip`: regions the caller has certified some other way
+/// (the crossing certificate's pieces, each grown by half its own strip,
+/// #303). `Ok` then certifies that the face meets `other` nowhere outside
+/// the strip and the boxes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn face_beside_skipping(
+    body: &Body,
+    face: FaceId,
+    other: &Surface,
+    edges: &[EdgeId],
+    vertices: &[VertexId],
+    skip: &[Box3],
+    strip: f64,
+    cells: usize,
+    m: &Meter,
+) -> Result<[bool; 2], Failure> {
     // `cells` bounds the parts examined (at most [`CELLS`]): a search that
     // ends within a smaller bound gives what it gives under a larger one.
     let surface = &body.surfaces[body.faces[face].surface];
@@ -168,7 +188,14 @@ pub(crate) fn face_beside(
     }
     let points: Vec<Point3> = vertices.iter().map(|&v| body.vertices[v].point).collect();
     let (pu, pv) = surface.periods();
-    let keep = |c: Cell| !outside(body, face, &boundary, (pu, pv), c);
+    let sheet = Sheet::of(surface);
+    let skipped = |c: Cell| {
+        !skip.is_empty()
+            && sheet
+                .jet_box_in(c, m.enclosures())
+                .is_some_and(|j| skip.iter().any(|s| within(&image_box(&j), s)))
+    };
+    let keep = |c: Cell| !skipped(c) && !outside(body, face, &boundary, (pu, pv), c);
     run(
         surface,
         other,
@@ -571,9 +598,12 @@ pub(crate) fn normal_cone(
 /// in model space until its surface's box is no wider than half of the
 /// narrowest of them. Then its cone joins each of theirs. Parts whose box
 /// meets none, or certified outside the face ([`outside`]), are left out.
-/// `None` for a box no part of the face meets. `Err(Uncertain)` past
-/// `parts` parts or [`CONE_DEPTH`] halvings, or for a face with a fin
-/// that has no pcurve.
+/// `None` for a box no part of the face meets, and for a box a part meets
+/// that is still uncertain after [`CONE_DEPTH`] halvings (a face's
+/// parameter square may collapse at a vertex, where it has no normal:
+/// only the boxes reaching there go without a cone, #303).
+/// `Err(Uncertain)` past `parts` parts, or for a face with a fin that has
+/// no pcurve.
 pub(crate) fn normal_cones(
     body: &Body,
     face: FaceId,
@@ -590,6 +620,8 @@ pub(crate) fn normal_cones(
         .map(|n| (n.max() - n.min()).length() / 2.0)
         .collect();
     let mut cones: Vec<Option<Cone>> = vec![None; nears.len()];
+    // Boxes a part met that couldn't be bounded: they get no cone.
+    let mut unbounded = vec![false; nears.len()];
     let mut budget = parts;
     let all: Vec<usize> = (0..nears.len()).collect();
     let mut queue = VecDeque::from([(parameter_box(body, face), 0u32, all)]);
@@ -627,7 +659,10 @@ pub(crate) fn normal_cones(
             None => near,
         };
         if depth == CONE_DEPTH {
-            return Err(Failure::Uncertain);
+            for &i in &near {
+                unbounded[i] = true;
+            }
+            continue;
         }
         let [[u0, u1], [v0, v1]] = c;
         let across_u = match &j {
@@ -647,7 +682,31 @@ pub(crate) fn normal_cones(
             queue.push_back(([[u0, u1], [mid, v1]], depth + 1, near));
         }
     }
+    for (cone, &out) in cones.iter_mut().zip(&unbounded) {
+        if out {
+            *cone = None;
+        }
+    }
     Ok(cones)
+}
+
+/// Whether `inner` lies inside `outer`.
+fn within(inner: &Box3, outer: &Box3) -> bool {
+    let (a, b) = (inner.min(), inner.max());
+    let (c, d) = (outer.min(), outer.max());
+    a.x >= c.x && a.y >= c.y && a.z >= c.z && b.x <= d.x && b.y <= d.y && b.z <= d.z
+}
+
+/// An upper bound on `|p × q|` over every `p` in `a` and `q` in `b`: for
+/// unit vectors, the sine of the greatest angle between lines along them,
+/// at most one. Each component of the enclosed cross product is at most
+/// its greatest magnitude.
+pub(crate) fn sine_most(a: &[Interval; 3], b: &[Interval; 3]) -> f64 {
+    let most = |x: Interval| x.lo().abs().max(x.hi().abs());
+    let sum = cross3(a, b).iter().fold(Interval::point(0.0), |acc, &x| {
+        acc + Interval::point(most(x)).square()
+    });
+    sum.sqrt().map_or(1.0, |r| r.hi().min(1.0))
 }
 
 /// A lower bound on `|p × q|` over every `p` in `a` and `q` in `b`: for
@@ -1463,6 +1522,80 @@ mod cone_tests {
             Point3::new(c.x - half, c.y - half, c.z - half),
             Point3::new(c.x + half, c.y + half, c.z + half),
         )
+    }
+
+    /// `sine_most` bounds the sine of the greatest angle between the
+    /// cones' directions from above, as `sine_apart` bounds the least from
+    /// below.
+    #[test]
+    fn the_sine_most_is_an_upper_bound() {
+        let at =
+            |x: f64, y: f64, z: f64| [Interval::point(x), Interval::point(y), Interval::point(z)];
+        let (x, y) = (at(1.0, 0.0, 0.0), at(0.0, 1.0, 0.0));
+        assert!(sine_most(&x, &x) <= 1e-15);
+        assert!((sine_most(&x, &y) - 1.0).abs() <= 1e-15);
+        let (s, c) = crate::math::sin_cos(0.3);
+        let tilted = at(c, s, 0.0);
+        let hi = sine_most(&x, &tilted);
+        assert!(hi >= s && hi <= s + 1e-12, "{hi}");
+        assert!(sine_apart(&x, &tilted) <= s);
+        // A wide cone reaches square.
+        let wide = [
+            Interval::new(-1.0, 1.0).unwrap(),
+            Interval::new(-1.0, 1.0).unwrap(),
+            Interval::point(0.0),
+        ];
+        assert_eq!(sine_most(&x, &wide), 1.0);
+    }
+
+    /// `face_beside_skipping` leaves out parts inside the skipped boxes
+    /// and signs the rest: skipping nothing it is `face_beside`, and
+    /// skipping the whole face leaves nothing to sign.
+    #[test]
+    fn face_beside_skips_the_boxes_it_is_given() {
+        // unmetered: a test, its fixtures small and bounded
+        let m = Meter::free();
+        let (body, _) = primitive::cylinder(OpKey(1), 1.0, 2.0, &Rigid::IDENTITY).unwrap();
+        let side = body
+            .faces()
+            .find(|&f| matches!(body.surfaces[body.faces[f].surface], Surface::Cylinder(_)))
+            .unwrap();
+        let cap = body.faces().find(|&f| f != side).unwrap();
+        let edges: Vec<EdgeId> = body
+            .face_loops(cap)
+            .flat_map(|l| {
+                body.loop_fins(l)
+                    .map(|fin| body.fins[fin].edge)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let surface = &body.surfaces[body.faces[side].surface];
+        let plain = face_beside(&body, cap, surface, &edges, &[], 0.01, CELLS, &m).unwrap();
+        let none =
+            face_beside_skipping(&body, cap, surface, &edges, &[], &[], 0.01, CELLS, &m).unwrap();
+        assert_eq!(plain, none);
+        let all = Box3::new(Point3::new(-2.0, -2.0, -1.0), Point3::new(2.0, 2.0, 3.0));
+        let skipped =
+            face_beside_skipping(&body, cap, surface, &edges, &[], &[all], 0.01, CELLS, &m)
+                .unwrap();
+        assert_eq!(skipped, [false, false]);
+    }
+
+    /// A sphere's parameter square collapses at its poles, where it has no
+    /// normal: a box round a pole gets no cone, while a box on the equator,
+    /// searched in the same call, still gets its own (#303: only the boxes
+    /// reaching an unbounded part go without).
+    #[test]
+    fn a_box_at_a_pole_gets_no_cone_and_spoils_no_other() {
+        // unmetered: a test, its fixtures small and bounded
+        let m = Meter::free();
+        let (ball, _) = primitive::sphere(OpKey(1), 1.0, &Rigid::IDENTITY).unwrap();
+        let f = ball.faces().next().unwrap();
+        let pole = cube(Point3::new(0.0, 0.0, 1.0), 0.05);
+        let equator = cube(Point3::new(1.0, 0.0, 0.0), 0.05);
+        let cones = normal_cones(&ball, f, &[pole, equator], CONE_PARTS, &m).unwrap();
+        assert!(cones[0].is_none());
+        assert!(cones[1].is_some());
     }
 
     /// A block's top: one normal, no bend; a box away from it holds none
