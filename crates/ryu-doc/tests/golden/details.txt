@@ -1264,3 +1264,41 @@ si_not_causal exit 1 "Si not causal"
   freq_hz num The worst frequency.
   residual num The residual there, a fraction of the entry's largest magnitude.
   entry str The entry (`S21`).
+
+pi_ir_drop exit 1 "Pi ir drop"
+  rail str The rail's name (`+3V3`); the finding's refs name its net (`net:rail:v3v3`).
+  pad str The load's pad (`J4/2`).
+  volts num Its voltage, rounded to the microvolt; absent when no source reaches it.
+  drop_mv num The rail's voltage less it, millivolts, rounded to the microvolt.
+  limit_mv num The drop allowed, millivolts.
+  amps num The current it draws.
+  shared bool Whether its current is the rail's shared among its loads.
+  reason str `not_reached` when no source reaches it.
+
+pi_current_density exit 1 "Pi current density"
+  rail str The rail.
+  item str The track or via (`track/t3`, `via/v1`).
+  amps num Its largest current, amperes, rounded to the microampere.
+  capacity_amps num Its capacity for the rule's temperature rise.
+  rise_c num The temperature rise allowed, °C.
+  area_mil2 num Its cross-section, square mils.
+
+pi_decoupling_far exit 1 "Pi decoupling far"
+  capacitor str The capacitor (`C1`).
+  pin str The power pin it serves (`U1/2`).
+  rail str The rail.
+  loop_nm num The loop's length through the copper: `supply_nm` plus `return_nm`.
+  limit_nm num The rule's length.
+  supply_nm num From the pin's pad to the capacitor's, along the rail's copper.
+  return_nm num From the capacitor's other pad to its ground return.
+  reason str When it has no loop: `no_supply` (no way through the supply's copper from the pin's pad to the capacitor's) or `no_return` (none from its other pad to a via on its other net).
+
+pi_no_data exit 1 "Pi no data"
+  rail str The rail.
+  reason str Why it isn't solved: `no_voltage`, `no_source`, `no_load`, `no_current`.
+
+pi_unconverged exit 1 "Pi unconverged"
+  rail str The rail.
+  reason str Why: `iterations` (the solve's), `cells` (the mesh's cap), `refinement` (halving the cells moved a load past the bound).
+  refinement_mv num How far the finest refinement moved a load, millivolts.
+  iterations num The solve's iterations.

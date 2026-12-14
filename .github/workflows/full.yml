@@ -337,9 +337,9 @@ jobs:
       - if: matrix.part != 1
         run: cargo test -p ryueda --release --test schematic_corpus the_corpus_from_nothing
       # Plan 4.D: two branches of each corpus circuit merged through Git
-      # and settled by their first repairs.
+      # and settled by their first repairs, and the buck's board (plan 14.C).
       - if: matrix.part != 1
-        run: cargo test -p ryueda --release --test schematic_corpus corpus_branches
+        run: cargo test -p ryueda --release --test schematic_corpus -- corpus_branches corpus_board_branches
       - if: matrix.part != 1
         run: cargo test -p ryucad-app --release --test lazy -- --nocapture
       # #400: the window's open keeps its daemon within its budget.

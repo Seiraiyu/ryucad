@@ -1721,6 +1721,26 @@ pub enum Code {
     /// residual passes its tolerance (`details.file`, `details.freq_hz`,
     /// `details.residual`, `details.entry`).
     SiNotCausal,
+    /// ryueda finding (an error, waivable): a load pin of a rail below the
+    /// rail's voltage less its allowed drop (`details.rail`, `details.pad`,
+    /// `details.volts`, `details.drop_mv`, `details.limit_mv`).
+    PiIrDrop,
+    /// ryueda finding (a warning, waivable): a track or via carrying more
+    /// than its capacity for the rule's temperature rise (`details.rail`,
+    /// `details.item`, `details.amps`, `details.capacity_amps`).
+    PiCurrentDensity,
+    /// ryueda finding (a warning, waivable): a decoupling capacitor whose
+    /// loop to the power pin it serves is longer than the rule
+    /// (`details.capacitor`, `details.pin`, `details.loop_nm`,
+    /// `details.limit_nm`).
+    PiDecouplingFar,
+    /// ryueda finding (a warning): a rail that can't be solved: no
+    /// voltage, no source on it, no load or no current (`details.rail`,
+    /// `details.reason`).
+    PiNoData,
+    /// ryueda finding (an error): a rail's solve that didn't settle under
+    /// its caps (`details.rail`, `details.reason`).
+    PiUnconverged,
 }
 
 impl Code {
@@ -2292,6 +2312,11 @@ impl Code {
         Code::SiOutOfRange,
         Code::SiNotPassive,
         Code::SiNotCausal,
+        Code::PiIrDrop,
+        Code::PiCurrentDensity,
+        Code::PiDecouplingFar,
+        Code::PiNoData,
+        Code::PiUnconverged,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2732,6 +2757,31 @@ mod tests {
             assert_eq!(c.exit_code(), 1);
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
             assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+    }
+
+    #[test]
+    fn power_integrity_codes() {
+        for (c, s) in [
+            (Code::PiIrDrop, "pi_ir_drop"),
+            (Code::PiCurrentDensity, "pi_current_density"),
+            (Code::PiDecouplingFar, "pi_decoupling_far"),
+            (Code::PiNoData, "pi_no_data"),
+            (Code::PiUnconverged, "pi_unconverged"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+        let has = |c: Code, k: &str| c.keys().unwrap().iter().any(|x| x.name == k);
+        for c in [
+            Code::PiIrDrop,
+            Code::PiCurrentDensity,
+            Code::PiNoData,
+            Code::PiUnconverged,
+        ] {
+            assert!(has(c, "rail"), "{c:?} names its rail");
         }
     }
 
