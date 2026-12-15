@@ -272,6 +272,99 @@ impl Tree {
     }
 }
 
+/// A box tree over one mesh's items (triangles, edge segments or
+/// vertices) in the mesh's own frame (#1506): each node holds the box
+/// around its items, split at the middle item along its box's longest
+/// side, down to [`ITEMS_LEAF`] items a leaf. A node's first child is
+/// the next node; `right` is its second, and 0 for a leaf (the root is
+/// never a second child).
+#[derive(Debug, Default)]
+struct Items {
+    nodes: Vec<ItemNode>,
+    /// The items in leaf order: a leaf holds `order[start..start + len]`.
+    order: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ItemNode {
+    lo: [f64; 3],
+    hi: [f64; 3],
+    start: u32,
+    len: u32,
+    right: u32,
+}
+
+/// Items per leaf at most.
+const ITEMS_LEAF: usize = 8;
+
+impl Items {
+    /// The tree over `boxes`, by their indices.
+    fn new(boxes: &[Aabb]) -> Items {
+        let mut t = Items {
+            nodes: Vec::with_capacity(boxes.len() / ITEMS_LEAF * 2 + 1),
+            order: (0..boxes.len() as u32).collect(),
+        };
+        if !boxes.is_empty() {
+            t.build(boxes, 0, boxes.len());
+        }
+        t
+    }
+
+    fn build(&mut self, boxes: &[Aabb], start: usize, end: usize) {
+        let (lo, hi) = bounds(
+            self.order[start..end]
+                .iter()
+                .flat_map(|&i| [boxes[i as usize].0, boxes[i as usize].1]),
+        )
+        .expect("a node holds an item");
+        let at = self.nodes.len();
+        self.nodes.push(ItemNode {
+            lo,
+            hi,
+            start: start as u32,
+            len: (end - start) as u32,
+            right: 0,
+        });
+        if end - start <= ITEMS_LEAF {
+            return;
+        }
+        let axis = (0..3)
+            .max_by(|a, b| (hi[*a] - lo[*a]).total_cmp(&(hi[*b] - lo[*b])))
+            .expect("three axes");
+        let mid = |i: &u32| boxes[*i as usize].0[axis] + boxes[*i as usize].1[axis];
+        let half = (end - start) / 2;
+        self.order[start..end]
+            .select_nth_unstable_by(half, |a, b| mid(a).total_cmp(&mid(b)).then(a.cmp(b)));
+        self.build(boxes, start, start + half);
+        let right = self.nodes.len() as u32;
+        self.build(boxes, start + half, end);
+        self.nodes[at].right = right;
+    }
+
+    /// Every item of every leaf `enter` takes, a node's subtree left out
+    /// when `enter` refuses its box. `enter` is asked again as the walk
+    /// goes, so it may tighten (a ray's nearest hit so far).
+    fn visit(&self, mut enter: impl FnMut([f64; 3], [f64; 3]) -> bool, mut each: impl FnMut(u32)) {
+        let mut stack: Vec<u32> = if self.nodes.is_empty() {
+            vec![]
+        } else {
+            vec![0]
+        };
+        while let Some(n) = stack.pop() {
+            let node = self.nodes[n as usize];
+            if !enter(node.lo, node.hi) {
+                continue;
+            }
+            if node.right == 0 {
+                let (a, b) = (node.start as usize, (node.start + node.len) as usize);
+                self.order[a..b].iter().for_each(|&i| each(i));
+            } else {
+                stack.extend([node.right, n + 1]);
+            }
+        }
+    }
+}
+
 /// The model's meshes and sketches prepared for picking. Rebuild it when
 /// the model's generation changes.
 pub struct Picker {
@@ -388,6 +481,23 @@ fn ray_box(o: [f64; 3], d: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> bool {
         t1 = t1.min(a.max(b));
     }
     t0 <= t1 && t1 >= 0.0
+}
+
+/// Where a ray `o + t d` first enters a box, if it meets it (`t >= 0`).
+fn ray_enters(o: [f64; 3], d: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> Option<f64> {
+    let (mut t0, mut t1) = (f64::NEG_INFINITY, f64::INFINITY);
+    for k in 0..3 {
+        if d[k] == 0.0 {
+            if o[k] < lo[k] || o[k] > hi[k] {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((lo[k] - o[k]) / d[k], (hi[k] - o[k]) / d[k]);
+        t0 = t0.max(a.min(b));
+        t1 = t1.min(a.max(b));
+    }
+    (t0 <= t1 && t1 >= 0.0).then_some(t0.max(0.0))
 }
 
 /// The distance from `p` to the segment `a`..`b` on screen, and how far
@@ -2300,5 +2410,39 @@ mod tests {
         let tested = triangle_tests() - before;
         assert_eq!(hit.kind, Target::Body(EntityKind::Face));
         assert!(tested <= 1_000_000, "{tested} triangle tests for one pick");
+    }
+
+    #[test]
+    fn the_item_tree_visits_what_every_box_test_would() {
+        // 5,000 small seeded boxes in the unit cube, and 200 seeded rays.
+        let mut r = seeded(21);
+        let boxes: Vec<Aabb> = (0..5000)
+            .map(|_| {
+                let p = [r(), r(), r()];
+                (p, [p[0] + r() * 0.02, p[1] + r() * 0.02, p[2] + r() * 0.02])
+            })
+            .collect();
+        let tree = Items::new(&boxes);
+        let mut order = tree.order.clone();
+        order.sort_unstable();
+        assert_eq!(order, (0..5000).collect::<Vec<u32>>(), "every item once");
+        for _ in 0..200 {
+            let o = [r() * 3.0 - 1.0, r() * 3.0 - 1.0, r() * 3.0 - 1.0];
+            let d = [r() - 0.5, r() - 0.5, r() - 0.5];
+            let mut seen = Vec::new();
+            tree.visit(
+                |lo, hi| ray_enters(o, d, lo, hi).is_some(),
+                |i| seen.push(i),
+            );
+            let visited = seen.len();
+            seen.retain(|i| ray_enters(o, d, boxes[*i as usize].0, boxes[*i as usize].1).is_some());
+            seen.sort_unstable();
+            let all: Vec<u32> = (0..5000u32)
+                .filter(|i| ray_enters(o, d, boxes[*i as usize].0, boxes[*i as usize].1).is_some())
+                .collect();
+            assert_eq!(seen, all);
+            assert!(visited < 5000 / 4, "{visited} visited for {}", all.len());
+        }
+        assert!(Items::new(&[]).nodes.is_empty());
     }
 }
