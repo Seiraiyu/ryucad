@@ -2096,8 +2096,10 @@ enum RulesCmd {
     Add {
         board: String,
         id: String,
+        /// Where it applies: a JSON query, @FILE, or - for stdin.
         #[arg(long)]
         scope: String,
+        /// For a pair rule, the other item's query: JSON, @FILE, or - for stdin.
         #[arg(long)]
         scope2: Option<String>,
         #[arg(long)]
@@ -2113,10 +2115,13 @@ enum RulesCmd {
     Edit {
         board: String,
         id: String,
+        /// A new scope: a JSON query, @FILE, or - for stdin.
         #[arg(long)]
         scope: Option<String>,
+        /// A new pair scope: a JSON query, @FILE, or - for stdin.
         #[arg(long)]
         scope2: Option<String>,
+        /// Make it a single-scope rule again.
         #[arg(long)]
         no_scope2: bool,
         #[arg(long)]
@@ -7932,7 +7937,9 @@ mod tests {
     /// #1196: every JSON-valued flag's help names `@FILE` and `-`.
     #[test]
     fn every_json_flags_help_names_a_file_and_stdin() {
-        const LONGS: [&str; 8] = [
+        const LONGS: [&str; 10] = [
+            "scope",
+            "scope2",
             "ops",
             "pins",
             "footprints",
