@@ -2860,6 +2860,45 @@ mod protocol_tests {
     }
 
     #[test]
+    fn a_mates_axis_is_added_edited_and_cleared() {
+        let (_dir, mut s) = project();
+        for (i, of, fixed) in [("base", "plate", true), ("pin", "bolt", false)] {
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": "frame", "type": "instance", "id": i, "of": of, "fixed": fixed}),
+            )
+            .unwrap();
+        }
+        let v = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "frame", "type": "mate", "id": "m", "form": "slider",
+                   "a": "frame/base", "b": "frame/pin", "axis": "x", "distance": "7 mm"}),
+        )
+        .unwrap();
+        assert_eq!(v["feature"]["axis"], "x", "{v}");
+        let edit = |s: &mut crate::session::Session, f: serde_json::Value| {
+            let mut f = f;
+            f["part"] = json!("frame");
+            f["id"] = json!("m");
+            call(s, "feature.edit", f)
+        };
+        // z clears it, as does "".
+        let v = edit(&mut s, json!({"axis": "z"})).unwrap();
+        assert!(v["feature"].get("axis").is_none(), "{v}");
+        edit(&mut s, json!({"axis": "y"})).unwrap();
+        let v = edit(&mut s, json!({"axis": ""})).unwrap();
+        assert!(v["feature"].get("axis").is_none(), "{v}");
+        // A form with no axis drops it; given one, it is refused.
+        edit(&mut s, json!({"axis": "y"})).unwrap();
+        let v = edit(&mut s, json!({"form": "fastened"})).unwrap();
+        assert!(v["feature"].get("axis").is_none(), "{v}");
+        let e = edit(&mut s, json!({"axis": "x"})).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e}");
+    }
+
+    #[test]
     fn mates_and_patterns_are_added_and_edited_through_the_protocol() {
         let (_dir, mut s) = project();
         let top = face(&mut s, "plate", "slab", [0.0, 0.0, 1.0]);
