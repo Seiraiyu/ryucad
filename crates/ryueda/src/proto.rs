@@ -2996,7 +2996,11 @@ pub enum Request {
     /// What the merge in progress leaves to settle: conflict records, paths
     /// Git left unmerged, and layouts to merge (design 518).
     #[serde(rename = "merge.status")]
-    MergeStatus {},
+    MergeStatus {
+        /// `already_failing`'s every entry beside its groups (#861).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        full: bool,
+    },
     /// Settles conflicts as asked, in order, as one logged change; guarded
     /// by block revisions (`<block>`) and the project's (`project`).
     #[serde(rename = "merge.resolve")]

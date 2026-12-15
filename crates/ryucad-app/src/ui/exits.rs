@@ -210,6 +210,7 @@ fn millis() -> u64 {
 
 /// Notes a frame beginning.
 pub fn frame_begins() {
+    crate::core::clock::begin();
     FRAMES.fetch_add(1, Ordering::Relaxed);
     FRAME_BEGAN.store(millis(), Ordering::Relaxed);
     IN_FRAME.store(true, Ordering::Relaxed);
@@ -218,11 +219,57 @@ pub fn frame_begins() {
 /// Notes the frame ended, with the model it showed: parts the daemon
 /// lists and the window has loaded, meshes held and asked for.
 pub fn frame_ends(listed: usize, loaded: usize, meshes: usize, asked: usize) {
+    if let Some(f) = crate::core::clock::end() {
+        slow_frame(&f);
+    }
     IN_FRAME.store(false, Ordering::Relaxed);
     PARTS_LISTED.store(listed as u64, Ordering::Relaxed);
     PARTS_LOADED.store(loaded as u64, Ordering::Relaxed);
     MESHES.store(meshes as u64, Ordering::Relaxed);
     ASKED.store(asked as u64, Ordering::Relaxed);
+}
+
+/// Which slow frames the trace hears of (#1507): the bound from
+/// `RYUCAD_APP_SLOW_FRAME_MS` (else [`crate::core::clock::SLOW_FRAME`]),
+/// at most a line every [`crate::core::clock::SLOW_EVERY`].
+static SLOW: Mutex<Option<crate::core::clock::SlowLog>> = Mutex::new(None);
+/// The last slow-frame line written, for tests.
+static LAST_SLOW: Mutex<Option<String>> = Mutex::new(None);
+
+fn slow_log<R>(f: impl FnOnce(&mut crate::core::clock::SlowLog) -> R) -> R {
+    use crate::core::clock::{SLOW_EVERY, SLOW_FRAME, SlowLog};
+    let mut slow = SLOW.lock().unwrap_or_else(|e| e.into_inner());
+    let log = slow.get_or_insert_with(|| {
+        let bound = std::env::var("RYUCAD_APP_SLOW_FRAME_MS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .map_or(SLOW_FRAME, Duration::from_millis);
+        SlowLog::new(bound, SLOW_EVERY)
+    });
+    f(log)
+}
+
+/// Sets the bound a frame is slow past, and writes the next slow frame
+/// whenever it comes (tests: setting the variable in a running test is
+/// `unsafe`).
+pub fn set_slow_frame(bound: Duration) {
+    slow_log(|l| *l = crate::core::clock::SlowLog::new(bound, l.every));
+}
+
+/// The last slow-frame line written to the trace.
+pub fn last_slow() -> Option<String> {
+    LAST_SLOW.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn slow_frame(f: &crate::core::clock::Frame) {
+    if let Some(line) = slow_log(|l| l.note(Instant::now(), f)) {
+        // Unit tests have no runtime folder of their own: the user's
+        // trace hears nothing of them.
+        if !cfg!(test) {
+            trace(&line);
+        }
+        *LAST_SLOW.lock().unwrap_or_else(|e| e.into_inner()) = Some(line);
+    }
 }
 
 /// What the window was doing, in a line: `frames N (…)`.
@@ -231,12 +278,13 @@ fn doing(out: &mut impl std::fmt::Write) {
     let ago = millis().saturating_sub(FRAME_BEGAN.load(Ordering::Relaxed)) / 1000;
     let _ = write!(out, "frames {frames}");
     if frames > 0 {
-        let still = if IN_FRAME.load(Ordering::Relaxed) {
-            ", still drawing it"
-        } else {
-            ""
-        };
-        let _ = write!(out, " (the last began {ago} s ago{still})");
+        let _ = write!(out, " (the last began {ago} s ago");
+        if IN_FRAME.load(Ordering::Relaxed) {
+            let _ = write!(out, ", still drawing it");
+            // Which phase (#1507): `, in viewport › hover for 98 s`.
+            crate::core::clock::write_running(&mut Prefixed { out, first: true });
+        }
+        let _ = write!(out, ")");
     }
     let _ = write!(
         out,
@@ -246,6 +294,21 @@ fn doing(out: &mut impl std::fmt::Write) {
         MESHES.load(Ordering::Relaxed),
         ASKED.load(Ordering::Relaxed),
     );
+}
+
+/// Writes `, ` before the first thing written through it, if anything is.
+struct Prefixed<'a, W: std::fmt::Write> {
+    out: &'a mut W,
+    first: bool,
+}
+
+impl<W: std::fmt::Write> std::fmt::Write for Prefixed<'_, W> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        if std::mem::take(&mut self.first) {
+            self.out.write_str(", ")?;
+        }
+        self.out.write_str(s)
+    }
 }
 
 /// Formats [`doing`] for an [`emergency`] line.
@@ -1054,5 +1117,49 @@ pub fn fail_for_tests(how: &str) {
             let _ = std::thread::spawn(|| deeper(0)).join();
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_still_drawing_says_which_phase_it_is_in() {
+        let _one = crate::core::clock::test_serial();
+        frame_begins();
+        crate::core::clock::begin();
+        let _v = crate::core::clock::enter("viewport");
+        let _h = crate::core::clock::enter("hover");
+        let mut s = String::new();
+        doing(&mut s);
+        assert!(
+            s.contains(", still drawing it, in viewport › hover for 0 s)"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn a_slow_frame_is_written_once_its_frame_ends() {
+        let _one = crate::core::clock::test_serial();
+        set_slow_frame(Duration::ZERO);
+        frame_begins();
+        {
+            let _t = crate::core::clock::enter("tree");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        frame_ends(0, 0, 0, 0);
+        set_slow_frame(crate::core::clock::SLOW_FRAME);
+        let line = last_slow().expect("a line");
+        assert!(line.starts_with("slow frame: "), "{line}");
+        // A sleep lasts at least its length, never exactly: macOS's runners
+        // overslept 2 ms to 10. So the figure is bounded below only.
+        let tree: u64 = line
+            .split("tree ")
+            .nth(1)
+            .and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("no tree figure: {line}"));
+        assert!(tree >= 2, "{line}");
     }
 }

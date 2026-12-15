@@ -53,8 +53,8 @@ pub fn write(dir: &Path, n: usize, design: bool) {
             &format!("library/symbols/{id}.json"),
             "ryueda.symbol",
             json!({"name": name, "units": 1, "pins": {
-                "1": {"name": "~", "type": "passive", "at": [0, 3_810_000], "side": "down", "length_nm": 1_270_000},
-                "2": {"name": "~", "type": "passive", "at": [0, -3_810_000], "side": "up", "length_nm": 1_270_000}
+                "1": {"name": "~", "type": "passive", "at": [0, 3_810_000], "side": "up", "length_nm": 1_270_000},
+                "2": {"name": "~", "type": "passive", "at": [0, -3_810_000], "side": "down", "length_nm": 1_270_000}
             }}),
         );
     }

@@ -366,6 +366,7 @@ class Code(str, Enum):
     STANDARDS_INVALID = "standards_invalid"
     SYM_PIN_OFF_GRID = "sym_pin_off_grid"
     SYM_PIN_SIDE = "sym_pin_side"
+    SYM_PIN_INWARD = "sym_pin_inward"
     SYM_PIN_GROUP = "sym_pin_group"
     SYM_PIN_LENGTH = "sym_pin_length"
     SYM_SHAPE = "sym_shape"
@@ -395,6 +396,9 @@ class Code(str, Enum):
     MERGE_FAULTS = "merge_faults"
     BOARD_CLASH = "board_clash"
     BOARD_UNCHECKED = "board_unchecked"
+    LAYOUT_WHOLE = "layout_whole"
+    BOARD_REDUNDANT = "board_redundant"
+    COMPONENT_REDUNDANT = "component_redundant"
     BOARD_NOT_RELEASED = "board_not_released"
     BOARD_DRC_ERROR = "board_drc_error"
     COMPONENT_NOT_RELEASED = "component_not_released"
@@ -431,6 +435,8 @@ class Code(str, Enum):
     ENVELOPE_FORMAT_TOO_NEW = "envelope_format_too_new"
     MCAD_OWNED = "mcad_owned"
     ENVELOPE_UNAPPLIED = "envelope_unapplied"
+    ENVELOPE_THICKNESS_UNKNOWN = "envelope_thickness_unknown"
+    ENVELOPE_THICKNESS_DIFFERS = "envelope_thickness_differs"
     DRC_KEEPOUT_HEIGHT = "drc_keepout_height"
     KEEPOUT_HEIGHT_UNKNOWN = "keepout_height_unknown"
     BOARD_TEXT_MISSING_GLYPH = "board_text_missing_glyph"
@@ -961,6 +967,7 @@ EXIT: dict[Code, int] = {
     Code.STANDARDS_INVALID: 1,
     Code.SYM_PIN_OFF_GRID: 1,
     Code.SYM_PIN_SIDE: 1,
+    Code.SYM_PIN_INWARD: 1,
     Code.SYM_PIN_GROUP: 1,
     Code.SYM_PIN_LENGTH: 1,
     Code.SYM_SHAPE: 1,
@@ -990,6 +997,9 @@ EXIT: dict[Code, int] = {
     Code.MERGE_FAULTS: 1,
     Code.BOARD_CLASH: 1,
     Code.BOARD_UNCHECKED: 1,
+    Code.LAYOUT_WHOLE: 1,
+    Code.BOARD_REDUNDANT: 1,
+    Code.COMPONENT_REDUNDANT: 1,
     Code.BOARD_NOT_RELEASED: 1,
     Code.BOARD_DRC_ERROR: 1,
     Code.COMPONENT_NOT_RELEASED: 1,
@@ -1026,6 +1036,8 @@ EXIT: dict[Code, int] = {
     Code.ENVELOPE_FORMAT_TOO_NEW: 1,
     Code.MCAD_OWNED: 1,
     Code.ENVELOPE_UNAPPLIED: 1,
+    Code.ENVELOPE_THICKNESS_UNKNOWN: 1,
+    Code.ENVELOPE_THICKNESS_DIFFERS: 1,
     Code.DRC_KEEPOUT_HEIGHT: 1,
     Code.KEEPOUT_HEIGHT_UNKNOWN: 1,
     Code.BOARD_TEXT_MISSING_GLYPH: 1,

@@ -6,6 +6,7 @@ pub mod appearance;
 pub mod bodies;
 pub mod bom;
 pub mod branches;
+pub mod clock;
 pub mod command;
 pub mod compare;
 pub mod cube;

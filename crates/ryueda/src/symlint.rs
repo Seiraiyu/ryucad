@@ -43,6 +43,15 @@ pub const RULES: [Rule; 8] = [
         evidence: "IEEE 315 and the hand-drawn references put supplies up, ground down, inputs left and outputs right; phase 1's lint already faults sideways power (sch_power_sideways) and signals drawn against the flow, which a pin on the wrong side causes. A drafting convention; no round has judged it yet.",
     },
     Rule {
+        code: "sym_pin_inward",
+        weight: 10,
+        unit: "a pin",
+        what: "A pin points into its own body: its connection point lies on the body's side of where the pin meets the body, so the pin runs back across it.",
+        why: "Wires meet a pin at its end. From an end inside the body every wire crosses the body, so no layout of a block using the symbol keeps the engine's rule that no wire crosses a part (`through`), and the block is laid out again on every read (#802).",
+        fix: "Turn the pin to point away from its body (the finding's op sets its side); its connection point stays where it is.",
+        evidence: "ryusch's hard rule that no wire crosses a body. ryueda 3.B's generated 500-part block drew its resistor with both pins pointing inward and broke that rule 1,000 times; turned the right way it broke it none (ryueda 21.A). A drawing error, not a convention.",
+    },
+    Rule {
         code: "sym_pin_group",
         weight: 2,
         unit: "a group",
@@ -428,6 +437,54 @@ fn side_word(s: Side) -> &'static str {
     }
 }
 
+/// The side opposite `s`.
+fn opposite(s: Side) -> Side {
+    match s {
+        Side::Left => Side::Right,
+        Side::Right => Side::Left,
+        Side::Up => Side::Down,
+        Side::Down => Side::Up,
+    }
+}
+
+/// `sym_pin_inward` (ryueda 21.A, #802): a pin that points into its own
+/// body, its end on the body's side of its base. The body is the box the
+/// engine draws round it (`body`: its graphics and its pins' bases), and a
+/// pin points in when it runs toward that box's centre. A pin whose base
+/// is the centre (a one-pin symbol) points nowhere and is passed.
+fn inward(s: &Symbol, only: Option<&[String]>, out: &mut Vec<Raw>) {
+    let mut seen: BTreeSet<&String> = BTreeSet::new();
+    for unit in units(s) {
+        let c = body(s, unit).center();
+        for (n, p) in unit_pins(s, unit) {
+            if only.is_some_and(|o| !o.contains(n)) || !seen.insert(n) {
+                continue;
+            }
+            let (b, d) = (base(p), dir(p.side));
+            let toward = i128::from(d[0]) * i128::from(c[0] - b[0])
+                + i128::from(d[1]) * i128::from(c[1] - b[1]);
+            if toward <= 0 {
+                continue;
+            }
+            let back = opposite(p.side);
+            let mut r = raw(
+                "sym_pin_inward",
+                vec![n.clone()],
+                format!(
+                    "pin {n} points into its body: its end at ({}, {}) mm lies on the body's side; it should point {}",
+                    mm(p.at[0]),
+                    mm(p.at[1]),
+                    side_word(back)
+                ),
+                json!({"at": p.at, "side": p.side, "wanted": back}),
+            );
+            r.fixes
+                .push(vec![json!({"op": "set", "pin": n, "side": back})]);
+            out.push(r);
+        }
+    }
+}
+
 fn sides(
     s: &Symbol,
     only: Option<&[String]>,
@@ -777,6 +834,7 @@ fn found(s: &Symbol, class: Option<Class>, cx: &Context) -> Vec<Raw> {
     let mut out = Vec::new();
     off_grid(s, None, cx, &mut out);
     sides(s, None, class, cx, &mut out);
+    inward(s, None, &mut out);
     groups(s, class, cx, &mut out);
     shape(s, class, cx, &mut out);
     margins(s, cx, &mut out);
@@ -799,6 +857,7 @@ fn found_by(
     match code {
         "sym_pin_off_grid" => off_grid(s, Some(pins), cx, &mut out),
         "sym_pin_side" => sides(s, Some(pins), class, cx, &mut out),
+        "sym_pin_inward" => inward(s, Some(pins), &mut out),
         "sym_pin_length" => length(s, Some(pins), class, cx, &mut out),
         "sym_pin_group" => groups(s, class, cx, &mut out),
         "sym_shape" => shape(s, class, cx, &mut out),
@@ -1454,6 +1513,54 @@ mod tests {
             crate::standards::FORMAT,
         );
         assert!(!text.contains("active_low"));
+    }
+
+    #[test]
+    fn a_pin_pointing_into_its_body_is_found_with_its_fix() {
+        let st = Standards::default();
+        let prefs = Prefs::default();
+        let cx = Context {
+            standards: &st,
+            prefs: &prefs,
+            from: "built_in",
+        };
+        let clean = template("U", Class::Ic, &inputs(4), &st).unwrap();
+        let inward = |found: &[Finding]| -> Vec<Vec<String>> {
+            found
+                .iter()
+                .filter(|f| f.code == "sym_pin_inward")
+                .map(|f| f.pins.clone())
+                .collect()
+        };
+        assert!(inward(&lint(&clean, Some(Class::Ic), &cx)).is_empty());
+        // Pin 1 turned to point back across the body, its end kept.
+        let mut s = clean.clone();
+        let one = s.pins.get_mut("1").unwrap();
+        let was = one.side;
+        one.side = opposite(was);
+        let found = lint(&s, Some(Class::Ic), &cx);
+        assert_eq!(inward(&found), [vec!["1".to_owned()]]);
+        let f = found.iter().find(|f| f.code == "sym_pin_inward").unwrap();
+        // Its fix turns it back, and is offered: it adds no finding.
+        assert_eq!(
+            f.fixes,
+            [vec![
+                serde_json::json!({"op": "set", "pin": "1", "side": was})
+            ]]
+        );
+        // A resistor drawn inside out, as ryueda 3.B's bars drew it: both
+        // pins.
+        let r: Symbol = serde_json::from_value(serde_json::json!({
+            "name": "R", "units": 1, "pins": {
+                "1": {"name": "~", "type": "passive", "at": [0, 3_810_000], "side": "down", "length_nm": 1_270_000},
+                "2": {"name": "~", "type": "passive", "at": [0, -3_810_000], "side": "up", "length_nm": 1_270_000}
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            inward(&lint(&r, None, &cx)),
+            [vec!["1".to_owned()], vec!["2".to_owned()]]
+        );
     }
 
     #[test]

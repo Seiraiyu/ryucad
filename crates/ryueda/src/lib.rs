@@ -15,7 +15,9 @@ pub use ryu_doc::{canonical, error, expr, id, source, units};
 /// `release check` give ryupdm's, by the same rule. Adding a field or a
 /// code doesn't change it; changing or removing one does. `version`
 /// answers it as `schema_outputs`, so a tool can ask once.
-pub const OUTPUT_SCHEMA: u64 = 1;
+///
+/// 2: `merge status`'s `already_failing` grouped by code (ryueda 22.A).
+pub const OUTPUT_SCHEMA: u64 = 2;
 
 pub mod activity;
 pub mod altium;
@@ -38,6 +40,7 @@ pub mod doc;
 pub mod doctor;
 pub mod dreview;
 pub mod drivers;
+pub mod duplicate;
 pub mod edif;
 pub mod edit;
 pub mod erc;

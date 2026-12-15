@@ -5369,6 +5369,55 @@ fn mates_section(golden: &mut Golden) {
     s.str(&r.hash);
 }
 
+/// The mated assembly with its planar block made a slider along the
+/// plate's x, and its cap stood on its side by a quarter turn about y
+/// then 15° about z (ryucad 43.A): the solve's report, every occurrence's
+/// pose bits, the two mates' files as stored, and the hashes.
+fn mate_frames_section(golden: &mut Golden) {
+    use ryucad::doc::assembly::Rev;
+    use serde_json::json;
+    let mut s = golden.section("mate_frames");
+    let (dir, mut session) = mated();
+    let call = |s: &mut ryucad::session::Session, m: &str, p: serde_json::Value| {
+        ryucad::server::handle(s, ryucad::proto::Request::from_rpc(m, Some(p)).unwrap())
+            .unwrap_or_else(|e| panic!("{m}: {e}"))
+    };
+    call(
+        &mut session,
+        "feature.edit",
+        json!({"part": "frame", "id": "m3", "form": "slider", "axis": "x",
+               "distance": "7.5 mm"}),
+    );
+    call(
+        &mut session,
+        "feature.edit",
+        json!({"part": "frame", "id": "m2",
+               "a_offset": {"origin": ["0 mm", "0 mm", "23.9 mm"],
+                            "rotate": [{"about": "y", "angle": "90 deg"},
+                                       {"about": "z", "angle": "15 deg"}]}}),
+    );
+    let frame = Id::parse("frame", "part").unwrap();
+    let r = session.rebuilt(&frame).unwrap().clone();
+    assert_eq!(r.failed(), 0, "{:?}", r.features);
+    let solve = r.solve.as_ref().unwrap();
+    assert!(solve.report.converged);
+    s.str(&solve.to_json().to_string());
+    let model = session.model(&frame, &Rev::Working).unwrap();
+    for o in &model.occurrences {
+        s.str(&ryucad::assembly::path_text(&o.path));
+        let p = ryucad::assembly::rigid_pose(&o.pose);
+        for x in p.origin_m.iter().chain(&p.z).chain(&p.x) {
+            s.str(&format!("{:016x}", x.to_bits()));
+        }
+    }
+    for f in ["m2", "m3"] {
+        let path = dir.path().join(format!("parts/frame/features/{f}.json"));
+        s.str(&std::fs::read_to_string(path).unwrap());
+    }
+    s.str(&model.hash);
+    s.str(&r.hash);
+}
+
 /// The mated assembly with its hinge freed and stopped, -10° to 35°, then
 /// turned 40°: settled at its stop. The solve's report, each mate's values
 /// and stops, every occurrence's pose bits, the files as stored, and the
@@ -8031,6 +8080,7 @@ sections! {
     assemblies => assemblies_section(&mut golden),
     mates => mates_section(&mut golden),
     limits => limits_section(&mut golden),
+    mate_frames => mate_frames_section(&mut golden),
     motions => motions_section(&mut golden),
     motion_renders => motion_renders_section(&mut golden),
     instance_patterns => instance_patterns_section(&mut golden),

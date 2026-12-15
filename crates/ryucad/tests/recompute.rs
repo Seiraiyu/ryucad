@@ -1651,7 +1651,7 @@ fn mated() -> (tempfile::TempDir, Session) {
 
 /// One random edit of the mated frame or the parts it places.
 fn mated_edit(g: &mut Lcg, s: &mut Session) {
-    let (method, params) = match g.next_u64() % 6 {
+    let (method, params) = match g.next_u64() % 8 {
         0 => (
             "feature.edit",
             json!({"part": "plate", "id": "slab", "params": {"z": mm(g, 4, 8)}}),
@@ -1673,6 +1673,27 @@ fn mated_edit(g: &mut Lcg, s: &mut Session) {
             "assembly.move",
             json!({"part": "frame", "instance": "pin", "axis": [0, 0, 1], "angle": "15 deg"}),
         ),
+        6 => {
+            let about = if g.next_u64().is_multiple_of(2) {
+                "x"
+            } else {
+                "y"
+            };
+            let angle = format!("{} deg", 90 * (g.next_u64() % 4));
+            (
+                "feature.edit",
+                json!({"part": "frame", "id": "m2",
+                       "a_offset": {"origin": ["0 mm", "0 mm", "20 mm"],
+                                    "rotate": [{"about": about, "angle": angle}]}}),
+            )
+        }
+        7 => {
+            let axis = ["x", "y", "z"][(g.next_u64() % 3) as usize];
+            (
+                "feature.edit",
+                json!({"part": "frame", "id": "m1", "axis": axis}),
+            )
+        }
         _ => (
             "feature.edit",
             json!({"part": "frame", "id": "m1", "angle": ""}),

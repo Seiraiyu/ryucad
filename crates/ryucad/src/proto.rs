@@ -266,7 +266,9 @@ pub struct FeatureFields {
     /// A revolve's axis: a line of its sketch, or a straight edge as
     /// `<part>/<feature>/<name>`. A circular pattern's: `x`, `y`, `z`, or
     /// an edge or face as `<part>/<feature>/<name>`. A move_face's
-    /// (rotate): any axis.
+    /// (rotate): any axis. A mate's (revolute, slider, cylindrical,
+    /// planar): `x`, `y` or `z` of its connectors' frames, the one it works
+    /// along (`z`, or `""`, for the default; ryucad 43.A).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axis: Option<String>,
     /// A revolve's angle, or `"full"`; a chamfer's angle to its face; a
@@ -1359,8 +1361,11 @@ pub enum Request {
     /// `steps`, or one mate's angle (a slider's distance) from `from` to
     /// `to`. Each step solved from the last; with `interference` what
     /// collides that doesn't at rest, refined `refine` times (10 by
-    /// default); with `clearance` the closest moving pair within `below`;
-    /// with `poses` each step's moved instances' poses.
+    /// default); with `clearance` each step's smallest real gap within
+    /// `below`: between moving pairs that no mate joins (unless `mated`),
+    /// and that `exclude` doesn't name, contacts listed apart; and
+    /// `min_clearance`, the sweep's smallest; with `poses` each step's
+    /// moved instances' poses.
     #[serde(rename = "assembly.sweep")]
     AssemblySweep {
         part: String,
@@ -1382,6 +1387,10 @@ pub enum Request {
         clearance: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         below: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        exclude: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mated: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         poses: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1575,12 +1584,16 @@ pub enum Request {
     /// different occurrences whose boxes come within `below` (a length;
     /// by default a hundredth of the assembly's diagonal), closest first,
     /// with the nearest points; with `instances`, the pairs with a side
-    /// under those instance paths. Pairs at 0 touch or interfere.
+    /// under those instance paths. Pairs at 0 touch or interfere. With
+    /// `exclude`, pairs with a side under one of those instance paths are
+    /// left out: a camera's field cone, a cable envelope.
     #[serde(rename = "clearance")]
     Clearance {
         part: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         instances: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        exclude: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         below: Option<String>,
     },
