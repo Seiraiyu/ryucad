@@ -242,3 +242,83 @@ fn an_assumption_is_shown_in_properties() {
         "Properties marks U1's rotation unconfirmed"
     );
 }
+
+/// The Board tile, once drawn.
+fn tile(h: &Harness<'static, App>) -> Option<egui::Rect> {
+    h.query_all_by(|n| {
+        n.role() == egui::accesskit::Role::Image && n.label().as_deref() == Some("Board")
+    })
+    .next()
+    .map(|n| n.rect())
+}
+
+/// A left-button drag from `a` to `b`, a frame a step.
+fn drag(h: &mut Harness<'static, App>, a: egui::Pos2, b: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(a));
+    h.step();
+    h.event(egui::Event::PointerButton {
+        pos: a,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    for k in 1..=5 {
+        let t = k as f32 / 5.0;
+        h.event(egui::Event::PointerMoved(a + (b - a) * t));
+        h.step();
+    }
+    h.event(egui::Event::PointerButton {
+        pos: b,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+}
+
+/// Comment on area: the next left-drag on the board is the draft's
+/// area, in board nanometres, and the drag pans nothing.
+#[test]
+fn an_area_is_dragged_out_on_the_board() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("comments-area-drag");
+    let mut h = opened(&root);
+    h.state_mut().opened_mut().unwrap().comment_on_area();
+    for _ in 0..3 {
+        h.step();
+    }
+    let camera = h.state().opened().unwrap().board.as_ref().unwrap().camera;
+    let rect = tile(&h).expect("the Board tile");
+    let (a, b) = (
+        rect.center() + egui::vec2(-60.0, -40.0),
+        rect.center() + egui::vec2(60.0, 40.0),
+    );
+    drag(&mut h, a, b);
+    let w = h.state().opened().unwrap();
+    let d = w.comments.draft.as_ref().expect("the draft");
+    assert!(!d.arming, "the drag made the area");
+    let area = &d.pins[0]["area"];
+    assert_eq!(area["board"], BOARD);
+    let [[x0, y0], [x1, y1]]: [[i64; 2]; 2] = serde_json::from_value(area["box"].clone()).unwrap();
+    assert!(x1 > x0 && y1 > y0, "{area}");
+    // 120 by 80 points at the camera's zoom.
+    let zoom = camera.unwrap().zoom;
+    let mm = |nm: i64| nm as f64 / 1e6;
+    assert!(
+        ((mm(x1 - x0) * zoom) - 120.0).abs() < 2.0,
+        "{area}, zoom {zoom}"
+    );
+    assert!(
+        ((mm(y1 - y0) * zoom) - 80.0).abs() < 2.0,
+        "{area}, zoom {zoom}"
+    );
+    assert_eq!(
+        w.board.as_ref().unwrap().camera,
+        camera,
+        "the drag didn't move the camera"
+    );
+}
