@@ -14945,3 +14945,50 @@ fn board_route_searches_where_the_route_as_asked_is_refused() {
     );
 }
 
+/// ryueda 17.B: candidates are answered, DRC-judged, fewest vias then
+/// shortest first, nothing written, and each one's ops writes it.
+#[test]
+fn board_route_answers_candidates_that_replay() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&["board", "unroute", id, "--net", "buck_en"]);
+    let v = p.ok(&[
+        "board",
+        "route",
+        id,
+        "--net",
+        "buck_en",
+        "--connection",
+        "ratsnest:buck_en:0",
+        "--candidates",
+        "3",
+    ]);
+    assert_eq!(v["dry_run"], true, "{v}");
+    let c = v["candidates"].as_array().unwrap();
+    assert!(!c.is_empty() && c.len() <= 3, "{v}");
+    let key = |x: &Value| (x["vias"].as_u64().unwrap(), x["length_nm"].as_u64().unwrap());
+    assert!(c.windows(2).all(|w| key(&w[0]) <= key(&w[1])), "{v}");
+    // Nothing was written: the connection is still open.
+    let open = p.ok(&["board", "ratsnest", id, "--net", "buck_en"]);
+    assert!(!open["connections"].as_array().unwrap().is_empty());
+    // The first candidate's ops write it, as asked.
+    let ops = c[0]["ops"].to_string();
+    let r = p.ok(&["--dry-run", "board", "route", id, "--ops", &ops]);
+    assert!(r["searched"].is_null(), "{r}");
+    p.fails(
+        &[
+            "board",
+            "route",
+            id,
+            "--net",
+            "buck_en",
+            "--connection",
+            "ratsnest:buck_en:0",
+            "--candidates",
+            "9",
+        ],
+        "invalid_param",
+        1,
+    );
+}
+

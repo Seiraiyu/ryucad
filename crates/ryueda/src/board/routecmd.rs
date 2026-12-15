@@ -601,6 +601,9 @@ pub fn route(
     let search = search_of(ask, mode)?;
     let given_steps = !steps.is_empty();
     drop(check);
+    if let Some(k) = candidates_of(ask)? {
+        return candidates(session, &ctx, ask, steps, k, &before);
+    }
     // The route as asked.
     let direct = attempt(session, &ctx, steps, &before);
     let err = match direct {
