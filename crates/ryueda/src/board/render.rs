@@ -468,7 +468,11 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
         && !s.pours.iter().any(|f| f.net == n && !f.regions.is_empty())
     {
         return Err(
-            Error::new(Code::NotFound, format!("no placed pad is on net {n}")).with("net", n),
+            Error::new(
+                Code::NotFound,
+                format!("no placed pad or pour is on net {n}: `ryueda netlist` lists the design's nets, `rail:<name>` names a rail"),
+            )
+            .with("net", n),
         );
     }
     // A side view draws only the holes that reach its side: a blind via's

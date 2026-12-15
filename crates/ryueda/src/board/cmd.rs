@@ -1032,11 +1032,20 @@ pub fn show(
     pours: bool,
     tracks: bool,
     vias: bool,
+    at: Option<&str>,
 ) -> Result<Value> {
     let b = find(p, board)?;
     let mut v = answer(p, &b.id);
     if tracks {
-        v["tracks"] = tracks_json(b);
+        v["tracks"] = match at {
+            None => tracks_json(b, None),
+            Some(r) => tracks_json(b, Some(&pads_at(p, b, r)?)),
+        };
+    } else if at.is_some() {
+        return Err(
+            Error::new(Code::InvalidParam, "--ref filters --tracks: give both")
+                .with("param", "ref"),
+        );
     }
     if vias {
         v["vias"] = vias_json(b);
@@ -1103,13 +1112,93 @@ pub fn show(
     Ok(v)
 }
 
+/// The pads `board show --tracks --ref` names: a part's (`C4`) or one pad
+/// (`C4/1`), each as its copper's bounds and the copper layers it is on.
+pub struct PadsAt {
+    n: usize,
+    pads: Vec<(ryu_board::geom::Rect, Vec<usize>)>,
+}
+
+fn pads_at(p: &Project, b: &BoardFiles, r: &str) -> Result<PadsAt> {
+    let file = board_of(b)?;
+    let n = super::stackup::copper_count(file);
+    let s = super::shapes::build(p, b)?;
+    let full = if r.contains(':') {
+        r.to_owned()
+    } else {
+        format!("{}:{r}", b.id)
+    };
+    let pads: Vec<_> = s
+        .pads
+        .iter()
+        .filter(|pd| pd.reference == full || pd.reference.starts_with(&format!("{full}/")))
+        .filter_map(|pd| {
+            let mut layers = Vec::new();
+            if pd.top {
+                layers.push(0);
+            }
+            if pd.inner {
+                layers.extend(1..n.saturating_sub(1));
+            }
+            if pd.bottom {
+                layers.push(n - 1);
+            }
+            Some((pd.copper.bounds()?, layers))
+        })
+        .collect();
+    if pads.is_empty() {
+        return Err(Error::new(
+            Code::NotFound,
+            format!(
+                "board {} has no part or pad {r}; `ryueda board show {} --pads` lists its pads",
+                b.id, b.id
+            ),
+        )
+        .with("ref", r));
+    }
+    Ok(PadsAt { n, pads })
+}
+
+/// A track's two ends: its points' first and last, or its path's start
+/// and last edge's end.
+fn track_ends(t: &Track) -> Option<[[i64; 2]; 2]> {
+    if let (Some(a), Some(z)) = (t.points.first(), t.points.last()) {
+        return Some([*a, *z]);
+    }
+    let c = t.path.as_ref()?;
+    let z = match c.edges.last()? {
+        Op::Line { to } | Op::Arc { to, .. } => *to,
+    };
+    Some([c.start, z])
+}
+
 /// `board show --tracks`' list: each track's reference, net, layer,
-/// width and points; a track file that doesn't read, its error.
-pub fn tracks_json(b: &BoardFiles) -> Value {
+/// width, points and ends; a track file that doesn't read, its error.
+/// With `at`, only the tracks with an end on one of its pads' copper (by
+/// the copper's bounds, on a layer the pad is on): what an agent deletes
+/// before it re-routes a part (ryueda 11.F, round gate-kicad-1).
+pub fn tracks_json(b: &BoardFiles, at: Option<&PadsAt>) -> Value {
     let id = &b.id;
+    let on = |x: &Track| match at {
+        None => true,
+        Some(a) => {
+            let Some(layer) = x.layer.index(a.n) else {
+                return false;
+            };
+            track_ends(x).is_some_and(|ends| {
+                ends.iter().any(|e| {
+                    a.pads.iter().any(|(r, layers)| {
+                        layers.contains(&layer)
+                            && r.contains(ryu_board::geom::Point::new(e[0], e[1]))
+                    })
+                })
+            })
+        }
+    };
     json!(
         b.tracks
             .iter()
+            .filter(|(_, l)| at.is_none() || l.item.as_ref().is_ok_and(on))
             .map(|(t, l)| {
                 let mut v = json!({"id": t, "reference": format!("{id}:track/{t}")});
                 match &l.item {
@@ -1118,6 +1207,9 @@ pub fn tracks_json(b: &BoardFiles) -> Value {
                         v["layer"] = json!(x.layer.name());
                         v["width_nm"] = json!(x.width_nm);
                         v["points"] = json!(x.points.len());
+                        if let Some(e) = track_ends(x) {
+                            v["ends"] = json!(e);
+                        }
                     }
                     Err(e) => v["error"] = json!(e),
                 }
@@ -1447,10 +1539,25 @@ pub fn render_of(
     } else {
         Vec::new()
     };
+    // A net by its ID or name, a rail by `rail:<name>`, as board commands
+    // take them (ryueda 11.F, round gate-altium-1: `--net rail:GBVDD`
+    // said no pad was on it). A text no net is passes through, to be
+    // refused by name below.
+    // A name two nets share is refused by name, as board commands refuse
+    // it (review of PR #1598).
+    let net: Option<String> = match (ask.net, board_of(b)) {
+        (Some(t), Ok(file)) => match super::route::nets(p, &file.design) {
+            Ok(n) => {
+                Some(super::route::net_named(&n, &file.design, t)?.unwrap_or_else(|| t.to_owned()))
+            }
+            Err(_) => Some(t.to_owned()),
+        },
+        (t, _) => t.map(str::to_owned),
+    };
     let ask = super::render::Ask {
         layers: ask.layers,
         bottom,
-        net: ask.net,
+        net: net.as_deref(),
         window,
         size: ask.size.unwrap_or(super::render::DEFAULT_SIZE),
         svg,

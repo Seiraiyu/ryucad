@@ -172,6 +172,72 @@ fn path_to(ctx: &Ctx, target: &str) -> Option<Vec<Key>> {
     walk(ctx, &ctx.files.root, target, &mut path, 0).then_some(path)
 }
 
+/// A board text's centre, as ryueda places text, from KiCad's place and
+/// `(justify …)`: `left` starts the text at its place, `right` ends it
+/// there (the other way for a `mirror`ed one), `top` and `bottom` put its top or bottom edge there; the centre
+/// moves by half the drawn size along the text's own axes (ryueda 11.F:
+/// GB-CART256K-A's left-justified silk was centred on its place).
+fn justified(
+    g: &super::sexpr::Sexpr,
+    at: [i64; 2],
+    rotation_mdeg: i64,
+    size_nm: [i64; 2],
+) -> [i64; 2] {
+    let words: Vec<&str> = g
+        .child("effects")
+        .and_then(|e| e.child("justify"))
+        .map(|j| {
+            j.items()
+                .iter()
+                .filter_map(super::sexpr::Sexpr::text)
+                .collect()
+        })
+        .unwrap_or_default();
+    if words.is_empty() {
+        return at;
+    }
+    let [w, h] = crate::board::text::drawn_size(g.arg(0, "the text").unwrap_or(""), size_nm);
+    let dx = if words.contains(&"left") {
+        w / 2
+    } else if words.contains(&"right") {
+        -w / 2
+    } else {
+        0
+    };
+    // A mirrored text (back silk) runs the other way from its place: its
+    // left justification extends leftward, its right rightward (review
+    // of PR #1598).
+    let dx = if words.contains(&"mirror") { -dx } else { dx };
+    let dy = if words.contains(&"top") {
+        -h / 2
+    } else if words.contains(&"bottom") {
+        h / 2
+    } else {
+        0
+    };
+    let p = ryu_board::geom::Place {
+        at: ryu_board::geom::Point::new(at[0], at[1]),
+        rot: ryu_board::geom::Mdeg::new(rotation_mdeg),
+        mirror: false,
+        scale: None,
+    }
+    .point(ryu_board::geom::Point::new(dx, dy));
+    [p.x, p.y]
+}
+
+/// A field's rotation turned half round when, on a part turned by
+/// `placement` (on the bottom, seen from the bottom), it would read upside
+/// down: its angle as read in (90°, 270°]. `None` when it reads as it is.
+fn readable(field: i64, placement: i64, bottom: bool) -> Option<i64> {
+    let read = if bottom {
+        field - placement
+    } else {
+        field + placement
+    }
+    .rem_euclid(360_000);
+    (90_000 < read && read <= 270_000).then(|| (field + 180_000).rem_euclid(360_000))
+}
+
 fn field_place(f: &Option<crate::footprint::Field>) -> Option<FieldPlace> {
     f.as_ref().map(|f| FieldPlace {
         at: Some(f.at),
@@ -396,6 +462,22 @@ pub fn map(
         }
         if held.value != fields.value {
             pf.value = field_place(&fields.value);
+        }
+        // KiCad draws footprint text readable (the designer's Gerbers
+        // show GB-CART256K-A's C4 upright, its reference at 180° on a part
+        // at 180°): a field that would read upside down is turned half
+        // round about its centre (ryueda 11.F, round gate-kicad-1).
+        for (slot, f) in [
+            (&mut pf.reference, &fields.reference),
+            (&mut pf.value, &fields.value),
+        ] {
+            if let Some(fl) = f
+                && let Some(turned) = readable(fl.rotation_mdeg, rotation, ob.bottom)
+            {
+                let mut place = field_place(f).expect("a field");
+                place.rotation_mdeg = Some(turned);
+                *slot = Some(place);
+            }
         }
         let occ = ob
             .path
@@ -726,7 +808,7 @@ pub fn map(
                 layer: fl.layer,
                 shape: Shape::Text {
                     text: g.arg(0, "the text").unwrap_or("").to_owned(),
-                    at: fl.at,
+                    at: justified(g, fl.at, fl.rotation_mdeg, fl.size_nm),
                     rotation_mdeg: fl.rotation_mdeg,
                     size_nm: fl.size_nm,
                     thickness_nm: fl.thickness_nm,
@@ -1406,6 +1488,56 @@ mod tests {
     }
 
     #[test]
+    fn a_justified_board_text_is_centred_where_kicad_draws_it() {
+        // GB-CART256K-A's "+3V3" is `(justify left)`: it starts at its
+        // place, so its centre lies half its drawn width along its
+        // direction (ryueda 11.F; the import centred it on its place).
+        let text = |name: &str, at: &str, justify: &str| {
+            format!(
+                r#"(gr_text "ABCD" (at {at}) (layer "F.SilkS") (uuid "{name}") (effects (font (size 1 1) (thickness 0.15)) {justify}))"#
+            )
+        };
+        let items = [
+            text("c", "10 5", ""),
+            text("l", "10 5", "(justify left)"),
+            text("r", "10 5", "(justify right)"),
+            text("u", "10 5 90", "(justify left)"),
+            text("t", "10 5", "(justify top)"),
+            // Back silk: KiCad writes it mirrored, and a mirrored text's
+            // horizontal justification runs the other way (review of PR
+            // #1598: vna-se-probe's and osm-l-bmc-som's back text).
+            text("m", "10 5", "(justify left mirror)").replace("F.SilkS", "B.SilkS"),
+            text("n", "10 5", "(justify right mirror)").replace("F.SilkS", "B.SilkS"),
+            fp_on("R1", "(path \"/u1\")", 30.0, 0.0, "F.Cu", "", 0.5),
+        ]
+        .join("\n");
+        let (b, _, _, _) = map_items(&one_sheet(), &items).unwrap();
+        let at = |uuid: &str| {
+            let (_, g) = b
+                .drawings
+                .iter()
+                .find(|(k, _)| k.key == format!("gr_text:{uuid}"))
+                .unwrap_or_else(|| panic!("{uuid}: {:?}", b.drawings.keys()));
+            match &g.shape {
+                Shape::Text { at, .. } => *at,
+                other => panic!("{other:?}"),
+            }
+        };
+        let [w, h] = crate::board::text::drawn_size("ABCD", [1_000_000, 1_000_000]);
+        let c = at("c");
+        assert_eq!(c, [10_000_000, -5_000_000]);
+        assert_eq!(at("l"), [c[0] + w / 2, c[1]]);
+        assert_eq!(at("r"), [c[0] - w / 2, c[1]]);
+        // Turned 90°: its direction is up the board.
+        assert_eq!(at("u"), [c[0], c[1] + w / 2]);
+        // Top: the place is its top edge; its centre half a height below.
+        assert_eq!(at("t"), [c[0], c[1] - h / 2]);
+        // Mirrored: left runs leftward from its place, right rightward.
+        assert_eq!(at("m"), [c[0] - w / 2, c[1]]);
+        assert_eq!(at("n"), [c[0] + w / 2, c[1]]);
+    }
+
+    #[test]
     fn copper_graphics_and_dimensions_are_left_out_and_said() {
         let items = r#"
             (gr_text "HI" (at 5 5 0) (layer "F.Cu") (uuid "gt") (effects (font (size 1 1) (thickness 0.15))))
@@ -1427,6 +1559,54 @@ mod tests {
         assert_eq!(dims.len(), 1, "one note for both: {notes:?}");
         assert_eq!(dims[0].0.error.details["reason"], "not_held");
         assert!(dims[0].0.error.message.contains("2 left out"), "{dims:?}");
+    }
+
+    #[test]
+    fn readable_turns_only_upside_down_text() {
+        // Top: read at field + placement.
+        assert_eq!(readable(0, 180_000, false), Some(180_000));
+        assert_eq!(readable(0, 90_000, false), None);
+        assert_eq!(readable(90_000, 90_000, false), Some(270_000));
+        // Down the page (270°) reads from below: turned to 90°.
+        assert_eq!(readable(-90_000, 0, false), Some(90_000));
+        // Bottom: mirrored, seen from the bottom: field − placement.
+        assert_eq!(readable(0, 180_000, true), Some(180_000));
+        assert_eq!(readable(0, 0, true), None);
+        assert_eq!(readable(0, 270_000, true), None);
+    }
+
+    #[test]
+    fn a_turned_parts_designator_stays_readable() {
+        // GB-CART256K-A's C4: the footprint at 180°, its reference at 180°
+        // as KiCad writes it (the board's frame). KiCad draws footprint
+        // text readable, and the designer's Gerbers show C4 upright;
+        // ryueda drew it upside down (ryueda 11.F, round gate-kicad-1).
+        let turned = fp_on("R10", "(path \"/sa/u10\")", 10.0, 180.0, "F.Cu", "", 0.5)
+            .replace("(at 0 -1 0)", "(at 0 -1 180)")
+            .replace("(at 0 1 0)", "(at 0 1 180)");
+        let upright = fp_on("R11", "(path \"/sb/u10\")", 20.0, 0.0, "F.Cu", "", 0.5);
+        let items = [turned, upright].join("\n");
+        let (b, _, library, _) = map_items(&crate::kicad::hier::tests::demo(), &items).unwrap();
+        for (k, pl) in &b.placements {
+            // One body: the fields aren't part of it.
+            let fp = &library.footprints["Lib R"];
+            for (over, held) in [
+                (&pl.fields.reference, &fp.footprint.fields.reference),
+                (&pl.fields.value, &fp.footprint.fields.value),
+            ] {
+                let rel = over
+                    .as_ref()
+                    .and_then(|o| o.rotation_mdeg)
+                    .or(held.as_ref().map(|f| f.rotation_mdeg))
+                    .unwrap();
+                let abs = (pl.rotation_mdeg + rel).rem_euclid(360_000);
+                assert!(
+                    !(90_000 < abs && abs <= 270_000),
+                    "{:?}: reads at {abs} mdeg",
+                    k
+                );
+            }
+        }
     }
 
     #[test]
