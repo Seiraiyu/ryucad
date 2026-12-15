@@ -356,6 +356,181 @@ pub fn set(
     Ok(v)
 }
 
+fn query_of(v: &Value, param: &str) -> Result<crate::query::Query> {
+    serde_json::from_value(v.clone())
+        .map_err(|e| invalid(format!("{param} isn't a query: {e}"), param))
+}
+
+fn commit_rules(session: &mut Session, id: &Id, f: &RulesFile, what: &str) -> Result<Value> {
+    let before = super::drc::now(session, id);
+    write(session, id, f, what)?;
+    let mut v = show(session.project(), id.as_str())?;
+    v["drc"] = super::drc::delta(session, id, before);
+    Ok(v)
+}
+
+fn open(
+    session: &mut Session,
+    board: &str,
+    expected: Option<&str>,
+) -> Result<(Id, RulesFile, crate::units::Unit)> {
+    let p = session.project();
+    let unit = p.manifest.default_unit;
+    let b = find(p, board)?;
+    check_revision(&format!("board {}", b.id), &b.revision, expected)?;
+    board_of(b)?;
+    Ok((b.id.clone(), file_of(b)?, unit))
+}
+
+/// `board.rules.add`: a scoped rule (ryueda 16.A).
+#[allow(clippy::too_many_arguments)]
+pub fn add(
+    session: &mut Session,
+    board: &str,
+    rule: &str,
+    scope: &Value,
+    scope2: Option<&Value>,
+    priority: i64,
+    label: Option<&str>,
+    set: &[String],
+    expected: Option<&str>,
+) -> Result<Value> {
+    let (id, mut f, unit) = open(session, board, expected)?;
+    let rid = Id::parse(rule, "rule")?;
+    if f.scoped.contains_key(&rid) {
+        return Err(invalid(
+            format!("board {id} has a rule {rid}: edit it, or take another ID"),
+            "id",
+        ));
+    }
+    if set.is_empty() {
+        return Err(invalid("give key=value pairs", "set"));
+    }
+    let mut s = RuleSet::default();
+    for kv in set {
+        let (k, v) = kv
+            .split_once('=')
+            .ok_or_else(|| invalid(format!("{kv} isn't key=value"), "set"))?;
+        apply(&mut s, k, Some(v), unit)?;
+    }
+    f.scoped.insert(
+        rid.clone(),
+        rules::Scoped {
+            priority,
+            scope: query_of(scope, "scope")?,
+            scope2: scope2.map(|q| query_of(q, "scope2")).transpose()?,
+            set: s,
+            label: label.map(str::to_owned),
+        },
+    );
+    commit_rules(session, &id, &f, &format!("board {id} rule {rid}"))
+}
+
+/// `board.rules.edit`: a scoped rule's scope, priority, label or keys.
+#[allow(clippy::too_many_arguments)]
+pub fn edit(
+    session: &mut Session,
+    board: &str,
+    rule: &str,
+    scope: Option<&Value>,
+    scope2: Option<&Value>,
+    no_scope2: bool,
+    priority: Option<i64>,
+    label: Option<&str>,
+    set: &[String],
+    unset: &[String],
+    expected: Option<&str>,
+) -> Result<Value> {
+    let (id, mut f, unit) = open(session, board, expected)?;
+    let rid = Id::parse(rule, "rule")?;
+    let r = f.scoped.get_mut(&rid).ok_or_else(|| {
+        Error::new(Code::NotFound, format!("board {id} has no rule {rid}")).with("rule", rule)
+    })?;
+    if let Some(q) = scope {
+        r.scope = query_of(q, "scope")?;
+    }
+    if let Some(q) = scope2 {
+        r.scope2 = Some(query_of(q, "scope2")?);
+    }
+    if no_scope2 {
+        r.scope2 = None;
+    }
+    if let Some(p) = priority {
+        r.priority = p;
+    }
+    if let Some(l) = label {
+        r.label = (!l.is_empty()).then(|| l.to_owned());
+    }
+    for kv in set {
+        let (k, v) = kv
+            .split_once('=')
+            .ok_or_else(|| invalid(format!("{kv} isn't key=value"), "set"))?;
+        apply(&mut r.set, k, Some(v), unit)?;
+    }
+    for k in unset {
+        apply(&mut r.set, k, None, unit)?;
+    }
+    if r.set.is_empty() {
+        return Err(invalid(
+            format!("rule {rid} would set nothing: remove it instead"),
+            "unset",
+        ));
+    }
+    commit_rules(session, &id, &f, &format!("board {id} rule {rid}"))
+}
+
+/// `board.rules.remove`: scoped rules by ID.
+pub fn remove(
+    session: &mut Session,
+    board: &str,
+    rules: &[String],
+    expected: Option<&str>,
+) -> Result<Value> {
+    let (id, mut f, _) = open(session, board, expected)?;
+    for r in rules {
+        let rid = Id::parse(r, "rule")?;
+        if f.scoped.remove(&rid).is_none() {
+            return Err(
+                Error::new(Code::NotFound, format!("board {id} has no rule {rid}")).with("rule", r),
+            );
+        }
+    }
+    commit_rules(session, &id, &f, &format!("board {id} rules removed"))
+}
+
+/// `board.rules.severity`: `CODE=error|warning|off`, or `CODE=default`.
+pub fn severity(
+    session: &mut Session,
+    board: &str,
+    pairs: &[String],
+    expected: Option<&str>,
+) -> Result<Value> {
+    let (id, mut f, _) = open(session, board, expected)?;
+    if pairs.is_empty() {
+        return Err(invalid("give CODE=LEVEL pairs", "severity"));
+    }
+    for kv in pairs {
+        let (c, l) = kv
+            .split_once('=')
+            .ok_or_else(|| invalid(format!("{kv} isn't CODE=LEVEL"), "severity"))?;
+        match l {
+            "default" => {
+                f.severity.remove(c);
+            }
+            _ => {
+                let level: rules::Level = serde_json::from_value(json!(l)).map_err(|_| {
+                    invalid(
+                        format!("{l} isn't error, warning, off or default"),
+                        "severity",
+                    )
+                })?;
+                f.severity.insert(c.to_owned(), level);
+            }
+        }
+    }
+    commit_rules(session, &id, &f, &format!("board {id} severities"))
+}
+
 /// The nets a reference's copper claims: a pad's, a track's, a via's, or
 /// `net:<name>`'s own.
 fn nets_of(
@@ -542,6 +717,91 @@ pub fn waive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_rules_are_added_edited_and_removed() {
+        use serde_json::json;
+        let (_d, mut s, id) = crate::board::shapes::tests::placed_session();
+        let v = add(
+            &mut s,
+            id.as_str(),
+            "fine",
+            &json!({"part": "R1"}),
+            None,
+            10,
+            Some("R1 apart"),
+            &["clearance=0.2mm".into()],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            v["file"]["scoped"]["fine"]["set"]["clearance_nm"], 200_000,
+            "{v}"
+        );
+        assert_eq!(v["file"]["scoped"]["fine"]["label"], "R1 apart");
+        let e = add(
+            &mut s,
+            id.as_str(),
+            "again",
+            &json!({"net": "*"}),
+            None,
+            10,
+            None,
+            &["clearance=0.2mm".into()],
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidDocument, "a repeated priority");
+        let e = add(
+            &mut s,
+            id.as_str(),
+            "fine",
+            &json!({"net": "*"}),
+            None,
+            11,
+            None,
+            &["clearance=0.2mm".into()],
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "an ID taken");
+        let v = edit(
+            &mut s,
+            id.as_str(),
+            "fine",
+            None,
+            None,
+            false,
+            Some(20),
+            None,
+            &["track_width=0.3mm".into()],
+            &["clearance".into()],
+            None,
+        )
+        .unwrap();
+        let r = &v["file"]["scoped"]["fine"];
+        assert_eq!(
+            (
+                r["priority"].as_i64(),
+                r["set"]["track_width_nm"].as_i64(),
+                r["set"].get("clearance_nm")
+            ),
+            (Some(20), Some(300_000), None),
+            "{v}"
+        );
+        let v = severity(&mut s, id.as_str(), &["silk_ref_overlap=off".into()], None).unwrap();
+        assert_eq!(v["file"]["severity"]["silk_ref_overlap"], "off");
+        let v = severity(
+            &mut s,
+            id.as_str(),
+            &["silk_ref_overlap=default".into()],
+            None,
+        )
+        .unwrap();
+        assert!(v["file"].get("severity").is_none(), "{v}");
+        let v = remove(&mut s, id.as_str(), &["fine".into()], None).unwrap();
+        assert!(v["file"].is_null(), "an emptied file goes: {v}");
+    }
 
     #[test]
     fn pi_keys_read_their_values() {

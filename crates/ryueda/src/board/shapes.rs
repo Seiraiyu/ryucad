@@ -1387,6 +1387,36 @@ pub(crate) mod tests {
         (dir, p, crate::id::Id::parse("b", "board").unwrap())
     }
 
+    /// [`placed`]'s board written into its project on disk, and a session
+    /// open on it (ryueda 16.A's command tests).
+    pub(crate) fn placed_session() -> (tempfile::TempDir, crate::session::Session, crate::id::Id) {
+        let (dir, p, id) = placed();
+        let root = dir.path().join("board");
+        let b = &p.boards[&id];
+        let mut files: Vec<(String, Vec<u8>)> = vec![(
+            "boards/b/board.json".into(),
+            crate::doc::to_string(b.board.item.as_ref().unwrap(), super::super::BOARD_KIND, 1)
+                .into_bytes(),
+        )];
+        for (occ, pl) in &b.placements {
+            files.push((
+                format!(
+                    "boards/b/placements/{}.json",
+                    super::super::file::placement_name(occ)
+                ),
+                crate::doc::to_string(pl.item.as_ref().unwrap(), super::super::PLACEMENT_KIND, 1)
+                    .into_bytes(),
+            ));
+        }
+        for (rel, bytes) in files {
+            let path = root.join(&rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let s = crate::session::Session::open(&root).unwrap();
+        (dir, s, id)
+    }
+
     /// A 10 by 10 mm two-layer board of the netlist fixture's design with
     /// nothing placed: one via at its centre on the design's first net, and a
     /// whole pour of that net on top (#1174). The directory holds the project.

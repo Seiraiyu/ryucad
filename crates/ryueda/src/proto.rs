@@ -1501,6 +1501,72 @@ pub enum Request {
     },
     #[serde(rename = "board.rules.explain")]
     BoardRulesExplain { board: String, refs: Vec<String> },
+    /// A scoped rule (ryueda 16.A).
+    #[serde(rename = "board.rules.add")]
+    BoardRulesAdd {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
+        id: String,
+        scope: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope2: Option<serde_json::Value>,
+        priority: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        set: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "board.rules.edit")]
+    BoardRulesEdit {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope2: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_scope2: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        set: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unset: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "board.rules.remove")]
+    BoardRulesRemove {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
+        ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "board.rules.severity")]
+    BoardRulesSeverity {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
+        set: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// Text on a non-copper layer, centred on `at`, mirrored on a bottom layer.
     #[serde(rename = "board.text.add")]
     BoardTextAdd {
@@ -2940,6 +3006,10 @@ impl Request {
             | Request::BoardPourEdit { dry_run, brief, .. }
             | Request::BoardRulesSet { dry_run, brief, .. }
             | Request::BoardRulesUnset { dry_run, brief, .. }
+            | Request::BoardRulesAdd { dry_run, brief, .. }
+            | Request::BoardRulesEdit { dry_run, brief, .. }
+            | Request::BoardRulesRemove { dry_run, brief, .. }
+            | Request::BoardRulesSeverity { dry_run, brief, .. }
             | Request::BoardTextAdd { dry_run, brief, .. }
             | Request::BoardTrackAdd { dry_run, brief, .. }
             | Request::BoardRoute { dry_run, brief, .. }
@@ -2999,6 +3069,10 @@ impl Request {
             | Request::BoardPourEdit { dry_run, brief, .. }
             | Request::BoardRulesSet { dry_run, brief, .. }
             | Request::BoardRulesUnset { dry_run, brief, .. }
+            | Request::BoardRulesAdd { dry_run, brief, .. }
+            | Request::BoardRulesEdit { dry_run, brief, .. }
+            | Request::BoardRulesRemove { dry_run, brief, .. }
+            | Request::BoardRulesSeverity { dry_run, brief, .. }
             | Request::BoardTextAdd { dry_run, brief, .. }
             | Request::BoardTrackAdd { dry_run, brief, .. }
             | Request::BoardRoute { dry_run, brief, .. }
@@ -3113,6 +3187,10 @@ impl Request {
                 | Request::BoardCreate { .. }
                 | Request::BoardRulesSet { .. }
                 | Request::BoardRulesUnset { .. }
+                | Request::BoardRulesAdd { .. }
+                | Request::BoardRulesEdit { .. }
+                | Request::BoardRulesRemove { .. }
+                | Request::BoardRulesSeverity { .. }
                 | Request::BoardWaive { .. }
                 | Request::BoardGroupMove { .. }
                 | Request::BoardKeepoutAdd { .. }

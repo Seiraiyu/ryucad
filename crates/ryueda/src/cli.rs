@@ -2092,6 +2092,60 @@ enum RulesCmd {
         #[arg(required = true, num_args = 1..=2)]
         refs: Vec<String>,
     },
+    /// Add a scoped rule: KEY=VALUE as `set` takes them, applying where --scope (a JSON query: {"net":"GND"}, {"class":"power"}, {"kind":"via"}, {"layer":["top"]}, {"part":"U1"}, {"footprint":"*0603*"}, {"all":[…]}, {"any":[…]}, {"not":…}, {"everything":true}) matches; with --scope2, a pair rule between items matching each (clearance, clearance_by.*, same_net.* only). The highest --priority wins, field by field, over classes and the defaults.
+    Add {
+        board: String,
+        id: String,
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        scope2: Option<String>,
+        #[arg(long)]
+        priority: i64,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(required = true, value_name = "KEY=VALUE")]
+        set: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Change a scoped rule: its scope, scope2 (or --no-scope2), priority, label, keys set or --unset.
+    Edit {
+        board: String,
+        id: String,
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long)]
+        scope2: Option<String>,
+        #[arg(long)]
+        no_scope2: bool,
+        #[arg(long)]
+        priority: Option<i64>,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(value_name = "KEY=VALUE")]
+        set: Vec<String>,
+        #[arg(long, value_name = "KEY")]
+        unset: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Remove scoped rules by ID.
+    Remove {
+        board: String,
+        #[arg(required = true)]
+        ids: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// A DRC code's severity on this board: CODE=error|warning|off, or CODE=default (net_short, net_open, net_claim_mismatch and board_footprint_unsupported can't change).
+    Severity {
+        board: String,
+        #[arg(required = true, value_name = "CODE=LEVEL")]
+        set: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
 }
 
 #[derive(Subcommand)]
@@ -6752,6 +6806,70 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             keys: keys.clone(),
             expected_revision: expect.expect.clone(),
         },
+        Command::Board(BoardCmd::Rules(RulesCmd::Add {
+            board,
+            id,
+            scope,
+            scope2,
+            priority,
+            label,
+            set,
+            expect,
+        })) => Request::BoardRulesAdd {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            id: id.clone(),
+            scope: json_arg("--scope", scope)?,
+            scope2: scope2.as_deref().map(|q| json_arg("--scope2", q)).transpose()?,
+            priority: *priority,
+            label: label.clone(),
+            set: set.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Rules(RulesCmd::Edit {
+            board,
+            id,
+            scope,
+            scope2,
+            no_scope2,
+            priority,
+            label,
+            set,
+            unset,
+            expect,
+        })) => Request::BoardRulesEdit {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            id: id.clone(),
+            scope: scope.as_deref().map(|q| json_arg("--scope", q)).transpose()?,
+            scope2: scope2.as_deref().map(|q| json_arg("--scope2", q)).transpose()?,
+            no_scope2: *no_scope2,
+            priority: *priority,
+            label: label.clone(),
+            set: set.clone(),
+            unset: unset.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Rules(RulesCmd::Remove { board, ids, expect })) => {
+            Request::BoardRulesRemove {
+                dry_run: false,
+                brief: false,
+                board: board.clone(),
+                ids: ids.clone(),
+                expected_revision: expect.expect.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Rules(RulesCmd::Severity { board, set, expect })) => {
+            Request::BoardRulesSeverity {
+                dry_run: false,
+                brief: false,
+                board: board.clone(),
+                set: set.clone(),
+                expected_revision: expect.expect.clone(),
+            }
+        }
         Command::Board(BoardCmd::Rules(RulesCmd::Explain { board, refs })) => {
             Request::BoardRulesExplain {
                 board: board.clone(),
