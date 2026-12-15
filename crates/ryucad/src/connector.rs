@@ -26,7 +26,8 @@
 //! cut's along its placement), and the mate would turn the part over to
 //! agree (#770).
 //! Connectors on parts deeper in subassemblies are carried through the
-//! poses that place them.
+//! poses that place them, and a path ending at a subassembly is at its own
+//! frame (ryucad 43.A).
 
 use crate::assembly::{Occurrence, Placed, path_text};
 use crate::doc::assembly::Pose as DocPose;
@@ -266,7 +267,10 @@ pub trait Scope {
     fn places(&self, pattern: &Id, seed: &Id, key: &CopyKey) -> Option<Result<bool>>;
 }
 
-/// Resolves connector `c`, held by `owner` in its `role`, in `scope`.
+/// Resolves connector `c`, held by `owner` in its `role`, in `scope`: at
+/// an entity or datum of a part its path ends at, that part's origin, or
+/// the own frame of an assembly its path ends at (a subassembly, or the
+/// instance itself when it places one).
 pub fn resolve(owner: &Id, role: &str, c: &Connector, scope: &dyn Scope) -> Result<Found> {
     let text = c.text();
     let fail = |code, msg: String| {
@@ -326,18 +330,49 @@ pub fn resolve(owner: &Id, role: &str, c: &Connector, scope: &dyn Scope) -> Resu
         }
         Some(Ok(p)) => p,
     };
-    let Some(o) = p.model.occurrences.iter().find(|o| o.path == inside) else {
+    let o = p.model.occurrences.iter().find(|o| o.path == inside);
+    // A path ending at an assembly (the instance's own, or a subassembly
+    // under it) is at that assembly's own frame (ryucad 43.A).
+    let assembly_frame = match o {
+        Some(_) => None,
+        None if inside.is_empty() && p.model.assembly => Some(Rigid::IDENTITY),
+        None => p
+            .model
+            .frames
+            .iter()
+            .find(|(f, _)| f == inside)
+            .map(|(_, r)| *r),
+    };
+    let named = || {
+        if inside.is_empty() {
+            instance.to_string()
+        } else {
+            format!("{instance}/{}", path_text(inside))
+        }
+    };
+    if let Some(r) = assembly_frame {
+        if c.at != At::Origin {
+            return Err(fail(
+                Code::NotFound,
+                format!(
+                    "names {}, an assembly: give a part under it for an entity or a datum, or no entity for its frame",
+                    named()
+                ),
+            )
+            .with("kind", "assembly"));
+        }
+        return Ok(Found {
+            instance,
+            copy,
+            frame: offset(&pose(&r), &c.offset),
+            followed: None,
+            axial: false,
+        });
+    }
+    let Some(o) = o else {
         return Err(fail(
             Code::NotFound,
-            format!(
-                "names {}, where {} places no part",
-                if inside.is_empty() {
-                    instance.to_string()
-                } else {
-                    format!("{instance}/{}", path_text(inside))
-                },
-                p.part
-            ),
+            format!("names {}, where {} places no part", named(), p.part),
         ));
     };
     let (on_part, followed, axial) = match &c.at {

@@ -2175,6 +2175,69 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_connector_at_a_subassemblys_own_frame() {
+        let (dir, mut s) = project();
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "stage", "kind": "assembly"}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "machine", "kind": "assembly"}),
+        )
+        .unwrap();
+        place_in(dir.path(), "stage", "r", "plate", json!("working"), [0.0, 0.0, 0.0]);
+        place_in(dir.path(), "machine", "yl", "stage", json!("working"), [0.3, 0.0, 0.0]);
+        s.refresh().unwrap();
+        for (i, of, fixed) in [
+            ("machine", "machine", true),
+            ("car", "bolt", false),
+            ("cap", "bolt", false),
+        ] {
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": "frame", "type": "instance", "id": i, "of": of, "fixed": fixed}),
+            )
+            .unwrap();
+        }
+        // A nested subassembly's frame: 300 mm along x, then 10 mm up.
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "frame", "type": "mate", "id": "m1", "form": "fastened",
+                   "a": "frame/machine/yl", "a_offset": {"origin": ["0 mm", "0 mm", "10 mm"]},
+                   "b": "frame/car"}),
+        )
+        .unwrap();
+        near_pose(&mut s, "frame", "car", [0.3, 0.0, 0.01]);
+        // A top-level subassembly's frame: its own origin.
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "frame", "type": "mate", "id": "m2", "form": "fastened",
+                   "a": "frame/machine", "a_offset": {"origin": ["0 mm", "5 mm", "0 mm"]},
+                   "b": "frame/cap"}),
+        )
+        .unwrap();
+        near_pose(&mut s, "frame", "cap", [0.0, 0.005, 0.0]);
+        // An entity under a path ending at an assembly is refused, saying why.
+        let e = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "frame", "type": "mate", "form": "fastened",
+                   "a": "frame/machine/yl/slab/0123456789abcdef0123456789abcdef",
+                   "b": "frame/cap"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::NotFound, "{e}");
+        assert!(e.message.contains("an assembly"), "{e}");
+    }
+
+    #[test]
     fn mates_move_instances_and_report_their_freedom() {
         let (_dir, mut s) = hinged();
         near(
