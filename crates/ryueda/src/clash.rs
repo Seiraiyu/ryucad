@@ -968,6 +968,283 @@ pub(crate) fn rename_refs(v: &mut Value, folder: &str, old: &str, to: &str) -> b
     }
 }
 
+/// An ID `keep_both` gave theirs' object (#860), and the old one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Renamed {
+    Component { block: String, old: String, to: String },
+    Net { block: String, old: String, to: String },
+    Rail { old: String, to: String },
+}
+
+/// Whether file `path` is theirs' alone: theirs changed it from the base,
+/// ours didn't, and `files` holds theirs' bytes (as 4.D's renumber
+/// decides what the merge took from theirs).
+pub(crate) fn theirs_alone(sides: &Sides, files: &Files, path: &str) -> bool {
+    let t = sides.theirs.get(path);
+    t.is_some()
+        && t != sides.base.get(path)
+        && sides.ours.get(path) == sides.base.get(path)
+        && files.get(path) == t
+}
+
+/// Renames the keys of `map` that `rename` maps, in place.
+fn rename_map(
+    map: &mut serde_json::Map<String, Value>,
+    rename: &dyn Fn(&str) -> Option<String>,
+) -> bool {
+    let moved: Vec<(String, String)> = map
+        .keys()
+        .filter_map(|key| rename(key).map(|to| (key.clone(), to)))
+        .collect();
+    for (from, to) in &moved {
+        if let Some(x) = map.remove(from) {
+            map.insert(to.clone(), x);
+        }
+    }
+    !moved.is_empty()
+}
+
+/// [`rename_map`] on the object `v[k]`, if it is one.
+fn rename_keys(v: &mut Value, k: &str, rename: &dyn Fn(&str) -> Option<String>) -> bool {
+    v.get_mut(k)
+        .and_then(Value::as_object_mut)
+        .is_some_and(|m| rename_map(m, rename))
+}
+
+/// `x` set to `to` when it is the string `old`.
+fn swap_str(x: &mut Value, old: &str, to: &str) -> bool {
+    if x.as_str() == Some(old) {
+        *x = json!(to);
+        true
+    } else {
+        false
+    }
+}
+
+/// `x`'s `rail` set to `to` when it names rail `old`.
+fn swap_rail(x: &mut Value, old: &str, to: &str) -> bool {
+    if x.get("rail").and_then(Value::as_str) == Some(old) {
+        x["rail"] = json!(to);
+        true
+    } else {
+        false
+    }
+}
+
+/// Each value of the object `v[k]`.
+fn values_of<'a>(v: &'a mut Value, k: &str) -> impl Iterator<Item = &'a mut Value> {
+    v.get_mut(k)
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flat_map(|m| m.values_mut())
+}
+
+/// A review's finding references `old` and `old/<…>` as `to`.
+fn follow_review(v: &mut Value, old: &str, to: &str) -> bool {
+    let mut hit = false;
+    for f in values_of(v, "findings") {
+        for r in f
+            .get_mut("refs")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            let Some(s) = r.as_str() else { continue };
+            let moved = if s == old {
+                Some(to.to_owned())
+            } else {
+                s.strip_prefix(&format!("{old}/"))
+                    .map(|rest| format!("{to}/{rest}"))
+            };
+            if let Some(m) = moved {
+                *r = json!(m);
+                hit = true;
+            }
+        }
+    }
+    hit
+}
+
+/// `head/to`, or `to` when `head` is empty.
+fn under(head: &str, to: &str) -> String {
+    if head.is_empty() {
+        to.to_owned()
+    } else {
+        format!("{head}/{to}")
+    }
+}
+
+/// Points the references in `v` (the JSON of file `path`) that name
+/// `what`'s old ID at its new one (#860). A component: its keys in its
+/// block's layout (`placed`, `text`, `before`; a unit's `:<n>` kept), its
+/// occurrence paths in instances' `overrides`, review references. A net:
+/// its block's components' pins and instances' ports, its block's buses,
+/// nets' `pair.with`, its layout keys (`labels`, `routes`), boards'
+/// tracks', vias' and pours' `net` (`<n>`, or an instance path leading
+/// to its block), review references. A rail: pins and ports in every
+/// block, boards' `rail:<id>`. Board waivers and rule scopes name
+/// designators and net names, which don't change. `files` are the merged
+/// files, for the blocks occurrence paths lead to. Whether it changed
+/// anything.
+pub(crate) fn follow(v: &mut Value, path: &str, what: &Renamed, files: &Files) -> bool {
+    let seg: Vec<&str> = path.trim_end_matches(".json").split('/').collect();
+    let mut hit = false;
+    match what {
+        Renamed::Component { block, old, to } => {
+            let part = |key: &str| -> Option<String> {
+                let rest = key.strip_prefix(old.as_str())?;
+                let unit = rest
+                    .strip_prefix(':')
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+                (rest.is_empty() || unit).then(|| format!("{to}{rest}"))
+            };
+            match seg.as_slice() {
+                ["blocks", b, "layout"] if b == block => {
+                    hit |= rename_keys(v, "placed", &part);
+                    hit |= rename_keys(v, "text", &part);
+                    for m in values_of(v, "before") {
+                        if let Some(m) = m.as_object_mut() {
+                            hit |= rename_map(m, &part);
+                        }
+                    }
+                }
+                ["blocks", _, "instances", _] => {
+                    let of = v["of"].as_str().unwrap_or_default().to_owned();
+                    let below = |key: &str| -> Option<String> {
+                        let (head, last) = key.rsplit_once('/').unwrap_or(("", key));
+                        if last != old {
+                            return None;
+                        }
+                        // The override's path from the instance's block.
+                        let mut at = of.clone();
+                        for s in head.split('/').filter(|s| !s.is_empty()) {
+                            at = files
+                                .get(&format!("blocks/{at}/instances/{s}.json"))
+                                .and_then(|b| json_of(b))
+                                .and_then(|v| v["of"].as_str().map(str::to_owned))?;
+                        }
+                        (at == *block).then(|| under(head, to))
+                    };
+                    hit |= rename_keys(v, "overrides", &below);
+                }
+                ["review", _] => {
+                    hit |= follow_review(v, &format!("{block}/{old}"), &format!("{block}/{to}"))
+                }
+                _ => {}
+            }
+        }
+        Renamed::Net { block, old, to } => match seg.as_slice() {
+            ["blocks", b, "components", _] if b == block => {
+                for p in values_of(v, "pins") {
+                    hit |= swap_str(p, old, to);
+                }
+            }
+            ["blocks", b, "instances", _] if b == block => {
+                for p in values_of(v, "ports") {
+                    hit |= swap_str(p, old, to);
+                }
+            }
+            ["blocks", b, "block"] if b == block => {
+                for bus in values_of(v, "buses") {
+                    for n in bus
+                        .get_mut("nets")
+                        .and_then(Value::as_array_mut)
+                        .into_iter()
+                        .flatten()
+                    {
+                        hit |= swap_str(n, old, to);
+                    }
+                }
+            }
+            ["blocks", b, "nets", _] if b == block => {
+                if let Some(w) = v.get_mut("pair").and_then(|p| p.get_mut("with")) {
+                    hit |= swap_str(w, old, to);
+                }
+            }
+            ["blocks", b, "layout"] if b == block => {
+                let key = |k: &str| (k == old).then(|| to.clone());
+                hit |= rename_keys(v, "labels", &key);
+                hit |= rename_keys(v, "routes", &key);
+            }
+            ["boards", _, "tracks" | "vias" | "pours", _] => {
+                if let Some(net) = v["net"].as_str().map(str::to_owned) {
+                    let (head, last) = net.rsplit_once('/').unwrap_or(("", net.as_str()));
+                    if last == old && occurrence_blocks(files, &net).contains(block) {
+                        v["net"] = json!(under(head, to));
+                        hit = true;
+                    }
+                }
+            }
+            ["review", _] => {
+                hit |= follow_review(v, &format!("{block}/{old}"), &format!("{block}/{to}"))
+            }
+            _ => {}
+        },
+        Renamed::Rail { old, to } => match seg.as_slice() {
+            ["blocks", _, "components", _] => {
+                for p in values_of(v, "pins") {
+                    hit |= swap_rail(p, old, to);
+                }
+            }
+            ["blocks", _, "instances", _] => {
+                for p in values_of(v, "ports") {
+                    hit |= swap_rail(p, old, to);
+                }
+            }
+            ["boards", _, "tracks" | "vias" | "pours", _] => {
+                hit |= swap_str(&mut v["net"], &format!("rail:{old}"), &format!("rail:{to}"));
+            }
+            _ => {}
+        },
+    }
+    hit
+}
+
+/// Every file theirs alone wrote follows `what` ([`follow`]), written
+/// canonical; a component's placement files theirs alone wrote are
+/// renamed with it.
+pub(crate) fn follow_all(files: &mut Files, what: &Renamed, sides: &Sides) -> Result<()> {
+    let snapshot = files.clone();
+    let mut writes: Vec<(String, Option<String>, Value)> = Vec::new();
+    for (p, b) in &snapshot {
+        if !theirs_alone(sides, &snapshot, p) {
+            continue;
+        }
+        let Some(mut v) = json_of(b) else { continue };
+        let mut moved_to = None;
+        if let (
+            Renamed::Component { block, old, to },
+            Some(Collided::Placement { board, occurrence }),
+        ) = (what, collided(p))
+        {
+            let (head, last) = occurrence
+                .rsplit_once('/')
+                .unwrap_or(("", occurrence.as_str()));
+            if last == old && occurrence_blocks(&snapshot, &occurrence).contains(block) {
+                let id = Id::parse(&board, "board")?;
+                moved_to = Some(crate::board::file::placement_path(&id, &under(head, to)));
+            }
+        }
+        if follow(&mut v, p, what, &snapshot) || moved_to.is_some() {
+            writes.push((p.clone(), moved_to, v));
+        }
+    }
+    for (p, moved_to, v) in writes {
+        let out = crate::merge::settle(&v, "", Kind::Value, Some(v.clone()));
+        let bytes = crate::canonical::to_string(&out).into_bytes().into();
+        match moved_to {
+            Some(q) => {
+                files.remove(&p);
+                files.insert(q, bytes);
+            }
+            None => {
+                files.insert(p, bytes);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Theirs' library object of a whole-file `id_collision` takes ID `to`:
 /// the file keeps ours' (its record settled), theirs' is written under
 /// the new ID, and every file the merge took whole from theirs that
@@ -2077,5 +2354,115 @@ pub(crate) mod tests {
         let n = item("blocks/top/nets/spare.json#");
         assert_eq!(n["repairs"][0]["to"], "spare-2");
         assert!(n.get("with").is_none(), "{n}");
+    }
+
+    #[test]
+    fn each_kind_of_reference_follows_a_new_id() {
+        let files: Files = crate::design::tests::files()
+            .into_iter()
+            .map(|(p, b)| (p, b.into()))
+            .collect();
+        let comp = Renamed::Component {
+            block: "top".into(),
+            old: "r1".into(),
+            to: "r1-2".into(),
+        };
+        let net = Renamed::Net {
+            block: "top".into(),
+            old: "sda".into(),
+            to: "sda-2".into(),
+        };
+        let rail = Renamed::Rail {
+            old: "gnd".into(),
+            to: "gnd-2".into(),
+        };
+        // A layout's keys, a unit's kept.
+        let mut l = json!({"placed": {"r1": {}, "r1:2": {}, "c1": {}, "r10": {}}, "text": {"r1": {}},
+                           "before": {"i1": {"r1": {}}},
+                           "labels": {"sda": []}, "routes": {"sda": {}}});
+        assert!(follow(&mut l, "blocks/top/layout.json", &comp, &files));
+        assert_eq!(
+            l["placed"],
+            json!({"r1-2": {}, "r1-2:2": {}, "c1": {}, "r10": {}})
+        );
+        assert_eq!(l["text"], json!({"r1-2": {}}));
+        assert_eq!(l["before"], json!({"i1": {"r1-2": {}}}));
+        assert!(follow(&mut l, "blocks/top/layout.json", &net, &files));
+        assert_eq!(
+            (l["labels"].clone(), l["routes"].clone()),
+            (json!({"sda-2": []}), json!({"sda-2": {}}))
+        );
+        // Pins and ports on a net or a rail.
+        let mut c = json!({"pins": {"1": "sda", "2": {"rail": "gnd"}, "3": {"port": "sda"}}});
+        assert!(follow(&mut c, "blocks/top/components/r9.json", &net, &files));
+        assert!(follow(&mut c, "blocks/top/components/r9.json", &rail, &files));
+        assert_eq!(
+            c["pins"],
+            json!({"1": "sda-2", "2": {"rail": "gnd-2"}, "3": {"port": "sda"}})
+        );
+        let mut other = json!({"pins": {"1": "sda"}});
+        assert!(
+            !follow(&mut other, "blocks/s/components/u9.json", &net, &files),
+            "another block's net"
+        );
+        // Instance overrides by occurrence path; ports.
+        let mut i = json!({"of": "s", "ports": {"sda": "sda"}, "overrides": {"u1": "U7"}});
+        let u1 = Renamed::Component {
+            block: "s".into(),
+            old: "u1".into(),
+            to: "u1-2".into(),
+        };
+        assert!(follow(&mut i, "blocks/top/instances/ch_a.json", &u1, &files));
+        assert_eq!(i["overrides"], json!({"u1-2": "U7"}));
+        assert!(follow(&mut i, "blocks/top/instances/ch_a.json", &net, &files));
+        assert_eq!(i["ports"], json!({"sda": "sda-2"}));
+        // Buses and pairs.
+        let mut b = json!({"buses": {"i2c": {"name": "I2C", "nets": ["sda", "scl"]}}});
+        assert!(follow(&mut b, "blocks/top/block.json", &net, &files));
+        assert_eq!(b["buses"]["i2c"]["nets"], json!(["sda-2", "scl"]));
+        let mut n = json!({"name": "SDA_N", "pair": {"with": "sda", "polarity": "negative"}});
+        assert!(follow(&mut n, "blocks/top/nets/sdan.json", &net, &files));
+        assert_eq!(n["pair"]["with"], "sda-2");
+        // Board copper: a root net, an instance's net, a rail.
+        let mut t = json!({"net": "sda"});
+        assert!(follow(&mut t, "boards/main/tracks/t1.json", &net, &files));
+        assert_eq!(t["net"], "sda-2");
+        let mut t = json!({"net": "ch_a/sda"});
+        assert!(
+            !follow(&mut t, "boards/main/tracks/t2.json", &net, &files),
+            "s's sda, not top's"
+        );
+        let mut v = json!({"net": "rail:gnd"});
+        assert!(follow(&mut v, "boards/main/vias/v1.json", &rail, &files));
+        assert_eq!(v["net"], "rail:gnd-2");
+        // Review references.
+        let mut rv = json!({"findings": {"f1": {"refs": ["top/r1", "top/r1/2", "top/r10"]}}});
+        assert!(follow(&mut rv, "review/x.json", &comp, &files));
+        assert_eq!(
+            rv["findings"]["f1"]["refs"],
+            json!(["top/r1-2", "top/r1-2/2", "top/r10"])
+        );
+    }
+
+    #[test]
+    fn only_what_theirs_alone_wrote_follows() {
+        let f = |s: &str| -> Files {
+            [("a.json".to_owned(), s.as_bytes().to_vec().into())]
+                .into_iter()
+                .collect()
+        };
+        let sides = Sides {
+            base: f("0"),
+            ours: f("0"),
+            theirs: f("1"),
+        };
+        assert!(theirs_alone(&sides, &f("1"), "a.json"));
+        assert!(!theirs_alone(&sides, &f("2"), "a.json"), "the merge changed it");
+        let both = Sides {
+            base: f("0"),
+            ours: f("2"),
+            theirs: f("1"),
+        };
+        assert!(!theirs_alone(&both, &f("1"), "a.json"), "ours changed it too");
     }
 }
