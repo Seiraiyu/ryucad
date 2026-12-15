@@ -156,6 +156,7 @@ pub(crate) fn plan(
             blake3: b3.to_owned(),
             frame: d.frame.clone(),
             cutouts: items.clone(),
+            thickness_nm: None,
         }),
         ..file.clone()
     };
