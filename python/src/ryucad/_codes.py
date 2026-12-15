@@ -593,6 +593,11 @@ class Code(str, Enum):
     REVIEW_NOTE = "review_note"
     REVIEW_STALE = "review_stale"
     REVIEW_RECORD_NOT_FOUND = "review_record_not_found"
+    COMMENT_NOT_FOUND = "comment_not_found"
+    COMMENT_NOT_OPEN = "comment_not_open"
+    COMMENT_STALE = "comment_stale"
+    COMMENT_OUTDATED = "comment_outdated"
+    ASSUMPTION_OPEN = "assumption_open"
 
 
 #: Each code's exit class.
@@ -1179,4 +1184,9 @@ EXIT: dict[Code, int] = {
     Code.REVIEW_NOTE: 1,
     Code.REVIEW_STALE: 1,
     Code.REVIEW_RECORD_NOT_FOUND: 1,
+    Code.COMMENT_NOT_FOUND: 1,
+    Code.COMMENT_NOT_OPEN: 1,
+    Code.COMMENT_STALE: 1,
+    Code.COMMENT_OUTDATED: 1,
+    Code.ASSUMPTION_OPEN: 1,
 }
