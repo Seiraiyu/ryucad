@@ -146,6 +146,14 @@ pub trait Clearances<K> {
     fn need(&self, net: u32, other: &Item<K>, layer: usize) -> Nm;
     /// The largest `need` any item can ask: how far a query must reach.
     fn reach(&self) -> Nm;
+
+    /// The least distance a via of `net`'s copper keeps from `other` on
+    /// `layer`, whatever its net (#1475): a surface pad's mask gap, a
+    /// hole's spacing. `None`: no floor, so an item of the via's own net
+    /// never stops it. [`Clearances::reach`] covers every floor.
+    fn via_floor(&self, _net: u32, _other: &Item<K>, _layer: usize) -> Option<Nm> {
+        None
+    }
 }
 
 /// The items near a body: the caller's index, usually through an overlay.

@@ -678,14 +678,25 @@ fn by_libcomp(n: &Netlist) -> BTreeMap<&str, Vec<&crate::netlist::Occurrence>> {
     by
 }
 
-/// Whether occurrence `o` is marked `dnp` (itself or its library
-/// component, when that loads).
+/// Whether occurrence `o` is marked `dnp` (its tag, itself or its
+/// library component, when that loads).
 pub fn occurrence_dnp(p: &Project, o: &crate::netlist::Occurrence) -> bool {
     occurrence_dnp_of(
         p,
         o,
         placed_libcomp(p, &o.of).and_then(|l| l.item.as_ref().ok()),
     )
+}
+
+/// Whether occurrence `o`'s component carries the `dnp` tag (#1474): the
+/// mark `ryueda tag --add dnp` and the KiCad import write.
+fn tagged_dnp(p: &Project, o: &crate::netlist::Occurrence) -> bool {
+    p.conn
+        .blocks
+        .get(&o.block)
+        .and_then(|b| b.components.get(&o.component))
+        .and_then(|c| c.item.as_ref().ok())
+        .is_some_and(|c| c.tags.contains("dnp"))
 }
 
 /// Whether occurrence `o` is marked `dnp`, its placed library component
@@ -697,13 +708,14 @@ pub(crate) fn occurrence_dnp_of(
 ) -> bool {
     match c {
         Some(c) => is_dnp(p, o, c),
-        None => dnp([component_parameters(p, o), None]),
+        None => tagged_dnp(p, o) || dnp([component_parameters(p, o), None]),
     }
 }
 
-/// Whether occurrence `o` of library component `c` is marked `dnp`.
+/// Whether occurrence `o` of library component `c` is marked `dnp`: its
+/// component's tag, else the parameter (the component's own first).
 fn is_dnp(p: &Project, o: &crate::netlist::Occurrence, c: &crate::libcomp::LibComp) -> bool {
-    dnp([component_parameters(p, o), Some(&c.parameters)])
+    tagged_dnp(p, o) || dnp([component_parameters(p, o), Some(&c.parameters)])
 }
 
 /// The occurrences a netlist places of each library component that
@@ -1367,6 +1379,39 @@ mod tests {
                 o.reference
             );
         }
+    }
+
+    /// #1474, #1573: the `dnp` tag marks a part as the parameter does.
+    #[test]
+    fn the_dnp_tag_marks_a_part_as_the_parameter_does() {
+        let (dir, p) = project(&[]);
+        let design = p.conn.designs.keys().next().unwrap().clone();
+        let n = crate::netlist::flatten(&p, &design).unwrap();
+        let r1 = n
+            .occurrences
+            .iter()
+            .find(|o| o.component.as_str() == "r1")
+            .unwrap();
+        assert!(!occurrence_dnp(&p, r1));
+        let p = crate::netlist::tests::tag(dir.path(), "r1", "dnp");
+        let n = crate::netlist::flatten(&p, &design).unwrap();
+        let r1 = n
+            .occurrences
+            .iter()
+            .find(|o| o.component.as_str() == "r1")
+            .unwrap();
+        assert!(occurrence_dnp(&p, r1));
+        let c = placed_libcomp(&p, &r1.of).and_then(|l| l.item.as_ref().ok());
+        assert!(occurrence_dnp_of(&p, r1, c));
+        // Not judged for identification or sourcing.
+        let found = check_design(&p, &design).unwrap();
+        assert!(
+            found
+                .iter()
+                .filter(|f| matches!(f.code, Code::PartUnidentified | Code::PartUnsourced))
+                .all(|f| !f.refs.iter().any(|r| r.ends_with(":r1"))),
+            "{found:?}"
+        );
     }
 
     fn id(s: &str) -> Id {

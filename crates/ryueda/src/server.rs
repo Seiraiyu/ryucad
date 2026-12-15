@@ -2466,6 +2466,7 @@ fn dispatch(
             cutouts,
             layers,
             stackup,
+            preset,
             expected_revision,
         } => crate::board::cmd::edit(
             session,
@@ -2475,6 +2476,7 @@ fn dispatch(
             cutouts.as_ref(),
             layers,
             stackup.as_ref(),
+            preset.as_deref(),
             expected_revision.as_deref(),
         ),
         Request::BoardDelete {
@@ -2559,6 +2561,7 @@ fn dispatch(
         Request::BoardTrackAdd {
             dry_run: _,
             brief: _,
+            allow_errors,
             board,
             net,
             layer,
@@ -2574,11 +2577,13 @@ fn dispatch(
                 &board,
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
+                allow_errors,
             )
         }
         Request::BoardTrackEdit {
             dry_run: _,
             brief: _,
+            allow_errors,
             board,
             track,
             net,
@@ -2597,6 +2602,7 @@ fn dispatch(
             path.as_ref(),
             lock,
             expected_revision.as_deref(),
+            allow_errors,
         ),
         Request::BoardSwap {
             dry_run: _,
@@ -2643,6 +2649,7 @@ fn dispatch(
         Request::BoardViaAdd {
             dry_run: _,
             brief: _,
+            allow_errors,
             board,
             net,
             at,
@@ -2660,6 +2667,7 @@ fn dispatch(
                 &board,
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
+                allow_errors,
             )
         }
         Request::BoardViaEdit {
@@ -2682,6 +2690,7 @@ fn dispatch(
         Request::BoardHoleAdd {
             dry_run: _,
             brief: _,
+            allow_errors,
             board,
             at,
             drill,
@@ -2695,6 +2704,7 @@ fn dispatch(
                 &board,
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
+                allow_errors,
             )
         }
         Request::BoardHoleDelete {

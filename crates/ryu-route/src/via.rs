@@ -1,6 +1,7 @@
 //! The via legaliser (design 1036): the routing grid's points round a
 //! target, nearest first, then by x, then by y; the first where a via's
-//! disc clears every other net on every layer of its span is taken. Like
+//! disc clears every other net, and every floor its clearances give
+//! (#1475), on every layer of its span is taken. Like
 //! placement's legaliser, a stated rule, never a guess.
 
 use ryu_board::geom::{Nm, Point};
@@ -87,10 +88,18 @@ pub fn via_sites<K: Clone>(
             obstacles
                 .near(layer, &disc, clearances.reach())
                 .into_iter()
-                .filter(|i| i.net != Some(net))
                 .filter(|i| i.blocks.stops(crate::world::Placing::Via))
                 .find(|i| {
-                    measure::closer(&disc, &i.body, clearances.need(net, i, layer)) != Verdict::No
+                    let floor = clearances.via_floor(net, i, layer);
+                    let need = if i.net == Some(net) {
+                        match floor {
+                            Some(f) => f,
+                            None => return false,
+                        }
+                    } else {
+                        clearances.need(net, i, layer).max(floor.unwrap_or(0))
+                    };
+                    measure::closer(&disc, &i.body, need) != Verdict::No
                 })
                 .map(|i| i.key)
         });
@@ -133,6 +142,53 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p, P::new(0, 0));
+    }
+
+    /// #1475: a floor the clearances give holds against the via's own net
+    /// too (a surface pad, a hole); with none, its own net never stops it.
+    #[test]
+    fn a_via_keeps_its_floor_from_an_item_of_its_own_net() {
+        struct Floor;
+        impl Clearances<u32> for Floor {
+            fn need(&self, _: u32, _: &crate::world::Item<u32>, _: usize) -> i64 {
+                150_000
+            }
+            fn reach(&self) -> i64 {
+                400_000
+            }
+            fn via_floor(&self, _: u32, _: &crate::world::Item<u32>, _: usize) -> Option<i64> {
+                Some(400_000)
+            }
+        }
+        let w = Pads(vec![pad(1, 0, 0)]); // net 9
+        let p = place_via(
+            P::new(0, 0),
+            50_000,
+            3_000_000,
+            600_000,
+            &[0],
+            9,
+            &w,
+            &Floor,
+        )
+        .unwrap();
+        let disc = Body::stroke(p, p, 600_000);
+        assert_eq!(
+            measure::closer(&disc, &w.0[0].body, 400_000),
+            Verdict::No,
+            "{p:?}"
+        );
+        let free = place_via(
+            P::new(0, 0),
+            50_000,
+            3_000_000,
+            600_000,
+            &[0],
+            9,
+            &w,
+            &Flat(150_000),
+        );
+        assert_eq!(free.unwrap(), P::new(0, 0));
     }
 
     #[test]
