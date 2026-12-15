@@ -172,6 +172,9 @@ pub(crate) fn mate(ui: &mut egui::Ui, m: &mut crate::core::edit::MateForm) -> Ke
     let mut keys = form::grid(ui, "mate", |rows| {
         let name = m.form.name.clone();
         rows.choice(&name, &mut m.form);
+        if m.takes_axis() {
+            rows.choice("along its frames'", &mut m.axis);
+        }
         for (side, c) in &m.connectors {
             rows.read_only(side, &connector_text(c), true, Some(c));
         }

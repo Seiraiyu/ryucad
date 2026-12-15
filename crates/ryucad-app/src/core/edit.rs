@@ -1954,6 +1954,30 @@ mod tests {
     }
 
     #[test]
+    fn a_mates_axis_is_chosen_for_forms_that_have_one() {
+        let shown = json!({"id": "m1", "type": "mate", "revision": "r1", "form": "slider",
+                           "axis": "x", "a": {"instance": ["rail"], "at": "origin"},
+                           "b": {"instance": ["car"], "at": "origin"}});
+        let mut f = Form::from_show("g", &shown);
+        let m = f.mate.as_mut().unwrap();
+        assert_eq!(m.axis.chosen, "x");
+        assert!(m.takes_axis() && !m.dirty());
+        m.axis.chosen = "z".into();
+        assert!(m.dirty());
+        let mut out = FeatureFields::default();
+        m.given(&mut out);
+        assert_eq!(out.axis.as_deref(), Some("z"));
+        // None written reads as z; fastened takes none.
+        let mut plain = shown.clone();
+        plain.as_object_mut().unwrap().remove("axis");
+        plain["form"] = json!("fastened");
+        let f = Form::from_show("g", &plain);
+        let m = f.mate.as_ref().unwrap();
+        assert_eq!(m.axis.chosen, "z");
+        assert!(!m.takes_axis());
+    }
+
+    #[test]
     fn a_mates_turns_are_edited_about_x_y_and_z_in_order() {
         use ryucad::error::Code;
         let refused = |p: &str| Error::new(Code::InvalidParam, "no").with("pointer", p);

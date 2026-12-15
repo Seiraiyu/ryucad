@@ -135,6 +135,9 @@ pub struct MateForm {
     pub form: Choice,
     pub angle: Field,
     pub distance: Field,
+    /// The axis of its connectors' frames it works along (ryucad 43.A),
+    /// `z` when the file writes none.
+    pub axis: Choice,
     /// Its stops as typed: angle min, angle max, distance min, distance
     /// max; empty for none.
     pub limits: [Field; 4],
@@ -162,6 +165,14 @@ impl MateForm {
             ),
             angle: Field::new("angle", text(&v["angle"])),
             distance: Field::new("distance", text(&v["distance"])),
+            axis: Choice::new(
+                "axis",
+                &["z", "x", "y"],
+                match text(&v["axis"]) {
+                    t if t.is_empty() => "z".to_owned(),
+                    t => t,
+                },
+            ),
             limits: [
                 ("angle min", &v["limits"]["angle"]["min"]),
                 ("angle max", &v["limits"]["angle"]["max"]),
@@ -187,6 +198,14 @@ impl MateForm {
         )
     }
 
+    /// Whether the chosen form works along an axis it may choose.
+    pub fn takes_axis(&self) -> bool {
+        matches!(
+            self.form.chosen.as_str(),
+            "revolute" | "slider" | "cylindrical" | "planar"
+        )
+    }
+
     /// Whether the chosen form may stop its angle, and its distance (a
     /// planar mate's distance is always driven).
     pub fn takes_limits(&self) -> (bool, bool) {
@@ -207,6 +226,7 @@ impl MateForm {
 
     pub fn dirty(&self) -> bool {
         self.form.dirty()
+            || self.axis.dirty()
             || self.angle.dirty()
             || self.distance.dirty()
             || self.limits.iter().any(Field::dirty)
@@ -216,6 +236,7 @@ impl MateForm {
 
     pub(super) fn revert(&mut self) {
         self.form.chosen.clone_from(&self.form.read);
+        self.axis.chosen.clone_from(&self.axis.read);
         for f in [&mut self.angle, &mut self.distance]
             .into_iter()
             .chain(self.limits.iter_mut())
@@ -231,6 +252,9 @@ impl MateForm {
     pub(super) fn given(&self, out: &mut FeatureFields) {
         if self.form.dirty() {
             out.form = Some(self.form.chosen.clone());
+        }
+        if self.axis.dirty() {
+            out.axis = Some(self.axis.chosen.clone());
         }
         if self.angle.dirty() {
             out.angle = Some(json!(self.angle.text.trim()));
