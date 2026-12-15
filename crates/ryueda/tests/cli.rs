@@ -15395,3 +15395,48 @@ fn board_unroute_takes_a_hierarchical_occurrence() {
         "{pad}"
     );
 }
+
+/// The paths an SVG's group `layer` draws; 0 when it has none.
+fn svg_group_paths(svg: &str, layer: &str) -> usize {
+    svg.split(&format!("<g data-layer=\"{layer}\""))
+        .nth(1)
+        .map_or(0, |g| g[..g.find("</g>").unwrap()].matches("<path").count())
+}
+
+/// `board render --net` on the buck, alike in process and through the
+/// daemon: the ground pour's net lights its vias on in1, under their
+/// edges, with their holes cut; buck_en's bottom track and via light on
+/// the bottom (#1557, #1174).
+#[test]
+fn board_render_net_lights_tracks_vias_and_holes_on_the_buck() {
+    let p = Pair::buck_board();
+    let b = buck_board::BOARD;
+    for (net, layer, out) in [
+        ("rail:gnd", "copper.in1", "gnd.svg"),
+        ("buck_en", "copper.bottom", "en.svg"),
+    ] {
+        p.ok(&[
+            "board", "render", b, "--net", net, "--layer", layer, "--out", out,
+        ]);
+        let svg = fs::read_to_string(p.direct.join("board").join(out)).unwrap();
+        assert_eq!(
+            svg,
+            fs::read_to_string(p.daemon.join("board").join(out)).unwrap(),
+            "{out}: alike both ways"
+        );
+        let lit = svg_group_paths(&svg, &format!("{layer}:net"));
+        let holes = svg_group_paths(&svg, &format!("{layer}:holes"));
+        let at = |g: &str| svg.find(&format!("data-layer=\"{layer}:{g}\"")).unwrap();
+        assert!(at("net") < at("holes") && at("holes") < at("edge"), "{out}");
+        match net {
+            // The in1 pour and the eighteen ground vias, at least.
+            "rail:gnd" => assert!(lit >= 19, "{out}: {lit} lit"),
+            // The bottom track and the via it starts at.
+            _ => assert!(lit >= 2, "{out}: {lit} lit"),
+        }
+        assert!(
+            holes >= 19,
+            "{out}: every via's hole and the parts' ({holes})"
+        );
+    }
+}
