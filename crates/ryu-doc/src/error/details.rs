@@ -541,6 +541,10 @@ details! {
         key("plated", Bool, "Whether the hole is plated."),
         key("rule_nm", Num, "The hole clearance asked for, in nanometres."),
     ],
+    DrcViaInPad => [
+        key("layer", Str, "The outer copper layer the via meets the pad on."),
+        key("uncertain", Bool, "Whether the verdict is uncertain."),
+    ],
     ImportConflict => [
         key("item", Str, "The item whose field changed on both sides."),
         key("key", Str, "The item's key in the source."),

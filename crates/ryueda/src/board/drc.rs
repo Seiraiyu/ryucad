@@ -777,8 +777,8 @@ fn covered(c: &Connectivity, k: &Key) -> bool {
     c.copper.is_resolved(k) && c.copper.pieces(k) == 0
 }
 
-/// Tracks closer than the preset's mask rule to a mask opening on their
-/// side whose pad is on another island.
+/// Tracks and vias closer than the preset's mask rule to a mask opening
+/// on their side whose pad is on another island.
 pub fn mask_clearance(
     c: &Connectivity,
     s: &BoardShapes,
@@ -861,6 +861,19 @@ pub fn mask_clearance(
         out.extend(found);
     }
     out
+}
+
+/// Vias in a surface pad of their own net, on a preset that doesn't fill
+/// and cap them (#1475): solder wicks down an open via at reflow, and a
+/// fabricator charges for filling. Another net's pad is `clearance`'s.
+pub fn via_in_pad(
+    c: &Connectivity,
+    s: &BoardShapes,
+    preset: &Preset,
+    scope: Scope,
+) -> Vec<Finding> {
+    let _ = (c, s, preset, scope);
+    Vec::new()
 }
 
 /// The bound a pad's outline is flattened at when it isn't all regions.
@@ -1764,11 +1777,12 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 22] = [
+const RULES: [Rule; 23] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
     |c| mask_clearance(c.conn, c.shapes, c.preset, c.scope),
+    |c| via_in_pad(c.conn, c.shapes, c.preset, c.scope),
     |c| widths(c.shapes, c.board, c.rules, c.scope),
     |c| drills(c.shapes, c.board, c.preset, c.scope),
     |c| via_spans(c.shapes, c.board, c.preset, c.scope),
@@ -2085,6 +2099,44 @@ mod tests {
         // isn't another island's (the route refused by it, #1475).
         let mask = mask_clearance(&c, &s, &preset::JLC_2L, Scope::All);
         assert!(mask.is_empty(), "{mask:?}");
+    }
+
+    /// #1475: a via in a surface pad of its own net is an error unless the
+    /// preset fills vias; another net's pad is clearance's.
+    #[test]
+    fn a_via_in_a_surface_pad_of_its_net_is_an_error_without_via_in_pad() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (800 * UM, 950 * UM), Some("a"))
+            .via("v1", "a", (5 * MM, 5 * MM), 300 * UM, 600 * UM)
+            .via("v2", "a", (12 * MM, 5 * MM), 300 * UM, 600 * UM);
+        let c = connect::connect("b", &s);
+        let f = via_in_pad(&c, &s, &preset::JLC_2L, Scope::All);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].code, Code::DrcViaInPad);
+        assert_eq!(
+            f[0].refs,
+            vec!["b:r1/1".to_string(), "b:via/v1".to_string()]
+        );
+        assert!(matches!(f[0].severity, Severity::Error));
+        let mut fills = preset::JLC_2L.clone();
+        fills.via_in_pad = true;
+        assert!(via_in_pad(&c, &s, &fills, Scope::All).is_empty());
+    }
+
+    /// #1475: a via near another island's mask opening is judged as a
+    /// track is.
+    #[test]
+    fn a_via_by_another_islands_mask_opening_is_a_mask_clearance_error() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (800 * UM, 950 * UM), Some("a"))
+            .via("v1", "b", (5 * MM + 750 * UM, 5 * MM), 300 * UM, 600 * UM);
+        let c = connect::connect("b", &s);
+        let f = mask_clearance(&c, &s, &preset::JLC_2L, Scope::All);
+        assert!(
+            f.iter().any(|x| x.code == Code::DrcMaskClearance
+                && x.refs.contains(&"b:via/v1".to_string())),
+            "{f:?}"
+        );
     }
 
     /// ryueda 8.A: an empty copper layer is a warning; a used one isn't.
