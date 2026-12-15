@@ -975,6 +975,7 @@ fn every_protocol_method_has_a_command() {
         ("board.describe", &["board", "describe"]),
         ("board.find_site", &["board", "find-site"]),
         ("board.unroute", &["board", "unroute"]),
+        ("board.fanout", &["board", "fanout"]),
         ("board.swap", &["board", "swap"]),
         ("board.impedance", &["board", "impedance"]),
         ("board.length", &["board", "length"]),
@@ -15624,5 +15625,127 @@ fn board_find_site_answers_vias_designators_and_parts() {
         ],
         "invalid_param",
         1,
+    );
+}
+
+/// `board fanout` on the RP2040 placed with its planes and no copper
+/// (ryueda 17.C): U3's QFN recognised as a quad, its ten plane pads each
+/// given a via to its plane (GND to in1, +3V3 to in2) and a stub, most at
+/// the pattern's sites; DRC adds nothing; the exposed pad takes a via in
+/// its own copper only when named; a class fans out its signals; the
+/// write is one change, done once and undone.
+#[test]
+fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
+    let p = Pair::rp2040();
+    for args in rp2040_board::placed() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
+    assert_eq!(v["arrays"], json!({"U3": "quad"}), "{v}");
+    assert_eq!(v["left"], json!([]), "{v}");
+    assert_eq!(v["drc"]["added"], json!([]), "{v}");
+    assert_eq!(v["rounds"], 1, "{v}");
+    let fanned = v["fanned"].as_array().unwrap();
+    assert_eq!(fanned.len(), 10, "{v}");
+    for f in fanned {
+        let want = if f["net"] == "rail:gnd" { "in1" } else { "in2" };
+        assert_eq!(f["via"]["to_layer"], want, "{f}");
+        assert!(f["stub"]["length_nm"].as_i64().unwrap() <= 2_000_000, "{f}");
+    }
+    let pattern = fanned.iter().filter(|f| f["site"] == "pattern").count();
+    assert_eq!(pattern, 8, "{v}");
+    // The exposed pad (U3/57, GND) takes its via in its own copper only
+    // when named.
+    assert_eq!(
+        fanned.iter().find(|f| f["pad"] == "U3/57").unwrap()["site"],
+        "finder"
+    );
+    let v = p.ok(&[
+        "--dry-run",
+        "board",
+        "fanout",
+        id,
+        "U3",
+        "--via-in-pad",
+        "U3/57",
+    ]);
+    let ep = v["fanned"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["pad"] == "U3/57")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (ep["site"].clone(), ep["stub"].clone()),
+        (json!("in_pad"), Value::Null),
+        "{ep}"
+    );
+    // A class's signals (the QSPI bus) on U3 alone.
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3", "--class", "qspi"]);
+    assert_eq!(v["fanned"].as_array().unwrap().len(), 6, "{v}");
+    assert_eq!(v["left"], json!([]), "{v}");
+    // Written: once. Again, nothing is left to fan out; undo puts it back.
+    let v = p.ok(&["board", "fanout", id, "U3"]);
+    assert_eq!(v["drc"]["added"], json!([]), "{v}");
+    let e = p.fails(&["board", "fanout", id, "U3"], "fanout_none", 1);
+    assert_eq!(e["details"]["considered"], 10, "{e}");
+    let (code, _) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0);
+    let (code, v) = p.run_in(
+        &p.daemon,
+        "board",
+        &["--dry-run", "board", "fanout", id, "U3"],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["fanned"].as_array().unwrap().len(), 10, "{v}");
+}
+
+/// `board fanout`'s refusals and its rule (ryueda 17.C), on the buck:
+/// nothing named, a part or pad the board doesn't have, a class with no
+/// nets, and the rule's `stub_max` too short for
+/// any site (`fanout_none`, every pad under `left` with `site_none`);
+/// `direction=any` takes the finder's sites, never the pattern's.
+#[test]
+fn board_fanout_refuses_typed_and_keeps_its_rule() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.fails(&["board", "fanout", id], "invalid_param", 1);
+    p.fails(&["board", "fanout", id, "U9"], "not_found", 1);
+    let e = p.fails(
+        &["board", "fanout", id, "C4", "--via-in-pad", "C4/9"],
+        "not_found",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "via_in_pad", "{e}");
+    p.fails(
+        &["board", "fanout", id, "C4", "--class", "nothing"],
+        "invalid_param",
+        1,
+    );
+    p.ok(&["board", "unroute", id, "C4"]);
+    p.ok(&["board", "rules", "set", id, "fanout.stub_max=0.1mm"]);
+    let e = p.fails(&["board", "fanout", id, "C4"], "fanout_none", 1);
+    assert_eq!(e["details"]["left"][0]["pad"], "C4/1", "{e}");
+    assert_eq!(e["details"]["left"][0]["code"], "site_none", "{e}");
+    p.ok(&["board", "rules", "unset", id, "fanout.stub_max"]);
+    p.ok(&["board", "rules", "set", id, "fanout.direction=any"]);
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "C4"]);
+    assert!(v.get("arrays").is_none(), "{v}");
+    assert!(
+        v["fanned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["site"] == "finder"),
+        "{v}"
+    );
+    let shown = p.ok(&["board", "rules", "show", id]);
+    assert_eq!(
+        shown["rules"]["board"]["fanout"],
+        json!({"direction": "any"}),
+        "{shown}"
     );
 }
