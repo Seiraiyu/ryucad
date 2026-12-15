@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 /// `lint.json` and `lint configure` read it as the new one.
 pub const ALIAS: (&str, &str) = ("sch_resistor_style", "sym_shape");
 
-pub const RULES: [Rule; 8] = [
+pub const RULES: [Rule; 9] = [
     Rule {
         code: "sym_pin_off_grid",
         weight: 2,

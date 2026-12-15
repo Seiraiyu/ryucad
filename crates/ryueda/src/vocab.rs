@@ -188,7 +188,15 @@ impl Names<'_> {
             .rsplit_once('.')
             .ok_or_else(|| not_found("pin", text, self.b))?;
         let key = self.part(part)?;
-        let mut hits = Vec::new();
+        // By its name, or one part of a name like RXD0/MODE0: as written
+        // first, then with overline markup aside (`U1.PB` is `U1.~{PB}`;
+        // plan 18.A), so `Q` and `~{Q}` on one part each name their own.
+        let names = |name: &str, want: &str| {
+            name == want || (name.contains('/') && name.split('/').any(|n| n == want))
+        };
+        let want = ryusch::markup::plain(pin);
+        let mut exact = Vec::new();
+        let mut plain = Vec::new();
         for x in &self.built.input.parts {
             if x.key != key && !x.key.starts_with(&format!("{key}:")) {
                 continue;
@@ -197,15 +205,14 @@ impl Names<'_> {
                 if p.number == pin {
                     return Ok(format!("{}/{}", x.key, p.number));
                 }
-                // By its name, or one part of a name like RXD0/MODE0, its
-                // overline markup aside (`U1.PB` is `U1.~{PB}`; plan 18.A).
-                let name = ryusch::markup::plain(&p.name);
-                let want = ryusch::markup::plain(pin);
-                if name == want || (name.contains('/') && name.split('/').any(|n| n == want)) {
-                    hits.push(format!("{}/{}", x.key, p.number));
+                if names(&p.name, pin) {
+                    exact.push(format!("{}/{}", x.key, p.number));
+                } else if names(&ryusch::markup::plain(&p.name), &want) {
+                    plain.push(format!("{}/{}", x.key, p.number));
                 }
             }
         }
+        let hits = if exact.is_empty() { plain } else { exact };
         match hits.as_slice() {
             [one] => Ok(one.clone()),
             [] => Err(not_found("pin", text, self.b)),
@@ -936,6 +943,48 @@ mod tests {
         );
         assert!(words("sheet \"x").is_err());
         assert_eq!(words("  a  b ").unwrap(), ["a", "b"]);
+    }
+
+    /// A part with both `Q` and `~{Q}` (a 74HC74's outputs): each names
+    /// its own pin, and the markup-free name is only a fallback (plan 18.A).
+    #[test]
+    fn complementary_pins_each_name_their_own() {
+        let (_dir, p) = crate::netlist::tests::project(&[]);
+        let b = p
+            .conn
+            .block(&crate::id::Id::parse("top", "b").unwrap())
+            .unwrap();
+        let mut built = crate::schem::build(&p, b).unwrap();
+        let i = built
+            .input
+            .parts
+            .iter()
+            .position(|x| x.pins.len() >= 2 && !x.key.contains(':') && !x.refdes.is_empty())
+            .expect("a part with two pins");
+        let part = &mut built.input.parts[i];
+        part.pins[0].name = "Q".into();
+        part.pins[1].name = "~{Q}".into();
+        let (refdes, key) = (part.refdes.clone(), part.key.clone());
+        let (a, z) = (part.pins[0].number.clone(), part.pins[1].number.clone());
+        let names = Names {
+            p: &p,
+            b,
+            built: &built,
+        };
+        assert_eq!(names.pin(&format!("{refdes}.Q")).unwrap(), format!("{key}/{a}"));
+        assert_eq!(
+            names.pin(&format!("{refdes}.~{{Q}}")).unwrap(),
+            format!("{key}/{z}")
+        );
+        // With only the overlined one, the plain name still finds it.
+        built.input.parts[i].pins[0].name = "D".into();
+        let names = Names {
+            p: &p,
+            b,
+            built: &built,
+        };
+        assert_eq!(names.pin(&format!("{refdes}.Q")).unwrap(), format!("{key}/{z}"));
+        assert_eq!(names.pin(&format!("{refdes}.~{{D}}")).unwrap(), format!("{key}/{a}"));
     }
 
     #[test]
