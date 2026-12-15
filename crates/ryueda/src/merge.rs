@@ -74,7 +74,8 @@ fn board_atom(at: &str) -> bool {
 }
 
 /// A waiver is one value; a via rule is one value; so are a pair's,
-/// length and meander rules and each layer of a class's `layers` (8.C).
+/// length and meander rules and each layer of a class's `layers` (8.C),
+/// and each scoped rule whole (16.A).
 fn rules_atom(at: &str) -> bool {
     matches!(
         segs(at).as_slice(),
@@ -83,6 +84,7 @@ fn rules_atom(at: &str) -> bool {
             | ["defaults", "pair" | "length" | "tune"]
             | ["classes", _, "via" | "pair" | "length" | "tune"]
             | ["classes", _, "layers", _]
+            | ["scoped", _]
     )
 }
 
@@ -560,6 +562,13 @@ pub fn settle(v: &Value, pointer: &str, kind: Kind, x: Option<Value>) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_scoped_rule_is_one_value_and_severities_merge_by_code() {
+        assert!(rules_atom("/scoped/fine"));
+        assert!(!rules_atom("/scoped/fine/priority"));
+        assert!(!rules_atom("/severity/drc_keepout"));
+    }
+
     use super::*;
 
     #[test]

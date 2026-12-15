@@ -10,9 +10,10 @@ use crate::id::Id;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The newest format read: 2 holds `pi` (ryueda 12.E), written only by
-/// files that have it (`conn::format_of`).
-pub const FORMAT: u64 = 2;
+/// The newest format read: 2 holds `pi` (ryueda 12.E), 3 holds `scoped`,
+/// `severity`, `clearance_by`, `same_net` and `via_in_pad` (ryueda 16.A),
+/// each written only by files that have it (`conn::format_of`).
+pub const FORMAT: u64 = 3;
 
 /// A via's size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +198,31 @@ pub struct Waiver {
     pub limit: Option<i64>,
 }
 
+/// A scoped rule (ryueda 16.A): a rule set that applies where its query
+/// does; the highest priority wins, field by field. With `scope2` it is
+/// a pair rule: it sets what two items, one matching each, need of each
+/// other.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scoped {
+    pub priority: i64,
+    pub scope: crate::query::Query,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope2: Option<crate::query::Query>,
+    pub set: RuleSet,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// What a severity override makes of a code's findings (ryueda 16.A).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    Error,
+    Warning,
+    Off,
+}
+
 /// `rules.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -205,6 +231,12 @@ pub struct RulesFile {
     pub defaults: RuleSet,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub classes: BTreeMap<Id, RuleSet>,
+    /// Scoped rules by ID (ryueda 16.A).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scoped: BTreeMap<Id, Scoped>,
+    /// Severity overrides per DRC code by name (ryueda 16.A).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub severity: BTreeMap<String, Level>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub waivers: BTreeMap<String, Waiver>,
 }
@@ -1432,6 +1464,35 @@ impl Rules {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scoped_rules_and_severities_are_format_3_and_round_trip() {
+        let text = r#"{"format":3,"kind":"ryueda.board-rules","scoped":{"fine":{"priority":10,"scope":{"part":"U1"},"set":{"clearance_nm":90000}},"vp":{"label":"via to pad","priority":5,"scope":{"kind":"via"},"scope2":{"kind":"smd_pad"},"set":{"clearance_nm":200000}}},"severity":{"silk_ref_overlap":"off","drc_keepout":"warning"}}"#;
+        let f: RulesFile =
+            crate::doc::read(text.as_bytes(), "r.json", crate::board::RULES_KIND, FORMAT).unwrap();
+        assert_eq!(f.scoped.len(), 2);
+        assert_eq!(
+            f.scoped[&Id::parse("vp", "rule").unwrap()].scope2,
+            Some(serde_json::from_str(r#"{"kind":"smd_pad"}"#).unwrap())
+        );
+        assert_eq!(f.severity["silk_ref_overlap"], Level::Off);
+        let back = crate::doc::to_string(&f, crate::board::RULES_KIND, 3);
+        // Canonical: the same value, and reading it again gives the file.
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&back).unwrap(),
+            serde_json::from_str::<serde_json::Value>(text).unwrap()
+        );
+        let again: RulesFile =
+            crate::doc::read(back.as_bytes(), "r.json", crate::board::RULES_KIND, FORMAT).unwrap();
+        assert_eq!(again, f);
+        let v = serde_json::to_value(&f).unwrap();
+        assert_eq!(crate::conn::format_of(crate::board::RULES_KIND, &v), 3);
+        let only_sev = serde_json::json!({"severity": {"drc_keepout": "warning"}});
+        assert_eq!(
+            crate::conn::format_of(crate::board::RULES_KIND, &only_sev),
+            3
+        );
+    }
+
     use super::*;
     use crate::board::preset::JLC_2L;
     use std::collections::BTreeSet;
