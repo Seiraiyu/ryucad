@@ -16,7 +16,8 @@
 //!
 //! Anything else (a NURBS or swept face, a torus, an ellipse or a spline
 //! edge) is `connector_unsupported`. The offset then moves the frame in
-//! its own axes, turns it about its z and turns it over about its x.
+//! its own axes, turns it about its own axes in order, and turns it over
+//! about its x.
 //!
 //! A revolute or cylindrical mate with neither connector flipped turns a
 //! cylindrical or conical face's frame over about its x where its z
@@ -162,8 +163,39 @@ pub fn entity_frame(body: &Body, e: EntityId) -> core::result::Result<Pose, &'st
     }
 }
 
+/// Turn `t` as a pose. A whole number of quarter turns about x or y is
+/// exact (each axis a signed unit axis), so a part stood on its side has
+/// exact axes. A turn about z, or any other angle, goes through the
+/// rotation, as `rotate` always has, so no frame written before ryucad
+/// 43.A moves.
+fn turn(t: &crate::doc::mate::Turn) -> Pose {
+    use crate::doc::pattern::OriginAxis;
+    let radians = t.angle.radians();
+    let quarters = radians / core::f64::consts::FRAC_PI_2;
+    let whole = quarters.round();
+    if t.about != OriginAxis::Z && (quarters - whole).abs() < 1e-12 {
+        let (c, s) = match whole.rem_euclid(4.0) as u8 {
+            0 => (1.0, 0.0),
+            1 => (0.0, 1.0),
+            2 => (-1.0, 0.0),
+            _ => (0.0, -1.0),
+        };
+        return match t.about {
+            OriginAxis::X => Pose::from_axes([0.0; 3], [1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]),
+            _ => Pose::from_axes([0.0; 3], [c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]),
+        };
+    }
+    let axis = match t.about {
+        OriginAxis::X => ryukei::geom::UnitVector3::X,
+        OriginAxis::Y => ryukei::geom::UnitVector3::Y,
+        OriginAxis::Z => ryukei::geom::UnitVector3::Z,
+    };
+    pose(&Rigid::rotation(axis, radians))
+}
+
 /// `frame` moved by `offset` in its own axes: along them by its origin,
-/// then turned about its z, then turned over about its x.
+/// then turned by each turn in order about its own axes as turned so far,
+/// then turned over about its x.
 pub fn offset(frame: &Pose, offset: &Offset) -> Pose {
     let mut out = *frame;
     if let Some(o) = &offset.origin {
@@ -175,13 +207,7 @@ pub fn offset(frame: &Pose, offset: &Offset) -> Pose {
     }
     for t in &offset.turns {
         let at = out.origin;
-        let axis = match t.about {
-            crate::doc::pattern::OriginAxis::X => ryukei::geom::UnitVector3::X,
-            crate::doc::pattern::OriginAxis::Y => ryukei::geom::UnitVector3::Y,
-            crate::doc::pattern::OriginAxis::Z => ryukei::geom::UnitVector3::Z,
-        };
-        let turn = pose(&Rigid::rotation(axis, t.angle.radians()));
-        out = out.then_after(&turn);
+        out = out.then_after(&turn(t));
         out.origin = at;
     }
     if offset.flip {
@@ -577,5 +603,65 @@ mod tests {
         assert!(near(g.axis(2), f.axis(2).map(|c| -c)));
         assert!(g.skew() < 1e-15);
         assert_eq!(offset(&f, &Offset::NONE), f);
+    }
+
+    #[test]
+    fn turns_compose_in_the_frames_own_axes_and_quarter_turns_are_exact() {
+        use crate::doc::mate::Turn;
+        use crate::doc::pattern::OriginAxis;
+        let angle =
+            |s: &str| Quantity::eval_as(s, crate::units::Field::Angle, &|_| unreachable!()).unwrap();
+        let turn = |about, s: &str| Turn {
+            about,
+            angle: angle(s),
+        };
+        let turned = |turns: Vec<Turn>| Offset {
+            turns,
+            ..Offset::NONE
+        };
+        let f = Pose {
+            origin: [1.0, 2.0, 3.0],
+            ..Pose::IDENTITY
+        };
+        // A quarter turn about y: z onto the old x, x onto the old -z, exactly.
+        let g = offset(&f, &turned(vec![turn(OriginAxis::Y, "90 deg")]));
+        assert_eq!(g.axis(2), [1.0, 0.0, 0.0]);
+        assert_eq!(g.axis(0), [0.0, 0.0, -1.0]);
+        assert_eq!(g.axis(1), [0.0, 1.0, 0.0]);
+        assert_eq!(g.origin, f.origin);
+        // About x three quarters: y onto the old -z, exactly.
+        let g = offset(&f, &turned(vec![turn(OriginAxis::X, "270 deg")]));
+        assert_eq!(g.axis(1), [0.0, 0.0, -1.0]);
+        assert_eq!(g.axis(2), [0.0, 1.0, 0.0]);
+        // In order, each about the frame as turned so far: after y, the
+        // frame's x is the old -z, and a quarter about it takes z (the old
+        // x) onto the old -y.
+        let yx = offset(
+            &f,
+            &turned(vec![
+                turn(OriginAxis::Y, "90 deg"),
+                turn(OriginAxis::X, "90 deg"),
+            ]),
+        );
+        assert_eq!(yx.axis(2), [0.0, -1.0, 0.0]);
+        let xy = offset(
+            &f,
+            &turned(vec![
+                turn(OriginAxis::X, "90 deg"),
+                turn(OriginAxis::Y, "90 deg"),
+            ]),
+        );
+        assert_ne!(xy.axis(2), yx.axis(2));
+        // Any other angle about x, through the rotation, unit and square.
+        let g = offset(&f, &turned(vec![turn(OriginAxis::X, "30 deg")]));
+        assert!(g.skew() < 1e-15);
+        assert!(near(g.axis(2), [0.0, -0.5, ryukei::math::sqrt(3.0) / 2.0]));
+        // A turn about z is computed as `rotate` always was.
+        let z = offset(&f, &turned(vec![turn(OriginAxis::Z, "90 deg")]));
+        let old = f.then_after(&pose(&Rigid::rotation(
+            ryukei::geom::UnitVector3::Z,
+            angle("90 deg").radians(),
+        )));
+        assert_eq!(z.rotation, old.rotation);
     }
 }
