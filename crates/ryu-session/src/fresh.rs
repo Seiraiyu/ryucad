@@ -328,6 +328,44 @@ const MARKER_WAIT: Duration = Duration::from_secs(2);
 /// has its own, so a second round catches what the first released.
 const ROUNDS: u64 = if cfg!(windows) { 2 } else { 1 };
 
+/// How [`Watch::changes`] makes its marker. FSEvents numbered an event
+/// that comes of a rename, or of a write to a file renamed a moment
+/// before, after a marker made by creating a file, though the write came
+/// first. A marker made by a rename queued behind them (ryucad 40, #1389).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marker {
+    /// A new file, `<n>`.
+    Create,
+    /// An empty `t`, renamed to `<n>`.
+    Rename,
+}
+
+/// Sets every watch's [`Marker`] in a process: `create` or `rename`. The
+/// race and `scripts/watch-field.sh` compare the two (ryucad 40).
+pub const MARKER_VAR: &str = "RYU_SESSION_WATCH_MARKER";
+
+impl Marker {
+    /// The platform's marker.
+    pub const DEFAULT: Marker = Marker::Create;
+
+    /// [`MARKER_VAR`]'s marker, or [`Marker::DEFAULT`].
+    fn from_env() -> Marker {
+        match std::env::var(MARKER_VAR).as_deref() {
+            Ok("rename") => Marker::Rename,
+            Ok("create") => Marker::Create,
+            _ => Marker::DEFAULT,
+        }
+    }
+
+    /// Its name, as [`MARKER_VAR`] takes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Marker::Create => "create",
+            Marker::Rename => "rename",
+        }
+    }
+}
+
 /// File events for a project folder (inotify and FSEvents directly,
 /// ReadDirectoryChangesW through the `notify` crate), so a request checks
 /// only the paths they name. Events come on a thread of their own and may
@@ -347,6 +385,8 @@ pub struct Watch {
     /// until ryucad 39.B proves it (#1389).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     flush: bool,
+    /// How [`Watch::changes`] makes its marker.
+    marker: Marker,
     // Dropped last: it stops the event thread.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     watcher: Watcher,
@@ -434,6 +474,7 @@ impl Watch {
             seen,
             next: 0,
             flush: false,
+            marker: Marker::from_env(),
             watcher,
         })
     }
@@ -444,7 +485,7 @@ impl Watch {
         for _ in 0..ROUNDS {
             self.next += 1;
             let n = self.next;
-            if fs::write(self.markers.join(n.to_string()), b"").is_err() {
+            if self.mark(n).is_err() {
                 return self.take(Some("its marker couldn't be written"));
             }
             let _ = fs::remove_file(self.markers.join((n - 1).to_string()));
@@ -473,6 +514,25 @@ impl Watch {
     /// Elsewhere it changes nothing.
     pub fn flush(&mut self, on: bool) {
         self.flush = on;
+    }
+
+    /// How [`Watch::changes`] makes its marker (ryucad 40): the race's and
+    /// the tests' switch. A daemon's comes from [`MARKER_VAR`].
+    pub fn marker(&mut self, kind: Marker) {
+        self.marker = kind;
+    }
+
+    /// Makes marker `n` as [`Watch::marker`] says.
+    fn mark(&self, n: u64) -> std::io::Result<()> {
+        let at = self.markers.join(n.to_string());
+        match self.marker {
+            Marker::Create => fs::write(at, b""),
+            Marker::Rename => {
+                let t = self.markers.join("t");
+                fs::write(&t, b"")?;
+                fs::rename(&t, at)
+            }
+        }
     }
 
     fn take(&mut self, all: Option<&'static str>) -> Changes {
@@ -1060,6 +1120,46 @@ mod tests {
             fs::write(root.join(&f), k.to_string()).unwrap();
             let got = paths(w.changes());
             assert!(got.contains(&f), "{k}: {got:?}");
+        }
+    }
+
+    /// ryucad 40: a marker made by a rename is heard by its new name, and
+    /// its temporary is never taken for a marker.
+    #[test]
+    fn a_rename_marker_names_a_write_made_just_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        fs::create_dir_all(root.join("parts/a")).unwrap();
+        let mut w = Watch::start(&root, &dir.path().join("marks"), keep_all).unwrap();
+        w.marker(Marker::Rename);
+        assert_eq!(w.changes(), Changes::All("the watch started"));
+        for k in 0..200 {
+            let f = format!("parts/a/f{}.json", k % 7);
+            fs::write(root.join(&f), k.to_string()).unwrap();
+            let got = paths(w.changes());
+            assert!(got.contains(&f), "{k}: {got:?}");
+        }
+        assert!(!dir.path().join("marks/t").exists());
+    }
+
+    /// A marker that can't be made, either way, asks for a full check.
+    #[test]
+    fn a_marker_that_cant_be_made_asks_for_a_full_check() {
+        for kind in [Marker::Create, Marker::Rename] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("p");
+            fs::create_dir_all(&root).unwrap();
+            let marks = dir.path().join("marks");
+            let mut w = Watch::start(&root, &marks, keep_all).unwrap();
+            w.marker(kind);
+            // Marker 1's name taken by a folder with a file in it: neither
+            // a write nor a rename can make it.
+            fs::create_dir_all(marks.join("1/x")).unwrap();
+            assert_eq!(
+                w.changes(),
+                Changes::All("its marker couldn't be written"),
+                "{kind:?}"
+            );
         }
     }
 
