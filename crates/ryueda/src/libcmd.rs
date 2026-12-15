@@ -1453,7 +1453,6 @@ pub fn libcomp_create(
 
 /// What `libcomp create --from` makes besides the component (#1593).
 #[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Make {
     #[serde(flatten)]
     pub ask: crate::partmake::Ask,

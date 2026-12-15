@@ -1746,17 +1746,63 @@ fn dispatch(
             name,
             id,
             fields,
+            make,
+            dry_run,
             expected_revision,
         } => {
             let cats = session.catalogues()?;
-            libcmd::libcomp_create(
-                session,
-                &name,
-                id.as_deref(),
-                &fields,
-                expected_revision.as_deref(),
-                &cats,
-            )
+            match make {
+                None if dry_run => Err(Error::new(
+                    Code::InvalidParam,
+                    "--dry-run is for a part made with --from",
+                )
+                .with("flag", "--dry-run")),
+                None => libcmd::libcomp_create(
+                    session,
+                    &name,
+                    id.as_deref(),
+                    &fields,
+                    expected_revision.as_deref(),
+                    &cats,
+                ),
+                Some(mut m) => {
+                    m.dry_run = m.dry_run || dry_run;
+                    // A model fetched without the lock (or here, in
+                    // process); a failure only leaves the model out.
+                    let fetched = match session.prepared.take() {
+                        Some(made) => Some(made),
+                        None => crate::parts::fetch_model_for(
+                            session.project(),
+                            &fields,
+                            &m,
+                            &cats,
+                            job,
+                        ),
+                    };
+                    let libs = crate::kicadlib::Libraries::here(cats.root.as_deref())?;
+                    let mut v = libcmd::libcomp_create_made(
+                        session,
+                        &name,
+                        id.as_deref(),
+                        &fields,
+                        expected_revision.as_deref(),
+                        &cats,
+                        &m,
+                        &libs,
+                    )?;
+                    if let Some(Err(e)) = fetched
+                        && let Some(list) = v["needs_review"].as_array_mut()
+                    {
+                        list.push(json!({
+                            "item": "model",
+                            "reason": "model_unreachable",
+                            "message": e.message,
+                            "error": e,
+                        }));
+                    }
+                    Ok(v)
+                }
+            }
         }
         Request::LibcompEdit {
             libcomp,

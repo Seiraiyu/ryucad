@@ -1132,6 +1132,71 @@ pub fn refresh_all(
     Ok(v)
 }
 
+/// The KiCad model a making `libcomp.create` needs and the cache doesn't
+/// keep, fetched (from `RYUEDA_KICAD_URL`, else KiCad's site) and parsed
+/// as STEP before a library may take it; `None` when none is needed.
+pub fn fetch_model_for(
+    p: &Project,
+    fields: &crate::libcmd::CompFields,
+    make: &crate::libcmd::Make,
+    cats: &Catalogues,
+    job: &ryu_session::job::Job,
+) -> Option<Result<Value>> {
+    let (rel, cache) = model_to_fetch(p, fields, make, cats)?;
+    Some(fetch_model(&rel, &cache, job))
+}
+
+/// The model a making `libcomp.create` would fetch, and the cache's
+/// `kicad/` it goes into.
+fn model_to_fetch(
+    p: &Project,
+    fields: &crate::libcmd::CompFields,
+    make: &crate::libcmd::Make,
+    cats: &Catalogues,
+) -> Option<(String, std::path::PathBuf)> {
+    if !make.ask.model {
+        return None;
+    }
+    let key = fields.from.as_deref()?;
+    let libs = crate::kicadlib::Libraries::here(cats.root.as_deref()).ok()?;
+    let cache = libs.cache.clone()?;
+    let mut r = crate::libcmd::record_from(p, key, cats).ok()?;
+    if let Some(m) = &fields.mpn {
+        r.mpn = m.clone();
+    }
+    let d = crate::partmake::decide(&r, &make.ask, &libs).ok()?;
+    match d.model {
+        crate::partmake::ModelPlan::Fetch(rel) => Some((rel, cache)),
+        _ => None,
+    }
+}
+
+fn fetch_model(rel: &str, cache: &std::path::Path, job: &ryu_session::job::Job) -> Result<Value> {
+    let call = Call {
+        cancel: job.kernel_cancel(),
+        deadline: None,
+    };
+    let path = ryueda_parts::kicad::model::fetch_model(
+        &crate::net::Https::new(),
+        &ryueda_parts::kicad::base(),
+        cache,
+        rel,
+        &call,
+    )?;
+    let bytes = std::fs::read(&path).map_err(|e| Error::io(&path, &e))?;
+    // Parsed before a library takes it; a file that doesn't is removed.
+    if let Err(e) = ryu_part21::parse(&bytes) {
+        let _ = std::fs::remove_file(&path);
+        return Err(Error::new(
+            Code::PartsSourceRefused,
+            format!("{rel} doesn't parse as STEP: {e}"),
+        )
+        .with("source", ryueda_parts::kicad::NAME)
+        .with("reason", "not_step"));
+    }
+    Ok(json!({"model": rel}))
+}
+
 /// The lock-free work of a long parts request, if `req` is one.
 pub fn prepare(
     session: &mut crate::session::Session,
@@ -1165,6 +1230,17 @@ pub fn prepare(
             };
             let job = job.clone();
             Some(Box::new(move || finish(planned, &cats, &job)))
+        }
+        // Decided under the lock; the model fetched without it.
+        crate::proto::Request::LibcompCreate {
+            fields,
+            make: Some(m),
+            ..
+        } => {
+            let cats = session.catalogues().ok()?;
+            let (rel, cache) = model_to_fetch(session.project(), fields, m, &cats)?;
+            let job = job.clone();
+            Some(Box::new(move || fetch_model(&rel, &cache, &job)))
         }
         crate::proto::Request::PartsShow {
             key,
