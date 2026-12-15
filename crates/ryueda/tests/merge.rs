@@ -1362,6 +1362,65 @@ fn a_board_clash_settles_by_either_repair_and_says_what_it_did_to_drc() {
     }
 }
 
+/// #1359 (ryueda 15.A): `merge resolve --dry-run` answers what the
+/// repair would do to the board's DRC and the status after, and writes
+/// nothing: the clash is still listed, both ways.
+#[test]
+fn merge_resolve_previews_its_boards_drc() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let (o, t) = (track("sda", "tsda", "2.25"), track("scl", "tscl", "2"));
+        let board = board_branches(
+            &top,
+            &run,
+            &[],
+            &[vec!["board", "track", "add", "main", "--ops", &o]],
+            &[vec!["board", "track", "add", "main", "--ops", &t]],
+        );
+        let list = items(&board, &run, daemon);
+        let c = list.iter().find(|c| c["kind"] == "board_clash").unwrap();
+        let fid = c["finding"]["id"].as_str().unwrap().to_owned();
+        let v = ok(
+            &board,
+            &run,
+            daemon,
+            &[
+                "merge",
+                "resolve",
+                c["id"].as_str().unwrap(),
+                "--repair",
+                "keep_ours",
+                "--dry-run",
+            ],
+        );
+        assert_eq!(v["dry_run"], json!(true), "{v}");
+        let removed = v["boards"]["main"]["removed"].as_array().unwrap();
+        assert!(removed.contains(&json!(fid)), "{v}");
+        let b = &v["checks"]["boards"][0];
+        assert_eq!(b["board"], json!("board/main"), "{v}");
+        assert!(
+            b["drc"]["removed"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(fid)),
+            "{v}"
+        );
+        // Nothing written: the track is there and the clash still listed.
+        assert!(board.join("boards/main/tracks/tscl.json").exists());
+        assert!(
+            items(&board, &run, daemon)
+                .iter()
+                .any(|c| c["kind"] == "board_clash")
+        );
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
+
 /// The hook refuses the merge commit while a board clash is listed, and
 /// lets it through once settled; the same with the sides swapped (plan
 /// 14.C).

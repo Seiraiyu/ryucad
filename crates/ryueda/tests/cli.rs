@@ -410,22 +410,15 @@ fn design_writes_run_dry_and_reads_refuse_it() {
     let p = Pair::breakout();
     let files = |top: &Path| ryueda_files(&top.join("board"));
     let before = (files(&p.direct), files(&p.daemon));
-    let block = p.ok(&["block", "list"])["blocks"][0]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let v = p.ok(&["net", "add", &block, "SPARE", "--dry-run"]);
+    let entries = |p: &Pair| {
+        let (_, h) = p.run_in(&p.daemon, "board", &["history", "--limit", "1000"]);
+        h["result"]["entries"].as_array().unwrap().len()
+    };
+    let logged = entries(&p);
+    let v = p.ok(&["net", "add", "breakout", "SPARE", "--dry-run"]);
     assert_eq!(v["dry_run"], json!(true), "{v}");
     assert_eq!((files(&p.direct), files(&p.daemon)), before);
-    let (_, h) = p.run_in(&p.daemon, "board", &["history"]);
-    assert!(
-        !h["result"]["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["method"] == "net.add"),
-        "{h}"
-    );
+    assert_eq!(entries(&p), logged, "a dry run logs nothing");
     let (code, e) = p.both_in("board", &["netlist", "--dry-run"]);
     assert_eq!(e["error"]["code"], json!("invalid_param"), "{e}");
     assert_ne!(code, 0);
@@ -458,14 +451,978 @@ fn ryueda_files(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     out
 }
 
+/// ryueda 15.A: `undo --dry-run` answers the files undo would put back,
+/// and undoes nothing.
+#[test]
+fn undo_runs_dry() {
+    let p = Pair::breakout();
+    let run = |args: &[&str]| p.run_in(&p.daemon, "board", args);
+    assert_eq!(run(&["net", "add", "breakout", "SPARE"]).0, 0);
+    let before = ryueda_files(&p.daemon.join("board"));
+    let (code, v) = run(&["undo", "--dry-run"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["dry_run"], json!(true));
+    assert!(
+        v["result"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"].as_str().unwrap().contains("nets/")),
+        "{v}"
+    );
+    assert_eq!(ryueda_files(&p.daemon.join("board")), before);
+    // Nothing was undone: the real undo still has its entry to take.
+    let (code, u) = run(&["undo"]);
+    assert_eq!(code, 0, "{u}");
+    assert_ne!(ryueda_files(&p.daemon.join("board")), before);
+}
+
+/// ryueda 15.A: a library write that moves a board's DRC answers each
+/// board's delta in `checks.boards`; any write answers `checks`.
+#[test]
+fn writes_answer_checks_for_every_board() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let v = p.ok(&[
+        "footprint",
+        "edit",
+        "r_0402",
+        "--description",
+        "checked",
+        "--dry-run",
+    ]);
+    let boards = v["checks"]["boards"].as_array().unwrap();
+    assert_eq!(boards.len(), 1, "{v}");
+    assert_eq!(boards[0]["board"], json!("board/main"));
+    assert!(boards[0]["drc"]["errors"].is_number(), "{v}");
+    let n = p.ok(&["rail", "add", "SPARE", "--id", "spare"]);
+    assert!(n["checks"]["boards"].is_array(), "{n}");
+}
+
+/// ryueda 15.A: a dry design write answers each design's ERC delta.
+#[test]
+fn dry_design_writes_answer_the_erc_delta() {
+    let p = Pair::breakout();
+    let v = p.ok(&["disconnect", "breakout/r1/1", "--dry-run"]);
+    let erc = v["checks"]["erc"].as_array().unwrap();
+    assert_eq!(erc.len(), 1, "{v}");
+    assert_eq!(erc[0]["design"], json!("board"));
+    assert!(
+        erc[0]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "pin_unconnected"),
+        "{v}"
+    );
+    assert!(erc[0]["errors"].is_number(), "{v}");
+    // A real write doesn't compute ERC.
+    let w = p.ok(&["rail", "add", "SPARE", "--id", "spare"]);
+    assert!(w["checks"].get("erc").is_none(), "{w}");
+}
+
+/// Every write ryueda has (`Request::mutates`), each run once with
+/// --dry-run against one fixture (ryueda 15.A): a write whose fixture is
+/// another test's names that test, which dry-runs it.
+enum Dry {
+    Run(&'static [&'static str]),
+    Covered(&'static str),
+    /// No fixture here reaches it; why its dry run is safe anyway.
+    Structural(&'static str),
+}
+
+const WRITES: &[(&str, Dry)] = &[
+    ("lib.add", Dry::Covered("lib_add_and_doctor_repair_run_dry")),
+    (
+        "lib.pin",
+        Dry::Covered("a_design_places_a_sibling_librarys_components_by_label"),
+    ),
+    (
+        "lib.update",
+        Dry::Covered(
+            "a_library_in_another_repository_is_fetched_pinned_updated_and_refused_when_rewritten",
+        ),
+    ),
+    (
+        "doctor.repair",
+        Dry::Covered("lib_add_and_doctor_repair_run_dry"),
+    ),
+    (
+        "merge.resolve",
+        Dry::Covered("merge_resolve_previews_its_boards_drc"),
+    ),
+    (
+        "project.edit",
+        Dry::Run(&["project", "edit", "--fit", "false"]),
+    ),
+    (
+        "symbol.create",
+        Dry::Run(&["symbol", "create", "Spare", "--id", "spare"]),
+    ),
+    (
+        "symbol.edit",
+        Dry::Run(&["symbol", "edit", "r", "--name", "Resistor"]),
+    ),
+    (
+        "symbol.delete",
+        Dry::Run(&["symbol", "delete", "spare_sym"]),
+    ),
+    (
+        "footprint.create",
+        Dry::Run(&["footprint", "create", "Spare", "--id", "spare"]),
+    ),
+    (
+        "footprint.edit",
+        Dry::Run(&["footprint", "edit", "r_0402", "--description", "d"]),
+    ),
+    (
+        "footprint.delete",
+        Dry::Run(&["footprint", "delete", "spare_fp"]),
+    ),
+    (
+        "libcomp.create",
+        Dry::Run(&[
+            "libcomp",
+            "create",
+            "R 1k",
+            "--symbol",
+            "r",
+            "--footprints",
+            r#"[{"footprint": "r_0402"}]"#,
+            "--prefix",
+            "R",
+            "--value",
+            "1k",
+        ]),
+    ),
+    (
+        "libcomp.edit",
+        Dry::Run(&["libcomp", "edit", "r_4k7", "--description", "d"]),
+    ),
+    (
+        "libcomp.sim.set",
+        Dry::Run(&["libcomp", "sim", "set", "r_4k7", "--builtin", "r"]),
+    ),
+    (
+        "libcomp.sim.clear",
+        Dry::Run(&["libcomp", "sim", "clear", "r_4k7"]),
+    ),
+    (
+        "libcomp.si.set",
+        Dry::Run(&[
+            "libcomp", "si", "set", "r_4k7", "thru.s2p", "--port", "1:a", "--port", "2:b",
+        ]),
+    ),
+    (
+        "libcomp.si.clear",
+        Dry::Run(&["libcomp", "si", "clear", "c_1u"]),
+    ),
+    (
+        "libcomp.delete",
+        Dry::Run(&["libcomp", "delete", "spare_lc"]),
+    ),
+    ("import.kicad", Dry::Covered("kicad_import_from_the_cli")),
+    ("import.altium", Dry::Covered("altium_import_from_the_cli")),
+    (
+        "import.forget",
+        Dry::Covered("importing_a_kicad_project_from_the_cli"),
+    ),
+    (
+        "import.design",
+        Dry::Covered("importing_a_kicad_project_from_the_cli"),
+    ),
+    (
+        "import.update",
+        Dry::Covered("a_kicad_import_updates_keeping_our_edits"),
+    ),
+    ("rail.add", Dry::Run(&["rail", "add", "SPARE"])),
+    (
+        "rail.edit",
+        Dry::Run(&["rail", "edit", "vin", "--voltage", "6 V"]),
+    ),
+    (
+        "tag",
+        Dry::Run(&["tag", "r1", "--block", "breakout", "--add", "pullup"]),
+    ),
+    ("annotate", Dry::Run(&["annotate", "board"])),
+    (
+        "annotate.lock",
+        Dry::Run(&["annotate", "lock", "R1", "--design", "board"]),
+    ),
+    (
+        "annotate.unlock",
+        Dry::Run(&["annotate", "unlock", "R1", "--design", "board"]),
+    ),
+    (
+        "style.set",
+        Dry::Run(&["style", "set", "r2", "--block", "breakout", "colour=accent"]),
+    ),
+    (
+        "style.unset",
+        Dry::Run(&["style", "unset", "r1", "--block", "breakout", "colour"]),
+    ),
+    (
+        "style.rule",
+        Dry::Run(&["style", "rule", "add", "kind=component", "colour=accent"]),
+    ),
+    (
+        "style.palette",
+        Dry::Run(&["style", "palette", "set", "accent", "#ff0000/#ff8888"]),
+    ),
+    ("rail.delete", Dry::Run(&["rail", "delete", "spare_rail"])),
+    (
+        "class.add",
+        Dry::Run(&["class", "add", "Fast", "--id", "fast"]),
+    ),
+    (
+        "class.edit",
+        Dry::Run(&["class", "edit", "slow", "--description", "d"]),
+    ),
+    ("class.delete", Dry::Run(&["class", "delete", "slow"])),
+    (
+        "design.create",
+        Dry::Run(&[
+            "design", "create", "Two", "--root", "breakout", "--id", "two",
+        ]),
+    ),
+    (
+        "design.edit",
+        Dry::Run(&["design", "edit", "board", "--name", "Board"]),
+    ),
+    (
+        "design.delete",
+        Dry::Run(&["design", "delete", "spare_design"]),
+    ),
+    (
+        "preset.create",
+        Dry::Run(&["preset", "create", "mine", "--from", "jlc-2l"]),
+    ),
+    (
+        "preset.edit",
+        Dry::Run(&["preset", "edit", "kept", "clearance_nm=200000"]),
+    ),
+    ("preset.delete", Dry::Run(&["preset", "delete", "kept"])),
+    (
+        "sim.create",
+        Dry::Run(&[
+            "sim", "create", "T", "--design", "board", "--ground", "rail:gnd", "--id", "t2",
+        ]),
+    ),
+    (
+        "sim.edit",
+        Dry::Run(&["sim", "edit", "t1", "--name", "T one"]),
+    ),
+    ("sim.delete", Dry::Run(&["sim", "delete", "t1"])),
+    (
+        "review.record.add",
+        Dry::Run(&["review", "record", "add", "--design", "board", "--id", "r2"]),
+    ),
+    (
+        "review.record.finding",
+        Dry::Run(&[
+            "review",
+            "record",
+            "finding",
+            "r1",
+            "--code",
+            "review_note",
+            "--ref",
+            "breakout/r2",
+            "--message",
+            "another",
+        ]),
+    ),
+    (
+        "review.record.close",
+        Dry::Run(&["review", "record", "resolve", "r1", "{finding}"]),
+    ),
+    (
+        "board.create",
+        Dry::Run(&[
+            "board", "create", "Two", "--design", "board", "--rect", "30,20", "--id", "two",
+        ]),
+    ),
+    (
+        "board.rules.set",
+        Dry::Run(&["board", "rules", "set", "main", "clearance=0.2mm"]),
+    ),
+    (
+        "board.rules.unset",
+        Dry::Run(&["board", "rules", "unset", "main", "track_width"]),
+    ),
+    (
+        "board.waive",
+        Dry::Run(&["board", "waive", "main", "{board_finding}", "--reason", "r"]),
+    ),
+    (
+        "board.group.move",
+        Dry::Run(&["board", "group", "move", "main", "sense", "--by", "1,0"]),
+    ),
+    (
+        "board.keepout.add",
+        Dry::Run(&[
+            "board",
+            "keepout",
+            "add",
+            "main",
+            "--rect",
+            "1,15,3,18",
+            "--keep",
+            "tracks",
+        ]),
+    ),
+    (
+        "board.si.channel.add",
+        Dry::Run(&[
+            "board", "si", "channel", "add", "main", "--net", "{net}", "--from", "R1/2", "--to",
+            "R2/2",
+        ]),
+    ),
+    (
+        "board.si.channel.edit",
+        Dry::Run(&[
+            "board",
+            "si",
+            "channel",
+            "edit",
+            "main",
+            "c1",
+            "--to-termination",
+            "75ohm",
+        ]),
+    ),
+    (
+        "board.si.channel.delete",
+        Dry::Run(&["board", "si", "channel", "delete", "main", "c1"]),
+    ),
+    (
+        "board.text.add",
+        Dry::Run(&[
+            "board", "text", "add", "main", "--layer", "silk.top", "--at", "5,5", "--text", "HI",
+        ]),
+    ),
+    (
+        "board.drawing.add",
+        Dry::Run(&["board", "drawing", "add", "main", "--ops", "{drawing_ops}"]),
+    ),
+    (
+        "board.drawing.edit",
+        Dry::Run(&[
+            "board",
+            "drawing",
+            "edit",
+            "main",
+            "{drawing}",
+            "--ops",
+            r#"{"text": "HO"}"#,
+        ]),
+    ),
+    (
+        "board.drawing.delete",
+        Dry::Run(&["board", "drawing", "delete", "main", "{drawing}"]),
+    ),
+    (
+        "board.keepout.edit",
+        Dry::Run(&["board", "keepout", "edit", "main", "k1", "--keep", "vias"]),
+    ),
+    (
+        "board.keepout.delete",
+        Dry::Run(&["board", "keepout", "delete", "main", "k1"]),
+    ),
+    (
+        "board.pour.add",
+        Dry::Run(&[
+            "board", "pour", "add", "main", "--net", "rail:gnd", "--layer", "top", "--whole",
+        ]),
+    ),
+    (
+        "board.pour.edit",
+        Dry::Run(&["board", "pour", "edit", "main", "p1", "--priority", "2"]),
+    ),
+    (
+        "board.pour.delete",
+        Dry::Run(&["board", "pour", "delete", "main", "p1"]),
+    ),
+    (
+        "board.group.flip",
+        Dry::Run(&["board", "group", "flip", "main", "sense"]),
+    ),
+    (
+        "board.edit",
+        Dry::Run(&["board", "edit", "main", "--name", "Main board"]),
+    ),
+    (
+        "board.envelope.apply",
+        Dry::Run(&["board", "envelope", "apply", "main", "{envelope}"]),
+    ),
+    (
+        "board.envelope.detach",
+        Dry::Run(&["board", "envelope", "detach", "env"]),
+    ),
+    ("board.delete", Dry::Run(&["board", "delete", "main"])),
+    (
+        "board.place",
+        Dry::Run(&["board", "place", "main", "C1", "--at", "5,15"]),
+    ),
+    (
+        "board.unplace",
+        Dry::Run(&["board", "unplace", "main", "R2"]),
+    ),
+    (
+        "board.route",
+        Dry::Run(&[
+            "board",
+            "route",
+            "main",
+            "--net",
+            "{net}",
+            "--from",
+            "R1/2",
+            "--to",
+            "via/v1",
+            "--through",
+            "18,16",
+        ]),
+    ),
+    (
+        "board.pair",
+        Dry::Covered("a_pair_is_routed_coupled_with_its_fan_outs"),
+    ),
+    (
+        "board.tune",
+        Dry::Structural(
+            "needs a net routed pad to pad, which the breakout's nets aren't here; tune certifies through routecmd::certify, which commits as every write does, so the dry run previews it (determinism's board.route.tune covers the write)",
+        ),
+    ),
+    (
+        "board.track.drag",
+        Dry::Run(&["board", "track", "drag", "main", "t1", "--by", "0,1"]),
+    ),
+    (
+        "board.via.move",
+        Dry::Run(&["board", "via", "move", "main", "v1", "--to", "25,16"]),
+    ),
+    (
+        "board.track.add",
+        Dry::Run(&[
+            "board", "track", "add", "main", "--net", "{net}", "--layer", "bottom", "--path",
+            "12,2", "14,2",
+        ]),
+    ),
+    (
+        "board.track.edit",
+        Dry::Run(&["board", "track", "edit", "main", "t1", "--width", "0.3mm"]),
+    ),
+    (
+        "board.track.delete",
+        Dry::Run(&["board", "track", "delete", "main", "t1"]),
+    ),
+    (
+        "board.via.add",
+        Dry::Run(&[
+            "board", "via", "add", "main", "--net", "{net}", "--at", "26,3",
+        ]),
+    ),
+    (
+        "board.via.edit",
+        Dry::Run(&["board", "via", "edit", "main", "v1", "--lock"]),
+    ),
+    (
+        "board.via.delete",
+        Dry::Run(&["board", "via", "delete", "main", "v1"]),
+    ),
+    (
+        "board.hole.add",
+        Dry::Run(&[
+            "board", "hole", "add", "main", "--at", "28,3", "--drill", "1mm",
+        ]),
+    ),
+    (
+        "board.hole.delete",
+        Dry::Run(&["board", "hole", "delete", "main", "h1"]),
+    ),
+    (
+        "block.create",
+        Dry::Run(&["block", "create", "Spare", "--id", "spare"]),
+    ),
+    (
+        "block.edit",
+        Dry::Run(&["block", "edit", "sensor", "--description", "d"]),
+    ),
+    (
+        "block.delete",
+        Dry::Run(&["block", "delete", "spare_block2"]),
+    ),
+    (
+        "component.add",
+        Dry::Run(&["component", "add", "breakout", "--of", "r_4k7"]),
+    ),
+    (
+        "component.edit",
+        Dry::Run(&["component", "edit", "breakout/r1", "--value", "10k"]),
+    ),
+    (
+        "component.delete",
+        Dry::Run(&["component", "delete", "breakout/r2"]),
+    ),
+    (
+        "connect",
+        Dry::Run(&["connect", "breakout/r1/1", "rail:gnd"]),
+    ),
+    ("disconnect", Dry::Run(&["disconnect", "breakout/r1/1"])),
+    ("nc", Dry::Run(&["nc", "breakout/r1/1"])),
+    ("net.add", Dry::Run(&["net", "add", "breakout", "SPARE"])),
+    (
+        "net.edit",
+        Dry::Run(&["net", "edit", "{block_net}", "--class", "slow"]),
+    ),
+    (
+        "net.rename",
+        Dry::Run(&["net", "rename", "{block_net}", "SDA2"]),
+    ),
+    ("net.join", Dry::Run(&["net", "join", "{spare_net}", "scl"])),
+    ("net.delete", Dry::Run(&["net", "delete", "{spare_net}"])),
+    (
+        "instance.add",
+        Dry::Run(&["instance", "add", "breakout", "--of", "spare_block"]),
+    ),
+    (
+        "instance.edit",
+        Dry::Run(&["instance", "edit", "{instance}", "--suffix", "_B"]),
+    ),
+    (
+        "instance.delete",
+        Dry::Run(&["instance", "delete", "{instance}"]),
+    ),
+    (
+        "erc.waive",
+        Dry::Run(&["erc", "waive", "{erc_finding}", "--reason", "r"]),
+    ),
+    (
+        "erc.configure",
+        Dry::Run(&["erc", "configure", "--severity", "pin_unconnected=warning"]),
+    ),
+    (
+        "lint.configure",
+        Dry::Run(&["lint", "configure", "--prefer", "resistor=iec"]),
+    ),
+    ("standards.set", Dry::Run(&["standards", "set", "{}"])),
+    (
+        "parts.configure",
+        Dry::Run(&["parts", "configure", "--build-quantity", "10"]),
+    ),
+    ("pdm.init", Dry::Run(&["pdm", "init"])),
+    ("pdm.new_id", Dry::Run(&["pdm", "new-id"])),
+    (
+        "pdm.configure",
+        Dry::Run(&["pdm", "configure", "--revisions", "numeric"]),
+    ),
+    (
+        "props.set",
+        Dry::Run(&["props", "set", "board", "description=a breakout"]),
+    ),
+    (
+        "release.propose",
+        Dry::Covered("a_design_releases_with_its_results"),
+    ),
+    (
+        "release.obsolete",
+        Dry::Structural(
+            "needs an official release on the release branch, which no CLI fixture makes; it writes only through pdm::write (write::commit), so the dry run previews it as every write",
+        ),
+    ),
+    ("layout", Dry::Run(&["layout", "--design", "board"])),
+    (
+        "layout.place",
+        Dry::Run(&["place", "breakout", "near R1 R2"]),
+    ),
+    ("undo", Dry::Run(&["undo"])),
+    ("redo", Dry::Run(&["redo"])),
+];
+
+/// ryueda 15.A: every write runs dry: it answers `dry_run` and `checks`,
+/// writes no byte and logs nothing. A write without an entry fails.
+#[test]
+fn every_write_dry_runs() {
+    let p = Pair::breakout();
+    let top = p.direct.clone();
+    let run = |args: &[&str]| p.run_in(&top, "board", args);
+    let ok = |args: &[&str]| {
+        let (c, v) = run(args);
+        assert_eq!(c, 0, "fixture {args:?}: {v}");
+        v["result"].clone()
+    };
+    // The fixture: a board with two parts, a track, a via, a pour, a
+    // keepout, a hole, a group, a drawing and a channel; a class, a
+    // preset, a testbench, a review with a finding; and the spares the
+    // deletes take.
+    ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    ok(&["board", "place", "main", "R2", "--at", "20,10"]);
+    let pads = ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let net = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reference"] == "main:R1/2")
+        .unwrap()["net"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ok(&[
+        "board", "track", "add", "main", "--net", &net, "--layer", "top", "--path", "R1/2",
+        "15,13", "21,13", "R2/2", "--id", "t1",
+    ]);
+    ok(&[
+        "board", "via", "add", "main", "--net", &net, "--at", "25,15", "--id", "v1",
+    ]);
+    ok(&[
+        "board", "pour", "add", "main", "--net", "rail:gnd", "--layer", "bottom", "--whole",
+        "--id", "p1",
+    ]);
+    ok(&[
+        "board",
+        "keepout",
+        "add",
+        "main",
+        "--rect",
+        "1,15,3,18",
+        "--keep",
+        "tracks",
+        "--id",
+        "k1",
+    ]);
+    ok(&[
+        "board", "hole", "add", "main", "--at", "28,18", "--drill", "1mm", "--id", "h1",
+    ]);
+    let text = ok(&[
+        "board", "text", "add", "main", "--layer", "silk.top", "--at", "5,5", "--text", "HI",
+    ]);
+    let drawing = text["drawings"][0]["id"]
+        .as_str()
+        .or(text["id"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    ok(&[
+        "board", "si", "channel", "add", "main", "--net", &net, "--from", "R1/2", "--to", "R2/2",
+        "--id", "c1",
+    ]);
+    ok(&["class", "add", "Slow", "--id", "slow"]);
+    // A Touchstone file, the c_1u bound to it, and a board with an
+    // envelope to detach.
+    p.write(
+        "board/library/touchstone/thru.s2p",
+        "! a matched through\n# GHz S MA R 50\n1 0 0 1 -36 1 -36 0 0\n2 0 0 1 -72 1 -72 0 0\n",
+    );
+    ok(&[
+        "libcomp", "si", "set", "c_1u", "thru.s2p", "--port", "1:a", "--port", "2:b",
+    ]);
+    let envelope = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/envelope/plate.envelope.json")
+        .to_string_lossy()
+        .into_owned();
+    ok(&[
+        "board", "create", "Env", "--design", "board", "--rect", "60,40", "--id", "env",
+    ]);
+    ok(&["board", "envelope", "apply", "env", &envelope]);
+    // A repository with a commit, for pdm new-id.
+    let git = |args: &[&str]| {
+        let st = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&top)
+            .output()
+            .unwrap();
+        assert!(st.status.success(), "git {args:?}: {st:?}");
+    };
+    fs::remove_dir_all(top.join(".git")).unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "fixture"]);
+    ok(&["preset", "create", "kept", "--from", "jlc-2l"]);
+    ok(&[
+        "sim", "create", "T", "--design", "board", "--ground", "rail:gnd", "--id", "t1",
+    ]);
+    ok(&["review", "record", "add", "--design", "board", "--id", "r1"]);
+    let f = ok(&[
+        "review",
+        "record",
+        "finding",
+        "r1",
+        "--code",
+        "review_note",
+        "--ref",
+        "breakout/r1",
+        "--message",
+        "m",
+    ]);
+    let finding = f["finding"].as_str().unwrap_or("").to_owned();
+    ok(&["symbol", "create", "Spare", "--id", "spare_sym"]);
+    ok(&["footprint", "create", "Spare", "--id", "spare_fp"]);
+    ok(&[
+        "libcomp",
+        "create",
+        "Spare",
+        "--symbol",
+        "r",
+        "--footprints",
+        r#"[{"footprint": "r_0402"}]"#,
+        "--prefix",
+        "R",
+        "--id",
+        "spare_lc",
+    ]);
+    ok(&["rail", "add", "SPARE_RAIL", "--id", "spare_rail"]);
+    ok(&["block", "create", "Spare", "--id", "spare_block"]);
+    ok(&["block", "create", "Spare 2", "--id", "spare_block2"]);
+    // The sensor's parts placed: its instance is a group.
+    ok(&[
+        "board", "place", "main", "U1", "--at", "5,15", "--group", "sense",
+    ]);
+    ok(&[
+        "board", "place", "main", "C1", "--at", "8,15", "--group", "sense",
+    ]);
+    // A palette colour and an override, for style's set and unset.
+    ok(&["style", "palette", "set", "accent", "#ff0000/#ff8888"]);
+    ok(&["style", "set", "r1", "--block", "breakout", "colour=accent"]);
+    // A pin off its net: an ERC finding to waive.
+    ok(&["disconnect", "breakout/r2/1"]);
+    ok(&[
+        "design",
+        "create",
+        "Spare",
+        "--root",
+        "spare_block",
+        "--id",
+        "spare_design",
+    ]);
+    let spare_net = ok(&["net", "add", "breakout", "SPARE_NET", "--id", "spare_net"])["net"]["id"]
+        .as_str()
+        .map(|i| format!("breakout/{i}"))
+        .unwrap_or_else(|| "breakout/spare_net".into());
+    let inst = ok(&[
+        "instance",
+        "add",
+        "breakout",
+        "--of",
+        "spare_block",
+        "--id",
+        "i9",
+    ]);
+    let _ = inst;
+    let instance = "breakout/i9".to_owned();
+    let block_net = "breakout/scl".to_owned();
+    let (_, e) = run(&["erc"]);
+    let erc = if e["ok"] == json!(true) {
+        e["result"].clone()
+    } else {
+        e["error"]["details"]["report"].clone()
+    };
+    let erc_finding = erc["designs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|d| d["findings"].as_array().unwrap().iter())
+        .find_map(|f| f["id"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    // `board drc` fails its check on an error; its report is the same.
+    let (_, d) = run(&["board", "drc", "main"]);
+    let drc = if d["ok"] == json!(true) {
+        d["result"].clone()
+    } else {
+        d["error"]["details"]["report"].clone()
+    };
+    let board_finding = drc["findings"]
+        .as_array()
+        .and_then(|a| a.iter().find(|f| f["code"] != "net_short"))
+        .and_then(|f| f["id"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    let drawing_ops = r#"[{"layer": "silk.top", "type": "line", "start": [1000000, 1000000], "end": [2000000, 1000000], "width_nm": 150000}]"#;
+    let fill = |a: &str| -> String {
+        a.replace("{net}", &net)
+            .replace("{finding}", &finding)
+            .replace("{board_finding}", &board_finding)
+            .replace("{drawing}", &drawing)
+            .replace("{drawing_ops}", drawing_ops)
+            .replace("{block_net}", &block_net)
+            .replace("{spare_net}", &spare_net)
+            .replace("{instance}", &instance)
+            .replace("{erc_finding}", &erc_finding)
+            .replace("{envelope}", &envelope)
+    };
+    // The undo and redo entries: a change to undo, then one undone.
+    let mut failed = Vec::new();
+    let before = ryueda_files(&top.join("board"));
+    for (method, dry) in WRITES {
+        let Dry::Run(args) = dry else { continue };
+        if matches!(*method, "undo" | "redo") {
+            continue;
+        }
+        let mut a: Vec<String> = args.iter().map(|x| fill(x)).collect();
+        a.push("--dry-run".into());
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        let (c, v) = run(&a);
+        let why = if c != 0 {
+            Some(format!("refused: {}", v["error"]))
+        } else if v["result"]["dry_run"] != json!(true) {
+            Some("no dry_run in the answer".into())
+        } else if !v["result"]["checks"]["boards"].is_array() {
+            Some("no checks.boards".into())
+        } else if ryueda_files(&top.join("board")) != before {
+            Some("wrote files".into())
+        } else {
+            None
+        };
+        if let Some(w) = why {
+            failed.push(format!("{method} {a:?}: {w}"));
+        }
+    }
+    // Undo and redo, through the daemon, where the log is.
+    let d = &p.daemon;
+    let (c, _) = p.run_in(d, "board", &["net", "add", "breakout", "UNDONE"]);
+    assert_eq!(c, 0);
+    let entries = |p: &Pair| {
+        let (_, h) = p.run_in(&p.daemon, "board", &["history", "--limit", "1000"]);
+        h["result"]["entries"].as_array().unwrap().len()
+    };
+    for (method, args) in [
+        ("undo", ["undo", "--dry-run"]),
+        ("redo", ["redo", "--dry-run"]),
+    ] {
+        if method == "redo" {
+            assert_eq!(p.run_in(d, "board", &["undo"]).0, 0);
+        }
+        let files = ryueda_files(&d.join("board"));
+        let logged = entries(&p);
+        let (c, v) = p.run_in(d, "board", &args);
+        if c != 0 || v["result"]["dry_run"] != json!(true) {
+            failed.push(format!("{method}: {v}"));
+        } else if ryueda_files(&d.join("board")) != files || entries(&p) != logged {
+            failed.push(format!("{method}: wrote or logged"));
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} write(s) don't run dry:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+/// The table names every write and nothing else, and each covering test
+/// exists and runs a dry run.
+#[test]
+fn every_write_has_a_dry_run_entry() {
+    let proto = include_str!("../src/proto.rs");
+    let at = proto.find("    pub fn mutates(&self) -> bool {").unwrap();
+    let body = &proto[at..at + proto[at..].find("\n    }\n").unwrap()];
+    let mut renames = std::collections::BTreeMap::new();
+    let lines: Vec<&str> = proto.lines().collect();
+    for (i, l) in lines.iter().enumerate() {
+        if let Some(r) = l.trim().strip_prefix("#[serde(rename = \"") {
+            let name = r.trim_end_matches("\")]");
+            if let Some(v) = lines[i + 1..]
+                .iter()
+                .map(|l| l.trim())
+                .find(|l| !l.starts_with("///") && !l.starts_with("#["))
+            {
+                let variant = v.split([' ', '{', '(']).next().unwrap();
+                renames.insert(variant.to_owned(), name.to_owned());
+            }
+        }
+    }
+    let mut want = std::collections::BTreeSet::new();
+    for part in body.split("Request::").skip(1) {
+        let v: String = part.chars().take_while(|c| c.is_alphanumeric()).collect();
+        want.insert(renames[&v].clone());
+    }
+    let have: std::collections::BTreeSet<String> =
+        WRITES.iter().map(|(m, _)| (*m).to_owned()).collect();
+    assert_eq!(have, want, "WRITES against Request::mutates");
+    let tests: String = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "rs"))
+        .map(|e| fs::read_to_string(e.path()).unwrap())
+        .collect();
+    for (m, d) in WRITES {
+        if let Dry::Structural(why) = d {
+            assert!(why.len() > 40, "{m}: say why its dry run is safe");
+        }
+        if let Dry::Covered(t) = d {
+            let at = tests
+                .find(&format!("fn {t}()"))
+                .unwrap_or_else(|| panic!("{m}: no test {t}"));
+            let rest = &tests[at..];
+            let end = rest[1..].find("\nfn ").map_or(rest.len(), |e| e + 1);
+            let body = &rest[..end];
+            assert!(
+                body.contains("--dry-run") || body.contains("\"dry_run\""),
+                "{m}: {t} runs no dry run"
+            );
+        }
+    }
+}
+
+/// #1548: `footprint edit` and `libcomp edit` take --dry-run, answering
+/// each board's DRC delta and writing nothing.
+#[test]
+fn library_writes_preview_their_boards_drc() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    p.ok(&["board", "place", "main", "R2", "--at", "11.5,10"]);
+    let before = ryueda_files(&p.direct.join("board"));
+    // R_0402's pads grown into the neighbour's: DRC finds it.
+    let grow = r#"[{"op": "set", "pad": "p1", "size": ["1.2mm", "1.2mm"]}, {"op": "set", "pad": "p2", "size": ["1.2mm", "1.2mm"]}]"#;
+    let v = p.ok(&["footprint", "edit", "r_0402", "--ops", grow, "--dry-run"]);
+    assert_eq!(v["dry_run"], json!(true));
+    let b = &v["checks"]["boards"][0];
+    assert_eq!(b["board"], json!("board/main"), "{v}");
+    assert!(!b["drc"]["added"].as_array().unwrap().is_empty(), "{v}");
+    assert_eq!(ryueda_files(&p.direct.join("board")), before);
+    let v = p.ok(&[
+        "libcomp",
+        "edit",
+        "r_4k7",
+        "--description",
+        "checked",
+        "--dry-run",
+    ]);
+    assert_eq!(v["dry_run"], json!(true), "{v}");
+    assert_eq!(ryueda_files(&p.direct.join("board")), before);
+}
+
 /// ryueda 15.A: `lib add` and `doctor repair` take --dry-run, answer as
 /// the write would, and write nothing.
 #[test]
 fn lib_add_and_doctor_repair_run_dry() {
+    // The two folders made the same (one project ID), as `projects` makes
+    // them, before the library is added.
     let p = Pair::new();
-    for top in [&p.direct, &p.daemon] {
-        assert_eq!(p.run_in(top, "board", &["init"]).0, 0);
-        assert_eq!(p.run_in(top, "passives", &["init", "--library"]).0, 0);
+    assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
+    assert_eq!(p.run_in(&p.direct, "passives", &["init", "--library"]).0, 0);
+    for d in ["board", "passives"] {
+        for f in ["ryueda.json", ".gitattributes"] {
+            let m = fs::read(p.direct.join(d).join(f)).unwrap();
+            fs::write(p.daemon.join(d).join(f), m).unwrap();
+        }
     }
     let before = fs::read(p.direct.join("board/ryueda.json")).unwrap();
     let v = p.ok(&["lib", "add", "passives", "../passives", "--dry-run"]);
@@ -488,7 +1445,7 @@ fn lib_add_and_doctor_repair_run_dry() {
         .find_map(|r| r["id"].as_str().filter(|i| i.starts_with("non_canonical")))
         .unwrap_or_else(|| panic!("no non_canonical repair: {d}"))
         .to_owned();
-    let v = p.ok(&["doctor", "repair", &id, "--dry-run"]);
+    let v = p.ok(&["doctor", "--repair", &id, "--dry-run"]);
     assert_eq!(v["dry_run"], json!(true), "{v}");
     for top in [&p.direct, &p.daemon] {
         assert_eq!(
