@@ -52,6 +52,7 @@ pub mod rulecmd;
 pub mod rules;
 pub mod scene;
 pub mod shapes;
+pub mod sitecmd;
 pub mod stackup;
 #[cfg(test)]
 pub(crate) mod testing;

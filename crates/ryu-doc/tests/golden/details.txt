@@ -462,6 +462,11 @@ swap_not_placed exit 1 "Swap not placed"
   board str The board's ID.
   ref str The part asked, as given.
 
+site_none exit 1 "Site none"
+  searched_nm num How far round its target the search went.
+  tried num How many candidate places it judged.
+  blocked_by arr What blocked the nearest candidate, by board reference, when known.
+
 board_edge_cut_outside exit 1 "Board edge cut outside"
   occurrence str The part whose edge cut lies outside, as `<board>:<designator>`.
 

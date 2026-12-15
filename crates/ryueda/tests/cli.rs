@@ -973,6 +973,7 @@ fn every_protocol_method_has_a_command() {
         ("board.near", &["board", "near"]),
         ("board.overlaps", &["board", "overlaps"]),
         ("board.describe", &["board", "describe"]),
+        ("board.find_site", &["board", "find-site"]),
         ("board.unroute", &["board", "unroute"]),
         ("board.swap", &["board", "swap"]),
         ("board.impedance", &["board", "impedance"]),
@@ -7292,7 +7293,7 @@ fn board_route_shoves_another_nets_track() {
     let e = p.fails(
         &[
             "board", "route", "main", "--net", &v33, "--from", "R1/2", "--to", "11,2", "--layer",
-            "top",
+            "top", "--search", "off",
         ],
         "route_crosses",
         1,
@@ -7620,8 +7621,10 @@ fn board_route_from_the_cli() {
     let open = p.ok(&["board", "ratsnest", "main", "--net", &v33]);
     assert_eq!(open["connections"].as_array().unwrap().len(), 1, "{open}");
     let conn = format!("ratsnest:{v33}:0");
-    // R2/1 sits square on the line: both sides are as short, so the
-    // router asks for a waypoint rather than pick one.
+    // R2/1 sits square on the line: both sides are as short. With the
+    // search off the router asks for a waypoint rather than pick one; with
+    // it on (ryueda 17.B, question 1887) the guide picks by its cost
+    // order and says so.
     let amb = p.fails(
         &[
             "board",
@@ -7633,11 +7636,27 @@ fn board_route_from_the_cli() {
             &conn,
             "--layer",
             "top",
+            "--search",
+            "off",
         ],
         "route_ambiguous",
         1,
     );
     assert_eq!(amb["details"]["by"], "main:R2/1", "{amb}");
+    let searched = p.ok(&[
+        "--dry-run",
+        "board",
+        "route",
+        "main",
+        "--net",
+        &v33,
+        "--connection",
+        &conn,
+        "--layer",
+        "top",
+    ]);
+    assert!(searched["searched"]["chose"].is_u64(), "{searched}");
+    assert!(searched["searched"]["steps"].is_array(), "{searched}");
     let dry = p.ok(&[
         "board",
         "route",
@@ -15371,5 +15390,239 @@ fn board_unroute_takes_a_hierarchical_occurrence() {
     assert!(
         !pad["removed"]["tracks"].as_array().unwrap().is_empty(),
         "{pad}"
+    );
+}
+
+/// ryueda 17.B: on the buck, buck_en's first connection, opened, is
+/// refused as asked and routed by the search, which says what it did.
+#[test]
+fn board_route_searches_where_the_route_as_asked_is_refused() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&["board", "unroute", id, "--net", "buck_en"]);
+    let conn = [
+        "--net",
+        "buck_en",
+        "--connection",
+        "ratsnest:buck_en:0",
+        "--mode",
+        "walkaround",
+    ];
+    let mut off = vec!["board", "route", id, "--search", "off"];
+    off.extend(conn);
+    p.fails(&off, "route_blocked", 1);
+    let mut on = vec!["--dry-run", "board", "route", id];
+    on.extend(conn);
+    let v = p.ok(&on);
+    let s = &v["searched"];
+    assert!(s["expanded"].as_u64().unwrap() > 0, "{v}");
+    assert!(!s["steps"].as_array().unwrap().is_empty(), "{v}");
+    let errors = v["drc"]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["severity"] == "error" && f["code"] != "net_open")
+        .count();
+    assert_eq!(errors, 0, "{v}");
+    // Strict mode never searches.
+    p.fails(
+        &[
+            "board",
+            "route",
+            id,
+            "--net",
+            "buck_en",
+            "--connection",
+            "ratsnest:buck_en:0",
+            "--mode",
+            "strict",
+        ],
+        "route_blocked",
+        1,
+    );
+}
+
+/// ryueda 17.B: candidates are answered, DRC-judged, fewest vias then
+/// shortest first, nothing written, and each one's ops writes it.
+#[test]
+fn board_route_answers_candidates_that_replay() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&["board", "unroute", id, "--net", "buck_en"]);
+    let v = p.ok(&[
+        "board",
+        "route",
+        id,
+        "--net",
+        "buck_en",
+        "--connection",
+        "ratsnest:buck_en:0",
+        "--candidates",
+        "3",
+    ]);
+    assert_eq!(v["dry_run"], true, "{v}");
+    let c = v["candidates"].as_array().unwrap();
+    assert!(!c.is_empty() && c.len() <= 3, "{v}");
+    let key = |x: &Value| {
+        (
+            x["vias"].as_u64().unwrap(),
+            x["length_nm"].as_u64().unwrap(),
+        )
+    };
+    assert!(c.windows(2).all(|w| key(&w[0]) <= key(&w[1])), "{v}");
+    // Nothing was written: the connection is still open.
+    let open = p.ok(&["board", "ratsnest", id, "--net", "buck_en"]);
+    assert!(!open["connections"].as_array().unwrap().is_empty());
+    // The first candidate's ops write it, as asked.
+    let ops = c[0]["ops"].to_string();
+    let r = p.ok(&["--dry-run", "board", "route", id, "--ops", &ops]);
+    assert!(r["searched"].is_null(), "{r}");
+    p.fails(
+        &[
+            "board",
+            "route",
+            id,
+            "--net",
+            "buck_en",
+            "--connection",
+            "ratsnest:buck_en:0",
+            "--candidates",
+            "9",
+        ],
+        "invalid_param",
+        1,
+    );
+}
+
+/// ryueda 17.B (the review of #1607): `--candidates` searches only when
+/// the route as asked would. In strict mode, with `--search off`, and over
+/// waypoints the agent gave, the answer is at most the route as asked.
+#[test]
+fn board_route_candidates_never_search_where_route_would_not() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&["board", "unroute", id, "--net", "buck_en"]);
+    let before = p.ok(&["board", "show", id])["revision"].clone();
+    let ask = |extra: &[&str]| {
+        let mut a = vec![
+            "board",
+            "route",
+            id,
+            "--net",
+            "buck_en",
+            "--connection",
+            "ratsnest:buck_en:0",
+            "--candidates",
+            "3",
+        ];
+        a.extend_from_slice(extra);
+        p.ok(&a)
+    };
+    let unsearched = |v: &Value| {
+        assert_eq!(v["dry_run"], true, "{v}");
+        assert_eq!(v["searched"]["expanded"], 0, "{v}");
+        assert_eq!(v["searched"]["windows"], 0, "{v}");
+        let c = v["candidates"].as_array().unwrap().clone();
+        assert!(c.len() <= 1, "{v}");
+        c
+    };
+    // Strict: the route as asked is blocked, so nothing is offered.
+    let strict = ask(&["--mode", "strict"]);
+    assert!(unsearched(&strict).is_empty(), "{strict}");
+    // `--search off`: at most the route as asked, with no steps.
+    let off = ask(&["--search", "off"]);
+    for c in unsearched(&off) {
+        let steps = &c["ops"]["steps"];
+        assert!(steps.as_array().is_none_or(Vec::is_empty), "{off}");
+    }
+    // A waypoint given: the route through it, and none that drops it.
+    let through = ask(&["--through", "7mm,9mm"]);
+    let c = unsearched(&through);
+    assert_eq!(c.len(), 1, "{through}");
+    assert_eq!(
+        c[0]["ops"]["steps"],
+        json!([{"through": [7_000_000, 9_000_000]}]),
+        "{through}"
+    );
+    // Nothing was written.
+    assert_eq!(p.ok(&["board", "show", id])["revision"], before);
+}
+
+/// ryueda 17.B (#1590): legal places for a via with its stub, a
+/// designator and a part, each judged by DRC and answered with ops that
+/// write it; nothing written.
+#[test]
+fn board_find_site_answers_vias_designators_and_parts() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let before = p.ok(&["board", "show", id])["revision"].clone();
+    let v = p.ok(&[
+        "board",
+        "find-site",
+        id,
+        "--via",
+        "--net",
+        "rail:gnd",
+        "--for",
+        "C4/1",
+    ]);
+    let s = v["sites"].as_array().unwrap();
+    assert!(!s.is_empty() && s.len() <= 3, "{v}");
+    let stub = |x: &Value| x["stub_length_nm"].as_i64().unwrap();
+    assert!(s.windows(2).all(|w| stub(&w[0]) <= stub(&w[1])), "{v}");
+    let ops = s[0]["ops"].to_string();
+    let r = p.ok(&["--dry-run", "board", "route", id, "--ops", &ops]);
+    assert_eq!(r["vias"].as_array().unwrap().len(), 1, "{r}");
+    let v = p.ok(&[
+        "board",
+        "find-site",
+        id,
+        "--via",
+        "--net",
+        "ss",
+        "--near",
+        "12,4",
+        "--count",
+        "2",
+    ]);
+    assert_eq!(v["sites"].as_array().unwrap().len(), 2, "{v}");
+    let d = p.ok(&["board", "find-site", id, "--designator", "C4"]);
+    let first = d["sites"][0]["ops"].to_string();
+    let r = p.ok(&["--dry-run", "board", "place", id, "--ops", &first]);
+    assert!(
+        r["drc"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| !f["code"].as_str().unwrap().starts_with("silk_")),
+        "{r}"
+    );
+    let part = p.ok(&["board", "find-site", id, "--part", "C4", "--near", "U1"]);
+    let ps = part["sites"].as_array().unwrap();
+    assert!(!ps.is_empty(), "{part}");
+    let rn = |x: &Value| x["ratsnest_nm"].as_i64().unwrap();
+    assert!(ps.windows(2).all(|w| rn(&w[0]) <= rn(&w[1])), "{part}");
+    // Nothing written.
+    assert_eq!(p.ok(&["board", "show", id])["revision"], before);
+    p.fails(
+        &["board", "find-site", id, "--via", "--net", "ss"],
+        "invalid_param",
+        1,
+    );
+    p.fails(
+        &[
+            "board",
+            "find-site",
+            id,
+            "--via",
+            "--net",
+            "ss",
+            "--near",
+            "12,4",
+            "--count",
+            "9",
+        ],
+        "invalid_param",
+        1,
     );
 }

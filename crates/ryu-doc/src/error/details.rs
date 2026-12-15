@@ -743,6 +743,11 @@ details! {
         key("board", Str, "The board's ID."),
         key("ref", Str, "The part asked, as given."),
     ],
+    SiteNone => [
+        key("searched_nm", Num, "How far round its target the search went."),
+        key("tried", Num, "How many candidate places it judged."),
+        key("blocked_by", Arr, "What blocked the nearest candidate, by board reference, when known."),
+    ],
     PourEmpty => [
         key("net", Str, "The pour's net."),
         key("islands_removed", Num, "How many islands its net's copper doesn't reach were dropped."),
@@ -2046,6 +2051,7 @@ mod tests {
             Code::BoardLayerNotFound,
             Code::BoardReferenceNotFound,
             Code::SwapNotPlaced,
+            Code::SiteNone,
             Code::BoardEdgeCutOutside,
             Code::McadStale,
             Code::ModelProjectMissing,

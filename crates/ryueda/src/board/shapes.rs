@@ -539,6 +539,23 @@ fn unsupported(o: &Occ, why: &str) -> Fault {
     .with("occurrence", &o.reference)
 }
 
+/// A placed part's designator as `board place` would draw it with
+/// `fields` (ryueda 17.B's site finder), if it shows one on silk.
+pub(crate) fn designator(
+    board: &str,
+    o: &Occ,
+    f: &Footprint,
+    place: Place,
+    preset: &preset::Preset,
+    n: usize,
+    fields: &super::file::PartFields,
+) -> Option<DesignatorInfo> {
+    one(board, o, f, place, preset, n, fields)
+        .designators
+        .into_iter()
+        .next()
+}
+
 fn one(
     board: &str,
     o: &Occ,

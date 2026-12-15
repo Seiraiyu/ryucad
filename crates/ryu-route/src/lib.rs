@@ -13,6 +13,7 @@ pub mod meander;
 pub mod offset;
 pub mod pair;
 pub mod route;
+pub mod search;
 pub mod shove;
 pub mod smooth;
 pub mod trial;
