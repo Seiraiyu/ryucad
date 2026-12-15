@@ -86,13 +86,20 @@ impl Pin {
         Some([x0 + (x1 - x0) / 2, y0 + (y1 - y0) / 2])
     }
 
-    /// What a chip names it: its reference, else the area's box in mm.
+    /// What a chip names it: its reference (a board's without the
+    /// board's ID before it), else the area's box in mm.
     pub fn label(&self) -> String {
         match (&self.reference, self.bbox) {
-            (Some(r), _) => match &self.field {
-                Some(f) => format!("{r} ({f})"),
-                None => r.clone(),
-            },
+            (Some(r), _) => {
+                let r = match &self.board {
+                    Some(b) => r.strip_prefix(&format!("{b}:")).unwrap_or(r),
+                    None => r,
+                };
+                match &self.field {
+                    Some(f) => format!("{r} ({f})"),
+                    None => r.to_owned(),
+                }
+            }
             (None, Some([[x0, y0], [x1, y1]])) => format!(
                 "area {:.1},{:.1} – {:.1},{:.1} mm",
                 x0 as f64 / 1e6,
@@ -512,6 +519,8 @@ mod tests {
             .collect();
         assert_eq!(mine, ["c1", "c0"]);
         let c1 = c.get("c1").unwrap();
+        assert_eq!(c1.pins[0].label(), "C7");
+        assert_eq!(c.get("a1").unwrap().pins[0].label(), "buck/r9 (value)");
         assert_eq!(c1.heading(), "#1 Request · claimed by agent");
         assert_eq!(
             c1.replies

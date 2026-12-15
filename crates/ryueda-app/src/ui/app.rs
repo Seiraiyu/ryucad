@@ -136,7 +136,7 @@ impl App {
             "comment.request" => w.comment_on_selection(Type::Request),
             "comment.assume" => w.comment_on_selection(Type::Assumption),
             "comment.area" => w.comment_on_area(),
-            "view.comments" => shell::open(&SPEC, &mut self.tree, "comments"),
+            "view.comments" => w.open_comments(),
             _ => {}
         }
     }

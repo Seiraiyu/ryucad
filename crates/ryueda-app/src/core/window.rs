@@ -632,6 +632,11 @@ impl Window {
         }
     }
 
+    /// Asks the app to open the Comments tile (the View menu's Comments).
+    pub fn open_comments(&mut self) {
+        self.open_comments = true;
+    }
+
     /// Whether a comment was chosen or made since the last call: the app
     /// opens the Comments tile.
     pub fn take_open_comments(&mut self) -> bool {
