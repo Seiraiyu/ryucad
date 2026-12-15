@@ -6699,6 +6699,68 @@ fn a_board_exports_its_fabrication_package() {
     );
 }
 
+/// #1475: `--via near:<pad>` picks the nearest place off a surface pad of
+/// its own net, clear of its mask, and the route is written DRC clean of
+/// vias in pads.
+#[test]
+fn a_near_via_lands_off_its_surface_pad() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10", "--rotation", "90"]);
+    p.ok(&["board", "place", "main", "J1", "--at", "20,15"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let pad = |r: &str| {
+        pads.as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == r)
+            .unwrap()
+            .clone()
+    };
+    let (r1, j1) = (pad("main:R1/1"), pad("main:J1/4"));
+    assert_eq!(r1["net"], j1["net"], "R1/1 and J1/4 share sda");
+    let net = r1["net"].as_str().unwrap();
+    // Before #1475 this route put its via 20 µm off R1/1's centre and was
+    // refused by drc_mask_clearance against R1/1 itself.
+    let v = p.ok(&[
+        "board", "route", "main", "--net", net, "--from", "J1/4", "--to", "R1/1", "--layer",
+        "bottom", "--via", "near:R1/1", "--to-layer", "top",
+    ]);
+    let at = &v["vias"][0]["via"]["at"];
+    let (vx, vy) = (at[0].as_i64().unwrap(), at[1].as_i64().unwrap());
+    let (px, py) = (
+        r1["at"][0].as_i64().unwrap(),
+        r1["at"][1].as_i64().unwrap(),
+    );
+    // R1 turned 90°: its pad's extent across x is size[1], along y size[0].
+    let (hw, hh) = (
+        r1["size"][1].as_i64().unwrap() / 2,
+        r1["size"][0].as_i64().unwrap() / 2,
+    );
+    let radius = v["vias"][0]["via"]["diameter_nm"].as_i64().unwrap() / 2;
+    assert!(
+        (vx - px).abs() >= hw + radius || (vy - py).abs() >= hh + radius,
+        "via at {vx},{vy}, pad at {px},{py} ±{hw},{hh}: {v}"
+    );
+    let (_, d) = p.both_in("board", &["board", "drc", "main"]);
+    let r = if d["ok"] == true {
+        d["result"].clone()
+    } else {
+        d["error"]["details"]["report"].clone()
+    };
+    for f in r["findings"].as_array().unwrap() {
+        assert!(
+            !matches!(
+                f["code"].as_str().unwrap(),
+                "drc_via_in_pad" | "drc_mask_clearance" | "copper_contact_uncertain"
+            ),
+            "{f}"
+        );
+    }
+}
+
 /// #1565: board writes refuse a write that adds a DRC error, as `route`
 /// does, unless --allow-errors; nothing is written when refused.
 #[test]
