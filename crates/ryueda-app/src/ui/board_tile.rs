@@ -3,7 +3,7 @@
 //! viewport (`ui/view.rs`): registered once as a native texture, updated
 //! after. Without a wgpu state (`--smoke`) it says boards need a GPU.
 
-use crate::core::board::{Board, Preset, Side, alt_pick, pick};
+use crate::core::board::{Board, Look, Looks, Preset, Side, Single, alt_pick, pick};
 use crate::core::paint::board_marks;
 use crate::core::window::BoardShown;
 use crate::core::window::Window;
@@ -77,6 +77,139 @@ fn strip(ui: &mut egui::Ui, b: &mut BoardShown) {
     });
 }
 
+/// A layer's word on the layer bar: `top`, `in1`, `bottom`; any other
+/// layer by its name.
+pub fn short(name: &str) -> &str {
+    name.strip_prefix("copper.").unwrap_or(name)
+}
+
+/// A layer's swatch, in `colour` (sRGB) at `alpha`: a click opens its
+/// menu, which sets the person's look for it (colour, transparency and,
+/// for copper, pours as outlines) or puts back the daemon's. What was set
+/// comes back, to keep in `ui.board_layers`.
+fn swatch(
+    ui: &mut egui::Ui,
+    name: &str,
+    colour: [u8; 3],
+    alpha: u8,
+    look: Look,
+) -> Option<(String, Look)> {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} colour")));
+    let [red, green, blue] = colour;
+    ui.painter().rect_filled(
+        rect,
+        2.0,
+        egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha.max(40)),
+    );
+    let r = r.on_hover_text(format!("{name}: colour and transparency"));
+    let mut out = None;
+    egui::Popup::menu(&r).show(|ui| {
+        let mut c = colour;
+        if egui::color_picker::color_edit_button_srgb(ui, &mut c).changed() {
+            out = Some(Look {
+                colour: Some(c),
+                ..look
+            });
+        }
+        let mut a = alpha;
+        if ui
+            .add(egui::Slider::new(&mut a, 0..=255).text("Opacity"))
+            .changed()
+        {
+            out = Some(Look {
+                alpha: Some(a),
+                ..look
+            });
+        }
+        if name.starts_with("copper.") {
+            let mut o = look.outlined;
+            if ui.checkbox(&mut o, "Pours as outlines").changed() {
+                out = Some(Look {
+                    outlined: o,
+                    ..look
+                });
+            }
+        }
+        if ui.button("Board render's colour").clicked() {
+            out = Some(Look::default());
+        }
+    });
+    out.map(|l| (name.to_owned(), l))
+}
+
+/// The layer bar (ryueda 19.B, #1582): each copper layer in stack order
+/// with its swatch, the current one chosen by a click (`+` and `-` step
+/// it); single-layer mode's state (Shift+S); and More, every other layer
+/// shown or hidden with its swatch. A swatch's change comes back.
+fn layer_bar(ui: &mut egui::Ui, b: &mut BoardShown, looks: &Looks) -> Option<(String, Look)> {
+    let scene = b.scene.as_ref()?;
+    let current = b.layers.current(scene, b.side).map(str::to_owned);
+    let mut changed = None;
+    let mut chosen = None;
+    let mut single = b.layers.single;
+    let mut shows: Vec<(String, bool)> = Vec::new();
+    ui.horizontal(|ui| {
+        for name in &scene.copper {
+            let Some(l) = scene.layers.iter().find(|l| &l.name == name) else {
+                continue;
+            };
+            let look = looks.of(name);
+            let colour = look.colour.unwrap_or(l.colour);
+            if let Some(c) = swatch(ui, name, colour, look.alpha.unwrap_or(l.alpha), look) {
+                changed = Some(c);
+            }
+            if ui
+                .selectable_label(current.as_deref() == Some(name.as_str()), short(name))
+                .on_hover_text(format!("Make {name} the current layer (+ and - step)"))
+                .clicked()
+            {
+                chosen = Some(name.clone());
+            }
+        }
+        ui.separator();
+        if ui
+            .selectable_label(single != Single::Off, single.title())
+            .on_hover_text(
+                "Single layer mode (Shift+S): every layer, the others dimmed, or the others hidden",
+            )
+            .clicked()
+        {
+            single = single.next();
+        }
+        ui.menu_button("More", |ui| {
+            for l in scene
+                .layers
+                .iter()
+                .filter(|l| !scene.copper.contains(&l.name))
+            {
+                ui.horizontal(|ui| {
+                    let look = looks.of(&l.name);
+                    let colour = look.colour.unwrap_or(l.colour);
+                    if !l.cut
+                        && let Some(c) =
+                            swatch(ui, &l.name, colour, look.alpha.unwrap_or(l.alpha), look)
+                    {
+                        changed = Some(c);
+                    }
+                    let mut on = b.layers.shows(l, b.side);
+                    if ui.checkbox(&mut on, &l.name).changed() {
+                        shows.push((l.name.clone(), on));
+                    }
+                });
+            }
+        });
+    });
+    if let Some(c) = chosen {
+        b.layers.current = Some(c);
+    }
+    b.layers.single = single;
+    for (name, on) in shows {
+        b.layers.set(&name, on);
+    }
+    changed
+}
+
 /// The board's compare bar: its compare's counts and colours, and why
 /// the revision's board doesn't check when it doesn't (plan 14.B).
 fn board_bar(w: &Window, rev: &str) -> crate::ui::canvas::Bar {
@@ -118,8 +251,13 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
         let bar = board_bar(w, &rev);
         crate::ui::canvas::compare_bar(ui, w, &rev, bar);
     }
+    let mut look = None;
     if let Some(b) = w.board.as_mut() {
         strip(ui, b);
+        look = layer_bar(ui, b, &w.board_looks);
+    }
+    if let Some((layer, l)) = look {
+        w.set_board_look(&layer, l);
     }
     let size = ui.available_size();
     let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
