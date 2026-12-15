@@ -43,6 +43,33 @@ struct Cli {
     /// the first five added and removed, not every finding.
     #[arg(long, global = true)]
     brief: bool,
+    /// For any write: mark it with an assumption (ryueda 19.A), a value
+    /// nobody has confirmed, saying what it assumes; with --confirm, what
+    /// would confirm it. The write and its mark are one change, undone
+    /// together; `check` lists it until it is resolved.
+    #[arg(long, global = true, value_name = "TEXT")]
+    assume: Option<String>,
+    /// What would confirm --assume's assumption (or `assume`'s).
+    #[arg(long, global = true, value_name = "TEXT")]
+    confirm: Option<String>,
+    /// What --assume's assumption is about (repeat): a reference as
+    /// `comment add` takes it.
+    #[arg(
+        long = "assume-ref",
+        global = true,
+        value_name = "REF",
+        requires = "assume"
+    )]
+    assume_refs: Vec<String>,
+    /// The field --assume's assumption is about (value, mpn, rotation, a
+    /// parameter).
+    #[arg(
+        long = "assume-field",
+        global = true,
+        value_name = "NAME",
+        requires = "assume"
+    )]
+    assume_field: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -465,6 +492,10 @@ enum Command {
         /// Crop to what is drawn, rather than the whole paper.
         #[arg(long)]
         fit: bool,
+        /// Mark each open comment's and assumption's pins, numbered as
+        /// `ryueda comments` numbers them.
+        #[arg(long)]
+        comments: bool,
         /// light (the default) or dark.
         #[arg(long, value_parser = ["light", "dark"])]
         theme: Option<String>,
@@ -580,6 +611,49 @@ enum Command {
         #[arg(long)]
         participant: Option<String>,
     },
+    /// Comments, requests and assumptions pinned to what a sheet or board
+    /// draws (ryueda 19.A): comments/<id>.json, committed with the
+    /// project, never in its revision. Through the daemon, so a person's
+    /// window and `ryueda watch --topic comments` hear each one.
+    #[command(subcommand)]
+    Comment(CommentCmd),
+    /// The comments, open first then the rest, each with where its pins
+    /// are drawn now, and whether it is outdated (a pin's item gone),
+    /// moved or stale (a suggestion's revisions moved). An agent: list the
+    /// open requests when a session starts (`comments --open --type
+    /// request`) and `watch --topic comments` for new ones; claim one
+    /// before working on it; resolve it with --change naming the write
+    /// that settled it (`history` lists them), or reply and reject it
+    /// saying why. Mark a value nobody confirmed with `assume` or
+    /// `--assume` on the write, never only in chat.
+    Comments {
+        /// Open and claimed ones only.
+        #[arg(long)]
+        open: bool,
+        /// comment, request or assumption.
+        #[arg(long = "type")]
+        kind: Option<String>,
+        /// One author's only (a participant name).
+        #[arg(long)]
+        by: Option<String>,
+        /// Those pinned to this reference only.
+        #[arg(long = "ref")]
+        reference: Option<String>,
+    },
+    /// Mark a value nobody has confirmed (ryueda 19.A): what it assumes
+    /// (--text), what would confirm it (--confirm, required), on what (references,
+    /// and --field). `check` lists it as assumption_open until it is
+    /// resolved with a verdict (`comment resolve --verdict`).
+    Assume {
+        /// What it is about (<block>/<component>, <board>:<refdes>, …).
+        refs: Vec<String>,
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        field: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
+    },
     /// Select by reference path (<block>/<component>, <block>/<net>,
     /// <block>/<component>/<pin>, <block>/port:<id>…), replacing your
     /// selection, or with --add or --remove changing it; --clear empties
@@ -640,7 +714,7 @@ enum Command {
     /// Wait for the daemon's notifications.
     Watch {
         /// project, participants, activity, progress, merge, pdm, boards,
-        /// sims; all when none.
+        /// sims, comments; all when none.
         #[arg(long = "topic")]
         topics: Vec<String>,
         #[arg(long, default_value_t = 1)]
@@ -2308,6 +2382,10 @@ enum BoardCmd {
         /// Mark each finding's place.
         #[arg(long)]
         findings: bool,
+        /// Mark each open comment's and assumption's pins, numbered as
+        /// `ryueda comments` numbers them.
+        #[arg(long)]
+        comments: bool,
         /// Draw the working board marked against this Git revision: what
         /// changed in the diff colours, gone and old places dashed.
         #[arg(long, value_name = "REV")]
@@ -4280,6 +4358,155 @@ enum ReviewCmd {
 }
 
 #[derive(Subcommand)]
+enum CommentCmd {
+    /// Pin a comment to references (<block>/<component>, <block>/<net>,
+    /// <block>/<component>/<pin>, a board's <board>:<refdes>,
+    /// <board>:<refdes>/<pad>, <board>:track/<id>, <board>:via/<id>,
+    /// <board>:pour/<id>, <board>:net:<name>…) or an area
+    /// (--area <board>:X0,Y0,X1,Y1 or <block>/<sheet>:X0,Y0,X1,Y1, in mm
+    /// unless a unit is given). With --request it asks the agent to do
+    /// or answer something, and --suggest gives one write it suggests
+    /// (`{"method": …, "params": …}`, or @FILE), checked as a dry run.
+    Add {
+        refs: Vec<String>,
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        request: bool,
+        #[arg(long, value_name = "WHERE")]
+        area: Vec<String>,
+        #[arg(long, value_name = "JSON")]
+        suggest: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// A comment whole, with where its pins are drawn now.
+    Show { comment: String },
+    /// Reply in a comment's thread.
+    Reply {
+        comment: String,
+        #[arg(long)]
+        text: String,
+    },
+    /// Take an open comment on: others see you working on it.
+    Claim { comment: String },
+    /// Settle a comment: --note what was done, --change the activity
+    /// entry of the write that did it (`ryueda history` lists them), or
+    /// --commit. An assumption takes --verdict confirmed (with
+    /// --evidence) or corrected.
+    Resolve {
+        comment: String,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long = "change", value_name = "SEQ")]
+        activity: Option<u64>,
+        #[arg(long)]
+        commit: Option<String>,
+        #[arg(long)]
+        verdict: Option<String>,
+        #[arg(long)]
+        evidence: Option<String>,
+    },
+    /// Reject a comment, saying why (--note).
+    Reject {
+        comment: String,
+        #[arg(long)]
+        note: String,
+    },
+    /// Open a settled or claimed comment again.
+    Reopen { comment: String },
+    /// Change your own open, unclaimed comment: its words, what confirms
+    /// an assumption, or (with references) its pins.
+    Edit {
+        comment: String,
+        refs: Vec<String>,
+        #[arg(long)]
+        text: Option<String>,
+        /// An assumption's new words for what would confirm it.
+        #[arg(long = "confirm-with", value_name = "TEXT")]
+        confirm_with: Option<String>,
+    },
+    /// Delete your own open, unclaimed comment.
+    Delete { comment: String },
+    /// Make a request's suggested write and resolve the request, as one
+    /// change; refused as comment_stale once the revisions it was made
+    /// at have moved.
+    Apply { comment: String },
+}
+
+/// A comment's type as the CLI names it.
+fn comment_type(text: &str) -> Result<ryueda::comment::Type> {
+    serde_json::from_value(json!(text)).map_err(|_| {
+        Error::new(
+            Code::InvalidParam,
+            format!("{text} isn't a comment type: comment, request or assumption"),
+        )
+        .with("param", "type")
+    })
+}
+
+/// `--area <board>:X0,Y0,X1,Y1` or `<block>/<sheet>:X0,Y0,X1,Y1`, lengths
+/// in mm unless a unit is given.
+fn comment_area(text: &str) -> Result<ryueda::comment::Asked> {
+    let usage = || {
+        Error::new(
+            Code::InvalidParam,
+            format!("{text} isn't an area: <board>:X0,Y0,X1,Y1 or <block>/<sheet>:X0,Y0,X1,Y1"),
+        )
+        .with("param", "area")
+    };
+    let (place, coords) = text.rsplit_once(':').ok_or_else(usage)?;
+    let n: Vec<i64> = coords
+        .split(',')
+        .map(|c| ryueda::coord::nm(&json!(c.trim()), Unit::Mm))
+        .collect::<Result<_>>()?;
+    let [x0, y0, x1, y1] = <[i64; 4]>::try_from(n).map_err(|_| usage())?;
+    let bbox = [[x0.min(x1), y0.min(y1)], [x0.max(x1), y0.max(y1)]];
+    let area = match place.split_once('/') {
+        Some((block, sheet)) => ryueda::comment::Area {
+            board: None,
+            block: Some(block.to_owned()),
+            sheet: Some(sheet.to_owned()),
+            bbox,
+        },
+        None => ryueda::comment::Area {
+            board: Some(place.to_owned()),
+            block: None,
+            sheet: None,
+            bbox,
+        },
+    };
+    Ok(ryueda::comment::Asked {
+        reference: None,
+        area: Some(area),
+        field: None,
+    })
+}
+
+fn asked_refs(refs: &[String], field: Option<&String>) -> Vec<ryueda::comment::Asked> {
+    refs.iter()
+        .map(|r| ryueda::comment::Asked {
+            reference: Some(r.clone()),
+            area: None,
+            field: field.cloned(),
+        })
+        .collect()
+}
+
+/// A JSON flag's value: the text, or `@FILE`'s.
+fn json_flag(text: &str, param: &str) -> Result<Value> {
+    let text = match text.strip_prefix('@') {
+        Some(path) => {
+            std::fs::read_to_string(path).map_err(|e| Error::io(std::path::Path::new(path), &e))?
+        }
+        None => text.to_owned(),
+    };
+    serde_json::from_str(&text).map_err(|e| {
+        Error::new(Code::InvalidParam, format!("--{param} isn't JSON: {e}")).with("param", param)
+    })
+}
+
+#[derive(Subcommand)]
 enum ReviewRecordCmd {
     /// Open a review of a design (the project's only one unless named),
     /// by you (its author is your participant name: RYUEDA_PARTICIPANT,
@@ -4763,6 +4990,144 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rev: rev.clone(),
             off: *off,
             participant: participant.clone(),
+        },
+        Command::Comment(c) => match c {
+            CommentCmd::Add {
+                refs,
+                text,
+                request,
+                area,
+                suggest,
+                id,
+            } => {
+                let mut pins = asked_refs(refs, None);
+                for a in area {
+                    pins.push(comment_area(a)?);
+                }
+                if pins.is_empty() {
+                    return Err(Error::new(
+                        Code::Usage,
+                        "pin the comment to references or an --area",
+                    ));
+                }
+                Request::CommentAdd {
+                    kind: Some(if *request || suggest.is_some() {
+                        ryueda::comment::Type::Request
+                    } else {
+                        ryueda::comment::Type::Comment
+                    }),
+                    text: text.clone(),
+                    confirm: None,
+                    pins,
+                    view: None,
+                    suggest: suggest.as_deref().map(|s| json_flag(s, "suggest")).transpose()?,
+                    id: id.clone(),
+                    dry_run: false,
+                    brief: false,
+                }
+            }
+            CommentCmd::Show { comment } => Request::CommentShow {
+                comment: comment.clone(),
+            },
+            CommentCmd::Reply { comment, text } => Request::CommentReply {
+                comment: comment.clone(),
+                text: text.clone(),
+                dry_run: false,
+                brief: false,
+            },
+            CommentCmd::Claim { comment } => Request::CommentClaim {
+                comment: comment.clone(),
+                dry_run: false,
+                brief: false,
+            },
+            CommentCmd::Resolve {
+                comment,
+                note,
+                activity,
+                commit,
+                verdict,
+                evidence,
+            } => Request::CommentResolve {
+                comment: comment.clone(),
+                note: note.clone(),
+                activity: *activity,
+                commit: commit.clone(),
+                verdict: verdict
+                    .as_deref()
+                    .map(|v| {
+                        serde_json::from_value(json!(v)).map_err(|_| {
+                            Error::new(
+                                Code::InvalidParam,
+                                format!("{v} isn't a verdict: confirmed or corrected"),
+                            )
+                            .with("param", "verdict")
+                        })
+                    })
+                    .transpose()?,
+                evidence: evidence.clone(),
+                dry_run: false,
+                brief: false,
+            },
+            CommentCmd::Reject { comment, note } => Request::CommentReject {
+                comment: comment.clone(),
+                note: note.clone(),
+                dry_run: false,
+                brief: false,
+            },
+            CommentCmd::Reopen { comment } => Request::CommentReopen {
+                comment: comment.clone(),
+                dry_run: false,
+                brief: false,
+            },
+            CommentCmd::Edit {
+                comment,
+                refs,
+                text,
+                confirm_with,
+            } => Request::CommentEdit {
+                comment: comment.clone(),
+                text: text.clone(),
+                confirm: confirm_with.clone(),
+                pins: (!refs.is_empty()).then(|| asked_refs(refs, None)),
+                dry_run: false,
+                brief: false,
+            },
+            CommentCmd::Delete { comment } => Request::CommentDelete {
+                comment: comment.clone(),
+                dry_run: false,
+                brief: false,
+            },
+            CommentCmd::Apply { comment } => Request::CommentApply {
+                comment: comment.clone(),
+            },
+        },
+        Command::Comments {
+            open,
+            kind,
+            by,
+            reference,
+        } => Request::CommentList {
+            open: *open,
+            kind: kind.as_deref().map(comment_type).transpose()?,
+            by: by.clone(),
+            reference: reference.clone(),
+        },
+        Command::Assume {
+            refs,
+            text,
+            field,
+            id,
+        } => Request::CommentAdd {
+            kind: Some(ryueda::comment::Type::Assumption),
+            text: text.clone(),
+            // `--confirm` is the global flag's, filled in by `run`.
+            confirm: None,
+            pins: asked_refs(refs, field.as_ref()),
+            view: None,
+            suggest: None,
+            id: id.clone(),
+            dry_run: false,
+            brief: false,
         },
         Command::Select {
             refs,
@@ -5804,6 +6169,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             format,
             scale,
             fit,
+            comments,
             theme,
             compare,
             frame,
@@ -5812,6 +6178,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         } => {
             let format = picture_format(format.as_deref(), out)?;
             Request::Render {
+                comments: *comments,
                 compare: compare.clone(),
                 frame: frame.clone(),
                 design: design.clone(),
@@ -6151,6 +6518,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             format,
             ratsnest,
             findings,
+            comments,
             compare,
             frame,
             rev,
@@ -6160,6 +6528,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             frame: frame.clone(),
             ratsnest: *ratsnest,
             findings: *findings,
+            comments: *comments,
             board: board.clone(),
             layers: layers.clone(),
             side: side.clone(),
@@ -7086,6 +7455,31 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
     }))
 }
 
+/// `req` with `--assume`'s assumption marked on it (ryueda 19.A): a
+/// write only, and not a dry run (a dry run writes no mark).
+fn assuming(req: Request, text: &str, confirm: &str, cli: &Cli) -> Result<Request> {
+    if !req.mutates() {
+        return Err(Error::new(
+            Code::Usage,
+            format!("--assume marks a write; {} writes nothing", req.method()),
+        ));
+    }
+    if cli.dry_run {
+        return Err(Error::new(
+            Code::Usage,
+            "--assume marks a write made; a dry run makes none",
+        ));
+    }
+    Ok(Request::Assuming {
+        assume: vec![json!({
+            "text": text,
+            "confirm": confirm,
+            "pins": asked_refs(&cli.assume_refs, cli.assume_field.as_ref()),
+        })],
+        request: json!({"method": req.method(), "params": req.params()}),
+    })
+}
+
 /// Whether a review command is design review's (ryueda 12.F), answered
 /// by the project's session rather than the hosted service.
 fn local_review(cmd: &ReviewCmd) -> bool {
@@ -7269,6 +7663,32 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         cmd => {
             let mut req = request(cmd, &here)?.expect("every other command is a request");
             req.set_preview(cli.dry_run, cli.brief)?;
+            match (cmd, &mut req) {
+                (Command::Assume { .. }, Request::CommentAdd { confirm, .. }) => {
+                    if cli.assume.is_some() {
+                        return Err(Error::new(
+                            Code::Usage,
+                            "`assume` makes an assumption itself; --assume marks a write",
+                        ));
+                    }
+                    *confirm = Some(cli.confirm.clone().ok_or_else(|| {
+                        Error::new(Code::Usage, "say what would confirm it: --confirm")
+                    })?);
+                }
+                _ => {
+                    if let Some(text) = &cli.assume {
+                        let confirm = cli.confirm.as_deref().ok_or_else(|| {
+                            Error::new(Code::Usage, "say what would confirm it: --confirm")
+                        })?;
+                        req = assuming(req, text, confirm, cli)?;
+                    } else if cli.confirm.is_some() {
+                        return Err(Error::new(
+                            Code::Usage,
+                            "--confirm goes with --assume (or `assume`)",
+                        ));
+                    }
+                }
+            }
             if let Request::RequestCancel { name, .. } = &mut req {
                 *name = participant(cli);
             }

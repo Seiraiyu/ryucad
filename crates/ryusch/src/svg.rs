@@ -400,6 +400,44 @@ pub fn draw_fit(block: &Block, layout: &Layout, which: &[&str]) -> String {
     draw_looks(block, layout, which, true, &|_| Look::default())
 }
 
+/// The canvas a picture of sheets `which` (all when empty) spans: their
+/// areas, unioned, six grid steps round them.
+fn canvas_bounds(block: &Block, layout: &Layout, which: &[&str]) -> Rect {
+    let pad = 6 * GRID;
+    layout
+        .sheets
+        .iter()
+        .filter(|(id, _)| which.is_empty() || which.contains(&id.as_str()))
+        .map(|(_, s)| {
+            let a = block.area_of(s);
+            Rect::new(s.at, [s.at[0] + a[0], s.at[1] + a[1]])
+        })
+        .reduce(Rect::union)
+        .unwrap_or(Rect::new([0, 0], block.sheet))
+        .grow(pad)
+}
+
+/// Where point `at` of sheet `sheet` (in the sheet's own frame) is in a
+/// picture of sheets `which` (all when empty), in its SVG's user units
+/// (millimetres, y down), whatever its view crops: so marks can be drawn
+/// over a picture (ryueda 19.A's comment pins). `None` for a sheet the
+/// layout hasn't.
+pub fn picture_point(
+    block: &Block,
+    layout: &Layout,
+    which: &[&str],
+    sheet: &str,
+    at: [Nm; 2],
+) -> Option<[f64; 2]> {
+    let s = layout.sheets.get(sheet)?;
+    let b = canvas_bounds(block, layout, which);
+    let to_mm = |v: Nm| v as f64 / 1e6;
+    Some([
+        to_mm(s.at[0] + at[0] - b.min[0]),
+        to_mm(b.max[1] - (s.at[1] + at[1])),
+    ])
+}
+
 fn draw_in(
     block: &Block,
     layout: &Layout,
@@ -414,16 +452,7 @@ fn draw_in(
         .iter()
         .filter(|(id, _)| which.is_empty() || which.contains(&id.as_str()))
         .collect();
-    let pad = 6 * GRID;
-    let bounds = sheets
-        .iter()
-        .map(|(_, s)| {
-            let a = block.area_of(s);
-            Rect::new(s.at, [s.at[0] + a[0], s.at[1] + a[1]])
-        })
-        .reduce(Rect::union)
-        .unwrap_or(Rect::new([0, 0], block.sheet))
-        .grow(pad);
+    let bounds = canvas_bounds(block, layout, which);
     let mut out = String::new();
     // The view: the whole canvas, or a box on it (y down from the top).
     let (vx, vy, vw, vh) = match view {

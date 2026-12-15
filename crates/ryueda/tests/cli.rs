@@ -1086,6 +1086,18 @@ fn every_protocol_method_has_a_command() {
         ("review.record.close", &["review", "record", "resolve"]),
         ("review.record.list", &["review", "record", "list"]),
         ("review.record.show", &["review", "record", "show"]),
+        ("comment.add", &["comment", "add"]),
+        ("comment.list", &["comments"]),
+        ("comment.show", &["comment", "show"]),
+        ("comment.reply", &["comment", "reply"]),
+        ("comment.claim", &["comment", "claim"]),
+        ("comment.resolve", &["comment", "resolve"]),
+        ("comment.reject", &["comment", "reject"]),
+        ("comment.reopen", &["comment", "reopen"]),
+        ("comment.edit", &["comment", "edit"]),
+        ("comment.delete", &["comment", "delete"]),
+        ("comment.apply", &["comment", "apply"]),
+        ("assuming", &["assume"]),
         ("activity.log", &["history"]),
         ("undo", &["undo"]),
         ("redo", &["redo"]),
@@ -14523,6 +14535,25 @@ fn the_bucks_review_checks_records_and_brief() {
 }
 
 impl Pair {
+    /// The buck and its board (`buck_board`), made in a [`Pair`] whose
+    /// every command, the daemon's included, reads the clock and draws
+    /// IDs from `env`.
+    fn buck_board_with_env(env: &[(&str, &str)]) -> Pair {
+        let p = Pair::projects_in(Pair::with_env(env));
+        for (path, text) in buck_parts::footprints() {
+            p.write(&format!("board/{path}"), &text);
+        }
+        for args in buck::script()
+            .into_iter()
+            .chain(buck_parts::script())
+            .chain(buck_board::script())
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    }
+
     /// The buck with 7.G's board replayed (ryueda 17.A's scenarios).
     fn buck_board() -> Pair {
         let p = Pair::buck();
@@ -14532,6 +14563,471 @@ impl Pair {
         }
         p
     }
+}
+
+/// Comments, requests and assumptions on the buck (ryueda 19.A), alike
+/// in process and through the daemon: a comment pinned to a board part
+/// and an area, numbered while open; a request whose suggested rule is
+/// checked as a dry run, applied and resolved in one change, then stale
+/// once the board moves; an assumption made by `assume` and one marked on
+/// a write with `--assume`, which `check` lists until a verdict, and
+/// which undo takes back with its write; a part gone outdating its
+/// comment; and comments never moving the project's revision.
+#[test]
+fn comments_requests_and_assumptions_on_the_buck() {
+    let p = Pair::buck_board_with_env(&[("RYUEDA_NOW", "1765800000"), ("RYUEDA_ID_SEED", "19a")]);
+    let rev = p.ok(&["info"])["revision"].clone();
+    // A comment on TP3 by the board's name, held by the board's ID with
+    // TP3's occurrence, and on an area.
+    let c = p.ok(&[
+        "comment",
+        "add",
+        "buck:TP3",
+        "--text",
+        "TP3 sits too close to the corner",
+        "--id",
+        "c1",
+    ]);
+    assert_eq!(
+        (&c["comment"], &c["status"]),
+        (&json!("c1"), &json!("open")),
+        "{c}"
+    );
+    let a = p.ok(&[
+        "comment",
+        "add",
+        "--area",
+        "buck:2,2,6,6",
+        "--text",
+        "keep this corner clear",
+        "--id",
+        "c2",
+    ]);
+    assert_eq!(a["comment"], "c2");
+    assert_eq!(
+        p.ok(&["info"])["revision"],
+        rev,
+        "comments are in no revision"
+    );
+    let l = p.ok(&["comments"]);
+    assert_eq!(l["open"], 2);
+    let first = &l["comments"][0];
+    assert_eq!(first["comment"], "c1");
+    assert_eq!(first["number"], 1);
+    assert_eq!(
+        first["by"],
+        json!({"participant": "agent", "kind": "agent"})
+    );
+    assert_eq!(first["at"], 1765800000);
+    assert_eq!(
+        first["pins"][0]["ref"],
+        format!("{}:TP3", buck_board::BOARD)
+    );
+    assert!(first["pins"][0]["occurrence"].is_string(), "{first}");
+    let at = &first["at_now"][0];
+    assert_eq!(
+        (&at["stands"], &at["kind"], &at["side"]),
+        (&json!(true), &json!("part"), &json!("top")),
+        "{at}"
+    );
+    assert_eq!(at["board"], buck_board::BOARD);
+    assert_eq!(
+        l["comments"][1]["at_now"][0],
+        json!({"area": true, "stands": true, "board": buck_board::BOARD,
+               "box": [[2000000, 2000000], [6000000, 6000000]]})
+    );
+    // Nothing the board doesn't draw, and no pin at all, is refused.
+    p.fails(
+        &["comment", "add", "buck:C99", "--text", "x"],
+        "board_reference_not_found",
+        1,
+    );
+    p.fails(&["comment", "add", "--text", "x"], "usage", 2);
+    // A thread: a reply, a claim, someone else can't resolve it, the
+    // claimer resolves it naming the change.
+    let r = p.ok(&["comment", "reply", "c1", "--text", "moving it"]);
+    assert!(r["reply"].is_string(), "{r}");
+    p.ok(&["comment", "claim", "c1"]);
+    p.fails(
+        &["--as", "other", "comment", "resolve", "c1", "--note", "x"],
+        "comment_not_open",
+        1,
+    );
+    let moved = p.ok(&[
+        "board",
+        "place",
+        "buck",
+        "--ops",
+        r#"[{"ref": "TP3", "at": ["3mm", "3mm"], "rotation": "0"}]"#,
+    ]);
+    assert!(moved.is_object(), "{moved}");
+    let l = p.ok(&["comments", "--ref", "TP3"]);
+    assert_eq!(l["comments"][0]["moved"], true, "{l}");
+    p.ok(&[
+        "comment",
+        "resolve",
+        "c1",
+        "--note",
+        "moved in 0.5 mm",
+        "--change",
+        "7",
+    ]);
+    let s = p.ok(&["comment", "show", "c1"]);
+    assert_eq!(s["state"]["status"], "resolved");
+    assert_eq!(s["state"]["resolution"]["activity"], 7);
+    assert!(s.get("number").is_none(), "{s}");
+    p.fails(&["comment", "claim", "c1"], "comment_not_open", 1);
+    p.ok(&["comment", "reopen", "c1"]);
+    p.ok(&["comment", "reject", "c1", "--note", "fine as it is"]);
+    // A request suggesting a rule: checked as a dry run, its delta kept;
+    // applied, the rule is written and the request resolved.
+    let suggest = r#"{"method": "board.rules.set", "params": {"board": "buck", "set": ["clearance=0.15mm"]}}"#;
+    let q = p.ok(&[
+        "comment",
+        "add",
+        "buck:U1",
+        "--text",
+        "loosen the clearance",
+        "--suggest",
+        suggest,
+        "--id",
+        "q1",
+    ]);
+    assert_eq!(q["comment"], "q1");
+    let shown = p.ok(&["comment", "show", "q1"]);
+    assert_eq!(shown["type"], "request");
+    assert_eq!(shown["suggest"]["method"], "board.rules.set");
+    assert!(shown["suggest"]["delta"]["drc"].is_object(), "{shown}");
+    assert!(shown["suggest"]["revisions"][format!("board:{}", buck_board::BOARD)].is_string());
+    let applied = p.ok(&["comment", "apply", "q1"]);
+    assert_eq!(applied["comment"]["status"], "resolved", "{applied}");
+    let rules = p.ok(&["board", "rules", "show", "buck"]);
+    assert!(rules.to_string().contains("150000"), "{rules}");
+    p.fails(&["comment", "apply", "q1"], "comment_not_open", 1);
+    // A second request goes stale once the board moves under it.
+    let q2 = r#"{"method": "board.rules.set", "params": {"board": "buck", "set": ["clearance=0.16mm"]}}"#;
+    p.ok(&[
+        "comment",
+        "add",
+        "buck:U1",
+        "--text",
+        "or 0.16",
+        "--suggest",
+        q2,
+        "--id",
+        "q2",
+    ]);
+    p.ok(&["board", "rules", "set", "buck", "clearance=0.17mm"]);
+    assert!(p.ok(&["comment", "show", "q2"])["stale"].is_object());
+    p.fails(&["comment", "apply", "q2"], "comment_stale", 1);
+    // A request someone else has claimed isn't applied: refused before
+    // its write, so the rule doesn't change (19.A's review).
+    let q3 = r#"{"method": "board.rules.set", "params": {"board": "buck", "set": ["clearance=0.18mm"]}}"#;
+    p.ok(&[
+        "comment",
+        "add",
+        "buck:U1",
+        "--text",
+        "or 0.18",
+        "--suggest",
+        q3,
+        "--id",
+        "q3",
+    ]);
+    p.ok(&["--as", "other", "comment", "claim", "q3"]);
+    p.fails(&["comment", "apply", "q3"], "comment_not_open", 1);
+    let rules = p.ok(&["board", "rules", "show", "buck"]);
+    assert!(!rules.to_string().contains("180000"), "{rules}");
+    // Assumptions: one made, one marked on a write; `check` lists both
+    // as warnings; undo takes the write and its mark back together.
+    p.ok(&[
+        "assume",
+        "buck/r9",
+        "--text",
+        "R9 is 3.3 kOhm per the reference design",
+        "--confirm",
+        "the TPS54331 datasheet's divider table",
+        "--field",
+        "value",
+        "--id",
+        "a1",
+    ]);
+    p.fails(&["assume", "buck/r9", "--text", "x"], "usage", 2);
+    let w = p.ok(&[
+        "component",
+        "edit",
+        "buck/r8",
+        "--value",
+        "10 kOhm",
+        "--assume",
+        "R8 placeholder until the rail is settled",
+        "--confirm",
+        "the 3V3 rail's final voltage",
+        "--assume-ref",
+        "buck/r8",
+    ]);
+    assert_eq!(w["assumptions"].as_array().map(Vec::len), Some(1), "{w}");
+    // A mark that can't be made refuses its write too: R8 keeps 10 kOhm
+    // (19.A's review).
+    p.fails(
+        &[
+            "component",
+            "edit",
+            "buck/r8",
+            "--value",
+            "11 kOhm",
+            "--assume",
+            "x",
+            "--confirm",
+            "y",
+            "--assume-ref",
+            "buck/nonexistent",
+        ],
+        "ref_unresolved",
+        1,
+    );
+    let r8 = p.ok(&["component", "show", "buck/r8"]);
+    assert!(!r8.to_string().contains("11 kOhm"), "{r8}");
+    // `release check` lists the open assumptions and isn't refused for
+    // them.
+    let r = p.ok(&["release", "check"]);
+    let listed: Vec<&Value> = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "assumption_open")
+        .map(|f| &f["details"]["comment"])
+        .collect();
+    assert!(listed.contains(&&json!("a1")), "{r}");
+    assert_eq!(r["passed"], true, "{r}");
+    let b = p.ok(&["review", "brief"]);
+    let briefed: Vec<&Value> = b["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["comment"])
+        .collect();
+    assert!(briefed.contains(&&json!("a1")), "{briefed:?}");
+    // A render marks open comments' and assumptions' pins on the board.
+    p.ok(&[
+        "board",
+        "render",
+        "buck",
+        "--out",
+        "comments.svg",
+        "--comments",
+    ]);
+    for top in [&p.direct, &p.daemon] {
+        let svg = fs::read_to_string(top.join("board/comments.svg")).unwrap();
+        assert!(
+            svg.contains("<g data-layer=\"comments\">"),
+            "comments drawn"
+        );
+        assert!(
+            !svg.contains("data-layer=\"assumptions\""),
+            "no assumption is on the board"
+        );
+    }
+    // And a sheet's render marks the assumptions on R9 and R8.
+    p.ok(&[
+        "render",
+        "--block",
+        "buck",
+        "--out",
+        "sheet.svg",
+        "--comments",
+    ]);
+    for top in [&p.direct, &p.daemon] {
+        let svg = fs::read_to_string(top.join("board/sheet.svg")).unwrap();
+        let marks = svg
+            .split("<g data-layer=\"assumptions\"")
+            .nth(1)
+            .expect("assumptions drawn");
+        assert_eq!(marks.matches("<circle").count(), 2, "{marks}");
+    }
+    let c = p.ok(&["check"]);
+    let codes: Vec<&Value> = c["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["code"])
+        .collect();
+    assert_eq!(
+        codes,
+        [&json!("assumption_open"), &json!("assumption_open")],
+        "{c}"
+    );
+    assert_eq!(
+        c["comments"][0]["details"]["confirm"],
+        "the TPS54331 datasheet's divider table"
+    );
+    // Undo is the daemon's: the write and its mark go in one step there,
+    // and the in-process copy is given the same files.
+    let marked = w["assumptions"][0]["path"].as_str().unwrap().to_owned();
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let files: Vec<&str> = u["result"]["entry"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        files,
+        ["blocks/buck/components/r8.json", marked.as_str()],
+        "{u}"
+    );
+    fs::copy(
+        p.daemon.join("board/blocks/buck/components/r8.json"),
+        p.direct.join("board/blocks/buck/components/r8.json"),
+    )
+    .unwrap();
+    fs::remove_file(p.direct.join("board").join(&marked)).unwrap();
+    let l = p.ok(&["comments", "--type", "assumption"]);
+    assert_eq!(l["comments"].as_array().unwrap().len(), 1, "{l}");
+    p.fails(&["comment", "resolve", "a1"], "invalid_param", 1);
+    p.fails(
+        &["comment", "resolve", "a1", "--verdict", "confirmed"],
+        "invalid_param",
+        1,
+    );
+    p.ok(&[
+        "comment",
+        "resolve",
+        "a1",
+        "--verdict",
+        "confirmed",
+        "--evidence",
+        "https://www.ti.com/lit/ds/symlink/tps54331.pdf table 2",
+    ]);
+    let c = p.ok(&["check"]);
+    assert!(c.get("comments").is_none(), "{c}");
+    // A comment whose part leaves the board is outdated, and `check` says.
+    p.ok(&[
+        "comment",
+        "add",
+        "buck:R22",
+        "--text",
+        "R22 could go",
+        "--id",
+        "c3",
+    ]);
+    p.ok(&["board", "unplace", "buck", "R22"]);
+    // (R22 unplaced is the board's error; the comment is a warning.)
+    let e = p.fails(&["check"], "check_failed", 1);
+    let c = &e["details"]["report"];
+    assert_eq!(c["comments"][0]["code"], "comment_outdated", "{c}");
+    let s = p.ok(&["comment", "show", "c3"]);
+    assert_eq!(s["outdated"][0]["why"], "gone", "{s}");
+    // Only its author changes or deletes a comment.
+    p.fails(
+        &["--as", "other", "comment", "delete", "c3"],
+        "comment_not_open",
+        1,
+    );
+    p.ok(&["comment", "edit", "c3", "--text", "R22 is gone now"]);
+    p.ok(&["comment", "delete", "c3"]);
+    p.fails(&["comment", "show", "c3"], "comment_not_found", 1);
+}
+
+/// A watcher of `comments` hears a person's comment as it is made and an
+/// agent's reply on it (ryueda 19.A): `comment.changed` with the comment,
+/// whether it was added or changed, its type and status, its author and
+/// who last spoke.
+#[test]
+fn watchers_hear_of_comments() {
+    let p = Pair::breakout();
+    let board = p.daemon.join("board");
+    let mut watch = ryueda_std(&p.run);
+    watch.current_dir(&board).args([
+        "--as",
+        "agent",
+        "watch",
+        "--topic",
+        "comments",
+        "--count",
+        "3",
+        "--timeout",
+        "20",
+    ]);
+    let child = watch
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let waiting = std::thread::spawn(move || child.wait_with_output().unwrap());
+    let attached = || {
+        let (_, v) = p.run_in(&p.daemon, "board", &["participants"]);
+        v["result"]["participants"]
+            .as_array()
+            .is_some_and(|l| l.len() > 1)
+    };
+    for _ in 0..200 {
+        if attached() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    // Nothing says when the watcher has subscribed, so comments are made
+    // (each its own, and a reply on it) until it has heard three changes:
+    // among them one comment's making and its reply, one after the other.
+    let mut n = 0;
+    while !waiting.is_finished() && n < 100 {
+        let id = format!("c{n}");
+        let (code, v) = p.run_in(
+            &p.daemon,
+            "board",
+            &[
+                "--as",
+                "ann",
+                "comment",
+                "add",
+                "breakout/r1",
+                "--text",
+                "R1?",
+                "--id",
+                &id,
+            ],
+        );
+        assert_eq!(code, 0, "{v}");
+        let (code, v) = p.run_in(
+            &p.daemon,
+            "board",
+            &["comment", "reply", &id, "--text", "looking"],
+        );
+        assert_eq!(code, 0, "{v}");
+        n += 1;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (code, v) = parse(waiting.join().unwrap(), &p.daemon);
+    assert_eq!(code, 0, "{v}");
+    let notes = v["result"]["notifications"].as_array().unwrap();
+    assert_eq!(notes.len(), 3, "{v}");
+    assert!(
+        notes.iter().all(|n| n["method"] == "comment.changed"),
+        "{v}"
+    );
+    let i = (0..2)
+        .find(|&i| notes[i]["params"]["change"] == "added")
+        .expect("a comment's making among the first two");
+    let (a, b) = (&notes[i]["params"], &notes[i + 1]["params"]);
+    assert_eq!(a["comment"], b["comment"], "{v}");
+    assert_eq!(
+        (&a["change"], &a["type"], &a["status"], &a["by"]),
+        (
+            &json!("added"),
+            &json!("comment"),
+            &json!("open"),
+            &json!("ann")
+        ),
+        "{v}"
+    );
+    assert_eq!(
+        (&b["change"], &b["last"]),
+        (&json!("changed"), &json!("agent")),
+        "{v}"
+    );
 }
 
 #[test]

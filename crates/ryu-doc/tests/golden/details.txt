@@ -1379,3 +1379,25 @@ review_stale exit 1 "Review stale"
 review_record_not_found exit 1 "Review record not found"
   review str The review asked for.
   finding str The finding asked for, when one was.
+
+comment_not_found exit 1 "Comment not found"
+  comment str The comment asked for.
+
+comment_not_open exit 1 "Comment not open"
+  comment str The comment.
+  status str Its status: open, claimed, resolved or rejected.
+  claimed_by str Who claimed it, when someone has.
+  author str Its author, when only they may change it.
+
+comment_stale exit 1 "Comment stale"
+  comment str The comment whose suggestion no longer applies.
+  revisions obj Each moved scope's revision then (`was`) and now (`now`).
+
+comment_outdated exit 1 "Comment outdated"
+  comment str The comment.
+  pins arr Its pins that no longer resolve, each with why.
+
+assumption_open exit 1 "Assumption open"
+  comment str The assumption.
+  pins arr What it marks.
+  confirm str What would confirm it.

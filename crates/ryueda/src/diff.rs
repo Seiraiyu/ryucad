@@ -269,6 +269,11 @@ pub fn diff_with(
     if !checklists.is_empty() {
         out.insert("checklists".into(), json!(checklists));
     }
+    // Comments (ryueda 19.A), likewise.
+    let comments = folder(from.files, to.files, crate::comment::COMMENTS, opts.all);
+    if !comments.is_empty() {
+        out.insert("comments".into(), json!(comments));
+    }
     if opts.netlist {
         out.insert("netlist".into(), json!(netlist(from, to, opts)?));
     }

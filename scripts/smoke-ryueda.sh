@@ -219,6 +219,16 @@ has '"finding"' "a finding is recorded"
 run review brief --board main --out brief
 has '"reviews"' "the brief holds the review"
 [ -s brief/sheets-top.svg ] || { echo "FAIL review brief drew no sheets" && exit 1; }
+# Comments (ryueda 19.A): a request pinned to R1 on the board, listed,
+# claimed and resolved; an assumption on R1's value that check lists.
+run comment add main:R1 --text "move R1 nearer U1" --request --id c1
+run comments --open
+has '"number":1' "the request is numbered"
+run comment claim c1
+run comment resolve c1 --note "moved"
+run assume top/r1 --text "R1 is 1%" --confirm "the BOM's tolerance column" --field value --id a1
+run check
+has '"assumption_open"' "check lists the assumption"
 # R3 turned over to the bottom: its tracks end on the top, so its two nets
 # open; its pick and place row says bottom.
 run board place main R3 --at 4.5,6 --side bottom

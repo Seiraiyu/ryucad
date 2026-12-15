@@ -522,6 +522,7 @@ fn board_files(
                 marks: crate::board::cmd::Marks {
                     ratsnest: false,
                     findings: false,
+                    comments: false,
                 },
                 compare: None,
                 frame: None,
