@@ -2862,6 +2862,171 @@ fn the_enclosure_board_is_bit_exact() {
     golden.finish();
 }
 
+/// ryueda 20.A's probe for #999: eight AP2112K-3.3 regulators in
+/// SOT-23-5 (LCSC C51118), four on top and four on the bottom at 0, 90,
+/// 180 and 270 degrees, each labelled on its side's silk with its
+/// designator and angle and a dot beside pin 1, exported in JLC's form.
+/// Its Gerbers, drills and JLC BOM and CPL are written to
+/// `tests/data/jlc/bottom-probe/` under UPDATE_GOLDEN (what is uploaded to
+/// JLC's placement viewer, never ordered) and held to it otherwise; its
+/// CPL is the golden line `board.probe.cpl`.
+fn bottom_probe(golden: &mut Golden, at: &Path) {
+    use serde_json::json;
+    let board = at.join("probe");
+    std::fs::create_dir_all(&board).unwrap();
+    ryueda(&board, 1, &["init"]);
+    // The breakout's library alone: its design would take U1 and U2.
+    for (path, text) in breakout::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in breakout::library() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&board, 1, &args);
+    }
+    ryueda(&board, 1, &["block", "create", "Probe", "--id", "probe"]);
+    for i in 1..=8 {
+        let id = format!("u{i}");
+        ryueda(
+            &board,
+            1,
+            &["component", "add", "probe", "--of", "ap2112k", "--id", &id],
+        );
+    }
+    ryueda(
+        &board,
+        1,
+        &[
+            "design", "create", "Probe", "--root", "probe", "--id", "probe",
+        ],
+    );
+    ryueda(&board, 1, &["annotate", "probe"]);
+    ryueda(
+        &board,
+        1,
+        &[
+            "board", "create", "--design", "probe", "--rect", "40,30", "probe", "--id", "probe",
+        ],
+    );
+    // Pin 1's pad is at (-1.14, 0.95) mm in the footprint; its dot 0.9 mm
+    // further out. A bottom part is mirrored about its own y axis first.
+    let turn = |(x, y): (f64, f64), deg: i64| match deg {
+        0 => (x, y),
+        90 => (-y, x),
+        180 => (-x, -y),
+        _ => (y, -x),
+    };
+    let mut places = Vec::new();
+    let mut drawings = Vec::new();
+    for (k, angle) in [0i64, 90, 180, 270].into_iter().enumerate() {
+        let x = 8.0 + 8.0 * k as f64;
+        for (n, y, side, layer, mirror) in [
+            (k + 1, 20.0, "top", "silk.top", 1.0),
+            (k + 5, 8.0, "bottom", "silk.bottom", -1.0),
+        ] {
+            let mut op = json!({"ref": format!("U{n}"), "at": [format!("{x}"), format!("{y}")],
+                                "rotation": angle.to_string()});
+            if side == "bottom" {
+                op["side"] = json!("bottom");
+            }
+            places.push(op);
+            let (dx, dy) = turn((-2.04 * mirror, 0.95), angle);
+            drawings.push(json!({"layer": layer, "type": "circle",
+                "center": [format!("{}mm", x + dx), format!("{}mm", y + dy)],
+                "radius_nm": 250_000, "width_nm": 100_000, "fill": true}));
+            let label = format!("U{n} {angle}");
+            let at = format!("{x},{}", if side == "top" { y + 5.0 } else { y - 5.0 });
+            ryueda(
+                &board,
+                1,
+                &[
+                    "board", "text", "add", "probe", "--layer", layer, "--at", &at, "--text",
+                    &label,
+                ],
+            );
+        }
+    }
+    ryueda(
+        &board,
+        1,
+        &[
+            "board",
+            "place",
+            "probe",
+            "--ops",
+            &serde_json::to_string(&places).unwrap(),
+        ],
+    );
+    ryueda(
+        &board,
+        1,
+        &[
+            "board",
+            "drawing",
+            "add",
+            "probe",
+            "--ops",
+            &serde_json::to_string(&drawings).unwrap(),
+        ],
+    );
+    let out = board.join("out");
+    ryueda(&board, 1, &["board", "export", "probe", "--out", "out"]);
+    let keep = |n: &str| {
+        !n.ends_with("manifest.json") && !n.ends_with("-bom.csv") && !n.ends_with("-pos.csv")
+    };
+    let mut files: Vec<(String, String)> = std::fs::read_dir(&out)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| keep(n))
+        .map(|n| {
+            let t = std::fs::read_to_string(out.join(&n)).unwrap();
+            (n, t)
+        })
+        .collect();
+    files.sort();
+    let cpl = &files
+        .iter()
+        .find(|(n, _)| n.ends_with("-pos-jlc.csv"))
+        .expect("JLC's CPL")
+        .1;
+    golden.json("board.probe.cpl", &Value::String(cpl.clone()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/jlc/bottom-probe");
+    let update = std::env::var_os("UPDATE_GOLDEN").is_some();
+    if update {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+    }
+    for (n, t) in &files {
+        let p = dir.join(n);
+        if update {
+            std::fs::write(&p, t).unwrap();
+        } else {
+            assert_eq!(
+                &std::fs::read_to_string(&p).unwrap_or_default(),
+                t,
+                "{} is stale: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism the_bottom_probe",
+                p.display()
+            );
+        }
+    }
+    let held = std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(held, files.len(), "{} holds other files", dir.display());
+}
+
+/// [`bottom_probe`] in a test of its own (ryueda 20.A, #999).
+#[test]
+fn the_bottom_probe_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/probe.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    bottom_probe(&mut golden, dir.path());
+    golden.finish();
+}
+
 /// The buck's board (ryueda 7.G), its PCBA (9.B) and its envelope (9.C),
 /// in a test of their own (#1301): `buck_mcad` and `buck_envelope` read
 /// the board `buck_board` built.
