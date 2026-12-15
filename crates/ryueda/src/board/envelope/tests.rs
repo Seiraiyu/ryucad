@@ -441,3 +441,24 @@ fn creating_a_board_from_a_thicker_plate_warns() {
         "{v}"
     );
 }
+
+#[test]
+fn a_stackup_edited_away_from_the_plate_warns() {
+    let (dir, mut s) = board();
+    let path = file(&dir, "p.envelope.json", &thick_plate(1_600_000));
+    apply(&mut s, "b", &path, false, None).unwrap();
+    // `even` on the default preset fills its 1.6 mm, so four layers say nothing.
+    let v = crate::board::cmd::edit(&mut s, "b", None, None, None, Some(4), None, None).unwrap();
+    assert!(v.get("warnings").is_none(), "{v}");
+    let thin = serde_json::json!({"layers": [
+        {"kind": "copper", "thickness_nm": 35_000},
+        {"kind": "dielectric", "thickness_nm": 1_000_000},
+        {"kind": "copper", "thickness_nm": 35_000}]});
+    let v =
+        crate::board::cmd::edit(&mut s, "b", None, None, None, None, Some(&thin), None).unwrap();
+    assert_eq!(
+        v["warnings"][0]["code"], "envelope_thickness_differs",
+        "{v}"
+    );
+    assert_eq!(v["warnings"][0]["details"]["difference_nm"], -530_000);
+}

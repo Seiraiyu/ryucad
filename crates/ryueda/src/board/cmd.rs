@@ -263,12 +263,20 @@ pub fn edit(
     if let Some(v) = stackup {
         file.stackup = Some(stackup_from(v, unit)?);
     }
+    // ryueda 20.A: a stackup that leaves the envelope's plate says so.
+    let warning = (layers.is_some() || stackup.is_some())
+        .then(|| file.mcad.as_ref().and_then(|m| m.thickness_nm))
+        .flatten()
+        .and_then(|t| super::envelope::thickness_warning(&id, &file, t));
     let mut w = Writes::default();
     w.put(board_path(&id), &file, BOARD_KIND);
     let before = super::drc::now(session, &id);
     commit(session, &format!("board {id}"), w)?;
     let mut v = answer(session.project(), &id);
     v["drc"] = super::drc::delta(session, &id, before);
+    if let Some(w) = warning {
+        v["warnings"] = json!([w.to_json()]);
+    }
     Ok(v)
 }
 
