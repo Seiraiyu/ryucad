@@ -2158,6 +2158,9 @@ impl Window {
             let mut p = json!({});
             if let Some(b) = &v.board {
                 p["board"] = json!({"id": b.id, "side": b.side.name(), "layers": b.layers});
+                if let Some(l) = &b.layer {
+                    p["board"]["layer"] = json!(l);
+                }
                 if let Some((centre, zoom)) = b.camera {
                     p["board"]["camera"] = json!({"centre_nm": centre, "zoom_nm_per_pt": zoom});
                 }
@@ -2223,6 +2226,11 @@ impl Window {
                         .collect(),
                     _ => Vec::new(),
                 },
+                layer: b
+                    .scene
+                    .as_ref()
+                    .and_then(|sc| b.layers.current(sc, b.side))
+                    .map(str::to_owned),
                 camera: b.camera.as_ref().map(nm),
             });
         SheetView {

@@ -3813,6 +3813,7 @@ fn show_on_board(
         id: board.to_string(),
         side: at.side.to_owned(),
         layers: Vec::new(),
+        layer: None,
         camera: Some(camera),
     };
     for id in who {

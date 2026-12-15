@@ -34,6 +34,8 @@ pub struct BoardView {
     pub side: Side,
     /// The layers shown; empty for the window's preset.
     pub layers: Vec<String>,
+    /// The current copper layer (ryueda 19.B).
+    pub layer: Option<String>,
     /// `(centre_nm, zoom_nm_per_pt)` in the board's frame, y up.
     pub camera: Option<([i64; 2], i64)>,
 }
@@ -60,6 +62,7 @@ impl BoardView {
                 .flatten()
                 .filter_map(|l| l.as_str().map(str::to_owned))
                 .collect(),
+            layer: text(&v["layer"]),
             camera: camera(&v["camera"]),
         })
     }
@@ -108,7 +111,7 @@ mod tests {
              "compare": "HEAD"},
             {"id": "p-2", "kind": "agent", "name": "agent", "selection": [], "highlights": []},
             {"id": "p-3", "kind": "agent", "name": "router", "selection": [], "highlights": [],
-             "board": {"id": "b1", "side": "bottom", "layers": ["copper.top"],
+             "board": {"id": "b1", "side": "bottom", "layers": ["copper.top"], "layer": "copper.in1",
                        "camera": {"centre_nm": [1, 2], "zoom_nm_per_pt": 3}}},
         ]));
         let router = &p.get("p-3").unwrap().view;
@@ -118,6 +121,7 @@ mod tests {
                 id: "b1".into(),
                 side: Side::Bottom,
                 layers: vec!["copper.top".into()],
+                layer: Some("copper.in1".into()),
                 camera: Some(([1, 2], 3)),
             })
         );

@@ -3,7 +3,7 @@
 //! viewport (`ui/view.rs`): registered once as a native texture, updated
 //! after. Without a wgpu state (`--smoke`) it says boards need a GPU.
 
-use crate::core::board::{Board, Look, Looks, Preset, Side, Single, alt_pick, pick};
+use crate::core::board::{Board, Look, Looks, Preset, Side, Single, alt_pick, pick_on};
 use crate::core::paint::board_marks;
 use crate::core::window::BoardShown;
 use crate::core::window::Window;
@@ -312,8 +312,9 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
             .iter()
             .map(|l| l.name.clone())
             .collect();
+        let current = b.layers.current(scene, b.side).map(str::to_owned);
         let under = |q: egui::Pos2| {
-            pick(scene, &visible, to_board(q), reach)
+            pick_on(scene, &visible, current.as_deref(), to_board(q), reach)
                 .map(|x| if alt { alt_pick(scene, x) } else { x })
         };
         let hovered = r.hover_pos().and_then(under);

@@ -74,6 +74,17 @@ fn the_layer_bar_and_its_keys_step_through_the_copper_layers() {
     h.get_by_label("in1").click();
     h.run_steps(2);
     assert_eq!(layers(h.state()).0, "copper.in1");
+    // The current layer is in the person's view, for agents and Follow.
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        h.step();
+        let v = common::agent(&root, "view.get", serde_json::json!({}));
+        if v["view"]["board"]["layer"] == "copper.in1" {
+            break;
+        }
+        assert!(Instant::now() < end, "the agent never saw in1: {v}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let asked = |a: &App| a.opened().unwrap().board.as_ref().unwrap().asked.clone();
     let before = asked(h.state());
     h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::S);

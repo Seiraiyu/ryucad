@@ -1416,6 +1416,19 @@ fn polygon_distance2(rings: &[Ring], p: [i64; 2]) -> f64 {
 /// or whose edge is nearest, then by reference. Only the owner's polygons
 /// on a visible layer count.
 pub fn pick(board: &Board, visible: &[String], p: [i64; 2], reach: i64) -> Option<String> {
+    pick_on(board, visible, None, p, reach)
+}
+
+/// [`pick`], an owner on the `current` layer preferred over others of
+/// its rank (ryueda 19.B): of two tracks one over the other, the current
+/// layer's.
+pub fn pick_on(
+    board: &Board,
+    visible: &[String],
+    current: Option<&str>,
+    p: [i64; 2],
+    reach: i64,
+) -> Option<String> {
     let reach2 = (i128::from(reach) * i128::from(reach)) as f64;
     let near = |b: [i64; 4]| {
         p[0] >= b[0].saturating_sub(reach)
@@ -1434,9 +1447,10 @@ pub fn pick(board: &Board, visible: &[String], p: [i64; 2], reach: i64) -> Optio
         .map(|o| (pick_rank(&o.kind), o))
         .collect();
     near_owners.sort_by_key(|(rank, _)| *rank);
-    let mut best: Option<(usize, f64, &str)> = None;
+    // (rank, off the current layer, distance², reference): least wins.
+    let mut best: Option<(usize, bool, f64, &str)> = None;
     for (rank, o) in near_owners {
-        if best.is_some_and(|(r, _, _)| r < rank) {
+        if best.is_some_and(|(r, _, _, _)| r < rank) {
             break;
         }
         let mut d = f64::INFINITY;
@@ -1455,14 +1469,16 @@ pub fn pick(board: &Board, visible: &[String], p: [i64; 2], reach: i64) -> Optio
         if d > reach2 {
             continue;
         }
-        let key = (rank, d, o.reference.as_str());
+        let off = current.is_some_and(|c| !o.layers.contains_key(c));
+        let key = (rank, off, d, o.reference.as_str());
         if best.is_none_or(|b| {
-            (key.0, key.1) < (b.0, b.1) || ((key.0, key.1) == (b.0, b.1) && key.2 < b.2)
+            (key.0, key.1, key.2) < (b.0, b.1, b.2)
+                || ((key.0, key.1, key.2) == (b.0, b.1, b.2) && key.3 < b.3)
         }) {
             best = Some(key);
         }
     }
-    best.map(|(_, _, r)| r.to_string())
+    best.map(|(_, _, _, r)| r.to_string())
 }
 
 /// A ring's box, `[x0, y0, x1, y1]`.
@@ -2243,6 +2259,46 @@ pub(crate) mod tests {
             owners: [(pour.reference.clone(), pour), (pad.reference.clone(), pad)].into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_pick_prefers_the_current_layers_owner_at_equal_rank() {
+        let sq = vec![
+            [0, 0],
+            [2_000_000, 0],
+            [2_000_000, 2_000_000],
+            [0, 2_000_000],
+        ];
+        let track = |r: &str, layer: &str| Owner {
+            reference: r.into(),
+            kind: "track".into(),
+            net: None,
+            bbox: [0, 0, 2_000_000, 2_000_000],
+            hash: r.into(),
+            layers: Arc::new([(layer.to_string(), vec![vec![sq.clone()]])].into()),
+        };
+        let mut b = Board {
+            id: "b".into(),
+            ..Default::default()
+        };
+        for o in [
+            track("b:track/a", "copper.top"),
+            track("b:track/z", "copper.in1"),
+        ] {
+            b.owners.insert(o.reference.clone(), o);
+        }
+        let all = vec!["copper.top".to_owned(), "copper.in1".to_owned()];
+        let at = [1_000_000, 1_000_000];
+        assert_eq!(pick(&b, &all, at, 10_000).as_deref(), Some("b:track/a"));
+        assert_eq!(
+            pick_on(&b, &all, Some("copper.in1"), at, 10_000).as_deref(),
+            Some("b:track/z"),
+            "the current layer's, at the same rank and distance"
+        );
+        assert_eq!(
+            pick_on(&b, &all, Some("copper.top"), at, 10_000).as_deref(),
+            Some("b:track/a")
+        );
     }
 
     #[test]
