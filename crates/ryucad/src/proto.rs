@@ -3271,12 +3271,21 @@ mod tests {
     fn keep_is_a_splits_sides_or_a_mirrors_source() {
         let read = |v: Value| -> FeatureFields { serde_json::from_value(v).unwrap() };
         let k = read(json!({"keep": false})).keep.unwrap();
-        assert_eq!((k.clone(), k.source().unwrap()), (Keep::Source(false), false));
+        assert_eq!(
+            (k.clone(), k.source().unwrap()),
+            (Keep::Source(false), false)
+        );
         assert_eq!(k.sides().unwrap_err().code, Code::InvalidParam);
         let k = read(json!({"keep": "behind"})).keep.unwrap();
         assert_eq!(k.sides().unwrap(), "behind");
         assert_eq!(k.source().unwrap_err().details["param"], "keep");
-        assert!(!read(json!({"keep": "false"})).keep.unwrap().source().unwrap());
+        assert!(
+            !read(json!({"keep": "false"}))
+                .keep
+                .unwrap()
+                .source()
+                .unwrap()
+        );
         // On the wire as given.
         let f = FeatureFields {
             keep: Some(true.into()),
