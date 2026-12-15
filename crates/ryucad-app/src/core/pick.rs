@@ -668,6 +668,10 @@ struct Near {
     kind: Target,
 }
 
+/// A segment within reach of the mouse: how far on screen, the point
+/// along it under that pixel, and where that is on screen.
+type SegmentNear = (f64, [f64; 3], [f64; 2]);
+
 /// Points or curves within reach, each with where on screen it is
 /// nearest the mouse.
 type Candidates = Vec<(Near, [f64; 2])>;
@@ -1295,24 +1299,37 @@ impl Picker {
         })
     }
 
-    /// Whether the mouse at `px` is within reach of what body `b` may
-    /// show on screen: its box's corners, projected, grown by the reach.
-    /// A box partly behind the eye is always.
-    fn within_reach(b: &Body, screen: impl Fn([f64; 3]) -> Option<[f64; 2]>, px: [f64; 2]) -> bool {
-        let mut lo = [f64::INFINITY; 2];
-        let mut hi = [f64::NEG_INFINITY; 2];
+    /// Whether the mouse at `px` is within reach of what the box `lo`,
+    /// `hi` (in the frame `pose` places, if any) may show on screen: its
+    /// corners, projected, grown by the reach. A box partly behind the
+    /// eye is always.
+    fn box_within_reach(
+        (lo, hi): Aabb,
+        pose: Option<&Pose>,
+        screen: impl Fn([f64; 3]) -> Option<[f64; 2]>,
+        px: [f64; 2],
+    ) -> bool {
+        let mut slo = [f64::INFINITY; 2];
+        let mut shi = [f64::NEG_INFINITY; 2];
         for c in 0..8 {
-            let p = [0, 1, 2].map(|k| if c >> k & 1 == 0 { b.lo[k] } else { b.hi[k] });
+            let p = [0, 1, 2].map(|k| if c >> k & 1 == 0 { lo[k] } else { hi[k] });
+            let p = pose.map_or(p, |pose| pose.apply(p));
             let Some(s) = screen(p) else {
                 return true;
             };
             for k in 0..2 {
-                lo[k] = lo[k].min(s[k]);
-                hi[k] = hi[k].max(s[k]);
+                slo[k] = slo[k].min(s[k]);
+                shi[k] = shi[k].max(s[k]);
             }
         }
         let r = VERTEX_REACH.max(EDGE_REACH);
-        (0..2).all(|k| px[k] >= lo[k] - r && px[k] <= hi[k] + r)
+        (0..2).all(|k| px[k] >= slo[k] - r && px[k] <= shi[k] + r)
+    }
+
+    /// Whether the mouse at `px` is within reach of what body `b` may
+    /// show on screen.
+    fn within_reach(b: &Body, screen: impl Fn([f64; 3]) -> Option<[f64; 2]>, px: [f64; 2]) -> bool {
+        Picker::box_within_reach((b.lo, b.hi), None, screen, px)
     }
 
     /// Whether a face hides `p` from the eye (or it is behind the eye):
@@ -1397,43 +1414,55 @@ impl Picker {
                 (n, s)
             })
         };
-        // A polyline's nearest segment within reach of the mouse.
-        let curve_near = |ps: &[[f64; 3]], entity: &str, key: &BodyKey, kind: Target| {
-            let mut best: Option<(Near, [f64; 2])> = None;
-            for w in ps.windows(2) {
-                let (a, c) = (w[0], w[1]);
-                let (Some(sa), Some(sc)) = (screen(a), screen(c)) else {
-                    continue;
-                };
-                let (dist, s) = to_segment(px, sa, sc);
-                if dist > EDGE_REACH || best.as_ref().is_some_and(|(n, _)| n.px <= dist) {
-                    continue;
-                }
-                // The point along the curve under that pixel. In
-                // perspective, a fraction across the screen is not the
-                // same fraction along the curve: weigh by depth.
-                let t = match pr.camera.projection {
-                    ryucad::view::Projection::Perspective { .. } => {
-                        let (za, zc) = (depth(a), depth(c));
-                        s * za / (s * za + (1.0 - s) * zc)
-                    }
-                    ryucad::view::Projection::Orthographic { .. } => s,
-                };
-                let p = [0, 1, 2].map(|k| a[k] + (c[k] - a[k]) * t);
-                if self.cut_away(p) {
-                    continue;
-                }
-                let at_s = [sa[0] + (sc[0] - sa[0]) * s, sa[1] + (sc[1] - sa[1]) * s];
-                let n = Near {
-                    px: dist,
-                    point: p,
-                    entity: entity.to_owned(),
-                    key: key.clone(),
-                    kind,
-                };
-                best = Some((n, at_s));
+        // A segment `a`..`c` within reach of the mouse: how far, the
+        // point along it under that pixel, and where on screen.
+        let segment_near = |a: [f64; 3], c: [f64; 3]| {
+            let (Some(sa), Some(sc)) = (screen(a), screen(c)) else {
+                return None;
+            };
+            let (dist, s) = to_segment(px, sa, sc);
+            if dist > EDGE_REACH {
+                return None;
             }
-            best
+            // The point along the curve under that pixel. In
+            // perspective, a fraction across the screen is not the
+            // same fraction along the curve: weigh by depth.
+            let t = match pr.camera.projection {
+                ryucad::view::Projection::Perspective { .. } => {
+                    let (za, zc) = (depth(a), depth(c));
+                    s * za / (s * za + (1.0 - s) * zc)
+                }
+                ryucad::view::Projection::Orthographic { .. } => s,
+            };
+            let p = [0, 1, 2].map(|k| a[k] + (c[k] - a[k]) * t);
+            if self.cut_away(p) {
+                return None;
+            }
+            let at_s = [sa[0] + (sc[0] - sa[0]) * s, sa[1] + (sc[1] - sa[1]) * s];
+            Some((dist, p, at_s))
+        };
+        let near_of = |(dist, p, at_s): SegmentNear, entity: &str, key: &BodyKey, kind: Target| {
+            let n = Near {
+                px: dist,
+                point: p,
+                entity: entity.to_owned(),
+                key: key.clone(),
+                kind,
+            };
+            (n, at_s)
+        };
+        // A polyline's nearest segment within reach of the mouse: the
+        // first of the nearest.
+        let curve_near = |ps: &[[f64; 3]], entity: &str, key: &BodyKey, kind: Target| {
+            let mut best: Option<SegmentNear> = None;
+            for w in ps.windows(2) {
+                if let Some(n) = segment_near(w[0], w[1])
+                    && best.is_none_or(|b| n.0 < b.0)
+                {
+                    best = Some(n);
+                }
+            }
+            best.map(|n| near_of(n, entity, key, kind))
         };
         let mut points: Candidates = Vec::new();
         let mut curves: Candidates = Vec::new();
@@ -1442,17 +1471,53 @@ impl Picker {
                 continue;
             }
             let m = b.mesh();
+            let tree = b.tree(&self.trees);
+            // Only the tree's nodes whose boxes come within reach.
+            let reach = |lo, hi| Picker::box_within_reach((lo, hi), Some(&b.pose), screen, px);
             if filter.vertices {
                 let vertex = Target::Body(EntityKind::Vertex);
-                for (name, i) in &m.vertices {
+                let mut ids: Vec<u32> = Vec::new();
+                match tree {
+                    Some(t) => t.vertices.visit(reach, |v| ids.push(v)),
+                    None => ids.extend(0..m.vertices.len() as u32),
+                }
+                ids.sort_unstable();
+                for v in ids {
+                    let (name, i) = &m.vertices[v as usize];
                     points.extend(point_near(b.at(*i), name_hex(name), &b.key, vertex));
                 }
             }
             if filter.edges {
                 let edge = Target::Body(EntityKind::Edge);
-                for (name, ps) in &m.edges {
-                    let ps: Vec<[f64; 3]> = ps.iter().map(|p| b.at(*p)).collect();
-                    curves.extend(curve_near(&ps, &name_hex(name), &b.key, edge));
+                match tree {
+                    Some(t) => {
+                        // Each edge's nearest segment, the first of equals.
+                        let mut best: Vec<(u32, u32, SegmentNear)> = Vec::new();
+                        t.segments.visit(reach, |s| {
+                            let (e, i) = t.segment_of[s as usize];
+                            let ps = &m.edges[e as usize].1;
+                            let (a, c) = (ps[i as usize], ps[i as usize + 1]);
+                            if let Some(n) = segment_near(b.at(a), b.at(c)) {
+                                best.push((e, i, n));
+                            }
+                        });
+                        best.sort_by(|x, y| {
+                            x.0.cmp(&y.0)
+                                .then(x.2.0.total_cmp(&y.2.0))
+                                .then(x.1.cmp(&y.1))
+                        });
+                        best.dedup_by_key(|x| x.0);
+                        for (e, _, n) in best {
+                            let name = name_hex(&m.edges[e as usize].0);
+                            curves.push(near_of(n, &name, &b.key, edge));
+                        }
+                    }
+                    None => {
+                        for (name, ps) in &m.edges {
+                            let ps: Vec<[f64; 3]> = ps.iter().map(|p| b.at(*p)).collect();
+                            curves.extend(curve_near(&ps, &name_hex(name), &b.key, edge));
+                        }
+                    }
                 }
             }
         }
