@@ -245,7 +245,8 @@ impl MateForm {
         if self.form.dirty() {
             out.form = Some(self.form.chosen.clone());
         }
-        if self.axis.dirty() {
+        // Only for a form that takes one: a form without an axis drops it.
+        if self.axis.dirty() && self.takes_axis() {
             out.axis = Some(self.axis.chosen.clone());
         }
         if self.angle.dirty() {

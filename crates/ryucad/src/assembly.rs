@@ -80,9 +80,11 @@ pub struct Model {
     /// Every subassembly it places, at any depth, by its path from here and
     /// its pose in this model's frame (composed as its occurrences' are):
     /// what a connector naming a subassembly's own frame is at (ryucad
-    /// 43.A). In the hash only for a subassembly that places nothing, whose
-    /// pose no occurrence's covers; so no model with occurrences under
-    /// every subassembly hashes otherwise.
+    /// 43.A). In the hash only for a subassembly that places nothing, so
+    /// no model with occurrences under every subassembly hashes otherwise.
+    /// That leaves a gap: edits that move a subassembly and move its
+    /// contents back by as much keep every occurrence's pose, so the hash,
+    /// while the subassembly's frame moves.
     pub frames: Vec<(Vec<Id>, Rigid)>,
 }
 
@@ -144,7 +146,7 @@ impl Model {
         }
         if !frames.is_empty() {
             // Every path an occurrence lies under, once: a frame among them
-            // is covered by those occurrences' poses.
+            // is left to those occurrences' poses (see `frames`).
             let under: std::collections::HashSet<&[Id]> = occurrences
                 .iter()
                 .flat_map(|o| (1..=o.path.len()).map(|k| &o.path[..k]))

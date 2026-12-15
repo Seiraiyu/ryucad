@@ -1967,6 +1967,11 @@ mod tests {
         let mut out = FeatureFields::default();
         m.given(&mut out);
         assert_eq!(out.axis.as_deref(), Some("z"));
+        // A chosen axis isn't sent once the form is one without an axis.
+        m.form.chosen = "fastened".into();
+        let mut out = FeatureFields::default();
+        m.given(&mut out);
+        assert_eq!(out.axis, None);
         // None written reads as z; fastened takes none.
         let mut plain = shown.clone();
         plain.as_object_mut().unwrap().remove("axis");

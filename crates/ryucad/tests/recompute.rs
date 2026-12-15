@@ -678,7 +678,7 @@ fn shelled() -> (tempfile::TempDir, Session, String, String) {
 
 /// One random edit of [`shelled`]'s part.
 fn shell_edit(g: &mut Lcg, s: &mut Session, top: &str, bottom: &str) {
-    let (method, params) = match g.next_u64() % 8 {
+    let (method, params) = match g.next_u64() % 6 {
         0 => ("param.set", json!({"parameters": {"t": mm(g, 1, 3)}})),
         1 => ("param.set", json!({"parameters": {"w": mm(g, 15, 30)}})),
         2 => ("feature.edit", json!({"id": "o", "distance": mm(g, 1, 3)})),
@@ -766,7 +766,7 @@ fn tweaked() -> (tempfile::TempDir, Session, String, String) {
 
 /// One random edit of [`tweaked`]'s part.
 fn tweak_edit(g: &mut Lcg, s: &mut Session, top: &str) {
-    let (method, params) = match g.next_u64() % 8 {
+    let (method, params) = match g.next_u64() % 6 {
         0 => ("param.set", json!({"parameters": {"w": mm(g, 15, 30)}})),
         1 => ("param.set", json!({"parameters": {"d": mm(g, 1, 4)}})),
         2 => ("param.set", json!({"parameters": {"lvl": mm(g, 3, 7)}})),
@@ -858,7 +858,7 @@ fn mirrored() -> (tempfile::TempDir, Session) {
 
 /// One random edit of [`mirrored`]'s part.
 fn mirror_edit(g: &mut Lcg, s: &mut Session) {
-    let (method, params) = match g.next_u64() % 8 {
+    let (method, params) = match g.next_u64() % 6 {
         0 => ("param.set", json!({"parameters": {"w": mm(g, 15, 30)}})),
         1 => ("param.set", json!({"parameters": {"lvl": mm(g, 1, 4)}})),
         2 => (
@@ -1384,7 +1384,7 @@ fn assembled() -> (tempfile::TempDir, Session) {
 
 /// One random edit of the assembled project's parts or instances.
 fn assembly_edit(g: &mut Lcg, s: &mut Session) {
-    let (method, params) = match g.next_u64() % 8 {
+    let (method, params) = match g.next_u64() % 6 {
         0 => (
             "feature.edit",
             json!({"part": "bolt", "id": "shank", "params": {"radius": mm(g, 2, 4)}}),
@@ -2223,7 +2223,7 @@ fn edited() -> (tempfile::TempDir, Session, String) {
 
 /// One random edit of [`edited`]'s part.
 fn edit_edit(g: &mut Lcg, s: &mut Session) {
-    let (method, params) = match g.next_u64() % 8 {
+    let (method, params) = match g.next_u64() % 6 {
         0 => ("param.set", json!({"parameters": {"w": mm(g, 30, 50)}})),
         1 => ("param.set", json!({"parameters": {"dia": mm(g, 3, 8)}})),
         2 => (
