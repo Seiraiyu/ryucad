@@ -512,12 +512,146 @@ fn designators(
 }
 
 
+/// Part sites: the legaliser's places at each quarter turn on the part's
+/// side, near `--near`, ranked by the sum of each pad's distance to the
+/// nearest pad of its net elsewhere (shortest routing first), then the
+/// turn, then the legaliser's order; each judged by DRC.
 fn parts(
-    _session: &mut Session,
-    _id: &Id,
-    _ask: &Value,
-    _count: usize,
-    _before: &Before,
+    session: &mut Session,
+    id: &Id,
+    ask: &Value,
+    count: usize,
+    before: &Before,
 ) -> Result<Vec<Value>> {
-    Err(invalid("part sites come next (ryueda 17.B, Task 13)", "kind"))
+    let check = session.board_check(id)?;
+    let p = session.project();
+    let unit = p.manifest.default_unit;
+    let b = &p.boards[id];
+    let file = board_of(b)?;
+    let board_s = id.to_string();
+    let (_, occs) = super::occ::occurrences(p, &file.design)?;
+    let o = occurrence(
+        &occs,
+        &file.design,
+        field(ask, "part").and_then(Value::as_str),
+        "part",
+    )?;
+    let f = o
+        .footprint
+        .ok_or_else(|| invalid(format!("{} has no footprint", o.label()), "part"))?;
+    let near = field(ask, "near")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("a part's site needs --near REF", "near"))?;
+    let within = match field(ask, "within") {
+        Some(v) => coord::nm(v, unit)?,
+        None => PART_NEAR_NM,
+    };
+    let now = b
+        .placements
+        .get(&o.reference)
+        .and_then(|x| x.item.as_ref().ok())
+        .cloned();
+    let side = now.as_ref().map_or(PlacementSide::Top, |x| x.side);
+    let n = check.shapes.n();
+    let constraints = [Constraint::Near {
+        near: near.to_owned(),
+        within_nm: within,
+    }];
+    // Each pad's partners: the other parts' pads of its net.
+    let others: Vec<(String, Point)> = check
+        .shapes
+        .pads
+        .iter()
+        .filter(|pd| pd.occurrence != o.reference)
+        .filter_map(|pd| Some((pd.net.clone()?, pd.at)))
+        .collect();
+    let mut cands: Vec<(i64, i64, usize, Point)> = Vec::new();
+    let mut last_err = None;
+    for rot in [0i64, 90_000, 180_000, 270_000] {
+        let a = super::place::Ask {
+            occ: o,
+            rotation_mdeg: rot,
+            side,
+            constraints: &constraints,
+            now: None,
+        };
+        match super::place::legal_sites(
+            &board_s,
+            &check.shapes,
+            &check.rules,
+            &check.preset,
+            &a,
+            count * 4,
+        ) {
+            Ok((sites, _)) => {
+                for (at, tried) in sites {
+                    let place = Place {
+                        at,
+                        rot: Mdeg::new(rot),
+                        mirror: side == PlacementSide::Bottom,
+                        scale: None,
+                    };
+                    let (pads, _) = super::shapes::part(
+                        &board_s,
+                        o,
+                        f,
+                        place,
+                        &check.preset,
+                        n,
+                        &Default::default(),
+                    );
+                    let score: i64 = pads
+                        .iter()
+                        .filter_map(|pd| {
+                            let net = pd.net.as_ref()?;
+                            others
+                                .iter()
+                                .filter(|(m, _)| m == net)
+                                .map(|(_, q)| {
+                                    let (dx, dy) = ((q.x - pd.at.x) as f64, (q.y - pd.at.y) as f64);
+                                    ryu_math::sqrt(dx * dx + dy * dy).round() as i64
+                                })
+                                .min()
+                        })
+                        .sum();
+                    cands.push((score, rot, tried, at));
+                }
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let (label, reference) = (o.label().to_owned(), o.reference.clone());
+    drop(check);
+    cands.sort();
+    let mut out = Vec::new();
+    for (score, rot, _, at) in &cands {
+        if out.len() >= count {
+            break;
+        }
+        let mut pl: Placement = now.clone().unwrap_or_default();
+        pl.at = [at.x, at.y];
+        pl.rotation_mdeg = *rot;
+        pl.side = side;
+        let mut w = Writes::default();
+        w.put(placement_path(id, &reference), &pl, PLACEMENT_KIND);
+        let owner: BTreeSet<String> = [format!("{id}:{label}")].into();
+        if !judged(session, id, w, &owner, before)?.is_empty() {
+            continue;
+        }
+        out.push(json!({
+            "at": [at.x, at.y],
+            "rotation_mdeg": rot,
+            "side": if side == PlacementSide::Bottom { "bottom" } else { "top" },
+            "ratsnest_nm": score,
+            "command": "board place",
+            "ops": [{"ref": label, "at": [at.x, at.y], "rotation": rot}],
+        }));
+    }
+    if out.is_empty() {
+        return Err(match last_err {
+            Some(e) if cands.is_empty() => e,
+            _ => none(&label, within, cands.len(), Vec::new()),
+        });
+    }
+    Ok(out)
 }
