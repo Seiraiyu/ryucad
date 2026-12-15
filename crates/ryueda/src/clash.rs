@@ -2699,3 +2699,52 @@ pub(crate) mod tests {
         assert!(r.join("boards/main/placements/tp4-2.json").exists());
     }
 }
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn node() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            (0u8..4).prop_map(|n| json!(format!("n{n}"))),
+            (0u8..3).prop_map(|n| json!({"rail": format!("r{n}")})),
+            Just(json!("nc")),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn follow_moves_only_the_old_id(
+            pins in proptest::collection::btree_map(1u8..6, node(), 0..5),
+            old in 0u8..4,
+        ) {
+            let files = Files::new();
+            let comp = json!({"kind": "ryueda.component", "format": 1,
+                "pins": pins.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<serde_json::Map<_, _>>()});
+            let old = format!("n{old}");
+            let what = Renamed::Net { block: "top".into(), old: old.clone(), to: format!("{old}-2") };
+            let mut v = comp.clone();
+            let hit = follow(&mut v, "blocks/top/components/c.json", &what, &files);
+            for (k, was) in comp["pins"].as_object().unwrap() {
+                let now = &v["pins"][k];
+                if was == &json!(old) {
+                    prop_assert_eq!(now, &json!(format!("{old}-2")));
+                } else {
+                    prop_assert_eq!(now, was);
+                }
+            }
+            prop_assert_eq!(hit, comp != v);
+            // Renamed to itself, nothing changes.
+            let same = Renamed::Net { block: "top".into(), old: old.clone(), to: old.clone() };
+            let mut w = comp.clone();
+            follow(&mut w, "blocks/top/components/c.json", &same, &files);
+            prop_assert_eq!(w, comp.clone());
+            // Another block's component never follows.
+            let mut x = comp.clone();
+            prop_assert!(!follow(&mut x, "blocks/other/components/c.json", &what, &files));
+        }
+    }
+}

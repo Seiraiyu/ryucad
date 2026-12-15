@@ -498,3 +498,72 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn via() -> impl Strategy<Value = ViaAt> {
+        (
+            0u8..6,
+            0i64..20,
+            0i64..20,
+            1i64..4,
+            0usize..2,
+            any::<bool>(),
+            0u8..2,
+        )
+            .prop_map(|(id, x, y, d, span, ours, net)| ViaAt {
+                id: format!("v{id}"),
+                net: format!("n{net}"),
+                at: (x * 500_000, y * 500_000),
+                diameter_nm: d * 300_000,
+                span: (0, span + 1),
+                ours,
+            })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn every_cluster_is_both_sides_one_net_one_span(vias in proptest::collection::vec(via(), 0..12)) {
+            for g in clusters(&vias) {
+                prop_assert!(g.iter().any(|&i| vias[i].ours));
+                prop_assert!(g.iter().any(|&i| !vias[i].ours));
+                prop_assert!(g.iter().all(|&i| vias[i].net == vias[g[0]].net));
+                prop_assert!(g.iter().all(|&i| vias[i].span == vias[g[0]].span));
+            }
+            // One side alone never crowds.
+            let mine: Vec<ViaAt> = vias.iter().cloned().map(|mut v| { v.ours = true; v }).collect();
+            prop_assert!(clusters(&mine).is_empty());
+        }
+
+        #[test]
+        fn clusters_dont_hang_on_order(vias in proptest::collection::vec(via(), 0..10)) {
+            let as_sets = |v: &[ViaAt]| -> BTreeSet<BTreeSet<(String, (i64, i64), bool)>> {
+                clusters(v)
+                    .into_iter()
+                    .map(|g| g.into_iter().map(|i| (v[i].net.clone(), v[i].at, v[i].ours)).collect())
+                    .collect()
+            };
+            let mut rev = vias.clone();
+            rev.reverse();
+            prop_assert_eq!(as_sets(&vias), as_sets(&rev));
+        }
+
+        #[test]
+        fn no_added_tracks_no_chains(n in 0usize..4) {
+            let none: BTreeSet<String> = BTreeSet::new();
+            let touch = |_: &str| (vec![], vec![End::Via(format!("v{n}"))]);
+            prop_assert!(chains(&none, &touch).is_empty());
+            let one = vec![Chain {
+                tracks: ["t".to_owned()].into(),
+                ends: [End::Via("a".into()), End::Via("b".into())],
+            }];
+            prop_assert!(pairs(&one, &[]).is_empty());
+            prop_assert!(pairs(&[], &one).is_empty());
+        }
+    }
+}
