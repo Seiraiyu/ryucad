@@ -47,12 +47,12 @@ pub struct ViaAt {
     pub ours: bool,
 }
 
+/// What a track touches: other tracks, and the pads and vias it ends on.
+pub type Touch<'a> = dyn Fn(&str) -> (Vec<String>, Vec<End>) + 'a;
+
 /// `added`'s tracks grouped into chains by `touch(track)`: the tracks it
 /// touches and the pads and vias it ends on.
-pub fn chains(
-    added: &BTreeSet<String>,
-    touch: &dyn Fn(&str) -> (Vec<String>, Vec<End>),
-) -> Vec<Chain> {
+pub fn chains(added: &BTreeSet<String>, touch: &Touch) -> Vec<Chain> {
     let mut seen: BTreeSet<&String> = BTreeSet::new();
     let mut out = Vec::new();
     for start in added {
@@ -566,7 +566,8 @@ mod props {
 
         #[test]
         fn clusters_dont_hang_on_order(vias in proptest::collection::vec(via(), 0..10)) {
-            let as_sets = |v: &[ViaAt]| -> BTreeSet<BTreeSet<(String, (i64, i64), bool)>> {
+            type Seen = BTreeSet<(String, (i64, i64), bool)>;
+            let as_sets = |v: &[ViaAt]| -> BTreeSet<Seen> {
                 clusters(v)
                     .into_iter()
                     .map(|g| g.into_iter().map(|i| (v[i].net.clone(), v[i].at, v[i].ours)).collect())
