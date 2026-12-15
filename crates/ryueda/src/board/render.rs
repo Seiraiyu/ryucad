@@ -486,6 +486,18 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
         .filter(|h| h.span.0 <= side && side <= h.span.1)
         .map(|h| hole_shape(&h.shape))
         .collect();
+    // Each copper layer's holes, those whose span takes it in: cut
+    // whether `drill` is asked or not, so a via in its own net's pour is
+    // seen as its hole on every copper layer (#1174).
+    let spanned: Vec<Vec<Shape>> = (0..s.n())
+        .map(|i| {
+            s.holes
+                .iter()
+                .filter(|h| h.span.0 <= i && i <= h.span.1)
+                .map(|h| hole_shape(&h.shape))
+                .collect()
+        })
+        .collect();
     let outline = outline_drawn(s);
     // The net's copper, per copper layer: its pads', pours', tracks' and
     // vias' (#1557).
@@ -572,6 +584,23 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
             ink,
             shapes,
         });
+        // The net's copper, then the layer's holes, then its pads' and
+        // vias' edges: a highlighted pour shows its vias' rings (#1557).
+        let index = names.iter().position(|x| x == l);
+        if ask.net.is_some() && copper {
+            scene_layers.push(Layer {
+                name: format!("{l}:net"),
+                ink: HIGHLIGHT,
+                shapes: net_copper(index),
+            });
+        }
+        if let Some(holes) = index.and_then(|i| spanned.get(i)).filter(|h| !h.is_empty()) {
+            scene_layers.push(Layer {
+                name: format!("{l}:holes"),
+                ink: Ink::Cut,
+                shapes: holes.iter().collect(),
+            });
+        }
         if let Some((colour, shapes)) = edges.get(l).filter(|e| !e.1.is_empty()) {
             scene_layers.push(Layer {
                 name: format!("{l}:edge"),
@@ -580,13 +609,6 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
                     alpha: 255,
                 },
                 shapes: shapes.iter().collect(),
-            });
-        }
-        if ask.net.is_some() && copper {
-            scene_layers.push(Layer {
-                name: format!("{l}:net"),
-                ink: HIGHLIGHT,
-                shapes: net_copper(names.iter().position(|x| x == l)),
             });
         }
     }
@@ -854,6 +876,63 @@ mod tests {
         let e = draw("copper.top", "c").unwrap_err();
         assert_eq!(e.code, Code::NotFound);
         assert!(e.message.contains("track or via"), "{}", e.message);
+    }
+
+    #[test]
+    fn copper_layers_cut_their_holes_under_the_edges_over_the_net() {
+        use crate::board::testing::{MM, UM, board};
+        // A through via and a blind one, top to in1, on a net, with no
+        // drill asked (#1174).
+        let mut s = board(10 * MM, 5 * MM);
+        s.layers(4)
+            .via("v1", "a", (3 * MM, 2 * MM), 300 * UM, 600 * UM)
+            .blind("v2", "a", (7 * MM, 2 * MM), 300 * UM, 600 * UM, (0, 1));
+        let draw = |layer: &str| {
+            let layers = vec![layer.to_owned()];
+            let (_, _, svg) = render(
+                "b",
+                &s,
+                &Ask {
+                    layers: &layers,
+                    bottom: false,
+                    net: Some("a"),
+                    window: None,
+                    size: 200,
+                    svg: true,
+                    ratsnest: &[],
+                    findings: &[],
+                    comments: &[],
+                    compare: None,
+                },
+            )
+            .unwrap();
+            String::from_utf8(svg).unwrap()
+        };
+        let top = draw("copper.top");
+        assert_eq!(
+            group_paths(&top, "copper.top:holes"),
+            2,
+            "both holes reach top"
+        );
+        let at = |l: &str| top.find(&format!("data-layer=\"{l}\"")).unwrap();
+        assert!(
+            at("copper.top:net") < at("copper.top:holes")
+                && at("copper.top:holes") < at("copper.top:edge"),
+            "the net, then the holes, then the edges"
+        );
+        assert_eq!(
+            group_paths(&draw("copper.in2"), "copper.in2:holes"),
+            1,
+            "the through via's"
+        );
+        assert_eq!(
+            group_paths(&draw("copper.bottom"), "copper.bottom:holes"),
+            1
+        );
+        assert!(
+            !top.contains("data-layer=\"drill\""),
+            "no drill layer was asked"
+        );
     }
 
     #[test]
