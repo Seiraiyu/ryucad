@@ -437,7 +437,7 @@ mod tests {
     fn altium_text_reads_as_a_template() {
         assert_eq!(
             text_of("SHEET =SheetNumber OF =SheetTotal"),
-            "SHEET {sheet} OF {sheets}"
+            "SHEET {page} OF {pages}"
         );
         assert_eq!(text_of("{x}"), "{{x}}");
         assert_eq!(text_of("=DocumentNumber"), "{number}");
