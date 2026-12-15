@@ -1,6 +1,7 @@
 //! The via legaliser (design 1036): the routing grid's points round a
 //! target, nearest first, then by x, then by y; the first where a via's
-//! disc clears every other net on every layer of its span is taken. Like
+//! disc clears every other net, and every floor its clearances give
+//! (#1475), on every layer of its span is taken. Like
 //! placement's legaliser, a stated rule, never a guess.
 
 use ryu_board::geom::{Nm, Point};
@@ -50,10 +51,18 @@ pub fn place_via<K: Clone>(
             obstacles
                 .near(layer, &disc, clearances.reach())
                 .into_iter()
-                .filter(|i| i.net != Some(net))
                 .filter(|i| i.blocks.stops(crate::world::Placing::Via))
                 .find(|i| {
-                    measure::closer(&disc, &i.body, clearances.need(net, i, layer)) != Verdict::No
+                    let floor = clearances.via_floor(net, i, layer);
+                    let need = if i.net == Some(net) {
+                        match floor {
+                            Some(f) => f,
+                            None => return false,
+                        }
+                    } else {
+                        clearances.need(net, i, layer).max(floor.unwrap_or(0))
+                    };
+                    measure::closer(&disc, &i.body, need) != Verdict::No
                 })
                 .map(|i| i.key)
         });
