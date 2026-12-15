@@ -428,6 +428,22 @@ dependency_project_mismatch exit 1 "Dependency project mismatch"
   url str The dependency's URL.
   alias str The dependency's alias.
 
+parts_footprint_ambiguous exit 1 "Parts footprint ambiguous"
+  package str The record's package, as it gives it.
+  candidates arr The KiCad footprints it maps to, `kicad:<lib>:<name>`, sorted.
+  fix str The `--footprint kicad:…` to give, naming the first candidate.
+
+parts_package_unmapped exit 1 "Parts package unmapped"
+  package str The record's package, as it gives it.
+  category str The record's category.
+
+symbol_pins_invalid exit 1 "Symbol pins invalid"
+  line num A CSV table's line, from 1, when it is one (`pointer` is `/pins/<i>/<field>`, a CSV row's index counting from the first row after the header).
+
+kicad_library_missing exit 1 "KiCad library missing"
+  command str `ryueda parts sync kicad`.
+  looked arr The folders looked in, install and cache.
+
 measure_not_found exit 1 "Measure not found"
   measure str The saved measurement's ID asked for.
 

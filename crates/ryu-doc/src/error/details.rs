@@ -737,6 +737,22 @@ details! {
         key("difference_nm", Num, "The board's less the envelope's: positive presses, negative floats."),
         key("fix", Str, "The `ryueda board edit` that fits the stackup to the plate."),
     ],
+    PartsFootprintAmbiguous => [
+        key("package", Str, "The record's package, as it gives it."),
+        key("candidates", Arr, "The KiCad footprints it maps to, `kicad:<lib>:<name>`, sorted."),
+        key("fix", Str, "The `--footprint kicad:…` to give, naming the first candidate."),
+    ],
+    PartsPackageUnmapped => [
+        key("package", Str, "The record's package, as it gives it."),
+        key("category", Str, "The record's category."),
+    ],
+    SymbolPinsInvalid => [
+        key("line", Num, "A CSV table's line, from 1, when it is one (`pointer` is `/pins/<i>/<field>`, a CSV row's index counting from the first row after the header)."),
+    ],
+    KicadLibraryMissing => [
+        key("command", Str, "`ryueda parts sync kicad`."),
+        key("looked", Arr, "The folders looked in, install and cache."),
+    ],
     DrcKeepoutHeight => [
         key("keepout", Str, "The keepout's reference."),
         key("occurrence", Str, "The part, as `<board>:<designator>`."),
@@ -2104,6 +2120,10 @@ mod tests {
             Code::EnvelopeUnapplied,
             Code::EnvelopeThicknessUnknown,
             Code::EnvelopeThicknessDiffers,
+            Code::PartsFootprintAmbiguous,
+            Code::PartsPackageUnmapped,
+            Code::SymbolPinsInvalid,
+            Code::KicadLibraryMissing,
             Code::DrcKeepoutHeight,
             Code::KeepoutHeightUnknown,
             Code::DrcViaSpan,

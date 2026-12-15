@@ -941,6 +941,18 @@ pub enum Code {
     /// ryueda supply: a placed part a source says is not recommended for
     /// new designs, at last time buy, or obsolete (a warning).
     PartLifecycle,
+    /// ryueda: a record's package maps to several KiCad footprints and
+    /// none was chosen (`candidates`; `libcomp create --from … --footprint
+    /// kicad:<lib>:<name>` picks one).
+    PartsFootprintAmbiguous,
+    /// ryueda: a record's package maps to no KiCad footprint (`package`).
+    PartsPackageUnmapped,
+    /// ryueda: a pin table that doesn't read: a number twice, an unknown
+    /// type or side, a unit on some pins only (`pointer`).
+    SymbolPinsInvalid,
+    /// ryueda: no KiCad library on this machine: no install found and
+    /// none synced (`command`: `ryueda parts sync kicad`).
+    KicadLibraryMissing,
     /// The kernel refused a sheet metal feature: a body that isn't sheet
     /// metal (recognition's refusal), or an edge flange it can't make.
     /// Its `reason` (the kernel's refusal in snake case), the kernel's
@@ -2157,6 +2169,10 @@ impl Code {
         Code::PartNoData,
         Code::PartsRateLimited,
         Code::PartLifecycle,
+        Code::PartsFootprintAmbiguous,
+        Code::PartsPackageUnmapped,
+        Code::SymbolPinsInvalid,
+        Code::KicadLibraryMissing,
         Code::SheetMetalFailed,
         Code::FillFailed,
         Code::ExtractFailed,
@@ -3118,6 +3134,10 @@ mod tests {
             (Code::PartNoData, "part_no_data", 1),
             (Code::PartsRateLimited, "parts_rate_limited", 4),
             (Code::PartLifecycle, "part_lifecycle", 1),
+            (Code::PartsFootprintAmbiguous, "parts_footprint_ambiguous", 1),
+            (Code::PartsPackageUnmapped, "parts_package_unmapped", 1),
+            (Code::SymbolPinsInvalid, "symbol_pins_invalid", 1),
+            (Code::KicadLibraryMissing, "kicad_library_missing", 1),
         ] {
             assert_eq!(json!(code), json!(name));
             assert_eq!(code.exit_code(), exit, "{name}");
