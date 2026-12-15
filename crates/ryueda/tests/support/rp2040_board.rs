@@ -2785,8 +2785,11 @@ pub fn script() -> Vec<Vec<String>> {
             "J3/11",
             "--layer",
             "top",
+            // Straight below its pad, clear of its mask gap (#1475): near:
+            // now keeps off a surface pad of its own net, and its nearest
+            // such spot (25.5, 6.75) is in r191's way.
             "--via",
-            "near:U3/13",
+            "25.7,6.65",
             "--to-layer",
             "bottom",
             "--id",
