@@ -1394,6 +1394,32 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// Pads escaped to vias under the fanout rule (ryueda 17.C): the
+    /// parts' pads on plane nets, or the nets' and classes' pads; one
+    /// via and stub each; what DRC passes written as one change, the
+    /// rest answered under `left`.
+    #[serde(rename = "board.fanout")]
+    BoardFanout {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parts: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        classes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        via_in_pad: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     #[serde(rename = "board.track.delete")]
     BoardTrackDelete {
         /// Judge and check the write without writing it (ryueda 8.A).
@@ -3202,6 +3228,7 @@ impl Request {
             | Request::BoardViaMove { dry_run, brief, .. }
             | Request::BoardTrackDelete { dry_run, brief, .. }
             | Request::BoardUnroute { dry_run, brief, .. }
+            | Request::BoardFanout { dry_run, brief, .. }
             | Request::BoardSwap { dry_run, brief, .. }
             | Request::BoardTrackEdit { dry_run, brief, .. }
             | Request::BoardUnplace { dry_run, brief, .. }
@@ -3271,6 +3298,7 @@ impl Request {
             | Request::BoardViaMove { dry_run, brief, .. }
             | Request::BoardTrackDelete { dry_run, brief, .. }
             | Request::BoardUnroute { dry_run, brief, .. }
+            | Request::BoardFanout { dry_run, brief, .. }
             | Request::BoardSwap { dry_run, brief, .. }
             | Request::BoardTrackEdit { dry_run, brief, .. }
             | Request::BoardUnplace { dry_run, brief, .. }
@@ -3427,6 +3455,7 @@ impl Request {
                 | Request::BoardTrackEdit { .. }
                 | Request::BoardTrackDelete { .. }
                 | Request::BoardUnroute { .. }
+                | Request::BoardFanout { .. }
                 | Request::BoardSwap { .. }
                 | Request::BoardViaAdd { .. }
                 | Request::BoardViaEdit { .. }
