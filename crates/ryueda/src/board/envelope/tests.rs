@@ -221,11 +221,22 @@ fn what_an_envelope_wrote_is_mcads_until_detached() {
     let path = file(&dir, "plate.envelope.json", &plate());
     apply(&mut s, "b", &path, false, None).unwrap();
     let rect = json!({"start": [0, 0], "edges": [{"type": "line", "to": [1, 0]}]});
-    let e = cmd::edit(&mut s, "b", None, Some(&rect), None, None, None, None).unwrap_err();
+    let e = cmd::edit(&mut s, "b", None, Some(&rect), None, None, None, None, None).unwrap_err();
     assert_eq!(e.code, Code::McadOwned, "{e:?}");
     assert_eq!(e.details["item"], "outline");
     assert_eq!(e.details["envelope"], "plate.envelope.json");
-    let e = cmd::edit(&mut s, "b", None, None, Some(&json!([])), None, None, None).unwrap_err();
+    let e = cmd::edit(
+        &mut s,
+        "b",
+        None,
+        None,
+        Some(&json!([])),
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap_err();
     assert_eq!(e.details["item"], "cutouts");
     let (h, k) = marked(&s);
     let e = route::hole_delete(&mut s, "b", std::slice::from_ref(&h), None).unwrap_err();
@@ -236,7 +247,18 @@ fn what_an_envelope_wrote_is_mcads_until_detached() {
     let e = keepcmd::edit(&mut s, "b", &k, &json!({"layer": ["bottom"]}), None).unwrap_err();
     assert_eq!(e.code, Code::McadOwned);
     // The name is still ryueda's.
-    cmd::edit(&mut s, "b", Some("Renamed"), None, None, None, None, None).unwrap();
+    cmd::edit(
+        &mut s,
+        "b",
+        Some("Renamed"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
     // Detached: the shapes stay, the marks go, and the edits work.
     let v = detach(&mut s, "b", None).unwrap();
     assert_eq!(v["detached"], "plate.envelope.json");

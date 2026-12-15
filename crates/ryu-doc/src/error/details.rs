@@ -609,6 +609,12 @@ details! {
     BoardPresetNotFound => [
         key("preset", Str, "The preset asked for."),
     ],
+    PresetLayersMismatch => [
+        key("preset", Str, "The board's preset."),
+        key("preset_layers", Num, "Its copper layers."),
+        key("layers", Num, "The board's copper layers."),
+        key("presets", Arr, "The presets with the board's count: `board edit --preset` takes one."),
+    ],
     RuleBelowPreset => [
         key("floor_nm", Num, "The preset's floor, in nanometres."),
         key("max_nm", Num, "The preset's greatest drill, in nanometres."),

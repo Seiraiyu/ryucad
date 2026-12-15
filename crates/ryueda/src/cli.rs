@@ -1959,6 +1959,11 @@ enum BoardCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         stackup: Option<String>,
+        /// The board's preset (jlc-2l, jlc-4l or the project's own): its
+        /// rules, capabilities and default stackup apply from now on; a
+        /// board with its own stackup keeps it.
+        #[arg(long)]
+        preset: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -5277,8 +5282,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             cutouts,
             layers,
             stackup,
+            preset,
             expect,
         }) => Request::BoardEdit { dry_run: false, brief: false,
+            preset: preset.clone(),
             board: board.clone(),
             name: name.clone(),
             outline: outline

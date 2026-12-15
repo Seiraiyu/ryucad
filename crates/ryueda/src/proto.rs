@@ -887,6 +887,9 @@ pub enum Request {
         /// A stackup as `board::stackup::Stackup`, its thicknesses lengths.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stackup: Option<Value>,
+        /// A preset's name: the board's rules re-judged under it (#1487).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preset: Option<String>,
         /// The board's revision.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,

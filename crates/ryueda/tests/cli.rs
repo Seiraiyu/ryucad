@@ -6876,13 +6876,13 @@ fn a_boards_preset_is_edited_and_a_layer_mismatch_warned() {
         "{e}"
     );
     assert_eq!(
-        p.ok(&["board", "rules", "show", "main"])["preset"],
+        p.ok(&["board", "rules", "show", "main"])["rules"]["preset"],
         "jlc-2l"
     );
     let e = p.ok(&["board", "edit", "main", "--preset", "jlc-4l"]);
     assert!(e["warnings"].as_array().is_none_or(|w| w.is_empty()), "{e}");
     let r = p.ok(&["board", "rules", "show", "main"]);
-    assert_eq!(r["preset"], "jlc-4l", "{r}");
+    assert_eq!(r["rules"]["preset"], "jlc-4l", "{r}");
     for top in [&p.direct, &p.daemon] {
         let b: Value = serde_json::from_str(
             &fs::read_to_string(top.join("board/boards/main/board.json")).unwrap(),

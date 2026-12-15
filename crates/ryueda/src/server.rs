@@ -1714,6 +1714,7 @@ fn dispatch(
             cutouts,
             layers,
             stackup,
+            preset,
             expected_revision,
         } => crate::board::cmd::edit(
             session,
@@ -1723,6 +1724,7 @@ fn dispatch(
             cutouts.as_ref(),
             layers,
             stackup.as_ref(),
+            preset.as_deref(),
             expected_revision.as_deref(),
         ),
         Request::BoardDelete {

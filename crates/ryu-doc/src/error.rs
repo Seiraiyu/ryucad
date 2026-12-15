@@ -1296,6 +1296,9 @@ pub enum Code {
     BoardClassNotFound,
     /// A board names a preset that is neither built in nor the project's.
     BoardPresetNotFound,
+    /// ryueda board edit warning: a board's copper layers aren't its
+    /// preset's (#1487); the presets of that count are named.
+    PresetLayersMismatch,
     /// A board's rule is under its preset's floor.
     RuleBelowPreset,
     /// The detail on a finding that has got worse than its waiver's limit:
@@ -2037,6 +2040,7 @@ impl Code {
         Code::DrcHoleClearance,
         Code::BoardClassNotFound,
         Code::BoardPresetNotFound,
+        Code::PresetLayersMismatch,
         Code::RuleBelowPreset,
         Code::WaiverExceeded,
         Code::FindingNotFound,
@@ -2490,6 +2494,7 @@ mod tests {
         for (c, s) in [
             (Code::BoardClassNotFound, "board_class_not_found"),
             (Code::BoardPresetNotFound, "board_preset_not_found"),
+            (Code::PresetLayersMismatch, "preset_layers_mismatch"),
             (Code::RuleBelowPreset, "rule_below_preset"),
             (Code::WaiverExceeded, "waiver_exceeded"),
             (Code::FindingNotFound, "finding_not_found"),

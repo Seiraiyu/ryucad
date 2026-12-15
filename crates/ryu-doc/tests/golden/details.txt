@@ -550,6 +550,12 @@ board_class_not_found exit 1 "Board class not found"
 board_preset_not_found exit 1 "Board preset not found"
   preset str The preset asked for.
 
+preset_layers_mismatch exit 1 "Preset layers mismatch"
+  preset str The board's preset.
+  preset_layers num Its copper layers.
+  layers num The board's copper layers.
+  presets arr The presets with the board's count: `board edit --preset` takes one.
+
 rule_below_preset exit 1 "Rule below preset"
   floor_nm num The preset's floor, in nanometres.
   max_nm num The preset's greatest drill, in nanometres.
