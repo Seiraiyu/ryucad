@@ -1850,7 +1850,7 @@ fn unroutes_remove_only_copper_and_queries_are_deterministic() {
         // The first part with copper at its pads.
         let g = ryueda::board::unroute::Graph::of(&c.conn);
         let part = c.shapes.courtyards.iter().find(|ct| {
-            !g.from_parts(&[ct.occurrence.clone()], &Default::default())
+            !g.from_parts(std::slice::from_ref(&ct.occurrence), &Default::default())
                 .is_empty()
         });
         let Some(part) = part else {
@@ -1864,8 +1864,14 @@ fn unroutes_remove_only_copper_and_queries_are_deterministic() {
             .map(|f| f.id.clone())
             .collect();
         drop(c);
-        let v = ryueda::board::unroute::unroute(&mut s, "main", &[label.clone()], &[], None)
-            .unwrap_or_else(|e| panic!("seed {seed} {label}: {e:?}"));
+        let v = ryueda::board::unroute::unroute(
+            &mut s,
+            "main",
+            std::slice::from_ref(&label),
+            &[],
+            None,
+        )
+        .unwrap_or_else(|e| panic!("seed {seed} {label}: {e:?}"));
         unrouted += 1;
         for r in v["removed"]["tracks"]
             .as_array()
