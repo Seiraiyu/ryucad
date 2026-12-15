@@ -709,6 +709,27 @@ impl Window {
         }
     }
 
+    /// `+` and `-`: the board's current layer `by` copper layers on, round
+    /// the stack (ryueda 19.B, #1582). Redrawn from the held cut, nothing
+    /// asked of the daemon but the view sent.
+    pub fn step_layer(&mut self, by: i64) {
+        if let Some(b) = self.board.as_mut()
+            && let Some(sc) = b.scene.as_ref()
+        {
+            b.layers.step(sc, b.side, by);
+            self.view.due();
+        }
+    }
+
+    /// Shift+S: single-layer mode's next state (off, others dimmed,
+    /// others hidden).
+    pub fn single_layer(&mut self) {
+        if let Some(b) = self.board.as_mut() {
+            b.layers.single = b.layers.single.next();
+            self.view.due();
+        }
+    }
+
     /// Whether the Board tile is the centre's active tab, as the app
     /// finds it each frame: the view sent with `view.set` is then the
     /// board's, else the sheet's (which clears the session's board).
@@ -2532,6 +2553,40 @@ pub(crate) mod tests {
         ] {
             assert!(Request::from_rpc(m, Some(p.clone())).is_ok(), "{m} {p}");
         }
+    }
+
+    #[test]
+    fn plus_and_minus_step_the_current_layer_and_shift_s_cycles_single_layer_mode() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        w.board.as_mut().unwrap().scene = Some(Board {
+            copper: ["copper.top", "copper.in1", "copper.in2", "copper.bottom"]
+                .map(String::from)
+                .to_vec(),
+            ..Default::default()
+        });
+        let current = |w: &Window| {
+            let b = w.board.as_ref().unwrap();
+            b.layers
+                .current(b.scene.as_ref().unwrap(), b.side)
+                .map(str::to_owned)
+        };
+        assert_eq!(current(&w).as_deref(), Some("copper.top"));
+        w.step_layer(1);
+        assert_eq!(current(&w).as_deref(), Some("copper.in1"));
+        w.step_layer(-2);
+        assert_eq!(current(&w).as_deref(), Some("copper.bottom"));
+        let single = |w: &Window| w.board.as_ref().unwrap().layers.single;
+        w.single_layer();
+        assert_eq!(single(&w), crate::core::board::Single::Dim);
+        w.single_layer();
+        w.single_layer();
+        assert_eq!(single(&w), crate::core::board::Single::Off);
+        // No board: nothing to step.
+        let mut none = Window::for_test();
+        none.step_layer(1);
+        none.single_layer();
+        assert!(none.board.is_none());
     }
 
     #[test]
