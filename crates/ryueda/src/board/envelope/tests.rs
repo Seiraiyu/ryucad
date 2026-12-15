@@ -372,3 +372,72 @@ fn a_thinner_stackup_than_the_plate_warns_with_its_fit() {
         "within the micrometre floor"
     );
 }
+
+fn thick_plate(t: i64) -> Envelope {
+    Envelope {
+        thickness_nm: Some(t),
+        ..plate()
+    }
+}
+
+#[test]
+fn applying_a_thicker_plate_warns_and_records_it() {
+    let (dir, mut s) = board();
+    let path = file(&dir, "p.envelope.json", &thick_plate(1_613_800));
+    let v = apply(&mut s, "b", &path, false, None).unwrap();
+    assert_eq!(
+        v["warnings"][0]["code"], "envelope_thickness_differs",
+        "{v}"
+    );
+    assert_eq!(board_file(&s).mcad.unwrap().thickness_nm, Some(1_613_800));
+    let again = apply(&mut s, "b", &path, true, None).unwrap();
+    assert_eq!(again["applied"], true);
+    assert_eq!(
+        again["warnings"][0]["code"], "envelope_thickness_differs",
+        "{again}"
+    );
+}
+
+#[test]
+fn a_plate_as_thick_as_the_stackup_says_nothing() {
+    let (dir, mut s) = board();
+    let path = file(&dir, "p.envelope.json", &thick_plate(1_600_000));
+    let v = apply(&mut s, "b", &path, false, None).unwrap();
+    assert!(v.get("warnings").is_none(), "{v}");
+}
+
+#[test]
+fn an_unapplied_check_carries_the_warning_too() {
+    let (dir, mut s) = board();
+    let path = file(&dir, "p.envelope.json", &thick_plate(1_613_800));
+    let e = apply(&mut s, "b", &path, true, None).unwrap_err();
+    assert_eq!(e.code, Code::EnvelopeUnapplied);
+    assert_eq!(
+        e.details["warnings"][0]["code"], "envelope_thickness_differs",
+        "{e:?}"
+    );
+}
+
+#[test]
+fn creating_a_board_from_a_thicker_plate_warns() {
+    let (dir, mut s) = board();
+    let path = file(&dir, "p.envelope.json", &thick_plate(1_613_800));
+    let design = board_file(&s).design.to_string();
+    let v = crate::board::cmd::create(
+        &mut s,
+        "C",
+        &design,
+        None,
+        None,
+        Some(&path),
+        None,
+        None,
+        Some("c"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        v["warnings"][0]["code"], "envelope_thickness_differs",
+        "{v}"
+    );
+}

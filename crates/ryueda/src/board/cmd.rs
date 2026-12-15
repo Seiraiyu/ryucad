@@ -178,6 +178,7 @@ pub fn create(
         cutouts: Vec::new(),
         stackup,
     };
+    let thick = envelope.as_ref().and_then(|(d, _, _)| d.thickness_nm);
     let w = match &envelope {
         // One change: the board as the envelope shapes it, its holes and
         // keepouts (ryueda 9.C).
@@ -191,6 +192,12 @@ pub fn create(
     commit(session, &format!("board {name}"), w)?;
     let mut v = answer(session.project(), &id);
     v["drc"] = super::drc::delta(session, &id, Some(Vec::new()));
+    if let Some(t) = thick
+        && let Ok(file) = board_of(&session.project().boards[&id])
+        && let Some(w) = super::envelope::thickness_warning(&id, file, t)
+    {
+        v["warnings"] = json!([w.to_json()]);
+    }
     Ok(v)
 }
 

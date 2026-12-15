@@ -157,7 +157,7 @@ pub(crate) fn plan(
             blake3: b3.to_owned(),
             frame: d.frame.clone(),
             cutouts: items.clone(),
-            thickness_nm: None,
+            thickness_nm: d.thickness_nm,
         }),
         ..file.clone()
     };
@@ -319,6 +319,11 @@ pub fn apply(
     let p = session.project();
     let file = board_of(&p.boards[&id])?.clone();
     let plan = plan(p, &id, &file, &d, &name, &b3)?;
+    let warnings: Vec<Value> = d
+        .thickness_nm
+        .and_then(|t| thickness_warning(&id, &file, t))
+        .map(|w| vec![w.to_json()])
+        .unwrap_or_default();
     if check {
         let mut differs: Vec<String> = plan
             .added
@@ -331,25 +336,37 @@ pub fn apply(
             differs.push("mcad".to_owned());
         }
         if differs.is_empty() {
-            return Ok(json!({"board": format!("board/{id}"), "applied": true}));
+            let mut ok = json!({"board": format!("board/{id}"), "applied": true});
+            if !warnings.is_empty() {
+                ok["warnings"] = json!(warnings);
+            }
+            return Ok(ok);
         }
         differs.truncate(16);
-        return Err(Error::new(
+        let mut e = Error::new(
             Code::EnvelopeUnapplied,
             format!("board {id} isn't {name} applied: {}", differs.join(", ")),
         )
-        .with("differs", differs));
+        .with("differs", differs);
+        if !warnings.is_empty() {
+            e = e.with("warnings", &warnings);
+        }
+        return Err(e);
     }
     let written = json!({"added": plan.added, "changed": plan.changed, "removed": plan.removed});
     if !plan.writes.0.is_empty() {
         commit(session, &format!("board {id} envelope"), plan.writes)?;
     }
-    Ok(answer(
+    let mut v = answer(
         session,
         &id,
         json!({"envelope": name, "written": written}),
         before,
-    ))
+    );
+    if !warnings.is_empty() {
+        v["warnings"] = json!(warnings);
+    }
+    Ok(v)
 }
 
 /// `board envelope detach`: the marks taken off, the shapes kept, so
