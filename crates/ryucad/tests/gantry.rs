@@ -2,7 +2,9 @@
 //! batch from nothing, one carriage part placed three times, slid along
 //! x with a mate's axis, mated to a subassembly's own frame and stood on
 //! its side by a quarter turn about y. No face is named and nothing waits
-//! for a second batch.
+//! for a second batch. A sweep of the x carriage finds the smallest real
+//! gap, carriage to carriage, with the carriage on its rail left out as a
+//! mated contact (#1462).
 
 use ryucad::doc::assembly::Rev;
 use ryucad::doc::id::Id;
@@ -170,4 +172,93 @@ fn a_slider_along_x_sweeps_along_x() {
         let got = [0, 1, 2].map(|i| o[i].as_f64().unwrap());
         near(got, [x, 0.01, 0.01]);
     }
+}
+
+fn gap(v: &Value) -> f64 {
+    v["distance"]["m"].as_f64().unwrap()
+}
+
+fn pair(v: &Value) -> std::collections::BTreeSet<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn set(names: [&str; 2]) -> std::collections::BTreeSet<String> {
+    names.iter().map(|x| (*x).to_owned()).collect()
+}
+
+/// `cx` slid from 0 to 120 mm in 20 mm steps, with clearance within
+/// 150 mm and `extra` laid over the request.
+fn swept(s: &mut Session, extra: Value) -> Value {
+    let mut p = json!({"part": "gantry", "mate": "sx", "from": "0 mm", "to": "120 mm",
+                       "steps": 7, "clearance": true, "below": "150 mm"});
+    for (k, x) in extra.as_object().unwrap() {
+        p[k] = x.clone();
+    }
+    call(s, "assembly.sweep", p).unwrap()
+}
+
+#[test]
+fn a_sweep_finds_the_smallest_real_gap_between_carriages() {
+    // At slider distance a, cx spans x a-15..a+15 mm on the x rail; cz
+    // stands on its side at x 150..160 mm, so the carriages are 135 - a
+    // mm apart. cy, on the stage, starts at x 275 mm: 260 - a.
+    let carriages = set(["gantry/cx/block", "gantry/cz/block"]);
+    let rail = set(["gantry/cx/block", "gantry/machine/xl/bar"]);
+    let mut answers = Vec::new();
+    for threads in [1, 8] {
+        let (_dir, mut s, _) = gantry(threads);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let v = pool.install(|| swept(&mut s, json!({})));
+        for k in 0..7 {
+            let st = &v["steps"][k];
+            let a = 0.02 * k as f64;
+            assert_eq!(pair(&st["clearance"]["pair"]), carriages, "{st}");
+            assert!((gap(&st["clearance"]) - (0.135 - a)).abs() < 1e-9, "{st}");
+            // The carriage on its rail is mated: neither the clearance
+            // nor a contact.
+            assert_eq!(st["contacts"], json!([]), "{st}");
+        }
+        assert_eq!(v["min_clearance"]["index"], 6, "{v}");
+        assert!((gap(&v["min_clearance"]) - 0.015).abs() < 1e-9, "{v}");
+        // --mated puts the carriage on its rail back, at 0.
+        let m = pool.install(|| swept(&mut s, json!({"mated": true})));
+        for st in m["steps"].as_array().unwrap() {
+            let contacts: Vec<_> = st["contacts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(pair)
+                .collect();
+            let as_gap = pair(&st["clearance"]["pair"]) == rail && gap(&st["clearance"]) < 1e-9;
+            assert!(contacts.contains(&rail) || as_gap, "{st}");
+        }
+        // --exclude cz, standing in for an envelope: the next carriage,
+        // cy, comes within 150 mm only at the last step, 140 mm off.
+        let e = pool.install(|| swept(&mut s, json!({"exclude": ["cz"]})));
+        for k in 0..6 {
+            let st = &e["steps"][k];
+            assert!(st["clearance"].is_null(), "{st}");
+            assert!(
+                (st["reach"]["m"].as_f64().unwrap() - 0.15).abs() < 1e-12,
+                "{st}"
+            );
+        }
+        let last = &e["steps"][6];
+        assert_eq!(
+            pair(&last["clearance"]["pair"]),
+            set(["gantry/cx/block", "gantry/cy/block"]),
+            "{last}"
+        );
+        assert!((gap(&last["clearance"]) - 0.14).abs() < 1e-9, "{last}");
+        assert_eq!(e["min_clearance"]["index"], 6, "{e}");
+        answers.push((v, m, e));
+    }
+    assert_eq!(answers[0], answers[1]);
 }

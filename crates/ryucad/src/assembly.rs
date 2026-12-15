@@ -80,11 +80,9 @@ pub struct Model {
     /// Every subassembly it places, at any depth, by its path from here and
     /// its pose in this model's frame (composed as its occurrences' are):
     /// what a connector naming a subassembly's own frame is at (ryucad
-    /// 43.A). In the hash only for a subassembly that places nothing, so
-    /// no model with occurrences under every subassembly hashes otherwise.
-    /// That leaves a gap: edits that move a subassembly and move its
-    /// contents back by as much keep every occurrence's pose, so the hash,
-    /// while the subassembly's frame moves.
+    /// 43.A). Every one is in the hash (#1606, ryucad 43.B), so a
+    /// subassembly moved while its contents move back by as much still
+    /// changes it.
     pub frames: Vec<(Vec<Id>, Rigid)>,
 }
 
@@ -144,19 +142,12 @@ impl Model {
             }
             h.update(&pose_bits(&o.pose));
         }
-        if !frames.is_empty() {
-            // Every path an occurrence lies under, once: a frame among them
-            // is left to those occurrences' poses (see `frames`).
-            let under: std::collections::HashSet<&[Id]> = occurrences
-                .iter()
-                .flat_map(|o| (1..=o.path.len()).map(|k| &o.path[..k]))
-                .collect();
-            for (p, r) in &frames {
-                if !under.contains(p.as_slice()) {
-                    h.update(format!("frame {}\n", path_text(p)).as_bytes());
-                    h.update(&pose_bits(r));
-                }
-            }
+        // Every subassembly's own frame (#1606): its occurrences' poses
+        // don't cover it, since edits that move a subassembly and move
+        // its contents back by as much keep each of them to the bit.
+        for (p, r) in &frames {
+            h.update(format!("frame {}\n", path_text(p)).as_bytes());
+            h.update(&pose_bits(r));
         }
         let mut ph = blake3::Hasher::new();
         let mut any = false;
@@ -1915,6 +1906,57 @@ pub(crate) mod tests {
     use crate::testing::{call, fresh};
     use serde_json::{Value, json};
     use std::path::Path;
+
+    #[test]
+    fn a_subassembly_moved_with_its_contents_moved_back_changes_the_hash() {
+        // #1606: s1 a quarter metre further along x and its r a quarter
+        // metre back. Every occurrence keeps its pose to the bit, but
+        // s1's own frame, which a connector may be at, has moved.
+        let (dir, mut s) = project();
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "stage", "kind": "assembly"}),
+        )
+        .unwrap();
+        place_in(
+            dir.path(),
+            "stage",
+            "r",
+            "plate",
+            json!("working"),
+            [0.0, 0.0, 0.0],
+        );
+        place_in(
+            dir.path(),
+            "frame",
+            "s1",
+            "stage",
+            json!("working"),
+            [0.25, 0.0, 0.0],
+        );
+        s.refresh().unwrap();
+        let before = s.model(&id("frame"), &Rev::Working).unwrap();
+        let repose = |asm: &str, inst: &str, part: &str, origin: [f64; 3]| {
+            let v = json!({"format": 4, "kind": "ryucad.feature", "type": "instance",
+                           "part": part, "rev": "working",
+                           "pose": {"origin_m": origin, "z": [0, 0, 1], "x": [1, 0, 0]}});
+            write_json(&feature_path(dir.path(), &id(asm), &id(inst)), &v).unwrap();
+        };
+        repose("frame", "s1", "stage", [0.5, 0.0, 0.0]);
+        repose("stage", "r", "plate", [-0.25, 0.0, 0.0]);
+        s.refresh().unwrap();
+        let after = s.model(&id("frame"), &Rev::Working).unwrap();
+        let poses = |m: &Model| {
+            m.occurrences
+                .iter()
+                .map(|o| pose_bits(&o.pose))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(poses(&before), poses(&after));
+        assert_ne!(before.frames, after.frames);
+        assert_ne!(after.hash, before.hash);
+    }
 
     #[test]
     fn an_assembly_model_keeps_its_subassemblies_frames() {
