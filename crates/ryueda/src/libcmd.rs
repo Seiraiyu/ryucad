@@ -1623,7 +1623,7 @@ pub fn libcomp_delete(
 }
 
 #[cfg(test)]
-mod part_data_tests {
+pub(crate) mod part_data_tests {
     use super::*;
     use crate::libcomp::Category;
 
