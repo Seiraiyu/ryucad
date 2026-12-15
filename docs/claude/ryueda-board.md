@@ -658,3 +658,51 @@ The design is document 1361 in the Coxswain planning project `ryucad-ryukei`; th
 - **`--layer`'s help** names the drill and the three overlays, so an agent finds them (`board_render_help_names_the_drill_and_the_overlays`).
 - **Goldens moved** (every board picture that draws copper): `board.buck.top.png`, `board.buck.bottom.svg`, `board.buck.in1.svg`, `board.buck.compare.top.png`, `board.buck.compare.top.svg`, `board.breakout.top.png`, `board.breakout.bottom.svg`, `board.four.in1.svg`, `board.notch.top.png`, `board.pour.bottom.svg`, `board.rp2040.top.png`, `board.rp2040.bottom.svg`, `board.rp2040.in1.svg`, `review.rp2040.files.board-*.png` and `.svg`, `pdm.buck.package.board`, `import.kicad.project.board.top.png`, `altium.project.board.top.png`, `cadence.ipc2581.board.top.png`, `cadence.edif.board.top.png`. The palettes (#921) moved every `schematic.*.scene.*` key (a scene names its paper's diff colours), `schematic.breakout.compare.*` and `board.buck.compare.scene*`.
 
+## Route search and site finders (decided in ryueda 17.B)
+
+The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; these are its phases 4 and 5, plan 17.B (document 1383). Nothing routes connections on the agent's behalf (question 1886): the search routes the one connection asked; `--candidates` and `board find-site` write nothing.
+
+- **`ryu_route::search`**: A* over a lane grid.
+  - **Moves.** Eight directions (axis 1,000 and diagonal 1,414 per pitch). Via moves are allowed where the via legaliser's own test passes on the via's span, at `VIA_COST_NM` (the cost of 1 mm of track). In shove mode movable copper is passable at `SHOVE_FACTOR` (4).
+  - **Cells.** A track's cell is blocked inside a fixed item's hull as the walk grows it (`hull::hull` at the need plus half the width), not only by its exact clearance. A waypoint the walk would refuse is never proposed.
+  - **Determinism.** Ties break by f, larger g, layer, y, x.
+  - **Windows and bounds.** The first window is the ends' box grown by 2 mm, doubled up to the board's box. At most `SEARCH_EXPANSIONS` (2,000,000) cells a call.
+  - **Guides.** String-pulled to waypoints (`walk::collisions`), with a via step at each change of layer. Candidates come from `DIVERSITY_COST` (3,000) added on each found path's cells, deduplicated by steps, cheapest first (vias, cost, steps).
+- **`board route`** (`routecmd`: `Ctx`, `build`, `attempt`).
+  - **The route as asked comes first.** It is searched only on `route_blocked`, `route_ambiguous`, `route_no_room` or `route_crosses` (the router's or the certificate's), with no waypoints or vias given and `--search auto` (the default). Strict mode never searches.
+  - **Pitches.** `routecmd::pitches_of`: the net's width plus the world's reach, rounded up to the 50 µm grid, then halved (rounded up) down to the grid. At each pitch the guide's routes (`SEARCH_ALTERNATIVES` = 2 past the first) are built and certified as the route as asked is.
+    - **Why.** On the RP2040 the 0.5 mm lanes all fell between U3's QFN pads, and the search was enclosed after 5 cells; at 0.25 mm it found a waypoint and a via to in1 (`the_rp2040s_search_is_recorded`).
+  - **The answer** adds `searched: {tried, expanded, windows, pitch_nm, chose, alternatives, steps}`. A refusal after searching keeps its code and adds `details.searched`.
+  - **`route_ambiguous`** is settled by the guide's order (question 1887).
+  - **Changed tests.** `board_route_shoves_another_nets_track`'s `route_crosses` passes `--search off`. In `board_route_from_the_cli`, `route_ambiguous` is asserted with `--search off`, and with search on as `searched`.
+- **`--candidates K`** (1–8).
+  - **What.** The route as asked, then each pitch's guides, until K pass.
+  - **Searched only where the route would be** (the review of #1607): never in strict mode, with `--search off`, or over waypoints or vias the agent gave. Then the answer is at most the route as asked, `searched` all zeros (`board_route_candidates_never_search_where_route_would_not`).
+  - **Judged** by the certificate's rule through `routecmd::as_if`: the session's dry mode, put back; or the proposed project checked whole when the session is already dry (the global `--dry-run`).
+  - **Answered** by vias then length, each with `ops` that write it (`search: off`). Nothing written.
+- **`board find-site`** (`sitecmd`). `site_none` (`searched_nm`, `tried`, `blocked_by`) when nothing passes. At most `SITE_TRIES` (64) candidates are judged.
+  - **`--via --net N (--for PAD | --near X,Y) [--to-layer L] [--within D]`.**
+    - Candidates from `ryu_route::via::via_sites`, the legaliser's grid order (`place_via` is its first).
+    - The caller's own rule: off every pad's copper (until stage 16's `via_in_pad`), and drills `drc::hole_spacing` apart whatever their net. Before the hole rule, the buck's seven nearest sites for C4/1 were each refused by `drc_hole_spacing` against a GND via.
+    - With `--for`, each site has its stub (`Ctx::stub`, walkaround), ranked by the stub's length and answered as `board route` ops. Otherwise ranked by distance and answered as `board via add` ops.
+  - **`--designator REF`.**
+    - Candidates in the part's frame round its courtyard: n, s, e, w, then the corners; 0° then 90°; from 0.1 mm out by 0.25 mm to 3 mm.
+    - Each drawn by `shapes::designator` (as the board draws it) and kept when clear of other silk, every pad's mask opening and the outline.
+    - Judged: no new `silk_ref_overlap` or `silk_off_board` naming the part. Answered as `board place` ops (`ref_at`, `ref_rotation`).
+  - **`--part REF --near T [--within D]`.**
+    - Candidates from `place::legal_sites` (the legaliser, generalised) at each quarter turn on the part's side.
+    - Ranked by the sum of each pad's distance to its net's nearest pad elsewhere, then turn, then the legaliser's order.
+    - Judged, and answered as `board place` ops.
+- **Goldens.** Five sections added to `buck.txt`, alike on one thread and eight, none moved: `board.route.search`, `board.route.candidates`, `board.find-site.via`, `.designator`, `.part`.
+- **Bars** (`RYUEDA_BARS=1`, through a warm daemon, worst of five; cox-worker-5, Intel Core Ultra 7 265KF, 8 cores, load 1.6–2.8; question 1934).
+  - **The buck:**
+    - a search: 46–49 ms against 250 ms;
+    - `--candidates 3`: 186–192 ms against 600 ms;
+    - a via site with its stub: 56–60 ms against 150 ms (the design's 60 ms met too);
+    - designator sites: 36–39 ms against 150 ms;
+    - part sites: 554–573 ms against 1 s.
+  - **The RP2040's search:** 116 ms, recorded against 250 ms.
+- **Properties and fuzz.**
+  - **`search_props`** (ryu-route, release): 256 seeded two-layer worlds. 94 are refused as asked, and 79 of those are rescued by one of three guides; every routed guide is clear. Alike on one thread and eight.
+    - **Why most guides fail.** The ones that fail are refused near the ends, where a leg from a new angle meets a pad whose hull holds the route's own end.
+  - **The `route` fuzz target** searches where its route is refused: 132,223 runs in 300 s on cox-worker-5, no finding.

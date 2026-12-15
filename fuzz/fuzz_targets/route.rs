@@ -145,7 +145,7 @@ fuzz_target!(|data: &[u8]| {
                 mode: [Mode::Shove, Mode::Walkaround, Mode::Strict][(b.next() % 3) as usize],
                 caps: Caps::DEFAULT,
             };
-            if let Ok(got) = route(&ask, &w, &F) {
+            let clear = |got: &ryu_route::route::Routed<u32>| {
                 // The new copper is clear of every fixed item.
                 for run in &got.runs {
                     let body = stroke_body(&run.edges, run.width);
@@ -155,6 +155,37 @@ fuzz_target!(|data: &[u8]| {
                         }
                     }
                 }
+            };
+            match route(&ask, &w, &F) {
+                Ok(got) => clear(&got),
+                // ryueda 17.B: refused, the guide's steps route clear or
+                // are refused in turn.
+                Err(_) if ask.mode != Mode::Strict => {
+                    let s = ryu_route::search::Search {
+                        net: 1,
+                        from: ask.from,
+                        to: ask.to,
+                        layer: 0,
+                        ends: vec![0, 1],
+                        allowed: vec![true; 2],
+                        width: ask.width.clone(),
+                        via_diameter: ask.via_diameter,
+                        via_span: Some((0, 1)),
+                        pitch: 400_000,
+                        shove: ask.mode == Mode::Shove,
+                        bounds: ryu_board::geom::Rect::new(P::new(-1_000_000, -1_000_000), P::new(21_000_000, 21_000_000)),
+                        candidates: 2,
+                    };
+                    let (gs, _) = ryu_route::search::guides(&s, &w, &F);
+                    for g in gs {
+                        let mut t = ask.clone();
+                        t.steps = g.steps;
+                        if let Ok(got) = route(&t, &w, &F) {
+                            clear(&got);
+                        }
+                    }
+                }
+                Err(_) => {}
             }
         }
         1 => {

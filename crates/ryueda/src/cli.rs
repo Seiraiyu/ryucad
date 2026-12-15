@@ -2490,7 +2490,9 @@ enum BoardCmd {
     /// obstacles: they refill round the new copper. Whatever the router
     /// builds is then judged by DRC itself, and refused (route_blocked,
     /// with DRC's findings) if it would add an error. --dry-run answers
-    /// without writing. Waypoints from --through come before vias from
+    /// without writing. A refusal is searched first (--search), unless
+    /// --search off or --mode strict, or waypoints or vias were given.
+    /// Waypoints from --through come before vias from
     /// --via; when their order matters, give --ops with "steps":
     /// [{"through": [x, y]}, {"via": [x, y] | "near:R1/1", "to_layer": "bottom"}].
     Route {
@@ -2539,10 +2541,22 @@ enum BoardCmd {
         /// The tracks' IDs are <ID>-0, <ID>-1 …, the vias' <ID>-v0 …, numbered in the answer's order.
         #[arg(long)]
         id: Option<String>,
+        /// auto (the default): where the route as asked is refused and no
+        /// --through or --via was given, search for one round the obstacle
+        /// or through other layers by vias, each certified by DRC; the
+        /// answer's `searched` says what it tried and chose. off: refuse as
+        /// asked. --mode strict never searches.
+        #[arg(long)]
+        search: Option<String>,
+        /// Answer up to K routes DRC passes without writing (1 to 8),
+        /// fewest vias then shortest first, each with the exact --ops that
+        /// writes it.
+        #[arg(long, value_name = "K")]
+        candidates: Option<u64>,
         /// JSON: {net, from, to | connection, layer?, steps?, width?, corners?,
-        /// radius?, posture?, mode?, id?}; integers are nanometres, strings lengths.
+        /// radius?, posture?, mode?, id?, search?, candidates?}; integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id"])]
+        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id", "search", "candidates"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -2800,6 +2814,36 @@ enum BoardCmd {
         kind: String,
         #[arg(long)]
         layer: Option<String>,
+    },
+    /// Legal places, each judged by DRC as it would be, with the exact
+    /// --ops that writes it (nothing is written):
+    /// --via --net N (--for PAD | --near X,Y) [--to-layer L] [--within D]:
+    /// via sites off every pad, with --for each with its stub from the pad,
+    /// shortest stub first; --designator REF: places round the part, 0°
+    /// then 90°, clear of pads' mask, other silk and the outline; --part
+    /// REF --near T [--within D]: the legaliser's places at each quarter
+    /// turn, shortest routing to its nets' other pads first. --count K
+    /// (1 to 8, 3 by default).
+    FindSite {
+        board: String,
+        #[arg(long, conflicts_with_all = ["designator", "part"])]
+        via: bool,
+        #[arg(long, value_name = "REF", conflicts_with = "part")]
+        designator: Option<String>,
+        #[arg(long, value_name = "REF")]
+        part: Option<String>,
+        #[arg(long)]
+        net: Option<String>,
+        #[arg(long = "for", value_name = "PAD")]
+        for_pad: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        near: Option<String>,
+        #[arg(long)]
+        within: Option<String>,
+        #[arg(long = "to-layer")]
+        to_layer: Option<String>,
+        #[arg(long)]
+        count: Option<u64>,
     },
     /// The board in words, for an agent that can't see a render: each
     /// part's neighbours by side (n, e, s, w within 5 mm, with gaps),
@@ -6540,7 +6584,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Route {
-            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, ops, expect,
+            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, ops, expect,
         }) => {
             let ask = match ops {
                 Some(o) => json_arg("--ops", o)?,
@@ -6567,6 +6611,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         "net": opt(net), "from": end(from)?, "to": end(to)?, "connection": opt(connection),
                         "layer": opt(layer), "steps": steps, "width": opt(width), "corners": opt(corners),
                         "radius": opt(radius), "posture": opt(posture), "mode": opt(mode), "id": opt(id),
+                        "search": opt(search), "candidates": candidates,
                     })
                 }
             };
@@ -6809,6 +6854,38 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             nets: nets.clone(),
             expected_revision: expect.expect.clone(),
         },
+        Command::Board(BoardCmd::FindSite {
+            board,
+            via,
+            designator,
+            part,
+            net,
+            for_pad,
+            near,
+            within,
+            to_layer,
+            count,
+        }) => {
+            let kind = if *via {
+                "via"
+            } else if designator.is_some() {
+                "designator"
+            } else if part.is_some() {
+                "part"
+            } else {
+                return Err(Error::new(Code::Usage, "give --via, --designator REF or --part REF").with("flag", "--via"));
+            };
+            let near = match near {
+                Some(t) => point_arg("--near", t)?,
+                None => serde_json::Value::Null,
+            };
+            Request::BoardFindSite {
+                board: board.clone(),
+                ask: serde_json::json!({"kind": kind, "designator": designator, "part": part,
+                    "net": net, "for": for_pad, "near": near, "within": within,
+                    "to_layer": to_layer, "count": count}),
+            }
+        }
         Command::Board(BoardCmd::Describe { board, refs, nets }) => Request::BoardDescribe {
             board: board.clone(),
             refs: refs.clone(),
