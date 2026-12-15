@@ -1153,6 +1153,7 @@ pub fn sweep(
                     input.asm,
                     &model,
                     &[],
+                    &[],
                     opts.below,
                     input.unit,
                     clearance,

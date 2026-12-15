@@ -71,6 +71,7 @@ impl Workspace {
         let req = Request::Clearance {
             part: part.clone(),
             instances: Vec::new(),
+            exclude: Vec::new(),
             below: None,
         };
         self.send(req, Route::Assembly(assembly::Asked::Clearance(part)));

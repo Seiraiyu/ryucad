@@ -1577,12 +1577,16 @@ pub enum Request {
     /// different occurrences whose boxes come within `below` (a length;
     /// by default a hundredth of the assembly's diagonal), closest first,
     /// with the nearest points; with `instances`, the pairs with a side
-    /// under those instance paths. Pairs at 0 touch or interfere.
+    /// under those instance paths. Pairs at 0 touch or interfere. With
+    /// `exclude`, pairs with a side under one of those instance paths are
+    /// left out: a camera's field cone, a cable envelope.
     #[serde(rename = "clearance")]
     Clearance {
         part: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         instances: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        exclude: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         below: Option<String>,
     },

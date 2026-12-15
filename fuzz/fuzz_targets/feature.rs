@@ -498,7 +498,7 @@ fn assemble(written: &str, after_instances: bool, job: &Job) {
         // a pair interference finds sharing a volume at 0 when measured.
         let unit = ryucad::units::Unit::Mm;
         let near = |cache: &mut ryucad::clearance::Cache| {
-            ryucad::clearance::find(&part, &model, &[], None, unit, cache).expect("clearance")
+            ryucad::clearance::find(&part, &model, &[], &[], None, unit, cache).expect("clearance")
         };
         let mut cache = ryucad::clearance::Cache::default();
         let c = near(&mut cache);

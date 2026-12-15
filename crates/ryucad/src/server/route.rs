@@ -364,8 +364,9 @@ pub(crate) fn dispatch(
         Request::Clearance {
             part,
             instances,
+            exclude,
             below,
-        } => crate::clearance::run(session, &part, &instances, below.as_deref()),
+        } => crate::clearance::run(session, &part, &instances, &exclude, below.as_deref()),
         Request::SheetGet { part, solid, rev } => {
             crate::sheet_metal::report::get(session, &part, solid.as_deref(), rev.as_deref())
         }

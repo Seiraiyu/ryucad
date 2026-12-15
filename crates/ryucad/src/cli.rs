@@ -462,6 +462,10 @@ enum Command {
         /// for more.
         #[arg(long = "instance", value_name = "PATH")]
         instances: Vec<String>,
+        /// Leave out pairs with a side under this instance path (a camera's field cone, a
+        /// cable envelope); repeat for more.
+        #[arg(long = "exclude", value_name = "PATH")]
+        exclude: Vec<String>,
         /// Pairs whose boxes come within this length (5 mm).
         #[arg(long, value_name = "LENGTH")]
         below: Option<String>,
@@ -6163,10 +6167,12 @@ fn request(cmd: &Command) -> Option<Request> {
         Command::Clearance {
             part,
             instances,
+            exclude,
             below,
         } => Request::Clearance {
             part: part.clone(),
             instances: instances.clone(),
+            exclude: exclude.clone(),
             below: below.clone(),
         },
         Command::Appearance { part, of, rev } => Request::AppearanceGet {
