@@ -621,6 +621,7 @@ pub fn document(session: &mut Session, ask: &Ask) -> Result<(env::Envelope, Vec<
         cutouts,
         circles,
         keepouts: ks,
+        thickness_nm: None,
     };
     env::judge(&d).map_err(|e| fault(&e, "the envelope"))?;
     Ok((d, warnings))
