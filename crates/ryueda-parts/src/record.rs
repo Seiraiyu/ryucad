@@ -94,7 +94,11 @@ pub struct Record {
     pub category: Option<Category>,
     /// As the source writes them, under the vocabulary's names where it
     /// has one (`param::name_for`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "tidied"
+    )]
     pub parameters: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub offers: Vec<Offer>,
@@ -146,6 +150,17 @@ pub fn squash(s: &str) -> String {
         .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_lowercase())
         .collect()
+}
+
+/// A record's parameters, quantities tidied as they are read (#1485).
+fn tidied<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
+    let mut m = BTreeMap::<String, String>::deserialize(d)?;
+    for (k, v) in m.iter_mut() {
+        if let Some(t) = crate::param::tidy(k, v) {
+            *v = t;
+        }
+    }
+    Ok(m)
 }
 
 #[cfg(test)]

@@ -109,6 +109,25 @@ impl Dec {
         })
     }
 
+    /// Rounded half away from zero to at most `keep` significant digits
+    /// (#1485: a float's shortest text carries up to 17, of which 15 are
+    /// always the value's).
+    pub fn round(self, keep: u32) -> Dec {
+        let have = digits(self.mantissa);
+        if have <= keep || keep == 0 {
+            return self;
+        }
+        let drop = have - keep;
+        let p = 10i128.pow(drop);
+        let (q, r) = (self.mantissa / p, self.mantissa % p);
+        let q = if r.abs() * 2 >= p {
+            q + self.mantissa.signum()
+        } else {
+            q
+        };
+        Dec::new(q, self.exp + drop as i32).unwrap_or(self)
+    }
+
     pub fn abs(self) -> Dec {
         Dec {
             mantissa: self.mantissa.abs(),
