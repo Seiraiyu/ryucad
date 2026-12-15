@@ -374,7 +374,6 @@ fn bores_on_a_diagonal(gap: f64) -> Body {
 /// the wide edge is A's top rim, which passes 80 µm from B, the triangles
 /// there reach 98 µm and the pair is measured. Each is clear.
 #[test]
-#[ignore = "28.B: until Task 7"]
 fn a_wide_edge_widens_only_the_triangles_beside_it() {
     use ryukei::geom::Point3;
     use ryukei::measure::thin_with;
@@ -415,7 +414,6 @@ fn a_wide_edge_widens_only_the_triangles_beside_it() {
 /// of a row of 24 (main: 6.8 M and 27.4 M, each pair meshing the whole
 /// body every round), and each row the same bits on one thread and four.
 #[test]
-#[ignore = "28.B: until Task 7"]
 fn a_row_of_bores_costs_about_linearly() {
     use ryukei::measure::thin_with;
     use ryukei::work::Work;
