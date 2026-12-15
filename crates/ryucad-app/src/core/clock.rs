@@ -371,10 +371,15 @@ mod tests {
         drop(enter("nothing"));
         let f = end().unwrap();
         let ms = |d: Duration| d.as_secs_f64() * 1e3;
-        assert!((5.5..9.0).contains(&ms(f.own("viewport"))), "{f:?}");
-        assert!((5.5..9.0).contains(&ms(f.own("picker"))), "{f:?}");
-        assert!((11.5..16.0).contains(&ms(f.inclusive("viewport"))), "{f:?}");
-        assert!((2.5..5.0).contains(&ms(f.own("tree"))), "{f:?}");
+        // Lower bounds only: a busy runner can preempt a spin, so a phase
+        // may run long but never short. Exclusive accounting shows in the
+        // sum: counting the picker in the viewport's own time too would
+        // make the phases' own times add up to more than the frame.
+        assert!(ms(f.own("viewport")) >= 6.0, "{f:?}");
+        assert!(ms(f.own("picker")) >= 6.0, "{f:?}");
+        assert!(ms(f.inclusive("viewport")) >= 12.0, "{f:?}");
+        assert!(ms(f.own("tree")) >= 3.0, "{f:?}");
+        assert!(f.own.iter().sum::<Duration>() <= f.total, "{f:?}");
         assert!(f.total >= f.inclusive("viewport") + f.own("tree"));
         assert_eq!(last(), f);
         // A phase outside a frame times nothing.

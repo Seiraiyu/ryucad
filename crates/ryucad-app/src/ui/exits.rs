@@ -1152,6 +1152,14 @@ mod tests {
         set_slow_frame(crate::core::clock::SLOW_FRAME);
         let line = last_slow().expect("a line");
         assert!(line.starts_with("slow frame: "), "{line}");
-        assert!(line.contains("tree 2") || line.contains("tree 3"), "{line}");
+        // A sleep lasts at least its length, never exactly: macOS's runners
+        // overslept 2 ms to 10. So the figure is bounded below only.
+        let tree: u64 = line
+            .split("tree ")
+            .nth(1)
+            .and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("no tree figure: {line}"));
+        assert!(tree >= 2, "{line}");
     }
 }
