@@ -351,6 +351,13 @@ pub(crate) fn judge(
                                 r["leaves"] =
                                     serde_json::json!(leaves(root, full, id, r, sides, &side));
                             }
+                            let now: BTreeSet<String> = check
+                                .findings
+                                .iter()
+                                .filter(|f| f.is_error())
+                                .map(|f| f.id.clone())
+                                .collect();
+                            withhold(&mut x, &now);
                             out.clashes.push(x)
                         }
                         (false, x) => out.faults.push(x),
@@ -531,6 +538,26 @@ pub fn leaves(
             .map(|f| serde_json::json!({"id": f.id, "code": f.code, "message": f.message}))
             .collect(),
         Err(e) => vec![serde_json::json!({"code": e.code, "message": e.message})],
+    }
+}
+
+/// Moves each of item `x`'s repairs that `merge resolve` would refuse to
+/// `withheld` (ryueda 22.A, report 1392): one whose `leaves` holds an
+/// error the merged board hasn't now (`now`, its error IDs), or says the
+/// board wouldn't check (an entry with no ID). An error already there is
+/// no refusal: resolve refuses only what a batch adds.
+pub fn withhold(x: &mut Value, now: &BTreeSet<String>) {
+    let all = x["repairs"].as_array().cloned().unwrap_or_default();
+    let (kept, held): (Vec<Value>, Vec<Value>) = all.into_iter().partition(|r| {
+        r["leaves"].as_array().into_iter().flatten().all(|l| {
+            l["id"]
+                .as_str()
+                .is_some_and(|id| now.contains(id))
+        })
+    });
+    x["repairs"] = serde_json::json!(kept);
+    if !held.is_empty() {
+        x["withheld"] = serde_json::json!(held);
     }
 }
 
@@ -808,5 +835,21 @@ mod tests {
         assert_eq!(e.details["report"]["findings"][0]["id"], f.id.as_str());
         let had: BTreeSet<String> = [f.id.clone()].into();
         assert!(refuse_added("main", &[f], &had).is_ok(), "the merge had it");
+    }
+
+    #[test]
+    fn a_repair_resolve_would_refuse_is_withheld() {
+        let now: BTreeSet<String> = ["old".to_owned()].into();
+        let r = |id: &str, leaves: Value| serde_json::json!({"id": id, "leaves": leaves});
+        let mut x = serde_json::json!({"repairs": [
+            r("keep_ours", serde_json::json!([{"id": "old", "code": "drc_clearance"}])),
+            r("keep_theirs", serde_json::json!([{"id": "new", "code": "board_unplaced"}])),
+            r("unplace", serde_json::json!([{"code": "invalid_document", "message": "m"}])),
+        ]});
+        withhold(&mut x, &now);
+        assert_eq!(x["repairs"].as_array().unwrap().len(), 1, "{x}");
+        assert_eq!(x["repairs"][0]["id"], "keep_ours", "an error already there is no refusal");
+        assert_eq!(x["withheld"][0]["id"], "keep_theirs");
+        assert_eq!(x["withheld"][1]["id"], "unplace", "a board that wouldn't check is refused too");
     }
 }

@@ -288,6 +288,8 @@ fn plan(
         r["leaves"] = json!(left);
     }
     x["repairs"] = json!(repairs);
+    let now: BTreeSet<String> = now.into_iter().map(str::to_owned).collect();
+    super::clash::withhold(x, &now);
 }
 
 /// Board `board`'s duplicate work in the merge (#1362), from its merged
