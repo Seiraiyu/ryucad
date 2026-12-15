@@ -15,7 +15,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap, HashMap};
 
-use ryu_board::geom::{Nm, Point, Rect};
+use ryu_board::geom::{Nm, Point, Rect, orient};
 use ryu_copper::measure::{self, Body, Verdict};
 
 use crate::route::Step;
@@ -120,7 +120,15 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
                 continue;
             }
             let need = self.clearances.need(self.s.net, &i, layer);
-            if measure::closer(&disc, &i.body, need) == Verdict::No {
+            // A track's waypoint must also lie outside the item's hull, as
+            // the walk grows it (`walk::walk`): a leg ending inside one is
+            // refused there, though its exact clearance holds.
+            let in_hull = what == Placing::Track
+                && i.body.bounds().is_some_and(|b| {
+                    let ring = crate::hull::hull(b, need + d / 2 + d % 2 + 1);
+                    (0..ring.len()).all(|k| orient(ring[k], ring[(k + 1) % ring.len()], p) >= 0)
+                });
+            if !in_hull && measure::closer(&disc, &i.body, need) == Verdict::No {
                 continue;
             }
             if i.fixed || !self.s.shove {
