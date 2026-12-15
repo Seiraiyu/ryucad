@@ -1245,6 +1245,85 @@ pub(crate) fn follow_all(files: &mut Files, what: &Renamed, sides: &Sides) -> Re
     Ok(())
 }
 
+/// A kept component's designator (#860): the next free one of its prefix
+/// over every component file's in `files`, unless it is locked or none
+/// is free; then it stays, and the next status lists the clash.
+fn renumbered_kept(files: &Files, copy: &mut Value) {
+    if copy["refdes_locked"] == true {
+        return;
+    }
+    let Some(cur) = copy["refdes"].as_str().map(str::to_owned) else {
+        return;
+    };
+    let Some((prefix, _, rest)) = conn::numbered(&cur) else {
+        return;
+    };
+    let taken: BTreeSet<String> = files
+        .iter()
+        .filter(|(p, _)| p.starts_with("blocks/") && p.contains("/components/"))
+        .filter_map(|(_, b)| json_of(b)?["refdes"].as_str().map(str::to_owned))
+        .collect();
+    if !taken.contains(&cur) {
+        return;
+    }
+    let mut n = 1;
+    if let Some(to) = crate::annotate::next_free(prefix, rest, &mut n, &taken) {
+        copy["refdes"] = json!(to);
+    }
+}
+
+/// `keep_both` (#860): ours' file stays (its record settled), theirs' is
+/// written under the planned ID, a component's with the next free
+/// designator when ours holds its own, and what theirs alone wrote
+/// follows the new ID ([`follow_all`]). A placement partner is written
+/// under its new occurrence and follows nothing.
+fn keep_both(files: &mut Files, x: &Value, planned: &Value, sides: &Sides) -> Result<()> {
+    let path = x["files"][0].as_str().unwrap_or_default().to_owned();
+    let to = planned["to"].as_str().unwrap_or_default().to_owned();
+    let what = collided(&path).ok_or_else(|| {
+        Error::new(
+            Code::RepairConflict,
+            format!("{path} can't be kept both ways"),
+        )
+        .with("path", &path)
+    })?;
+    let new_path = match &what {
+        Collided::Component { block, .. } => format!("blocks/{block}/components/{to}.json"),
+        Collided::Net { block, .. } => format!("blocks/{block}/nets/{to}.json"),
+        Collided::Rail { .. } => format!("rails/{to}.json"),
+        Collided::Placement { board, .. } => crate::board::file::placement_path(
+            &Id::parse(board, "board")?,
+            planned["occurrence"].as_str().unwrap_or_default(),
+        ),
+    };
+    if files.contains_key(&new_path) {
+        return Err(Error::new(
+            Code::RepairConflict,
+            format!("{new_path} is taken now: run merge status again"),
+        )
+        .with("path", &new_path));
+    }
+    crate::validate::settle_record(files, &path, "", Kind::IdCollision, x.get("ours").cloned())?;
+    let mut copy = x["theirs"].clone();
+    if matches!(what, Collided::Component { .. }) {
+        renumbered_kept(files, &mut copy);
+    }
+    files.insert(
+        new_path,
+        crate::canonical::to_string(&copy).into_bytes().into(),
+    );
+    let renamed = match what {
+        Collided::Component { block, id } => Some(Renamed::Component { block, old: id, to }),
+        Collided::Net { block, id } => Some(Renamed::Net { block, old: id, to }),
+        Collided::Rail { id } => Some(Renamed::Rail { old: id, to }),
+        Collided::Placement { .. } => None,
+    };
+    match renamed {
+        Some(r) => follow_all(files, &r, sides),
+        None => Ok(()),
+    }
+}
+
 /// Theirs' library object of a whole-file `id_collision` takes ID `to`:
 /// the file keeps ours' (its record settled), theirs' is written under
 /// the new ID, and every file the merge took whole from theirs that
@@ -1605,6 +1684,7 @@ pub(crate) fn repair(
             }
         }
         ("id_collision", "renumber") => renumber_library(files, x, &planned, sides)?,
+        ("id_collision", "keep_both") => keep_both(files, x, &planned, sides)?,
         // Board repairs (plan 14.C): each write the status planned.
         ("board_clash", "keep_ours" | "keep_theirs" | "unplace") => {
             for w in planned["writes"].as_array().into_iter().flatten() {
@@ -2283,6 +2363,7 @@ pub(crate) mod tests {
     /// what both sides added under one ID: `(path, ours, theirs)`.
     fn collisions(r: &Path, list: &[(&str, Value, Value)]) {
         crate::validate::tests::erc_conflict(r);
+        library_in(r);
         for (path, ours, theirs) in list {
             let mut rec = ours.clone();
             rec["conflicts"] =
@@ -2298,7 +2379,7 @@ pub(crate) mod tests {
     }
 
     fn place(x: i64) -> Value {
-        json!({"kind": "ryueda.placement", "format": 1, "at": [x, 0], "rotation_mdeg": 0})
+        json!({"kind": "ryueda.placement", "format": 1, "at": [x, 10_000_000], "rotation_mdeg": 0})
     }
 
     #[test]
@@ -2464,5 +2545,107 @@ pub(crate) mod tests {
             theirs: f("1"),
         };
         assert!(!theirs_alone(&both, &f("1"), "a.json"), "ours changed it too");
+    }
+
+    fn keep(id: &str, choice: &str, repair: Option<&str>) -> crate::proto::Resolution {
+        crate::proto::Resolution {
+            conflict: id.to_owned(),
+            choice: choice.to_owned(),
+            value: None,
+            repair: repair.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn keep_both_writes_theirs_under_the_new_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        crate::project::tests::design_in(r);
+        // Both sides took TP4; theirs' differs in its value.
+        let mut theirs = tp("TP4", "sda");
+        theirs["value"] = json!("1k");
+        collisions(
+            r,
+            &[("blocks/top/components/tp4.json", tp("TP4", "sda"), theirs)],
+        );
+        let mut s = Session::open(r).unwrap();
+        crate::validate::resolve(
+            &mut s,
+            &[keep("blocks/top/components/tp4.json#", "repair", Some("keep_both"))],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let read = |p: &str| -> Value {
+            serde_json::from_slice(&std::fs::read(r.join(p)).unwrap()).unwrap()
+        };
+        assert_eq!(read("blocks/top/components/tp4.json"), tp("TP4", "sda"));
+        let kept = read("blocks/top/components/tp4-2.json");
+        assert_eq!(kept["value"], "1k");
+        assert_eq!(kept["refdes"], "TP1", "the next free designator");
+    }
+
+    #[test]
+    fn keep_both_partners_take_one_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        crate::project::tests::design_in(r);
+        collisions(
+            r,
+            &[
+                (
+                    "blocks/top/components/tp4.json",
+                    tp("TP4", "nc"),
+                    tp("TP5", "nc"),
+                ),
+                (
+                    "boards/main/placements/tp4.json",
+                    place(10_000_000),
+                    place(20_000_000),
+                ),
+            ],
+        );
+        put(
+            r,
+            &[(
+                "boards/main/board.json",
+                Some(json!({"kind": "ryueda.board", "format": 1, "name": "Main", "design": "d",
+                    "preset": "jlc-2l", "outline": {"start": [0, 0], "edges": [
+                        {"type": "line", "to": [30_000_000, 0]},
+                        {"type": "line", "to": [30_000_000, 20_000_000]},
+                        {"type": "line", "to": [0, 20_000_000]},
+                        {"type": "line", "to": [0, 0]}]}})),
+            )],
+        );
+        let mut s = Session::open(r).unwrap();
+        let e = crate::validate::resolve(
+            &mut s,
+            &[
+                keep("blocks/top/components/tp4.json#", "repair", Some("keep_both")),
+                keep("boards/main/placements/tp4.json#", "ours", None),
+            ],
+            &BTreeMap::new(),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{}", e.message);
+        assert!(
+            e.message.contains("boards/main/placements/tp4.json#"),
+            "{}",
+            e.message
+        );
+        // Asked for one, both are settled.
+        let out = crate::validate::resolve(
+            &mut s,
+            &[keep("blocks/top/components/tp4.json#", "repair", Some("keep_both"))],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            out["resolved"],
+            json!([
+                "blocks/top/components/tp4.json#",
+                "boards/main/placements/tp4.json#"
+            ])
+        );
+        assert!(r.join("boards/main/placements/tp4-2.json").exists());
     }
 }

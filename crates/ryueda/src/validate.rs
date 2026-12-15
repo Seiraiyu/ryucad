@@ -1293,6 +1293,59 @@ fn settle(
         }
         resolved.push(r.conflict.clone());
     }
+    // keep_both's partners settle together (#860): one choice for all,
+    // the rest added when one asks for keep_both.
+    let chosen: BTreeMap<&str, (&str, Option<&str>)> = resolutions
+        .iter()
+        .map(|r| {
+            (
+                r.conflict.as_str(),
+                (r.choice.as_str(), r.repair.as_deref()),
+            )
+        })
+        .collect();
+    let mut added: Vec<Value> = Vec::new();
+    for r in resolutions {
+        let found = find(now, &r.conflict)?;
+        let with: Vec<&str> = found["with"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if found["kind"] != "id_collision" || with.is_empty() {
+            continue;
+        }
+        let mine = (r.choice.as_str(), r.repair.as_deref());
+        let differ: Vec<&str> = with
+            .iter()
+            .copied()
+            .filter(|w| chosen.get(w).is_some_and(|c| *c != mine))
+            .collect();
+        if !differ.is_empty() {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!(
+                    "{} and {} are settled together, with one choice",
+                    r.conflict,
+                    differ.join(", ")
+                ),
+            )
+            .with("conflict", &r.conflict)
+            .with("with", &with));
+        }
+        if r.repair.as_deref() == Some("keep_both") {
+            for w in with.iter().filter(|w| !chosen.contains_key(*w)) {
+                if !added.iter().any(|x| x["id"] == *w) {
+                    added.push(find(now, w)?.clone());
+                }
+            }
+        }
+    }
+    for x in added {
+        resolved.push(x["id"].as_str().unwrap_or_default().to_owned());
+        semantic.push((x, "keep_both".to_owned()));
+    }
     for (block, _, _) in &whole {
         if areas.contains_key(block) {
             return Err(Error::new(
@@ -1305,6 +1358,9 @@ fn settle(
         }
     }
     if !semantic.is_empty() {
+        // The files before the repairs: a kept placement's board is
+        // judged against them with every keep_both record taken as ours'.
+        let pre = files.clone();
         let sides = sides(at.root, at.state)?;
         for (x, id) in &semantic {
             crate::clash::repair(at.root, files, x, id, &sides)?;
@@ -1315,6 +1371,36 @@ fn settle(
             let added = crate::write::added_errors(&p.faults(), &after.faults());
             if !added.is_empty() {
                 return Err(crate::write::refused("the repairs", &added));
+            }
+        }
+        // A kept placement may not add a board error (plan 14.C's rule).
+        let touched: BTreeSet<&str> = semantic
+            .iter()
+            .filter_map(|(x, _)| x["concerns"]["board"].as_str())
+            .collect();
+        if !touched.is_empty() {
+            let p = project_over(at.root, files)?;
+            let mut ours_only = pre;
+            for (x, rep) in &semantic {
+                if rep == "keep_both"
+                    && let Some(path) = x["files"][0].as_str()
+                {
+                    settle_record(&mut ours_only, path, "", Kind::IdCollision, x.get("ours").cloned())?;
+                }
+            }
+            let q = project_over(at.root, &ours_only)?;
+            for b in touched {
+                let id = Id::parse(b, "board")?;
+                if let Some(bf) = p.boards.get(&id) {
+                    let found = crate::board::drc::check(&p, bf)?.findings;
+                    let mut before = at.board_errors.get(&id).cloned().unwrap_or_default();
+                    if let Some(qf) = q.boards.get(&id)
+                        && let Ok(c) = crate::board::drc::check(&q, qf)
+                    {
+                        before.extend(c.findings.iter().filter(|f| f.is_error()).map(|f| f.id.clone()));
+                    }
+                    crate::board::clash::refuse_added(b, &found, &before)?;
+                }
             }
         }
     }
@@ -1511,8 +1597,22 @@ pub fn resolve(
     // before it (plan 14.C).
     let mut befores: BTreeMap<Id, Option<Vec<crate::board::drc::Finding>>> = BTreeMap::new();
     let mut board_errors = BTreeMap::new();
+    // Each item asked and its keep_both partners (#860).
+    let mut asked: Vec<String> = Vec::new();
     for r in resolutions {
-        let Some(b) = find(&now, &r.conflict)
+        asked.push(r.conflict.clone());
+        if let Ok(x) = find(&now, &r.conflict) {
+            asked.extend(
+                x["with"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|w| w.as_str().map(str::to_owned)),
+            );
+        }
+    }
+    for conflict in &asked {
+        let Some(b) = find(&now, conflict)
             .ok()
             .and_then(|x| x["concerns"]["board"].as_str())
         else {
