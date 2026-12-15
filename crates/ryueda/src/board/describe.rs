@@ -285,6 +285,94 @@ pub fn nets(c: &Connectivity, s: &BoardShapes, only: &[String]) -> Vec<Value> {
         .collect()
 }
 
+/// Density's cells.
+pub const CELL_NM: i64 = 5_000_000;
+/// Density's samples within a cell.
+pub const DENSITY_STEP_NM: i64 = 500_000;
+/// A free square is named when at least this big.
+pub const FREE_MIN_NM: i64 = 2_000_000;
+
+/// Per copper layer, per 5 mm cell of the outline's box (rows bottom to
+/// top, each left to right): the share of samples inside the outline on
+/// copper, and the side of the largest square of samples inside the
+/// outline and off copper, named when at least `FREE_MIN_NM`.
+pub fn density(c: &Connectivity, s: &BoardShapes) -> Vec<Value> {
+    let opts = BodyOptions::default();
+    let outline = Body::of_shape(&s.outline, &opts);
+    let Some(bx) = outline.bounds() else {
+        return Vec::new();
+    };
+    let index = c.copper.bodies();
+    let k = (CELL_NM / DENSITY_STEP_NM) as usize;
+    (0..s.n())
+        .map(|l| {
+            let mut cells = Vec::new();
+            let mut y0 = bx.min.y;
+            while y0 < bx.max.y {
+                let mut x0 = bx.min.x;
+                while x0 < bx.max.x {
+                    // free[r][q]: inside the outline and off copper.
+                    let mut free = vec![vec![false; k]; k];
+                    let (mut on, mut total) = (0i64, 0i64);
+                    for (r, row) in free.iter_mut().enumerate() {
+                        for (q, cell) in row.iter_mut().enumerate() {
+                            let p = Point::new(
+                                x0 + q as i64 * DENSITY_STEP_NM + DENSITY_STEP_NM / 2,
+                                y0 + r as i64 * DENSITY_STEP_NM + DENSITY_STEP_NM / 2,
+                            );
+                            if measure::contains(&outline, p) == Verdict::No {
+                                continue;
+                            }
+                            total += 1;
+                            let hit =
+                                index
+                                    .in_box(l, &Rect { min: p, max: p })
+                                    .into_iter()
+                                    .any(|key| {
+                                        index
+                                            .body(&key)
+                                            .is_some_and(|b| measure::contains(b, p) != Verdict::No)
+                                    });
+                            if hit {
+                                on += 1;
+                            } else {
+                                *cell = true;
+                            }
+                        }
+                    }
+                    // The largest all-free square, by the usual table.
+                    let mut best = 0usize;
+                    let mut t = vec![vec![0usize; k]; k];
+                    for r in 0..k {
+                        for q in 0..k {
+                            if free[r][q] {
+                                t[r][q] = if r == 0 || q == 0 {
+                                    1
+                                } else {
+                                    1 + t[r - 1][q].min(t[r][q - 1]).min(t[r - 1][q - 1])
+                                };
+                                best = best.max(t[r][q]);
+                            }
+                        }
+                    }
+                    let side = best as i64 * DENSITY_STEP_NM;
+                    let mut cell = json!({
+                        "at": [x0, y0],
+                        "copper_ppm": if total == 0 { 0 } else { on * 1_000_000 / total },
+                    });
+                    if side >= FREE_MIN_NM {
+                        cell["free_square_nm"] = json!(side);
+                    }
+                    cells.push(cell);
+                    x0 += CELL_NM;
+                }
+                y0 += CELL_NM;
+            }
+            json!({"layer": c.built.layer_name(l), "cells": cells})
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,5 +446,38 @@ mod tests {
         );
         assert_eq!(a["layers"], json!(["copper.top", "copper.bottom"]));
         assert_eq!(super::nets(&c, &s, &["a".into()]).len(), 1);
+    }
+
+    #[test]
+    fn density_counts_copper_by_cell_and_free_squares_are_found() {
+        let mut s = board(10 * MM, 10 * MM);
+        // A wide track across the lower cells.
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            2 * MM,
+            &[(MM, 2 * MM), (9 * MM, 2 * MM)],
+        );
+        let c = crate::board::connect::connect("b", &s);
+        let d = density(&c, &s);
+        let top = d.iter().find(|l| l["layer"] == "copper.top").unwrap();
+        let cells = top["cells"].as_array().unwrap();
+        // Two 5 mm cells across, two up.
+        assert_eq!(cells.len(), 4, "{top}");
+        assert!(cells[0]["copper_ppm"].as_i64().unwrap() > 0, "{top}");
+        assert_eq!(cells[2]["copper_ppm"], 0, "{top}");
+        assert!(
+            cells[2]["free_square_nm"].as_i64().unwrap() >= 2 * MM,
+            "{top}"
+        );
+        let bottom = d.iter().find(|l| l["layer"] == "copper.bottom").unwrap();
+        assert!(
+            bottom["cells"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|x| x["copper_ppm"] == 0)
+        );
     }
 }
