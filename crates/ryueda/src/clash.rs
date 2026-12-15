@@ -1366,7 +1366,7 @@ pub(crate) mod tests {
         assert_eq!(v["clean"], true, "{v}");
         assert_eq!(
             (v["already_failing"].clone(), v["warnings"].clone()),
-            (json!([]), json!([]))
+            (json!({"count": 0, "by_code": []}), json!([]))
         );
         // The merged project alone: nothing to compare.
         let p = s.project();
@@ -1804,7 +1804,7 @@ pub(crate) mod tests {
         let mut s = Session::open(r).unwrap();
         let v = crate::validate::status(&mut s).unwrap();
         assert_eq!(v["clean"], true, "{v}");
-        let codes: Vec<&str> = v["already_failing"]
+        let codes: Vec<&str> = v["already_failing"]["by_code"]
             .as_array()
             .unwrap()
             .iter()

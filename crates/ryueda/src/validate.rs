@@ -748,9 +748,78 @@ pub fn retry_stamp(session: &Session) -> String {
     }
 }
 
-/// `merge.status`: what the merge in progress leaves to settle. Kept by
-/// [`key`], so asking again about the same state costs nothing.
+/// The reference an `already_failing` entry is listed by: a finding's ID
+/// (ERC's and DRC's), `board:<id>` for a board that didn't check, else a
+/// fault's `<path>#<pointer>`.
+fn failing_ref(x: &Value) -> String {
+    if let Some(id) = x["id"].as_str() {
+        return id.to_owned();
+    }
+    if let Some(b) = x["board"].as_str() {
+        return format!("board:{b}");
+    }
+    let d = &x["details"];
+    format!(
+        "{}#{}",
+        d["path"].as_str().unwrap_or_default(),
+        d["pointer"].as_str().unwrap_or_default()
+    )
+}
+
+/// `already_failing` as `merge status` answers it (#861): how many, and
+/// per code how many with the first three references and the line the
+/// panel shows, most first, then by code; with `full`, every entry under
+/// `items` too.
+pub(crate) fn grouped(list: &[Value], full: bool) -> Value {
+    let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for x in list {
+        by.entry(x["code"].as_str().unwrap_or("unknown").to_owned())
+            .or_default()
+            .push(failing_ref(x));
+    }
+    let mut codes: Vec<(String, Vec<String>)> = by.into_iter().collect();
+    codes.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+    let by_code: Vec<Value> = codes
+        .into_iter()
+        .map(|(code, mut refs)| {
+            refs.sort();
+            let first: Vec<String> = refs.iter().take(3).cloned().collect();
+            let more = if refs.len() > 3 { ", …" } else { "" };
+            let line = format!("{code} × {}: {}{more}", refs.len(), first.join(", "));
+            json!({"code": code, "count": refs.len(), "first": first, "line": line})
+        })
+        .collect();
+    let mut v = json!({"count": list.len(), "by_code": by_code});
+    if full {
+        v["items"] = json!(list);
+    }
+    v
+}
+
+/// A status as answered: `already_failing` grouped ([`grouped`]).
+fn answered(mut v: Value, full: bool) -> Value {
+    let list = v["already_failing"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    v["already_failing"] = grouped(&list, full);
+    v
+}
+
+/// `merge.status`: what the merge in progress leaves to settle, kept by
+/// [`key`]; `already_failing` grouped, with every entry under `full`.
+pub fn status_with(session: &mut Session, full: bool) -> Result<Value> {
+    Ok(answered(kept(session)?, full))
+}
+
+/// [`status_with`], grouped only.
 pub fn status(session: &mut Session) -> Result<Value> {
+    status_with(session, false)
+}
+
+/// What `merge.status` holds, `already_failing` in full. Kept by [`key`],
+/// so asking again about the same state costs nothing.
+fn kept(session: &mut Session) -> Result<Value> {
     let key = key(session);
     if let (Some(k), Some((was, v))) = (&key, &session.merge_status)
         && k == was
@@ -1242,7 +1311,7 @@ pub fn resolve(
         crate::server::check_revision(scope, &actual, Some(rev))?;
     }
     let root = session.root().to_path_buf();
-    let now = status(session)?;
+    let now = kept(session)?;
     let (repo, state) = merging(&root)?;
     // The boards the batch's items concern, and each board's findings
     // before it (plan 14.C).
@@ -1325,7 +1394,7 @@ pub fn unloaded(root: &Path, req: crate::proto::Request) -> Result<Value> {
         &Default::default(),
     )?;
     let crate::proto::Request::MergeResolve { resolutions, .. } = req else {
-        return Ok(now);
+        return Ok(answered(now, false));
     };
     let mut files = working.clone();
     let at = Merging {
@@ -1346,7 +1415,7 @@ pub fn unloaded(root: &Path, req: crate::proto::Request) -> Result<Value> {
         None,
         &Default::default(),
     )?;
-    Ok(json!({"resolved": resolved, "changes": changes, "status": after, "unloaded": true}))
+    Ok(json!({"resolved": resolved, "changes": changes, "status": answered(after, false), "unloaded": true}))
 }
 
 #[cfg(test)]
@@ -1446,7 +1515,7 @@ pub(crate) mod tests {
         let v = status(&mut s).unwrap();
         assert_eq!(
             (v["already_failing"].clone(), v["warnings"].clone()),
-            (json!([]), json!([]))
+            (json!({"count": 0, "by_code": []}), json!([]))
         );
         assert_eq!(
             (v["step"].as_str(), v["clean"].as_bool()),
@@ -1609,7 +1678,7 @@ pub(crate) mod tests {
             "{list}"
         );
         // The merge is answered from the files; anything else is refused.
-        let v = ask(crate::proto::Request::MergeStatus {}).unwrap().result;
+        let v = ask(crate::proto::Request::MergeStatus { full: false }).unwrap().result;
         assert_eq!(v["clean"], false, "{v}");
         let scene = crate::proto::Request::from_rpc("scene", Some(json!({}))).unwrap();
         assert_eq!(ask(scene).err().map(|e| e.code), Some(Code::MergeConflict));
@@ -1640,7 +1709,7 @@ pub(crate) mod tests {
             Some(Code::MergeConflict)
         );
         let ask = |req| crate::server::handle_safely(&mut None, None, None, r, req);
-        let v = ask(crate::proto::Request::MergeStatus {}).unwrap().result;
+        let v = ask(crate::proto::Request::MergeStatus { full: false }).unwrap().result;
         let ids: Vec<&str> = v["conflicts"]
             .as_array()
             .unwrap()
@@ -1737,5 +1806,40 @@ pub(crate) mod tests {
             c["message"],
             "blocks/top/components/tp4.json: each side added something different under this ID (/pins/1, /refdes)"
         );
+    }
+
+    #[test]
+    fn already_failing_is_grouped_by_code() {
+        let fault = |code: &str, path: &str| {
+            json!({"code": code, "severity": "error",
+            "message": "m", "details": {"path": path, "pointer": "/footprint"}})
+        };
+        let mut list: Vec<Value> = (1..=5)
+            .map(|n| fault("footprint_missing", &format!("blocks/b/components/c{n}.json")))
+            .collect();
+        list.push(json!({"id": "71fe55cf69247988", "code": "net_open", "message": "m"}));
+        list.push(json!({"code": "board_unchecked", "board": "main", "error": {}}));
+        let g = grouped(&list, false);
+        assert_eq!(g["count"], 7);
+        assert_eq!(g["by_code"][0]["code"], "footprint_missing");
+        assert_eq!(g["by_code"][0]["count"], 5);
+        assert_eq!(
+            g["by_code"][0]["first"],
+            json!([
+                "blocks/b/components/c1.json#/footprint",
+                "blocks/b/components/c2.json#/footprint",
+                "blocks/b/components/c3.json#/footprint",
+            ])
+        );
+        assert_eq!(
+            g["by_code"][0]["line"],
+            "footprint_missing × 5: blocks/b/components/c1.json#/footprint, blocks/b/components/c2.json#/footprint, blocks/b/components/c3.json#/footprint, …"
+        );
+        // Ties by code: board_unchecked before net_open.
+        assert_eq!(g["by_code"][1]["first"], json!(["board:main"]));
+        assert_eq!(g["by_code"][2]["first"], json!(["71fe55cf69247988"]));
+        assert!(g.get("items").is_none());
+        assert_eq!(grouped(&list, true)["items"], json!(list));
+        assert_eq!(grouped(&[], false), json!({"count": 0, "by_code": []}));
     }
 }
