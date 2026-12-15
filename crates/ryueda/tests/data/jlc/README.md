@@ -27,3 +27,12 @@ and both sides assembled, then the BOM and CPL at the assembly step, and
 look at the component placement step's top and bottom views. Nothing is
 ever ordered. The owner logs the browser in; no agent holds JLC
 credentials.
+
+`polar-probe/` is ryueda 20.A's second probe, made after the first showed
+that JLC's SOT-23-5 model needs a turn of its own: a 40 × 56 mm two-layer
+board with eight red LEDs in 0603 (LCSC C2286, KT-0603R, pad 1 the
+cathode on the left) and eight NE555DR in SOIC-8 (LCSC C7593), both in
+stock at JLC on 2026-12-15, four of each on top and four on the bottom
+at 0, 90, 180 and 270, labelled and dotted the same way.
+`the_polar_probe_is_bit_exact` writes them under `UPDATE_GOLDEN=1`
+(file names `polar-*`).
