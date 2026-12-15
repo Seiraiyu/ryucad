@@ -8124,6 +8124,7 @@ fn a_board_exports_its_fabrication_package() {
     let r = p.ok(&["board", "export", "main", "--out", "fab", "--allow-errors"]);
     assert_eq!(r["out"], "fab");
     assert_eq!(r["allow_errors"], true);
+    assert!(r.get("assembly").is_none(), "no bottom parts: {r}");
     let files = r["files"].as_array().unwrap();
     assert!(files.iter().all(|f| f.get("text").is_none()), "{r}");
     let names: Vec<&str> = files.iter().map(|f| f["name"].as_str().unwrap()).collect();
@@ -10322,7 +10323,15 @@ fn parts_on_the_bottom_from_the_cli() {
             .contains(&json!("copper.bottom")),
         "{pad}"
     );
-    p.ok(&["board", "export", id, "--out", "fabb", "--allow-errors"]);
+    let exported = p.ok(&["board", "export", id, "--out", "fabb", "--allow-errors"]);
+    // ryueda 20.A (#999): the bottom-side convention the form wrote, and
+    // when it was checked in the fabricator's viewer.
+    assert_eq!(exported["assembly"]["form"], "jlc", "{exported}");
+    assert_eq!(
+        exported["assembly"]["bottom_rotation"],
+        json!({"mirror": false, "offset_mdeg": 0})
+    );
+    assert_eq!(exported["assembly"]["verified"], Value::Null);
     let text = fs::read_to_string(p.direct.join("board/fabb/breakout-pos.csv")).unwrap();
     let line = text
         .lines()

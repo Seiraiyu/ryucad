@@ -44,6 +44,19 @@ pub struct AssemblyForm {
     pub bottom_rotation: BottomRotation,
 }
 
+/// When each built-in form's bottom rotation was checked in its
+/// fabricator's own viewer, by form name (ryueda 20.A, #999). Not part of
+/// the preset's document: a date isn't a fact about the process.
+pub const BOTTOM_VERIFIED: &[(&str, &str)] = &[];
+
+/// The day `form`'s bottom rotation was checked, if it was.
+pub fn bottom_verified(form: &str) -> Option<&'static str> {
+    BOTTOM_VERIFIED
+        .iter()
+        .find(|(f, _)| *f == form)
+        .map(|(_, d)| *d)
+}
+
 /// How a form writes a bottom part's rotation from the placement's
 /// (counterclockwise as seen from the top): `mirror` negates it, then
 /// `offset_mdeg` is added, modulo a turn. The identity writes it as
