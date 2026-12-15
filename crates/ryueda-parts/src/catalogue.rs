@@ -70,7 +70,7 @@ pub struct Connector {
 }
 
 /// Every connector this ryueda has.
-pub const CONNECTORS: &[Connector] = &[crate::jlc::CONNECTOR];
+pub const CONNECTORS: &[Connector] = &[crate::jlc::CONNECTOR, crate::kicad::CONNECTOR];
 
 pub fn connector(name: &str) -> Option<&'static Connector> {
     CONNECTORS.iter().find(|c| c.name == name)

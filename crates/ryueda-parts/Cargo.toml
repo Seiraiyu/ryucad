@@ -17,6 +17,9 @@ rayon = "1"
 ryu-doc = { path = "../ryu-doc" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# KiCad's pinned archives (#1593): SHA-256 checked, then unpacked. Rust only.
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
 
 [features]
 # Fixtures in catalogues' own shapes, written by us, for ryueda's tests and

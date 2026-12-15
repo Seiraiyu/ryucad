@@ -19,6 +19,7 @@ pub mod distributor;
 pub mod fetch;
 pub mod jlc;
 pub mod keys;
+pub mod kicad;
 pub mod library;
 pub mod param;
 pub mod query;
