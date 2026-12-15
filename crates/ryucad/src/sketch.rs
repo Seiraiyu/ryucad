@@ -1130,6 +1130,8 @@ pub fn edit(
                 RevolveAxis::Ref(_) => r.loops.clone(),
             },
             Feature::Hole(h) => h.points.clone(),
+            // A base flange's loops: it reads its sketch too (#1492).
+            Feature::BaseFlange(b) => b.loops.clone(),
             Feature::Sweep(w) => w.profile.loops.clone(),
             Feature::Planar(x) => x.profile.loops.clone(),
             // The loops of every section on this sketch.

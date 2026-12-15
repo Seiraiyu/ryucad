@@ -45,15 +45,37 @@ pub fn pose(r: &Rigid) -> Pose {
     }
 }
 
-/// A solved pose as a file holds it: its origin and its z and x axes,
-/// `-0` written as `0` and the axes snapped ([`DocPose::snapped`]).
+/// How far a solved origin may be from a whole nanometre and still be
+/// written as it (#1448, #1461): a picometre, a hundredth of the mate
+/// solver's tolerance (`SOLVE_TOL`, 1e-10), so a pose snapped still holds
+/// its mates and a solve from it takes no step.
+const SOLVED_REACH_M: f64 = 1e-12;
+
+/// A solved origin component as a file holds it: the whole nanometre within
+/// [`SOLVED_REACH_M`], else as it is. `*` and `/` are correctly rounded
+/// in IEEE arithmetic and `round` is exact, with no fused multiply-add, so
+/// the bits are the same on every platform.
+pub(crate) fn snap_solved(x: f64) -> f64 {
+    let at = (x * 1e9).round() / 1e9;
+    if (at - x).abs() <= SOLVED_REACH_M {
+        if at == 0.0 { 0.0 } else { at }
+    } else {
+        x
+    }
+}
+
+/// A solved pose as a file holds it: its origin, each component at the
+/// nanometre it rounds to ([`snap_solved`]), and its z and x axes, `-0`
+/// written as `0` and the axes snapped ([`DocPose::snapped`]).
 pub fn doc_pose(p: &Pose) -> DocPose {
-    DocPose {
+    let mut d = DocPose {
         origin_m: p.origin,
         z: p.axis(2),
         x: p.axis(0),
     }
-    .snapped()
+    .snapped();
+    d.origin_m = d.origin_m.map(snap_solved);
+    d
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -571,5 +593,25 @@ mod tests {
         assert!(near(g.axis(2), f.axis(2).map(|c| -c)));
         assert!(g.skew() < 1e-15);
         assert_eq!(offset(&f, &Offset::NONE), f);
+    }
+
+    #[test]
+    fn solved_origins_are_written_at_the_nanometre_they_round_to() {
+        // #1448's and #1461's values (Newton's residue, 6e-15 m and 8e-16 m
+        // off), and one that is no nanometre and stays as it is.
+        let p = Pose {
+            rotation: Pose::IDENTITY.rotation,
+            origin: [0.288499999999994, -0.0109999999999992, 1.0 / 3.0],
+        };
+        assert_eq!(doc_pose(&p).origin_m, [0.2885, -0.011, 1.0 / 3.0]);
+        // A residue round zero is a plain zero, never -0.
+        let z = Pose {
+            rotation: Pose::IDENTITY.rotation,
+            origin: [-1e-13, 1e-13, 0.0],
+        };
+        assert_eq!(
+            doc_pose(&z).origin_m.map(f64::to_bits),
+            [0.0f64.to_bits(); 3]
+        );
     }
 }
