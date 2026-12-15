@@ -8,9 +8,17 @@
 //! contact, so the walk removes less, never more. It adds nothing: no
 //! track or via is ever routed here.
 
+use super::cmd::board_of;
 use super::connect::Connectivity;
+use super::file::{TRACKS, VIAS, route_path};
 use super::layout::{Built, Key};
+use super::route::{answer, start};
+use crate::error::{Code, Error, Result};
+use crate::id::Id;
+use crate::session::Session;
+use crate::write::{Writes, commit};
 use ryu_copper::connect::Node;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// An item of the board's copper, whatever its layers or pieces.
@@ -163,6 +171,185 @@ impl Graph {
     pub fn from_parts(&self, occs: &[String], locked: &BTreeSet<Thing>) -> BTreeSet<Thing> {
         self.walk(&self.pads_of(occs), &BTreeSet::new(), locked)
     }
+}
+
+/// The board's locked tracks and vias.
+pub(crate) fn locked(b: &super::load::BoardFiles) -> BTreeSet<Thing> {
+    let mut out = BTreeSet::new();
+    for (id, t) in &b.tracks {
+        if t.item.as_ref().is_ok_and(|t| t.locked) {
+            out.insert(Thing::Track(id.to_string()));
+        }
+    }
+    for (id, v) in &b.vias {
+        if v.item.as_ref().is_ok_and(|v| v.locked) {
+            out.insert(Thing::Via(id.to_string()));
+        }
+    }
+    out
+}
+
+/// The writes deleting `gone`'s tracks and vias.
+pub(crate) fn deletes(id: &Id, gone: &BTreeSet<Thing>) -> Result<Writes> {
+    let mut w = Writes::default();
+    for t in gone {
+        match t {
+            Thing::Track(x) => w.delete(route_path(id, TRACKS, &Id::parse(x, "track")?)),
+            Thing::Via(x) => w.delete(route_path(id, VIAS, &Id::parse(x, "via")?)),
+            _ => {}
+        }
+    }
+    Ok(w)
+}
+
+/// `{tracks, vias}` by reference.
+pub(crate) fn listed(b: &Built, set: &BTreeSet<Thing>) -> Value {
+    let pick = |f: fn(&Thing) -> bool| -> Vec<String> {
+        set.iter()
+            .filter(|t| f(t))
+            .map(|t| t.reference(b))
+            .collect()
+    };
+    json!({
+        "tracks": pick(|t| matches!(t, Thing::Track(_))),
+        "vias": pick(|t| matches!(t, Thing::Via(_))),
+    })
+}
+
+/// The open connections of `nets`, each with its `ratsnest:<net>:<n>`
+/// name, as `board route --connection` takes it.
+pub(crate) fn open_of(c: &super::drc::BoardCheck, nets: &BTreeSet<String>) -> Vec<Value> {
+    let mut out = Vec::new();
+    for o in c.conn.report.opens.iter().filter(|o| nets.contains(&o.net)) {
+        for (k, x) in super::connect::connections(&c.conn, o).iter().enumerate() {
+            let mut v = super::connect::connection_json(&c.conn, x);
+            v["net"] = json!(o.net);
+            v["connection"] = json!(format!("ratsnest:{}:{k}", o.net));
+            out.push(v);
+        }
+    }
+    out
+}
+
+fn not_found(id: &Id, what: &str) -> Error {
+    Error::new(Code::NotFound, format!("board {id} has no {what}")).with("ref", what)
+}
+
+fn unlocked(t: Thing, lock: &BTreeSet<Thing>, what: &str) -> Result<Thing> {
+    if lock.contains(&t) {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("{what} is locked; unlock it first (`board track edit` or `board via edit` --unlock)"),
+        )
+        .with("ref", what));
+    }
+    Ok(t)
+}
+
+/// `board.unroute` (ryueda 17.A): copper back to its junctions. `what`
+/// holds parts (`C4`), pads (`C4/2`), `track/<id>` and `via/<id>`;
+/// `nets` removes every unlocked track and via of each net. One change.
+pub fn unroute(
+    session: &mut Session,
+    board: &str,
+    what: &[String],
+    nets: &[String],
+    expected: Option<&str>,
+) -> Result<Value> {
+    let (id, before) = start(session, board, expected)?;
+    if what.is_empty() && nets.is_empty() {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "name parts (C4), pads (C4/2), track/<id> or via/<id>, or give --net",
+        )
+        .with("param", "what"));
+    }
+    let p = session.project();
+    let b = &p.boards[&id];
+    let file = board_of(b)?;
+    let lock = locked(b);
+    let (_, occs) = super::occ::occurrences(p, &file.design)?;
+    let all_nets = super::route::nets(p, &file.design)?;
+    let mut net_names = BTreeSet::new();
+    for n in nets {
+        net_names.insert(super::route::net_of(&all_nets, &file.design, n)?);
+    }
+    let mut parts = Vec::new();
+    let mut named: Vec<(Option<Thing>, String)> = Vec::new();
+    for w in what {
+        if let Some(t) = w.strip_prefix("track/") {
+            if !b.tracks.contains_key(&Id::parse(t, "track")?) {
+                return Err(not_found(&id, w));
+            }
+            named.push((
+                Some(unlocked(Thing::Track(t.to_owned()), &lock, w)?),
+                w.clone(),
+            ));
+        } else if let Some(v) = w.strip_prefix("via/") {
+            if !b.vias.contains_key(&Id::parse(v, "via")?) {
+                return Err(not_found(&id, w));
+            }
+            named.push((
+                Some(unlocked(Thing::Via(v.to_owned()), &lock, w)?),
+                w.clone(),
+            ));
+        } else if w.contains('/') {
+            named.push((None, w.clone()));
+        } else {
+            parts.push(
+                super::occ::resolve(&occs, &file.design, w)?
+                    .reference
+                    .clone(),
+            );
+        }
+    }
+    let c = session.board_check(&id)?;
+    let built = &c.conn.built;
+    let g = Graph::of(&c.conn);
+    let mut gone = g.from_parts(&parts, &lock);
+    for (t, w) in named {
+        match t {
+            Some(t) => gone.extend(g.walk(&BTreeSet::new(), &[t].into(), &lock)),
+            None => {
+                // A pad, by its board reference.
+                let full = format!("{id}:{w}");
+                let pad = g
+                    .net
+                    .keys()
+                    .find(|t| matches!(t, Thing::Pad { .. }) && t.reference(built) == full)
+                    .cloned()
+                    .ok_or_else(|| not_found(&id, &w))?;
+                gone.extend(g.walk(&[pad].into(), &BTreeSet::new(), &lock));
+            }
+        }
+    }
+    for (t, n) in &g.net {
+        if t.routed() && !lock.contains(t) && n.as_ref().is_some_and(|n| net_names.contains(n)) {
+            gone.insert(t.clone());
+        }
+    }
+    let affected: BTreeSet<String> = gone
+        .iter()
+        .filter_map(|t| g.net.get(t).cloned().flatten())
+        .collect();
+    let removed = listed(built, &gone);
+    drop(c);
+    if !gone.is_empty() {
+        commit(
+            session,
+            &format!("board {id} unroute"),
+            deletes(&id, &gone)?,
+        )?;
+    }
+    let after = session.board_check(&id)?;
+    let open = open_of(&after, &affected);
+    drop(after);
+    Ok(answer(
+        session,
+        &id,
+        json!({"removed": removed, "open": open}),
+        before,
+    ))
 }
 
 #[cfg(test)]

@@ -2199,6 +2199,20 @@ fn dispatch(
             lock,
             expected_revision.as_deref(),
         ),
+        Request::BoardUnroute {
+            dry_run: _,
+            brief: _,
+            board,
+            what,
+            nets,
+            expected_revision,
+        } => crate::board::unroute::unroute(
+            session,
+            &board,
+            &what,
+            &nets,
+            expected_revision.as_deref(),
+        ),
         Request::BoardTrackDelete {
             dry_run: _,
             brief: _,

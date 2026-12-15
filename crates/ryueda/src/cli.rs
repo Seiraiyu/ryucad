@@ -2726,6 +2726,22 @@ enum BoardCmd {
         #[arg(long = "net")]
         nets: Vec<String>,
     },
+    /// Remove copper back to its junctions and leave its connections as
+    /// ratsnest: a part's (C4) or a pad's (C4/2) tracks and vias, a track
+    /// or via by ID (track/<id>, via/<id>) to its junctions both ways, or
+    /// every unlocked track and via of a net (--net). A junction (a track
+    /// or via meeting three items or more, touching a pour, or locked)
+    /// stays. The answer lists what went and the open connections, as
+    /// `board route --connection` takes them. One change: `undo` puts it
+    /// back.
+    Unroute {
+        board: String,
+        what: Vec<String>,
+        #[arg(long = "net")]
+        nets: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
     /// The unrouted connections of the board's open nets: for each, the
     /// nearest link joining two of its islands, with each end's reference,
     /// layer and point. --net for one net, --ref for a part's.
@@ -6361,6 +6377,19 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             a: a.clone(),
             b: b.clone(),
             layer: layer.clone(),
+        },
+        Command::Board(BoardCmd::Unroute {
+            board,
+            what,
+            nets,
+            expect,
+        }) => Request::BoardUnroute {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            what: what.clone(),
+            nets: nets.clone(),
+            expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Describe { board, refs, nets }) => Request::BoardDescribe {
             board: board.clone(),

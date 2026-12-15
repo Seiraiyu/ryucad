@@ -1342,6 +1342,24 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// Copper back to its junctions, its connections left as ratsnest
+    /// (ryueda 17.A).
+    #[serde(rename = "board.unroute")]
+    BoardUnroute {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        what: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     #[serde(rename = "board.track.delete")]
     BoardTrackDelete {
         /// Judge and check the write without writing it (ryueda 8.A).
@@ -2982,6 +3000,7 @@ impl Request {
             | Request::BoardTrackDrag { dry_run, brief, .. }
             | Request::BoardViaMove { dry_run, brief, .. }
             | Request::BoardTrackDelete { dry_run, brief, .. }
+            | Request::BoardUnroute { dry_run, brief, .. }
             | Request::BoardTrackEdit { dry_run, brief, .. }
             | Request::BoardUnplace { dry_run, brief, .. }
             | Request::BoardViaAdd { dry_run, brief, .. }
@@ -3041,6 +3060,7 @@ impl Request {
             | Request::BoardTrackDrag { dry_run, brief, .. }
             | Request::BoardViaMove { dry_run, brief, .. }
             | Request::BoardTrackDelete { dry_run, brief, .. }
+            | Request::BoardUnroute { dry_run, brief, .. }
             | Request::BoardTrackEdit { dry_run, brief, .. }
             | Request::BoardUnplace { dry_run, brief, .. }
             | Request::BoardViaAdd { dry_run, brief, .. }
@@ -3177,6 +3197,7 @@ impl Request {
                 | Request::BoardTrackAdd { .. }
                 | Request::BoardTrackEdit { .. }
                 | Request::BoardTrackDelete { .. }
+                | Request::BoardUnroute { .. }
                 | Request::BoardViaAdd { .. }
                 | Request::BoardViaEdit { .. }
                 | Request::BoardViaDelete { .. }

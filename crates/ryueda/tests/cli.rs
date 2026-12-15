@@ -973,6 +973,7 @@ fn every_protocol_method_has_a_command() {
         ("board.near", &["board", "near"]),
         ("board.overlaps", &["board", "overlaps"]),
         ("board.describe", &["board", "describe"]),
+        ("board.unroute", &["board", "unroute"]),
         ("board.impedance", &["board", "impedance"]),
         ("board.length", &["board", "length"]),
         ("board.ratsnest", &["board", "ratsnest"]),
@@ -14448,4 +14449,67 @@ fn board_describe_gives_the_buck_in_words() {
     assert_eq!(one["parts"].as_array().unwrap().len(), 1, "{one}");
     assert_eq!(one["nets"].as_array().unwrap().len(), 1, "{one}");
     assert!(one["parts"][0]["open"].is_array(), "{one}");
+}
+
+#[test]
+fn board_unroute_leaves_a_parts_connections_as_ratsnest_and_undoes() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    // A net, then a track by ID, each to its junctions (dry runs).
+    let n = p.ok(&["--dry-run", "board", "unroute", id, "--net", "comp"]);
+    assert_eq!(
+        n["removed"]["tracks"],
+        json!([format!("{id}:track/5d5zfq2aya")]),
+        "{n}"
+    );
+    let t = p.ok(&["--dry-run", "board", "unroute", id, "track/ne6fzro7zc"]);
+    assert_eq!(
+        t["removed"]["tracks"],
+        json!([format!("{id}:track/ne6fzro7zc")]),
+        "{t}"
+    );
+    p.fails(&["board", "unroute", id, "Q99"], "not_found", 1);
+    p.fails(&["board", "unroute", id], "invalid_param", 1);
+    // A part, written.
+    let v = p.ok(&["board", "unroute", id, "C4"]);
+    let tracks: Vec<&str> = v["removed"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    assert!(
+        tracks.contains(&format!("{id}:track/ne6fzro7zc").as_str()),
+        "{v}"
+    );
+    // ss is open now, as ratsnest:ss:0.
+    let open = v["open"].as_array().unwrap();
+    assert!(
+        open.iter()
+            .any(|x| x["net"] == "ss" && x["connection"] == "ratsnest:ss:0"),
+        "{v}"
+    );
+    assert!(v["drc"].is_object(), "{v}");
+    // The route command takes the connection it names.
+    let dry = p.ok(&[
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--net",
+        "ss",
+        "--connection",
+        "ratsnest:ss:0",
+    ]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    // One change: undone through the daemon, ss is routed again.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (code, after) = p.run_in(
+        &p.daemon,
+        "board",
+        &["board", "ratsnest", id, "--net", "ss"],
+    );
+    assert_eq!(code, 0, "{after}");
+    assert_eq!(after["result"]["connections"], json!([]), "{after}");
 }
