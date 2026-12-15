@@ -5590,6 +5590,147 @@ fn parts_configure_from_the_cli() {
 
 #[path = "support/fake_jlc.rs"]
 mod fake_jlc;
+#[path = "support/fake_kicad.rs"]
+mod fake_kicad;
+
+/// #1593: a part made in one call from an LCSC number, both ways: KiCad's
+/// libraries synced from the fake site, a regulator's family symbol
+/// redrawn, its footprint imported and its model fetched once; a
+/// capacitor from the chip table; a pin table for a part KiCad lacks; one
+/// change undone whole.
+#[test]
+fn a_part_is_made_in_one_call_from_the_cli() {
+    let jlc = fake_jlc::start("2026-11-06T11:33:30+00:00", std::time::Duration::ZERO);
+    let kicad = fake_kicad::start();
+    let p = Pair::with_resistor_in(Pair::with_env(&[
+        ("RYUEDA_JLC_URL", &jlc.base),
+        ("RYUEDA_KICAD_URL", &kicad.base),
+        ("RYUEDA_KICAD_SHA256", &kicad.sha256),
+        ("RYUEDA_NOW", "1793964810"),
+    ]));
+    p.ok(&["parts", "sync", "jlc"]);
+    // No KiCad yet: refused with the command that fixes it.
+    let e = p.fails(
+        &["libcomp", "create", "ldo", "--from", "lcsc:C5446"],
+        "kicad_library_missing",
+        1,
+    );
+    assert_eq!(e["details"]["command"], "ryueda parts sync kicad");
+    let v = p.ok(&["parts", "sync", "kicad"]);
+    assert_eq!(v["files"], 2, "{v}");
+    let v = p.ok(&["parts", "sources"]);
+    assert_eq!(v["libraries"][0]["state"], "synced", "{v}");
+    assert_eq!(v["libraries"][0]["from"], "cache");
+    // A dry run shows it all and writes nothing (the model is fetched
+    // into the cache all the same).
+    let v = p.ok(&[
+        "libcomp",
+        "create",
+        "ldo",
+        "--from",
+        "lcsc:C5446",
+        "--dry-run",
+    ]);
+    assert_eq!(v["dry_run"], true, "{v}");
+    p.fails(&["libcomp", "show", "ldo"], "not_found", 1);
+    // The regulator: KiCad's family symbol redrawn, its footprint, its model.
+    let v = p.ok(&["libcomp", "create", "ldo", "--from", "lcsc:C5446"]);
+    assert_eq!(v["made"]["symbol"]["from"], "kicad", "{v}");
+    assert_eq!(v["made"]["symbol"]["how"], "family");
+    assert_eq!(
+        v["made"]["footprint"]["name"],
+        "Package_TO_SOT_SMD:SOT-23-5"
+    );
+    assert_eq!(v["made"]["model"]["state"], "stored");
+    assert_eq!(v["needs_review"][0]["reason"], "pins_from_family");
+    assert_eq!(v["libcomp"]["mpn"], "TPS7A2033PDBVR");
+    let model = "/kicad-packages3D/-/raw/9.0.9/Package_TO_SOT_SMD.3dshapes/SOT-23-5.step";
+    assert_eq!(
+        kicad.served.lock().unwrap().get(model),
+        Some(&1),
+        "fetched once, then kept"
+    );
+    let check = p.ok(&["lib", "check", "--symbol", "tps7a20xxpdbv"]);
+    assert_eq!(check["symbols"][0]["findings"], json!([]), "{check}");
+    // One change: one undo takes the symbol, footprint, model and
+    // component away (the daemon keeps the log).
+    let (_, h) = p.run_in(&p.daemon, "board", &["history"]);
+    let change = h["result"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| {
+            e["method"] == "libcomp.create" && e["files"].to_string().contains("tps7a20xxpdbv")
+        })
+        .unwrap()
+        .clone();
+    let files: Vec<String> = change["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap().to_owned())
+        .filter(|f| !f.ends_with(".gitattributes"))
+        .collect();
+    assert_eq!(files.len(), 4, "{files:?}");
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (code, _) = p.run_in(&p.daemon, "board", &["libcomp", "show", "ldo"]);
+    assert_eq!(code, 1);
+    let (code, _) = p.run_in(&p.daemon, "board", &["redo"]);
+    assert_eq!(code, 0);
+    // The capacitor: the chip footprint.
+    let v = p.ok(&[
+        "libcomp",
+        "create",
+        "100n",
+        "--from",
+        "lcsc:C1525",
+        "--param",
+        "capacitance=100 nF",
+    ]);
+    assert_eq!(
+        v["made"]["footprint"]["name"], "Capacitor_SMD:C_0402_1005Metric",
+        "{v}"
+    );
+    // An agent's pin table, for a part KiCad lacks.
+    p.write(
+        "board/pins.json",
+        r#"[{"number":"1","name":"IN","type":"power_in"},{"number":"2","name":"GND","type":"power_in"},
+            {"number":"3","name":"EN","type":"input"},{"number":"4","name":"NC","type":"no_connect"},
+            {"number":"5","name":"OUT","type":"power_out"}]"#,
+    );
+    let v = p.ok(&[
+        "libcomp",
+        "create",
+        "ldo b",
+        "--from",
+        "lcsc:C5446",
+        "--mpn",
+        "XYZ9000",
+        "--pins",
+        "pins.json",
+        "--with",
+        "symbol",
+    ]);
+    assert_eq!(v["made"]["symbol"]["from"], "pin_table", "{v}");
+    // Without one, what to do is named.
+    let e = p.fails(
+        &[
+            "libcomp",
+            "create",
+            "x",
+            "--from",
+            "lcsc:C5446",
+            "--mpn",
+            "XYZ9000",
+            "--with",
+            "symbol",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["needs_review"][0]["reason"], "no_pin_source");
+}
 
 #[test]
 fn the_jlc_catalogue_from_the_cli() {
@@ -5647,6 +5788,8 @@ fn the_jlc_catalogue_from_the_cli() {
         "100n",
         "--from",
         "lcsc:C1525",
+        "--with",
+        "none",
         "--param",
         "capacitance=100 nF",
     ]);
@@ -5663,6 +5806,8 @@ fn the_jlc_catalogue_from_the_cli() {
         "placed",
         "--from",
         "lcsc:C52923",
+        "--with",
+        "none",
         "--param",
         "capacitance=1 uF",
     ]);
@@ -5905,6 +6050,8 @@ fn digikey_from_the_cli() {
         "100n dk",
         "--from",
         "digikey:1276-1001-1-ND",
+        "--with",
+        "none",
         "--symbol",
         "r",
         "--prefix",
