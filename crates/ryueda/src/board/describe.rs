@@ -151,6 +151,7 @@ pub fn parts(c: &Connectivity, s: &BoardShapes, only: &[String]) -> Vec<Value> {
                     "over_pads": over_pads,
                 }))
             });
+        let crowding_ppm = crowding(c, s, *i, rect, &courts, own);
         let mut v = json!({
             "reference": ct.owner,
             "occurrence": ct.occurrence,
@@ -158,6 +159,7 @@ pub fn parts(c: &Connectivity, s: &BoardShapes, only: &[String]) -> Vec<Value> {
             "box": [[rect.min.x, rect.min.y], [rect.max.x, rect.max.y]],
             "neighbours": neighbours,
             "foreign_tracks": foreign,
+            "crowding_ppm": crowding_ppm,
         });
         if let Some(d) = designator {
             v["designator"] = d;
@@ -166,6 +168,121 @@ pub fn parts(c: &Connectivity, s: &BoardShapes, only: &[String]) -> Vec<Value> {
     }
     out.sort_by(|a, b| a["reference"].as_str().cmp(&b["reference"].as_str()));
     out
+}
+
+/// The ring round a courtyard that crowding judges.
+pub const CROWD_RING_NM: i64 = 1_000_000;
+/// The step of crowding's samples.
+pub const CROWD_STEP_NM: i64 = 250_000;
+
+/// Parts per million of the samples in the ring `CROWD_RING_NM` round a
+/// part's courtyard box (outside the box) that lie in another same-side
+/// courtyard or on another net's copper on the part's outer layer.
+fn crowding(
+    c: &Connectivity,
+    s: &BoardShapes,
+    i: usize,
+    rect: &Rect,
+    courts: &[Court],
+    own: Option<&BTreeSet<&str>>,
+) -> i64 {
+    let ct = &s.courtyards[i];
+    let outer = if ct.bottom {
+        s.n().saturating_sub(1)
+    } else {
+        0
+    };
+    let index = c.copper.bodies();
+    let (x0, y0) = (rect.min.x - CROWD_RING_NM, rect.min.y - CROWD_RING_NM);
+    let (x1, y1) = (rect.max.x + CROWD_RING_NM, rect.max.y + CROWD_RING_NM);
+    let (mut total, mut taken) = (0i64, 0i64);
+    let mut y = y0;
+    while y <= y1 {
+        let mut x = x0;
+        while x <= x1 {
+            let p = Point::new(x, y);
+            let inside = rect.min.x <= x && x <= rect.max.x && rect.min.y <= y && y <= rect.max.y;
+            if !inside {
+                total += 1;
+                let court = courts.iter().any(|(j, b, _)| {
+                    *j != i
+                        && s.courtyards[*j].bottom == ct.bottom
+                        && measure::contains(b, p) != Verdict::No
+                });
+                let copper = || {
+                    index
+                        .in_box(outer, &Rect { min: p, max: p })
+                        .into_iter()
+                        .any(|k| {
+                            let net = c
+                                .built
+                                .layout
+                                .items
+                                .get(&k)
+                                .and_then(|it| it.net.as_deref());
+                            let other = match (own, net) {
+                                (Some(o), Some(nm)) => !o.contains(nm),
+                                _ => true,
+                            };
+                            other
+                                && index
+                                    .body(&k)
+                                    .is_some_and(|b| measure::contains(b, p) != Verdict::No)
+                        })
+                };
+                if court || copper() {
+                    taken += 1;
+                }
+            }
+            x += CROWD_STEP_NM;
+        }
+        y += CROWD_STEP_NM;
+    }
+    if total == 0 {
+        0
+    } else {
+        taken * 1_000_000 / total
+    }
+}
+
+/// Each net's copper: tracks, vias, the copper layers it lies on (stack
+/// order), its pours and whether it is routed; `only` keeps the nets
+/// listed.
+pub fn nets(c: &Connectivity, s: &BoardShapes, only: &[String]) -> Vec<Value> {
+    let n = s.n();
+    type Tally = (usize, usize, BTreeSet<usize>, BTreeSet<String>);
+    let mut by: BTreeMap<&str, Tally> = BTreeMap::new();
+    for t in &s.tracks {
+        let e = by.entry(t.net.as_str()).or_default();
+        e.0 += 1;
+        if let Some(l) = t.layer.index(n) {
+            e.2.insert(l);
+        }
+    }
+    for v in &s.vias {
+        let e = by.entry(v.net.as_str()).or_default();
+        e.1 += 1;
+        e.2.extend(v.from..=v.to);
+    }
+    for p in &s.pours {
+        let e = by.entry(p.net.as_str()).or_default();
+        e.2.insert(p.layer);
+        e.3.insert(format!("{}:pour/{}", c.built.board, p.id));
+    }
+    let open: BTreeSet<&str> = c.report.opens.iter().map(|o| o.net.as_str()).collect();
+    by.into_iter()
+        .filter(|(net, _)| only.is_empty() || only.iter().any(|o| o == net))
+        .map(|(net, (tracks, vias, layers, pours))| {
+            json!({
+                "net": net,
+                "routed": !open.contains(net),
+                "tracks": tracks,
+                "vias": vias,
+                "layers": layers.into_iter().map(|l| c.built.layer_name(l).to_owned()).collect::<Vec<_>>(),
+                "pours": pours,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -203,5 +320,43 @@ mod tests {
         assert_eq!(u1["designator"]["orientation"], "horizontal");
         // One part asked.
         assert_eq!(super::parts(&c, &s, &["r1".into()]).len(), 1);
+    }
+
+    #[test]
+    fn crowding_rises_with_neighbours_and_nets_count_their_copper() {
+        let mut s = board(40 * MM, 20 * MM);
+        s.smd("u1", "1", (10 * MM, 10 * MM), (MM, MM), Some("a"))
+            .courtyard("u1", (10 * MM, 10 * MM), (2 * MM, 2 * MM), false);
+        let c = crate::board::connect::connect("b", &s);
+        let alone = parts(&c, &s, &[])[0]["crowding_ppm"].as_i64().unwrap();
+        s.smd(
+            "r1",
+            "1",
+            (11 * MM + 600 * UM, 10 * MM),
+            (MM, MM),
+            Some("b"),
+        )
+        .courtyard("r1", (11 * MM + 600 * UM, 10 * MM), (MM, 2 * MM), false)
+        .track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(10 * MM, 10 * MM), (10 * MM, 15 * MM)],
+        )
+        .via("v1", "a", (10 * MM, 15 * MM), 300 * UM, 600 * UM);
+        let c = crate::board::connect::connect("b", &s);
+        let crowded = parts(&c, &s, &["u1".into()])[0]["crowding_ppm"]
+            .as_i64()
+            .unwrap();
+        assert!(crowded > alone, "{alone} {crowded}");
+        let nets = nets(&c, &s, &[]);
+        let a = nets.iter().find(|n| n["net"] == "a").unwrap();
+        assert_eq!(
+            (a["tracks"].as_i64(), a["vias"].as_i64()),
+            (Some(1), Some(1))
+        );
+        assert_eq!(a["layers"], json!(["copper.top", "copper.bottom"]));
+        assert_eq!(super::nets(&c, &s, &["a".into()]).len(), 1);
     }
 }
