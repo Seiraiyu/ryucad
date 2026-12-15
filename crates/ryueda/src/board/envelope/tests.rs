@@ -350,3 +350,25 @@ fn a_cutout_that_changes_shape_under_its_item_is_changed() {
     assert_eq!(changed, ["circle/0", "loop/round"], "{v}");
     assert!(v["written"]["added"].as_array().unwrap().is_empty(), "{v}");
 }
+
+#[test]
+fn a_thinner_stackup_than_the_plate_warns_with_its_fit() {
+    let (_dir, s) = board();
+    let f = board_file(&s);
+    let w = thickness_warning(&id(), &f, 1_613_800).expect("1.6 mm against 1.6138 mm");
+    let j = w.to_json();
+    assert_eq!(j["code"], "envelope_thickness_differs", "{j}");
+    assert_eq!(j["details"]["difference_nm"], -13_800, "{j}");
+    assert!(
+        j["details"]["fix"]
+            .as_str()
+            .unwrap()
+            .starts_with("ryueda board edit b --stackup '"),
+        "{j}"
+    );
+    assert!(thickness_warning(&id(), &f, 1_600_000).is_none(), "equal");
+    assert!(
+        thickness_warning(&id(), &f, 1_600_999).is_none(),
+        "within the micrometre floor"
+    );
+}

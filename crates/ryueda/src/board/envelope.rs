@@ -12,6 +12,7 @@ use super::file::*;
 use super::keepout::{Keep, Keepout, Side};
 use super::route::{answer, start};
 use crate::error::{Code, Error, Result};
+use crate::fault::Fault;
 use crate::id::Id;
 use crate::project::Project;
 use crate::session::Session;
@@ -266,6 +267,41 @@ pub(crate) fn plan(
         changed,
         removed,
     })
+}
+
+/// Below this a thickness difference is the quantity text's rounding, not
+/// a board that differs (the explicit tolerance rule; #1380's was 13.8 µm).
+pub const THICKNESS_FLOOR_NM: i64 = 1_000;
+
+/// `envelope_thickness_differs` when board `id`'s stackup is more than
+/// [`THICKNESS_FLOOR_NM`] off the plate's `envelope_nm`, with the
+/// `board edit` that fits it (ryueda 20.A, #1380).
+pub fn thickness_warning(id: &Id, file: &Board, envelope_nm: i64) -> Option<Fault> {
+    let stack = super::stackup::of(file);
+    let board_nm = stack.thickness();
+    let difference = board_nm - envelope_nm;
+    if difference.abs() <= THICKNESS_FLOOR_NM {
+        return None;
+    }
+    let how = if difference < 0 { "floats" } else { "presses" };
+    let mut w = Fault::warning(
+        Code::EnvelopeThicknessDiffers,
+        format!(
+            "board {id}'s stackup is {} mm and the envelope's plate {} mm: in MCAD the PCBA {how} {} µm off where the plate sat",
+            board_nm as f64 / 1e6,
+            envelope_nm as f64 / 1e6,
+            difference.abs() as f64 / 1e3
+        ),
+    )
+    .with("board", id.to_string())
+    .with("envelope_nm", envelope_nm)
+    .with("board_nm", board_nm)
+    .with("difference_nm", difference);
+    if let Some(f) = super::stackup::fitted(&stack, envelope_nm) {
+        let json = serde_json::to_string(&f).expect("a stackup serialises");
+        w = w.with("fix", format!("ryueda board edit {id} --stackup '{json}'"));
+    }
+    Some(w)
 }
 
 /// `board envelope apply`: the envelope at `path` applied to `board` as
