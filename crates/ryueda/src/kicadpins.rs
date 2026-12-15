@@ -64,76 +64,128 @@ pub struct Found {
     pub pins: Vec<PinSpec>,
 }
 
+/// The top-level symbol names of each library file, kept per process by
+/// the file's length and modification time: KiCad 9.0.9's 213 MB of
+/// libraries are read once a session, not once a call (#1593's bar).
+type Names = std::sync::Arc<Vec<String>>;
+static NAMES: std::sync::Mutex<
+    std::collections::BTreeMap<PathBuf, (u64, Option<std::time::SystemTime>, Names)>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// `text`'s top-level symbol names: KiCad writes each at the start of a
+/// line as `\t(symbol "NAME"`, so a line scan finds them without a parse;
+/// a file written otherwise is parsed (its unreadable symbols left out).
+fn names_in(text: &str) -> Vec<String> {
+    let scanned: Vec<String> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("\t(symbol \""))
+        .filter_map(|rest| rest.split_once('"').map(|(n, _)| n.to_owned()))
+        .collect();
+    if !scanned.is_empty() || !text.contains("(symbol") {
+        return scanned;
+    }
+    crate::kicad::symbol::read(text)
+        .map(|l| {
+            l.items
+                .into_iter()
+                .filter(|(_, it)| it.is_ok())
+                .map(|(n, _)| n)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `file`'s top-level symbol names, from [`NAMES`] while the file is
+/// unchanged.
+fn names_of(file: &PathBuf) -> Result<Names> {
+    let meta = std::fs::metadata(file).map_err(|e| Error::io(file, &e))?;
+    let stamp = (meta.len(), meta.modified().ok());
+    let mut kept = NAMES.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((len, at, names)) = kept.get(file)
+        && (*len, *at) == stamp
+    {
+        return Ok(names.clone());
+    }
+    drop(kept);
+    let text = std::fs::read_to_string(file).map_err(|e| Error::io(file, &e))?;
+    let names: Names = std::sync::Arc::new(names_in(&text));
+    kept = NAMES.lock().unwrap_or_else(|p| p.into_inner());
+    kept.insert(file.clone(), (stamp.0, stamp.1, names.clone()));
+    Ok(names)
+}
+
 /// The symbol of `libs` best matching `mpn`: an exact name first, else
 /// the longest family name, ties by library then name; `None` where none
-/// matches. A library that doesn't read gives no pins (its import says
-/// why).
+/// matches. Names are matched from each library's names alone; only a
+/// matching library is parsed, and a candidate that is a power symbol,
+/// doesn't read or draws nothing gives way to the next.
 pub fn find(libs: &crate::kicadlib::Libraries, mpn: &str) -> Result<Option<Found>> {
-    // (exact, length) ranks; (library, name) breaks ties.
-    let mut best: Option<((bool, usize), String, String, How, PathBuf)> = None;
+    // ((exact, length), library, name, how, file), best first.
+    let mut candidates: Vec<((bool, usize), String, String, How, PathBuf)> = Vec::new();
     for file in libs.symbol_files() {
-        let text = std::fs::read_to_string(&file).map_err(|e| Error::io(&file, &e))?;
-        let Ok(l) = crate::kicad::symbol::read(&text) else {
-            continue;
-        };
         let lib = file
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_owned();
-        for (name, it) in &l.items {
-            if it.as_ref().is_ok_and(|i| i.power) || it.is_err() {
-                continue;
-            }
-            let Some(how) = matches(name, mpn) else {
-                continue;
-            };
-            let rank = (how == How::Exact, name.len());
-            let better = match &best {
-                None => true,
-                Some((r, l0, n0, ..)) => rank > *r || (rank == *r && (&lib, name) < (l0, n0)),
-            };
-            if better {
-                best = Some((rank, lib.clone(), name.clone(), how, file.clone()));
+        for name in names_of(&file)?.iter() {
+            if let Some(how) = matches(name, mpn) {
+                candidates.push((
+                    (how == How::Exact, name.len()),
+                    lib.clone(),
+                    name.clone(),
+                    how,
+                    file.clone(),
+                ));
             }
         }
     }
-    let Some((_, library, name, how, file)) = best else {
-        return Ok(None);
-    };
-    let text = std::fs::read_to_string(&file).map_err(|e| Error::io(&file, &e))?;
-    let l = crate::kicad::symbol::read(&text)?;
-    let item = |n: &str| -> Option<&Item> {
-        l.items
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then((&a.1, &a.2).cmp(&(&b.1, &b.2))));
+    let mut parsed: std::collections::BTreeMap<PathBuf, crate::kicad::symbol::Library> =
+        Default::default();
+    for (_, library, name, how, file) in candidates {
+        if !parsed.contains_key(&file) {
+            let text = std::fs::read_to_string(&file).map_err(|e| Error::io(&file, &e))?;
+            // A library that doesn't read gives no pins (its import says why).
+            let Ok(l) = crate::kicad::symbol::read(&text) else {
+                continue;
+            };
+            parsed.insert(file.clone(), l);
+        }
+        let l = &parsed[&file];
+        let item = |n: &str| -> Option<&Item> {
+            l.items
+                .iter()
+                .find(|(x, _)| x == n)
+                .and_then(|(_, it)| it.as_ref().ok())
+        };
+        let Some(it) = item(&name).filter(|i| !i.power) else {
+            continue;
+        };
+        // A derived symbol draws its parent.
+        let drawn = match (&it.symbol, &it.extends) {
+            (Some(s), _) => Some(s.clone()),
+            (None, Some(parent)) => item(parent).and_then(|p| p.symbol.clone()),
+            _ => None,
+        };
+        let Some(s) = drawn else {
+            continue;
+        };
+        let footprint = it
+            .properties
             .iter()
-            .find(|(x, _)| x == n)
-            .and_then(|(_, it)| it.as_ref().ok())
-    };
-    let Some(it) = item(&name) else {
-        return Ok(None);
-    };
-    // A derived symbol draws its parent.
-    let drawn = match (&it.symbol, &it.extends) {
-        (Some(s), _) => Some(s.clone()),
-        (None, Some(parent)) => item(parent).and_then(|p| p.symbol.clone()),
-        _ => None,
-    };
-    let Some(s) = drawn else {
-        return Ok(None);
-    };
-    let footprint = it
-        .properties
-        .iter()
-        .find(|(k, _)| k == "Footprint")
-        .map(|(_, v)| v.clone())
-        .filter(|v| v.contains(':'));
-    Ok(Some(Found {
-        name,
-        library,
-        how,
-        footprint,
-        pins: pins_of(&s),
-    }))
+            .find(|(k, _)| k == "Footprint")
+            .map(|(_, v)| v.clone())
+            .filter(|v| v.contains(':'));
+        return Ok(Some(Found {
+            name,
+            library,
+            how,
+            footprint,
+            pins: pins_of(&s),
+        }));
+    }
+    Ok(None)
 }
 
 /// A symbol's pins as a table, in natural number order: a symbol of
@@ -165,6 +217,15 @@ mod tests {
     fn libs() -> crate::kicadlib::Libraries {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad-lib");
         crate::kicadlib::Libraries::find(&|_: &str| None, &[root], None).unwrap()
+    }
+
+    #[test]
+    fn names_are_scanned_as_kicad_writes_them_and_parsed_otherwise() {
+        let text = include_str!("../tests/data/kicad-lib/symbols/Ryu_Parts.kicad_sym");
+        assert_eq!(names_in(text), ["TPS7A20xxPDBV", "LMV358"]);
+        // One line, as another writer may: parsed.
+        let flat: String = text.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+        assert_eq!(names_in(&flat), ["TPS7A20xxPDBV", "LMV358"]);
     }
 
     #[test]

@@ -4197,3 +4197,88 @@ fn the_rp2040s_review_brief_within_its_bar() {
         "{rounds:?}"
     );
 }
+
+/// #1593's bar: `libcomp create --from` through a warm daemon, the
+/// regulator's family symbol found among every library KiCad 9.0.9 has
+/// (the pinned corpus laid out as an install, after
+/// `scripts/fetch-kicad.sh`; the fixture KiCad without it), as a dry run
+/// so each call makes the same part: under 1 s.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_part_is_made_from_lcsc_under_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let corpus = std::env::var_os("RYUEDA_KICAD_CORPUS")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/kicad"));
+    let install = dir.path().join("kicad");
+    let full = cfg!(unix) && corpus.join("kicad-symbols-9.0.9").is_dir();
+    let kicad = if full {
+        std::fs::create_dir_all(&install).unwrap();
+        #[cfg(unix)]
+        for (from, to) in [
+            ("kicad-symbols-9.0.9", "symbols"),
+            ("kicad-footprints-9.0.9", "footprints"),
+            ("kicad-packages3D-9.0.9", "3dmodels"),
+        ] {
+            std::os::unix::fs::symlink(corpus.join(from), install.join(to)).unwrap();
+        }
+        install
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad-lib")
+    };
+    let cache = dir.path().join("cache");
+    ryueda_parts::jlc::sync::sync(
+        &ryueda_parts::jlc::testing::fake("2026-11-06T11:33:30+00:00"),
+        ryueda_parts::jlc::testing::BASE,
+        &cache.join("parts").join("jlc"),
+        1_793_964_810,
+        &Default::default(),
+        &mut |_, _, _| Ok(()),
+    )
+    .unwrap();
+    let board = dir.path().join("p");
+    std::fs::create_dir_all(&board).unwrap();
+    let run = dir.path().join("run");
+    let env = vec![
+        ("RYUEDA_CACHE_DIR".to_owned(), cache.display().to_string()),
+        ("RYUEDA_NOW".to_owned(), "1793964810".to_owned()),
+        (
+            ryueda_parts::kicad::INSTALLS_VAR.to_owned(),
+            kicad.display().to_string(),
+        ),
+    ];
+    let ryueda = warm_with(&board, &run, dir.path(), env);
+    ryueda(&["init"]);
+    // KiCad 9.0.9 has no TPS7A20; its AP2112K-3.3 is a family match in
+    // the same SOT-23-5 for a part number of KiCad's whole set.
+    let mut args = vec![
+        "libcomp",
+        "create",
+        "ldo",
+        "--from",
+        "lcsc:C5446",
+        "--dry-run",
+    ];
+    if full {
+        args.extend(["--mpn", "AP2112K-3.3TRG1"]);
+    }
+    // The daemon warmed by a first call.
+    let first = ryueda(&args);
+    assert_eq!(first["made"]["symbol"]["from"], "kicad", "{first}");
+    let worst = (0..5)
+        .map(|_| {
+            let t = Instant::now();
+            ryueda(&args);
+            t.elapsed()
+        })
+        .max()
+        .unwrap();
+    eprintln!(
+        "libcomp create --from (KiCad {}), warm, worst of five: {worst:?}",
+        if full { "9.0.9" } else { "fixture" }
+    );
+    assert!(worst < bar(Duration::from_secs(1)), "{worst:?}");
+}
