@@ -39,6 +39,8 @@ pub struct Joined {
 pub fn join_of(project: &Project, sheets: &[SheetFile]) -> Join {
     match project.scope {
         Scope::Hierarchical => Join::Hierarchical,
+        // Task 3 makes it Join::Flat.
+        Scope::Flat => Join::Hierarchical,
         Scope::Global => Join::Global,
         Scope::Automatic => {
             if sheets
