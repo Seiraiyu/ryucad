@@ -5732,6 +5732,73 @@ fn a_part_is_made_in_one_call_from_the_cli() {
     assert_eq!(e["details"]["needs_review"][0]["reason"], "no_pin_source");
 }
 
+/// A cancel while the model downloads cancels the whole `libcomp create`:
+/// the answer is `cancelled` and nothing is written, not a part with its
+/// model left out as unreachable.
+#[test]
+fn a_cancel_during_the_model_fetch_writes_nothing() {
+    let jlc = fake_jlc::start("2026-11-06T11:33:30+00:00", std::time::Duration::ZERO);
+    let kicad = fake_kicad::start_slow(std::time::Duration::from_millis(1500));
+    let p = Pair::with_resistor_in(Pair::with_env(&[
+        ("RYUEDA_JLC_URL", &jlc.base),
+        ("RYUEDA_KICAD_URL", &kicad.base),
+        ("RYUEDA_KICAD_SHA256", &kicad.sha256),
+        ("RYUEDA_NOW", "1793964810"),
+    ]));
+    for sync in [["parts", "sync", "jlc"], ["parts", "sync", "kicad"]] {
+        let (code, v) = p.run_in(&p.daemon, "board", &sync);
+        assert_eq!(code, 0, "{v}");
+    }
+    let (_, before) = p.run_in(&p.daemon, "board", &["history"]);
+    // Started without waiting: assert_cmd's commands only run to the end.
+    #[allow(deprecated)]
+    let mut running = std::process::Command::new(assert_cmd::cargo::cargo_bin("ryueda"));
+    running.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
+    for (k, v) in &p.env {
+        running.env(k, v);
+    }
+    running
+        .current_dir(p.daemon.join("board"))
+        .args([
+            "libcomp", "create", "ldo", "--from", "lcsc:C5446", "--token", "make1",
+        ])
+        .env("RYUEDA_RUNTIME_DIR", &p.run)
+        .env("RYUEDA_IDLE_TIMEOUT", "60")
+        .env("RYUEDA_CONFIG_DIR", p.run.with_file_name("config"))
+        .env("RYUEDA_CACHE_DIR", p.run.with_file_name("cache"))
+        .env("RYUEDA_ID_SEED", "cli")
+        .env_remove("RYUEDA_NO_DAEMON")
+        .env_remove("RYUEDA_PARTICIPANT");
+    let running = running
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Asked until the daemon has the request; the model answers only
+    // after a second and a half.
+    let start = std::time::Instant::now();
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let (code, v) = p.run_in(&p.daemon, "board", &["cancel", "make1"]);
+        if code == 0 && v["result"]["cancelled"] == true {
+            break;
+        }
+        assert!(start.elapsed().as_millis() < 1400, "never cancelled: {v}");
+    }
+    let (code, v) = parse(running.wait_with_output().unwrap(), &p.daemon);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (4, Some("cancelled")),
+        "{v}"
+    );
+    let model = "/kicad-packages3D/-/raw/9.0.9/Package_TO_SOT_SMD.3dshapes/SOT-23-5.step";
+    assert_eq!(kicad.served.lock().unwrap().get(model), Some(&1), "fetching");
+    let (code, _) = p.run_in(&p.daemon, "board", &["libcomp", "show", "ldo"]);
+    assert_eq!(code, 1, "no component written");
+    let (_, after) = p.run_in(&p.daemon, "board", &["history"]);
+    assert_eq!(after["result"], before["result"], "no change logged");
+}
+
 #[test]
 fn the_jlc_catalogue_from_the_cli() {
     let site = fake_jlc::start("2026-11-06T11:33:30+00:00", std::time::Duration::ZERO);

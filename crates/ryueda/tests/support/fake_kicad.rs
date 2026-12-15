@@ -19,6 +19,11 @@ pub struct Site {
 }
 
 pub fn start() -> Site {
+    start_slow(std::time::Duration::ZERO)
+}
+
+/// [`start`], each model answered only after `delay`.
+pub fn start_slow(delay: std::time::Duration) -> Site {
     let (archives, pins) = ryueda_parts::kicad::testing::archives();
     let mut files: Vec<(String, Vec<u8>)> = archives
         .into_iter()
@@ -62,6 +67,9 @@ pub fn start() -> Site {
                 }
                 let path = path.strip_prefix("/libraries").unwrap_or(&path).to_owned();
                 *count.lock().unwrap().entry(path.clone()).or_default() += 1;
+                if path.contains(".3dshapes/") {
+                    std::thread::sleep(delay);
+                }
                 let mut s = s;
                 match files.iter().find(|(n, _)| *n == path) {
                     Some((_, body)) => {

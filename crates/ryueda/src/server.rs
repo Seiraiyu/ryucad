@@ -1779,7 +1779,18 @@ fn dispatch(
                             job,
                         ),
                     };
+                    // A cancelled fetch is the request cancelled, not an
+                    // unreachable model: nothing is written.
+                    if let Some(Err(e)) = &fetched
+                        && e.code == Code::Cancelled
+                    {
+                        return Err(e.clone());
+                    }
+                    job.check()?;
                     let libs = crate::kicadlib::Libraries::here(cats.root.as_deref())?;
+                    if !m.dry_run {
+                        job.writing();
+                    }
                     let mut v = libcmd::libcomp_create_made(
                         session,
                         &name,
