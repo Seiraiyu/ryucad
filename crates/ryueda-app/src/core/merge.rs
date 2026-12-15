@@ -286,6 +286,9 @@ fn label(repair: &str) -> String {
         "merge" => "Merge layouts".to_owned(),
         "keep_ours" => "Keep ours".to_owned(),
         "keep_theirs" => "Keep theirs".to_owned(),
+        "keep_both" => "Keep both".to_owned(),
+        "drop_ours" => "Drop ours".to_owned(),
+        "drop_theirs" => "Drop theirs".to_owned(),
         other => {
             let mut c = other.chars();
             c.next()
@@ -339,6 +342,16 @@ fn plan(c: &Value, r: &Value) -> Vec<String> {
                 };
                 out.push(format!("{verb} {}", text(&w["path"])));
             }
+        }
+        // Theirs' object under its new ID (ryueda 22.A).
+        "keep_both" => {
+            let old = c["files"][0]
+                .as_str()
+                .and_then(|p| p.rsplit('/').next())
+                .unwrap_or_default()
+                .trim_end_matches(".json")
+                .to_owned();
+            out.push(format!("theirs' {old} → {}", text(&r["to"])));
         }
         "remove" => {
             for f in owned(&r["files"]) {
@@ -420,9 +433,19 @@ fn row(c: &Value) -> Row {
         ),
         _ => None,
     };
+    // What an ID collision's sides differ in (#1361), the first three.
+    let mut message = c["message"].as_str().unwrap_or_default().to_owned();
+    for d in c["differs"].as_array().into_iter().flatten().take(3) {
+        let (o, _) = short(&d["ours"]);
+        let (t, _) = short(&d["theirs"]);
+        message.push_str(&format!(
+            "\n{}: {o} ↔ {t}",
+            d["at"].as_str().unwrap_or_default()
+        ));
+    }
     Row {
         title: format!("{kind} in {at}"),
-        message: c["message"].as_str().unwrap_or_default().to_owned(),
+        message,
         cause: c["cause"].as_str().unwrap_or_default().to_owned(),
         refs: owned(&c["concerns"]["refs"]),
         sheets: owned(&c["concerns"]["sheets"]),
@@ -484,7 +507,8 @@ pub struct Batch {
 impl Batch {
     /// A row's action; a layout area's takes every area of its block.
     pub fn one(r: &Row, a: &Action) -> Batch {
-        let ids = if r.with.is_empty() {
+        // A whole layout names its areas but settles alone (ryueda 22.A).
+        let ids = if r.with.is_empty() || r.kind == "layout_whole" {
             vec![r.id.clone()]
         } else {
             r.with.clone()
@@ -1054,5 +1078,35 @@ pub(crate) mod tests {
         assert!(!manifest_record(
             &Error::new(Code::NotFound, "x").with("path", "ryueda.json")
         ));
+    }
+
+    #[test]
+    fn a_whole_layout_batches_alone_and_keep_both_says_what_it_writes() {
+        let whole = json!({"id": "b#layout", "kind": "layout_whole", "files": ["blocks/b/layout.json"],
+            "concerns": {"block": "b", "refs": []}, "cause": "both", "message": "m",
+            "choices": ["ours", "theirs"], "repairs": [], "with": ["b#area:1", "b#area:2"]});
+        let r = row(&whole);
+        let b = Batch::one(&r, &r.actions[0]);
+        assert_eq!(b.ids(), ["b#layout"]);
+        let (singles, groups) = groups(vec![r]);
+        assert_eq!((singles.len(), groups.len()), (1, 0));
+        let c = json!({"id": "blocks/b/components/tp4.json#", "kind": "id_collision",
+            "files": ["blocks/b/components/tp4.json"], "concerns": {"block": "b", "refs": ["b/tp4"]},
+            "cause": "both", "message": "m", "choices": ["ours", "theirs", "value"],
+            "differs": [{"at": "/refdes", "ours": "C98", "theirs": "C97"}],
+            "repairs": [{"id": "keep_both", "to": "tp4-2", "summary": "keep ours' object as it is and write theirs' under tp4-2"}]});
+        let r = row(&c);
+        let keep = r
+            .actions
+            .iter()
+            .find(|a| a.repair.as_deref() == Some("keep_both"))
+            .unwrap();
+        assert_eq!(keep.label, "Keep both");
+        assert!(
+            keep.plan.iter().any(|l| l == "theirs' tp4 → tp4-2"),
+            "{:?}",
+            keep.plan
+        );
+        assert!(r.message.contains("/refdes: C98 ↔ C97"), "{}", r.message);
     }
 }
