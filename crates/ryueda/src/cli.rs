@@ -2408,7 +2408,9 @@ enum BoardCmd {
     /// obstacles: they refill round the new copper. Whatever the router
     /// builds is then judged by DRC itself, and refused (route_blocked,
     /// with DRC's findings) if it would add an error. --dry-run answers
-    /// without writing. Waypoints from --through come before vias from
+    /// without writing. A refusal is searched first (--search), unless
+    /// --search off or --mode strict, or waypoints or vias were given.
+    /// Waypoints from --through come before vias from
     /// --via; when their order matters, give --ops with "steps":
     /// [{"through": [x, y]}, {"via": [x, y] | "near:R1/1", "to_layer": "bottom"}].
     Route {
@@ -2457,10 +2459,22 @@ enum BoardCmd {
         /// The tracks' IDs are <ID>-0, <ID>-1 …, the vias' <ID>-v0 …, numbered in the answer's order.
         #[arg(long)]
         id: Option<String>,
+        /// auto (the default): where the route as asked is refused and no
+        /// --through or --via was given, search for one round the obstacle
+        /// or through other layers by vias, each certified by DRC; the
+        /// answer's `searched` says what it tried and chose. off: refuse as
+        /// asked. --mode strict never searches.
+        #[arg(long)]
+        search: Option<String>,
+        /// Answer up to K routes DRC passes without writing (1 to 8),
+        /// fewest vias then shortest first, each with the exact --ops that
+        /// writes it.
+        #[arg(long, value_name = "K")]
+        candidates: Option<u64>,
         /// JSON: {net, from, to | connection, layer?, steps?, width?, corners?,
-        /// radius?, posture?, mode?, id?}; integers are nanometres, strings lengths.
+        /// radius?, posture?, mode?, id?, search?, candidates?}; integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id"])]
+        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id", "search", "candidates"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -6167,7 +6181,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Route {
-            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, ops, expect,
+            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, ops, expect,
         }) => {
             let ask = match ops {
                 Some(o) => json_arg("--ops", o)?,
@@ -6194,6 +6208,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         "net": opt(net), "from": end(from)?, "to": end(to)?, "connection": opt(connection),
                         "layer": opt(layer), "steps": steps, "width": opt(width), "corners": opt(corners),
                         "radius": opt(radius), "posture": opt(posture), "mode": opt(mode), "id": opt(id),
+                        "search": opt(search), "candidates": candidates,
                     })
                 }
             };
