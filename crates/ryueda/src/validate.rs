@@ -246,6 +246,27 @@ fn shown(bytes: Option<&[u8]>) -> Option<Value> {
     Some(json_of(b).unwrap_or_else(|| Value::String(String::from_utf8_lossy(b).into_owned())))
 }
 
+/// What an `id_collision`'s sides differ in (#1361): each leaf by JSON
+/// pointer, theirs against ours, objects walked by key and arrays as one
+/// value, as `diff` walks them ([`crate::diff::changes`]); a side that
+/// lacks a leaf has no value for it.
+pub(crate) fn differs(ours: Option<&Value>, theirs: Option<&Value>) -> Vec<Value> {
+    let mut c = Vec::new();
+    crate::diff::changes("", ours, theirs, &mut c);
+    c.into_iter()
+        .map(|x| {
+            let mut d = json!({ "at": x["at"] });
+            if let Some(o) = x.get("from") {
+                d["ours"] = o.clone();
+            }
+            if let Some(t) = x.get("to") {
+                d["theirs"] = t.clone();
+            }
+            d
+        })
+        .collect()
+}
+
 /// The conflicts in the working files' records, but for a layout's
 /// pending entry (Task 13 lists those by block).
 fn records(working: &Files) -> Vec<Value> {
@@ -269,6 +290,24 @@ fn records(working: &Files) -> Vec<Value> {
                 if let Some(s) = side {
                     x[k] = s.clone();
                 }
+            }
+            if c.kind == Kind::IdCollision {
+                let d = differs(c.ours.as_ref(), c.theirs.as_ref());
+                if !d.is_empty() {
+                    let first: Vec<&str> =
+                        d.iter().take(3).filter_map(|x| x["at"].as_str()).collect();
+                    let more = if d.len() > 3 { ", …" } else { "" };
+                    let at = if pointer.is_empty() {
+                        path.clone()
+                    } else {
+                        format!("{path} at {pointer}")
+                    };
+                    x["message"] = json!(format!(
+                        "{at}: each side added something different under this ID ({}{more})",
+                        first.join(", ")
+                    ));
+                }
+                x["differs"] = json!(d);
             }
             x["choices"] = json!(["ours", "theirs", "value"]);
             // A library object both sides made under one readable ID:
@@ -1658,5 +1697,45 @@ pub(crate) mod tests {
             ("blocks/c/layout.json", "{}"),
         ]);
         assert_eq!(pending(&w), [crate::id::Id::parse("b", "block").unwrap()]);
+    }
+
+    #[test]
+    fn an_id_collision_says_what_its_sides_differ_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        erc_conflict(r);
+        let part = |refdes: &str, net: &str| {
+            json!({"kind": "ryueda.component", "format": 1, "of": {"id": "c_100n"},
+                   "refdes": refdes, "pins": {"1": net}})
+        };
+        let mut rec = part("C98", "sda");
+        rec["conflicts"] = json!({"": {"kind": "id_collision",
+            "ours": part("C98", "sda"), "theirs": part("C97", "scl")}});
+        crate::source::write_atomic(
+            &r.join("blocks/top/components/tp4.json"),
+            crate::canonical::to_string(&rec),
+        )
+        .unwrap();
+        let mut s = Session::open(r).unwrap();
+        let v = status(&mut s).unwrap();
+        let c = v["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "blocks/top/components/tp4.json#")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            c["differs"],
+            json!([
+                {"at": "/pins/1", "ours": "sda", "theirs": "scl"},
+                {"at": "/refdes", "ours": "C98", "theirs": "C97"},
+            ]),
+            "{c}"
+        );
+        assert_eq!(
+            c["message"],
+            "blocks/top/components/tp4.json: each side added something different under this ID (/pins/1, /refdes)"
+        );
     }
 }
