@@ -254,6 +254,13 @@ pub fn answer(
         );
     }
     let before = live.as_deref().map(Live::snapshot);
+    // Comments' first look, before the request (ryueda 19.A).
+    if let Some(l) = live.as_deref_mut()
+        && l.seen.comments.is_none()
+        && l.hub.watches_topic(Topic::Comments)
+    {
+        l.seen.comments = Some(crate::comment::hashes(session.project()));
+    }
     if let Some(l) = live.as_deref_mut() {
         if !external.is_empty() {
             ryu_session::activity::record_external(l, external);
@@ -377,8 +384,27 @@ pub fn answer(
         publish_merge(l, session);
         publish_pdm(l, session);
         publish_boards(l, session);
+        publish_comments(l, session);
     }
     result
+}
+
+/// `comment.changed` for each comment made, changed or deleted since
+/// `comments` watchers were last told (ryueda 19.A). The first look is
+/// taken before the request (`answer`), so the request that makes the
+/// first comment still tells it.
+pub fn publish_comments(live: &mut Live<Eda>, session: &Session) {
+    if !live.hub.watches_topic(Topic::Comments) {
+        live.seen.comments = None;
+        return;
+    }
+    let p = session.project();
+    if let Some(before) = &live.seen.comments {
+        for params in crate::comment::changes(before, p) {
+            live.hub.send(Topic::Comments, "comment.changed", &params);
+        }
+    }
+    live.seen.comments = Some(crate::comment::hashes(p));
 }
 
 /// The projects `render --frame` names: each revision's (`working`, the
@@ -425,7 +451,7 @@ fn board_frame(
 /// A request answered from the working files.
 fn working(
     session: &mut Session,
-    live: Option<&mut Live<Eda>>,
+    mut live: Option<&mut Live<Eda>>,
     me: Option<&str>,
     req: Request,
     job: &ryu_session::job::Job,
@@ -711,7 +737,239 @@ fn working(
             with_children,
             job,
         ),
+        Request::CommentAdd {
+            kind,
+            text,
+            confirm,
+            pins,
+            view,
+            suggest,
+            id,
+            dry_run: _,
+            brief: _,
+        } => {
+            let by = caller_by(live.as_deref_mut(), me);
+            let suggest = match suggest {
+                Some(s) => Some(suggestion(session, live, me, &s, job)?),
+                None => None,
+            };
+            crate::comment::add(
+                session,
+                by,
+                crate::comment::New {
+                    kind: kind.unwrap_or(crate::comment::Type::Comment),
+                    text: &text,
+                    confirm: confirm.as_deref(),
+                    pins: &pins,
+                    view,
+                    suggest,
+                    id: id.as_deref(),
+                },
+            )
+            .map(Answer::json)
+        }
+        Request::CommentApply { comment } => {
+            let by = caller_by(live.as_deref_mut(), me);
+            let (cid, c) = {
+                let p = session.project();
+                let (cid, l) = p
+                    .comments
+                    .iter()
+                    .find(|(k, _)| k.as_str() == comment)
+                    .ok_or_else(|| {
+                        Error::new(
+                            Code::CommentNotFound,
+                            format!("no comment {comment}: `ryueda comments` lists them"),
+                        )
+                        .with("comment", &comment)
+                    })?;
+                (cid.clone(), l.item.as_ref().map_err(Clone::clone)?.clone())
+            };
+            let Some(s) = c.suggest.clone() else {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!("comment {cid} suggests no write"),
+                )
+                .with("comment", cid.as_str()));
+            };
+            if !c.state.status.is_open() {
+                return Err(Error::new(
+                    Code::CommentNotOpen,
+                    format!(
+                        "comment {cid} is {}: reopen it to apply its suggestion",
+                        c.state.status.word()
+                    ),
+                )
+                .with("comment", cid.as_str())
+                .with("status", c.state.status.word()));
+            }
+            let moved = crate::comment::moved_revisions(session.project(), &s.revisions);
+            if !moved.is_empty() {
+                return Err(Error::new(
+                    Code::CommentStale,
+                    format!(
+                        "comment {cid}'s suggestion was made at revisions that have moved: {}",
+                        moved.keys().cloned().collect::<Vec<_>>().join(", ")
+                    ),
+                )
+                .with("comment", cid.as_str())
+                .with("revisions", json!(moved)));
+            }
+            let inner = Request::from_rpc(&s.method, Some(s.params.clone()))?;
+            let mut a = working(session, live, me, inner, job)?;
+            let settled = crate::comment::close(
+                session,
+                by,
+                cid.as_str(),
+                crate::comment::Status::Resolved,
+                crate::comment::Settle {
+                    note: Some(&format!("applied its suggestion ({})", s.method)),
+                    ..Default::default()
+                },
+            )?;
+            a.result = json!({"comment": settled, "applied": a.result});
+            Ok(a)
+        }
+        Request::Assuming { assume, request } => {
+            let by = caller_by(live.as_deref_mut(), me);
+            let marks = assume
+                .iter()
+                .map(|v| serde_json::from_value::<Assume>(v.clone()))
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|e| {
+                    Error::new(Code::InvalidParam, format!("an assumption: {e}"))
+                        .with("param", "assume")
+                })?;
+            let inner = inner_request(&request)?;
+            if !inner.mutates() {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!("--assume marks a write; {} writes nothing", inner.method()),
+                )
+                .with("param", "assume"));
+            }
+            let mut a = working(session, live, me, inner, job)?;
+            let mut made = Vec::new();
+            for m in marks {
+                made.push(crate::comment::add(
+                    session,
+                    by.clone(),
+                    crate::comment::New {
+                        kind: crate::comment::Type::Assumption,
+                        text: &m.text,
+                        confirm: Some(&m.confirm),
+                        pins: &m.pins,
+                        view: None,
+                        suggest: None,
+                        id: None,
+                    },
+                )?);
+            }
+            if let Some(o) = a.result.as_object_mut() {
+                o.insert("assumptions".into(), json!(made));
+            }
+            Ok(a)
+        }
         req => dispatch(session, live, me, req, job).map(Answer::json),
+    }
+}
+
+/// An assumption marked on a write (`assuming`'s `assume`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Assume {
+    text: String,
+    confirm: String,
+    #[serde(default)]
+    pins: Vec<crate::comment::Asked>,
+}
+
+/// A wrapped request (`{method, params}`), never itself a comment's write
+/// or another wrapper.
+fn inner_request(v: &Value) -> Result<Request> {
+    let method = v["method"].as_str().ok_or_else(|| {
+        Error::new(Code::InvalidParam, "a wrapped request names its method").with("param", "method")
+    })?;
+    if method.starts_with("comment.") || method == "assuming" {
+        return Err(
+            Error::new(Code::InvalidParam, format!("{method} can't be wrapped"))
+                .with("param", "method"),
+        );
+    }
+    Request::from_rpc(method, Some(v["params"].clone()))
+}
+
+/// A request's suggested write as a comment keeps it: checked as a dry
+/// run (refused as the write would be), its answer kept as `delta`, and
+/// the revisions it was made at (the project's, and the board's it
+/// names).
+fn suggestion(
+    session: &mut Session,
+    live: Option<&mut Live<Eda>>,
+    me: Option<&str>,
+    v: &Value,
+    job: &ryu_session::job::Job,
+) -> Result<crate::comment::Suggest> {
+    let inner = inner_request(v)?;
+    if !inner.mutates() {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("a suggestion is a write; {} writes nothing", inner.method()),
+        )
+        .with("param", "suggest"));
+    }
+    let p = session.project();
+    let mut revisions = BTreeMap::from([("project".to_owned(), p.revision.clone())]);
+    if let Some(b) = v["params"]["board"].as_str()
+        && let Ok(f) = crate::board::cmd::find(p, b)
+    {
+        revisions.insert(format!("board:{}", f.id), f.revision.clone());
+    }
+    let (method, params) = (inner.method(), inner.params());
+    // Judged as the write would be, without writing it; inside a dry run
+    // already, it isn't judged twice.
+    let delta = if session.is_dry() {
+        None
+    } else {
+        session.begin_dry();
+        let r = working(session, live, me, inner, job);
+        session.end_dry();
+        Some(r?.result)
+    };
+    Ok(crate::comment::Suggest {
+        method,
+        params,
+        revisions,
+        delta,
+    })
+}
+
+/// The caller as a comment's author: its participant name and whether it
+/// is a person or an agent (an agent in process).
+fn caller_by(live: Option<&mut Live<Eda>>, me: Option<&str>) -> crate::comment::By {
+    use ryu_session::live::Kind;
+    match live {
+        Some(l) => {
+            let id = l.caller(me);
+            let list = l.list();
+            let found = list["participants"]
+                .as_array()
+                .and_then(|list| list.iter().find(|x| x["id"] == id.as_str()));
+            crate::comment::By {
+                participant: found
+                    .and_then(|x| x["name"].as_str())
+                    .unwrap_or("agent")
+                    .to_owned(),
+                kind: match found.and_then(|x| x["kind"].as_str()) {
+                    Some("human") => Kind::Human,
+                    _ => Kind::Agent,
+                },
+            }
+        }
+        None => crate::comment::By {
+            participant: me.unwrap_or("agent").to_owned(),
+            kind: Kind::Agent,
+        },
     }
 }
 
@@ -1020,7 +1278,7 @@ fn doctor_repair(session: &mut Session, ids: &[String]) -> Result<Value> {
 
 fn dispatch(
     session: &mut Session,
-    live: Option<&mut Live<Eda>>,
+    mut live: Option<&mut Live<Eda>>,
     me: Option<&str>,
     req: Request,
     job: &ryu_session::job::Job,
@@ -1575,6 +1833,88 @@ fn dispatch(
             crate::dreview::record::close(session, &review, &finding, status, reason.as_deref())
         }
         Request::ReviewRecordList {} => Ok(crate::dreview::record::list(session.project())),
+        Request::CommentList {
+            open,
+            kind,
+            by,
+            reference,
+        } => crate::comment::list(
+            session,
+            &crate::comment::Filter {
+                open,
+                kind,
+                by: by.as_deref(),
+                reference: reference.as_deref(),
+            },
+        ),
+        Request::CommentShow { comment } => crate::comment::show(session, &comment),
+        Request::CommentReply { comment, text, .. } => {
+            let by = caller_by(live.as_deref_mut(), me);
+            crate::comment::reply(session, by, &comment, &text)
+        }
+        Request::CommentClaim { comment, .. } => {
+            let by = caller_by(live.as_deref_mut(), me);
+            crate::comment::claim(session, by, &comment)
+        }
+        Request::CommentResolve {
+            comment,
+            note,
+            activity,
+            commit,
+            verdict,
+            evidence,
+            ..
+        } => {
+            let by = caller_by(live.as_deref_mut(), me);
+            crate::comment::close(
+                session,
+                by,
+                &comment,
+                crate::comment::Status::Resolved,
+                crate::comment::Settle {
+                    note: note.as_deref(),
+                    activity,
+                    commit: commit.as_deref(),
+                    verdict,
+                    evidence: evidence.as_deref(),
+                },
+            )
+        }
+        Request::CommentReject { comment, note, .. } => {
+            let by = caller_by(live.as_deref_mut(), me);
+            crate::comment::close(
+                session,
+                by,
+                &comment,
+                crate::comment::Status::Rejected,
+                crate::comment::Settle {
+                    note: Some(&note),
+                    ..Default::default()
+                },
+            )
+        }
+        Request::CommentReopen { comment, .. } => crate::comment::reopen(session, &comment),
+        Request::CommentEdit {
+            comment,
+            text,
+            confirm,
+            pins,
+            ..
+        } => {
+            let by = caller_by(live.as_deref_mut(), me);
+            crate::comment::edit(
+                session,
+                by,
+                &comment,
+                text.as_deref(),
+                confirm.as_deref(),
+                pins.as_deref(),
+            )
+        }
+        Request::CommentDelete { comment, .. } => {
+            let by = caller_by(live.as_deref_mut(), me);
+            crate::comment::delete(session, by, &comment)
+        }
         Request::ReviewRecordShow { review } => {
             crate::dreview::record::show(session.project(), &review)
         }
@@ -2983,6 +3323,9 @@ fn dispatch(
         | Request::BoardRender { .. }
         | Request::BoardScene { .. }
         | Request::FootprintRender { .. }
+        | Request::CommentAdd { .. }
+        | Request::CommentApply { .. }
+        | Request::Assuming { .. }
         | Request::Output { .. }
         | Request::Scene { .. }
         | Request::LibCheck { .. }

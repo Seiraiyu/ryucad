@@ -26,6 +26,9 @@ pub enum Topic {
     /// `sim.ran`: a testbench run answered (design 1144, 12.C), from the
     /// engine or a cache. Runs are asked for, never started by an edit.
     Sims,
+    /// `comment.changed`: a comment, request or assumption made, changed
+    /// or deleted (ryueda 19.A).
+    Comments,
 }
 
 impl ryu_session::notify::Topics for Topic {
@@ -38,6 +41,7 @@ impl ryu_session::notify::Topics for Topic {
         Topic::Pdm,
         Topic::Boards,
         Topic::Sims,
+        Topic::Comments,
     ];
     const PARTICIPANTS: Topic = Topic::Participants;
     const ACTIVITY: Topic = Topic::Activity;
@@ -61,4 +65,7 @@ pub struct Seen {
     /// Each board's revision and findings last told (ryueda 7.E): told
     /// again when its findings move.
     pub boards: BTreeMap<String, (String, Vec<crate::board::drc::Finding>)>,
+    /// Each comment's hash last told (ryueda 19.A), by ID; `None` until
+    /// the first look.
+    pub comments: Option<BTreeMap<String, String>>,
 }
