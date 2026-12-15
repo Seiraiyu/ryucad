@@ -2557,6 +2557,112 @@ fn a_buck_pair_is_within_its_bar() {
     ryueda(&["daemon", "stop"]);
 }
 
+/// Design 1358's query bars (ryueda 17.A, plan 1369, question 1917) on
+/// the buck through a warm daemon, worst of five: `board near` 20 ms,
+/// `board describe` 150 ms, `board swap` with its delta 150 ms.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_bucks_queries_and_swap_are_within_their_bars() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let id = buck_board::BOARD;
+    ryueda(&["board", "status", id]);
+    let time = |args: &[&str], undo: bool| -> Duration {
+        let mut worst = Duration::ZERO;
+        for _ in 0..5 {
+            let t = Instant::now();
+            ryueda(args);
+            let e = t.elapsed();
+            println!("  {}: {e:?}", args[1]);
+            worst = worst.max(e);
+            if undo {
+                ryueda(&["undo"]);
+                // The daemon takes an undo's files in on the next request.
+                ryueda(&["board", "status", id]);
+            }
+        }
+        worst
+    };
+    let near = time(&["board", "near", id, "C4/2", "--within", "1mm"], false);
+    let describe = time(&["board", "describe", id], false);
+    let swap = time(&["board", "swap", id, "C4", "--of", "c_4_7uf"], true);
+    println!("buck near {near:?}, describe {describe:?}, swap {swap:?}, worst of five");
+    assert!(near < bar(Duration::from_millis(20)), "{near:?}");
+    assert!(describe < bar(Duration::from_millis(150)), "{describe:?}");
+    assert!(swap < bar(Duration::from_millis(150)), "{swap:?}");
+    ryueda(&["daemon", "stop"]);
+}
+
+/// Design 1358's describe on the RP2040 (ryueda 17.A, question 1917),
+/// round 8.D's board through a warm daemon, worst of five, recorded
+/// against 250 ms rather than asserted.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_rp2040s_describe_is_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in rp2040_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in rp2040::script()
+        .into_iter()
+        .chain(rp2040_parts::script())
+        .chain(rp2040_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let id = rp2040_board::BOARD;
+    ryueda(&["board", "status", id]);
+    let mut worst = Duration::ZERO;
+    for _ in 0..5 {
+        let t = Instant::now();
+        let v = ryueda(&["board", "describe", id]);
+        let e = t.elapsed();
+        println!("  describe: {e:?}");
+        worst = worst.max(e);
+        assert_eq!(v["parts"].as_array().map(Vec::len), Some(53), "{v}");
+    }
+    println!("rp2040 describe through a warm daemon, worst {worst:?}");
+    recorded(
+        worst,
+        Duration::from_millis(250),
+        "design 1358, question 1917",
+    );
+    ryueda(&["daemon", "stop"]);
+}
+
 /// Design 1036's router bar (ryueda 8.A): `ryu_route::route::route` alone
 /// on `Spec::bar()`'s board, routing a deleted track's connection, in
 /// 20 ms, worst of five.

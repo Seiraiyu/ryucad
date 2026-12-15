@@ -1007,6 +1007,63 @@ fn buck_envelope(golden: &mut Golden, at: &Path) {
     golden.json("board.buck.envelope", &first.unwrap());
 }
 
+/// ryueda 17.A on the buck: `board near` round C4/2, every overlap kind,
+/// `board describe`, `board unroute C4` (dry) and `board swap C4 --of
+/// c_4_7uf`, each the same on one thread and eight.
+fn buck_queries(golden: &mut Golden, at: &Path) {
+    let id = buck_board::BOARD;
+    let mut first: Option<Value> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("queries{threads}")).join("board");
+        make_buck(&board, 1);
+        let strip = |mut v: Value| {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("revision");
+            }
+            v
+        };
+        let near = strip(ryueda(
+            &board,
+            threads,
+            &["board", "near", id, "C4/2", "--within", "1mm"],
+        ));
+        let mut overlaps = serde_json::Map::new();
+        for k in ["silk-mask", "track-courtyard", "via-pad", "track-split"] {
+            overlaps.insert(
+                k.into(),
+                strip(ryueda(
+                    &board,
+                    threads,
+                    &["board", "overlaps", id, "--kind", k],
+                )),
+            );
+        }
+        let describe = strip(ryueda(&board, threads, &["board", "describe", id]));
+        let unroute = strip(ryueda(
+            &board,
+            threads,
+            &["--dry-run", "board", "unroute", id, "C4"],
+        ));
+        let swap = strip(ryueda(
+            &board,
+            threads,
+            &["board", "swap", id, "C4", "--of", "c_4_7uf"],
+        ));
+        let got = serde_json::json!({"near": near, "overlaps": overlaps, "describe": describe,
+                                     "unroute": unroute, "swap": swap});
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    let v = first.unwrap();
+    golden.json("board.near", &v["near"]);
+    golden.json("board.overlaps", &v["overlaps"]);
+    golden.json("board.describe.buck", &v["describe"]);
+    golden.json("board.unroute", &v["unroute"]);
+    golden.json("board.swap", &v["swap"]);
+}
+
 /// ryucad's PCBA fixture, `crates/ryucad/tests/data/pcba/buck.pcba.json`:
 /// the buck's document as `board mcad` writes it, its version written as
 /// 0.0.0 and its project ID and revisions fixed. Written with `UPDATE_GOLDEN=1`, otherwise held to `text`, so
@@ -2875,6 +2932,7 @@ fn the_buck_board_is_bit_exact() {
     buck_board(&mut golden, &dir.path().join("buck"));
     buck_mcad(&mut golden, &dir.path().join("buck"));
     buck_envelope(&mut golden, &dir.path().join("buck"));
+    buck_queries(&mut golden, &dir.path().join("buck"));
     golden.finish();
 }
 

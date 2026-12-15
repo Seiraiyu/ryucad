@@ -1356,6 +1356,44 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// A placed part's library component or footprint swapped; copper
+    /// that no longer reaches its pads removed to its junctions (ryueda
+    /// 17.A, #1546).
+    #[serde(rename = "board.swap")]
+    BoardSwap {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
+        reference: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        footprint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Copper back to its junctions, its connections left as ratsnest
+    /// (ryueda 17.A).
+    #[serde(rename = "board.unroute")]
+    BoardUnroute {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        what: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     #[serde(rename = "board.track.delete")]
     BoardTrackDelete {
         /// Judge and check the write without writing it (ryueda 8.A).
@@ -2212,6 +2250,40 @@ pub enum Request {
         b: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
+    },
+    /// What lies within a distance of a point or a reference (ryueda
+    /// 17.A): copper, holes, courtyards, designators, silk, keepouts and
+    /// mask openings, nearest first.
+    #[serde(rename = "board.near")]
+    BoardNear {
+        board: String,
+        /// `[x, y]`, or a reference as `board.measure` takes it.
+        at: Value,
+        within: Value,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kinds: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        layers: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
+    },
+    /// Overlaps by kind (ryueda 17.A): silk-mask, track-courtyard,
+    /// via-pad, track-split.
+    #[serde(rename = "board.overlaps")]
+    BoardOverlaps {
+        board: String,
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+    },
+    /// The board in words (ryueda 17.A): parts, nets and a summary.
+    #[serde(rename = "board.describe")]
+    BoardDescribe {
+        board: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        refs: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
     },
     /// A finding waived with a reason, or (`remove`) its waiver removed.
     #[serde(rename = "board.waive")]
@@ -3124,6 +3196,8 @@ impl Request {
             | Request::BoardTrackDrag { dry_run, brief, .. }
             | Request::BoardViaMove { dry_run, brief, .. }
             | Request::BoardTrackDelete { dry_run, brief, .. }
+            | Request::BoardUnroute { dry_run, brief, .. }
+            | Request::BoardSwap { dry_run, brief, .. }
             | Request::BoardTrackEdit { dry_run, brief, .. }
             | Request::BoardUnplace { dry_run, brief, .. }
             | Request::BoardViaAdd { dry_run, brief, .. }
@@ -3191,6 +3265,8 @@ impl Request {
             | Request::BoardTrackDrag { dry_run, brief, .. }
             | Request::BoardViaMove { dry_run, brief, .. }
             | Request::BoardTrackDelete { dry_run, brief, .. }
+            | Request::BoardUnroute { dry_run, brief, .. }
+            | Request::BoardSwap { dry_run, brief, .. }
             | Request::BoardTrackEdit { dry_run, brief, .. }
             | Request::BoardUnplace { dry_run, brief, .. }
             | Request::BoardViaAdd { dry_run, brief, .. }
@@ -3345,6 +3421,8 @@ impl Request {
                 | Request::BoardTrackAdd { .. }
                 | Request::BoardTrackEdit { .. }
                 | Request::BoardTrackDelete { .. }
+                | Request::BoardUnroute { .. }
+                | Request::BoardSwap { .. }
                 | Request::BoardViaAdd { .. }
                 | Request::BoardViaEdit { .. }
                 | Request::BoardViaDelete { .. }
