@@ -614,29 +614,36 @@ pub fn route(
     // Refused: the guide's routes, cheapest first, each built and certified
     // as the route as asked is (design 1358). Waypoints the agent gave are
     // its topology, never searched round.
-    let (guides, searched) = guides_of(session, &ctx, 1 + SEARCH_ALTERNATIVES)?;
-    for (k, g) in guides.iter().enumerate() {
-        match attempt(session, &ctx, g.steps.clone(), &before) {
-            Ok(mut made) => {
-                made["searched"] = json!({
-                    "tried": k + 1,
-                    "expanded": searched.expanded,
-                    "windows": searched.windows,
-                    "pitch_nm": searched.pitch,
-                    "chose": k,
-                    "alternatives": guides.len() - 1,
-                    "steps": steps_json(&g.steps, n),
-                });
-                return Ok(answer(session, &id, made, before));
+    // Each pitch in turn, coarsest first, until a guide's route passes.
+    let (mut tried, mut expanded, mut windows, mut last) = (0usize, 0usize, 0usize, 0i64);
+    for pitch in pitches_of(session, &ctx)? {
+        let (guides, searched) = guides_of(session, &ctx, 1 + SEARCH_ALTERNATIVES, pitch)?;
+        expanded += searched.expanded;
+        windows += searched.windows;
+        last = pitch;
+        for (k, g) in guides.iter().enumerate() {
+            tried += 1;
+            match attempt(session, &ctx, g.steps.clone(), &before) {
+                Ok(mut made) => {
+                    made["searched"] = json!({
+                        "tried": tried,
+                        "expanded": expanded,
+                        "windows": windows,
+                        "pitch_nm": pitch,
+                        "chose": k,
+                        "alternatives": guides.len() - 1,
+                        "steps": steps_json(&g.steps, n),
+                    });
+                    return Ok(answer(session, &id, made, before));
+                }
+                Err(e) if SEARCHED.contains(&e.code) => continue,
+                Err(e) => return Err(e),
             }
-            Err(e) if SEARCHED.contains(&e.code) => continue,
-            Err(e) => return Err(e),
         }
     }
     Err(err.with(
         "searched",
-        json!({"tried": guides.len(), "expanded": searched.expanded,
-               "windows": searched.windows, "pitch_nm": searched.pitch}),
+        json!({"tried": tried, "expanded": expanded, "windows": windows, "pitch_nm": last}),
     ))
 }
 
@@ -726,15 +733,29 @@ fn candidates(
     k: usize,
     before: &Before,
 ) -> Result<Value> {
-    let mut tries: Vec<Vec<Step>> = vec![steps];
-    let (guides, searched) = guides_of(session, ctx, k)?;
-    tries.extend(guides.into_iter().map(|g| g.steps));
     let mut out: Vec<(usize, i64, Value)> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    for t in tries {
+    let (mut expanded, mut windows, mut last) = (0usize, 0usize, 0i64);
+    // The route as asked, then each pitch's guides, coarsest first, until
+    // K pass.
+    let mut tries: Vec<Vec<Step>> = vec![steps];
+    let pitches = pitches_of(session, ctx)?;
+    let mut next = pitches.iter();
+    loop {
         if out.len() >= k {
             break;
         }
+        let Some(t) = tries.pop() else {
+            let Some(&pitch) = next.next() else {
+                break;
+            };
+            let (guides, searched) = guides_of(session, ctx, k, pitch)?;
+            expanded += searched.expanded;
+            windows += searched.windows;
+            last = pitch;
+            tries = guides.into_iter().rev().map(|g| g.steps).collect();
+            continue;
+        };
         let key = format!("{t:?}");
         if !seen.insert(key) {
             continue;
@@ -784,8 +805,7 @@ fn candidates(
         "revision": session.project().boards[&ctx.id].revision,
         "dry_run": true,
         "candidates": list,
-        "searched": {"expanded": searched.expanded, "windows": searched.windows,
-                     "pitch_nm": searched.pitch},
+        "searched": {"expanded": expanded, "windows": windows, "pitch_nm": last},
     }))
 }
 
@@ -868,20 +888,36 @@ pub(crate) fn steps_json(steps: &[Step], n: usize) -> Vec<Value> {
         .collect()
 }
 
-/// The guide's routes for `ctx` (design 1358): its search over the
-/// board's kept check, the lane pitch the net's width plus the world's
-/// reach rounded up to the routing grid.
+/// The lane pitches a search tries (design 1358), coarsest first: the
+/// net's width plus the world's reach, rounded up to the routing grid,
+/// then halved (rounded up to the grid) down to the grid itself. A fine
+/// pitch finds the way out of a fine-pitch part's pads, which the first
+/// lanes all fall between (found on the RP2040's QFN, ryueda 17.B).
+pub(crate) fn pitches_of(session: &mut Session, ctx: &Ctx) -> Result<Vec<i64>> {
+    let check = session.board_check(&ctx.id)?;
+    let world = RouteWorld::new(&check);
+    let reach = ryu_route::world::Clearances::reach(&world);
+    let up = |v: i64| (v + ROUTING_GRID_NM - 1) / ROUTING_GRID_NM * ROUTING_GRID_NM;
+    let mut p = up(ctx.widths[ctx.layer] + reach).max(ROUTING_GRID_NM);
+    let mut out = vec![p];
+    while p > ROUTING_GRID_NM {
+        p = up(p / 2).max(ROUTING_GRID_NM);
+        out.push(p);
+    }
+    Ok(out)
+}
+
+/// The guide's routes for `ctx` at one lane pitch (design 1358): its
+/// search over the board's kept check.
 pub(crate) fn guides_of(
     session: &mut Session,
     ctx: &Ctx,
     candidates: usize,
+    pitch: i64,
 ) -> Result<(Vec<ryu_route::search::Guide>, ryu_route::search::Searched)> {
     let check = session.board_check(&ctx.id)?;
     let world = RouteWorld::new(&check).shoving(ctx.mode == Mode::Shove);
     let _stage = crate::profile::stage("route.search");
-    let reach = ryu_route::world::Clearances::reach(&world);
-    let w = ctx.widths[ctx.layer];
-    let pitch = (w + reach + ROUTING_GRID_NM - 1) / ROUTING_GRID_NM * ROUTING_GRID_NM;
     let bounds = check
         .shapes
         .outline
