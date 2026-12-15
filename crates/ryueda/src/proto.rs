@@ -1152,6 +1152,10 @@ pub enum Request {
         /// Answer with counts and the first findings (ryueda 8.A).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         brief: bool,
+        /// Write even when the write adds DRC errors (#1565); refused
+        /// with `route_blocked` otherwise.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_errors: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
@@ -1177,6 +1181,10 @@ pub enum Request {
         /// Answer with counts and the first findings (ryueda 8.A).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         brief: bool,
+        /// Write even when the write adds DRC errors (#1565); refused
+        /// with `route_blocked` otherwise.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_errors: bool,
         board: String,
         track: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1215,6 +1223,10 @@ pub enum Request {
         /// Answer with counts and the first findings (ryueda 8.A).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         brief: bool,
+        /// Write even when the write adds DRC errors (#1565); refused
+        /// with `route_blocked` otherwise.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_errors: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
@@ -1275,6 +1287,10 @@ pub enum Request {
         /// Answer with counts and the first findings (ryueda 8.A).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         brief: bool,
+        /// Write even when the write adds DRC errors (#1565); refused
+        /// with `route_blocked` otherwise.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_errors: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<Value>,
@@ -2866,6 +2882,7 @@ mod tests {
                 expected_revision: None,
                 dry_run: false,
                 brief: true,
+                allow_errors: false,
             },
             Request::LibAdd {
                 alias: "passives".into(),

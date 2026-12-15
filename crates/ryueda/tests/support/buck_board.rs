@@ -98,6 +98,9 @@ pub fn script() -> Vec<Vec<String>> {
             "via",
             "add",
             "buck",
+            // Thermal vias in U1's exposed pad: drc_via_in_pad (#1475), waived
+            // at the end; without --allow-errors the write is refused.
+            "--allow-errors",
             "--ops",
             "[{\"net\":\"rail:gnd\",\"at\":[\"14mm\",\"9mm\"],\"id\":\"s2nprkujsp\"},{\"net\":\"rail:gnd\",\"at\":[\"13.4mm\",\"9.8mm\"],\"id\":\"rbnbbhnugk\"},{\"net\":\"rail:gnd\",\"at\":[\"14.6mm\",\"9.8mm\"],\"id\":\"cuf6bddyt2\"},{\"net\":\"rail:gnd\",\"at\":[\"13.4mm\",\"8.2mm\"],\"id\":\"qrceihqibd\"},{\"net\":\"rail:gnd\",\"at\":[\"14.6mm\",\"8.2mm\"],\"id\":\"zbwyrzvgke\"},{\"net\":\"rail:gnd\",\"at\":[\"5.3mm\",\"13.6mm\"],\"id\":\"eqp436vur5\"},{\"net\":\"rail:gnd\",\"at\":[\"7.4mm\",\"13.6mm\"],\"id\":\"5qoffkni6n\"},{\"net\":\"rail:gnd\",\"at\":[\"9.4mm\",\"13.5mm\"],\"id\":\"76in73x754\"},{\"net\":\"rail:gnd\",\"at\":[\"11.5mm\",\"14.4mm\"],\"id\":\"h4azrrzccd\"},{\"net\":\"rail:gnd\",\"at\":[\"11.5mm\",\"13.4mm\"],\"id\":\"posurogaqo\"},{\"net\":\"rail:gnd\",\"at\":[\"6.4mm\",\"6.5mm\"],\"id\":\"wpvbgjqi3y\"},{\"net\":\"rail:gnd\",\"at\":[\"6.4mm\",\"8.0mm\"],\"id\":\"2cakkkl6es\"},{\"net\":\"rail:gnd\",\"at\":[\"18.6mm\",\"6.25mm\"],\"id\":\"avlfvwikyv\"},{\"net\":\"rail:gnd\",\"at\":[\"16.6mm\",\"3.0mm\"],\"id\":\"yhtpzuwyfc\"},{\"net\":\"rail:gnd\",\"at\":[\"24.0mm\",\"6.2mm\"],\"id\":\"6cmvz32tur\"},{\"net\":\"rail:gnd\",\"at\":[\"27.6mm\",\"14.0mm\"],\"id\":\"duagghvoak\"},{\"net\":\"rail:gnd\",\"at\":[\"30.0mm\",\"14.0mm\"],\"id\":\"mz4bbfdfwu\"},{\"net\":\"rail:gnd\",\"at\":[\"4.0mm\",\"2.5mm\"],\"id\":\"2gpn6wvatz\"}]",
         ],

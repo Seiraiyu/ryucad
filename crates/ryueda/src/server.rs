@@ -1807,6 +1807,7 @@ fn dispatch(
         Request::BoardTrackAdd {
             dry_run: _,
             brief: _,
+            allow_errors,
             board,
             net,
             layer,
@@ -1822,11 +1823,13 @@ fn dispatch(
                 &board,
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
+                allow_errors,
             )
         }
         Request::BoardTrackEdit {
             dry_run: _,
             brief: _,
+            allow_errors,
             board,
             track,
             net,
@@ -1845,6 +1848,7 @@ fn dispatch(
             path.as_ref(),
             lock,
             expected_revision.as_deref(),
+            allow_errors,
         ),
         Request::BoardTrackDelete {
             dry_run: _,
@@ -1861,6 +1865,7 @@ fn dispatch(
         Request::BoardViaAdd {
             dry_run: _,
             brief: _,
+            allow_errors,
             board,
             net,
             at,
@@ -1878,6 +1883,7 @@ fn dispatch(
                 &board,
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
+                allow_errors,
             )
         }
         Request::BoardViaEdit {
@@ -1900,6 +1906,7 @@ fn dispatch(
         Request::BoardHoleAdd {
             dry_run: _,
             brief: _,
+            allow_errors,
             board,
             at,
             drill,
@@ -1913,6 +1920,7 @@ fn dispatch(
                 &board,
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
+                allow_errors,
             )
         }
         Request::BoardHoleDelete {

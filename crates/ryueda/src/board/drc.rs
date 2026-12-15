@@ -2245,8 +2245,9 @@ mod tests {
         let c = connect::connect("b", &s);
         let f = mask_clearance(&c, &s, &preset::JLC_2L, Scope::All);
         assert!(
-            f.iter().any(|x| x.code == Code::DrcMaskClearance
-                && x.refs.contains(&"b:via/v1".to_string())),
+            f.iter()
+                .any(|x| x.code == Code::DrcMaskClearance
+                    && x.refs.contains(&"b:via/v1".to_string())),
             "{f:?}"
         );
     }
