@@ -108,20 +108,26 @@ impl<'a> Frame<'a> {
         }
     }
 
-    /// Every layer of `board` as [`Layers`]'s All preset composites
-    /// them: by kind in `board render`'s order, the far side's first.
+    /// Every layer of `board` in `board render`'s order by kind, the far
+    /// side's first, as the All preset shows them before a current layer
+    /// is drawn last.
     pub fn ordered(board: &Board, from_below: bool) -> Vec<Shown> {
         let side = if from_below { Side::Bottom } else { Side::Top };
-        Frame::shown(&Layers::default(), board, side)
-    }
-
-    /// The layers `layers` shows of `board` from `side`, first drawn
-    /// first.
-    pub fn shown(layers: &Layers, board: &Board, side: Side) -> Vec<Shown> {
-        layers
+        Layers::default()
             .visible(board, side)
             .into_iter()
             .map(|l| (l.name.clone(), l.colour, l.alpha, l.cut))
+            .collect()
+    }
+
+    /// The layers `layers` draws of `board` from `side`, first drawn
+    /// first, at their alphas ([`Layers::drawn`]: the current layer on
+    /// top, the rest dimmed or hidden in single-layer mode).
+    pub fn shown(layers: &Layers, board: &Board, side: Side) -> Vec<Shown> {
+        layers
+            .drawn(board, side)
+            .into_iter()
+            .map(|(l, alpha)| (l.name.clone(), l.colour, alpha, l.cut))
             .collect()
     }
 

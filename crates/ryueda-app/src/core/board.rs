@@ -128,13 +128,54 @@ impl Preset {
     }
 }
 
+/// Single-layer mode (Shift+S, ryueda 19.B, #1582), Altium's three
+/// states: off, the other layers dimmed, or the other layers hidden but
+/// the drill and the outline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Single {
+    #[default]
+    Off,
+    Dim,
+    Hide,
+}
+
+impl Single {
+    /// The next state, round: off, dimmed, hidden, off.
+    pub fn next(self) -> Single {
+        match self {
+            Single::Off => Single::Dim,
+            Single::Dim => Single::Hide,
+            Single::Hide => Single::Off,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Single::Off => "All layers",
+            Single::Dim => "Others dimmed",
+            Single::Hide => "Others hidden",
+        }
+    }
+}
+
+/// A layer's alpha while single-layer mode dims it: a quarter, rounded
+/// up.
+pub fn dimmed(alpha: u8) -> u8 {
+    alpha.div_ceil(4)
+}
+
 /// The layers the Board tile draws: a preset, less the layers hidden,
-/// plus those checked outside it.
+/// plus those checked outside it; the current copper layer and
+/// single-layer mode (ryueda 19.B).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Layers {
     pub preset: Preset,
     hidden: BTreeSet<String>,
     added: BTreeSet<String>,
+    /// The copper layer chosen as current; `None` (or one the board
+    /// lacks) is the side's outer one.
+    pub current: Option<String>,
+    pub single: Single,
 }
 
 /// `board render`'s order of kinds; a kind it doesn't know draws last.
@@ -163,9 +204,93 @@ impl Layers {
         self.hidden.is_empty() && self.added.is_empty()
     }
 
-    /// Another preset, without the last one's hidden or added layers.
+    /// Another preset, without the last one's hidden or added layers;
+    /// the current layer and single-layer mode stay.
     pub fn choose(&mut self, p: Preset) {
-        *self = Layers::preset(p);
+        *self = Layers {
+            current: self.current.take(),
+            single: self.single,
+            ..Layers::preset(p)
+        };
+    }
+
+    /// The current copper layer: the one chosen while the board has it,
+    /// else the outer one of the side seen.
+    pub fn current<'a>(&'a self, b: &'a Board, side: Side) -> Option<&'a str> {
+        self.current
+            .as_deref()
+            .filter(|c| b.copper.iter().any(|x| x == c))
+            .or_else(|| {
+                match side {
+                    Side::Top => b.copper.first(),
+                    Side::Bottom => b.copper.last(),
+                }
+                .map(String::as_str)
+            })
+    }
+
+    /// Steps the current layer `by` through the copper layers in stack
+    /// order (top first), round from the last to the first (`+` and `-`).
+    pub fn step(&mut self, b: &Board, side: Side, by: i64) {
+        let n = b.copper.len() as i64;
+        if n == 0 {
+            return;
+        }
+        let at = self
+            .current(b, side)
+            .and_then(|c| b.copper.iter().position(|x| x == c))
+            .unwrap_or(0) as i64;
+        self.current = Some(b.copper[(at + by).rem_euclid(n) as usize].clone());
+    }
+
+    /// The layers to draw, bottom first, each with its alpha:
+    /// [`Layers::visible`]'s with the current copper layer over the other
+    /// copper layers (the mask and silk still over it). In single-layer
+    /// mode the current layer is drawn whatever the preset hides, over
+    /// everything but the drill and the outline (its holes cut, the
+    /// board's edge seen), and the others are dimmed to a quarter of their
+    /// alpha, or hidden but the drill and the outline.
+    pub fn drawn<'a>(&self, b: &'a Board, side: Side) -> Vec<(&'a Layer, u8)> {
+        let current = self.current(b, side).map(str::to_owned);
+        let is_current = |l: &Layer| current.as_deref() == Some(l.name.as_str());
+        let over = |l: &Layer| l.name == "drill" || l.name == "outline";
+        let mut v = self.visible(b, side);
+        if self.single != Single::Off {
+            let wanted = |l: &&Layer| is_current(l) || (self.single == Single::Hide && over(l));
+            for l in b.layers.iter().filter(wanted) {
+                if !v.iter().any(|x| x.name == l.name) {
+                    v.push(l);
+                }
+            }
+            if self.single == Single::Hide {
+                v.retain(|l| is_current(l) || over(l));
+            }
+            // Drill, then outline, last.
+            v.sort_by_key(|l| (over(l), l.name == "outline"));
+        }
+        // Off, over the other copper layers, under the mask and silk; in
+        // single-layer mode over everything but the drill and outline.
+        if let Some(i) = v.iter().position(|l| is_current(l)) {
+            let c = v.remove(i);
+            let at = if self.single == Single::Off {
+                v.iter()
+                    .rposition(|l| l.name.starts_with("copper."))
+                    .map_or(0, |k| k + 1)
+            } else {
+                v.iter().position(|l| over(l)).unwrap_or(v.len())
+            };
+            v.insert(at, c);
+        }
+        v.into_iter()
+            .map(|l| {
+                let a = if self.single == Single::Dim && !is_current(l) && !over(l) {
+                    dimmed(l.alpha)
+                } else {
+                    l.alpha
+                };
+                (l, a)
+            })
+            .collect()
     }
 
     pub fn hide(&mut self, name: &str) {
@@ -1737,6 +1862,95 @@ pub(crate) mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_current_layer_draws_last_and_single_layer_mode_dims_or_hides_the_rest() {
+        let b = four_layer_fixture();
+        let drawn = |l: &Layers, s| {
+            l.drawn(&b, s)
+                .iter()
+                .map(|(x, a)| (x.name.clone(), *a))
+                .collect::<Vec<_>>()
+        };
+        let names = |l: &Layers, s| drawn(l, s).into_iter().map(|x| x.0).collect::<Vec<_>>();
+        let mut l = Layers::preset(Preset::Copper);
+        // The side's outer copper layer is current until one is chosen.
+        assert_eq!(l.current(&b, Side::Top), Some("copper.top"));
+        assert_eq!(l.current(&b, Side::Bottom), Some("copper.bottom"));
+        l.step(&b, Side::Top, 1);
+        assert_eq!(l.current(&b, Side::Top), Some("copper.in1"));
+        assert_eq!(
+            names(&l, Side::Top),
+            [
+                "copper.bottom",
+                "copper.in2",
+                "copper.top",
+                "copper.in1",
+                "drill",
+                "outline"
+            ],
+            "the current layer last, but for the drill and outline over it"
+        );
+        // With every layer, the current one is over the other copper but
+        // under the mask and silk; in single-layer mode over them too.
+        let mut all = Layers {
+            current: Some("copper.in1".into()),
+            ..Layers::default()
+        };
+        assert_eq!(
+            names(&all, Side::Top),
+            [
+                "copper.bottom",
+                "copper.in2",
+                "copper.top",
+                "copper.in1",
+                "mask.bottom",
+                "mask.top",
+                "silk.bottom",
+                "silk.top",
+                "drill",
+                "outline"
+            ]
+        );
+        all.single = Single::Dim;
+        assert_eq!(
+            names(&all, Side::Top)[6..],
+            ["silk.top", "copper.in1", "drill", "outline"]
+        );
+        // Stepping goes round the stack both ways.
+        l.step(&b, Side::Top, -2);
+        assert_eq!(l.current(&b, Side::Top), Some("copper.bottom"));
+        l.step(&b, Side::Top, 1);
+        assert_eq!(l.current(&b, Side::Top), Some("copper.top"));
+        l.step(&b, Side::Top, 1);
+        // Dimmed: the others at a quarter of their alpha.
+        l.single = l.single.next();
+        assert_eq!(l.single, Single::Dim);
+        let d = drawn(&l, Side::Top);
+        assert_eq!(d.iter().find(|x| x.0 == "copper.in1").unwrap().1, 255);
+        assert_eq!(d.iter().find(|x| x.0 == "copper.top").unwrap().1, 64);
+        assert_eq!(d.iter().find(|x| x.0 == "drill").unwrap().1, 255);
+        // Hidden: the current layer, the drill and the outline alone,
+        // whatever the preset hides.
+        l.single = l.single.next();
+        assert_eq!(l.single, Single::Hide);
+        let mut side = Layers::preset(Preset::Side);
+        side.single = Single::Hide;
+        side.current = Some("copper.in2".into());
+        side.hide("drill");
+        assert_eq!(names(&side, Side::Top), ["copper.in2", "drill", "outline"]);
+        assert_eq!(names(&l, Side::Top), ["copper.in1", "drill", "outline"]);
+        // A preset chosen keeps the current layer and the mode.
+        l.choose(Preset::All);
+        assert_eq!(
+            (l.current(&b, Side::Top), l.single),
+            (Some("copper.in1"), Single::Hide)
+        );
+        assert_eq!(l.single.next(), Single::Off);
+        // A current layer the board lacks falls back to the side's.
+        l.current = Some("copper.in7".into());
+        assert_eq!(l.current(&b, Side::Top), Some("copper.top"));
     }
 
     #[test]
