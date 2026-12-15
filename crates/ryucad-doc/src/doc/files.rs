@@ -91,7 +91,8 @@ pub const THIN_WALL: f64 = 1e-5;
 /// 25.C), 25 a hole's new geometry and cosmetic threads (ryucad 28.B), 26
 /// a hole at places and a fill pattern (ryucad 28.C), 27 a partial
 /// `delete_blend` (ryukei 23.D), 28 a board blank and an instance's
-/// `pcba` usage (ryueda 9.B), 29 a form (ryucad 42.B). A
+/// `pcba` usage (ryueda 9.B), 29 a form (ryucad 42.B), 30 a mate's axis or a
+/// connector's list of turns (ryucad 43.A). A
 /// feature is written at the lowest format that holds it, so one with
 /// only literals stays 1.
 pub const FEATURE_FORMAT: u64 = {
@@ -115,6 +116,7 @@ pub const FEATURE_FORMAT: u64 = {
         super::insert::FORMAT,
         super::mate::LIMITS_FORMAT,
         super::mate::DRIVEN_FORMAT,
+        super::mate::TURNS_FORMAT,
     ];
     let (mut max, mut i) = (0, 0);
     while i < all.len() {
@@ -837,7 +839,11 @@ pub fn manifest_format(v: &Value) -> u64 {
 /// expression.
 pub fn feature_format(v: &Value) -> u64 {
     let ty = v.get("type").and_then(Value::as_str);
-    // Highest first: a form is 29 (ryucad 42.B).
+    // Highest first: a mate's axis or a connector's turns are 30 (ryucad 43.A).
+    if super::mate::json_needs_turns(v) {
+        return super::mate::TURNS_FORMAT;
+    }
+    // Then a form is 29 (ryucad 42.B).
     if ty == Some("form") {
         return super::form::FORMAT;
     }
@@ -1290,6 +1296,16 @@ impl Feature {
     /// The lowest format that holds this feature.
     pub fn format(&self) -> u64 {
         // Highest first, as `feature_format`.
+        if let Feature::Mate(m) = self
+            && (m.axis.is_some() || m.connectors().iter().any(|c| c.offset.turns_listed()))
+        {
+            return super::mate::TURNS_FORMAT;
+        }
+        if let Feature::InstancePattern(p) = self
+            && p.connectors().iter().any(|(_, c)| c.offset.turns_listed())
+        {
+            return super::mate::TURNS_FORMAT;
+        }
         if let Feature::Form(_) = self {
             return super::form::FORMAT;
         }
@@ -3389,6 +3405,11 @@ mod tests {
                 json!({"type": "mate", "a": {"feature": "board", "solid": "u1", "name": n},
                        "limits": {"angle": {"min": "0 deg"}}}),
                 super::super::mate::LIMITS_FORMAT,
+            ),
+            (
+                json!({"type": "mate", "a": {"offset": {"rotate": [{"about": "x", "angle": "1 deg"}]}},
+                       "limits": {"angle": {"min": "0 deg"}}}),
+                super::super::mate::TURNS_FORMAT,
             ),
             // Founders' keys stay where they were.
             (

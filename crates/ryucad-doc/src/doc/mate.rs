@@ -53,19 +53,30 @@ pub enum At {
     Datum(Id),
 }
 
-/// A connector's frame moved in its own axes by `origin`, then turned
-/// about its z by `rotate`, then turned over about its x if `flip`.
+/// One turn of a connector's frame about one of its own axes (ryucad
+/// 43.A).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turn {
+    pub about: OriginAxis,
+    pub angle: Quantity,
+}
+
+/// A connector's frame moved in its own axes by `origin`, then turned by
+/// each of `turns` in order about its own (moving) axes, then turned over
+/// about its x if `flip`. A file writes one turn about z as a bare angle,
+/// `rotate: "90 deg"`, as it always has; anything else as a list
+/// `rotate: [{about, angle}, …]` (format 30).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Offset {
     pub origin: Option<[Quantity; 3]>,
-    pub rotate: Option<Quantity>,
+    pub turns: Vec<Turn>,
     pub flip: bool,
 }
 
 impl Offset {
     pub const NONE: Offset = Offset {
         origin: None,
-        rotate: None,
+        turns: Vec::new(),
         flip: false,
     };
 
@@ -73,13 +84,31 @@ impl Offset {
         *self == Offset::NONE
     }
 
+    /// Whether its turns are written as a list: more than one, or one
+    /// about x or y (format 30).
+    pub fn turns_listed(&self) -> bool {
+        match self.turns.as_slice() {
+            [] => false,
+            [t] => t.about != OriginAxis::Z,
+            _ => true,
+        }
+    }
+
     fn to_json(&self) -> Value {
         let mut v = json!({});
         if let Some(o) = &self.origin {
             v["origin"] = json!(o.iter().map(Quantity::text).collect::<Vec<_>>());
         }
-        if let Some(r) = &self.rotate {
-            v["rotate"] = json!(r.text());
+        match self.turns.as_slice() {
+            [] => {}
+            [t] if t.about == OriginAxis::Z => v["rotate"] = json!(t.angle.text()),
+            ts => {
+                v["rotate"] = json!(
+                    ts.iter()
+                        .map(|t| json!({"about": t.about.as_str(), "angle": t.angle.text()}))
+                        .collect::<Vec<_>>()
+                );
+            }
         }
         if self.flip {
             v["flip"] = json!(true);
@@ -109,12 +138,39 @@ impl Offset {
                 Some([x, y, z])
             }
         };
-        let rotate = match o.take_opt("rotate") {
-            None => None,
-            Some(r) => Some(
-                Quantity::from_json_as(&r, Field::Angle, &lookup)
-                    .map_err(|e| e.with("pointer", format!("{at}/rotate")))?,
-            ),
+        let here = format!("{at}/rotate");
+        let turns = match o.take_opt("rotate") {
+            None => Vec::new(),
+            Some(Value::Array(list)) => {
+                if list.is_empty() {
+                    return Err(invalid(
+                        &here,
+                        "a list of turns holds at least one {about, angle}",
+                    ));
+                }
+                let mut out = Vec::with_capacity(list.len());
+                for (i, t) in list.iter().enumerate() {
+                    let w = format!("{here}/{i}");
+                    let mut t = Obj::new(t, &w)?;
+                    let about = t.take("about")?;
+                    let about = about.as_str().and_then(OriginAxis::parse).ok_or_else(|| {
+                        invalid(
+                            &format!("{w}/about"),
+                            "a turn is about x, y or z, the frame's own axes",
+                        )
+                    })?;
+                    let angle = Quantity::from_json_as(&t.take("angle")?, Field::Angle, &lookup)
+                        .map_err(|e| e.with("pointer", format!("{w}/angle")))?;
+                    t.finish()?;
+                    out.push(Turn { about, angle });
+                }
+                out
+            }
+            Some(r) => vec![Turn {
+                about: OriginAxis::Z,
+                angle: Quantity::from_json_as(&r, Field::Angle, &lookup)
+                    .map_err(|e| e.with("pointer", here.clone()))?,
+            }],
         };
         let flip = match o.take_opt("flip") {
             None => false,
@@ -124,7 +180,7 @@ impl Offset {
         o.finish()?;
         Ok(Offset {
             origin,
-            rotate,
+            turns,
             flip,
         })
     }
@@ -433,6 +489,16 @@ impl Form {
     pub fn takes_distance(self) -> bool {
         matches!(self, Form::Slider | Form::Cylindrical | Form::Planar)
     }
+
+    /// Whether it may name the axis of its connectors' frames it works
+    /// along (ryucad 43.A): the axis it turns about or slides along, a
+    /// planar mate's normal.
+    pub fn takes_axis(self) -> bool {
+        matches!(
+            self,
+            Form::Revolute | Form::Slider | Form::Cylindrical | Form::Planar
+        )
+    }
 }
 
 /// A `mate`: connector `b`'s frame follows connector `a`'s as its form
@@ -446,6 +512,10 @@ pub struct Mate {
     pub distance: Option<Quantity>,
     /// Stops on what it leaves free (ryucad 26, format 22).
     pub limits: Option<Limits>,
+    /// The axis of its connectors' frames it works along, `None` for z
+    /// (ryucad 43.A, format 30): both frames are turned to bring it onto
+    /// z before the solve, and `distance` is measured along it.
+    pub axis: Option<OriginAxis>,
 }
 
 impl Mate {
@@ -460,6 +530,9 @@ impl Mate {
         }
         if let Some(l) = &self.limits {
             v["limits"] = l.to_json();
+        }
+        if let Some(a) = self.axis {
+            v["axis"] = json!(a.as_str());
         }
         v
     }
@@ -506,6 +579,25 @@ impl Mate {
             None => None,
             Some(x) => Some(Limits::from_json(&x, form, default, env)?),
         };
+        let axis = match o.take_opt("axis") {
+            None => None,
+            Some(x) => {
+                let a = x.as_str().and_then(OriginAxis::parse).ok_or_else(|| {
+                    invalid(
+                        "/axis",
+                        "a mate's axis is x, y or z of its connectors' frames",
+                    )
+                })?;
+                if !form.takes_axis() {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        format!("a {} mate has no axis to choose", form.as_str()),
+                    )
+                    .with("pointer", "/axis"));
+                }
+                (a != OriginAxis::Z).then_some(a)
+            }
+        };
         Ok(Mate {
             form,
             a,
@@ -513,6 +605,7 @@ impl Mate {
             angle,
             distance,
             limits,
+            axis,
         })
     }
 
@@ -573,6 +666,34 @@ pub struct Way {
 /// pattern, hole or sketch (ryucad 25.C, design 521). Linear and
 /// circular patterns stay at 4.
 pub const DRIVEN_FORMAT: u64 = 24;
+
+/// The feature format of a mate with an axis, or of a mate or instance
+/// pattern with a connector turned by a list of turns (ryucad 43.A,
+/// design 1379). Every other mate and pattern keeps its format.
+pub const TURNS_FORMAT: u64 = 30;
+
+/// Whether a mate's or instance pattern's JSON needs [`TURNS_FORMAT`]: a
+/// mate's `axis` other than z, or any connector's `offset.rotate` a
+/// list.
+pub fn json_needs_turns(v: &Value) -> bool {
+    let ty = v.get("type").and_then(Value::as_str);
+    if ty == Some("mate")
+        && v.get("axis")
+            .and_then(Value::as_str)
+            .is_some_and(|a| a != "z")
+    {
+        return true;
+    }
+    matches!(ty, Some("mate" | "instance_pattern"))
+        && ["a", "b", "direction", "direction2", "axis"]
+            .iter()
+            .any(|k| {
+                v.get(*k)
+                    .and_then(|c| c.get("offset"))
+                    .and_then(|o| o.get("rotate"))
+                    .is_some_and(Value::is_array)
+            })
+}
 
 /// Where a following pattern's places are: feature `feature` of the part
 /// at the end of `instance`, a path from this assembly down. No step is
@@ -971,6 +1092,12 @@ pub fn expression_strings(v: &mut Value) -> Vec<&mut String> {
                 _ => None,
             })),
             ("rotate", Value::String(s)) => out.push(s),
+            ("rotate", Value::Array(turns)) => {
+                out.extend(turns.iter_mut().filter_map(|t| match t.get_mut("angle") {
+                    Some(Value::String(s)) => Some(s),
+                    _ => None,
+                }))
+            }
             _ => {}
         }
     }
@@ -1013,7 +1140,7 @@ mod tests {
         assert_eq!(m.b.at, At::Origin);
         assert!(m.b.offset.flip);
         assert_eq!(
-            m.b.offset.rotate.as_ref().unwrap().radians(),
+            m.b.offset.turns[0].angle.radians(),
             m.angle.as_ref().unwrap().radians()
         );
         assert_eq!(m.a.text(), format!("base/plate/{N}"));
@@ -1151,6 +1278,127 @@ mod tests {
         );
         assert_eq!(m.a.path(), ["p1:2:1", "bolt", "nut"]);
         assert_eq!(f.to_json(), v);
+    }
+
+    #[test]
+    fn offsets_turn_in_order_about_their_own_axes() {
+        // A list of turns reads in order and writes back as given.
+        let mut v = mate();
+        v["format"] = json!(TURNS_FORMAT);
+        v["b"]["offset"] = json!({"rotate": [{"about": "y", "angle": "90 deg"},
+                                             {"about": "z", "angle": "tilt"}]});
+        let f = read(&v).unwrap();
+        let Feature::Mate(m) = &f else {
+            panic!("a mate")
+        };
+        let t = &m.b.offset.turns;
+        assert_eq!(
+            (t.len(), t[0].about, t[1].about),
+            (2, OriginAxis::Y, OriginAxis::Z)
+        );
+        assert_eq!(t[1].angle.text(), "tilt");
+        assert!(m.b.offset.turns_listed());
+        assert_eq!(f.to_json(), v);
+        // A bare angle is one turn about z, written bare, as it always was.
+        let f = read(&mate()).unwrap();
+        let Feature::Mate(m) = &f else { panic!() };
+        assert_eq!(m.b.offset.turns.len(), 1);
+        assert_eq!(m.b.offset.turns[0].about, OriginAxis::Z);
+        assert!(!m.b.offset.turns_listed());
+        assert_eq!(f.to_json(), mate());
+        // A list of one turn about z is that bare angle.
+        let mut one = mate();
+        one["b"]["offset"]["rotate"] = json!([{"about": "z", "angle": "tilt"}]);
+        assert_eq!(read(&one).unwrap().to_json(), mate());
+        // Refusals, each at its pointer.
+        let bad = |rotate: Value, pointer: &str| {
+            let mut v = mate();
+            v["b"]["offset"]["rotate"] = rotate;
+            let e = read(&v).unwrap_err();
+            assert_eq!(e.details["pointer"], pointer, "{e:?}");
+        };
+        bad(json!([]), "/b/offset/rotate");
+        bad(
+            json!([{"about": "w", "angle": "1 deg"}]),
+            "/b/offset/rotate/0/about",
+        );
+        bad(json!([{"about": "x"}]), "/b/offset/rotate/0/angle");
+        bad(
+            json!([{"about": "x", "angle": "3 mm"}]),
+            "/b/offset/rotate/0/angle",
+        );
+        bad(
+            json!([{"about": "x", "angle": "1 deg", "by": 2}]),
+            "/b/offset/rotate/0/by",
+        );
+    }
+
+    #[test]
+    fn turns_are_written_at_format_30_and_their_angles_are_expressions() {
+        let mut v = mate();
+        v["format"] = json!(TURNS_FORMAT);
+        v["b"]["offset"]["rotate"] = json!([{"about": "x", "angle": "tilt"}]);
+        let f = read(&v).unwrap();
+        assert_eq!(f.format(), TURNS_FORMAT);
+        assert_eq!(feature_format(&v), TURNS_FORMAT);
+        assert_eq!(
+            crate::doc::files::feature_names(&v)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["tilt"]
+        );
+        // A bare turn about z stays at 4.
+        assert_eq!(read(&mate()).unwrap().format(), 4);
+        assert_eq!(feature_format(&mate()), 4);
+        // An instance pattern whose direction connector turns is 30 too.
+        let mut p = circular();
+        p["axis"] = json!({"instance": ["base"], "at": "origin",
+                           "offset": {"rotate": [{"about": "y", "angle": "90 deg"}]}});
+        p["format"] = json!(TURNS_FORMAT);
+        assert_eq!(feature_format(&p), TURNS_FORMAT);
+        assert_eq!(read(&p).unwrap().format(), TURNS_FORMAT);
+    }
+
+    #[test]
+    fn a_mates_axis_reads_writes_and_is_checked() {
+        let slider = || {
+            json!({"format": TURNS_FORMAT, "kind": "ryucad.feature", "type": "mate",
+                   "form": "slider", "axis": "x", "distance": "5 mm",
+                   "a": {"instance": ["rail"], "at": "origin"},
+                   "b": {"instance": ["car"], "at": "origin"}})
+        };
+        let f = read(&slider()).unwrap();
+        let Feature::Mate(m) = &f else { panic!() };
+        assert_eq!(m.axis, Some(OriginAxis::X));
+        assert_eq!(f.to_json(), slider());
+        assert_eq!(f.format(), TURNS_FORMAT);
+        assert_eq!(feature_format(&slider()), TURNS_FORMAT);
+        // z is the default, never written.
+        let mut z = slider();
+        z["axis"] = json!("z");
+        let f = read(&z).unwrap();
+        let Feature::Mate(m) = &f else { panic!() };
+        assert_eq!(m.axis, None);
+        assert!(f.to_json().get("axis").is_none());
+        assert_eq!(f.format(), 4);
+        // Every form with an axis takes one; fastened and ball refuse it.
+        for form in ["revolute", "cylindrical", "planar"] {
+            let mut v = slider();
+            v["form"] = json!(form);
+            v.as_object_mut().unwrap().remove("distance");
+            read(&v).unwrap();
+        }
+        for form in ["fastened", "ball"] {
+            let mut v = slider();
+            v["form"] = json!(form);
+            v.as_object_mut().unwrap().remove("distance");
+            let e = read(&v).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam, "{e:?}");
+            assert_eq!(e.details["pointer"], "/axis");
+        }
+        let mut v = slider();
+        v["axis"] = json!("w");
+        assert_eq!(read(&v).unwrap_err().details["pointer"], "/axis");
     }
 
     #[test]
