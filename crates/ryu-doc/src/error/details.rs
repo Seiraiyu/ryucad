@@ -724,6 +724,18 @@ details! {
     ],
     EnvelopeUnapplied => [
         key("differs", Arr, "The envelope items that would change, at most 16."),
+        key("warnings", Arr, "Warnings applying would give (`envelope_thickness_differs`), when any."),
+    ],
+    EnvelopeThicknessUnknown => [
+        key("face", Str, "The face's reference."),
+        key("reason", Str, "`not_prismatic` (a face is neither the board's, a parallel bottom nor a wall along the normal) or `not_one_solid`."),
+    ],
+    EnvelopeThicknessDiffers => [
+        key("board", Str, "The board's ID."),
+        key("envelope_nm", Num, "The envelope's plate thickness."),
+        key("board_nm", Num, "The board's stackup thickness."),
+        key("difference_nm", Num, "The board's less the envelope's: positive presses, negative floats."),
+        key("fix", Str, "The `ryueda board edit` that fits the stackup to the plate."),
     ],
     DrcKeepoutHeight => [
         key("keepout", Str, "The keepout's reference."),
@@ -755,6 +767,11 @@ details! {
     PourEmpty => [
         key("net", Str, "The pour's net."),
         key("islands_removed", Num, "How many islands its net's copper doesn't reach were dropped."),
+    ],
+    SymPinInward => [
+        key("at", Arr, "The pin's connection point, [x, y] nm in the symbol's frame."),
+        key("side", Str, "The side it points to now, back across its body."),
+        key("wanted", Str, "The side that points it away from its body."),
     ],
     RouteBlocked => [
         key("by", Str, "What blocked the route, by its board reference."),
@@ -793,6 +810,20 @@ details! {
     BoardUnchecked => [
         key("board", Str, "The board, by ID."),
         key("error", Obj, "Why the merged board can't be checked."),
+    ],
+    LayoutWhole => [
+        key("block", Str, "The block, by ID."),
+        key("with", Arr, "The block's area items it settles in place of."),
+    ],
+    BoardRedundant => [
+        key("board", Str, "The board, by ID."),
+        key("sides", Obj, "Each side's files the finding names: `ours` and `theirs`."),
+        key("added", Obj, "How many each side added: `ours`, `theirs` and `unit` (`tracks` or `vias`)."),
+    ],
+    ComponentRedundant => [
+        key("block", Str, "The block, by ID."),
+        key("sides", Obj, "Each side's component file: `ours` and `theirs`."),
+        key("components", Obj, "Each side's component, by reference: `ours` and `theirs`."),
     ],
     BoardNotReleased => [
         key("board", Str, "The board, by ID."),
@@ -2076,6 +2107,8 @@ mod tests {
             Code::EnvelopeFormatTooNew,
             Code::McadOwned,
             Code::EnvelopeUnapplied,
+            Code::EnvelopeThicknessUnknown,
+            Code::EnvelopeThicknessDiffers,
             Code::DrcKeepoutHeight,
             Code::KeepoutHeightUnknown,
             Code::DrcViaSpan,

@@ -25,7 +25,8 @@ fn ok(dir: &Path, run: &Path, daemon: bool, args: &[&str]) -> Value {
 /// The items of `merge status` (which says its schema, design 667).
 fn items(dir: &Path, run: &Path, daemon: bool) -> Vec<Value> {
     let v = ok(dir, run, daemon, &["merge", "status"]);
-    assert_eq!(v["schema"], 1, "{v}");
+    assert_eq!(v["schema"], json!(ryueda::OUTPUT_SCHEMA), "{v}");
+    assert_eq!(v["schema"], 2, "already_failing grouped (ryueda 22.A): {v}");
     v["conflicts"].as_array().cloned().unwrap_or_default()
 }
 
@@ -101,7 +102,7 @@ fn layouts_merge_at_status_time_and_relayout_settles_them() {
         let list = items(&board, &run, daemon);
         let whole = ok(&board, &run, daemon, &["merge", "status"]);
         assert!(
-            whole["already_failing"].is_array() && whole["warnings"].is_array(),
+            whole["already_failing"]["by_code"].is_array() && whole["warnings"].is_array(),
             "{whole}"
         );
         let areas: Vec<&Value> = list
@@ -111,6 +112,14 @@ fn layouts_merge_at_status_time_and_relayout_settles_them() {
         assert!(!areas.is_empty(), "{list:?}");
         assert_eq!(areas[0]["id"], "breakout#area:1");
         assert_eq!(areas[0]["repairs"][0]["id"], "relayout");
+        // The whole file beside the areas (#995).
+        let whole_item = list
+            .iter()
+            .find(|c| c["kind"] == "layout_whole")
+            .unwrap_or_else(|| panic!("{list:?}"));
+        assert_eq!(whole_item["id"], "breakout#layout");
+        assert_eq!(whole_item["choices"], json!(["ours", "theirs"]));
+        assert_eq!(whole_item["with"], areas[0]["with"]);
         let refs = areas
             .iter()
             .flat_map(|a| a["concerns"]["refs"].as_array().unwrap().clone())
@@ -1154,11 +1163,11 @@ fn two_branches_tracks_too_close_are_a_board_clash() {
     );
     // The breakout's open nets are on both sides: listed, not blocking.
     assert!(
-        v["already_failing"]
+        v["already_failing"]["by_code"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|f| f["code"] == "net_open"),
+            .any(|g| g["code"] == "net_open"),
         "{v}"
     );
 }
@@ -1504,4 +1513,426 @@ fn a_placement_kept_for_a_deleted_part_is_unplaced() {
         after.iter().all(|c| c["kind"] != "board_clash"),
         "{after:?}"
     );
+}
+
+#[test]
+fn a_blocks_whole_layout_settles_its_areas_and_places_the_rest() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = laid_out_branches(&top, &run);
+        let (merged, _) = git_try(&top, &[], &["merge", "-q", "theirs"]);
+        assert!(!merged);
+        let list = items(&board, &run, daemon);
+        let areas: Vec<String> = list
+            .iter()
+            .filter(|c| c["kind"] == "layout_conflict")
+            .map(|c| c["id"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(!areas.is_empty(), "{list:?}");
+        // With an area in the same batch: one or the other.
+        let (code, v) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &["merge", "resolve", "breakout#layout", &areas[0], "--ours"],
+        );
+        assert_eq!(code, 1, "{v}");
+        assert_eq!(v["error"]["code"], "invalid_param", "{v}");
+        // Alone: ours' file, theirs' C97 placed, every area settled.
+        let out = ok(
+            &board,
+            &run,
+            daemon,
+            &["merge", "resolve", "breakout#layout", "--ours"],
+        );
+        assert_eq!(out["replaced"], json!(areas), "{out}");
+        let after = items(&board, &run, daemon);
+        assert!(
+            after
+                .iter()
+                .all(|c| !c["kind"].as_str().unwrap().starts_with("layout")),
+            "{after:?}"
+        );
+        let layout: Value = serde_json::from_slice(
+            &std::fs::read(board.join("blocks/breakout/layout.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(layout["placed"].get("c97").is_some(), "{layout}");
+        assert!(layout["placed"].get("c98").is_some(), "{layout}");
+    }
+}
+
+/// Both sides add component `tp4` (theirs as `theirs_refdes` on SCL,
+/// ours as C98 on SDA), place it, and add net `spare` (SPARE1 theirs,
+/// SPARE2 ours); theirs routes a track on its `spare`.
+fn collided_branches(top: &Path, run: &Path, theirs_refdes: &str) -> std::path::PathBuf {
+    collided_on(top, run, theirs_refdes, ["SDA", "SCL"])
+}
+
+/// [`collided_branches`] with `tp4`'s pin 1 on nets `on` (ours',
+/// theirs'), which may name each side's own `spare`.
+fn collided_on(top: &Path, run: &Path, theirs_refdes: &str, on: [&str; 2]) -> std::path::PathBuf {
+    let spare_track = r#"[{"net":"spare","layer":"top","width":"0.2mm","path":[["2mm","18mm"],["6mm","18mm"]],"id":"tspare"}]"#;
+    let side = |refdes: &str, net: &str, name: &str, x: &str| -> Vec<Vec<String>> {
+        let place = format!(r#"[{{"ref":"{refdes}","at":["{x}","10mm"]}}]"#);
+        [
+            vec![
+                "component",
+                "add",
+                "breakout",
+                "--of",
+                "c_100n",
+                "--id",
+                "tp4",
+                "--refdes",
+                refdes,
+            ],
+            vec!["net", "add", "breakout", name, "--id", "spare"],
+            vec!["connect", "breakout/tp4/1", net],
+            vec!["board", "place", "main", "--ops", &place],
+        ]
+        .iter()
+        .map(|a| a.iter().map(|s| s.to_string()).collect())
+        .collect()
+    };
+    let ours = side("C98", on[0], "SPARE2", "5mm");
+    let mut theirs = side(theirs_refdes, on[1], "SPARE1", "15mm");
+    theirs.push(
+        ["board", "track", "add", "main", "--ops", spare_track]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+    );
+    fn borrow(v: &[Vec<String>]) -> Vec<Vec<&str>> {
+        v.iter()
+            .map(|a| a.iter().map(String::as_str).collect())
+            .collect()
+    }
+    board_branches(top, run, &[], &borrow(&ours), &borrow(&theirs))
+}
+
+#[test]
+fn both_sides_kept_through_git_and_what_follows() {
+    for (daemon, theirs_refdes, kept_refdes) in [(false, "C97", "C97"), (true, "C98", "C4")] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = collided_branches(&top, &run, theirs_refdes);
+        let v = ok(&board, &run, daemon, &["merge", "status"]);
+        // What is still to judge (#1360) and what the sides differ in (#1361).
+        assert_eq!(v["pending"][0]["until"], "records", "{v}");
+        let c = v["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "blocks/breakout/components/tp4.json#")
+            .unwrap_or_else(|| panic!("{v}"))
+            .clone();
+        assert!(
+            c["differs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["at"] == "/pins/1"),
+            "{c}"
+        );
+        assert_eq!(c["with"].as_array().unwrap().len(), 2, "{c}");
+        // Both sides kept, the placement with it (#860).
+        let out = ok(
+            &board,
+            &run,
+            daemon,
+            &[
+                "merge",
+                "resolve",
+                "blocks/breakout/components/tp4.json#",
+                "blocks/breakout/nets/spare.json#",
+                "--repair",
+                "keep_both",
+            ],
+        );
+        assert_eq!(out["resolved"].as_array().unwrap().len(), 3, "{out}");
+        for p in [
+            "blocks/breakout/components/tp4-2.json",
+            "blocks/breakout/nets/spare-2.json",
+            "boards/main/placements/tp4-2.json",
+        ] {
+            assert!(board.join(p).exists(), "{p}");
+        }
+        let read = |p: &str| -> Value {
+            serde_json::from_slice(&std::fs::read(board.join(p)).unwrap()).unwrap()
+        };
+        assert_eq!(
+            read("blocks/breakout/components/tp4-2.json")["refdes"],
+            kept_refdes
+        );
+        // Theirs' track follows its net's new ID.
+        assert_eq!(read("boards/main/tracks/tspare.json")["net"], "spare-2");
+        let after = ok(&board, &run, daemon, &["merge", "status"]);
+        // Every record settled: the semantic judgement ran. (A part
+        // renumbered here names its board findings by its new
+        // designator, so a side's open it shares can list as a clash.)
+        assert!(
+            after["pending"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p["until"] != "records"),
+            "{after}"
+        );
+        assert!(
+            after["conflicts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["kind"] != "id_collision" && c["kind"] != "refdes_clash"),
+            "{after}"
+        );
+    }
+}
+
+#[test]
+fn a_kept_part_on_a_kept_net_follows_it_in_either_order() {
+    // Both sides' tp4 on their own `spare`, kept both in either order.
+    let comp = "blocks/breakout/components/tp4.json#";
+    let net = "blocks/breakout/nets/spare.json#";
+    for (daemon, first, second) in [(false, comp, net), (true, net, comp)] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = collided_on(&top, &run, "C97", ["SPARE2", "SPARE1"]);
+        let read = |p: &str| -> Value {
+            serde_json::from_slice(&std::fs::read(board.join(p)).unwrap()).unwrap()
+        };
+        let out = ok(
+            &board,
+            &run,
+            daemon,
+            &["merge", "resolve", first, second, "--repair", "keep_both"],
+        );
+        assert_eq!(out["resolved"].as_array().unwrap().len(), 3, "{out}");
+        assert_eq!(
+            read("blocks/breakout/components/tp4.json")["pins"]["1"],
+            "spare",
+            "ours' part on ours' net"
+        );
+        assert_eq!(
+            read("blocks/breakout/components/tp4-2.json")["pins"]["1"],
+            "spare-2",
+            "theirs' part on theirs' net, {first} first"
+        );
+        assert_eq!(read("boards/main/tracks/tspare.json")["net"], "spare-2");
+        let after = ok(&board, &run, daemon, &["merge", "status"]);
+        assert!(
+            after["conflicts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["kind"] != "id_collision"),
+            "{after}"
+        );
+    }
+}
+
+/// Pads `refs` of board `main` of the breakout as `board_branches`
+/// places it: their centres, in nm.
+fn pads_at(refs: [&str; 2]) -> [(i64, i64); 2] {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    // Each side must commit something: a via each, far from the pads.
+    let board = board_branches(
+        &top,
+        &run,
+        &[],
+        &[vec![
+            "board", "via", "add", "main", "--net", "rail:gnd", "--at", "1,1", "--id", "va",
+        ]],
+        &[vec![
+            "board", "via", "add", "main", "--net", "rail:gnd", "--at", "29,1", "--id", "vb",
+        ]],
+    );
+    let v = ok(&board, &run, false, &["board", "show", "main", "--pads"]);
+    refs.map(|r| {
+        let p = v["pads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["reference"] == r)
+            .unwrap_or_else(|| panic!("{r}: {v}"));
+        (p["at"][0].as_i64().unwrap(), p["at"][1].as_i64().unwrap())
+    })
+}
+
+#[test]
+fn both_sides_routing_one_connection_is_flagged_and_dropped() {
+    // R2/1 (9.52, 5 mm) to J1/3 (25, 8.73 mm), both on scl: ours down
+    // then across at J1/3's height, theirs 1 mm lower.
+    let [a, b] = pads_at(["main:R2/1", "main:J1/3"]);
+    let route = |id: &str, y: i64| {
+        format!(
+            r#"[{{"net":"scl","layer":"top","width":"0.2mm","path":[["{}nm","{}nm"],["{}nm","{}nm"],["{}nm","{}nm"],["{}nm","{}nm"]],"id":"{id}"}}]"#,
+            a.0,
+            a.1,
+            a.0,
+            y,
+            b.0 - 1_000_000,
+            y,
+            b.0,
+            b.1
+        )
+    };
+    let (ours, theirs) = (route("t_ours", b.1), route("t_theirs", b.1 + 1_000_000));
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = board_branches(
+            &top,
+            &run,
+            &[],
+            &[
+                vec!["board", "track", "add", "main", "--ops", &ours],
+                vec![
+                    "board", "via", "add", "main", "--net", "rail:gnd", "--at", "3,18", "--id",
+                    "v_ours",
+                ],
+            ],
+            &[
+                vec!["board", "track", "add", "main", "--ops", &theirs],
+                vec![
+                    "board", "via", "add", "main", "--net", "rail:gnd", "--at", "4,18", "--id",
+                    "v_theirs",
+                ],
+            ],
+        );
+        let v = ok(&board, &run, daemon, &["merge", "status"]);
+        let w: Vec<&Value> = v["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["kind"] == "board_redundant")
+            .collect();
+        assert_eq!(w.len(), 2, "a chain pair and a via cluster: {v}");
+        let tracks = w
+            .iter()
+            .find(|w| w["added"]["unit"] == "tracks")
+            .unwrap_or_else(|| panic!("{v}"));
+        assert_eq!(tracks["repairs"][0]["id"], "drop_theirs", "{tracks}");
+        let id = tracks["id"].as_str().unwrap().to_owned();
+        let out = ok(
+            &board,
+            &run,
+            daemon,
+            &["merge", "resolve", &id, "--repair", "drop_theirs"],
+        );
+        assert!(
+            !board.join("boards/main/tracks/t_theirs.json").exists(),
+            "{out}"
+        );
+        assert!(board.join("boards/main/tracks/t_ours.json").exists());
+        let after = ok(&board, &run, daemon, &["merge", "status"]);
+        assert!(
+            after["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|w| w["id"] != id.as_str()),
+            "{after}"
+        );
+    }
+}
+
+#[test]
+fn the_same_part_both_sides_placed_is_flagged_and_dropped() {
+    let side = |id: &'static str, refdes: &'static str, x: &'static str| -> Vec<Vec<String>> {
+        let place = format!(r#"[{{"ref":"{refdes}","at":["{x}","18mm"]}}]"#);
+        let pin = |n: &str| format!("breakout/{id}/{n}");
+        let owned = |a: &[&str]| -> Vec<String> { a.iter().map(|s| s.to_string()).collect() };
+        vec![
+            owned(&[
+                "component",
+                "add",
+                "breakout",
+                "--of",
+                "c_100n",
+                "--id",
+                id,
+                "--refdes",
+                refdes,
+            ]),
+            owned(&["connect", &pin("1"), "SCL"]),
+            owned(&["connect", &pin("2"), "rail:GND"]),
+            owned(&["board", "place", "main", "--ops", &place]),
+        ]
+    };
+    fn borrow(v: &[Vec<String>]) -> Vec<Vec<&str>> {
+        v.iter()
+            .map(|a| a.iter().map(String::as_str).collect())
+            .collect()
+    }
+    let (ours, theirs) = (side("cq1", "C97", "12mm"), side("cq2", "C98", "12.4mm"));
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = board_branches(&top, &run, &[], &borrow(&ours), &borrow(&theirs));
+        let v = ok(&board, &run, daemon, &["merge", "status"]);
+        let dup: Vec<&Value> = v["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["kind"] == "component_redundant")
+            .collect();
+        assert_eq!(dup.len(), 1, "{v}");
+        let id = dup[0]["id"].as_str().unwrap().to_owned();
+        // The two copies' courtyards clash, and keeping either side's
+        // board alone would leave the other part unplaced: withheld.
+        for c in v["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["kind"] == "board_clash")
+        {
+            assert!(
+                c["repairs"].as_array().unwrap().iter().all(|r| r["leaves"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|l| l["code"] != "board_unplaced")),
+                "a repair resolve would refuse is offered: {c}"
+            );
+        }
+        let out = ok(
+            &board,
+            &run,
+            daemon,
+            &["merge", "resolve", &id, "--repair", "drop_theirs"],
+        );
+        for p in [
+            "blocks/breakout/components/cq2.json",
+            "boards/main/placements/cq2.json",
+        ] {
+            assert!(!board.join(p).exists(), "{p}: {out}");
+        }
+        assert!(board.join("blocks/breakout/components/cq1.json").exists());
+        let after = ok(&board, &run, daemon, &["merge", "status"]);
+        assert_eq!(after["clean"], true, "{after}");
+        assert!(
+            after["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|w| w["id"] != id.as_str()),
+            "{after}"
+        );
+    }
 }

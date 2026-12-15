@@ -437,6 +437,11 @@ measure_check_failed exit 1 "Measure check failed"
   range any Its range as written (null without one).
   status str Its status now: fail, failed, measured or outdated.
 
+sym_pin_inward exit 1 "Sym pin inward"
+  at arr The pin's connection point, [x, y] nm in the symbol's frame.
+  side str The side it points to now, back across its body.
+  wanted str The side that points it away from its body.
+
 board_clash exit 1 "Board clash"
   board str The board, by ID.
   finding obj The merged board's DRC finding neither side had.
@@ -445,6 +450,20 @@ board_clash exit 1 "Board clash"
 board_unchecked exit 1 "Board unchecked"
   board str The board, by ID.
   error obj Why the merged board can't be checked.
+
+layout_whole exit 1 "Layout whole"
+  block str The block, by ID.
+  with arr The block's area items it settles in place of.
+
+board_redundant exit 1 "Board redundant"
+  board str The board, by ID.
+  sides obj Each side's files the finding names: `ours` and `theirs`.
+  added obj How many each side added: `ours`, `theirs` and `unit` (`tracks` or `vias`).
+
+component_redundant exit 1 "Component redundant"
+  block str The block, by ID.
+  sides obj Each side's component file: `ours` and `theirs`.
+  components obj Each side's component, by reference: `ours` and `theirs`.
 
 board_not_released exit 1 "Board not released"
   board str The board, by ID.
@@ -543,6 +562,18 @@ mcad_owned exit 1 "Mcad owned"
 
 envelope_unapplied exit 1 "Envelope unapplied"
   differs arr The envelope items that would change, at most 16.
+  warnings arr Warnings applying would give (`envelope_thickness_differs`), when any.
+
+envelope_thickness_unknown exit 1 "Envelope thickness unknown"
+  face str The face's reference.
+  reason str `not_prismatic` (a face is neither the board's, a parallel bottom nor a wall along the normal) or `not_one_solid`.
+
+envelope_thickness_differs exit 1 "Envelope thickness differs"
+  board str The board's ID.
+  envelope_nm num The envelope's plate thickness.
+  board_nm num The board's stackup thickness.
+  difference_nm num The board's less the envelope's: positive presses, negative floats.
+  fix str The `ryueda board edit` that fits the stackup to the plate.
 
 drc_keepout_height exit 1 "DRC keepout height"
   keepout str The keepout's reference.

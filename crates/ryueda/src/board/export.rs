@@ -401,14 +401,26 @@ pub fn package(session: &mut Session, board: &str, ask: &Ask, version: &str) -> 
             v
         })
         .collect();
-    Ok(json!({
+    let mut v = json!({
         "board": format!("board/{id}"),
         "revision": b.revision,
         "files": answered,
         "left_out": left_out,
         "drc": drc,
         "allow_errors": allow_errors,
-    }))
+    });
+    // ryueda 20.A (#999): how the form wrote bottom parts' rotations, and
+    // when that was checked, only for boards with parts on the bottom.
+    if let Some(form) = preset.assembly.as_ref().filter(|_| gerber)
+        && rows.iter().any(|r| r.bottom)
+    {
+        v["assembly"] = json!({
+            "form": form.name,
+            "bottom_rotation": form.bottom_rotation,
+            "verified": preset::bottom_verified(&form.name),
+        });
+    }
+    Ok(v)
 }
 
 #[cfg(test)]

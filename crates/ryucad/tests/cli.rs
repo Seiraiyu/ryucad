@@ -10742,6 +10742,108 @@ fn a_sweep_from_the_cli_three_ways() {
 }
 
 #[test]
+fn sweep_clearance_leaves_out_mated_pairs_from_the_cli_both_ways() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    let (top, foot) = plate_and_bolt(&p);
+    p.ok(&[
+        "feature",
+        "add",
+        "frame",
+        "mate",
+        "--id",
+        "m1",
+        "--form",
+        "revolute",
+        "--a",
+        &top,
+        "--a-offset",
+        r#"{"origin": ["20 mm", "10 mm", "0 mm"]}"#,
+        "--b",
+        &foot,
+        "--b-offset",
+        r#"{"flip": true}"#,
+    ]);
+    let sweep = |extra: &[&str]| {
+        let mut args = vec![
+            "assembly",
+            "sweep",
+            "frame",
+            "--mate",
+            "m1",
+            "--from",
+            "0deg",
+            "--to",
+            "90deg",
+            "--steps",
+            "3",
+            "--clearance",
+            "--below",
+            "10",
+        ];
+        args.extend_from_slice(extra);
+        p.ok(&args)
+    };
+    let pair = |v: &serde_json::Value| -> std::collections::BTreeSet<String> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .map(|x| x.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let rested: std::collections::BTreeSet<String> = ["frame/base/slab", "frame/pin/shank"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let gone = |st: &serde_json::Value| {
+        st["clearance"].is_null() && st["contacts"] == serde_json::json!([])
+    };
+    // The bolt standing on the plate is the revolute's pair: left out.
+    let v = sweep(&[]);
+    for st in v["steps"].as_array().unwrap() {
+        assert!(gone(st), "{st}");
+        assert!(st["reach"]["m"].is_number(), "{st}");
+    }
+    assert_eq!(v["min_clearance"], serde_json::Value::Null, "{v}");
+    // --mated puts it back, at 0.
+    let m = sweep(&["--mated"]);
+    for st in m["steps"].as_array().unwrap() {
+        let back = st["contacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| pair(c) == rested)
+            || (pair(&st["clearance"]["pair"]) == rested
+                && st["clearance"]["distance"]["m"].as_f64().unwrap() < 1e-9);
+        assert!(back, "{st}");
+    }
+    // --exclude pin drops it even with --mated.
+    let e = sweep(&["--mated", "--exclude", "pin"]);
+    assert!(e["steps"].as_array().unwrap().iter().all(gone), "{e}");
+    p.fails(
+        &[
+            "assembly",
+            "sweep",
+            "frame",
+            "--mate",
+            "m1",
+            "--from",
+            "0deg",
+            "--to",
+            "90deg",
+            "--clearance",
+            "--exclude",
+            "nope",
+        ],
+        "not_found",
+        1,
+    );
+    // The standalone command takes --exclude too.
+    let c = p.ok(&["clearance", "frame", "--exclude", "pin"]);
+    assert_eq!(c["clearances"], serde_json::json!([]), "{c}");
+}
+
+#[test]
 fn a_motion_against_a_stop_from_the_cli_both_ways_with_undo() {
     let p = Pair::new();
     p.ok(&["init", "--unit", "mm"]);

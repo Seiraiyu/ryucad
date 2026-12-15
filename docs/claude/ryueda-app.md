@@ -163,6 +163,13 @@ The design is document 1035 in the Coxswain planning project `ryucad-ryukei`; th
 - **Guards.** `Revisions` reads `project.info`'s `boards`, and `of("board:<b>")` answers that board's revision, so a board row's resolve is guarded by its board (`validate::scope`).
 - **Tests.** Unit tests (`core::merge`'s board row and revisions; `core::window`'s board Show framing its references and Show theirs asking the board at their commit); `tests/conflicts.rs`'s `a_board_clash_is_shown_on_the_board_and_settled` (`common::merging_from` with `BOARD_BASE`: Show selects and frames the tracks, Show theirs draws theirs' board read only, Keep ours settles the merge).
 
+## Merge status from dogfooding in the window (decided in ryueda 22.A)
+
+The design is document 1380 in the Coxswain planning project `ryucad-ryukei`; part of its phase 1 and 2, plan 1388 (22.A).
+
+- **Rows.** A `layout_whole` row batches alone (`Batch::one`), though its `with` names its block's areas, and stays a single row (`groups` groups `layout_conflict` only). `keep_both` reads "Keep both", its plan "theirs' <id> → <new id>"; an `id_collision` row's message adds its first three `differs` as `<pointer>: ours ↔ theirs`. `board_redundant` warnings are rows too (`rows` reads them from `warnings`), "Drop ours" and "Drop theirs" with each file they remove, and a hint that they never block; `Merge::clean` still reads the status's `clean`.
+- **Failing already.** The panel lists `already_failing.by_code`'s `line`s, one a code.
+
 ## A project of several designs (decided in ryueda-release 3.C)
 
 - **A project of several designs opens on the first (#1440).** When no design is chosen and `scene` refuses with "name one", the window asks again for the first design its `designs` names (by ID) and draws it, `--smoke` too. A refusal once a design is chosen is shown as before.

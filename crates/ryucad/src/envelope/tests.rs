@@ -182,6 +182,11 @@ fn round_holes_are_circles_and_others_cutouts() {
     );
     assert_eq!(d.cutouts.len(), 1, "the slot");
     assert_eq!(d.cutouts[0].contour.edges.len(), 4);
+    assert_eq!(
+        d.thickness_nm,
+        Some(1_600_000),
+        "through holes keep it a slab"
+    );
 }
 
 #[test]
@@ -309,6 +314,11 @@ fn a_rounded_corner_is_an_arc_through_its_middle() {
         "{arcs:?}"
     );
     assert!(d.outline.approximate_nm.is_none());
+    assert_eq!(
+        d.thickness_nm,
+        Some(1_600_000),
+        "a rounded corner is a wall"
+    );
 }
 
 #[test]
@@ -344,4 +354,46 @@ fn a_curve_that_is_neither_line_nor_circle_flattens_within_a_micrometre() {
         }
         a = b;
     }
+}
+
+#[test]
+fn a_slab_writes_its_thickness() {
+    let (_dir, mut s) = plate();
+    let face = top(&mut s, "b");
+    let (d, w) = document(&mut s, &ask(face, &[])).unwrap();
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(d.thickness_nm, Some(1_600_000));
+    assert!(env::to_text(&d).contains("\"format\": 2"));
+}
+
+#[test]
+fn a_pocket_leaves_no_thickness_and_warns() {
+    let (_dir, mut s) = plate();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "plate", "type": "box", "id": "pocket",
+               "params": {"x": 4, "y": 4, "z": 1}, "operation": "cut", "targets": ["b"],
+               "placement": {"origin": [10, 10, 0.8]}}),
+    )
+    .unwrap();
+    let face = top(&mut s, "pocket");
+    let (d, w) = document(&mut s, &ask(face.clone(), &[])).unwrap();
+    assert_eq!(d.thickness_nm, None);
+    assert!(env::to_text(&d).contains("\"format\": 1"));
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(w[0]["code"], "envelope_thickness_unknown");
+    assert_eq!(w[0]["reason"], "not_prismatic");
+    assert_eq!(w[0]["face"], face);
+}
+
+#[test]
+fn the_bottom_face_has_the_same_thickness() {
+    let (_dir, mut s) = plate();
+    let bottom = format!(
+        "plate/b/{}",
+        face_along(&body(&mut s, "b"), [0.0, 0.0, -1.0])
+    );
+    let (d, _) = document(&mut s, &ask(bottom, &[])).unwrap();
+    assert_eq!(d.thickness_nm, Some(1_600_000));
 }

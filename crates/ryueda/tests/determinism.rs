@@ -692,7 +692,11 @@ fn buck_merged(golden: &mut Golden, at: &Path) {
     let one = run(1);
     if std::env::var_os("SHOW_14C").is_some() {
         for k in ["conflicts", "already_failing", "warnings"] {
-            for c in one.0[k].as_array().unwrap() {
+            let list = match k {
+                "already_failing" => &one.0[k]["by_code"],
+                _ => &one.0[k],
+            };
+            for c in list.as_array().unwrap() {
                 println!(
                     "14C {k}: {} {} {} {} {} {}",
                     c["kind"], c["id"], c["code"], c["refs"], c["finding"], c["touched"]
@@ -3071,6 +3075,459 @@ fn the_enclosure_board_is_bit_exact() {
     ));
     let dir = tempfile::tempdir().unwrap();
     enclosure_board(&mut golden, &dir.path().join("enclosure"));
+    golden.finish();
+}
+
+/// ryueda 20.A's probe for #999: eight AP2112K-3.3 regulators in
+/// SOT-23-5 (LCSC C51118), four on top and four on the bottom at 0, 90,
+/// 180 and 270 degrees, each labelled on its side's silk with its
+/// designator and angle and a dot beside pin 1, exported in JLC's form.
+/// Its Gerbers, drills and JLC BOM and CPL are written to
+/// `tests/data/jlc/bottom-probe/` under UPDATE_GOLDEN (what is uploaded to
+/// JLC's placement viewer, never ordered) and held to it otherwise; its
+/// CPL is the golden line `board.probe.cpl`.
+fn bottom_probe(golden: &mut Golden, at: &Path) {
+    use serde_json::json;
+    let board = at.join("probe");
+    std::fs::create_dir_all(&board).unwrap();
+    ryueda(&board, 1, &["init"]);
+    // The breakout's library alone: its design would take U1 and U2.
+    for (path, text) in breakout::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in breakout::library() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&board, 1, &args);
+    }
+    ryueda(&board, 1, &["block", "create", "Probe", "--id", "probe"]);
+    for i in 1..=8 {
+        let id = format!("u{i}");
+        ryueda(
+            &board,
+            1,
+            &["component", "add", "probe", "--of", "ap2112k", "--id", &id],
+        );
+    }
+    ryueda(
+        &board,
+        1,
+        &[
+            "design", "create", "Probe", "--root", "probe", "--id", "probe",
+        ],
+    );
+    ryueda(&board, 1, &["annotate", "probe"]);
+    ryueda(
+        &board,
+        1,
+        &[
+            "board", "create", "--design", "probe", "--rect", "40,30", "probe", "--id", "probe",
+        ],
+    );
+    // Pin 1's pad is at (-1.14, 0.95) mm in the footprint; its dot 0.9 mm
+    // further out. A bottom part is mirrored about its own y axis first.
+    let turn = |(x, y): (f64, f64), deg: i64| match deg {
+        0 => (x, y),
+        90 => (-y, x),
+        180 => (-x, -y),
+        _ => (y, -x),
+    };
+    let mut places = Vec::new();
+    let mut drawings = Vec::new();
+    for (k, angle) in [0i64, 90, 180, 270].into_iter().enumerate() {
+        let x = 8.0 + 8.0 * k as f64;
+        for (n, y, side, layer, mirror) in [
+            (k + 1, 20.0, "top", "silk.top", 1.0),
+            (k + 5, 8.0, "bottom", "silk.bottom", -1.0),
+        ] {
+            let mut op = json!({"ref": format!("U{n}"), "at": [format!("{x}"), format!("{y}")],
+                                "rotation": angle.to_string()});
+            if side == "bottom" {
+                op["side"] = json!("bottom");
+            }
+            places.push(op);
+            let (dx, dy) = turn((-2.04 * mirror, 0.95), angle);
+            drawings.push(json!({"layer": layer, "type": "circle",
+                "center": [format!("{}mm", x + dx), format!("{}mm", y + dy)],
+                "radius_nm": 250_000, "width_nm": 100_000, "fill": true}));
+            let label = format!("U{n} {angle}");
+            let at = format!("{x},{}", if side == "top" { y + 5.0 } else { y - 5.0 });
+            ryueda(
+                &board,
+                1,
+                &[
+                    "board", "text", "add", "probe", "--layer", layer, "--at", &at, "--text",
+                    &label,
+                ],
+            );
+        }
+    }
+    ryueda(
+        &board,
+        1,
+        &[
+            "board",
+            "place",
+            "probe",
+            "--ops",
+            &serde_json::to_string(&places).unwrap(),
+        ],
+    );
+    ryueda(
+        &board,
+        1,
+        &[
+            "board",
+            "drawing",
+            "add",
+            "probe",
+            "--ops",
+            &serde_json::to_string(&drawings).unwrap(),
+        ],
+    );
+    let out = board.join("out");
+    ryueda(&board, 1, &["board", "export", "probe", "--out", "out"]);
+    let keep = |n: &str| {
+        !n.ends_with("manifest.json") && !n.ends_with("-bom.csv") && !n.ends_with("-pos.csv")
+    };
+    let mut files: Vec<(String, String)> = std::fs::read_dir(&out)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| keep(n))
+        .map(|n| {
+            let t = std::fs::read_to_string(out.join(&n)).unwrap();
+            (n, t)
+        })
+        .collect();
+    files.sort();
+    let cpl = &files
+        .iter()
+        .find(|(n, _)| n.ends_with("-pos-jlc.csv"))
+        .expect("JLC's CPL")
+        .1;
+    golden.json("board.probe.cpl", &Value::String(cpl.clone()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/jlc/bottom-probe");
+    let update = std::env::var_os("UPDATE_GOLDEN").is_some();
+    if update {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+    }
+    for (n, t) in &files {
+        let p = dir.join(n);
+        if update {
+            std::fs::write(&p, t).unwrap();
+        } else {
+            assert_eq!(
+                &std::fs::read_to_string(&p).unwrap_or_default(),
+                t,
+                "{} is stale: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism the_bottom_probe",
+                p.display()
+            );
+        }
+    }
+    let held = std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(held, files.len(), "{} holds other files", dir.display());
+}
+
+/// [`bottom_probe`] in a test of its own (ryueda 20.A, #999).
+#[test]
+fn the_bottom_probe_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/probe.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    bottom_probe(&mut golden, dir.path());
+    golden.finish();
+}
+
+/// ryueda 20.A's second probe for #999, after the first showed that JLC's
+/// SOT-23-5 model needs a turn of its own on both sides: eight red LEDs in
+/// 0603 (LCSC C2286, KT-0603R; pad 1 the cathode on the left, as KiCad's
+/// `LED_0603_1608Metric`) and eight NE555DR in SOIC-8 (LCSC C7593; pin 1
+/// top left, as KiCad's `SOIC-8_3.9x4.9mm_P1.27mm`), four of each on top
+/// and four on the bottom at 0, 90, 180 and 270 degrees, labelled and
+/// dotted like the first. Its files are written to
+/// `tests/data/jlc/polar-probe/` under UPDATE_GOLDEN and held otherwise;
+/// its CPL is the golden line `board.polar.cpl`.
+fn polar_probe(golden: &mut Golden, at: &Path) {
+    use serde_json::json;
+    let board = at.join("polar");
+    std::fs::create_dir_all(&board).unwrap();
+    ryueda(&board, 1, &["init"]);
+    let footprints = [
+        (
+            "led_0603",
+            breakout::footprint(
+                "LED_0603_1608Metric",
+                &[("1", -788, 0, 875, 950), ("2", 788, 0, 875, 950)],
+                None,
+            ),
+        ),
+        (
+            "soic8",
+            breakout::footprint(
+                "SOIC-8_3.9x4.9mm_P1.27mm",
+                &[
+                    ("1", -2_475, 1_905, 1_950, 600),
+                    ("2", -2_475, 635, 1_950, 600),
+                    ("3", -2_475, -635, 1_950, 600),
+                    ("4", -2_475, -1_905, 1_950, 600),
+                    ("5", 2_475, -1_905, 1_950, 600),
+                    ("6", 2_475, -635, 1_950, 600),
+                    ("7", 2_475, 635, 1_950, 600),
+                    ("8", 2_475, 1_905, 1_950, 600),
+                ],
+                None,
+            ),
+        ),
+    ];
+    for (id, text) in &footprints {
+        let at = board.join(format!("library/footprints/{id}.json"));
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let led = draw::ops(vec![
+        draw::pin(&("1", "K", "passive", 0.0, -3.81, "down", 1.27)),
+        draw::pin(&("2", "A", "passive", 0.0, 3.81, "up", 1.27)),
+        draw::rect(-1.27, 2.54, 1.27, -2.54, "none"),
+    ]);
+    let (pins, h, wide) = draw::sides(
+        &[
+            ("2", "TRIG", "input"),
+            ("6", "THR", "input"),
+            ("4", "R", "input"),
+            ("5", "CV", "input"),
+        ],
+        &[("3", "Q", "output"), ("7", "DIS", "output")],
+        &[("8", "VCC", "power_in")],
+        &[("1", "GND", "power_in")],
+        10.16,
+    );
+    let timer = draw::ic(wide, h, &pins);
+    for args in [
+        vec!["symbol", "create", "LED", "--id", "led", "--ops", &led],
+        vec![
+            "symbol", "create", "NE555", "--id", "ne555", "--ops", &timer,
+        ],
+        vec![
+            "libcomp",
+            "create",
+            "LED red",
+            "--id",
+            "led_red",
+            "--symbol",
+            "led",
+            "--prefix",
+            "D",
+            "--value",
+            "red",
+            "--footprint",
+            "led_0603",
+            "--mpn",
+            "KT-0603R",
+            "--offer",
+            "LCSC=C2286",
+        ],
+        vec![
+            "libcomp",
+            "create",
+            "NE555DR",
+            "--id",
+            "ne555dr",
+            "--symbol",
+            "ne555",
+            "--prefix",
+            "U",
+            "--value",
+            "NE555",
+            "--footprint",
+            "soic8",
+            "--mpn",
+            "NE555DR",
+            "--offer",
+            "LCSC=C7593",
+        ],
+        vec!["block", "create", "Polar", "--id", "polar"],
+    ] {
+        ryueda(&board, 1, &args);
+    }
+    for (prefix, of) in [("d", "led_red"), ("u", "ne555dr")] {
+        for i in 1..=8 {
+            let id = format!("{prefix}{i}");
+            ryueda(
+                &board,
+                1,
+                &["component", "add", "polar", "--of", of, "--id", &id],
+            );
+        }
+    }
+    ryueda(
+        &board,
+        1,
+        &[
+            "design", "create", "Polar", "--root", "polar", "--id", "polar",
+        ],
+    );
+    ryueda(&board, 1, &["annotate", "polar"]);
+    ryueda(
+        &board,
+        1,
+        &[
+            "board", "create", "--design", "polar", "--rect", "40,56", "polar", "--id", "polar",
+        ],
+    );
+    // Each package's pin-1 dot, 0.5 mm beyond its pad, in the footprint;
+    // a bottom part is mirrored about its own y axis first.
+    let turn = |(x, y): (f64, f64), deg: i64| match deg {
+        0 => (x, y),
+        90 => (-y, x),
+        180 => (-x, -y),
+        _ => (y, -x),
+    };
+    let mut places = Vec::new();
+    let mut drawings = Vec::new();
+    for (k, angle) in [0i64, 90, 180, 270].into_iter().enumerate() {
+        let x = 8.0 + 8.0 * k as f64;
+        // (designator, y, side, silk, mirror, pin-1 dot, label offset)
+        for (r, y, side, layer, mirror, dot, label) in [
+            (
+                format!("D{}", k + 1),
+                46.0,
+                "top",
+                "silk.top",
+                1.0,
+                (-1.75, 0.0),
+                5.0,
+            ),
+            (
+                format!("U{}", k + 1),
+                33.0,
+                "top",
+                "silk.top",
+                1.0,
+                (-3.95, 1.905),
+                6.0,
+            ),
+            (
+                format!("U{}", k + 5),
+                21.0,
+                "bottom",
+                "silk.bottom",
+                -1.0,
+                (-3.95, 1.905),
+                -6.0,
+            ),
+            (
+                format!("D{}", k + 5),
+                8.0,
+                "bottom",
+                "silk.bottom",
+                -1.0,
+                (-1.75, 0.0),
+                -5.0,
+            ),
+        ] {
+            let mut op = json!({"ref": r, "at": [format!("{x}"), format!("{y}")],
+                                "rotation": angle.to_string()});
+            if side == "bottom" {
+                op["side"] = json!("bottom");
+            }
+            places.push(op);
+            let (dx, dy) = turn((dot.0 * mirror, dot.1), angle);
+            drawings.push(json!({"layer": layer, "type": "circle",
+                "center": [format!("{}mm", x + dx), format!("{}mm", y + dy)],
+                "radius_nm": 250_000, "width_nm": 100_000, "fill": true}));
+            let text = format!("{r} {angle}");
+            let at = format!("{x},{}", y + label);
+            ryueda(
+                &board,
+                1,
+                &[
+                    "board", "text", "add", "polar", "--layer", layer, "--at", &at, "--text", &text,
+                ],
+            );
+        }
+    }
+    ryueda(
+        &board,
+        1,
+        &[
+            "board",
+            "place",
+            "polar",
+            "--ops",
+            &serde_json::to_string(&places).unwrap(),
+        ],
+    );
+    ryueda(
+        &board,
+        1,
+        &[
+            "board",
+            "drawing",
+            "add",
+            "polar",
+            "--ops",
+            &serde_json::to_string(&drawings).unwrap(),
+        ],
+    );
+    let out = board.join("out");
+    ryueda(&board, 1, &["board", "export", "polar", "--out", "out"]);
+    let keep = |n: &str| {
+        !n.ends_with("manifest.json") && !n.ends_with("-bom.csv") && !n.ends_with("-pos.csv")
+    };
+    let mut files: Vec<(String, String)> = std::fs::read_dir(&out)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| keep(n))
+        .map(|n| {
+            let t = std::fs::read_to_string(out.join(&n)).unwrap();
+            (n, t)
+        })
+        .collect();
+    files.sort();
+    let cpl = &files
+        .iter()
+        .find(|(n, _)| n.ends_with("-pos-jlc.csv"))
+        .expect("JLC's CPL")
+        .1;
+    golden.json("board.polar.cpl", &Value::String(cpl.clone()));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/jlc/polar-probe");
+    let update = std::env::var_os("UPDATE_GOLDEN").is_some();
+    if update {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+    }
+    for (n, t) in &files {
+        let p = dir.join(n);
+        if update {
+            std::fs::write(&p, t).unwrap();
+        } else {
+            assert_eq!(
+                &std::fs::read_to_string(&p).unwrap_or_default(),
+                t,
+                "{} is stale: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism the_polar_probe",
+                p.display()
+            );
+        }
+    }
+    let held = std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(held, files.len(), "{} holds other files", dir.display());
+}
+
+/// [`polar_probe`] in a test of its own (ryueda 20.A, #999).
+#[test]
+fn the_polar_probe_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/polar.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    polar_probe(&mut golden, dir.path());
     golden.finish();
 }
 
