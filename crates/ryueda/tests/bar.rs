@@ -2663,6 +2663,52 @@ fn the_rp2040s_describe_is_recorded() {
     ryueda(&["daemon", "stop"]);
 }
 
+/// Design 1358's fanout bar (ryueda 17.C): `board fanout` of the
+/// RP2040's QFN-56 (U3's ten plane pads, each to its plane) through a
+/// warm daemon on the board placed with its planes and no copper, worst
+/// of five dry runs: 1 s.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_rp2040s_fanout_is_within_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in rp2040_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in rp2040::script()
+        .into_iter()
+        .chain(rp2040_parts::script())
+        .chain(rp2040_board::placed())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let id = rp2040_board::BOARD;
+    ryueda(&["board", "status", id]);
+    let mut worst = Duration::ZERO;
+    for _ in 0..5 {
+        let t = Instant::now();
+        let v = ryueda(&["--dry-run", "board", "fanout", id, "U3"]);
+        let e = t.elapsed();
+        println!("  fanout: {e:?}");
+        worst = worst.max(e);
+        assert_eq!(v["fanned"].as_array().map(Vec::len), Some(10), "{v}");
+    }
+    println!("rp2040 fanout of U3 through a warm daemon, worst {worst:?}");
+    assert!(worst < bar(Duration::from_millis(1000)), "{worst:?}");
+    ryueda(&["daemon", "stop"]);
+}
+
 /// Design 1358's search and site bars (ryueda 17.B, question 1934) on
 /// the buck through a warm daemon, worst of five, nothing written:
 /// buck_en's opened connection routed by the search (a dry run) 250 ms,
