@@ -360,10 +360,15 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
             .into_iter()
             .map(|(o, c)| (o, [c.r(), c.g(), c.b()]))
             .collect();
+            let drawing = b
+                .layers
+                .frame(scene, b.side, &w.board_looks, cut, &mut b.strokes);
             let frame = Frame {
                 cut,
                 background: scene.background,
-                layers: Frame::shown(&b.layers, &w.board_looks, scene, b.side),
+                layers: drawing.layers,
+                extra: drawing.extra,
+                only: drawing.only,
                 camera: cam,
                 screen: px,
                 mirror,

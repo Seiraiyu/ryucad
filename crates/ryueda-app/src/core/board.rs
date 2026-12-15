@@ -431,6 +431,183 @@ impl Layers {
         });
         out
     }
+
+    /// A frame's drawing ([`Drawing`]): [`Layers::drawn`]'s layers, each
+    /// copper layer whose pours a person outlines drawn without them and
+    /// followed by their outline, the current layer followed by its pads'
+    /// and vias' edges in a lighter tone, and in single-layer mode the
+    /// drill only where a hole reaches the current layer (ryueda 19.B).
+    pub fn frame(
+        &self,
+        b: &Board,
+        side: Side,
+        looks: &Looks,
+        cut: &Cut,
+        strokes: &mut Strokes,
+    ) -> Drawing {
+        let current = self.current(b, side).map(str::to_owned);
+        let mut d = Drawing::default();
+        for (l, colour, alpha) in self.drawn(b, side, looks) {
+            d.layers.push((l.name.clone(), colour, alpha, l.cut));
+            let name = l.name.as_str();
+            if name.starts_with("copper.") && looks.of(name).outlined {
+                if let Some(f) = cut.layer(name) {
+                    let kept = runs(f, |r| b.owners.get(r).is_none_or(|o| o.kind != "pour"));
+                    d.only.insert(name.to_owned(), kept);
+                }
+                if let Some(f) = strokes.get(b, cut, name, true) {
+                    d.layers
+                        .push((format!("{name}:pours"), colour, alpha, false));
+                    d.extra.push((format!("{name}:pours"), f));
+                }
+            }
+            if current.as_deref() == Some(name)
+                && let Some(f) = strokes.get(b, cut, name, false)
+            {
+                d.layers
+                    .push((format!("{name}:edge"), lighter(colour), 255, false));
+                d.extra.push((format!("{name}:edge"), f));
+            }
+            if name == "drill"
+                && self.single != Single::Off
+                && let (Some(c), Some(f)) = (current.as_deref(), cut.layer(name))
+            {
+                d.only
+                    .insert(name.to_owned(), runs(f, |r| reaches(b, r, c)));
+            }
+        }
+        d
+    }
+}
+
+/// A layer as the Board tile draws it: its name, colour (sRGB), alpha
+/// and whether it cuts (a drill, covered in the background at alpha
+/// 255).
+pub type Shown = (String, [u8; 3], u8, bool);
+
+/// What a frame of the Board tile draws (ryueda 19.B): the layers in
+/// order, with the strokes among them (`<layer>:edge`, `<layer>:pours`)
+/// whose fans are in `extra`, and the layers drawn over some of their
+/// owners only (`only`: vertex ranges), the rest left out.
+#[derive(Clone, Debug, Default)]
+pub struct Drawing {
+    pub layers: Vec<Shown>,
+    pub extra: Vec<(String, Arc<Fans>)>,
+    pub only: BTreeMap<String, Vec<Range<usize>>>,
+}
+
+/// How wide the current layer's pad and via edges are drawn, and a pour
+/// drawn as its outline, in mm (`board render`'s pour outline, and an
+/// edge a window sees when it zooms in).
+pub const EDGE_MM: f64 = 0.05;
+pub const POUR_OUTLINE_MM: f64 = 0.1;
+
+/// A layer's colour halfway to white: its pads' and vias' edges, as
+/// `board render` draws them.
+pub fn lighter(c: [u8; 3]) -> [u8; 3] {
+    c.map(|v| v + (255 - v) / 2)
+}
+
+/// Each ring of `b`'s owners of `kinds` on `layer`, stroked `width` mm
+/// wide: a quad along each edge, half a width longer at both ends so
+/// corners close, in mm from the board's centre, by owner.
+pub fn strokes(b: &Board, layer: &str, kinds: &[&str], width: f64) -> Fans {
+    let centre = b.centre();
+    let at = |p: [i64; 2]| -> [f64; 2] {
+        let q = mm_from(centre, p);
+        [f64::from(q[0]), f64::from(q[1])]
+    };
+    let h = width / 2.0;
+    let mut f = Fans::default();
+    for o in b
+        .owners
+        .values()
+        .filter(|o| kinds.contains(&o.kind.as_str()))
+    {
+        let Some(polys) = o.layers.get(layer) else {
+            continue;
+        };
+        let start = f.vertices.len();
+        for ring in polys.iter().flatten() {
+            let n = ring.len();
+            for i in 0..n {
+                let (a, c) = (at(ring[i]), at(ring[(i + 1) % n]));
+                let d = [c[0] - a[0], c[1] - a[1]];
+                let len = ryu_math::sqrt(d[0] * d[0] + d[1] * d[1]);
+                if len == 0.0 {
+                    continue;
+                }
+                let u = [d[0] / len * h, d[1] / len * h];
+                let (a, c) = ([a[0] - u[0], a[1] - u[1]], [c[0] + u[0], c[1] + u[1]]);
+                let q = [
+                    [a[0] - u[1], a[1] + u[0]],
+                    [c[0] - u[1], c[1] + u[0]],
+                    [c[0] + u[1], c[1] - u[0]],
+                    [a[0] + u[1], a[1] - u[0]],
+                ]
+                .map(|p| [p[0] as f32, p[1] as f32]);
+                f.vertices.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
+            }
+        }
+        if f.vertices.len() > start {
+            f.owners
+                .insert(o.reference.clone(), start..f.vertices.len());
+        }
+    }
+    f
+}
+
+/// The ranges of `fans`' vertices whose owners `keep`, neighbours
+/// merged: a layer drawn without some of its owners.
+pub fn runs(fans: &Fans, keep: impl Fn(&str) -> bool) -> Vec<Range<usize>> {
+    let mut owned: Vec<(&String, &Range<usize>)> = fans.owners.iter().collect();
+    owned.sort_by_key(|(_, r)| r.start);
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (o, r) in owned {
+        if !keep(o) || r.is_empty() {
+            continue;
+        }
+        match out.last_mut() {
+            Some(last) if last.end == r.start => last.end = r.end,
+            _ => out.push(r.clone()),
+        }
+    }
+    out
+}
+
+/// Whether owner `r` reaches copper layer `layer`: it draws on it, or on
+/// no copper layer at all (an unplated hole).
+pub fn reaches(b: &Board, r: &str, layer: &str) -> bool {
+    b.owners.get(r).is_none_or(|o| {
+        o.layers.contains_key(layer) || !o.layers.keys().any(|k| k.starts_with("copper."))
+    })
+}
+
+/// Strokes cut for the Board tile ([`strokes`]), by name, each with the
+/// layer's fans it was cut beside: cut again only when that layer's fans
+/// change.
+#[derive(Clone, Debug, Default)]
+pub struct Strokes(BTreeMap<String, (Arc<Fans>, Arc<Fans>)>);
+
+impl Strokes {
+    /// `<layer>:edge` (pads and vias) or `<layer>:pours`, cut now unless
+    /// held for `cut`'s fans of the layer.
+    fn get(&mut self, b: &Board, cut: &Cut, layer: &str, pours: bool) -> Option<Arc<Fans>> {
+        let source = cut.layers.get(layer)?;
+        let name = format!("{layer}:{}", if pours { "pours" } else { "edge" });
+        if let Some((s, f)) = self.0.get(&name)
+            && Arc::ptr_eq(s, source)
+        {
+            return Some(Arc::clone(f));
+        }
+        let f = Arc::new(if pours {
+            strokes(b, layer, &["pour"], POUR_OUTLINE_MM)
+        } else {
+            strokes(b, layer, &["pad", "via"], EDGE_MM)
+        });
+        self.0.insert(name, (Arc::clone(source), Arc::clone(&f)));
+        Some(f)
+    }
 }
 
 /// The bytes' encoding of a `board.scene` asked with `planes: binary`.
@@ -2107,6 +2284,112 @@ pub(crate) mod tests {
         assert_eq!(looks.of("mask.bottom").alpha, Some(10));
         looks.set("mask", Look::default());
         assert!(!looks.to_json().as_object().unwrap().contains_key("mask"));
+    }
+
+    #[test]
+    fn edges_outlined_pours_and_the_current_layers_holes_are_drawn_as_asked() {
+        let mut b = pad_in_pour_fixture();
+        let sq = |x0: i64, y0: i64, x1: i64, y1: i64| vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        let owner = |r: &str, kind: &str, layers: &[(&str, Vec<[i64; 2]>)]| Owner {
+            reference: r.into(),
+            kind: kind.into(),
+            net: None,
+            bbox: [0, 0, 10_000_000, 10_000_000],
+            hash: r.into(),
+            layers: Arc::new(
+                layers
+                    .iter()
+                    .map(|(l, ring)| ((*l).to_string(), vec![vec![ring.clone()]]))
+                    .collect(),
+            ),
+        };
+        // A via on top (blind), a pad on the bottom with its hole, and an
+        // unplated hole.
+        let small = sq(7_000_000, 7_000_000, 7_400_000, 7_400_000);
+        for o in [
+            owner(
+                "b:via/v",
+                "via",
+                &[
+                    ("copper.top", sq(6_900_000, 6_900_000, 7_500_000, 7_500_000)),
+                    ("drill", small.clone()),
+                ],
+            ),
+            owner(
+                "b:J1/1",
+                "pad",
+                &[
+                    (
+                        "copper.bottom",
+                        sq(1_000_000, 8_000_000, 2_000_000, 9_000_000),
+                    ),
+                    ("drill", small.clone()),
+                ],
+            ),
+            owner("b:hole/h", "hole", &[("drill", small)]),
+        ] {
+            b.owners.insert(o.reference.clone(), o);
+        }
+        b.copper = vec!["copper.top".into(), "copper.bottom".into()];
+        let layer = |name: &str, cut: bool| Layer {
+            name: name.into(),
+            side: "both".into(),
+            colour: [200, 130, 50],
+            alpha: 230,
+            cut,
+        };
+        b.layers = vec![
+            layer("copper.top", false),
+            layer("copper.bottom", false),
+            layer("drill", true),
+            layer("outline", false),
+        ];
+        let cut = Cut::of(&b);
+        let looks = Looks::from_json(&serde_json::json!({"copper.top": {"outlined": true}}));
+        let l = Layers {
+            single: Single::Dim,
+            ..Layers::default()
+        };
+        let mut strokes = Strokes::default();
+        let d = l.frame(&b, Side::Top, &looks, &cut, &mut strokes);
+        let names: Vec<&str> = d.layers.iter().map(|x| x.0.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "copper.bottom",
+                "copper.top",
+                "copper.top:pours",
+                "copper.top:edge",
+                "drill",
+                "outline"
+            ]
+        );
+        let edge = d.layers.iter().find(|x| x.0 == "copper.top:edge").unwrap();
+        assert_eq!((edge.1, edge.2), ([227, 192, 152], 255), "lighter, opaque");
+        // The pour isn't filled, and is outlined.
+        let top = cut.layer("copper.top").unwrap();
+        let pour = top.owners["b:pour/p"].clone();
+        let filled: usize = d.only["copper.top"].iter().map(|r| r.len()).sum();
+        assert_eq!(filled, top.len() - pour.len());
+        let fans = |n: &str| d.extra.iter().find(|(x, _)| x == n).unwrap().1.clone();
+        assert_eq!(
+            fans("copper.top:pours").owners.keys().collect::<Vec<_>>(),
+            ["b:pour/p"]
+        );
+        assert_eq!(
+            fans("copper.top:edge").owners.keys().collect::<Vec<_>>(),
+            ["b:R1/1", "b:via/v"]
+        );
+        // Only the holes that reach the current layer cut it.
+        let drill = cut.layer("drill").unwrap();
+        let cuts: usize = d.only["drill"].iter().map(|r| r.len()).sum();
+        assert_eq!(cuts, drill.len() - drill.owners["b:J1/1"].len());
+        // Cut once while the layer's fans are the same.
+        let again = l.frame(&b, Side::Top, &looks, &cut, &mut strokes);
+        assert!(Arc::ptr_eq(&again.extra[0].1, &d.extra[0].1));
+        // Off: every hole, nothing left out but the outlined pour.
+        let off = Layers::default().frame(&b, Side::Top, &looks, &cut, &mut strokes);
+        assert!(!off.only.contains_key("drill"));
     }
 
     #[test]

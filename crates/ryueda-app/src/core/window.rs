@@ -383,6 +383,9 @@ pub struct BoardShown {
     pub side: BoardSide,
     /// The layers drawn (a preset, less those hidden).
     pub layers: Layers,
+    /// Edges and pour outlines cut for the frame, kept while their
+    /// layer's fans are (ryueda 19.B).
+    pub strokes: crate::core::board::Strokes,
     /// Whether the pointer was over the board at the last frame: `B`
     /// there flips the board's side even while comparing a sheet.
     pub hovered: bool,
