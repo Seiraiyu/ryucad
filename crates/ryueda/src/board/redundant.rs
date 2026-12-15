@@ -6,6 +6,13 @@
 //! is the merge's, a `board_redundant` warning with repairs that drop a
 //! side's files.
 
+use super::drc::BoardCheck;
+use super::layout::Key;
+use crate::id::Id;
+use crate::validate::Sides;
+use ryu_copper::connect::Node;
+use ryu_session::fresh::Files;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a chain of tracks ends on: a pad by occurrence and pad, or a via.
@@ -137,6 +144,173 @@ pub fn clusters(vias: &[ViaAt]) -> Vec<Vec<usize>> {
         .collect()
 }
 
+
+/// The IDs of board `board`'s `folder` files (tracks, vias) each side
+/// added that the base and the other side lack and the merge kept:
+/// `[ours, theirs]`. A file both sides added is one file to Git.
+pub fn added(board: &Id, folder: &str, sides: &Sides, merged: &Files) -> [BTreeSet<String>; 2] {
+    let dir = format!("boards/{board}/{folder}/");
+    let of = |mine: &Files, other: &Files| -> BTreeSet<String> {
+        mine.keys()
+            .filter_map(|p| {
+                let id = p.strip_prefix(&dir)?.strip_suffix(".json")?;
+                (!id.contains('/')
+                    && !sides.base.contains_key(p)
+                    && !other.contains_key(p)
+                    && merged.contains_key(p))
+                .then(|| id.to_owned())
+            })
+            .collect()
+    };
+    [of(&sides.ours, &sides.theirs), of(&sides.theirs, &sides.ours)]
+}
+
+/// What track `t` touches in the merged board's copper: other tracks, and
+/// the pads and vias it lands on.
+fn touching(check: &BoardCheck, t: &str) -> (Vec<String>, Vec<End>) {
+    let key = Key::Track(t.to_owned());
+    let copper = &check.conn.copper;
+    let (mut tracks, mut ends) = (BTreeSet::new(), BTreeSet::new());
+    for i in 0..copper.pieces(&key) {
+        for n in copper.contacts(&Node::Piece(key.clone(), i)) {
+            match n {
+                Node::Piece(Key::Track(o), _) if o != t => {
+                    tracks.insert(o);
+                }
+                Node::Piece(Key::Pad { occ, pad, .. }, _) | Node::Hole(Key::PadDrill { occ, pad }) => {
+                    ends.insert(End::Pad { occ, pad });
+                }
+                Node::Piece(Key::Via(v, _), _) | Node::Hole(Key::ViaDrill(v)) => {
+                    ends.insert(End::Via(v));
+                }
+                _ => {}
+            }
+        }
+    }
+    (tracks.into_iter().collect(), ends.into_iter().collect())
+}
+
+/// An end's reference, as DRC names it.
+fn end_ref(check: &BoardCheck, e: &End) -> String {
+    let key = match e {
+        End::Via(v) => Key::ViaDrill(v.clone()),
+        End::Pad { occ, pad } => Key::PadDrill {
+            occ: occ.clone(),
+            pad: pad.clone(),
+        },
+    };
+    check.conn.built.reference(&key)
+}
+
+/// One `board_redundant` item: its ID hashes its sorted refs.
+fn item(board: &Id, mut refs: Vec<String>, files: [Vec<String>; 2], unit: &str, message: String) -> Value {
+    refs.sort();
+    refs.dedup();
+    let mut h = blake3::Hasher::new();
+    for r in &refs {
+        h.update(r.as_bytes());
+        h.update(b"\0");
+    }
+    let hash = h.finalize().to_hex()[..16].to_owned();
+    let all: Vec<String> = files
+        .iter()
+        .flatten()
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut x = crate::validate::item(
+        format!("redundant:{board}/{hash}"),
+        "board_redundant",
+        all,
+        json!({"board": board, "refs": refs}),
+        "both",
+        message,
+    );
+    x["sides"] = json!({"ours": files[0], "theirs": files[1]});
+    x["added"] = json!({"ours": files[0].len(), "theirs": files[1].len(), "unit": unit});
+    x
+}
+
+/// Board `board`'s duplicate work in the merge (#1362), from its merged
+/// check and the sides' files.
+pub fn judge(board: &Id, check: &BoardCheck, sides: &Sides, merged: &Files) -> Vec<Value> {
+    let mut out = Vec::new();
+    let path = |folder: &str, id: &str| format!("boards/{board}/{folder}/{id}.json");
+    let tracks = super::file::TRACKS;
+    let [ours_t, theirs_t] = added(board, tracks, sides, merged);
+    if !ours_t.is_empty() && !theirs_t.is_empty() {
+        let touch = |t: &str| touching(check, t);
+        let (co, ct) = (chains(&ours_t, &touch), chains(&theirs_t, &touch));
+        for (i, j) in pairs(&co, &ct) {
+            let (o, t) = (&co[i], &ct[j]);
+            let mut refs: Vec<String> = o
+                .tracks
+                .iter()
+                .chain(&t.tracks)
+                .map(|x| format!("{board}:track/{x}"))
+                .collect();
+            let (a, b) = (end_ref(check, &o.ends[0]), end_ref(check, &o.ends[1]));
+            refs.extend([a.clone(), b.clone()]);
+            out.push(item(
+                board,
+                refs,
+                [
+                    o.tracks.iter().map(|x| path(tracks, x)).collect(),
+                    t.tracks.iter().map(|x| path(tracks, x)).collect(),
+                ],
+                "tracks",
+                format!(
+                    "board {board}: both sides routed {a} to {b} (ours {} track(s), theirs {}): duplicate work? drop one side's",
+                    o.tracks.len(),
+                    t.tracks.len()
+                ),
+            ));
+        }
+    }
+    let vias_dir = super::file::VIAS;
+    let [ours_v, theirs_v] = added(board, vias_dir, sides, merged);
+    if !ours_v.is_empty() && !theirs_v.is_empty() {
+        let vias: Vec<ViaAt> = check
+            .shapes
+            .vias
+            .iter()
+            .filter(|v| ours_v.contains(v.id.as_str()) || theirs_v.contains(v.id.as_str()))
+            .map(|v| ViaAt {
+                id: v.id.to_string(),
+                net: v.net.clone(),
+                at: (v.at.x, v.at.y),
+                diameter_nm: v.diameter_nm,
+                span: (v.from, v.to),
+                ours: ours_v.contains(v.id.as_str()),
+            })
+            .collect();
+        for g in clusters(&vias) {
+            let side = |ours: bool| -> Vec<String> {
+                g.iter()
+                    .filter(|&&i| vias[i].ours == ours)
+                    .map(|&i| path(vias_dir, &vias[i].id))
+                    .collect()
+            };
+            let (o, t) = (side(true), side(false));
+            let message = format!(
+                "board {board}: both sides added vias of net {} within {REDUNDANT_VIA_PITCH} diameters of each other (ours {}, theirs {}): duplicate work? drop one side's",
+                vias[g[0]].net,
+                o.len(),
+                t.len()
+            );
+            out.push(item(
+                board,
+                g.iter().map(|&i| format!("{board}:via/{}", vias[i].id)).collect(),
+                [o, t],
+                "vias",
+                message,
+            ));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,5 +369,42 @@ mod tests {
         let mut other_span = vias.clone();
         other_span[1].span = (0, 2);
         assert!(clusters(&other_span).is_empty());
+    }
+
+    #[test]
+    fn a_sides_added_files_are_its_own() {
+        let f = |paths: &[&str]| -> ryu_session::fresh::Files {
+            paths
+                .iter()
+                .map(|p| (p.to_string(), b"{}".to_vec().into()))
+                .collect()
+        };
+        let sides = crate::validate::Sides {
+            base: f(&["boards/m/tracks/t0.json"]),
+            ours: f(&[
+                "boards/m/tracks/t0.json",
+                "boards/m/tracks/a.json",
+                "boards/m/tracks/both.json",
+            ]),
+            theirs: f(&[
+                "boards/m/tracks/t0.json",
+                "boards/m/tracks/b.json",
+                "boards/m/tracks/both.json",
+            ]),
+        };
+        let merged = f(&[
+            "boards/m/tracks/t0.json",
+            "boards/m/tracks/a.json",
+            "boards/m/tracks/b.json",
+            "boards/m/tracks/both.json",
+        ]);
+        let id = crate::id::Id::parse("m", "board").unwrap();
+        assert_eq!(
+            added(&id, "tracks", &sides, &merged),
+            [
+                BTreeSet::from(["a".to_owned()]),
+                BTreeSet::from(["b".to_owned()]),
+            ]
+        );
     }
 }

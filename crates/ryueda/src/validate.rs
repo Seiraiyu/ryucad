@@ -1003,6 +1003,18 @@ fn findings(
     if !blocked {
         conflicts.extend(pdm_broke(root, repo, state, working)?);
     }
+    // Duplicate work on each merged board (#1362): warnings with repairs.
+    let mut warnings = std::mem::take(&mut found.warnings);
+    if let (false, Some(_)) = (blocked, project)
+        && boards.values().any(|c| c.is_ok())
+    {
+        let s = sides(root, state)?;
+        for (id, check) in boards {
+            if let Ok(c) = check {
+                warnings.extend(crate::board::redundant::judge(id, c, &s, full));
+            }
+        }
+    }
     conflicts.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
     // What wasn't judged yet, and until what (#1360).
     const JUDGED: [&str; 4] = ["semantic", "boards", "pdm", "layouts"];
@@ -1040,7 +1052,7 @@ fn findings(
         "clean": conflicts.is_empty(),
         "conflicts": conflicts,
         "already_failing": found.already,
-        "warnings": found.warnings,
+        "warnings": warnings,
         "unstaged": unstaged,
         "untracked": untracked,
         "pending": pending,
