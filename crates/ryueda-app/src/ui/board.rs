@@ -14,7 +14,7 @@
 //! D3D's and Metal's top-left rule) give each sample on a shared edge to
 //! exactly one of them, so the rays from the anchor leave no seam.
 
-use crate::core::board::{Board, Cut, Fans, Layers, OVERLAYS, Side};
+use crate::core::board::{Board, Cut, Fans, Layers, Looks, OVERLAYS, Side};
 use eframe::wgpu;
 use ryu_app::canvas::Camera;
 use std::collections::BTreeMap;
@@ -121,13 +121,13 @@ impl<'a> Frame<'a> {
     }
 
     /// The layers `layers` draws of `board` from `side`, first drawn
-    /// first, at their alphas ([`Layers::drawn`]: the current layer on
-    /// top, the rest dimmed or hidden in single-layer mode).
-    pub fn shown(layers: &Layers, board: &Board, side: Side) -> Vec<Shown> {
+    /// first, in a person's `looks` ([`Layers::drawn`]: the current layer
+    /// on top, the rest dimmed or hidden in single-layer mode).
+    pub fn shown(layers: &Layers, looks: &Looks, board: &Board, side: Side) -> Vec<Shown> {
         layers
-            .drawn(board, side)
+            .drawn(board, side, looks)
             .into_iter()
-            .map(|(l, alpha)| (l.name.clone(), l.colour, alpha, l.cut))
+            .map(|(l, colour, alpha)| (l.name.clone(), colour, alpha, l.cut))
             .collect()
     }
 

@@ -304,6 +304,9 @@ pub struct Window {
     sent: Sent,
     pub following: Option<String>,
     pub follow_shows: bool,
+    /// The person's looks for the board's layers (`ui.board_layers`,
+    /// ryueda 19.B).
+    pub board_looks: crate::core::board::Looks,
     pub flash: Flash,
     pub flash_on: bool,
     /// Frames, notes, intent, pin numbers: `ryusch::paint::Layer::ALL`'s
@@ -468,6 +471,9 @@ impl Window {
             sent: Sent::default(),
             following: None,
             follow_shows: crate::core::prefs::flag("ui.follow_shows"),
+            board_looks: crate::core::board::Looks::from_json(&crate::core::prefs::get(
+                "ui.board_layers",
+            )),
             flash: Flash::default(),
             flash_on: crate::core::prefs::flag("ui.flash_changes"),
             layers: [true; 4],
@@ -718,6 +724,19 @@ impl Window {
         {
             b.layers.step(sc, b.side, by);
             self.view.due();
+        }
+    }
+
+    /// Sets the person's look for a board layer or kind (a swatch's
+    /// menu), kept in `ui.board_layers`; a failure to keep it toasts.
+    pub fn set_board_look(&mut self, key: &str, look: crate::core::board::Look) {
+        self.board_looks.set(key, look);
+        if let Err(e) = crate::core::prefs::set("ui.board_layers", self.board_looks.to_json()) {
+            self.toasts.note(
+                &format!("Layer colours: {}", e.message),
+                true,
+                Instant::now(),
+            );
         }
     }
 

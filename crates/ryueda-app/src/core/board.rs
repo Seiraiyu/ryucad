@@ -158,6 +158,88 @@ impl Single {
     }
 }
 
+/// A person's look for one board layer (`ui.board_layers`, ryueda 19.B):
+/// a colour and an alpha in place of `board render`'s, and whether the
+/// layer's pours are drawn as outlines. Never in the project.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Look {
+    pub colour: Option<[u8; 3]>,
+    pub alpha: Option<u8>,
+    pub outlined: bool,
+}
+
+/// A person's looks, by layer name (`copper.in1`) or kind (`copper`); a
+/// layer's own wins over its kind's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Looks(BTreeMap<String, Look>);
+
+impl Looks {
+    /// From `ui.board_layers`; what it can't read is left out.
+    pub fn from_json(v: &Value) -> Looks {
+        let hex = |s: &str| -> Option<[u8; 3]> {
+            let s = s.strip_prefix('#').filter(|s| s.len() == 6)?;
+            let b = |i: usize| u8::from_str_radix(s.get(i..i + 2)?, 16).ok();
+            Some([b(0)?, b(2)?, b(4)?])
+        };
+        let mut out = BTreeMap::new();
+        for (k, l) in v.as_object().into_iter().flatten() {
+            if !l.is_object() {
+                continue;
+            }
+            out.insert(
+                k.clone(),
+                Look {
+                    colour: l["colour"].as_str().and_then(hex),
+                    alpha: l["alpha"].as_u64().and_then(|a| u8::try_from(a).ok()),
+                    outlined: l["outlined"].as_bool().unwrap_or(false),
+                },
+            );
+        }
+        Looks(out)
+    }
+
+    /// As `ui.board_layers` keeps them.
+    pub fn to_json(&self) -> Value {
+        let mut m = serde_json::Map::new();
+        for (k, l) in &self.0 {
+            let mut o = serde_json::Map::new();
+            if let Some(c) = l.colour {
+                o.insert(
+                    "colour".into(),
+                    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]).into(),
+                );
+            }
+            if let Some(a) = l.alpha {
+                o.insert("alpha".into(), a.into());
+            }
+            if l.outlined {
+                o.insert("outlined".into(), true.into());
+            }
+            m.insert(k.clone(), Value::Object(o));
+        }
+        Value::Object(m)
+    }
+
+    /// Layer `name`'s look: its own, else its kind's, else none.
+    pub fn of(&self, name: &str) -> Look {
+        let kind = name.split(['.', ':']).next().unwrap_or(name);
+        self.0
+            .get(name)
+            .or_else(|| self.0.get(kind))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Sets a layer's or kind's look; the default look unsets it.
+    pub fn set(&mut self, key: &str, look: Look) {
+        if look == Look::default() {
+            self.0.remove(key);
+        } else {
+            self.0.insert(key.to_owned(), look);
+        }
+    }
+}
+
 /// A layer's alpha while single-layer mode dims it: a quarter, rounded
 /// up.
 pub fn dimmed(alpha: u8) -> u8 {
@@ -243,14 +325,20 @@ impl Layers {
         self.current = Some(b.copper[(at + by).rem_euclid(n) as usize].clone());
     }
 
-    /// The layers to draw, bottom first, each with its alpha:
+    /// The layers to draw, bottom first, each with its colour and alpha
+    /// (`looks`' where a person set them, else the answer's):
     /// [`Layers::visible`]'s with the current copper layer over the other
     /// copper layers (the mask and silk still over it). In single-layer
     /// mode the current layer is drawn whatever the preset hides, over
     /// everything but the drill and the outline (its holes cut, the
     /// board's edge seen), and the others are dimmed to a quarter of their
     /// alpha, or hidden but the drill and the outline.
-    pub fn drawn<'a>(&self, b: &'a Board, side: Side) -> Vec<(&'a Layer, u8)> {
+    pub fn drawn<'a>(
+        &self,
+        b: &'a Board,
+        side: Side,
+        looks: &Looks,
+    ) -> Vec<(&'a Layer, [u8; 3], u8)> {
         let current = self.current(b, side).map(str::to_owned);
         let is_current = |l: &Layer| current.as_deref() == Some(l.name.as_str());
         let over = |l: &Layer| l.name == "drill" || l.name == "outline";
@@ -283,12 +371,14 @@ impl Layers {
         }
         v.into_iter()
             .map(|l| {
+                let look = looks.of(&l.name);
+                let alpha = look.alpha.unwrap_or(l.alpha);
                 let a = if self.single == Single::Dim && !is_current(l) && !over(l) {
-                    dimmed(l.alpha)
+                    dimmed(alpha)
                 } else {
-                    l.alpha
+                    alpha
                 };
-                (l, a)
+                (l, look.colour.unwrap_or(l.colour), a)
             })
             .collect()
     }
@@ -1868,9 +1958,9 @@ pub(crate) mod tests {
     fn the_current_layer_draws_last_and_single_layer_mode_dims_or_hides_the_rest() {
         let b = four_layer_fixture();
         let drawn = |l: &Layers, s| {
-            l.drawn(&b, s)
+            l.drawn(&b, s, &Looks::default())
                 .iter()
-                .map(|(x, a)| (x.name.clone(), *a))
+                .map(|(x, _, a)| (x.name.clone(), *a))
                 .collect::<Vec<_>>()
         };
         let names = |l: &Layers, s| drawn(l, s).into_iter().map(|x| x.0).collect::<Vec<_>>();
@@ -1951,6 +2041,56 @@ pub(crate) mod tests {
         // A current layer the board lacks falls back to the side's.
         l.current = Some("copper.in7".into());
         assert_eq!(l.current(&b, Side::Top), Some("copper.top"));
+    }
+
+    #[test]
+    fn a_persons_looks_recolour_layers_by_name_or_kind_and_read_back() {
+        let b = four_layer_fixture();
+        let looks = Looks::from_json(&serde_json::json!({
+            "copper": {"colour": "#102030"},
+            "copper.in1": {"colour": "#5ab45a", "alpha": 128, "outlined": true},
+            "silk": {"alpha": 0},
+            "nonsense": 3,
+        }));
+        assert_eq!(looks.of("copper.in1").colour, Some([0x5a, 0xb4, 0x5a]));
+        assert_eq!(
+            looks.of("copper.top").colour,
+            Some([0x10, 0x20, 0x30]),
+            "by kind"
+        );
+        assert!(looks.of("copper.in1").outlined && !looks.of("copper.top").outlined);
+        assert_eq!(looks.of("mask.top"), Look::default());
+        assert_eq!(Looks::from_json(&looks.to_json()), looks, "read back");
+        let l = Layers {
+            current: Some("copper.in1".into()),
+            single: Single::Dim,
+            ..Layers::default()
+        };
+        let d = l.drawn(&b, Side::Top, &looks);
+        let get = |n: &str| d.iter().find(|x| x.0.name == n).map(|x| (x.1, x.2));
+        assert_eq!(
+            get("copper.in1"),
+            Some(([0x5a, 0xb4, 0x5a], 128)),
+            "its own alpha"
+        );
+        assert_eq!(get("copper.top"), Some(([0x10, 0x20, 0x30], 64)), "dimmed");
+        assert_eq!(
+            get("silk.top"),
+            Some(([1, 2, 3], 0)),
+            "a person's alpha, dimmed"
+        );
+        // A look set, then unset back to the answer's.
+        let mut looks = looks;
+        looks.set(
+            "mask",
+            Look {
+                alpha: Some(10),
+                ..Look::default()
+            },
+        );
+        assert_eq!(looks.of("mask.bottom").alpha, Some(10));
+        looks.set("mask", Look::default());
+        assert!(!looks.to_json().as_object().unwrap().contains_key("mask"));
     }
 
     #[test]

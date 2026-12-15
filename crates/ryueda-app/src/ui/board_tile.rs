@@ -224,7 +224,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
             let frame = Frame {
                 cut,
                 background: scene.background,
-                layers: Frame::shown(&b.layers, scene, b.side),
+                layers: Frame::shown(&b.layers, &w.board_looks, scene, b.side),
                 camera: cam,
                 screen: px,
                 mirror,
