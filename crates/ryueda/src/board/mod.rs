@@ -42,6 +42,7 @@ pub mod picmd;
 pub mod place;
 pub mod pour;
 pub mod pourcmd;
+pub mod redundant;
 pub mod preset;
 pub mod presetcmd;
 pub mod render;
