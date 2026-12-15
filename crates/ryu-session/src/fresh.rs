@@ -620,13 +620,8 @@ impl Watch {
         let started = Instant::now();
         let got = self.barrier();
         if self.trace.on() {
-            let id = self
-                .seen
-                .0
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .marker_id;
-            let (n, us) = (self.next, started.elapsed().as_micros());
+            let (n, id) = self.heard_names();
+            let us = started.elapsed().as_micros();
             match &got {
                 Changes::All(why) => self.trace.line(
                     format_args!("barrier marker={n} id={id} us={us} full={why}"),
@@ -639,6 +634,29 @@ impl Watch {
             }
         }
         got
+    }
+
+    /// The last barrier's markers and their IDs, each comma-separated
+    /// (`3,4` and `81,92`), for the trace; the marker it was making, and
+    /// the newest marker ID heard, if it heard none.
+    fn heard_names(&self) -> (String, String) {
+        if self.heard.is_empty() {
+            let id = self
+                .seen
+                .0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .marker_id;
+            return (self.next.to_string(), id.to_string());
+        }
+        let join = |f: fn(&(u64, u64)) -> u64| {
+            self.heard
+                .iter()
+                .map(|h| f(h).to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        (join(|h| h.0), join(|h| h.1))
     }
 
     /// Traces this watch's events and barriers to `path` from now on
@@ -1447,6 +1465,37 @@ mod tests {
             lines
                 .iter()
                 .any(|l| l.contains(" barrier marker=") && l.contains("\"a.json\"")),
+            "{text}"
+        );
+    }
+
+    /// ryucad 47: a traced marker made twice names both its markers and
+    /// their IDs in each barrier line.
+    #[test]
+    fn a_traced_marker_made_twice_names_both_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        fs::create_dir_all(&root).unwrap();
+        let mut w = Watch::start(&root, &dir.path().join("marks"), keep_all).unwrap();
+        w.marker(Marker::Both);
+        let log = dir.path().join("trace.txt");
+        w.trace_to(&log);
+        assert_eq!(w.changes(), Changes::All("the watch started"));
+        fs::write(root.join("a.json"), "1").unwrap();
+        assert!(paths(w.changes()).contains("a.json"));
+        let text = fs::read_to_string(&log).unwrap();
+        assert!(
+            text.lines().next().unwrap().ends_with(" marker=both"),
+            "{text}"
+        );
+        assert!(
+            text.lines().any(|l| l.contains(" barrier marker=1,2 id=")
+                && l.ends_with("full=the watch started")),
+            "{text}"
+        );
+        assert!(
+            text.lines()
+                .any(|l| l.contains(" barrier marker=3,4 id=") && l.contains("\"a.json\"")),
             "{text}"
         );
     }
