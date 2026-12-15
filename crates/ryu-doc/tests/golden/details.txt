@@ -402,6 +402,12 @@ import_connection_ambiguous exit 1 "Import connection ambiguous"
   item str The record or object (`record 412`, `R7`).
   reason str Why, as a word agents branch on (`half_grid`, `placed_twice`, `no_top`).
 
+import_scope_ambiguous exit 1 "Import scope ambiguous"
+  source str The project file, as the import names it.
+  item str `HierarchyMode`.
+  tops arr The sheets no sheet symbol places, in the project's order.
+  resolved str The scope the first of them gave: `hierarchical`, `flat` or `global`.
+
 import_shape_as_pour exit 1 "Import shape as pour"
   source str The source file, as the import names it.
   item str The shape (`Fills6 3`, `Regions6 12`).

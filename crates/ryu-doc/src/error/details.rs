@@ -1234,6 +1234,12 @@ details! {
         key("item", Str, "The record or object (`record 412`, `R7`)."),
         key("reason", Str, "Why, as a word agents branch on (`half_grid`, `placed_twice`, `no_top`)."),
     ],
+    ImportScopeAmbiguous => [
+        key("source", Str, "The project file, as the import names it."),
+        key("item", Str, "`HierarchyMode`."),
+        key("tops", Arr, "The sheets no sheet symbol places, in the project's order."),
+        key("resolved", Str, "The scope the first of them gave: `hierarchical`, `flat` or `global`."),
+    ],
     ImportShapeAsPour => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The shape (`Fills6 3`, `Regions6 12`)."),

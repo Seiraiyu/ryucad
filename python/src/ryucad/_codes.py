@@ -199,6 +199,7 @@ class Code(str, Enum):
     IMPORT_UNREADABLE = "import_unreadable"
     IMPORT_CODEPAGE_ASSUMED = "import_codepage_assumed"
     IMPORT_CONNECTION_AMBIGUOUS = "import_connection_ambiguous"
+    IMPORT_SCOPE_AMBIGUOUS = "import_scope_ambiguous"
     IMPORT_SHAPE_AS_POUR = "import_shape_as_pour"
     IMPORT_FEATURE_DROPPED = "import_feature_dropped"
     IMPORT_JOIN_MISSING = "import_join_missing"
@@ -797,6 +798,7 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_UNREADABLE: 1,
     Code.IMPORT_CODEPAGE_ASSUMED: 1,
     Code.IMPORT_CONNECTION_AMBIGUOUS: 1,
+    Code.IMPORT_SCOPE_AMBIGUOUS: 1,
     Code.IMPORT_SHAPE_AS_POUR: 1,
     Code.IMPORT_FEATURE_DROPPED: 1,
     Code.IMPORT_JOIN_MISSING: 1,
