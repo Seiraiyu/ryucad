@@ -132,7 +132,7 @@ Design 1145's phase 8, plan 11.F (plan document 1346).
 
   The harness's comparison is the devcontainer's: `pinned_projects_against_kicad` and `pinned_altium_projects_against_their_outputs`, proved in the release dry run.
 - **Fixed from the rounds** (each with its test):
-  - **Rails and nets by name.** Board commands and `board render --net` take a rail by name (`rail:+5V`) and a net by its own name, as well as by ID. A name two nets share is refused by name.
+  - **Rails and nets by name.** Board commands and `board render --net` take a rail by name (`rail:+5V`) and a net by its own name, as well as by ID. A name two nets share is refused by name, `board render --net` included (the review of #1598).
   - **Routes.** `board route` takes its net from its ends when `--net` is left out.
   - **Designators.** Component commands take a designator where no ID matches.
   - **Tracks at a part.** `board show --tracks` gives each track's ends, and `--ref C4` (or `C4/1`) keeps those ending on that part's or pad's copper.
@@ -141,18 +141,19 @@ Design 1145's phase 8, plan 11.F (plan document 1346).
   - **Board text.**
     - A text of several lines stacks them, 5/3 of a height apart, as GB-CART256K-A's own silkscreen Gerber measures.
     - KiCad's overbar markup `~{…}` is a bar over its characters.
-    - KiCad board text keeps its `(justify …)`.
+    - KiCad board text keeps its `(justify …)`; a mirrored text's `left` and `right` run the other way, as KiCad draws them (the review of #1598).
   - **KiCad fields stay readable.** A footprint field that would read in (90°, 270°] is turned half round, as KiCad draws them.
   - **`copper_contact_uncertain`** is said only between two islands, since within one it decides nothing.
   - **Route certificate.** A net_short or net_claim_mismatch counts as new only if it joins nets no earlier finding joined. Its ID hashes references that grow with the island.
-  - **Altium footprints.** Vias in a footprint lying in a numbered pad take its number. An Altium import's pad-ring minimum is no stricter than the source's own plated pads.
+  - **Altium footprints.** Vias in a footprint lying in a numbered pad take its number. An enabled, all-scoped `MinimumAnnularRing` is the preset's pad ring. Only a source with none gets a pad ring no stricter than its own plated pads, said by an `import_rule_dropped` note (item `MinimumAnnularRing`, constraint `pad ring`) (the review of #1598).
   - **Altium pour order.** Pour priorities are the rank of POURINDEX, not its value (gbpp's run 42 to 47).
   - **Placeholders.** An import numbers its placeholder designators (`CHG?` → `CHG1`), as its notes always said.
   - **Not faults:** `board render --window` was exact, the `--ops` rotation unit is in the help, and ERC's `footprint_missing` already reports a footprint a library component no longer lists.
 - **The corpus.** The manifests moved with these fixes, every line explained in d64267e4f:
   - errors fell on six Altium projects (rings, shorts and opens);
   - `copper_contact_uncertain` went everywhere;
-  - mirocard gained 18 `pour_thermal_starved`, its pad vias now on their pads' nets.
+  - mirocard gained 18 `pour_thermal_starved`, its pad vias now on their pads' nets;
+  - after the review, `import_rule_dropped` rose by one where the pad-ring floor lowered the preset (gbpp, limesdr-usb, sniffy-bug, titan) and fell by one where a `MinimumAnnularRing` is now taken (odrive-v3, us-plus-cpm).
 - **The replay.** `tests/support/gate_kicad.rs` (gate-kicad-1) and `gate_altium.rs` (gate-altium-2) are replayed by `import_corpus.rs`'s `the_gate_rounds_replay` over the fetched corpus. It checks: the import is clean, the part is 0805, no error, no waiver, and the export goes without `--allow-errors`. The same holds under `RYUEDA_ID_SEED=7`.
 - **What waits:**
   - a footprint swap keeping its connections as ratsnest (#1546);
