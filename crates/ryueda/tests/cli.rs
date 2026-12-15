@@ -6708,7 +6708,16 @@ fn a_near_via_lands_off_its_surface_pad() {
     p.ok(&[
         "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
     ]);
-    p.ok(&["board", "place", "main", "R1", "--at", "10,10", "--rotation", "90"]);
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R1",
+        "--at",
+        "10,10",
+        "--rotation",
+        "90",
+    ]);
     p.ok(&["board", "place", "main", "J1", "--at", "20,15"]);
     let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
     let pad = |r: &str| {
@@ -6725,15 +6734,25 @@ fn a_near_via_lands_off_its_surface_pad() {
     // Before #1475 this route put its via 20 µm off R1/1's centre and was
     // refused by drc_mask_clearance against R1/1 itself.
     let v = p.ok(&[
-        "board", "route", "main", "--net", net, "--from", "J1/4", "--to", "R1/1", "--layer",
-        "bottom", "--via", "near:R1/1", "--to-layer", "top",
+        "board",
+        "route",
+        "main",
+        "--net",
+        net,
+        "--from",
+        "J1/4",
+        "--to",
+        "R1/1",
+        "--layer",
+        "bottom",
+        "--via",
+        "near:R1/1",
+        "--to-layer",
+        "top",
     ]);
     let at = &v["vias"][0]["via"]["at"];
     let (vx, vy) = (at[0].as_i64().unwrap(), at[1].as_i64().unwrap());
-    let (px, py) = (
-        r1["at"][0].as_i64().unwrap(),
-        r1["at"][1].as_i64().unwrap(),
-    );
+    let (px, py) = (r1["at"][0].as_i64().unwrap(), r1["at"][1].as_i64().unwrap());
     // R1 turned 90°: its pad's extent across x is size[1], along y size[0].
     let (hw, hh) = (
         r1["size"][1].as_i64().unwrap() / 2,
@@ -6834,6 +6853,48 @@ fn board_writes_refuse_new_drc_errors_unless_allowed() {
     for top in [&p.direct, &p.daemon] {
         assert!(top.join("board/boards/main/vias/v2.json").exists());
     }
+}
+
+/// #1487: a board's preset is changed by `board edit --preset`, and a layer
+/// count its preset isn't made for is warned of, naming the presets that are.
+#[test]
+fn a_boards_preset_is_edited_and_a_layer_mismatch_warned() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "36,26", "--id", "main",
+    ]);
+    let e = p.ok(&["board", "edit", "main", "--layers", "4"]);
+    let w = e["warnings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("warnings: {e}"));
+    assert!(
+        w.iter().any(|x| x["code"] == "preset_layers_mismatch"
+            && x["details"]["presets"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("jlc-4l"))),
+        "{e}"
+    );
+    assert_eq!(
+        p.ok(&["board", "rules", "show", "main"])["preset"],
+        "jlc-2l"
+    );
+    let e = p.ok(&["board", "edit", "main", "--preset", "jlc-4l"]);
+    assert!(e["warnings"].as_array().is_none_or(|w| w.is_empty()), "{e}");
+    let r = p.ok(&["board", "rules", "show", "main"]);
+    assert_eq!(r["preset"], "jlc-4l", "{r}");
+    for top in [&p.direct, &p.daemon] {
+        let b: Value = serde_json::from_str(
+            &fs::read_to_string(top.join("board/boards/main/board.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(b["preset"], "jlc-4l", "{b}");
+    }
+    p.fails(
+        &["board", "edit", "main", "--preset", "nope"],
+        "board_preset_not_found",
+        1,
+    );
 }
 
 /// #1474: a part tagged `dnp` leaves JLC's BOM and CPL and the generic pick
