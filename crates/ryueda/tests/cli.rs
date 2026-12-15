@@ -6699,6 +6699,64 @@ fn a_board_exports_its_fabrication_package() {
     );
 }
 
+/// #1474: a part tagged `dnp` leaves JLC's BOM and CPL and the generic pick
+/// and place, is marked in the BOM, and keeps its footprint on the board.
+#[test]
+fn a_dnp_tagged_part_leaves_jlcs_bom_and_cpl() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    for (r, xy, rot) in BREAKOUT_PLACES {
+        p.ok(&["board", "place", "main", r, "--at", xy, "--rotation", rot]);
+    }
+    p.ok(&["tag", "J1", "--block", "breakout", "--add", "dnp"]);
+    let bom = p.ok(&["bom"]);
+    let lines = bom["lines"].as_array().unwrap();
+    let j1 = lines
+        .iter()
+        .find(|l| {
+            l["dnp"]
+                .as_str()
+                .unwrap_or("")
+                .split(',')
+                .any(|d| d == "J1")
+        })
+        .unwrap_or_else(|| panic!("J1 marked dnp: {bom}"));
+    assert!(!j1["refdes"].as_str().unwrap().split(',').any(|d| d == "J1"));
+    // Nothing to buy, so no part number wanted.
+    assert!(
+        bom["findings"]
+            .as_array()
+            .is_none_or(|f| f.iter().all(|x| x["refdes"] != "J1")),
+        "{bom}"
+    );
+    p.ok(&["board", "export", "main", "--out", "fab", "--allow-errors"]);
+    let form = ryueda::board::preset::JLC_2L.assembly.unwrap().name;
+    for top in [&p.direct, &p.daemon] {
+        let dir = top.join("board/fab");
+        let jlc_pos = fs::read_to_string(dir.join(format!("main-pos-{form}.csv"))).unwrap();
+        let jlc_bom = fs::read_to_string(dir.join(format!("main-bom-{form}.csv"))).unwrap();
+        let pos = fs::read_to_string(dir.join("main-pos.csv")).unwrap();
+        assert!(!jlc_pos.lines().any(|l| l.starts_with("J1,")), "{jlc_pos}");
+        assert!(!jlc_bom.contains("J1"), "{jlc_bom}");
+        assert!(!pos.lines().any(|l| l.starts_with("J1,")), "{pos}");
+        let m: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
+        assert!(
+            m["left_out"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l["designator"] == "J1" && l["why"] == "dnp"),
+            "{m}"
+        );
+        // The footprint stays on the board: its pads are in the copper.
+        let gtl = fs::read_to_string(dir.join("main-copper-top.gtl")).unwrap();
+        assert!(gtl.contains("%TO.P,J1,"), "J1's pads in the copper");
+    }
+}
+
 /// The breakout's findings as agent round 5.D left it: no error, and the
 /// two designators that cross its outline, C1's and J1's, which ryueda
 /// 2.C's `silk_off_board` reports (#1280; the fixture is the round's).
