@@ -519,6 +519,21 @@ mod tests {
     }
 
     #[test]
+    fn candidates_differ_and_come_cheapest_first() {
+        let w = Pads(vec![pad(1, 5 * MM, 0)]);
+        let mut s = search(P::new(0, 0), P::new(10 * MM, 0), 2);
+        s.candidates = 3;
+        let (g, _) = guides(&s, &w, &Flat(150_000));
+        assert!(g.len() >= 2, "{g:?}");
+        let keys: BTreeSet<String> = g.iter().map(|x| format!("{:?}", x.steps)).collect();
+        assert_eq!(keys.len(), g.len());
+        assert!(
+            g.windows(2)
+                .all(|p| (p[0].vias, p[0].cost) <= (p[1].vias, p[1].cost))
+        );
+    }
+
+    #[test]
     fn nothing_found_inside_the_board_is_empty() {
         // Walls on both layers round the end.
         let mut items = Vec::new();
@@ -539,5 +554,48 @@ mod tests {
         let one = guides(&s, &w, &Flat(150_000));
         let two = guides(&s, &w, &Flat(150_000));
         assert_eq!(one, two);
+    }
+
+    #[test]
+    fn a_guides_steps_route_where_the_direct_route_is_refused() {
+        use crate::leg::{Corners, Posture};
+        use crate::route::{Ask, Mode, route};
+        let w = Pads(vec![
+            wall(1, 0, 5 * MM, -20 * MM, 40 * MM),
+            pad(2, 3 * MM, 2 * MM),
+        ]);
+        let mut ask = Ask {
+            net: 1,
+            from: P::new(0, 0),
+            to: P::new(10 * MM, 0),
+            layer: 0,
+            steps: vec![],
+            corners: Corners::Deg45,
+            posture: Posture::Straight,
+            radius: 0,
+            width: vec![200_000; 2],
+            via_diameter: 600_000,
+            grid: 50_000,
+            via_search: 2 * MM,
+            detour_factor: 3,
+            mode: Mode::Walkaround,
+            caps: crate::shove::Caps::DEFAULT,
+        };
+        assert!(route(&ask, &w, &Flat(150_000)).is_err());
+        let s = search(P::new(0, 0), P::new(10 * MM, 0), 2);
+        let (g, _) = guides(&s, &w, &Flat(150_000));
+        ask.steps = g[0].steps.clone();
+        let r = route(&ask, &w, &Flat(150_000)).unwrap();
+        assert_eq!(r.vias.len(), 2);
+        for run in &r.runs {
+            assert!(crate::route::edges_clear(
+                &run.edges,
+                run.layer,
+                1,
+                200_000,
+                &w,
+                &Flat(150_000)
+            ));
+        }
     }
 }
