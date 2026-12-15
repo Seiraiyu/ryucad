@@ -1591,7 +1591,8 @@ fn moved(a: &Value, b: &Value) -> Vec<Value> {
 }
 
 /// A connector as one line: `base : slab/<name>`, `pin : origin`, then
-/// `offset origin 0 mm, 0 mm, 2 mm rotate 90 deg flip` for what it has.
+/// `offset origin 0 mm, 0 mm, 2 mm rotate 90 deg flip` for what it has;
+/// a list of turns as `rotate 90 deg about y, 45 deg about z`.
 fn connector(c: &Value) -> String {
     let path: Vec<&str> = c["instance"]
         .as_array()
@@ -1612,8 +1613,16 @@ fn connector(c: &Value) -> String {
             let parts: Vec<String> = a.iter().map(scalar).collect();
             out.push_str(&format!(" origin {}", parts.join(", ")));
         }
-        if let Some(r) = o.get("rotate") {
-            out.push_str(&format!(" rotate {}", scalar(r)));
+        match o.get("rotate") {
+            Some(Value::Array(turns)) => {
+                let each: Vec<String> = turns
+                    .iter()
+                    .map(|t| format!("{} about {}", scalar(&t["angle"]), scalar(&t["about"])))
+                    .collect();
+                out.push_str(&format!(" rotate {}", each.join(", ")));
+            }
+            Some(r) => out.push_str(&format!(" rotate {}", scalar(r))),
+            None => {}
         }
         if o["flip"] == true {
             out.push_str(" flip");
@@ -4005,6 +4014,20 @@ mod tests {
         assert!(t.contains("\non = sub/lid/screw-layout\n"), "{t}");
         assert!(t.contains("\nfrom = p3\n"), "{t}");
         assert!(!t.contains("on.instance"), "{t}");
+    }
+
+    #[test]
+    fn a_connectors_turns_read_in_order() {
+        let v = json!({"format": 30, "kind": "ryucad.feature", "type": "mate", "form": "slider",
+                       "a": {"instance": ["rail"], "at": "origin",
+                             "offset": {"rotate": [{"about": "y", "angle": "90 deg"},
+                                                   {"about": "z", "angle": "45 deg"}]}},
+                       "b": {"instance": ["car"], "at": "origin"}});
+        let t = text(v);
+        assert!(
+            t.contains("\na = rail : origin offset rotate 90 deg about y, 45 deg about z\n"),
+            "{t}"
+        );
     }
 
     #[test]
