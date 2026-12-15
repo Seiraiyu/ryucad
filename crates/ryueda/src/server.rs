@@ -527,6 +527,7 @@ fn working(
             format,
             ratsnest,
             findings,
+            comments,
             compare,
             frame,
             ..
@@ -545,7 +546,11 @@ fn working(
                     window: window.as_ref(),
                     size,
                     format: &format,
-                    marks: crate::board::cmd::Marks { ratsnest, findings },
+                    marks: crate::board::cmd::Marks {
+                        ratsnest,
+                        findings,
+                        comments,
+                    },
                     compare: compare.as_deref(),
                     frame,
                 },
@@ -1128,6 +1133,7 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             format,
             ratsnest,
             findings,
+            comments,
             frame,
             ..
         } => {
@@ -1146,7 +1152,11 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
                     window: window.as_ref(),
                     size,
                     format: &format,
-                    marks: crate::board::cmd::Marks { ratsnest, findings },
+                    marks: crate::board::cmd::Marks {
+                        ratsnest,
+                        findings,
+                        comments,
+                    },
                     compare: None,
                     frame,
                 },

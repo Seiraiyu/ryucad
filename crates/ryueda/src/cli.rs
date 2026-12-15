@@ -2376,6 +2376,10 @@ enum BoardCmd {
         /// Mark each finding's place.
         #[arg(long)]
         findings: bool,
+        /// Mark each open comment's and assumption's pins, numbered as
+        /// `ryueda comments` numbers them.
+        #[arg(long)]
+        comments: bool,
         /// Draw the working board marked against this Git revision: what
         /// changed in the diff colours, gone and old places dashed.
         #[arg(long, value_name = "REV")]
@@ -6375,6 +6379,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             format,
             ratsnest,
             findings,
+            comments,
             compare,
             frame,
             rev,
@@ -6384,6 +6389,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             frame: frame.clone(),
             ratsnest: *ratsnest,
             findings: *findings,
+            comments: *comments,
             board: board.clone(),
             layers: layers.clone(),
             side: side.clone(),

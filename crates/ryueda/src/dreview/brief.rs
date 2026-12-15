@@ -183,6 +183,7 @@ pub fn brief(
                     marks: crate::board::cmd::Marks {
                         ratsnest: false,
                         findings: true,
+                        comments: false,
                     },
                     compare: None,
                     frame: None,

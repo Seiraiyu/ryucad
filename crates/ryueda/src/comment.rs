@@ -333,6 +333,12 @@ impl Owners {
         out
     }
 
+    /// Board `id`'s owners from its shapes, as `board render` has them.
+    pub fn of_shapes(id: &Id, shapes: &crate::board::shapes::BoardShapes) -> Owners {
+        let owners = crate::board::scene::owners(shapes, &mut Default::default());
+        Owners(BTreeMap::from([(id.clone(), Some(owners))]))
+    }
+
     /// The owners of every board `comments` pin, built from `p` (a
     /// revision's project, or `check`'s).
     pub fn of_project<'a>(p: &Project, comments: impl IntoIterator<Item = &'a Comment>) -> Owners {

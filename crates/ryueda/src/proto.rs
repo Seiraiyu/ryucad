@@ -1152,6 +1152,10 @@ pub enum Request {
         /// Each finding's place marked.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         findings: bool,
+        /// Each open comment's and assumption's pins marked, numbered
+        /// as `comments` numbers them (ryueda 19.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        comments: bool,
         /// The working board marked against this Git revision (plan
         /// 14.B): what changed in the diff colours, gone and old places
         /// dashed, each owner's group keyed by `data-ref` (SVG).

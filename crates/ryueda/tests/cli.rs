@@ -14533,6 +14533,26 @@ fn comments_requests_and_assumptions_on_the_buck() {
         .map(|c| &c["comment"])
         .collect();
     assert!(briefed.contains(&&json!("a1")), "{briefed:?}");
+    // A render marks open comments' and assumptions' pins on the board.
+    p.ok(&[
+        "board",
+        "render",
+        "buck",
+        "--out",
+        "comments.svg",
+        "--comments",
+    ]);
+    for top in [&p.direct, &p.daemon] {
+        let svg = fs::read_to_string(top.join("board/comments.svg")).unwrap();
+        assert!(
+            svg.contains("<g data-layer=\"comments\">"),
+            "comments drawn"
+        );
+        assert!(
+            !svg.contains("data-layer=\"assumptions\""),
+            "no assumption is on the board"
+        );
+    }
     let c = p.ok(&["check"]);
     let codes: Vec<&Value> = c["comments"]
         .as_array()

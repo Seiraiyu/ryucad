@@ -1185,6 +1185,8 @@ pub fn pours_json(s: &super::shapes::BoardShapes, b: &BoardFiles) -> Value {
 pub struct Marks {
     pub ratsnest: bool,
     pub findings: bool,
+    /// Open comments' and assumptions' pins, numbered (ryueda 19.A).
+    pub comments: bool,
 }
 
 type Point = ryu_board::geom::Point;
@@ -1329,6 +1331,46 @@ pub fn render(
     Ok(a)
 }
 
+/// Each open comment's pins on board `id`, as `board render --comments`
+/// marks them: by the comments' numbers, a reference's at the centre of
+/// what it draws, an area's at its centre with its outline.
+fn comment_pins(
+    p: &Project,
+    id: &crate::id::Id,
+    shapes: &super::shapes::BoardShapes,
+) -> Vec<super::render::Pinned> {
+    let numbers = crate::comment::numbers(p);
+    if numbers.is_empty() {
+        return Vec::new();
+    }
+    let owners = crate::comment::Owners::of_shapes(id, shapes);
+    let mut out = Vec::new();
+    for (cid, l) in &p.comments {
+        let (Ok(c), Some(n)) = (&l.item, numbers.get(cid)) else {
+            continue;
+        };
+        for pin in &c.pins {
+            let at = crate::comment::place(p, &owners, pin);
+            if at["stands"] != true || at["board"] != id.as_str() {
+                continue;
+            }
+            let Ok([[x0, y0], [x1, y1]]) =
+                serde_json::from_value::<[[i64; 2]; 2]>(at["box"].clone())
+            else {
+                continue;
+            };
+            let (a, b) = (Point::new(x0, y0), Point::new(x1, y1));
+            out.push(super::render::Pinned {
+                at: Point::new(x0 + (x1 - x0) / 2, y0 + (y1 - y0) / 2),
+                number: *n,
+                assumption: c.kind == crate::comment::Type::Assumption,
+                area: (at["area"] == true).then(|| ryu_board::geom::Rect::new(a, b)),
+            });
+        }
+    }
+    out
+}
+
 /// `board render`'s picture of `b`, a board of `p` (the working files or
 /// a revision's), from its shapes; `check` is needed only for marks.
 pub fn render_of(
@@ -1400,6 +1442,11 @@ pub fn render_of(
         }
         _ => (Vec::new(), Vec::new()),
     };
+    let pinned = if marks.comments {
+        comment_pins(p, id, shapes)
+    } else {
+        Vec::new()
+    };
     let ask = super::render::Ask {
         layers: ask.layers,
         bottom,
@@ -1409,6 +1456,7 @@ pub fn render_of(
         svg,
         ratsnest: &lines,
         findings: &points,
+        comments: &pinned,
         compare,
     };
     let (mut v, mime, bytes) = super::render::render(id.as_str(), shapes, &ask)?;
