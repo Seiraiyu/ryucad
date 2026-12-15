@@ -1490,6 +1490,8 @@ pub struct BoardCheck {
     /// The rules' findings before duplicates fold and waivers apply,
     /// sorted: what an edit keeps of them (ryueda 7.E).
     pub(crate) raw: Vec<Finding>,
+    /// Codes the board's severities turned off (ryueda 16.A).
+    pub off: Vec<String>,
 }
 
 /// The codes the scoped rules make (ryueda 7.E): an edit keeps a check's
@@ -1871,6 +1873,7 @@ pub fn check_with(
     }
     sort(&mut raw);
     let mut findings = unique(raw.clone());
+    let off = super::rules::apply_severity(&mut findings, &rules.file.severity);
     let unused = super::rules::apply_waivers(&mut findings, &rules.file.waivers, &board);
     findings.extend(unused);
     sort(&mut findings);
@@ -1882,6 +1885,7 @@ pub fn check_with(
         findings,
         incomplete,
         raw,
+        off,
     })
 }
 
@@ -2018,6 +2022,54 @@ pub fn section(p: &Project) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_severity_turns_a_code_down_or_off() {
+        use serde_json::json;
+        let mut f = vec![
+            finding(
+                Code::DrcKeepout,
+                Severity::Error,
+                "b",
+                vec!["b:a".into()],
+                "k".into(),
+                json!({}),
+            ),
+            finding(
+                Code::SilkRefOverlap,
+                Severity::Warning,
+                "b",
+                vec!["b:x".into(), "b:y".into()],
+                "s".into(),
+                json!({}),
+            ),
+            finding(
+                Code::DrcClearance,
+                Severity::Error,
+                "b",
+                vec!["b:p".into(), "b:q".into()],
+                "c".into(),
+                json!({}),
+            ),
+        ];
+        let sev: std::collections::BTreeMap<String, super::super::rules::Level> = [
+            (
+                "drc_keepout".to_owned(),
+                super::super::rules::Level::Warning,
+            ),
+            (
+                "silk_ref_overlap".to_owned(),
+                super::super::rules::Level::Off,
+            ),
+        ]
+        .into();
+        let off = super::super::rules::apply_severity(&mut f, &sev);
+        assert_eq!(off, ["silk_ref_overlap"]);
+        assert_eq!(f.len(), 2);
+        assert_eq!(f[0].severity, Severity::Warning);
+        assert!(!f[0].is_error());
+        assert_eq!(f[1].code, Code::DrcClearance);
+    }
+
     use super::*;
 
     #[test]

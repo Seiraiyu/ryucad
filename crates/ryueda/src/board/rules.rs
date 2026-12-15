@@ -1616,6 +1616,40 @@ impl Rules {
     }
 }
 
+/// A board's severity overrides applied (ryueda 16.A): a code made an
+/// error or a warning, or dropped; the dropped codes, sorted.
+pub fn apply_severity(
+    f: &mut Vec<super::drc::Finding>,
+    sev: &BTreeMap<String, Level>,
+) -> Vec<String> {
+    if sev.is_empty() {
+        return Vec::new();
+    }
+    let mut off = BTreeSet::new();
+    f.retain_mut(|x| {
+        let name = serde_json::json!(x.code)
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        match sev.get(&name) {
+            Some(Level::Off) => {
+                off.insert(name);
+                false
+            }
+            Some(Level::Error) => {
+                x.severity = crate::fault::Severity::Error;
+                true
+            }
+            Some(Level::Warning) => {
+                x.severity = crate::fault::Severity::Warning;
+                true
+            }
+            None => true,
+        }
+    });
+    off.into_iter().collect()
+}
+
 /// A board's rules from the project: its preset, its `rules.json` (when
 /// it reads) and its design's classes.
 pub fn of(p: &crate::project::Project, b: &super::load::BoardFiles) -> crate::error::Result<Rules> {
