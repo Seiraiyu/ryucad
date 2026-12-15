@@ -1569,6 +1569,12 @@ fn a_blocks_whole_layout_settles_its_areas_and_places_the_rest() {
 /// ours as C98 on SDA), place it, and add net `spare` (SPARE1 theirs,
 /// SPARE2 ours); theirs routes a track on its `spare`.
 fn collided_branches(top: &Path, run: &Path, theirs_refdes: &str) -> std::path::PathBuf {
+    collided_on(top, run, theirs_refdes, ["SDA", "SCL"])
+}
+
+/// [`collided_branches`] with `tp4`'s pin 1 on nets `on` (ours',
+/// theirs'), which may name each side's own `spare`.
+fn collided_on(top: &Path, run: &Path, theirs_refdes: &str, on: [&str; 2]) -> std::path::PathBuf {
     let spare_track = r#"[{"net":"spare","layer":"top","width":"0.2mm","path":[["2mm","18mm"],["6mm","18mm"]],"id":"tspare"}]"#;
     let side = |refdes: &str, net: &str, name: &str, x: &str| -> Vec<Vec<String>> {
         let place = format!(r#"[{{"ref":"{refdes}","at":["{x}","10mm"]}}]"#);
@@ -1584,16 +1590,16 @@ fn collided_branches(top: &Path, run: &Path, theirs_refdes: &str) -> std::path::
                 "--refdes",
                 refdes,
             ],
-            vec!["connect", "breakout/tp4/1", net],
             vec!["net", "add", "breakout", name, "--id", "spare"],
+            vec!["connect", "breakout/tp4/1", net],
             vec!["board", "place", "main", "--ops", &place],
         ]
         .iter()
         .map(|a| a.iter().map(|s| s.to_string()).collect())
         .collect()
     };
-    let ours = side("C98", "SDA", "SPARE2", "5mm");
-    let mut theirs = side(theirs_refdes, "SCL", "SPARE1", "15mm");
+    let ours = side("C98", on[0], "SPARE2", "5mm");
+    let mut theirs = side(theirs_refdes, on[1], "SPARE1", "15mm");
     theirs.push(
         ["board", "track", "add", "main", "--ops", spare_track]
             .iter()
@@ -1684,6 +1690,50 @@ fn both_sides_kept_through_git_and_what_follows() {
                 .unwrap()
                 .iter()
                 .all(|c| c["kind"] != "id_collision" && c["kind"] != "refdes_clash"),
+            "{after}"
+        );
+    }
+}
+
+#[test]
+fn a_kept_part_on_a_kept_net_follows_it_in_either_order() {
+    // Both sides' tp4 on their own `spare`, kept both in either order.
+    let comp = "blocks/breakout/components/tp4.json#";
+    let net = "blocks/breakout/nets/spare.json#";
+    for (daemon, first, second) in [(false, comp, net), (true, net, comp)] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = collided_on(&top, &run, "C97", ["SPARE2", "SPARE1"]);
+        let read = |p: &str| -> Value {
+            serde_json::from_slice(&std::fs::read(board.join(p)).unwrap()).unwrap()
+        };
+        let out = ok(
+            &board,
+            &run,
+            daemon,
+            &["merge", "resolve", first, second, "--repair", "keep_both"],
+        );
+        assert_eq!(out["resolved"].as_array().unwrap().len(), 3, "{out}");
+        assert_eq!(
+            read("blocks/breakout/components/tp4.json")["pins"]["1"],
+            "spare",
+            "ours' part on ours' net"
+        );
+        assert_eq!(
+            read("blocks/breakout/components/tp4-2.json")["pins"]["1"],
+            "spare-2",
+            "theirs' part on theirs' net, {first} first"
+        );
+        assert_eq!(read("boards/main/tracks/tspare.json")["net"], "spare-2");
+        let after = ok(&board, &run, daemon, &["merge", "status"]);
+        assert!(
+            after["conflicts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["kind"] != "id_collision"),
             "{after}"
         );
     }

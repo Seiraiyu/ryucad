@@ -1210,17 +1210,46 @@ pub(crate) fn follow(v: &mut Value, path: &str, what: &Renamed, files: &Files) -
     hit
 }
 
+/// Whether file `path` is in no side: a copy an earlier `keep_both`
+/// wrote of theirs' object, in this batch or an earlier one (#860).
+fn kept_copy(sides: &Sides, path: &str) -> bool {
+    !sides.base.contains_key(path)
+        && !sides.ours.contains_key(path)
+        && !sides.theirs.contains_key(path)
+}
+
+/// Theirs' side of file `v`'s whole-file `id_collision` record, if it
+/// holds one: what `keep_both` writes as theirs' copy.
+fn recorded_theirs(v: &mut Value) -> Option<&mut Value> {
+    let x = v
+        .get_mut(ryu_git::value::CONFLICTS)?
+        .get_mut("")
+        .filter(|x| x["kind"] == "id_collision")?;
+    x.get_mut("theirs")
+}
+
 /// Every file theirs alone wrote follows `what` ([`follow`]), written
 /// canonical; a component's placement files theirs alone wrote are
-/// renamed with it.
+/// renamed with it. So do the copies earlier `keep_both`s wrote
+/// ([`kept_copy`]), and theirs' side of every whole-file `id_collision`
+/// record still open, which a later `keep_both` writes as its copy: so
+/// theirs' objects follow theirs' renames whatever order they are kept
+/// in.
 pub(crate) fn follow_all(files: &mut Files, what: &Renamed, sides: &Sides) -> Result<()> {
     let snapshot = files.clone();
     let mut writes: Vec<(String, Option<String>, Value)> = Vec::new();
+    let mut records: Vec<(String, Value)> = Vec::new();
     for (p, b) in &snapshot {
-        if !theirs_alone(sides, &snapshot, p) {
+        let Some(mut v) = json_of(b) else { continue };
+        if let Some(t) = recorded_theirs(&mut v) {
+            if follow(t, p, what, &snapshot) {
+                records.push((p.clone(), v));
+            }
             continue;
         }
-        let Some(mut v) = json_of(b) else { continue };
+        if !theirs_alone(sides, &snapshot, p) && !kept_copy(sides, p) {
+            continue;
+        }
         let mut moved_to = None;
         if let (
             Renamed::Component { block, old, to },
@@ -1238,6 +1267,9 @@ pub(crate) fn follow_all(files: &mut Files, what: &Renamed, sides: &Sides) -> Re
         if follow(&mut v, p, what, &snapshot) || moved_to.is_some() {
             writes.push((p.clone(), moved_to, v));
         }
+    }
+    for (p, v) in records {
+        files.insert(p, crate::canonical::to_string(&v).into_bytes().into());
     }
     for (p, moved_to, v) in writes {
         let out = crate::merge::settle(&v, "", Kind::Value, Some(v.clone()));
@@ -1313,8 +1345,14 @@ fn keep_both(files: &mut Files, x: &Value, planned: &Value, sides: &Sides) -> Re
         )
         .with("path", &new_path));
     }
+    // Theirs' side as the record holds it now: an earlier keep_both's
+    // rename has followed it there.
+    let mut copy = files
+        .get(&path)
+        .and_then(|b| json_of(b))
+        .and_then(|mut v| recorded_theirs(&mut v).map(Value::take))
+        .unwrap_or_else(|| x["theirs"].clone());
     crate::validate::settle_record(files, &path, "", Kind::IdCollision, x.get("ours").cloned())?;
-    let mut copy = x["theirs"].clone();
     if matches!(what, Collided::Component { .. }) {
         renumbered_kept(files, &mut copy);
     }
@@ -2624,6 +2662,100 @@ pub(crate) mod tests {
         let kept = read("blocks/top/components/tp4-2.json");
         assert_eq!(kept["value"], "1k");
         assert_eq!(kept["refdes"], "TP1", "the next free designator");
+    }
+
+    /// The test design merged with each `(path, ours, theirs)` added on
+    /// both sides, so the sides hold them, then whole-file records over
+    /// them as the driver writes them.
+    fn both_added(r: &Path, list: &[(&str, Value, Value)]) {
+        let git = |a: &[&str]| crate::git::tests::git(r, a);
+        git(&["init", "-q"]);
+        manifest(r, ProjectKind::Design, &[]);
+        library_in(r);
+        design_in(r);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+        let side = |theirs: bool| {
+            let files: Vec<(&str, Option<Value>)> = list
+                .iter()
+                .map(|x| (x.0, Some(if theirs { &x.2 } else { &x.1 }.clone())))
+                .collect();
+            put(r, &files);
+            git(&["add", "-A"]);
+        };
+        git(&["checkout", "-q", "-b", "other"]);
+        side(true);
+        git(&["commit", "-q", "-m", "theirs"]);
+        git(&["checkout", "-q", "main"]);
+        side(false);
+        git(&["commit", "-q", "-m", "ours"]);
+        let out = crate::git::tests::git_command()
+            .current_dir(r)
+            .args(["merge", "-q", "other"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        for (path, ours, theirs) in list {
+            let mut rec = ours.clone();
+            rec["conflicts"] =
+                json!({"": {"kind": "id_collision", "ours": ours, "theirs": theirs}});
+            crate::source::write_atomic(&r.join(path), crate::canonical::to_string(&rec)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_kept_component_follows_its_kept_net_in_either_order() {
+        let comp = "blocks/top/components/tp4.json#";
+        let net = "blocks/top/nets/spare.json#";
+        // Both orders in one batch, and each in two batches.
+        let batches: [&[&[&str]]; 4] = [
+            &[&[comp, net]],
+            &[&[net, comp]],
+            &[&[comp], &[net]],
+            &[&[net], &[comp]],
+        ];
+        for order in batches {
+            let dir = tempfile::tempdir().unwrap();
+            let r = dir.path();
+            both_added(
+                r,
+                &[
+                    (
+                        "blocks/top/components/tp4.json",
+                        tp("TP4", "spare"),
+                        tp("TP5", "spare"),
+                    ),
+                    (
+                        "blocks/top/nets/spare.json",
+                        json!({"kind": "ryueda.net", "format": 1, "name": "SPARE2"}),
+                        json!({"kind": "ryueda.net", "format": 1, "name": "SPARE1"}),
+                    ),
+                ],
+            );
+            for batch in order {
+                let mut s = Session::open(r).unwrap();
+                let keeps: Vec<_> = batch
+                    .iter()
+                    .map(|id| keep(id, "repair", Some("keep_both")))
+                    .collect();
+                crate::validate::resolve(&mut s, &keeps, &BTreeMap::new())
+                    .unwrap_or_else(|e| panic!("{order:?}: {e}"));
+            }
+            let read = |p: &str| -> Value {
+                serde_json::from_slice(&std::fs::read(r.join(p)).unwrap()).unwrap()
+            };
+            assert_eq!(
+                read("blocks/top/components/tp4.json")["pins"],
+                json!({"1": "spare"}),
+                "ours' part stays on ours' net: {order:?}"
+            );
+            assert_eq!(
+                read("blocks/top/components/tp4-2.json")["pins"],
+                json!({"1": "spare-2"}),
+                "theirs' part follows theirs' net: {order:?}"
+            );
+            assert_eq!(read("blocks/top/nets/spare-2.json")["name"], "SPARE1");
+        }
     }
 
     #[test]
