@@ -4,8 +4,9 @@
 //! placed at its fraction `t`, and the component they reach is solved
 //! from the previous step's poses, so a linkage stays on its branch.
 //! With `interference` each step's model is checked against rest (what
-//! collides that doesn't at rest), with `clearance` the closest moving
-//! pair is found, and the first collision and the first stop are refined
+//! collides that doesn't at rest), with `clearance` the smallest real gap
+//! between moving pairs is found (ryucad 43.B: mated pairs and contacts
+//! aside), and the first collision and the first stop are refined
 //! by bisection. Nothing is written: a sweep is a read.
 //!
 //! Interference runs only when asked (the owner's rule): `assembly.sweep`
@@ -1042,8 +1043,10 @@ fn overlay(rest: &ryumate::Assembly, moved: &BTreeMap<u32, ryumate::Pose>) -> ry
 /// Sweeps `resolved` over `input`: every step solved in turn from the
 /// last that held; with `opts.interference` each held step's collisions
 /// (pairs that interfere there and don't at rest) and the pairs ryukei
-/// can't intersect; with `opts.clearance` each held step's closest pair
-/// whose relative pose moved. `motion` is the saved motion's ID, if any.
+/// can't intersect; with `opts.clearance` each held step's smallest real
+/// gap (moving pairs no mate joins unless `opts.mated`, not under
+/// `opts.exclude`, contacts listed apart) and the sweep's smallest.
+/// `motion` is the saved motion's ID, if any.
 pub fn sweep(
     input: &Input<'_>,
     motion: Option<&Id>,
@@ -1100,6 +1103,12 @@ pub fn sweep(
         .flat_map(|f| f["interferences"].as_array().into_iter().flatten())
         .map(pair_key)
         .collect();
+    let mates = if opts.mated {
+        Vec::new()
+    } else {
+        mated_paths(input.part)
+    };
+    let mut least: Option<(usize, f64, Value)> = None;
     let mut out = Vec::with_capacity(n);
     let mut unchecked = Vec::new();
     let mut seen_unchecked = BTreeSet::new();
@@ -1183,30 +1192,46 @@ pub fn sweep(
                 }
             }
             if opts.clearance {
-                let of = |name: &Value| {
-                    group
-                        .get(occurrence_of(name.as_str().unwrap_or_default()))
-                        .copied()
-                        .flatten()
-                };
+                let of = |name: &str| group.get(occurrence_of(name)).copied().flatten();
                 let found = crate::clearance::find(
                     input.asm,
                     &model,
                     &[],
-                    &[],
+                    &opts.exclude,
                     opts.below,
                     input.unit,
                     clearance,
                 )?;
-                v["clearance"] = found["clearances"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|c| of(&c["a"]) != of(&c["b"]))
-                    .map_or(Value::Null, |c| {
-                        json!({"pair": [c["a"], c["b"]], "distance": c["distance"],
-                               "points": c["points"]})
-                    });
+                // Closest first: the first pair left after the rules is
+                // the step's smallest real gap.
+                let mut nearest = Value::Null;
+                let mut contacts = Vec::new();
+                for c in found["clearances"].as_array().into_iter().flatten() {
+                    let a = c["a"].as_str().unwrap_or_default();
+                    let b = c["b"].as_str().unwrap_or_default();
+                    if of(a) == of(b) || joined(&mates, occurrence_of(a), occurrence_of(b)) {
+                        continue;
+                    }
+                    if c["contact"] == true {
+                        contacts.push(json!([a, b]));
+                    } else if nearest.is_null() {
+                        nearest = json!({"pair": [a, b], "distance": c["distance"],
+                                         "points": c["points"]});
+                    }
+                }
+                if let Some(d) = nearest["distance"]["m"].as_f64() {
+                    if least.as_ref().is_none_or(|(_, m, _)| d < *m) {
+                        least = Some((k, d, nearest.clone()));
+                    }
+                } else {
+                    v["reach"] = found["below"].clone();
+                }
+                v["clearance"] = nearest;
+                if contacts.len() > MAX_CONTACTS {
+                    v["contacts_more"] = json!(contacts.len() - MAX_CONTACTS);
+                    contacts.truncate(MAX_CONTACTS);
+                }
+                v["contacts"] = json!(contacts);
             }
         }
         out.push(v);
@@ -1289,6 +1314,13 @@ pub fn sweep(
         }
         v
     });
+    let min_clearance = least.map(|(k, _, c)| {
+        let mut v = at(k);
+        for key in ["pair", "distance", "points"] {
+            v[key] = c[key].clone();
+        }
+        v
+    });
     let mut answer = json!({
         "motion": motion,
         "steps": out,
@@ -1296,6 +1328,9 @@ pub fn sweep(
         "first_blocked": first_blocked,
         "limits_reached": limits_reached,
     });
+    if opts.clearance {
+        answer["min_clearance"] = json!(min_clearance);
+    }
     if let Some(f) = rest_found {
         answer["at_rest"] = json!(
             f["interferences"]
@@ -2240,6 +2275,65 @@ pub(crate) mod tests {
             mated_paths(&part),
             vec![("block".to_owned(), "arm".to_owned())]
         );
+    }
+
+    #[test]
+    fn contacts_are_listed_apart_and_the_clearance_is_the_smallest_real_gap() {
+        // The nub sits inside the arm at rest, straddles its edge at 10°
+        // and is clear of it at 20°, by 10 sin 20° − 3 cos 20° mm (its
+        // corner at (10, 3) mm against the arm's lower edge).
+        let (_dir, mut s) = swing(true);
+        let opts = Options {
+            clearance: true,
+            below: Some(0.05),
+            ..Options::default()
+        };
+        let v = swept(&mut s, "swing", turning("20 deg"), 3, &opts);
+        let set = |a: &str, b: &str| BTreeSet::from([a.to_owned(), b.to_owned()]);
+        let arm_nub = set("swing/arm/body", "swing/nub/body");
+        let arm_block = set("swing/arm/body", "swing/block/body");
+        for k in [0, 1] {
+            let st = &v["steps"][k];
+            assert_eq!(names(&st["clearance"]["pair"]), arm_block, "{st}");
+            assert_eq!(st["contacts"].as_array().unwrap().len(), 1, "{st}");
+            assert_eq!(names(&st["contacts"][0]), arm_nub, "{st}");
+            assert!(st.get("reach").is_none(), "{st}");
+        }
+        let st = &v["steps"][2];
+        assert_eq!(names(&st["clearance"]["pair"]), arm_nub, "{st}");
+        assert_eq!(st["contacts"], json!([]), "{st}");
+        let a = 20.0 * core::f64::consts::PI / 180.0;
+        let want = 0.010 * ryukei::math::sin(a) - 0.003 * ryukei::math::cos(a);
+        let got = st["clearance"]["distance"]["m"].as_f64().unwrap();
+        assert!((got - want).abs() < 1e-9, "{got} vs {want}");
+        // The sweep's smallest: step 2's.
+        assert_eq!(v["min_clearance"]["index"], 2, "{v}");
+        assert_eq!(v["min_clearance"]["distance"], st["clearance"]["distance"]);
+        assert_eq!(v["min_clearance"]["pair"], st["clearance"]["pair"]);
+        assert_eq!(v["min_clearance"]["values"], st["values"]);
+        // Leaving the nub out: the block at every step, no contact.
+        let ex = Options {
+            exclude: vec![vec![id("nub")]],
+            ..opts.clone()
+        };
+        let w = swept(&mut s, "swing", turning("20 deg"), 3, &ex);
+        for st in w["steps"].as_array().unwrap() {
+            assert_eq!(names(&st["clearance"]["pair"]), arm_block, "{st}");
+            assert_eq!(st["contacts"], json!([]), "{st}");
+        }
+        // Leaving the block out too, at 0° nothing but a contact is in
+        // reach: no clearance, and the reach it looked within.
+        let both = Options {
+            exclude: vec![vec![id("nub")], vec![id("block")]],
+            ..opts.clone()
+        };
+        let u = swept(&mut s, "swing", turning("20 deg"), 3, &both);
+        let st = &u["steps"][0];
+        assert!(st["clearance"].is_null(), "{st}");
+        assert_eq!(st["reach"]["m"], 0.05, "{st}");
+        // Without clearance there is no min_clearance at all.
+        let plain = swept(&mut s, "swing", turning("20 deg"), 3, &Options::default());
+        assert!(plain.get("min_clearance").is_none(), "{plain}");
     }
 
     #[test]
