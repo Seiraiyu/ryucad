@@ -3527,6 +3527,60 @@ pub(crate) mod current_tests {
         .unwrap();
         assert!(v.get("assemblies").is_none());
     }
+    #[test]
+    fn a_parameter_set_and_set_back_leaves_solved_poses_as_they_were() {
+        // #1448, #1461: a parameter swept and set back must leave the
+        // instance files byte for byte (v0.12.0 wrote 0.00730000000000001
+        // on the first solve and 0.0073 after a sweep: Git saw a change).
+        let (dir, mut s, a, b) = placed();
+        call(
+            &mut s,
+            "param.set",
+            json!({"scope": "project", "parameters": {"rear_in": "438.5 mm", "psu_d": "140 mm"}}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "frame", "type": "mate", "id": "m1", "form": "fastened", "a": a,
+                   "b": b, "a_offset": {"origin": ["7.3 mm", "rear_in - psu_d", 0]},
+                   "b_offset": {"flip": true}}),
+        )
+        .unwrap();
+        call(&mut s, "assembly.solve", json!({"part": "frame"})).unwrap();
+        let shown = call(
+            &mut s,
+            "feature.show",
+            json!({"part": "frame", "id": "pin"}),
+        )
+        .unwrap();
+        for x in shown["pose"]["origin_m"].as_array().unwrap() {
+            let x = x.as_f64().unwrap();
+            assert_eq!(
+                (x * 1e9).round() / 1e9,
+                x,
+                "a solved origin off a nanometre: {shown}"
+            );
+        }
+        let file = dir.path().join("parts/frame/features/pin.json");
+        let before = std::fs::read_to_string(&file).unwrap();
+        for v in ["200 mm", "3.7 mm", "77.1 mm", "411.3 mm"] {
+            for back in [v, "140 mm"] {
+                call(
+                    &mut s,
+                    "param.set",
+                    json!({"scope": "project", "parameters": {"psu_d": back}}),
+                )
+                .unwrap();
+                call(&mut s, "assembly.solve", json!({"part": "frame"})).unwrap();
+            }
+            assert_eq!(
+                std::fs::read_to_string(&file).unwrap(),
+                before,
+                "psu_d = {v} and back"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
