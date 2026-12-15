@@ -2730,7 +2730,8 @@ enum BoardCmd {
     /// (--footprint, one of its library component's). The part keeps its
     /// place, rotation, side, constraints and designator. Copper at its old
     /// pads stays where it still touches the new pad of its net and DRC
-    /// adds no error on it; the rest goes back to its junctions. The answer
+    /// adds no error on it; the rest goes back to its junctions, but locked
+    /// copper and junctions stay, answered as stranded. The answer
     /// lists what stayed and went, the pads whose net changed, and every
     /// connection left open, as `board route --connection` takes it. One
     /// change: `undo` puts both the component and the copper back.
@@ -2746,7 +2747,8 @@ enum BoardCmd {
         expect: Expect,
     },
     /// Remove copper back to its junctions and leave its connections as
-    /// ratsnest: a part's (C4) or a pad's (C4/2) tracks and vias, a track
+    /// ratsnest: a part's (C4, or its occurrence s1/c4) or a pad's (C4/2)
+    /// tracks and vias, a track
     /// or via by ID (track/<id>, via/<id>) to its junctions both ways, or
     /// every unlocked track and via of a net (--net). A junction (a track
     /// or via meeting three items or more, touching a pour, or locked)

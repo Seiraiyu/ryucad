@@ -621,6 +621,7 @@ The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; th
 
   The constants are in `describe.rs`.
 - **`board unroute B (REF | REF/PAD | track/ID | via/ID)... [--net N]...`** (`board::unroute`):
+  - **What it takes.** A part by designator or occurrence reference (`U1`, `s1/u1`: `occ::resolve` first, review of 17.A), else a pad in the board's own form (`U1/5`), `track/<id>` or `via/<id>`.
   - **The walk.** It runs over the copper's contact graph by item (`Thing`: pad, track, via, or other, meaning pour pieces, graphics and unplated holes). Uncertain contacts count as contacts.
   - **What it takes.** A track or via that isn't locked, touches nothing but pads, tracks and vias, and meets at most two items. A junction (three items or more), a pour or a locked item stays, and a pad of another part ends the walk.
   - **What it never does.** Split a track: on the smoke board, OUT's vias sitting on `t1` make `t1` a junction, so unrouting R1 removes only `t2`.
@@ -629,9 +630,10 @@ The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; th
 - **`board swap B REF (--of LIBCOMP | --footprint FP)`** (#1546):
   - **Judged on the proposed project** (`write::proposed`, `drc::check`), not in the session's dry mode, so the global `--dry-run` wraps it.
   - **What stays.** Copper at the old pads (`Graph::first_hop`) stays where it touches the new pad of its net (`Graph::reaches`) and no new DRC error names it; the rest goes to its junctions.
+  - **Never more than the walk takes** (review of 17.A). Lost copper the walk wouldn't take (`Graph::takes`: locked, a junction of three items or more, touching a pour or a graphic) stays and is answered as `stranded: {tracks, vias}`, a key written only when set. Only the rest seeds the walk.
   - **Several occurrences.** Every occurrence of the component the board places swaps with it.
   - **One change** across the block's component file and the board.
-  - **The answer:** `swapped` (occurrences, component, `of`, `footprint`), `kept`, `removed`, `pads` (pads whose net changed), `open` and the delta.
+  - **The answer:** `swapped` (occurrences, component, `of`, `footprint`), `kept`, `removed`, `stranded` (only when set), `pads` (pads whose net changed), `open` and the delta.
   - **Refusal.** `swap_not_placed` (`board`, `ref`; ryu-doc, declared) for a part the board doesn't place.
   - **On the buck.** C4 0603 → 0805 (`c_4_7uf`) keeps ss's track, which still reaches pad 2. The delta names the new courtyard touching R22's: placing the part again is the agent's step.
 - **`component edit --of|--footprint`** answers `stranded: [{board, tracks, vias, hint}]`, only when copper at the part's pads no longer reaches a pad of its net on some board (`unroute::watch` before the commit, `stranded` after). The hint names `board unroute` and `board swap`.

@@ -14640,3 +14640,50 @@ fn board_swap_removes_what_no_longer_reaches() {
         "{v}"
     );
 }
+
+/// Review of 17.A: `board swap` keeps locked copper at the swapped part's
+/// pads, and copper the walk wouldn't take, and names it as stranded
+/// rather than deleting it.
+#[test]
+fn board_swap_keeps_locked_copper_and_names_it_stranded() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "buck",
+        "--ops",
+        r#"[{"net":"ss","layer":"top","width":"0.1mm","path":[["8.8mm","6.2mm"],["8.8mm","5.0mm"]],"id":"stubsabcde"}]"#,
+    ]);
+    p.ok(&["board", "track", "edit", id, "stubsabcde", "--lock"]);
+    let v = p.ok(&["board", "swap", id, "C4", "--of", "c_47uf"]);
+    let stub = format!("{id}:track/stubsabcde");
+    assert_eq!(v["removed"]["tracks"], json!([]), "{v}");
+    assert_eq!(v["stranded"]["tracks"], json!([stub]), "{v}");
+}
+
+/// Review of 17.A: `board unroute` takes a part by its hierarchical
+/// occurrence reference (`s1/u1`) as by its designator (`U1`).
+#[test]
+fn board_unroute_takes_a_hierarchical_occurrence() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let by_label = p.ok(&["--dry-run", "board", "unroute", id, "U1"]);
+    let by_occ = p.ok(&["--dry-run", "board", "unroute", id, "s1/u1"]);
+    assert!(
+        !by_label["removed"]["tracks"].as_array().unwrap().is_empty(),
+        "{by_label}"
+    );
+    assert_eq!(by_occ["removed"], by_label["removed"], "{by_occ}");
+    // A pad, in the board's own form, still works.
+    let pad = p.ok(&["--dry-run", "board", "unroute", id, "U1/5"]);
+    assert!(
+        !pad["removed"]["tracks"].as_array().unwrap().is_empty(),
+        "{pad}"
+    );
+}

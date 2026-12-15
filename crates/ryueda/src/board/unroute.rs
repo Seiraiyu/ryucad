@@ -119,7 +119,7 @@ impl Graph {
 
     /// Whether the walk may take `t`: a track or via, not locked, touching
     /// nothing but pads, tracks and vias, and meeting at most two items.
-    fn takes(&self, t: &Thing, locked: &BTreeSet<Thing>) -> bool {
+    pub(crate) fn takes(&self, t: &Thing, locked: &BTreeSet<Thing>) -> bool {
         t.routed()
             && !locked.contains(t)
             && !self.around(t).any(|u| matches!(u, Thing::Other(_)))
@@ -312,14 +312,14 @@ pub fn unroute(
                 Some(unlocked(Thing::Via(v.to_owned()), &lock, w)?),
                 w.clone(),
             ));
+        } else if let Ok(o) = super::occ::resolve(&occs, &file.design, w) {
+            // A part, by designator or occurrence reference (`s1/u1`).
+            parts.push(o.reference.clone());
         } else if w.contains('/') {
+            // Else a pad, in the board's own form (`U1/5`).
             named.push((None, w.clone()));
         } else {
-            parts.push(
-                super::occ::resolve(&occs, &file.design, w)?
-                    .reference
-                    .clone(),
-            );
+            return Err(super::occ::resolve(&occs, &file.design, w).unwrap_err());
         }
     }
     let c = session.board_check(&id)?;
@@ -461,7 +461,12 @@ pub fn swap(
                 .iter()
                 .any(|f| f.is_error() && !old.contains(f.id.as_str()) && f.refs.contains(&r))
     });
-    let gone = g.walk(&BTreeSet::new(), &lost, &lock);
+    // Lost copper the walk wouldn't take (locked, a junction, touching a
+    // pour or a graphic) stays and is named as stranded: the swap removes
+    // less, never more (review of 17.A).
+    let (seeds, held): (BTreeSet<Thing>, BTreeSet<Thing>) =
+        lost.into_iter().partition(|t| g.takes(t, &lock));
+    let gone = g.walk(&BTreeSet::new(), &seeds, &lock);
     let mut affected: BTreeSet<String> = gone
         .iter()
         .chain(kept.iter())
@@ -471,6 +476,7 @@ pub fn swap(
         affected.extend(nets.values().cloned());
     }
     let kept_json = listed(built, &kept);
+    let held_json = (!held.is_empty()).then(|| listed(built, &held));
     let removed = listed(built, &gone);
     // Pads whose net changed.
     let (_, now) = super::occ::occurrences(&q, &design)?;
@@ -498,18 +504,17 @@ pub fn swap(
     let checked = session.board_check(&id)?;
     let open = open_of(&checked, &affected);
     drop(checked);
-    Ok(answer(
-        session,
-        &id,
-        json!({
-            "swapped": swapped,
-            "kept": kept_json,
-            "removed": removed,
-            "pads": pads,
-            "open": open,
-        }),
-        before,
-    ))
+    let mut made = json!({
+        "swapped": swapped,
+        "kept": kept_json,
+        "removed": removed,
+        "pads": pads,
+        "open": open,
+    });
+    if let Some(h) = held_json {
+        made["stranded"] = h;
+    }
+    Ok(answer(session, &id, made, before))
 }
 
 /// What a board watches of a component's change: the board, the
