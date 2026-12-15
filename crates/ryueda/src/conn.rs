@@ -79,6 +79,7 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
             return 4;
         }
         crate::board::BOARD_KIND if v.get("mcad").is_some() => return 3,
+        crate::board::RULES_KIND if crate::board::rules::has_fanout(v) => return 3,
         crate::board::RULES_KIND => {
             v["defaults"].get("pi").is_some()
                 || v["classes"]
