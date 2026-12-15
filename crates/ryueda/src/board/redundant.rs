@@ -313,8 +313,23 @@ fn found(board: &Id, check: &BoardCheck, sides: &Sides, merged: &Files) -> Vec<V
     let tracks = super::file::TRACKS;
     let [ours_t, theirs_t] = added(board, tracks, sides, merged);
     if !ours_t.is_empty() && !theirs_t.is_empty() {
-        let touch = |t: &str| touching(check, t);
-        let (co, ct) = (chains(&ours_t, &touch), chains(&theirs_t, &touch));
+        // Each side's chains, the other side's tracks unseen: both end on
+        // the same pads, where their copper meets.
+        let to = |t: &str| -> (Vec<String>, Vec<End>) {
+            let (near, ends) = touching(check, t);
+            (
+                near.into_iter().filter(|n| !theirs_t.contains(n)).collect(),
+                ends,
+            )
+        };
+        let tt = |t: &str| -> (Vec<String>, Vec<End>) {
+            let (near, ends) = touching(check, t);
+            (
+                near.into_iter().filter(|n| !ours_t.contains(n)).collect(),
+                ends,
+            )
+        };
+        let (co, ct) = (chains(&ours_t, &to), chains(&theirs_t, &tt));
         for (i, j) in pairs(&co, &ct) {
             let (o, t) = (&co[i], &ct[j]);
             let mut refs: Vec<String> = o

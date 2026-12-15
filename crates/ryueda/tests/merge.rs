@@ -1688,3 +1688,114 @@ fn both_sides_kept_through_git_and_what_follows() {
         );
     }
 }
+
+/// Pads `refs` of board `main` of the breakout as `board_branches`
+/// places it: their centres, in nm.
+fn pads_at(refs: [&str; 2]) -> [(i64, i64); 2] {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    // Each side must commit something: a via each, far from the pads.
+    let board = board_branches(
+        &top,
+        &run,
+        &[],
+        &[vec![
+            "board", "via", "add", "main", "--net", "rail:gnd", "--at", "1,1", "--id", "va",
+        ]],
+        &[vec![
+            "board", "via", "add", "main", "--net", "rail:gnd", "--at", "29,1", "--id", "vb",
+        ]],
+    );
+    let v = ok(&board, &run, false, &["board", "show", "main", "--pads"]);
+    refs.map(|r| {
+        let p = v["pads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["reference"] == r)
+            .unwrap_or_else(|| panic!("{r}: {v}"));
+        (p["at"][0].as_i64().unwrap(), p["at"][1].as_i64().unwrap())
+    })
+}
+
+#[test]
+fn both_sides_routing_one_connection_is_flagged_and_dropped() {
+    // R2/1 (9.52, 5 mm) to J1/3 (25, 8.73 mm), both on scl: ours down
+    // then across at J1/3's height, theirs 1 mm lower.
+    let [a, b] = pads_at(["main:R2/1", "main:J1/3"]);
+    let route = |id: &str, y: i64| {
+        format!(
+            r#"[{{"net":"scl","layer":"top","width":"0.2mm","path":[["{}nm","{}nm"],["{}nm","{}nm"],["{}nm","{}nm"],["{}nm","{}nm"]],"id":"{id}"}}]"#,
+            a.0,
+            a.1,
+            a.0,
+            y,
+            b.0 - 1_000_000,
+            y,
+            b.0,
+            b.1
+        )
+    };
+    let (ours, theirs) = (route("t_ours", b.1), route("t_theirs", b.1 + 1_000_000));
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = board_branches(
+            &top,
+            &run,
+            &[],
+            &[
+                vec!["board", "track", "add", "main", "--ops", &ours],
+                vec![
+                    "board", "via", "add", "main", "--net", "rail:gnd", "--at", "3,18", "--id",
+                    "v_ours",
+                ],
+            ],
+            &[
+                vec!["board", "track", "add", "main", "--ops", &theirs],
+                vec![
+                    "board", "via", "add", "main", "--net", "rail:gnd", "--at", "4,18", "--id",
+                    "v_theirs",
+                ],
+            ],
+        );
+        let v = ok(&board, &run, daemon, &["merge", "status"]);
+        let w: Vec<&Value> = v["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["kind"] == "board_redundant")
+            .collect();
+        assert_eq!(w.len(), 2, "a chain pair and a via cluster: {v}");
+        let tracks = w
+            .iter()
+            .find(|w| w["added"]["unit"] == "tracks")
+            .unwrap_or_else(|| panic!("{v}"));
+        assert_eq!(tracks["repairs"][0]["id"], "drop_theirs", "{tracks}");
+        let id = tracks["id"].as_str().unwrap().to_owned();
+        let out = ok(
+            &board,
+            &run,
+            daemon,
+            &["merge", "resolve", &id, "--repair", "drop_theirs"],
+        );
+        assert!(
+            !board.join("boards/main/tracks/t_theirs.json").exists(),
+            "{out}"
+        );
+        assert!(board.join("boards/main/tracks/t_ours.json").exists());
+        let after = ok(&board, &run, daemon, &["merge", "status"]);
+        assert!(
+            after["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|w| w["id"] != id.as_str()),
+            "{after}"
+        );
+    }
+}
