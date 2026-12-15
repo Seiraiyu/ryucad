@@ -294,34 +294,16 @@ pub fn delete(session: &mut Session, board: &str, expected: Option<&str>) -> Res
     let b = find(p, board)?;
     check_revision(&format!("board {}", b.id), &b.revision, expected)?;
     let id = b.id.clone();
+    // Every file of the board, whatever its kind (ryueda 15.A: SI
+    // channels and other later kinds were left behind, so the delete was
+    // refused for a board folder with no board.json).
+    let dir = format!("{}/", board_dir(&id));
     let mut w = Writes::default();
-    for occ in b.placements.keys() {
-        w.delete(placement_path(&id, occ));
+    for path in session.snapshot().keys() {
+        if path.starts_with(&dir) {
+            w.delete(path.clone());
+        }
     }
-    for t in b.tracks.keys() {
-        w.delete(route_path(&id, TRACKS, t));
-    }
-    for v in b.vias.keys() {
-        w.delete(route_path(&id, VIAS, v));
-    }
-    for h in b.holes.keys() {
-        w.delete(route_path(&id, HOLES, h));
-    }
-    // Every other file the board's folder holds (#1411): what's left
-    // would be a folder of keepouts with no board.json, a fault.
-    for k in b.keepouts.keys() {
-        w.delete(route_path(&id, KEEPOUTS, k));
-    }
-    for d in b.drawings.keys() {
-        w.delete(route_path(&id, DRAWINGS, d));
-    }
-    for p in b.pours.keys() {
-        w.delete(route_path(&id, POURS, p));
-    }
-    if b.rules.is_some() {
-        w.delete(crate::source::join(&board_dir(&id), RULES_FILE));
-    }
-    w.delete(board_path(&id));
     commit(session, &format!("board {id}"), w)?;
     Ok(json!({"deleted": format!("board/{id}")}))
 }

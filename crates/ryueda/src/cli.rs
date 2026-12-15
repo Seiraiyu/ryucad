@@ -252,9 +252,6 @@ enum Command {
         /// unannotated (none or R?) or all (every unlocked one).
         #[arg(long)]
         reset: Option<String>,
-        /// Answer the changes and write nothing.
-        #[arg(long)]
-        dry_run: bool,
         #[command(flatten)]
         expect: Expect,
         #[command(subcommand)]
@@ -5763,11 +5760,13 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expected_revision: expect.expect.clone(),
         },
         Command::Rail(RailCmd::List) => Request::RailList {},
+        // Its --dry-run is the global one (ryueda 15.A): a flag of its own
+        // hid the global from `annotate lock` and `unlock`; the preview
+        // sets the request's own field.
         Command::Annotate {
             design,
             order,
             reset,
-            dry_run,
             expect,
             cmd: None,
         } => Request::Annotate {
@@ -5794,7 +5793,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                     ));
                 }
             },
-            dry_run: *dry_run,
+            dry_run: false,
             expected_revision: expect.expect.clone(),
         },
         Command::Annotate {

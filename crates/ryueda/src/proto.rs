@@ -2949,7 +2949,8 @@ impl Call {
             };
             preview.dry_run = take("dry_run", OWN_DRY.contains(&method))?;
             preview.brief = take("brief", OWN_BRIEF.contains(&method))?;
-            preview.allow_errors = take("allow_errors", false)?;
+            // `board export` reads its own (a read that refuses on DRC).
+            preview.allow_errors = take("allow_errors", method == "board.export")?;
         }
         Ok(Call {
             req: Request::from_rpc(method, Some(params))?,

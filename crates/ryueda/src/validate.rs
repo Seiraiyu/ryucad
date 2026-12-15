@@ -1146,17 +1146,17 @@ fn settle(
     Ok(resolved)
 }
 
-/// What `files` changed from `before`: the answer's change list, the
-/// deletions and the bytes written, for `write::commit_with` (ryueda
-/// 15.A).
-fn changes(
-    before: &Files,
-    files: &Files,
-) -> (
+/// [`changes`]' answer: the change list, the deletions and the bytes.
+type Changes = (
     Vec<Value>,
     crate::write::Writes,
     Vec<(String, std::sync::Arc<[u8]>)>,
-) {
+);
+
+/// What `files` changed from `before`: the answer's change list, the
+/// deletions and the bytes written, for `write::commit_with` (ryueda
+/// 15.A).
+fn changes(before: &Files, files: &Files) -> Changes {
     let mut list = Vec::new();
     let mut gone = crate::write::Writes::default();
     let mut blobs = Vec::new();

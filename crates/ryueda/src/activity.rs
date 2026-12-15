@@ -76,6 +76,47 @@ pub fn undo(
     }))
 }
 
+/// `undo --dry-run` (or redo's, ryueda 15.A): the files undo would put
+/// back, previewed as a write is, so the answer's `checks` says their
+/// effect. Not judged: putting back an earlier state is never refused
+/// for the faults it restores.
+pub fn undo_dry(
+    live: &Live<Eda>,
+    session: &mut Session,
+    who: &str,
+    entry: Option<u64>,
+    redo: bool,
+) -> Result<Value> {
+    let (target, files) =
+        ryu_session::activity::undo_plan(live, &mut Undone(session), who, entry, redo)?;
+    let mut gone = crate::write::Writes::default();
+    let mut blobs = Vec::new();
+    for f in &files {
+        match &f.before {
+            Some(b) => blobs.push((f.path.clone(), b.clone())),
+            None => gone.delete(f.path.clone()),
+        }
+    }
+    let after = crate::write::proposed_with(session, &gone, &blobs)?;
+    let written: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+    let bytes = files
+        .iter()
+        .map(|f| (f.path.clone(), f.before.clone()))
+        .collect();
+    session.preview(after, &written, bytes);
+    Ok(json!({
+        "entry": target,
+        "files": files
+            .iter()
+            .map(|f| json!({
+                "path": f.path,
+                "change": if f.before.is_some() { "written" } else { "deleted" },
+            }))
+            .collect::<Vec<_>>(),
+        "revisions": crate::server::revisions(session.project()),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

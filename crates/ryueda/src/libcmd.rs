@@ -76,10 +76,11 @@ fn writable<'a>(p: &'a Project, alias: &str) -> Result<&'a Library> {
     p.library(SELF)
 }
 
-/// Writes `t` as the file at `path`, judged and taken in as every write
-/// is (`write::commit`), so a library write can be dry (ryueda 15.A).
-/// The per-object check (`f.check()` with [`added_errors`]) runs first,
-/// as the specific refusal.
+/// Writes `t` as the file at `path` through the one write path, so a
+/// library write can be dry (ryueda 15.A). The object's own check
+/// (`f.check()` with [`added_errors`]) is its judgement, as before: what
+/// it does to other files is reported against them, not refused
+/// (`write::commit_own`).
 fn save<T: Serialize>(
     session: &mut Session,
     path: &str,
@@ -89,7 +90,7 @@ fn save<T: Serialize>(
 ) -> Result<()> {
     let mut w = crate::write::Writes::default();
     w.0.push((path.to_owned(), Some(doc::to_string(t, kind, format))));
-    crate::write::commit(session, &format!("{kind} {path}"), w)
+    crate::write::commit_own(session, &format!("{kind} {path}"), w)
 }
 
 /// The errors in `after` that `before` doesn't have, by code and place.
@@ -379,7 +380,7 @@ pub fn symbol_list(p: &Project, library: Option<&str>) -> Result<Value> {
 fn delete(session: &mut Session, path: &str) -> Result<()> {
     let mut w = crate::write::Writes::default();
     w.delete(path.to_owned());
-    crate::write::commit(session, &format!("delete {path}"), w)
+    crate::write::commit_own(session, &format!("delete {path}"), w)
 }
 
 /// `symbol.delete`: refused while a library component places it.

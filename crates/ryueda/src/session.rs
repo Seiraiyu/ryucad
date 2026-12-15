@@ -644,12 +644,7 @@ impl Session {
 
     /// In a dry run, the project before it and each put-aside board's
     /// findings before it (ryueda 15.A's `checks`).
-    pub(crate) fn dry_before(
-        &self,
-    ) -> Option<(
-        &Project,
-        Vec<(&crate::id::Id, &[crate::board::drc::Finding])>,
-    )> {
+    pub(crate) fn dry_before(&self) -> Option<(&Project, DryBoards<'_>)> {
         let d = self.dry.as_ref()?.as_ref()?;
         Some((
             &d.project,
@@ -662,12 +657,7 @@ impl Session {
 
     /// Takes `after` as the project without touching disk; each board the
     /// write touches keeps its state aside and checks on a fork of it.
-    pub(crate) fn preview(
-        &mut self,
-        after: Project,
-        written: &[String],
-        writes: Vec<(String, Option<std::sync::Arc<[u8]>>)>,
-    ) {
+    pub(crate) fn preview(&mut self, after: Project, written: &[String], writes: DryWrites) {
         let mut touched: std::collections::BTreeSet<String> = written
             .iter()
             .filter_map(|p| p.strip_prefix("boards/")?.split('/').next())
@@ -759,7 +749,7 @@ impl Session {
     /// put aside is dropped, and the writes the dry run judged are given
     /// back for the caller to put on disk ([`crate::write::keep`]). `None`
     /// when no dry write was previewed.
-    pub(crate) fn keep_dry(&mut self) -> Option<Vec<(String, Option<std::sync::Arc<[u8]>>)>> {
+    pub(crate) fn keep_dry(&mut self) -> Option<DryWrites> {
         match self.dry.take() {
             Some(Some(d)) => {
                 self.befores = d.befores;
@@ -923,6 +913,12 @@ fn board_key_of(p: &Project, board: &crate::id::Id) -> Option<String> {
     }
     Some(h.finalize().to_hex().to_string())
 }
+
+/// A dry run's writes: each path's bytes, or `None` to delete it.
+pub(crate) type DryWrites = Vec<(String, Option<std::sync::Arc<[u8]>>)>;
+
+/// Each board a dry run put aside, with its findings before it.
+pub(crate) type DryBoards<'a> = Vec<(&'a crate::id::Id, &'a [crate::board::drc::Finding])>;
 
 /// What a dry run put aside: the project before it and each touched
 /// board's kept state.

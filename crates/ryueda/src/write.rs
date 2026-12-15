@@ -124,8 +124,26 @@ pub fn commit(session: &mut Session, what: &str, writes: Writes) -> Result<()> {
 pub fn commit_with(
     session: &mut Session,
     what: &str,
+    writes: Writes,
+    blobs: Vec<(String, Arc<[u8]>)>,
+) -> Result<()> {
+    commit_judged(session, what, writes, blobs, true)
+}
+
+/// [`commit`] of a write its caller has judged already (a library
+/// object, by its own checks, ryueda 7.F): what it does to other files
+/// (a symbol's new pin reported against the components using it) is
+/// reported there, never refused. Dry, kept and logged as any write.
+pub fn commit_own(session: &mut Session, what: &str, writes: Writes) -> Result<()> {
+    commit_judged(session, what, writes, Vec::new(), false)
+}
+
+fn commit_judged(
+    session: &mut Session,
+    what: &str,
     mut writes: Writes,
     mut blobs: Vec<(String, Arc<[u8]>)>,
+    judge: bool,
 ) -> Result<()> {
     blobs.sort_by(|a, b| a.0.cmp(&b.0));
     let t = std::time::Instant::now();
@@ -149,11 +167,13 @@ pub fn commit_with(
         after = proposed_with(session, &writes, &blobs)?;
     }
     let judging = crate::profile::stage("faults");
-    let added = added_errors(&session.project().faults(), &after.faults());
-    drop(judging);
-    if !added.is_empty() {
-        return Err(refused(what, &added));
+    if judge {
+        let added = added_errors(&session.project().faults(), &after.faults());
+        if !added.is_empty() {
+            return Err(refused(what, &added));
+        }
     }
+    drop(judging);
     session.phase("write.prepare", t.elapsed());
     // A dry run (ryueda 8.A): judged as a real write, then taken as the
     // session's project without touching disk; the server restores it.

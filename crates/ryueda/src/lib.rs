@@ -23,6 +23,7 @@ pub mod anchor;
 pub mod annotate;
 pub mod board;
 pub mod cascade;
+pub mod checks;
 pub mod clash;
 pub mod client;
 pub mod compare;

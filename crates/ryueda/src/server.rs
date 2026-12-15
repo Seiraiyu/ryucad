@@ -292,14 +292,8 @@ pub fn answer(
     // session is put back as it was before the answer is published.
     let (dry, brief) = (preview.dry_run, preview.brief);
     let writes = req.mutates() && !dry;
+    let mutating = req.mutates_ignoring_dry();
     let logs_itself = matches!(req, Request::Undo { .. } | Request::Redo { .. });
-    if dry && logs_itself {
-        return Err(Error::new(
-            Code::InvalidParam,
-            "undo and redo take --dry-run from ryueda 15.A's Task 9",
-        )
-        .with("flag", "--dry-run"));
-    }
     let files_before = match (&live, writes && !logs_itself) {
         (Some(_), true) => {
             let _s = crate::profile::stage("files_before");
@@ -330,11 +324,37 @@ pub fn answer(
         },
         None => {
             let _s = crate::profile::stage("dispatch");
-            if dry {
+            // Every write is judged as a dry run first (ryueda 15.A), then
+            // kept (`write::keep`, 8.A's certificate: nothing is judged
+            // twice) or, for --dry-run, put back. Undo and redo put files
+            // back themselves.
+            let staged = dry || (mutating && !logs_itself);
+            if staged {
                 session.begin_dry();
             }
             session.brief = brief;
             let r = working(session, live.as_deref_mut(), me, req, job);
+            let r = r.map(|mut a| {
+                // A dry undo previews its files as a write does (Task 9).
+                if staged && (dry || !logs_itself) {
+                    let boards = crate::checks::boards(session);
+                    let mut checks =
+                        json!({"boards": boards.iter().map(|b| &b.json).collect::<Vec<_>>()});
+                    // ERC only on a dry run: a real write keeps its bar.
+                    if dry {
+                        let erc = crate::checks::erc(session);
+                        checks["erc"] = json!(if brief {
+                            crate::checks::erc_brief(erc)
+                        } else {
+                            erc
+                        });
+                    }
+                    if let Some(o) = a.result.as_object_mut() {
+                        o.insert("checks".into(), checks);
+                    }
+                }
+                a
+            });
             session.brief = false;
             if dry {
                 session.end_dry();
@@ -344,6 +364,14 @@ pub fn answer(
                     }
                     a
                 })
+            } else if staged {
+                match r {
+                    Ok(a) => crate::write::keep(session).map(|()| a),
+                    Err(e) => {
+                        session.end_dry();
+                        Err(e)
+                    }
+                }
             } else {
                 r
             }
@@ -2946,12 +2974,20 @@ fn dispatch(
         Request::Undo { entry } => {
             let live = live.ok_or_else(|| live::no_live_session("undo"))?;
             let who = live.caller(me);
-            activity::undo(live, session, &who, entry, false)
+            if session.is_dry() {
+                activity::undo_dry(live, session, &who, entry, false)
+            } else {
+                activity::undo(live, session, &who, entry, false)
+            }
         }
         Request::Redo { entry } => {
             let live = live.ok_or_else(|| live::no_live_session("redo"))?;
             let who = live.caller(me);
-            activity::undo(live, session, &who, entry, true)
+            if session.is_dry() {
+                activity::undo_dry(live, session, &who, entry, true)
+            } else {
+                activity::undo(live, session, &who, entry, true)
+            }
         }
         req @ (Request::SessionHello { .. } | Request::ParticipantList {}) => live_only(live, req),
         Request::HistoryLog { limit } => {
