@@ -967,6 +967,55 @@ pub fn lay(
     lay_restoring(p, b, instructions, moves, relayout, BTreeMap::new())
 }
 
+/// The engine's last outcomes, by its whole input (ryueda 21.A, #802):
+/// a scene, render, describe or compare of a block nothing has changed
+/// since lays nothing out again. Matched by equality, never by a hash;
+/// the engine is deterministic, so a kept outcome is the one it would
+/// give. Shared by the daemon's requests and a one-shot run alike.
+static LAID: std::sync::Mutex<Vec<(input::Block, ryusch::engine::Outcome)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// How many outcomes `LAID` keeps, most recent first: a few blocks', and
+/// each a compare's two sides.
+const LAID_KEEP: usize = 8;
+
+thread_local! {
+    /// How many times the engine ran on this thread (tests).
+    pub(crate) static ENGINE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// [`ryusch::engine::lay_out`], remembered by its input. The engine runs
+/// outside the lock: two threads asking at once may both run it, and
+/// both get the same outcome.
+fn lay_out_kept(
+    block: &input::Block,
+) -> std::result::Result<ryusch::engine::Outcome, ryusch::instr::Refusal> {
+    let kept = || {
+        LAID.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    {
+        let mut k = kept();
+        if let Some(i) = k.iter().position(|(b, _)| b == block) {
+            let hit = k.remove(i);
+            let out = hit.1.clone();
+            k.insert(0, hit);
+            return Ok(out);
+        }
+    }
+    ENGINE_RUNS.with(|n| n.set(n.get() + 1));
+    let out = {
+        let _s = crate::profile::stage("schem.lay_out");
+        ryusch::engine::lay_out(block)?
+    };
+    let mut k = kept();
+    if !k.iter().any(|(b, _)| b == block) {
+        k.insert(0, (block.clone(), out.clone()));
+        k.truncate(LAID_KEEP);
+    }
+    Ok(out)
+}
+
 /// `lay`, putting parts a released instruction moved back where they
 /// stood before it (`restore`, by key) where still free.
 pub fn lay_restoring(
@@ -1000,13 +1049,20 @@ pub fn lay_restoring(
                 Error::new(
                     Code::LayoutInvalid,
                     format!(
-                        "block {}'s layout breaks a rule ({}): {}; laid out again",
+                        "block {}'s layout breaks a rule ({}): {}; what it names is placed and drawn again",
                         b.id, v.rule, v.message
                     ),
                 )
                 .with("block", &b.id)
                 .with("rule", v.rule),
             );
+            // What the broken rules name is placed and drawn again as new;
+            // every other part keeps its place (#802: a broken file was
+            // dropped, and a 500-part block laid out from nothing on every
+            // read).
+            let named: std::collections::BTreeSet<String> =
+                broken.iter().flat_map(|v| v.refs.iter().cloned()).collect();
+            built.input.previous = Some(l.without(&named));
         } else {
             built.input.previous = Some(l.clone());
         }
@@ -1017,7 +1073,7 @@ pub fn lay_restoring(
     built.input.moves = moves.to_vec();
     built.input.relayout = relayout;
     let unknown = fill_notes(p, b, &mut built.input);
-    let mut outcome = ryusch::engine::lay_out(&built.input).map_err(|r| refusal(&b.id, r))?;
+    let mut outcome = lay_out_kept(&built.input).map_err(|r| refusal(&b.id, r))?;
     outcome.notes.extend(unknown);
     let stale = invalid.is_none()
         && instructions.is_none()
@@ -1488,6 +1544,96 @@ mod tests {
 
     /// A layout made before the title band whose drawing reaches into it
     /// breaks `inside`: read as layout_invalid, laid out again (plan 2.E).
+    #[test]
+    fn a_block_laid_out_again_unchanged_runs_the_engine_no_more() {
+        let (_dir, p) = project(&[]);
+        let top = Id::parse("top", "block").unwrap();
+        let b = &p.conn.blocks[&top];
+        let runs = || ENGINE_RUNS.with(std::cell::Cell::get);
+        let one = lay(&p, b, None, &[], ryusch::input::Relayout::None).unwrap();
+        let after_one = runs();
+        let two = lay(&p, b, None, &[], ryusch::input::Relayout::None).unwrap();
+        assert_eq!(runs(), after_one, "the same input laid out again");
+        assert_eq!(one.outcome, two.outcome);
+    }
+
+    #[test]
+    fn a_broken_layout_seeds_the_next_less_what_its_rule_names() {
+        let (dir, p) = project(&[]);
+        let board = dir.path().join("board");
+        let top = Id::parse("top", "block").unwrap();
+        let first = lay(
+            &p,
+            &p.conn.blocks[&top],
+            None,
+            &[],
+            ryusch::input::Relayout::None,
+        )
+        .unwrap()
+        .outcome
+        .layout;
+        assert!(first.placed.len() > 1, "a block of one part proves nothing");
+        // One part pushed into the title band, as the test below does.
+        let mut v: serde_json::Value = serde_json::from_str(&layout_text(&first)).unwrap();
+        let key = v["placed"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .find(|k| k.as_str() == "r1")
+            .expect("the fixture's resistor")
+            .clone();
+        v["placed"][&key]["at"][1] = serde_json::json!(190_000_000 - 2 * GRID);
+        crate::source::write_atomic(
+            &board.join(layout_path(&top)),
+            crate::canonical::to_string(&v),
+        )
+        .unwrap();
+        let p = Project::load(&board).unwrap();
+        let again = lay(
+            &p,
+            &p.conn.blocks[&top],
+            None,
+            &[],
+            ryusch::input::Relayout::None,
+        )
+        .unwrap();
+        assert_eq!(
+            again.invalid.as_ref().map(|e| e.code),
+            Some(Code::LayoutInvalid)
+        );
+        // What the broken rules name, judged as `lay` judges the file.
+        let stored = read_layout(crate::canonical::to_string(&v).as_bytes(), "x").unwrap();
+        let named: std::collections::BTreeSet<String> =
+            ryusch::rules::check(&again.built.input, &stored)
+                .into_iter()
+                .filter(|x| x.rule != "connected")
+                .flat_map(|x| x.refs)
+                .collect();
+        assert!(named.contains(&key));
+        assert!(
+            first.placed.keys().any(|k| !named.contains(k)),
+            "the rules name every part: {named:?}"
+        );
+        // The engine was given the file less what the broken rules name,
+        // never nothing: every other part where the file put it.
+        let previous = again
+            .built
+            .input
+            .previous
+            .as_ref()
+            .expect("the broken file seeds the lay-out");
+        assert!(!previous.placed.contains_key(&key), "{key} is placed again");
+        for (k, at) in &first.placed {
+            if !named.contains(k) {
+                assert_eq!(previous.placed.get(k), Some(at), "{k}");
+            }
+        }
+        assert_eq!(
+            ryusch::rules::check(&again.built.input, &again.outcome.layout),
+            []
+        );
+    }
+
     #[test]
     fn a_layout_reaching_into_the_title_band_is_laid_out_again() {
         let (dir, p) = project(&[]);

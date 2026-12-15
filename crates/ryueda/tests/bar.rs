@@ -687,11 +687,12 @@ fn the_jlc_catalogue_searches_under_its_bar() {
 
 /// Design 519's bar: a 500-part block's sheet drawn again within 150 ms
 /// of the write that edited one of its values, through a warm daemon
-/// (ten times looser without RYUEDA_BARS=1). Unmet (plan 3.B): laying
-/// the 500 parts out again takes 3.5 s of the 3.7 s, the engine's cost
-/// whatever reads the block (#802, incremental lay-out of a big block).
+/// (ten times looser without RYUEDA_BARS=1), and the edit itself within
+/// 500 ms (design 1374, question 1921). Unmet until ryueda 21.A (#802):
+/// the fixture's resistor pointed its pins into its body, so every
+/// layout broke `through` and every read laid 500 parts out from nothing
+/// (3.5 s).
 #[test]
-#[ignore = "unmet until #802: cargo test -p ryueda --release --test bar an_edited_sheet -- --ignored"]
 fn an_edited_sheet_is_drawn_again_within_its_bar() {
     let dir = tempfile::tempdir().unwrap();
     let board = dir.path().join("board");
@@ -718,6 +719,23 @@ fn an_edited_sheet_is_drawn_again_within_its_bar() {
     let start = Instant::now();
     ryueda(&["layout", "--block", "ch"]);
     println!("500 parts laid out in {:?}", start.elapsed());
+    // The layout keeps every hard rule, so nothing reads it as broken and
+    // lays the block out from nothing (#802: the old fixture's resistor
+    // pointed into its body, and every read laid 500 parts out anew).
+    {
+        let p = ryueda::project::Project::load(&board).unwrap();
+        let ch = ryueda::id::Id::parse("ch", "block").unwrap();
+        let laid = ryueda::schem::lay(
+            &p,
+            &p.conn.blocks[&ch],
+            None,
+            &[],
+            ryusch::input::Relayout::None,
+        )
+        .unwrap();
+        assert!(laid.invalid.is_none(), "{:?}", laid.invalid);
+        assert!(!laid.stale, "laid out over itself it moved");
+    }
     let before = ryueda(&["scene", "--block", "ch"]);
     let sheet = before["sheet"].as_str().unwrap().to_owned();
     let part = before["owners"]
@@ -751,6 +769,13 @@ fn an_edited_sheet_is_drawn_again_within_its_bar() {
         after["owners"].as_array().unwrap().len()
     );
     assert!(drawn < bar(Duration::from_millis(150)), "{drawn:?}");
+    // The edit itself (question 1921, answered by the coxswain; design
+    // 1374): one lay-out over the previous layout, never 500 parts from
+    // nothing.
+    assert!(
+        wrote < bar(Duration::from_millis(500)),
+        "the edit: {wrote:?}"
+    );
 }
 
 /// `git` in `dir` without anyone's config, a fixed identity and dates.
@@ -1060,12 +1085,10 @@ fn a_compare_scene_is_within_its_bar() {
     );
 }
 
-/// Design 688's bar, unmet with #802: a 500-part block's compare scene
-/// drawn again within 150 ms of a value edit, through a warm daemon (ten
-/// times looser without RYUEDA_BARS=1). Laying the 500 parts out again
-/// is the engine's cost, whatever reads the block (#802).
+/// Design 688's bar: a 500-part block's compare scene drawn again within
+/// 150 ms of a value edit, through a warm daemon (ten times looser
+/// without RYUEDA_BARS=1). Met in ryueda 21.A (#802; see the test above).
 #[test]
-#[ignore = "unmet until #802: cargo test -p ryueda --release --test bar a_redraw_while_comparing -- --ignored"]
 fn a_redraw_while_comparing_is_within_its_bar() {
     let dir = tempfile::tempdir().unwrap();
     let board = dir.path().join("board");

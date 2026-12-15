@@ -752,6 +752,11 @@ details! {
         key("net", Str, "The pour's net."),
         key("islands_removed", Num, "How many islands its net's copper doesn't reach were dropped."),
     ],
+    SymPinInward => [
+        key("at", Arr, "The pin's connection point, [x, y] nm in the symbol's frame."),
+        key("side", Str, "The side it points to now, back across its body."),
+        key("wanted", Str, "The side that points it away from its body."),
+    ],
     RouteBlocked => [
         key("by", Str, "What blocked the route, by its board reference."),
         key("findings", Arr, "DRC's findings against the would-be route, when DRC refused it."),

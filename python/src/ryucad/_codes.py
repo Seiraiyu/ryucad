@@ -366,6 +366,7 @@ class Code(str, Enum):
     STANDARDS_INVALID = "standards_invalid"
     SYM_PIN_OFF_GRID = "sym_pin_off_grid"
     SYM_PIN_SIDE = "sym_pin_side"
+    SYM_PIN_INWARD = "sym_pin_inward"
     SYM_PIN_GROUP = "sym_pin_group"
     SYM_PIN_LENGTH = "sym_pin_length"
     SYM_SHAPE = "sym_shape"
@@ -958,6 +959,7 @@ EXIT: dict[Code, int] = {
     Code.STANDARDS_INVALID: 1,
     Code.SYM_PIN_OFF_GRID: 1,
     Code.SYM_PIN_SIDE: 1,
+    Code.SYM_PIN_INWARD: 1,
     Code.SYM_PIN_GROUP: 1,
     Code.SYM_PIN_LENGTH: 1,
     Code.SYM_SHAPE: 1,
