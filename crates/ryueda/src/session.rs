@@ -660,7 +660,7 @@ impl Session {
         &mut self,
         after: Project,
         written: &[String],
-        writes: Vec<(String, Option<String>)>,
+        writes: Vec<(String, Option<std::sync::Arc<[u8]>>)>,
     ) {
         let touched: std::collections::BTreeSet<String> = written
             .iter()
@@ -710,7 +710,7 @@ impl Session {
     /// put aside is dropped, and the writes the dry run judged are given
     /// back for the caller to put on disk ([`crate::write::keep`]). `None`
     /// when no dry write was previewed.
-    pub(crate) fn keep_dry(&mut self) -> Option<Vec<(String, Option<String>)>> {
+    pub(crate) fn keep_dry(&mut self) -> Option<Vec<(String, Option<std::sync::Arc<[u8]>>)>> {
         match self.dry.take() {
             Some(Some(d)) => {
                 // What the dry run put aside is the state before the
@@ -863,8 +863,9 @@ pub(crate) struct Dry {
     lives: Vec<(crate::id::Id, String, crate::board::live::Live)>,
     /// Every board a write in the dry run touched.
     touched: std::collections::BTreeSet<String>,
-    /// The writes the dry run judged, in order.
-    writes: Vec<(String, Option<String>)>,
+    /// The writes the dry run judged, in order: each path's bytes, or
+    /// `None` to delete it (model files too, ryueda 15.A).
+    writes: Vec<(String, Option<std::sync::Arc<[u8]>>)>,
 }
 
 /// The project from the stamps' bytes, its aliases resolved on disk.
