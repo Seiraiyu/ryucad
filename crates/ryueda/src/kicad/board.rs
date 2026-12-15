@@ -174,7 +174,7 @@ fn path_to(ctx: &Ctx, target: &str) -> Option<Vec<Key>> {
 
 /// A board text's centre, as ryueda places text, from KiCad's place and
 /// `(justify …)`: `left` starts the text at its place, `right` ends it
-/// there, `top` and `bottom` put its top or bottom edge there; the centre
+/// there (the other way for a `mirror`ed one), `top` and `bottom` put its top or bottom edge there; the centre
 /// moves by half the drawn size along the text's own axes (ryueda 11.F:
 /// GB-CART256K-A's left-justified silk was centred on its place).
 fn justified(
@@ -204,6 +204,10 @@ fn justified(
     } else {
         0
     };
+    // A mirrored text (back silk) runs the other way from its place: its
+    // left justification extends leftward, its right rightward (review
+    // of PR #1598).
+    let dx = if words.contains(&"mirror") { -dx } else { dx };
     let dy = if words.contains(&"top") {
         -h / 2
     } else if words.contains(&"bottom") {
@@ -1499,6 +1503,11 @@ mod tests {
             text("r", "10 5", "(justify right)"),
             text("u", "10 5 90", "(justify left)"),
             text("t", "10 5", "(justify top)"),
+            // Back silk: KiCad writes it mirrored, and a mirrored text's
+            // horizontal justification runs the other way (review of PR
+            // #1598: vna-se-probe's and osm-l-bmc-som's back text).
+            text("m", "10 5", "(justify left mirror)").replace("F.SilkS", "B.SilkS"),
+            text("n", "10 5", "(justify right mirror)").replace("F.SilkS", "B.SilkS"),
             fp_on("R1", "(path \"/u1\")", 30.0, 0.0, "F.Cu", "", 0.5),
         ]
         .join("\n");
@@ -1523,6 +1532,9 @@ mod tests {
         assert_eq!(at("u"), [c[0], c[1] + w / 2]);
         // Top: the place is its top edge; its centre half a height below.
         assert_eq!(at("t"), [c[0], c[1] - h / 2]);
+        // Mirrored: left runs leftward from its place, right rightward.
+        assert_eq!(at("m"), [c[0] - w / 2, c[1]]);
+        assert_eq!(at("n"), [c[0] + w / 2, c[1]]);
     }
 
     #[test]
