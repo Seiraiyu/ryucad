@@ -1393,13 +1393,11 @@ fn settle(
                 let id = Id::parse(b, "board")?;
                 if let Some(bf) = p.boards.get(&id) {
                     let found = crate::board::drc::check(&p, bf)?.findings;
-                    let mut before = at.board_errors.get(&id).cloned().unwrap_or_default();
-                    if let Some(qf) = q.boards.get(&id)
-                        && let Ok(c) = crate::board::drc::check(&q, qf)
-                    {
-                        before.extend(c.findings.iter().filter(|f| f.is_error()).map(|f| f.id.clone()));
-                    }
-                    crate::board::clash::refuse_added(b, &found, &before)?;
+                    let before = match q.boards.get(&id) {
+                        Some(qf) => crate::board::drc::check(&q, qf)?.findings,
+                        None => Vec::new(),
+                    };
+                    crate::board::clash::refuse_new(b, &found, &before)?;
                 }
             }
         }

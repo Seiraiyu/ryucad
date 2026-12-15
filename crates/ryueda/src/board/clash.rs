@@ -545,6 +545,28 @@ pub fn refuse_added(
         .iter()
         .filter(|f| f.is_error() && !before.contains(&f.id))
         .collect();
+    refuse(board, added)
+}
+
+/// `drc_failed` when `found` holds an unwaived error that no error of
+/// `before` explains: one of its code sharing a reference with it (an
+/// open that grew by a part keeps its references, not its ID). What
+/// `keep_both` may not add (ryueda 22.A).
+pub fn refuse_new(board: &str, found: &[Finding], before: &[Finding]) -> crate::error::Result<()> {
+    let added: Vec<&Finding> = found
+        .iter()
+        .filter(|f| {
+            f.is_error()
+                && !before.iter().any(|g| {
+                    g.code == f.code && (g.id == f.id || g.refs.iter().any(|r| f.refs.contains(r)))
+                })
+        })
+        .collect();
+    refuse(board, added)
+}
+
+/// `drc_failed` naming `added`, or nothing when it is empty.
+fn refuse(board: &str, added: Vec<&Finding>) -> crate::error::Result<()> {
     match added.first() {
         None => Ok(()),
         Some(first) => Err(crate::error::Error::new(

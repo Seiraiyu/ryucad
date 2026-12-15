@@ -1564,3 +1564,110 @@ fn a_blocks_whole_layout_settles_its_areas_and_places_the_rest() {
         assert!(layout["placed"].get("c98").is_some(), "{layout}");
     }
 }
+
+/// Both sides add component `tp4` (theirs as `theirs_refdes` on SCL,
+/// ours as C98 on SDA), place it, and add net `spare` (SPARE1 theirs,
+/// SPARE2 ours); theirs routes a track on its `spare`.
+fn collided_branches(top: &Path, run: &Path, theirs_refdes: &str) -> std::path::PathBuf {
+    let spare_track = r#"[{"net":"spare","layer":"top","width":"0.2mm","path":[["2mm","18mm"],["6mm","18mm"]],"id":"tspare"}]"#;
+    let side = |refdes: &str, net: &str, name: &str, x: &str| -> Vec<Vec<String>> {
+        let place = format!(r#"[{{"ref":"{refdes}","at":["{x}","10mm"]}}]"#);
+        [
+            vec!["component", "add", "breakout", "--of", "c_100n", "--id", "tp4", "--refdes", refdes],
+            vec!["connect", "breakout/tp4/1", net],
+            vec!["net", "add", "breakout", name, "--id", "spare"],
+            vec!["board", "place", "main", "--ops", &place],
+        ]
+        .iter()
+        .map(|a| a.iter().map(|s| s.to_string()).collect())
+        .collect()
+    };
+    let ours = side("C98", "SDA", "SPARE2", "5mm");
+    let mut theirs = side(theirs_refdes, "SCL", "SPARE1", "15mm");
+    theirs.push(
+        ["board", "track", "add", "main", "--ops", spare_track]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+    );
+    fn borrow(v: &[Vec<String>]) -> Vec<Vec<&str>> {
+        v.iter()
+            .map(|a| a.iter().map(String::as_str).collect())
+            .collect()
+    }
+    board_branches(top, run, &[], &borrow(&ours), &borrow(&theirs))
+}
+
+#[test]
+fn both_sides_kept_through_git_and_what_follows() {
+    for (daemon, theirs_refdes, kept_refdes) in [(false, "C97", "C97"), (true, "C98", "C4")] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = collided_branches(&top, &run, theirs_refdes);
+        let v = ok(&board, &run, daemon, &["merge", "status"]);
+        // What is still to judge (#1360) and what the sides differ in (#1361).
+        assert_eq!(v["pending"][0]["until"], "records", "{v}");
+        let c = v["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "blocks/breakout/components/tp4.json#")
+            .unwrap_or_else(|| panic!("{v}"))
+            .clone();
+        assert!(
+            c["differs"].as_array().unwrap().iter().any(|d| d["at"] == "/pins/1"),
+            "{c}"
+        );
+        assert_eq!(c["with"].as_array().unwrap().len(), 2, "{c}");
+        // Both sides kept, the placement with it (#860).
+        let out = ok(
+            &board,
+            &run,
+            daemon,
+            &[
+                "merge",
+                "resolve",
+                "blocks/breakout/components/tp4.json#",
+                "blocks/breakout/nets/spare.json#",
+                "--repair",
+                "keep_both",
+            ],
+        );
+        assert_eq!(out["resolved"].as_array().unwrap().len(), 3, "{out}");
+        for p in [
+            "blocks/breakout/components/tp4-2.json",
+            "blocks/breakout/nets/spare-2.json",
+            "boards/main/placements/tp4-2.json",
+        ] {
+            assert!(board.join(p).exists(), "{p}");
+        }
+        let read = |p: &str| -> Value {
+            serde_json::from_slice(&std::fs::read(board.join(p)).unwrap()).unwrap()
+        };
+        assert_eq!(read("blocks/breakout/components/tp4-2.json")["refdes"], kept_refdes);
+        // Theirs' track follows its net's new ID.
+        assert_eq!(read("boards/main/tracks/tspare.json")["net"], "spare-2");
+        let after = ok(&board, &run, daemon, &["merge", "status"]);
+        // Every record settled: the semantic judgement ran. (A part
+        // renumbered here names its board findings by its new
+        // designator, so a side's open it shares can list as a clash.)
+        assert!(
+            after["pending"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p["until"] != "records"),
+            "{after}"
+        );
+        assert!(
+            after["conflicts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["kind"] != "id_collision" && c["kind"] != "refdes_clash"),
+            "{after}"
+        );
+    }
+}
