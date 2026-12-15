@@ -7146,11 +7146,10 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
             .collect::<Vec<_>>()
             .join(" ")
     };
-    assert!(
-        !script
-            .iter()
-            .any(|c| verb(c) == "waive" || c.get(1).map(String::as_str) == Some("waive"))
-    );
+    // The only waivers: U3's thermal vias in its exposed pad (#1475).
+    assert!(!script.iter().any(|c| (verb(c) == "waive"
+        || c.get(1).map(String::as_str) == Some("waive"))
+        && !c.iter().any(|a| a == "thermal vias in EP, intended")));
     assert!(
         !script
             .iter()
@@ -8451,10 +8450,12 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
     use ryueda::board::file::{Constraint, CopperLayer};
     let p = Pair::buck();
     let script = buck_board::script();
+    // The only waivers: U1's thermal vias in its exposed pad (#1475).
     assert!(
         !script
             .iter()
-            .any(|c| c.get(1).map(String::as_str) == Some("waive")),
+            .any(|c| c.get(1).map(String::as_str) == Some("waive")
+                && !c.iter().any(|a| a == "thermal vias in EP, intended")),
         "the round waived a finding"
     );
     for args in &script {

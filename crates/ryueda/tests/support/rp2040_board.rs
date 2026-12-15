@@ -10,7 +10,12 @@
 //! exception, after the round: the last three commands move J3's, J4's
 //! and J5's designators inside the outline, where ryueda 2.C's
 //! `silk_off_board` (#1280) found them crossing it (left, left and right
-//! edges), so the board stays DRC clean with no warning.
+//! edges), so the board stays DRC clean with no warning. And after them,
+//! by hand for ryueda-release 3p2.A (#1475, #1565): writes the round made
+//! that added an error a later write settled take `--allow-errors`; r144's
+//! via sits straight below U3/13; vsys1, vd22 and vxout move off their own
+//! nets' pads; and U3/57's nine thermal vias are waived (drc_via_in_pad,
+//! "thermal vias in EP, intended").
 
 #![allow(dead_code)]
 
@@ -5167,6 +5172,115 @@ pub fn script() -> Vec<Vec<String>> {
         &["board", "place", "pico", "J3", "--ref-at", "1.8,0"],
         &["board", "place", "pico", "J4", "--ref-at", "-1.8,0"],
         &["board", "place", "pico", "J5", "--ref-at", "1.7,-1.3"],
+        // #1475: the via off C13/1 and JP4/1, its pads' own net (drc_via_in_pad).
+        &[
+            "board", "via", "move", "pico", "vsys1", "--to", "9.1,17.5", "--mode", "strict",
+        ],
+        // #1475: the via off D2/2, its pads' own net (drc_via_in_pad).
+        &[
+            "board",
+            "via",
+            "move",
+            "pico",
+            "vd22",
+            "--to",
+            "43.5,15.35",
+            "--mode",
+            "strict",
+        ],
+        // #1475: the via off R10/1, its pads' own net (drc_via_in_pad).
+        &[
+            "board",
+            "via",
+            "move",
+            "pico",
+            "vxout",
+            "--to",
+            "28.2,10.75",
+            "--mode",
+            "strict",
+        ],
+        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "pico",
+            "1360ab8bfad8ddf9",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "pico",
+            "fe07bcafdb0da666",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "pico",
+            "43c3942b612ce8cc",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "pico",
+            "6680f283d16573da",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "pico",
+            "eb8b28808ce53052",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "pico",
+            "edbbfe12ea456c83",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "pico",
+            "57515d1ad04dc69f",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "pico",
+            "2f3e0169a55a39ac",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "pico",
+            "f67f9b120388e6a1",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
     ];
     commands
         .iter()
