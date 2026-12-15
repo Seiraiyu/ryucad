@@ -694,9 +694,8 @@ fn agree(
         return;
     }
     let over = crate::doc::mate::Offset {
-        origin: None,
-        rotate: None,
         flip: true,
+        ..crate::doc::mate::Offset::NONE
     };
     let turned = if b.axial { b } else { a };
     turned.frame = crate::connector::offset(&turned.frame, &over);

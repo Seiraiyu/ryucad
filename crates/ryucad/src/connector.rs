@@ -173,9 +173,14 @@ pub fn offset(frame: &Pose, offset: &Offset) -> Pose {
             *x += m;
         }
     }
-    if let Some(r) = &offset.rotate {
+    for t in &offset.turns {
         let at = out.origin;
-        let turn = pose(&Rigid::rotation(ryukei::geom::UnitVector3::Z, r.radians()));
+        let axis = match t.about {
+            crate::doc::pattern::OriginAxis::X => ryukei::geom::UnitVector3::X,
+            crate::doc::pattern::OriginAxis::Y => ryukei::geom::UnitVector3::Y,
+            crate::doc::pattern::OriginAxis::Z => ryukei::geom::UnitVector3::Z,
+        };
+        let turn = pose(&Rigid::rotation(axis, t.angle.radians()));
         out = out.then_after(&turn);
         out.origin = at;
     }
@@ -557,10 +562,11 @@ mod tests {
         let q = |s: &str| Quantity::parse(s, Unit::Mm).unwrap();
         let o = Offset {
             origin: Some([q("1"), q("0"), q("2")]),
-            rotate: Some(
-                Quantity::eval_as("90 deg", crate::units::Field::Angle, &|_| unreachable!())
+            turns: vec![crate::doc::mate::Turn {
+                about: crate::doc::pattern::OriginAxis::Z,
+                angle: Quantity::eval_as("90 deg", crate::units::Field::Angle, &|_| unreachable!())
                     .unwrap(),
-            ),
+            }],
             flip: true,
         };
         let g = offset(&f, &o);
