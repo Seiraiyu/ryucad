@@ -208,11 +208,87 @@ pub(crate) fn tessellate_turns_in(
     params: &MeshParams,
     m: &Meter,
 ) -> Result<(BodyMesh, Vec<f64>), Error> {
+    tessellate_on(body, params, None, ROUNDS, m)
+}
+
+/// [`tessellate_in`] of `faces` alone (sorted, no repeats), for a measure
+/// that needs a few faces' meshes at a chord finer than the body's
+/// (`measure::thin`, #1498). Their edges are sampled from the geometry
+/// of every face they bound, as the whole body's mesh first samples them,
+/// and only `faces` ask for more samples or are meshed. The mesh holds
+/// those faces, their edges, and every vertex of the body (positions keep
+/// their layout); `faults` names only those faces.
+///
+/// At most [`FACE_ROUNDS`] rounds of boundary requests, and no second try
+/// for a face still asking after them: it is a `BoundaryNotResolved`
+/// fault. Past the third, every edge still asked about is halved all
+/// along each round, and the face's domain is built again from twice the
+/// samples, uncharged (toolhead-revo-voron-front's NURBS face 407 at a
+/// 2.5 µm chord: 27 s for its tenth round's domain, and on).
+pub(crate) fn tessellate_faces_in(
+    body: &Body,
+    faces: &[FaceId],
+    params: &MeshParams,
+    m: &Meter,
+) -> Result<BodyMesh, Error> {
+    tessellate_on(body, params, Some(faces), FACE_ROUNDS, m).map(|(mesh, _)| mesh)
+}
+
+/// The rounds of boundary requests [`tessellate_faces_in`] allows: three
+/// past the first halving all along. Three left 160 pairs of two
+/// Switchwire bodies unchecked (faces still asking at a 0.3 mm chord),
+/// six 20, at about the same cost (#1498).
+const FACE_ROUNDS: usize = 6;
+
+/// [`tessellate_turns_in`] of every face, or of `only`'s.
+fn tessellate_on(
+    body: &Body,
+    params: &MeshParams,
+    only: Option<&[FaceId]>,
+    rounds: usize,
+    m: &Meter,
+) -> Result<(BodyMesh, Vec<f64>), Error> {
     let targets = params.targets()?;
     debug_assert!(crate::check::check_topology(body).is_empty());
-    let faces: Vec<FaceId> = body.faces().collect();
+    let faces: Vec<FaceId> = match only {
+        Some(f) => f.to_vec(),
+        None => body.faces().collect(),
+    };
+    // The edges to sample, and every face they bound: an edge's samples
+    // follow the geometry of all its faces.
+    let edges: Vec<EdgeId> = match only {
+        Some(_) => {
+            let mut e: Vec<EdgeId> = faces
+                .iter()
+                .flat_map(|&f| {
+                    body.face_loops(f)
+                        .flat_map(|l| body.loop_fins(l).map(|fin| body.fins[fin].edge))
+                })
+                .collect();
+            e.sort();
+            e.dedup();
+            e
+        }
+        None => body.edges().collect(),
+    };
+    let geom_faces: Vec<FaceId> = match only {
+        Some(_) => {
+            let mut g: Vec<FaceId> = edges
+                .iter()
+                .flat_map(|&e| {
+                    body.edge_fins(e)
+                        .map(|fin| body.loops[body.fins[fin].loop_].face)
+                })
+                .chain(faces.iter().copied())
+                .collect();
+            g.sort();
+            g.dedup();
+            g
+        }
+        None => faces.clone(),
+    };
     let mut geoms: Vec<Option<FaceGeom>> = vec![None; body.faces.slot_count()];
-    for (f, g) in m.par_map(&faces, |_, &f| (f, FaceGeom::new(body, f, &targets))) {
+    for (f, g) in m.par_map(&geom_faces, |_, &f| (f, FaceGeom::new(body, f, &targets))) {
         geoms[f.index()] = Some(g);
     }
     let weld = coincident(body).map(std::sync::Arc::new);
@@ -221,14 +297,13 @@ pub(crate) fn tessellate_turns_in(
             g.weld = Some(w.clone());
         }
     }
-    let edges: Vec<EdgeId> = body.edges().collect();
     let mut samples: Vec<Option<EdgeSamples>> = vec![None; body.edges.slot_count()];
     for (e, s) in m.par_map(&edges, |m, &e| {
         (e, discretize_in(body, e, &geoms, &targets, &[], m))
     }) {
         samples[e.index()] = Some(s);
     }
-    let triangles = estimate(body, &geoms, &samples, params, m);
+    let triangles = estimate(body, &faces, &geoms, &samples, params, m);
     if m.halted() {
         // `run` says which stop it was.
         return Err(Error::Cancelled);
@@ -241,11 +316,11 @@ pub(crate) fn tessellate_turns_in(
     // Chords between boundary points that faces split (see
     // `refine::chords`).
     let mut split: Vec<Chord> = Vec::new();
-    let mut todo: Vec<FaceId> = faces;
+    let mut todo: Vec<FaceId> = faces.clone();
     let mut reseamed: Vec<bool> = vec![false; body.faces.slot_count()];
     // The last round: past `ROUNDS` only for faces given a second try
     // there (below).
-    let mut last = ROUNDS;
+    let mut last = rounds;
     let mut round = 0;
     while round <= last {
         if m.halted() {
@@ -287,6 +362,7 @@ pub(crate) fn tessellate_turns_in(
             } else if w.fault.is_none()
                 && !w.requests.is_empty()
                 && round == ROUNDS
+                && rounds == ROUNDS
                 && !reseamed[f.index()]
                 && let Some(g) = geoms[f.index()].as_ref().and_then(|g| g.reseamed(body))
             {
@@ -314,7 +390,7 @@ pub(crate) fn tessellate_turns_in(
             .collect();
         if requests.is_empty() && moved.is_empty() && round < last {
             // Chords between boundary points drawn by two faces.
-            let shared = shared_chords(body, &work);
+            let shared = shared_chords(body, &faces, &work);
             if !shared.is_empty() {
                 todo = shared
                     .iter()
@@ -365,7 +441,13 @@ pub(crate) fn tessellate_turns_in(
             )
         });
         for (e, s) in resampled {
-            redo.extend(s.faces.iter().map(|(f, _)| *f));
+            // Only the faces meshed are meshed again.
+            redo.extend(
+                s.faces
+                    .iter()
+                    .map(|(f, _)| *f)
+                    .filter(|f| work[f.index()].is_some()),
+            );
             samples[e.index()] = Some(s);
         }
         redo.sort();
@@ -375,7 +457,7 @@ pub(crate) fn tessellate_turns_in(
     }
     let mut total: u64 = 0;
     let mut too_large = false;
-    for f in body.faces() {
+    for &f in &faces {
         let w = work[f.index()].as_mut().expect("meshed");
         total += w.triangles;
         too_large |= w.too_large;
@@ -505,13 +587,15 @@ const CELLS: usize = 8;
 /// request before meshing, not to predict exactly.
 fn estimate(
     b: &Body,
+    faces: &[FaceId],
     geoms: &[Option<FaceGeom>],
     samples: &[Option<EdgeSamples>],
     params: &MeshParams,
     m: &Meter,
 ) -> u64 {
+    let _ = b;
     let mut total: f64 = 0.0;
-    for f in b.faces() {
+    for &f in faces {
         let g = geoms[f.index()].as_ref().expect("live face");
         let mut lo = [f64::INFINITY; 2];
         let mut hi = [f64::NEG_INFINITY; 2];
@@ -665,9 +749,15 @@ fn small_pieces(g: &FaceGeom, cell: [[f64; 2]; 2], params: &MeshParams) -> f64 {
 /// The chords between boundary points (see [`refine::chords`]) drawn
 /// inside one face and also in another (inside it or as a loop segment),
 /// and the faces they are drawn inside.
-fn shared_chords(body: &Body, work: &[Option<FaceWork>]) -> Vec<(Chord, Vec<FaceId>)> {
-    let mut all: Vec<(Chord, FaceId, bool)> = body
-        .faces()
+fn shared_chords(
+    body: &Body,
+    faces: &[FaceId],
+    work: &[Option<FaceWork>],
+) -> Vec<(Chord, Vec<FaceId>)> {
+    let _ = body;
+    let mut all: Vec<(Chord, FaceId, bool)> = faces
+        .iter()
+        .copied()
         .filter_map(|f| work[f.index()].as_ref()?.domain.as_ref().map(|d| (f, d)))
         .flat_map(|(f, d)| {
             refine::chords(d)

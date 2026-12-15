@@ -69,6 +69,10 @@ impl Tree {
         Self { pieces, nodes }
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.pieces.len()
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.pieces.is_empty()
     }
@@ -124,6 +128,104 @@ impl Tree {
             }
         }
         best
+    }
+
+    /// The least of `d - wa[p] - wb[q]` over pairs of pieces `p` of `self`
+    /// and `q` of `other` (by tag), their distance less each one's own
+    /// slack: a lower bound where pieces lie within differing tolerances
+    /// of their entities (#1498). It starts from `near`, the nearest pair
+    /// ([`Tree::nearest`]), and searches only boxes within its value and
+    /// the largest slacks, which alone can hold a pair below it. `None` for
+    /// an empty tree.
+    pub(crate) fn nearest_less(
+        &self,
+        other: &Tree,
+        wa: &[f64],
+        wb: &[f64],
+        near: &Nearest,
+    ) -> Option<f64> {
+        if self.is_empty() || other.is_empty() {
+            return None;
+        }
+        let most = |w: &[f64]| w.iter().copied().fold(0.0f64, f64::max);
+        let (ma, mb) = (most(wa), most(wb));
+        let mut least = near.distance - wa[near.a.1 as usize] - wb[near.b.1 as usize];
+        let mut stack = vec![(0usize, 0usize)];
+        while let Some((i, j)) = stack.pop() {
+            let (a, b) = (&self.nodes[i], &other.nodes[j]);
+            if box_gap([a.lo, a.hi], [b.lo, b.hi]) - ma - mb >= least {
+                continue;
+            }
+            match (a.kids, b.kids) {
+                (None, None) => {
+                    for p in &self.pieces[a.range[0]..a.range[1]] {
+                        for q in &other.pieces[b.range[0]..b.range[1]] {
+                            let d = between(&p.prim, &q.prim).0
+                                - wa[p.tag as usize]
+                                - wb[q.tag as usize];
+                            least = least.min(d);
+                        }
+                    }
+                }
+                (Some([k0, k1]), None) => stack.extend([(k0, j), (k1, j)]),
+                (None, Some([k0, k1])) => stack.extend([(i, k0), (i, k1)]),
+                (Some([a0, a1]), Some([b0, b1])) => {
+                    stack.extend([(a0, b0), (a0, b1), (a1, b0), (a1, b1)]);
+                }
+            }
+        }
+        Some(least)
+    }
+
+    /// Whether some pair of pieces `p` of `self` and `q` of `other` lies
+    /// within `d + wa[p] + wb[q]` (by tag): [`Tree::any_within`] with each
+    /// piece's own slack (#1498), the nearer boxes searched first.
+    pub(crate) fn any_within_less(&self, other: &Tree, d: f64, wa: &[f64], wb: &[f64]) -> bool {
+        if self.is_empty() || other.is_empty() {
+            return false;
+        }
+        let most = |w: &[f64]| w.iter().copied().fold(0.0f64, f64::max);
+        let reach = d + most(wa) + most(wb);
+        let mut stack = vec![(0usize, 0usize)];
+        while let Some((i, j)) = stack.pop() {
+            let (a, b) = (&self.nodes[i], &other.nodes[j]);
+            if box_gap([a.lo, a.hi], [b.lo, b.hi]) > reach {
+                continue;
+            }
+            match (a.kids, b.kids) {
+                (None, None) => {
+                    for p in &self.pieces[a.range[0]..a.range[1]] {
+                        for q in &other.pieces[b.range[0]..b.range[1]] {
+                            let far = d + wa[p.tag as usize] + wb[q.tag as usize];
+                            if between(&p.prim, &q.prim).0 <= far {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    let size = |n: &Node| (n.hi - n.lo).length();
+                    let split_a = b.kids.is_none() || (a.kids.is_some() && size(a) >= size(b));
+                    let next = if split_a {
+                        let [k0, k1] = a.kids.expect("an inner node");
+                        [(k0, j), (k1, j)]
+                    } else {
+                        let [k0, k1] = b.kids.expect("an inner node");
+                        [(i, k0), (i, k1)]
+                    };
+                    let gap_of = |&(x, y): &(usize, usize)| {
+                        let (p, q) = (&self.nodes[x], &other.nodes[y]);
+                        box_gap([p.lo, p.hi], [q.lo, q.hi])
+                    };
+                    if gap_of(&next[1]) > gap_of(&next[0]) {
+                        stack.extend([next[1], next[0]]);
+                    } else {
+                        stack.extend(next);
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// The piece nearest `p`: the distance, its nearest point and its tag.
@@ -421,5 +523,80 @@ mod tests {
             .fold(f64::INFINITY, f64::min);
         let got = Tree::new(a).nearest(&Tree::new(b)).unwrap();
         assert_eq!(got.distance, brute);
+    }
+
+    /// Seeded triangles: 60 near the origin and 70 shifted `dx` along x,
+    /// and a slack for each, up to `most`.
+    fn seeded(dx: f64, most: f64) -> (Vec<Piece>, Vec<Piece>, Vec<f64>, Vec<f64>) {
+        let mut g = 0x9e37_79b9_u64;
+        let mut next = || {
+            g = g
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (g >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut pieces = |n: u32, dx: f64| -> Vec<Piece> {
+            (0..n)
+                .map(|k| {
+                    let mut p = || Point3::new(next() * 0.3 + dx, next(), next());
+                    Piece {
+                        prim: Prim::Triangle([p(), p(), p()]),
+                        tag: k,
+                    }
+                })
+                .collect()
+        };
+        let (a, b) = (pieces(60, 0.0), pieces(70, dx));
+        let mut slack = |n: usize| -> Vec<f64> { (0..n).map(|_| next() * most).collect() };
+        let (wa, wb) = (slack(60), slack(70));
+        (a, b, wa, wb)
+    }
+
+    /// #1498: the least of a pair's distance less both pieces' own slacks
+    /// is the brute force's, bit for bit, for slacks below and above the
+    /// gap.
+    #[test]
+    fn nearest_less_matches_brute_force() {
+        for most in [0.0, 0.05, 0.5] {
+            let (a, b, wa, wb) = seeded(0.5, most);
+            let brute = a
+                .iter()
+                .flat_map(|p| {
+                    let (wa, wb) = (&wa, &wb);
+                    b.iter().map(move |q| {
+                        between(&p.prim, &q.prim).0 - wa[p.tag as usize] - wb[q.tag as usize]
+                    })
+                })
+                .fold(f64::INFINITY, f64::min);
+            let (ta, tb) = (Tree::new(a), Tree::new(b));
+            let near = ta.nearest(&tb).unwrap();
+            assert_eq!(ta.nearest_less(&tb, &wa, &wb, &near), Some(brute), "{most}");
+        }
+    }
+
+    /// #1498: some pair within `d` plus both pieces' own slacks, as the
+    /// brute force finds, either side of the least such `d`.
+    #[test]
+    fn any_within_less_matches_brute_force() {
+        for most in [0.0, 0.05, 0.5] {
+            let (a, b, wa, wb) = seeded(0.5, most);
+            let least = a
+                .iter()
+                .flat_map(|p| {
+                    let (wa, wb) = (&wa, &wb);
+                    b.iter().map(move |q| {
+                        between(&p.prim, &q.prim).0 - wa[p.tag as usize] - wb[q.tag as usize]
+                    })
+                })
+                .fold(f64::INFINITY, f64::min);
+            let (ta, tb) = (Tree::new(a), Tree::new(b));
+            for d in [least - 1e-9, least + 1e-9] {
+                assert_eq!(
+                    ta.any_within_less(&tb, d, &wa, &wb),
+                    d >= least,
+                    "{most} {d}"
+                );
+            }
+        }
     }
 }

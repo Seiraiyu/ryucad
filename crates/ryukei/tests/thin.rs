@@ -319,7 +319,7 @@ fn a_capped_pass_stops_within_its_cap() {
     };
     let (r, spent) = run();
     assert!(r.capped, "{r:?}");
-    assert!(r.unchecked.len() >= 5, "{r:?}");
+    assert!(r.skipped.len() >= 5, "{r:?}");
     assert!(
         spent < all / 2,
         "spent {spent} under a cap of {cap} ({all} uncapped)"
@@ -331,4 +331,120 @@ fn a_capped_pass_stops_within_its_cap() {
             .unwrap()
     };
     assert_eq!(pool(1).install(run), pool(4).install(run));
+}
+
+/// The index, in `seamed(body)`, of the edge whose midpoint is nearest `p`.
+fn edge_at(body: &Body, p: ryukei::geom::Point3) -> usize {
+    let s = ryukei::heal::seamed(body, 1e-7).unwrap();
+    (0..s.edges.len())
+        .min_by(|&i, &j| {
+            let mid = |k: usize| {
+                let e = &s.edges[k];
+                s.curves[e.curve].point(0.5 * (e.interval[0] + e.interval[1]))
+            };
+            mid(i).distance(p).total_cmp(&mid(j).distance(p))
+        })
+        .unwrap()
+}
+
+/// A plate with two ⌀2 mm bores, their walls `gap` apart on a diagonal,
+/// so their boxes overlap: bore A at (8, 8) mm, bore B down and left.
+fn bores_on_a_diagonal(gap: f64) -> Body {
+    let plate = primitive::block(OpKey(1), 20.0 * MM, 20.0 * MM, 6.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let bore = primitive::cylinder(OpKey(2), 1.0 * MM, 10.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let d = (2.0 * MM + gap) / 2f64.sqrt();
+    run(
+        BooleanOp::Subtract,
+        &plate,
+        &[
+            (&bore, at(8.0 * MM, 8.0 * MM, -2.0 * MM)),
+            (&bore, at(8.0 * MM - d, 8.0 * MM - d, -2.0 * MM)),
+        ],
+    )
+}
+
+/// #1498: a face's widest tolerance no longer reaches across it. Two
+/// bores' walls 80 µm apart: the pre-filter (a chord of 29 µm, a reach of
+/// 68 µm) clears the pair unmeasured, as it does with no wide tolerance,
+/// when bore A's one 30 µm edge is its seam, on its far side from B. When
+/// the wide edge is A's top rim, which passes 80 µm from B, the triangles
+/// there reach 98 µm and the pair is measured. Each is clear.
+#[test]
+fn a_wide_edge_widens_only_the_triangles_beside_it() {
+    use ryukei::geom::Point3;
+    use ryukei::measure::thin_with;
+    use ryukei::work::Work;
+    let body = bores_on_a_diagonal(80.0 * UM);
+    let x = Vector3::new(1.0, 0.0, 0.0);
+    let zero = Vector3::new(0.0, 0.0, 0.0);
+    let wide = |at: Point3| {
+        let e = edge_at(&body, at);
+        ryukei_testkit::tolerant_bytes::tolerant_with(
+            OpKey(9),
+            &body,
+            3e-5,
+            |k| if k == e { x } else { zero },
+            |_| zero,
+        )
+        .unwrap()
+    };
+    let spent = |b: &Body| {
+        let w = Work::unlimited();
+        let r = thin_with(b, &ten_um(), &w).unwrap();
+        assert!(r.thin.is_empty() && r.unchecked.is_empty(), "{r:?}");
+        w.spent()
+    };
+    let plain = spent(&body);
+    // A's seam, on its far side from B.
+    let far = spent(&wide(Point3::new(9.0 * MM, 8.0 * MM, 3.0 * MM)));
+    // A's top rim, nearest B.
+    let s = 1.0 * MM / 2f64.sqrt();
+    let near = spent(&wide(Point3::new(8.0 * MM - s, 8.0 * MM - s, 6.0 * MM)));
+    eprintln!("PROTO plain {plain} far {far} near {near}");
+    assert!(far <= plain + plain / 10, "far {far}, plain {plain}");
+    assert!(near > 2 * far, "near {near}, far {far}");
+}
+
+/// #1498: the pass costs about linearly in the pairs it measures. A
+/// tolerant row of 48 bores 5 µm apart takes at most 2.2 times the units
+/// of a row of 24 (main: 6.8 M and 27.4 M, each pair meshing the whole
+/// body every round), and each row the same bits on one thread and four.
+#[test]
+fn a_row_of_bores_costs_about_linearly() {
+    use ryukei::measure::thin_with;
+    use ryukei::work::Work;
+    let x = Vector3::new(1.0, 0.0, 0.0);
+    let pool = |n| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap()
+    };
+    let units: Vec<u64> = [24usize, 48]
+        .into_iter()
+        .map(|n| {
+            let body = ryukei_testkit::tolerant_bytes::tolerant_with(
+                OpKey(9),
+                &bores_in_a_row(n, 5.0 * UM),
+                3e-5,
+                |_| x,
+                |_| x,
+            )
+            .unwrap();
+            let run = || {
+                let w = Work::unlimited();
+                (thin_with(&body, &ten_um(), &w).unwrap(), w.spent())
+            };
+            let (r, spent) = pool(1).install(run);
+            assert_eq!((r.clone(), spent), pool(4).install(run));
+            assert_eq!(r.thin.len(), n - 1, "{r:?}");
+            assert!(r.unchecked.is_empty() && r.skipped.is_empty(), "{r:?}");
+            spent
+        })
+        .collect();
+    assert!(10 * units[1] <= 22 * units[0], "{units:?}");
 }
