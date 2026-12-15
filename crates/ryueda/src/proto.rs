@@ -1501,6 +1501,12 @@ pub enum Request {
     },
     #[serde(rename = "board.rules.explain")]
     BoardRulesExplain { board: String, refs: Vec<String> },
+    /// The rule catalogue (ryueda 16.A).
+    #[serde(rename = "board.rules.kinds")]
+    BoardRulesKinds {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        only: Option<String>,
+    },
     /// A scoped rule (ryueda 16.A).
     #[serde(rename = "board.rules.add")]
     BoardRulesAdd {

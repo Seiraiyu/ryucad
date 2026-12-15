@@ -972,6 +972,7 @@ fn every_protocol_method_has_a_command() {
         ("board.rules.edit", &["board", "rules", "edit"]),
         ("board.rules.remove", &["board", "rules", "remove"]),
         ("board.rules.severity", &["board", "rules", "severity"]),
+        ("board.rules.kinds", &["board", "rules", "kinds"]),
         ("board.waive", &["board", "waive"]),
         ("board.measure", &["board", "measure"]),
         ("board.impedance", &["board", "impedance"]),

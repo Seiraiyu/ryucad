@@ -1,0 +1,842 @@
+//! The rule catalogue (design 1360, ryueda 16.A; #1577): every rule kind
+//! a board's rules hold, with its unit, scopes, the DRC codes that judge
+//! it and its Altium, Allegro and KiCad names; and Altium's and Allegro's
+//! rule types, each covered, planned in a named plan, or not applicable
+//! with a reason. 16.J completes it: no row left planned. The rows are
+//! #1577's two tables (the owner's, ryueda 0.3.1); 16.J checks them
+//! against Altium's and Cadence's documentation and quotes it here.
+
+use serde::Serialize;
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scopes {
+    /// One item: a scoped rule's `scope`.
+    Single,
+    /// A pair: `scope` and `scope2`.
+    Pair,
+    /// The board as a whole (defaults only).
+    Board,
+    /// A class's only.
+    Class,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Judged {
+    PerObject,
+    Pairwise,
+    Whole,
+    /// Read by a command (the router, a fill), judged by no rule of its own.
+    Not,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Kind {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub unit: &'static str,
+    pub scopes: Scopes,
+    pub codes: &'static [&'static str],
+    pub judged: Judged,
+    pub altium: &'static [&'static str],
+    pub allegro: &'static [&'static str],
+    pub kicad: &'static [&'static str],
+}
+
+#[allow(clippy::too_many_arguments)]
+const fn k(
+    key: &'static str,
+    label: &'static str,
+    unit: &'static str,
+    scopes: Scopes,
+    codes: &'static [&'static str],
+    judged: Judged,
+    altium: &'static [&'static str],
+    allegro: &'static [&'static str],
+    kicad: &'static [&'static str],
+) -> Kind {
+    Kind {
+        key,
+        label,
+        unit,
+        scopes,
+        codes,
+        judged,
+        altium,
+        allegro,
+        kicad,
+    }
+}
+
+use Judged::*;
+use Scopes::*;
+
+pub const CATALOGUE: &[Kind] = &[
+    k(
+        "clearance",
+        "Clearance between nets",
+        "length",
+        Pair,
+        &["drc_clearance"],
+        Pairwise,
+        &["Clearance"],
+        &["Spacing: line to line", "Class-to-class spacing"],
+        &["clearance"],
+    ),
+    k(
+        "clearance_by",
+        "Clearance by object kinds",
+        "length",
+        Pair,
+        &["drc_clearance"],
+        Pairwise,
+        &["Clearance (object matrix)"],
+        &["Spacing matrix"],
+        &["clearance"],
+    ),
+    k(
+        "same_net",
+        "Same-net spacing",
+        "length",
+        Pair,
+        &[],
+        Pairwise,
+        &["Clearance (same net)"],
+        &["Same Net Spacing"],
+        &[],
+    ),
+    k(
+        "via_in_pad",
+        "Vias in SMD pads",
+        "forbidden|filled|allowed",
+        Single,
+        &[],
+        Pairwise,
+        &["Vias Under SMD"],
+        &["Allow via-in-pad", "Allow pad-pad connect"],
+        &[],
+    ),
+    k(
+        "track_width",
+        "Track width",
+        "length",
+        Single,
+        &["drc_track_width"],
+        PerObject,
+        &["Width"],
+        &["Line width min"],
+        &["track_width"],
+    ),
+    k(
+        "via",
+        "Via size drawn",
+        "length,length",
+        Single,
+        &["drc_drill", "drc_annular_ring"],
+        Not,
+        &["Routing Via Style"],
+        &["Vias list"],
+        &["via_diameter", "hole_size"],
+    ),
+    k(
+        "hole_clearance",
+        "Copper to hole",
+        "length",
+        Single,
+        &["drc_hole_clearance"],
+        Pairwise,
+        &["Hole To Hole Clearance"],
+        &["Spacing: hole to line"],
+        &["hole_clearance"],
+    ),
+    k(
+        "edge_clearance",
+        "Copper to board edge",
+        "length",
+        Single,
+        &["drc_edge_clearance"],
+        PerObject,
+        &["Board Outline Clearance"],
+        &["Outline to route"],
+        &["edge_clearance"],
+    ),
+    k(
+        "courtyard_clearance",
+        "Courtyard clearance",
+        "length",
+        Board,
+        &["drc_courtyard_overlap"],
+        Pairwise,
+        &["Component Clearance"],
+        &["Package to package"],
+        &["courtyard_clearance"],
+    ),
+    k(
+        "placement_grid",
+        "Placement grid",
+        "length",
+        Board,
+        &[],
+        Not,
+        &[],
+        &[],
+        &[],
+    ),
+    k(
+        "pour.clearance",
+        "Pour clearance",
+        "length",
+        Board,
+        &["drc_clearance"],
+        Not,
+        &["Clearance (polygon)"],
+        &["Shape to line"],
+        &["clearance"],
+    ),
+    k(
+        "pour.min_width",
+        "Pour least width",
+        "length",
+        Board,
+        &[],
+        Not,
+        &[],
+        &["Minimum shape width"],
+        &[],
+    ),
+    k(
+        "pour.thermal_gap",
+        "Thermal gap",
+        "length",
+        Board,
+        &["pour_thermal_starved"],
+        Not,
+        &["Polygon Connect Style"],
+        &["Thermal relief"],
+        &["thermal_relief_gap"],
+    ),
+    k(
+        "pour.thermal_spoke",
+        "Thermal spoke",
+        "length",
+        Board,
+        &["pour_thermal_starved"],
+        Not,
+        &["Polygon Connect Style"],
+        &["Thermal relief"],
+        &["thermal_spoke_width"],
+    ),
+    k(
+        "pair.gap",
+        "Pair gap",
+        "length",
+        Single,
+        &["drc_pair_gap"],
+        Whole,
+        &["Differential Pairs Routing"],
+        &["Differential pair primary gap"],
+        &["diff_pair_gap"],
+    ),
+    k(
+        "pair.width",
+        "Pair width",
+        "length",
+        Single,
+        &["drc_track_width"],
+        Whole,
+        &["Differential Pairs Routing"],
+        &["Line width"],
+        &["track_width"],
+    ),
+    k(
+        "pair.uncoupled_max",
+        "Pair uncoupled length",
+        "length",
+        Single,
+        &["drc_pair_uncoupled"],
+        Whole,
+        &["Differential Pairs Routing"],
+        &["Uncoupled length"],
+        &["diff_pair_uncoupled"],
+    ),
+    k(
+        "pair.skew_max",
+        "Pair skew",
+        "length",
+        Single,
+        &["drc_pair_skew"],
+        Whole,
+        &["Matched Lengths"],
+        &["Static phase"],
+        &["skew"],
+    ),
+    k(
+        "pair.via_pitch",
+        "Pair via pitch",
+        "length",
+        Single,
+        &[],
+        Not,
+        &[],
+        &[],
+        &[],
+    ),
+    k(
+        "length.min",
+        "Least length",
+        "length",
+        Class,
+        &["drc_length"],
+        Whole,
+        &["Length"],
+        &["Total etch length"],
+        &["length"],
+    ),
+    k(
+        "length.max",
+        "Most length",
+        "length",
+        Class,
+        &["drc_length"],
+        Whole,
+        &["Length"],
+        &["Total etch length"],
+        &["length"],
+    ),
+    k(
+        "length.match",
+        "Matched lengths",
+        "length",
+        Class,
+        &["drc_length"],
+        Whole,
+        &["Matched Lengths"],
+        &["Relative propagation delay"],
+        &["skew"],
+    ),
+    k(
+        "tune.amplitude",
+        "Meander amplitude",
+        "length",
+        Single,
+        &[],
+        Not,
+        &[],
+        &[],
+        &[],
+    ),
+    k(
+        "tune.spacing",
+        "Meander spacing",
+        "length",
+        Single,
+        &[],
+        Not,
+        &[],
+        &[],
+        &[],
+    ),
+    k(
+        "impedance_tolerance",
+        "Impedance tolerance",
+        "ppm",
+        Single,
+        &["drc_impedance"],
+        Whole,
+        &["Impedance"],
+        &["Impedance"],
+        &[],
+    ),
+    k(
+        "layer.track_width",
+        "A class's width on a layer",
+        "length",
+        Class,
+        &["drc_track_width"],
+        PerObject,
+        &["Width (layer)"],
+        &["Line width by layer"],
+        &["track_width"],
+    ),
+    k(
+        "layer.pair.gap",
+        "A class's pair gap on a layer",
+        "length",
+        Class,
+        &["drc_pair_gap"],
+        Whole,
+        &["Differential Pairs Routing"],
+        &[],
+        &["diff_pair_gap"],
+    ),
+    k(
+        "layer.pair.width",
+        "A class's pair width on a layer",
+        "length",
+        Class,
+        &["drc_track_width"],
+        PerObject,
+        &["Differential Pairs Routing"],
+        &[],
+        &["track_width"],
+    ),
+    k(
+        "pi.decoupling_loop_max",
+        "Decoupling loop",
+        "length",
+        Class,
+        &["pi_decoupling_far"],
+        Not,
+        &[],
+        &[],
+        &[],
+    ),
+];
+
+#[derive(Clone, Copy, Debug)]
+pub enum Status {
+    Covered(&'static [&'static str]),
+    Planned(&'static str),
+    NotApplicable(&'static str),
+}
+
+/// Altium Designer's PCB rule types (#1577's table): name, category, status.
+pub const ALTIUM: &[(&str, &str, Status)] = &[
+    (
+        "Clearance",
+        "Electrical",
+        Status::Covered(&["clearance", "clearance_by", "same_net"]),
+    ),
+    (
+        "Short-Circuit",
+        "Electrical",
+        Status::NotApplicable("net_short is always judged; it isn't a rule"),
+    ),
+    (
+        "Un-Routed Net",
+        "Electrical",
+        Status::NotApplicable("net_open is always judged; it isn't a rule"),
+    ),
+    ("Un-Connected Pin", "Electrical", Status::Planned("16.F")),
+    (
+        "Modified Polygon",
+        "Electrical",
+        Status::NotApplicable("fills are derived on every write, never stale (7.D)"),
+    ),
+    ("Creepage Distance", "Electrical", Status::Planned("16.F")),
+    (
+        "Width",
+        "Routing",
+        Status::Covered(&["track_width", "layer.track_width"]),
+    ),
+    ("Routing Topology", "Routing", Status::Planned("16.F")),
+    ("Routing Priority", "Routing", Status::Planned("16.F")),
+    ("Routing Layers", "Routing", Status::Planned("16.F")),
+    ("Routing Corners", "Routing", Status::Planned("16.F")),
+    ("Routing Via Style", "Routing", Status::Planned("16.F")),
+    ("Fanout Control", "Routing", Status::Planned("17")),
+    (
+        "Differential Pairs Routing",
+        "Routing",
+        Status::Covered(&["pair.gap", "pair.width", "pair.uncoupled_max"]),
+    ),
+    ("SMD To Corner", "SMT", Status::Planned("16.D")),
+    ("SMD To Plane", "SMT", Status::Planned("16.D")),
+    ("SMD Neck-Down", "SMT", Status::Planned("16.D")),
+    ("SMD Entry", "SMT", Status::Planned("16.D")),
+    ("Solder Mask Expansion", "Mask", Status::Planned("16.B")),
+    ("Paste Mask Expansion", "Mask", Status::Planned("16.B")),
+    (
+        "Power Plane Connect Style",
+        "Plane",
+        Status::Planned("16.C"),
+    ),
+    ("Power Plane Clearance", "Plane", Status::Planned("16.C")),
+    ("Polygon Connect Style", "Plane", Status::Planned("16.C")),
+    (
+        "Fabrication Testpoint Style",
+        "Testpoint",
+        Status::Planned("16.G"),
+    ),
+    (
+        "Fabrication Testpoint Usage",
+        "Testpoint",
+        Status::Planned("16.G"),
+    ),
+    (
+        "Assembly Testpoint Style",
+        "Testpoint",
+        Status::Planned("16.G"),
+    ),
+    (
+        "Assembly Testpoint Usage",
+        "Testpoint",
+        Status::Planned("16.G"),
+    ),
+    (
+        "Minimum Annular Ring",
+        "Manufacturing",
+        Status::NotApplicable(
+            "the preset's floor, always judged (drc_annular_ring); 16.J decides whether a scope may raise it",
+        ),
+    ),
+    ("Acute Angle", "Manufacturing", Status::Planned("16.D")),
+    (
+        "Hole Size",
+        "Manufacturing",
+        Status::NotApplicable("the preset's range, always judged (drc_drill)"),
+    ),
+    ("Layer Pairs", "Manufacturing", Status::Planned("16.D")),
+    (
+        "Hole To Hole Clearance",
+        "Manufacturing",
+        Status::NotApplicable("the preset's hole spacing, always judged (drc_hole_spacing)"),
+    ),
+    (
+        "Minimum Solder Mask Sliver",
+        "Manufacturing",
+        Status::Planned("16.B"),
+    ),
+    (
+        "Silk To Solder Mask Clearance",
+        "Manufacturing",
+        Status::Planned("16.B"),
+    ),
+    (
+        "Silk To Silk Clearance",
+        "Manufacturing",
+        Status::Planned("16.B"),
+    ),
+    ("Net Antennae", "Manufacturing", Status::Planned("16.D")),
+    (
+        "Board Outline Clearance",
+        "Manufacturing",
+        Status::Covered(&["edge_clearance"]),
+    ),
+    ("Parallel Segment", "High Speed", Status::Planned("16.F")),
+    (
+        "Length",
+        "High Speed",
+        Status::Covered(&["length.min", "length.max"]),
+    ),
+    (
+        "Matched Lengths",
+        "High Speed",
+        Status::Covered(&["length.match", "pair.skew_max"]),
+    ),
+    (
+        "Daisy Chain Stub Length",
+        "High Speed",
+        Status::Planned("16.F"),
+    ),
+    (
+        "Vias Under SMD",
+        "High Speed",
+        Status::Covered(&["via_in_pad"]),
+    ),
+    ("Maximum Via Count", "High Speed", Status::Planned("16.F")),
+    (
+        "Max Via Stub Length (Back Drilling)",
+        "High Speed",
+        Status::Planned("16.F"),
+    ),
+    ("Return Path", "High Speed", Status::Planned("16.C")),
+    ("Room Definition", "Placement", Status::Planned("16.E")),
+    ("Component Clearance", "Placement", Status::Planned("16.E")),
+    (
+        "Component Orientations",
+        "Placement",
+        Status::Planned("16.E"),
+    ),
+    ("Permitted Layers", "Placement", Status::Planned("16.E")),
+    ("Nets to Ignore", "Placement", Status::Planned("16.E")),
+    ("Height", "Placement", Status::Planned("16.E")),
+    (
+        "Impedance",
+        "Signal Integrity",
+        Status::Covered(&["impedance_tolerance"]),
+    ),
+    (
+        "Overshoot / Undershoot",
+        "Signal Integrity",
+        Status::Planned("16.G"),
+    ),
+    (
+        "Signal Top / Base Value",
+        "Signal Integrity",
+        Status::Planned("16.G"),
+    ),
+    ("Flight Time", "Signal Integrity", Status::Planned("16.G")),
+    ("Slope", "Signal Integrity", Status::Planned("16.G")),
+    ("Supply Nets", "Signal Integrity", Status::Planned("16.G")),
+    (
+        "Signal Stimulus",
+        "Signal Integrity",
+        Status::Planned("16.G"),
+    ),
+];
+
+/// Cadence Allegro's constraint types (#1577's table).
+pub const ALLEGRO: &[(&str, &str, Status)] = &[
+    (
+        "Line width min/max",
+        "Physical",
+        Status::Covered(&["track_width"]),
+    ),
+    ("Neck width/length", "Physical", Status::Planned("16.D")),
+    ("Vias list per class", "Physical", Status::Planned("16.F")),
+    (
+        "Blind/buried and micro via rules",
+        "Physical",
+        Status::Planned("16.F"),
+    ),
+    ("Min/max routing layer", "Physical", Status::Planned("16.F")),
+    (
+        "Allow etch on subclass",
+        "Physical",
+        Status::Planned("16.F"),
+    ),
+    (
+        "Allow pad-pad connect",
+        "Physical",
+        Status::Covered(&["via_in_pad"]),
+    ),
+    (
+        "Allow via-in-pad",
+        "Physical",
+        Status::Covered(&["via_in_pad"]),
+    ),
+    (
+        "Differential pair primary/neck gap",
+        "Physical",
+        Status::Planned("16.F"),
+    ),
+    (
+        "Spacing object matrix",
+        "Spacing",
+        Status::Covered(&["clearance_by"]),
+    ),
+    (
+        "Class-to-class spacing",
+        "Spacing",
+        Status::Covered(&["clearance"]),
+    ),
+    ("Region constraints", "Spacing", Status::Planned("16.E")),
+    (
+        "Same Net Spacing",
+        "Same Net Spacing",
+        Status::Covered(&["same_net"]),
+    ),
+    (
+        "Topology / wiring schedule",
+        "Electrical",
+        Status::Planned("16.F"),
+    ),
+    ("Stub length", "Electrical", Status::Planned("16.F")),
+    ("Exposed length", "Electrical", Status::Planned("16.F")),
+    (
+        "Propagation delay / match groups",
+        "Electrical",
+        Status::Planned("16.F"),
+    ),
+    (
+        "Total etch length",
+        "Electrical",
+        Status::Covered(&["length.min", "length.max"]),
+    ),
+    ("Max via count", "Electrical", Status::Planned("16.F")),
+    (
+        "Impedance",
+        "Electrical",
+        Status::Covered(&["impedance_tolerance"]),
+    ),
+    (
+        "Differential pair static/dynamic phase",
+        "Electrical",
+        Status::Planned("16.F"),
+    ),
+    (
+        "Uncoupled length",
+        "Electrical",
+        Status::Covered(&["pair.uncoupled_max"]),
+    ),
+    (
+        "Parallelism / crosstalk",
+        "Electrical",
+        Status::Planned("16.F"),
+    ),
+    (
+        "Return path / reference plane",
+        "Electrical",
+        Status::Planned("16.C"),
+    ),
+    (
+        "Component spacing matrix (DFA)",
+        "Assembly",
+        Status::Planned("16.E"),
+    ),
+    ("Component height", "Assembly", Status::Planned("16.E")),
+    ("Component orientation", "Assembly", Status::Planned("16.E")),
+    (
+        "Pin-to-pin spacing (DFA)",
+        "Assembly",
+        Status::Planned("16.E"),
+    ),
+    (
+        "Outline: route/shape/via to outline",
+        "Fabrication",
+        Status::Planned("16.D"),
+    ),
+    (
+        "Mask: pad-to-mask, sliver, pad not covered, via tenting",
+        "Fabrication",
+        Status::Planned("16.B"),
+    ),
+    (
+        "Annular ring",
+        "Fabrication",
+        Status::NotApplicable("the preset's floor, always judged (drc_annular_ring)"),
+    ),
+    (
+        "Copper features: acute angle, sliver, minimum width",
+        "Fabrication",
+        Status::Planned("16.D"),
+    ),
+    ("Thermal relief", "Fabrication", Status::Planned("16.C")),
+    (
+        "Silkscreen: silk to pad/mask, silk over part, text size",
+        "Fabrication",
+        Status::Planned("16.B"),
+    ),
+    (
+        "Drill: size, hole to hole, drill to copper",
+        "Fabrication",
+        Status::Covered(&["hole_clearance"]),
+    ),
+    (
+        "Paste: paste to pad, no-paste pads",
+        "Fabrication",
+        Status::Planned("16.B"),
+    ),
+    (
+        "Test points: probe spacing, testpoint to component",
+        "Fabrication",
+        Status::Planned("16.G"),
+    ),
+    (
+        "Dangling lines / vias",
+        "Fabrication",
+        Status::Planned("16.D"),
+    ),
+    (
+        "Route / via keepouts in packages, routing under parts",
+        "Placement",
+        Status::Planned("16.E"),
+    ),
+];
+
+/// `board.rules.kinds`: the catalogue, and Altium's and Allegro's rows;
+/// `only` one of `altium`, `allegro` or `kicad` keeps the kinds with such
+/// names and that list.
+pub fn json(only: Option<&str>) -> serde_json::Value {
+    use serde_json::json;
+    let row = |(name, cat, st): &(&str, &str, Status)| match st {
+        Status::Covered(keys) => {
+            json!({"rule": name, "category": cat, "status": "covered", "keys": keys})
+        }
+        Status::Planned(p) => {
+            json!({"rule": name, "category": cat, "status": "planned", "plan": p})
+        }
+        Status::NotApplicable(why) => {
+            json!({"rule": name, "category": cat, "status": "not_applicable", "reason": why})
+        }
+    };
+    let kinds: Vec<&Kind> = CATALOGUE
+        .iter()
+        .filter(|k| match only {
+            Some("altium") => !k.altium.is_empty(),
+            Some("allegro") => !k.allegro.is_empty(),
+            Some("kicad") => !k.kicad.is_empty(),
+            _ => true,
+        })
+        .collect();
+    let mut v = json!({"kinds": kinds});
+    if only.is_none() || only == Some("altium") {
+        v["altium"] = ALTIUM.iter().map(row).collect();
+    }
+    if only.is_none() || only == Some("allegro") {
+        v["allegro"] = ALLEGRO.iter().map(row).collect();
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `rules set`'s keys as the catalogue names them: placeholders
+    /// dropped, alternatives (`pair.gap|width`) spelled out.
+    fn settable() -> Vec<String> {
+        let mut out = Vec::new();
+        for k in crate::board::rulecmd::KEYS {
+            let k = k.replace(".<L>", "").replace(".<A>/<B>", "");
+            match k.split_once('|') {
+                Some((a, b)) => {
+                    let stem = &a[..a.rfind('.').map_or(0, |i| i + 1)];
+                    out.push(a.to_owned());
+                    out.push(format!("{stem}{b}"));
+                }
+                None => out.push(k),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_kind_is_a_key_rules_set_takes() {
+        let keys = settable();
+        for k in CATALOGUE {
+            assert!(
+                keys.iter().any(|x| x == k.key),
+                "{} isn't a key `board rules set` takes: {keys:?}",
+                k.key
+            );
+        }
+    }
+
+    #[test]
+    fn every_code_a_kind_names_is_a_code() {
+        for k in CATALOGUE {
+            for c in k.codes {
+                assert!(
+                    serde_json::from_value::<crate::error::Code>(serde_json::json!(c)).is_ok(),
+                    "{c}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_altium_and_allegro_row_is_covered_planned_or_not_applicable() {
+        for (name, _, st) in ALTIUM.iter().chain(ALLEGRO) {
+            match st {
+                Status::Covered(keys) => {
+                    assert!(!keys.is_empty(), "{name}");
+                    for key in *keys {
+                        assert!(
+                            CATALOGUE.iter().any(|k| k.key == *key),
+                            "{name}: {key} isn't a kind"
+                        );
+                    }
+                }
+                Status::Planned(plan) => assert!(
+                    ["16.B", "16.C", "16.D", "16.E", "16.F", "16.G", "16.J", "17"].contains(plan),
+                    "{name}: {plan}"
+                ),
+                Status::NotApplicable(why) => assert!(!why.is_empty(), "{name}"),
+            }
+        }
+        assert!(ALTIUM.len() >= 50 && ALLEGRO.len() >= 30, "#1577's tables");
+    }
+}

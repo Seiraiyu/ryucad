@@ -2374,6 +2374,7 @@ fn dispatch(
             set,
             expected_revision,
         } => crate::board::rulecmd::severity(session, &board, &set, expected_revision.as_deref()),
+        Request::BoardRulesKinds { only } => Ok(crate::board::kinds::json(only.as_deref())),
         Request::BoardRulesExplain { board, refs } => {
             crate::board::rulecmd::explain(session, &board, &refs)
         }

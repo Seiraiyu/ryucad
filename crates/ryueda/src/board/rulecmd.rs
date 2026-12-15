@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 30] = [
+pub const KEYS: [&str; 33] = [
     "clearance",
     "track_width",
     "via",
@@ -49,6 +49,9 @@ pub const KEYS: [&str; 30] = [
     "pi.decoupling_loop_max",
     "layer.<L>.track_width",
     "layer.<L>.pair.gap|width",
+    "clearance_by.<A>/<B>",
+    "same_net.<A>/<B>",
+    "via_in_pad",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -275,6 +278,39 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
             } else {
                 s.layers.insert(layer.to_owned(), r);
             }
+        }
+        (k, v) if k.starts_with("clearance_by.") || k.starts_with("same_net.") => {
+            let (field, pair) = k.split_once('.').expect("prefixed");
+            let (a, b) = pair.split_once('/').ok_or_else(|| {
+                invalid(format!("{k}: give two kinds, {field}.smd_pad/via"), "set")
+            })?;
+            let key = if a <= b {
+                format!("{a}/{b}")
+            } else {
+                format!("{b}/{a}")
+            };
+            let map = if field == "clearance_by" {
+                &mut s.clearance_by
+            } else {
+                &mut s.same_net
+            };
+            match v {
+                None => {
+                    map.remove(&key);
+                }
+                Some(v) => {
+                    map.insert(key, len(v)?);
+                }
+            }
+        }
+        ("via_in_pad", v) => {
+            s.via_in_pad = v
+                .map(|t| {
+                    serde_json::from_value(json!(t)).map_err(|_| {
+                        invalid("via_in_pad is forbidden, filled or allowed", "via_in_pad")
+                    })
+                })
+                .transpose()?;
         }
         (k, _) => return Err(unknown(k)),
     }
@@ -638,11 +674,14 @@ fn subject_of_facts<'a>(
     sub
 }
 
+/// An explained field: its name, and whether a set holds it.
+type Explained = (&'static str, fn(&RuleSet) -> bool);
+
 /// The scoped rules a subject meets, highest first: whether each applies
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [(&str, fn(&RuleSet) -> bool); 5] = [
+    let fields: [Explained; 5] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
