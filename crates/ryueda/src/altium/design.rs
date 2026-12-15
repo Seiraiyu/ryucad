@@ -55,11 +55,7 @@ fn has(s: &SheetFile, kind: i64) -> bool {
 /// names; when several are, the project's first decides, and an
 /// `import_scope_ambiguous` note says so if another would decide
 /// otherwise.
-pub fn join_of(
-    project: &Project,
-    sheets: &[SheetFile],
-    notes: &mut Vec<Note>,
-) -> (Join, NetScope) {
+pub fn join_of(project: &Project, sheets: &[SheetFile], notes: &mut Vec<Note>) -> (Join, NetScope) {
     let said = |j: Join| {
         (
             j,
@@ -1085,7 +1081,12 @@ pub(crate) mod tests {
     #[test]
     fn automatic_resolves_by_the_top_sheets_entries_then_ports() {
         for (entries, port, join, because) in [
-            (true, true, Join::Hierarchical, "sheet entries on the top sheet"),
+            (
+                true,
+                true,
+                Join::Hierarchical,
+                "sheet entries on the top sheet",
+            ),
             (false, true, Join::Flat, "ports, no sheet entries"),
             (false, false, Join::Global, "no ports or sheet entries"),
         ] {
@@ -1097,7 +1098,11 @@ pub(crate) mod tests {
         }
         let j = two_children(2);
         assert_eq!(
-            (j.scope.mode.as_str(), j.scope.resolved.as_str(), j.scope.because.as_str()),
+            (
+                j.scope.mode.as_str(),
+                j.scope.resolved.as_str(),
+                j.scope.because.as_str()
+            ),
             ("hierarchical", "hierarchical", "the project file says so")
         );
     }
@@ -1122,12 +1127,19 @@ pub(crate) mod tests {
         ];
         let mut notes = Vec::new();
         let j = join("p", &project(0), &sheets, &mut notes).unwrap();
-        assert_eq!(j.join, Join::Hierarchical, "the project's first top decides");
+        assert_eq!(
+            j.join,
+            Join::Hierarchical,
+            "the project's first top decides"
+        );
         let n = notes
             .iter()
             .find(|n| n.0.error.code == Code::ImportScopeAmbiguous)
             .expect("noted");
-        assert_eq!(n.0.error.details["tops"], serde_json::json!(["top.SchDoc", "other.SchDoc"]));
+        assert_eq!(
+            n.0.error.details["tops"],
+            serde_json::json!(["top.SchDoc", "other.SchDoc"])
+        );
         assert_eq!(n.0.error.details["resolved"], "hierarchical");
     }
 

@@ -118,6 +118,77 @@ fn project() -> (tempfile::TempDir, std::path::PathBuf) {
     (dir, root)
 }
 
+/// Each scope kind through the CLI: what `import design` resolved and
+/// recorded, and the nets it made (ryueda 22.B, #1396).
+#[test]
+fn each_scope_kind_imports_with_its_scope_recorded() {
+    use altium_project::Shape;
+    // (HierarchyMode, shape, resolved, because, IN of S1 joined to IN of S2)
+    for (mode, shape, resolved, because, joined) in [
+        (
+            0,
+            Shape::Entries,
+            "hierarchical",
+            "sheet entries on the top sheet",
+            false,
+        ),
+        (0, Shape::PortsOnly, "flat", "ports, no sheet entries", true),
+        (
+            0,
+            Shape::Neither,
+            "global",
+            "no ports or sheet entries",
+            false,
+        ),
+        (
+            1,
+            Shape::PortsOnly,
+            "flat",
+            "the project file says so",
+            true,
+        ),
+    ] {
+        let (_dir, root) = project();
+        let src = tempfile::tempdir().unwrap();
+        let spec = Spec {
+            scope: mode,
+            board: false,
+            ..FIXTURE
+        };
+        let (p, _) = altium_project::write_shaped(src.path(), &spec, shape);
+        let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+        assert_eq!(v["ok"], true, "{mode} {shape:?}: {v}");
+        let design = v["result"]["design"].as_str().unwrap().to_owned();
+        let rec: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("imports/gen.json")).unwrap()).unwrap();
+        assert_eq!(rec["format"], 2);
+        assert_eq!(
+            rec["options"]["scope"]["resolved"], resolved,
+            "{mode} {shape:?}"
+        );
+        assert_eq!(rec["options"]["scope"]["because"], because);
+        let show = ryueda(&root, &["import", "show"]);
+        assert_eq!(show["result"]["options"]["scope"]["resolved"], resolved);
+        let nl = ryueda(&root, &["netlist", &design]);
+        let together = nl["result"]["nets"].as_array().unwrap().iter().any(|n| {
+            let m: Vec<String> = n["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| {
+                    format!(
+                        "{}.{}",
+                        x["refdes"].as_str().unwrap_or("?"),
+                        x["number"].as_str().unwrap_or("?")
+                    )
+                })
+                .collect();
+            m.iter().any(|x| x == "R1_S1.1") && m.iter().any(|x| x == "R1_S2.1")
+        });
+        assert_eq!(together, joined, "{mode} {shape:?}: {nl}");
+    }
+}
+
 #[test]
 fn the_owners_altium_libraries_import() {
     // (file, symbols, footprints, components, models)
