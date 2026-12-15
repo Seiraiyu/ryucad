@@ -3134,7 +3134,11 @@ mod tests {
             (Code::PartNoData, "part_no_data", 1),
             (Code::PartsRateLimited, "parts_rate_limited", 4),
             (Code::PartLifecycle, "part_lifecycle", 1),
-            (Code::PartsFootprintAmbiguous, "parts_footprint_ambiguous", 1),
+            (
+                Code::PartsFootprintAmbiguous,
+                "parts_footprint_ambiguous",
+                1,
+            ),
             (Code::PartsPackageUnmapped, "parts_package_unmapped", 1),
             (Code::SymbolPinsInvalid, "symbol_pins_invalid", 1),
             (Code::KicadLibraryMissing, "kicad_library_missing", 1),
