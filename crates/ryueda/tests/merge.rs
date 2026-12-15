@@ -1799,3 +1799,96 @@ fn both_sides_routing_one_connection_is_flagged_and_dropped() {
         );
     }
 }
+
+#[test]
+fn the_same_part_both_sides_placed_is_flagged_and_dropped() {
+    let side = |id: &'static str, refdes: &'static str, x: &'static str| -> Vec<Vec<String>> {
+        let place = format!(r#"[{{"ref":"{refdes}","at":["{x}","18mm"]}}]"#);
+        let pin = |n: &str| format!("breakout/{id}/{n}");
+        [
+            vec![
+                "component",
+                "add",
+                "breakout",
+                "--of",
+                "c_100n",
+                "--id",
+                id,
+                "--refdes",
+                refdes,
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            vec!["connect".to_owned(), pin("1"), "SCL".to_owned()],
+            vec!["connect".to_owned(), pin("2"), "rail:GND".to_owned()],
+            vec!["board", "place", "main", "--ops", &place]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        ]
+        .into()
+    };
+    fn borrow(v: &[Vec<String>]) -> Vec<Vec<&str>> {
+        v.iter()
+            .map(|a| a.iter().map(String::as_str).collect())
+            .collect()
+    }
+    let (ours, theirs) = (side("cq1", "C97", "12mm"), side("cq2", "C98", "12.4mm"));
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = board_branches(&top, &run, &[], &borrow(&ours), &borrow(&theirs));
+        let v = ok(&board, &run, daemon, &["merge", "status"]);
+        let dup: Vec<&Value> = v["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["kind"] == "component_redundant")
+            .collect();
+        assert_eq!(dup.len(), 1, "{v}");
+        let id = dup[0]["id"].as_str().unwrap().to_owned();
+        // The two copies' courtyards clash, and keeping either side's
+        // board alone would leave the other part unplaced: withheld.
+        for c in v["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["kind"] == "board_clash")
+        {
+            assert!(
+                c["repairs"].as_array().unwrap().iter().all(|r| r["leaves"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|l| l["code"] != "board_unplaced")),
+                "a repair resolve would refuse is offered: {c}"
+            );
+        }
+        let out = ok(
+            &board,
+            &run,
+            daemon,
+            &["merge", "resolve", &id, "--repair", "drop_theirs"],
+        );
+        for p in [
+            "blocks/breakout/components/cq2.json",
+            "boards/main/placements/cq2.json",
+        ] {
+            assert!(!board.join(p).exists(), "{p}: {out}");
+        }
+        assert!(board.join("blocks/breakout/components/cq1.json").exists());
+        let after = ok(&board, &run, daemon, &["merge", "status"]);
+        assert_eq!(after["clean"], true, "{after}");
+        assert!(
+            after["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|w| w["id"] != id.as_str()),
+            "{after}"
+        );
+    }
+}
