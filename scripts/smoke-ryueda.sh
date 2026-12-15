@@ -291,6 +291,15 @@ has '"connection":"ratsnest:rail:vin:0"' "its connection is answered as ratsnest
 run undo
 run board ratsnest main
 has '"connections":[]' "undo routes it again"
+# Route search and site finders (ryueda 17.B): a via site for R3/1 and
+# its stub, answered with the route that writes it; R3 unrouted and two
+# candidates for vin's connection, nothing written; then undone.
+run board find-site main --via --net rail:vin --for R3/1 --count 1
+has '"command":"board route"' "a via site answers its stub's route"
+run board unroute main R3
+run board route main --net rail:vin --connection ratsnest:rail:vin:0 --candidates 2
+has '"candidates":[' "candidates are answered"
+run undo
 # Footprints by command (ryueda 7.F): one drawn by ops, rendered, judged
 # by the lint and deleted.
 run footprint create Test_Pad --mount smd --ops '[{"op":"add","pad":null,"number":"1","kind":"smd","shape":"rect","at":[0,0],"size":["1","1"],"layers":["copper.top","mask.top"]},{"op":"add","graphic":null,"type":"rect","layer":"courtyard.top","start":["-1","1"],"end":["1","-1"],"width":"0.05"},{"op":"add","field":"reference","layer":"silk.top","at":[0,"1.5"],"size":["1","1"],"thickness":"0.15"}]'
