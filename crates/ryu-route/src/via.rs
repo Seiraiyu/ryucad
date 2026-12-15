@@ -95,6 +95,53 @@ mod tests {
         assert_eq!(p, P::new(0, 0));
     }
 
+    /// #1475: a floor the clearances give holds against the via's own net
+    /// too (a surface pad, a hole); with none, its own net never stops it.
+    #[test]
+    fn a_via_keeps_its_floor_from_an_item_of_its_own_net() {
+        struct Floor;
+        impl Clearances<u32> for Floor {
+            fn need(&self, _: u32, _: &crate::world::Item<u32>, _: usize) -> i64 {
+                150_000
+            }
+            fn reach(&self) -> i64 {
+                400_000
+            }
+            fn via_floor(&self, _: u32, _: &crate::world::Item<u32>, _: usize) -> Option<i64> {
+                Some(400_000)
+            }
+        }
+        let w = Pads(vec![pad(1, 0, 0)]); // net 9
+        let p = place_via(
+            P::new(0, 0),
+            50_000,
+            3_000_000,
+            600_000,
+            &[0],
+            9,
+            &w,
+            &Floor,
+        )
+        .unwrap();
+        let disc = Body::stroke(p, p, 600_000);
+        assert_eq!(
+            measure::closer(&disc, &w.0[0].body, 400_000),
+            Verdict::No,
+            "{p:?}"
+        );
+        let free = place_via(
+            P::new(0, 0),
+            50_000,
+            3_000_000,
+            600_000,
+            &[0],
+            9,
+            &w,
+            &Flat(150_000),
+        );
+        assert_eq!(free.unwrap(), P::new(0, 0));
+    }
+
     #[test]
     fn a_via_lands_on_the_nearest_clear_grid_point() {
         let w = Pads(vec![pad(1, 0, 0)]);
