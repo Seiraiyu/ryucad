@@ -82,6 +82,51 @@ impl Frame {
             .sum();
         self.own(name) + children
     }
+    /// The frame in a line: `104 ms: viewport 89 (framing 81, uploads 5),
+    /// pump 6 (decode 5), tree 1, other 2`. Top-level phases largest
+    /// first, each with the phases under it in brackets, largest first;
+    /// whole milliseconds, anything under one left out. `other` is what no
+    /// phase covered.
+    pub fn line(&self) -> String {
+        use std::fmt::Write as _;
+        let ms = |d: Duration| d.as_millis();
+        let largest_first = |v: &mut Vec<(&str, Duration)>| {
+            v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        };
+        let mut tops: Vec<(&str, Duration)> = PHASES
+            .iter()
+            .filter(|(_, p)| p.is_none())
+            .map(|(n, _)| (*n, self.inclusive(n)))
+            .filter(|(_, d)| ms(*d) >= 1)
+            .collect();
+        largest_first(&mut tops);
+        let mut out = format!("{} ms", ms(self.total));
+        let mut sep = ": ";
+        for (name, d) in &tops {
+            let _ = write!(out, "{sep}{name} {}", ms(*d));
+            sep = ", ";
+            let mut kids: Vec<(&str, Duration)> = PHASES
+                .iter()
+                .filter(|(_, p)| *p == Some(*name))
+                .map(|(n, _)| (*n, self.own(n)))
+                .filter(|(_, d)| ms(*d) >= 1)
+                .collect();
+            largest_first(&mut kids);
+            if !kids.is_empty() {
+                let kids: Vec<String> = kids
+                    .iter()
+                    .map(|(n, d)| format!("{n} {}", ms(*d)))
+                    .collect();
+                let _ = write!(out, " ({})", kids.join(", "));
+            }
+        }
+        let covered: Duration = self.own.iter().sum();
+        let other = self.total.saturating_sub(covered);
+        if ms(other) >= 1 {
+            let _ = write!(out, "{sep}other {}", ms(other));
+        }
+        out
+    }
 }
 
 struct Clock {
@@ -257,5 +302,41 @@ mod tests {
         // A phase outside a frame times nothing.
         drop(enter("tree"));
         assert!(end().is_none());
+    }
+
+    fn frame(total: u64, own: &[(&str, u64)]) -> Frame {
+        let mut f = Frame {
+            total: Duration::from_millis(total),
+            own: vec![Duration::ZERO; PHASES.len()],
+        };
+        for (n, ms) in own {
+            f.own[index(n).unwrap()] = Duration::from_millis(*ms);
+        }
+        f
+    }
+
+    #[test]
+    fn a_frames_line_puts_the_largest_first_and_nests_by_the_table() {
+        let f = frame(
+            104,
+            &[
+                ("viewport", 1),
+                ("framing", 81),
+                ("uploads", 5),
+                ("picker", 2),
+                ("hover", 0),
+                ("pump", 1),
+                ("decode", 5),
+                ("activity", 7),
+                ("tree", 1),
+            ],
+        );
+        assert_eq!(
+            f.line(),
+            "104 ms: viewport 89 (framing 81, uploads 5, picker 2), activity 7, \
+             pump 6 (decode 5), tree 1, other 1"
+        );
+        // Under a millisecond is left out, and "other" too.
+        assert_eq!(frame(60, &[("tree", 60)]).line(), "60 ms: tree 60");
     }
 }
