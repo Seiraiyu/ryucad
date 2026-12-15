@@ -5,7 +5,7 @@
 use crate::core::command::{COMMANDS, Here};
 use ryu_app::command::Command;
 use ryu_app::keys::Binding;
-use ryueda::proto::{Request, VersionInfo};
+use ryueda::proto::{Call, Request, VersionInfo};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -20,15 +20,15 @@ impl ryu_app::link::Client for Eda {
         kind: ryu_session::live::Kind,
         name: Option<String>,
         participant: Option<String>,
-    ) -> Request {
-        Request::SessionHello {
+    ) -> Call {
+        Call::from(Request::SessionHello {
             kind,
             name,
             participant,
-        }
+        })
     }
-    fn cancel(token: String) -> Request {
-        Request::RequestCancel { token, name: None }
+    fn cancel(token: String) -> Call {
+        Call::from(Request::RequestCancel { token, name: None })
     }
     fn build(v: &VersionInfo) -> String {
         format!("ryueda {} ({})", v.ryueda, v.commit)

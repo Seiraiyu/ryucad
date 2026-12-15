@@ -12,7 +12,6 @@
 
 use ryu_mcad::envelope::{self as env, Circle, Sides};
 use ryueda::error::Code;
-use ryueda::proto::Request;
 use ryueda::session::Session;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -148,7 +147,7 @@ pub fn answer(data: &[u8]) -> Result<Value, ryueda::error::Error> {
     std::fs::write(&file, document(data)).unwrap();
     let mut s = Session::open(&root).unwrap();
     let job = ryu_session::job::Job::default();
-    let r = Request::from_rpc(
+    let r = ryueda::proto::Call::from_rpc(
         "board.envelope.apply",
         Some(json!({"board": "b", "file": file.to_string_lossy(), "dry_run": true})),
     )

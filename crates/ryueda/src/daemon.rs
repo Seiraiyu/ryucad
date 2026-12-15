@@ -3,7 +3,7 @@
 
 use crate::Eda;
 use crate::error::Result;
-use crate::proto::{Answer, Request, VersionInfo};
+use crate::proto::{Answer, Call, Request, VersionInfo};
 use crate::session::Session;
 use ryu_session::daemon::Control;
 use ryu_session::live::{Kind, Live};
@@ -23,7 +23,7 @@ impl ryu_session::Serve for Eda {
     const MANIFEST: &'static str = crate::project::MANIFEST;
     const IDLE_VAR: &'static str = "RYUEDA_IDLE_TIMEOUT";
     type Session = Session;
-    type Request = Request;
+    type Request = Call;
     type Version = VersionInfo;
     /// Part catalogues' downloads and distributors' calls, release
     /// packages (phase `package`), and fetches of
@@ -55,12 +55,12 @@ impl ryu_session::Serve for Eda {
         me.same_build(other)
     }
 
-    fn parse(method: &str, params: Option<Value>) -> Result<Request> {
-        Request::from_rpc(method, params)
+    fn parse(method: &str, params: Option<Value>) -> Result<Call> {
+        Call::from_rpc(method, params)
     }
 
-    fn control(req: &Request) -> Control {
-        match req {
+    fn control(call: &Call) -> Control {
+        match &call.req {
             Request::DaemonStatus { timings } => Control::Status { timings: *timings },
             Request::DaemonShutdown {} => Control::Shutdown,
             Request::RequestCancel { token, name } => Control::Cancel {
@@ -87,20 +87,20 @@ impl ryu_session::Serve for Eda {
         live: &mut Live<Eda>,
         me: Option<&str>,
         root: &Path,
-        req: Request,
+        call: Call,
         job: &ryu_session::job::Job,
     ) -> Result<Answer> {
-        crate::server::handle_job(session, Some(live), me, root, req, job)
+        crate::server::handle_call(session, Some(live), me, root, call, job)
     }
 
     fn prepare(
         session: &mut Option<Session>,
         _: &Live<Eda>,
         _: Option<&str>,
-        req: &Request,
+        call: &Call,
         job: &ryu_session::job::Job,
     ) -> Option<ryu_session::Prepared<Session>> {
-        crate::server::prepare(session, req, job)
+        crate::server::prepare(session, &call.req, job)
     }
 
     fn settle(session: &mut Option<Session>, live: &mut Live<Eda>, root: &Path) {

@@ -18,7 +18,7 @@ use crate::core::scene::{P, Scene};
 use ryu_app::canvas::Camera;
 use ryu_doc::error::{Code, Error, Result};
 use ryu_session::rpc::Answer;
-use ryueda::proto::Request;
+use ryueda::proto::{Call, Request};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -495,13 +495,13 @@ impl Window {
     }
 
     fn send(&mut self, r: Request, why: Why) -> u64 {
-        let t = self.link.send(r);
+        let t = self.link.send(Call::from(r));
         self.pending.insert(t, why);
         t
     }
 
     fn send_aside(&mut self, r: Request, why: Why) {
-        let t = self.link.send_aside(r, Default::default());
+        let t = self.link.send_aside(Call::from(r), Default::default());
         self.pending.insert(t, why);
     }
 
@@ -2145,7 +2145,7 @@ pub(crate) mod tests {
         pub params: Value,
     }
 
-    type Queue = Receiver<(u64, Request, Ask)>;
+    type Queue = Receiver<(u64, Call, Ask)>;
 
     /// A detached link's two queues, and what was read from them.
     pub struct Line {

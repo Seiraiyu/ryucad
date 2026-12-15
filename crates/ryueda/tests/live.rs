@@ -13,7 +13,6 @@ mod draw;
 use ryu_session::live::{Kind, Live};
 use ryueda::Eda;
 use ryueda::error::{Code, Error};
-use ryueda::proto::Request;
 use ryueda::session::Session;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -79,7 +78,7 @@ impl Here {
 
     /// `method` asked by `me` (the default agent when `None`).
     fn ask(&mut self, me: Option<&str>, method: &str, params: Value) -> Result<Value, Error> {
-        let req = Request::from_rpc(method, Some(params))?;
+        let req = ryueda::proto::Call::from_rpc(method, Some(params))?;
         let job = ryu_session::job::Job::default();
         let a = ryueda::server::answer(&mut self.session, Some(&mut self.live), me, req, &job)?;
         Ok(a.into_json()?.result)
