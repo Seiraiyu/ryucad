@@ -39,6 +39,36 @@ pub struct AssemblyForm {
     pub length_suffix: Cow<'static, str>,
     pub top: Cow<'static, str>,
     pub bottom: Cow<'static, str>,
+    /// How bottom parts' rotations are written (ryueda 20.A, #999).
+    #[serde(default, skip_serializing_if = "BottomRotation::is_identity")]
+    pub bottom_rotation: BottomRotation,
+}
+
+/// How a form writes a bottom part's rotation from the placement's
+/// (counterclockwise as seen from the top): `mirror` negates it, then
+/// `offset_mdeg` is added, modulo a turn. The identity writes it as
+/// placed (ryueda 7.A), and isn't written into a preset's document, so
+/// presets and their boards' content hashes keep their bytes until a
+/// form is changed (ryueda 20.A, #999).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BottomRotation {
+    #[serde(default)]
+    pub mirror: bool,
+    #[serde(default)]
+    pub offset_mdeg: i64,
+}
+
+impl BottomRotation {
+    pub fn is_identity(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The rotation written for a bottom part placed at `r`.
+    pub fn apply(&self, r: i64) -> i64 {
+        let turned = if self.mirror { -r } else { r };
+        (turned + self.offset_mdeg).rem_euclid(360_000)
+    }
 }
 
 /// A fabricator's solder mask over the outer layers (ryueda 8.D, #1246):
@@ -265,6 +295,11 @@ pub const JLC_ASSEMBLY: AssemblyForm = AssemblyForm {
     length_suffix: Cow::Borrowed("mm"),
     top: Cow::Borrowed("Top"),
     bottom: Cow::Borrowed("Bottom"),
+    // The identity until JLC's viewer says otherwise (#999, ryueda 20.A).
+    bottom_rotation: BottomRotation {
+        mirror: false,
+        offset_mdeg: 0,
+    },
 };
 
 /// Read from https://jlcpcb.com/capabilities/pcb-capabilities on

@@ -147,7 +147,11 @@ pub fn pos_form(rows: &[Row], f: &AssemblyForm) -> String {
                 format!("{}{}", mm(r.at[0]), f.length_suffix),
                 format!("{}{}", mm(r.at[1]), f.length_suffix),
                 if r.bottom { &f.bottom } else { &f.top }.to_string(),
-                degrees(r.rotation_mdeg),
+                degrees(if r.bottom {
+                    f.bottom_rotation.apply(r.rotation_mdeg)
+                } else {
+                    r.rotation_mdeg
+                }),
             ],
         );
     }
@@ -204,6 +208,57 @@ pub fn bom_form(lines: &[Line], f: &AssemblyForm) -> String {
 mod tests {
     use super::*;
     use crate::board::preset::JLC_2L;
+
+    fn bottom_row(r: i64) -> Row {
+        Row {
+            designator: "U1".into(),
+            value: "v".into(),
+            footprint: "f".into(),
+            at: [0, 0],
+            rotation_mdeg: r,
+            bottom: true,
+        }
+    }
+
+    #[test]
+    fn the_identity_writes_the_placements_rotation() {
+        let f = crate::board::preset::JLC_ASSEMBLY;
+        assert!(pos_form(&[bottom_row(90_000)], &f).ends_with(",Bottom,90\n"));
+    }
+
+    #[test]
+    fn a_mirrored_bottom_turns_the_other_way_from_its_offset() {
+        use crate::board::preset::BottomRotation;
+        let mut f = crate::board::preset::JLC_ASSEMBLY;
+        f.bottom_rotation = BottomRotation {
+            mirror: true,
+            offset_mdeg: 180_000,
+        };
+        for (r, want) in [
+            (0, "180"),
+            (90_000, "90"),
+            (180_000, "0"),
+            (270_000, "270"),
+            (45_500, "134.5"),
+        ] {
+            let t = pos_form(&[bottom_row(r)], &f);
+            assert!(t.ends_with(&format!(",Bottom,{want}\n")), "{r}: {t}");
+        }
+        let top = Row {
+            bottom: false,
+            ..bottom_row(90_000)
+        };
+        assert!(
+            pos_form(&[top], &f).ends_with(",Top,90\n"),
+            "top is never turned"
+        );
+    }
+
+    #[test]
+    fn the_identity_isnt_written_into_the_preset() {
+        let v = serde_json::to_value(crate::board::preset::JLC_ASSEMBLY).unwrap();
+        assert!(v.get("bottom_rotation").is_none(), "{v}");
+    }
 
     fn row(d: &str, x: i64, rot: i64) -> Row {
         Row {
