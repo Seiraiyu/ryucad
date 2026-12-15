@@ -1840,7 +1840,8 @@ pub fn check_with(
         b.rules.as_ref().and_then(|l| l.item.as_ref().ok()),
         &netlist,
     )
-    .with_stackup(&stackup);
+    .with_stackup(&stackup)
+    .with_parts(&occs);
     let board = b.id.to_string();
     let incomplete = shapes
         .notices
