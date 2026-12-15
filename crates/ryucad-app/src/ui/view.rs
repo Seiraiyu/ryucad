@@ -97,6 +97,8 @@ pub struct View {
     /// The model generation and whether sketches were shown, when the
     /// picker was made.
     picked_at: (u64, bool, bool),
+    /// Every mesh's picking trees, kept across pickers (#1506).
+    trees: crate::core::pick::MeshTrees,
     /// The point vertex positions are relative to on the GPU.
     reference: Option<[f64; 3]>,
     scene: Option<Scene>,
@@ -445,6 +447,7 @@ impl View {
             ran: None,
             picker: None,
             picked_at: (0, true, true),
+            trees: Default::default(),
             reference: None,
             scene: None,
             texture: None,
@@ -622,11 +625,14 @@ impl View {
             let _p = crate::core::clock::enter("picker");
             self.picker = Some(
                 Picker::of(&ws.model, self.sketches)
+                    .with_trees(&self.trees)
                     .with_datums(&ws.model, self.datums)
                     .with_compare(ws.painted())
                     .with_sections(&ws.view.sections.planes),
             );
             self.picked_at = wanted;
+            // The old picker is gone: trees of meshes nothing holds go.
+            self.trees.prune();
         }
         self.picker.as_ref().expect("just made")
     }

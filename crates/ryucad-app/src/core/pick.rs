@@ -461,6 +461,38 @@ impl MeshTrees {
         t
     }
 
+    /// Builds the trees of every mesh in `meshes` it doesn't keep, in
+    /// parallel, once each: what a new picker asks for its bodies, so
+    /// no hover builds one inside its frame.
+    fn build<'a>(&self, meshes: impl Iterator<Item = &'a Arc<WireBody>>) {
+        use rayon::prelude::*;
+        let missing: Vec<Arc<WireBody>> = {
+            let kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let mut seen = std::collections::HashSet::new();
+            meshes
+                .filter(|m| {
+                    let key = Arc::as_ptr(m) as usize;
+                    !kept.contains_key(&key) && seen.insert(key)
+                })
+                .cloned()
+                .collect()
+        };
+        if missing.is_empty() {
+            return;
+        }
+        let built: Vec<(Arc<WireBody>, Option<Arc<MeshTree>>)> = missing
+            .into_par_iter()
+            .map(|m| {
+                let t = mesh_of(&m).and_then(MeshTree::new).map(Arc::new);
+                (m, t)
+            })
+            .collect();
+        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for (m, t) in built {
+            kept.insert(Arc::as_ptr(&m) as usize, (m, t));
+        }
+    }
+
     /// Drops the trees of meshes nothing but this holds any more.
     pub fn prune(&self) {
         let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -925,6 +957,7 @@ impl Picker {
         }
         if moved {
             self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            self.trees.build(self.bodies.iter().map(|b| &b.mesh));
             let boxes: Vec<([f64; 3], [f64; 3])> =
                 self.bodies.iter().map(|b| (b.lo, b.hi)).collect();
             self.tree.refit(&boxes);
@@ -951,6 +984,7 @@ impl Picker {
     /// ones it builds there: the window's, which outlive its pickers.
     pub fn with_trees(mut self, trees: &MeshTrees) -> Picker {
         self.trees = trees.clone();
+        self.trees.build(self.bodies.iter().map(|b| &b.mesh));
         self
     }
 
