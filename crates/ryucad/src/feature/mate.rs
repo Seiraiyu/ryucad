@@ -12,8 +12,8 @@ use crate::part::part_kind;
 use crate::units::Unit;
 use serde_json::{Value, json};
 
-pub(crate) const MATE: [&str; 8] = [
-    "form", "a", "b", "a_offset", "b_offset", "angle", "distance", "limits",
+pub(crate) const MATE: [&str; 9] = [
+    "form", "a", "b", "a_offset", "b_offset", "angle", "distance", "axis", "limits",
 ];
 
 /// A connector as a file holds it, from its text: an entity of an
@@ -126,6 +126,9 @@ pub(crate) fn mate_from(
             if !form.takes_distance() {
                 o.remove("distance");
             }
+            if !form.takes_axis() {
+                o.remove("axis");
+            }
             if let Some(Value::Object(l)) = o.get_mut("limits") {
                 if !form.takes_angle() {
                     l.remove("angle");
@@ -188,6 +191,15 @@ pub(crate) fn mate_from(
             }
             None => {}
         }
+    }
+    match f.axis.as_deref() {
+        Some("" | "z") => {
+            o.remove("axis");
+        }
+        Some(a) => {
+            o.insert("axis".into(), json!(a));
+        }
+        None => {}
     }
     if let Some(given) = &f.limits {
         let bad = |what: &str| {

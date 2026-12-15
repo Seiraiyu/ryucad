@@ -2766,6 +2766,9 @@ fn dispatch(
             layers,
             nets,
         } => crate::board::cmd::near(session, &board, &at, &within, &kinds, &layers, &nets),
+        Request::BoardFindSite { board, ask } => {
+            crate::board::sitecmd::find_site(session, &board, &ask)
+        }
         Request::BoardDescribe { board, refs, nets } => {
             crate::board::cmd::describe(session, &board, &refs, &nets)
         }

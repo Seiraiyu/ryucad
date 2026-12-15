@@ -77,6 +77,15 @@ pub struct Model {
     /// pattern keys its rebuild on. Not in `hash`, so models without such
     /// readers key as before.
     pub places_hash: String,
+    /// Every subassembly it places, at any depth, by its path from here and
+    /// its pose in this model's frame (composed as its occurrences' are):
+    /// what a connector naming a subassembly's own frame is at (ryucad
+    /// 43.A). In the hash only for a subassembly that places nothing, so
+    /// no model with occurrences under every subassembly hashes otherwise.
+    /// That leaves a gap: edits that move a subassembly and move its
+    /// contents back by as much keep every occurrence's pose, so the hash,
+    /// while the subassembly's frame moves.
+    pub frames: Vec<(Vec<Id>, Rigid)>,
 }
 
 /// How a release label resolved: at the commit where its record became
@@ -120,7 +129,7 @@ pub type Pins = BTreeMap<Node, Result<Arc<Pinned>>>;
 pub type Node = (Id, Rev);
 
 impl Model {
-    pub(crate) fn new(occurrences: Vec<Occurrence>) -> Model {
+    pub(crate) fn new(occurrences: Vec<Occurrence>, frames: Vec<(Vec<Id>, Rigid)>) -> Model {
         let mut h = blake3::Hasher::new();
         for o in &occurrences {
             let path: Vec<&str> = o.path.iter().map(Id::as_str).collect();
@@ -134,6 +143,20 @@ impl Model {
                 h.update(format!(" datum {d} {}\n", m.hash).as_bytes());
             }
             h.update(&pose_bits(&o.pose));
+        }
+        if !frames.is_empty() {
+            // Every path an occurrence lies under, once: a frame among them
+            // is left to those occurrences' poses (see `frames`).
+            let under: std::collections::HashSet<&[Id]> = occurrences
+                .iter()
+                .flat_map(|o| (1..=o.path.len()).map(|k| &o.path[..k]))
+                .collect();
+            for (p, r) in &frames {
+                if !under.contains(p.as_slice()) {
+                    h.update(format!("frame {}\n", path_text(p)).as_bytes());
+                    h.update(&pose_bits(r));
+                }
+            }
         }
         let mut ph = blake3::Hasher::new();
         let mut any = false;
@@ -155,6 +178,7 @@ impl Model {
             failing: None,
             assembly: false,
             places_hash,
+            frames,
         }
     }
 
@@ -189,16 +213,19 @@ impl Model {
             .filter(|(_, r)| r.is_err())
             .map(|(id, _)| id.to_string())
             .collect();
-        let mut m = Model::new(vec![Occurrence {
-            path: Vec::new(),
-            part: part.id.clone(),
-            rev: rev.clone(),
-            solids: shown,
-            datums: Arc::new(datums),
-            places: Arc::new(crate::places::Places::of(part, result)),
-            pose: Rigid::IDENTITY,
-            within: Vec::new(),
-        }]);
+        let mut m = Model::new(
+            vec![Occurrence {
+                path: Vec::new(),
+                part: part.id.clone(),
+                rev: rev.clone(),
+                solids: shown,
+                datums: Arc::new(datums),
+                places: Arc::new(crate::places::Places::of(part, result)),
+                pose: Rigid::IDENTITY,
+                within: Vec::new(),
+            }],
+            Vec::new(),
+        );
         m.failing = (!failing.is_empty()).then_some(failing);
         m
     }
@@ -208,7 +235,16 @@ impl Model {
     /// pose.
     pub fn of_assembly(result: &PartResult) -> Model {
         let mut out = Vec::new();
+        let mut frames: Vec<(Vec<Id>, Rigid)> = Vec::new();
         let mut place = |prefix: Vec<Id>, placed: &Placed| {
+            if placed.model.assembly {
+                frames.push((prefix.clone(), placed.pose));
+            }
+            for (p, r) in &placed.model.frames {
+                let mut path = prefix.clone();
+                path.extend(p.iter().cloned());
+                frames.push((path, placed.pose.then_after(r)));
+            }
             for o in &placed.model.occurrences {
                 let mut path = prefix.clone();
                 path.extend(o.path.iter().cloned());
@@ -247,7 +283,7 @@ impl Model {
                 _ => {}
             }
         }
-        Model::new(out)
+        Model::new(out, frames)
     }
 
     /// How many occurrences [`Model::of_assembly`] gathers from `result`,
@@ -1879,6 +1915,77 @@ pub(crate) mod tests {
     use crate::testing::{call, fresh};
     use serde_json::{Value, json};
     use std::path::Path;
+
+    #[test]
+    fn an_assembly_model_keeps_its_subassemblies_frames() {
+        let (dir, mut s) = project();
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "stage", "kind": "assembly"}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "empty", "kind": "assembly"}),
+        )
+        .unwrap();
+        place_in(
+            dir.path(),
+            "stage",
+            "r",
+            "plate",
+            json!("working"),
+            [0.0, 0.0, 0.0],
+        );
+        place_in(
+            dir.path(),
+            "frame",
+            "s1",
+            "stage",
+            json!("working"),
+            [0.1, 0.0, 0.0],
+        );
+        place_in(
+            dir.path(),
+            "stage",
+            "inner",
+            "empty",
+            json!("working"),
+            [0.0, 0.02, 0.0],
+        );
+        s.refresh().unwrap();
+        let m = s.model(&id("frame"), &Rev::Working).unwrap();
+        let frames: Vec<(String, [f64; 3])> = m
+            .frames
+            .iter()
+            .map(|(p, r)| {
+                let t = r.translation_part();
+                (path_text(p), [t.x, t.y, t.z])
+            })
+            .collect();
+        assert_eq!(
+            frames,
+            [
+                ("s1".to_owned(), [0.1, 0.0, 0.0]),
+                ("s1/inner".to_owned(), [0.1, 0.02, 0.0])
+            ]
+        );
+        // Another empty subassembly changes the model's hash: no
+        // occurrence's pose covers it.
+        let before = m.hash.clone();
+        place_in(
+            dir.path(),
+            "stage",
+            "inner2",
+            "empty",
+            json!("working"),
+            [0.0, 0.03, 0.0],
+        );
+        s.refresh().unwrap();
+        assert_ne!(s.model(&id("frame"), &Rev::Working).unwrap().hash, before);
+    }
 
     #[test]
     fn labels_instances_name_are_looked_up_again_when_the_files_change() {
