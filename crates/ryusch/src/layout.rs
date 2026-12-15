@@ -490,6 +490,25 @@ impl Instruction {
 }
 
 impl Layout {
+    /// The layout less the parts and nets `named` names: their places,
+    /// text, places in regions, labels and wires (ryueda 21.A, #802). A
+    /// stored layout that breaks a rule seeds the next lay-out without
+    /// what the rule names, which the engine then places and draws again
+    /// as new; everything else keeps its place. A region left with no
+    /// part, unless named by the agent, goes too.
+    pub fn without(&self, named: &std::collections::BTreeSet<String>) -> Layout {
+        let mut l = self.clone();
+        l.placed.retain(|k, _| !named.contains(k));
+        l.text.retain(|k, _| !named.contains(k));
+        for r in l.regions.values_mut() {
+            r.parts.retain(|k| !named.contains(k));
+        }
+        l.regions.retain(|_, r| !r.parts.is_empty() || r.named);
+        l.labels.retain(|k, _| !named.contains(k));
+        l.routes.retain(|k, _| !named.contains(k));
+        l
+    }
+
     /// Whether a lasting instruction names a pin (a pin-level `align`),
     /// which an older reader would take for a part that isn't there.
     pub fn names_pins(&self) -> bool {
@@ -877,5 +896,32 @@ mod tests {
         let mut moved = rel.clone();
         moved.regions.get_mut("r2").unwrap().at = [300, 0];
         assert_eq!(moved.absolute().notes["i1"].at, [350, 60]);
+    }
+}
+
+#[cfg(test)]
+mod without_tests {
+    use super::*;
+
+    #[test]
+    fn without_drops_what_it_names_and_keeps_the_rest() {
+        let b = crate::testing::seeded(3, 4);
+        let l = crate::engine::lay_out(&b).unwrap().layout;
+        let part = l.placed.keys().next().unwrap().clone();
+        let net = l.routes.keys().next().unwrap().clone();
+        let named: std::collections::BTreeSet<String> = [part.clone(), net.clone()].into();
+        let w = l.without(&named);
+        assert!(!w.placed.contains_key(&part) && !w.text.contains_key(&part));
+        assert!(!w.routes.contains_key(&net) && !w.labels.contains_key(&net));
+        assert!(w.regions.values().all(|r| !r.parts.contains(&part)));
+        for (k, p) in &l.placed {
+            if *k != part {
+                assert_eq!(w.placed.get(k), Some(p), "{k}");
+            }
+        }
+        assert_eq!(w.sheets, l.sheets);
+        assert_eq!(w.instructions, l.instructions);
+        // Nothing named, nothing gone.
+        assert_eq!(l.without(&Default::default()), l);
     }
 }
