@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Every kind `merge.status` reports. The strings are stable.
-pub const KINDS: [&str; 16] = [
+pub const KINDS: [&str; 18] = [
     "value",
     "delete_edit",
     "order",
@@ -40,6 +40,8 @@ pub const KINDS: [&str; 16] = [
     "pdm_broke",
     "board_clash",
     "board_unchecked",
+    "layout_whole",
+    "board_redundant",
 ];
 
 /// What the merge broke in PDM (`ryupdm::merge::validate_for`): each
@@ -173,6 +175,7 @@ pub fn scope(conflict: &str) -> String {
     if let Some(rest) = conflict
         .strip_prefix("board:")
         .or_else(|| conflict.strip_prefix("faults:board:"))
+        .or_else(|| conflict.strip_prefix("redundant:"))
     {
         return board_of(rest);
     }
@@ -1347,6 +1350,7 @@ pub(crate) mod tests {
             ("faults:board:main/71fe55cf69247988", "board:main"),
             ("boards/main/tracks/tspare.json#/net", "board:main"),
             ("faults:boards/main/tracks/t.json#/net", "board:main"),
+            ("redundant:main/0123456789abcdef", "board:main"),
         ] {
             assert_eq!(scope(id), want, "{id}");
         }
@@ -1355,6 +1359,8 @@ pub(crate) mod tests {
             "annotate_conflict",
             "name_clash",
             "merge_faults",
+            "layout_whole",
+            "board_redundant",
         ] {
             assert!(KINDS.contains(&k), "{k}");
         }
