@@ -354,14 +354,20 @@ mod tests {
     }
 
     /// The handler goes with the stream: once the watcher is dropped, its
-    /// channel closes.
+    /// channel closes. Events FSEvents queued before the drop may come
+    /// first (the folder's own, #1530), so they are drained until it does.
     #[test]
     fn a_dropped_watcher_releases_its_handler() {
         let (_d, _root, w, rx) = watched();
         drop(w);
-        match rx.recv_timeout(Duration::from_secs(10)) {
-            Err(RecvTimeoutError::Disconnected) => {}
-            other => panic!("the handler outlived its watcher: {other:?}"),
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(_) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => panic!("the handler outlived its watcher"),
+            }
         }
     }
 
