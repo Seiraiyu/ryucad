@@ -173,6 +173,42 @@ impl<'a> Side<'a> {
         }
     }
 
+    /// Each of [`Side::pieces`]' pieces' tolerance, in their order, from
+    /// `at`, each mesh position's ([`position_slack`]): the largest of its
+    /// corners'. A piece lies within the chord and that of the entity
+    /// (#1498): a triangle's inner corners are surface points, and its
+    /// boundary corners are its edges' samples, each within its edge's (or
+    /// vertex's) tolerance of the surface point at its parameters. Pieces
+    /// of a vertex or an edge take the entity's own tolerance.
+    pub(super) fn piece_slack(
+        &self,
+        mesh: Option<&BodyMesh>,
+        at: &[f64],
+        count: usize,
+    ) -> Vec<f64> {
+        let Some(m) = mesh else {
+            return vec![self.tolerance(); count];
+        };
+        if !matches!(self.entity, Entity::Face(_) | Entity::Body) {
+            return vec![self.tolerance(); count];
+        }
+        let mut out = Vec::with_capacity(count);
+        for f in self.faces() {
+            let Some(fm) = m.faces.iter().find(|fm| fm.face == f) else {
+                continue;
+            };
+            for t in &m.triangles[fm.triangles.start as usize..fm.triangles.end as usize] {
+                let w = t
+                    .iter()
+                    .map(|&k| at[m.corners[k as usize].position as usize])
+                    .fold(LINEAR_RESOLUTION, f64::max);
+                out.push(w);
+            }
+        }
+        debug_assert_eq!(out.len(), count);
+        out
+    }
+
     /// The mesh pieces of the entity, placed, and their hints.
     pub(super) fn pieces(&self, mesh: Option<&BodyMesh>) -> (Vec<Piece>, Vec<Hint>) {
         let (mut pieces, mut hints) = (Vec::new(), Vec::new());
@@ -420,7 +456,7 @@ pub fn distance_with(
 }
 
 /// [`distance`] with a meter. Past `clear_of`, a mesh round whose lower
-/// bound is already beyond it ends the measure there ([`super::thin`]).
+/// bound is already beyond it ends the measure there.
 pub(super) fn distance_in(
     a: (&Body, Entity, &Rigid),
     b: (&Body, Entity, &Rigid),
@@ -453,42 +489,158 @@ pub(super) fn distance_in(
         {
             return Ok(d);
         }
-        let (pa, ha) = a.pieces(ma.as_ref());
-        let (pb, hb) = b.pieces(mb.as_ref());
+        let at = Round {
+            chord,
+            size,
+            target,
+            clear_of,
+            meets: true,
+        };
+        let (pa, pb) = (
+            Prep::of(&a, ma.as_ref(), None),
+            Prep::of(&b, mb.as_ref(), None),
+        );
+        match at.step(&a, &b, &pa, &pb, meter)? {
+            Step::Done(d) => return Ok(d),
+            Step::Again(d) => last = Some(d),
+        }
+        let next = chord / 4.0;
+        if next < 10.0 * LINEAR_RESOLUTION {
+            break;
+        }
+        chord = next;
+    }
+    last.ok_or_else(|| MeasureError::Unsupported.into())
+}
+
+/// One mesh round of a measure: its chord, and the size and target of
+/// the measure.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Round {
+    pub(super) chord: f64,
+    pub(super) size: f64,
+    pub(super) target: f64,
+    pub(super) clear_of: Option<f64>,
+    /// Whether a lower bound of zero is settled by [`meets`] this round.
+    /// The thin pass leaves it to its last, finest round (#1498): at a
+    /// coarse chord most near pairs' bounds reach zero, and each test
+    /// intersects the faces exactly.
+    pub(super) meets: bool,
+}
+
+/// One side's mesh pieces in a box tree, their hints by tag, and each
+/// piece's own tolerance where it is measured locally
+/// ([`Side::piece_slack`], the thin pass's, #1498); empty where the
+/// entity's largest ([`Side::tolerance`]) is taken, as [`distance`] does.
+pub(super) struct Prep {
+    tree: Tree,
+    hints: Vec<Hint>,
+    slack: Vec<f64>,
+}
+
+impl Prep {
+    /// `s`'s pieces of `mesh`, each with its own tolerance from `local`,
+    /// the mesh's [`position_slack`], or the entity's for `None`.
+    pub(super) fn of(s: &Side<'_>, mesh: Option<&BodyMesh>, local: Option<&[f64]>) -> Prep {
+        let (pieces, hints) = s.pieces(mesh);
+        let slack = match local {
+            Some(at) => s.piece_slack(mesh, at, pieces.len()),
+            None => Vec::new(),
+        };
+        Prep {
+            tree: Tree::new(pieces),
+            hints,
+            slack,
+        }
+    }
+
+    /// Whether some pair of pieces of `self` and `other` lies within `d`
+    /// plus both pieces' own tolerances ([`Tree::any_within_less`]).
+    pub(super) fn any_within(&self, other: &Prep, d: f64) -> bool {
+        self.tree
+            .any_within_less(&other.tree, d, &self.slack, &other.slack)
+    }
+}
+
+/// Each position of `mesh`'s tolerance: a vertex's at a vertex, an edge's
+/// at its inner samples, nothing inside a face (#1498).
+pub(super) fn position_slack(body: &Body, mesh: &BodyMesh) -> Vec<f64> {
+    let mut at = vec![0.0f64; mesh.positions.len()];
+    for p in &mesh.edges {
+        let edge = &body.edges[p.edge];
+        let n = p.positions.len();
+        for (k, &i) in p.positions.iter().enumerate() {
+            let t = if k == 0 {
+                body.vertices[edge.start].tolerance.get()
+            } else if k + 1 == n {
+                body.vertices[edge.end].tolerance.get()
+            } else {
+                edge.tolerance.get()
+            };
+            at[i as usize] = at[i as usize].max(t);
+        }
+    }
+    at
+}
+
+/// What a round found: the measure, done, or its bound so far, wider
+/// than the target.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Step {
+    Done(Distance),
+    Again(Distance),
+}
+
+impl Round {
+    /// The round over `pa` and `pb`, `a`'s and `b`'s pieces of meshes at
+    /// `self.chord`.
+    pub(super) fn step(
+        &self,
+        a: &Side<'_>,
+        b: &Side<'_>,
+        pa: &Prep,
+        pb: &Prep,
+        meter: &Meter,
+    ) -> Result<Step, Error> {
+        let (chord, size) = (self.chord, self.size);
+        let (ha, hb) = (&pa.hints, &pb.hints);
         // The tree walk, by the pieces it is built over.
         meter
-            .charge((pa.len() + pb.len()) as u64)
+            .charge((pa.tree.len() + pb.tree.len()) as u64)
             .map_err(|_| Error::Cancelled)?;
-        let near = Tree::new(pa)
-            .nearest(&Tree::new(pb))
-            .ok_or(MeasureError::Unsupported)?;
-        let slack_a = if matches!(a.entity, Entity::Vertex(_)) {
-            0.0
-        } else {
-            chord
+        let slack = |s: &Side<'_>| {
+            if matches!(s.entity, Entity::Vertex(_)) {
+                0.0
+            } else {
+                chord
+            }
         };
-        let slack_b = if matches!(b.entity, Entity::Vertex(_)) {
-            0.0
+        let (slack_a, slack_b) = (slack(a), slack(b));
+        let near = pa.tree.nearest(&pb.tree).ok_or(MeasureError::Unsupported)?;
+        let lower = if pa.slack.is_empty() || pb.slack.is_empty() {
+            near.distance - slack_a - slack_b - a.tolerance() - b.tolerance() - 1e-12 * size
         } else {
-            chord
+            let least = pa
+                .tree
+                .nearest_less(&pb.tree, &pa.slack, &pb.slack, &near)
+                .ok_or(MeasureError::Unsupported)?;
+            least - slack_a - slack_b - 1e-12 * size
         };
-        let lower =
-            near.distance - slack_a - slack_b - a.tolerance() - b.tolerance() - 1e-12 * size;
         let (mut xa, mut at_a) = a.lift(near.a.0, ha[near.a.1 as usize]);
         let (mut xb, mut at_b) = b.lift(near.b.0, hb[near.b.1 as usize]);
         let mut upper = xa.distance(xb);
         // Surely clear of `clear_of` already: no finer round can matter
         // to [`super::thin`].
-        if let Some(c) = clear_of
+        if let Some(c) = self.clear_of
             && lower > c
         {
-            return Ok(Distance {
+            return Ok(Step::Done(Distance {
                 distance: Value::Bounded {
                     value: upper,
                     bound: upper - lower,
                 },
                 points: [xa, xb],
-            });
+            }));
         }
         for _ in 0..40 {
             // A pair of Newton projections.
@@ -510,13 +662,25 @@ pub(super) fn distance_in(
                 break;
             }
         }
-        if lower <= 0.0
-            && let Some(p) = meets(&a, &b, upper, xa.lerp(xb, 0.5), meter)?
-        {
-            return Ok(Distance {
+        if lower <= 0.0 && !self.meets {
+            return Ok(Step::Again(Distance {
+                distance: Value::Bounded {
+                    value: upper,
+                    bound: upper,
+                },
+                points: [xa, xb],
+            }));
+        }
+        let hit = if lower <= 0.0 {
+            meets(a, b, upper, xa.lerp(xb, 0.5), meter)?
+        } else {
+            None
+        };
+        if let Some(p) = hit {
+            return Ok(Step::Done(Distance {
                 distance: Value::Exact(0.0),
                 points: [p, p],
-            });
+            }));
         }
         let d = Distance {
             distance: Value::Bounded {
@@ -525,15 +689,12 @@ pub(super) fn distance_in(
             },
             points: [xa, xb],
         };
-        let next = chord / 4.0;
-        let enough = upper - lower.max(0.0) <= target;
-        last = Some(d);
-        if enough || next < 10.0 * LINEAR_RESOLUTION {
-            break;
-        }
-        chord = next;
+        Ok(if upper - lower.max(0.0) <= self.target {
+            Step::Done(d)
+        } else {
+            Step::Again(d)
+        })
     }
-    last.ok_or_else(|| MeasureError::Unsupported.into())
 }
 
 /// The entity's body meshed at `chord`, unless it is a vertex. A mesh
@@ -703,7 +864,7 @@ fn meets(
 
 /// The exact distance where both entities are analytic and their
 /// geometry's own distance is attained inside both.
-fn closed_form(a: &Side<'_>, b: &Side<'_>) -> Option<Distance> {
+pub(super) fn closed_form(a: &Side<'_>, b: &Side<'_>) -> Option<Distance> {
     use Entity::*;
     match (a.entity, b.entity) {
         (Vertex(v), Vertex(w)) => {
