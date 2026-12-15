@@ -42,8 +42,11 @@ pub(super) fn assemble(
         }
     }
     let mut sample_at: Vec<Vec<u32>> = vec![Vec::new(); b.edges.slot_count()];
+    // Every edge sampled: all of them, or a few faces' (`tessellate_faces_in`).
     for e in b.edges() {
-        let s = samples[e.index()].as_ref().expect("sampled");
+        let Some(s) = samples[e.index()].as_ref() else {
+            continue;
+        };
         let edge = &b.edges[e];
         let n = s.points.len() - 1;
         let mut at = vec![vertex_at[edge.start.index()]];
@@ -65,7 +68,9 @@ pub(super) fn assemble(
         Anchor::Free => unreachable!("free points have no fixed position"),
     };
     for f in b.faces() {
-        let w = work[f.index()].as_ref().expect("meshed");
+        let Some(w) = work[f.index()].as_ref() else {
+            continue;
+        };
         if let Some(kind) = w.fault {
             mesh.faults.push(FaceFault { face: f, kind });
             continue;

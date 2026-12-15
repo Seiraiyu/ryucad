@@ -244,40 +244,17 @@ fn body_findings(
                 }
             );
         }
-        if r.capped {
-            // Past its cap (#1496): what it found stands, and one
-            // cannot_check says how many pairs went unmeasured.
-            let found = ryukei::measure::ThinReport {
-                unchecked: Vec::new(),
-                ..r.clone()
-            };
-            out.extend(thin_findings(part, feature, b, thin, &found));
-            let mut f = finding(
-                "cannot_check",
-                part,
-                feature,
-                format!(
-                    "{part}/{feature}: the thin-wall check stopped at its work cap; {} pair(s) of \
-                     faces weren't measured",
-                    r.unchecked.len()
-                ),
-            );
-            f["check"] = json!("thin");
-            f["reason"] = json!("budget");
-            f["unmeasured"] = json!(r.unchecked.len());
-            f["cap"] = json!(ryukei::measure::THIN_CAP);
-            out.push(f);
-        } else {
-            out.extend(thin_findings(part, feature, b, thin, &r));
-        }
+        out.extend(thin_findings(part, feature, b, thin, &r));
     }
     Ok(out)
 }
 
 /// `faces_too_close` for each pair of a solid's faces closer than `thin`
 /// (`check.thin_wall`, #1293), naming the faces, the features that made
-/// them and what lies between; and `cannot_check` naming the pairs whose
-/// distance couldn't be measured.
+/// them and what lies between; a capped pass's one `cannot_check` with
+/// `reason: "budget"`, counting the pairs it left unmeasured (#1496,
+/// #1498); and `cannot_check` naming the pairs measured and left
+/// undecided.
 fn thin_findings(
     part: &Id,
     solid: &Id,
@@ -325,6 +302,26 @@ fn thin_findings(
         f["bound_m"] = json!(t.distance.bound());
         f["at"] = json!(t.points.map(|p| p.to_array()));
         f["threshold_m"] = json!(thin);
+        out.push(f);
+    }
+    if r.capped {
+        // Past its cap (#1496): one cannot_check counting the pairs the
+        // cap left unmeasured, and only those (#1498); pairs measured and
+        // refused are named below, as an uncapped body's are.
+        let mut f = finding(
+            "cannot_check",
+            part,
+            solid,
+            format!(
+                "{part}/{solid}: the thin-wall check stopped at its work cap; {} pair(s) of \
+                 faces weren't measured",
+                r.skipped.len()
+            ),
+        );
+        f["check"] = json!("thin");
+        f["reason"] = json!("budget");
+        f["unmeasured"] = json!(r.skipped.len());
+        f["cap"] = json!(ryukei::measure::THIN_CAP);
         out.push(f);
     }
     if !r.unchecked.is_empty() {
@@ -912,6 +909,61 @@ mod tests {
             .collect();
         parts.sort();
         assert_eq!(parts, ["p", "q"], "{v}");
+    }
+
+    /// #1498: a capped pass's `cannot_check {reason: "budget"}` counts the
+    /// pairs the cap left unmeasured, and only those; pairs measured and
+    /// refused get the `cannot_check` an uncapped body gives them.
+    #[test]
+    fn a_capped_pass_counts_skipped_pairs_apart_from_refused_ones() {
+        let (_dir, mut s) = fresh();
+        skinned(&mut s, "5.997 mm");
+        let r = s.rebuilt(&Id::parse("p", "part").unwrap()).unwrap();
+        let built = match r.output(&id("cut")).expect("the cut") {
+            Output::Solids(m) => m.solids[0].1.clone(),
+            _ => panic!("the cut makes a solid"),
+        };
+        let f: Vec<ryukei::topo::FaceId> = built.body.faces().collect();
+        let report = ryukei::measure::ThinReport {
+            thin: Vec::new(),
+            unchecked: vec![[f[0], f[1]], [f[0], f[2]]],
+            skipped: vec![[f[1], f[2]], [f[1], f[3]], [f[2], f[3]]],
+            capped: true,
+        };
+        let (part, solid) = (Id::parse("p", "part").unwrap(), id("cut"));
+        let out = thin_findings(&part, &solid, &built, 1e-5, &report);
+        let budget: Vec<&Value> = out
+            .iter()
+            .filter(|f| f["code"] == "cannot_check" && f["reason"] == "budget")
+            .collect();
+        assert_eq!(budget.len(), 1, "{out:?}");
+        assert_eq!(budget[0]["unmeasured"], 3, "{out:?}");
+        assert!(
+            budget[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("3 pair(s) of faces weren't measured"),
+            "{out:?}"
+        );
+        let refused: Vec<&Value> = out
+            .iter()
+            .filter(|f| f["code"] == "cannot_check" && f["reason"].is_null())
+            .collect();
+        assert_eq!(refused.len(), 1, "{out:?}");
+        assert_eq!(refused[0]["pairs"].as_array().unwrap().len(), 2, "{out:?}");
+        // Uncapped, the same refused pairs and no budget finding.
+        let free = ryukei::measure::ThinReport {
+            skipped: Vec::new(),
+            capped: false,
+            ..report
+        };
+        let out = thin_findings(&part, &solid, &built, 1e-5, &free);
+        assert!(out.iter().all(|f| f["reason"] != "budget"), "{out:?}");
+        assert_eq!(
+            out.iter().filter(|f| f["code"] == "cannot_check").count(),
+            1,
+            "{out:?}"
+        );
     }
 
     #[test]
