@@ -1146,20 +1146,47 @@ fn settle(
     Ok(resolved)
 }
 
-/// Writes what `files` changed from `before`, each atomically.
-fn write(root: &Path, before: &Files, files: &Files) -> Result<Vec<Value>> {
-    let mut changes = Vec::new();
+/// What `files` changed from `before`: the answer's change list, the
+/// deletions and the bytes written, for `write::commit_with` (ryueda
+/// 15.A).
+fn changes(
+    before: &Files,
+    files: &Files,
+) -> (
+    Vec<Value>,
+    crate::write::Writes,
+    Vec<(String, std::sync::Arc<[u8]>)>,
+) {
+    let mut list = Vec::new();
+    let mut gone = crate::write::Writes::default();
+    let mut blobs = Vec::new();
     for (path, bytes) in files {
         if before.get(path) != Some(bytes) {
-            crate::source::write_atomic(&crate::session::path_of(root, path), bytes)?;
-            changes.push(json!({"path": path, "change": "written"}));
+            blobs.push((path.clone(), bytes.clone()));
+            list.push(json!({"path": path, "change": "written"}));
         }
     }
     for path in before.keys().filter(|p| !files.contains_key(*p)) {
-        crate::source::remove_file(&crate::session::path_of(root, path))?;
-        changes.push(json!({"path": path, "change": "deleted"}));
+        gone.delete(path.clone());
+        list.push(json!({"path": path, "change": "deleted"}));
     }
-    Ok(changes)
+    (list, gone, blobs)
+}
+
+/// Writes `changes`' files: a merge whose manifest holds a conflict
+/// record has no session to commit through ([`unloaded`]).
+fn put(
+    root: &Path,
+    gone: &crate::write::Writes,
+    blobs: &[(String, std::sync::Arc<[u8]>)],
+) -> Result<()> {
+    for (path, bytes) in blobs {
+        crate::source::write_atomic(&crate::session::path_of(root, path), &bytes[..])?;
+    }
+    for path in gone.paths() {
+        crate::source::remove_file(&crate::session::path_of(root, path))?;
+    }
+    Ok(())
 }
 
 /// The revision `--expect` names for `scope` ([`scope`]): a block's, or
@@ -1236,8 +1263,8 @@ pub fn resolve(
         board_errors,
     };
     let resolved = settle(&repo, &now, &mut files, resolutions, &at)?;
-    let changes = write(&root, &before, &files)?;
-    session.reload()?;
+    let (changes, gone, blobs) = changes(&before, &files);
+    crate::write::commit_with(session, "merge resolve", gone, blobs)?;
     let mut deltas = serde_json::Map::new();
     for (id, found) in befores {
         deltas.insert(
@@ -1254,7 +1281,9 @@ pub fn resolve(
 /// manifest holds a record): from the files alone, records and unmerged
 /// paths only, the resolution written but not logged (no session holds
 /// the project to log it against).
-pub fn unloaded(root: &Path, req: crate::proto::Request) -> Result<Value> {
+/// With `dry`, what a resolution would change, written nowhere (ryueda
+/// 15.A).
+pub fn unloaded(root: &Path, req: crate::proto::Request, dry: bool) -> Result<Value> {
     // `--expect` guards a revision, and a project that doesn't open has
     // none: refused, never written unguarded.
     if let crate::proto::Request::MergeResolve {
@@ -1293,7 +1322,13 @@ pub fn unloaded(root: &Path, req: crate::proto::Request) -> Result<Value> {
         board_errors: BTreeMap::new(),
     };
     let resolved = settle(&repo, &now, &mut files, &resolutions, &at)?;
-    let changes = write(root, &working, &files)?;
+    let (changes, gone, blobs) = changes(&working, &files);
+    if dry {
+        return Ok(json!({
+            "resolved": resolved, "changes": changes, "status": now, "unloaded": true, "dry_run": true,
+        }));
+    }
+    put(root, &gone, &blobs)?;
     let after_files = own(&crate::session::current(root)?);
     let after = findings(
         root,
@@ -1516,6 +1551,31 @@ pub(crate) mod tests {
             "conflicts": {"/severity/pin_conflict": {"kind": "value", "base": "warning", "ours": "error", "theirs": "off"}}})
             ),
             "refused: nothing written"
+        );
+    }
+
+    /// ryueda 15.A: a resolution in a dry run is settled and answered,
+    /// and nothing reaches the files; the conflict is still there after.
+    #[test]
+    fn a_dry_resolution_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        erc_conflict(r);
+        let mut s = Session::open(r).unwrap();
+        let before = crate::session::current(r).unwrap();
+        s.begin_dry();
+        let v = resolve(&mut s, &[res("erc.json#", "theirs")], &BTreeMap::new()).unwrap();
+        s.end_dry();
+        assert_eq!(v["resolved"], json!(["erc.json#"]));
+        assert_eq!(crate::session::current(r).unwrap(), before);
+        let now = status(&mut s).unwrap();
+        assert!(
+            now["conflicts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["id"] == "erc.json#"),
+            "{now}"
         );
     }
 

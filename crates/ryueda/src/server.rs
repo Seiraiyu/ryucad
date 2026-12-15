@@ -129,7 +129,7 @@ pub fn handle_job(
     });
     let r = match (r, merge, sessionless) {
         (Err(e), Some(req), _) if manifest_record(&e) => {
-            crate::validate::unloaded(root, req).map(Answer::json)
+            crate::validate::unloaded(root, req, false).map(Answer::json)
         }
         (Err(e), _, Some(req)) if manifest_record(&e) && live.is_some() => {
             live_only(live, req).map(Answer::json)
