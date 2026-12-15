@@ -14525,6 +14525,14 @@ fn comments_requests_and_assumptions_on_the_buck() {
         "buck/r8",
     ]);
     assert_eq!(w["assumptions"].as_array().map(Vec::len), Some(1), "{w}");
+    let b = p.ok(&["review", "brief"]);
+    let briefed: Vec<&Value> = b["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["comment"])
+        .collect();
+    assert!(briefed.contains(&&json!("a1")), "{briefed:?}");
     let c = p.ok(&["check"]);
     let codes: Vec<&Value> = c["comments"]
         .as_array()
