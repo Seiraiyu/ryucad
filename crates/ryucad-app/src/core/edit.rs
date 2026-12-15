@@ -1949,8 +1949,64 @@ mod tests {
         assert!(m.b.origin[1].error.is_some() && m.b.origin[0].error.is_none());
         f.refuse(refused("/a/offset/rotate"));
         let m = f.mate.as_ref().unwrap();
-        assert!(m.a.rotate.error.is_some() && m.b.rotate.error.is_none());
+        assert!(m.a.turns[2].error.is_some() && m.b.turns[2].error.is_none());
         assert!(m.b.origin[1].error.is_none() && f.error.is_none());
+    }
+
+    #[test]
+    fn a_mates_turns_are_edited_about_x_y_and_z_in_order() {
+        use ryucad::error::Code;
+        let refused = |p: &str| Error::new(Code::InvalidParam, "no").with("pointer", p);
+        let shown = |rotate: Value| {
+            json!({"id": "m1", "type": "mate", "revision": "r1", "form": "slider",
+                   "a": {"instance": ["rail"], "at": "origin", "offset": {"rotate": rotate}},
+                   "b": {"instance": ["car"], "at": "origin"}})
+        };
+        let given = |f: &Form| {
+            let mut out = FeatureFields::default();
+            f.mate.as_ref().unwrap().given(&mut out);
+            out.a_offset.unwrap()["rotate"].clone()
+        };
+        // A bare angle is the z field.
+        let f = Form::from_show("g", &shown(json!("15 deg")));
+        let m = f.mate.as_ref().unwrap();
+        assert_eq!(m.a.turns[2].text, "15 deg");
+        assert!(m.a.turns[0].text.is_empty() && m.a.fixed.is_none());
+        // y then z fill those fields; a typed x goes first.
+        let mut f = Form::from_show(
+            "g",
+            &shown(json!([{"about": "y", "angle": "90 deg"}, {"about": "z", "angle": "5 deg"}])),
+        );
+        let m = f.mate.as_mut().unwrap();
+        assert_eq!(
+            (m.a.turns[1].text.as_str(), m.a.turns[2].text.as_str()),
+            ("90 deg", "5 deg")
+        );
+        m.a.turns[0].text = "10 deg".into();
+        assert_eq!(
+            given(&f),
+            json!([{"about": "x", "angle": "10 deg"}, {"about": "y", "angle": "90 deg"},
+                   {"about": "z", "angle": "5 deg"}])
+        );
+        // Only z typed: the bare form.
+        let mut f = Form::from_show("g", &shown(json!("15 deg")));
+        f.mate.as_mut().unwrap().a.turns[2].text = "20 deg".into();
+        assert_eq!(given(&f), json!("20 deg"));
+        // z then x can't be shown as x, y, z: kept as read.
+        let odd = json!([{"about": "z", "angle": "5 deg"}, {"about": "x", "angle": "90 deg"}]);
+        let mut f = Form::from_show("g", &shown(odd.clone()));
+        let m = f.mate.as_mut().unwrap();
+        assert!(m.a.fixed.is_some());
+        m.a.origin[0].text = "1 mm".into();
+        assert_eq!(given(&f), odd);
+        // A refusal at a listed turn lands on its field.
+        let mut f = Form::from_show(
+            "g",
+            &shown(json!([{"about": "y", "angle": "90 deg"}, {"about": "z", "angle": "5 deg"}])),
+        );
+        f.refuse(refused("/a/offset/rotate/1/angle"));
+        let m = f.mate.as_ref().unwrap();
+        assert!(m.a.turns[2].error.is_some() && m.a.turns[1].error.is_none());
     }
 
     /// A shell's or offset's group refused by its whole pointer lands on

@@ -3,26 +3,59 @@
 use super::*;
 
 /// A connector's offset as typed: its origin's three quantities, its
-/// turn about z and whether it is turned over.
+/// turns about x, then y, then z (each empty for none), and whether it is
+/// turned over. A list of turns the three can't hold in that order is
+/// `fixed`: shown as read, and kept unless a turn is typed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OffsetForm {
     pub origin: [Field; 3],
-    pub rotate: Field,
+    pub turns: [Field; 3],
+    pub fixed: Option<Value>,
     pub flip: Flag,
 }
+
+const AXES: [&str; 3] = ["x", "y", "z"];
 
 impl OffsetForm {
     /// From a connector as `feature.show` gives it; `side` is `a` or `b`.
     fn from_connector(side: &str, c: &Value) -> OffsetForm {
         let o = &c["offset"];
+        let mut read: [String; 3] = Default::default();
+        let mut fixed = None;
+        match &o["rotate"] {
+            Value::Array(list) => {
+                let mut last: Option<usize> = None;
+                for t in list {
+                    match AXES.iter().position(|a| t["about"] == *a) {
+                        Some(k) if last.is_none_or(|l| k > l) => {
+                            read[k] = text(&t["angle"]);
+                            last = Some(k);
+                        }
+                        _ => {
+                            fixed = Some(o["rotate"].clone());
+                            read = Default::default();
+                            break;
+                        }
+                    }
+                }
+            }
+            Value::Null => {}
+            z => read[2] = text(z),
+        }
         OffsetForm {
             origin: [0, 1, 2].map(|i| {
                 Field::new(
-                    &format!("{side} offset {}", ["x", "y", "z"][i]),
+                    &format!("{side} offset {}", AXES[i]),
                     text(&o["origin"][i]),
                 )
             }),
-            rotate: Field::new(&format!("{side} turn"), text(&o["rotate"])),
+            turns: [0, 1, 2].map(|i| {
+                Field::new(
+                    &format!("{side} turn about {}", AXES[i]),
+                    read[i].clone(),
+                )
+            }),
+            fixed,
             flip: Flag {
                 name: format!("{side} turned over"),
                 read: o["flip"] == true,
@@ -32,7 +65,7 @@ impl OffsetForm {
     }
 
     fn fields(&self) -> impl Iterator<Item = &Field> {
-        self.origin.iter().chain([&self.rotate])
+        self.origin.iter().chain(self.turns.iter())
     }
 
     pub fn dirty(&self) -> bool {
@@ -40,10 +73,25 @@ impl OffsetForm {
     }
 
     fn revert(&mut self) {
-        for f in self.origin.iter_mut().chain([&mut self.rotate]) {
+        for f in self.origin.iter_mut().chain(self.turns.iter_mut()) {
             f.text.clone_from(&f.read);
         }
         self.flip.chosen = self.flip.read;
+    }
+
+    /// The turn field a refusal at `rotate`'s `steps` lands on: a bare
+    /// angle's is z; a list's `n`th turn is the `n`th field typed.
+    fn turn_at(&mut self, steps: &[&str]) -> Option<&mut Field> {
+        match steps {
+            [] => Some(&mut self.turns[2]),
+            [n, ..] => {
+                let n: usize = n.parse().ok()?;
+                let k = (0..3)
+                    .filter(|&k| !self.turns[k].text.trim().is_empty())
+                    .nth(n)?;
+                Some(&mut self.turns[k])
+            }
+        }
     }
 
     /// The whole offset as typed, as `feature.edit` takes it: what is
@@ -57,8 +105,21 @@ impl OffsetForm {
             };
             v["origin"] = json!(self.origin.each_ref().map(q));
         }
-        if !self.rotate.text.trim().is_empty() {
-            v["rotate"] = json!(self.rotate.text.trim());
+        let typed: Vec<(usize, &str)> = (0..3)
+            .map(|k| (k, self.turns[k].text.trim()))
+            .filter(|(_, t)| !t.is_empty())
+            .collect();
+        match (&self.fixed, typed.as_slice()) {
+            (Some(list), []) => v["rotate"] = list.clone(),
+            (_, []) => {}
+            (_, [(2, z)]) => v["rotate"] = json!(z),
+            (_, ts) => {
+                v["rotate"] = json!(
+                    ts.iter()
+                        .map(|(k, a)| json!({"about": AXES[*k], "angle": a}))
+                        .collect::<Vec<_>>()
+                );
+            }
         }
         if self.flip.chosen {
             v["flip"] = json!(true);
@@ -209,7 +270,7 @@ impl FeatureForm for MateForm {
         let mut out: Vec<&mut Field> = vec![&mut self.angle, &mut self.distance];
         for o in [&mut self.a, &mut self.b] {
             out.extend(o.origin.iter_mut());
-            out.push(&mut o.rotate);
+            out.extend(o.turns.iter_mut());
         }
         out
     }
@@ -234,7 +295,7 @@ impl FeatureForm for MateForm {
         };
         match rest {
             ["origin", n] => o.origin.get_mut(n.parse::<usize>().ok()?),
-            ["rotate", ..] => Some(&mut o.rotate),
+            ["rotate", rest @ ..] => o.turn_at(rest),
             _ => None,
         }
     }
