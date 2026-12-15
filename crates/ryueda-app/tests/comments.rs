@@ -1,0 +1,244 @@
+//! Comments in the window against real daemons (ryueda 19.A), over the
+//! buck's four-layer board: an agent's request listed and pinned on the
+//! board; a person's comment on a selected part posted from the tile and
+//! read by the agent; the agent's reply and resolve toasted for its
+//! author; an area dragged out on the board; and an assumption shown in
+//! Properties.
+
+mod common;
+
+use common::buck_board::BOARD;
+use common::{agent, buck_board, daemon, gpu, one_at_a_time};
+use eframe::egui;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use ryueda_app::core::comments::Type;
+use ryueda_app::ui::app::App;
+use serde_json::{Value, json};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+fn window(root: &Path) -> Harness<'static, App> {
+    let root = root.to_owned();
+    Harness::builder()
+        .with_size(egui::vec2(1400.0, 900.0))
+        .wgpu()
+        .build_eframe(move |cc| App::open(&cc.egui_ctx, &root, daemon()))
+}
+
+/// Steps frames until `done` holds, 60 s at most.
+fn frames(h: &mut Harness<'static, App>, done: impl Fn(&App) -> bool) {
+    frames_to(h, "there", done);
+}
+
+/// [`frames`], saying where it was going when it times out.
+fn frames_to(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App) -> bool) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !done(h.state()) {
+        assert!(
+            Instant::now() < end,
+            "the window never got {what}: toasts {:?}",
+            texts(h.state())
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The buck's board opened and drawn.
+fn opened(root: &Path) -> Harness<'static, App> {
+    let mut h = window(root);
+    frames(&mut h, |a| {
+        a.opened()
+            .is_some_and(|w| w.nav.boards_of("supply").next().is_some())
+    });
+    h.step();
+    h.get_by_label("Board: buck").click();
+    frames(&mut h, |a| {
+        a.opened()
+            .and_then(|w| w.board.as_ref())
+            .is_some_and(|b| b.scene.is_some() && b.camera.is_some())
+    });
+    for _ in 0..4 {
+        h.step();
+    }
+    h
+}
+
+/// The agent's listing of the comments.
+fn listed(root: &Path) -> Vec<Value> {
+    agent(root, "comment.list", json!({}))["comments"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn texts(a: &App) -> Vec<String> {
+    a.opened()
+        .unwrap()
+        .toasts
+        .shown()
+        .iter()
+        .map(|t| format!("{} {}", t.who.clone().unwrap_or_default(), t.text))
+        .collect()
+}
+
+#[test]
+fn comments_go_both_ways_between_a_person_and_the_agent() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("comments-both-ways");
+    let mut h = opened(&root);
+    // The agent's request, pinned to U1: listed, numbered and drawn on
+    // the board.
+    agent(
+        &root,
+        "comment.add",
+        json!({"type": "request", "text": "is U1's thermal pad stitched enough?",
+               "pins": [{"ref": "buck:U1"}], "id": "q1"}),
+    );
+    frames(&mut h, |a| !a.opened().unwrap().comments.list.is_empty());
+    let w = h.state().opened().unwrap();
+    assert_eq!(w.comments.get("q1").unwrap().number, Some(1));
+    assert_eq!(w.comments.open, 1);
+    let on = w.comments.on_board(BOARD);
+    assert_eq!((on.len(), on[0].number, on[0].assumption), (1, 1, false));
+    // The person selects C7 and comments on it from the tile.
+    let c7 = format!("{BOARD}:C7");
+    h.state_mut().opened_mut().unwrap().selection = vec![c7.clone()];
+    h.state_mut()
+        .opened_mut()
+        .unwrap()
+        .comment_on_selection(Type::Request);
+    for _ in 0..3 {
+        h.step();
+    }
+    h.get_by_label("Comments").click();
+    h.step();
+    h.state_mut()
+        .opened_mut()
+        .unwrap()
+        .comments
+        .draft
+        .as_mut()
+        .unwrap()
+        .text = "move C7 nearer U1's VIN".into();
+    h.step();
+    h.get_by_label("Post").click();
+    frames_to(&mut h, "the posted comment", |a| {
+        a.opened().unwrap().comments.list.len() == 2
+    });
+    let me = h.state().opened().unwrap().my_name();
+    let theirs = listed(&root);
+    let mine = theirs.iter().find(|c| c["comment"] != "q1").unwrap();
+    assert_eq!(mine["type"], "request");
+    assert_eq!(mine["by"], json!({"participant": me, "kind": "human"}));
+    assert_eq!(mine["pins"][0]["ref"], c7.as_str());
+    assert_eq!(mine["view"]["board"]["id"], BOARD);
+    let id = mine["comment"].as_str().unwrap().to_owned();
+    assert!(h.state().opened().unwrap().comments.draft.is_none());
+    // Both made in the same second: their numbers follow their IDs.
+    let n = h
+        .state()
+        .opened()
+        .unwrap()
+        .comments
+        .get(&id)
+        .unwrap()
+        .number
+        .unwrap();
+    let (replied, resolved) = (
+        format!("agent replied on #{n}"),
+        format!("agent resolved #{n}"),
+    );
+    // The agent replies, then resolves it: each toasts for its author.
+    agent(
+        &root,
+        "comment.reply",
+        json!({"comment": id, "text": "moving it"}),
+    );
+    frames_to(&mut h, "the reply's toast", |a| {
+        texts(a).iter().any(|t| *t == replied)
+    });
+    agent(
+        &root,
+        "comment.resolve",
+        json!({"comment": id, "note": "C7 moved 0.5 mm", "activity": 3}),
+    );
+    frames_to(&mut h, "the resolve's toast", |a| {
+        texts(a).iter().any(|t| *t == resolved)
+    });
+    // The person settles the agent's request from the tile.
+    h.state_mut().opened_mut().unwrap().comment_write(
+        "comment.resolve",
+        json!({"comment": "q1", "note": "eight vias is plenty"}),
+        "Resolve",
+    );
+    frames(&mut h, |_| {
+        listed(&root)
+            .iter()
+            .any(|c| c["comment"] == "q1" && c["state"]["status"] == "resolved")
+    });
+    // An area dragged out on the board, posted.
+    {
+        let w = h.state_mut().opened_mut().unwrap();
+        w.comment_on_area();
+        let d = w.comments.draft.as_mut().unwrap();
+        assert!(d.arming);
+        d.board_area(BOARD, [1_000_000, 1_000_000], [5_000_000, 4_000_000]);
+        d.text = "keep this corner clear".into();
+        w.post_comment();
+    }
+    frames_to(&mut h, "the area's comment", |_| listed(&root).len() == 3);
+    let area = listed(&root)
+        .into_iter()
+        .find(|c| c["text"] == "keep this corner clear")
+        .unwrap();
+    assert_eq!(
+        area["pins"][0]["area"],
+        json!({"board": BOARD, "box": [[1000000, 1000000], [5000000, 4000000]]})
+    );
+}
+
+#[test]
+fn an_assumption_is_shown_in_properties() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("comments-assumption");
+    let mut h = opened(&root);
+    agent(
+        &root,
+        "comment.add",
+        json!({"type": "assumption", "text": "rotation per JLC's viewer", "confirm": "JLC's CPL preview",
+               "pins": [{"ref": "buck:U1", "field": "rotation"}], "id": "a1"}),
+    );
+    frames(&mut h, |a| !a.opened().unwrap().comments.list.is_empty());
+    let u1 = format!("{BOARD}:U1");
+    let w = h.state().opened().unwrap();
+    assert_eq!(
+        w.comments.assumed(&u1),
+        [(
+            "rotation per JLC's viewer".to_owned(),
+            "JLC's CPL preview".to_owned(),
+            Some("rotation".to_owned())
+        )]
+    );
+    assert!(w.comments.on_board(BOARD)[0].assumption);
+    h.state_mut()
+        .opened_mut()
+        .unwrap()
+        .board_click(Some(u1), false);
+    for _ in 0..10 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        h.query_by_label_contains("rotation per JLC's viewer (unconfirmed)")
+            .is_some(),
+        "Properties marks U1's rotation unconfirmed"
+    );
+}
