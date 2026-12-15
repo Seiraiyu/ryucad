@@ -230,7 +230,9 @@ pub fn pour_net_edit(project: &std::path::Path) {
 /// Two branches' edits to the buck's board that clash once merged (plan
 /// 14.C), `(ours, theirs)`: theirs runs an SS track along the bottom
 /// edge and another SS track just right of TP3; ours runs a VSNS track
-/// 0.05 mm from theirs' first and moves TP3 2 mm right, onto the second.
+/// 0.05 mm from theirs' first and moves TP3 3 mm right, onto the second
+/// (and clear of the ground via at 4, 2.5: a via in its pad is an error
+/// since #1475).
 pub fn sides() -> (Vec<Vec<String>>, Vec<Vec<String>>) {
     let s = |x: &[&str]| x.iter().map(|y| (*y).to_owned()).collect::<Vec<_>>();
     let ours = vec![
@@ -242,7 +244,7 @@ pub fn sides() -> (Vec<Vec<String>>, Vec<Vec<String>>) {
             "--ops",
             r#"[{"net":"vsns","layer":"top","width":"0.25mm","path":[["10mm","1.3mm"],["16mm","1.3mm"]],"id":"tvs"}]"#,
         ]),
-        s(&["board", "place", BOARD, "TP3", "--at", "4.5,2.5"]),
+        s(&["board", "place", BOARD, "TP3", "--at", "5.5,2.5"]),
     ];
     let theirs = vec![s(&[
         "board",

@@ -5515,6 +5515,9 @@ fn routes_are_added_edited_and_deleted_from_the_cli() {
         "main:R2/2",
         "--id",
         "t1",
+        // Its bend crosses R2/1, a short #1565 would refuse; the test
+        // reads the points it was given.
+        "--allow-errors",
     ]);
     assert_eq!(t["tracks"][0]["reference"], "main:track/t1");
     let pts = &t["tracks"][0]["track"]["points"];
@@ -6538,6 +6541,8 @@ fn every_board_write_answers_what_it_did_to_drc() {
         "main:R2/2",
         "--id",
         "t1",
+        // The short is the point (#1565 would refuse it otherwise).
+        "--allow-errors",
     ]);
     let added: Vec<&str> = t["drc"]["added"]
         .as_array()
@@ -7300,7 +7305,7 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
         "{s}"
     );
     let d = p.ok(&["board", "drc", id]);
-    assert_eq!(d["findings"], json!([]), "{d}");
+    assert_eq!(unwaived(&d["findings"]), json!([]), "{d}");
     // The pairs' numbers, from the board's own reads.
     for net in ["usb_dp", "n_r5_2"] {
         let z = p.ok(&["board", "impedance", id, "--net", net, "--layer", "top"]);
@@ -7337,7 +7342,16 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
             }
         }
         let rules = b.rules.as_ref().unwrap().item.as_ref().unwrap();
-        assert!(rules.waivers.is_empty(), "{:?}", rules.waivers.keys());
+        // The only waivers: the exposed pad's thermal vias (#1475).
+        assert!(
+            rules
+                .waivers
+                .values()
+                .all(|w| w.code == ryueda::error::Code::DrcViaInPad
+                    && w.reason == "thermal vias in EP, intended"),
+            "{:?}",
+            rules.waivers.keys()
+        );
         let qspi = rules
             .classes
             .iter()
@@ -7782,14 +7796,15 @@ fn a_route_that_shorts_two_nets_is_refused() {
     assert_eq!(v["ok"], false, "the route was written: {v}");
     assert_eq!(v["error"]["code"], "route_blocked", "{v}");
     // The stub itself is copper reaching none of ss's pads (#1388): the
-    // board's one error, and nothing the refused route wrote.
+    // board's one error, and nothing the refused route wrote. The five
+    // via-in-pad findings are U1's waived thermal vias (#1475).
     let (_, s) = p.both_in("board", &["board", "drc", id]);
     for code in ["net_short", "net_claim_mismatch"] {
         assert!(!s.to_string().contains(code), "nothing written: {s}");
     }
     assert_eq!(
         s["error"]["details"]["report"]["by_code"],
-        json!({"copper_dangling": 1}),
+        json!({"copper_dangling": 1, "drc_via_in_pad": 5}),
         "{s}"
     );
 }
@@ -8065,6 +8080,11 @@ fn routed_ids_are_numbered_without_gaps() {
     }
     let id = buck_board::BOARD;
     p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
+    // Its vias land on pad centres, so the process must fill vias in
+    // pads (#1475): jlc-4l's copy that does.
+    p.ok(&["preset", "create", "jlc-4l-vip", "--from", "jlc-4l"]);
+    p.ok(&["preset", "edit", "jlc-4l-vip", "via_in_pad=true"]);
+    p.ok(&["board", "edit", id, "--preset", "jlc-4l-vip"]);
     let pads = p.ok(&["board", "show", id, "--pads"]);
     let centre = |pad: &str| {
         let at = pads["pads"]
@@ -8136,6 +8156,11 @@ fn a_via_step_onto_an_inner_layer_is_a_through_via_on_jlc_4l() {
     }
     let id = buck_board::BOARD;
     p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
+    // Its vias land on pad centres, so the process must fill vias in
+    // pads (#1475): jlc-4l's copy that does.
+    p.ok(&["preset", "create", "jlc-4l-vip", "--from", "jlc-4l"]);
+    p.ok(&["preset", "edit", "jlc-4l-vip", "via_in_pad=true"]);
+    p.ok(&["board", "edit", id, "--preset", "jlc-4l-vip"]);
     let pads = p.ok(&["board", "show", id, "--pads"]);
     let centre = |pad: &str| {
         let at = pads["pads"]
@@ -8595,7 +8620,7 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
         "{s}"
     );
     let d = p.ok(&["board", "drc", id]);
-    assert_eq!(d["findings"], json!([]), "{d}");
+    assert_eq!(unwaived(&d["findings"]), json!([]), "{d}");
     assert_eq!(d["incomplete"], false, "{d}");
     for top in [&p.direct, &p.daemon] {
         let proj = ryueda::project::Project::load(&top.join("board")).unwrap();
@@ -8635,7 +8660,16 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
                 "{key}: {power}"
             );
         }
-        assert!(rules.waivers.is_empty(), "{:?}", rules.waivers.keys());
+        // The only waivers: the exposed pad's thermal vias (#1475).
+        assert!(
+            rules
+                .waivers
+                .values()
+                .all(|w| w.code == ryueda::error::Code::DrcViaInPad
+                    && w.reason == "thermal vias in EP, intended"),
+            "{:?}",
+            rules.waivers.keys()
+        );
         let constraints = |r: &str| {
             b.placements
                 .iter()
@@ -8724,7 +8758,19 @@ fn four_layer_boards_from_the_cli() {
     assert_eq!(t["tracks"][0]["track"]["layer"], "in1", "{t}");
     assert_eq!(t["tracks"][0]["track"]["format"], 2, "{t}");
     let v = p.ok(&[
-        "board", "via", "add", "four", "--net", net, "--at", "5,1", "--to", "in1", "--id", "v1",
+        "board",
+        "via",
+        "add",
+        "four",
+        "--net",
+        net,
+        "--at",
+        "5,1",
+        "--to",
+        "in1",
+        "--id",
+        "v1",
+        "--allow-errors",
     ]);
     assert_eq!(v["vias"][0]["via"]["to"], "in1", "{v}");
     assert!(
@@ -8909,8 +8955,20 @@ fn a_track_edit_takes_negative_points_through_ops() {
     let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
     let net = pads[0]["net"].as_str().unwrap().to_owned();
     p.ok(&[
-        "board", "track", "add", "main", "--net", &net, "--layer", "top", "--path", "1,1", "2,1",
-        "--id", "t1",
+        "board",
+        "track",
+        "add",
+        "main",
+        "--net",
+        &net,
+        "--layer",
+        "top",
+        "--path",
+        "1,1",
+        "2,1",
+        "--id",
+        "t1",
+        "--allow-errors",
     ]);
     let e = p.ok(&[
         "board",
@@ -8918,6 +8976,7 @@ fn a_track_edit_takes_negative_points_through_ops() {
         "edit",
         "main",
         "t1",
+        "--allow-errors",
         "--ops",
         r#"{"path": [["-1", "2"], ["3", "-4"]], "width": "0.3"}"#,
     ]);
@@ -9461,6 +9520,8 @@ fn findings_waived_from_the_cli() {
         "main:R2/2",
         "--id",
         "t1",
+        // The short is the point (#1565 would refuse it otherwise).
+        "--allow-errors",
     ]);
     let short = t["drc"]["added"]
         .as_array()
@@ -10036,8 +10097,20 @@ fn a_kept_board_answers_as_a_fresh_one() {
     let drc = ["board", "drc", id];
     p.both_in("board", &drc);
     p.ok(&[
-        "board", "track", "add", id, "--net", "rail:gnd", "--layer", "bottom", "--path", "22,3",
-        "24,3", "--id", "k1",
+        "board",
+        "track",
+        "add",
+        id,
+        "--net",
+        "rail:gnd",
+        "--layer",
+        "bottom",
+        "--path",
+        "22,3",
+        "24,3",
+        "--id",
+        "k1",
+        "--allow-errors",
     ]);
     p.both_in("board", &drc);
     // Undo, in the daemon's folder only: the daemon's answer, then a
@@ -10120,8 +10193,20 @@ fn board_writes_publish_board_checked() {
             &["undo"]
         } else {
             &[
-                "board", "track", "add", id, "--net", "rail:gnd", "--layer", "bottom", "--path",
-                "2,9", "3,9", "--id", "k1",
+                "board",
+                "track",
+                "add",
+                id,
+                "--net",
+                "rail:gnd",
+                "--layer",
+                "bottom",
+                "--path",
+                "2,9",
+                "3,9",
+                "--id",
+                "k1",
+                "--allow-errors",
             ]
         };
         let (code, v) = p.run_in(&p.daemon, "board", args);
@@ -11325,7 +11410,7 @@ fn the_bucks_bodies_keep_it_clean_and_model_it() {
     let p = Pair::buck_bodies();
     let id = buck_board::BOARD;
     let drc = p.ok(&["board", "drc", id]);
-    assert_eq!(drc["findings"], json!([]), "{drc}");
+    assert_eq!(unwaived(&drc["findings"]), json!([]), "{drc}");
     let m = p.ok(&["board", "mcad", id, "--out", "m"]);
     assert_eq!(m["counts"]["parts"], 20, "{m}");
     let dir = p.direct.join("board/m");
@@ -11363,7 +11448,7 @@ fn the_buck_fits_its_enclosure() {
     }
     let id = enclosure_board::BOARD;
     let drc = p.ok(&["board", "drc", id]);
-    assert_eq!(drc["findings"], json!([]), "{drc}");
+    assert_eq!(unwaived(&drc["findings"]), json!([]), "{drc}");
     let check = p.ok(&["board", "envelope", "apply", id, &envelope, "--check"]);
     assert_eq!(check["applied"], true, "{check}");
     p.ok(&["board", "mcad", id, "--out", "m"]);
@@ -11488,4 +11573,20 @@ fn a_height_keepout_at_its_edges() {
             .any(|(o, _)| *o == r("R2")),
         "{v}"
     );
+}
+
+/// The DRC findings no waiver covers. The reference boards waive only
+/// their exposed pads' thermal vias (#1475), and those must be all.
+fn unwaived(findings: &serde_json::Value) -> serde_json::Value {
+    let all = findings.as_array().expect("findings");
+    for f in all.iter().filter(|f| !f["waived"].is_null()) {
+        assert_eq!(f["code"], "drc_via_in_pad", "{f}");
+        assert_eq!(f["waived"]["reason"], "thermal vias in EP, intended", "{f}");
+    }
+    serde_json::Value::Array(
+        all.iter()
+            .filter(|f| f["waived"].is_null())
+            .cloned()
+            .collect(),
+    )
 }
