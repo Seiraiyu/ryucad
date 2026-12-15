@@ -349,11 +349,35 @@ pub fn framing_points_in(
     let (back, right, up_) = axes(back, up);
     let mut keep = vec![false; points.len()];
     for w in world {
-        let along = |a: &usize, b: &usize| dot(points[*a], w).total_cmp(&dot(points[*b], w));
-        if let (Some(lo), Some(hi)) = (
-            (0..points.len()).min_by(along),
-            (0..points.len()).max_by(along),
-        ) {
+        // One pass, each point's reach along `w` worked out once: the
+        // first lowest and the last highest, as `min_by` and `max_by`
+        // would pick. Along a model axis, the coordinate itself.
+        let axis = (0..3).find(|k| w == [0, 1, 2].map(|j| if j == *k { 1.0 } else { 0.0 }));
+        let along = |p: &[f64; 3]| match axis {
+            Some(k) => p[k],
+            None => dot(*p, w),
+        };
+        let mut ends: Option<(usize, f64, usize, f64)> = None;
+        for (i, p) in points.iter().enumerate() {
+            let v = along(p);
+            ends = Some(match ends {
+                None => (i, v, i, v),
+                Some((lo, lv, hi, hv)) => {
+                    let (lo, lv) = if v.total_cmp(&lv).is_lt() {
+                        (i, v)
+                    } else {
+                        (lo, lv)
+                    };
+                    let (hi, hv) = if v.total_cmp(&hv).is_ge() {
+                        (i, v)
+                    } else {
+                        (hi, hv)
+                    };
+                    (lo, lv, hi, hv)
+                }
+            });
+        }
+        if let Some((lo, _, hi, _)) = ends {
             keep[lo] = true;
             keep[hi] = true;
         }
