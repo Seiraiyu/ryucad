@@ -16,7 +16,7 @@ use ryu_mcad::envelope::{self as env, Sides};
 use ryu_mcad::{Contour, Edge};
 use ryukei::geom::{Curve, Frame, Point3, Rigid, Surface, Vector3};
 use ryukei::measure::Entity;
-use ryukei::topo::{Body, FaceId, Sense};
+use ryukei::topo::{Body, FaceId, RegionKind, Sense};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -30,6 +30,8 @@ pub(crate) struct Board {
     pub face: FaceId,
     pub frame: Frame,
     pub part: Id,
+    /// The body's pose in the part.
+    pub pose: Rigid,
 }
 
 fn one_face(reference: &str) -> Error {
@@ -182,7 +184,77 @@ pub(crate) fn face(
         face: f,
         frame,
         part,
+        pose,
     })
+}
+
+/// How far from parallel or square two directions may be and still count
+/// (the sine of the angle): the explicit tolerance rule for the slab test.
+const SQUARE: f64 = 1e-9;
+
+/// The thickness of `b`'s body behind its face along the face's normal,
+/// in nanometres (ryueda 20.A, #1380): only where the body is one solid
+/// whose every face is the board's face, a plane facing the other way at
+/// one depth, or a wall running along the normal (a plane square to it, a
+/// cylinder on an axis along it, an extrusion along it). Such a body is
+/// the face swept to that depth, so the thickness is exact; anything else
+/// (a pocket, a step, a chamfer, a boss) has none, and says why.
+pub(crate) fn thickness(b: &Board) -> std::result::Result<i64, &'static str> {
+    let body = &b.built.body;
+    let solids = body
+        .regions()
+        .filter(|r| body.region(*r).is_some_and(|x| x.kind == RegionKind::Solid))
+        .count();
+    if solids != 1 {
+        return Err("not_one_solid");
+    }
+    let n = b.frame.z().get();
+    let o = b.frame.origin();
+    let parallel = |v: Vector3| v.cross(n).length() <= SQUARE;
+    let mut depth: Option<f64> = None;
+    for f in body.faces() {
+        if f == b.face {
+            continue;
+        }
+        let face = body.face(f).ok_or("not_prismatic")?;
+        let surface = body.surface(face.surface).ok_or("not_prismatic")?;
+        let wall = match surface {
+            Surface::Plane(p) => {
+                let z = p.frame().z().get();
+                let out = b.pose.apply_vector(match face.sense {
+                    Sense::Forward => z,
+                    Sense::Reversed => -z,
+                });
+                if out.dot(n).abs() <= SQUARE {
+                    true
+                } else if parallel(out) && out.dot(n) < 0.0 {
+                    let d = (b.pose.apply_point(p.frame().origin()) - o).dot(n);
+                    if d >= -ryukei::tol::LINEAR_RESOLUTION {
+                        return Err("not_prismatic");
+                    }
+                    match depth {
+                        None => depth = Some(d),
+                        Some(e) if (e - d).abs() <= ryukei::tol::LINEAR_RESOLUTION => {}
+                        Some(_) => return Err("not_prismatic"),
+                    }
+                    continue;
+                } else {
+                    false
+                }
+            }
+            Surface::Cylinder(_) => surface
+                .frame()
+                .is_some_and(|fr| parallel(b.pose.apply_vector(fr.z().get()))),
+            Surface::Extrusion(e) => parallel(b.pose.apply_vector(e.dir().get())),
+            _ => false,
+        };
+        if !wall {
+            return Err("not_prismatic");
+        }
+    }
+    depth
+        .map(|d| (-d * 1e9).round() as i64)
+        .ok_or("not_prismatic")
 }
 
 /// A point of the part in nanometres of the board frame; its distance
@@ -599,6 +671,21 @@ pub fn document(session: &mut Session, ask: &Ask) -> Result<(env::Envelope, Vec<
     for k in &ask.keepouts {
         ks.extend(keepouts(s, &b, k, &mut warnings)?);
     }
+    let thickness_nm = match thickness(&b) {
+        Ok(t) => Some(t),
+        Err(reason) => {
+            warnings.push(json!({
+                "code": "envelope_thickness_unknown",
+                "face": ask.face,
+                "reason": reason,
+                "message": format!(
+                    "{} has no single thickness behind it ({reason}), so the envelope carries none",
+                    ask.face
+                ),
+            }));
+            None
+        }
+    };
     let f = &b.frame;
     let (x, y, z) = (f.x().get(), f.y().get(), f.z().get());
     let o = f.origin();
@@ -621,7 +708,7 @@ pub fn document(session: &mut Session, ask: &Ask) -> Result<(env::Envelope, Vec<
         cutouts,
         circles,
         keepouts: ks,
-        thickness_nm: None,
+        thickness_nm,
     };
     env::judge(&d).map_err(|e| fault(&e, "the envelope"))?;
     Ok((d, warnings))
@@ -632,7 +719,10 @@ pub(crate) fn fault(f: &ryu_mcad::Fault, path: &str) -> Error {
     match f {
         ryu_mcad::Fault::TooNew(n) => Error::new(
             Code::EnvelopeFormatTooNew,
-            format!("{path} is envelope format {n}; this build reads 1"),
+            format!(
+                "{path} is envelope format {n}; this build reads {}",
+                env::FORMAT
+            ),
         )
         .with("format", n),
         ryu_mcad::Fault::Invalid { pointer, why } => Error::new(

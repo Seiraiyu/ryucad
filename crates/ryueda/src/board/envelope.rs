@@ -25,7 +25,10 @@ fn fault(f: &ryu_mcad::Fault, path: &str) -> Error {
     match f {
         ryu_mcad::Fault::TooNew(n) => Error::new(
             Code::EnvelopeFormatTooNew,
-            format!("{path} is envelope format {n}; this build reads 1"),
+            format!(
+                "{path} is envelope format {n}; this build reads {}",
+                env::FORMAT
+            ),
         )
         .with("format", n),
         ryu_mcad::Fault::Invalid { pointer, why } => Error::new(
