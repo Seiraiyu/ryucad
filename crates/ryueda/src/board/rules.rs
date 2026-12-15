@@ -1572,6 +1572,15 @@ pub fn kinds_key(a: Option<crate::query::Kind>, b: Option<crate::query::Kind>) -
 }
 
 impl Rules {
+    /// Whether DRC judges pairs by subject: scoped rules or a matrix
+    /// (ryueda 16.A); without them, as before.
+    pub fn by_subject(&self) -> bool {
+        !self.order.is_empty()
+            || std::iter::once(&self.file.defaults)
+                .chain(self.file.classes.values())
+                .any(|s| !s.clearance_by.is_empty())
+    }
+
     /// The highest-priority pair rule matching `a` and `b` either way
     /// round that sets the field.
     fn scoped_pair<T>(
