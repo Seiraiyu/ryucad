@@ -359,6 +359,22 @@ pub fn sheet(
         uuid: format!("altium:{source}"),
         ..Sheet::default()
     };
+    // The sheet's parameters (Title, DocumentNumber, Revision…) as its
+    // title fields (plan 18.A).
+    for &c in &doc.recs[0].children {
+        let r = &doc.recs[c];
+        if r.kind != 41 {
+            continue;
+        }
+        let (Some(name), Some(text)) = (r.props.get("Name"), r.props.get("Text")) else {
+            continue;
+        };
+        if text.is_empty() || text == "*" {
+            continue;
+        }
+        s.title
+            .insert(super::template::sheet_property(name), text.to_owned());
+    }
     let mut items: BTreeMap<String, Item> = BTreeMap::new();
     let mut stacked = Vec::new();
     let mut uids = Vec::new();

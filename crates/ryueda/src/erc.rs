@@ -1246,7 +1246,8 @@ pub fn check_project(
     let erc = erc(p, None)?;
     let schematic = schematic_warnings(p);
     let symbols = crate::symlint::faults(p, &crate::lint::prefs(p));
-    let style = crate::stylelint::faults(p, &crate::lint::prefs(p));
+    let mut style = crate::stylelint::faults(p, &crate::lint::prefs(p));
+    style.extend(crate::title_block::resolve(p).fault);
     let supply = crate::supply::findings(p, cats)?;
     let supply_errors = supply.iter().filter(|f| f["severity"] == "error").count() as u64;
     let release_errors = release.iter().filter(|f| f["severity"] == "error").count() as u64;

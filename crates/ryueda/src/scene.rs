@@ -148,6 +148,14 @@ pub fn item_body(it: &Item, by: Point) -> String {
             c.hex(),
             ryusch::font::width_in(text, font(*size, *bold)).max(1)
         ),
+        Item::Image { rect, png } => format!(
+            r#"{{"type":"image","rect":[[{},{}],[{},{}]],"png":"{}"}}"#,
+            rect.min[0],
+            rect.min[1],
+            rect.max[0],
+            rect.max[1],
+            ryusch::svg::base64(png)
+        ),
         Item::Begin(l) => format!(r#"{{"type":"begin","layer":"{}"}}"#, l.key()),
         Item::End => r#"{"type":"end"}"#.to_owned(),
     }
@@ -229,6 +237,7 @@ pub fn item_box(it: &Item) -> Option<Rect> {
             let r = ryusch::font::text_box_in(text, font(*size, *bold), *at, *anchor);
             Some(if *vertical { turned(r, *at) } else { r })
         }
+        Item::Image { rect, .. } => Some(*rect),
         Item::Begin(_) | Item::End => None,
     }
 }
@@ -415,6 +424,124 @@ pub fn owned(
     }
 }
 
+/// A sheet's page as the PDF pages it (plans 2.E and 18.A): its paper,
+/// where the sheet's frame sits on it, and what the paper draws there
+/// (the border, zones and title block) in the paper's frame, in `look`:
+/// its page among the design's from the committed layouts, so the first
+/// draws the first block.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sheet_paper(
+    p: &Project,
+    b: &crate::design::BlockFiles,
+    laid: &Laid,
+    shown: Option<&schem::Layer>,
+    sid: &str,
+    look: &ryusch::style::Look,
+    dates: &crate::title_block::Dates,
+) -> ([Nm; 2], [Nm; 2], Vec<Item>) {
+    let layout = &laid.outcome.layout;
+    let sheets = sheets_of(layout);
+    let place = sheets.iter().position(|(k, _)| k == sid).unwrap_or(0);
+    let name = sheets.get(place).map_or("", |s| s.1.as_str());
+    let band = schem::band(p);
+    let area = laid.built.input.area_in(layout, sid);
+    let paper = [
+        area[0] + 2 * schem::BORDER,
+        area[1] + 2 * schem::BORDER + band,
+    ];
+    let origin = [schem::BORDER, schem::BORDER + band];
+    let design_name = shown
+        .and_then(|l| {
+            p.conn
+                .designs
+                .get(&l.design)
+                .and_then(|d| d.item.as_ref().ok())
+                .map(|d| d.name.clone())
+                .or_else(|| Some(l.design.to_string()))
+        })
+        .unwrap_or_default();
+    let resolved = crate::title_block::resolve(p);
+    let (page, pages) = shown
+        .and_then(|l| {
+            let root = crate::netlist::design_root(p, &l.design).ok()?;
+            let all = crate::output::stored_pages(p, &root);
+            let i = all
+                .iter()
+                .position(|x| x.block == b.id && x.path == l.path && x.sheet == sid)?;
+            Some((i + 1, all.len()))
+        })
+        .unwrap_or((place + 1, sheets.len()));
+    let values = crate::output::title_values(
+        p,
+        &crate::cascade::Layers::of(p),
+        b,
+        &design_name,
+        shown.map_or("", |l| l.stack_path.as_str()),
+        name,
+        sheets.len(),
+        format!("{}/{}", place + 1, sheets.len()),
+        page,
+        pages,
+        schem::paper_name(p, layout, sid),
+        dates,
+    );
+    let under = crate::pdf::paper_items(
+        paper,
+        crate::title_block::under(paper, &resolved, page == 1, &values, look),
+        look,
+    );
+    (paper, origin, under)
+}
+
+/// Every block design `design` places (#952, plan 18.A), root first,
+/// each once: its name, its occurrences, whether it is laid out, and its
+/// sheets (the first occurrence's) in canvas order, from the committed
+/// layouts alone.
+pub fn design_blocks(p: &Project, design: &Id) -> Option<Vec<Value>> {
+    let root = crate::netlist::design_root(p, design).ok()?;
+    let mut order: Vec<Id> = Vec::new();
+    let mut by: BTreeMap<Id, (Vec<String>, Vec<Value>, bool)> = BTreeMap::new();
+    for pg in crate::output::stored_pages(p, &root) {
+        let e = by.entry(pg.block.clone()).or_insert_with(|| {
+            order.push(pg.block.clone());
+            (Vec::new(), Vec::new(), !pg.sheet.is_empty())
+        });
+        let path = pg.path.iter().map(Id::as_str).collect::<Vec<_>>().join("/");
+        let first_layer = e.0.is_empty() || e.0.first() == Some(&path);
+        if !e.0.contains(&path) {
+            e.0.push(path);
+        }
+        if first_layer && !pg.sheet.is_empty() {
+            let layout = p
+                .conn
+                .block(&pg.block)
+                .ok()
+                .and_then(|b| b.layout.as_ref())
+                .and_then(|l| l.as_ref().ok());
+            let paper = layout
+                .map(|l| schem::paper_name(p, l, &pg.sheet))
+                .unwrap_or_default();
+            e.1.push(json!({"id": pg.sheet, "name": pg.name, "paper": paper}));
+        }
+    }
+    Some(
+        order
+            .into_iter()
+            .map(|id| {
+                let (inst, sheets, laid) = &by[&id];
+                let name = p
+                    .conn
+                    .block(&id)
+                    .ok()
+                    .and_then(|b| b.block.item.as_ref().ok())
+                    .map(|b| b.name.clone())
+                    .unwrap_or_default();
+                json!({"block": id, "name": name, "instances": inst, "laid_out": laid, "sheets": sheets})
+            })
+            .collect(),
+    )
+}
+
 /// What `scene` is asked: a design's root block unless `block`, its
 /// first sheet in canvas order unless `sheet` (an ID or a name), a
 /// layer's designators (an instance or stack path; the first), a theme.
@@ -425,6 +552,9 @@ pub struct Ask {
     pub sheet: Option<String>,
     pub layer: Option<String>,
     pub theme: Theme,
+    /// The dates the title block may read (plan 18.A), as the session
+    /// finds them.
+    pub dates: crate::title_block::Dates,
 }
 
 /// `sheet_not_found`: block `block` has no sheet `s`; its sheets listed.
@@ -544,6 +674,10 @@ struct Pin<'a> {
     base: Point,
     number: &'a str,
     name: &'a str,
+    /// The name without its overline markup, when it has some (plan
+    /// 18.A).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
     #[serde(rename = "type")]
     kind: &'static str,
     net: Option<String>,
@@ -598,6 +732,8 @@ fn pins<'a>(
                 base: at.base,
                 number: &pin.number,
                 name: &pin.name,
+                text: ryusch::markup::has(&pin.name)
+                    .then(|| ryusch::markup::plain(&pin.name).into_owned()),
                 kind: pin_kind(pin.kind),
                 net: pin
                     .net
@@ -650,6 +786,12 @@ struct Head<'a> {
     counts: Option<ryusch::paint::Counts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     leaders: Option<Vec<Value>>,
+    /// Every block the design places (#952), root first, depth first as
+    /// `output` pages them: `block`, `name`, its occurrences' instance
+    /// paths (`instances`), `laid_out`, and its `sheets` in canvas order
+    /// (`id`, `name`, `paper`), from the committed layout files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocks: Option<Vec<Value>>,
 }
 
 /// What a compare scene is drawn against (plan 13.A): the revision as
@@ -751,31 +893,8 @@ pub fn scene_with(p: &Project, ask: &Ask, against: Option<&Against>) -> Result<S
         .map(|(part, _)| part.key.as_str())
         .collect();
     // The paper as the PDF pages it, in the sheet's frame.
-    let area = laid.built.input.area_in(layout, &sid);
-    let paper = [
-        area[0] + 2 * schem::BORDER,
-        area[1] + 2 * schem::BORDER + schem::TITLE_BAND,
-    ];
-    let origin = [schem::BORDER, schem::BORDER + schem::TITLE_BAND];
+    let (paper, origin, under) = sheet_paper(p, b, &laid, shown.as_ref(), &sid, &look, &ask.dates);
     let design = shown.as_ref().map(|l| l.design.to_string());
-    let design_name = shown
-        .as_ref()
-        .and_then(|l| p.conn.designs.get(&l.design))
-        .and_then(|d| d.item.as_ref().ok())
-        .map(|d| d.name.clone())
-        .or_else(|| design.clone())
-        .unwrap_or_default();
-    let title = crate::output::title_block(
-        p,
-        &crate::cascade::Layers::of(p),
-        b,
-        &design_name,
-        shown.as_ref().map_or("", |l| l.stack_path.as_str()),
-        name,
-        sheets.len(),
-        format!("{}/{}", place + 1, sheets.len()),
-    );
-    let under = crate::pdf::paper_items(paper, &title, &look);
     // #1218: what a port, a rail or a net is called, by layout key.
     let names = |key: &str| -> Option<String> {
         if let Some(id) = key.strip_prefix("port:") {
@@ -805,6 +924,7 @@ pub fn scene_with(p: &Project, ask: &Ask, against: Option<&Against>) -> Result<S
     let (found, scores) =
         ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &crate::lint::prefs(p));
     let revs = revisions(p, b);
+    let blocks = shown.as_ref().and_then(|l| design_blocks(p, &l.design));
     let head = Head {
         schema: crate::OUTPUT_SCHEMA,
         block: &b.id,
@@ -867,6 +987,7 @@ pub fn scene_with(p: &Project, ask: &Ask, against: Option<&Against>) -> Result<S
             v
         }),
         counts: compared.as_ref().map(|c| c.here.counts()),
+        blocks,
         leaders: compared.as_ref().map(|c| {
             c.decided
                 .leaders

@@ -197,8 +197,11 @@ impl Names<'_> {
                 if p.number == pin {
                     return Ok(format!("{}/{}", x.key, p.number));
                 }
-                // By its name, or one part of a name like RXD0/MODE0.
-                if p.name == pin || (p.name.contains('/') && p.name.split('/').any(|n| n == pin)) {
+                // By its name, or one part of a name like RXD0/MODE0, its
+                // overline markup aside (`U1.PB` is `U1.~{PB}`; plan 18.A).
+                let name = ryusch::markup::plain(&p.name);
+                let want = ryusch::markup::plain(pin);
+                if name == want || (name.contains('/') && name.split('/').any(|n| n == want)) {
                     hits.push(format!("{}/{}", x.key, p.number));
                 }
             }

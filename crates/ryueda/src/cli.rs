@@ -300,6 +300,13 @@ enum Command {
         #[command(flatten)]
         expect: Expect,
     },
+    /// Title-block templates (a company's block: its cells, rules and
+    /// logos, a first sheet's and the rest's): put, show, list, remove.
+    /// The style names the one drawn (style title-block set --template).
+    TitleBlock {
+        #[command(subcommand)]
+        cmd: TitleBlockCmd,
+    },
     /// The style (the project's, the organisation's, the built-in one),
     /// or a subcommand.
     Style {
@@ -471,7 +478,9 @@ enum Command {
         rev: Rev,
     },
     /// Draw a block's canvas (a design's root by default) or one sheet,
-    /// as SVG or PNG, into --out.
+    /// as SVG or PNG, into --out. Without --fit each sheet is drawn on its
+    /// paper with the title block, as output pages it; --no-paper draws
+    /// the frameless canvas.
     Render {
         #[arg(long)]
         design: Option<String>,
@@ -496,6 +505,13 @@ enum Command {
         /// `ryueda comments` numbers them.
         #[arg(long)]
         comments: bool,
+        /// Draw each sheet on its paper (border, zones and title block),
+        /// as output pages it: the default unless --fit.
+        #[arg(long, conflicts_with = "no_paper")]
+        paper: bool,
+        /// Draw the frameless canvas, without paper or title block.
+        #[arg(long)]
+        no_paper: bool,
         /// light (the default) or dark.
         #[arg(long, value_parser = ["light", "dark"])]
         theme: Option<String>,
@@ -526,6 +542,10 @@ enum Command {
         /// each marked (new, changed, moved, gone).
         #[arg(long, value_name = "REV")]
         compare: Option<String>,
+        /// Fill the title block's {output_date}: YYYY-MM-DD, or today
+        /// (UTC). Without it the PDF reads no clock.
+        #[arg(long, value_name = "DATE")]
+        date: Option<String>,
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
         #[command(flatten)]
@@ -841,8 +861,16 @@ enum ImportCmd {
     /// library project it names). Importing again updates what changed
     /// and deletes nothing.
     Altium {
+        /// .SchLib, .PcbLib and .IntLib files, or one .SchDot sheet
+        /// template (read into a title block: title-block show).
         #[arg(required = true)]
         paths: Vec<PathBuf>,
+        /// A .SchDot's title-block ID (its file's stem by default).
+        #[arg(long)]
+        id: Option<String>,
+        /// A second .SchDot drawn on the continuation sheets.
+        #[arg(long, value_name = "FILE")]
+        continuation: Option<PathBuf>,
         /// Name an Altium mechanical layer: N=courtyard, N=fab or N=edge
         /// (N 1 to 16; repeatable). Each other mechanical layer becomes
         /// user.N.
@@ -3964,6 +3992,42 @@ enum ErcCmd {
 }
 
 #[derive(Subcommand)]
+enum TitleBlockCmd {
+    /// Write template ID into this project's library from --json (a file
+    /// as @FILE, - for stdin, or the text). Cells read properties as
+    /// {name}, the style's fields as {title} {number} {revision} {date}
+    /// {organisation}, and {page} {pages} {paper} {sheet} {sheets}
+    /// {design_block} {sheet_of} {commit_date} {output_date}. Lengths
+    /// are nanometres from the block's lower left. Each --logo (PNG
+    /// copied beside it; SVG converted to shapes) goes into the
+    /// --logo-rect after it, on --variant (first by default).
+    Put {
+        id: String,
+        #[arg(long)]
+        json: String,
+        #[arg(long = "logo", value_name = "FILE")]
+        logo: Vec<PathBuf>,
+        #[arg(long = "logo-rect", value_name = "X0,Y0,X1,Y1")]
+        logo_rect: Vec<String>,
+        #[arg(long, value_parser = ["first", "continuation"])]
+        variant: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// A template (<id>, <alias>/<id> or ryu), with whether the style
+    /// draws it.
+    Show { id: String },
+    /// Every template this project's libraries hold, and the built-in one.
+    List,
+    /// Remove a template and its logos from this project's library.
+    Remove {
+        id: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
 enum StyleCmd {
     /// An object's properties (by designator, net name, rail:NAME,
     /// port:NAME or a region's title) and where each came from.
@@ -4007,6 +4071,56 @@ enum StyleCmd {
     Palette {
         #[command(subcommand)]
         cmd: StylePaletteCmd,
+    },
+    /// The title block: each field (title, number, revision, date,
+    /// organisation, and the template drawn), its value and where it came
+    /// from (builtin, organisation, project). Fields are text read as
+    /// {name} properties: {project_title}, {doc_number}; `number` alone is
+    /// a designator's built-in, so a document number is {doc_number}.
+    #[command(name = "title-block")]
+    TitleBlock {
+        #[command(subcommand)]
+        cmd: Option<StyleTitleCmd>,
+    },
+    /// In an organisation's library project: lock what projects may not
+    /// set (a property, palette.<name>, title_block[.<field>],
+    /// lint.weights.<code>, lint.severity.<code>).
+    Lock {
+        #[arg(required = true)]
+        locks: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Unlock them again.
+    Unlock {
+        #[arg(required = true)]
+        locks: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// The organisation's locks, each with what it pins (in `style`'s
+    /// answer: locks and lock_details).
+    Locks,
+}
+
+#[derive(Subcommand)]
+enum StyleTitleCmd {
+    /// FIELD=TEXT... (title, number, revision, date, organisation), and
+    /// --template ID (<id>, <alias>/<id>, or ryu) for the block drawn.
+    Set {
+        #[arg(value_parser = pair, value_name = "FIELD=TEXT")]
+        set: Vec<(String, String)>,
+        #[arg(long)]
+        template: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Fields (or template) back to the organisation's or the built-in.
+    Unset {
+        #[arg(required = true)]
+        fields: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
     },
 }
 
@@ -4756,12 +4870,16 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         },
         Command::Import(ImportCmd::Altium {
             paths,
+            id,
+            continuation,
             mechanical,
             into,
             dry_run,
             expect,
         }) => Request::ImportAltium {
             paths: all(paths),
+            id: id.clone(),
+            continuation: continuation.as_ref().map(|c| all(std::slice::from_ref(c)).remove(0)),
             mechanical: mechanical
                 .iter()
                 .map(|m| match m.split_once('=') {
@@ -5921,7 +6039,125 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 dry_run: *dry_run,
             }
         }
+        Command::TitleBlock {
+            cmd:
+                TitleBlockCmd::Put {
+                    id,
+                    json,
+                    logo,
+                    logo_rect,
+                    variant,
+                    expect,
+                },
+        } => {
+            if logo.len() != logo_rect.len() {
+                return Err(Error::new(
+                    Code::Usage,
+                    "give each --logo a --logo-rect X0,Y0,X1,Y1 after it",
+                ));
+            }
+            let mut logos = Vec::new();
+            for (path, rect) in logo.iter().zip(logo_rect) {
+                let r: Vec<i64> = rect
+                    .split(',')
+                    .map(|x| x.trim().parse::<i64>())
+                    .collect::<std::result::Result<_, _>>()
+                    .map_err(|_| {
+                        Error::new(
+                            Code::InvalidParam,
+                            format!("--logo-rect {rect:?} is X0,Y0,X1,Y1 in nanometres"),
+                        )
+                        .with("flag", "--logo-rect")
+                    })?;
+                let [x0, y0, x1, y1] = r[..] else {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        format!("--logo-rect {rect:?} is four numbers"),
+                    )
+                    .with("flag", "--logo-rect"));
+                };
+                let abs = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+                logos.push(ryueda::title_cmd::Logo {
+                    path: abs.to_string_lossy().into_owned(),
+                    rect: [x0, y0, x1, y1],
+                    variant: match variant.as_deref() {
+                        Some("continuation") => Some(ryueda::title_block::Variant::Continuation),
+                        Some(_) => Some(ryueda::title_block::Variant::First),
+                        None => None,
+                    },
+                });
+            }
+            Request::TitleBlockPut {
+                id: id.clone(),
+                template: json_arg("--json", json)?,
+                logos,
+                expected_revision: expect.expect.clone(),
+            }
+        }
+        Command::TitleBlock {
+            cmd: TitleBlockCmd::Show { id },
+        } => Request::TitleBlockShow { id: id.clone() },
+        Command::TitleBlock {
+            cmd: TitleBlockCmd::List,
+        } => Request::TitleBlockList {},
+        Command::TitleBlock {
+            cmd: TitleBlockCmd::Remove { id, expect },
+        } => Request::TitleBlockRemove {
+            id: id.clone(),
+            expected_revision: expect.expect.clone(),
+        },
         Command::Style { cmd: None } => Request::StyleGet {},
+        Command::Style {
+            cmd: Some(StyleCmd::Locks),
+        } => Request::StyleGet {},
+        Command::Style {
+            cmd: Some(StyleCmd::TitleBlock { cmd: None }),
+        } => Request::StyleTitleBlock {},
+        Command::Style {
+            cmd:
+                Some(StyleCmd::TitleBlock {
+                    cmd:
+                        Some(StyleTitleCmd::Set {
+                            set,
+                            template,
+                            expect,
+                        }),
+                }),
+        } => {
+            let mut set = set.clone();
+            if let Some(t) = template {
+                set.push(("template".into(), t.clone()));
+            }
+            Request::StyleTitleBlockSet {
+                set,
+                unset: Vec::new(),
+                expected_revision: expect.expect.clone(),
+            }
+        }
+        Command::Style {
+            cmd:
+                Some(StyleCmd::TitleBlock {
+                    cmd: Some(StyleTitleCmd::Unset { fields, expect }),
+                }),
+        } => Request::StyleTitleBlockSet {
+            set: Vec::new(),
+            unset: fields.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Style {
+            cmd: Some(StyleCmd::Lock { locks, expect }),
+        } => Request::StyleLock {
+            add: locks.clone(),
+            remove: Vec::new(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Style {
+            cmd: Some(StyleCmd::Unlock { locks, expect }),
+        } => Request::StyleLock {
+            add: Vec::new(),
+            remove: locks.clone(),
+            expected_revision: expect.expect.clone(),
+        },
         Command::Style {
             cmd:
                 Some(StyleCmd::Set {
@@ -6170,6 +6406,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             scale,
             fit,
             comments,
+            paper,
+            no_paper,
             theme,
             compare,
             frame,
@@ -6179,6 +6417,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             let format = picture_format(format.as_deref(), out)?;
             Request::Render {
                 comments: *comments,
+                paper: match (*paper, *no_paper) {
+                    (true, _) => Some(true),
+                    (_, true) => Some(false),
+                    _ => None,
+                },
                 compare: compare.clone(),
                 frame: frame.clone(),
                 design: design.clone(),
@@ -6199,9 +6442,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             design,
             layers,
             compare,
+            date,
             out: _,
             rev,
         } => Request::Output {
+            date: date.clone(),
             design: design.clone(),
             compare: compare.clone(),
             rev: rev.rev.clone(),
