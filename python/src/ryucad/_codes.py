@@ -371,8 +371,11 @@ class Code(str, Enum):
     SYM_SHAPE = "sym_shape"
     SYM_BODY_MARGIN = "sym_body_margin"
     SYM_UNITS = "sym_units"
+    SYM_ACTIVE_LOW = "sym_active_low"
     STYLE_INVALID = "style_invalid"
     STYLE_LOCKED = "style_locked"
+    TITLE_BLOCK_INVALID = "title_block_invalid"
+    TITLE_BLOCK_IMAGE_UNSUPPORTED = "title_block_image_unsupported"
     SCH_CONTRAST = "sch_contrast"
     SCH_OVERRIDE_UNUSED = "sch_override_unused"
     ANNOTATE_CONFLICT = "annotate_conflict"
@@ -963,8 +966,11 @@ EXIT: dict[Code, int] = {
     Code.SYM_SHAPE: 1,
     Code.SYM_BODY_MARGIN: 1,
     Code.SYM_UNITS: 1,
+    Code.SYM_ACTIVE_LOW: 1,
     Code.STYLE_INVALID: 1,
     Code.STYLE_LOCKED: 1,
+    Code.TITLE_BLOCK_INVALID: 1,
+    Code.TITLE_BLOCK_IMAGE_UNSUPPORTED: 1,
     Code.SCH_CONTRAST: 1,
     Code.SCH_OVERRIDE_UNUSED: 1,
     Code.ANNOTATE_CONFLICT: 1,
