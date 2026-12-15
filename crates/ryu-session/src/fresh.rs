@@ -334,33 +334,44 @@ enum Make {
     Rename,
 }
 
-/// How [`Watch::changes`] makes its marker. FSEvents numbered an event
-/// that comes of a rename, or of a write to a file renamed a moment
-/// before, after a marker made by creating a file, though the write came
-/// first. A marker made by a rename queued behind them (ryucad 40, #1389).
+/// How [`Watch::changes`] makes its marker. FSEvents numbers an event that
+/// comes of a rename, or of a write to a file renamed a moment before,
+/// after a marker made by creating a file, though the write came first;
+/// a marker made by a rename queues behind those but not behind in-place
+/// writes (ryucad 40). Each kind orders only behind events of its own, so
+/// a marker made both ways in turn waits for both (ryucad 47, #1389).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Marker {
     /// A new file, `<n>`.
     Create,
     /// An empty `t`, renamed to `<n>`.
     Rename,
+    /// A new file `<n>`, waited for, then an empty `t` renamed to `<n+1>`
+    /// and waited for.
+    Both,
 }
 
-/// Sets every watch's [`Marker`] in a process: `create` or `rename`. The
-/// race and `scripts/watch-field.sh` compare the two (ryucad 40).
+/// Sets every watch's [`Marker`] in a process: `create`, `rename` or
+/// `both`. The race and `scripts/watch-field.sh` compare them.
 pub const MARKER_VAR: &str = "RYU_SESSION_WATCH_MARKER";
 
 impl Marker {
     /// The platform's marker.
     pub const DEFAULT: Marker = Marker::Create;
 
+    /// The marker [`Marker::name`] names.
+    pub fn parse(name: &str) -> Option<Marker> {
+        [Marker::Create, Marker::Rename, Marker::Both]
+            .into_iter()
+            .find(|m| m.name() == name)
+    }
+
     /// [`MARKER_VAR`]'s marker, or [`Marker::DEFAULT`].
     fn from_env() -> Marker {
-        match std::env::var(MARKER_VAR).as_deref() {
-            Ok("rename") => Marker::Rename,
-            Ok("create") => Marker::Create,
-            _ => Marker::DEFAULT,
-        }
+        std::env::var(MARKER_VAR)
+            .ok()
+            .and_then(|v| Marker::parse(&v))
+            .unwrap_or(Marker::DEFAULT)
     }
 
     /// Its name, as [`MARKER_VAR`] takes it.
@@ -368,6 +379,7 @@ impl Marker {
         match self {
             Marker::Create => "create",
             Marker::Rename => "rename",
+            Marker::Both => "both",
         }
     }
 
@@ -380,6 +392,7 @@ impl Marker {
         match self {
             Marker::Create => vec![Make::Create; once],
             Marker::Rename => vec![Make::Rename; once],
+            Marker::Both => vec![Make::Create, Make::Rename],
         }
     }
 }
@@ -1327,6 +1340,51 @@ mod tests {
         let once = if cfg!(windows) { 2 } else { 1 };
         assert_eq!(Marker::Create.rounds(), vec![Make::Create; once]);
         assert_eq!(Marker::Rename.rounds(), vec![Make::Rename; once]);
+    }
+
+    /// ryucad 47: the marker made twice is a created marker, then a
+    /// renamed one; every kind is named as its variables take it.
+    #[test]
+    fn a_marker_made_twice_is_a_create_then_a_rename() {
+        assert_eq!(Marker::Both.rounds(), [Make::Create, Make::Rename]);
+        for m in [Marker::Create, Marker::Rename, Marker::Both] {
+            assert_eq!(Marker::parse(m.name()), Some(m));
+        }
+        assert_eq!(Marker::Both.name(), "both");
+        assert_eq!(Marker::parse("t"), None);
+    }
+
+    /// ryucad 47: a marker made twice names a write made just before it,
+    /// hears both its markers (the created one first), takes the second's
+    /// ID as its barrier, and leaves only that marker behind.
+    #[test]
+    fn a_marker_made_twice_names_a_write_made_just_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        fs::create_dir_all(root.join("parts/a")).unwrap();
+        let marks = dir.path().join("marks");
+        let mut w = Watch::start(&root, &marks, keep_all).unwrap();
+        w.marker(Marker::Both);
+        assert_eq!(w.changes(), Changes::All("the watch started"));
+        for k in 0..200 {
+            let f = format!("parts/a/f{}.json", k % 7);
+            fs::write(root.join(&f), k.to_string()).unwrap();
+            let got = paths(w.changes());
+            assert!(got.contains(&f), "{k}: {got:?}");
+            let [(a, ia), (b, ib)] = w.heard[..] else {
+                panic!("{k}: heard {:?}", w.heard);
+            };
+            assert_eq!(b, a + 1, "{k}");
+            if cfg!(target_os = "macos") {
+                assert!(ib > ia, "{k}: {:?}", w.heard);
+            }
+            assert_eq!(w.seen.0.lock().unwrap().barrier_id, ib, "{k}");
+        }
+        let left: Vec<_> = fs::read_dir(&marks)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(left, [w.next.to_string()]);
     }
 
     /// ryucad 40: a traced watch writes a line when it starts, one for each
