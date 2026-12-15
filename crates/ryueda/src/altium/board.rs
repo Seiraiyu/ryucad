@@ -2466,15 +2466,30 @@ pub fn map(
     free_copper(doc, &layers, &refs, &mut b, source, notes, r);
     pours(doc, &layers, &refs, &mut b, source, notes, r);
     shapes(doc, &layers, &refs, mech, &mut b, source, notes, r);
-    super::rules::apply(doc, design, &mut b, &refs, source, notes, r);
-    // Altium states no pad-ring rule: the preset is no stricter than the
-    // source's own plated pads (ryueda 11.F, round gate-altium-1).
-    if let Some(ring) = footprints
-        .values()
-        .filter_map(|(f, _)| super::pcblib::least_ring(f))
-        .min()
+    let ring_rule = super::rules::apply(doc, design, &mut b, &refs, source, notes, r);
+    // A source that states no MinimumAnnularRing rule: the preset is no
+    // stricter than the source's own plated pads, and the import says so
+    // (ryueda 11.F, round gate-altium-1 and the review of PR #1598).
+    if !ring_rule
+        && let Some(ring) = footprints
+            .values()
+            .filter_map(|(f, _)| super::pcblib::least_ring(f))
+            .min()
+        && ring < b.preset.annular_ring_min_nm
     {
-        b.preset.annular_ring_min_nm = b.preset.annular_ring_min_nm.min(ring);
+        notes.push(
+            Note::warning(
+                Code::ImportRuleDropped,
+                source,
+                "MinimumAnnularRing",
+                &format!(
+                    "the source states no pad annular-ring rule: the preset's pad ring is its own plated pads' least, {ring} nm, not {} nm",
+                    b.preset.annular_ring_min_nm
+                ),
+            )
+            .with("constraint", "pad ring"),
+        );
+        b.preset.annular_ring_min_nm = ring;
     }
     // Shapes ryueda's boards refuse (Altium draws pours that touch
     // themselves, cutouts past the outline): left out, counted.

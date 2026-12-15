@@ -69,7 +69,8 @@ pub fn apply(
     source: &str,
     notes: &mut Vec<Note>,
     r: &mut Rounding,
-) {
+) -> bool {
+    let mut ring_rule = false;
     classes(doc, design, source, notes);
     let pair_classes = pair_classes(doc, design);
     // Rules by kind and scope, the winner the lowest PRIORITY.
@@ -77,7 +78,7 @@ pub fn apply(
     let drop = |p: &Props, notes: &mut Vec<Note>, reason: &str| {
         notes.push(rule_note(p, source, reason));
     };
-    const KINDS: [&str; 13] = [
+    const KINDS: [&str; 14] = [
         "Clearance",
         "Width",
         "RoutingVias",
@@ -91,6 +92,7 @@ pub fn apply(
         "HoleSize",
         "SolderMaskExpansion",
         "PasteMaskExpansion",
+        "MinimumAnnularRing",
     ];
     let two_scopes = |k: &str| {
         matches!(
@@ -298,12 +300,22 @@ pub fn apply(
                     b.preset.paste_margin_nm = units::nm(v, r);
                 }
             }
+            // The source's pad ring (review of PR #1598): the preset's,
+            // so the footprint-derived floor isn't needed.
+            "MinimumAnnularRing" if all => match len(p, "MINIMUMRING", r) {
+                Some(v) => {
+                    b.preset.annular_ring_min_nm = v;
+                    ring_rule = true;
+                }
+                None => drop(p, notes, "constraint"),
+            },
             "PlaneConnect" | "PlaneClearance" => {}
             _ => drop(p, notes, "scope"),
         }
     }
     pours(doc, &chosen, b, refs, source, notes, r);
     preset(b, r);
+    ring_rule
 }
 
 /// A note that `p` is a rule ryueda's rules don't hold (`reason`).
@@ -722,6 +734,48 @@ mod tests {
             .map(|n| (&n.0.error.details["name"], &n.0.error.details["reason"]))
             .collect();
         assert_eq!(said, [(&"PCNope".into(), &"no_pour".into())]);
+    }
+
+    #[test]
+    fn a_minimum_annular_ring_rule_is_the_presets() {
+        // Altium's MinimumAnnularRing, all-scoped and enabled, is the
+        // preset's pad ring; apply says so, so the board doesn't put the
+        // source's least ring in its place (review of PR #1598). Without
+        // one, apply says it saw none.
+        let ring = |rules: Vec<Props>| {
+            let doc = PcbDoc {
+                rules,
+                ..PcbDoc::default()
+            };
+            let mut b = board();
+            let took = apply(
+                &doc,
+                &mut design(),
+                &mut b,
+                &BTreeMap::new(),
+                "b",
+                &mut Vec::new(),
+                &mut Rounding::default(),
+            );
+            (took, b.preset.annular_ring_min_nm)
+        };
+        let base = board().preset.annular_ring_min_nm;
+        assert_eq!(ring(Vec::new()), (false, base));
+        assert_eq!(
+            ring(vec![props(
+                "|RULEKIND=MinimumAnnularRing|NAME=AR|PRIORITY=1|SCOPE1EXPRESSION=All|MINIMUMRING=4mil",
+            )]),
+            (true, 101_600)
+        );
+        // Disabled, or scoped to less than all: not the preset's.
+        assert!(!ring(vec![props(
+            "|RULEKIND=MinimumAnnularRing|NAME=AR|PRIORITY=1|ENABLED=FALSE|SCOPE1EXPRESSION=All|MINIMUMRING=4mil",
+        )])
+        .0);
+        assert!(!ring(vec![props(
+            "|RULEKIND=MinimumAnnularRing|NAME=AR|PRIORITY=1|SCOPE1EXPRESSION=InNetClass('PWR')|MINIMUMRING=4mil",
+        )])
+        .0);
     }
 
     #[test]
