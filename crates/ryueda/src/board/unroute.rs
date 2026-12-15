@@ -512,6 +512,74 @@ pub fn swap(
     ))
 }
 
+/// What a board watches of a component's change: the board, the
+/// occurrences of the component it places, and the tracks and vias at
+/// their pads.
+pub(crate) type Watched = (Id, Vec<String>, BTreeSet<Thing>);
+
+/// Before a component's change: per board, the occurrences of
+/// `block`/`cid` it places and the tracks and vias at their pads.
+pub(crate) fn watch(session: &mut Session, block: &Id, cid: &Id) -> Vec<Watched> {
+    let ids: Vec<Id> = session.project().boards.keys().cloned().collect();
+    let mut out = Vec::new();
+    for id in ids {
+        let p = session.project();
+        let b = &p.boards[&id];
+        let Ok(file) = board_of(b) else {
+            continue;
+        };
+        let design = file.design.clone();
+        let Ok(n) = crate::netlist::flatten(p, &design) else {
+            continue;
+        };
+        let mine: Vec<String> = n
+            .occurrences
+            .iter()
+            .filter(|x| &x.block == block && &x.component == cid)
+            .map(|x| super::occ::local(&design, &x.reference))
+            .filter(|r| b.placements.contains_key(r))
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let Ok(c) = session.board_check(&id) else {
+            continue;
+        };
+        let first = Graph::of(&c.conn).first_hop(&mine);
+        if !first.is_empty() {
+            out.push((id, mine, first));
+        }
+    }
+    out
+}
+
+/// After it: each board's watched copper that no longer reaches a pad of
+/// its net, with the commands that would tidy it.
+pub(crate) fn stranded(session: &mut Session, watched: &[Watched], label: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (id, mine, first) in watched {
+        let Ok(c) = session.board_check(id) else {
+            continue;
+        };
+        let g = Graph::of(&c.conn);
+        let lost: BTreeSet<Thing> = first
+            .iter()
+            .filter(|t| !g.reaches(t, mine))
+            .cloned()
+            .collect();
+        if lost.is_empty() {
+            continue;
+        }
+        let mut v = listed(&c.conn.built, &lost);
+        v["board"] = json!(id.as_str());
+        v["hint"] = json!(format!(
+            "this copper no longer reaches {label}'s pads: `ryueda board unroute {id} {label}` removes it to its junctions; `ryueda board swap {id} {label} --of …` makes such a change and tidies it in one step"
+        ));
+        out.push(v);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

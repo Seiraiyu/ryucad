@@ -14579,3 +14579,65 @@ fn board_swap_refuses_a_part_the_board_doesnt_place() {
         1,
     );
 }
+
+/// A component's change that leaves copper off its pads names it
+/// (ryueda 17.A): a stub of ss inside C4/2's 0603 pad but clear of the
+/// 1206's pads, stranded by `component edit --of c_47uf`.
+#[test]
+fn component_edit_names_copper_it_strands_and_the_swap() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "buck",
+        "--ops",
+        r#"[{"net":"ss","layer":"top","width":"0.1mm","path":[["8.8mm","6.2mm"],["8.8mm","5.0mm"]],"id":"stubsabcde"}]"#,
+    ]);
+    // A value strands nothing: no key.
+    let v = p.ok(&["component", "edit", "buck/c4", "--value", "220nF"]);
+    assert!(v.get("stranded").is_none(), "{v}");
+    let v = p.ok(&["component", "edit", "buck/c4", "--of", "c_47uf"]);
+    let s = v["stranded"].as_array().unwrap();
+    assert_eq!(s.len(), 1, "{v}");
+    assert_eq!(s[0]["board"], id, "{v}");
+    assert_eq!(
+        s[0]["tracks"],
+        json!([format!("{id}:track/stubsabcde")]),
+        "{v}"
+    );
+    assert!(
+        s[0]["hint"].as_str().unwrap().contains("board unroute"),
+        "{v}"
+    );
+}
+
+/// `board swap` removes what no longer reaches (#1546): the stub of ss
+/// inside C4/2's 0603 pad, clear of the 1206's, goes; ss's own track
+/// still reaches pad 2 and stays.
+#[test]
+fn board_swap_removes_what_no_longer_reaches() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "buck",
+        "--ops",
+        r#"[{"net":"ss","layer":"top","width":"0.1mm","path":[["8.8mm","6.2mm"],["8.8mm","5.0mm"]],"id":"stubsabcde"}]"#,
+    ]);
+    let v = p.ok(&["board", "swap", id, "C4", "--of", "c_47uf"]);
+    assert_eq!(
+        v["removed"]["tracks"],
+        json!([format!("{id}:track/stubsabcde")]),
+        "{v}"
+    );
+    assert_eq!(
+        v["kept"]["tracks"],
+        json!([format!("{id}:track/ne6fzro7zc")]),
+        "{v}"
+    );
+}
+
