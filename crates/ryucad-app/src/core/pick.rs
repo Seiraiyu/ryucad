@@ -957,6 +957,9 @@ impl Picker {
         }
         if moved {
             self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            // The meshes it let go, and their trees, go now rather than
+            // at the next picker.
+            self.trees.prune();
             self.trees.build(self.bodies.iter().map(|b| &b.mesh));
             let boxes: Vec<([f64; 3], [f64; 3])> =
                 self.bodies.iter().map(|b| (b.lo, b.hi)).collect();
@@ -1918,6 +1921,15 @@ mod tests {
         // Taken once: another refresh changes nothing.
         picker.refresh(&model);
         assert_eq!(picker.bounds(), fresh.bounds());
+        // A display mesh that comes again supersedes the last: its trees
+        // go with the refresh that lets it go, not at the next picker.
+        let trees = MeshTrees::default();
+        let mut picker = picker.with_trees(&trees);
+        drop(fresh);
+        assert_eq!(trees.len(), 1, "the display mesh's");
+        assert!(model.take_level(at(Quality::Normal, 3.0), Quality::Normal));
+        picker.refresh(&model);
+        assert_eq!(trees.len(), 1, "the new display mesh's alone");
         // Dropping every mesh is a new generation: a new picker.
         model.clear_meshes();
         assert!(picker.stale(&model));

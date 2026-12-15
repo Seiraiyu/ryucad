@@ -234,6 +234,21 @@ fn framer_key(mesh: &Arc<WireBody>, pose: &crate::core::model::Pose) -> FramerKe
 /// A mesh, held, and its points that frame it.
 type Framed = (Arc<WireBody>, Vec<[f64; 3]>);
 
+/// The points of a mesh (`points`, in its own frame) that frame it
+/// where `pose` places it, as a camera looks back along `back` with `up`:
+/// the extremes along the model's axes as well as the hulls, so the box
+/// (and the target `view::frame_along` takes from it) is the one all its
+/// points make, however it is turned.
+fn frame_mesh(
+    points: &[[f64; 3]],
+    pose: &crate::core::model::Pose,
+    back: [f64; 3],
+    up: [f64; 3],
+) -> Vec<[f64; 3]> {
+    let world = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|e| pose.unturn(e));
+    view::framing_points_in(points, pose.unturn(back), pose.unturn(up), world)
+}
+
 /// Framing goes parallel past this many meshes to frame, or bodies to
 /// place (#1505).
 const PAR_FRAMING: usize = 64;
@@ -833,8 +848,7 @@ impl View {
             .filter(|(k, ..)| !self.framers.by_mesh.contains_key(k) && seen.insert(k))
             .collect();
         let frame = |(k, mesh, pose): &&(FramerKey, &Arc<WireBody>, crate::core::model::Pose)| {
-            let local = crate::core::pick::mesh_points(mesh);
-            let points = view::framing_points(&local, pose.unturn(back), pose.unturn(up));
+            let points = frame_mesh(&crate::core::pick::mesh_points(mesh), pose, back, up);
             (*k, (Arc::clone(mesh), points))
         };
         let framed: Vec<(FramerKey, Framed)> = if todo.len() >= PAR_FRAMING {
@@ -3667,9 +3681,11 @@ mod tests {
     #[test]
     fn framing_meshes_once_frames_as_every_point_does() {
         // 40 meshes of 300 points, each placed 500 times (20,000 bodies),
-        // turned one of four ways: each mesh and turn framed once in its
+        // turned one of five ways: each mesh and turn framed once in its
         // own frame, placed, and framed again in chunks, against every
-        // point placed and fitted as before (#1505).
+        // point placed and fitted as before (#1505). The last turn keeps
+        // no world axis, so a mesh's extremes along the world's axes are
+        // none of its own frame's: the box, and the target, need them.
         let mut r = seeded(11);
         let meshes: Vec<Vec<[f64; 3]>> = (0..40)
             .map(|_| {
@@ -3684,10 +3700,11 @@ mod tests {
             ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
             ([0.0, 1.0, 1.0], [1.0, 0.0, 0.0]),
             ([1.0, 1.0, 0.2], [0.0, 0.0, 1.0]),
+            ([0.31, -0.62, 0.72], [0.9, 0.4, 0.1]),
         ];
         let poses: Vec<(usize, Pose)> = (0..20_000)
             .map(|i| {
-                let (z, x) = turns[i % 4];
+                let (z, x) = turns[i % turns.len()];
                 let at = [r() * 2.0, r() * 2.0, r() * 0.5];
                 (i % 40, Pose::of(at, z, x))
             })
@@ -3703,14 +3720,14 @@ mod tests {
             let mut framed: std::collections::HashMap<(usize, usize), Vec<[f64; 3]>> =
                 Default::default();
             for (i, (m, pose)) in poses.iter().enumerate() {
-                framed.entry((*m, i % 4)).or_insert_with(|| {
-                    view::framing_points(&meshes[*m], pose.unturn(back), pose.unturn(up))
-                });
+                framed
+                    .entry((*m, i % turns.len()))
+                    .or_insert_with(|| frame_mesh(&meshes[*m], pose, back, up));
             }
             let placed: Vec<(&[[f64; 3]], Pose)> = poses
                 .iter()
                 .enumerate()
-                .map(|(i, (m, pose))| (framed[&(*m, i % 4)].as_slice(), *pose))
+                .map(|(i, (m, pose))| (framed[&(*m, i % turns.len())].as_slice(), *pose))
                 .collect();
             let few = frame_placed(&placed, back, up);
             let every: Vec<[f64; 3]> = poses
@@ -3723,16 +3740,31 @@ mod tests {
                 few.len(),
                 every.len()
             );
+            let near = |x: [f64; 3], y: [f64; 3]| (0..3).all(|k| (x[k] - y[k]).abs() < 1e-9);
             let (a, b) = (
                 view::refit_points(&camera, &few, 1.6),
                 view::refit_points(&camera, &every, 1.6),
             );
-            let near = |x: [f64; 3], y: [f64; 3]| (0..3).all(|k| (x[k] - y[k]).abs() < 1e-9);
             assert!(
                 near(a.eye, b.eye) && near(a.target, b.target),
                 "{a:?} {b:?}"
             );
             assert_eq!(a.projection, b.projection);
+            // Each body alone: its own box is its extremes along the
+            // world's axes, wherever its mesh's hulls are.
+            for (i, (m, pose)) in poses.iter().enumerate().take(200) {
+                let placed = [(framed[&(*m, i % turns.len())].as_slice(), *pose)];
+                let few = frame_placed(&placed, back, up);
+                let every: Vec<[f64; 3]> = meshes[*m].iter().map(|p| pose.apply(*p)).collect();
+                let (a, b) = (
+                    view::refit_points(&camera, &few, 1.6),
+                    view::refit_points(&camera, &every, 1.6),
+                );
+                assert!(
+                    near(a.eye, b.eye) && near(a.target, b.target),
+                    "body {i}: {a:?} {b:?}"
+                );
+            }
         }
     }
 }

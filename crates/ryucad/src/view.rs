@@ -326,10 +326,30 @@ fn axes(back: [f64; 3], up: [f64; 3]) -> ([f64; 3], [f64; 3], [f64; 3]) {
 /// see them (their convex hulls there). A body's mesh of thousands of
 /// points comes down to a few hundred, which can be kept per body.
 pub fn framing_points(points: &[[f64; 3]], back: [f64; 3], up: [f64; 3]) -> Vec<[f64; 3]> {
+    framing_points_in(
+        points,
+        back,
+        up,
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    )
+}
+
+/// `framing_points` of points in a frame of their own, turned from the
+/// model's: `back`, `up` and `world` (the model's x, y and z) as that
+/// frame sees them. The box a frame measures is the model's, so the
+/// extremes kept are those along `world`, not along the frame's own axes,
+/// which a turn that keeps no model axis would leave out (and the target
+/// would slide along the line of sight).
+pub fn framing_points_in(
+    points: &[[f64; 3]],
+    back: [f64; 3],
+    up: [f64; 3],
+    world: [[f64; 3]; 3],
+) -> Vec<[f64; 3]> {
     let (back, right, up_) = axes(back, up);
     let mut keep = vec![false; points.len()];
-    for k in 0..3 {
-        let along = |a: &usize, b: &usize| points[*a][k].total_cmp(&points[*b][k]);
+    for w in world {
+        let along = |a: &usize, b: &usize| dot(points[*a], w).total_cmp(&dot(points[*b], w));
         if let (Some(lo), Some(hi)) = (
             (0..points.len()).min_by(along),
             (0..points.len()).max_by(along),
