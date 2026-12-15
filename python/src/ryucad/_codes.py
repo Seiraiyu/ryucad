@@ -430,6 +430,7 @@ class Code(str, Enum):
     BOARD_PLACEMENT_ORPHAN = "board_placement_orphan"
     DRC_CLEARANCE = "drc_clearance"
     DRC_MASK_CLEARANCE = "drc_mask_clearance"
+    DRC_VIA_IN_PAD = "drc_via_in_pad"
     DRC_TRACK_WIDTH = "drc_track_width"
     DRC_DRILL = "drc_drill"
     DRC_ANNULAR_RING = "drc_annular_ring"
@@ -961,6 +962,7 @@ EXIT: dict[Code, int] = {
     Code.BOARD_PLACEMENT_ORPHAN: 1,
     Code.DRC_CLEARANCE: 1,
     Code.DRC_MASK_CLEARANCE: 1,
+    Code.DRC_VIA_IN_PAD: 1,
     Code.DRC_TRACK_WIDTH: 1,
     Code.DRC_DRILL: 1,
     Code.DRC_ANNULAR_RING: 1,

@@ -517,6 +517,10 @@ keepout_height_unknown exit 1 "Keepout height unknown"
   keepout str The keepout's reference.
   occurrence str The part, as `<board>:<designator>`.
 
+drc_via_in_pad exit 1 "DRC via in pad"
+  layer str The outer copper layer the via meets the pad on.
+  uncertain bool Whether the verdict is uncertain.
+
 silk_ref_overlap exit 1 "Silk ref overlap"
   layer str The silk layer the two designators overlap on.
   uncertain bool Whether the verdict is uncertain.

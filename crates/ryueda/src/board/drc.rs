@@ -859,6 +859,61 @@ pub fn mask_clearance(
             })
             .collect();
         out.extend(found);
+        // Vias, as tracks are (#1475): an untented via by another island's
+        // opening takes its solder.
+        let vias: Vec<Finding> = s
+            .vias
+            .par_iter()
+            .filter(|v| (v.from..=v.to).contains(&layer))
+            .flat_map_iter(|v| {
+                let vk = Key::Via(v.id.to_string(), layer as u8);
+                let vref = format!("{board}:via/{}", v.id);
+                let mut f = Vec::new();
+                if covered(c, &vk) {
+                    return f;
+                }
+                let body = Body::of_shape(&v.shape, &opts);
+                for n in index.near_body(0, &body, rule) {
+                    let pd = &s.pads[n.key];
+                    if !scope.reference(&vref) && !scope.reference(&pd.reference) {
+                        continue;
+                    }
+                    scope.judging();
+                    let pk = Key::Pad {
+                        occ: pd.occurrence.clone(),
+                        pad: pd.pad.clone(),
+                        layer: layer as u8,
+                    };
+                    if same_island(c, &vk, &pk) {
+                        continue;
+                    }
+                    let mbody = &masks.iter().find(|(i, _)| *i == n.key).unwrap().1;
+                    let verdict = measure::closer(&body, mbody, rule);
+                    if verdict == Verdict::No {
+                        continue;
+                    }
+                    let d = measure::distance(&body, mbody);
+                    f.push(finding(
+                        Code::DrcMaskClearance,
+                        Severity::Error,
+                        board,
+                        vec![vref.clone(), pd.reference.clone()],
+                        format!(
+                            "via {} is under {rule} nm from {}'s mask opening",
+                            v.id, pd.reference
+                        ),
+                        json!({
+                            "layer": c.built.layer_name(layer),
+                            "distance_nm": d.map(|d| d.nm),
+                            "uncertain": verdict == Verdict::Uncertain,
+                            "rule_nm": rule,
+                        }),
+                    ));
+                }
+                f
+            })
+            .collect();
+        out.extend(vias);
     }
     out
 }
@@ -872,8 +927,64 @@ pub fn via_in_pad(
     preset: &Preset,
     scope: Scope,
 ) -> Vec<Finding> {
-    let _ = (c, s, preset, scope);
-    Vec::new()
+    if preset.via_in_pad {
+        return Vec::new();
+    }
+    let board = c.built.board.as_str();
+    let opts = BodyOptions::default();
+    let n = s.n();
+    let mut out = Vec::new();
+    for (top, layer) in [(true, 0usize), (false, n - 1)] {
+        let pads: Vec<(usize, Body)> = s
+            .pads
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.inner && p.top != p.bottom && p.top == top)
+            .map(|(i, p)| (i, Body::of_shape(&p.copper, &opts)))
+            .collect();
+        if pads.is_empty() {
+            continue;
+        }
+        let index = ryu_copper::index::Index::from_bodies(
+            1,
+            pads.iter().map(|(i, b)| (*i, 0, b.clone())).collect(),
+            opts,
+        );
+        for v in s.vias.iter().filter(|v| (v.from..=v.to).contains(&layer)) {
+            let vref = format!("{board}:via/{}", v.id);
+            let body = Body::of_shape(&v.shape, &opts);
+            for hit in index.near_body(0, &body, 0) {
+                let pd = &s.pads[hit.key];
+                if pd.net.as_deref() != Some(v.net.as_str()) {
+                    continue;
+                }
+                if !scope.reference(&vref) && !scope.reference(&pd.reference) {
+                    continue;
+                }
+                scope.judging();
+                let pb = &pads.iter().find(|(i, _)| *i == hit.key).unwrap().1;
+                let verdict = measure::closer(&body, pb, 1);
+                if verdict == Verdict::No {
+                    continue;
+                }
+                out.push(finding(
+                    Code::DrcViaInPad,
+                    Severity::Error,
+                    board,
+                    vec![vref.clone(), pd.reference.clone()],
+                    format!(
+                        "via {} lies in {}, a surface pad of its net; preset {} doesn't fill vias in pads",
+                        v.id, pd.reference, preset.name
+                    ),
+                    json!({
+                        "layer": c.built.layer_name(layer),
+                        "uncertain": verdict == Verdict::Uncertain,
+                    }),
+                ));
+            }
+        }
+    }
+    out
 }
 
 /// The bound a pad's outline is flattened at when it isn't all regions.
