@@ -30,8 +30,7 @@
 //! reported with that bound. Pairs run on the current rayon pool and are
 //! gathered in pair order: one thread and many give the same bits.
 
-use super::distance::{DistanceOptions, distance_in};
-use super::meshes::MeshTree;
+use super::distance::{DistanceOptions, Prep, Side, distance_in, position_slack};
 use super::{Entity, Value};
 use crate::Error;
 use crate::geom::{Point3, Rigid, Vector3};
@@ -211,13 +210,21 @@ fn thin_in(
     Ok(out)
 }
 
-/// The pre-filter: each face's triangles in one certified mesh of the
-/// body, its chord, and each face's tolerance. Empty where the body
-/// doesn't mesh, so every pair is measured.
+/// The most triangles the pre-filter's mesh of the body may have.
+const MAX_TRIANGLES: u64 = 4_000_000;
+
+/// Face `f` of `body` as a side of a measure, unplaced.
+fn side(body: &Body, f: FaceId) -> Side<'_> {
+    Side::new((body, Entity::Face(f), &Rigid::IDENTITY)).expect("a live face")
+}
+
+/// The pre-filter: one certified mesh of the body, a thousandth of its
+/// size, and each face's pieces of it with each triangle's own tolerance
+/// ([`Prep`]). Empty where the body doesn't mesh, so every pair is
+/// measured.
 struct Near {
-    trees: Vec<Option<MeshTree>>,
+    preps: Vec<Option<Prep>>,
     chord: f64,
-    slack: Vec<f64>,
     size: f64,
 }
 
@@ -231,73 +238,48 @@ impl Near {
             .max(LINEAR_RESOLUTION);
         let chord = (size * 1e-3).max(10.0 * LINEAR_RESOLUTION);
         let none = Near {
-            trees: Vec::new(),
+            preps: Vec::new(),
             chord,
-            slack: Vec::new(),
             size,
         };
         if pairs.is_empty() {
             return none;
         }
         let params = MeshParams {
-            max_triangles: 4_000_000,
+            max_triangles: MAX_TRIANGLES,
             ..MeshParams::new(chord, 0.5)
         };
         let Ok(mesh) = tessellate_in(body, &params, m) else {
             return none;
         };
-        let trees = faces
-            .iter()
-            .map(|&f| {
-                if mesh.faults.iter().any(|x| x.face == f) {
-                    return None;
-                }
-                let fm = mesh.faces.iter().find(|fm| fm.face == f)?;
-                let triangles: Vec<[Point3; 3]> = mesh.triangles
-                    [fm.triangles.start as usize..fm.triangles.end as usize]
+        let at = position_slack(body, &mesh);
+        let preps = m.par_map(faces, |_, &f| {
+            if mesh.faults.iter().any(|x| x.face == f)
+                || !mesh
+                    .faces
                     .iter()
-                    .map(|t| t.map(|k| mesh.positions[mesh.corners[k as usize].position as usize]))
-                    .collect();
-                (!triangles.is_empty()).then(|| MeshTree::new(triangles))
-            })
-            .collect();
-        let slack = faces.iter().map(|&f| tolerance(body, f)).collect();
-        Near {
-            trees,
-            chord,
-            slack,
-            size,
-        }
+                    .any(|fm| fm.face == f && !fm.triangles.is_empty())
+            {
+                return None;
+            }
+            Some(Prep::of(&side(body, f), Some(&mesh), Some(&at)))
+        });
+        Near { preps, chord, size }
     }
 
     /// Whether faces `i` and `j` are surely `t` or more apart by their
     /// meshes.
     fn clear(&self, i: usize, j: usize, t: f64) -> bool {
-        let (Some(Some(a)), Some(Some(b))) = (self.trees.get(i), self.trees.get(j)) else {
+        let (Some(Some(a)), Some(Some(b))) = (self.preps.get(i), self.preps.get(j)) else {
             return false;
         };
         // No two triangles within the threshold plus both chords, both
-        // tolerances and rounding: the faces are at least the threshold
-        // apart. `any_within` prunes by that distance, where `nearest`
-        // would search for the nearest pair.
-        let reach = t + 2.0 * self.chord + self.slack[i] + self.slack[j] + 1e-12 * self.size;
+        // triangles' own tolerances and rounding: the faces are at least
+        // the threshold apart (#1498: a triangle's tolerance is its
+        // corners', not its face's widest edge's).
+        let reach = t + 2.0 * self.chord + 1e-12 * self.size;
         !a.any_within(b, reach)
     }
-}
-
-/// The largest tolerance of face `f`'s edges and vertices.
-fn tolerance(body: &Body, f: FaceId) -> f64 {
-    let mut t = LINEAR_RESOLUTION;
-    for l in body.face_loops(f) {
-        for fin in body.loop_fins(l) {
-            let e = &body.edges[body.fins[fin].edge];
-            t = t
-                .max(e.tolerance.get())
-                .max(body.vertices[e.start].tolerance.get())
-                .max(body.vertices[e.end].tolerance.get());
-        }
-    }
-    t
 }
 
 /// The vertices of face `f`: its edges' ends and any lone vertex.
