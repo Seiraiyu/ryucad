@@ -697,3 +697,29 @@ The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; th
   - **`search_props`** (ryu-route, release): 256 seeded two-layer worlds. 94 are refused as asked, and 79 of those are rescued by one of three guides; every routed guide is clear. Alike on one thread and eight.
     - **Why most guides fail.** The ones that fail are refused near the ends, where a leg from a new angle meets a pad whose hull holds the route's own end.
   - **The `route` fuzz target** searches where its route is refused: 132,223 runs in 300 s on cox-worker-5, no finding.
+
+## Fanout and escape patterns (decided in ryueda 17.C)
+
+The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; this is its phase 6, plan 17.C. Nothing routes connections on the agent's behalf (question 1886): `board fanout` gives each pad named one via and the stub from the pad to it, and nothing else.
+
+- **The rule.** `RuleSet.fanout` and a class layer's `LayerRule.fanout` (`top` or `bottom`, the pads' layer): `direction` (`pattern` by default, `out`, `in`, `any`), `stub_max_nm` (2 mm, `FANOUT_STUB_NM`) and `pads` (`smd` by default, `all`). Each field is the class layer's, else the class's, else the board's (`Rules::fanout_on`). A file holding `fanout` anywhere is rules format 3; it merges as one atom; `rules show` prints it only where set. `board rules set B fanout.direction=out …` and `layer.<top|bottom>.fanout.<field>=…`.
+  - **No `via_style` yet.** The design's `via_style` names stage 16's via styles (16.F), which don't exist: the net's `RuleSet.via` is the via. 16.F adds `fanout.via_style` when it adds via styles (question 1944).
+  - **No via on a pad** but the one `--via-in-pad PAD` names, until stage 16's `via_in_pad` rule: find-site's rule (`sitecmd::ViaSiteRule`), which also keeps every drill `hole_spacing` from those the request will write.
+- **`ryu_route::escape`.** Arrays are recognised from pad centres in the part's frame (rows within `SAME_NM`, 10 µm), never names. A pad at least four times the median pad's area is large (an exposed pad): no pattern site.
+  - **Two rows** (two x or two y rows: SOIC, SOT, a passive): a dogbone outward, half the pad plus the clearance plus half the via, up to the 50 µm grid. A row whose pitch is under a via and its clearance staggers alternate pads a ring further.
+  - **Quad** (three or more rows each way, every pad on the box's sides, two or more a side: QFN, QFP): the same, per side.
+  - **Grid** (an interior pad: BGA): quadrant dogbones, half a pitch diagonally away from the centre; the outer two rings are `Surface`, given a via only on a plane net (else answered under `surface`).
+  - **Irregular**, large pads and `direction=any`: the via finder.
+  - `out` and `in` go straight from the part's centre along the pad's larger offset, with no recognition.
+- **`board fanout B (REF… | --net N… | --class C…) [--layer L] [--via-in-pad PAD]…`** (`fanoutcmd`).
+  - **Pads.** Named parts' pads on plane nets (a pour on an inner layer), or on the nets and classes named; without parts, every pad of those nets. A pad already touching a track or via of its net is set aside; `pads=smd` skips pads on more than one layer.
+  - **Order and target.** By occurrence, then pad order. Each via reaches `--layer`, else the net's nearest plane (ties to the lower layer), else the far outer layer.
+  - **Each pad over the earlier ones.** Candidates: in its own pad (when named), the pattern's site, then the via finder's within `stub_max` (`SITE_TRIES`). The first whose via fits (`via_blocker` over `world::Overlay`, the board plus the earlier pads' copper, and `ViaSiteRule`) and whose stub `routecmd::build_over` builds within `stub_max` is taken. Nothing is written yet.
+  - **Certified together.** One certificate (8.A's) for the set; a pad whose copper a new error names is left and the rest certified again, at most `FANOUT_ROUNDS` (3). An error naming none of them leaves every pad. What passes is one change; `--dry-run` previews it (question 1888).
+  - **The answer.** `fanned: [{pad, net, site: pattern|direction|finder|in_pad, via: {id, at, to_layer}, stub: {tracks, length_nm}}]`, `left: [{pad, code, blocked_by}]`, `rounds`, `arrays` (by designator) and `surface` when any. `fanout_none` (`considered`, `left`) when no pad needs one or none could take one.
+- **On the RP2040** (`rp2040_board::placed`, the board with its planes and no copper): U3 is a quad, and its ten plane pads fan out, eight at the pattern's sites, in one round with nothing added to DRC. `--class qspi` fans out its six signals.
+- **Goldens.** `board.fanout.qfn` and `board.fanout.soic` in `rp2040.txt` (release only), alike on one thread and eight; none moved. The design's `.tssop` is `.soic`: the RP2040 has no TSSOP.
+- **Bars and properties.**
+  - **The bar.** `board fanout` of U3 through a warm daemon, worst of five dry runs: 605 ms against 1 s (cox-worker-5, Intel Core Ultra 7 265KF, 8 cores; load 28–32). Strict (`RYUEDA_BARS=1`), three runs: worst 459, 457 and 657 ms, at load 6–7 (not a quiet machine).
+  - **`fanouts_add_no_drc_error`** (board_props, release): 16 seeded boards with their tracks and vias deleted, every net fanned out: 672 pads fanned, none left, none refused; each dry run answers as its write; 14 s.
+  - **The `fanout` fuzz target**: 1,546,019 runs in 300 s on cox-worker-5 (`nice -n 19`, one worker), no finding.
