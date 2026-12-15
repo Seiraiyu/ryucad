@@ -927,6 +927,16 @@ impl Picker {
         }
     }
 
+    /// The same, every body scanned as before the trees: what tests
+    /// compare the trees against.
+    #[cfg(test)]
+    fn scanning(self) -> Picker {
+        for b in &self.bodies {
+            b.trees.set(None).expect("no tree fetched yet");
+        }
+        self
+    }
+
     /// This picker's id: another picker, or this one after a
     /// [`Picker::refresh`] took a mesh, has another.
     pub fn id(&self) -> u64 {
@@ -1222,9 +1232,16 @@ impl Picker {
     /// The nearest face along the ray `o + t d` that the section planes
     /// keep: its `t`, name and body, and whether the ray meets its front
     /// (a back face nearest is a cap). Each body is hit in its own frame,
-    /// the ray taken there: a rigid move keeps `t`.
+    /// the ray taken there: a rigid move keeps `t`. Within a body, its
+    /// mesh's triangle tree ([`MeshTree`]) visits only the triangles
+    /// whose boxes the ray meets before the nearest hit so far. Among
+    /// equal `t`, the first body, face and triangle win, as a scan in
+    /// that order would choose: the trees' order mustn't.
     fn face_along(&self, o: [f64; 3], d: [f64; 3]) -> Option<(f64, String, BodyKey, bool)> {
-        let mut face: Option<(f64, String, BodyKey, usize, bool)> = None;
+        // The nearest: t, body, face, triangle, front.
+        let mut face: Option<(f64, usize, usize, usize, bool)> = None;
+        let nearest = Cell::new(f64::INFINITY);
+        let mut tested = 0u64;
         self.tree.along(o, d, |i| {
             let b = &self.bodies[i];
             if !ray_box(o, d, b.lo, b.hi) {
@@ -1233,29 +1250,49 @@ impl Picker {
             let (wo, wd) = (o, d);
             let (o, d) = (b.pose.unapply(o), b.pose.unturn(d));
             let m = b.mesh();
-            for f in &m.faces {
-                for t in &m.triangles[f.triangles.0 as usize..f.triangles.1 as usize] {
-                    TRIANGLE_TESTS.with(|c| c.set(c.get() + 1));
-                    let tri = t.map(|c| at(m, m.corners[c as usize].0));
-                    // The nearest, and among equals the first body: the
-                    // tree's order mustn't choose.
-                    if let Some(t) = ray_triangle(o, d, tri)
-                        && face
-                            .as_ref()
-                            .is_none_or(|(best, .., j, _)| t < *best || (t == *best && i < *j))
-                        && !self.cut_away([0, 1, 2].map(|k| wo[k] + wd[k] * t))
-                    {
-                        // Counterclockwise from outside: its normal points
-                        // out, against a ray that meets its front. A
-                        // sheet has no inside: its back is no cap.
-                        let n = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
-                        let front = dot(n, d) < 0.0 || b.sheet;
-                        face = Some((t, name_hex(&f.name), b.key.clone(), i, front));
+            let mut test = |j: usize, k: usize| {
+                tested += 1;
+                let tri = m.triangles[k].map(|c| at(m, m.corners[c as usize].0));
+                let Some(t) = ray_triangle(o, d, tri) else {
+                    return;
+                };
+                let nearer = face.as_ref().is_none_or(|(best, bi, bj, bk, _)| {
+                    t < *best || (t == *best && (i, j, k) < (*bi, *bj, *bk))
+                });
+                if nearer && !self.cut_away([0, 1, 2].map(|k| wo[k] + wd[k] * t)) {
+                    // Counterclockwise from outside: its normal points
+                    // out, against a ray that meets its front. A sheet
+                    // has no inside: its back is no cap.
+                    let n = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+                    let front = dot(n, d) < 0.0 || b.sheet;
+                    face = Some((t, i, j, k, front));
+                    nearest.set(t);
+                }
+            };
+            match b.tree(&self.trees) {
+                Some(tree) => tree.triangles.visit(
+                    |lo, hi| ray_enters(o, d, lo, hi).is_some_and(|t| t <= nearest.get()),
+                    |k| {
+                        let j = tree.face_of[k as usize];
+                        if j != NO_FACE {
+                            test(j as usize, k as usize);
+                        }
+                    },
+                ),
+                None => {
+                    for (j, f) in m.faces.iter().enumerate() {
+                        for k in f.triangles.0 as usize..f.triangles.1 as usize {
+                            test(j, k);
+                        }
                     }
                 }
             }
         });
-        face.map(|(t, n, k, _, front)| (t, n, k, front))
+        TRIANGLE_TESTS.with(|c| c.set(c.get() + tested));
+        face.map(|(t, i, j, _, front)| {
+            let b = &self.bodies[i];
+            (t, name_hex(&b.mesh().faces[j].name), b.key.clone(), front)
+        })
     }
 
     /// Whether the mouse at `px` is within reach of what body `b` may
@@ -2630,5 +2667,42 @@ mod tests {
         model.meshes.clear();
         trees.prune();
         assert!(trees.is_empty());
+    }
+
+    #[test]
+    fn the_trees_pick_what_a_scan_picks() {
+        for seed in 1..=4 {
+            let model = model_of(soup(seed, 600));
+            let (fast, scan) = (Picker::new(&model), Picker::new(&model).scanning());
+            let mut r = seeded(seed * 31);
+            for view in [StandardView::Iso, StandardView::Top, StandardView::Front] {
+                for projection in [
+                    view::DEFAULT_PROJECTION,
+                    ryucad::view::Projection::Orthographic { height: 1.5 },
+                ] {
+                    let camera = view::frame([0.0; 3], [1.0; 3], view, projection);
+                    let pr = Projector::new(&camera, 1.0, [0.5; 3], 0.9);
+                    let size = [300.0, 300.0];
+                    for _ in 0..60 {
+                        let px = [r() * size[0], r() * size[1]];
+                        let all = Filter {
+                            bodies: false,
+                            ..Filter::default()
+                        };
+                        assert_eq!(
+                            fast.pick_with(&pr, size, px, all),
+                            scan.pick_with(&pr, size, px, all),
+                            "seed {seed}, {view:?}, {px:?}"
+                        );
+                        assert_eq!(
+                            fast.pick_all(&pr, size, px, all),
+                            scan.pick_all(&pr, size, px, all)
+                        );
+                        let p = [r(), r(), r()];
+                        assert_eq!(fast.hidden(&pr, p), scan.hidden(&pr, p));
+                    }
+                }
+            }
+        }
     }
 }
