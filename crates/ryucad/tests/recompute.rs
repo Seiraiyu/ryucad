@@ -678,7 +678,7 @@ fn shelled() -> (tempfile::TempDir, Session, String, String) {
 
 /// One random edit of [`shelled`]'s part.
 fn shell_edit(g: &mut Lcg, s: &mut Session, top: &str, bottom: &str) {
-    let (method, params) = match g.next_u64() % 6 {
+    let (method, params) = match g.next_u64() % 8 {
         0 => ("param.set", json!({"parameters": {"t": mm(g, 1, 3)}})),
         1 => ("param.set", json!({"parameters": {"w": mm(g, 15, 30)}})),
         2 => ("feature.edit", json!({"id": "o", "distance": mm(g, 1, 3)})),
@@ -766,7 +766,7 @@ fn tweaked() -> (tempfile::TempDir, Session, String, String) {
 
 /// One random edit of [`tweaked`]'s part.
 fn tweak_edit(g: &mut Lcg, s: &mut Session, top: &str) {
-    let (method, params) = match g.next_u64() % 6 {
+    let (method, params) = match g.next_u64() % 8 {
         0 => ("param.set", json!({"parameters": {"w": mm(g, 15, 30)}})),
         1 => ("param.set", json!({"parameters": {"d": mm(g, 1, 4)}})),
         2 => ("param.set", json!({"parameters": {"lvl": mm(g, 3, 7)}})),
@@ -858,7 +858,7 @@ fn mirrored() -> (tempfile::TempDir, Session) {
 
 /// One random edit of [`mirrored`]'s part.
 fn mirror_edit(g: &mut Lcg, s: &mut Session) {
-    let (method, params) = match g.next_u64() % 6 {
+    let (method, params) = match g.next_u64() % 8 {
         0 => ("param.set", json!({"parameters": {"w": mm(g, 15, 30)}})),
         1 => ("param.set", json!({"parameters": {"lvl": mm(g, 1, 4)}})),
         2 => (
@@ -1384,7 +1384,7 @@ fn assembled() -> (tempfile::TempDir, Session) {
 
 /// One random edit of the assembled project's parts or instances.
 fn assembly_edit(g: &mut Lcg, s: &mut Session) {
-    let (method, params) = match g.next_u64() % 6 {
+    let (method, params) = match g.next_u64() % 8 {
         0 => (
             "feature.edit",
             json!({"part": "bolt", "id": "shank", "params": {"radius": mm(g, 2, 4)}}),
@@ -1651,7 +1651,7 @@ fn mated() -> (tempfile::TempDir, Session) {
 
 /// One random edit of the mated frame or the parts it places.
 fn mated_edit(g: &mut Lcg, s: &mut Session) {
-    let (method, params) = match g.next_u64() % 6 {
+    let (method, params) = match g.next_u64() % 8 {
         0 => (
             "feature.edit",
             json!({"part": "plate", "id": "slab", "params": {"z": mm(g, 4, 8)}}),
@@ -1673,6 +1673,23 @@ fn mated_edit(g: &mut Lcg, s: &mut Session) {
             "assembly.move",
             json!({"part": "frame", "instance": "pin", "axis": [0, 0, 1], "angle": "15 deg"}),
         ),
+        6 => {
+            let about = if g.next_u64() % 2 == 0 { "x" } else { "y" };
+            let angle = format!("{} deg", 90 * (g.next_u64() % 4));
+            (
+                "feature.edit",
+                json!({"part": "frame", "id": "m2",
+                       "a_offset": {"origin": ["0 mm", "0 mm", "20 mm"],
+                                    "rotate": [{"about": about, "angle": angle}]}}),
+            )
+        }
+        7 => {
+            let axis = ["x", "y", "z"][(g.next_u64() % 3) as usize];
+            (
+                "feature.edit",
+                json!({"part": "frame", "id": "m1", "axis": axis}),
+            )
+        }
         _ => (
             "feature.edit",
             json!({"part": "frame", "id": "m1", "angle": ""}),
@@ -2202,7 +2219,7 @@ fn edited() -> (tempfile::TempDir, Session, String) {
 
 /// One random edit of [`edited`]'s part.
 fn edit_edit(g: &mut Lcg, s: &mut Session) {
-    let (method, params) = match g.next_u64() % 6 {
+    let (method, params) = match g.next_u64() % 8 {
         0 => ("param.set", json!({"parameters": {"w": mm(g, 30, 50)}})),
         1 => ("param.set", json!({"parameters": {"dia": mm(g, 3, 8)}})),
         2 => (
