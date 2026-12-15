@@ -1315,7 +1315,7 @@ mod tests {
     /// A marker that can't be made, either way, asks for a full check.
     #[test]
     fn a_marker_that_cant_be_made_asks_for_a_full_check() {
-        for kind in [Marker::Create, Marker::Rename] {
+        for kind in [Marker::Create, Marker::Rename, Marker::Both] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().join("p");
             fs::create_dir_all(&root).unwrap();
@@ -1330,7 +1330,31 @@ mod tests {
                 Changes::All("its marker couldn't be written"),
                 "{kind:?}"
             );
+            // Its first round failed, so nothing was heard, and the marker
+            // made twice never wrote its second marker's `t`.
+            assert!(w.heard.is_empty(), "{kind:?}");
+            if kind == Marker::Both {
+                assert!(!marks.join("t").exists());
+            }
         }
+    }
+
+    /// ryucad 47: a marker made twice whose rename fails, after its
+    /// created marker was heard, asks for a full check.
+    #[test]
+    fn a_marker_made_twice_whose_rename_fails_asks_for_a_full_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        fs::create_dir_all(&root).unwrap();
+        let marks = dir.path().join("marks");
+        let mut w = Watch::start(&root, &marks, keep_all).unwrap();
+        w.marker(Marker::Both);
+        // Marker 1 is created; marker 2's name is a folder with a file in
+        // it, so `t` can't be renamed to it.
+        fs::create_dir_all(marks.join("2/x")).unwrap();
+        assert_eq!(w.changes(), Changes::All("its marker couldn't be written"));
+        assert_eq!(w.heard.len(), 1, "{:?}", w.heard);
+        assert_eq!(w.heard[0].0, 1);
     }
 
     /// ryucad 47: each kind of marker is the rounds a barrier makes: one
