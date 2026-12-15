@@ -243,6 +243,10 @@ pub enum Request {
         /// The pins a box template places (`number`, `name`, `type`).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pins: Vec<crate::template::PinSpec>,
+        /// A pin table drawn as a box (`--from-pins`, #1593); not with a
+        /// template or its pins.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pin_table: Vec<crate::template::PinSpec>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },

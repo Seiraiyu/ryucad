@@ -4475,6 +4475,52 @@ fn a_symbols_class_from_the_cli() {
     );
 }
 
+/// #1593: a symbol drawn from a pin table file, CSV or JSON, laid out by
+/// the standards and linting clean; a bad table points at its cell.
+#[test]
+fn a_symbol_from_a_pin_table_from_the_cli() {
+    let p = Pair::projects();
+    p.write(
+        "board/pins.csv",
+        "number,name,type\n1,VDD,power_in\n2,GND,power_in\n3,SDA,io\n4,SCL,io\n5,EN,in\n",
+    );
+    let v = p.ok(&["symbol", "create", "Sensor", "--from-pins", "pins.csv"]);
+    assert_eq!(v["symbol"]["class"], "ic", "{v}");
+    assert_eq!(v["symbol"]["pins"]["1"]["side"], "up");
+    assert_eq!(v["symbol"]["pins"]["2"]["side"], "down");
+    let lint = p.ok(&["lib", "check", "--symbol", "sensor"]);
+    assert_eq!(lint["symbols"][0]["findings"], json!([]), "{lint}");
+    // Units from a JSON table: a box each.
+    p.write(
+        "board/dual.json",
+        r#"[{"number":"1","name":"OUTA","type":"out","unit":1},{"number":"2","name":"INA","type":"in","unit":1},
+            {"number":"7","name":"OUTB","type":"out","unit":2},{"number":"6","name":"INB","type":"in","unit":2}]"#,
+    );
+    let v = p.ok(&["symbol", "create", "Dual", "--from-pins", "dual.json"]);
+    assert_eq!(v["symbol"]["units"], 2, "{v}");
+    // A bad table points at its cell.
+    p.write("board/bad.csv", "number,name,type\n1,A,sideways\n");
+    let e = p.fails(
+        &["symbol", "create", "Bad", "--from-pins", "bad.csv"],
+        "symbol_pins_invalid",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/pins/0/type");
+    p.fails(
+        &[
+            "symbol",
+            "create",
+            "X",
+            "--from-pins",
+            "pins.csv",
+            "--template",
+            "ic",
+        ],
+        "usage",
+        2,
+    );
+}
+
 /// Symbols drawn from the standards' templates: a resistor to the
 /// project's shapes, an IC from its pins, ops applied after.
 #[test]

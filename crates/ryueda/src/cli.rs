@@ -1080,6 +1080,12 @@ enum SymbolCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = pin_specs, default_value = "[]")]
         pins: PinSpecs,
+        /// Draw it from a pin table (JSON or CSV: number, name, type, and
+        /// optional group, side, unit) as a box laid out by the project's
+        /// symbol standards, a box per unit when the pins name units;
+        /// --class picks ic (the default), regulator or connector.
+        #[arg(long, value_name = "TABLE", conflicts_with = "template")]
+        from_pins: Option<PathBuf>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -4942,17 +4948,30 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             class,
             template,
             pins,
+            from_pins,
             expect,
-        }) => Request::SymbolCreate {
-            name: name.clone(),
-            id: id.clone(),
-            units: *units,
-            ops: ops.0.clone(),
-            class: class.clone(),
-            template: template.clone(),
-            pins: pins.0.clone(),
-            expected_revision: expect.expect.clone(),
-        },
+        }) => {
+            let pin_table = match from_pins {
+                Some(f) => {
+                    let path = here.join(f);
+                    let text =
+                        std::fs::read_to_string(&path).map_err(|e| Error::io(&path, &e))?;
+                    ryueda::pintable::read(&text)?
+                }
+                None => Vec::new(),
+            };
+            Request::SymbolCreate {
+                name: name.clone(),
+                id: id.clone(),
+                units: *units,
+                ops: ops.0.clone(),
+                class: class.clone(),
+                template: template.clone(),
+                pins: pins.0.clone(),
+                pin_table,
+                expected_revision: expect.expect.clone(),
+            }
+        }
         Command::Symbol(SymbolCmd::Edit {
             symbol,
             name,

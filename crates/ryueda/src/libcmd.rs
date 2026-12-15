@@ -217,6 +217,7 @@ pub fn symbol_create(
     class: Option<&str>,
     template: Option<&str>,
     pins: &[crate::template::PinSpec],
+    pin_table: &[crate::template::PinSpec],
     ops: &[Value],
     expected: Option<&str>,
 ) -> Result<Value> {
@@ -245,28 +246,53 @@ pub fn symbol_create(
         .with("param", "pins"));
     }
     let class = class.map(|c| class_param(c, false)).transpose()?.flatten();
-    let mut s = match template {
-        Some(t) => {
-            let Some(tc) = class_param(t, false)? else {
-                unreachable!("none is refused")
-            };
-            if class.is_some_and(|c| c != tc) {
-                return Err(Error::new(
-                    Code::InvalidParam,
-                    format!("a {t} template draws a symbol of class {t}"),
-                )
-                .with("param", "template"));
-            }
-            let (st, _) = p.standards_for(SELF)?;
-            crate::template::template_units(name, tc, units.unwrap_or(1), pins, &st)?
+    if !pin_table.is_empty() && (template.is_some() || !pins.is_empty()) {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "a pin table is drawn alone: no --template or --pins",
+        )
+        .with("param", "pin_table"));
+    }
+    let mut s = if !pin_table.is_empty() {
+        let (st, _) = p.standards_for(SELF)?;
+        let s = crate::template::from_pins(
+            name,
+            class.unwrap_or(crate::standards::Class::Ic),
+            pin_table,
+            &st,
+        )?;
+        if units.is_some_and(|u| u != s.units) {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "a pin table's units are its pins' units; give no --units",
+            )
+            .with("param", "units"));
         }
-        None => Symbol {
-            name: name.to_owned(),
-            units: units.unwrap_or(1),
-            class,
-            pins: Default::default(),
-            graphics: Default::default(),
-        },
+        s
+    } else {
+        match template {
+            Some(t) => {
+                let Some(tc) = class_param(t, false)? else {
+                    unreachable!("none is refused")
+                };
+                if class.is_some_and(|c| c != tc) {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        format!("a {t} template draws a symbol of class {t}"),
+                    )
+                    .with("param", "template"));
+                }
+                let (st, _) = p.standards_for(SELF)?;
+                crate::template::template_units(name, tc, units.unwrap_or(1), pins, &st)?
+            }
+            None => Symbol {
+                name: name.to_owned(),
+                units: units.unwrap_or(1),
+                class,
+                pins: Default::default(),
+                graphics: Default::default(),
+            },
+        }
     };
     let applied = edit::apply(&mut s, ops, p.manifest.default_unit)?;
     let errors = added_errors(&[], &s.check());

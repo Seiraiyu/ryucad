@@ -1485,6 +1485,7 @@ fn dispatch(
             class,
             template,
             pins,
+            pin_table,
             expected_revision,
         } => libcmd::symbol_create(
             session,
@@ -1494,6 +1495,7 @@ fn dispatch(
             class.as_deref(),
             template.as_deref(),
             &pins,
+            &pin_table,
             &ops,
             expected_revision.as_deref(),
         ),
