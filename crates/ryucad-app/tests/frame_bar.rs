@@ -3,9 +3,10 @@
 //! frame timed by its phases (`core::clock`), in the six scenarios behind
 //! #1503-#1506, #1514 and #1515. It prints each phase's median, 95th
 //! percentile and worst per scenario; a frame past `STALL` stops its
-//! scenario as stalled. 44.A asserts no time; 44.B-44.D assert design
-//! 1384's bars here under `RYUCAD_BARS=1` (and refuse a software
-//! adapter). Ignored by default: it means something only on hardware.
+//! scenario as stalled. 44.A asserted no time; 44.B asserts scenarios 2,
+//! 3 (framing), 4 and 5, and 44.C-44.D the rest, design 1384's bars,
+//! under `RYUCAD_BARS=1` (ten times looser without; a software adapter
+//! is refused). Ignored by default: it means something only on hardware.
 //!
 //! ```text
 //! cargo test -p ryucad-app --release --test frame_bar -- --ignored --nocapture --test-threads=1
@@ -30,6 +31,25 @@ const LOAD: Duration = Duration::from_secs(1800);
 
 fn strict() -> bool {
     std::env::var_os("RYUCAD_BARS").is_some()
+}
+
+/// A bar of design 1384's, in milliseconds: as written under
+/// `RYUCAD_BARS`, ten times looser otherwise.
+fn bar(ms: f64) -> f64 {
+    if strict() { ms } else { ms * 10.0 }
+}
+
+/// The `q` quantile of `v` (0.99: the 99th percentile), in its units.
+fn quantile(mut v: Vec<f64>, q: f64) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v.get(((v.len().max(1) - 1) as f64 * q).round() as usize)
+        .copied()
+        .unwrap_or(0.0)
+}
+
+/// One phase's own time in every frame of `run`, in milliseconds.
+fn phase(run: &Run, name: &str) -> Vec<f64> {
+    run.frames.iter().map(|f| ms(f.own(name))).collect()
 }
 
 /// A hardware adapter, else false (and a failure under `RYUCAD_BARS`).
@@ -287,6 +307,16 @@ fn s2_thousands_expanded_then_zoom_to_fit() {
     }
     let s = stats(fits);
     eprintln!("   zoom to fit: median {:.2} ms, worst {:.2} ms", s.0, s.2);
+    // 44.B's bar (#1505): the median, and no fit past one frame at
+    // 60 Hz (the first fit after idle wakes the pool).
+    assert!(
+        s.0 <= bar(5.0) && s.2 <= bar(16.0),
+        "zoom to fit at 4,500: median {:.2} ms (bar {}), worst {:.2} ms (bar {})",
+        s.0,
+        bar(5.0),
+        s.2,
+        bar(16.0)
+    );
 }
 
 #[test]
@@ -329,6 +359,13 @@ fn s3_a_burst_lands_then_activity_idles() {
     }
     eprintln!("landed in {:.1} s", t.elapsed().as_secs_f64());
     report("3. 4,500 occurrences landing in an open window", &landing);
+    // 44.B's bar (#1505): framing on every frame.
+    let worst = quantile(phase(&landing, "framing"), 1.0);
+    assert!(
+        worst <= bar(5.0),
+        "framing while 4,500 land: worst {worst:.2} ms, over {} ms",
+        bar(5.0)
+    );
     // The Activity tab shown, nothing changing.
     h.get_by_label("Activity").click();
     h.step();
