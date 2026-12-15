@@ -17,7 +17,6 @@ use ryucad::live::SelectMode;
 use ryucad::mesh::WireBody;
 use ryucad::sketch_view::ConstraintState;
 use ryucad::view::{self, Camera, Projection, StandardView};
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// A mate frame's name (`a` or `b`) and where its origin is.
@@ -107,8 +106,8 @@ pub struct View {
     framed: bool,
     /// What the camera last framed while the model loaded.
     framing: Option<([f64; 3], [f64; 3])>,
-    /// Each body's few points that frame it as the camera looks.
-    framers: BTreeMap<BodyKey, Framers>,
+    /// Each mesh's few points that frame it as the camera looks.
+    framers: Framers,
     pivot: Option<[f64; 3]>,
     /// What a Shift+two-finger orbit on a trackpad turns about, from when
     /// the fingers go down until they lift.
@@ -187,16 +186,35 @@ enum Handle {
     Mover,
 }
 
-/// A body's points that frame it from one direction
-/// (`view::framing_points`): a few hundred of its mesh's thousands.
+/// The points of meshes that frame them from one direction
+/// (`view::framing_points`): a few hundred of a mesh's thousands, in its
+/// own frame, kept by the mesh and the turn of the occurrences that
+/// show it, so occurrences turned alike share them (#1505).
+#[derive(Default)]
 struct Framers {
-    hash: String,
-    pose: crate::core::model::Pose,
-    /// The direction, unit back (towards the eye) and up.
-    back: [f64; 3],
-    up: [f64; 3],
-    points: Vec<[f64; 3]>,
+    /// The direction they are for, unit back (towards the eye) and up.
+    toward: Option<([f64; 3], [f64; 3])>,
+    /// Each mesh's points, with the mesh: held, so the key's address is
+    /// never another mesh's.
+    by_mesh: std::collections::HashMap<FramerKey, Framed>,
 }
+
+/// A mesh by its address (the entry holds it) and an occurrence's turn
+/// (its pose's axes), bit for bit.
+type FramerKey = (usize, [u64; 9]);
+
+fn framer_key(mesh: &Arc<WireBody>, pose: &crate::core::model::Pose) -> FramerKey {
+    let mut turn = [0u64; 9];
+    for (k, a) in [pose.x, pose.y, pose.z].iter().enumerate() {
+        for j in 0..3 {
+            turn[k * 3 + j] = a[j].to_bits();
+        }
+    }
+    (Arc::as_ptr(mesh) as usize, turn)
+}
+
+/// A mesh, held, and its points that frame it.
+type Framed = (Arc<WireBody>, Vec<[f64; 3]>);
 
 /// Framing goes parallel past this many meshes to frame, or bodies to
 /// place (#1505).
@@ -432,7 +450,7 @@ impl View {
             texture: None,
             framed: false,
             framing: None,
-            framers: BTreeMap::new(),
+            framers: Framers::default(),
             pivot: None,
             finger_pivot: None,
             menu: None,
@@ -764,31 +782,54 @@ impl View {
         let _p = crate::core::clock::enter("framing");
         let c = &self.nav.camera;
         let (back, up) = (unit(sub(c.eye, c.target)), unit(c.up));
-        let drawn: Vec<(&BodyKey, &Arc<WireBody>, crate::core::model::Pose)> =
-            ws.model.drawn().collect();
-        self.framers
-            .retain(|k, _| drawn.iter().any(|(d, ..)| *d == k));
-        let mut out = Vec::new();
-        for (key, body, pose) in drawn {
-            let kept = self.framers.get(key).is_some_and(|f| {
-                f.hash == body.hash
-                    && f.pose == pose
-                    && same_way(f.back, back)
-                    && same_way(f.up, up)
-            });
-            if !kept {
-                let points = self.picker(ws).points(Some(key));
-                let framers = Framers {
-                    hash: body.hash.clone(),
-                    pose,
-                    back,
-                    up,
-                    points: view::framing_points(&points, back, up),
-                };
-                self.framers.insert(key.clone(), framers);
-            }
-            out.extend_from_slice(&self.framers[key].points);
+        // Another direction: every mesh is framed again.
+        if !self
+            .framers
+            .toward
+            .is_some_and(|(b, u)| same_way(b, back) && same_way(u, up))
+        {
+            self.framers = Framers {
+                toward: Some((back, up)),
+                by_mesh: Default::default(),
+            };
         }
+        self.picker(ws);
+        let picker = self.picker.as_ref().expect("just made");
+        // Linear in the bodies drawn (#1505): each body's mesh by its key,
+        // each mesh and turn framed once, in the mesh's own frame, and
+        // its few points placed where each occurrence is.
+        let bodies: Vec<(FramerKey, &Arc<WireBody>, crate::core::model::Pose)> = ws
+            .model
+            .drawn()
+            .filter_map(|(k, ..)| picker.body_mesh(k))
+            .map(|(mesh, pose)| (framer_key(mesh, &pose), mesh, pose))
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        let todo: Vec<&(FramerKey, &Arc<WireBody>, crate::core::model::Pose)> = bodies
+            .iter()
+            .filter(|(k, ..)| !self.framers.by_mesh.contains_key(k) && seen.insert(k))
+            .collect();
+        let frame = |(k, mesh, pose): &&(FramerKey, &Arc<WireBody>, crate::core::model::Pose)| {
+            let local = crate::core::pick::mesh_points(mesh);
+            let points = view::framing_points(&local, pose.unturn(back), pose.unturn(up));
+            (*k, (Arc::clone(mesh), points))
+        };
+        let framed: Vec<(FramerKey, Framed)> = if todo.len() >= PAR_FRAMING {
+            use rayon::prelude::*;
+            todo.par_iter().map(frame).collect()
+        } else {
+            todo.iter().map(frame).collect()
+        };
+        self.framers.by_mesh.extend(framed);
+        let by_mesh = &self.framers.by_mesh;
+        let placed: Vec<(&[[f64; 3]], crate::core::model::Pose)> = bodies
+            .iter()
+            .map(|(k, _, pose)| (by_mesh[k].1.as_slice(), *pose))
+            .collect();
+        let mut out = frame_placed(&placed, back, up);
+        // Meshes no longer drawn go.
+        let used: std::collections::HashSet<&FramerKey> = bodies.iter().map(|(k, ..)| k).collect();
+        self.framers.by_mesh.retain(|k, _| used.contains(k));
         // Sketches are few points: all of them.
         if self.sketches {
             out.extend(ws.model.drawn_sketches().flat_map(|(_, d)| d.points()));
@@ -796,7 +837,7 @@ impl View {
         // Datums, paths and helices as drawn (#729, #735). A datum plane's
         // square is sized to the bodies' box, so fitting twice is stable.
         if self.datums {
-            out.extend(self.picker(ws).marks().iter().flat_map(|m| m.points()));
+            out.extend(picker.marks().iter().flat_map(|m| m.points()));
         }
         out
     }
