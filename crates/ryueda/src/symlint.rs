@@ -1428,8 +1428,10 @@ mod tests {
         for want in ["~{PB}", "~{RST}", "~{EN}"] {
             assert!(found.iter().any(|(_, n)| n == want), "{want}: {found:?}");
         }
-        let mut st = Standards::default();
-        st.active_low = crate::standards::ActiveLow::SuffixN;
+        let st = Standards {
+            active_low: crate::standards::ActiveLow::SuffixN,
+            ..Standards::default()
+        };
         let cx = Context {
             standards: &st,
             prefs: &prefs,
