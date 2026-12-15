@@ -14,7 +14,6 @@ use crate::name;
 use crate::project::{Project, SELF, ref_text};
 use crate::server::check_revision;
 use crate::session::{Session, path_of};
-use crate::source::write_atomic;
 use crate::symbol::{self, Symbol};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -77,7 +76,10 @@ fn writable<'a>(p: &'a Project, alias: &str) -> Result<&'a Library> {
     p.library(SELF)
 }
 
-/// Writes `t` as the file at `path` and takes it in.
+/// Writes `t` as the file at `path`, judged and taken in as every write
+/// is (`write::commit`), so a library write can be dry (ryueda 15.A).
+/// The per-object check (`f.check()` with [`added_errors`]) runs first,
+/// as the specific refusal.
 fn save<T: Serialize>(
     session: &mut Session,
     path: &str,
@@ -85,11 +87,9 @@ fn save<T: Serialize>(
     kind: &str,
     format: u64,
 ) -> Result<()> {
-    write_atomic(
-        &path_of(session.root(), path),
-        doc::to_string(t, kind, format),
-    )?;
-    session.reload()
+    let mut w = crate::write::Writes::default();
+    w.0.push((path.to_owned(), Some(doc::to_string(t, kind, format))));
+    crate::write::commit(session, &format!("{kind} {path}"), w)
 }
 
 /// The errors in `after` that `before` doesn't have, by code and place.
@@ -373,13 +373,13 @@ pub fn symbol_list(p: &Project, library: Option<&str>) -> Result<Value> {
     Ok(json!({"library": lib.alias, "revision": lib.revision, "symbols": list}))
 }
 
-/// Deletes the library file at `path`, noted for a daemon's watch as
-/// writes are (`ryu_doc::source`), so the next narrowed check takes it
-/// whatever events say (#263, #1221's review). Its folder stays.
-fn delete(path: &std::path::Path) -> Result<()> {
-    std::fs::remove_file(path).map_err(|e| Error::io(path, &e))?;
-    crate::source::note_written(path);
-    Ok(())
+/// Deletes the library file at `path` (relative to the project) as a
+/// write: judged, dry or kept, and noted for the watch by
+/// `write::put_files` (ryueda 15.A).
+fn delete(session: &mut Session, path: &str) -> Result<()> {
+    let mut w = crate::write::Writes::default();
+    w.delete(path.to_owned());
+    crate::write::commit(session, &format!("delete {path}"), w)
 }
 
 /// `symbol.delete`: refused while a library component places it.
@@ -405,9 +405,8 @@ pub fn symbol_delete(session: &mut Session, target: &str, expected: Option<&str>
         )
         .with("dependents", &users));
     }
-    let path = path_of(session.root(), &lib.path(ObjKind::Symbol, &id));
-    delete(&path)?;
-    session.reload()?;
+    let rel = lib.path(ObjKind::Symbol, &id);
+    delete(session, &rel)?;
     Ok(json!({
         "deleted": at,
         "revision": session.project().library(SELF)?.revision,
@@ -419,20 +418,18 @@ mod tests {
     use super::*;
 
     /// A library file deleted is noted for the watch, as a file written
-    /// is (#263, #1221's review).
+    /// is (#263, #1221's review): since ryueda 15.A through the one write
+    /// path, whose deletes `activity::remove_file` notes.
     #[test]
     fn a_deleted_library_file_is_noted_for_the_watch() {
+        let (dir, mut s) = super::part_data_tests::session_with_capacitor();
+        let root = dir.path().join("board").canonicalize().unwrap();
+        let c = root.join("library/components/c_1u.json");
         crate::source::note_writes();
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let sym = root.join("library/symbols/r.json");
-        std::fs::create_dir_all(sym.parent().unwrap()).unwrap();
-        std::fs::write(&sym, "{}").unwrap();
-        delete(&sym).unwrap();
-        assert!(!sym.exists());
-        assert!(root.join("library/symbols").exists(), "the folder stays");
+        libcomp_delete(&mut s, "c_1u", None).unwrap();
+        assert!(!c.exists());
         let noted = crate::source::take_written(std::slice::from_ref(&root));
-        assert!(noted.contains(&sym), "{noted:?}");
+        assert!(noted.contains(&c), "{noted:?}");
     }
 
     #[test]
@@ -833,9 +830,8 @@ pub fn footprint_delete(
         )
         .with("dependents", &users));
     }
-    let path = path_of(session.root(), &lib.path(ObjKind::Footprint, &id));
-    delete(&path)?;
-    session.reload()?;
+    let rel = lib.path(ObjKind::Footprint, &id);
+    delete(session, &rel)?;
     Ok(json!({"deleted": at, "revision": session.project().library(SELF)?.revision}))
 }
 
@@ -1586,9 +1582,8 @@ pub fn libcomp_delete(
         )
         .with("dependents", &placed));
     }
-    let path = path_of(session.root(), &lib.path(ObjKind::Libcomp, &id));
-    delete(&path)?;
-    session.reload()?;
+    let rel = lib.path(ObjKind::Libcomp, &id);
+    delete(session, &rel)?;
     Ok(json!({
         "deleted": at,
         "revision": session.project().library(SELF)?.revision,
@@ -1596,7 +1591,7 @@ pub fn libcomp_delete(
 }
 
 #[cfg(test)]
-mod part_data_tests {
+pub(crate) mod part_data_tests {
     use super::*;
     use crate::libcomp::Category;
 
@@ -1662,6 +1657,54 @@ mod part_data_tests {
         .unwrap();
         let s = Session::open(&board).unwrap();
         (dir, s)
+    }
+
+    /// A library write in a dry run (ryueda 15.A): judged, answered, and
+    /// nothing on disk; a create and a delete likewise.
+    #[test]
+    fn library_writes_run_dry() {
+        let (dir, mut s) = session_with_capacitor();
+        let fp = dir
+            .path()
+            .join("board/library/footprints/r_0402_1005metric.json");
+        let before = std::fs::read(&fp).unwrap();
+        s.begin_dry();
+        footprint_edit(
+            &mut s,
+            "r_0402_1005metric",
+            &FootprintFields {
+                description: Some("Changed".into()),
+                ..Default::default()
+            },
+            &[],
+            None,
+        )
+        .unwrap();
+        s.end_dry();
+        assert_eq!(std::fs::read(&fp).unwrap(), before);
+        let made = dir.path().join("board/library/footprints/tall.json");
+        s.begin_dry();
+        footprint_create(&mut s, "Tall", Some("tall"), None, None, &[], None).unwrap();
+        s.end_dry();
+        assert!(!made.exists());
+        let c = dir.path().join("board/library/components/c_1u.json");
+        s.begin_dry();
+        libcomp_delete(&mut s, "c_1u", None).unwrap();
+        s.end_dry();
+        assert!(c.exists());
+        // Out of the dry run the session is as it was: the edit is real.
+        footprint_edit(
+            &mut s,
+            "r_0402_1005metric",
+            &FootprintFields {
+                description: Some("Changed".into()),
+                ..Default::default()
+            },
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_ne!(std::fs::read(&fp).unwrap(), before);
     }
 
     /// A footprint's height (ryueda 9.C): set on create and edit, taken off
