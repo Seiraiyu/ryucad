@@ -42,7 +42,10 @@ pub const C0402: &str = include_str!(
 );
 
 fn hex(b: &[u8]) -> String {
-    Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
+    Sha256::digest(b)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect()
 }
 
 /// The fixture's two archives, each by its path under the base, and the

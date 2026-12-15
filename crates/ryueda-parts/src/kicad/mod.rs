@@ -7,7 +7,7 @@
 //! outside this module names KiCad's download site but
 //! `catalogue::CONNECTORS`.
 
-
+pub mod model;
 pub mod sync;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -149,7 +149,11 @@ mod tests {
                 .lines()
                 .find(|l| l.starts_with(&format!("fetch {file} ")))
                 .unwrap();
-            assert_eq!(line.split_whitespace().nth(2), Some(p.sha256.as_str()), "{file}");
+            assert_eq!(
+                line.split_whitespace().nth(2),
+                Some(p.sha256.as_str()),
+                "{file}"
+            );
             assert!(line.ends_with(&p.archive), "{line}");
         }
     }

@@ -256,7 +256,10 @@ mod tests {
         );
         assert_eq!(fetched_at(dir.path()), Some(7));
         let m = read_meta(&cur).unwrap();
-        assert_eq!((m.version.as_str(), m.symbols, m.footprints), (super::super::VERSION, 1, 2));
+        assert_eq!(
+            (m.version.as_str(), m.symbols, m.footprints),
+            (super::super::VERSION, 1, 2)
+        );
     }
 
     #[test]
@@ -275,10 +278,8 @@ mod tests {
     #[test]
     fn paths_out_of_the_folder_are_never_written() {
         let dir = tempfile::tempdir().unwrap();
-        let tgz = testing::archive_with(&[(
-            "kicad-symbols-9.0.9/../evil.kicad_sym",
-            b"x".as_slice(),
-        )]);
+        let tgz =
+            testing::archive_with(&[("kicad-symbols-9.0.9/../evil.kicad_sym", b"x".as_slice())]);
         let e = unpack(
             &tgz,
             "kicad-symbols-9.0.9",
