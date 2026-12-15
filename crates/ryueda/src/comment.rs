@@ -575,7 +575,16 @@ pub fn pin_now(p: &Project, owners: &Owners, asked: &Asked) -> Result<Pin> {
         .with("board", board)
         .with("reference", reference));
     }
-    pin.was = serde_json::from_value(at["box"].clone()).ok();
+    // Where a board item is drawn is kept, so a moved one is told apart
+    // from a gone one; a sheet's boxes move with every relayout (a value
+    // written longer), so a sheet's pin keeps none.
+    if pin
+        .reference
+        .as_deref()
+        .is_some_and(|r| r.contains(':') && board_of(p, r).ok().flatten().is_some())
+    {
+        pin.was = serde_json::from_value(at["box"].clone()).ok();
+    }
     Ok(pin)
 }
 
@@ -1138,6 +1147,65 @@ pub fn show(session: &mut Session, id: &str) -> Result<Value> {
     let owners = Owners::of_session(session, std::slice::from_ref(&c));
     let p = session.project();
     Ok(view(p, &owners, &numbers(p), &cid, &c))
+}
+
+/// Each comment's hash, by ID: what `comment.changed` compares. An
+/// unreadable file hashes its error.
+pub fn hashes(p: &Project) -> BTreeMap<String, String> {
+    p.comments
+        .iter()
+        .map(|(id, l)| {
+            let v = match &l.item {
+                Ok(c) => json!(c),
+                Err(e) => json!({"error": e}),
+            };
+            let h = blake3::hash(v.to_string().as_bytes());
+            (id.to_string(), h.to_hex()[..16].to_owned())
+        })
+        .collect()
+}
+
+/// `comment.changed`'s params for each comment that moved between
+/// `before` and `p`: `{comment, change: added | changed | removed, type,
+/// status, by}` (the author), with the participant who last replied or
+/// settled it as `last`.
+pub fn changes(before: &BTreeMap<String, String>, p: &Project) -> Vec<Value> {
+    let now = hashes(p);
+    let mut out = Vec::new();
+    for (id, h) in &now {
+        let change = match before.get(id) {
+            None => "added",
+            Some(b) if b != h => "changed",
+            Some(_) => continue,
+        };
+        let c = p
+            .comments
+            .iter()
+            .find(|(k, _)| k.as_str() == id)
+            .and_then(|(_, l)| l.item.as_ref().ok());
+        let mut v = json!({"comment": id, "change": change});
+        if let Some(c) = c {
+            v["type"] = json!(c.kind);
+            v["status"] = json!(c.state.status);
+            v["by"] = json!(c.by.participant);
+            let last_reply = c.replies.values().max_by_key(|r| r.at);
+            let settled = c.state.resolution.as_ref();
+            let last = match (last_reply, settled) {
+                (Some(r), Some(s)) if s.at >= r.at => Some(&s.by),
+                (Some(r), _) => Some(&r.by),
+                (None, Some(s)) => Some(&s.by),
+                (None, None) => None,
+            };
+            if let Some(l) = last {
+                v["last"] = json!(l.participant);
+            }
+        }
+        out.push(v);
+    }
+    for id in before.keys().filter(|k| !now.contains_key(*k)) {
+        out.push(json!({"comment": id, "change": "removed"}));
+    }
+    out
 }
 
 /// What `check` lists of comments: each open assumption
