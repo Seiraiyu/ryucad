@@ -6434,6 +6434,28 @@ fn annotate_from_the_cli() {
     assert_eq!(d["result"]["changes"], a["result"]["changes"]);
 }
 
+/// `board render --help` says what `--layer` takes besides the board's
+/// layers: the drill, and what each copper layer draws over itself (its
+/// holes, its pads' and vias' edges, and with --net the net), so an agent
+/// finds a via in its own pour (#1174).
+#[test]
+fn board_render_help_names_the_drill_and_the_overlays() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = ryueda(&dir.path().join("run"))
+        .args(["board", "render", "--help"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let help = String::from_utf8(out.stdout).unwrap();
+    let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for word in ["drill", "<layer>:holes", "<layer>:edge", "<layer>:net"] {
+        assert!(
+            flat.contains(word),
+            "board render --help lacks {word:?}:\n{help}"
+        );
+    }
+}
+
 /// Every instruction form the vocabulary reads is in `place --help`
 /// (round 3: three sessions never found `region`; plan 3.A).
 #[test]
