@@ -173,6 +173,18 @@ mod tests {
         Dec::parse(s).unwrap_or_else(|| panic!("{s} reads"))
     }
 
+    /// #1485: rounding to significant digits, half away from zero.
+    #[test]
+    fn decimals_round_to_significant_digits() {
+        assert_eq!(d("100.00000000000001").round(15), d("100"));
+        assert_eq!(d("9.999999999999999").round(15), d("10"));
+        assert_eq!(d("-2.2000000000000003").round(15), d("-2.2"));
+        assert_eq!(d("1.25").round(2), d("1.3"));
+        assert_eq!(d("-1.25").round(2), d("-1.3"));
+        assert_eq!(d("123").round(15), d("123"));
+        assert_eq!(Dec::ZERO.round(3), Dec::ZERO);
+    }
+
     #[test]
     fn decimals_read_exactly_and_compare_by_value() {
         assert_eq!(d("100e-9"), d("0.1e-6"));

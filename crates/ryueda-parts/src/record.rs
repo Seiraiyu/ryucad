@@ -153,6 +153,17 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// #1485: a cached record holding a float's error reads tidied.
+    #[test]
+    fn a_cached_records_quantities_read_tidied() {
+        let mut r = Record::new("jlc", "C14663");
+        r.parameters
+            .insert("capacitance".into(), "100.00000000000001 nF".into());
+        let text = serde_json::to_string(&r).unwrap();
+        let back: Record = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.parameters["capacitance"], "100 nF");
+    }
+
     #[test]
     fn records_write_only_what_they_hold_and_read_back() {
         let mut r = Record::new("library", "lib/self/libcomp/r_100k");

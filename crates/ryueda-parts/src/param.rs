@@ -373,6 +373,31 @@ mod tests {
             .unwrap_or_else(|e| panic!("{name}={text}: {e}"))
     }
 
+    /// #1485: a float with its rounding error is written as the value it
+    /// stands for, and stored text with the error reads as that value.
+    #[test]
+    fn floats_and_stored_text_carry_no_rounding_error() {
+        let c = Dim::CAPACITANCE;
+        for (si, text) in [
+            (1.0000000000000001e-7, "100 nF"),
+            (9.999999999999999e-6, "10 uF"),
+            (9.999999999999999e-5, "100 uF"),
+            (2.2000000000000003e-9, "2.2 nF"),
+            (4.700000000000001e-9, "4.7 nF"),
+        ] {
+            assert_eq!(si_text(si, c).as_deref(), Some(text), "{si}");
+        }
+        let have = read_kind(Kind::Quantity(c), "100.00000000000001 nF").unwrap();
+        let asked = read_kind(Kind::Quantity(c), "100nF").unwrap();
+        assert_eq!(have, asked);
+        assert_eq!(
+            tidy("capacitance", "100.00000000000001 nF").as_deref(),
+            Some("100 nF")
+        );
+        assert_eq!(tidy("capacitance", "100 nF"), None);
+        assert_eq!(tidy("package", "0402"), None);
+    }
+
     #[test]
     fn values_read_by_value_not_text() {
         assert_eq!(v("capacitance", "100nF"), v("capacitance", "0.1 uF"));
