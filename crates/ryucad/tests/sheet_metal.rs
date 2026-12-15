@@ -1317,3 +1317,35 @@ fn mesh_get_meshes_the_flat_body_by_its_solid() {
     let e = call(&mut s, "mesh.get", json!({"part": "p", "flat": "nope"})).unwrap_err();
     assert_eq!(e.code, ryucad::error::Code::NotFound, "{e:?}");
 }
+
+/// A sketch edit of a base flange's open profile re-solves it and the
+/// flange rebuilds (#1492): the edit reached an `unreachable!` that named
+/// sweeps, planar faces and holes, not base flanges.
+#[test]
+fn a_base_flanges_open_profile_edits() {
+    let (_dir, mut s) = project();
+    let (t, r, d) = (1.5, 1.0, 20.0);
+    chain(
+        &mut s,
+        "u",
+        "xy",
+        &[[0.0, 30.0], [0.0, 0.0], [40.0, 0.0], [40.0, 30.0]],
+        false,
+    );
+    base(&mut s, "bu", "u", json!({"depth": "20 mm"}));
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "u", "ops": [
+            {"op": "add", "id": "o", "type": "point", "at": [-10.0, -10.0]},
+            {"op": "add", "type": "fix", "a": "o"}]}),
+    );
+    let lose = r + t;
+    let straight = (30.0 - lose) + (40.0 - 2.0 * lose) + (30.0 - lose);
+    holds(
+        certified(&mut s, "bu", "bu"),
+        d * section(t, straight, &[(Q, r), (Q, r)]),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "bu"}));
+    assert_eq!(v["bends"].as_array().unwrap().len(), 2, "{v}");
+}
