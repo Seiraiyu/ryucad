@@ -1,0 +1,243 @@
+//! Pins from KiCad's symbol libraries, found by a part number (#1593): a
+//! symbol named the part number (`Exact`), or a family name KiCad uses
+//! for it (`Family`: a lowercase `x` stands for any one character, and up
+//! to five letters and digits of packaging may follow). Its pins are taken
+//! (numbers, names, types, units, alternates) and redrawn to the
+//! project's standards; KiCad's drawing is never kept.
+
+use crate::error::{Error, Result};
+use crate::kicad::symbol::Item;
+use crate::template::PinSpec;
+use std::path::PathBuf;
+
+/// How a KiCad name matched a part number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    Exact,
+    Family,
+}
+
+/// The most letters and digits of packaging and reel codes a family match
+/// leaves after KiCad's name (`TR`, `DR`, `IDR`, `TRG1`).
+const SUFFIX: usize = 5;
+
+/// How KiCad's symbol name `kicad` matches part number `mpn`, letters and
+/// digits only, case aside but for KiCad's wildcard `x`.
+pub fn matches(kicad: &str, mpn: &str) -> Option<How> {
+    let squash = |s: &str| {
+        s.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+    };
+    let (k, m) = (squash(kicad), squash(mpn).to_ascii_uppercase());
+    if k.len() < 4 || m.len() < k.len() {
+        return None;
+    }
+    // `x` is a wildcard only in a name with capitals elsewhere (`xtal`
+    // stays literal).
+    let wild = k.chars().any(|c| c.is_ascii_uppercase()) && k.contains('x');
+    let same = k
+        .chars()
+        .zip(m.chars())
+        .all(|(kc, mc)| (wild && kc == 'x') || kc.to_ascii_uppercase() == mc);
+    if !same {
+        return None;
+    }
+    match m.len() - k.len() {
+        0 if !wild => Some(How::Exact),
+        n if n <= SUFFIX => Some(How::Family),
+        _ => None,
+    }
+}
+
+/// A symbol found for a part number.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    /// KiCad's name for it.
+    pub name: String,
+    /// Its library's file stem.
+    pub library: String,
+    pub how: How,
+    /// The footprint KiCad's symbol names, `<lib>:<name>`.
+    pub footprint: Option<String>,
+    pub pins: Vec<PinSpec>,
+}
+
+/// The symbol of `libs` best matching `mpn`: an exact name first, else
+/// the longest family name, ties by library then name; `None` where none
+/// matches. A library that doesn't read gives no pins (its import says
+/// why).
+pub fn find(libs: &crate::kicadlib::Libraries, mpn: &str) -> Result<Option<Found>> {
+    // (exact, length) ranks; (library, name) breaks ties.
+    let mut best: Option<((bool, usize), String, String, How, PathBuf)> = None;
+    for file in libs.symbol_files() {
+        let text = std::fs::read_to_string(&file).map_err(|e| Error::io(&file, &e))?;
+        let Ok(l) = crate::kicad::symbol::read(&text) else {
+            continue;
+        };
+        let lib = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_owned();
+        for (name, it) in &l.items {
+            if it.as_ref().is_ok_and(|i| i.power) || it.is_err() {
+                continue;
+            }
+            let Some(how) = matches(name, mpn) else {
+                continue;
+            };
+            let rank = (how == How::Exact, name.len());
+            let better = match &best {
+                None => true,
+                Some((r, l0, n0, ..)) => rank > *r || (rank == *r && (&lib, name) < (l0, n0)),
+            };
+            if better {
+                best = Some((rank, lib.clone(), name.clone(), how, file.clone()));
+            }
+        }
+    }
+    let Some((_, library, name, how, file)) = best else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(&file).map_err(|e| Error::io(&file, &e))?;
+    let l = crate::kicad::symbol::read(&text)?;
+    let item = |n: &str| -> Option<&Item> {
+        l.items
+            .iter()
+            .find(|(x, _)| x == n)
+            .and_then(|(_, it)| it.as_ref().ok())
+    };
+    let Some(it) = item(&name) else {
+        return Ok(None);
+    };
+    // A derived symbol draws its parent.
+    let drawn = match (&it.symbol, &it.extends) {
+        (Some(s), _) => Some(s.clone()),
+        (None, Some(parent)) => item(parent).and_then(|p| p.symbol.clone()),
+        _ => None,
+    };
+    let Some(s) = drawn else {
+        return Ok(None);
+    };
+    let footprint = it
+        .properties
+        .iter()
+        .find(|(k, _)| k == "Footprint")
+        .map(|(_, v)| v.clone())
+        .filter(|v| v.contains(':'));
+    Ok(Some(Found {
+        name,
+        library,
+        how,
+        footprint,
+        pins: pins_of(&s),
+    }))
+}
+
+/// A symbol's pins as a table, in natural number order: a symbol of
+/// several units keeps them, and its pins every unit has (KiCad's unit 0)
+/// go into one more unit of their own.
+pub fn pins_of(s: &crate::symbol::Symbol) -> Vec<PinSpec> {
+    let common = s.units + 1;
+    let mut out: Vec<PinSpec> = s
+        .pins
+        .iter()
+        .map(|(n, p)| PinSpec {
+            number: n.clone(),
+            name: p.name.clone(),
+            ty: p.ty,
+            unit: (s.units > 1).then(|| p.unit.unwrap_or(common)),
+            side: None,
+            group: None,
+            alternates: p.alternates.clone(),
+        })
+        .collect();
+    out.sort_by(|a, b| crate::libcmd::natural(&a.number, &b.number));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn libs() -> crate::kicadlib::Libraries {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad-lib");
+        crate::kicadlib::Libraries::find(&|_: &str| None, &[root], None).unwrap()
+    }
+
+    #[test]
+    fn names_match_exactly_by_family_or_not_at_all() {
+        assert_eq!(
+            matches("TPS7A20xxPDBV", "TPS7A2033PDBVR"),
+            Some(How::Family)
+        );
+        assert_eq!(matches("LMV358", "lmv358"), Some(How::Exact));
+        assert_eq!(matches("LMV358", "LMV358IDR"), Some(How::Family));
+        assert_eq!(matches("LMV358", "LMV3"), None);
+        assert_eq!(
+            matches("STM32G030F6Px", "STM32G030F6P6TR"),
+            Some(How::Family)
+        );
+        assert_eq!(matches("STM32G030F6Px", "STM32G031F6P6"), None);
+        assert_eq!(matches("AMS1117-3.3", "AMS1117-3.3"), Some(How::Exact));
+        // A suffix longer than KiCad's packaging codes isn't a family.
+        assert_eq!(matches("LM358", "LM358ABCDEFGH"), None);
+    }
+
+    #[test]
+    fn a_kicad_symbol_gives_its_pins_with_common_pins_a_unit_of_their_own() {
+        let l = libs();
+        let found = find(&l, "TPS7A2033PDBVR").unwrap().unwrap();
+        assert_eq!(
+            (found.name.as_str(), found.library.as_str(), found.how),
+            ("TPS7A20xxPDBV", "Ryu_Parts", How::Family)
+        );
+        assert_eq!(
+            found.footprint.as_deref(),
+            Some("Package_TO_SOT_SMD:SOT-23-5")
+        );
+        let n: Vec<_> = found
+            .pins
+            .iter()
+            .map(|p| (p.number.as_str(), p.name.as_str(), p.unit))
+            .collect();
+        assert_eq!(
+            n,
+            [
+                ("1", "IN", None),
+                ("2", "GND", None),
+                ("3", "EN", None),
+                ("4", "NC", None),
+                ("5", "OUT", None)
+            ]
+        );
+        let lmv = find(&l, "LMV358").unwrap().unwrap();
+        assert_eq!(lmv.how, How::Exact);
+        let units: Vec<_> = lmv
+            .pins
+            .iter()
+            .map(|p| (p.number.as_str(), p.unit))
+            .collect();
+        assert_eq!(
+            units,
+            [
+                ("1", Some(1)),
+                ("2", Some(1)),
+                ("3", Some(1)),
+                ("4", Some(3)),
+                ("5", Some(2)),
+                ("6", Some(2)),
+                ("7", Some(2)),
+                ("8", Some(3))
+            ]
+        );
+        // Drawn to the standards, the units are boxes.
+        let st = crate::standards::Standards::default();
+        let s = crate::template::from_pins("LMV358", crate::standards::Class::Ic, &lmv.pins, &st)
+            .unwrap();
+        assert_eq!(s.units, 3);
+        assert!(find(&l, "NOPE123").unwrap().is_none());
+    }
+}

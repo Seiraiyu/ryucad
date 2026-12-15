@@ -53,6 +53,7 @@ pub mod import;
 pub mod ipc2581;
 pub mod kicad;
 pub mod kicadlib;
+pub mod kicadpins;
 pub mod libcmd;
 pub mod libcomp;
 pub mod libdeps;

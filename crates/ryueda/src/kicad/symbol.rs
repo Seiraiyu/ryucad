@@ -814,7 +814,12 @@ pub(crate) mod tests {
         assert_eq!(tps.pins["4"].ty, PinType::NoConnect);
         let lmv = l.items[1].1.as_ref().unwrap().symbol.as_ref().unwrap();
         assert_eq!(
-            (lmv.units, lmv.pins["8"].unit, lmv.pins["1"].unit, lmv.pins["7"].unit),
+            (
+                lmv.units,
+                lmv.pins["8"].unit,
+                lmv.pins["1"].unit,
+                lmv.pins["7"].unit
+            ),
             (2, None, Some(1), Some(2))
         );
     }
