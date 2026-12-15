@@ -9628,5 +9628,8 @@ fn a_slow_frame_leaves_a_line_naming_its_phases() {
     assert!(line.starts_with("slow frame: "), "{line}");
     // The viewport is the largest phase of a frame on any adapter; a
     // tile under a millisecond is left out of the line, as it should be.
-    assert!(line.contains(": viewport ") || line.contains(", viewport "), "{line}");
+    assert!(
+        line.contains(": viewport ") || line.contains(", viewport "),
+        "{line}"
+    );
 }

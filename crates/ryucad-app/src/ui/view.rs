@@ -2223,8 +2223,7 @@ impl View {
         let height = f64::from(rect.height() * ui.ctx().pixels_per_point());
         let (drawn, wanted) = {
             let _p = crate::core::clock::enter("levels");
-            let (drawn, wanted) =
-                crate::core::lod::choose(&ws.model, self.picker(ws), &pr, height);
+            let (drawn, wanted) = crate::core::lod::choose(&ws.model, self.picker(ws), &pr, height);
             // Within what the window may keep on its adapter.
             let budget = ws
                 .session
