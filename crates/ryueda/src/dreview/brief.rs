@@ -3,7 +3,8 @@
 //! data and datasheet link; each net with its intent, class and pair; the
 //! findings of ERC, the testbenches, and with a board its DRC, channels
 //! and rails, with their waivers; the checklists' findings and coverage;
-//! the reviews already recorded; and, with `files`, each block's canvas
+//! the reviews already recorded; the open comments, requests and
+//! assumptions (ryueda 19.A); and, with `files`, each block's canvas
 //! and the board drawn as SVG. The same project gives the same brief,
 //! byte for byte.
 
@@ -111,6 +112,18 @@ pub fn brief(
         .map(|(_, f)| f)
         .collect();
     out["sims"] = json!(sims);
+    // Open comments, requests and assumptions (ryueda 19.A), when there
+    // are any: what people asked and what nobody has confirmed.
+    let open = crate::comment::list(
+        session,
+        &crate::comment::Filter {
+            open: true,
+            ..Default::default()
+        },
+    )?;
+    if open["comments"].as_array().is_some_and(|c| !c.is_empty()) {
+        out["comments"] = open["comments"].clone();
+    }
     let mut written: Vec<Value> = Vec::new();
     if let Some(bid) = &bid {
         let check = session.board_check(bid)?;
@@ -150,6 +163,7 @@ pub fn brief(
                 false,
                 ryusch::style::Theme::Light,
                 &[],
+                false,
             )?;
             if let Some(bytes) = a.binary {
                 written.push(json!({"name": format!("sheets-{b}.svg"),
@@ -170,6 +184,7 @@ pub fn brief(
                     marks: crate::board::cmd::Marks {
                         ratsnest: false,
                         findings: true,
+                        comments: false,
                     },
                     compare: None,
                     frame: None,

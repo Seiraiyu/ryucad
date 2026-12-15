@@ -454,6 +454,120 @@ pub fn measure(
     Ok(v)
 }
 
+/// `board.near` (ryueda 17.A): what lies within a distance of a point or
+/// a reference, nearest first, at most `NEAR_MAX_ITEMS` listed.
+pub fn near(
+    session: &mut Session,
+    board: &str,
+    at: &Value,
+    within: &Value,
+    kinds: &[String],
+    layers: &[String],
+    nets: &[String],
+) -> Result<Value> {
+    use super::near::{Filter, From, NEAR_MAX_ITEMS};
+    let id = find(session.project(), board)?.id.clone();
+    let unit = session.project().manifest.default_unit;
+    let d = crate::coord::nm(within, unit).map_err(|e| e.with("param", "within"))?;
+    let from = if at.is_array() {
+        let [x, y] = crate::coord::point(at, unit)?;
+        From::Point(ryu_board::geom::Point::new(x, y))
+    } else {
+        From::Ref(at.as_str().unwrap_or_default().to_owned())
+    };
+    let c = session.board_check(&id)?;
+    let f = Filter {
+        kinds: kinds.iter().cloned().collect(),
+        layers: layers.iter().cloned().collect(),
+        nets: nets.iter().cloned().collect(),
+    };
+    let got = super::near::within(&c.conn, &c.shapes, &from, d, &f)?;
+    let total = got.len();
+    let items: Vec<Value> = got
+        .iter()
+        .take(NEAR_MAX_ITEMS)
+        .map(super::near::Near::to_json)
+        .collect();
+    let mut v = json!({
+        "board": format!("board/{id}"),
+        "revision": session.project().boards[&id].revision,
+        "within_nm": d,
+        "items": items,
+    });
+    if total > NEAR_MAX_ITEMS {
+        v["truncated"] = json!(total);
+    }
+    Ok(v)
+}
+
+/// `board.overlaps` (ryueda 17.A): one kind's overlaps, optionally on one
+/// copper layer.
+pub fn overlaps(
+    session: &mut Session,
+    board: &str,
+    kind: &str,
+    layer: Option<&str>,
+) -> Result<Value> {
+    let id = find(session.project(), board)?.id.clone();
+    let k = super::near::Overlap::parse(kind)?;
+    let c = session.board_check(&id)?;
+    let n = c.shapes.n();
+    let l = match layer {
+        None => None,
+        Some(t) => super::route::named_layer(t, n, "layer")?.index(n),
+    };
+    let list = super::near::overlaps(&c.conn, &c.shapes, &c.rules, k, l);
+    Ok(json!({
+        "board": format!("board/{id}"),
+        "revision": session.project().boards[&id].revision,
+        "kind": kind,
+        "overlaps": list,
+    }))
+}
+
+/// `board.describe` (ryueda 17.A): each part, each net and a summary of
+/// the board, in words an agent can read without a render.
+pub fn describe(
+    session: &mut Session,
+    board: &str,
+    refs: &[String],
+    nets: &[String],
+) -> Result<Value> {
+    let id = find(session.project(), board)?.id.clone();
+    let c = session.board_check(&id)?;
+    let mut parts = super::describe::parts(&c.conn, &c.shapes, refs);
+    let links = connections(&c);
+    for p in &mut parts {
+        let pre = format!("{}/", p["reference"].as_str().unwrap_or_default());
+        let open: Vec<Value> = links
+            .iter()
+            .filter(|x| {
+                x["a"].as_str().is_some_and(|a| a.starts_with(&pre))
+                    || x["b"].as_str().is_some_and(|b| b.starts_with(&pre))
+            })
+            .cloned()
+            .collect();
+        p["open"] = json!(open);
+    }
+    let mut by_code: std::collections::BTreeMap<String, usize> = Default::default();
+    for f in &c.findings {
+        *by_code
+            .entry(json!(f.code).as_str().unwrap_or_default().to_owned())
+            .or_default() += 1;
+    }
+    Ok(json!({
+        "board": format!("board/{id}"),
+        "revision": session.project().boards[&id].revision,
+        "parts": parts,
+        "nets": super::describe::nets(&c.conn, &c.shapes, nets),
+        "summary": {
+            "open": links.len(),
+            "findings": by_code,
+            "density": super::describe::density(&c.conn, &c.shapes),
+        },
+    }))
+}
+
 /// `board ratsnest` (design 924): each open net's unrouted connections,
 /// the nearest links that would join its islands, narrowed to a net or
 /// to the connections with an end on a part; and how many parts are
@@ -1277,6 +1391,8 @@ pub fn pours_json(s: &super::shapes::BoardShapes, b: &BoardFiles) -> Value {
 pub struct Marks {
     pub ratsnest: bool,
     pub findings: bool,
+    /// Open comments' and assumptions' pins, numbered (ryueda 19.A).
+    pub comments: bool,
 }
 
 type Point = ryu_board::geom::Point;
@@ -1421,6 +1537,46 @@ pub fn render(
     Ok(a)
 }
 
+/// Each open comment's pins on board `id`, as `board render --comments`
+/// marks them: by the comments' numbers, a reference's at the centre of
+/// what it draws, an area's at its centre with its outline.
+fn comment_pins(
+    p: &Project,
+    id: &crate::id::Id,
+    shapes: &super::shapes::BoardShapes,
+) -> Vec<super::render::Pinned> {
+    let numbers = crate::comment::numbers(p);
+    if numbers.is_empty() {
+        return Vec::new();
+    }
+    let owners = crate::comment::Owners::of_shapes(id, shapes);
+    let mut out = Vec::new();
+    for (cid, l) in &p.comments {
+        let (Ok(c), Some(n)) = (&l.item, numbers.get(cid)) else {
+            continue;
+        };
+        for pin in &c.pins {
+            let at = crate::comment::place(p, &owners, pin);
+            if at["stands"] != true || at["board"] != id.as_str() {
+                continue;
+            }
+            let Ok([[x0, y0], [x1, y1]]) =
+                serde_json::from_value::<[[i64; 2]; 2]>(at["box"].clone())
+            else {
+                continue;
+            };
+            let (a, b) = (Point::new(x0, y0), Point::new(x1, y1));
+            out.push(super::render::Pinned {
+                at: Point::new(x0 + (x1 - x0) / 2, y0 + (y1 - y0) / 2),
+                number: *n,
+                assumption: c.kind == crate::comment::Type::Assumption,
+                area: (at["area"] == true).then(|| ryu_board::geom::Rect::new(a, b)),
+            });
+        }
+    }
+    out
+}
+
 /// `board render`'s picture of `b`, a board of `p` (the working files or
 /// a revision's), from its shapes; `check` is needed only for marks.
 pub fn render_of(
@@ -1492,6 +1648,11 @@ pub fn render_of(
         }
         _ => (Vec::new(), Vec::new()),
     };
+    let pinned = if marks.comments {
+        comment_pins(p, id, shapes)
+    } else {
+        Vec::new()
+    };
     // A net by its ID or name, a rail by `rail:<name>`, as board commands
     // take them (ryueda 11.F, round gate-altium-1: `--net rail:GBVDD`
     // said no pad was on it). A text no net is passes through, to be
@@ -1516,6 +1677,7 @@ pub fn render_of(
         svg,
         ratsnest: &lines,
         findings: &points,
+        comments: &pinned,
         compare,
     };
     let (mut v, mime, bytes) = super::render::render(id.as_str(), shapes, &ask)?;

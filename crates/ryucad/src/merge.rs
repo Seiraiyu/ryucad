@@ -2191,6 +2191,26 @@ mod tests {
     }
 
     #[test]
+    fn a_connectors_turns_merge_as_one_value() {
+        let side = |turns: Value| {
+            json!({"format": 30, "kind": "ryucad.feature", "type": "mate", "form": "fastened",
+                   "a": {"instance": ["p"], "at": "origin", "offset": {"rotate": turns}},
+                   "b": {"instance": ["q"], "at": "origin"}})
+        };
+        let base = side(json!([{"about": "x", "angle": "90 deg"}]));
+        let ours =
+            side(json!([{"about": "x", "angle": "90 deg"}, {"about": "z", "angle": "5 deg"}]));
+        let theirs = side(json!([{"about": "y", "angle": "90 deg"}]));
+        assert!(is_connector(&ours["a"]));
+        let m = merge(Some(&base), &ours, &theirs);
+        assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/a"]);
+        // One side alone turns it: that side's turns, whole.
+        let m = merge(Some(&base), &ours, &base);
+        assert!(m.conflicts.is_empty());
+        assert_eq!(m.value, ours);
+    }
+
+    #[test]
     fn a_lofts_sections_are_one_value_and_its_tangents_merge_by_field() {
         let loft = |extra: Value| {
             let mut v = json!({"format": 8, "kind": "ryucad.feature", "type": "loft",

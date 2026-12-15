@@ -1007,6 +1007,150 @@ fn buck_envelope(golden: &mut Golden, at: &Path) {
     golden.json("board.buck.envelope", &first.unwrap());
 }
 
+/// ryueda 17.A on the buck: `board near` round C4/2, every overlap kind,
+/// `board describe`, `board unroute C4` (dry) and `board swap C4 --of
+/// c_4_7uf`, each the same on one thread and eight.
+fn buck_queries(golden: &mut Golden, at: &Path) {
+    let id = buck_board::BOARD;
+    let mut first: Option<Value> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("queries{threads}")).join("board");
+        make_buck(&board, 1);
+        let strip = |mut v: Value| {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("revision");
+            }
+            v
+        };
+        let near = strip(ryueda(
+            &board,
+            threads,
+            &["board", "near", id, "C4/2", "--within", "1mm"],
+        ));
+        let mut overlaps = serde_json::Map::new();
+        for k in ["silk-mask", "track-courtyard", "via-pad", "track-split"] {
+            overlaps.insert(
+                k.into(),
+                strip(ryueda(
+                    &board,
+                    threads,
+                    &["board", "overlaps", id, "--kind", k],
+                )),
+            );
+        }
+        let describe = strip(ryueda(&board, threads, &["board", "describe", id]));
+        let unroute = strip(ryueda(
+            &board,
+            threads,
+            &["--dry-run", "board", "unroute", id, "C4"],
+        ));
+        let swap = strip(ryueda(
+            &board,
+            threads,
+            &["board", "swap", id, "C4", "--of", "c_4_7uf"],
+        ));
+        let got = serde_json::json!({"near": near, "overlaps": overlaps, "describe": describe,
+                                     "unroute": unroute, "swap": swap});
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    let v = first.unwrap();
+    golden.json("board.near", &v["near"]);
+    golden.json("board.overlaps", &v["overlaps"]);
+    golden.json("board.describe.buck", &v["describe"]);
+    golden.json("board.unroute", &v["unroute"]);
+    golden.json("board.swap", &v["swap"]);
+}
+
+/// ryueda 17.B on the buck: buck_en's connection, opened, searched (a dry
+/// run), its three candidates, and find-site's via, designator and part
+/// sites, each the same on one thread and eight.
+fn buck_search(golden: &mut Golden, at: &Path) {
+    let id = buck_board::BOARD;
+    let mut first: Option<Value> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("search{threads}")).join("board");
+        make_buck(&board, 1);
+        let strip = |mut v: Value| {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("revision");
+            }
+            v
+        };
+        ryueda(&board, 1, &["board", "unroute", id, "--net", "buck_en"]);
+        let conn = "ratsnest:buck_en:0";
+        let search = strip(ryueda(
+            &board,
+            threads,
+            &[
+                "--dry-run",
+                "board",
+                "route",
+                id,
+                "--net",
+                "buck_en",
+                "--connection",
+                conn,
+                "--mode",
+                "walkaround",
+            ],
+        ));
+        let cands = strip(ryueda(
+            &board,
+            threads,
+            &[
+                "board",
+                "route",
+                id,
+                "--net",
+                "buck_en",
+                "--connection",
+                conn,
+                "--candidates",
+                "3",
+            ],
+        ));
+        let via = strip(ryueda(
+            &board,
+            threads,
+            &[
+                "board",
+                "find-site",
+                id,
+                "--via",
+                "--net",
+                "rail:gnd",
+                "--for",
+                "C4/1",
+            ],
+        ));
+        let des = strip(ryueda(
+            &board,
+            threads,
+            &["board", "find-site", id, "--designator", "C4"],
+        ));
+        let part = strip(ryueda(
+            &board,
+            threads,
+            &["board", "find-site", id, "--part", "C4", "--near", "U1"],
+        ));
+        let got = serde_json::json!({"search": search, "candidates": cands, "via": via,
+                                     "designator": des, "part": part});
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    let v = first.unwrap();
+    golden.json("board.route.search", &v["search"]);
+    golden.json("board.route.candidates", &v["candidates"]);
+    golden.json("board.find-site.via", &v["via"]);
+    golden.json("board.find-site.designator", &v["designator"]);
+    golden.json("board.find-site.part", &v["part"]);
+}
+
 /// ryucad's PCBA fixture, `crates/ryucad/tests/data/pcba/buck.pcba.json`:
 /// the buck's document as `board mcad` writes it, its version written as
 /// 0.0.0 and its project ID and revisions fixed. Written with `UPDATE_GOLDEN=1`, otherwise held to `text`, so
@@ -2875,6 +3019,8 @@ fn the_buck_board_is_bit_exact() {
     buck_board(&mut golden, &dir.path().join("buck"));
     buck_mcad(&mut golden, &dir.path().join("buck"));
     buck_envelope(&mut golden, &dir.path().join("buck"));
+    buck_queries(&mut golden, &dir.path().join("buck"));
+    buck_search(&mut golden, &dir.path().join("buck"));
     golden.finish();
 }
 

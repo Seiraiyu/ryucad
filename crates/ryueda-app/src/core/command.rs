@@ -70,6 +70,20 @@ pub static COMMANDS: &[Command<Here>] = &[
         .keys(&["Mod+K"])
         .in_text(),
     cmd("tools.check", "Run check", Category::Tools).icon("check-circle"),
+    // Comments, requests and assumptions (ryueda 19.A): never
+    // "annotations", which in EDA number designators.
+    cmd(
+        "comment.on_selection",
+        "Comment on selection…",
+        Category::Edit,
+    )
+    .icon("chat-circle")
+    .keys(&["Mod+Alt+M"])
+    .context(&[Here::Canvas, Here::Row]),
+    cmd("comment.request", "Request…", Category::Edit).context(&[Here::Canvas, Here::Row]),
+    cmd("comment.assume", "Assume…", Category::Edit).context(&[Here::Canvas, Here::Row]),
+    cmd("comment.area", "Comment on area…", Category::Edit),
+    cmd("view.comments", "Comments", Category::View).icon("chats"),
 ];
 
 /// A place the palette's `@` offers.

@@ -586,3 +586,114 @@ The design is document 1219 in the Coxswain planning project `ryucad-ryukei`; th
 - **A board's delete takes its whole folder (#1411).** `board delete` removes the placements, tracks, vias and holes, and the keepouts, drawings, pours and `rules.json` with them: every collection `BoardFiles` holds. An envelope board's keepouts were left behind, and the delete refused for the fault they made.
 - **IPC-2581's bottom rotation (#1422).** A bottom part is written at `-r`: readers place a mirrored component as turned, then mirrored (`Mx·R`), and ryueda's placement is `R(r)·Mx` (#1423 on main, cherry-picked).
 - **Board SVGs in micrometres (#1439).** `ryu-board`'s SVG writes every coordinate, radius and width as micrometres, exact to the nanometre (up to three decimals, trailing zeros dropped), and the `viewBox` likewise; the owner's choice. In nanometres a board past about 17 mm wide passed what Firefox draws (~1.7e7 user units).
+
+## Spatial queries, describe, unroute and swap (decided in ryueda 17.A)
+
+The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; these are its phases 1 to 3, plan 17.A (document 1369). Nothing in this stage routes connections on the agent's behalf: no autorouter, now or later (question 1886, the owner's).
+
+- **`board near B AT --within D [--kind K]... [--layer L]... [--net N]...`** (`board::near::within`):
+  - AT is a point `X,Y` or a reference as `board measure` takes it (`measure::target`, now shared).
+  - Copper comes from the check's copper index (`Index::near_body`): on the reference's own layers for a copper reference, on every layer for a point or a plane.
+  - Holes, courtyards (`courtyard.top|bottom`), designators (`<board>:<label>#designator`), silk by owner, keepouts and pads' mask openings (`<pad>#mask`, `mask.top|bottom`) are judged by a box test and then the exact distance.
+  - Each (reference, layer) appears once, at its nearest, sorted by distance, then reference, then layer. An uncertain distance (`nm - bound <= D`) counts as within.
+  - `NEAR_MAX_NM` is 50 mm. At most `NEAR_MAX_ITEMS` (500) are listed, and `truncated` gives the total beyond that.
+  - `From::Refs` is the entry for stage 19's query term `within: {distance_nm, of, layer?}` (the shared `ryueda::query`).
+- **`board overlaps B --kind silk-mask|track-courtyard|via-pad|track-split [--layer L]`** (`near::overlaps`), sorted by `a`, `b`, `layer`:
+  - **silk-mask:** silk on a pad's mask opening, on the same side;
+  - **track-courtyard:** an outer-layer track over a same-side courtyard of a part with no pad on its net;
+  - **via-pad:** a via's disc on a pad, on a layer both have, with `same_net`;
+  - **track-split:** a track whose neighbouring pour layer's copper covers part but not all of its centreline (`controlled::void_share`, `void_ppm`).
+
+  Each kind becomes a view of stage 16's rule when that rule lands. On the buck: 2 silk-mask, 5 via-pad (all same net, U1's exposed pad), no track-courtyard and no track-split.
+- **`board describe B [--ref R]... [--net N]...`** (`board::describe`):
+  - **`parts`:**
+    - side and box;
+    - neighbours by side (n/e/s/w by the larger offset, y up, east or west on a tie) within 5 mm, at most four a side, by courtyard gap;
+    - `crowding_ppm`: the share of 0.25 mm samples in a 1 mm ring outside the courtyard's box that lie on another same-side courtyard or another net's copper on the part's outer layer;
+    - `foreign_tracks`;
+    - `designator`, with `side` (or `over`), `orientation` and `over_pads`;
+    - `open` connections.
+  - **`nets`:** tracks, vias, copper layers, pours, routed.
+  - **`summary`:**
+    - open connections and findings by code;
+    - `density` per copper layer per 5 mm cell of the outline's box, rows bottom to top: `copper_ppm` of 0.5 mm samples inside the outline;
+    - `free_square_nm`, the largest all-free square of samples, when at least 2 mm.
+
+  The constants are in `describe.rs`.
+- **`board unroute B (REF | REF/PAD | track/ID | via/ID)... [--net N]...`** (`board::unroute`):
+  - **What it takes.** A part by designator or occurrence reference (`U1`, `s1/u1`: `occ::resolve` first, review of 17.A), else a pad in the board's own form (`U1/5`), `track/<id>` or `via/<id>`.
+  - **The walk.** It runs over the copper's contact graph by item (`Thing`: pad, track, via, or other, meaning pour pieces, graphics and unplated holes). Uncertain contacts count as contacts.
+  - **What it takes.** A track or via that isn't locked, touches nothing but pads, tracks and vias, and meets at most two items. A junction (three items or more), a pour or a locked item stays, and a pad of another part ends the walk.
+  - **What it never does.** Split a track: on the smoke board, OUT's vias sitting on `t1` make `t1` a junction, so unrouting R1 removes only `t2`.
+  - **`--net`** removes every unlocked track and via of the net.
+  - **The answer.** One change; `removed: {tracks, vias}`, `open` (each `ratsnest:<net>:<n>`, as `board route --connection` takes it) and the delta.
+- **`board swap B REF (--of LIBCOMP | --footprint FP)`** (#1546):
+  - **Judged on the proposed project** (`write::proposed`, `drc::check`), not in the session's dry mode, so the global `--dry-run` wraps it.
+  - **What stays.** Copper at the old pads (`Graph::first_hop`) stays where it touches the new pad of its net (`Graph::reaches`) and no new DRC error names it; the rest goes to its junctions.
+  - **Never more than the walk takes** (review of 17.A). Lost copper the walk wouldn't take (`Graph::takes`: locked, a junction of three items or more, touching a pour or a graphic) stays and is answered as `stranded: {tracks, vias}`, a key written only when set. Only the rest seeds the walk.
+  - **Several occurrences.** Every occurrence of the component the board places swaps with it.
+  - **One change** across the block's component file and the board.
+  - **The answer:** `swapped` (occurrences, component, `of`, `footprint`), `kept`, `removed`, `stranded` (only when set), `pads` (pads whose net changed), `open` and the delta.
+  - **Refusal.** `swap_not_placed` (`board`, `ref`; ryu-doc, declared) for a part the board doesn't place.
+  - **On the buck.** C4 0603 → 0805 (`c_4_7uf`) keeps ss's track, which still reaches pad 2. The delta names the new courtyard touching R22's: placing the part again is the agent's step.
+- **`component edit --of|--footprint`** answers `stranded: [{board, tracks, vias, hint}]`, only when copper at the part's pads no longer reaches a pad of its net on some board (`unroute::watch` before the commit, `stranded` after). The hint names `board unroute` and `board swap`.
+- **`undo` in tests.** In-process requests keep no undo history, so `tests/cli.rs` undoes through the daemon only (`p.run_in(&p.daemon, …)`), as earlier stages do.
+- **Goldens.** Five sections added to `buck.txt`, alike on one thread and eight, none moved: `board.near`, `board.overlaps`, `board.describe.buck`, `board.unroute` (a dry run) and `board.swap`.
+- **Bars** (`the_bucks_queries_and_swap_are_within_their_bars`, through a warm daemon, worst of five, strict).
+  - **The runs.** cox-worker-5 (Intel Core Ultra 7 265KF, 8 cores, load 2.7 from other work on the box), three runs:
+    - `board near`: 5.7–6.6 ms against 20 ms;
+    - `board describe`: 28.6–29.2 ms against 150 ms;
+    - `board swap` with its delta: 52.0–53.5 ms against 150 ms (question 1917 set 150 over the design's 80; it met 80 too).
+  - **The RP2040's describe** (`the_rp2040s_describe_is_recorded`): 92.5–96.7 ms, recorded against 250 ms.
+- **Properties and fuzz.**
+  - **`unroutes_remove_only_copper_and_queries_are_deterministic`** (board_props, release): on 16 seeded boards, 16 parts were unrouted. Each removed only tracks and vias and added no error but `net_open` and `copper_dangling`; `near`, `describe::parts` and `density` were alike on one thread and eight.
+  - **The `board` fuzz target** runs near, the three geometric overlaps, `describe::parts` and the unroute walk from every part on each board it builds, one thread against eight. 1,519 runs in 300 s on cox-worker-5, no finding.
+
+## Route search and site finders (decided in ryueda 17.B)
+
+The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; these are its phases 4 and 5, plan 17.B (document 1383). Nothing routes connections on the agent's behalf (question 1886): the search routes the one connection asked; `--candidates` and `board find-site` write nothing.
+
+- **`ryu_route::search`**: A* over a lane grid.
+  - **Moves.** Eight directions (axis 1,000 and diagonal 1,414 per pitch). Via moves are allowed where the via legaliser's own test passes on the via's span, at `VIA_COST_NM` (the cost of 1 mm of track). In shove mode movable copper is passable at `SHOVE_FACTOR` (4).
+  - **Cells.** A track's cell is blocked inside a fixed item's hull as the walk grows it (`hull::hull` at the need plus half the width), not only by its exact clearance. A waypoint the walk would refuse is never proposed.
+  - **Determinism.** Ties break by f, larger g, layer, y, x.
+  - **Windows and bounds.** The first window is the ends' box grown by 2 mm, doubled up to the board's box. At most `SEARCH_EXPANSIONS` (2,000,000) cells a call.
+  - **Guides.** String-pulled to waypoints (`walk::collisions`), with a via step at each change of layer. Candidates come from `DIVERSITY_COST` (3,000) added on each found path's cells, deduplicated by steps, cheapest first (vias, cost, steps).
+- **`board route`** (`routecmd`: `Ctx`, `build`, `attempt`).
+  - **The route as asked comes first.** It is searched only on `route_blocked`, `route_ambiguous`, `route_no_room` or `route_crosses` (the router's or the certificate's), with no waypoints or vias given and `--search auto` (the default). Strict mode never searches.
+  - **Pitches.** `routecmd::pitches_of`: the net's width plus the world's reach, rounded up to the 50 µm grid, then halved (rounded up) down to the grid. At each pitch the guide's routes (`SEARCH_ALTERNATIVES` = 2 past the first) are built and certified as the route as asked is.
+    - **Why.** On the RP2040 the 0.5 mm lanes all fell between U3's QFN pads, and the search was enclosed after 5 cells; at 0.25 mm it found a waypoint and a via to in1 (`the_rp2040s_search_is_recorded`).
+  - **The answer** adds `searched: {tried, expanded, windows, pitch_nm, chose, alternatives, steps}`. A refusal after searching keeps its code and adds `details.searched`.
+  - **`route_ambiguous`** is settled by the guide's order (question 1887).
+  - **Changed tests.** `board_route_shoves_another_nets_track`'s `route_crosses` passes `--search off`. In `board_route_from_the_cli`, `route_ambiguous` is asserted with `--search off`, and with search on as `searched`.
+- **`--candidates K`** (1–8).
+  - **What.** The route as asked, then each pitch's guides, until K pass.
+  - **Searched only where the route would be** (the review of #1607): never in strict mode, with `--search off`, or over waypoints or vias the agent gave. Then the answer is at most the route as asked, `searched` all zeros (`board_route_candidates_never_search_where_route_would_not`).
+  - **Judged** by the certificate's rule through `routecmd::as_if`: the session's dry mode, put back; or the proposed project checked whole when the session is already dry (the global `--dry-run`).
+  - **Answered** by vias then length, each with `ops` that write it (`search: off`). Nothing written.
+- **`board find-site`** (`sitecmd`). `site_none` (`searched_nm`, `tried`, `blocked_by`) when nothing passes. At most `SITE_TRIES` (64) candidates are judged.
+  - **`--via --net N (--for PAD | --near X,Y) [--to-layer L] [--within D]`.**
+    - Candidates from `ryu_route::via::via_sites`, the legaliser's grid order (`place_via` is its first).
+    - The caller's own rule: off every pad's copper (until stage 16's `via_in_pad`), and drills `drc::hole_spacing` apart whatever their net. Before the hole rule, the buck's seven nearest sites for C4/1 were each refused by `drc_hole_spacing` against a GND via.
+    - With `--for`, each site has its stub (`Ctx::stub`, walkaround), ranked by the stub's length and answered as `board route` ops. Otherwise ranked by distance and answered as `board via add` ops.
+  - **`--designator REF`.**
+    - Candidates in the part's frame round its courtyard: n, s, e, w, then the corners; 0° then 90°; from 0.1 mm out by 0.25 mm to 3 mm.
+    - Each drawn by `shapes::designator` (as the board draws it) and kept when clear of other silk, every pad's mask opening and the outline.
+    - Judged: no new `silk_ref_overlap` or `silk_off_board` naming the part. Answered as `board place` ops (`ref_at`, `ref_rotation`).
+  - **`--part REF --near T [--within D]`.**
+    - Candidates from `place::legal_sites` (the legaliser, generalised) at each quarter turn on the part's side.
+    - Ranked by the sum of each pad's distance to its net's nearest pad elsewhere, then turn, then the legaliser's order.
+    - Judged, and answered as `board place` ops.
+- **Goldens.** Five sections added to `buck.txt`, alike on one thread and eight, none moved: `board.route.search`, `board.route.candidates`, `board.find-site.via`, `.designator`, `.part`.
+- **Bars** (`RYUEDA_BARS=1`, through a warm daemon, worst of five; cox-worker-5, Intel Core Ultra 7 265KF, 8 cores, load 1.6–2.8; question 1934).
+  - **The buck:**
+    - a search: 46–49 ms against 250 ms;
+    - `--candidates 3`: 186–192 ms against 600 ms;
+    - a via site with its stub: 56–60 ms against 150 ms (the design's 60 ms met too);
+    - designator sites: 36–39 ms against 150 ms;
+    - part sites: 554–573 ms against 1 s.
+  - **The RP2040's search:** 116 ms, recorded against 250 ms.
+- **Properties and fuzz.**
+  - **`search_props`** (ryu-route, release): 256 seeded two-layer worlds. 94 are refused as asked, and 79 of those are rescued by one of three guides; every routed guide is clear. Alike on one thread and eight.
+    - **Why most guides fail.** The ones that fail are refused near the ends, where a leg from a new angle meets a pad whose hull holds the route's own end.
+  - **The `route` fuzz target** searches where its route is refused: 132,223 runs in 300 s on cox-worker-5, no finding.

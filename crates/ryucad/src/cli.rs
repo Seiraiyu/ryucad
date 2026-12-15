@@ -1692,8 +1692,9 @@ enum FeatureCmd {
     /// --z, --x); a delete_body (--solid, repeated) taking solids out of the
     /// part's result; or, in an assembly, an instance (--of, --rev, --origin, --z,
     /// --x, --fixed), a mate
-    /// (--form fastened, revolute, slider, cylindrical, planar or ball, --a, --b,
-    /// --a-offset, --b-offset, --angle, --distance, and stops --angle-min, --angle-max,
+    /// (--form fastened, revolute, slider, cylindrical, planar or ball, --a, --b, at an
+    /// entity, a datum, a part's origin or a subassembly's own frame,
+    /// --a-offset, --b-offset, --axis x|y|z, --angle, --distance, and stops --angle-min, --angle-max,
     /// --distance-min, --distance-max) or an instance pattern (--instance,
     /// --form linear or circular, as a pattern's, its directions and axis x, y, z or a
     /// connector; or --form feature (--on <asm>/<instance>/<pattern or hole>, --from) or
@@ -3371,6 +3372,8 @@ struct FieldArgs {
     /// A revolve's axis: a line of its sketch, or a straight edge in the sketch's plane
     /// (<part>/<feature>/<name>). A circular pattern's: x, y, z, or a straight or
     /// circular edge or a cylindrical or conical face.
+    /// A mate's (revolute, slider, cylindrical, planar): x, y or z of its connectors'
+    /// frames, the one it turns about or slides along (z by default; z or "" clears it).
     #[arg(long, value_name = "AXIS")]
     axis: Option<String>,
     /// A revolve's angle: 90, "90 deg", or full; a chamfer's angle to its face
@@ -3593,21 +3596,26 @@ struct FieldArgs {
     #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
     fixed: Option<bool>,
     /// A mate's first connector: an entity of an occurrence,
-    /// <assembly>/<instance>/.../<solid>/<name> as inspect gives it, or an occurrence's
-    /// own frame, <assembly>/<instance>/...; a pattern's copy is <pattern>:<i>/<seed>.
+    /// <assembly>/<instance>/.../<solid>/<name> as inspect gives it; a datum of the part
+    /// at its end, <assembly>/<instance>/.../<datum>; or an occurrence's own frame,
+    /// <assembly>/<instance>/..., a part's origin or a subassembly's own frame. A
+    /// pattern's copy is <pattern>:<i>/<seed>.
     #[arg(long, value_name = "CONNECTOR")]
     a: Option<String>,
     /// A mate's second connector, as --a: its frame follows --a's.
     #[arg(long, value_name = "CONNECTOR")]
     b: Option<String>,
     /// --a's offset in its own axes as JSON: {"origin": ["0", "0", "2 mm"], "rotate":
-    /// "90 deg", "flip": true}, any part; {} for none.
+    /// "90 deg", "flip": true}, any part; rotate is a turn about z, or a list of turns
+    /// about the frame's own axes in order, [{"about": "y", "angle": "90 deg"}, …]; {}
+    /// for none.
     #[arg(long, value_name = "JSON", value_parser = json_object)]
     a_offset: Option<Value>,
     /// --b's offset, as --a-offset.
     #[arg(long, value_name = "JSON", value_parser = json_object)]
     b_offset: Option<Value>,
-    /// A slider's, cylindrical or planar mate's distance along --a's z ("" to let it go).
+    /// A slider's, cylindrical or planar mate's distance along its axis of --a's frame (z
+    /// unless --axis) ("" to let it go).
     #[arg(long, value_name = "QUANTITY", allow_hyphen_values = true)]
     distance: Option<String>,
     /// A mate's stop below its free angle, an angle: -6deg ("" to clear it).

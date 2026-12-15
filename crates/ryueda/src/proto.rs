@@ -1158,6 +1158,10 @@ pub enum Request {
         /// Each finding's place marked.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         findings: bool,
+        /// Each open comment's and assumption's pins marked, numbered
+        /// as `comments` numbers them (ryueda 19.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        comments: bool,
         /// The working board marked against this Git revision (plan
         /// 14.B): what changed in the diff colours, gone and old places
         /// dashed, each owner's group keyed by `data-ref` (SVG).
@@ -1349,6 +1353,44 @@ pub enum Request {
         /// Lock (true) or unlock (false) it against shoves (ryueda 8.A).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lock: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A placed part's library component or footprint swapped; copper
+    /// that no longer reaches its pads removed to its junctions (ryueda
+    /// 17.A, #1546).
+    #[serde(rename = "board.swap")]
+    BoardSwap {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
+        reference: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        footprint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Copper back to its junctions, its connections left as ratsnest
+    /// (ryueda 17.A).
+    #[serde(rename = "board.unroute")]
+    BoardUnroute {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        what: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -1788,6 +1830,164 @@ pub enum Request {
     /// A recorded review whole.
     #[serde(rename = "review.record.show")]
     ReviewRecordShow { review: String },
+    /// A comment, a request to the agent, or an assumption pinned to
+    /// what a sheet or board draws, or to an area of one (ryueda 19.A):
+    /// its author the caller, its pins resolved now. A request may carry
+    /// one write it suggests, checked as a dry run.
+    #[serde(rename = "comment.add")]
+    CommentAdd {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        /// `comment` (the default), `request` or `assumption`.
+        #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+        kind: Option<crate::comment::Type>,
+        text: String,
+        /// An assumption's: what would confirm it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirm: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pins: Vec<crate::comment::Asked>,
+        /// The view it was made from, as `view.set` takes it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<Value>,
+        /// A request's suggested write: `{method, params}`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suggest: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// The comments, open first, each with where its pins are drawn now
+    /// and whether it is outdated, moved or stale.
+    #[serde(rename = "comment.list")]
+    CommentList {
+        /// Open and claimed ones only.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        open: bool,
+        #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+        kind: Option<crate::comment::Type>,
+        /// One author's only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        /// Those pinned to this reference only.
+        #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+    },
+    /// One comment whole.
+    #[serde(rename = "comment.show")]
+    CommentShow { comment: String },
+    /// A reply in a comment's thread.
+    #[serde(rename = "comment.reply")]
+    CommentReply {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        comment: String,
+        text: String,
+    },
+    /// An open comment taken on by the caller.
+    #[serde(rename = "comment.claim")]
+    CommentClaim {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        comment: String,
+    },
+    /// A comment settled: what settled it (a note, the activity entry or
+    /// commit of the change), and an assumption's verdict and evidence.
+    #[serde(rename = "comment.resolve")]
+    CommentResolve {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        comment: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verdict: Option<crate::comment::Verdict>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        evidence: Option<String>,
+    },
+    /// A comment rejected, saying why.
+    #[serde(rename = "comment.reject")]
+    CommentReject {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        comment: String,
+        note: String,
+    },
+    /// A settled or claimed comment open again.
+    #[serde(rename = "comment.reopen")]
+    CommentReopen {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        comment: String,
+    },
+    /// Its author's open, unclaimed comment changed.
+    #[serde(rename = "comment.edit")]
+    CommentEdit {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        comment: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirm: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pins: Option<Vec<crate::comment::Asked>>,
+    },
+    /// Its author's open, unclaimed comment deleted.
+    #[serde(rename = "comment.delete")]
+    CommentDelete {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        comment: String,
+    },
+    /// A request's suggested write made, guarded by the revisions it was
+    /// suggested at, and the request resolved, in one change.
+    #[serde(rename = "comment.apply")]
+    CommentApply { comment: String },
+    /// A write with assumptions marked on it (ryueda 19.A): the write
+    /// and its assumptions are one logged, undoable change.
+    #[serde(rename = "assuming")]
+    Assuming {
+        /// Each assumption: `{text, confirm, pins}`.
+        assume: Vec<Value>,
+        /// The write: `{method, params}`.
+        request: Value,
+    },
     /// A board's rails (or one) solved for their DC drop, their items'
     /// currents against capacity, and its decoupling loops (ryueda 12.E).
     #[serde(rename = "board.pi.run")]
@@ -2051,6 +2251,45 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
     },
+    /// What lies within a distance of a point or a reference (ryueda
+    /// 17.A): copper, holes, courtyards, designators, silk, keepouts and
+    /// mask openings, nearest first.
+    #[serde(rename = "board.near")]
+    BoardNear {
+        board: String,
+        /// `[x, y]`, or a reference as `board.measure` takes it.
+        at: Value,
+        within: Value,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kinds: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        layers: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
+    },
+    /// Overlaps by kind (ryueda 17.A): silk-mask, track-courtyard,
+    /// via-pad, track-split.
+    #[serde(rename = "board.overlaps")]
+    BoardOverlaps {
+        board: String,
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+    },
+    /// The board in words (ryueda 17.A): parts, nets and a summary.
+    #[serde(rename = "board.describe")]
+    BoardDescribe {
+        board: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        refs: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
+    },
+    /// Legal places for a via, a designator or a part (ryueda 17.B):
+    /// `ask` is `{kind, count?, net?, for?, near?, within?, to_layer?,
+    /// designator?, part?}`. Nothing is written.
+    #[serde(rename = "board.find_site")]
+    BoardFindSite { board: String, ask: Value },
     /// A finding waived with a reason, or (`remove`) its waiver removed.
     #[serde(rename = "board.waive")]
     BoardWaive {
@@ -2511,6 +2750,10 @@ pub enum Request {
         /// Crop the view to what is drawn.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         fit: bool,
+        /// Each open comment's and assumption's pins marked, numbered
+        /// as `comments` numbers them (ryueda 19.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        comments: bool,
         /// light (the default) or dark (plan 2.E).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         theme: Option<ryusch::style::Theme>,
@@ -2958,6 +3201,8 @@ impl Request {
             | Request::BoardTrackDrag { dry_run, brief, .. }
             | Request::BoardViaMove { dry_run, brief, .. }
             | Request::BoardTrackDelete { dry_run, brief, .. }
+            | Request::BoardUnroute { dry_run, brief, .. }
+            | Request::BoardSwap { dry_run, brief, .. }
             | Request::BoardTrackEdit { dry_run, brief, .. }
             | Request::BoardUnplace { dry_run, brief, .. }
             | Request::BoardViaAdd { dry_run, brief, .. }
@@ -2972,6 +3217,14 @@ impl Request {
             | Request::ReviewRecordAdd { dry_run, brief, .. }
             | Request::ReviewRecordFinding { dry_run, brief, .. }
             | Request::ReviewRecordClose { dry_run, brief, .. }
+            | Request::CommentAdd { dry_run, brief, .. }
+            | Request::CommentReply { dry_run, brief, .. }
+            | Request::CommentClaim { dry_run, brief, .. }
+            | Request::CommentResolve { dry_run, brief, .. }
+            | Request::CommentReject { dry_run, brief, .. }
+            | Request::CommentReopen { dry_run, brief, .. }
+            | Request::CommentEdit { dry_run, brief, .. }
+            | Request::CommentDelete { dry_run, brief, .. }
             | Request::SimDelete { dry_run, brief, .. }
             | Request::BoardSiChannelAdd { dry_run, brief, .. }
             | Request::BoardSiChannelEdit { dry_run, brief, .. }
@@ -3017,6 +3270,8 @@ impl Request {
             | Request::BoardTrackDrag { dry_run, brief, .. }
             | Request::BoardViaMove { dry_run, brief, .. }
             | Request::BoardTrackDelete { dry_run, brief, .. }
+            | Request::BoardUnroute { dry_run, brief, .. }
+            | Request::BoardSwap { dry_run, brief, .. }
             | Request::BoardTrackEdit { dry_run, brief, .. }
             | Request::BoardUnplace { dry_run, brief, .. }
             | Request::BoardViaAdd { dry_run, brief, .. }
@@ -3031,6 +3286,14 @@ impl Request {
             | Request::ReviewRecordAdd { dry_run, brief, .. }
             | Request::ReviewRecordFinding { dry_run, brief, .. }
             | Request::ReviewRecordClose { dry_run, brief, .. }
+            | Request::CommentAdd { dry_run, brief, .. }
+            | Request::CommentReply { dry_run, brief, .. }
+            | Request::CommentClaim { dry_run, brief, .. }
+            | Request::CommentResolve { dry_run, brief, .. }
+            | Request::CommentReject { dry_run, brief, .. }
+            | Request::CommentReopen { dry_run, brief, .. }
+            | Request::CommentEdit { dry_run, brief, .. }
+            | Request::CommentDelete { dry_run, brief, .. }
             | Request::SimDelete { dry_run, brief, .. }
             | Request::BoardSiChannelAdd { dry_run, brief, .. }
             | Request::BoardSiChannelEdit { dry_run, brief, .. }
@@ -3061,7 +3324,7 @@ impl Request {
             }
             _ => Err(crate::error::Error::new(
                 crate::error::Code::InvalidParam,
-                "--dry-run and --brief are for board, testbench and review record writes (and --brief for board drc and sim run)",
+                "--dry-run and --brief are for board, testbench, review record and comment writes (and --brief for board drc and sim run)",
             )
             .with("flag", if dry { "--dry-run" } else { "--brief" })),
         }
@@ -3120,6 +3383,16 @@ impl Request {
                 | Request::ReviewRecordAdd { .. }
                 | Request::ReviewRecordFinding { .. }
                 | Request::ReviewRecordClose { .. }
+                | Request::CommentAdd { .. }
+                | Request::CommentReply { .. }
+                | Request::CommentClaim { .. }
+                | Request::CommentResolve { .. }
+                | Request::CommentReject { .. }
+                | Request::CommentReopen { .. }
+                | Request::CommentEdit { .. }
+                | Request::CommentDelete { .. }
+                | Request::CommentApply { .. }
+                | Request::Assuming { .. }
                 | Request::BoardCreate { .. }
                 | Request::BoardRulesSet { .. }
                 | Request::BoardRulesUnset { .. }
@@ -3153,6 +3426,8 @@ impl Request {
                 | Request::BoardTrackAdd { .. }
                 | Request::BoardTrackEdit { .. }
                 | Request::BoardTrackDelete { .. }
+                | Request::BoardUnroute { .. }
+                | Request::BoardSwap { .. }
                 | Request::BoardViaAdd { .. }
                 | Request::BoardViaEdit { .. }
                 | Request::BoardViaDelete { .. }

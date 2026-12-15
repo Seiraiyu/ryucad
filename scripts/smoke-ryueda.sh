@@ -219,6 +219,16 @@ has '"finding"' "a finding is recorded"
 run review brief --board main --out brief
 has '"reviews"' "the brief holds the review"
 [ -s brief/sheets-top.svg ] || { echo "FAIL review brief drew no sheets" && exit 1; }
+# Comments (ryueda 19.A): a request pinned to R1 on the board, listed,
+# claimed and resolved; an assumption on R1's value that check lists.
+run comment add main:R1 --text "move R1 nearer U1" --request --id c1
+run comments --open
+has '"number":1' "the request is numbered"
+run comment claim c1
+run comment resolve c1 --note "moved"
+run assume top/r1 --text "R1 is 1%" --confirm "the BOM's tolerance column" --field value --id a1
+run check
+has '"assumption_open"' "check lists the assumption"
 # R3 turned over to the bottom: its tracks end on the top, so its two nets
 # open; its pick and place row says bottom.
 run board place main R3 --at 4.5,6 --side bottom
@@ -278,6 +288,28 @@ has '"net":"out"' "the removed track's connection"
 run undo
 run board ratsnest main
 has '"connections":[]' "undo routes it again"
+# Queries, describe and unroute (ryueda 17.A): what lies near a pad, the
+# board in words, and R1's copper unrouted to its junctions, then undone:
+# t2 (vin) goes; t1 stays, a junction, since OUT's vias v1 and v2 sit on it.
+run board near main R1/2 --within 1mm
+has '"reference":"main:track/t1"' "R1/2's own track is near it"
+run board describe main
+has '"reference":"main:R1"' "describe names the parts"
+run board unroute main R1
+has '"tracks":["main:track/t2"]' "R1's vin track goes, and t1, a junction, stays"
+has '"connection":"ratsnest:rail:vin:0"' "its connection is answered as ratsnest"
+run undo
+run board ratsnest main
+has '"connections":[]' "undo routes it again"
+# Route search and site finders (ryueda 17.B): a via site for R3/1 and
+# its stub, answered with the route that writes it; R3 unrouted and two
+# candidates for vin's connection, nothing written; then undone.
+run board find-site main --via --net rail:vin --for R3/1 --count 1
+has '"command":"board route"' "a via site answers its stub's route"
+run board unroute main R3
+run board route main --net rail:vin --connection ratsnest:rail:vin:0 --candidates 2
+has '"candidates":[' "candidates are answered"
+run undo
 # Footprints by command (ryueda 7.F): one drawn by ops, rendered, judged
 # by the lint and deleted.
 run footprint create Test_Pad --mount smd --ops '[{"op":"add","pad":null,"number":"1","kind":"smd","shape":"rect","at":[0,0],"size":["1","1"],"layers":["copper.top","mask.top"]},{"op":"add","graphic":null,"type":"rect","layer":"courtyard.top","start":["-1","1"],"end":["1","-1"],"width":"0.05"},{"op":"add","field":"reference","layer":"silk.top","at":[0,"1.5"],"size":["1","1"],"thickness":"0.15"}]'

@@ -266,7 +266,9 @@ pub struct FeatureFields {
     /// A revolve's axis: a line of its sketch, or a straight edge as
     /// `<part>/<feature>/<name>`. A circular pattern's: `x`, `y`, `z`, or
     /// an edge or face as `<part>/<feature>/<name>`. A move_face's
-    /// (rotate): any axis.
+    /// (rotate): any axis. A mate's (revolute, slider, cylindrical,
+    /// planar): `x`, `y` or `z` of its connectors' frames, the one it works
+    /// along (`z`, or `""`, for the default; ryucad 43.A).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axis: Option<String>,
     /// A revolve's angle, or `"full"`; a chamfer's angle to its face; a

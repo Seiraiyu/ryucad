@@ -25,6 +25,7 @@ pub mod board;
 pub mod cascade;
 pub mod clash;
 pub mod client;
+pub mod comment;
 pub mod compare;
 pub mod config;
 pub mod conn;
