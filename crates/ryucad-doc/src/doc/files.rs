@@ -1297,7 +1297,7 @@ impl Feature {
     pub fn format(&self) -> u64 {
         // Highest first, as `feature_format`.
         if let Feature::Mate(m) = self
-            && m.connectors().iter().any(|c| c.offset.turns_listed())
+            && (m.axis.is_some() || m.connectors().iter().any(|c| c.offset.turns_listed()))
         {
             return super::mate::TURNS_FORMAT;
         }

@@ -489,6 +489,16 @@ impl Form {
     pub fn takes_distance(self) -> bool {
         matches!(self, Form::Slider | Form::Cylindrical | Form::Planar)
     }
+
+    /// Whether it may name the axis of its connectors' frames it works
+    /// along (ryucad 43.A): the axis it turns about or slides along, a
+    /// planar mate's normal.
+    pub fn takes_axis(self) -> bool {
+        matches!(
+            self,
+            Form::Revolute | Form::Slider | Form::Cylindrical | Form::Planar
+        )
+    }
 }
 
 /// A `mate`: connector `b`'s frame follows connector `a`'s as its form
@@ -502,6 +512,10 @@ pub struct Mate {
     pub distance: Option<Quantity>,
     /// Stops on what it leaves free (ryucad 26, format 22).
     pub limits: Option<Limits>,
+    /// The axis of its connectors' frames it works along, `None` for z
+    /// (ryucad 43.A, format 30): both frames are turned to bring it onto
+    /// z before the solve, and `distance` is measured along it.
+    pub axis: Option<OriginAxis>,
 }
 
 impl Mate {
@@ -516,6 +530,9 @@ impl Mate {
         }
         if let Some(l) = &self.limits {
             v["limits"] = l.to_json();
+        }
+        if let Some(a) = self.axis {
+            v["axis"] = json!(a.as_str());
         }
         v
     }
@@ -562,6 +579,25 @@ impl Mate {
             None => None,
             Some(x) => Some(Limits::from_json(&x, form, default, env)?),
         };
+        let axis = match o.take_opt("axis") {
+            None => None,
+            Some(x) => {
+                let a = x.as_str().and_then(OriginAxis::parse).ok_or_else(|| {
+                    invalid(
+                        "/axis",
+                        "a mate's axis is x, y or z of its connectors' frames",
+                    )
+                })?;
+                if !form.takes_axis() {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        format!("a {} mate has no axis to choose", form.as_str()),
+                    )
+                    .with("pointer", "/axis"));
+                }
+                (a != OriginAxis::Z).then_some(a)
+            }
+        };
         Ok(Mate {
             form,
             a,
@@ -569,6 +605,7 @@ impl Mate {
             angle,
             distance,
             limits,
+            axis,
         })
     }
 
@@ -1314,6 +1351,48 @@ mod tests {
         p["format"] = json!(TURNS_FORMAT);
         assert_eq!(feature_format(&p), TURNS_FORMAT);
         assert_eq!(read(&p).unwrap().format(), TURNS_FORMAT);
+    }
+
+    #[test]
+    fn a_mates_axis_reads_writes_and_is_checked() {
+        let slider = || {
+            json!({"format": TURNS_FORMAT, "kind": "ryucad.feature", "type": "mate",
+                   "form": "slider", "axis": "x", "distance": "5 mm",
+                   "a": {"instance": ["rail"], "at": "origin"},
+                   "b": {"instance": ["car"], "at": "origin"}})
+        };
+        let f = read(&slider()).unwrap();
+        let Feature::Mate(m) = &f else { panic!() };
+        assert_eq!(m.axis, Some(OriginAxis::X));
+        assert_eq!(f.to_json(), slider());
+        assert_eq!(f.format(), TURNS_FORMAT);
+        assert_eq!(feature_format(&slider()), TURNS_FORMAT);
+        // z is the default, never written.
+        let mut z = slider();
+        z["axis"] = json!("z");
+        let f = read(&z).unwrap();
+        let Feature::Mate(m) = &f else { panic!() };
+        assert_eq!(m.axis, None);
+        assert!(f.to_json().get("axis").is_none());
+        assert_eq!(f.format(), 4);
+        // Every form with an axis takes one; fastened and ball refuse it.
+        for form in ["revolute", "cylindrical", "planar"] {
+            let mut v = slider();
+            v["form"] = json!(form);
+            v.as_object_mut().unwrap().remove("distance");
+            read(&v).unwrap();
+        }
+        for form in ["fastened", "ball"] {
+            let mut v = slider();
+            v["form"] = json!(form);
+            v.as_object_mut().unwrap().remove("distance");
+            let e = read(&v).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam, "{e:?}");
+            assert_eq!(e.details["pointer"], "/axis");
+        }
+        let mut v = slider();
+        v["axis"] = json!("w");
+        assert_eq!(read(&v).unwrap_err().details["pointer"], "/axis");
     }
 
     #[test]
