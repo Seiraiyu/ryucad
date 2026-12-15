@@ -142,10 +142,18 @@ impl Model {
             }
             h.update(&pose_bits(&o.pose));
         }
-        for (p, r) in &frames {
-            if !occurrences.iter().any(|o| o.path.starts_with(p)) {
-                h.update(format!("frame {}\n", path_text(p)).as_bytes());
-                h.update(&pose_bits(r));
+        if !frames.is_empty() {
+            // Every path an occurrence lies under, once: a frame among them
+            // is covered by those occurrences' poses.
+            let under: std::collections::HashSet<&[Id]> = occurrences
+                .iter()
+                .flat_map(|o| (1..=o.path.len()).map(|k| &o.path[..k]))
+                .collect();
+            for (p, r) in &frames {
+                if !under.contains(p.as_slice()) {
+                    h.update(format!("frame {}\n", path_text(p)).as_bytes());
+                    h.update(&pose_bits(r));
+                }
             }
         }
         let mut ph = blake3::Hasher::new();

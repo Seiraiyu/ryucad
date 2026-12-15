@@ -1674,7 +1674,11 @@ fn mated_edit(g: &mut Lcg, s: &mut Session) {
             json!({"part": "frame", "instance": "pin", "axis": [0, 0, 1], "angle": "15 deg"}),
         ),
         6 => {
-            let about = if g.next_u64().is_multiple_of(2) { "x" } else { "y" };
+            let about = if g.next_u64().is_multiple_of(2) {
+                "x"
+            } else {
+                "y"
+            };
             let angle = format!("{} deg", 90 * (g.next_u64() % 4));
             (
                 "feature.edit",
