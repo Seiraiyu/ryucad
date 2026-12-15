@@ -254,6 +254,11 @@ fn item(
         "both",
         message,
     );
+    let id = x["id"].as_str().unwrap_or_default().to_owned();
+    x["message"] = json!(crate::duplicate::settled_by(
+        x["message"].as_str().unwrap_or_default(),
+        &id
+    ));
     x["sides"] = json!({"ours": files[0], "theirs": files[1]});
     x["added"] = json!({"ours": files[0].len(), "theirs": files[1].len(), "unit": unit});
     x

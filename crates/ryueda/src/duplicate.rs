@@ -107,6 +107,8 @@ pub(crate) fn find(merged: &Files, sides: &Sides) -> Vec<Value> {
                         .unwrap_or_default()
                 ),
             );
+            let id = x["id"].as_str().unwrap_or_default().to_owned();
+            x["message"] = json!(settled_by(x["message"].as_str().unwrap_or_default(), &id));
             x["sides"] = json!({"ours": [path(o)], "theirs": [path(t)]});
             x["components"] =
                 json!({"ours": format!("{block}/{o}"), "theirs": format!("{block}/{t}")});
@@ -179,6 +181,15 @@ pub(crate) fn plan(
     };
 }
 
+/// A duplicate-work warning's message with how to settle it: it is
+/// listed under `warnings`, and `merge resolve` takes it by its ID
+/// (ryueda 22.A, the second board round).
+pub(crate) fn settled_by(message: &str, id: &str) -> String {
+    format!(
+        "{message} (`ryueda merge resolve {id} --repair drop_ours` or `drop_theirs`; a warning, it never blocks the commit)"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,6 +257,13 @@ mod tests {
         let x = &found[0];
         assert_eq!(x["kind"], "component_redundant");
         assert!(x["id"].as_str().unwrap().starts_with("duplicate:b/"), "{x}");
+        // It says how it is settled, though it is listed under warnings
+        // (the second board round, ryueda 22.A).
+        let how = format!(
+            "ryueda merge resolve {} --repair drop_ours",
+            x["id"].as_str().unwrap()
+        );
+        assert!(x["message"].as_str().unwrap().contains(&how), "{x}");
         assert_eq!(x["concerns"]["block"], "b");
         assert_eq!(x["concerns"]["refs"], json!(["b/c10", "b/xq"]));
         assert_eq!(x["sides"]["ours"], json!(["blocks/b/components/xq.json"]));
