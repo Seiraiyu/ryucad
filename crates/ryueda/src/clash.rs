@@ -858,6 +858,85 @@ pub(crate) fn library_object(path: &str) -> Option<(&str, &str)> {
     matches!(folder, "symbols" | "footprints" | "components").then_some((folder, id))
 }
 
+/// A whole-file ID collision `keep_both` can settle (#860): a block's
+/// component or net, a rail, or (as its component's partner) a
+/// placement, by its occurrence path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Collided {
+    Component { block: String, id: String },
+    Net { block: String, id: String },
+    Rail { id: String },
+    Placement { board: String, occurrence: String },
+}
+
+/// What file `path` holds, if `keep_both` can settle a collision of it.
+pub(crate) fn collided(path: &str) -> Option<Collided> {
+    let stem = |rest: &str| {
+        rest.strip_suffix(".json")
+            .filter(|s| !s.contains('/'))
+            .map(str::to_owned)
+    };
+    if let Some(rest) = path.strip_prefix("rails/") {
+        return Some(Collided::Rail { id: stem(rest)? });
+    }
+    if let Some(rest) = path.strip_prefix("blocks/") {
+        let (block, rest) = rest.split_once('/')?;
+        let block = block.to_owned();
+        if let Some(r) = rest.strip_prefix("components/") {
+            return Some(Collided::Component {
+                block,
+                id: stem(r)?,
+            });
+        }
+        return Some(Collided::Net {
+            block,
+            id: stem(rest.strip_prefix("nets/")?)?,
+        });
+    }
+    let (board, rest) = path.strip_prefix("boards/")?.split_once('/')?;
+    let occurrence =
+        crate::board::file::occurrence_of(&stem(rest.strip_prefix("placements/")?)?)?;
+    Some(Collided::Placement {
+        board: board.to_owned(),
+        occurrence,
+    })
+}
+
+/// The blocks occurrence (or net) path `path`'s last segment is in: from
+/// each design's root, down the instances its other segments name
+/// (`ch_a/u1`: the block instance `ch_a` places). A path whose instances
+/// don't resolve from a root leads nowhere.
+pub(crate) fn occurrence_blocks(files: &Files, path: &str) -> BTreeSet<String> {
+    let segs: Vec<&str> = path.split('/').collect();
+    let inst = &segs[..segs.len().saturating_sub(1)];
+    let mut out = BTreeSet::new();
+    for (p, b) in files {
+        if !(p.starts_with("designs/") && p.ends_with(".json")) {
+            continue;
+        }
+        let Some(mut at) = json_of(b).and_then(|v| v["root"].as_str().map(str::to_owned)) else {
+            continue;
+        };
+        let reached = inst.iter().all(|s| {
+            match files
+                .get(&format!("blocks/{at}/instances/{s}.json"))
+                .and_then(|b| json_of(b))
+                .and_then(|v| v["of"].as_str().map(str::to_owned))
+            {
+                Some(of) => {
+                    at = of;
+                    true
+                }
+                None => false,
+            }
+        });
+        if reached {
+            out.insert(at);
+        }
+    }
+    out
+}
+
 /// Points `v`'s local references to library object `old` of `folder` at
 /// `to`: a component's `of` (a library component) and `footprint`, a
 /// library component's `symbol` and each footprint's `footprint`.
@@ -1881,5 +1960,45 @@ pub(crate) mod tests {
             std::fs::read(r.join("blocks/top/components/r3.json")).unwrap(),
             before
         );
+    }
+
+    #[test]
+    fn collided_objects_and_where_occurrences_lead() {
+        assert_eq!(
+            collided("blocks/top/components/tp4.json"),
+            Some(Collided::Component {
+                block: "top".into(),
+                id: "tp4".into()
+            })
+        );
+        assert_eq!(
+            collided("blocks/top/nets/spare.json"),
+            Some(Collided::Net {
+                block: "top".into(),
+                id: "spare".into()
+            })
+        );
+        assert_eq!(
+            collided("rails/gnd.json"),
+            Some(Collided::Rail { id: "gnd".into() })
+        );
+        assert_eq!(
+            collided("boards/main/placements/ch_a.u1.json"),
+            Some(Collided::Placement {
+                board: "main".into(),
+                occurrence: "ch_a/u1".into()
+            })
+        );
+        assert_eq!(collided("blocks/top/instances/ch_a.json"), None);
+        assert_eq!(collided("library/symbols/x.json"), None);
+        // The test design: root `top`, instances ch_a and ch_b of `s`.
+        let files: Files = crate::design::tests::files()
+            .into_iter()
+            .map(|(p, b)| (p, b.into()))
+            .collect();
+        let at = |p: &str| occurrence_blocks(&files, p).into_iter().collect::<Vec<_>>();
+        assert_eq!(at("r1"), ["top"]);
+        assert_eq!(at("ch_a/u1"), ["s"]);
+        assert_eq!(at("nope/u1"), Vec::<String>::new());
     }
 }
