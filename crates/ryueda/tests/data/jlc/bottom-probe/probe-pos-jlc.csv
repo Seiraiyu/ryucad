@@ -4,6 +4,6 @@ U2,16.0mm,20.0mm,Top,90
 U3,24.0mm,20.0mm,Top,180
 U4,32.0mm,20.0mm,Top,270
 U5,8.0mm,8.0mm,Bottom,0
-U6,16.0mm,8.0mm,Bottom,90
+U6,16.0mm,8.0mm,Bottom,270
 U7,24.0mm,8.0mm,Bottom,180
-U8,32.0mm,8.0mm,Bottom,270
+U8,32.0mm,8.0mm,Bottom,90

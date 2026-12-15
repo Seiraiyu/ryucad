@@ -222,8 +222,27 @@ mod tests {
 
     #[test]
     fn the_identity_writes_the_placements_rotation() {
-        let f = crate::board::preset::JLC_ASSEMBLY;
+        let mut f = crate::board::preset::JLC_ASSEMBLY;
+        f.bottom_rotation = crate::board::preset::BottomRotation::default();
         assert!(pos_form(&[bottom_row(90_000)], &f).ends_with(",Bottom,90\n"));
+    }
+
+    #[test]
+    fn jlcs_bottom_rotation_is_what_its_viewer_showed() {
+        let f = crate::board::preset::JLC_ASSEMBLY;
+        // From crates/ryueda/tests/data/jlc/viewer-2026-12-15/RESULT.md:
+        // D5 to D8, the 0603 LEDs, whose model needs no turn of its own.
+        for (placed, written) in [(0, "0"), (90_000, "270"), (180_000, "180"), (270_000, "90")] {
+            let t = pos_form(&[bottom_row(placed)], &f);
+            assert!(
+                t.ends_with(&format!(",Bottom,{written}\n")),
+                "{placed}: {t}"
+            );
+        }
+        assert_eq!(
+            crate::board::preset::bottom_verified("jlc"),
+            Some("2026-12-15")
+        );
     }
 
     #[test]
@@ -256,8 +275,16 @@ mod tests {
 
     #[test]
     fn the_identity_isnt_written_into_the_preset() {
-        let v = serde_json::to_value(crate::board::preset::JLC_ASSEMBLY).unwrap();
+        let mut f = crate::board::preset::JLC_ASSEMBLY;
+        f.bottom_rotation = crate::board::preset::BottomRotation::default();
+        let v = serde_json::to_value(&f).unwrap();
         assert!(v.get("bottom_rotation").is_none(), "{v}");
+        let v = serde_json::to_value(crate::board::preset::JLC_ASSEMBLY).unwrap();
+        assert_eq!(
+            v["bottom_rotation"],
+            serde_json::json!({"mirror": true, "offset_mdeg": 0}),
+            "{v}"
+        );
     }
 
     fn row(d: &str, x: i64, rot: i64) -> Row {
@@ -302,7 +329,8 @@ mod tests {
         );
         assert!(
             text.contains(&format!(
-                "R11,2.0{s},-2.5{s},{b},90\n",
+                // JLC negates a bottom part's rotation (#999).
+                "R11,2.0{s},-2.5{s},{b},270\n",
                 s = f.length_suffix,
                 b = f.bottom
             )),

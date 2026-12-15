@@ -3093,15 +3093,45 @@ fn polar_probe(golden: &mut Golden, at: &Path) {
     let timer = draw::ic(wide, h, &pins);
     for args in [
         vec!["symbol", "create", "LED", "--id", "led", "--ops", &led],
-        vec!["symbol", "create", "NE555", "--id", "ne555", "--ops", &timer],
         vec![
-            "libcomp", "create", "LED red", "--id", "led_red", "--symbol", "led", "--prefix",
-            "D", "--value", "red", "--footprint", "led_0603", "--mpn", "KT-0603R", "--offer",
+            "symbol", "create", "NE555", "--id", "ne555", "--ops", &timer,
+        ],
+        vec![
+            "libcomp",
+            "create",
+            "LED red",
+            "--id",
+            "led_red",
+            "--symbol",
+            "led",
+            "--prefix",
+            "D",
+            "--value",
+            "red",
+            "--footprint",
+            "led_0603",
+            "--mpn",
+            "KT-0603R",
+            "--offer",
             "LCSC=C2286",
         ],
         vec![
-            "libcomp", "create", "NE555DR", "--id", "ne555dr", "--symbol", "ne555", "--prefix",
-            "U", "--value", "NE555", "--footprint", "soic8", "--mpn", "NE555DR", "--offer",
+            "libcomp",
+            "create",
+            "NE555DR",
+            "--id",
+            "ne555dr",
+            "--symbol",
+            "ne555",
+            "--prefix",
+            "U",
+            "--value",
+            "NE555",
+            "--footprint",
+            "soic8",
+            "--mpn",
+            "NE555DR",
+            "--offer",
             "LCSC=C7593",
         ],
         vec!["block", "create", "Polar", "--id", "polar"],
@@ -3111,7 +3141,11 @@ fn polar_probe(golden: &mut Golden, at: &Path) {
     for (prefix, of) in [("d", "led_red"), ("u", "ne555dr")] {
         for i in 1..=8 {
             let id = format!("{prefix}{i}");
-            ryueda(&board, 1, &["component", "add", "polar", "--of", of, "--id", &id]);
+            ryueda(
+                &board,
+                1,
+                &["component", "add", "polar", "--of", of, "--id", &id],
+            );
         }
     }
     ryueda(
@@ -3143,10 +3177,42 @@ fn polar_probe(golden: &mut Golden, at: &Path) {
         let x = 8.0 + 8.0 * k as f64;
         // (designator, y, side, silk, mirror, pin-1 dot, label offset)
         for (r, y, side, layer, mirror, dot, label) in [
-            (format!("D{}", k + 1), 46.0, "top", "silk.top", 1.0, (-1.75, 0.0), 5.0),
-            (format!("U{}", k + 1), 33.0, "top", "silk.top", 1.0, (-3.95, 1.905), 6.0),
-            (format!("U{}", k + 5), 21.0, "bottom", "silk.bottom", -1.0, (-3.95, 1.905), -6.0),
-            (format!("D{}", k + 5), 8.0, "bottom", "silk.bottom", -1.0, (-1.75, 0.0), -5.0),
+            (
+                format!("D{}", k + 1),
+                46.0,
+                "top",
+                "silk.top",
+                1.0,
+                (-1.75, 0.0),
+                5.0,
+            ),
+            (
+                format!("U{}", k + 1),
+                33.0,
+                "top",
+                "silk.top",
+                1.0,
+                (-3.95, 1.905),
+                6.0,
+            ),
+            (
+                format!("U{}", k + 5),
+                21.0,
+                "bottom",
+                "silk.bottom",
+                -1.0,
+                (-3.95, 1.905),
+                -6.0,
+            ),
+            (
+                format!("D{}", k + 5),
+                8.0,
+                "bottom",
+                "silk.bottom",
+                -1.0,
+                (-1.75, 0.0),
+                -5.0,
+            ),
         ] {
             let mut op = json!({"ref": r, "at": [format!("{x}"), format!("{y}")],
                                 "rotation": angle.to_string()});
@@ -3164,8 +3230,7 @@ fn polar_probe(golden: &mut Golden, at: &Path) {
                 &board,
                 1,
                 &[
-                    "board", "text", "add", "polar", "--layer", layer, "--at", &at, "--text",
-                    &text,
+                    "board", "text", "add", "polar", "--layer", layer, "--at", &at, "--text", &text,
                 ],
             );
         }

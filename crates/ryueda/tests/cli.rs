@@ -10329,9 +10329,9 @@ fn parts_on_the_bottom_from_the_cli() {
     assert_eq!(exported["assembly"]["form"], "jlc", "{exported}");
     assert_eq!(
         exported["assembly"]["bottom_rotation"],
-        json!({"mirror": false, "offset_mdeg": 0})
+        json!({"mirror": true, "offset_mdeg": 0})
     );
-    assert_eq!(exported["assembly"]["verified"], Value::Null);
+    assert_eq!(exported["assembly"]["verified"], "2026-12-15");
     let text = fs::read_to_string(p.direct.join("board/fabb/breakout-pos.csv")).unwrap();
     let line = text
         .lines()
