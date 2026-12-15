@@ -286,6 +286,9 @@ fn label(repair: &str) -> String {
         "merge" => "Merge layouts".to_owned(),
         "keep_ours" => "Keep ours".to_owned(),
         "keep_theirs" => "Keep theirs".to_owned(),
+        "keep_both" => "Keep both".to_owned(),
+        "drop_ours" => "Drop ours".to_owned(),
+        "drop_theirs" => "Drop theirs".to_owned(),
         other => {
             let mut c = other.chars();
             c.next()
@@ -330,7 +333,7 @@ fn plan(c: &Value, r: &Value) -> Vec<String> {
             }
         }
         // Board repairs (plan 14.C): each file written, as the status planned.
-        "keep_ours" | "keep_theirs" | "unplace" => {
+        "keep_ours" | "keep_theirs" | "unplace" | "drop_ours" | "drop_theirs" => {
             for w in r["writes"].as_array().into_iter().flatten() {
                 let verb = if w["change"] == "restored" {
                     "restores"
@@ -339,6 +342,16 @@ fn plan(c: &Value, r: &Value) -> Vec<String> {
                 };
                 out.push(format!("{verb} {}", text(&w["path"])));
             }
+        }
+        // Theirs' object under its new ID (ryueda 22.A).
+        "keep_both" => {
+            let old = c["files"][0]
+                .as_str()
+                .and_then(|p| p.rsplit('/').next())
+                .unwrap_or_default()
+                .trim_end_matches(".json")
+                .to_owned();
+            out.push(format!("theirs' {old} → {}", text(&r["to"])));
         }
         "remove" => {
             for f in owned(&r["files"]) {
@@ -415,14 +428,32 @@ fn row(c: &Value) -> Row {
             "The merged board can't be checked: fix what its error names (Show opens the board); the status is read again."
                 .to_owned(),
         ),
+        "component_redundant" => Some(
+            "A warning: it never blocks the commit. Drop one side's copy of the part (its placements and tracks go with it), or keep both."
+                .to_owned(),
+        ),
+        "board_redundant" => Some(
+            "A warning: it never blocks the commit. Drop one side's copper, or leave both."
+                .to_owned(),
+        ),
         "pdm_broke" if actions.is_empty() => Some(
             "Set the property with `ryueda props set`; the status is read again.".to_owned(),
         ),
         _ => None,
     };
+    // What an ID collision's sides differ in (#1361), the first three.
+    let mut message = c["message"].as_str().unwrap_or_default().to_owned();
+    for d in c["differs"].as_array().into_iter().flatten().take(3) {
+        let (o, _) = short(&d["ours"]);
+        let (t, _) = short(&d["theirs"]);
+        message.push_str(&format!(
+            "\n{}: {o} ↔ {t}",
+            d["at"].as_str().unwrap_or_default()
+        ));
+    }
     Row {
         title: format!("{kind} in {at}"),
-        message: c["message"].as_str().unwrap_or_default().to_owned(),
+        message,
         cause: c["cause"].as_str().unwrap_or_default().to_owned(),
         refs: owned(&c["concerns"]["refs"]),
         sheets: owned(&c["concerns"]["sheets"]),
@@ -441,10 +472,17 @@ fn row(c: &Value) -> Row {
 
 /// Every item of a status, in its order.
 pub fn rows(status: &Value) -> Vec<Row> {
+    // Duplicate board work is a warning, settled like an item (#1362).
+    let redundant = status["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|w| w["kind"] == "board_redundant" || w["kind"] == "component_redundant");
     status["conflicts"]
         .as_array()
         .into_iter()
         .flatten()
+        .chain(redundant)
         .map(row)
         .collect()
 }
@@ -484,7 +522,8 @@ pub struct Batch {
 impl Batch {
     /// A row's action; a layout area's takes every area of its block.
     pub fn one(r: &Row, a: &Action) -> Batch {
-        let ids = if r.with.is_empty() {
+        // A whole layout names its areas but settles alone (ryueda 22.A).
+        let ids = if r.with.is_empty() || r.kind == "layout_whole" {
             vec![r.id.clone()]
         } else {
             r.with.clone()
@@ -740,7 +779,8 @@ pub(crate) mod tests {
                              {"id": "annotate", "changes": [{"component": "breakout/r8", "refdes": "R5"}, {"component": "breakout/r9", "refdes": "R6"}],
                               "summary": "annotate them in canvas order"}]}
             ],
-            "already_failing": [{"code": "erc_floating", "message": "a floating input"}],
+            "already_failing": {"count": 1, "by_code": [{"code": "erc_floating", "count": 1,
+                "first": ["0123456789abcdef"], "line": "erc_floating × 1: 0123456789abcdef"}]},
             "warnings": [],
             "unstaged": ["blocks/breakout/nets/sda.json", "blocks/breakout/new.json"],
             "untracked": ["blocks/breakout/new.json"]
@@ -1053,5 +1093,84 @@ pub(crate) mod tests {
         assert!(!manifest_record(
             &Error::new(Code::NotFound, "x").with("path", "ryueda.json")
         ));
+    }
+
+    #[test]
+    fn a_whole_layout_batches_alone_and_keep_both_says_what_it_writes() {
+        let whole = json!({"id": "b#layout", "kind": "layout_whole", "files": ["blocks/b/layout.json"],
+            "concerns": {"block": "b", "refs": []}, "cause": "both", "message": "m",
+            "choices": ["ours", "theirs"], "repairs": [], "with": ["b#area:1", "b#area:2"]});
+        let r = row(&whole);
+        let b = Batch::one(&r, &r.actions[0]);
+        assert_eq!(b.ids(), ["b#layout"]);
+        let (singles, groups) = groups(vec![r]);
+        assert_eq!((singles.len(), groups.len()), (1, 0));
+        let c = json!({"id": "blocks/b/components/tp4.json#", "kind": "id_collision",
+            "files": ["blocks/b/components/tp4.json"], "concerns": {"block": "b", "refs": ["b/tp4"]},
+            "cause": "both", "message": "m", "choices": ["ours", "theirs", "value"],
+            "differs": [{"at": "/refdes", "ours": "C98", "theirs": "C97"}],
+            "repairs": [{"id": "keep_both", "to": "tp4-2", "summary": "keep ours' object as it is and write theirs' under tp4-2"}]});
+        let r = row(&c);
+        let keep = r
+            .actions
+            .iter()
+            .find(|a| a.repair.as_deref() == Some("keep_both"))
+            .unwrap();
+        assert_eq!(keep.label, "Keep both");
+        assert!(
+            keep.plan.iter().any(|l| l == "theirs' tp4 → tp4-2"),
+            "{:?}",
+            keep.plan
+        );
+        assert!(r.message.contains("/refdes: C98 ↔ C97"), "{}", r.message);
+    }
+
+    #[test]
+    fn a_redundant_warning_is_a_row_with_its_drops() {
+        let mut s = status();
+        s["warnings"] = json!([{"id": "redundant:main/0123456789abcdef", "kind": "board_redundant",
+            "files": ["boards/main/tracks/a.json", "boards/main/tracks/b.json"],
+            "concerns": {"board": "main", "refs": ["main:track/a", "main:track/b"]},
+            "cause": "both", "message": "board main: both sides routed …", "choices": [],
+            "repairs": [{"id": "drop_theirs", "summary": "s", "writes": [{"path": "boards/main/tracks/b.json", "change": "removed"}]},
+                        {"id": "drop_ours", "summary": "s", "writes": [{"path": "boards/main/tracks/a.json", "change": "removed"}]}]}]);
+        let rows = rows(&s);
+        let r = rows.iter().find(|r| r.kind == "board_redundant").unwrap();
+        assert_eq!(r.board.as_deref(), Some("main"));
+        assert_eq!(r.actions[0].label, "Drop theirs");
+        assert!(
+            r.actions[0]
+                .plan
+                .iter()
+                .any(|l| l == "removes boards/main/tracks/b.json"),
+            "{:?}",
+            r.actions[0].plan
+        );
+    }
+
+    #[test]
+    fn a_duplicate_component_is_a_row_with_its_drops() {
+        let mut s = status();
+        s["warnings"] = json!([{"id": "duplicate:buck/0123456789abcdef", "kind": "component_redundant",
+            "files": ["blocks/buck/components/c10.json", "blocks/buck/components/xq.json"],
+            "concerns": {"block": "buck", "refs": ["buck/c10", "buck/xq"]},
+            "cause": "both", "message": "block buck: both sides added the same part …", "choices": [],
+            "repairs": [{"id": "drop_theirs", "summary": "s", "writes": [{"path": "blocks/buck/components/c10.json", "change": "removed"}]}]}]);
+        let rows = rows(&s);
+        let r = rows
+            .iter()
+            .find(|r| r.kind == "component_redundant")
+            .unwrap();
+        assert_eq!(r.block.as_deref(), Some("buck"));
+        assert_eq!(r.actions[0].label, "Drop theirs");
+        assert!(
+            r.actions[0]
+                .plan
+                .iter()
+                .any(|l| l == "removes blocks/buck/components/c10.json"),
+            "{:?}",
+            r.actions[0].plan
+        );
+        assert!(r.hint.is_some());
     }
 }

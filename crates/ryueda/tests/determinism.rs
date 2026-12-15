@@ -692,7 +692,11 @@ fn buck_merged(golden: &mut Golden, at: &Path) {
     let one = run(1);
     if std::env::var_os("SHOW_14C").is_some() {
         for k in ["conflicts", "already_failing", "warnings"] {
-            for c in one.0[k].as_array().unwrap() {
+            let list = match k {
+                "already_failing" => &one.0[k]["by_code"],
+                _ => &one.0[k],
+            };
+            for c in list.as_array().unwrap() {
                 println!(
                     "14C {k}: {} {} {} {} {} {}",
                     c["kind"], c["id"], c["code"], c["refs"], c["finding"], c["touched"]

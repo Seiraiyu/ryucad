@@ -393,6 +393,9 @@ class Code(str, Enum):
     MERGE_FAULTS = "merge_faults"
     BOARD_CLASH = "board_clash"
     BOARD_UNCHECKED = "board_unchecked"
+    LAYOUT_WHOLE = "layout_whole"
+    BOARD_REDUNDANT = "board_redundant"
+    COMPONENT_REDUNDANT = "component_redundant"
     BOARD_NOT_RELEASED = "board_not_released"
     BOARD_DRC_ERROR = "board_drc_error"
     COMPONENT_NOT_RELEASED = "component_not_released"
@@ -988,6 +991,9 @@ EXIT: dict[Code, int] = {
     Code.MERGE_FAULTS: 1,
     Code.BOARD_CLASH: 1,
     Code.BOARD_UNCHECKED: 1,
+    Code.LAYOUT_WHOLE: 1,
+    Code.BOARD_REDUNDANT: 1,
+    Code.COMPONENT_REDUNDANT: 1,
     Code.BOARD_NOT_RELEASED: 1,
     Code.BOARD_DRC_ERROR: 1,
     Code.COMPONENT_NOT_RELEASED: 1,

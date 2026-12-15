@@ -588,7 +588,7 @@ fn a_netlist_diff_and_a_clean_merges_status_are_within_their_bars() {
     println!(
         "10,000 occurrences: diff --netlist from HEAD in {diffed:?}; a clean merge's status in {status:?} ({} warnings, {} already failing)",
         v["warnings"].as_array().map_or(0, Vec::len),
-        v["already_failing"].as_array().map_or(0, Vec::len)
+        v["already_failing"]["count"].as_u64().unwrap_or(0) as usize
     );
     assert_eq!(v["clean"], true, "{}", v["conflicts"]);
     assert!(diffed < bar(Duration::from_secs(1)), "{diffed:?}");

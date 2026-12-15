@@ -451,6 +451,20 @@ board_unchecked exit 1 "Board unchecked"
   board str The board, by ID.
   error obj Why the merged board can't be checked.
 
+layout_whole exit 1 "Layout whole"
+  block str The block, by ID.
+  with arr The block's area items it settles in place of.
+
+board_redundant exit 1 "Board redundant"
+  board str The board, by ID.
+  sides obj Each side's files the finding names: `ours` and `theirs`.
+  added obj How many each side added: `ours`, `theirs` and `unit` (`tracks` or `vias`).
+
+component_redundant exit 1 "Component redundant"
+  block str The block, by ID.
+  sides obj Each side's component file: `ours` and `theirs`.
+  components obj Each side's component, by reference: `ours` and `theirs`.
+
 board_not_released exit 1 "Board not released"
   board str The board, by ID.
   status str The board's release status now: in_work, modified, obsolete or unknown.

@@ -1168,6 +1168,20 @@ pub enum Code {
     /// read, or its design doesn't flatten) though each side's could;
     /// `merge status`'s kind, blocking as a record does.
     BoardUnchecked,
+    /// ryueda: a block's whole layout from one side, offered beside its
+    /// conflicting areas (#995, design 1380); `merge status`'s kind.
+    LayoutWhole,
+    /// ryueda: copper both sides of a merge added for the same job: two
+    /// chains of tracks between the same two items, or vias of one net
+    /// crowded together (#1362, design 1380); `merge status`'s kind,
+    /// listed under `warnings` with the repairs `drop_ours` and
+    /// `drop_theirs`. It never blocks the commit.
+    BoardRedundant,
+    /// ryueda: the same part both sides of a merge added under their own
+    /// IDs (one library component, value and nets; ryueda 22.A, report
+    /// 1392); `merge status`'s kind, listed under `warnings` with the
+    /// repairs `drop_ours` and `drop_theirs`. It never blocks the commit.
+    ComponentRedundant,
     /// ryueda: a design's board has no official release whose content is
     /// its current content (design 1035); a problem of
     /// `release_not_ready`, never a `check` fault.
@@ -2208,6 +2222,9 @@ impl Code {
         Code::MergeFaults,
         Code::BoardClash,
         Code::BoardUnchecked,
+        Code::LayoutWhole,
+        Code::BoardRedundant,
+        Code::ComponentRedundant,
         Code::BoardNotReleased,
         Code::BoardDrcError,
         Code::ComponentNotReleased,
@@ -3557,6 +3574,9 @@ mod tests {
             (Code::MergeFaults, "merge_faults"),
             (Code::BoardClash, "board_clash"),
             (Code::BoardUnchecked, "board_unchecked"),
+            (Code::LayoutWhole, "layout_whole"),
+            (Code::BoardRedundant, "board_redundant"),
+            (Code::ComponentRedundant, "component_redundant"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);

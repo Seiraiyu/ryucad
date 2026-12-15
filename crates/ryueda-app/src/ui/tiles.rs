@@ -948,16 +948,22 @@ fn finish(ui: &mut egui::Ui, m: &crate::core::merge::Merge, copy: &mut Option<St
             ui.monospace(*f);
         }
     }
-    for (title, key) in [
-        ("Failing on a side already", "already_failing"),
-        ("Warnings", "warnings"),
-    ] {
-        let list = m.status[key].as_array().cloned().unwrap_or_default();
-        if !list.is_empty() {
-            ui.strong(title);
-            for x in &list {
-                ui.label(line(x));
-            }
+    // Grouped by code (ryueda 22.A): one line a code.
+    let failing = m.status["already_failing"]["by_code"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if !failing.is_empty() {
+        ui.strong("Failing on a side already");
+        for g in &failing {
+            ui.label(g["line"].as_str().unwrap_or_default());
+        }
+    }
+    let warned = m.status["warnings"].as_array().cloned().unwrap_or_default();
+    if !warned.is_empty() {
+        ui.strong("Warnings");
+        for x in &warned {
+            ui.label(line(x));
         }
     }
     ui.separator();
