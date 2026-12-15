@@ -769,6 +769,14 @@ fn same_island(c: &Connectivity, a: &Key, b: &Key) -> bool {
     !ids(a).is_disjoint(&ids(b))
 }
 
+/// Whether an item's copper lies wholly inside other items' (#1475: a
+/// stub from a via to its pad's centre, inside both): the copper boolean
+/// leaves it no piece of its own, so it has no island and adds no copper
+/// to judge; what covers it is judged.
+fn covered(c: &Connectivity, k: &Key) -> bool {
+    c.copper.is_resolved(k) && c.copper.pieces(k) == 0
+}
+
 /// Tracks closer than the preset's mask rule to a mask opening on their
 /// side whose pad is on another island.
 pub fn mask_clearance(
@@ -803,9 +811,12 @@ pub fn mask_clearance(
             .par_iter()
             .filter(|t| t.layer.index(n) == Some(layer))
             .flat_map_iter(|t| {
-                let body = Body::of_shape(&t.shape, &opts);
                 let tk = Key::Track(t.id.to_string());
                 let mut f = Vec::new();
+                if covered(c, &tk) {
+                    return f;
+                }
+                let body = Body::of_shape(&t.shape, &opts);
                 for n in index.near_body(0, &body, rule) {
                     let pd = &s.pads[n.key];
                     if !scope.reference(&c.built.reference(&tk)) && !scope.reference(&pd.reference)
