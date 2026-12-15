@@ -12,6 +12,7 @@ use super::file::*;
 use super::keepout::{Keep, Keepout, Side};
 use super::route::{answer, start};
 use crate::error::{Code, Error, Result};
+use crate::fault::Fault;
 use crate::id::Id;
 use crate::project::Project;
 use crate::session::Session;
@@ -25,7 +26,10 @@ fn fault(f: &ryu_mcad::Fault, path: &str) -> Error {
     match f {
         ryu_mcad::Fault::TooNew(n) => Error::new(
             Code::EnvelopeFormatTooNew,
-            format!("{path} is envelope format {n}; this build reads 1"),
+            format!(
+                "{path} is envelope format {n}; this build reads {}",
+                env::FORMAT
+            ),
         )
         .with("format", n),
         ryu_mcad::Fault::Invalid { pointer, why } => Error::new(
@@ -153,6 +157,7 @@ pub(crate) fn plan(
             blake3: b3.to_owned(),
             frame: d.frame.clone(),
             cutouts: items.clone(),
+            thickness_nm: d.thickness_nm,
         }),
         ..file.clone()
     };
@@ -264,6 +269,41 @@ pub(crate) fn plan(
     })
 }
 
+/// Below this a thickness difference is the quantity text's rounding, not
+/// a board that differs (the explicit tolerance rule; #1380's was 13.8 µm).
+pub const THICKNESS_FLOOR_NM: i64 = 1_000;
+
+/// `envelope_thickness_differs` when board `id`'s stackup is more than
+/// [`THICKNESS_FLOOR_NM`] off the plate's `envelope_nm`, with the
+/// `board edit` that fits it (ryueda 20.A, #1380).
+pub fn thickness_warning(id: &Id, file: &Board, envelope_nm: i64) -> Option<Fault> {
+    let stack = super::stackup::of(file);
+    let board_nm = stack.thickness();
+    let difference = board_nm - envelope_nm;
+    if difference.abs() <= THICKNESS_FLOOR_NM {
+        return None;
+    }
+    let how = if difference < 0 { "floats" } else { "presses" };
+    let mut w = Fault::warning(
+        Code::EnvelopeThicknessDiffers,
+        format!(
+            "board {id}'s stackup is {} mm and the envelope's plate {} mm: in MCAD the PCBA {how} {} µm off where the plate sat",
+            board_nm as f64 / 1e6,
+            envelope_nm as f64 / 1e6,
+            difference.abs() as f64 / 1e3
+        ),
+    )
+    .with("board", id.to_string())
+    .with("envelope_nm", envelope_nm)
+    .with("board_nm", board_nm)
+    .with("difference_nm", difference);
+    if let Some(f) = super::stackup::fitted(&stack, envelope_nm) {
+        let json = serde_json::to_string(&f).expect("a stackup serialises");
+        w = w.with("fix", format!("ryueda board edit {id} --stackup '{json}'"));
+    }
+    Some(w)
+}
+
 /// `board envelope apply`: the envelope at `path` applied to `board` as
 /// one change, or with `check` whether it already is
 /// (`envelope_unapplied` with the items that would change).
@@ -279,6 +319,11 @@ pub fn apply(
     let p = session.project();
     let file = board_of(&p.boards[&id])?.clone();
     let plan = plan(p, &id, &file, &d, &name, &b3)?;
+    let warnings: Vec<Value> = d
+        .thickness_nm
+        .and_then(|t| thickness_warning(&id, &file, t))
+        .map(|w| vec![w.to_json()])
+        .unwrap_or_default();
     if check {
         let mut differs: Vec<String> = plan
             .added
@@ -291,25 +336,37 @@ pub fn apply(
             differs.push("mcad".to_owned());
         }
         if differs.is_empty() {
-            return Ok(json!({"board": format!("board/{id}"), "applied": true}));
+            let mut ok = json!({"board": format!("board/{id}"), "applied": true});
+            if !warnings.is_empty() {
+                ok["warnings"] = json!(warnings);
+            }
+            return Ok(ok);
         }
         differs.truncate(16);
-        return Err(Error::new(
+        let mut e = Error::new(
             Code::EnvelopeUnapplied,
             format!("board {id} isn't {name} applied: {}", differs.join(", ")),
         )
-        .with("differs", differs));
+        .with("differs", differs);
+        if !warnings.is_empty() {
+            e = e.with("warnings", &warnings);
+        }
+        return Err(e);
     }
     let written = json!({"added": plan.added, "changed": plan.changed, "removed": plan.removed});
     if !plan.writes.0.is_empty() {
         commit(session, &format!("board {id} envelope"), plan.writes)?;
     }
-    Ok(answer(
+    let mut v = answer(
         session,
         &id,
         json!({"envelope": name, "written": written}),
         before,
-    ))
+    );
+    if !warnings.is_empty() {
+        v["warnings"] = json!(warnings);
+    }
+    Ok(v)
 }
 
 /// `board envelope detach`: the marks taken off, the shapes kept, so

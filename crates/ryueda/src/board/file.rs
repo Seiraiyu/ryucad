@@ -21,8 +21,9 @@ pub const FORMAT: u64 = 1;
 pub const NEWEST: u64 = 2;
 /// The newest board format read: 4 when its stackup holds loss data
 /// (`roughness_nm`, `er_at_hz`, ryueda 12.D), 3 when an envelope set its
-/// shape (`mcad`, ryueda 9.C), else as `NEWEST` says.
-pub const BOARD_NEWEST: u64 = 4;
+/// shape (`mcad`, ryueda 9.C), else as `NEWEST` says; 5 when its envelope
+/// carried a thickness (`mcad.thickness_nm`, ryueda 20.A).
+pub const BOARD_NEWEST: u64 = 5;
 /// The newest hole and keepout format read: 2 when an envelope wrote the
 /// item (`mcad`), or a keepout has a height or side (ryueda 9.C).
 pub const NEWEST_ITEM: u64 = 2;
@@ -282,6 +283,10 @@ pub struct Mcad {
     pub frame: ryu_mcad::Frame,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cutouts: Vec<String>,
+    /// The plate's thickness the envelope carried, so `--check` and
+    /// `board edit --stackup` judge the stackup without the file (ryueda 20.A).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness_nm: Option<i64>,
 }
 
 /// The envelope item a hole or keepout was written from (ryueda 9.C).
@@ -658,7 +663,7 @@ mod tests {
             crate::conn::format_of(KEEPOUT_KIND, &json!({"keeps": []})),
             1
         );
-        assert_eq!(crate::merge::newest(BOARD_KIND), Some(4));
+        assert_eq!(crate::merge::newest(BOARD_KIND), Some(5));
         assert_eq!(crate::merge::newest(HOLE_KIND), Some(2));
         assert_eq!(crate::merge::newest(KEEPOUT_KIND), Some(2));
     }
@@ -828,5 +833,22 @@ mod tests {
         assert_eq!(crate::conn::format_of(TRACK_KIND, &straight), 1);
         let locked = json!({"net": "a", "layer": "top", "width_nm": 1, "points": [[0, 0], [1, 1]], "locked": true});
         assert_eq!(crate::conn::format_of(TRACK_KIND, &locked), 2);
+    }
+
+    #[test]
+    fn an_envelopes_thickness_writes_board_format_5() {
+        let frame = json!({"origin_nm": [0, 0, 0], "rotation_q30": [1 << 30, 0, 0, 0]});
+        let thick =
+            json!({"envelope": "e.json", "blake3": "x", "thickness_nm": 1_600_000, "frame": frame});
+        assert_eq!(
+            crate::conn::format_of(BOARD_KIND, &json!({"name": "b", "mcad": thick})),
+            5
+        );
+        let plain = json!({"envelope": "e.json", "blake3": "x", "frame": frame});
+        assert_eq!(
+            crate::conn::format_of(BOARD_KIND, &json!({"name": "b", "mcad": plain})),
+            3
+        );
+        assert_eq!(BOARD_NEWEST, 5);
     }
 }

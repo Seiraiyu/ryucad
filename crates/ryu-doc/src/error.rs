@@ -1258,6 +1258,10 @@ pub enum Code {
     McadOwned,
     /// A board isn't what applying an envelope would make it (`board envelope apply --check`, ryueda 9.C): `differs` names the items.
     EnvelopeUnapplied,
+    /// An envelope's face has no single thickness behind it (a warning, ryueda 20.A): `reason` `not_prismatic` or `not_one_solid`.
+    EnvelopeThicknessUnknown,
+    /// A board's stackup isn't as thick as its envelope's plate (a warning, ryueda 20.A, #1380).
+    EnvelopeThicknessDiffers,
     /// ryueda DRC finding (an error): a part taller than a height keepout it meets, on the keepout's side (ryueda 9.C).
     DrcKeepoutHeight,
     /// ryueda DRC finding (a warning): a part with no footprint height meets a height keepout (ryueda 9.C).
@@ -2240,6 +2244,8 @@ impl Code {
         Code::EnvelopeFormatTooNew,
         Code::McadOwned,
         Code::EnvelopeUnapplied,
+        Code::EnvelopeThicknessUnknown,
+        Code::EnvelopeThicknessDiffers,
         Code::DrcKeepoutHeight,
         Code::KeepoutHeightUnknown,
         Code::BoardTextMissingGlyph,
@@ -2538,6 +2544,8 @@ mod tests {
             (Code::EnvelopeFormatTooNew, "envelope_format_too_new"),
             (Code::McadOwned, "mcad_owned"),
             (Code::EnvelopeUnapplied, "envelope_unapplied"),
+            (Code::EnvelopeThicknessUnknown, "envelope_thickness_unknown"),
+            (Code::EnvelopeThicknessDiffers, "envelope_thickness_differs"),
             (Code::DrcKeepoutHeight, "drc_keepout_height"),
             (Code::KeepoutHeightUnknown, "keepout_height_unknown"),
         ] {

@@ -9,7 +9,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const KIND: &str = "ryu.envelope";
-pub const FORMAT: u64 = 1;
+/// The newest format read: 2 when the document carries `thickness_nm`
+/// (ryueda 20.A, #1380), else written at 1 so older readers keep
+/// reading it.
+pub const FORMAT: u64 = 2;
+
+/// The format `d` is written at.
+pub fn format_of(d: &Envelope) -> u64 {
+    if d.thickness_nm.is_some() { 2 } else { 1 }
+}
 
 /// What made the document, so `ryucad envelope --again` makes it again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,13 +96,17 @@ pub struct Envelope {
     pub circles: Vec<Circle>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keepouts: Vec<Keepout>,
+    /// The body's thickness behind the face along its normal, where the
+    /// body is a straight slab under it (ryueda 20.A, #1380).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness_nm: Option<i64>,
 }
 
 /// The document's canonical JSON, with `kind` and `format`.
 pub fn to_text(d: &Envelope) -> String {
     let mut v = serde_json::to_value(d).expect("a document serialises");
     v["kind"] = KIND.into();
-    v["format"] = FORMAT.into();
+    v["format"] = format_of(d).into();
     ryu_doc::canonical::to_string(&v)
 }
 
@@ -163,6 +175,11 @@ pub fn judge(d: &Envelope) -> Result<(), Fault> {
             ));
         }
         fresh(&k.id, format!("/keepouts/{i}/id"))?;
+    }
+    if d.thickness_nm
+        .is_some_and(|t| !(1..=1_000_000_000_000).contains(&t))
+    {
+        return Err(invalid("/thickness_nm", "not a thickness"));
     }
     Ok(())
 }
@@ -265,6 +282,7 @@ pub mod testing {
                 max_height_nm: Some(2 * mm),
                 approximate_nm: None,
             }],
+            thickness_nm: None,
         }
     }
 }
@@ -294,8 +312,8 @@ mod tests {
 
     #[test]
     fn a_newer_format_is_too_new() {
-        let text = to_text(&testing::plate()).replacen("\"format\": 1", "\"format\": 2", 1);
-        assert!(matches!(read(text.as_bytes()), Err(Fault::TooNew(2))));
+        let text = to_text(&testing::plate()).replacen("\"format\": 1", "\"format\": 3", 1);
+        assert!(matches!(read(text.as_bytes()), Err(Fault::TooNew(3))));
     }
 
     #[test]
@@ -335,5 +353,33 @@ mod tests {
     fn a_pcba_is_not_an_envelope() {
         let text = crate::pcba::to_text(&crate::pcba::testing::two_parts());
         assert_eq!(pointer(read(text.as_bytes())), "/kind");
+    }
+
+    #[test]
+    fn a_thickness_is_written_at_format_2_and_none_at_1() {
+        let mut d = testing::plate();
+        assert!(
+            to_text(&d).contains("\"format\": 1"),
+            "no thickness, format 1"
+        );
+        d.thickness_nm = Some(1_600_000);
+        let t = to_text(&d);
+        assert!(
+            t.contains("\"format\": 2") && t.contains("\"thickness_nm\": 1600000"),
+            "{t}"
+        );
+        assert_eq!(read(t.as_bytes()).unwrap(), d);
+    }
+
+    #[test]
+    fn a_thickness_must_be_a_thickness() {
+        for bad in [0, -1, 1_000_000_000_001] {
+            let mut d = testing::plate();
+            d.thickness_nm = Some(bad);
+            match judge(&d) {
+                Err(Fault::Invalid { pointer, .. }) => assert_eq!(pointer, "/thickness_nm"),
+                other => panic!("{bad}: {other:?}"),
+            }
+        }
     }
 }

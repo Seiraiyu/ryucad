@@ -175,6 +175,43 @@ pub fn even(p: &Preset, n: usize) -> Result<Stackup> {
     })
 }
 
+/// `s` with its dielectrics scaled so the whole is `target_nm` thick, its
+/// copper kept (ryueda 20.A): each dielectric takes its share of the room
+/// by its thickness, rounded down, and the first takes what rounding
+/// leaves. `None` when the copper alone reaches `target_nm`.
+pub fn fitted(s: &Stackup, target_nm: i64) -> Option<Stackup> {
+    let copper: i64 = s
+        .layers
+        .iter()
+        .filter_map(|l| match l {
+            StackLayer::Copper { thickness_nm } => Some(*thickness_nm),
+            _ => None,
+        })
+        .sum();
+    let dielectric = s.thickness() - copper;
+    let room = target_nm - copper;
+    if room <= 0 || dielectric <= 0 {
+        return None;
+    }
+    let mut out = s.clone();
+    let mut given = 0i64;
+    let mut first: Option<usize> = None;
+    for (i, l) in out.layers.iter_mut().enumerate() {
+        if let StackLayer::Dielectric { thickness_nm, .. } = l {
+            let t = (i128::from(*thickness_nm) * i128::from(room) / i128::from(dielectric)) as i64;
+            *thickness_nm = t;
+            given += t;
+            first.get_or_insert(i);
+        }
+    }
+    if let Some(i) = first
+        && let StackLayer::Dielectric { thickness_nm, .. } = &mut out.layers[i]
+    {
+        *thickness_nm += room - given;
+    }
+    Some(out)
+}
+
 /// A board's stackup: its own, else its preset's.
 pub fn of(b: &super::file::Board) -> Stackup {
     b.stackup.clone().unwrap_or_else(|| {
@@ -313,6 +350,27 @@ mod tests {
     use super::*;
     use crate::board::preset::JLC_2L;
     use crate::error::Code;
+
+    #[test]
+    fn a_fitted_stackup_has_the_asked_thickness_and_its_copper() {
+        let four = crate::board::preset::by_name("jlc-4l").unwrap().stackup();
+        for target in [1_600_000, 1_586_200, 1_613_801, 800_000] {
+            let f = fitted(&four, target).unwrap();
+            assert_eq!(f.thickness(), target);
+            assert_eq!(f.copper(), four.copper());
+            for (a, b) in four.layers.iter().zip(&f.layers) {
+                if let (
+                    StackLayer::Copper { thickness_nm: x },
+                    StackLayer::Copper { thickness_nm: y },
+                ) = (a, b)
+                {
+                    assert_eq!(x, y, "copper is kept");
+                }
+            }
+            assert!(judge(&f).is_empty());
+        }
+        assert!(fitted(&four, 100_000).is_none(), "copper alone is thicker");
+    }
 
     fn cu() -> StackLayer {
         StackLayer::Copper {

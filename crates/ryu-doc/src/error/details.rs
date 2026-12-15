@@ -724,6 +724,18 @@ details! {
     ],
     EnvelopeUnapplied => [
         key("differs", Arr, "The envelope items that would change, at most 16."),
+        key("warnings", Arr, "Warnings applying would give (`envelope_thickness_differs`), when any."),
+    ],
+    EnvelopeThicknessUnknown => [
+        key("face", Str, "The face's reference."),
+        key("reason", Str, "`not_prismatic` (a face is neither the board's, a parallel bottom nor a wall along the normal) or `not_one_solid`."),
+    ],
+    EnvelopeThicknessDiffers => [
+        key("board", Str, "The board's ID."),
+        key("envelope_nm", Num, "The envelope's plate thickness."),
+        key("board_nm", Num, "The board's stackup thickness."),
+        key("difference_nm", Num, "The board's less the envelope's: positive presses, negative floats."),
+        key("fix", Str, "The `ryueda board edit` that fits the stackup to the plate."),
     ],
     DrcKeepoutHeight => [
         key("keepout", Str, "The keepout's reference."),
@@ -2076,6 +2088,8 @@ mod tests {
             Code::EnvelopeFormatTooNew,
             Code::McadOwned,
             Code::EnvelopeUnapplied,
+            Code::EnvelopeThicknessUnknown,
+            Code::EnvelopeThicknessDiffers,
             Code::DrcKeepoutHeight,
             Code::KeepoutHeightUnknown,
             Code::DrcViaSpan,

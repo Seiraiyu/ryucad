@@ -8197,6 +8197,7 @@ fn a_board_exports_its_fabrication_package() {
     let r = p.ok(&["board", "export", "main", "--out", "fab", "--allow-errors"]);
     assert_eq!(r["out"], "fab");
     assert_eq!(r["allow_errors"], true);
+    assert!(r.get("assembly").is_none(), "no bottom parts: {r}");
     let files = r["files"].as_array().unwrap();
     assert!(files.iter().all(|f| f.get("text").is_none()), "{r}");
     let names: Vec<&str> = files.iter().map(|f| f["name"].as_str().unwrap()).collect();
@@ -10395,7 +10396,15 @@ fn parts_on_the_bottom_from_the_cli() {
             .contains(&json!("copper.bottom")),
         "{pad}"
     );
-    p.ok(&["board", "export", id, "--out", "fabb", "--allow-errors"]);
+    let exported = p.ok(&["board", "export", id, "--out", "fabb", "--allow-errors"]);
+    // ryueda 20.A (#999): the bottom-side convention the form wrote, and
+    // when it was checked in the fabricator's viewer.
+    assert_eq!(exported["assembly"]["form"], "jlc", "{exported}");
+    assert_eq!(
+        exported["assembly"]["bottom_rotation"],
+        json!({"mirror": true, "offset_mdeg": 0})
+    );
+    assert_eq!(exported["assembly"]["verified"], "2026-12-15");
     let text = fs::read_to_string(p.direct.join("board/fabb/breakout-pos.csv")).unwrap();
     let line = text
         .lines()
@@ -13601,8 +13610,25 @@ fn the_plate_envelope_fits_the_buck() {
     added.sort();
     assert_eq!(added.len(), 5, "four circles and the lid: {v}");
     assert!(v["drc"]["added"].is_array(), "{v}");
+    // #1380: the buck's jlc-4l stackup is 1.5862 mm and the plate 1.6 mm.
+    let w = &v["warnings"][0];
+    assert_eq!(w["code"], "envelope_thickness_differs", "{v}");
+    assert_eq!(w["details"]["envelope_nm"], 1_600_000);
+    assert_eq!(w["details"]["board_nm"], 1_586_200);
+    assert_eq!(w["details"]["difference_nm"], -13_800);
     let check = p.ok(&["board", "envelope", "apply", id, &file, "--check"]);
     assert_eq!(check["applied"], true);
+    assert_eq!(check["warnings"][0]["code"], "envelope_thickness_differs");
+    // The fix, taken, fits the stackup; applying again says nothing.
+    let fix = w["details"]["fix"].as_str().unwrap().to_owned();
+    let (head, json) = fix.split_once(" '").unwrap();
+    let json = json.strip_suffix('\'').unwrap();
+    let mut args: Vec<&str> = head.split(' ').skip(1).collect();
+    args.push(json);
+    let edited = p.ok(&args);
+    assert!(edited.get("warnings").is_none(), "{edited}");
+    let again = p.ok(&["board", "envelope", "apply", id, &file]);
+    assert!(again.get("warnings").is_none(), "{again}");
     let m = p.ok(&["board", "mcad", id, "--out", "m"]);
     let doc = fs::read(
         p.direct
