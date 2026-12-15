@@ -1,0 +1,609 @@
+//! The guide (ryueda 17.B, design 1358): where the direct route is
+//! refused, an A* search over a lane grid finds the route's topology,
+//! meaning which side of each obstacle it passes, which layers it uses and
+//! where it changes layer. It answers as the waypoints and via steps that
+//! `route::route` already takes, so the walk, shove, smoothing, corners
+//! and the caller's DRC certificate stay what they are: the guide can only
+//! make a route succeed more often, never make one legal that DRC refuses.
+//!
+//! It routes the one connection the caller asked for, between its ends,
+//! and nothing else: no net is routed on the agent's behalf.
+//!
+//! Integers throughout: costs are whole numbers, ties break by fixed keys,
+//! so the same world gives the same guides on any machine or thread count.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, BinaryHeap, HashMap};
+
+use ryu_board::geom::{Nm, Point, Rect, orient};
+use ryu_copper::measure::{self, Body, Verdict};
+
+use crate::route::Step;
+use crate::world::{Clearances, Obstacles, Placing};
+
+/// An axis step's cost, per pitch.
+pub const AXIS: i64 = 1_000;
+/// A diagonal step's cost, per pitch: √2 × 1000, rounded.
+pub const DIAG: i64 = 1_414;
+/// A via costs as much as this much track.
+pub const VIA_COST_NM: Nm = 1_000_000;
+/// A step over movable copper (shove mode) costs this many times more.
+pub const SHOVE_FACTOR: i64 = 4;
+/// What each cell of an earlier guide adds, so the next one differs.
+pub const DIVERSITY_COST: i64 = 3 * AXIS;
+/// The most cells one request may expand, over every window and guide.
+pub const SEARCH_EXPANSIONS: usize = 2_000_000;
+/// The first window: the ends' box grown by this much.
+pub const WINDOW_MARGIN_NM: Nm = 2_000_000;
+/// The most guides one request asks for.
+pub const MAX_CANDIDATES: usize = 8;
+
+/// What to search for.
+#[derive(Clone, Debug)]
+pub struct Search {
+    pub net: u32,
+    pub from: Point,
+    pub to: Point,
+    /// The layer the route starts on.
+    pub layer: usize,
+    /// The layers its end may be on.
+    pub ends: Vec<usize>,
+    /// Copper layers the route may use, by index (all, until stage 16's
+    /// routing-layers rule).
+    pub allowed: Vec<bool>,
+    /// The track's width on each layer.
+    pub width: Vec<Nm>,
+    pub via_diameter: Nm,
+    /// Every via's span, when the fabricator drills only through vias;
+    /// `None`, from the layer left to the layer reached.
+    pub via_span: Option<(usize, usize)>,
+    /// The lane grid's pitch.
+    pub pitch: Nm,
+    /// Movable copper is passable at a cost (shove mode).
+    pub shove: bool,
+    /// The board's box: no window grows past it.
+    pub bounds: Rect,
+    /// How many distinct guides to find.
+    pub candidates: usize,
+}
+
+/// One guide: the steps that make the route, and what it costs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Guide {
+    pub steps: Vec<Step>,
+    /// The layers it runs on, in order.
+    pub layers: Vec<usize>,
+    pub vias: usize,
+    /// Its A* cost without the diversity penalties.
+    pub cost: i64,
+}
+
+/// What the search did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Searched {
+    pub expanded: usize,
+    pub windows: usize,
+    pub pitch: Nm,
+}
+
+type Cell = (i64, i64, usize);
+
+/// A cell's state on its layer: free, over movable copper, blocked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Free,
+    Movable,
+    Blocked,
+}
+
+struct Grid<'a, K, O, C> {
+    s: &'a Search,
+    obstacles: &'a O,
+    clearances: &'a C,
+    cells: HashMap<Cell, State>,
+    vias: HashMap<(i64, i64, usize, usize), bool>,
+    _k: std::marker::PhantomData<K>,
+}
+
+impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
+    fn at(&self, x: i64, y: i64) -> Point {
+        Point::new(x * self.s.pitch, y * self.s.pitch)
+    }
+
+    /// A disc of `d` at `p` on `layer` against other nets' copper that
+    /// stops `what`: blocked by fixed copper, or only movable copper.
+    fn judge(&self, p: Point, d: Nm, layer: usize, what: Placing) -> State {
+        let disc = Body::stroke(p, p, d);
+        let mut state = State::Free;
+        for i in self.obstacles.near(layer, &disc, self.clearances.reach()) {
+            if i.net == Some(self.s.net) || !i.blocks.stops(what) {
+                continue;
+            }
+            let need = self.clearances.need(self.s.net, &i, layer);
+            // A track's waypoint must also lie outside the item's hull, as
+            // the walk grows it (`walk::walk`): a leg ending inside one is
+            // refused there, though its exact clearance holds.
+            let in_hull = what == Placing::Track
+                && i.body.bounds().is_some_and(|b| {
+                    let ring = crate::hull::hull(b, need + d / 2 + d % 2 + 1);
+                    (0..ring.len()).all(|k| orient(ring[k], ring[(k + 1) % ring.len()], p) >= 0)
+                });
+            if !in_hull && measure::closer(&disc, &i.body, need) == Verdict::No {
+                continue;
+            }
+            if i.fixed || !self.s.shove {
+                return State::Blocked;
+            }
+            state = State::Movable;
+        }
+        state
+    }
+
+    fn cell(&mut self, c: Cell) -> State {
+        if let Some(s) = self.cells.get(&c) {
+            return *s;
+        }
+        let w = self.s.width.get(c.2).copied().unwrap_or(self.s.width[0]);
+        let s = self.judge(self.at(c.0, c.1), w, c.2, Placing::Track);
+        self.cells.insert(c, s);
+        s
+    }
+
+    /// Whether a via from `a` to `b` may stand at `(x, y)`.
+    fn via(&mut self, x: i64, y: i64, a: usize, b: usize) -> bool {
+        let (lo, hi) = self.s.via_span.unwrap_or((a.min(b), a.max(b)));
+        if let Some(v) = self.vias.get(&(x, y, lo, hi)) {
+            return *v;
+        }
+        let p = self.at(x, y);
+        let ok =
+            (lo..=hi).all(|l| self.judge(p, self.s.via_diameter, l, Placing::Via) == State::Free);
+        self.vias.insert((x, y, lo, hi), ok);
+        ok
+    }
+}
+
+fn cell_of(p: Point, pitch: Nm) -> (i64, i64) {
+    let r = |v: i64| (v + pitch / 2).div_euclid(pitch);
+    (r(p.x), r(p.y))
+}
+
+/// The octile distance between two cells, in cost units.
+fn octile(a: (i64, i64), b: (i64, i64)) -> i64 {
+    let (dx, dy) = ((a.0 - b.0).abs(), (a.1 - b.1).abs());
+    let (lo, hi) = (dx.min(dy), dx.max(dy));
+    hi * AXIS + lo * (DIAG - AXIS)
+}
+
+/// One A* run in `window` (cells): the path, its cost without penalties,
+/// or `None`; `expanded` counts every cell taken off the queue.
+#[allow(clippy::too_many_arguments)]
+fn astar<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
+    g: &mut Grid<'_, K, O, C>,
+    start: Cell,
+    goal: (i64, i64),
+    window: (i64, i64, i64, i64),
+    penalty: &HashMap<Cell, i64>,
+    via_cost: i64,
+    expanded: &mut usize,
+) -> Option<(Vec<Cell>, i64)> {
+    let s = g.s;
+    let n = s.allowed.len();
+    let mut best: HashMap<Cell, (i64, i64)> = HashMap::new(); // g with penalty, g without
+    let mut from: HashMap<Cell, Cell> = HashMap::new();
+    let mut open = BinaryHeap::new();
+    best.insert(start, (0, 0));
+    // Ordered by f, then larger g first, then layer, y, x: all integers.
+    open.push(Reverse((
+        octile((start.0, start.1), goal),
+        0i64,
+        start.2,
+        start.1,
+        start.0,
+    )));
+    let mut closed: BTreeSet<Cell> = BTreeSet::new();
+    while let Some(Reverse((_, neg_g, l, y, x))) = open.pop() {
+        let c = (x, y, l);
+        if !closed.insert(c) {
+            continue;
+        }
+        *expanded += 1;
+        if *expanded > SEARCH_EXPANSIONS {
+            return None;
+        }
+        let (gc, raw) = best[&c];
+        if -neg_g > gc {
+            continue;
+        }
+        if (x, y) == goal && s.ends.contains(&l) {
+            let mut path = vec![c];
+            let mut at = c;
+            while let Some(p) = from.get(&at) {
+                path.push(*p);
+                at = *p;
+            }
+            path.reverse();
+            return Some((path, raw));
+        }
+        let mut next: Vec<(Cell, i64)> = Vec::new();
+        for (dx, dy) in [
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (1, 1),
+            (1, -1),
+            (-1, 1),
+            (-1, -1),
+        ] {
+            let (nx, ny) = (x + dx, y + dy);
+            if nx < window.0 || nx > window.2 || ny < window.1 || ny > window.3 {
+                continue;
+            }
+            let nc = (nx, ny, l);
+            let goal_cell = (nx, ny) == goal && s.ends.contains(&l);
+            let st = if goal_cell { State::Free } else { g.cell(nc) };
+            if st == State::Blocked {
+                continue;
+            }
+            let step = if dx != 0 && dy != 0 { DIAG } else { AXIS };
+            let step = if st == State::Movable {
+                step * SHOVE_FACTOR
+            } else {
+                step
+            };
+            next.push((nc, step));
+        }
+        for m in 0..n {
+            if m == l || !s.allowed[m] {
+                continue;
+            }
+            let nc = (x, y, m);
+            if g.cell(nc) == State::Blocked && !((x, y) == goal && s.ends.contains(&m)) {
+                continue;
+            }
+            if !g.via(x, y, l, m) {
+                continue;
+            }
+            next.push((nc, via_cost));
+        }
+        for (nc, step) in next {
+            let extra = penalty.get(&nc).copied().unwrap_or(0);
+            let ng = gc + step + extra;
+            let nraw = raw + step;
+            if best.get(&nc).is_some_and(|(b, _)| *b <= ng) {
+                continue;
+            }
+            best.insert(nc, (ng, nraw));
+            from.insert(nc, c);
+            let f = ng + octile((nc.0, nc.1), goal);
+            open.push(Reverse((f, -ng, nc.2, nc.1, nc.0)));
+        }
+    }
+    None
+}
+
+/// A path's steps: a via at each change of layer, and a waypoint at each
+/// corner a straight run can't cut, judged by `clear`.
+fn steps_of(
+    path: &[Cell],
+    s: &Search,
+    pitch: Nm,
+    clear: &mut dyn FnMut(Point, Point, usize) -> bool,
+) -> (Vec<Step>, Vec<usize>, usize) {
+    let at = |c: &Cell| Point::new(c.0 * pitch, c.1 * pitch);
+    // Runs of one layer: their points, the route's own ends kept exact.
+    let mut runs: Vec<(usize, Vec<Point>)> = Vec::new();
+    for (i, c) in path.iter().enumerate() {
+        let p = if i == 0 {
+            s.from
+        } else if i + 1 == path.len() {
+            s.to
+        } else {
+            at(c)
+        };
+        match runs.last_mut() {
+            Some((l, pts)) if *l == c.2 => pts.push(p),
+            _ => {
+                // A via cell starts the new run where the last one ended.
+                let start = runs.last().and_then(|r| r.1.last().copied());
+                let mut pts = Vec::new();
+                if let Some(q) = start {
+                    pts.push(q);
+                }
+                if pts.last() != Some(&p) {
+                    pts.push(p);
+                }
+                runs.push((c.2, pts));
+            }
+        }
+    }
+    let mut steps = Vec::new();
+    let mut layers = Vec::new();
+    let mut vias = 0;
+    for (k, (l, pts)) in runs.iter().enumerate() {
+        layers.push(*l);
+        if k > 0 {
+            vias += 1;
+            steps.push(Step::Via {
+                at: pts[0],
+                near: false,
+                layer: *l,
+                span: s.via_span,
+            });
+        }
+        // String-pulling: from each kept point, as far as a straight run
+        // stays clear; that point is the next waypoint.
+        let mut i = 0;
+        while i + 1 < pts.len() {
+            let mut j = pts.len() - 1;
+            while j > i + 1 && !clear(pts[i], pts[j], *l) {
+                j -= 1;
+            }
+            let last = k + 1 == runs.len() && j == pts.len() - 1;
+            let next_via = k + 1 < runs.len() && j == pts.len() - 1;
+            if !last && !next_via {
+                steps.push(Step::Through {
+                    at: pts[j],
+                    posture: None,
+                });
+            }
+            i = j;
+        }
+    }
+    (steps, layers, vias)
+}
+
+/// Up to `s.candidates` distinct guides, cheapest first (by vias, then
+/// cost, then their steps), and what the search did.
+pub fn guides<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
+    s: &Search,
+    obstacles: &O,
+    clearances: &C,
+) -> (Vec<Guide>, Searched) {
+    let pitch = s.pitch.max(1);
+    let mut g = Grid {
+        s,
+        obstacles,
+        clearances,
+        cells: HashMap::new(),
+        vias: HashMap::new(),
+        _k: std::marker::PhantomData,
+    };
+    let mut searched = Searched {
+        pitch,
+        ..Searched::default()
+    };
+    let via_cost = (VIA_COST_NM / pitch).max(1) * AXIS;
+    let (sx, sy) = cell_of(s.from, pitch);
+    let goal = cell_of(s.to, pitch);
+    let start = (sx, sy, s.layer);
+    let b = (
+        s.bounds.min.x.div_euclid(pitch),
+        s.bounds.min.y.div_euclid(pitch),
+        s.bounds.max.x.div_euclid(pitch) + 1,
+        s.bounds.max.y.div_euclid(pitch) + 1,
+    );
+    let mut out: Vec<Guide> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut penalty: HashMap<Cell, i64> = HashMap::new();
+    let want = s.candidates.clamp(1, MAX_CANDIDATES);
+    let mut margin = WINDOW_MARGIN_NM.div_euclid(pitch).max(2);
+    'grow: loop {
+        let window = (
+            (sx.min(goal.0) - margin).max(b.0),
+            (sy.min(goal.1) - margin).max(b.1),
+            (sx.max(goal.0) + margin).min(b.2),
+            (sy.max(goal.1) + margin).min(b.3),
+        );
+        searched.windows += 1;
+        for _ in 0..want * 2 {
+            let Some((path, raw)) = astar(
+                &mut g,
+                start,
+                goal,
+                window,
+                &penalty,
+                via_cost,
+                &mut searched.expanded,
+            ) else {
+                break;
+            };
+            for c in &path {
+                *penalty.entry(*c).or_insert(0) += DIVERSITY_COST;
+            }
+            let mut clear = |a: Point, z: Point, l: usize| {
+                let w = s.width.get(l).copied().unwrap_or(s.width[0]);
+                crate::walk::collisions(a, z, l, s.net, w, obstacles, clearances)
+                    .iter()
+                    .all(|(i, _)| s.shove && !i.fixed)
+            };
+            let (steps, layers, vias) = steps_of(&path, s, pitch, &mut clear);
+            let key = format!("{steps:?}");
+            if seen.insert(key) {
+                out.push(Guide {
+                    steps,
+                    layers,
+                    vias,
+                    cost: raw,
+                });
+            }
+            if out.len() >= want || searched.expanded > SEARCH_EXPANSIONS {
+                break 'grow;
+            }
+        }
+        if !out.is_empty() || searched.expanded > SEARCH_EXPANSIONS {
+            break;
+        }
+        let whole = window.0 <= b.0 && window.1 <= b.1 && window.2 >= b.2 && window.3 >= b.3;
+        if whole {
+            break;
+        }
+        margin *= 2;
+    }
+    out.sort_by(|a, b| {
+        (a.vias, a.cost, format!("{:?}", a.steps)).cmp(&(b.vias, b.cost, format!("{:?}", b.steps)))
+    });
+    (out, searched)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{Flat, Pads, pad};
+    use crate::world::{Blocks, Item};
+    use ryu_board::geom::Point as P;
+
+    const MM: i64 = 1_000_000;
+
+    fn search(from: P, to: P, layers: usize) -> Search {
+        Search {
+            net: 1,
+            from,
+            to,
+            layer: 0,
+            ends: vec![0],
+            allowed: vec![true; layers],
+            width: vec![200_000; layers],
+            via_diameter: 600_000,
+            via_span: Some((0, layers - 1)),
+            pitch: 400_000,
+            shove: false,
+            bounds: Rect::new(P::new(-10 * MM, -10 * MM), P::new(30 * MM, 30 * MM)),
+            candidates: 1,
+        }
+    }
+
+    /// A wall of net 9 on `layer` from y0 to y1 at x.
+    fn wall(key: u32, layer: usize, x: i64, y0: i64, y1: i64) -> Item<u32> {
+        Item {
+            key,
+            net: Some(9),
+            layer,
+            fixed: true,
+            blocks: Blocks::All,
+            body: Body::stroke(P::new(x, y0), P::new(x, y1), 500_000),
+        }
+    }
+
+    #[test]
+    fn a_clear_line_needs_no_step() {
+        let s = search(P::new(0, 0), P::new(10 * MM, 0), 2);
+        let (g, done) = guides(&s, &Pads(vec![]), &Flat(150_000));
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].steps, vec![]);
+        assert_eq!(g[0].vias, 0);
+        assert!(done.expanded > 0);
+    }
+
+    #[test]
+    fn a_wall_on_one_layer_is_passed_by_a_via_pair_or_round_it() {
+        // A wall across the top layer from y = -9 to 29 mm: the top can't
+        // pass inside the window, so the guide dives under it.
+        let w = Pads(vec![wall(1, 0, 5 * MM, -9 * MM, 29 * MM)]);
+        let s = search(P::new(0, 0), P::new(10 * MM, 0), 2);
+        let (g, _) = guides(&s, &w, &Flat(150_000));
+        assert_eq!(g.len(), 1, "{g:?}");
+        assert_eq!(g[0].vias, 2, "{g:?}");
+        assert_eq!(g[0].layers, vec![0, 1, 0]);
+        let via_xs: Vec<i64> = g[0]
+            .steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Via { at, .. } => Some(at.x),
+                _ => None,
+            })
+            .collect();
+        assert!(via_xs[0] < 5 * MM && via_xs[1] > 5 * MM, "{via_xs:?}");
+    }
+
+    #[test]
+    fn a_short_obstacle_is_walked_round_on_one_layer() {
+        let w = Pads(vec![pad(1, 5 * MM, 0)]);
+        let s = search(P::new(0, 0), P::new(10 * MM, 0), 2);
+        let (g, _) = guides(&s, &w, &Flat(150_000));
+        assert_eq!(g[0].vias, 0, "{g:?}");
+        assert!(!g[0].steps.is_empty(), "a waypoint round the pad: {g:?}");
+    }
+
+    #[test]
+    fn candidates_differ_and_come_cheapest_first() {
+        let w = Pads(vec![pad(1, 5 * MM, 0)]);
+        let mut s = search(P::new(0, 0), P::new(10 * MM, 0), 2);
+        s.candidates = 3;
+        let (g, _) = guides(&s, &w, &Flat(150_000));
+        assert!(g.len() >= 2, "{g:?}");
+        let keys: BTreeSet<String> = g.iter().map(|x| format!("{:?}", x.steps)).collect();
+        assert_eq!(keys.len(), g.len());
+        assert!(
+            g.windows(2)
+                .all(|p| (p[0].vias, p[0].cost) <= (p[1].vias, p[1].cost))
+        );
+    }
+
+    #[test]
+    fn nothing_found_inside_the_board_is_empty() {
+        // Walls on both layers round the end.
+        let mut items = Vec::new();
+        for (k, l) in [(1, 0), (2, 1)] {
+            items.push(wall(k, l, 5 * MM, -10 * MM, 30 * MM));
+        }
+        let s = search(P::new(0, 0), P::new(10 * MM, 0), 2);
+        let (g, done) = guides(&s, &Pads(items), &Flat(150_000));
+        assert!(g.is_empty());
+        assert!(done.windows >= 2, "{done:?}");
+    }
+
+    #[test]
+    fn the_same_world_gives_the_same_guides() {
+        let w = Pads(vec![pad(1, 5 * MM, 0), pad(2, 6 * MM, MM)]);
+        let mut s = search(P::new(0, 0), P::new(10 * MM, 0), 4);
+        s.candidates = 4;
+        let one = guides(&s, &w, &Flat(150_000));
+        let two = guides(&s, &w, &Flat(150_000));
+        assert_eq!(one, two);
+    }
+
+    #[test]
+    fn a_guides_steps_route_where_the_direct_route_is_refused() {
+        use crate::leg::{Corners, Posture};
+        use crate::route::{Ask, Mode, route};
+        let w = Pads(vec![
+            wall(1, 0, 5 * MM, -20 * MM, 40 * MM),
+            pad(2, 3 * MM, 2 * MM),
+        ]);
+        let mut ask = Ask {
+            net: 1,
+            from: P::new(0, 0),
+            to: P::new(10 * MM, 0),
+            layer: 0,
+            steps: vec![],
+            corners: Corners::Deg45,
+            posture: Posture::Straight,
+            radius: 0,
+            width: vec![200_000; 2],
+            via_diameter: 600_000,
+            grid: 50_000,
+            via_search: 2 * MM,
+            detour_factor: 3,
+            mode: Mode::Walkaround,
+            caps: crate::shove::Caps::DEFAULT,
+        };
+        assert!(route(&ask, &w, &Flat(150_000)).is_err());
+        let s = search(P::new(0, 0), P::new(10 * MM, 0), 2);
+        let (g, _) = guides(&s, &w, &Flat(150_000));
+        ask.steps = g[0].steps.clone();
+        let r = route(&ask, &w, &Flat(150_000)).unwrap();
+        assert_eq!(r.vias.len(), 2);
+        for run in &r.runs {
+            assert!(crate::route::edges_clear(
+                &run.edges,
+                run.layer,
+                1,
+                200_000,
+                &w,
+                &Flat(150_000)
+            ));
+        }
+    }
+}
