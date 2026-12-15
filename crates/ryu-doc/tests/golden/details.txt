@@ -117,6 +117,8 @@ invalid_param exit 1 "Invalid param"
   todo arr What is left to fix before it can be saved.
   constraint str The sketch constraint at fault.
   allowed arr The values the parameter takes.
+  findings arr The symbol lint findings a part made in one call would add (`libcomp create --from`, #1593).
+  needs_review arr What a part made in one call leaves for a person to check, each with its `reason`.
 
 duplicate_id exit 1 "Duplicate ID"
   id str The ID already taken.

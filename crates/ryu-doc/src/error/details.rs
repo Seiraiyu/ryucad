@@ -259,6 +259,8 @@ details! {
         key("todo", Arr, "What is left to fix before it can be saved."),
         key("constraint", Str, "The sketch constraint at fault."),
         key("allowed", Arr, "The values the parameter takes."),
+        key("findings", Arr, "The symbol lint findings a part made in one call would add (`libcomp create --from`, #1593)."),
+        key("needs_review", Arr, "What a part made in one call leaves for a person to check, each with its `reason`."),
     ],
     NotFound => [
         key("part", Str, "The part asked for."),
