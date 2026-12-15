@@ -1210,6 +1210,8 @@ pub enum Code {
     BoardReferenceNotFound,
     /// `board swap` on a part the board doesn't place (ryueda 17.A).
     SwapNotPlaced,
+    /// `board find-site` found no legal place (ryueda 17.B).
+    SiteNone,
     /// A placed footprint the board can't build yet: an `edge` graphic
     /// that doesn't close (ryueda 9.A), a pad shape it can't draw.
     BoardFootprintUnsupported,
@@ -2194,6 +2196,7 @@ impl Code {
         Code::BoardRefAmbiguous,
         Code::BoardReferenceNotFound,
         Code::SwapNotPlaced,
+        Code::SiteNone,
         Code::BoardFootprintUnsupported,
         Code::BoardEdgeCutOutside,
         Code::McadStale,
@@ -2479,6 +2482,7 @@ mod tests {
             (Code::BoardRefAmbiguous, "board_ref_ambiguous"),
             (Code::BoardReferenceNotFound, "board_reference_not_found"),
             (Code::SwapNotPlaced, "swap_not_placed"),
+            (Code::SiteNone, "site_none"),
             (
                 Code::BoardFootprintUnsupported,
                 "board_footprint_unsupported",
