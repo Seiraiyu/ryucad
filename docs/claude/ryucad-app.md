@@ -338,5 +338,5 @@ The design is document 1087 in the Coxswain planning project `ryucad-ryukei`; th
 ## About and participants' colours (decided in ryueda 19.B)
 
 - **About** is `ryu_app::about` now, shared with ryueda-app and ryuplm-app: ryucad-app passes the same lines (`ui::help::about_lines`), and gains Copy, which puts them on the clipboard for a bug report.
-- **Participants' colours** are ryu-session's, re-picked with ryusch's diff roles for colour-blind eyes (#921, ryueda-app's `core::palette_search`): `colours_stay_apart_for_colour_blind_eyes` holds them against each other, the selection, hover and chosen colours, every viewport and the model, unchanged. No ryucad-app snapshot or ryucad golden moved.
+- **Participants' colours** are ryu-session's, re-picked with ryusch's diff roles for colour-blind eyes (#921, ryueda-app's `core::palette_search`): `colours_stay_apart_for_colour_blind_eyes` holds them against each other, the selection, hover and chosen colours, every viewport and the model, unchanged. No ryucad-app snapshot moved; ryucad's `redlines` golden section did, since a redline mark is drawn in its author's participant colour (`scene.rs`), and no other.
 
