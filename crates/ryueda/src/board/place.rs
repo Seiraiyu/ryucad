@@ -426,6 +426,22 @@ pub fn legalise(
     preset: &Preset,
     ask: &Ask,
 ) -> Result<Value> {
+    let (sites, searched) = legal_sites(board, s, rules, preset, ask, 1)?;
+    let (p, tried) = sites[0];
+    Ok(json!({"at": [p.x, p.y], "searched_nm": searched, "tried": tried}))
+}
+
+/// Up to `count` places the legaliser takes (ryueda 17.B's site finder),
+/// in its order, each with how many candidates were tried to reach it,
+/// and how far it searched; `placement_no_room` when there is none.
+pub fn legal_sites(
+    board: &str,
+    s: &BoardShapes,
+    rules: &Rules,
+    preset: &Preset,
+    ask: &Ask,
+    count: usize,
+) -> Result<(Vec<(Point, usize)>, i64)> {
     let o = ask.occ;
     let f = o.footprint.ok_or_else(|| {
         Error::new(
@@ -526,6 +542,7 @@ pub fn legalise(
     let owner = format!("{board}:{}", o.label());
     let others = others(board, s, &o.reference, &opts);
     let mut first_block: Option<String> = None;
+    let mut found: Vec<(Point, usize)> = Vec::new();
     for (tried, p) in cands.iter().enumerate() {
         let (pads, court) = super::shapes::part(board, o, f, place_at(*p), preset, n, &fields);
         let copper = union(pads.iter().map(|x| &x.copper));
@@ -540,11 +557,19 @@ pub fn legalise(
             continue;
         }
         match blocked(s, rules, &owner, ask.side, &pads, &body, &others, &opts) {
-            None => return Ok(json!({"at": [p.x, p.y], "searched_nm": k * g, "tried": tried + 1})),
+            None => {
+                found.push((*p, tried + 1));
+                if found.len() >= count {
+                    break;
+                }
+            }
             Some(b) => {
                 first_block.get_or_insert(b);
             }
         }
+    }
+    if !found.is_empty() {
+        return Ok((found, k * g));
     }
     let by = first_block.unwrap_or_else(|| "constraint".into());
     Err(Error::new(
@@ -632,6 +657,34 @@ mod tests {
         );
         // Asked again, the same answer: the order is total.
         assert_eq!(legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap(), v);
+    }
+
+    #[test]
+    fn legal_sites_are_the_legalisers_places_in_its_order() {
+        let fp = crate::footprint::tests::r0402();
+        let o = r(&fp);
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("u1", "7", (10 * MM, 5 * MM), (MM, MM), Some("a"))
+            .courtyard("u1", (10 * MM, 5 * MM), (2 * MM, 2 * MM), false);
+        let c = [Constraint::Near {
+            near: "u1/7".into(),
+            within_nm: MM,
+        }];
+        let ask = Ask {
+            occ: &o,
+            rotation_mdeg: 0,
+            side: PlacementSide::Top,
+            constraints: &c,
+            now: None,
+        };
+        let (sites, _) = legal_sites("b", &s, &rules(), &JLC_2L, &ask, 3).unwrap();
+        assert_eq!(sites.len(), 3);
+        let first = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap();
+        assert_eq!(first["at"], json!([sites[0].0.x, sites[0].0.y]));
+        assert!(
+            sites.windows(2).all(|w| w[0].1 < w[1].1),
+            "in the legaliser's order: {sites:?}"
+        );
     }
 
     #[test]
