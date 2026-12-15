@@ -677,6 +677,21 @@ fn layouts(
                 "lay this area out again from the base layout, with the merged connectivity and both sides' instructions"}]);
             out.push(x);
         }
+        // One side's whole file instead (#995, question 1927).
+        let mut w = item(
+            format!("{id}#layout"),
+            "layout_whole",
+            vec![path.clone()],
+            json!({"block": id, "refs": []}),
+            "both",
+            format!(
+                "or take one side's whole layout of block {id} in place of its {} area(s): what the other side added is then placed by the engine, and the side's places stay",
+                ids.len()
+            ),
+        );
+        w["with"] = json!(ids);
+        w["choices"] = json!(["ours", "theirs"]);
+        out.push(w);
     }
     // Blocks no record names whose drawing the merge moved past.
     for (id, b) in &p.conn.blocks {

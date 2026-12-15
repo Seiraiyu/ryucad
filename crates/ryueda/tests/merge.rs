@@ -101,7 +101,7 @@ fn layouts_merge_at_status_time_and_relayout_settles_them() {
         let list = items(&board, &run, daemon);
         let whole = ok(&board, &run, daemon, &["merge", "status"]);
         assert!(
-            whole["already_failing"].is_array() && whole["warnings"].is_array(),
+            whole["already_failing"]["by_code"].is_array() && whole["warnings"].is_array(),
             "{whole}"
         );
         let areas: Vec<&Value> = list
@@ -111,6 +111,14 @@ fn layouts_merge_at_status_time_and_relayout_settles_them() {
         assert!(!areas.is_empty(), "{list:?}");
         assert_eq!(areas[0]["id"], "breakout#area:1");
         assert_eq!(areas[0]["repairs"][0]["id"], "relayout");
+        // The whole file beside the areas (#995).
+        let whole_item = list
+            .iter()
+            .find(|c| c["kind"] == "layout_whole")
+            .unwrap_or_else(|| panic!("{list:?}"));
+        assert_eq!(whole_item["id"], "breakout#layout");
+        assert_eq!(whole_item["choices"], json!(["ours", "theirs"]));
+        assert_eq!(whole_item["with"], areas[0]["with"]);
         let refs = areas
             .iter()
             .flat_map(|a| a["concerns"]["refs"].as_array().unwrap().clone())
@@ -1154,11 +1162,11 @@ fn two_branches_tracks_too_close_are_a_board_clash() {
     );
     // The breakout's open nets are on both sides: listed, not blocking.
     assert!(
-        v["already_failing"]
+        v["already_failing"]["by_code"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|f| f["code"] == "net_open"),
+            .any(|g| g["code"] == "net_open"),
         "{v}"
     );
 }
