@@ -218,7 +218,7 @@ impl SplitForm {
             out.flip = Some(self.flip.chosen.into());
         }
         if self.keep.dirty() {
-            out.keep = Some(self.keep.chosen.clone());
+            out.keep = Some(self.keep.chosen.clone().into());
         }
     }
 }

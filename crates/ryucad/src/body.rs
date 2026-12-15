@@ -695,7 +695,7 @@ fn mirror_or_split(
         o.insert("flip".into(), json!(flip));
     }
     if let Some(k) = &f.keep {
-        o.insert("keep".into(), json!(k));
+        o.insert("keep".into(), json!(k.sides()?));
     }
     let mut r = Obj::new(&v, "")?;
     let s = crate::doc::body::Split::from_fields(&mut r)?;

@@ -1330,8 +1330,8 @@ mod tests {
         s.keep.chosen = "behind".into();
         let g = given(&f);
         assert_eq!(
-            (g.flip, g.keep.as_deref()),
-            (Some(true.into()), Some("behind"))
+            (g.flip, g.keep),
+            (Some(true.into()), Some("behind".into()))
         );
         f.revert();
         let g = given(&f);

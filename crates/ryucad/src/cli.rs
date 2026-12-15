@@ -4636,7 +4636,7 @@ impl FieldArgs {
             // Two or more are a delete_body's; one goes as `solid`, which a
             // delete takes as its one.
             solids: (self.solid.len() > 1).then(|| self.solid.clone()),
-            keep: self.keep.clone(),
+            keep: self.keep.clone().map(Into::into),
             allowance: self
                 .k_factor
                 .clone()
