@@ -1287,3 +1287,101 @@ pub fn expand_all(h: &mut egui_kittest::Harness<'static, ryucad_app::ui::app::Ap
     }
     h.step();
 }
+
+/// Pins on a plate: how many, and of how many sizes ([`pins`]).
+pub const PINS: usize = 1000;
+pub const PIN_SIZES: usize = 19;
+
+/// 1,000 pins of 19 sizes on a plate: 1,001 occurrences of 20 parts in
+/// assembly `asm` (design 72's drawing bar, #1503's first measurement),
+/// the assembly's 1,001 instances written as files (the CLI would take
+/// minutes).
+pub fn pins() -> Project {
+    let p = Project::named("frames");
+    p.ok(&["part", "create", "plate"]);
+    p.ok(&[
+        "feature", "add", "plate", "box", "--id", "slab", "--param", "x=820", "--param", "y=520",
+        "--param", "z=10",
+    ]);
+    for k in 0..PIN_SIZES {
+        let part = format!("pin{k}");
+        let radius = format!("radius={}", 2.0 + 0.1 * k as f64);
+        p.ok(&["part", "create", &part]);
+        p.ok(&[
+            "feature",
+            "add",
+            &part,
+            "cylinder",
+            "--id",
+            "shank",
+            "--param",
+            &radius,
+            "--param",
+            "height=30",
+        ]);
+    }
+    p.ok(&["part", "create", "asm", "--assembly"]);
+    let write = |rel: &str, v: serde_json::Value| {
+        let path = p.root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, ryucad::doc::canonical::to_string(&v)).unwrap();
+    };
+    let mut list = vec![json!("base")];
+    write(
+        "parts/asm/features/base.json",
+        json!({"format": 4, "kind": "ryucad.feature", "type": "instance", "part": "plate",
+               "rev": "working", "fixed": true,
+               "pose": {"origin_m": [0, 0, 0], "z": [0, 0, 1], "x": [1, 0, 0]}}),
+    );
+    for i in 0..PINS {
+        let (x, y) = (0.01 + 0.02 * (i % 40) as f64, 0.01 + 0.02 * (i / 40) as f64);
+        write(
+            &format!("parts/asm/features/p{i}.json"),
+            json!({"format": 4, "kind": "ryucad.feature", "type": "instance",
+                   "part": format!("pin{}", i % PIN_SIZES), "rev": "working",
+                   "pose": {"origin_m": [x, y, 0.01], "z": [0, 0, 1], "x": [1, 0, 0]}}),
+        );
+        list.push(json!(format!("p{i}")));
+    }
+    write(
+        "parts/asm/part.json",
+        json!({"format": 2, "kind": "ryucad.part", "part_kind": "assembly", "features": list}),
+    );
+    p
+}
+
+/// Copies `from`'s files into `to`, but its manifest and attributes: the
+/// project's own stay, as an import leaves them.
+pub fn copy_project(from: &Path, to: &Path) -> usize {
+    let mut n = 0;
+    let mut stack = vec![from.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let e = e.unwrap();
+            let path = e.path();
+            let rel = path.strip_prefix(from).unwrap();
+            if e.file_type().unwrap().is_dir() {
+                std::fs::create_dir_all(to.join(rel)).unwrap();
+                stack.push(path);
+            } else if rel != Path::new(ryucad::doc::project::MANIFEST)
+                && rel != Path::new(".gitattributes")
+            {
+                std::fs::copy(&path, to.join(rel)).unwrap();
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// A copy of one of ryucad's committed corpus projects
+/// (`crates/ryucad/tests/corpus/<name>`: `radial-engine`, `gearbox`,
+/// `printer-frame`, `enclosure`), in a project of its own.
+pub fn corpus(name: &str) -> Project {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ryucad/tests/corpus")
+        .join(name);
+    let p = Project::named(name);
+    copy_project(&from, &p.root);
+    p
+}
