@@ -13365,8 +13365,25 @@ fn the_plate_envelope_fits_the_buck() {
     added.sort();
     assert_eq!(added.len(), 5, "four circles and the lid: {v}");
     assert!(v["drc"]["added"].is_array(), "{v}");
+    // #1380: the buck's jlc-4l stackup is 1.5862 mm and the plate 1.6 mm.
+    let w = &v["warnings"][0];
+    assert_eq!(w["code"], "envelope_thickness_differs", "{v}");
+    assert_eq!(w["details"]["envelope_nm"], 1_600_000);
+    assert_eq!(w["details"]["board_nm"], 1_586_200);
+    assert_eq!(w["details"]["difference_nm"], -13_800);
     let check = p.ok(&["board", "envelope", "apply", id, &file, "--check"]);
     assert_eq!(check["applied"], true);
+    assert_eq!(check["warnings"][0]["code"], "envelope_thickness_differs");
+    // The fix, taken, fits the stackup; applying again says nothing.
+    let fix = w["details"]["fix"].as_str().unwrap().to_owned();
+    let (head, json) = fix.split_once(" '").unwrap();
+    let json = json.strip_suffix('\'').unwrap();
+    let mut args: Vec<&str> = head.split(' ').skip(1).collect();
+    args.push(json);
+    let edited = p.ok(&args);
+    assert!(edited.get("warnings").is_none(), "{edited}");
+    let again = p.ok(&["board", "envelope", "apply", id, &file]);
+    assert!(again.get("warnings").is_none(), "{again}");
     let m = p.ok(&["board", "mcad", id, "--out", "m"]);
     let doc = fs::read(
         p.direct
