@@ -198,6 +198,42 @@ struct Framers {
     points: Vec<[f64; 3]>,
 }
 
+/// Framing goes parallel past this many meshes to frame, or bodies to
+/// place (#1505).
+const PAR_FRAMING: usize = 64;
+
+/// Bodies whose placed points are framed together (#1505).
+const FRAMING_CHUNK: usize = 128;
+
+/// The points that frame `bodies` (each its mesh's framing points in its
+/// own frame, and where it is) as a camera looks back along `back` with
+/// `up` (#1505): each chunk of bodies' points placed and framed again,
+/// in parallel past [`PAR_FRAMING`] bodies. The points that frame a
+/// chunk frame it as all its points do, so a camera fitted to these is
+/// the one fitted to every point, and fits a few thousand of them.
+fn frame_placed(
+    bodies: &[(&[[f64; 3]], crate::core::model::Pose)],
+    back: [f64; 3],
+    up: [f64; 3],
+) -> Vec<[f64; 3]> {
+    let chunk = |c: &[(&[[f64; 3]], crate::core::model::Pose)]| {
+        let placed: Vec<[f64; 3]> = c
+            .iter()
+            .flat_map(|(points, pose)| points.iter().map(move |p| pose.apply(*p)))
+            .collect();
+        view::framing_points(&placed, back, up)
+    };
+    if bodies.len() >= PAR_FRAMING {
+        use rayon::prelude::*;
+        bodies
+            .par_chunks(FRAMING_CHUNK)
+            .flat_map_iter(chunk)
+            .collect()
+    } else {
+        bodies.chunks(FRAMING_CHUNK).flat_map(chunk).collect()
+    }
+}
+
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
@@ -3522,4 +3558,93 @@ pub fn feature_body(ws: &Workspace, feature: &str) -> Option<BodyKey> {
         Some(s) => (part.to_owned(), s.id.clone()),
         None => (part.to_owned(), id.to_owned()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::model::Pose;
+
+    /// A fixed sequence in [0, 1) (Knuth's MMIX constants).
+    fn seeded(seed: u64) -> impl FnMut() -> f64 {
+        let mut state = seed;
+        move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    #[test]
+    fn framing_meshes_once_frames_as_every_point_does() {
+        // 40 meshes of 300 points, each placed 500 times (20,000 bodies),
+        // turned one of four ways: each mesh and turn framed once in its
+        // own frame, placed, and framed again in chunks, against every
+        // point placed and fitted as before (#1505).
+        let mut r = seeded(11);
+        let meshes: Vec<Vec<[f64; 3]>> = (0..40)
+            .map(|_| {
+                let size = [r() * 0.02, r() * 0.02, r() * 0.05];
+                (0..300)
+                    .map(|_| [r() * size[0], r() * size[1], r() * size[2]])
+                    .collect()
+            })
+            .collect();
+        let turns = [
+            ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            ([0.0, 1.0, 1.0], [1.0, 0.0, 0.0]),
+            ([1.0, 1.0, 0.2], [0.0, 0.0, 1.0]),
+        ];
+        let poses: Vec<(usize, Pose)> = (0..20_000)
+            .map(|i| {
+                let (z, x) = turns[i % 4];
+                let at = [r() * 2.0, r() * 2.0, r() * 0.5];
+                (i % 40, Pose::of(at, z, x))
+            })
+            .collect();
+        for (yaw, projection) in [
+            (0.3, view::DEFAULT_PROJECTION),
+            (1.9, view::DEFAULT_PROJECTION),
+            (4.0, Projection::Orthographic { height: 1.0 }),
+        ] {
+            let start = view::frame([0.0; 3], [2.0, 2.0, 0.5], StandardView::Iso, projection);
+            let camera = view::orbit(&start, start.target, yaw, 0.2);
+            let (back, up) = (unit(sub(camera.eye, camera.target)), unit(camera.up));
+            let mut framed: std::collections::HashMap<(usize, usize), Vec<[f64; 3]>> =
+                Default::default();
+            for (i, (m, pose)) in poses.iter().enumerate() {
+                framed.entry((*m, i % 4)).or_insert_with(|| {
+                    view::framing_points(&meshes[*m], pose.unturn(back), pose.unturn(up))
+                });
+            }
+            let placed: Vec<(&[[f64; 3]], Pose)> = poses
+                .iter()
+                .enumerate()
+                .map(|(i, (m, pose))| (framed[&(*m, i % 4)].as_slice(), *pose))
+                .collect();
+            let few = frame_placed(&placed, back, up);
+            let every: Vec<[f64; 3]> = poses
+                .iter()
+                .flat_map(|(m, pose)| meshes[*m].iter().map(|p| pose.apply(*p)))
+                .collect();
+            assert!(
+                few.len() * 20 < every.len(),
+                "{} of {}",
+                few.len(),
+                every.len()
+            );
+            let (a, b) = (
+                view::refit_points(&camera, &few, 1.6),
+                view::refit_points(&camera, &every, 1.6),
+            );
+            let near = |x: [f64; 3], y: [f64; 3]| (0..3).all(|k| (x[k] - y[k]).abs() < 1e-9);
+            assert!(
+                near(a.eye, b.eye) && near(a.target, b.target),
+                "{a:?} {b:?}"
+            );
+            assert_eq!(a.projection, b.projection);
+        }
+    }
 }
