@@ -718,6 +718,23 @@ fn an_edited_sheet_is_drawn_again_within_its_bar() {
     let start = Instant::now();
     ryueda(&["layout", "--block", "ch"]);
     println!("500 parts laid out in {:?}", start.elapsed());
+    // The layout keeps every hard rule, so nothing reads it as broken and
+    // lays the block out from nothing (#802: the old fixture's resistor
+    // pointed into its body, and every read laid 500 parts out anew).
+    {
+        let p = ryueda::project::Project::load(&board).unwrap();
+        let ch = ryueda::id::Id::parse("ch", "block").unwrap();
+        let laid = ryueda::schem::lay(
+            &p,
+            &p.conn.blocks[&ch],
+            None,
+            &[],
+            ryusch::input::Relayout::None,
+        )
+        .unwrap();
+        assert!(laid.invalid.is_none(), "{:?}", laid.invalid);
+        assert!(!laid.stale, "laid out over itself it moved");
+    }
     let before = ryueda(&["scene", "--block", "ch"]);
     let sheet = before["sheet"].as_str().unwrap().to_owned();
     let part = before["owners"]
