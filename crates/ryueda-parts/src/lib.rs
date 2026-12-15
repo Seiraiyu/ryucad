@@ -21,6 +21,7 @@ pub mod jlc;
 pub mod keys;
 pub mod kicad;
 pub mod library;
+pub mod package;
 pub mod param;
 pub mod query;
 pub mod rate;
