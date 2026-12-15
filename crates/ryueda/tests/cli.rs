@@ -973,6 +973,7 @@ fn every_protocol_method_has_a_command() {
         ("board.near", &["board", "near"]),
         ("board.overlaps", &["board", "overlaps"]),
         ("board.describe", &["board", "describe"]),
+        ("board.find_site", &["board", "find-site"]),
         ("board.unroute", &["board", "unroute"]),
         ("board.swap", &["board", "swap"]),
         ("board.impedance", &["board", "impedance"]),
@@ -14966,7 +14967,12 @@ fn board_route_answers_candidates_that_replay() {
     assert_eq!(v["dry_run"], true, "{v}");
     let c = v["candidates"].as_array().unwrap();
     assert!(!c.is_empty() && c.len() <= 3, "{v}");
-    let key = |x: &Value| (x["vias"].as_u64().unwrap(), x["length_nm"].as_u64().unwrap());
+    let key = |x: &Value| {
+        (
+            x["vias"].as_u64().unwrap(),
+            x["length_nm"].as_u64().unwrap(),
+        )
+    };
     assert!(c.windows(2).all(|w| key(&w[0]) <= key(&w[1])), "{v}");
     // Nothing was written: the connection is still open.
     let open = p.ok(&["board", "ratsnest", id, "--net", "buck_en"]);
@@ -14992,3 +14998,81 @@ fn board_route_answers_candidates_that_replay() {
     );
 }
 
+/// ryueda 17.B (#1590): legal places for a via with its stub, a
+/// designator and a part, each judged by DRC and answered with ops that
+/// write it; nothing written.
+#[test]
+fn board_find_site_answers_vias_designators_and_parts() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let before = p.ok(&["board", "show", id])["revision"].clone();
+    let v = p.ok(&[
+        "board",
+        "find-site",
+        id,
+        "--via",
+        "--net",
+        "rail:gnd",
+        "--for",
+        "C4/1",
+    ]);
+    let s = v["sites"].as_array().unwrap();
+    assert!(!s.is_empty() && s.len() <= 3, "{v}");
+    let stub = |x: &Value| x["stub_length_nm"].as_i64().unwrap();
+    assert!(s.windows(2).all(|w| stub(&w[0]) <= stub(&w[1])), "{v}");
+    let ops = s[0]["ops"].to_string();
+    let r = p.ok(&["--dry-run", "board", "route", id, "--ops", &ops]);
+    assert_eq!(r["vias"].as_array().unwrap().len(), 1, "{r}");
+    let v = p.ok(&[
+        "board",
+        "find-site",
+        id,
+        "--via",
+        "--net",
+        "ss",
+        "--near",
+        "12,4",
+        "--count",
+        "2",
+    ]);
+    assert_eq!(v["sites"].as_array().unwrap().len(), 2, "{v}");
+    let d = p.ok(&["board", "find-site", id, "--designator", "C4"]);
+    let first = d["sites"][0]["ops"].to_string();
+    let r = p.ok(&["--dry-run", "board", "place", id, "--ops", &first]);
+    assert!(
+        r["drc"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| !f["code"].as_str().unwrap().starts_with("silk_")),
+        "{r}"
+    );
+    let part = p.ok(&["board", "find-site", id, "--part", "C4", "--near", "U1"]);
+    let ps = part["sites"].as_array().unwrap();
+    assert!(!ps.is_empty(), "{part}");
+    let rn = |x: &Value| x["ratsnest_nm"].as_i64().unwrap();
+    assert!(ps.windows(2).all(|w| rn(&w[0]) <= rn(&w[1])), "{part}");
+    // Nothing written.
+    assert_eq!(p.ok(&["board", "show", id])["revision"], before);
+    p.fails(
+        &["board", "find-site", id, "--via", "--net", "ss"],
+        "invalid_param",
+        1,
+    );
+    p.fails(
+        &[
+            "board",
+            "find-site",
+            id,
+            "--via",
+            "--net",
+            "ss",
+            "--near",
+            "12,4",
+            "--count",
+            "9",
+        ],
+        "invalid_param",
+        1,
+    );
+}

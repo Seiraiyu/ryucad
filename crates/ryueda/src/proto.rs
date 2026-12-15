@@ -2123,6 +2123,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         nets: Vec<String>,
     },
+    /// Legal places for a via, a designator or a part (ryueda 17.B):
+    /// `ask` is `{kind, count?, net?, for?, near?, within?, to_layer?,
+    /// designator?, part?}`. Nothing is written.
+    #[serde(rename = "board.find_site")]
+    BoardFindSite { board: String, ask: Value },
     /// A finding waived with a reason, or (`remove`) its waiver removed.
     #[serde(rename = "board.waive")]
     BoardWaive {

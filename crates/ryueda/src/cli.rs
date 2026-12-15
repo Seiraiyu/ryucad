@@ -2733,6 +2733,36 @@ enum BoardCmd {
         #[arg(long)]
         layer: Option<String>,
     },
+    /// Legal places, each judged by DRC as it would be, with the exact
+    /// --ops that writes it (nothing is written):
+    /// --via --net N (--for PAD | --near X,Y) [--to-layer L] [--within D]:
+    /// via sites off every pad, with --for each with its stub from the pad,
+    /// shortest stub first; --designator REF: places round the part, 0°
+    /// then 90°, clear of pads' mask, other silk and the outline; --part
+    /// REF --near T [--within D]: the legaliser's places at each quarter
+    /// turn, shortest routing to its nets' other pads first. --count K
+    /// (1 to 8, 3 by default).
+    FindSite {
+        board: String,
+        #[arg(long, conflicts_with_all = ["designator", "part"])]
+        via: bool,
+        #[arg(long, value_name = "REF", conflicts_with = "part")]
+        designator: Option<String>,
+        #[arg(long, value_name = "REF")]
+        part: Option<String>,
+        #[arg(long)]
+        net: Option<String>,
+        #[arg(long = "for", value_name = "PAD")]
+        for_pad: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        near: Option<String>,
+        #[arg(long)]
+        within: Option<String>,
+        #[arg(long = "to-layer")]
+        to_layer: Option<String>,
+        #[arg(long)]
+        count: Option<u64>,
+    },
     /// The board in words, for an agent that can't see a render: each
     /// part's neighbours by side (n, e, s, w within 5 mm, with gaps),
     /// crowding, other nets' tracks over it, its designator (where, how it
@@ -6451,6 +6481,38 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             nets: nets.clone(),
             expected_revision: expect.expect.clone(),
         },
+        Command::Board(BoardCmd::FindSite {
+            board,
+            via,
+            designator,
+            part,
+            net,
+            for_pad,
+            near,
+            within,
+            to_layer,
+            count,
+        }) => {
+            let kind = if *via {
+                "via"
+            } else if designator.is_some() {
+                "designator"
+            } else if part.is_some() {
+                "part"
+            } else {
+                return Err(Error::new(Code::Usage, "give --via, --designator REF or --part REF").with("flag", "--via"));
+            };
+            let near = match near {
+                Some(t) => point_arg("--near", t)?,
+                None => serde_json::Value::Null,
+            };
+            Request::BoardFindSite {
+                board: board.clone(),
+                ask: serde_json::json!({"kind": kind, "designator": designator, "part": part,
+                    "net": net, "for": for_pad, "near": near, "within": within,
+                    "to_layer": to_layer, "count": count}),
+            }
+        }
         Command::Board(BoardCmd::Describe { board, refs, nets }) => Request::BoardDescribe {
             board: board.clone(),
             refs: refs.clone(),

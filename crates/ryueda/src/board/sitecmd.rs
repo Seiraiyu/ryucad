@@ -305,7 +305,6 @@ fn occurrence<'a>(
     super::occ::resolve(occs, design, r)
 }
 
-
 /// Designator sites: round the part's courtyard in its own frame (n, s,
 /// e, w, then the corners), at 0° then 90°, stepping out by
 /// `DESIGNATOR_STEP_NM`; each clear of other parts' designators and
@@ -510,7 +509,6 @@ fn designators(
     }
     Ok(found)
 }
-
 
 /// Part sites: the legaliser's places at each quarter turn on the part's
 /// side, near `--near`, ranked by the sum of each pad's distance to the
