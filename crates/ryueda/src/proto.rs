@@ -2041,6 +2041,22 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
     },
+    /// What lies within a distance of a point or a reference (ryueda
+    /// 17.A): copper, holes, courtyards, designators, silk, keepouts and
+    /// mask openings, nearest first.
+    #[serde(rename = "board.near")]
+    BoardNear {
+        board: String,
+        /// `[x, y]`, or a reference as `board.measure` takes it.
+        at: Value,
+        within: Value,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kinds: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        layers: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
+    },
     /// A finding waived with a reason, or (`remove`) its waiver removed.
     #[serde(rename = "board.waive")]
     BoardWaive {

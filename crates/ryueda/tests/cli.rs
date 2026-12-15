@@ -970,6 +970,7 @@ fn every_protocol_method_has_a_command() {
         ("board.rules.explain", &["board", "rules", "explain"]),
         ("board.waive", &["board", "waive"]),
         ("board.measure", &["board", "measure"]),
+        ("board.near", &["board", "near"]),
         ("board.impedance", &["board", "impedance"]),
         ("board.length", &["board", "length"]),
         ("board.ratsnest", &["board", "ratsnest"]),
@@ -14305,5 +14306,64 @@ fn the_bucks_review_checks_records_and_brief() {
     assert_eq!(
         fs::read(p.direct.join("board/brief/sheets-buck.svg")).unwrap(),
         fs::read(p.daemon.join("board/brief/sheets-buck.svg")).unwrap()
+    );
+}
+
+impl Pair {
+    /// The buck with 7.G's board replayed (ryueda 17.A's scenarios).
+    fn buck_board() -> Pair {
+        let p = Pair::buck();
+        for args in buck_board::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    }
+}
+
+#[test]
+fn board_near_lists_what_lies_round_a_pad_and_a_point() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let v = p.ok(&["board", "near", id, "C4/2", "--within", "1mm"]);
+    let items = v["items"].as_array().unwrap();
+    assert!(!items.is_empty(), "{v}");
+    // C4/2's own track (net ss) touches it: distance 0, first.
+    assert_eq!(items[0]["distance_nm"], 0, "{v}");
+    assert!(
+        items
+            .iter()
+            .any(|x| x["reference"] == format!("{id}:track/ne6fzro7zc") && x["distance_nm"] == 0),
+        "{v}"
+    );
+    let d: Vec<i64> = items
+        .iter()
+        .map(|x| x["distance_nm"].as_i64().unwrap())
+        .collect();
+    assert!(d.windows(2).all(|w| w[0] <= w[1]), "{d:?}");
+    assert!(d.iter().all(|x| *x <= 1_000_000));
+    // A point, one kind.
+    let v = p.ok(&[
+        "board",
+        "near",
+        id,
+        "8.3,6.5",
+        "--within",
+        "2mm",
+        "--kind",
+        "courtyard",
+    ]);
+    let items = v["items"].as_array().unwrap();
+    assert!(items.iter().all(|x| x["kind"] == "courtyard"), "{v}");
+    assert!(
+        items.iter().any(|x| x["reference"] == format!("{id}:C4")),
+        "{v}"
+    );
+    p.fails(
+        &[
+            "board", "near", id, "C4/2", "--within", "1mm", "--kind", "bogus",
+        ],
+        "invalid_param",
+        1,
     );
 }

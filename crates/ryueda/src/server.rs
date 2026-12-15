@@ -2329,6 +2329,14 @@ fn dispatch(
         Request::BoardMeasure { board, a, b, layer } => {
             crate::board::cmd::measure(session, &board, &a, &b, layer.as_deref())
         }
+        Request::BoardNear {
+            board,
+            at,
+            within,
+            kinds,
+            layers,
+            nets,
+        } => crate::board::cmd::near(session, &board, &at, &within, &kinds, &layers, &nets),
         Request::BoardTextAdd {
             dry_run: _,
             brief: _,

@@ -2681,6 +2681,25 @@ enum BoardCmd {
         #[arg(long)]
         layer: Option<String>,
     },
+    /// What lies within --within of AT (a point X,Y, or a reference as
+    /// `board measure` takes it: R1/1, track/t1, via/v1, hole/h1,
+    /// R1/1#hole, R1, net:NAME): pads, tracks, vias, pours, graphics,
+    /// holes, courtyards, designators, silk, keepouts and mask openings,
+    /// each with its exact distance, nearest first. --kind (pad, track,
+    /// via, pour, graphic, hole, courtyard, designator, silk, keepout,
+    /// mask), --layer and --net narrow it, each repeatable.
+    Near {
+        board: String,
+        at: String,
+        #[arg(long)]
+        within: String,
+        #[arg(long = "kind")]
+        kinds: Vec<String>,
+        #[arg(long = "layer")]
+        layers: Vec<String>,
+        #[arg(long = "net")]
+        nets: Vec<String>,
+    },
     /// The unrouted connections of the board's open nets: for each, the
     /// nearest link joining two of its islands, with each end's reference,
     /// layer and point. --net for one net, --ref for a part's.
@@ -6316,6 +6335,21 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             a: a.clone(),
             b: b.clone(),
             layer: layer.clone(),
+        },
+        Command::Board(BoardCmd::Near {
+            board,
+            at,
+            within,
+            kinds,
+            layers,
+            nets,
+        }) => Request::BoardNear {
+            board: board.clone(),
+            at: point_arg("AT", at)?,
+            within: serde_json::json!(within),
+            kinds: kinds.clone(),
+            layers: layers.clone(),
+            nets: nets.clone(),
         },
         Command::Board(BoardCmd::Text(TextCmd::Add {
             board,

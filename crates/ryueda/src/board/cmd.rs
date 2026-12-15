@@ -454,6 +454,52 @@ pub fn measure(
     Ok(v)
 }
 
+/// `board.near` (ryueda 17.A): what lies within a distance of a point or
+/// a reference, nearest first, at most `NEAR_MAX_ITEMS` listed.
+pub fn near(
+    session: &mut Session,
+    board: &str,
+    at: &Value,
+    within: &Value,
+    kinds: &[String],
+    layers: &[String],
+    nets: &[String],
+) -> Result<Value> {
+    use super::near::{Filter, From, NEAR_MAX_ITEMS};
+    let id = find(session.project(), board)?.id.clone();
+    let unit = session.project().manifest.default_unit;
+    let d = crate::coord::nm(within, unit).map_err(|e| e.with("param", "within"))?;
+    let from = if at.is_array() {
+        let [x, y] = crate::coord::point(at, unit)?;
+        From::Point(ryu_board::geom::Point::new(x, y))
+    } else {
+        From::Ref(at.as_str().unwrap_or_default().to_owned())
+    };
+    let c = session.board_check(&id)?;
+    let f = Filter {
+        kinds: kinds.iter().cloned().collect(),
+        layers: layers.iter().cloned().collect(),
+        nets: nets.iter().cloned().collect(),
+    };
+    let got = super::near::within(&c.conn, &c.shapes, &from, d, &f)?;
+    let total = got.len();
+    let items: Vec<Value> = got
+        .iter()
+        .take(NEAR_MAX_ITEMS)
+        .map(super::near::Near::to_json)
+        .collect();
+    let mut v = json!({
+        "board": format!("board/{id}"),
+        "revision": session.project().boards[&id].revision,
+        "within_nm": d,
+        "items": items,
+    });
+    if total > NEAR_MAX_ITEMS {
+        v["truncated"] = json!(total);
+    }
+    Ok(v)
+}
+
 /// `board ratsnest` (design 924): each open net's unrouted connections,
 /// the nearest links that would join its islands, narrowed to a net or
 /// to the connections with an end on a part; and how many parts are
