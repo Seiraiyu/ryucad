@@ -465,12 +465,14 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
     }
     if let Some(n) = ask.net
         && !s.pads.iter().any(|p| p.net.as_deref() == Some(n))
+        && !s.tracks.iter().any(|t| t.net == n)
+        && !s.vias.iter().any(|v| v.net == n)
         && !s.pours.iter().any(|f| f.net == n && !f.regions.is_empty())
     {
         return Err(
             Error::new(
                 Code::NotFound,
-                format!("no placed pad or pour is on net {n}: `ryueda netlist` lists the design's nets, `rail:<name>` names a rail"),
+                format!("no placed pad, track or via, nor any pour, is on net {n}: `ryueda netlist` lists the design's nets, `rail:<name>` names a rail"),
             )
             .with("net", n),
         );
@@ -485,20 +487,35 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
         .map(|h| hole_shape(&h.shape))
         .collect();
     let outline = outline_drawn(s);
-    // The net's pads' copper, per copper layer.
+    // The net's copper, per copper layer: its pads', pours', tracks' and
+    // vias' (#1557).
     let n = s.n();
     let names = super::stackup::names(n);
     let net_copper = |index: Option<usize>| -> Vec<&Shape> {
-        s.pads
+        let Some((net, i)) = ask.net.zip(index) else {
+            return Vec::new();
+        };
+        s.pours
             .iter()
-            .filter(|p| ask.net.is_some() && p.net.as_deref() == ask.net)
-            .filter(|p| index.is_some_and(|i| p.on(i, n)))
-            .map(|p| &p.copper)
+            .filter(|f| f.net == net && f.layer == i)
+            .flat_map(|f| f.regions.iter())
             .chain(
-                s.pours
+                s.tracks
                     .iter()
-                    .filter(|f| ask.net == Some(f.net.as_str()) && index == Some(f.layer))
-                    .flat_map(|f| f.regions.iter()),
+                    .filter(|t| t.net == net && t.layer.index(n) == Some(i))
+                    .map(|t| &t.shape),
+            )
+            .chain(
+                s.pads
+                    .iter()
+                    .filter(|p| p.net.as_deref() == Some(net) && p.on(i, n))
+                    .map(|p| &p.copper),
+            )
+            .chain(
+                s.vias
+                    .iter()
+                    .filter(|v| v.net == net && v.from <= i && i <= v.to)
+                    .map(|v| &v.shape),
             )
             .collect()
     };
@@ -769,6 +786,74 @@ mod tests {
             1,
             "seen from the bottom: the through via's alone"
         );
+    }
+
+    /// The paths an SVG's group `layer` draws.
+    fn group_paths(svg: &str, layer: &str) -> usize {
+        svg.split(&format!("<g data-layer=\"{layer}\""))
+            .nth(1)
+            .map_or(0, |g| g[..g.find("</g>").unwrap()].matches("<path").count())
+    }
+
+    #[test]
+    fn a_nets_highlight_holds_its_tracks_and_vias() {
+        use crate::board::file::CopperLayer;
+        use crate::board::testing::{MM, UM, board};
+        // A net of a track on top and a through via, no pad (#1557).
+        let mut s = board(10 * MM, 5 * MM);
+        s.layers(4)
+            .track(
+                "t1",
+                "a",
+                CopperLayer::Top,
+                250 * UM,
+                &[(MM, MM), (5 * MM, MM)],
+            )
+            .via("v1", "a", (5 * MM, MM), 300 * UM, 600 * UM)
+            .track(
+                "t2",
+                "b",
+                CopperLayer::Top,
+                250 * UM,
+                &[(MM, 3 * MM), (5 * MM, 3 * MM)],
+            );
+        let draw = |layer: &str, net: &str| {
+            let layers = vec![layer.to_owned()];
+            render(
+                "b",
+                &s,
+                &Ask {
+                    layers: &layers,
+                    bottom: false,
+                    net: Some(net),
+                    window: None,
+                    size: 200,
+                    svg: true,
+                    ratsnest: &[],
+                    findings: &[],
+                    comments: &[],
+                    compare: None,
+                },
+            )
+            .map(|(_, _, svg)| String::from_utf8(svg).unwrap())
+        };
+        let top = draw("copper.top", "a").expect("a net of tracks and vias is found");
+        assert_eq!(
+            group_paths(&top, "copper.top:net"),
+            2,
+            "its track and its via"
+        );
+        let inner = draw("copper.in1", "a").unwrap();
+        assert_eq!(
+            group_paths(&inner, "copper.in1:net"),
+            1,
+            "the via spans in1"
+        );
+        let other = draw("copper.top", "b").unwrap();
+        assert_eq!(group_paths(&other, "copper.top:net"), 1, "b's track alone");
+        let e = draw("copper.top", "c").unwrap_err();
+        assert_eq!(e.code, Code::NotFound);
+        assert!(e.message.contains("track or via"), "{}", e.message);
     }
 
     #[test]
