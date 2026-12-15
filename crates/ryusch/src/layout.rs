@@ -901,8 +901,6 @@ mod tests {
 
 #[cfg(test)]
 mod without_tests {
-    use super::*;
-
     #[test]
     fn without_drops_what_it_names_and_keeps_the_rest() {
         let b = crate::testing::seeded(3, 4);

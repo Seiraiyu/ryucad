@@ -952,6 +952,7 @@ EXIT: dict[Code, int] = {
     Code.STANDARDS_INVALID: 1,
     Code.SYM_PIN_OFF_GRID: 1,
     Code.SYM_PIN_SIDE: 1,
+    Code.SYM_PIN_INWARD: 1,
     Code.SYM_PIN_GROUP: 1,
     Code.SYM_PIN_LENGTH: 1,
     Code.SYM_SHAPE: 1,
