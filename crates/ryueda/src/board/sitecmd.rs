@@ -1,0 +1,327 @@
+//! `board find-site` (ryueda 17.B, design 1358, #1590): legal places for
+//! a via (with its stub from a pad), a designator and a part, each judged
+//! by DRC on the project as it would be, ranked by a stated rule, and
+//! answered with the exact `--ops` that writes it. Nothing is written,
+//! and nothing routes a connection: a via's stub is the one leg from the
+//! pad named.
+
+use std::collections::BTreeSet;
+
+use ryu_board::geom::{Mdeg, Place, Point};
+use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
+use ryu_route::route::Step;
+use serde_json::{Value, json};
+
+use super::cmd::board_of;
+use super::file::{
+    Constraint, CopperLayer, PLACEMENT_KIND, Placement, PlacementSide, VIA_KIND, VIAS, Via,
+    placement_path, route_path,
+};
+use super::route::{Before, field, named_layer, net_of, nets, start};
+use super::routecmd::{Ctx, ROUTING_GRID_NM, VIA_SEARCH_NM, as_if, build, judged, steps_json};
+use super::routeworld::RouteWorld;
+use crate::coord;
+use crate::error::{Code, Error, Result};
+use crate::id::Id;
+use crate::session::Session;
+use crate::write::{Writes, new_id};
+
+/// The most sites one request answers.
+pub const MAX_SITES: usize = 8;
+/// The most candidates one request judges by DRC.
+pub const SITE_TRIES: usize = 64;
+/// How far a part's site may lie from its `--near` target, by default.
+pub const PART_NEAR_NM: i64 = 5_000_000;
+/// A designator's step outward from its part, and how far it goes.
+pub const DESIGNATOR_STEP_NM: i64 = 250_000;
+pub const DESIGNATOR_REACH_NM: i64 = 3_000_000;
+
+fn invalid(msg: impl Into<String>, param: &str) -> Error {
+    Error::new(Code::InvalidParam, msg.into()).with("param", param)
+}
+
+fn none(what: &str, searched_nm: i64, tried: usize, blocked_by: Vec<String>) -> Error {
+    Error::new(
+        Code::SiteNone,
+        format!("no legal place for {what} within {searched_nm} nm"),
+    )
+    .with("searched_nm", searched_nm)
+    .with("tried", tried)
+    .with("blocked_by", blocked_by)
+}
+
+/// `board.find_site`: `ask` is `{kind: via|designator|part, count?, …}`.
+pub fn find_site(session: &mut Session, board: &str, ask: &Value) -> Result<Value> {
+    let count = match field(ask, "count") {
+        None => 3,
+        Some(v) => match v.as_u64() {
+            Some(k) if (1..=MAX_SITES as u64).contains(&k) => k as usize,
+            _ => return Err(invalid(format!("--count is 1 to {MAX_SITES}"), "count")),
+        },
+    };
+    let (id, before) = start(session, board, None)?;
+    let sites = match field(ask, "kind").and_then(Value::as_str) {
+        Some("via") => vias(session, &id, ask, count, &before)?,
+        Some("designator") => designators(session, &id, ask, count, &before)?,
+        Some("part") => parts(session, &id, ask, count, &before)?,
+        _ => return Err(invalid("give --via, --designator or --part", "kind")),
+    };
+    Ok(json!({
+        "board": format!("board/{id}"),
+        "revision": session.project().boards[&id].revision,
+        "sites": sites,
+    }))
+}
+
+/// Via sites: the routing grid round the target, nearest first, each
+/// clear of other nets on every layer of its span and off every pad's
+/// copper (a via in a pad waits for stage 16's `via_in_pad`); with
+/// `for`, each with its stub from the pad, ranked by the stub's length.
+fn vias(
+    session: &mut Session,
+    id: &Id,
+    ask: &Value,
+    count: usize,
+    before: &Before,
+) -> Result<Vec<Value>> {
+    let check = session.board_check(id)?;
+    let p = session.project();
+    let unit = p.manifest.default_unit;
+    let b = &p.boards[id];
+    let file = board_of(b)?;
+    let n = check.shapes.n();
+    let net_text = field(ask, "net")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("a via site needs --net", "net"))?;
+    let net = net_of(&nets(p, &file.design)?, &file.design, net_text)?;
+    // The pad it serves, or a point.
+    let pad = match field(ask, "for").and_then(Value::as_str) {
+        Some(r) => {
+            let full = format!("{id}:{r}");
+            let pd = check
+                .shapes
+                .pads
+                .iter()
+                .find(|pd| pd.reference == full)
+                .ok_or_else(|| {
+                    Error::new(Code::NotFound, format!("board {id} has no pad {r}")).with("for", r)
+                })?;
+            if pd.net.as_deref() != Some(net.as_str()) {
+                return Err(invalid(format!("{r} isn't on {net}"), "for"));
+            }
+            Some((r.to_owned(), pd.at, if pd.top { 0 } else { n - 1 }))
+        }
+        None => None,
+    };
+    let target = match (&pad, field(ask, "near")) {
+        (Some((_, at, _)), _) => *at,
+        (None, Some(v)) => {
+            let [x, y] = coord::point(v, unit)?;
+            Point::new(x, y)
+        }
+        (None, None) => return Err(invalid("give --for PAD or --near X,Y", "for")),
+    };
+    let within = match field(ask, "within") {
+        Some(v) => coord::nm(v, unit)?,
+        None => VIA_SEARCH_NM,
+    };
+    let from_layer = pad.as_ref().map_or(0, |p| p.2);
+    let to_layer = match field(ask, "to_layer").and_then(Value::as_str) {
+        Some(l) => named_layer(l, n, "to_layer")?
+            .index(n)
+            .expect("a named layer"),
+        None => {
+            if from_layer == 0 {
+                n - 1
+            } else {
+                0
+            }
+        }
+    };
+    let blind = check.preset.blind_vias;
+    let span: Vec<usize> = if blind {
+        (from_layer.min(to_layer)..=from_layer.max(to_layer)).collect()
+    } else {
+        (0..n).collect()
+    };
+    let (via, _) = check.rules.via_default(Some(net.as_str()));
+    let opts = BodyOptions::default();
+    // No via on a pad's copper, its own net's included.
+    let pads: Vec<Body> = check
+        .shapes
+        .pads
+        .iter()
+        .filter(|pd| span.iter().any(|&l| pd.on(l, n)))
+        .map(|pd| Body::of_shape(&pd.copper, &opts))
+        .collect();
+    let d = via.diameter_nm;
+    // Drills keep their spacing whatever their net (`drc::hole_spacing`'s
+    // rule): the router's world leaves the via's own net out.
+    let holes: Vec<(Body, i64)> = check
+        .shapes
+        .holes
+        .iter()
+        .map(|h| {
+            let via_hole = matches!(h.of, super::shapes::HoleOf::Via(_));
+            let rule = if via_hole {
+                check.preset.via_hole_spacing_nm
+            } else {
+                check.preset.hole_spacing_nm
+            };
+            (h.shape.body(), rule)
+        })
+        .collect();
+    let drill = via.drill_nm;
+    let off_pads = |at: Point| {
+        let disc = Body::stroke(at, at, d);
+        let hole = Body::stroke(at, at, drill);
+        pads.iter()
+            .all(|pb| measure::touches(&disc, pb) == Verdict::No)
+            && holes
+                .iter()
+                .all(|(hb, rule)| measure::closer(&hole, hb, *rule) == Verdict::No)
+    };
+    let world = RouteWorld::new(&check);
+    let rnet = world.net_or_new(&net);
+    let (cands, by) = ryu_route::via::via_sites(
+        target,
+        ROUTING_GRID_NM,
+        within,
+        d,
+        &span,
+        rnet,
+        &world,
+        &world,
+        SITE_TRIES,
+        &off_pads,
+    );
+    let by = by.map(|k| world.reference(&k));
+    drop(world);
+    let tried = cands.len();
+    drop(check);
+    let mut out: Vec<(i64, Value)> = Vec::new();
+    for at in cands {
+        if out.len() >= count {
+            break;
+        }
+        let (lo, hi) = (span[0], *span.last().expect("a span"));
+        let layers = json!([
+            CopperLayer::at(lo, n).short(),
+            CopperLayer::at(hi, n).short()
+        ]);
+        match &pad {
+            Some((r, pad_at, layer)) => {
+                let check = session.board_check(id)?;
+                let ctx = Ctx::stub(&check, id, &net, *pad_at, *layer, at, to_layer);
+                drop(check);
+                let steps = vec![Step::Via {
+                    at,
+                    near: false,
+                    layer: to_layer,
+                    span: (!blind).then_some((0, n - 1)),
+                }];
+                let Ok((w, ours, made, _)) = build(session, &ctx, steps.clone()) else {
+                    continue;
+                };
+                if !judged(session, id, w, &ours, before)?.is_empty() {
+                    continue;
+                }
+                let stub: i64 = made["length_nm"]
+                    .as_object()
+                    .map_or(0, |m| m.values().filter_map(Value::as_i64).sum());
+                out.push((
+                    stub,
+                    json!({
+                        "at": [at.x, at.y],
+                        "stub_length_nm": stub,
+                        "layers": layers,
+                        "command": "board route",
+                        "ops": {
+                            "net": net, "from": r, "to": [at.x, at.y],
+                            "layer": CopperLayer::at(*layer, n).short(),
+                            "steps": steps_json(&steps, n),
+                            "mode": "walkaround", "search": "off",
+                        },
+                    }),
+                ));
+            }
+            None => {
+                let p = session.project();
+                let taken: BTreeSet<String> =
+                    p.boards[id].vias.keys().map(ToString::to_string).collect();
+                let vid = new_id(None, "via", |s| taken.contains(s))?;
+                let v = Via {
+                    net: net.clone(),
+                    at: [at.x, at.y],
+                    drill_nm: via.drill_nm,
+                    diameter_nm: via.diameter_nm,
+                    from: (blind && (lo, hi) != (0, n - 1)).then(|| CopperLayer::at(lo, n)),
+                    to: (blind && (lo, hi) != (0, n - 1)).then(|| CopperLayer::at(hi, n)),
+                    locked: false,
+                };
+                let mut w = Writes::default();
+                w.put(route_path(id, VIAS, &vid), &v, VIA_KIND);
+                let ours: BTreeSet<String> = [format!("{id}:via/{vid}")].into();
+                if !judged(session, id, w, &ours, before)?.is_empty() {
+                    continue;
+                }
+                let dx = (at.x - target.x) as f64;
+                let dy = (at.y - target.y) as f64;
+                let dist = ryu_math::sqrt(dx * dx + dy * dy).round() as i64;
+                out.push((
+                    dist,
+                    json!({
+                        "at": [at.x, at.y],
+                        "distance_nm": dist,
+                        "layers": layers,
+                        "command": "board via add",
+                        "ops": [{"net": net, "at": [at.x, at.y]}],
+                    }),
+                ));
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(none(
+            &format!("a via of {net}"),
+            within,
+            tried,
+            by.into_iter().collect(),
+        ));
+    }
+    // By the stub's length (or distance), then the grid's order.
+    out.sort_by_key(|(k, _)| *k);
+    Ok(out.into_iter().map(|(_, v)| v).collect())
+}
+
+/// The occurrence and placement a designator's or part's site is for.
+fn occurrence<'a>(
+    occs: &'a [super::occ::Occ<'a>],
+    design: &Id,
+    text: Option<&str>,
+    param: &str,
+) -> Result<&'a super::occ::Occ<'a>> {
+    let r = text.ok_or_else(|| invalid(format!("give --{param} REF"), param))?;
+    super::occ::resolve(occs, design, r)
+}
+
+
+fn designators(
+    _session: &mut Session,
+    _id: &Id,
+    _ask: &Value,
+    _count: usize,
+    _before: &Before,
+) -> Result<Vec<Value>> {
+    Err(invalid("designator sites come next (ryueda 17.B, Task 12)", "kind"))
+}
+
+fn parts(
+    _session: &mut Session,
+    _id: &Id,
+    _ask: &Value,
+    _count: usize,
+    _before: &Before,
+) -> Result<Vec<Value>> {
+    Err(invalid("part sites come next (ryueda 17.B, Task 13)", "kind"))
+}
