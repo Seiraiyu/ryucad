@@ -2050,6 +2050,32 @@ mod tests {
     use crate::board::preset;
     use crate::board::testing::{MM, UM, board};
 
+    /// #1475: a via and its stub lying inside their own pad touch it,
+    /// proved, never "within 77 nm of touching".
+    #[test]
+    fn a_via_and_its_stub_inside_their_pad_join_it() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (560 * UM, 620 * UM), Some("a"))
+            .via("v1", "a", (5 * MM, 5 * MM - 20 * UM), 300 * UM, 600 * UM)
+            .track(
+                "t1",
+                "a",
+                CopperLayer::Top,
+                250 * UM,
+                &[(5 * MM, 5 * MM - 20 * UM), (5 * MM, 5 * MM)],
+            );
+        let c = connect::connect("b", &s);
+        let found = copper(&c, false);
+        assert!(
+            found.iter().all(|f| f.code != Code::CopperContactUncertain),
+            "{found:?}"
+        );
+        // The stub shares the pad's island, so the pad's own mask opening
+        // isn't another island's (the route refused by it, #1475).
+        let mask = mask_clearance(&c, &s, &preset::JLC_2L, Scope::All);
+        assert!(mask.is_empty(), "{mask:?}");
+    }
+
     /// ryueda 8.A: an empty copper layer is a warning; a used one isn't.
     #[test]
     fn an_empty_copper_layer_is_a_warning_and_a_used_one_isnt() {
