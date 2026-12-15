@@ -1489,8 +1489,9 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.lines().any(|l| l.contains(" barrier marker=1,2 id=")
-                && l.ends_with("full=the watch started")),
+            text.lines()
+                .any(|l| l.contains(" barrier marker=1,2 id=")
+                    && l.ends_with("full=the watch started")),
             "{text}"
         );
         assert!(
