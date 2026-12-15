@@ -1349,3 +1349,53 @@ fn a_base_flanges_open_profile_edits() {
     let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "bu"}));
     assert_eq!(v["bends"].as_array().unwrap().len(), 2, "{v}");
 }
+
+/// Countersinks and counterbores in a 3 mm plate leave it sheet metal (#1516).
+#[test]
+fn countersinks_and_counterbores_stay_in_the_slab() {
+    let (_dir, mut s) = project();
+    chain(
+        &mut s,
+        "s",
+        "xy",
+        &[[0.0, 0.0], [60.0, 0.0], [60.0, 40.0], [0.0, 40.0]],
+        true,
+    );
+    // reverse: the plate lies in z ∈ [-3, 0], under holes drilled from xy.
+    base(
+        &mut s,
+        "plate",
+        "s",
+        json!({"thickness": "3 mm", "reverse": true}),
+    );
+    add(&mut s, json!({"type": "sketch", "id": "h", "plane": "xy"}));
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "h", "ops": [
+            {"op": "add", "id": "k", "type": "point", "at": [15.0, 20.0]},
+            {"op": "add", "type": "fix", "a": "k"},
+            {"op": "add", "id": "c", "type": "point", "at": [45.0, 20.0]},
+            {"op": "add", "type": "fix", "a": "c"}]}),
+    );
+    add(
+        &mut s,
+        json!({"type": "hole", "id": "cb", "sketch": "h", "points": ["c"],
+        "form": "counterbore", "diameter": "3.4 mm",
+        "counterbore": {"diameter": "6.5 mm", "depth": "1.5 mm"},
+        "depth": "through_all", "targets": ["plate"]}),
+    );
+    add(
+        &mut s,
+        json!({"type": "hole", "id": "csk", "sketch": "h", "points": ["k"],
+        "form": "countersink", "diameter": "3.4 mm",
+        "countersink": {"diameter": "7 mm", "angle": "90 deg"},
+        "depth": "through_all", "targets": ["plate"]}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["bends"], json!([]), "{v}");
+    assert!(
+        (v["thickness_m"].as_f64().unwrap() - 3e-3).abs() < 1e-12,
+        "{v}"
+    );
+}
