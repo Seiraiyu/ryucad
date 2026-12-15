@@ -66,6 +66,13 @@ fn bar(d: Duration) -> Duration {
     bar_of(d, strict())
 }
 
+/// `strict` with `RYUEDA_BARS=1`, else `loose`: a loose limit sized from
+/// shared runners' recorded times where ten times the strict one isn't
+/// enough for their variance (the strict limit is unchanged).
+fn bar_or(strict_d: Duration, loose: Duration) -> Duration {
+    if strict() { strict_d } else { loose }
+}
+
 /// Whether this machine is set aside for measuring (`RYUEDA_BARS=1`).
 fn strict() -> bool {
     std::env::var("RYUEDA_BARS").is_ok_and(|v| v == "1")
@@ -1588,7 +1595,13 @@ fn a_plane_fills_within_its_bar() {
         f[0].thermals.len()
     );
     assert!(!f[0].regions.is_empty());
-    assert!(took < bar(Duration::from_millis(500)), "{took:?}");
+    // Strict: design 924's 500 ms. Loose (#1429): macos-latest's shared
+    // runners took 3.85, 4.96, 5.17 and 7.36 s against ten times that
+    // (release 12.B's dry run 48746208082), so 15 s, twice the worst seen.
+    assert!(
+        took < bar_or(Duration::from_millis(500), Duration::from_secs(15)),
+        "{took:?}"
+    );
 }
 
 /// Design 732's bar: a track write on the breakout as agent round 5.D
@@ -1625,6 +1638,8 @@ fn a_breakout_track_write_answers_its_delta_within_its_bar() {
         .unwrap()
         .to_owned();
     let mut worst = Duration::ZERO;
+    // Each timed track lies off the board, an error DRC reports, so it
+    // says --allow-errors (#1565).
     for i in 0..5 {
         let y = format!("{}", 1 + i);
         let t = Instant::now();
@@ -1642,6 +1657,7 @@ fn a_breakout_track_write_answers_its_delta_within_its_bar() {
             &format!("24,{y}"),
             "--id",
             &format!("x{i}"),
+            "--allow-errors",
         ]);
         worst = worst.max(t.elapsed());
         assert!(v["drc"].get("added").is_some(), "{v}");
@@ -1690,7 +1706,7 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
     // The bar's own GND track and via go in the bottom left corner, open
     // top GND pour over the in1 plane in the round's board (32 x 16 mm,
     // TP3 above it): DRC judges them wherever they land, so each delta is
-    // real either way.
+    // real either way, so the writes say --allow-errors (#1565).
     let (x0, y0) = (3.0, 1.2);
     let outer = "top";
     let mut worst = BTreeMap::new();
@@ -1723,6 +1739,7 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
                 &format!("{x},{}", y + 0.4),
                 "--id",
                 &track,
+                "--allow-errors",
             ],
         );
         time(
@@ -1738,6 +1755,7 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
                 &format!("{x},{}", y + 0.4),
                 "--id",
                 &format!("bv{i}"),
+                "--allow-errors",
             ],
         );
         time(
@@ -1782,6 +1800,7 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
                 &format!("{x},{}", y0 + 0.4),
                 "--id",
                 &format!("ba{i}"),
+                "--allow-errors",
             ],
         );
     }

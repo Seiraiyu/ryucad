@@ -203,6 +203,7 @@ pub fn edit(
     cutouts: Option<&Value>,
     layers: Option<u32>,
     stackup: Option<&Value>,
+    preset: Option<&str>,
     expected: Option<&str>,
 ) -> Result<Value> {
     let p = session.project();
@@ -219,6 +220,20 @@ pub fn edit(
             );
         }
         file.name = n.to_owned();
+    }
+    // A preset's name: the board's rules resolve from it (#1487).
+    if let Some(name) = preset {
+        if super::preset::resolve(p, name).is_none() {
+            return Err(Error::new(
+                Code::BoardPresetNotFound,
+                format!(
+                    "there is no preset {name}; presets are {}",
+                    super::preset::names_in(p)
+                ),
+            )
+            .with("preset", name));
+        }
+        file.preset = name.to_owned();
     }
     // An envelope's outline and cutouts are MCAD's until detached.
     if file.mcad.is_some() {
@@ -247,14 +262,46 @@ pub fn edit(
                 .with("param", "stackup"),
         );
     }
+    let chosen = super::preset::resolve(p, &file.preset)
+        .map_or_else(|| super::preset::DEFAULT.clone(), |a| (*a).clone());
     if let Some(n) = layers {
-        let preset = super::preset::by_name(&file.preset).unwrap_or(super::preset::DEFAULT);
         file.stackup = (n != 2)
-            .then(|| super::stackup::even(preset, n as usize))
+            .then(|| super::stackup::even(&chosen, n as usize))
             .transpose()?;
     }
     if let Some(v) = stackup {
         file.stackup = Some(stackup_from(v, unit)?);
+    }
+    // A board reads its preset's stackup only from a built-in
+    // (`stackup::of`), so a project preset's is written into the board
+    // that takes it with none of its own (#1487; the lookup is #1617).
+    if preset.is_some_and(|n| super::preset::by_name(n).is_none()) && file.stackup.is_none() {
+        file.stackup = Some(chosen.stackup());
+    }
+    // A copper count its preset isn't made for (#1487).
+    let mut warnings = Vec::new();
+    let has = super::stackup::copper_count(&file);
+    let made = chosen.stackup().copper();
+    if has != made {
+        let presets: Vec<String> = super::preset::ALL
+            .iter()
+            .filter(|x| x.stackup().copper() == has)
+            .map(|x| x.name.to_string())
+            .collect();
+        warnings.push(json!(
+            Error::new(
+                Code::PresetLayersMismatch,
+                format!(
+                    "board {id} has {has} copper layers, but its preset {} is made for {made}; `ryueda board edit {id} --preset NAME` takes one of: {}",
+                    chosen.name,
+                    presets.join(", ")
+                ),
+            )
+            .with("preset", chosen.name.as_ref())
+            .with("preset_layers", made)
+            .with("layers", has)
+            .with("presets", &presets)
+        ));
     }
     let mut w = Writes::default();
     w.put(board_path(&id), &file, BOARD_KIND);
@@ -262,6 +309,9 @@ pub fn edit(
     commit(session, &format!("board {id}"), w)?;
     let mut v = answer(session.project(), &id);
     v["drc"] = super::drc::delta(session, &id, before);
+    if !warnings.is_empty() {
+        v["warnings"] = json!(warnings);
+    }
     Ok(v)
 }
 

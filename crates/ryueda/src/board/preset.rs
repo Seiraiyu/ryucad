@@ -100,6 +100,11 @@ pub struct Preset {
     pub npth_hole_clearance_nm: i64,
     /// Whether the process makes blind and buried vias.
     pub blind_vias: bool,
+    /// Whether the process fills and caps vias in pads (#1475): without
+    /// it, no via may lie in a surface pad of its own net, and every via
+    /// keeps the mask gap from any surface pad.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub via_in_pad: bool,
     /// Inner layers' least distance from copper to a via's and a through
     /// pad's hole wall, where it differs from the outer layers'.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -334,6 +339,7 @@ pub const JLC_2L: Preset = Preset {
     pth_hole_clearance_nm: 280_000,
     npth_hole_clearance_nm: 200_000,
     blind_vias: false,
+    via_in_pad: false,
     inner_via_hole_clearance_nm: None,
     inner_pth_hole_clearance_nm: None,
     stackup: None,
@@ -401,6 +407,7 @@ pub const JLC_4L: Preset = Preset {
     pth_hole_clearance_nm: 280_000,
     npth_hole_clearance_nm: 200_000,
     blind_vias: false,
+    via_in_pad: false,
     inner_via_hole_clearance_nm: Some(200_000),
     inner_pth_hole_clearance_nm: Some(300_000),
     stackup: None,

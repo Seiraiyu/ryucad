@@ -882,7 +882,7 @@ fn buck_board(golden: &mut Golden, at: &Path) {
         ));
         scene_copper.as_object_mut().unwrap().remove("token");
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
-        assert_eq!(drc["findings"], serde_json::json!([]), "{drc}");
+        assert_eq!(unwaived(&drc["findings"]), serde_json::json!([]), "{drc}");
         renders.insert("ipc2581".to_owned(), ipc2581_hash(&board, threads, id));
         ryueda(&board, threads, &["board", "export", id, "--out", "fab"]);
         let mut exported = BTreeMap::new();
@@ -1110,7 +1110,7 @@ fn enclosure_board(golden: &mut Golden, at: &Path) {
         }
     }
     let (show, drc, ipc, mcad) = first.unwrap();
-    assert_eq!(drc["findings"], serde_json::json!([]), "{drc}");
+    assert_eq!(unwaived(&drc["findings"]), serde_json::json!([]), "{drc}");
     golden.json("board.enclosure.show", &show);
     golden.json("board.enclosure.drc", &drc);
     golden.got.insert("board.enclosure.ipc2581".to_owned(), ipc);
@@ -1297,7 +1297,7 @@ fn rp2040_board(golden: &mut Golden, at: &Path) {
             );
         }
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
-        assert_eq!(drc["findings"], serde_json::json!([]), "{drc}");
+        assert_eq!(unwaived(&drc["findings"]), serde_json::json!([]), "{drc}");
         let extra = serde_json::json!({
             "length": strip(ryueda(&board, threads, &["board", "length", id, "--class", "qspi"])),
             "pairs": {
@@ -1910,8 +1910,20 @@ fn routes(golden: &mut Golden, at: &Path) {
             "28,5", "--id", "s1",
         ]);
         run(&[
-            "board", "track", "add", "main", "--net", &n2, "--layer", "top", "--path", "1,4.68",
-            "29,4.68", "--id", "s2",
+            "board",
+            "track",
+            "add",
+            "main",
+            "--net",
+            &n2,
+            "--layer",
+            "top",
+            "--path",
+            "1,4.68",
+            "29,4.68",
+            "--id",
+            "s2",
+            "--allow-errors",
         ]);
         let shoved = |v: &Value| json!({"tracks": v["tracks"], "track": v["track"], "via": v["via"], "shoved": v["shoved"], "length_nm": v["length_nm"]});
         let shove = run(&[
@@ -2301,6 +2313,9 @@ fn the_impedance_judges_cache_changes_no_verdict() {
             "usb_dp",
             "--at",
             &format!("{},{}", mm(end.x), mm(end.y)),
+            // Wherever it lands DRC may judge it too (#1565); the
+            // impedance verdict is what's compared.
+            "--allow-errors",
         ],
         &[],
     );
@@ -3782,4 +3797,20 @@ fn footprint_section(golden: &mut Golden, at: &Path) {
     golden.json("footprint.authored", &file);
     golden.got.insert("footprint.authored.svg".into(), svg);
     golden.json("footprint.authored.lint", &lint);
+}
+
+/// The DRC findings no waiver covers. The reference boards waive only
+/// their exposed pads' thermal vias (#1475), and those must be all.
+fn unwaived(findings: &serde_json::Value) -> serde_json::Value {
+    let all = findings.as_array().expect("findings");
+    for f in all.iter().filter(|f| !f["waived"].is_null()) {
+        assert_eq!(f["code"], "drc_via_in_pad", "{f}");
+        assert_eq!(f["waived"]["reason"], "thermal vias in EP, intended", "{f}");
+    }
+    serde_json::Value::Array(
+        all.iter()
+            .filter(|f| f["waived"].is_null())
+            .cloned()
+            .collect(),
+    )
 }

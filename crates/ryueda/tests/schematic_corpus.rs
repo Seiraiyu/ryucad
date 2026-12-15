@@ -3573,13 +3573,41 @@ fn corpus_board_branches_merge_by_their_first_repairs() {
         met.iter().filter(|k| *k == "board_clash").count() >= 2,
         "{met:?}"
     );
-    // `board drc` fails (and `ryueda` with it) on any error not waived.
-    let report = ryueda(&board, 1, &["board", "drc", buck_board::BOARD]);
+    // `board drc` fails on any error not waived; its report comes either
+    // way. The sides' own tracks reach no pads (copper_dangling, #1388),
+    // as they did on each side; nothing else may be left.
+    let mut cmd = Command::cargo_bin("ryueda").unwrap();
+    cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
+    cmd.current_dir(&board)
+        .env("RYUEDA_NO_DAEMON", "1")
+        .env("RYUEDA_ID_SEED", "corpus")
+        .env("RYUEDA_CONFIG_DIR", board.join("..").join("config"));
+    for v in ryueda_parts::distributor::env_vars() {
+        cmd.env_remove(v);
+    }
+    let out = cmd
+        .args(["board", "drc", buck_board::BOARD])
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let report = if v["ok"] == true {
+        v["result"].clone()
+    } else {
+        assert_eq!(v["error"]["code"], "check_failed", "{v}");
+        v["error"]["details"]["report"].clone()
+    };
+    let sides = ["tvs", "tss", "tss2"].map(|t| format!("{}:track/{t}", buck_board::BOARD));
     let errors: Vec<&Value> = report["findings"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|f| f["severity"] == "error" && f["waived"].is_null())
+        .filter(|f| {
+            !(f["code"] == "copper_dangling"
+                && f["refs"]
+                    .as_array()
+                    .is_some_and(|r| r.iter().all(|x| sides.iter().any(|s| x == s.as_str()))))
+        })
         .collect();
     assert!(
         errors.is_empty(),

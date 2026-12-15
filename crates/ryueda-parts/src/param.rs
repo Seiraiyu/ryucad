@@ -178,7 +178,7 @@ pub fn quantity(text: &str, dim: Dim) -> Option<Dec> {
 }
 
 /// An SI value of `dim` as the text [`quantity`] reads back to the same
-/// value: the float's shortest decimal, then the prefix that leaves 1 to
+/// value: the float rounded to 15 significant digits (#1485), then the prefix that leaves 1 to
 /// 999 before the point (`1e-7` F is `100 nF`), `p` and `G` at the ends.
 /// `None` for a value that isn't finite or a dimension that isn't
 /// electrical.
@@ -186,9 +186,21 @@ pub fn si_text(si: f64, dim: Dim) -> Option<String> {
     if !si.is_finite() {
         return None;
     }
+    dec_text(decimal(si)?, dim)
+}
+
+/// The digits a float's text is rounded to (#1485): every f64 holds 15.
+const FLOAT_DIGITS: u32 = 15;
+
+/// A float as an exact decimal of [`FLOAT_DIGITS`], so `1e-7 × (1 + ε)`
+/// is `1e-7`.
+fn decimal(x: f64) -> Option<Dec> {
+    Some(Dec::parse(&format!("{x:e}"))?.round(FLOAT_DIGITS))
+}
+
+/// An exact SI value of `dim` as [`si_text`] writes it.
+fn dec_text(v: Dec, dim: Dim) -> Option<String> {
     let (_, _, symbol) = Dim::ELECTRICAL.iter().find(|(_, d, _)| *d == dim)?;
-    // Rust writes an f64 as the shortest text that reads back to it.
-    let v = Dec::parse(&format!("{si}"))?;
     if v == Dec::ZERO {
         return Some(format!("0 {symbol}"));
     }
@@ -207,15 +219,27 @@ pub fn si_text(si: f64, dim: Dim) -> Option<String> {
     Some(format!("{} {prefix}{symbol}", v.shift(-by)?))
 }
 
+/// A vocabulary quantity's text as [`si_text`] writes it, when stored text
+/// differs (#1485: caches synced before ryueda 0.3.2 hold
+/// `100.00000000000001 nF`). `None` when there's nothing to tidy.
+pub fn tidy(name: &str, text: &str) -> Option<String> {
+    let Kind::Quantity(dim) = kind_of(name)? else {
+        return None;
+    };
+    let exact = quantity(text, dim)?;
+    let round = exact.round(FLOAT_DIGITS);
+    if round == exact {
+        return None;
+    }
+    dec_text(round, dim)
+}
+
 /// A fraction as a percentage (`0.01` is `1%`).
 pub fn percent_text(fraction: f64) -> Option<String> {
     if !fraction.is_finite() {
         return None;
     }
-    Some(format!(
-        "{}%",
-        Dec::parse(&format!("{fraction}"))?.shift(2)?
-    ))
+    Some(format!("{}%", decimal(fraction)?.shift(2)?))
 }
 
 /// A range in °C as the vocabulary writes it.
@@ -223,10 +247,7 @@ pub fn range_text(low: f64, high: f64) -> Option<String> {
     if !(low.is_finite() && high.is_finite()) {
         return None;
     }
-    let (a, b) = (
-        Dec::parse(&format!("{low}"))?,
-        Dec::parse(&format!("{high}"))?,
-    );
+    let (a, b) = (decimal(low)?, decimal(high)?);
     (a <= b).then(|| format!("{a} °C to {b} °C"))
 }
 
@@ -266,7 +287,9 @@ pub fn read_kind(kind: Kind, text: &str) -> Option<Value> {
     match kind {
         Kind::Quantity(dim) => Some(Value::Quantity {
             dim,
-            si: quantity(t, dim)?,
+            // Text a cache stored with a float's error (#1485) reads as
+            // the value it stands for.
+            si: quantity(t, dim)?.round(FLOAT_DIGITS),
         }),
         Kind::Tolerance => tolerance(t),
         Kind::TemperatureCoefficient => per_kelvin(t),
@@ -371,6 +394,31 @@ mod tests {
         read(name, text)
             .unwrap_or_else(|| panic!("{name} is in the vocabulary"))
             .unwrap_or_else(|e| panic!("{name}={text}: {e}"))
+    }
+
+    /// #1485: a float with its rounding error is written as the value it
+    /// stands for, and stored text with the error reads as that value.
+    #[test]
+    fn floats_and_stored_text_carry_no_rounding_error() {
+        let c = Dim::CAPACITANCE;
+        for (si, text) in [
+            (1.0000000000000001e-7, "100 nF"),
+            (9.999999999999999e-6, "10 uF"),
+            (9.999999999999999e-5, "100 uF"),
+            (2.2000000000000003e-9, "2.2 nF"),
+            (4.700000000000001e-9, "4.7 nF"),
+        ] {
+            assert_eq!(si_text(si, c).as_deref(), Some(text), "{si}");
+        }
+        let have = read_kind(Kind::Quantity(c), "100.00000000000001 nF").unwrap();
+        let asked = read_kind(Kind::Quantity(c), "100nF").unwrap();
+        assert_eq!(have, asked);
+        assert_eq!(
+            tidy("capacitance", "100.00000000000001 nF").as_deref(),
+            Some("100 nF")
+        );
+        assert_eq!(tidy("capacitance", "100 nF"), None);
+        assert_eq!(tidy("package", "0402"), None);
     }
 
     #[test]
