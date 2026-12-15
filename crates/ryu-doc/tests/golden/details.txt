@@ -467,6 +467,10 @@ site_none exit 1 "Site none"
   tried num How many candidate places it judged.
   blocked_by arr What blocked the nearest candidate, by board reference, when known.
 
+fanout_none exit 1 "Fanout none"
+  considered num How many pads the request named, before those already on a via or track were set aside.
+  left arr Each pad that could take no via: {pad, code, blocked_by}.
+
 board_edge_cut_outside exit 1 "Board edge cut outside"
   occurrence str The part whose edge cut lies outside, as `<board>:<designator>`.
 

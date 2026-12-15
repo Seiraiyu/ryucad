@@ -748,6 +748,10 @@ details! {
         key("tried", Num, "How many candidate places it judged."),
         key("blocked_by", Arr, "What blocked the nearest candidate, by board reference, when known."),
     ],
+    FanoutNone => [
+        key("considered", Num, "How many pads the request named, before those already on a via or track were set aside."),
+        key("left", Arr, "Each pad that could take no via: {pad, code, blocked_by}."),
+    ],
     PourEmpty => [
         key("net", Str, "The pour's net."),
         key("islands_removed", Num, "How many islands its net's copper doesn't reach were dropped."),
@@ -2052,6 +2056,7 @@ mod tests {
             Code::BoardReferenceNotFound,
             Code::SwapNotPlaced,
             Code::SiteNone,
+            Code::FanoutNone,
             Code::BoardEdgeCutOutside,
             Code::McadStale,
             Code::ModelProjectMissing,

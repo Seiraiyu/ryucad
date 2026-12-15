@@ -408,6 +408,7 @@ class Code(str, Enum):
     BOARD_REFERENCE_NOT_FOUND = "board_reference_not_found"
     SWAP_NOT_PLACED = "swap_not_placed"
     SITE_NONE = "site_none"
+    FANOUT_NONE = "fanout_none"
     BOARD_FOOTPRINT_UNSUPPORTED = "board_footprint_unsupported"
     BOARD_EDGE_CUT_OUTSIDE = "board_edge_cut_outside"
     MCAD_STALE = "mcad_stale"
@@ -1000,6 +1001,7 @@ EXIT: dict[Code, int] = {
     Code.BOARD_REFERENCE_NOT_FOUND: 1,
     Code.SWAP_NOT_PLACED: 1,
     Code.SITE_NONE: 1,
+    Code.FANOUT_NONE: 1,
     Code.BOARD_FOOTPRINT_UNSUPPORTED: 1,
     Code.BOARD_EDGE_CUT_OUTSIDE: 1,
     Code.MCAD_STALE: 1,
