@@ -984,7 +984,7 @@ enum SymbolCmd {
         #[arg(long)]
         units: Option<u32>,
         /// A JSON list of ops: {"op": "add", "pin": "1", "type": "passive",
-        /// "at": ["0", "3.81 mm"], "side": "down"}, {"op": "add", "graphic":
+        /// "at": ["0", "3.81 mm"], "side": "up"}, {"op": "add", "graphic":
         /// "rect", "start": [...], "end": [...]}, ...
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = ops, default_value = "[]")]

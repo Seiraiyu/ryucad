@@ -1208,8 +1208,8 @@ fn an_alias_named_self_is_refused() {
 
 /// A two-pin resistor drawn as a box, as ops.
 const RESISTOR: &str = r#"[
-    {"op": "add", "pin": "1", "type": "passive", "at": ["0", "3.81"], "side": "down", "length": "1.27 mm"},
-    {"op": "add", "pin": "2", "type": "passive", "at": ["0", "-3.81"], "side": "up", "length": "1.27 mm"},
+    {"op": "add", "pin": "1", "type": "passive", "at": ["0", "3.81"], "side": "up", "length": "1.27 mm"},
+    {"op": "add", "pin": "2", "type": "passive", "at": ["0", "-3.81"], "side": "down", "length": "1.27 mm"},
     {"op": "add", "graphic": "rect", "start": ["-1.016", "2.54"], "end": ["1.016", "-2.54"]}
 ]"#;
 
@@ -6119,7 +6119,17 @@ fn the_style_is_written_by_commands() {
     // The engine reads it: R1's text is drawn large, and stays where it
     // stood while it still fits there.
     assert!(svg().contains("font-size=\"1.778\""), "a larger text");
-    assert_eq!(layout(&p.direct), before, "text that still fits stays");
+    // Its place and its text's place hold; the region's frame, which
+    // wraps its parts' text, may grow round the larger text.
+    let places = |text: &str| {
+        let v: serde_json::Value = serde_json::from_str(text).unwrap();
+        (v["placed"].clone(), v["text"].clone())
+    };
+    assert_eq!(
+        places(&layout(&p.direct)),
+        places(&before),
+        "text that still fits stays"
+    );
     p.ok(&["style", "set", "tag=dnp", "dash=true"]);
     assert_eq!(
         p.ok(&["style"])["project"]["rules"][0]["select"]["tag"],

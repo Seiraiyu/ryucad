@@ -1448,7 +1448,9 @@ mod tests {
         // Its fix turns it back, and is offered: it adds no finding.
         assert_eq!(
             f.fixes,
-            [vec![serde_json::json!({"op": "set", "pin": "1", "side": was})]]
+            [vec![
+                serde_json::json!({"op": "set", "pin": "1", "side": was})
+            ]]
         );
         // A resistor drawn inside out, as ryueda 3.B's bars drew it: both
         // pins.
