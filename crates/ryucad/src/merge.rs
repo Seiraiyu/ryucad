@@ -2198,7 +2198,8 @@ mod tests {
                    "b": {"instance": ["q"], "at": "origin"}})
         };
         let base = side(json!([{"about": "x", "angle": "90 deg"}]));
-        let ours = side(json!([{"about": "x", "angle": "90 deg"}, {"about": "z", "angle": "5 deg"}]));
+        let ours =
+            side(json!([{"about": "x", "angle": "90 deg"}, {"about": "z", "angle": "5 deg"}]));
         let theirs = side(json!([{"about": "y", "angle": "90 deg"}]));
         assert!(is_connector(&ours["a"]));
         let m = merge(Some(&base), &ours, &theirs);

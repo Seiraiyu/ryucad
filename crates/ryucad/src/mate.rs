@@ -2189,8 +2189,22 @@ pub(crate) mod tests {
             json!({"part": "machine", "kind": "assembly"}),
         )
         .unwrap();
-        place_in(dir.path(), "stage", "r", "plate", json!("working"), [0.0, 0.0, 0.0]);
-        place_in(dir.path(), "machine", "yl", "stage", json!("working"), [0.3, 0.0, 0.0]);
+        place_in(
+            dir.path(),
+            "stage",
+            "r",
+            "plate",
+            json!("working"),
+            [0.0, 0.0, 0.0],
+        );
+        place_in(
+            dir.path(),
+            "machine",
+            "yl",
+            "stage",
+            json!("working"),
+            [0.3, 0.0, 0.0],
+        );
         s.refresh().unwrap();
         for (i, of, fixed) in [
             ("machine", "machine", true),

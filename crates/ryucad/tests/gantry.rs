@@ -39,10 +39,7 @@ fn gantry(threads: usize) -> (tempfile::TempDir, Session, Value) {
                    "params": {"x": 30, "y": 30, "z": 10},
                    "placement": {"origin": ["-15 mm", "-15 mm", "0 mm"]}}),
         ),
-        op(
-            "part.create",
-            json!({"part": "stage", "kind": "assembly"}),
-        ),
+        op("part.create", json!({"part": "stage", "kind": "assembly"})),
         op(
             "feature.add",
             json!({"part": "stage", "type": "instance", "id": "r", "of": "rail", "fixed": true}),
@@ -62,10 +59,7 @@ fn gantry(threads: usize) -> (tempfile::TempDir, Session, Value) {
             json!({"part": "machine", "type": "instance", "id": "yl", "of": "stage",
                    "fixed": true, "placement": placement})
         }),
-        op(
-            "part.create",
-            json!({"part": "gantry", "kind": "assembly"}),
-        ),
+        op("part.create", json!({"part": "gantry", "kind": "assembly"})),
         op(
             "feature.add",
             json!({"part": "gantry", "type": "instance", "id": "machine", "of": "machine",

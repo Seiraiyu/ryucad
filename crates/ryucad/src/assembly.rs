@@ -203,16 +203,19 @@ impl Model {
             .filter(|(_, r)| r.is_err())
             .map(|(id, _)| id.to_string())
             .collect();
-        let mut m = Model::new(vec![Occurrence {
-            path: Vec::new(),
-            part: part.id.clone(),
-            rev: rev.clone(),
-            solids: shown,
-            datums: Arc::new(datums),
-            places: Arc::new(crate::places::Places::of(part, result)),
-            pose: Rigid::IDENTITY,
-            within: Vec::new(),
-        }], Vec::new());
+        let mut m = Model::new(
+            vec![Occurrence {
+                path: Vec::new(),
+                part: part.id.clone(),
+                rev: rev.clone(),
+                solids: shown,
+                datums: Arc::new(datums),
+                places: Arc::new(crate::places::Places::of(part, result)),
+                pose: Rigid::IDENTITY,
+                within: Vec::new(),
+            }],
+            Vec::new(),
+        );
         m.failing = (!failing.is_empty()).then_some(failing);
         m
     }
@@ -1906,11 +1909,42 @@ pub(crate) mod tests {
     #[test]
     fn an_assembly_model_keeps_its_subassemblies_frames() {
         let (dir, mut s) = project();
-        call(&mut s, "part.create", json!({"part": "stage", "kind": "assembly"})).unwrap();
-        call(&mut s, "part.create", json!({"part": "empty", "kind": "assembly"})).unwrap();
-        place_in(dir.path(), "stage", "r", "plate", json!("working"), [0.0, 0.0, 0.0]);
-        place_in(dir.path(), "frame", "s1", "stage", json!("working"), [0.1, 0.0, 0.0]);
-        place_in(dir.path(), "stage", "inner", "empty", json!("working"), [0.0, 0.02, 0.0]);
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "stage", "kind": "assembly"}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "empty", "kind": "assembly"}),
+        )
+        .unwrap();
+        place_in(
+            dir.path(),
+            "stage",
+            "r",
+            "plate",
+            json!("working"),
+            [0.0, 0.0, 0.0],
+        );
+        place_in(
+            dir.path(),
+            "frame",
+            "s1",
+            "stage",
+            json!("working"),
+            [0.1, 0.0, 0.0],
+        );
+        place_in(
+            dir.path(),
+            "stage",
+            "inner",
+            "empty",
+            json!("working"),
+            [0.0, 0.02, 0.0],
+        );
         s.refresh().unwrap();
         let m = s.model(&id("frame"), &Rev::Working).unwrap();
         let frames: Vec<(String, [f64; 3])> = m
@@ -1931,7 +1965,14 @@ pub(crate) mod tests {
         // Another empty subassembly changes the model's hash: no
         // occurrence's pose covers it.
         let before = m.hash.clone();
-        place_in(dir.path(), "stage", "inner2", "empty", json!("working"), [0.0, 0.03, 0.0]);
+        place_in(
+            dir.path(),
+            "stage",
+            "inner2",
+            "empty",
+            json!("working"),
+            [0.0, 0.03, 0.0],
+        );
         s.refresh().unwrap();
         assert_ne!(s.model(&id("frame"), &Rev::Working).unwrap().hash, before);
     }

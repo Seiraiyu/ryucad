@@ -658,8 +658,9 @@ mod tests {
     fn turns_compose_in_the_frames_own_axes_and_quarter_turns_are_exact() {
         use crate::doc::mate::Turn;
         use crate::doc::pattern::OriginAxis;
-        let angle =
-            |s: &str| Quantity::eval_as(s, crate::units::Field::Angle, &|_| unreachable!()).unwrap();
+        let angle = |s: &str| {
+            Quantity::eval_as(s, crate::units::Field::Angle, &|_| unreachable!()).unwrap()
+        };
         let turn = |about, s: &str| Turn {
             about,
             angle: angle(s),

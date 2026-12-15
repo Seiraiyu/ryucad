@@ -677,16 +677,22 @@ pub const TURNS_FORMAT: u64 = 30;
 /// list.
 pub fn json_needs_turns(v: &Value) -> bool {
     let ty = v.get("type").and_then(Value::as_str);
-    if ty == Some("mate") && v.get("axis").and_then(Value::as_str).is_some_and(|a| a != "z") {
+    if ty == Some("mate")
+        && v.get("axis")
+            .and_then(Value::as_str)
+            .is_some_and(|a| a != "z")
+    {
         return true;
     }
     matches!(ty, Some("mate" | "instance_pattern"))
-        && ["a", "b", "direction", "direction2", "axis"].iter().any(|k| {
-            v.get(*k)
-                .and_then(|c| c.get("offset"))
-                .and_then(|o| o.get("rotate"))
-                .is_some_and(Value::is_array)
-        })
+        && ["a", "b", "direction", "direction2", "axis"]
+            .iter()
+            .any(|k| {
+                v.get(*k)
+                    .and_then(|c| c.get("offset"))
+                    .and_then(|o| o.get("rotate"))
+                    .is_some_and(Value::is_array)
+            })
 }
 
 /// Where a following pattern's places are: feature `feature` of the part

@@ -4981,14 +4981,20 @@ fn mate_axes_turns_and_subassembly_frames_from_the_cli() {
         "--param", "z=10",
     ]);
     p.ok(&["part", "create", "stage", "--assembly"]);
-    p.ok(&["feature", "add", "stage", "instance", "--id", "r", "--of", "rail", "--fixed"]);
+    p.ok(&[
+        "feature", "add", "stage", "instance", "--id", "r", "--of", "rail", "--fixed",
+    ]);
     p.ok(&["part", "create", "gantry", "--assembly"]);
     p.ok(&[
         "feature", "add", "gantry", "instance", "--id", "yl", "--of", "stage", "--fixed",
         "--origin", "300,0,0", "--z", "0,0,1", "--x", "0,1,0",
     ]);
-    p.ok(&["feature", "add", "gantry", "instance", "--id", "c1", "--of", "car"]);
-    p.ok(&["feature", "add", "gantry", "instance", "--id", "c2", "--of", "car"]);
+    p.ok(&[
+        "feature", "add", "gantry", "instance", "--id", "c1", "--of", "car",
+    ]);
+    p.ok(&[
+        "feature", "add", "gantry", "instance", "--id", "c2", "--of", "car",
+    ]);
     // Along the subassembly's x, at its own frame, no face named.
     let r = p.ok(&[
         "feature",

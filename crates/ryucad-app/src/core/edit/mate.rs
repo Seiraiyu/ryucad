@@ -43,18 +43,10 @@ impl OffsetForm {
             z => read[2] = text(z),
         }
         OffsetForm {
-            origin: [0, 1, 2].map(|i| {
-                Field::new(
-                    &format!("{side} offset {}", AXES[i]),
-                    text(&o["origin"][i]),
-                )
-            }),
-            turns: [0, 1, 2].map(|i| {
-                Field::new(
-                    &format!("{side} turn about {}", AXES[i]),
-                    read[i].clone(),
-                )
-            }),
+            origin: [0, 1, 2]
+                .map(|i| Field::new(&format!("{side} offset {}", AXES[i]), text(&o["origin"][i]))),
+            turns: [0, 1, 2]
+                .map(|i| Field::new(&format!("{side} turn about {}", AXES[i]), read[i].clone())),
             fixed,
             flip: Flag {
                 name: format!("{side} turned over"),
