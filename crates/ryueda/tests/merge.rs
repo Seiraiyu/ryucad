@@ -1805,8 +1805,9 @@ fn the_same_part_both_sides_placed_is_flagged_and_dropped() {
     let side = |id: &'static str, refdes: &'static str, x: &'static str| -> Vec<Vec<String>> {
         let place = format!(r#"[{{"ref":"{refdes}","at":["{x}","18mm"]}}]"#);
         let pin = |n: &str| format!("breakout/{id}/{n}");
-        [
-            vec![
+        let owned = |a: &[&str]| -> Vec<String> { a.iter().map(|s| s.to_string()).collect() };
+        vec![
+            owned(&[
                 "component",
                 "add",
                 "breakout",
@@ -1816,18 +1817,11 @@ fn the_same_part_both_sides_placed_is_flagged_and_dropped() {
                 id,
                 "--refdes",
                 refdes,
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            vec!["connect".to_owned(), pin("1"), "SCL".to_owned()],
-            vec!["connect".to_owned(), pin("2"), "rail:GND".to_owned()],
-            vec!["board", "place", "main", "--ops", &place]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
+            ]),
+            owned(&["connect", &pin("1"), "SCL"]),
+            owned(&["connect", &pin("2"), "rail:GND"]),
+            owned(&["board", "place", "main", "--ops", &place]),
         ]
-        .into()
     };
     fn borrow(v: &[Vec<String>]) -> Vec<Vec<&str>> {
         v.iter()

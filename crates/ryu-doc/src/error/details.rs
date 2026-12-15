@@ -790,6 +790,20 @@ details! {
         key("board", Str, "The board, by ID."),
         key("error", Obj, "Why the merged board can't be checked."),
     ],
+    LayoutWhole => [
+        key("block", Str, "The block, by ID."),
+        key("with", Arr, "The block's area items it settles in place of."),
+    ],
+    BoardRedundant => [
+        key("board", Str, "The board, by ID."),
+        key("sides", Obj, "Each side's files the finding names: `ours` and `theirs`."),
+        key("added", Obj, "How many each side added: `ours`, `theirs` and `unit` (`tracks` or `vias`)."),
+    ],
+    ComponentRedundant => [
+        key("block", Str, "The block, by ID."),
+        key("sides", Obj, "Each side's component file: `ours` and `theirs`."),
+        key("components", Obj, "Each side's component, by reference: `ours` and `theirs`."),
+    ],
     BoardNotReleased => [
         key("board", Str, "The board, by ID."),
         key("status", Str, "The board's release status now: in_work, modified, obsolete or unknown."),
