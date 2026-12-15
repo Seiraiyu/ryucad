@@ -458,6 +458,10 @@ board_reference_not_found exit 1 "Board reference not found"
   board str The board's ID.
   reference str The reference, which nothing on the board answers to.
 
+swap_not_placed exit 1 "Swap not placed"
+  board str The board's ID.
+  ref str The part asked, as given.
+
 board_edge_cut_outside exit 1 "Board edge cut outside"
   occurrence str The part whose edge cut lies outside, as `<board>:<designator>`.
 
