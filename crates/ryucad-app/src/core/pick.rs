@@ -19,22 +19,14 @@ use crate::core::nav::{Projector, Sight};
 use crate::core::sketch::Drawing;
 use ryucad::entity::{EntityKind, Target};
 use ryucad::mesh::{WireBody, WireMesh, name_hex};
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// How close, in pixels, the mouse must be to an edge or vertex.
 pub const EDGE_REACH: f64 = 5.0;
 pub const VERTEX_REACH: f64 = 7.0;
-
-thread_local! {
-    /// Triangles tested by `face_along` on this thread (#1514's count).
-    static TRIANGLE_TESTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-/// How many triangles rays have been tested against on this thread.
-pub fn triangle_tests() -> u64 {
-    TRIANGLE_TESTS.with(std::cell::Cell::get)
-}
 
 /// What is under the mouse.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,6 +59,9 @@ struct Body {
     hi: [f64; 3],
     /// A sheet's body: its back faces pick (ryucad 18).
     sheet: bool,
+    /// Its mesh's trees ([`MeshTrees`]), fetched the first time a ray
+    /// or the pointer comes near it.
+    trees: OnceLock<Option<Arc<MeshTree>>>,
 }
 
 /// A box by its least and greatest corners.
@@ -108,6 +103,7 @@ impl Body {
             lo,
             hi,
             sheet: false,
+            trees: OnceLock::new(),
         })
     }
 
@@ -118,6 +114,12 @@ impl Body {
     /// Position `i` of the mesh, where the body is.
     fn at(&self, i: u32) -> [f64; 3] {
         self.pose.apply(at(self.mesh(), i))
+    }
+
+    /// Its mesh's trees, from `cache` or built into it; `None` past
+    /// [`TREE_MAX`] triangles, which are scanned.
+    fn tree(&self, cache: &MeshTrees) -> Option<&MeshTree> {
+        self.trees.get_or_init(|| cache.of(&self.mesh)).as_deref()
     }
 }
 
@@ -365,10 +367,152 @@ impl Items {
     }
 }
 
+/// A mesh's trees, in its own frame: its triangles (each with its face),
+/// its edges' segments and its vertices.
+#[derive(Debug)]
+pub struct MeshTree {
+    triangles: Items,
+    /// Each triangle's face, [`NO_FACE`] for one in none.
+    face_of: Vec<u32>,
+    segments: Items,
+    /// Each segment's edge and its first point's place in the edge.
+    segment_of: Vec<(u32, u32)>,
+    vertices: Items,
+}
+
+const NO_FACE: u32 = u32::MAX;
+
+/// Meshes past this many triangles build no tree and are scanned, as
+/// before (design 1384: past any the app has seen).
+pub const TREE_MAX: usize = 1 << 24;
+
+/// A box grown by a hair: so a ray's slab test never misses what its
+/// triangle test would hit by rounding.
+fn padded((lo, hi): Aabb) -> Aabb {
+    let r = (0..3).fold(1.0f64, |r, k| r.max(lo[k].abs()).max(hi[k].abs()));
+    let e = r * 1e-9;
+    (lo.map(|x| x - e), hi.map(|x| x + e))
+}
+
+impl MeshTree {
+    /// `m`'s trees, or `None` past [`TREE_MAX`] triangles.
+    pub fn new(m: &WireMesh) -> Option<MeshTree> {
+        if m.triangles.len() > TREE_MAX {
+            return None;
+        }
+        let mut face_of = vec![NO_FACE; m.triangles.len()];
+        for (j, f) in m.faces.iter().enumerate() {
+            for t in &mut face_of[f.triangles.0 as usize..f.triangles.1 as usize] {
+                *t = j as u32;
+            }
+        }
+        let boxes: Vec<Aabb> = m
+            .triangles
+            .iter()
+            .map(|t| padded(bounds(t.map(|c| at(m, m.corners[c as usize].0))).expect("three")))
+            .collect();
+        let triangles = Items::new(&boxes);
+        let mut segment_of = Vec::new();
+        let mut boxes = Vec::new();
+        for (e, (_, ps)) in m.edges.iter().enumerate() {
+            for (s, w) in ps.windows(2).enumerate() {
+                segment_of.push((e as u32, s as u32));
+                boxes.push(padded(bounds([at(m, w[0]), at(m, w[1])]).expect("two")));
+            }
+        }
+        let segments = Items::new(&boxes);
+        let boxes: Vec<Aabb> = m
+            .vertices
+            .iter()
+            .map(|(_, i)| padded((at(m, *i), at(m, *i))))
+            .collect();
+        let vertices = Items::new(&boxes);
+        Some(MeshTree {
+            triangles,
+            face_of,
+            segments,
+            segment_of,
+            vertices,
+        })
+    }
+}
+
+/// Every mesh's trees, kept across pickers (design 1384, #1506): built
+/// the first time a ray or the pointer comes near a mesh, shared by its
+/// occurrences, and dropped when nothing else holds the mesh
+/// ([`MeshTrees::prune`]). Keyed by the mesh itself, which the entry
+/// holds, so a key is never another mesh's.
+#[derive(Clone, Default)]
+pub struct MeshTrees(Arc<Mutex<KeptTrees>>);
+
+/// Each mesh's trees by its address, with the mesh.
+type KeptTrees = HashMap<usize, (Arc<WireBody>, Option<Arc<MeshTree>>)>;
+
+impl MeshTrees {
+    /// `mesh`'s trees, built now if they aren't kept.
+    fn of(&self, mesh: &Arc<WireBody>) -> Option<Arc<MeshTree>> {
+        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let key = Arc::as_ptr(mesh) as usize;
+        if let Some((_, t)) = kept.get(&key) {
+            return t.clone();
+        }
+        let t = mesh_of(mesh).and_then(MeshTree::new).map(Arc::new);
+        kept.insert(key, (Arc::clone(mesh), t.clone()));
+        t
+    }
+
+    /// Drops the trees of meshes nothing but this holds any more.
+    pub fn prune(&self) {
+        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|_, (m, _)| Arc::strong_count(m) > 1);
+    }
+
+    /// How many meshes it keeps trees for.
+    pub fn len(&self) -> usize {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// How many candidates, nearest first, the hover tries for visibility
+/// (design 1384, #1514): past them, the face under the pointer.
+pub const VISIBLE_TRIES: usize = 32;
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    /// [`Picker::pick_with`]s run on this thread.
+    static PICKS: Cell<u64> = const { Cell::new(0) };
+    /// Triangles tested by `face_along` on this thread (#1514's count).
+    static TRIANGLE_TESTS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many picks the hover (or anything) has run on this thread: what
+/// the window tests and the frame bar count (a pointer at rest picks
+/// nothing).
+pub fn picks() -> u64 {
+    PICKS.with(Cell::get)
+}
+
+/// How many triangles rays have been tested against on this thread.
+pub fn triangle_tests() -> u64 {
+    TRIANGLE_TESTS.with(Cell::get)
+}
+
 /// The model's meshes and sketches prepared for picking. Rebuild it when
 /// the model's generation changes.
 pub struct Picker {
     pub generation: u64,
+    /// This picker, apart from every other: made new on every build and
+    /// on every [`Picker::refresh`] that takes a mesh, so the hover's
+    /// cached pick can name what it was picked in.
+    id: u64,
+    /// The meshes' trees, shared with the pickers before and after it
+    /// ([`Picker::with_trees`]).
+    trees: MeshTrees,
     /// How much of [`Model::reindexed`] it has taken.
     reindexed: usize,
     bodies: Vec<Body>,
@@ -708,6 +852,8 @@ impl Picker {
         let boxes: Vec<([f64; 3], [f64; 3])> = bodies.iter().map(|b| (b.lo, b.hi)).collect();
         Picker {
             generation: model.generation,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            trees: MeshTrees::default(),
             reindexed: model.reindexed.len(),
             tree: Tree::new(&boxes),
             bodies,
@@ -770,13 +916,28 @@ impl Picker {
                 continue;
             };
             (b.mesh, b.lo, b.hi) = (placed.mesh, placed.lo, placed.hi);
+            b.trees = OnceLock::new();
             moved = true;
         }
         if moved {
+            self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             let boxes: Vec<([f64; 3], [f64; 3])> =
                 self.bodies.iter().map(|b| (b.lo, b.hi)).collect();
             self.tree.refit(&boxes);
         }
+    }
+
+    /// This picker's id: another picker, or this one after a
+    /// [`Picker::refresh`] took a mesh, has another.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The same, finding its meshes' trees in `trees` and keeping the
+    /// ones it builds there: the window's, which outlive its pickers.
+    pub fn with_trees(mut self, trees: &MeshTrees) -> Picker {
+        self.trees = trees.clone();
+        self
     }
 
     /// The same, with the datums, paths and helices `model` draws when
@@ -2444,5 +2605,30 @@ mod tests {
             assert!(visited < 5000 / 4, "{visited} visited for {}", all.len());
         }
         assert!(Items::new(&[]).nodes.is_empty());
+    }
+
+    #[test]
+    fn trees_outlive_pickers_and_go_with_their_meshes() {
+        let mut model = model_of(soup(4, 50));
+        let trees = MeshTrees::default();
+        let a = Picker::new(&model).with_trees(&trees);
+        let b = Picker::new(&model).with_trees(&trees);
+        assert_ne!(a.id(), b.id(), "every picker its own id");
+        let camera = view::frame(
+            [0.0; 3],
+            [1.0; 3],
+            StandardView::Top,
+            view::DEFAULT_PROJECTION,
+        );
+        let pr = Projector::new(&camera, 1.0, [0.5; 3], 0.9);
+        a.pick(&pr, [300.0, 300.0], [150.0, 150.0]);
+        b.pick(&pr, [300.0, 300.0], [150.0, 150.0]);
+        assert_eq!(trees.len(), 1, "one mesh, one tree, built once");
+        drop((a, b));
+        trees.prune();
+        assert_eq!(trees.len(), 1, "the model still holds the mesh");
+        model.meshes.clear();
+        trees.prune();
+        assert!(trees.is_empty());
     }
 }
