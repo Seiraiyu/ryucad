@@ -93,7 +93,8 @@ pub struct View {
     /// A command a context menu chose, with its target: the window runs
     /// it once the frame is drawn.
     pub ran: Option<(&'static str, Option<String>)>,
-    picker: Option<Picker>,
+    /// The model prepared for picking (tests clear it to time a rebuild).
+    pub picker: Option<Picker>,
     /// The model generation and whether sketches were shown, when the
     /// picker was made.
     picked_at: (u64, bool, bool),
@@ -560,9 +561,11 @@ impl View {
             && self.picked_at == wanted
             && !p.stale(&ws.model)
         {
+            let _p = crate::core::clock::enter("picker");
             p.refresh(&ws.model);
         }
         if self.picker.is_none() || self.picked_at != wanted {
+            let _p = crate::core::clock::enter("picker");
             self.picker = Some(
                 Picker::of(&ws.model, self.sketches)
                     .with_datums(&ws.model, self.datums)
@@ -722,6 +725,7 @@ impl View {
     /// comes: over all their points, each frame would cost more than the
     /// last.
     fn framing_points(&mut self, ws: &Workspace) -> Vec<[f64; 3]> {
+        let _p = crate::core::clock::enter("framing");
         let c = &self.nav.camera;
         let (back, up) = (unit(sub(c.eye, c.target)), unit(c.up));
         let drawn: Vec<(&BodyKey, &Arc<WireBody>, crate::core::model::Pose)> =
@@ -1749,6 +1753,7 @@ impl View {
         let filter = self.filter;
         self.hover = match response.hover_pos() {
             Some(p) if !response.dragged() && !over_cube => {
+                let _p = crate::core::clock::enter("hover");
                 self.picker(ws).pick_with(&pr, size, local(p), filter)
             }
             _ => None,
@@ -2216,15 +2221,19 @@ impl View {
         // levels not here yet fetched nearest first.
         let Painted { faces, lines, over } = self.painted(ws);
         let height = f64::from(rect.height() * ui.ctx().pixels_per_point());
-        let (drawn, wanted) = crate::core::lod::choose(&ws.model, self.picker(ws), &pr, height);
-        // Within what the window may keep on its adapter.
-        let budget = ws
-            .session
-            .settings
-            .get("display.gpu_memory")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(2 << 30);
-        let (drawn, wanted) = crate::core::lod::within(&ws.model, &pr, drawn, wanted, budget);
+        let (drawn, wanted) = {
+            let _p = crate::core::clock::enter("levels");
+            let (drawn, wanted) =
+                crate::core::lod::choose(&ws.model, self.picker(ws), &pr, height);
+            // Within what the window may keep on its adapter.
+            let budget = ws
+                .session
+                .settings
+                .get("display.gpu_memory")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(2 << 30);
+            crate::core::lod::within(&ws.model, &pr, drawn, wanted, budget)
+        };
         ws.fetch_levels(wanted);
         match gpu {
             Some(rs) => self.draw(ui, ws, rs, rect, &pr, (&faces, &lines, &drawn)),
@@ -3256,17 +3265,21 @@ impl View {
         let scene = self
             .scene
             .get_or_insert_with(|| Scene::new(&rs.device, &rs.adapter));
-        scene.set_looks(&ws.model.looks);
-        scene.sync_drawn(&rs.device, drawn, reference);
-        scene.sync_ghosts(&rs.device, ws.painted(), &ws.model.shown());
-        let chosen = self.chosen.clone();
-        scene.sync_deleted(
-            &rs.device,
-            ws.model
-                .deleted
-                .as_ref()
-                .filter(|d| chosen.as_ref() == Some(&d.feature)),
-        );
+        {
+            let _p = crate::core::clock::enter("uploads");
+            scene.set_looks(&ws.model.looks);
+            scene.sync_drawn(&rs.device, drawn, reference);
+            scene.sync_ghosts(&rs.device, ws.painted(), &ws.model.shown());
+            let chosen = self.chosen.clone();
+            scene.sync_deleted(
+                &rs.device,
+                ws.model
+                    .deleted
+                    .as_ref()
+                    .filter(|d| chosen.as_ref() == Some(&d.feature)),
+            );
+        }
+        let _render = crate::core::clock::enter("render");
         let size = [f64::from(px[0]), f64::from(px[1])];
         let mut overlay = if self.sketches {
             crate::core::sketch::overlay(

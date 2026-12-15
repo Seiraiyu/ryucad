@@ -9569,3 +9569,64 @@ fn the_assumptions_tile_walks_open_marks_and_the_toggle_hides_them() {
     assert_eq!(h.query_all_by_label("#1").count(), notes);
     p.ok(&["config", "set", "display.assumptions", "true"]);
 }
+
+#[test]
+fn every_frame_is_timed_by_its_phases() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    h.step();
+    let f = ryucad_app::core::clock::last();
+    for phase in [
+        "pump",
+        "tick",
+        "bars",
+        "viewport",
+        "tree",
+        "properties",
+        "activity",
+    ] {
+        assert!(f.own(phase) > Duration::ZERO, "{phase}: {f:?}");
+    }
+    assert!(f.total >= f.own("viewport"));
+    // Inside the viewport: the part framed again as when it is first
+    // shown, the pointer over the model picks, and every frame chooses
+    // levels, uploads and renders.
+    {
+        let o = h.state_mut().opened_mut();
+        o.view.picker = None;
+        o.ws.view.refocused = true;
+    }
+    let r = h.state().opened().view.rect;
+    h.hover_at(r.center());
+    h.step();
+    let f = ryucad_app::core::clock::last();
+    for phase in ["picker", "framing", "hover", "levels", "uploads", "render"] {
+        assert!(f.own(phase) > Duration::ZERO, "{phase}: {f:?}");
+    }
+    assert!(f.inclusive("viewport") >= f.own("hover") + f.own("render"));
+}
+
+#[test]
+fn a_slow_frame_leaves_a_line_naming_its_phases() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    // Every frame is slow past nothing: the next one writes its line.
+    ryucad_app::ui::exits::set_slow_frame(Duration::ZERO);
+    h.step();
+    ryucad_app::ui::exits::set_slow_frame(ryucad_app::core::clock::SLOW_FRAME);
+    let line = ryucad_app::ui::exits::last_slow().expect("a slow-frame line");
+    assert!(line.starts_with("slow frame: "), "{line}");
+    // The viewport is the largest phase of a frame on any adapter; a
+    // tile under a millisecond is left out of the line, as it should be.
+    assert!(line.contains(": viewport ") || line.contains(", viewport "), "{line}");
+}
