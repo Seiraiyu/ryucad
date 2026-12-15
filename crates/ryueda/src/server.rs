@@ -112,8 +112,11 @@ pub fn handle_job(
     let schema = versioned(&req);
     // A merge that left a record in the manifest leaves no project to
     // open: its status and resolutions are read from the files alone.
-    let merge =
-        matches!(req, Request::MergeStatus { .. } | Request::MergeResolve { .. }).then(|| req.clone());
+    let merge = matches!(
+        req,
+        Request::MergeStatus { .. } | Request::MergeResolve { .. }
+    )
+    .then(|| req.clone());
     // A window opening over that record says hello and lists who is
     // there: both are the live session's, which needs no project (plan
     // 13.B).

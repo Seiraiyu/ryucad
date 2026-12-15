@@ -124,7 +124,8 @@ pub fn clusters(vias: &[ViaAt]) -> Vec<Vec<usize>> {
             }
             let dx = i128::from(a.at.0) - i128::from(b.at.0);
             let dy = i128::from(a.at.1) - i128::from(b.at.1);
-            let reach = i128::from(REDUNDANT_VIA_PITCH) * i128::from(a.diameter_nm.max(b.diameter_nm));
+            let reach =
+                i128::from(REDUNDANT_VIA_PITCH) * i128::from(a.diameter_nm.max(b.diameter_nm));
             if dx * dx + dy * dy < reach * reach {
                 let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
                 parent[ri.max(rj)] = ri.min(rj);
@@ -144,7 +145,6 @@ pub fn clusters(vias: &[ViaAt]) -> Vec<Vec<usize>> {
         .collect()
 }
 
-
 /// The IDs of board `board`'s `folder` files (tracks, vias) each side
 /// added that the base and the other side lack and the merge kept:
 /// `[ours, theirs]`. A file both sides added is one file to Git.
@@ -162,7 +162,10 @@ pub fn added(board: &Id, folder: &str, sides: &Sides, merged: &Files) -> [BTreeS
             })
             .collect()
     };
-    [of(&sides.ours, &sides.theirs), of(&sides.theirs, &sides.ours)]
+    [
+        of(&sides.ours, &sides.theirs),
+        of(&sides.theirs, &sides.ours),
+    ]
 }
 
 /// What track `t` touches in the merged board's copper: other tracks, and
@@ -177,7 +180,8 @@ fn touching(check: &BoardCheck, t: &str) -> (Vec<String>, Vec<End>) {
                 Node::Piece(Key::Track(o), _) if o != t => {
                     tracks.insert(o);
                 }
-                Node::Piece(Key::Pad { occ, pad, .. }, _) | Node::Hole(Key::PadDrill { occ, pad }) => {
+                Node::Piece(Key::Pad { occ, pad, .. }, _)
+                | Node::Hole(Key::PadDrill { occ, pad }) => {
                     ends.insert(End::Pad { occ, pad });
                 }
                 Node::Piece(Key::Via(v, _), _) | Node::Hole(Key::ViaDrill(v)) => {
@@ -203,7 +207,13 @@ fn end_ref(check: &BoardCheck, e: &End) -> String {
 }
 
 /// One `board_redundant` item: its ID hashes its sorted refs.
-fn item(board: &Id, mut refs: Vec<String>, files: [Vec<String>; 2], unit: &str, message: String) -> Value {
+fn item(
+    board: &Id,
+    mut refs: Vec<String>,
+    files: [Vec<String>; 2],
+    unit: &str,
+    message: String,
+) -> Value {
     refs.sort();
     refs.dedup();
     let mut h = blake3::Hasher::new();
@@ -364,7 +374,9 @@ fn found(board: &Id, check: &BoardCheck, sides: &Sides, merged: &Files) -> Vec<V
             );
             out.push(item(
                 board,
-                g.iter().map(|&i| format!("{board}:via/{}", vias[i].id)).collect(),
+                g.iter()
+                    .map(|&i| format!("{board}:via/{}", vias[i].id))
+                    .collect(),
                 [o, t],
                 "vias",
                 message,

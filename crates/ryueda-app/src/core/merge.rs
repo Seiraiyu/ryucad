@@ -333,7 +333,7 @@ fn plan(c: &Value, r: &Value) -> Vec<String> {
             }
         }
         // Board repairs (plan 14.C): each file written, as the status planned.
-        "keep_ours" | "keep_theirs" | "unplace" => {
+        "keep_ours" | "keep_theirs" | "unplace" | "drop_ours" | "drop_theirs" => {
             for w in r["writes"].as_array().into_iter().flatten() {
                 let verb = if w["change"] == "restored" {
                     "restores"
@@ -428,6 +428,10 @@ fn row(c: &Value) -> Row {
             "The merged board can't be checked: fix what its error names (Show opens the board); the status is read again."
                 .to_owned(),
         ),
+        "board_redundant" => Some(
+            "A warning: it never blocks the commit. Drop one side's copper, or leave both."
+                .to_owned(),
+        ),
         "pdm_broke" if actions.is_empty() => Some(
             "Set the property with `ryueda props set`; the status is read again.".to_owned(),
         ),
@@ -464,10 +468,17 @@ fn row(c: &Value) -> Row {
 
 /// Every item of a status, in its order.
 pub fn rows(status: &Value) -> Vec<Row> {
+    // Duplicate board work is a warning, settled like an item (#1362).
+    let redundant = status["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|w| w["kind"] == "board_redundant");
     status["conflicts"]
         .as_array()
         .into_iter()
         .flatten()
+        .chain(redundant)
         .map(row)
         .collect()
 }
@@ -1108,5 +1119,28 @@ pub(crate) mod tests {
             keep.plan
         );
         assert!(r.message.contains("/refdes: C98 ↔ C97"), "{}", r.message);
+    }
+
+    #[test]
+    fn a_redundant_warning_is_a_row_with_its_drops() {
+        let mut s = status();
+        s["warnings"] = json!([{"id": "redundant:main/0123456789abcdef", "kind": "board_redundant",
+            "files": ["boards/main/tracks/a.json", "boards/main/tracks/b.json"],
+            "concerns": {"board": "main", "refs": ["main:track/a", "main:track/b"]},
+            "cause": "both", "message": "board main: both sides routed …", "choices": [],
+            "repairs": [{"id": "drop_theirs", "summary": "s", "writes": [{"path": "boards/main/tracks/b.json", "change": "removed"}]},
+                        {"id": "drop_ours", "summary": "s", "writes": [{"path": "boards/main/tracks/a.json", "change": "removed"}]}]}]);
+        let rows = rows(&s);
+        let r = rows.iter().find(|r| r.kind == "board_redundant").unwrap();
+        assert_eq!(r.board.as_deref(), Some("main"));
+        assert_eq!(r.actions[0].label, "Drop theirs");
+        assert!(
+            r.actions[0]
+                .plan
+                .iter()
+                .any(|l| l == "removes boards/main/tracks/b.json"),
+            "{:?}",
+            r.actions[0].plan
+        );
     }
 }

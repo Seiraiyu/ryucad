@@ -1573,7 +1573,17 @@ fn collided_branches(top: &Path, run: &Path, theirs_refdes: &str) -> std::path::
     let side = |refdes: &str, net: &str, name: &str, x: &str| -> Vec<Vec<String>> {
         let place = format!(r#"[{{"ref":"{refdes}","at":["{x}","10mm"]}}]"#);
         [
-            vec!["component", "add", "breakout", "--of", "c_100n", "--id", "tp4", "--refdes", refdes],
+            vec![
+                "component",
+                "add",
+                "breakout",
+                "--of",
+                "c_100n",
+                "--id",
+                "tp4",
+                "--refdes",
+                refdes,
+            ],
             vec!["connect", "breakout/tp4/1", net],
             vec!["net", "add", "breakout", name, "--id", "spare"],
             vec!["board", "place", "main", "--ops", &place],
@@ -1617,7 +1627,11 @@ fn both_sides_kept_through_git_and_what_follows() {
             .unwrap_or_else(|| panic!("{v}"))
             .clone();
         assert!(
-            c["differs"].as_array().unwrap().iter().any(|d| d["at"] == "/pins/1"),
+            c["differs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["at"] == "/pins/1"),
             "{c}"
         );
         assert_eq!(c["with"].as_array().unwrap().len(), 2, "{c}");
@@ -1646,7 +1660,10 @@ fn both_sides_kept_through_git_and_what_follows() {
         let read = |p: &str| -> Value {
             serde_json::from_slice(&std::fs::read(board.join(p)).unwrap()).unwrap()
         };
-        assert_eq!(read("blocks/breakout/components/tp4-2.json")["refdes"], kept_refdes);
+        assert_eq!(
+            read("blocks/breakout/components/tp4-2.json")["refdes"],
+            kept_refdes
+        );
         // Theirs' track follows its net's new ID.
         assert_eq!(read("boards/main/tracks/tspare.json")["net"], "spare-2");
         let after = ok(&board, &run, daemon, &["merge", "status"]);

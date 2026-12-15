@@ -894,8 +894,7 @@ pub(crate) fn collided(path: &str) -> Option<Collided> {
         });
     }
     let (board, rest) = path.strip_prefix("boards/")?.split_once('/')?;
-    let occurrence =
-        crate::board::file::occurrence_of(&stem(rest.strip_prefix("placements/")?)?)?;
+    let occurrence = crate::board::file::occurrence_of(&stem(rest.strip_prefix("placements/")?)?)?;
     Some(Collided::Placement {
         board: board.to_owned(),
         occurrence,
@@ -971,9 +970,20 @@ pub(crate) fn rename_refs(v: &mut Value, folder: &str, old: &str, to: &str) -> b
 /// An ID `keep_both` gave theirs' object (#860), and the old one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Renamed {
-    Component { block: String, old: String, to: String },
-    Net { block: String, old: String, to: String },
-    Rail { old: String, to: String },
+    Component {
+        block: String,
+        old: String,
+        to: String,
+    },
+    Net {
+        block: String,
+        old: String,
+        to: String,
+    },
+    Rail {
+        old: String,
+        to: String,
+    },
 }
 
 /// Whether file `path` is theirs' alone: theirs changed it from the base,
@@ -2369,8 +2379,7 @@ pub(crate) mod tests {
             let mut rec = ours.clone();
             rec["conflicts"] =
                 json!({"": {"kind": "id_collision", "ours": ours, "theirs": theirs}});
-            crate::source::write_atomic(&r.join(path), crate::canonical::to_string(&rec))
-                .unwrap();
+            crate::source::write_atomic(&r.join(path), crate::canonical::to_string(&rec)).unwrap();
         }
     }
 
@@ -2476,8 +2485,18 @@ pub(crate) mod tests {
         );
         // Pins and ports on a net or a rail.
         let mut c = json!({"pins": {"1": "sda", "2": {"rail": "gnd"}, "3": {"port": "sda"}}});
-        assert!(follow(&mut c, "blocks/top/components/r9.json", &net, &files));
-        assert!(follow(&mut c, "blocks/top/components/r9.json", &rail, &files));
+        assert!(follow(
+            &mut c,
+            "blocks/top/components/r9.json",
+            &net,
+            &files
+        ));
+        assert!(follow(
+            &mut c,
+            "blocks/top/components/r9.json",
+            &rail,
+            &files
+        ));
         assert_eq!(
             c["pins"],
             json!({"1": "sda-2", "2": {"rail": "gnd-2"}, "3": {"port": "sda"}})
@@ -2494,9 +2513,19 @@ pub(crate) mod tests {
             old: "u1".into(),
             to: "u1-2".into(),
         };
-        assert!(follow(&mut i, "blocks/top/instances/ch_a.json", &u1, &files));
+        assert!(follow(
+            &mut i,
+            "blocks/top/instances/ch_a.json",
+            &u1,
+            &files
+        ));
         assert_eq!(i["overrides"], json!({"u1-2": "U7"}));
-        assert!(follow(&mut i, "blocks/top/instances/ch_a.json", &net, &files));
+        assert!(follow(
+            &mut i,
+            "blocks/top/instances/ch_a.json",
+            &net,
+            &files
+        ));
         assert_eq!(i["ports"], json!({"sda": "sda-2"}));
         // Buses and pairs.
         let mut b = json!({"buses": {"i2c": {"name": "I2C", "nets": ["sda", "scl"]}}});
@@ -2539,13 +2568,19 @@ pub(crate) mod tests {
             theirs: f("1"),
         };
         assert!(theirs_alone(&sides, &f("1"), "a.json"));
-        assert!(!theirs_alone(&sides, &f("2"), "a.json"), "the merge changed it");
+        assert!(
+            !theirs_alone(&sides, &f("2"), "a.json"),
+            "the merge changed it"
+        );
         let both = Sides {
             base: f("0"),
             ours: f("2"),
             theirs: f("1"),
         };
-        assert!(!theirs_alone(&both, &f("1"), "a.json"), "ours changed it too");
+        assert!(
+            !theirs_alone(&both, &f("1"), "a.json"),
+            "ours changed it too"
+        );
     }
 
     fn keep(id: &str, choice: &str, repair: Option<&str>) -> crate::proto::Resolution {
@@ -2572,7 +2607,11 @@ pub(crate) mod tests {
         let mut s = Session::open(r).unwrap();
         crate::validate::resolve(
             &mut s,
-            &[keep("blocks/top/components/tp4.json#", "repair", Some("keep_both"))],
+            &[keep(
+                "blocks/top/components/tp4.json#",
+                "repair",
+                Some("keep_both"),
+            )],
             &BTreeMap::new(),
         )
         .unwrap();
@@ -2609,19 +2648,25 @@ pub(crate) mod tests {
             r,
             &[(
                 "boards/main/board.json",
-                Some(json!({"kind": "ryueda.board", "format": 1, "name": "Main", "design": "d",
+                Some(
+                    json!({"kind": "ryueda.board", "format": 1, "name": "Main", "design": "d",
                     "preset": "jlc-2l", "outline": {"start": [0, 0], "edges": [
                         {"type": "line", "to": [30_000_000, 0]},
                         {"type": "line", "to": [30_000_000, 20_000_000]},
                         {"type": "line", "to": [0, 20_000_000]},
-                        {"type": "line", "to": [0, 0]}]}})),
+                        {"type": "line", "to": [0, 0]}]}}),
+                ),
             )],
         );
         let mut s = Session::open(r).unwrap();
         let e = crate::validate::resolve(
             &mut s,
             &[
-                keep("blocks/top/components/tp4.json#", "repair", Some("keep_both")),
+                keep(
+                    "blocks/top/components/tp4.json#",
+                    "repair",
+                    Some("keep_both"),
+                ),
                 keep("boards/main/placements/tp4.json#", "ours", None),
             ],
             &BTreeMap::new(),
@@ -2636,7 +2681,11 @@ pub(crate) mod tests {
         // Asked for one, both are settled.
         let out = crate::validate::resolve(
             &mut s,
-            &[keep("blocks/top/components/tp4.json#", "repair", Some("keep_both"))],
+            &[keep(
+                "blocks/top/components/tp4.json#",
+                "repair",
+                Some("keep_both"),
+            )],
             &BTreeMap::new(),
         )
         .unwrap();

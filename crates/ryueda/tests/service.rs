@@ -463,7 +463,12 @@ fn board_answers_say_their_schema() {
             vec!["board", "scene", "main"],
         ] {
             let v = ok(&board, &run, daemon, &args);
-            assert_eq!(v["schema"], ryueda::OUTPUT_SCHEMA, "{args:?}: {}", v["schema"]);
+            assert_eq!(
+                v["schema"],
+                ryueda::OUTPUT_SCHEMA,
+                "{args:?}: {}",
+                v["schema"]
+            );
         }
         if daemon {
             ryueda(&board, &run, true, &["daemon", "stop"]);

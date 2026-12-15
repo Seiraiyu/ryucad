@@ -388,8 +388,7 @@ fn keep_both_offers(out: &mut [Value], working: &Files, sides: Option<&Sides>) {
                 "keep ours' {what} as it is and write theirs' under {to}: what the merge took from theirs that names it follows"
             )
         };
-        out[*i]["repairs"] =
-            json!([{"id": "keep_both", "to": to, "summary": summary("object")}]);
+        out[*i]["repairs"] = json!([{"id": "keep_both", "to": to, "summary": summary("object")}]);
         if with.len() > 1 {
             with.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
             out[*i]["with"] = json!(with);
@@ -895,10 +894,7 @@ pub(crate) fn grouped(list: &[Value], full: bool) -> Value {
 
 /// A status as answered: `already_failing` grouped ([`grouped`]).
 fn answered(mut v: Value, full: bool) -> Value {
-    let list = v["already_failing"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let list = v["already_failing"].as_array().cloned().unwrap_or_default();
     v["already_failing"] = grouped(&list, full);
     v
 }
@@ -1400,7 +1396,13 @@ fn settle(
                 if rep == "keep_both"
                     && let Some(path) = x["files"][0].as_str()
                 {
-                    settle_record(&mut ours_only, path, "", Kind::IdCollision, x.get("ours").cloned())?;
+                    settle_record(
+                        &mut ours_only,
+                        path,
+                        "",
+                        Kind::IdCollision,
+                        x.get("ours").cloned(),
+                    )?;
                 }
             }
             let q = project_over(at.root, &ours_only)?;
@@ -1723,7 +1725,9 @@ pub fn unloaded(root: &Path, req: crate::proto::Request) -> Result<Value> {
         None,
         &Default::default(),
     )?;
-    Ok(json!({"resolved": done.resolved, "replaced": done.replaced, "changes": changes, "status": answered(after, false), "unloaded": true}))
+    Ok(
+        json!({"resolved": done.resolved, "replaced": done.replaced, "changes": changes, "status": answered(after, false), "unloaded": true}),
+    )
 }
 
 #[cfg(test)]
@@ -2011,7 +2015,9 @@ pub(crate) mod tests {
             "{list}"
         );
         // The merge is answered from the files; anything else is refused.
-        let v = ask(crate::proto::Request::MergeStatus { full: false }).unwrap().result;
+        let v = ask(crate::proto::Request::MergeStatus { full: false })
+            .unwrap()
+            .result;
         assert_eq!(v["clean"], false, "{v}");
         let scene = crate::proto::Request::from_rpc("scene", Some(json!({}))).unwrap();
         assert_eq!(ask(scene).err().map(|e| e.code), Some(Code::MergeConflict));
@@ -2042,7 +2048,9 @@ pub(crate) mod tests {
             Some(Code::MergeConflict)
         );
         let ask = |req| crate::server::handle_safely(&mut None, None, None, r, req);
-        let v = ask(crate::proto::Request::MergeStatus { full: false }).unwrap().result;
+        let v = ask(crate::proto::Request::MergeStatus { full: false })
+            .unwrap()
+            .result;
         let ids: Vec<&str> = v["conflicts"]
             .as_array()
             .unwrap()
@@ -2148,7 +2156,12 @@ pub(crate) mod tests {
             "message": "m", "details": {"path": path, "pointer": "/footprint"}})
         };
         let mut list: Vec<Value> = (1..=5)
-            .map(|n| fault("footprint_missing", &format!("blocks/b/components/c{n}.json")))
+            .map(|n| {
+                fault(
+                    "footprint_missing",
+                    &format!("blocks/b/components/c{n}.json"),
+                )
+            })
             .collect();
         list.push(json!({"id": "71fe55cf69247988", "code": "net_open", "message": "m"}));
         list.push(json!({"code": "board_unchecked", "board": "main", "error": {}}));

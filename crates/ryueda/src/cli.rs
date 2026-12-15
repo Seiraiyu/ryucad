@@ -8211,29 +8211,49 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
     }
     for root in projects {
         let at = root.display();
-        match server::handle_safely(&mut None, None, None, &root, Request::MergeStatus { full: false }) {
-            Ok(a) if a.result["clean"] == true => {}
+        match server::handle_safely(
+            &mut None,
+            None,
+            None,
+            &root,
+            Request::MergeStatus { full: false },
+        ) {
             Ok(a) => {
-                failed = true;
-                let list = a.result["conflicts"]
+                // Duplicate board work: a note, never a failure (#1362).
+                for w in a.result["warnings"]
                     .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                eprintln!(
-                    "ryueda: the merge leaves {} conflict(s) in {at}:",
-                    list.len()
-                );
-                for c in &list {
+                    .into_iter()
+                    .flatten()
+                    .filter(|w| w["kind"] == "board_redundant")
+                {
+                    let id = w["id"].as_str().unwrap_or_default();
                     eprintln!(
-                        "  {} ({}, {}): {}",
-                        c["id"].as_str().unwrap_or_default(),
-                        c["kind"].as_str().unwrap_or_default(),
-                        c["cause"].as_str().unwrap_or_default(),
-                        c["message"].as_str().unwrap_or_default()
+                        "ryueda: note: {id}: {} (a warning; `ryueda merge resolve {id} --repair drop_ours|drop_theirs` drops one side's)",
+                        w["message"].as_str().unwrap_or_default()
                     );
                 }
-                if let Some(next) = a.result["next"].as_str() {
-                    eprintln!("ryueda: {next}");
+                if a.result["clean"] != true {
+                    failed = true;
+                    let list = a.result["conflicts"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    eprintln!(
+                        "ryueda: the merge leaves {} conflict(s) in {at}:",
+                        list.len()
+                    );
+                    for c in &list {
+                        eprintln!(
+                            "  {} ({}, {}): {}",
+                            c["id"].as_str().unwrap_or_default(),
+                            c["kind"].as_str().unwrap_or_default(),
+                            c["cause"].as_str().unwrap_or_default(),
+                            c["message"].as_str().unwrap_or_default()
+                        );
+                    }
+                    if let Some(next) = a.result["next"].as_str() {
+                        eprintln!("ryueda: {next}");
+                    }
                 }
             }
             Err(e) if e.code == Code::NotMerging => {}
