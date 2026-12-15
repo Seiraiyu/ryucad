@@ -78,6 +78,14 @@ impl CopperLayer {
         }
     }
 
+    /// A position name on a board of `n` copper layers, if it has it
+    /// (ryueda 16.A's rule scopes).
+    pub fn parse_short(name: &str, n: usize) -> Option<CopperLayer> {
+        (0..n.max(2))
+            .map(|l| CopperLayer::at(l, n.max(2)))
+            .find(|c| c.short() == name)
+    }
+
     /// `top`, `in<k>` or `bottom`: how files and commands name it.
     pub fn short(self) -> String {
         match self {

@@ -494,7 +494,7 @@ pub fn layer_name_ok(l: &str) -> bool {
 
 /// What is wrong with a rules file against its board's preset and its
 /// design's classes; each fault without its `path` (the caller adds it).
-pub fn judge(r: &RulesFile, preset: &Preset, classes: &BTreeSet<Id>) -> Vec<Fault> {
+pub fn judge(r: &RulesFile, preset: &Preset, classes: &BTreeSet<Id>, copper: usize) -> Vec<Fault> {
     let mut out = Vec::new();
     judge_set(&r.defaults, preset, "/defaults", false, &mut out);
     for (id, s) in &r.classes {
@@ -538,7 +538,146 @@ pub fn judge(r: &RulesFile, preset: &Preset, classes: &BTreeSet<Id>) -> Vec<Faul
             );
         }
     }
+    judge_scoped(r, preset, classes, copper, &mut out);
     out
+}
+
+/// Codes whose severity a board can't change (ryueda 16.A): a short, an
+/// open and a missing footprint are the circuit, not a preference.
+pub const NOT_SEVERABLE: [Code; 4] = [
+    Code::NetShort,
+    Code::NetOpen,
+    Code::BoardFootprintUnsupported,
+    Code::NetClaimMismatch,
+];
+
+/// The fields a scoped set can't hold yet (16.A), and the set without them.
+fn unscopable(s: &RuleSet) -> (Vec<&'static str>, RuleSet) {
+    let mut v = Vec::new();
+    let mut rest = s.clone();
+    if rest.length.take().is_some() {
+        v.push("length");
+    }
+    if !std::mem::take(&mut rest.layers).is_empty() {
+        v.push("layers");
+    }
+    if rest.pi.take().is_some() {
+        v.push("pi");
+    }
+    if rest.pour.take().is_some() {
+        v.push("pour");
+    }
+    if rest.courtyard_clearance_nm.take().is_some() {
+        v.push("courtyard_clearance_nm");
+    }
+    if rest.placement_grid_nm.take().is_some() {
+        v.push("placement_grid_nm");
+    }
+    (v, rest)
+}
+
+/// The fields of a pair rule's set beyond what two items need of each
+/// other (`clearance_nm`; 16.A's `clearance_by` and `same_net` join it).
+fn not_pairwise(s: &RuleSet) -> Vec<String> {
+    let full = serde_json::to_value(s).expect("serialises");
+    full.as_object()
+        .into_iter()
+        .flat_map(|o| o.keys())
+        .filter(|k| !["clearance_nm", "clearance_by", "same_net"].contains(&k.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// The faults of the scoped rules and the severities (ryueda 16.A).
+fn judge_scoped(
+    r: &RulesFile,
+    p: &Preset,
+    classes: &BTreeSet<Id>,
+    copper: usize,
+    out: &mut Vec<Fault>,
+) {
+    use crate::query::Query;
+    let invalid = |pointer: String, msg: String| {
+        Fault::error(Code::InvalidDocument, msg).with("pointer", pointer)
+    };
+    let mut seen: BTreeMap<i64, &Id> = BTreeMap::new();
+    for (id, s) in &r.scoped {
+        let at = format!("/scoped/{id}");
+        if s.priority < 0 {
+            out.push(invalid(
+                format!("{at}/priority"),
+                "a priority is 0 or more".into(),
+            ));
+        } else if let Some(other) = seen.insert(s.priority, id) {
+            out.push(invalid(
+                format!("{at}/priority"),
+                format!(
+                    "rule {id} has rule {other}'s priority {}: priorities are unique",
+                    s.priority
+                ),
+            ));
+        }
+        for (name, q) in [("scope", Some(&s.scope)), ("scope2", s.scope2.as_ref())] {
+            let Some(q) = q else { continue };
+            q.walk(&format!("{at}/{name}"), &mut |ptr, t| {
+                if let Some(m) = t.own_fault() {
+                    out.push(invalid(ptr.to_owned(), m));
+                }
+                match t {
+                    Query::Class(c) if !classes.iter().any(|x| x.as_str() == c) => out.push(
+                        Fault::error(
+                            Code::BoardClassNotFound,
+                            format!("the design has no net class {c}"),
+                        )
+                        .with("pointer", ptr)
+                        .with("class", c),
+                    ),
+                    Query::Layer(ls) => {
+                        for l in ls.iter().filter(|l| layer_name_ok(l)) {
+                            if super::file::CopperLayer::parse_short(l, copper).is_none() {
+                                out.push(
+                                    Fault::error(
+                                        Code::BoardLayerNotFound,
+                                        format!("the board has no layer {l}"),
+                                    )
+                                    .with("pointer", ptr)
+                                    .with("layer", l),
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        }
+        let (bad, rest) = unscopable(&s.set);
+        for f in bad {
+            out.push(invalid(
+                format!("{at}/set/{f}"),
+                format!("{f} can't be scoped yet: set it on a class or the defaults"),
+            ));
+        }
+        if s.scope2.is_some() {
+            for f in not_pairwise(&rest) {
+                out.push(invalid(
+                    format!("{at}/set/{f}"),
+                    format!("a pair rule (scope2) holds clearance_nm, clearance_by and same_net, not {f}"),
+                ));
+            }
+        }
+        judge_set(&rest, p, &format!("{at}/set"), true, out);
+    }
+    for name in r.severity.keys() {
+        let at = format!("/severity/{name}");
+        match serde_json::from_value::<Code>(serde_json::json!(name)) {
+            Err(_) => out.push(invalid(at, format!("{name} isn't a code"))),
+            Ok(c) if NOT_SEVERABLE.contains(&c) => out.push(invalid(
+                at,
+                format!("{name}'s severity can't change: fix it"),
+            )),
+            Ok(_) => {}
+        }
+    }
 }
 
 /// A resolved value and the layer that set it: `class:<id>`, `board`,
@@ -1465,6 +1604,51 @@ impl Rules {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn scoped_rules_and_severities_are_judged() {
+        use serde_json::json;
+        let p = &crate::board::preset::JLC_2L;
+        let classes: BTreeSet<Id> = [Id::parse("power", "class").unwrap()].into();
+        let f: RulesFile = serde_json::from_value(json!({
+            "scoped": {
+                "a": {"priority": 1, "scope": {"class": "ghost"}, "set": {"clearance_nm": 200000}},
+                "b": {"priority": 1, "scope": {"layer": ["in3"]}, "set": {"clearance_nm": 50000}},
+                "c": {"priority": 2, "scope": {"everything": true}, "set": {"length": {"max_nm": 1}}},
+                "d": {"priority": 3, "scope": {"kind": "via"}, "scope2": {"kind": "smd_pad"}, "set": {"track_width_nm": 200000}},
+                "e": {"priority": 4, "scope": {"net": ""}, "set": {"clearance_nm": 200000}}
+            },
+            "severity": {"net_short": "warning", "no_such_code": "off", "drc_keepout": "warning"}
+        }))
+        .unwrap();
+        let faults = judge(&f, p, &classes, 2);
+        let at: Vec<(String, String)> = faults
+            .iter()
+            .map(|x| {
+                (
+                    json!(x.error.code).as_str().unwrap().to_owned(),
+                    x.error.details["pointer"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        for want in [
+            ("board_class_not_found", "/scoped/a/scope"),
+            ("board_layer_not_found", "/scoped/b/scope"),
+            ("rule_below_preset", "/scoped/b/set/clearance_nm"),
+            ("invalid_document", "/scoped/b/priority"),
+            ("invalid_document", "/scoped/c/set/length"),
+            ("invalid_document", "/scoped/d/set/track_width_nm"),
+            ("invalid_document", "/scoped/e/scope"),
+            ("invalid_document", "/severity/net_short"),
+            ("invalid_document", "/severity/no_such_code"),
+        ] {
+            assert!(
+                at.contains(&(want.0.into(), want.1.into())),
+                "{want:?} in {at:?}"
+            );
+        }
+        assert_eq!(at.len(), 9, "{at:?}");
+    }
+
+    #[test]
     fn scoped_rules_and_severities_are_format_3_and_round_trip() {
         let text = r#"{"format":3,"kind":"ryueda.board-rules","scoped":{"fine":{"priority":10,"scope":{"part":"U1"},"set":{"clearance_nm":90000}},"vp":{"label":"via to pad","priority":5,"scope":{"kind":"via"},"scope2":{"kind":"smd_pad"},"set":{"clearance_nm":200000}}},"severity":{"silk_ref_overlap":"off","drc_keepout":"warning"}}"#;
         let f: RulesFile =
@@ -1733,9 +1917,9 @@ mod tests {
         assert_eq!(back, f);
         let usb: BTreeSet<Id> = [Id::parse("usb", "t").unwrap()].into();
         assert!(
-            judge(&f, &JLC_4L, &usb).is_empty(),
+            judge(&f, &JLC_4L, &usb, 4).is_empty(),
             "{:?}",
-            judge(&f, &JLC_4L, &usb)
+            judge(&f, &JLC_4L, &usb, 4)
         );
         let bad: RulesFile = serde_json::from_value(serde_json::json!({
             "defaults": {"length": {"max_nm": 1}, "layers": {"top": {"track_width_nm": 200000}}},
@@ -1748,7 +1932,7 @@ mod tests {
             }}
         }))
         .unwrap();
-        let mut pointers: Vec<String> = judge(&bad, &JLC_4L, &usb)
+        let mut pointers: Vec<String> = judge(&bad, &JLC_4L, &usb, 4)
             .iter()
             .map(|f| f.error.details["pointer"].as_str().unwrap().to_owned())
             .collect();
@@ -1810,7 +1994,7 @@ mod tests {
                 ..RuleSet::default()
             },
         );
-        let f = judge(&r, &JLC_2L, &classes());
+        let f = judge(&r, &JLC_2L, &classes(), 2);
         let got: Vec<(String, String)> = f
             .iter()
             .map(|x| {
@@ -1850,7 +2034,7 @@ mod tests {
             },
             ..RulesFile::default()
         };
-        assert!(judge(&ok, &JLC_2L, &classes()).is_empty());
+        assert!(judge(&ok, &JLC_2L, &classes(), 2).is_empty());
     }
     fn rules(file: Option<RulesFile>) -> Rules {
         let class_of: BTreeMap<String, Id> =
@@ -2155,7 +2339,7 @@ mod tests {
             waivers: w,
             ..RulesFile::default()
         };
-        let faults = judge(&file, &JLC_2L, &classes());
+        let faults = judge(&file, &JLC_2L, &classes(), 2);
         assert!(
             faults
                 .iter()

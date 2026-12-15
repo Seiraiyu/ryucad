@@ -987,7 +987,12 @@ impl Project {
                 let classes: std::collections::BTreeSet<Id> =
                     p.conn.classes.keys().cloned().collect();
                 let path = join(&crate::board::file::board_dir(id), crate::board::RULES_FILE);
-                for f in crate::board::rules::judge(r, &preset, &classes) {
+                for f in crate::board::rules::judge(
+                    r,
+                    &preset,
+                    &classes,
+                    crate::board::stackup::of(board).copper(),
+                ) {
                     board_faults.push(f.with("path", &path));
                 }
             }
