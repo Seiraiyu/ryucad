@@ -163,6 +163,156 @@ pub fn classify(pads: &[Pad]) -> Array {
     Array::Irregular
 }
 
+/// `v` rounded up to `grid`.
+fn up(v: Nm, grid: Nm) -> Nm {
+    let g = grid.max(1);
+    (v + g - 1).div_euclid(g) * g
+}
+
+/// The dogbone's offset from a pad along one axis: half the pad, the
+/// gap and half the via, rounded up to the grid.
+fn dogbone(half: Nm, s: &Sizes) -> Nm {
+    up(half + s.gap + s.via.div_euclid(2) + s.via % 2, s.grid)
+}
+
+/// The centre of the pads' box, rounded down.
+fn centre(pads: &[&Pad]) -> Point {
+    let x0 = pads.iter().map(|p| p.at.x).min().unwrap_or(0);
+    let x1 = pads.iter().map(|p| p.at.x).max().unwrap_or(0);
+    let y0 = pads.iter().map(|p| p.at.y).min().unwrap_or(0);
+    let y1 = pads.iter().map(|p| p.at.y).max().unwrap_or(0);
+    Point::new((x0 + x1).div_euclid(2), (y0 + y1).div_euclid(2))
+}
+
+fn sign(v: Nm) -> Nm {
+    if v < 0 { -1 } else { 1 }
+}
+
+/// A pad's site straight out from `c` (or in, with `k` = -1) along its
+/// larger offset; the x axis wins a tie.
+fn straight(p: &Pad, c: Point, k: Nm, s: &Sizes) -> Point {
+    let (dx, dy) = (p.at.x - c.x, p.at.y - c.y);
+    if dx.abs() >= dy.abs() {
+        Point::new(p.at.x + k * sign(dx) * dogbone(p.half[0], s), p.at.y)
+    } else {
+        Point::new(p.at.x, p.at.y + k * sign(dy) * dogbone(p.half[1], s))
+    }
+}
+
+/// Each pad's proposed site, in `pads`' order, and the array recognised
+/// (`Irregular` for `Out` and `In`, which recognise nothing).
+pub fn sites(pads: &[Pad], dir: Direction, s: &Sizes) -> (Array, Vec<Site>) {
+    let big = large(pads);
+    let small: Vec<&Pad> = pads
+        .iter()
+        .zip(&big)
+        .filter(|(_, b)| !**b)
+        .map(|(p, _)| p)
+        .collect();
+    let c = centre(&small);
+    let k = match dir {
+        Direction::In => -1,
+        _ => 1,
+    };
+    if dir != Direction::Pattern {
+        let out = pads
+            .iter()
+            .zip(&big)
+            .map(|(p, b)| {
+                if *b {
+                    Site::Find
+                } else {
+                    Site::Via(straight(p, c, k, s))
+                }
+            })
+            .collect();
+        return (Array::Irregular, out);
+    }
+    let array = classify(pads);
+    let xs = rows(small.iter().map(|p| p.at.x));
+    let ys = rows(small.iter().map(|p| p.at.y));
+    // A tight row staggers: its alternate pads go a via and a gap further.
+    let ring = up(s.via + s.gap, s.grid);
+    let pitch = |along: &mut Vec<Nm>| -> Nm {
+        along.sort_unstable();
+        along
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .filter(|d| *d > SAME_NM)
+            .min()
+            .unwrap_or(Nm::MAX)
+    };
+    let out = pads
+        .iter()
+        .zip(&big)
+        .map(|(p, b)| {
+            if *b {
+                return Site::Find;
+            }
+            let (cx, cy) = (row_of(&xs, p.at.x), row_of(&ys, p.at.y));
+            match array {
+                Array::Irregular => Site::Find,
+                Array::TwoRows | Array::Quad => {
+                    // The side: the row (two rows by x) or the box's edge
+                    // it lies on; a corner pad of a quad goes diagonally.
+                    let by_x = if array == Array::TwoRows {
+                        xs.len() == 2
+                    } else {
+                        cx == 0 || cx + 1 == xs.len()
+                    };
+                    let by_y = if array == Array::TwoRows {
+                        !by_x
+                    } else {
+                        cy == 0 || cy + 1 == ys.len()
+                    };
+                    // The pads beside it on its side, and its place among them.
+                    let mates: Vec<&&Pad> = small
+                        .iter()
+                        .filter(|q| {
+                            if by_x && !by_y {
+                                row_of(&xs, q.at.x) == cx
+                            } else {
+                                row_of(&ys, q.at.y) == cy
+                            }
+                        })
+                        .collect();
+                    let along = |q: &Pad| if by_x && !by_y { q.at.y } else { q.at.x };
+                    let mut a: Vec<Nm> = mates.iter().map(|q| along(q)).collect();
+                    let tight = pitch(&mut a) < ring;
+                    let nth = a
+                        .iter()
+                        .position(|&v| (v - along(p)).abs() <= SAME_NM)
+                        .unwrap_or(0);
+                    let extra = if tight && nth % 2 == 1 { ring } else { 0 };
+                    let mut at = p.at;
+                    if by_x {
+                        at.x += sign(p.at.x - c.x) * (dogbone(p.half[0], s) + extra);
+                    }
+                    if by_y {
+                        at.y += sign(p.at.y - c.y) * (dogbone(p.half[1], s) + extra);
+                    }
+                    Site::Via(at)
+                }
+                Array::Grid => {
+                    let px = pitch(&mut xs.clone());
+                    let py = pitch(&mut ys.clone());
+                    let at = Point::new(
+                        p.at.x + sign(p.at.x - c.x) * px.div_euclid(2),
+                        p.at.y + sign(p.at.y - c.y) * py.div_euclid(2),
+                    );
+                    let edge = |i: usize, n: usize| i < 2 || i + 2 >= n;
+                    if edge(cx, xs.len()) || edge(cy, ys.len()) {
+                        Site::Surface(at)
+                    } else {
+                        Site::Via(at)
+                    }
+                }
+            }
+        })
+        .collect();
+    (array, out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,5 +401,105 @@ mod tests {
             Array::Irregular
         );
         assert_eq!(classify(&[pad(0, 0, 1, 1)]), Array::Irregular);
+    }
+
+    #[test]
+    fn a_large_pad_is_found_not_patterned() {
+        let q = qfn(14, 400_000);
+        let big = large(&q);
+        assert_eq!(big.iter().filter(|b| **b).count(), 1);
+        assert!(big[q.len() - 1]);
+        let (_, s) = sites(&q, Direction::Pattern, &S);
+        assert_eq!(s[q.len() - 1], Site::Find);
+    }
+
+    #[test]
+    fn two_rows_dogbone_outward_without_stagger_when_the_pitch_allows() {
+        let p = soic8();
+        let (a, s) = sites(&p, Direction::Pattern, &S);
+        assert_eq!(a, Array::TwoRows);
+        // 0.775 + 0.2 + 0.3 = 1.275 mm, up to the grid: 1.3 mm out.
+        assert_eq!(s[0], Site::Via(Point::new(-4_000_000, 1_905_000)));
+        assert_eq!(s[4], Site::Via(Point::new(4_000_000, -1_905_000)));
+        // 1.27 mm is room for a via and its gap: no stagger.
+        assert!(
+            s.iter()
+                .all(|x| matches!(x, Site::Via(v) if v.x.abs() == 4_000_000))
+        );
+    }
+
+    #[test]
+    fn a_tight_quad_staggers_alternate_pads_a_ring_out() {
+        let q = qfn(14, 400_000);
+        let (a, s) = sites(&q, Direction::Pattern, &S);
+        assert_eq!(a, Array::Quad);
+        // The left side's first two pads (y ascending): 0.4375 + 0.2 + 0.3
+        // = 0.9375, up: 0.95 mm; the next a ring (0.8 mm) further.
+        let left: Vec<Nm> = q
+            .iter()
+            .zip(&s)
+            .filter(|(p, _)| p.at.x == -3_450_000 && p.half[0] == 437_500)
+            .map(|(_, x)| match x {
+                Site::Via(v) => v.x,
+                _ => panic!("{x:?}"),
+            })
+            .collect();
+        assert_eq!(left[0], -3_450_000 - 950_000);
+        assert_eq!(left[1], -3_450_000 - 950_000 - 800_000);
+        assert_eq!(left[2], left[0]);
+    }
+
+    #[test]
+    fn a_grids_inner_balls_take_quadrant_dogbones_and_its_outer_rings_the_surface() {
+        let g = bga(6);
+        let (a, s) = sites(&g, Direction::Pattern, &S);
+        assert_eq!(a, Array::Grid);
+        // Ball (2, 2) is inner (rows 0-1 and 4-5 are the outer two), left
+        // of and below the centre (2.0 mm): its via goes half a pitch down
+        // and left.
+        let k = 2 * 6 + 2;
+        assert_eq!(s[k], Site::Via(Point::new(1_200_000, 1_200_000)));
+        assert!(matches!(s[0], Site::Surface(_)));
+        assert_eq!(
+            s.iter().filter(|x| matches!(x, Site::Via(_))).count(),
+            4,
+            "the 2 × 2 core"
+        );
+    }
+
+    #[test]
+    fn out_and_in_go_straight_from_the_centre() {
+        let p = soic8();
+        let (a, o) = sites(&p, Direction::Out, &S);
+        assert_eq!(a, Array::Irregular);
+        assert_eq!(o[0], Site::Via(Point::new(-4_000_000, 1_905_000)));
+        let (_, i) = sites(&p, Direction::In, &S);
+        assert_eq!(i[0], Site::Via(Point::new(-1_400_000, 1_905_000)));
+    }
+
+    #[test]
+    fn sites_are_alike_whatever_the_origin() {
+        let p = soic8();
+        let moved: Vec<Pad> = p
+            .iter()
+            .map(|q| {
+                pad(
+                    q.at.x + 10_000_000,
+                    q.at.y - 3_000_000,
+                    q.half[0],
+                    q.half[1],
+                )
+            })
+            .collect();
+        let (_, a) = sites(&p, Direction::Pattern, &S);
+        let (_, b) = sites(&moved, Direction::Pattern, &S);
+        for (x, y) in a.iter().zip(&b) {
+            match (x, y) {
+                (Site::Via(u), Site::Via(v)) => {
+                    assert_eq!((v.x - u.x, v.y - u.y), (10_000_000, -3_000_000))
+                }
+                _ => panic!("{x:?} {y:?}"),
+            }
+        }
     }
 }
