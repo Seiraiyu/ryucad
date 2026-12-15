@@ -598,9 +598,43 @@ pub fn route(
         blind: check.preset.blind_vias,
     };
     let _ = spans;
+    let search = search_of(ask, mode)?;
+    let given_steps = !steps.is_empty();
     drop(check);
-    let made = attempt(session, &ctx, steps, &before)?;
-    Ok(answer(session, &id, made, before))
+    // The route as asked.
+    let direct = attempt(session, &ctx, steps, &before);
+    let err = match direct {
+        Ok(made) => return Ok(answer(session, &id, made, before)),
+        Err(e) if search && !given_steps && SEARCHED.contains(&e.code) => e,
+        Err(e) => return Err(e),
+    };
+    // Refused: the guide's routes, cheapest first, each built and certified
+    // as the route as asked is (design 1358). Waypoints the agent gave are
+    // its topology, never searched round.
+    let (guides, searched) = guides_of(session, &ctx, 1 + SEARCH_ALTERNATIVES)?;
+    for (k, g) in guides.iter().enumerate() {
+        match attempt(session, &ctx, g.steps.clone(), &before) {
+            Ok(mut made) => {
+                made["searched"] = json!({
+                    "tried": k + 1,
+                    "expanded": searched.expanded,
+                    "windows": searched.windows,
+                    "pitch_nm": searched.pitch,
+                    "chose": k,
+                    "alternatives": guides.len() - 1,
+                    "steps": steps_json(&g.steps, n),
+                });
+                return Ok(answer(session, &id, made, before));
+            }
+            Err(e) if SEARCHED.contains(&e.code) => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(err.with(
+        "searched",
+        json!({"tried": guides.len(), "expanded": searched.expanded,
+               "windows": searched.windows, "pitch_nm": searched.pitch}),
+    ))
 }
 
 /// What `route` resolved of its ask: everything a try with given steps

@@ -7280,7 +7280,7 @@ fn board_route_shoves_another_nets_track() {
     let e = p.fails(
         &[
             "board", "route", "main", "--net", &v33, "--from", "R1/2", "--to", "11,2", "--layer",
-            "top",
+            "top", "--search", "off",
         ],
         "route_crosses",
         1,
@@ -7608,8 +7608,10 @@ fn board_route_from_the_cli() {
     let open = p.ok(&["board", "ratsnest", "main", "--net", &v33]);
     assert_eq!(open["connections"].as_array().unwrap().len(), 1, "{open}");
     let conn = format!("ratsnest:{v33}:0");
-    // R2/1 sits square on the line: both sides are as short, so the
-    // router asks for a waypoint rather than pick one.
+    // R2/1 sits square on the line: both sides are as short. With the
+    // search off the router asks for a waypoint rather than pick one; with
+    // it on (ryueda 17.B, question 1887) the guide picks by its cost
+    // order and says so.
     let amb = p.fails(
         &[
             "board",
@@ -7621,11 +7623,27 @@ fn board_route_from_the_cli() {
             &conn,
             "--layer",
             "top",
+            "--search",
+            "off",
         ],
         "route_ambiguous",
         1,
     );
     assert_eq!(amb["details"]["by"], "main:R2/1", "{amb}");
+    let searched = p.ok(&[
+        "--dry-run",
+        "board",
+        "route",
+        "main",
+        "--net",
+        &v33,
+        "--connection",
+        &conn,
+        "--layer",
+        "top",
+    ]);
+    assert!(searched["searched"]["chose"].is_u64(), "{searched}");
+    assert!(searched["searched"]["steps"].is_array(), "{searched}");
     let dry = p.ok(&[
         "board",
         "route",
@@ -14877,3 +14895,53 @@ fn board_unroute_takes_a_hierarchical_occurrence() {
         "{pad}"
     );
 }
+
+/// ryueda 17.B: on the buck, buck_en's first connection, opened, is
+/// refused as asked and routed by the search, which says what it did.
+#[test]
+fn board_route_searches_where_the_route_as_asked_is_refused() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&["board", "unroute", id, "--net", "buck_en"]);
+    let conn = [
+        "--net",
+        "buck_en",
+        "--connection",
+        "ratsnest:buck_en:0",
+        "--mode",
+        "walkaround",
+    ];
+    let mut off = vec!["board", "route", id, "--search", "off"];
+    off.extend(conn);
+    p.fails(&off, "route_blocked", 1);
+    let mut on = vec!["--dry-run", "board", "route", id];
+    on.extend(conn);
+    let v = p.ok(&on);
+    let s = &v["searched"];
+    assert!(s["expanded"].as_u64().unwrap() > 0, "{v}");
+    assert!(!s["steps"].as_array().unwrap().is_empty(), "{v}");
+    let errors = v["drc"]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["severity"] == "error" && f["code"] != "net_open")
+        .count();
+    assert_eq!(errors, 0, "{v}");
+    // Strict mode never searches.
+    p.fails(
+        &[
+            "board",
+            "route",
+            id,
+            "--net",
+            "buck_en",
+            "--connection",
+            "ratsnest:buck_en:0",
+            "--mode",
+            "strict",
+        ],
+        "route_blocked",
+        1,
+    );
+}
+
