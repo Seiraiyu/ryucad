@@ -167,6 +167,25 @@ impl Graph {
             .collect()
     }
 
+    /// The tracks and vias touching a pad of `occs`.
+    pub fn first_hop(&self, occs: &[String]) -> BTreeSet<Thing> {
+        self.pads_of(occs)
+            .iter()
+            .flat_map(|p| self.around(p).filter(|u| u.routed()).cloned())
+            .collect()
+    }
+
+    /// Whether `t` touches a pad of `occs` that claims `t`'s net.
+    pub fn reaches(&self, t: &Thing, occs: &[String]) -> bool {
+        let Some(net) = self.net.get(t).cloned().flatten() else {
+            return false;
+        };
+        self.around(t).any(|u| {
+            matches!(u, Thing::Pad { occ, .. } if occs.contains(occ))
+                && self.net.get(u).and_then(Option::as_deref) == Some(net.as_str())
+        })
+    }
+
     /// Every track and via the walk takes from the pads of `occs`.
     pub fn from_parts(&self, occs: &[String], locked: &BTreeSet<Thing>) -> BTreeSet<Thing> {
         self.walk(&self.pads_of(occs), &BTreeSet::new(), locked)
@@ -445,5 +464,71 @@ mod tests {
             ids(&g.from_parts(&["u1".to_owned()], &BTreeSet::new())),
             vec!["Track(\"t1\")", "Track(\"t2\")"]
         );
+    }
+
+    #[test]
+    fn first_hop_copper_and_whether_it_still_reaches_a_pad_of_its_net() {
+        let mut s = board(40 * MM, 20 * MM);
+        s.smd(
+            "c4",
+            "2",
+            (10 * MM, 10 * MM),
+            (900 * UM, 950 * UM),
+            Some("ss"),
+        )
+        .track(
+            "t1",
+            "ss",
+            CopperLayer::Top,
+            250 * UM,
+            &[(10 * MM, 10 * MM), (20 * MM, 10 * MM)],
+        )
+        .track(
+            "t2",
+            "ss",
+            CopperLayer::Top,
+            250 * UM,
+            &[(20 * MM, 10 * MM), (20 * MM, 15 * MM)],
+        );
+        let g = Graph::of(&crate::board::connect::connect("b", &s));
+        let first = g.first_hop(&["c4".to_owned()]);
+        assert_eq!(first, [Thing::Track("t1".into())].into());
+        assert!(g.reaches(&Thing::Track("t1".into()), &["c4".to_owned()]));
+        // The pad moved 2 mm away, as a new footprint might put it.
+        let mut s2 = board(40 * MM, 20 * MM);
+        s2.smd(
+            "c4",
+            "2",
+            (8 * MM, 10 * MM),
+            (900 * UM, 950 * UM),
+            Some("ss"),
+        )
+        .track(
+            "t1",
+            "ss",
+            CopperLayer::Top,
+            250 * UM,
+            &[(10 * MM, 10 * MM), (20 * MM, 10 * MM)],
+        );
+        let g2 = Graph::of(&crate::board::connect::connect("b", &s2));
+        assert!(!g2.reaches(&Thing::Track("t1".into()), &["c4".to_owned()]));
+        // Another net's pad there isn't a reach.
+        let mut s3 = board(40 * MM, 20 * MM);
+        s3.smd(
+            "c4",
+            "2",
+            (10 * MM, 10 * MM),
+            (900 * UM, 950 * UM),
+            Some("gnd"),
+        )
+        .track(
+            "t1",
+            "ss",
+            CopperLayer::Top,
+            250 * UM,
+            &[(10 * MM, 10 * MM), (20 * MM, 10 * MM)],
+        );
+        let g3 = Graph::of(&crate::board::connect::connect("b", &s3));
+        assert!(!g3.reaches(&Thing::Track("t1".into()), &["c4".to_owned()]));
     }
 }
