@@ -14617,3 +14617,103 @@ fn comments_requests_and_assumptions_on_the_buck() {
     p.ok(&["comment", "delete", "c3"]);
     p.fails(&["comment", "show", "c3"], "comment_not_found", 1);
 }
+
+/// A watcher of `comments` hears a person's comment as it is made and an
+/// agent's reply on it (ryueda 19.A): `comment.changed` with the comment,
+/// whether it was added or changed, its type and status, its author and
+/// who last spoke.
+#[test]
+fn watchers_hear_of_comments() {
+    let p = Pair::breakout();
+    let board = p.daemon.join("board");
+    let mut watch = ryueda_std(&p.run);
+    watch.current_dir(&board).args([
+        "--as",
+        "agent",
+        "watch",
+        "--topic",
+        "comments",
+        "--count",
+        "3",
+        "--timeout",
+        "20",
+    ]);
+    let child = watch
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let waiting = std::thread::spawn(move || child.wait_with_output().unwrap());
+    let attached = || {
+        let (_, v) = p.run_in(&p.daemon, "board", &["participants"]);
+        v["result"]["participants"]
+            .as_array()
+            .is_some_and(|l| l.len() > 1)
+    };
+    for _ in 0..200 {
+        if attached() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    // Nothing says when the watcher has subscribed, so comments are made
+    // (each its own, and a reply on it) until it has heard three changes:
+    // among them one comment's making and its reply, one after the other.
+    let mut n = 0;
+    while !waiting.is_finished() && n < 100 {
+        let id = format!("c{n}");
+        let (code, v) = p.run_in(
+            &p.daemon,
+            "board",
+            &[
+                "--as",
+                "ann",
+                "comment",
+                "add",
+                "breakout/r1",
+                "--text",
+                "R1?",
+                "--id",
+                &id,
+            ],
+        );
+        assert_eq!(code, 0, "{v}");
+        let (code, v) = p.run_in(
+            &p.daemon,
+            "board",
+            &["comment", "reply", &id, "--text", "looking"],
+        );
+        assert_eq!(code, 0, "{v}");
+        n += 1;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (code, v) = parse(waiting.join().unwrap(), &p.daemon);
+    assert_eq!(code, 0, "{v}");
+    let notes = v["result"]["notifications"].as_array().unwrap();
+    assert_eq!(notes.len(), 3, "{v}");
+    assert!(
+        notes.iter().all(|n| n["method"] == "comment.changed"),
+        "{v}"
+    );
+    let i = (0..2)
+        .find(|&i| notes[i]["params"]["change"] == "added")
+        .expect("a comment's making among the first two");
+    let (a, b) = (&notes[i]["params"], &notes[i + 1]["params"]);
+    assert_eq!(a["comment"], b["comment"], "{v}");
+    assert_eq!(
+        (&a["change"], &a["type"], &a["status"], &a["by"]),
+        (
+            &json!("added"),
+            &json!("comment"),
+            &json!("open"),
+            &json!("ann")
+        ),
+        "{v}"
+    );
+    assert_eq!(
+        (&b["change"], &b["last"]),
+        (&json!("changed"), &json!("agent")),
+        "{v}"
+    );
+}
