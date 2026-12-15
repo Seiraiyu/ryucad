@@ -1525,6 +1525,15 @@ impl Rules {
             "classes": classes,
             "nets": self.class_of,
         });
+        // 16.A's scoped rules, highest first, only when there are any.
+        if !self.order.is_empty() {
+            v["scoped"] = serde_json::json!(
+                self.order
+                    .iter()
+                    .map(|(id, r)| serde_json::json!({"id": id, "priority": r.priority, "pair": r.scope2.is_some()}))
+                    .collect::<Vec<_>>()
+            );
+        }
         // 8.C's, only when there are any, so no earlier answer moves.
         if !self.pair_of.is_empty() {
             v["pairs"] = serde_json::json!(

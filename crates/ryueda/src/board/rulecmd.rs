@@ -566,6 +566,113 @@ fn nets_of(
     None
 }
 
+/// What a rule's query can know of a reference (ryueda 16.A): its kind,
+/// its layer when it is on one, and its part's occurrence.
+struct Facts {
+    kind: Option<crate::query::Kind>,
+    layer: Option<String>,
+    occ: Option<String>,
+}
+
+fn facts_of(s: &super::shapes::BoardShapes, board: &str, full: &str) -> Facts {
+    use crate::query::Kind;
+    if let Some(pd) = s.pads.iter().find(|p| p.reference == full) {
+        let through = s.holes.iter().any(|h| {
+            h.of == super::shapes::HoleOf::Pad {
+                occ: pd.occurrence.clone(),
+                pad: pd.pad.clone(),
+            }
+        });
+        let layer = match (pd.top, pd.bottom, pd.inner) {
+            (true, false, false) => Some("top".to_owned()),
+            (false, true, false) => Some("bottom".to_owned()),
+            _ => None,
+        };
+        return Facts {
+            kind: Some(if through { Kind::ThPad } else { Kind::SmdPad }),
+            layer,
+            occ: Some(pd.occurrence.clone()),
+        };
+    }
+    if let Some(t) = s
+        .tracks
+        .iter()
+        .find(|t| full == format!("{board}:track/{}", t.id))
+    {
+        return Facts {
+            kind: Some(Kind::Track),
+            layer: Some(t.layer.short()),
+            occ: None,
+        };
+    }
+    if s.vias
+        .iter()
+        .any(|v| full == format!("{board}:via/{}", v.id))
+    {
+        return Facts {
+            kind: Some(Kind::Via),
+            layer: None,
+            occ: None,
+        };
+    }
+    Facts {
+        kind: None,
+        layer: None,
+        occ: None,
+    }
+}
+
+/// A reference's subject, from its net and facts.
+fn subject_of_facts<'a>(
+    r: &'a rules::Rules,
+    net: &'a Option<String>,
+    f: &'a Facts,
+) -> crate::query::Subject<'a> {
+    let mut sub = r.subject_net(net.as_deref());
+    sub.kind = f.kind;
+    sub.layer = f.layer.as_deref();
+    if let Some(pf) = f.occ.as_ref().and_then(|o| r.parts.get(o)) {
+        sub.part = pf.refdes.as_deref();
+        sub.footprint = pf.footprint.as_deref();
+    }
+    sub
+}
+
+/// The scoped rules a subject meets, highest first: whether each applies
+/// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
+/// which of the explained fields each won.
+fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
+    let fields: [(&str, fn(&RuleSet) -> bool); 5] = [
+        ("clearance_nm", |s| s.clearance_nm.is_some()),
+        ("track_width_nm", |s| s.track_width_nm.is_some()),
+        ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
+        ("hole_clearance_nm", |s| s.hole_clearance_nm.is_some()),
+        ("via", |s| s.via.is_some()),
+    ];
+    let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    r.order
+        .iter()
+        .filter(|(_, x)| x.scope2.is_none())
+        .map(|(rid, x)| {
+            let applies = match x.scope.eval(sub) {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "depends",
+            };
+            let won: Vec<&str> = if applies == "yes" {
+                fields
+                    .iter()
+                    .filter(|(f, has)| has(&x.set) && taken.insert(f))
+                    .map(|(f, _)| *f)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            json!({"id": rid, "priority": x.priority, "applies": applies, "won": won})
+        })
+        .collect()
+}
+
 /// `board.rules.explain`: each reference's net and class with the rules
 /// that apply to it and where each came from; for two, the pair's
 /// clearance and the side that set it.
@@ -579,6 +686,7 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
     let r = rules::of(p, &p.boards[&id])?;
     let mut items = Vec::new();
     let mut nets = Vec::new();
+    let mut all_facts = Vec::new();
     for x in refs {
         let (full, net) = nets_of(&shapes, id.as_str(), x).ok_or_else(|| {
             Error::new(
@@ -588,15 +696,22 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
             .with("ref", x)
         })?;
         let class = net.as_ref().and_then(|n| r.class_of.get(n)).cloned();
+        let facts = facts_of(&shapes, id.as_str(), &full);
+        let sub = subject_of_facts(&r, &net, &facts);
         let mut item = json!({
             "reference": full,
             "net": net,
             "class": class,
-            "clearance_nm": r.clearance(net.as_deref()),
-            "track_width_nm": r.track_width_min(net.as_deref()),
-            "edge_clearance_nm": r.edge_clearance(net.as_deref()),
+            "clearance_nm": r.clearance_for(&sub),
+            "track_width_nm": r.track_width_min_for(&sub),
+            "edge_clearance_nm": r.edge_clearance_for(&sub),
             "hole_clearance_nm": r.hole_clearance(net.as_deref()),
         });
+        // ryueda 16.A: the scoped rules, only when the board has some.
+        let scoped = scoped_json(&r, &sub);
+        if !scoped.is_empty() {
+            item["scoped"] = json!(scoped);
+        }
         // 8.C: a controlled or paired net's widths (and gaps) per layer,
         // with their sources; only for such nets, so no answer moves.
         if let Some(n) = net.as_deref()
@@ -622,6 +737,7 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
         }
         items.push(item);
         nets.push(net);
+        all_facts.push(facts);
     }
     let mut v = json!({"board": format!("board/{id}"), "preset": r.preset.name, "items": items});
     if let [a, b] = nets.as_slice() {
@@ -629,6 +745,38 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
             n.iter().map(String::as_str).collect()
         }
         v["pair"] = json!({"clearance_nm": r.pair_clearance(&side(a), &side(b))});
+        // ryueda 16.A: the pair as its items' kinds and rules judge it.
+        if r.by_subject() {
+            let (sa, sb) = (
+                subject_of_facts(&r, a, &all_facts[0]),
+                subject_of_facts(&r, b, &all_facts[1]),
+            );
+            v["pair"]["need"] = json!(r.pair_need(&sa, &sb));
+            let pair_rules: Vec<Value> = r
+                .order
+                .iter()
+                .filter_map(|(rid, x)| {
+                    let s2 = x.scope2.as_ref()?;
+                    let one = |p: &crate::query::Subject, q: &crate::query::Subject| match (
+                        x.scope.eval(p),
+                        s2.eval(q),
+                    ) {
+                        (Some(true), Some(true)) => Some(true),
+                        (Some(false), _) | (_, Some(false)) => Some(false),
+                        _ => None,
+                    };
+                    let applies = match (one(&sa, &sb), one(&sb, &sa)) {
+                        (Some(true), _) | (_, Some(true)) => "yes",
+                        (Some(false), Some(false)) => "no",
+                        _ => "depends",
+                    };
+                    Some(json!({"id": rid, "priority": x.priority, "applies": applies}))
+                })
+                .collect();
+            if !pair_rules.is_empty() {
+                v["pair"]["pair_rules"] = json!(pair_rules);
+            }
+        }
     }
     Ok(v)
 }
@@ -717,6 +865,58 @@ pub fn waive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explain_lists_each_scoped_rule_and_which_field_it_won() {
+        use serde_json::json;
+        let (_d, mut s, id) = crate::board::shapes::tests::placed_session();
+        add(
+            &mut s,
+            id.as_str(),
+            "lo",
+            &json!({"everything": true}),
+            None,
+            1,
+            None,
+            &["clearance=0.15mm".into(), "track_width=0.2mm".into()],
+            None,
+        )
+        .unwrap();
+        add(
+            &mut s,
+            id.as_str(),
+            "hi",
+            &json!({"part": "R1"}),
+            None,
+            9,
+            None,
+            &["clearance=0.3mm".into()],
+            None,
+        )
+        .unwrap();
+        add(
+            &mut s,
+            id.as_str(),
+            "lay",
+            &json!({"layer": ["top"]}),
+            None,
+            5,
+            None,
+            &["clearance=0.25mm".into()],
+            None,
+        )
+        .unwrap();
+        let v = explain(&mut s, id.as_str(), &["R1/1".into()]).unwrap();
+        let item = &v["items"][0];
+        let rules = item["scoped"].as_array().unwrap();
+        let ids: Vec<&str> = rules.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["hi", "lay", "lo"], "highest first: {v}");
+        assert_eq!(rules[0]["applies"], "yes");
+        assert_eq!(rules[0]["won"], json!(["clearance_nm"]));
+        assert_eq!(rules[1]["applies"], "yes", "a pad is on its layer");
+        assert_eq!(rules[2]["won"], json!(["track_width_nm"]), "{v}");
+        assert_eq!(item["clearance_nm"]["source"], "rule:hi");
+    }
 
     #[test]
     fn scoped_rules_are_added_edited_and_removed() {
