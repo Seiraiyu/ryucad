@@ -8,6 +8,11 @@
 //! the hover's pick is charged to `picker`, not twice. Reports group a
 //! phase under its parent in [`PHASES`].
 
+use std::cell::RefCell;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
 /// Every phase a frame is timed in, and the phase it is reported under.
 /// Tiles are phases by their id (`core::layout::TILES`); the viewport's
 /// own steps are under it.
@@ -52,6 +57,148 @@ pub fn index(name: &str) -> Option<usize> {
     PHASES.iter().position(|(n, _)| *n == name)
 }
 
+/// One frame's times: its whole length (`App::ui`'s) and each phase's
+/// own, by its place in [`PHASES`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Frame {
+    pub total: Duration,
+    pub own: Vec<Duration>,
+}
+
+impl Frame {
+    /// A phase's own time: not counting the phases entered inside it.
+    pub fn own(&self, name: &str) -> Duration {
+        index(name)
+            .and_then(|i| self.own.get(i).copied())
+            .unwrap_or_default()
+    }
+
+    /// A phase's time with the phases [`PHASES`] puts under it.
+    pub fn inclusive(&self, name: &str) -> Duration {
+        let children: Duration = PHASES
+            .iter()
+            .filter(|(_, p)| *p == Some(name))
+            .map(|(n, _)| self.own(n))
+            .sum();
+        self.own(name) + children
+    }
+}
+
+struct Clock {
+    began: Option<Instant>,
+    own: Vec<Duration>,
+    stack: Vec<usize>,
+    since: Instant,
+    last: Frame,
+}
+
+thread_local! {
+    static CLOCK: RefCell<Clock> = RefCell::new(Clock {
+        began: None,
+        own: vec![Duration::ZERO; PHASES.len()],
+        stack: Vec::new(),
+        since: Instant::now(),
+        last: Frame::default(),
+    });
+}
+
+/// The innermost phase running on the frame thread (its index plus 1; 0
+/// for none) and since when ([`started`]'s milliseconds): what the
+/// heartbeat says of a frame still drawing.
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+static RUNNING_SINCE: AtomicU64 = AtomicU64::new(0);
+
+fn started() -> Instant {
+    static AT: OnceLock<Instant> = OnceLock::new();
+    *AT.get_or_init(Instant::now)
+}
+
+fn note_running(top: Option<usize>, now: Instant) {
+    RUNNING.store(top.map_or(0, |i| i + 1), Ordering::Relaxed);
+    let ms = now.saturating_duration_since(started()).as_millis() as u64;
+    RUNNING_SINCE.store(ms, Ordering::Relaxed);
+}
+
+/// A frame begins: every phase's time is cleared.
+pub fn begin() {
+    let now = Instant::now();
+    CLOCK.with_borrow_mut(|c| {
+        c.began = Some(now);
+        c.own.iter_mut().for_each(|d| *d = Duration::ZERO);
+        c.stack.clear();
+        c.since = now;
+    });
+    note_running(None, now);
+}
+
+/// Times `name` until the guard is dropped; a name that is no phase, or
+/// a phase outside a frame, times nothing.
+pub fn enter(name: &str) -> Guard {
+    let Some(i) = index(name) else {
+        return Guard { on: false };
+    };
+    let now = Instant::now();
+    let on = CLOCK.with_borrow_mut(|c| {
+        if c.began.is_none() {
+            return false;
+        }
+        if let Some(&top) = c.stack.last() {
+            c.own[top] += now - c.since;
+        }
+        c.stack.push(i);
+        c.since = now;
+        true
+    });
+    if on {
+        note_running(Some(i), now);
+    }
+    Guard { on }
+}
+
+/// A phase being timed; dropping it ends the phase.
+#[must_use = "a phase lasts as long as its guard"]
+pub struct Guard {
+    on: bool,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if !self.on {
+            return;
+        }
+        let now = Instant::now();
+        let top = CLOCK.with_borrow_mut(|c| {
+            if let Some(i) = c.stack.pop() {
+                c.own[i] += now - c.since;
+            }
+            c.since = now;
+            c.stack.last().copied()
+        });
+        note_running(top, now);
+    }
+}
+
+/// The frame ends: its times, kept as [`last`]; `None` outside a frame.
+pub fn end() -> Option<Frame> {
+    let now = Instant::now();
+    let f = CLOCK.with_borrow_mut(|c| {
+        let began = c.began.take()?;
+        let f = Frame {
+            total: now - began,
+            own: c.own.clone(),
+        };
+        c.last = f.clone();
+        Some(f)
+    });
+    note_running(None, now);
+    f
+}
+
+/// The last frame this thread ended.
+pub fn last() -> Frame {
+    CLOCK.with_borrow(|c| c.last.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,5 +221,41 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), PHASES.len(), "a phase is named twice");
+    }
+
+    fn spin(d: Duration) {
+        let t = Instant::now();
+        while t.elapsed() < d {}
+    }
+
+    #[test]
+    fn a_nested_phase_stops_its_outer_ones_clock() {
+        begin();
+        {
+            let _v = enter("viewport");
+            spin(Duration::from_millis(4));
+            {
+                let _p = enter("picker");
+                spin(Duration::from_millis(6));
+            }
+            spin(Duration::from_millis(2));
+        }
+        {
+            let _t = enter("tree");
+            spin(Duration::from_millis(3));
+        }
+        // Not a phase: times nothing, and isn't an error.
+        drop(enter("nothing"));
+        let f = end().unwrap();
+        let ms = |d: Duration| d.as_secs_f64() * 1e3;
+        assert!((5.5..9.0).contains(&ms(f.own("viewport"))), "{f:?}");
+        assert!((5.5..9.0).contains(&ms(f.own("picker"))), "{f:?}");
+        assert!((11.5..16.0).contains(&ms(f.inclusive("viewport"))), "{f:?}");
+        assert!((2.5..5.0).contains(&ms(f.own("tree"))), "{f:?}");
+        assert!(f.total >= f.inclusive("viewport") + f.own("tree"));
+        assert_eq!(last(), f);
+        // A phase outside a frame times nothing.
+        drop(enter("tree"));
+        assert!(end().is_none());
     }
 }
