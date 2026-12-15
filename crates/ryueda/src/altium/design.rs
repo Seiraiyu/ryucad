@@ -1,5 +1,5 @@
 //! An Altium project's sheets joined into 11.A's design: the net
-//! identifier scope applied (`HierarchyMode`: 0 automatic, 2
+//! identifier scope applied (`HierarchyMode`: 0 automatic, 1 flat, 2
 //! hierarchical, 3 global; proven against the pinned projects' boards),
 //! each sheet translated (`connect`), sheet symbols resolved to their
 //! files, `Repeat` channels expanded, the top found, and 11.A's
@@ -14,6 +14,7 @@ use super::prjpcb::{Project, Scope};
 use super::sch::{Part, SchDoc};
 use crate::error::{Code, Error};
 use crate::import::model::{Key, Note, To};
+use crate::import::record::NetScope;
 use crate::kicad::hier::{self, Built, Files};
 use crate::kicad::sch::{Label, LabelKind, Sheet, SheetSym};
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,27 +32,107 @@ pub struct Joined {
     pub files: Files,
     pub built: Built,
     pub join: Join,
+    /// What the project's net scope resolved to, and why (ryueda 22.B).
+    pub scope: NetScope,
     /// Each sheet's translation, by key.
     pub translated: BTreeMap<String, Translated>,
 }
 
-/// The scope a project's sheets join by.
-pub fn join_of(project: &Project, sheets: &[SheetFile]) -> Join {
+/// A sheet's file name as sheet symbols name it: its last part, lowercased.
+fn base(name: &str) -> String {
+    let n = name.replace('\\', "/");
+    n.rsplit('/').next().unwrap_or(&n).to_ascii_lowercase()
+}
+
+fn has(s: &SheetFile, kind: i64) -> bool {
+    s.doc.recs.iter().any(|r| r.kind == kind)
+}
+
+/// The scope a project's sheets join by, and why. Automatic is resolved
+/// as Altium resolves it: hierarchical when the top sheet's sheet symbols
+/// carry sheet entries, flat when there are ports but no sheet entries,
+/// global when there are neither. The top is the sheet no sheet symbol
+/// names; when several are, the project's first decides, and an
+/// `import_scope_ambiguous` note says so if another would decide
+/// otherwise.
+pub fn join_of(
+    project: &Project,
+    sheets: &[SheetFile],
+    notes: &mut Vec<Note>,
+) -> (Join, NetScope) {
+    let said = |j: Join| {
+        (
+            j,
+            NetScope {
+                mode: j.word().to_owned(),
+                resolved: j.word().to_owned(),
+                because: "the project file says so".to_owned(),
+            },
+        )
+    };
     match project.scope {
-        Scope::Hierarchical => Join::Hierarchical,
-        Scope::Flat => Join::Flat,
-        Scope::Global => Join::Global,
-        Scope::Automatic => {
-            if sheets
-                .iter()
-                .any(|s| s.doc.recs.iter().any(|r| matches!(r.kind, 15 | 18)))
-            {
-                Join::Hierarchical
-            } else {
-                Join::Global
-            }
-        }
+        Scope::Flat => return said(Join::Flat),
+        Scope::Hierarchical => return said(Join::Hierarchical),
+        Scope::Global => return said(Join::Global),
+        Scope::Automatic => {}
     }
+    let placed: BTreeSet<String> = sheets
+        .iter()
+        .flat_map(|s| s.doc.recs.iter())
+        .filter_map(|r| match r.kind {
+            33 => r.props.get("Text"),
+            15 => r.props.get("FileName"),
+            _ => None,
+        })
+        .map(base)
+        .collect();
+    let tops: Vec<&SheetFile> = sheets
+        .iter()
+        .filter(|s| !placed.contains(&base(&s.key)))
+        .collect();
+    let ports = sheets.iter().any(|s| has(s, 18));
+    let decide = |top: &SheetFile| {
+        if has(top, 16) {
+            Join::Hierarchical
+        } else if ports {
+            Join::Flat
+        } else {
+            Join::Global
+        }
+    };
+    let first = tops.first().copied().or(sheets.first());
+    let join = first.map_or(Join::Global, decide);
+    if tops.iter().any(|t| decide(*t) != join) {
+        let names: Vec<&str> = tops.iter().map(|t| t.key.as_str()).collect();
+        notes.push(
+            Note::warning(
+                Code::ImportScopeAmbiguous,
+                first.map_or("", |s| s.key.as_str()),
+                "HierarchyMode",
+                &format!(
+                    "Automatic scope: the sheets {} are each a top and would resolve it differently; {} decides ({})",
+                    names.join(", "),
+                    names[0],
+                    join.word()
+                ),
+            )
+            .with("tops", &names)
+            .with("resolved", join.word()),
+        );
+    }
+    let because = match join {
+        Join::Hierarchical => "sheet entries on the top sheet",
+        Join::Flat => "ports, no sheet entries",
+        Join::Global => "no ports or sheet entries",
+    };
+    (
+        join,
+        NetScope {
+            mode: "automatic".to_owned(),
+            resolved: join.word().to_owned(),
+            because: because.to_owned(),
+        },
+    )
 }
 
 /// `Repeat(Name, First, Last)`, case-free, bounds swapped when reversed.
@@ -94,7 +175,7 @@ pub fn join(
     sheets: &[SheetFile],
     notes: &mut Vec<Note>,
 ) -> Result<Joined, Error> {
-    let join = join_of(project, sheets);
+    let (join, scope) = join_of(project, sheets, notes);
     let mut power: BTreeSet<String> = BTreeSet::new();
     for s in sheets {
         for r in &s.doc.recs {
@@ -347,6 +428,7 @@ pub fn join(
         files,
         built,
         join,
+        scope,
         translated,
     })
 }
@@ -975,6 +1057,78 @@ pub(crate) mod tests {
             sheet_file("sch/b.SchDoc", &r(&b)),
         ];
         join("p", &project(mode), &sheets, &mut Vec::new()).unwrap()
+    }
+
+    /// A top sheet placing `a.SchDoc`, with sheet entries or not; the
+    /// child with a port or not.
+    fn automatic(entries: bool, port: bool) -> Joined {
+        let mut top = vec![
+            "|RECORD=31".to_owned(),
+            "|RECORD=15|Location.X=0|Location.Y=500|XSize=50|YSize=50|UniqueID=S1".into(),
+            "|RECORD=33|OwnerIndex=1|Text=a.SchDoc".into(),
+        ];
+        if entries {
+            top.push("|RECORD=16|OwnerIndex=1|Name=A|DistanceFromTop=1".into());
+        }
+        let mut a = vec!["|RECORD=31".to_owned()];
+        a.extend(resistor(1, "R1", 0, "A"));
+        if port {
+            a.push("|RECORD=18|Location.X=200|Location.Y=0|Width=50|Name=A|IOType=2".into());
+        }
+        let sheets = vec![
+            sheet_file("top.SchDoc", &r(&top)),
+            sheet_file("a.SchDoc", &r(&a)),
+        ];
+        join("p", &project(0), &sheets, &mut Vec::new()).unwrap()
+    }
+
+    #[test]
+    fn automatic_resolves_by_the_top_sheets_entries_then_ports() {
+        for (entries, port, join, because) in [
+            (true, true, Join::Hierarchical, "sheet entries on the top sheet"),
+            (false, true, Join::Flat, "ports, no sheet entries"),
+            (false, false, Join::Global, "no ports or sheet entries"),
+        ] {
+            let j = automatic(entries, port);
+            assert_eq!(j.join, join, "{entries} {port}");
+            assert_eq!(j.scope.mode, "automatic");
+            assert_eq!(j.scope.resolved, join.word());
+            assert_eq!(j.scope.because, because);
+        }
+        let j = two_children(2);
+        assert_eq!(
+            (j.scope.mode.as_str(), j.scope.resolved.as_str(), j.scope.because.as_str()),
+            ("hierarchical", "hierarchical", "the project file says so")
+        );
+    }
+
+    #[test]
+    fn two_tops_that_resolve_differently_are_noted() {
+        let top = [
+            "|RECORD=31".to_owned(),
+            "|RECORD=15|Location.X=0|Location.Y=500|XSize=50|YSize=50|UniqueID=S1".into(),
+            "|RECORD=16|OwnerIndex=1|Name=A|DistanceFromTop=1".into(),
+            "|RECORD=33|OwnerIndex=1|Text=a.SchDoc".into(),
+        ];
+        let mut a = vec!["|RECORD=31".to_owned()];
+        a.extend(resistor(1, "R1", 0, "A"));
+        let mut b = vec!["|RECORD=31".to_owned()];
+        b.extend(resistor(1, "R2", 0, "B"));
+        b.push("|RECORD=18|Location.X=200|Location.Y=0|Width=50|Name=B|IOType=2".into());
+        let sheets = vec![
+            sheet_file("top.SchDoc", &r(&top)),
+            sheet_file("a.SchDoc", &r(&a)),
+            sheet_file("other.SchDoc", &r(&b)),
+        ];
+        let mut notes = Vec::new();
+        let j = join("p", &project(0), &sheets, &mut notes).unwrap();
+        assert_eq!(j.join, Join::Hierarchical, "the project's first top decides");
+        let n = notes
+            .iter()
+            .find(|n| n.0.error.code == Code::ImportScopeAmbiguous)
+            .expect("noted");
+        assert_eq!(n.0.error.details["tops"], serde_json::json!(["top.SchDoc", "other.SchDoc"]));
+        assert_eq!(n.0.error.details["resolved"], "hierarchical");
     }
 
     #[test]

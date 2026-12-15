@@ -243,6 +243,11 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
                 placed: BTreeMap::new(),
             },
             join: super::connect::Join::Global,
+            scope: crate::import::record::NetScope {
+                mode: "automatic".into(),
+                resolved: "global".into(),
+                because: "no schematic".into(),
+            },
             translated: BTreeMap::new(),
         }
     } else {

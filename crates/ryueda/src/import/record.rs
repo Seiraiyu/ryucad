@@ -49,6 +49,19 @@ pub struct Options {
     pub pcb: Option<String>,
 }
 
+/// The net identifier scope an Altium design import resolved (ryueda
+/// 22.B, #1396): what the project file says, what it resolved to, and
+/// why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetScope {
+    /// `automatic`, `flat`, `hierarchical` or `global`.
+    pub mode: String,
+    /// `flat`, `hierarchical` or `global`.
+    pub resolved: String,
+    pub because: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
