@@ -92,7 +92,7 @@ unsafe extern "C-unwind" fn callback(
         };
         let path = Path::new(OsStr::from_bytes(path.to_bytes()));
         if let Some(raw) = read(flag, path) {
-            on(raw, Origin { id });
+            on(raw, Origin { id, flags: flag });
         }
     }
 }
@@ -349,6 +349,33 @@ mod tests {
                 if p == f {
                     break;
                 }
+            }
+        }
+    }
+
+    /// ryucad 40: each event carries its flags, for the trace: a new file
+    /// is a created file.
+    #[test]
+    fn events_carry_their_flags() {
+        let (_d, root, _w, rx) = watched();
+        let f = root.join("new.json");
+        std::fs::write(&f, "1").unwrap();
+        loop {
+            let (p, from) = rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("an event within 10 s");
+            if p == f {
+                assert_ne!(
+                    from.flags & fs::kFSEventStreamEventFlagItemIsFile,
+                    0,
+                    "{from:?}"
+                );
+                assert_ne!(
+                    from.flags & fs::kFSEventStreamEventFlagItemCreated,
+                    0,
+                    "{from:?}"
+                );
+                break;
             }
         }
     }

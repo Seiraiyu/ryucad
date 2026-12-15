@@ -309,7 +309,7 @@ fn a_miss_is_judged_by_its_own_writes_events_and_barrier() {
         super::note(
             &mut s,
             &root.join("a.json"),
-            super::Origin { id },
+            super::Origin { id, flags: 0 },
             &roots,
             &marks,
             |_| true,

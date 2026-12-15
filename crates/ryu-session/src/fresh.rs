@@ -353,12 +353,14 @@ pub struct Watch {
 }
 
 /// Where an event came from, as far as its backend says: FSEvents' event
-/// ID (macOS). The other backends give none (`id` 0). Whether this
-/// process caused it isn't asked: the stream takes notify's flags alone,
-/// without `MarkSelf`, which bought only that (ryucad 39.B).
+/// ID and flags (macOS). The other backends give none (`id` and `flags`
+/// 0). Whether this process caused it isn't asked: the stream takes
+/// notify's flags alone, without `MarkSelf`, which bought only that
+/// (ryucad 39.B). The flags are for the trace (ryucad 40).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Origin {
     id: u64,
+    flags: u32,
 }
 
 #[derive(Debug, Default)]
@@ -1106,7 +1108,7 @@ mod tests {
             barrier_id: 10,
             ..Seen::default()
         };
-        let at = |id| Origin { id };
+        let at = |id| Origin { id, flags: 0 };
         note(&mut s, &root.join("a"), at(9), roots, markers, keep_all);
         assert_eq!(s.late, 1);
         note(&mut s, &root.join("b"), at(11), roots, markers, keep_all);
