@@ -567,14 +567,44 @@ pub fn overlaps(
     out
 }
 
-/// Task 6 fills this in.
+/// Tracks partly over a void in a neighbouring copper layer that holds a
+/// pour: the share of the centreline off that layer's copper, when
+/// neither none nor all of it (all of it is a track not over the plane).
 fn track_split(
-    _c: &Connectivity,
-    _s: &BoardShapes,
-    _rules: &super::rules::Rules,
-    _layer: Option<usize>,
+    c: &Connectivity,
+    s: &BoardShapes,
+    rules: &super::rules::Rules,
+    layer: Option<usize>,
 ) -> Vec<Value> {
-    Vec::new()
+    let n = s.n();
+    let planes: BTreeSet<usize> = s.pours.iter().map(|p| p.layer).collect();
+    let mut out = Vec::new();
+    for t in &s.tracks {
+        let Some(l) = t.layer.index(n) else {
+            continue;
+        };
+        if layer.is_some_and(|x| x != l) {
+            continue;
+        }
+        let refs: Vec<usize> = [l.checked_sub(1), (l + 1 < n).then_some(l + 1)]
+            .into_iter()
+            .flatten()
+            .filter(|r| planes.contains(r))
+            .collect();
+        for r in refs {
+            let share = super::controlled::void_share(s, &c.built.layout, rules, t, r);
+            if share > 0.0 && share < 1.0 {
+                out.push(json!({
+                    "a": format!("{}:track/{}", c.built.board, t.id),
+                    "b": format!("{}:layer/{}", c.built.board, super::file::CopperLayer::at(r, n).short()),
+                    "layer": c.built.layer_name(l),
+                    "net": t.net,
+                    "void_ppm": (share * 1_000_000.0).round() as i64,
+                }));
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -806,5 +836,19 @@ mod tests {
             Overlap::parse("bogus").unwrap_err().code,
             Code::InvalidParam
         );
+    }
+
+    #[test]
+    fn a_board_without_planes_has_no_split_crossings() {
+        let mut s = board(30 * MM, 20 * MM);
+        s.track(
+            "t1",
+            "b",
+            CopperLayer::Top,
+            200 * UM,
+            &[(5 * MM, 11 * MM), (15 * MM, 11 * MM)],
+        );
+        let (c, s) = checked(s);
+        assert!(overlaps(&c, &s, &rules(), Overlap::TrackSplit, None).is_empty());
     }
 }
