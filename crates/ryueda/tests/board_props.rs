@@ -1259,6 +1259,106 @@ fn routes_add_no_drc_error() {
     assert!(routed > 0, "{routed} routed, {refused} refused");
 }
 
+/// Fanouts add no DRC error (ryueda 17.C): on 16 seeded boards of two
+/// and four layers with every track and via deleted, every net's pads
+/// fanned out at once. The dry run answers as the write does (but for
+/// its IDs and `dry_run`); a write adds no error but `net_open` and
+/// `copper_dangling`, and its kept state says what a rebuild from disk
+/// says; a refusal is `fanout_none`, every pad under `left` with a code.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards fanned out")]
+fn fanouts_add_no_drc_error() {
+    use serde_json::{Value, json};
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let (mut boards, mut fanned, mut left, mut refused) = (0, 0, 0, 0);
+    for seed in 0..64u64 {
+        if boards == 16 {
+            break;
+        }
+        let spec = board_gen::seeded_multilayer(seed);
+        if spec.layers > 4 {
+            continue;
+        }
+        boards += 1;
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        for folder in ["tracks", "vias"] {
+            let _ = std::fs::remove_dir_all(d.path().join("boards/main").join(folder));
+        }
+        let mut s = ryueda::session::Session::open(d.path()).unwrap();
+        let nets: std::collections::BTreeSet<String> = s
+            .board_check(&id)
+            .unwrap()
+            .shapes
+            .pads
+            .iter()
+            .filter_map(|p| p.net.clone())
+            .collect();
+        let ask = json!({"nets": nets});
+        let errors = |s: &mut ryueda::session::Session| -> std::collections::BTreeSet<String> {
+            s.board_check(&id)
+                .unwrap()
+                .findings
+                .iter()
+                .filter(|f| f.is_error())
+                .map(|f| f.id.clone())
+                .collect()
+        };
+        let before = errors(&mut s);
+        // What an answer says but for its IDs: each pad's site, via and
+        // stub length, and what was left.
+        let said = |v: &Value| {
+            let f: Vec<Value> = v["fanned"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| json!([f["pad"], f["site"], f["via"]["at"], f["stub"]["length_nm"]]))
+                .collect();
+            json!([f, v["left"], v["drc"]])
+        };
+        s.begin_dry();
+        let dry = ryueda::board::fanoutcmd::fanout(&mut s, "main", &ask, None);
+        s.end_dry();
+        let got = ryueda::board::fanoutcmd::fanout(&mut s, "main", &ask, None);
+        match (&dry, &got) {
+            (Ok(a), Ok(b)) => assert_eq!(said(a), said(b), "seed {seed}: dry run against write"),
+            (Err(a), Err(b)) => assert_eq!(a.code, b.code, "seed {seed}"),
+            _ => panic!("seed {seed}: dry {dry:?} against write {got:?}"),
+        }
+        match got {
+            Ok(v) => {
+                fanned += v["fanned"].as_array().unwrap().len();
+                left += v["left"].as_array().unwrap().len();
+                let c = s.board_check(&id).unwrap();
+                let added: Vec<_> = c
+                    .findings
+                    .iter()
+                    .filter(|f| f.is_error() && !before.contains(&f.id))
+                    .filter(|f| !matches!(f.code, Code::NetOpen | Code::CopperDangling))
+                    .collect();
+                assert!(added.is_empty(), "seed {seed}: {added:?}");
+                let disk = ryueda::project::Project::load(d.path()).unwrap();
+                let fresh = drc::check(&disk, &disk.boards[&id]).unwrap();
+                assert_eq!(
+                    ryueda::board::live::said(&c),
+                    ryueda::board::live::said(&fresh),
+                    "seed {seed}: kept vs rebuilt"
+                );
+            }
+            Err(e) => {
+                refused += 1;
+                assert_eq!(e.code, Code::FanoutNone, "seed {seed}: {e:?}");
+                for l in e.details["left"].as_array().unwrap() {
+                    assert!(l["code"].is_string(), "seed {seed}: {l}");
+                }
+            }
+        }
+    }
+    println!("{boards} boards: {fanned} pads fanned, {left} left, {refused} refused");
+    assert_eq!(boards, 16);
+    assert!(fanned > 0, "{fanned} fanned");
+}
+
 /// Shoves, drags and via moves add no DRC error (ryueda 8.B): on 16
 /// seeded boards of two and four layers, one track deleted, each open
 /// connection routed in shove mode, then the first unlocked track
