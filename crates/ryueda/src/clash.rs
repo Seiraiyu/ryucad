@@ -1368,6 +1368,8 @@ pub(crate) mod tests {
             (v["already_failing"].clone(), v["warnings"].clone()),
             (json!({"count": 0, "by_code": []}), json!([]))
         );
+        assert_eq!(v["pending"], json!([]), "{v}");
+        assert!(v.get("next").is_none(), "{v}");
         // The merged project alone: nothing to compare.
         let p = s.project();
         let j = judge(p);

@@ -892,8 +892,35 @@ fn findings(
         conflicts.extend(pdm_broke(root, repo, state, working)?);
     }
     conflicts.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    // What wasn't judged yet, and until what (#1360).
+    const JUDGED: [&str; 4] = ["semantic", "boards", "pdm", "layouts"];
+    let held_back = |what: &[&str], until: &str| -> Vec<Value> {
+        what.iter()
+            .map(|w| json!({"judgement": w, "until": until}))
+            .collect()
+    };
+    let pending = if project.is_none() {
+        held_back(&JUDGED, "manifest")
+    } else if blocked {
+        held_back(&JUDGED, "records")
+    } else if held {
+        held_back(&["layouts"], "clashes")
+    } else {
+        Vec::new()
+    };
+    let next = (!pending.is_empty()).then(|| {
+        let then = if blocked || project.is_none() {
+            "designators, nets, boards and layouts are judged"
+        } else {
+            "layouts are merged"
+        };
+        format!(
+            "settle these {} item(s); then {then} and more items may follow",
+            conflicts.len()
+        )
+    });
     let commit = |c: Option<&String>| json!({ "commit": c });
-    Ok(json!({
+    let mut out = json!({
         "step": state.step.as_str(),
         "ours": commit(Some(&state.ours)),
         "theirs": commit(Some(&state.theirs)),
@@ -904,7 +931,12 @@ fn findings(
         "warnings": found.warnings,
         "unstaged": unstaged,
         "untracked": untracked,
-    }))
+        "pending": pending,
+    });
+    if let Some(next) = next {
+        out["next"] = json!(next);
+    }
+    Ok(out)
 }
 
 /// A file's JSON from the files being written.
@@ -1516,6 +1548,31 @@ pub(crate) mod tests {
         assert_eq!(
             (v["already_failing"].clone(), v["warnings"].clone()),
             (json!({"count": 0, "by_code": []}), json!([]))
+        );
+        // A record is listed, so nothing semantic was judged yet (#1360).
+        let held: Vec<(&str, &str)> = v["pending"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                (
+                    p["judgement"].as_str().unwrap(),
+                    p["until"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            held,
+            [
+                ("semantic", "records"),
+                ("boards", "records"),
+                ("pdm", "records"),
+                ("layouts", "records")
+            ]
+        );
+        assert_eq!(
+            v["next"],
+            "settle these 1 item(s); then designators, nets, boards and layouts are judged and more items may follow"
         );
         assert_eq!(
             (v["step"].as_str(), v["clean"].as_bool()),

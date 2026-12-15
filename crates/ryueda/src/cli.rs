@@ -8232,6 +8232,9 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
                         c["message"].as_str().unwrap_or_default()
                     );
                 }
+                if let Some(next) = a.result["next"].as_str() {
+                    eprintln!("ryueda: {next}");
+                }
             }
             Err(e) if e.code == Code::NotMerging => {}
             Err(e) => {
