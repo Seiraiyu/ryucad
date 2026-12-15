@@ -428,6 +428,10 @@ fn row(c: &Value) -> Row {
             "The merged board can't be checked: fix what its error names (Show opens the board); the status is read again."
                 .to_owned(),
         ),
+        "component_redundant" => Some(
+            "A warning: it never blocks the commit. Drop one side's copy of the part (its placements and tracks go with it), or keep both."
+                .to_owned(),
+        ),
         "board_redundant" => Some(
             "A warning: it never blocks the commit. Drop one side's copper, or leave both."
                 .to_owned(),
@@ -473,7 +477,7 @@ pub fn rows(status: &Value) -> Vec<Row> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|w| w["kind"] == "board_redundant");
+        .filter(|w| w["kind"] == "board_redundant" || w["kind"] == "component_redundant");
     status["conflicts"]
         .as_array()
         .into_iter()
@@ -1142,5 +1146,31 @@ pub(crate) mod tests {
             "{:?}",
             r.actions[0].plan
         );
+    }
+
+    #[test]
+    fn a_duplicate_component_is_a_row_with_its_drops() {
+        let mut s = status();
+        s["warnings"] = json!([{"id": "duplicate:buck/0123456789abcdef", "kind": "component_redundant",
+            "files": ["blocks/buck/components/c10.json", "blocks/buck/components/xq.json"],
+            "concerns": {"block": "buck", "refs": ["buck/c10", "buck/xq"]},
+            "cause": "both", "message": "block buck: both sides added the same part …", "choices": [],
+            "repairs": [{"id": "drop_theirs", "summary": "s", "writes": [{"path": "blocks/buck/components/c10.json", "change": "removed"}]}]}]);
+        let rows = rows(&s);
+        let r = rows
+            .iter()
+            .find(|r| r.kind == "component_redundant")
+            .unwrap();
+        assert_eq!(r.block.as_deref(), Some("buck"));
+        assert_eq!(r.actions[0].label, "Drop theirs");
+        assert!(
+            r.actions[0]
+                .plan
+                .iter()
+                .any(|l| l == "removes blocks/buck/components/c10.json"),
+            "{:?}",
+            r.actions[0].plan
+        );
+        assert!(r.hint.is_some());
     }
 }

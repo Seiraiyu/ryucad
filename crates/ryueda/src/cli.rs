@@ -8224,7 +8224,9 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter(|w| w["kind"] == "board_redundant")
+                    .filter(|w| {
+                        w["kind"] == "board_redundant" || w["kind"] == "component_redundant"
+                    })
                 {
                     let id = w["id"].as_str().unwrap_or_default();
                     eprintln!(

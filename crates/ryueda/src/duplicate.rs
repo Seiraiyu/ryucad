@@ -27,17 +27,30 @@ fn signature(v: &Value) -> Option<String> {
 
 /// Each side's components in `merged` that it added: in that side, not
 /// in the base, not in the other side. By block, `(id, JSON)`.
-fn added(merged: &Files, mine: &Files, other: &Files, base: &Files) -> BTreeMap<String, Vec<(String, Value)>> {
+fn added(
+    merged: &Files,
+    mine: &Files,
+    other: &Files,
+    base: &Files,
+) -> BTreeMap<String, Vec<(String, Value)>> {
     let mut out: BTreeMap<String, Vec<(String, Value)>> = BTreeMap::new();
     for (p, b) in mine {
-        let Some(rest) = p.strip_prefix("blocks/") else { continue };
-        let Some((block, file)) = rest.split_once("/components/") else { continue };
-        let Some(id) = file.strip_suffix(".json").filter(|f| !f.contains('/')) else { continue };
+        let Some(rest) = p.strip_prefix("blocks/") else {
+            continue;
+        };
+        let Some((block, file)) = rest.split_once("/components/") else {
+            continue;
+        };
+        let Some(id) = file.strip_suffix(".json").filter(|f| !f.contains('/')) else {
+            continue;
+        };
         if base.contains_key(p) || other.contains_key(p) || merged.get(p) != Some(b) {
             continue;
         }
         if let Some(v) = json_of(b) {
-            out.entry(block.to_owned()).or_default().push((id.to_owned(), v));
+            out.entry(block.to_owned())
+                .or_default()
+                .push((id.to_owned(), v));
         }
     }
     out
@@ -50,14 +63,15 @@ pub(crate) fn find(merged: &Files, sides: &Sides) -> Vec<Value> {
     let theirs = added(merged, &sides.theirs, &sides.ours, &sides.base);
     let mut out = Vec::new();
     for (block, mine) in &ours {
-        let Some(other) = theirs.get(block) else { continue };
+        let Some(other) = theirs.get(block) else {
+            continue;
+        };
         let mut taken: BTreeSet<&str> = BTreeSet::new();
         for (o, ov) in mine {
             let Some(sig) = signature(ov) else { continue };
-            let Some((t, tv)) = other
-                .iter()
-                .find(|(t, tv)| !taken.contains(t.as_str()) && signature(tv).as_ref() == Some(&sig))
-            else {
+            let Some((t, tv)) = other.iter().find(|(t, tv)| {
+                !taken.contains(t.as_str()) && signature(tv).as_ref() == Some(&sig)
+            }) else {
                 continue;
             };
             taken.insert(t);
@@ -87,11 +101,15 @@ pub(crate) fn find(merged: &Files, sides: &Sides) -> Vec<Value> {
                     label(o, ov),
                     label(t, tv),
                     ov["of"]["id"].as_str().unwrap_or_default(),
-                    ov["value"].as_str().map(|v| format!(", {v}")).unwrap_or_default()
+                    ov["value"]
+                        .as_str()
+                        .map(|v| format!(", {v}"))
+                        .unwrap_or_default()
                 ),
             );
             x["sides"] = json!({"ours": [path(o)], "theirs": [path(t)]});
-            x["components"] = json!({"ours": format!("{block}/{o}"), "theirs": format!("{block}/{t}")});
+            x["components"] =
+                json!({"ours": format!("{block}/{o}"), "theirs": format!("{block}/{t}")});
             out.push(x);
         }
     }
@@ -103,7 +121,12 @@ pub(crate) fn find(merged: &Files, sides: &Sides) -> Vec<Value> {
 /// the tracks that side added that land on the placed part's pads, all
 /// removed (the base has none of them). Fewer files first, `drop_theirs`
 /// on a tie.
-pub(crate) fn plan(x: &mut Value, merged: &Files, sides: &Sides, boards: &crate::board::clash::Checks) {
+pub(crate) fn plan(
+    x: &mut Value,
+    merged: &Files,
+    sides: &Sides,
+    boards: &crate::board::clash::Checks,
+) {
     let drop = |name: &str, mine: &Files, other: &Files| -> Value {
         let component = x["components"][name].as_str().unwrap_or_default();
         let (block, id) = component.split_once('/').unwrap_or_default();
@@ -115,7 +138,8 @@ pub(crate) fn plan(x: &mut Value, merged: &Files, sides: &Sides, boards: &crate:
         };
         let mut writes = vec![format!("blocks/{block}/components/{id}.json")];
         for p in merged.keys().filter(|p| added(p)) {
-            let Some(crate::clash::Collided::Placement { board, occurrence }) = crate::clash::collided(p)
+            let Some(crate::clash::Collided::Placement { board, occurrence }) =
+                crate::clash::collided(p)
             else {
                 continue;
             };
@@ -148,7 +172,11 @@ pub(crate) fn plan(x: &mut Value, merged: &Files, sides: &Sides, boards: &crate:
     let o = drop("ours", &sides.ours, &sides.theirs);
     let t = drop("theirs", &sides.theirs, &sides.ours);
     let n = |r: &Value| r["writes"].as_array().map_or(0, Vec::len);
-    x["repairs"] = if n(&o) < n(&t) { json!([o, t]) } else { json!([t, o]) };
+    x["repairs"] = if n(&o) < n(&t) {
+        json!([o, t])
+    } else {
+        json!([t, o])
+    };
 }
 
 #[cfg(test)]
@@ -160,12 +188,18 @@ mod tests {
 
     fn files(list: &[(&str, serde_json::Value)]) -> Files {
         list.iter()
-            .map(|(p, v)| (p.to_string(), crate::canonical::to_string(v).into_bytes().into()))
+            .map(|(p, v)| {
+                (
+                    p.to_string(),
+                    crate::canonical::to_string(v).into_bytes().into(),
+                )
+            })
             .collect()
     }
 
     fn part(of: &str, value: Option<&str>, pins: serde_json::Value) -> serde_json::Value {
-        let mut v = json!({"kind": "ryueda.component", "format": 1, "of": {"id": of}, "pins": pins});
+        let mut v =
+            json!({"kind": "ryueda.component", "format": 1, "of": {"id": of}, "pins": pins});
         if let Some(x) = value {
             v["value"] = json!(x);
         }
@@ -181,13 +215,28 @@ mod tests {
         // The same capacitor, pins the other way round; a test point twice
         // with different values (not the same part); one only ours added.
         ours.extend(files(&[
-            ("blocks/b/components/xq.json", c(json!({"1": {"rail": "gnd"}, "2": {"rail": "v5v"}}))),
-            ("blocks/b/components/tpa.json", part("tp", Some("SS"), json!({"1": "ss"}))),
-            ("blocks/b/components/r9.json", part("r_1k", None, json!({"1": "fb"}))),
+            (
+                "blocks/b/components/xq.json",
+                c(json!({"1": {"rail": "gnd"}, "2": {"rail": "v5v"}})),
+            ),
+            (
+                "blocks/b/components/tpa.json",
+                part("tp", Some("SS"), json!({"1": "ss"})),
+            ),
+            (
+                "blocks/b/components/r9.json",
+                part("r_1k", None, json!({"1": "fb"})),
+            ),
         ]));
         theirs.extend(files(&[
-            ("blocks/b/components/c10.json", c(json!({"1": {"rail": "v5v"}, "2": {"rail": "gnd"}}))),
-            ("blocks/b/components/tpb.json", part("tp", Some("EN"), json!({"1": "ss"}))),
+            (
+                "blocks/b/components/c10.json",
+                c(json!({"1": {"rail": "v5v"}, "2": {"rail": "gnd"}})),
+            ),
+            (
+                "blocks/b/components/tpb.json",
+                part("tp", Some("EN"), json!({"1": "ss"})),
+            ),
         ]));
         let mut merged = ours.clone();
         merged.extend(theirs.clone());
@@ -200,9 +249,16 @@ mod tests {
         assert_eq!(x["concerns"]["block"], "b");
         assert_eq!(x["concerns"]["refs"], json!(["b/c10", "b/xq"]));
         assert_eq!(x["sides"]["ours"], json!(["blocks/b/components/xq.json"]));
-        assert_eq!(x["sides"]["theirs"], json!(["blocks/b/components/c10.json"]));
+        assert_eq!(
+            x["sides"]["theirs"],
+            json!(["blocks/b/components/c10.json"])
+        );
         // Each side alone: nothing.
-        let one = Sides { base: sides.base.clone(), ours: sides.ours.clone(), theirs: sides.base.clone() };
+        let one = Sides {
+            base: sides.base.clone(),
+            ours: sides.ours.clone(),
+            theirs: sides.base.clone(),
+        };
         assert!(find(&sides.ours, &one).is_empty());
     }
 

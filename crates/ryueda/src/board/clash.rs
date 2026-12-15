@@ -549,11 +549,11 @@ pub fn leaves(
 pub fn withhold(x: &mut Value, now: &BTreeSet<String>) {
     let all = x["repairs"].as_array().cloned().unwrap_or_default();
     let (kept, held): (Vec<Value>, Vec<Value>) = all.into_iter().partition(|r| {
-        r["leaves"].as_array().into_iter().flatten().all(|l| {
-            l["id"]
-                .as_str()
-                .is_some_and(|id| now.contains(id))
-        })
+        r["leaves"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|l| l["id"].as_str().is_some_and(|id| now.contains(id)))
     });
     x["repairs"] = serde_json::json!(kept);
     if !held.is_empty() {
@@ -848,8 +848,14 @@ mod tests {
         ]});
         withhold(&mut x, &now);
         assert_eq!(x["repairs"].as_array().unwrap().len(), 1, "{x}");
-        assert_eq!(x["repairs"][0]["id"], "keep_ours", "an error already there is no refusal");
+        assert_eq!(
+            x["repairs"][0]["id"], "keep_ours",
+            "an error already there is no refusal"
+        );
         assert_eq!(x["withheld"][0]["id"], "keep_theirs");
-        assert_eq!(x["withheld"][1]["id"], "unplace", "a board that wouldn't check is refused too");
+        assert_eq!(
+            x["withheld"][1]["id"], "unplace",
+            "a board that wouldn't check is refused too"
+        );
     }
 }
