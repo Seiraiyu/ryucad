@@ -833,13 +833,12 @@ impl View {
         }
         self.picker(ws);
         let picker = self.picker.as_ref().expect("just made");
-        // Linear in the bodies drawn (#1505): each body's mesh by its key,
-        // each mesh and turn framed once, in the mesh's own frame, and
-        // its few points placed where each occurrence is.
-        let bodies: Vec<(FramerKey, &Arc<WireBody>, crate::core::model::Pose)> = ws
-            .model
-            .drawn()
-            .filter_map(|(k, ..)| picker.body_mesh(k))
+        // Linear in the bodies drawn (#1505): each body's mesh and pose as
+        // the picker holds them (asking the model again for each took
+        // 1.5 ms at 4,500), each mesh and turn framed once, in the mesh's
+        // own frame, and its few points placed where each occurrence is.
+        let bodies: Vec<(FramerKey, &Arc<WireBody>, crate::core::model::Pose)> = picker
+            .body_meshes()
             .map(|(mesh, pose)| (framer_key(mesh, &pose), mesh, pose))
             .collect();
         let mut seen = std::collections::HashSet::new();

@@ -1157,11 +1157,18 @@ impl Picker {
     }
 
     /// One body's mesh, as picking reads it, and where it is, found by
-    /// its key (#1505): what framing takes of each body.
+    /// its key (#1505).
     pub fn body_mesh(&self, key: &BodyKey) -> Option<(&Arc<WireBody>, Pose)> {
         self.by_key
             .get(key)
             .map(|i| (&self.bodies[*i].mesh, self.bodies[*i].pose))
+    }
+
+    /// Every body's mesh, as picking reads it, and where it is, in the
+    /// model's order: what framing takes of each body (#1505), without
+    /// asking the model again for 4,500 poses and meshes.
+    pub fn body_meshes(&self) -> impl Iterator<Item = (&Arc<WireBody>, Pose)> {
+        self.bodies.iter().map(|b| (&b.mesh, b.pose))
     }
 
     /// The mesh points of one body, or the points of one sketch, or of
@@ -2649,6 +2656,17 @@ mod tests {
         let placed: Vec<[f64; 3]> = mesh_points(mesh).iter().map(|p| pose.apply(*p)).collect();
         assert_eq!(placed, picker.points(Some(&key)));
         assert!(picker.body_mesh(&("p".into(), "g".into())).is_none());
+        // All of them: the drawn bodies with meshes, in the model's order.
+        let all: Vec<(*const WireBody, Pose)> = picker
+            .body_meshes()
+            .map(|(m, pose)| (Arc::as_ptr(m), pose))
+            .collect();
+        let drawn: Vec<(*const WireBody, Pose)> = model
+            .drawn()
+            .filter_map(|(k, ..)| picker.body_mesh(k))
+            .map(|(m, pose)| (Arc::as_ptr(m), pose))
+            .collect();
+        assert_eq!(all, drawn);
     }
 
     /// A plate of `n` × `n` quads in z = 0 over the unit square, one face,
