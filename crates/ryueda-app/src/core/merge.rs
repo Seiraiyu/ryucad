@@ -740,7 +740,8 @@ pub(crate) mod tests {
                              {"id": "annotate", "changes": [{"component": "breakout/r8", "refdes": "R5"}, {"component": "breakout/r9", "refdes": "R6"}],
                               "summary": "annotate them in canvas order"}]}
             ],
-            "already_failing": [{"code": "erc_floating", "message": "a floating input"}],
+            "already_failing": {"count": 1, "by_code": [{"code": "erc_floating", "count": 1,
+                "first": ["0123456789abcdef"], "line": "erc_floating × 1: 0123456789abcdef"}]},
             "warnings": [],
             "unstaged": ["blocks/breakout/nets/sda.json", "blocks/breakout/new.json"],
             "untracked": ["blocks/breakout/new.json"]

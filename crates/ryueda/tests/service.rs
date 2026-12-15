@@ -27,7 +27,7 @@ fn version_says_the_schema_of_its_outputs() {
     let run = dir.path().join("run");
     std::fs::create_dir_all(dir.path().join("p")).unwrap();
     let v = ok(&dir.path().join("p"), &run, false, &["version"]);
-    assert_eq!(v["schema_outputs"], 1, "{v}");
+    assert_eq!(v["schema_outputs"], 2, "{v}");
     assert_eq!(v["schema_outputs"], json!(ryueda::OUTPUT_SCHEMA));
 }
 
@@ -54,7 +54,7 @@ fn check_reports_say_their_schema() {
                 assert_eq!(v["error"]["code"], "check_failed", "{args:?}: {v}");
                 &v["error"]["details"]["report"]
             };
-            assert_eq!(report["schema"], 1, "{args:?}: {v}");
+            assert_eq!(report["schema"], ryueda::OUTPUT_SCHEMA, "{args:?}: {v}");
         }
         if daemon {
             ryueda(&board, &run, true, &["daemon", "stop"]);
@@ -89,7 +89,7 @@ fn server_answers_say_their_schema() {
             vec!["render", "--compare", "HEAD", "--out", "x.svg"],
         ] {
             let v = ok(&board, &run, daemon, &args);
-            assert_eq!(v["schema"], 1, "{args:?}: {v}");
+            assert_eq!(v["schema"], ryueda::OUTPUT_SCHEMA, "{args:?}: {v}");
         }
         if daemon {
             ryueda(&board, &run, true, &["daemon", "stop"]);
@@ -106,7 +106,7 @@ fn scene_says_its_schema() {
     let board = breakout_in_git(&top, &run);
     for daemon in [false, true] {
         let v = ok(&board, &run, daemon, &["scene", "--block", "breakout"]);
-        assert_eq!(v["schema"], 1, "{}", v["schema"]);
+        assert_eq!(v["schema"], ryueda::OUTPUT_SCHEMA, "{}", v["schema"]);
     }
     ryueda(&board, &run, true, &["daemon", "stop"]);
 }
@@ -310,7 +310,7 @@ fn git_attributes_are_the_lines_init_writes() {
     ok(&top.join("board"), &run, false, &["init"]);
     // Outside any project, as the service asks it.
     let v = ok(dir.path(), &run, false, &["git", "attributes"]);
-    assert_eq!(v["schema"], 1);
+    assert_eq!(v["schema"], ryueda::OUTPUT_SCHEMA);
     let lines: Vec<&str> = v["lines"]
         .as_array()
         .unwrap()
@@ -352,7 +352,7 @@ fn resolve_says_what_stands() {
         let mut args = vec!["resolve"];
         args.extend(anchors);
         let v = ok(&board, &run, daemon, &args);
-        assert_eq!(v["schema"], 1);
+        assert_eq!(v["schema"], ryueda::OUTPUT_SCHEMA);
         let r = v["refs"].as_array().unwrap();
         assert_eq!(r.len(), anchors.len());
         assert_eq!(
@@ -463,7 +463,7 @@ fn board_answers_say_their_schema() {
             vec!["board", "scene", "main"],
         ] {
             let v = ok(&board, &run, daemon, &args);
-            assert_eq!(v["schema"], 1, "{args:?}: {}", v["schema"]);
+            assert_eq!(v["schema"], ryueda::OUTPUT_SCHEMA, "{args:?}: {}", v["schema"]);
         }
         if daemon {
             ryueda(&board, &run, true, &["daemon", "stop"]);
@@ -605,7 +605,7 @@ fn a_scene_without_planes_names_owners_and_boxes() {
             ],
         ] {
             let v = ok(&board, &run, daemon, &args);
-            assert_eq!(v["schema"], 1, "{args:?}");
+            assert_eq!(v["schema"], ryueda::OUTPUT_SCHEMA, "{args:?}");
             let owners = v["owners"].as_array().unwrap();
             assert!(owners.iter().any(|o| o["ref"] == "main:R1/1"), "{owners:?}");
             for o in owners {
@@ -742,7 +742,7 @@ fn resolve_stands_board_anchors() {
                 "board/other:R1",
             ],
         );
-        assert_eq!(v["schema"], 1);
+        assert_eq!(v["schema"], ryueda::OUTPUT_SCHEMA);
         let r = v["refs"].as_array().unwrap();
         assert_eq!(
             (&r[0]["stands"], &r[0]["kind"]),

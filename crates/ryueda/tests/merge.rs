@@ -25,7 +25,8 @@ fn ok(dir: &Path, run: &Path, daemon: bool, args: &[&str]) -> Value {
 /// The items of `merge status` (which says its schema, design 667).
 fn items(dir: &Path, run: &Path, daemon: bool) -> Vec<Value> {
     let v = ok(dir, run, daemon, &["merge", "status"]);
-    assert_eq!(v["schema"], 1, "{v}");
+    assert_eq!(v["schema"], json!(ryueda::OUTPUT_SCHEMA), "{v}");
+    assert_eq!(v["schema"], 2, "already_failing grouped (ryueda 22.A): {v}");
     v["conflicts"].as_array().cloned().unwrap_or_default()
 }
 
