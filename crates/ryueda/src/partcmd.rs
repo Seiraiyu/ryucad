@@ -175,7 +175,7 @@ pub struct ComponentFields {
 }
 
 /// Writes `f` over `c`, as placed in the project.
-fn fill(p: &Project, c: &mut Component, f: &ComponentFields) -> Result<()> {
+pub(crate) fn fill(p: &Project, c: &mut Component, f: &ComponentFields) -> Result<()> {
     if let Some(of) = &f.of {
         c.of = libcomp_ref(of).map_err(|e| e.with("param", "of"))?;
         p.libcomp(SELF, &c.of).map_err(|e| e.with("param", "of"))?;
@@ -265,7 +265,7 @@ pub fn component_add(
 }
 
 /// The component a request names, as read.
-fn component<'a>(p: &'a Project, text: &str) -> Result<(&'a BlockFiles, Id, Component)> {
+pub(crate) fn component<'a>(p: &'a Project, text: &str) -> Result<(&'a BlockFiles, Id, Component)> {
     let (b, id) = write::in_block(p, text, "component")?;
     let c = b
         .components

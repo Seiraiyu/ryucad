@@ -1342,6 +1342,26 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// A placed part's library component or footprint swapped; copper
+    /// that no longer reaches its pads removed to its junctions (ryueda
+    /// 17.A, #1546).
+    #[serde(rename = "board.swap")]
+    BoardSwap {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
+        reference: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        footprint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// Copper back to its junctions, its connections left as ratsnest
     /// (ryueda 17.A).
     #[serde(rename = "board.unroute")]
@@ -3001,6 +3021,7 @@ impl Request {
             | Request::BoardViaMove { dry_run, brief, .. }
             | Request::BoardTrackDelete { dry_run, brief, .. }
             | Request::BoardUnroute { dry_run, brief, .. }
+            | Request::BoardSwap { dry_run, brief, .. }
             | Request::BoardTrackEdit { dry_run, brief, .. }
             | Request::BoardUnplace { dry_run, brief, .. }
             | Request::BoardViaAdd { dry_run, brief, .. }
@@ -3061,6 +3082,7 @@ impl Request {
             | Request::BoardViaMove { dry_run, brief, .. }
             | Request::BoardTrackDelete { dry_run, brief, .. }
             | Request::BoardUnroute { dry_run, brief, .. }
+            | Request::BoardSwap { dry_run, brief, .. }
             | Request::BoardTrackEdit { dry_run, brief, .. }
             | Request::BoardUnplace { dry_run, brief, .. }
             | Request::BoardViaAdd { dry_run, brief, .. }
@@ -3198,6 +3220,7 @@ impl Request {
                 | Request::BoardTrackEdit { .. }
                 | Request::BoardTrackDelete { .. }
                 | Request::BoardUnroute { .. }
+                | Request::BoardSwap { .. }
                 | Request::BoardViaAdd { .. }
                 | Request::BoardViaEdit { .. }
                 | Request::BoardViaDelete { .. }

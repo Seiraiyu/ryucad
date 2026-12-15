@@ -371,6 +371,147 @@ pub fn unroute(
     ))
 }
 
+/// `board.swap` (ryueda 17.A, #1546): a placed part's library component
+/// or footprint replaced. Copper at its old pads stays where it still
+/// touches the new pad of its net with no new DRC error naming it; the
+/// rest goes back to its junctions. Every connection left open is
+/// answered as ratsnest. One change, across the component's file and the
+/// board. Judged on the project as it would be, not in the session's dry
+/// mode, so the global `--dry-run` wraps it.
+pub fn swap(
+    session: &mut Session,
+    board: &str,
+    reference: &str,
+    of: Option<&str>,
+    footprint: Option<&str>,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let (id, before) = start(session, board, expected)?;
+    if of.is_none() && footprint.is_none() {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "give --of (a library component) or --footprint (one of its footprints)",
+        )
+        .with("param", "of"));
+    }
+    let p = session.project();
+    let b = &p.boards[&id];
+    let design = board_of(b)?.design.clone();
+    let (n, occs) = super::occ::occurrences(p, &design)?;
+    let o = super::occ::resolve(&occs, &design, reference)?;
+    if !b.placements.contains_key(&o.reference) {
+        return Err(Error::new(
+            Code::SwapNotPlaced,
+            format!(
+                "board {id} doesn't place {reference}; place it first, or change its component with `component edit`"
+            ),
+        )
+        .with("board", id.as_str())
+        .with("ref", reference));
+    }
+    let flat = n
+        .occurrences
+        .iter()
+        .find(|x| super::occ::local(&design, &x.reference) == o.reference)
+        .ok_or_else(|| Error::new(Code::NotFound, format!("no occurrence {reference}")))?;
+    let (block, cid) = (flat.block.clone(), flat.component.clone());
+    // Every occurrence of the component this board places swaps with it.
+    let mine: Vec<String> = n
+        .occurrences
+        .iter()
+        .filter(|x| x.block == block && x.component == cid)
+        .map(|x| super::occ::local(&design, &x.reference))
+        .filter(|r| b.placements.contains_key(r))
+        .collect();
+    let was: BTreeMap<String, BTreeMap<String, String>> = occs
+        .iter()
+        .filter(|x| mine.contains(&x.reference))
+        .map(|x| (x.reference.clone(), x.nets.clone()))
+        .collect();
+    let lock = locked(b);
+    // The component as it will be.
+    let target = format!("{block}/{cid}");
+    let (bf, _, mut comp) = crate::partcmd::component(p, &target)?;
+    let fields = crate::partcmd::ComponentFields {
+        of: of.map(str::to_owned),
+        footprint: footprint.map(str::to_owned),
+        ..Default::default()
+    };
+    crate::partcmd::fill(p, &mut comp, &fields)?;
+    let mut w = Writes::default();
+    w.put(
+        crate::design::part_path(&bf.id, crate::design::Part::Component, &cid),
+        &comp,
+        crate::conn::COMPONENT_KIND,
+    );
+    let c = session.board_check(&id)?;
+    let touched = Graph::of(&c.conn).first_hop(&mine);
+    drop(c);
+    // Judged on the project as it would be.
+    let q = crate::write::proposed(session, &w)?;
+    let after = super::drc::check(&q, &q.boards[&id])?;
+    let g = Graph::of(&after.conn);
+    let old: BTreeSet<&str> = before.iter().flatten().map(|f| f.id.as_str()).collect();
+    let built = &after.conn.built;
+    let (kept, lost): (BTreeSet<Thing>, BTreeSet<Thing>) = touched.into_iter().partition(|t| {
+        let r = t.reference(built);
+        g.reaches(t, &mine)
+            && !after
+                .findings
+                .iter()
+                .any(|f| f.is_error() && !old.contains(f.id.as_str()) && f.refs.contains(&r))
+    });
+    let gone = g.walk(&BTreeSet::new(), &lost, &lock);
+    let mut affected: BTreeSet<String> = gone
+        .iter()
+        .chain(kept.iter())
+        .filter_map(|t| g.net.get(t).cloned().flatten())
+        .collect();
+    for nets in was.values() {
+        affected.extend(nets.values().cloned());
+    }
+    let kept_json = listed(built, &kept);
+    let removed = listed(built, &gone);
+    // Pads whose net changed.
+    let (_, now) = super::occ::occurrences(&q, &design)?;
+    let mut pads = Vec::new();
+    for x in now.iter().filter(|x| mine.contains(&x.reference)) {
+        let before_nets = &was[&x.reference];
+        let keys: BTreeSet<&String> = before_nets.keys().chain(x.nets.keys()).collect();
+        for k in keys {
+            let (a, z) = (before_nets.get(k), x.nets.get(k));
+            if a != z {
+                pads.push(json!({"occurrence": x.reference, "pad": k, "was": a, "now": z}));
+            }
+        }
+    }
+    let swapped = json!({
+        "occurrences": mine,
+        "component": target,
+        "of": comp.of,
+        "footprint": comp.footprint,
+    });
+    drop(after);
+    drop(q);
+    w.0.extend(deletes(&id, &gone)?.0);
+    commit(session, &format!("board {id} swap {reference}"), w)?;
+    let checked = session.board_check(&id)?;
+    let open = open_of(&checked, &affected);
+    drop(checked);
+    Ok(answer(
+        session,
+        &id,
+        json!({
+            "swapped": swapped,
+            "kept": kept_json,
+            "removed": removed,
+            "pads": pads,
+            "open": open,
+        }),
+        before,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

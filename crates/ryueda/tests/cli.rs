@@ -974,6 +974,7 @@ fn every_protocol_method_has_a_command() {
         ("board.overlaps", &["board", "overlaps"]),
         ("board.describe", &["board", "describe"]),
         ("board.unroute", &["board", "unroute"]),
+        ("board.swap", &["board", "swap"]),
         ("board.impedance", &["board", "impedance"]),
         ("board.length", &["board", "length"]),
         ("board.ratsnest", &["board", "ratsnest"]),
@@ -14512,4 +14513,69 @@ fn board_unroute_leaves_a_parts_connections_as_ratsnest_and_undoes() {
     );
     assert_eq!(code, 0, "{after}");
     assert_eq!(after["result"]["connections"], json!([]), "{after}");
+}
+
+/// #1546's case: the buck's C4 swapped from its 0603 (`c_0_1uf`) to the
+/// 0805 library component (`c_4_7uf`), its copper judged, its open
+/// connections answered, and undone as one change.
+#[test]
+fn board_swap_keeps_what_still_reaches_and_answers_the_rest_as_ratsnest() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.fails(&["board", "swap", id, "C4"], "invalid_param", 1);
+    let v = p.ok(&["board", "swap", id, "C4", "--of", "c_4_7uf"]);
+    println!("swap: {v}");
+    assert_eq!(
+        v["swapped"]["occurrences"].as_array().unwrap().len(),
+        1,
+        "{v}"
+    );
+    let n = |x: &Value| x["tracks"].as_array().unwrap().len() + x["vias"].as_array().unwrap().len();
+    assert!(n(&v["kept"]) + n(&v["removed"]) >= 1, "{v}");
+    for x in v["open"].as_array().unwrap() {
+        assert!(
+            x["connection"].as_str().unwrap().starts_with("ratsnest:"),
+            "{v}"
+        );
+    }
+    // No error the swap made names a kept item.
+    let kept: Vec<&str> = v["kept"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(v["kept"]["vias"].as_array().unwrap())
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    for f in v["drc"]["added"].as_array().into_iter().flatten() {
+        if f["severity"] == "error" {
+            assert!(
+                !f["refs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| kept.contains(&r.as_str().unwrap())),
+                "{f}"
+            );
+        }
+    }
+    // The component took the new library component.
+    let c = p.ok(&["component", "show", "buck/c4"]);
+    assert!(c.to_string().contains("c_4_7uf"), "{c}");
+    // One change: undone through the daemon, C4 is the 0603 again.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (_, c) = p.run_in(&p.daemon, "board", &["component", "show", "buck/c4"]);
+    assert!(c.to_string().contains("c_0_1uf"), "{c}");
+}
+
+#[test]
+fn board_swap_refuses_a_part_the_board_doesnt_place() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&["board", "unplace", id, "C4"]);
+    p.fails(
+        &["board", "swap", id, "C4", "--of", "c_4_7uf"],
+        "swap_not_placed",
+        1,
+    );
 }

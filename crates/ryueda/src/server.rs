@@ -2199,6 +2199,22 @@ fn dispatch(
             lock,
             expected_revision.as_deref(),
         ),
+        Request::BoardSwap {
+            dry_run: _,
+            brief: _,
+            board,
+            reference,
+            of,
+            footprint,
+            expected_revision,
+        } => crate::board::unroute::swap(
+            session,
+            &board,
+            &reference,
+            of.as_deref(),
+            footprint.as_deref(),
+            expected_revision.as_deref(),
+        ),
         Request::BoardUnroute {
             dry_run: _,
             brief: _,

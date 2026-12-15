@@ -2726,6 +2726,25 @@ enum BoardCmd {
         #[arg(long = "net")]
         nets: Vec<String>,
     },
+    /// Swap a placed part's library component (--of) or footprint
+    /// (--footprint, one of its library component's). The part keeps its
+    /// place, rotation, side, constraints and designator. Copper at its old
+    /// pads stays where it still touches the new pad of its net and DRC
+    /// adds no error on it; the rest goes back to its junctions. The answer
+    /// lists what stayed and went, the pads whose net changed, and every
+    /// connection left open, as `board route --connection` takes it. One
+    /// change: `undo` puts both the component and the copper back.
+    Swap {
+        board: String,
+        #[arg(value_name = "REF")]
+        reference: String,
+        #[arg(long)]
+        of: Option<String>,
+        #[arg(long)]
+        footprint: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
     /// Remove copper back to its junctions and leave its connections as
     /// ratsnest: a part's (C4) or a pad's (C4/2) tracks and vias, a track
     /// or via by ID (track/<id>, via/<id>) to its junctions both ways, or
@@ -6377,6 +6396,21 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             a: a.clone(),
             b: b.clone(),
             layer: layer.clone(),
+        },
+        Command::Board(BoardCmd::Swap {
+            board,
+            reference,
+            of,
+            footprint,
+            expect,
+        }) => Request::BoardSwap {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            reference: reference.clone(),
+            of: of.clone(),
+            footprint: footprint.clone(),
+            expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Unroute {
             board,
