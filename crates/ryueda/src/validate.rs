@@ -1009,7 +1009,10 @@ fn findings(
     let mut warnings = std::mem::take(&mut found.warnings);
     if let (false, Some(_)) = (blocked, project) {
         let s = sides(root, state)?;
-        warnings.extend(crate::duplicate::find(working, &s));
+        for mut x in crate::duplicate::find(working, &s) {
+            crate::duplicate::plan(&mut x, working, &s, boards);
+            warnings.push(x);
+        }
         for (id, check) in boards {
             if let Ok(c) = check {
                 warnings.extend(crate::board::redundant::judge(root, id, c, &s, full));
@@ -1243,6 +1246,9 @@ fn settle(
                 areas.entry(block.to_owned()).or_default().insert(n, repair);
             }
             ("refdes_clash" | "name_clash" | "delete_edit" | "id_collision", "repair") => {
+                semantic.push((found.clone(), r.repair.clone().unwrap_or_default()));
+            }
+            ("component_redundant", "repair") => {
                 semantic.push((found.clone(), r.repair.clone().unwrap_or_default()));
             }
             ("board_redundant", "repair") => {

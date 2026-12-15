@@ -98,6 +98,59 @@ pub(crate) fn find(merged: &Files, sides: &Sides) -> Vec<Value> {
     out
 }
 
+/// `drop_ours` and `drop_theirs` for duplicate `x`: that side's
+/// component file, its placements that side added on every board, and
+/// the tracks that side added that land on the placed part's pads, all
+/// removed (the base has none of them). Fewer files first, `drop_theirs`
+/// on a tie.
+pub(crate) fn plan(x: &mut Value, merged: &Files, sides: &Sides, boards: &crate::board::clash::Checks) {
+    let drop = |name: &str, mine: &Files, other: &Files| -> Value {
+        let component = x["components"][name].as_str().unwrap_or_default();
+        let (block, id) = component.split_once('/').unwrap_or_default();
+        let added = |p: &String| {
+            mine.contains_key(p)
+                && !other.contains_key(p)
+                && !sides.base.contains_key(p)
+                && merged.contains_key(p)
+        };
+        let mut writes = vec![format!("blocks/{block}/components/{id}.json")];
+        for p in merged.keys().filter(|p| added(p)) {
+            let Some(crate::clash::Collided::Placement { board, occurrence }) = crate::clash::collided(p)
+            else {
+                continue;
+            };
+            let last = occurrence.rsplit('/').next().unwrap_or_default();
+            if last != id || !crate::clash::occurrence_blocks(merged, &occurrence).contains(block) {
+                continue;
+            }
+            writes.push(p.clone());
+            let check = crate::id::Id::parse(&board, "board")
+                .ok()
+                .and_then(|b| boards.get(&b).cloned())
+                .and_then(|c| c.ok());
+            if let Some(c) = check {
+                for t in crate::board::redundant::tracks_on(&c, &occurrence) {
+                    let tp = format!("boards/{board}/tracks/{t}.json");
+                    if added(&tp) {
+                        writes.push(tp);
+                    }
+                }
+            }
+        }
+        writes.sort();
+        writes.dedup();
+        json!({
+            "id": format!("drop_{name}"),
+            "summary": format!("drop {name}' {component} and what it brought ({} file(s)): the other side's stays", writes.len()),
+            "writes": writes.iter().map(|p| json!({"path": p, "change": "removed"})).collect::<Vec<_>>(),
+        })
+    };
+    let o = drop("ours", &sides.ours, &sides.theirs);
+    let t = drop("theirs", &sides.theirs, &sides.ours);
+    let n = |r: &Value| r["writes"].as_array().map_or(0, Vec::len);
+    x["repairs"] = if n(&o) < n(&t) { json!([o, t]) } else { json!([t, o]) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,5 +204,41 @@ mod tests {
         // Each side alone: nothing.
         let one = Sides { base: sides.base.clone(), ours: sides.ours.clone(), theirs: sides.base.clone() };
         assert!(find(&sides.ours, &one).is_empty());
+    }
+
+    #[test]
+    fn dropping_a_side_takes_its_component_and_placements() {
+        let c = part("c_0_1uf", None, json!({"1": "vin"}));
+        let place = json!({"kind": "ryueda.placement", "format": 1, "at": [0, 0]});
+        let design = json!({"kind": "ryueda.design", "format": 1, "name": "D", "root": "b"});
+        let base = files(&[("designs/d.json", design)]);
+        let mut ours = base.clone();
+        let mut theirs = base.clone();
+        ours.extend(files(&[
+            ("blocks/b/components/xq.json", c.clone()),
+            ("boards/m/placements/xq.json", place.clone()),
+        ]));
+        theirs.extend(files(&[
+            ("blocks/b/components/c10.json", c.clone()),
+            ("boards/m/placements/c10.json", place.clone()),
+            ("boards/m/placements/other.json", place.clone()),
+        ]));
+        let mut merged = ours.clone();
+        merged.extend(theirs.clone());
+        let sides = Sides { base, ours, theirs };
+        let mut found = find(&merged, &sides);
+        plan(&mut found[0], &merged, &sides, &Default::default());
+        let r = &found[0]["repairs"];
+        // Equal sizes: theirs dropped first.
+        assert_eq!(r[0]["id"], "drop_theirs", "{r}");
+        assert_eq!(
+            r[0]["writes"],
+            json!([
+                {"path": "blocks/b/components/c10.json", "change": "removed"},
+                {"path": "boards/m/placements/c10.json", "change": "removed"},
+            ])
+        );
+        assert_eq!(r[1]["id"], "drop_ours");
+        assert_eq!(r[1]["writes"][1]["path"], "boards/m/placements/xq.json");
     }
 }

@@ -194,6 +194,23 @@ fn touching(check: &BoardCheck, t: &str) -> (Vec<String>, Vec<End>) {
     (tracks.into_iter().collect(), ends.into_iter().collect())
 }
 
+/// The tracks of the merged board whose copper lands on a pad of
+/// occurrence `occ` (ryueda 22.A: what a dropped duplicate brought).
+pub fn tracks_on(check: &BoardCheck, occ: &str) -> BTreeSet<String> {
+    check
+        .shapes
+        .tracks
+        .iter()
+        .map(|t| t.id.to_string())
+        .filter(|t| {
+            touching(check, t)
+                .1
+                .iter()
+                .any(|e| matches!(e, End::Pad { occ: o, .. } if o == occ))
+        })
+        .collect()
+}
+
 /// An end's reference, as DRC names it.
 fn end_ref(check: &BoardCheck, e: &End) -> String {
     let key = match e {

@@ -1697,7 +1697,7 @@ pub(crate) fn repair(
         ("id_collision", "keep_both") => keep_both(files, x, &planned, sides)?,
         // Board repairs (plan 14.C): each write the status planned.
         ("board_clash", "keep_ours" | "keep_theirs" | "unplace")
-        | ("board_redundant", "drop_ours" | "drop_theirs") => {
+        | ("board_redundant" | "component_redundant", "drop_ours" | "drop_theirs") => {
             for w in planned["writes"].as_array().into_iter().flatten() {
                 let path = w["path"].as_str().unwrap_or_default();
                 if w["change"] == "restored" {
