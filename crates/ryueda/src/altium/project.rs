@@ -254,6 +254,7 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
         design::join(&stem, &project, &sheets, &mut notes)?
     };
     let mut design = joined.built.design.clone();
+    m.scope = (!sheets.is_empty()).then(|| joined.scope.clone());
     // The board.
     let mut board_fps: BTreeMap<String, LibFootprint> = BTreeMap::new();
     let mut board_fp_of: BTreeMap<Key, String> = BTreeMap::new();

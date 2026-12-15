@@ -235,6 +235,8 @@ pub struct Import {
     /// writer finds each by name in the project's libraries (EDIF's
     /// `PCB Footprint`, ryueda 11.E), else says it is missing.
     pub footprint_names: BTreeMap<(Key, Key), (String, String)>,
+    /// An Altium design's resolved net scope (ryueda 22.B).
+    pub scope: Option<crate::import::record::NetScope>,
 }
 
 impl Import {
@@ -246,6 +248,7 @@ impl Import {
             boards: BTreeMap::new(),
             notes: Vec::new(),
             footprint_names: BTreeMap::new(),
+            scope: None,
         }
     }
 

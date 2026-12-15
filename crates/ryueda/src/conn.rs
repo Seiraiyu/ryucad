@@ -70,6 +70,7 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
                 || v["refdes"].as_str().is_some_and(refdes_placeholder)
         }
         NET_KIND | RAIL_KIND => v.get("tags").is_some(),
+        crate::import::record::KIND => v["options"].get("scope").is_some(),
         crate::board::BOARD_KIND if v["mcad"].get("thickness_nm").is_some() => return 5,
         crate::board::BOARD_KIND
             if v["stackup"].get("roughness_nm").is_some()
