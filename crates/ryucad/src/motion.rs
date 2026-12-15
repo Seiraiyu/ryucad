@@ -842,6 +842,11 @@ pub struct Options {
     pub clearance: bool,
     /// Clearance's reach in meters (`None`: clearance's own default).
     pub below: Option<f64>,
+    /// Instance paths whose pairs clearance leaves out (ryucad 43.B).
+    pub exclude: Vec<Vec<Id>>,
+    /// Keep pairs a mate joins in clearance and contacts (left out by
+    /// default: a carriage on its rail).
+    pub mated: bool,
     /// Give each step's moved instances' poses.
     pub poses: bool,
     /// Bisections of the first collision and the first stop (0: none).
@@ -852,6 +857,8 @@ impl Options {
     fn to_json(&self) -> Value {
         json!({"interference": self.interference, "clearance": self.clearance,
                "below": self.below.map(f64::to_bits), "poses": self.poses,
+               "exclude": self.exclude.iter().map(|p| crate::assembly::path_text(p)).collect::<Vec<_>>(),
+               "mated": self.mated,
                "refine": self.refine})
     }
 }
@@ -939,6 +946,39 @@ fn occurrence_of(name: &str) -> &str {
     let rest = name.split_once('/').map_or("", |x| x.1);
     rest.rsplit_once('/').map_or(rest, |x| x.0)
 }
+
+/// Whether occurrence path `o` is `p` or lies under it (both as text,
+/// `/` between steps).
+fn covers(p: &str, o: &str) -> bool {
+    o == p || o.strip_prefix(p).is_some_and(|r| r.starts_with('/'))
+}
+
+/// The swept assembly's mates, each as its two connectors' occurrence
+/// paths (a copy's first step `<pattern>:<key>`, as the model writes it).
+/// A connector at a part covers that part's occurrence; one at a
+/// subassembly's own frame (ryucad 43.A) every occurrence under it. A
+/// subassembly's own mates aren't read: both their sides lie under one
+/// top-level instance, which moves as one body, so a sweep never counts
+/// such a pair as moving anyway.
+pub(crate) fn mated_paths(part: &Part) -> Vec<(String, String)> {
+    part.features
+        .values()
+        .filter_map(|f| match f {
+            Ok(Feature::Mate(m)) => Some((m.a.path().join("/"), m.b.path().join("/"))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether one of `mates` joins occurrences `a` and `b`, either way round.
+fn joined(mates: &[(String, String)], a: &str, b: &str) -> bool {
+    mates
+        .iter()
+        .any(|(x, y)| (covers(x, a) && covers(y, b)) || (covers(y, a) && covers(x, b)))
+}
+
+/// Contacts a step lists; past them, `contacts_more` counts the rest.
+const MAX_CONTACTS: usize = 16;
 
 /// A pair's two names.
 pub(crate) fn pair_key(v: &Value) -> (String, String) {
@@ -1317,6 +1357,8 @@ pub struct SweepAsk {
     pub interference: bool,
     pub clearance: bool,
     pub below: Option<String>,
+    pub exclude: Vec<String>,
+    pub mated: bool,
     pub poses: bool,
     pub refine: Option<u32>,
 }
@@ -1405,10 +1447,16 @@ pub fn sweep_request(session: &mut Session, ask: SweepAsk) -> Result<Value> {
             Some(q.meters())
         }
     };
+    if !ask.clearance && (!ask.exclude.is_empty() || ask.mated) {
+        return Err(bad("exclude and mated go with clearance"));
+    }
+    let exclude = crate::interference::instance_paths(&pid, &ask.exclude)?;
     let opts = Options {
         interference: ask.interference,
         clearance: ask.clearance,
         below,
+        exclude,
+        mated: ask.mated,
         poses: ask.poses,
         refine,
     };
@@ -1429,6 +1477,7 @@ pub fn sweep_request(session: &mut Session, ask: SweepAsk) -> Result<Value> {
     // The model's hash covers what the assembly places (a placed part
     // edited leaves the assembly's own revision as it was).
     let model = session.model(&pid, &crate::doc::assembly::Rev::Working)?;
+    crate::clearance::check_paths(&pid, &model, &opts.exclude)?;
     let key = answer_key(
         "sweep",
         &part.revision,
@@ -2166,6 +2215,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_mate_joins_what_lies_under_its_two_connectors() {
+        assert!(covers("cx", "cx"));
+        assert!(covers("machine/yl", "machine/yl/r"));
+        assert!(covers("ring:2/pin", "ring:2/pin"));
+        assert!(!covers("machine/y", "machine/yl/r"));
+        assert!(!covers("machine/yl/r", "machine/yl"));
+        let mates = vec![("machine/yl".to_owned(), "cy".to_owned())];
+        assert!(joined(&mates, "cy", "machine/yl/r"));
+        assert!(joined(&mates, "machine/yl/r", "cy"));
+        assert!(!joined(&mates, "cy", "machine/xl"));
+        assert!(!joined(&mates, "cx", "machine/yl/r"));
+        // The swept assembly's mates, each as its connectors' paths.
+        let (_dir, mut s) = swing(false);
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "swing", "type": "mate", "id": "m", "form": "revolute",
+                   "a": "swing/block", "b": "swing/arm"}),
+        )
+        .unwrap();
+        let part = s.project().part(&id("swing")).unwrap().clone();
+        assert_eq!(
+            mated_paths(&part),
+            vec![("block".to_owned(), "arm".to_owned())]
+        );
+    }
+
+    #[test]
     fn a_cancelled_sweep_says_so() {
         let (_dir, mut s) = swing(false);
         let f = file(&s, "swing", turning("45 deg"), 46);
@@ -2328,6 +2405,18 @@ pub(crate) mod tests {
             (
                 json!({"part": "frame", "drives": drives, "clearance": true, "below": "-1 mm"}),
                 Code::InvalidParam,
+            ),
+            (
+                json!({"part": "frame", "drives": drives, "exclude": ["b1"]}),
+                Code::InvalidParam,
+            ),
+            (
+                json!({"part": "frame", "drives": drives, "mated": true}),
+                Code::InvalidParam,
+            ),
+            (
+                json!({"part": "frame", "drives": drives, "clearance": true, "exclude": ["nope"]}),
+                Code::NotFound,
             ),
         ] {
             assert_eq!(

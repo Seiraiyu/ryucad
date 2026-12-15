@@ -545,6 +545,8 @@ impl Workspace {
             interference: true,
             clearance: false,
             below: None,
+            exclude: Vec::new(),
+            mated: false,
             poses: false,
             refine: None,
         };

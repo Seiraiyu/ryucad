@@ -1593,13 +1593,23 @@ enum AssemblyCmd {
         /// Check each step for instances that collide and don't at rest.
         #[arg(long)]
         interference: bool,
-        /// Report each step's closest moving pair.
+        /// Report each step's smallest real gap: between moving instances that no mate
+        /// joins and that don't touch (touching pairs are listed as contacts), and the
+        /// sweep's smallest. Give --below: the smallest real gap is often past the default
+        /// reach.
         #[arg(long)]
         clearance: bool,
         /// How far clearance looks (a length; by default a hundredth of
         /// the assembly's diagonal).
         #[arg(long, value_name = "LENGTH", requires = "clearance")]
         below: Option<String>,
+        /// Leave out pairs with a side under this instance path (a camera's field cone, a
+        /// cable envelope); repeat for more.
+        #[arg(long = "exclude", value_name = "PATH", requires = "clearance")]
+        exclude: Vec<String>,
+        /// Keep pairs a mate joins (a carriage on its rail), left out by default.
+        #[arg(long, requires = "clearance")]
+        mated: bool,
         /// Give each step's moved instances' poses.
         #[arg(long)]
         poses: bool,
@@ -5269,6 +5279,8 @@ fn request(cmd: &Command) -> Option<Request> {
             interference,
             clearance,
             below,
+            exclude,
+            mated,
             poses,
             refine,
         }) => Request::AssemblySweep {
@@ -5282,6 +5294,8 @@ fn request(cmd: &Command) -> Option<Request> {
             interference: *interference,
             clearance: *clearance,
             below: below.clone(),
+            exclude: exclude.clone(),
+            mated: *mated,
             poses: *poses,
             refine: *refine,
         },

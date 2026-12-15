@@ -1361,8 +1361,11 @@ pub enum Request {
     /// `steps`, or one mate's angle (a slider's distance) from `from` to
     /// `to`. Each step solved from the last; with `interference` what
     /// collides that doesn't at rest, refined `refine` times (10 by
-    /// default); with `clearance` the closest moving pair within `below`;
-    /// with `poses` each step's moved instances' poses.
+    /// default); with `clearance` each step's smallest real gap within
+    /// `below`: between moving pairs that no mate joins (unless `mated`),
+    /// and that `exclude` doesn't name, contacts listed apart; and
+    /// `min_clearance`, the sweep's smallest; with `poses` each step's
+    /// moved instances' poses.
     #[serde(rename = "assembly.sweep")]
     AssemblySweep {
         part: String,
@@ -1384,6 +1387,10 @@ pub enum Request {
         clearance: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         below: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        exclude: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mated: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         poses: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]

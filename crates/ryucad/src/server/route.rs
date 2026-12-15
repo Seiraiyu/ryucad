@@ -547,6 +547,8 @@ pub(crate) fn dispatch(
             interference,
             clearance,
             below,
+            exclude,
+            mated,
             poses,
             refine,
         } => crate::motion::sweep_request(
@@ -562,6 +564,8 @@ pub(crate) fn dispatch(
                 interference,
                 clearance,
                 below,
+                exclude,
+                mated,
                 poses,
                 refine,
             },
