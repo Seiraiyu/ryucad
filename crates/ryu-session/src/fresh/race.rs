@@ -5,7 +5,7 @@
 //! waits until the write is done and its file closed, and asks the watch
 //! at once.
 
-use super::{Changes, Watch};
+use super::{Changes, Marker, Watch};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -19,9 +19,11 @@ use std::{env, fs, thread};
 const WRITER: &str = "RYU_SESSION_RACE_WRITER";
 
 /// The writer's side: lines `in <path>\t<text>` (written in place, as a
-/// shell's `>` or `cp` over a file does) or `mv <path>\t<text>` (written
-/// beside and renamed over, as Git does), each answered `done` once the
-/// file is closed. Passes at once unless the race started it.
+/// shell's `>` or `cp` over a file does), `mv <path>\t<text>` (written
+/// beside and renamed over), `gi <path>\t<text>` (removed and made anew,
+/// as Git checks a file out) or `gt <path>\t-` (`git checkout --` it), each
+/// answered `done` once the file is closed. Passes at once unless the race
+/// started it.
 #[test]
 fn writer() {
     let Some(port) = env::var_os(WRITER) else {
@@ -38,6 +40,31 @@ fn writer() {
         let path = Path::new(path);
         match how {
             "in" => fs::write(path, text).unwrap(),
+            "gi" => {
+                // As Git checks a file out: removed, made anew, written.
+                let _ = fs::remove_file(path);
+                let mut f = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                    .unwrap();
+                f.write_all(text.as_bytes()).unwrap();
+            }
+            "gt" => {
+                // Git itself puts the committed file back.
+                let ok = Command::new("git")
+                    .current_dir(path.parent().unwrap())
+                    .args([
+                        "checkout",
+                        "--",
+                        path.file_name().unwrap().to_str().unwrap(),
+                    ])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .unwrap();
+                assert!(ok.success(), "git checkout -- {}", path.display());
+            }
             "mv" => {
                 let tmp = path.with_extension("race-tmp");
                 fs::write(&tmp, text).unwrap();
@@ -108,6 +135,10 @@ impl Drop for Writer {
 #[derive(Debug, Default)]
 struct Outcome {
     n: usize,
+    /// The shapes run, as digits.
+    shapes: String,
+    /// The marker's kind ([`Marker::name`]).
+    marker: &'static str,
     misses: usize,
     /// Misses whose event came later with an ID at or below its
     /// barrier's marker (held in fseventsd: a flush hands these over).
@@ -133,8 +164,10 @@ impl Outcome {
                 .map_or(0.0, |d| d.as_micros() as f64 / 1000.0)
         };
         format!(
-            "race: n={} flush={flush} misses={} held={} after={} lost={} full={} p50={:.3}ms p99={:.3}ms",
+            "race: n={} shapes={} marker={} flush={flush} misses={} held={} after={} lost={} full={} p50={:.3}ms p99={:.3}ms",
             self.n,
+            self.shapes,
+            self.marker,
             self.misses,
             self.held,
             self.after,
@@ -154,20 +187,170 @@ fn knob(name: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
+/// The shapes a race runs unless told (`RYU_SESSION_RACE_SHAPES`): 39's
+/// four.
+const SHAPES: &str = "0123";
+
+/// A race's knobs, from the environment.
+struct Knobs {
+    /// The shapes run in turn, by round.
+    shapes: Vec<u8>,
+    marker: Marker,
+    /// The pause between a Git restore and the request
+    /// (`RYU_SESSION_RACE_GAP_MS`).
+    gap: Duration,
+    /// Whether the watch traces (`RYU_SESSION_RACE_TRACE`, on unless `0`).
+    trace: bool,
+}
+
+impl Knobs {
+    /// `RYU_SESSION_RACE_SHAPES` (digits, [`SHAPES`] by default; 8 and 9
+    /// dropped without git), `RYU_SESSION_RACE_MARK` (`create` or
+    /// `rename`, [`Marker::DEFAULT`] otherwise), `RYU_SESSION_RACE_GAP_MS`
+    /// and `RYU_SESSION_RACE_TRACE`.
+    fn read() -> Knobs {
+        let mut shapes: Vec<u8> = env::var("RYU_SESSION_RACE_SHAPES")
+            .unwrap_or_else(|_| SHAPES.to_owned())
+            .bytes()
+            .filter(u8::is_ascii_digit)
+            .map(|b| b - b'0')
+            .collect();
+        if shapes.iter().any(|s| *s >= 8) && !has_git() {
+            eprintln!("race: no git on PATH: shapes 8 and 9 left out");
+            shapes.retain(|s| *s < 8);
+        }
+        assert!(!shapes.is_empty(), "race: no shapes to run");
+        let marker = match env::var("RYU_SESSION_RACE_MARK").as_deref() {
+            Ok("rename") => Marker::Rename,
+            Ok("create") => Marker::Create,
+            _ => Marker::DEFAULT,
+        };
+        Knobs {
+            shapes,
+            marker,
+            gap: Duration::from_millis(knob("RYU_SESSION_RACE_GAP_MS", 0) as u64),
+            trace: env::var_os("RYU_SESSION_RACE_TRACE").is_none_or(|v| v != "0"),
+        }
+    }
+}
+
+/// Whether `git` runs.
+fn has_git() -> bool {
+    Command::new("git")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// `root` made a Git repository with `parts/a/r0.json`–`r2.json`
+/// committed: what shapes 8 and 9 put back.
+fn committed(root: &Path) {
+    for i in 0..3 {
+        fs::write(root.join(format!("parts/a/r{i}.json")), "committed").unwrap();
+    }
+    let git = |args: &[&str]| {
+        let ok = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(ok.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "parts"]);
+    git(&[
+        "-c",
+        "user.name=race",
+        "-c",
+        "user.email=race@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "race",
+    ]);
+}
+
+/// This process writes `rel` and the watch takes it, as a daemon writes a
+/// file someone then overwrites.
+fn ours(root: &Path, w: &mut Watch, rel: String) -> String {
+    ryu_doc::source::write_atomic(&root.join(&rel), b"ours").unwrap();
+    w.changes();
+    rel
+}
+
+/// Round `k`'s outside write in shape `s`: what the writer does and to
+/// which file. Shapes 2, 4 and 8 first have this process write the file,
+/// and shape 9 first has the writer tamper it, each change taken.
+/// - 0: in place, over files only shapes 0 and 1 write;
+/// - 1: beside and renamed over those;
+/// - 2: in place, over this process's write;
+/// - 3: in place, in a nested folder;
+/// - 4: removed and made anew (as Git does), over this process's write;
+/// - 5: in place, a new file each round;
+/// - 6: in place, the same file every round;
+/// - 7: beside and renamed to a new name each round;
+/// - 8: `git checkout --`, over this process's write;
+/// - 9: #1435's sequence: tampered in place, taken, then `git checkout --`.
+fn round(
+    s: u8,
+    k: usize,
+    root: &Path,
+    w: &mut Watch,
+    writer: &mut Writer,
+) -> (&'static str, String) {
+    match s {
+        0 => ("in", format!("parts/a/f{}.json", k % 7)),
+        1 => ("mv", format!("parts/a/f{}.json", k % 7)),
+        2 => ("in", ours(root, w, format!("parts/a/g{}.json", k % 3))),
+        3 => ("in", format!("parts/a/b/h{}.json", k % 5)),
+        4 => ("gi", ours(root, w, format!("parts/a/s{}.json", k % 3))),
+        5 => ("in", format!("parts/a/u{k}.json")),
+        6 => ("in", "parts/a/same.json".to_owned()),
+        7 => ("mv", format!("parts/a/v{k}.json")),
+        8 => ("gt", ours(root, w, format!("parts/a/r{}.json", k % 3))),
+        9 => {
+            let rel = format!("parts/a/r{}.json", k % 3);
+            writer.write("in", &root.join(&rel), &format!("tampered {k}"));
+            w.changes();
+            ("gt", rel)
+        }
+        _ => panic!("race: no shape {s}"),
+    }
+}
+
 /// `n` rounds of an outside write followed at once by [`Watch::changes`],
-/// in four shapes, while this process rewrites other files every
-/// `RYU_SESSION_RACE_LOAD_US` microseconds (500 by default) so the event
-/// service is busy, as a daemon's is in the middle of a script. `flush`
-/// sets [`Watch::flush`].
+/// in the shapes `RYU_SESSION_RACE_SHAPES` names ([`round`]), while this
+/// process rewrites other files every `RYU_SESSION_RACE_LOAD_US`
+/// microseconds (500 by default) so the event service is busy, as a
+/// daemon's is in the middle of a script. `flush` sets [`Watch::flush`].
 /// On macOS only `RYU_SESSION_RACE_LOAD_US=0` has missed (about 1 round in
-/// 10,000; ryucad 39): the default doesn't reproduce #1389.
+/// 10,000 at 39's four shapes; ryucad 39): the default doesn't reproduce
+/// #1389.
 fn race(n: usize, flush: bool) -> Outcome {
+    race_with(&Knobs::read(), n, flush)
+}
+
+/// [`race`] with its knobs given.
+fn race_with(knobs: &Knobs, n: usize, flush: bool) -> Outcome {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("p");
     fs::create_dir_all(root.join("parts/a/b")).unwrap();
     fs::create_dir_all(root.join("noise")).unwrap();
     let root = root.canonicalize().unwrap();
+    if knobs.shapes.iter().any(|s| *s >= 8) {
+        committed(&root);
+    }
     let mut w = Watch::start(&root, &dir.path().join("marks"), |_| true).unwrap();
+    w.marker(knobs.marker);
+    let trace = dir.path().join("trace.txt");
+    if knobs.trace {
+        w.trace_to(&trace);
+    }
     w.flush(flush);
     assert_eq!(w.changes(), Changes::All("the watch started"));
     let mut writer = Writer::start();
@@ -186,27 +369,22 @@ fn race(n: usize, flush: bool) -> Outcome {
     });
     let mut out = Outcome {
         n,
+        shapes: knobs.shapes.iter().map(|s| s.to_string()).collect(),
+        marker: knobs.marker.name(),
         ..Outcome::default()
     };
     for k in 0..n {
-        let (how, rel) = match k % 4 {
-            0 => ("in", format!("parts/a/f{}.json", k % 7)),
-            1 => ("mv", format!("parts/a/f{}.json", k % 7)),
-            2 => {
-                // This process wrote it a moment ago, as a daemon writes a
-                // file someone then overwrites, and that write was taken.
-                let rel = format!("parts/a/g{}.json", k % 3);
-                ryu_doc::source::write_atomic(&root.join(&rel), b"ours").unwrap();
-                w.changes();
-                ("in", rel)
-            }
-            _ => ("in", format!("parts/a/b/h{}.json", k % 5)),
-        };
+        let s = knobs.shapes[k % knobs.shapes.len()];
+        let (how, rel) = round(s, k, &root, &mut w, &mut writer);
         // Only this write's events speak for it (#1436's review). In the
-        // third shape a late event of this process's own write just before
-        // could still be taken for it: events no longer say whose they are.
+        // shapes that overwrite this process's own write (2, 4, 8), or the
+        // writer's tamper (9), a late event of that write could still be
+        // taken for it: events don't say whose they are.
         w.seen.0.lock().unwrap().ids.remove(&rel);
         writer.write(how, &root.join(&rel), &k.to_string());
+        if how == "gt" {
+            thread::sleep(knobs.gap);
+        }
         let started = Instant::now();
         let got = w.changes();
         out.took.push(started.elapsed());
@@ -335,6 +513,25 @@ fn a_miss_is_judged_by_its_own_writes_events_and_barrier() {
     assert_eq!(class_of(true, first_since(&w, "a.json"), 10), "held");
 }
 
+/// ryucad 40: every shape runs a round, and each round's write is named.
+/// Git's shapes need git on PATH, and are left out without it.
+#[test]
+fn every_shape_runs() {
+    let knobs = Knobs {
+        shapes: (0..10).filter(|s| *s < 8 || has_git()).collect(),
+        marker: Marker::DEFAULT,
+        gap: Duration::ZERO,
+        trace: true,
+    };
+    let mut out = race_with(&knobs, knobs.shapes.len() * 2, false);
+    let line = out.line(false);
+    eprintln!("{line}");
+    if super::EVENTS_IN_ORDER {
+        assert_eq!(out.misses, 0, "{line}");
+    }
+    assert_eq!(out.n, knobs.shapes.len() * 2);
+}
+
 /// A race of `n` rounds, flushed when `RYU_SESSION_RACE_FLUSH=1`, its line
 /// printed. Where events come in order (Linux, Windows) a miss fails it;
 /// on macOS it only reports: FSEvents can number an outside write after a
@@ -344,7 +541,9 @@ fn check(n: usize) {
     let mut out = race(n, flush);
     let line = out.line(flush);
     eprintln!("{line}");
-    if super::EVENTS_IN_ORDER {
+    // Strict where events come in order and the marker is the platform's;
+    // another marker's run is a comparison.
+    if super::EVENTS_IN_ORDER && out.marker == Marker::DEFAULT.name() {
         assert_eq!(out.misses, 0, "{line}");
     }
 }
