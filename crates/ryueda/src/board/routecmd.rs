@@ -791,7 +791,7 @@ fn candidates(
             }),
         ));
     }
-    out.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    out.sort_by_key(|x| (x.0, x.1));
     let list: Vec<Value> = out
         .into_iter()
         .enumerate()

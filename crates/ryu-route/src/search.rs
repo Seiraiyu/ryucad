@@ -556,7 +556,7 @@ mod tests {
 
     #[test]
     fn the_same_world_gives_the_same_guides() {
-        let w = Pads(vec![pad(1, 5 * MM, 0), pad(2, 6 * MM, 1 * MM)]);
+        let w = Pads(vec![pad(1, 5 * MM, 0), pad(2, 6 * MM, MM)]);
         let mut s = search(P::new(0, 0), P::new(10 * MM, 0), 4);
         s.candidates = 4;
         let one = guides(&s, &w, &Flat(150_000));
