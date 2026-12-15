@@ -1259,18 +1259,97 @@ fn routes_add_no_drc_error() {
     assert!(routed > 0, "{routed} routed, {refused} refused");
 }
 
-/// Fanouts add no DRC error (ryueda 17.C): on 16 seeded boards of two
-/// and four layers with every track and via deleted, every net's pads
-/// fanned out at once. The dry run answers as the write does (but for
-/// its IDs and `dry_run`); a write adds no error but `net_open` and
-/// `copper_dangling`, and its kept state says what a rebuild from disk
-/// says; a refusal is `fanout_none`, every pad under `left` with a code.
+/// What a written fanout's copper touches of its own net, beyond its
+/// pad, its own via and stub, its target layer's pours and the pours
+/// the pad already touches: the owner's line (no autorouter) is that a
+/// fanout joins nothing but pad → via → plane, so this is empty.
+fn fanout_joins(c: &drc::BoardCheck, v: &serde_json::Value) -> Vec<String> {
+    use ryu_copper::measure::{Body, BodyOptions};
+    use ryueda::board::layout::Key;
+    let copper = &c.conn.copper;
+    let n = c.shapes.n();
+    let mut out = Vec::new();
+    for f in v["fanned"].as_array().unwrap() {
+        let pad_ref = format!("main:{}", f["pad"].as_str().unwrap());
+        let net = f["net"].as_str().unwrap();
+        let vid = f["via"]["id"].as_str().unwrap().to_owned();
+        let to = f["via"]["to_layer"].as_str().unwrap();
+        let to = c
+            .conn
+            .built
+            .layers
+            .iter()
+            .position(|l| *l == format!("copper.{to}"))
+            .unwrap();
+        let mut mine: Vec<Key> = (0..n as u8).map(|l| Key::Via(vid.clone(), l)).collect();
+        mine.push(Key::ViaDrill(vid.clone()));
+        for t in f["stub"]["tracks"].as_array().into_iter().flatten() {
+            mine.push(Key::Track(t.as_str().unwrap().to_owned()));
+        }
+        let own_pour = |k: &Key| match k {
+            Key::Pour { id, .. } if copper.item(k).and_then(|i| i.net.as_deref()) == Some(net) => {
+                Some(id.clone())
+            }
+            _ => None,
+        };
+        let pd = c
+            .shapes
+            .pads
+            .iter()
+            .find(|p| p.reference == pad_ref)
+            .unwrap();
+        let body = Body::of_shape(&pd.copper, &BodyOptions::default());
+        let pad_pours: std::collections::BTreeSet<String> = (0..n)
+            .filter(|&l| {
+                (l == 0 && pd.top) || (l + 1 == n && pd.bottom) || (l > 0 && l + 1 < n && pd.inner)
+            })
+            .flat_map(|l| copper.bodies().near_body(l, &body, 0))
+            .filter_map(|x| own_pour(&x.key))
+            .collect();
+        for k in &mine {
+            let Some(b) = copper.bodies().body(k) else {
+                continue;
+            };
+            let layer = c.conn.layer_of(k);
+            for x in copper.bodies().near_body(layer, b, 0) {
+                if mine.contains(&x.key)
+                    || copper.item(&x.key).and_then(|i| i.net.as_deref()) != Some(net)
+                    || c.conn.built.reference(&x.key) == pad_ref
+                {
+                    continue;
+                }
+                if let Some(id) = own_pour(&x.key)
+                    && (layer == to || pad_pours.contains(&id))
+                {
+                    continue;
+                }
+                out.push(format!(
+                    "{pad_ref}: {} joins {}",
+                    c.conn.built.reference(k),
+                    c.conn.built.reference(&x.key)
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Fanouts add no DRC error and join nothing (ryueda 17.C): on 16
+/// seeded boards of two and four layers, every net's pads fanned out at
+/// once; the even boards with every track and via deleted, the odd ones
+/// partly routed (every other track and via kept, so a fanout's site or
+/// stub may fall on its own net's copper). The dry run answers as the
+/// write does (but for its IDs and `dry_run`); a write adds no error but
+/// `net_open` and `copper_dangling`, its copper touches nothing of its
+/// net but its pad and plane ([`fanout_joins`]), and its kept state says
+/// what a rebuild from disk says; a refusal is `fanout_none`, every pad
+/// under `left` with a code.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release only: seeded boards fanned out")]
 fn fanouts_add_no_drc_error() {
     use serde_json::{Value, json};
     let id = ryueda::id::Id::parse("main", "board").unwrap();
-    let (mut boards, mut fanned, mut left, mut refused) = (0, 0, 0, 0);
+    let (mut boards, mut fanned, mut left, mut refused, mut partly) = (0, 0, 0, 0, 0);
     for seed in 0..64u64 {
         if boards == 16 {
             break;
@@ -1280,10 +1359,22 @@ fn fanouts_add_no_drc_error() {
             continue;
         }
         boards += 1;
+        let partial = boards % 2 == 0;
         let d = tempfile::tempdir().unwrap();
         board_gen::write(d.path(), &spec);
         for folder in ["tracks", "vias"] {
-            let _ = std::fs::remove_dir_all(d.path().join("boards/main").join(folder));
+            let dir = d.path().join("boards/main").join(folder);
+            if !partial {
+                let _ = std::fs::remove_dir_all(&dir);
+                continue;
+            }
+            let mut files: Vec<_> = std::fs::read_dir(&dir)
+                .map(|r| r.filter_map(|e| Some(e.ok()?.path())).collect())
+                .unwrap_or_default();
+            files.sort();
+            for f in files.iter().skip(1).step_by(2) {
+                std::fs::remove_file(f).unwrap();
+            }
         }
         let mut s = ryueda::session::Session::open(d.path()).unwrap();
         let nets: std::collections::BTreeSet<String> = s
@@ -1337,6 +1428,14 @@ fn fanouts_add_no_drc_error() {
                     .filter(|f| !matches!(f.code, Code::NetOpen | Code::CopperDangling))
                     .collect();
                 assert!(added.is_empty(), "seed {seed}: {added:?}");
+                let joins = fanout_joins(&c, &v);
+                assert!(
+                    joins.is_empty(),
+                    "seed {seed} (partial {partial}): {joins:?}"
+                );
+                if partial {
+                    partly += 1;
+                }
                 let disk = ryueda::project::Project::load(d.path()).unwrap();
                 let fresh = drc::check(&disk, &disk.boards[&id]).unwrap();
                 assert_eq!(
@@ -1354,9 +1453,12 @@ fn fanouts_add_no_drc_error() {
             }
         }
     }
-    println!("{boards} boards: {fanned} pads fanned, {left} left, {refused} refused");
+    println!(
+        "{boards} boards: {fanned} pads fanned, {left} left, {refused} refused, {partly} partly routed written"
+    );
     assert_eq!(boards, 16);
     assert!(fanned > 0, "{fanned} fanned");
+    assert!(partly > 0, "no partly routed board was fanned");
 }
 
 /// Shoves, drags and via moves add no DRC error (ryueda 8.B): on 16

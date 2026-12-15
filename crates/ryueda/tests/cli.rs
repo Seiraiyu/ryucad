@@ -15654,8 +15654,14 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
         assert_eq!(f["via"]["to_layer"], want, "{f}");
         assert!(f["stub"]["length_nm"].as_i64().unwrap() <= 2_000_000, "{f}");
     }
+    // U3/49's pattern site would touch U3/48's via (both +3V3): the
+    // guard refuses it and the finder's site is taken.
     let pattern = fanned.iter().filter(|f| f["site"] == "pattern").count();
-    assert_eq!(pattern, 8, "{v}");
+    assert_eq!(pattern, 7, "{v}");
+    assert_eq!(
+        fanned.iter().find(|f| f["pad"] == "U3/49").unwrap()["site"],
+        "finder"
+    );
     // The exposed pad (U3/57, GND) takes its via in its own copper only
     // when named.
     assert_eq!(
@@ -15701,6 +15707,75 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
     );
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["result"]["fanned"].as_array().unwrap().len(), 10, "{v}");
+}
+
+/// `board fanout` on a partly routed board (ryueda 17.C's review): a GND
+/// track already passes over U3/19's pattern site. The pad's via and
+/// stub never touch it (the owner's line: no autorouter): the site is
+/// refused, the pad takes another or is left naming the track under
+/// `joins`, and once written the pad and the track are still apart
+/// (`board measure`'s `same_island`).
+#[test]
+fn board_fanout_never_joins_its_nets_copper() {
+    let p = Pair::rp2040();
+    for args in rp2040_board::placed() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
+    let f19 = v["fanned"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["pad"] == "U3/19")
+        .unwrap()
+        .clone();
+    assert_eq!(f19["site"], "pattern", "{f19}");
+    assert_eq!(f19["via"]["at"], json!([27_788_000, 10_000_000]), "{f19}");
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        id,
+        "--net",
+        "rail:gnd",
+        "--layer",
+        "top",
+        "--path",
+        "27.788,9.5",
+        "27.788,10.5",
+        "--id",
+        "pass",
+    ]);
+    let track = format!("{id}:track/pass");
+    let joined = || {
+        let m = p.ok(&["board", "measure", id, "U3/19", "track/pass"]);
+        m["closest"]["same_island"]
+            .as_bool()
+            .unwrap_or_else(|| panic!("{m}"))
+    };
+    assert!(!joined());
+    let v = p.ok(&["board", "fanout", id, "U3"]);
+    assert_eq!(v["drc"]["added"], json!([]), "{v}");
+    match v["fanned"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["pad"] == "U3/19")
+    {
+        Some(f) => assert_ne!(f["site"], "pattern", "{v}"),
+        None => {
+            let l = v["left"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["pad"] == "U3/19")
+                .unwrap();
+            assert_eq!(l["joins"], track.as_str(), "{v}");
+        }
+    }
+    assert!(!joined(), "the fanout joined U3/19 to {track}: {v}");
 }
 
 /// `board fanout`'s refusals and its rule (ryueda 17.C), on the buck:

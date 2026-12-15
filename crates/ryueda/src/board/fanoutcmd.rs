@@ -18,7 +18,7 @@ use ryu_board::geom::{Mdeg, Place, Point};
 use ryu_copper::measure::{Body, BodyOptions, Verdict};
 use ryu_route::escape::{self, Direction, Site};
 use ryu_route::route::Step;
-use ryu_route::world::{Blocks, Item, Overlay};
+use ryu_route::world::{Blocks, Item, Obstacles, Overlay};
 use serde_json::{Value, json};
 
 use super::cmd::board_of;
@@ -449,9 +449,16 @@ fn fan_each(session: &mut Session, id: &Id, picks: &[Pick]) -> Result<(Vec<Done>
         let mut got: Option<Done> = None;
         for (at, how) in cands {
             if how == "in_pad" {
-                let d = in_pad_via(
-                    session, id, pk, at, via, &span, n, blind, rnet, &mut added, &mut taken,
-                )?;
+                let (d, items) =
+                    in_pad_via(session, id, pk, at, via, &span, n, blind, rnet, &mut taken)?;
+                if let Some(e) = joins(session, id, pk, &pd, rnet, &added, &items)? {
+                    taken
+                        .vias
+                        .remove(d.answer["via"]["id"].as_str().unwrap_or_default());
+                    last = Some(e);
+                    continue;
+                }
+                added.extend(items);
                 rule.add_via(at);
                 got = Some(d);
                 break;
@@ -472,6 +479,10 @@ fn fan_each(session: &mut Session, id: &Id, picks: &[Pick]) -> Result<(Vec<Done>
                     continue;
                 }
             };
+            if let Some(e) = joins(session, id, pk, &pd, rnet, &added, &built.items)? {
+                last = Some(e);
+                continue;
+            }
             let stub: i64 = built.made["length_nm"]
                 .as_object()
                 .map_or(0, |m| m.values().filter_map(Value::as_i64).sum());
@@ -504,11 +515,17 @@ fn fan_each(session: &mut Session, id: &Id, picks: &[Pick]) -> Result<(Vec<Done>
         match got {
             Some(d) => done.push(d),
             None => left.push(match last {
-                Some(e) => json!({
-                    "pad": pk.name,
-                    "code": e.code,
-                    "blocked_by": e.details.get("by").cloned().or_else(|| by.clone().map(Value::from)),
-                }),
+                Some(e) => {
+                    let mut v = json!({
+                        "pad": pk.name,
+                        "code": e.code,
+                        "blocked_by": e.details.get("by").cloned().or_else(|| by.clone().map(Value::from)),
+                    });
+                    if let Some(j) = e.details.get("joins") {
+                        v["joins"] = j.clone();
+                    }
+                    v
+                }
                 None => json!({"pad": pk.name, "code": Code::SiteNone, "blocked_by": by}),
             }),
         }
@@ -529,9 +546,8 @@ fn in_pad_via(
     n: usize,
     blind: bool,
     rnet: u32,
-    added: &mut Vec<Item<RouteKey>>,
     taken: &mut Taken,
-) -> Result<Done> {
+) -> Result<(Done, Vec<Item<RouteKey>>)> {
     let have: BTreeSet<String> = session.project().boards[id]
         .vias
         .keys()
@@ -551,6 +567,7 @@ fn in_pad_via(
     };
     let mut w = Writes::default();
     w.put(route_path(id, VIAS, &vid), &v, VIA_KIND);
+    let mut added = Vec::new();
     for l in lo..=hi {
         for (key, d) in [
             (Key::Via(vid.to_string(), l as u8), via.diameter_nm),
@@ -567,7 +584,7 @@ fn in_pad_via(
         }
     }
     taken.vias.insert(vid.to_string());
-    Ok(Done {
+    let done = Done {
         name: pk.name.clone(),
         w,
         ours: [format!("{id}:via/{vid}")].into(),
@@ -577,7 +594,88 @@ fn in_pad_via(
                     "layers": [CopperLayer::at(lo, n).short(), CopperLayer::at(hi, n).short()]},
             "stub": Value::Null,
         }),
-    })
+    };
+    Ok((done, added))
+}
+
+/// The guard on the owner's line (no autorouter, question 1886): a pad's
+/// via and stub may touch no copper of its net but the pad itself, and
+/// the target layer's pour (the plane it escapes to). A track, via or
+/// pad of the net already on the board, an earlier pad's fanout, or a
+/// pour of the net on another layer that the pad doesn't already touch
+/// (by pour: the pad's own layer's pour of its net is already its),
+/// would make a connection the agent didn't ask for: the candidate is
+/// refused (`route_blocked`, `joins` naming that copper; an uncertain
+/// touch counts as one).
+fn joins(
+    session: &mut Session,
+    id: &Id,
+    pk: &Pick,
+    pd: &super::shapes::PadInfo,
+    rnet: u32,
+    added: &[Item<RouteKey>],
+    new: &[Item<RouteKey>],
+) -> Result<Option<Error>> {
+    let check = session.board_check(id)?;
+    let n = check.shapes.n();
+    let base = RouteWorld::new(&check);
+    let world = Overlay { base: &base, added };
+    let ours: BTreeSet<&RouteKey> = new.iter().map(|i| &i.key).collect();
+    let copper = &check.conn.copper;
+    let own_pour = |k: &Key| {
+        matches!(k, Key::Pour { .. })
+            && copper.item(k).and_then(|it| it.net.as_deref()) == Some(pk.net.as_str())
+    };
+    // The pours of the net the pad already touches: nothing new joins them.
+    let pad_body = Body::of_shape(&pd.copper, &BodyOptions::default());
+    let pad_layers = (0..n).filter(|&l| {
+        (l == 0 && pd.top) || (l + 1 == n && pd.bottom) || (l > 0 && l + 1 < n && pd.inner)
+    });
+    // By pour, not by piece: a pour's fill is split into tiles' pieces,
+    // and the pad may touch one piece while its stub touches the next.
+    let pour_id = |k: &Key| match k {
+        Key::Pour { id, .. } => id.clone(),
+        _ => String::new(),
+    };
+    let mut touched: BTreeSet<String> = BTreeSet::new();
+    for l in pad_layers {
+        for x in copper.bodies().near_body(l, &pad_body, 0) {
+            if own_pour(&x.key) {
+                touched.insert(pour_id(&x.key));
+            }
+        }
+    }
+    for it in new {
+        let hit = world
+            .near(it.layer, &it.body, 0)
+            .into_iter()
+            .filter(|o| o.net == Some(rnet) && !ours.contains(&o.key))
+            .map(|o| base.reference(&o.key))
+            .find(|r| *r != pd.reference);
+        let hit = hit.or_else(|| {
+            (it.layer != pk.to_layer)
+                .then(|| {
+                    copper
+                        .bodies()
+                        .near_body(it.layer, &it.body, 0)
+                        .into_iter()
+                        .find(|x| own_pour(&x.key) && !touched.contains(&pour_id(&x.key)))
+                        .map(|x| check.conn.built.reference(&x.key))
+                })
+                .flatten()
+        });
+        if let Some(r) = hit {
+            return Ok(Some(
+                Error::new(
+                    Code::RouteBlocked,
+                    format!("pad {}'s fanout would join {r} of its net", pk.name),
+                )
+                .with("by", r.as_str())
+                .with("joins", r.as_str()),
+            ));
+        }
+    }
+    Ok(None)
 }
 
 /// The pads' copper certified together by DRC (8.A's certificate, which
