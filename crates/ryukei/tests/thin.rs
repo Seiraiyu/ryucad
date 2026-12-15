@@ -319,7 +319,7 @@ fn a_capped_pass_stops_within_its_cap() {
     };
     let (r, spent) = run();
     assert!(r.capped, "{r:?}");
-    assert!(r.unchecked.len() >= 5, "{r:?}");
+    assert!(r.skipped.len() >= 5, "{r:?}");
     assert!(
         spent < all / 2,
         "spent {spent} under a cap of {cap} ({all} uncapped)"
@@ -444,7 +444,7 @@ fn a_row_of_bores_costs_about_linearly() {
             let (r, spent) = pool(1).install(run);
             assert_eq!((r.clone(), spent), pool(4).install(run));
             assert_eq!(r.thin.len(), n - 1, "{r:?}");
-            assert!(r.unchecked.is_empty(), "{r:?}");
+            assert!(r.unchecked.is_empty() && r.skipped.is_empty(), "{r:?}");
             spent
         })
         .collect();

@@ -73,20 +73,23 @@ pub struct Thin {
     pub kind: ThinKind,
 }
 
-/// What [`thin`] found: the thin pairs, and the pairs whose distance
-/// couldn't be measured (a measure refusal: unsupported or uncertain),
-/// both in face order.
+/// What [`thin`] found: the thin pairs, the pairs measured and left
+/// undecided, and the pairs a capped pass left unmeasured, each in pair
+/// order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThinReport {
     pub thin: Vec<Thin>,
+    /// Pairs measured and left undecided: a measure refusal, or a bound
+    /// that straddles the threshold (#1494).
     pub unchecked: Vec<[FaceId; 2]>,
-    /// The pass spent its cap ([`THIN_CAP`], #1496): `unchecked` then
-    /// also holds every pair it had no room left to measure.
+    /// Pairs the cap left unmeasured (#1498), empty unless `capped`.
+    pub skipped: Vec<[FaceId; 2]>,
+    /// The pass spent its cap ([`THIN_CAP`], #1496).
     pub capped: bool,
 }
 
 /// The work one body's thin pass may take (#1496, release 12.B): once
-/// its pairs have spent it, the pairs left are unchecked. The owner's
+/// its pairs have spent it, the pairs left are skipped. The owner's
 /// exception to the 16-times rule of `docs/claude/kernel-work.md`: census
 /// XIX (cox-worker-2, 2026-12-10) found the largest pass of the committed
 /// corpus and the pinned STEP corpora at 26,361,355 units (the
@@ -160,14 +163,11 @@ fn thin_in(
     // (#1496). The pre-filter's mesh counts towards it.
     let mut found = Vec::with_capacity(pairs.len());
     let mut capped = false;
+    let mut skipped: Vec<[FaceId; 2]> = Vec::new();
     for chunk in pairs.chunks(chunk) {
         if m.spent().saturating_sub(start) >= cap {
             capped = true;
-            found.extend(
-                chunk
-                    .iter()
-                    .map(|&(i, j)| Ok(Pair::Unchecked([faces[i], faces[j]]))),
-            );
+            skipped.extend(chunk.iter().map(|&(i, j)| [faces[i], faces[j]]));
             continue;
         }
         found.extend(m.par_map(chunk, |m, &(i, j)| {
@@ -179,6 +179,7 @@ fn thin_in(
     }
     let mut out = ThinReport {
         capped,
+        skipped,
         ..ThinReport::default()
     };
     for p in found {
