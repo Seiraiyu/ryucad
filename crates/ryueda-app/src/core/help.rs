@@ -129,16 +129,17 @@ mod tests {
         );
         assert!(lines.iter().all(|(_, v)| !v.is_empty()));
         assert!(lines.contains(&("Adapter".to_owned(), "none yet".to_owned())));
-        // A daemon of another build is named.
+        // A daemon of another build is named: its target made from this
+        // one's, so it differs on every runner.
         let other = VersionInfo {
-            target: "aarch64-apple-darwin".into(),
+            target: format!("other-{}", app.target),
             ..app.clone()
         };
         let lines = about_lines(&app, &other, Path::new("/work/buck"), "RTX (Vulkan)");
         assert!(
             lines
                 .iter()
-                .any(|(w, v)| w == "Daemon" && v.contains("aarch64"))
+                .any(|(w, v)| w == "Daemon" && v.contains(&format!("other-{}", app.target)))
         );
         assert!(lines.contains(&("Adapter".to_owned(), "RTX (Vulkan)".to_owned())));
         assert!(links("0.4.0")[1].1.ends_with("/releases/tag/ryueda-v0.4.0"));
