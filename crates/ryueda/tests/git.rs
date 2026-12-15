@@ -667,9 +667,9 @@ fn render_compare_paints_what_changed() {
         for want in [
             "data-ref=\"breakout/r3\"",
             "data-ref=\"breakout/c3\"",
-            "#1a7f37",
-            "#9a6700",
-            "#cf222e",
+            "#18306e",
+            "#5f3c00",
+            "#841048",
             "stroke-dasharray",
             "Against HEAD:",
         ] {

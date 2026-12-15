@@ -6296,7 +6296,7 @@ fn the_diff_roles_are_linted() {
     let p = Pair::with_placed_resistor();
     assert_eq!(
         p.ok(&["style"])["builtin"]["palette"]["diff_changed"]["light"],
-        "#9a6700"
+        "#5f3c00"
     );
     p.ok(&["style", "palette", "set", "diff_added", "#f0f0f0/#202326"]);
     let s = p.ok(&["style"]);
