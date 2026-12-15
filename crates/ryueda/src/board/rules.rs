@@ -166,7 +166,36 @@ pub struct RuleSet {
     /// Power integrity's (ryueda 12.E, format 2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pi: Option<PiRule>,
+    /// Clearance by kinds (`smd_pad/via`; ryueda 16.A, format 3).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clearance_by: BTreeMap<String, i64>,
+    /// Same-net spacing by kinds (ryueda 16.A, format 3).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub same_net: BTreeMap<String, i64>,
+    /// Whether a via may sit in a surface pad (ryueda 16.A, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_in_pad: Option<ViaInPad>,
 }
+
+/// What a via may do in a surface pad (ryueda 16.A).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViaInPad {
+    Forbidden,
+    Filled,
+    Allowed,
+}
+
+/// The same-net keys (ryueda 16.A): what a via, a track or another part's
+/// pad must keep from one of its own net.
+pub const SAME_NET_KEYS: [&str; 6] = [
+    "smd_pad/smd_pad",
+    "smd_pad/track",
+    "smd_pad/via",
+    "th_pad/via",
+    "track/via",
+    "via/via",
+];
 
 impl RuleSet {
     pub fn is_empty(&self) -> bool {
@@ -1384,7 +1413,11 @@ impl Rules {
         std::iter::once(&self.file.defaults)
             .chain(self.file.classes.values())
             .chain(self.order.iter().map(|(_, r)| &r.set))
-            .filter_map(|s| s.clearance_nm)
+            .flat_map(|s| {
+                s.clearance_nm
+                    .into_iter()
+                    .chain(s.clearance_by.values().copied())
+            })
             .chain(std::iter::once(self.preset.clearance_nm))
             .max()
             .unwrap_or(self.preset.clearance_nm)
@@ -1517,6 +1550,69 @@ impl Rules {
             v["solved"] = serde_json::Value::Object(solved);
         }
         v
+    }
+}
+
+/// The spacing kinds (ryueda 16.A), as `clearance_by` and `same_net`
+/// name them.
+pub const SPACING_KINDS: [&str; 6] = ["graphic", "pour", "smd_pad", "th_pad", "track", "via"];
+
+/// A pair of kinds' key, the lesser first (`smd_pad/via`), when both
+/// are spacing kinds.
+pub fn kinds_key(a: Option<crate::query::Kind>, b: Option<crate::query::Kind>) -> Option<String> {
+    let (a, b) = (a?.as_str(), b?.as_str());
+    if !SPACING_KINDS.contains(&a) || !SPACING_KINDS.contains(&b) {
+        return None;
+    }
+    Some(if a <= b {
+        format!("{a}/{b}")
+    } else {
+        format!("{b}/{a}")
+    })
+}
+
+impl Rules {
+    /// The highest-priority pair rule matching `a` and `b` either way
+    /// round that sets the field.
+    fn scoped_pair<T>(
+        &self,
+        a: &crate::query::Subject,
+        b: &crate::query::Subject,
+        get: &impl Fn(&RuleSet) -> Option<T>,
+    ) -> Option<(T, String)> {
+        self.order.iter().find_map(|(id, r)| {
+            let s2 = r.scope2.as_ref()?;
+            let hit =
+                (r.scope.matches(a) && s2.matches(b)) || (r.scope.matches(b) && s2.matches(a));
+            hit.then(|| get(&r.set))
+                .flatten()
+                .map(|v| (v, format!("rule:{id}")))
+        })
+    }
+
+    /// What two different nets' items need of each other (ryueda 16.A):
+    /// a pair rule's value exactly (its matrix entry for the pair's kinds
+    /// first, else its clearance), never under the preset; else the
+    /// larger of each side's clearance and matrix entry.
+    pub fn pair_need(&self, a: &crate::query::Subject, b: &crate::query::Subject) -> Resolved {
+        let floor = self.preset.clearance_nm;
+        let key = kinds_key(a.kind, b.kind);
+        let by = |s: &RuleSet| key.as_ref().and_then(|k| s.clearance_by.get(k).copied());
+        if let Some((v, source)) = self.scoped_pair(a, b, &|s| by(s).or(s.clearance_nm)) {
+            return Resolved {
+                value: v.max(floor),
+                source,
+            };
+        }
+        let side = |s: &crate::query::Subject| -> Resolved {
+            let c = self.clearance_for(s);
+            match self.pick_for(s, by, 0, 0) {
+                m if !m.source.starts_with("preset:") && m.value > c.value => m,
+                _ => c,
+            }
+        };
+        let (x, y) = (side(a), side(b));
+        if y.value > x.value { y } else { x }
     }
 }
 
@@ -1724,6 +1820,87 @@ impl Rules {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pair_rule_sets_a_pair_exactly_and_sides_only_raise() {
+        use crate::query::{Kind, Subject};
+        use serde_json::json;
+        let f: RulesFile = serde_json::from_value(json!({
+            "defaults": {"clearance_nm": 150000},
+            "scoped": {
+                "bga": {"priority": 9, "scope": {"part": "U1"}, "scope2": {"everything": true}, "set": {"clearance_nm": 100000}},
+                "vp": {"priority": 3, "scope": {"kind": "via"}, "set": {"clearance_by": {"smd_pad/via": 250000}}},
+                "pc": {"priority": 2, "scope": {"class": "power"}, "scope2": {"class": "signal"}, "set": {"clearance_nm": 500000}}
+            }
+        }))
+        .unwrap();
+        let r = Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_2L),
+            Some(f),
+            [
+                ("vcc".to_owned(), Id::parse("power", "class").unwrap()),
+                ("sda".to_owned(), Id::parse("signal", "class").unwrap()),
+            ]
+            .into(),
+        );
+        let pad_u1 = Subject {
+            kind: Some(Kind::SmdPad),
+            part: Some("U1"),
+            layer: Some("top"),
+            ..r.subject_net(Some("sda"))
+        };
+        let track = Subject {
+            kind: Some(Kind::Track),
+            layer: Some("top"),
+            ..r.subject_net(Some("gnd"))
+        };
+        // The pair rule lowers U1's pairs under the board's 150 µm.
+        assert_eq!(
+            r.pair_need(&pad_u1, &track),
+            Resolved {
+                value: 100_000,
+                source: "rule:bga".into()
+            }
+        );
+        assert_eq!(
+            r.pair_need(&track, &pad_u1).source,
+            "rule:bga",
+            "either way round"
+        );
+        // A via beside another part's SMD pad: its side's matrix entry raises.
+        let pad_r1 = Subject {
+            part: Some("R1"),
+            ..pad_u1
+        };
+        let via = Subject {
+            kind: Some(Kind::Via),
+            layer: Some("top"),
+            ..r.subject_net(Some("gnd"))
+        };
+        assert_eq!(
+            r.pair_need(&via, &pad_r1),
+            Resolved {
+                value: 250_000,
+                source: "rule:vp".into()
+            }
+        );
+        // A track by that pad: the board's.
+        assert_eq!(r.pair_need(&track, &pad_r1).value, 150_000);
+        // Class to class.
+        let vcc = Subject {
+            kind: Some(Kind::Track),
+            layer: Some("top"),
+            ..r.subject_net(Some("vcc"))
+        };
+        let sda = Subject {
+            kind: Some(Kind::Track),
+            layer: Some("top"),
+            ..r.subject_net(Some("sda"))
+        };
+        assert_eq!(r.pair_need(&vcc, &sda).value, 500_000);
+        // A pair rule never goes under the preset's floor.
+        assert!(r.pair_need(&pad_u1, &track).value >= crate::board::preset::JLC_2L.clearance_nm);
+    }
+
     #[test]
     fn a_scoped_rule_wins_field_by_field_over_classes_and_defaults() {
         use crate::query::{Kind, Subject};
