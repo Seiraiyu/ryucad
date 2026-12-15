@@ -249,6 +249,10 @@ enum Why {
         of: String,
         from: String,
     },
+    /// `comment.list`, for the Comments tile and the pins (ryueda 19.A).
+    Comments,
+    /// A comment's write: its failure toasts; posted, the draft goes.
+    Comment(&'static str),
     Quiet,
 }
 
@@ -349,6 +353,11 @@ pub struct Window {
     /// The Board tile is the centre's active tab: the view sent is the
     /// board's ([`Window::board_active`]).
     board_active: bool,
+    /// Comments, requests and assumptions (ryueda 19.A).
+    pub comments: crate::core::comments::Comments,
+    /// A comment was chosen or made: the app opens the Comments tile
+    /// ([`Window::take_open_comments`]).
+    open_comments: bool,
     /// What a headless test's detached link was sent.
     #[cfg(test)]
     test: Option<tests::Line>,
@@ -485,6 +494,8 @@ impl Window {
             board: None,
             open_board: false,
             board_active: false,
+            comments: Default::default(),
+            open_comments: false,
             #[cfg(test)]
             test: None,
         }
@@ -520,6 +531,111 @@ impl Window {
         self.ask_history();
         self.ask_merge();
         self.send(req("project.info", json!({})), Why::ProjectInfo);
+        self.ask_comments();
+    }
+
+    /// Reads the comments again (ryueda 19.A).
+    fn ask_comments(&mut self) {
+        self.send(req("comment.list", json!({})), Why::Comments);
+    }
+
+    /// The window's person's participant name, as comments name their
+    /// authors.
+    pub fn my_name(&self) -> String {
+        self.people
+            .get(self.me())
+            .map_or_else(|| self.name.clone(), |p| p.name.clone())
+    }
+
+    /// The view a comment is made from: the board's when the Board tile
+    /// is active, else the sheet's.
+    fn comment_view(&self) -> Value {
+        let v = self.view_now();
+        match &v.board {
+            Some(b) => json!({"board": {"id": b.id, "side": b.side.name()}}),
+            None => json!({"design": v.design, "block": v.block, "sheet": v.sheet}),
+        }
+    }
+
+    /// Starts a comment of `kind` pinned to the selection (none: the
+    /// draft waits for an area or pins).
+    pub fn comment_on_selection(&mut self, kind: crate::core::comments::Type) {
+        self.comments.draft = Some(crate::core::comments::Draft::on(kind, &self.selection));
+        self.open_comments = true;
+    }
+
+    /// Starts a comment whose pin is the next area dragged out on the
+    /// sheet or the board.
+    pub fn comment_on_area(&mut self) {
+        let mut d = self.comments.draft.take().unwrap_or_default();
+        d.arming = true;
+        self.comments.draft = Some(d);
+        self.open_comments = true;
+    }
+
+    /// Sends the draft as `comment.add`; a draft that lacks something
+    /// says so as a toast and stays.
+    pub fn post_comment(&mut self) {
+        let Some(d) = self.comments.draft.clone() else {
+            return;
+        };
+        match d.params(Some(self.comment_view())) {
+            Ok(p) => {
+                self.send(req("comment.add", p), Why::Comment("Comment"));
+            }
+            Err(why) => self
+                .toasts
+                .note(&format!("Comment: {why}"), true, Instant::now()),
+        }
+    }
+
+    /// One of a comment's writes (`comment.reply`, `claim`, `resolve`,
+    /// `reject`, `reopen`, `delete`, `apply`), its failure toasted under
+    /// `title`; the list is read again when its answer comes.
+    pub fn comment_write(&mut self, method: &str, params: Value, title: &'static str) {
+        self.send(req(method, params), Why::Comment(title));
+    }
+
+    /// Chooses comment `id` and shows its first pin: a reference is
+    /// selected and shown, an area framed on its board or sheet.
+    pub fn show_comment(&mut self, id: &str) {
+        self.comments.chosen = Some(id.to_owned());
+        self.open_comments = true;
+        let Some(c) = self.comments.get(id).cloned() else {
+            return;
+        };
+        let refs = c.refs();
+        if let Some(first) = refs.first() {
+            self.go_to(first);
+            self.selection = refs.clone();
+            return;
+        }
+        let Some(p) = c.pins.iter().find(|p| p.stands) else {
+            return;
+        };
+        let Some([[x0, y0], [x1, y1]]) = p.bbox else {
+            return;
+        };
+        if let Some(b) = &p.board {
+            self.show_board(b);
+            if let Some(shown) = self.board.as_mut() {
+                shown.frame = Some([x0, y0, x1, y1]);
+            }
+        } else if let (Some(block), Some(sheet)) = (&p.block, &p.sheet) {
+            self.show(
+                Some(block.clone()),
+                Some(sheet.clone()),
+                self.shown.layer.clone(),
+            );
+            let mm = |v: i64| v as f64 / 1e6;
+            self.frame = Some([[mm(x0), mm(y0)], [mm(x1), mm(y1)]]);
+        }
+    }
+
+    /// Whether a comment was chosen or made since the last call: the app
+    /// opens the Comments tile.
+    pub fn take_open_comments(&mut self) -> bool {
+        std::mem::take(&mut self.open_comments)
     }
 
     /// Reads the merge's status again, aside.
@@ -1508,7 +1624,7 @@ impl Window {
                         self.unloaded = crate::core::merge::manifest_record(&e);
                         self.scene_error = Some(e);
                     }
-                    Why::Write(title) => self.toasts.error(title, &e, 0, now),
+                    Why::Write(title) | Why::Comment(title) => self.toasts.error(title, &e, 0, now),
                     Why::GoTo(_) => self.toasts.error("Show", &e, 0, now),
                     Why::Check => self.checked = None,
                     Why::Changes { .. } => self.changes_read(),
@@ -1653,6 +1769,17 @@ impl Window {
                 }
             }
             Why::Activity => self.activity = lists::activity(&v),
+            Why::Comments => self.comments.read(&v),
+            Why::Comment(title) => {
+                // Posted: the draft goes and the new comment is chosen.
+                if title == "Comment" {
+                    self.comments.draft = None;
+                    if let Some(id) = v["comment"].as_str() {
+                        self.comments.chosen = Some(id.to_owned());
+                    }
+                }
+                self.ask_comments();
+            }
             Why::Component(r) => {
                 if let Some(p) = self.props.as_mut().filter(|p| p.reference == r) {
                     p.component(&v);
@@ -1778,6 +1905,10 @@ impl Window {
                 self.send(req("design.list", json!({})), Why::Designs);
                 self.send(req("erc", json!({})), Why::Erc);
                 self.send(req("project.info", json!({})), Why::ProjectInfo);
+                // Pins follow what moved (ryueda 19.A).
+                if !self.comments.list.is_empty() {
+                    self.ask_comments();
+                }
                 if self.blink.of.is_some() {
                     self.ask_changes();
                 }
@@ -1847,6 +1978,21 @@ impl Window {
                 self.merge_now(Merge::noted(self.merge.as_ref(), params));
             }
             "board.checked" => self.board_checked(params),
+            "comment.changed" => {
+                let me = self.my_name();
+                let id = params["comment"].as_str().unwrap_or_default().to_owned();
+                if let Some((who, text)) =
+                    crate::core::comments::toast_of(params, self.comments.get(&id), &me)
+                {
+                    let detail = self
+                        .comments
+                        .get(&id)
+                        .map(|c| c.text.clone())
+                        .unwrap_or_default();
+                    self.toasts.annotation(&who, true, &text, &detail, &id, now);
+                }
+                self.ask_comments();
+            }
             "resync" => {
                 self.send(req("participant.list", json!({})), Why::People);
                 self.ask_all();
