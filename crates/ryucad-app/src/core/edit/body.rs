@@ -160,11 +160,43 @@ impl BodyOffsetForm {
 
 /// A mirror's form (design 327): the solid it copies and its plane shown,
 /// never changed here; its operation and targets are the form's own, as
-/// an extrude's.
+/// an extrude's. Whether a new copy keeps its source is a checkbox
+/// (#1517).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MirrorForm {
     pub solid: String,
     pub plane: String,
+    pub keep: Flag,
+}
+
+impl MirrorForm {
+    pub(super) fn from_show(v: &Value) -> MirrorForm {
+        // Older daemons don't say: a mirror kept its source.
+        let keep = v["keep"] != false;
+        MirrorForm {
+            solid: text(&v["solid"]),
+            plane: text(&v["plane"]),
+            keep: Flag {
+                name: "keep source".to_owned(),
+                read: keep,
+                chosen: keep,
+            },
+        }
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.keep.dirty()
+    }
+
+    pub(super) fn revert(&mut self) {
+        self.keep.chosen = self.keep.read;
+    }
+
+    pub(super) fn given(&self, out: &mut FeatureFields) {
+        if self.keep.dirty() {
+            out.keep = Some(self.keep.chosen.into());
+        }
+    }
 }
 
 /// A split's form (design 327): its target and plane or tool shown;
@@ -285,13 +317,21 @@ impl FeatureForm for BodyOffsetForm {
     }
 }
 
-// A mirror's solid and plane are shown, never edited.
+// A mirror's solid and plane are shown, never edited; whether it keeps
+// its source is a checkbox.
 impl FeatureForm for MirrorForm {
     fn read(ty: &str, v: &Value) -> Option<MirrorForm> {
-        (ty == "mirror").then(|| MirrorForm {
-            solid: text(&v["solid"]),
-            plane: text(&v["plane"]),
-        })
+        (ty == "mirror").then(|| MirrorForm::from_show(v))
+    }
+    fn kind_dirty(&self) -> bool {
+        self.dirty()
+    }
+    fn kind_revert(&mut self) {
+        self.revert();
+    }
+    fn kind_given(&self, out: &mut FeatureFields) -> Result<(), Error> {
+        self.given(out);
+        Ok(())
     }
 }
 

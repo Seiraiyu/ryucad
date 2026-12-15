@@ -1313,7 +1313,28 @@ mod tests {
         f.operation.as_mut().unwrap().chosen = "new".into();
         let g = given(&f);
         assert_eq!(g.operation.as_deref(), Some("new"));
-        assert_eq!((g.plane, g.solid), (None, None));
+        assert_eq!((g.plane, g.solid, g.keep), (None, None, None));
+    }
+
+    /// #1517: a new copy's "Keep source" checkbox, read from the report
+    /// (an older daemon's, without `keep`, reads as kept).
+    #[test]
+    fn a_mirrors_keep_source_is_a_checkbox() {
+        let shown = json!({"id": "m", "type": "mirror", "revision": "r1", "solid": "b/plate",
+                           "plane": "yz", "operation": "new", "keep": true});
+        let mut f = Form::from_show("p", &shown);
+        assert!(f.mirror.as_ref().unwrap().keep.read);
+        assert!(!f.dirty());
+        f.mirror.as_mut().unwrap().keep.chosen = false;
+        assert!(f.dirty());
+        assert_eq!(given(&f).keep, Some(false.into()));
+        f.revert();
+        assert_eq!(given(&f).keep, None);
+        let mut old = shown.clone();
+        old.as_object_mut().unwrap().remove("keep");
+        assert!(Form::from_show("p", &old).mirror.unwrap().keep.read);
+        old["keep"] = json!(false);
+        assert!(!Form::from_show("p", &old).mirror.unwrap().keep.read);
     }
 
     #[test]
@@ -1329,10 +1350,7 @@ mod tests {
         s.flip.chosen = true;
         s.keep.chosen = "behind".into();
         let g = given(&f);
-        assert_eq!(
-            (g.flip, g.keep),
-            (Some(true.into()), Some("behind".into()))
-        );
+        assert_eq!((g.flip, g.keep), (Some(true.into()), Some("behind".into())));
         f.revert();
         let g = given(&f);
         assert_eq!((g.flip, g.keep), (None, None));
