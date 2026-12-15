@@ -1567,6 +1567,19 @@ impl Picker {
         px: [f64; 2],
         filter: Filter,
     ) -> Option<Hit> {
+        PICKS.with(|c| c.set(c.get() + 1));
+        self.pick_check(pr, size, px, filter)
+    }
+
+    /// [`Picker::pick_with`], not counted in [`picks`]: what the hover's
+    /// cache checks itself against in debug builds.
+    pub fn pick_check(
+        &self,
+        pr: &Projector,
+        size: [f64; 2],
+        px: [f64; 2],
+        filter: Filter,
+    ) -> Option<Hit> {
         let filter = filter.effective();
         let to_ndc = |q: [f64; 2]| [2.0 * q[0] / size[0] - 1.0, 1.0 - 2.0 * q[1] / size[1]];
         let (o, d) = pr.ray(to_ndc(px));
@@ -2815,5 +2828,24 @@ mod tests {
             all.iter().any(|h| h.entity.ends_with(&"c8".repeat(16))),
             "{all:?}"
         );
+    }
+
+    #[test]
+    fn picks_are_counted_and_checks_are_not() {
+        let model = model_of(soup(6, 50));
+        let picker = Picker::new(&model);
+        let camera = view::frame(
+            [0.0; 3],
+            [1.0; 3],
+            StandardView::Top,
+            view::DEFAULT_PROJECTION,
+        );
+        let pr = Projector::new(&camera, 1.0, [0.5; 3], 0.9);
+        let (size, px) = ([300.0, 300.0], [150.0, 150.0]);
+        let before = picks();
+        let hit = picker.pick_with(&pr, size, px, Filter::default());
+        assert_eq!(picks(), before + 1);
+        assert_eq!(picker.pick_check(&pr, size, px, Filter::default()), hit);
+        assert_eq!(picks(), before + 1, "a check is no pick");
     }
 }
