@@ -372,6 +372,30 @@ fn actions(ui: &mut egui::Ui, w: &mut Window, c: &Comment, me: &str) {
     w.comments.noting.insert(id, note);
 }
 
+/// The sheet's and board's context menu (ryueda 19.A): a right click
+/// picks what is under the pointer (the caller did) and offers to
+/// comment on it, request something of it, or mark it assumed, or to
+/// comment on an area. A right drag still pans.
+pub fn context_menu(r: &egui::Response, w: &mut Window) {
+    r.context_menu(|ui| {
+        let some = !w.selection.is_empty();
+        for (label, kind) in [
+            ("Comment on this…", Type::Comment),
+            ("Request…", Type::Request),
+            ("Assume…", Type::Assumption),
+        ] {
+            if ui.add_enabled(some, egui::Button::new(label)).clicked() {
+                w.comment_on_selection(kind);
+                ui.close();
+            }
+        }
+        if ui.button("Comment on area…").clicked() {
+            w.comment_on_area();
+            ui.close();
+        }
+    });
+}
+
 /// Whether a drag on a canvas makes the draft's area, and the draft.
 pub fn arming(w: &Window) -> bool {
     w.comments.draft.as_ref().is_some_and(|d: &Draft| d.arming)

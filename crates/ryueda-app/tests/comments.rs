@@ -159,16 +159,14 @@ fn comments_go_both_ways_between_a_person_and_the_agent() {
         "comment.reply",
         json!({"comment": id, "text": "moving it"}),
     );
-    frames_to(&mut h, "the reply's toast", |a| {
-        texts(a).iter().any(|t| *t == replied)
-    });
+    frames_to(&mut h, "the reply's toast", |a| texts(a).contains(&replied));
     agent(
         &root,
         "comment.resolve",
         json!({"comment": id, "note": "C7 moved 0.5 mm", "activity": 3}),
     );
     frames_to(&mut h, "the resolve's toast", |a| {
-        texts(a).iter().any(|t| *t == resolved)
+        texts(a).contains(&resolved)
     });
     // The person settles the agent's request from the tile.
     h.state_mut().opened_mut().unwrap().comment_write(
@@ -321,4 +319,70 @@ fn an_area_is_dragged_out_on_the_board() {
         camera,
         "the drag didn't move the camera"
     );
+}
+
+/// The screen point of a board owner's box's middle in the Board tile.
+fn on_board(h: &Harness<'static, App>, reference: &str) -> egui::Pos2 {
+    let rect = tile(h).expect("the Board tile");
+    let b = h.state().opened().unwrap().board.as_ref().unwrap();
+    let o = &b.scene.as_ref().unwrap().owners[reference];
+    let cam = b.camera.unwrap();
+    let px = [f64::from(rect.width()), f64::from(rect.height())];
+    let mm = |nm: i64| nm as f64 / 1e6;
+    let q = cam.to_screen(
+        [
+            mm(o.bbox[0] + o.bbox[2]) / 2.0,
+            mm(o.bbox[1] + o.bbox[3]) / 2.0,
+        ],
+        px,
+    );
+    rect.left_top() + egui::vec2(q[0] as f32, q[1] as f32)
+}
+
+/// A right click on a part on the board picks it, and its menu's
+/// Comment on this… begins a comment pinned to it (the owner's feedback
+/// loop: a click on the via, a note).
+#[test]
+fn a_right_click_comments_on_what_is_under_it() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("comments-context-menu");
+    let mut h = opened(&root);
+    let c7 = format!("{BOARD}:C7");
+    let at = on_board(&h, &c7);
+    h.event(egui::Event::PointerMoved(at));
+    h.step();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    for _ in 0..3 {
+        h.step();
+    }
+    // A pad is in front of its part on the board.
+    let picked = h.state().opened().unwrap().selection.clone();
+    assert!(
+        picked.len() == 1 && picked[0].starts_with(&c7),
+        "the right click picked C7: {picked:?}"
+    );
+    h.get_by_label("Comment on this…").click();
+    for _ in 0..3 {
+        h.step();
+    }
+    let d = h
+        .state()
+        .opened()
+        .unwrap()
+        .comments
+        .draft
+        .clone()
+        .expect("a draft");
+    assert_eq!(d.pins, [json!({"ref": picked[0]})]);
+    assert_eq!(d.kind, Some(Type::Comment));
 }

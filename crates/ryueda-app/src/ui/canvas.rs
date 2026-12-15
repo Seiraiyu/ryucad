@@ -111,6 +111,12 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
             None => (working, add, false),
         });
     }
+    let right = if r.secondary_clicked() && !read_only {
+        r.interact_pointer_pos()
+            .and_then(|p| pick(sc, to_sheet(&cam, p), reach, alt))
+    } else {
+        None
+    };
     let rev = w.blink.of.clone().unwrap_or_else(|| "the revision".into());
     if let Some((h, ghost)) = &hovered_any {
         let tip = sc.tip(h, *ghost, read_only, &rev);
@@ -414,6 +420,14 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
             w.pick(picked, add);
         }
     }
+    // A right click picks what is under it for the context menu (ryueda
+    // 19.A), unless it is selected already.
+    if let Some(u) = right
+        && !w.selection.contains(&u)
+    {
+        w.pick(Some(u), false);
+    }
+    crate::ui::comments::context_menu(&r, w);
     if let Some(net) = link {
         w.follow_link(&net);
     }

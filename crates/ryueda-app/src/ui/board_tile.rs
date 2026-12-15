@@ -201,6 +201,14 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
             let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
             clicked = Some((r.interact_pointer_pos().and_then(under), add));
         }
+        // A right click picks what is under it for the context menu
+        // (ryueda 19.A), unless it is selected already.
+        if r.secondary_clicked()
+            && let Some(u) = r.interact_pointer_pos().and_then(under)
+            && !w.selection.contains(&u)
+        {
+            clicked = Some((Some(u), false));
+        }
         if let Some(rs) = gpu {
             let marks = board_marks(
                 scene,
@@ -310,6 +318,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
     if let Some((reference, add)) = clicked {
         w.board_click(reference, add);
     }
+    crate::ui::comments::context_menu(&r, w);
     if view(w) != before {
         w.board_view_changed();
     }
