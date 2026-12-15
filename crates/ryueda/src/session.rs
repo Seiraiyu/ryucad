@@ -883,7 +883,23 @@ impl Session {
 
     /// Every file the project's state depends on, as last read.
     pub fn snapshot(&self) -> Files {
-        Files::clone(&self.fresh.stamps().snapshot())
+        let mut files = Files::clone(&self.fresh.stamps().snapshot());
+        // In a dry run (every write is one until kept, ryueda 15.A) the
+        // files are as its writes left them, so a request reading them
+        // after its own commit reads what it wrote.
+        if let Some(Some(d)) = &self.dry {
+            for (path, bytes) in &d.writes {
+                match bytes {
+                    Some(b) => {
+                        files.insert(path.clone(), b.clone());
+                    }
+                    None => {
+                        files.remove(path);
+                    }
+                }
+            }
+        }
+        files
     }
 
     /// [`Self::snapshot`], shared: a pointer, where the caller only reads

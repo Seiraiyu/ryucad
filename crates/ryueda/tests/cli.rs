@@ -8419,6 +8419,8 @@ fn board_track_drag_and_via_move_shove() {
         let o = x.as_object_mut().unwrap();
         o.remove("dry_run");
         o.remove("revision");
+        // A dry run adds the ERC delta a write leaves out (15.A).
+        o["checks"].as_object_mut().unwrap().remove("erc");
     }
     assert_eq!(dry, real, "a dry run answers what the write answers");
     p.ok(&["board", "via", "edit", "main", "dv", "--lock"]);
@@ -8901,6 +8903,8 @@ fn a_dry_run_answers_what_the_write_answers_and_writes_nothing() {
     );
     let real = p.ok(&add);
     dry.as_object_mut().unwrap().remove("dry_run");
+    // A dry run adds the ERC delta a write leaves out (15.A).
+    dry["checks"].as_object_mut().unwrap().remove("erc");
     assert_eq!(dry, real);
     // Undo undoes the real write, not the dry one.
     let (code, _) = p.run_in(&p.daemon, "board", &["undo"]);
@@ -8939,6 +8943,8 @@ fn a_board_place_dry_run_answers_its_overlaps_as_the_write_does() {
     assert!(codes.contains(&"drc_courtyard_overlap"), "{codes:?}");
     let real = p.ok(&["board", "place", "main", "R2", "--at", "10.5,10"]);
     dry.as_object_mut().unwrap().remove("dry_run");
+    // A dry run adds the ERC delta a write leaves out (15.A).
+    dry["checks"].as_object_mut().unwrap().remove("erc");
     assert_eq!(dry, real);
 }
 
@@ -10520,6 +10526,10 @@ fn a_pair_is_routed_coupled_with_its_fan_outs() {
     // The dry run answered what the write did.
     let mut d = dry.clone();
     d.as_object_mut().unwrap().remove("dry_run");
+    // A dry run adds the ERC delta a write leaves out (15.A).
+    if let Some(c) = d["checks"].as_object_mut() {
+        c.remove("erc");
+    }
     let mut w = v.clone();
     for x in [&mut d, &mut w] {
         x.as_object_mut().unwrap().remove("revision");
