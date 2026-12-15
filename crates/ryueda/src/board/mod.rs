@@ -29,6 +29,7 @@ pub mod live;
 pub mod load;
 pub mod mcad;
 pub mod measure;
+pub mod near;
 pub mod occ;
 pub mod opening;
 pub mod outline;
