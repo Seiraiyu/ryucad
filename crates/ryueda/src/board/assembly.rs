@@ -286,6 +286,25 @@ mod tests {
         assert_eq!(sku("", "x"), "");
     }
 
+    /// #1474: a part tagged `dnp` is left out of pick and place, saying why.
+    #[test]
+    fn a_part_tagged_dnp_is_left_out_of_pick_and_place() {
+        let (dir, placed, id) = crate::board::shapes::tests::placed();
+        let mut p = crate::netlist::tests::tag(dir.path(), "r1", "dnp");
+        // placed() holds its board in memory, not on disk.
+        p.boards = placed.boards;
+        let b = &p.boards[&id];
+        let design = &b.board.item.as_ref().unwrap().design;
+        let (_, occs) = crate::board::occ::occurrences(&p, design).unwrap();
+        let (rows, left) = rows(&occs, b);
+        assert!(rows.iter().all(|r| r.designator != "R1"), "{rows:?}");
+        assert!(
+            left.iter()
+                .any(|l| l["designator"] == "R1" && l["why"] == "dnp"),
+            "{left:?}"
+        );
+    }
+
     #[test]
     fn placed_populated_occurrences_are_rows_and_the_rest_left_out() {
         let (_dir, p, id) = crate::board::shapes::tests::placed();

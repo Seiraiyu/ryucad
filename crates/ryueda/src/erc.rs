@@ -1279,6 +1279,39 @@ mod tests {
         }
     }
 
+    /// #1474, #1573: the `dnp` tag marks a part as the parameter does.
+    #[test]
+    fn the_dnp_tag_marks_a_part_as_the_parameter_does() {
+        let (dir, p) = project(&[]);
+        let design = p.conn.designs.keys().next().unwrap().clone();
+        let n = crate::netlist::flatten(&p, &design).unwrap();
+        let r1 = n
+            .occurrences
+            .iter()
+            .find(|o| o.component.as_str() == "r1")
+            .unwrap();
+        assert!(!occurrence_dnp(&p, r1));
+        let p = crate::netlist::tests::tag(dir.path(), "r1", "dnp");
+        let n = crate::netlist::flatten(&p, &design).unwrap();
+        let r1 = n
+            .occurrences
+            .iter()
+            .find(|o| o.component.as_str() == "r1")
+            .unwrap();
+        assert!(occurrence_dnp(&p, r1));
+        let c = placed_libcomp(&p, &r1.of).and_then(|l| l.item.as_ref().ok());
+        assert!(occurrence_dnp_of(&p, r1, c));
+        // Not judged for identification or sourcing.
+        let found = check_design(&p, &design).unwrap();
+        assert!(
+            found
+                .iter()
+                .filter(|f| matches!(f.code, Code::PartUnidentified | Code::PartUnsourced))
+                .all(|f| !f.refs.iter().any(|r| r.ends_with(":r1"))),
+            "{found:?}"
+        );
+    }
+
     fn id(s: &str) -> Id {
         Id::parse(s, "test").unwrap()
     }
