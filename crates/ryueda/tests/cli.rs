@@ -6699,6 +6699,81 @@ fn a_board_exports_its_fabrication_package() {
     );
 }
 
+/// #1565: board writes refuse a write that adds a DRC error, as `route`
+/// does, unless --allow-errors; nothing is written when refused.
+#[test]
+fn board_writes_refuse_new_drc_errors_unless_allowed() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let net = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reference"] == "main:R1/2")
+        .unwrap()["net"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    p.ok(&[
+        "board", "via", "add", "main", "--net", &net, "--at", "20,10", "--id", "v1",
+    ]);
+    // 0.3 mm from v1: their holes overlap (drc_hole_spacing).
+    let e = p.fails(
+        &[
+            "board", "via", "add", "main", "--net", &net, "--at", "20.3,10", "--id", "v2",
+        ],
+        "route_blocked",
+        1,
+    );
+    assert!(
+        e["details"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "drc_hole_spacing"),
+        "{e}"
+    );
+    for top in [&p.direct, &p.daemon] {
+        assert!(!top.join("board/boards/main/vias/v2.json").exists());
+    }
+    let h = p.fails(
+        &[
+            "board", "hole", "add", "main", "--at", "20,10.2", "--drill", "1",
+        ],
+        "route_blocked",
+        1,
+    );
+    assert!(h["details"]["findings"].is_array(), "{h}");
+    let ok = p.ok(&[
+        "board",
+        "via",
+        "add",
+        "main",
+        "--net",
+        &net,
+        "--at",
+        "20.3,10",
+        "--id",
+        "v2",
+        "--allow-errors",
+    ]);
+    assert!(
+        ok["drc"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "drc_hole_spacing"),
+        "{ok}"
+    );
+    for top in [&p.direct, &p.daemon] {
+        assert!(top.join("board/boards/main/vias/v2.json").exists());
+    }
+}
+
 /// #1474: a part tagged `dnp` leaves JLC's BOM and CPL and the generic pick
 /// and place, is marked in the BOM, and keeps its footprint on the board.
 #[test]
