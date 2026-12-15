@@ -164,6 +164,27 @@ fn note_running(top: Option<usize>, now: Instant) {
     RUNNING_SINCE.store(ms, Ordering::Relaxed);
 }
 
+/// Writes the phase the frame thread is in and for how long (`in
+/// viewport › hover for 98 s`), allocating nothing: the heartbeat's and
+/// the failure lines' words. False when no phase is running.
+pub fn write_running(out: &mut impl std::fmt::Write) -> bool {
+    let Some(i) = RUNNING.load(Ordering::Relaxed).checked_sub(1) else {
+        return false;
+    };
+    let Some((name, parent)) = PHASES.get(i) else {
+        return false;
+    };
+    let now = Instant::now()
+        .saturating_duration_since(started())
+        .as_millis() as u64;
+    let secs = now.saturating_sub(RUNNING_SINCE.load(Ordering::Relaxed)) / 1000;
+    let _ = match parent {
+        Some(p) => write!(out, "in {p} › {name} for {secs} s"),
+        None => write!(out, "in {name} for {secs} s"),
+    };
+    true
+}
+
 /// A frame begins: every phase's time is cleared.
 pub fn begin() {
     let now = Instant::now();
@@ -292,6 +313,14 @@ impl SlowLog {
     }
 }
 
+/// The phase running is process-wide: unit tests that start frames (here
+/// and in `ui::exits`) take turns.
+#[cfg(test)]
+pub(crate) fn test_serial() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,6 +352,7 @@ mod tests {
 
     #[test]
     fn a_nested_phase_stops_its_outer_ones_clock() {
+        let _one = test_serial();
         begin();
         {
             let _v = enter("viewport");
@@ -408,5 +438,25 @@ mod tests {
             log.note(at(22), &frame(55, &[("tree", 55)])).as_deref(),
             Some("slow frame: 55 ms: tree 55")
         );
+    }
+
+    #[test]
+    fn the_phase_running_is_written_with_its_parent() {
+        let _one = test_serial();
+        let mut s = String::new();
+        begin();
+        assert!(!write_running(&mut s));
+        let v = enter("viewport");
+        let h = enter("hover");
+        assert!(write_running(&mut s));
+        assert!(s.starts_with("in viewport › hover for "), "{s}");
+        assert!(s.ends_with(" s"), "{s}");
+        drop(h);
+        s.clear();
+        assert!(write_running(&mut s));
+        assert!(s.starts_with("in viewport for "), "{s}");
+        drop(v);
+        end();
+        assert!(!write_running(&mut String::new()));
     }
 }
