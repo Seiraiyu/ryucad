@@ -602,8 +602,9 @@ fn in_pad_via(
 /// via and stub may touch no copper of its net but the pad itself, and
 /// the target layer's pour (the plane it escapes to). A track, via or
 /// pad of the net already on the board, an earlier pad's fanout, or a
-/// pour of the net on another layer that the pad doesn't already touch
-/// (by pour: the pad's own layer's pour of its net is already its),
+/// pour of the net off the target layer that isn't on the pad's own
+/// islands (by island: a pour of the net the pad sits in is already
+/// joined to it, but that pour's other islands are not),
 /// would make a connection the agent didn't ask for: the candidate is
 /// refused (`route_blocked`, `joins` naming that copper; an uncertain
 /// touch counts as one).
@@ -626,25 +627,26 @@ fn joins(
         matches!(k, Key::Pour { .. })
             && copper.item(k).and_then(|it| it.net.as_deref()) == Some(pk.net.as_str())
     };
-    // The pours of the net the pad already touches: nothing new joins them.
-    let pad_body = Body::of_shape(&pd.copper, &BodyOptions::default());
-    let pad_layers = (0..n).filter(|&l| {
-        (l == 0 && pd.top) || (l + 1 == n && pd.bottom) || (l > 0 && l + 1 < n && pd.inner)
-    });
-    // By pour, not by piece: a pour's fill is split into tiles' pieces,
-    // and the pad may touch one piece while its stub touches the next.
-    let pour_id = |k: &Key| match k {
-        Key::Pour { id, .. } => id.clone(),
-        _ => String::new(),
-    };
-    let mut touched: BTreeSet<String> = BTreeSet::new();
-    for l in pad_layers {
-        for x in copper.bodies().near_body(l, &pad_body, 0) {
-            if own_pour(&x.key) {
-                touched.insert(pour_id(&x.key));
-            }
-        }
-    }
+    // The islands the pad's copper is on: a pour piece on one of them is
+    // already joined to the pad (a fill split into tiles' pieces is one
+    // island), but a piece of another island of the same pour (split by
+    // a cutout, or by a gap a track can cross) is not, and a stub or via
+    // touching it would join the two.
+    let touched: BTreeSet<_> = (0..n)
+        .filter(|&l| {
+            (l == 0 && pd.top) || (l + 1 == n && pd.bottom) || (l > 0 && l + 1 < n && pd.inner)
+        })
+        .flat_map(|l| {
+            super::drc::islands_of(
+                &check.conn,
+                &Key::Pad {
+                    occ: pd.occurrence.clone(),
+                    pad: pd.pad.clone(),
+                    layer: l as u8,
+                },
+            )
+        })
+        .collect();
     for it in new {
         let hit = world
             .near(it.layer, &it.body, 0)
@@ -659,7 +661,10 @@ fn joins(
                         .bodies()
                         .near_body(it.layer, &it.body, 0)
                         .into_iter()
-                        .find(|x| own_pour(&x.key) && !touched.contains(&pour_id(&x.key)))
+                        .find(|x| {
+                            own_pour(&x.key)
+                                && super::drc::islands_of(&check.conn, &x.key).is_disjoint(&touched)
+                        })
                         .map(|x| check.conn.built.reference(&x.key))
                 })
                 .flatten()

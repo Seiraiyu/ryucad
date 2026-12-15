@@ -1260,11 +1260,10 @@ fn routes_add_no_drc_error() {
 }
 
 /// What a written fanout's copper touches of its own net, beyond its
-/// pad, its own via and stub, its target layer's pours and the pours
-/// the pad already touches: the owner's line (no autorouter) is that a
+/// pad, its own via and stub, its target layer's pours and the pour
+/// pieces on the pad's own islands: the owner's line (no autorouter) is that a
 /// fanout joins nothing but pad → via → plane, so this is empty.
 fn fanout_joins(c: &drc::BoardCheck, v: &serde_json::Value) -> Vec<String> {
-    use ryu_copper::measure::{Body, BodyOptions};
     use ryueda::board::layout::Key;
     let copper = &c.conn.copper;
     let n = c.shapes.n();
@@ -1286,11 +1285,9 @@ fn fanout_joins(c: &drc::BoardCheck, v: &serde_json::Value) -> Vec<String> {
         for t in f["stub"]["tracks"].as_array().into_iter().flatten() {
             mine.push(Key::Track(t.as_str().unwrap().to_owned()));
         }
-        let own_pour = |k: &Key| match k {
-            Key::Pour { id, .. } if copper.item(k).and_then(|i| i.net.as_deref()) == Some(net) => {
-                Some(id.clone())
-            }
-            _ => None,
+        let own_pour = |k: &Key| {
+            matches!(k, Key::Pour { .. })
+                && copper.item(k).and_then(|i| i.net.as_deref()) == Some(net)
         };
         let pd = c
             .shapes
@@ -1298,13 +1295,22 @@ fn fanout_joins(c: &drc::BoardCheck, v: &serde_json::Value) -> Vec<String> {
             .iter()
             .find(|p| p.reference == pad_ref)
             .unwrap();
-        let body = Body::of_shape(&pd.copper, &BodyOptions::default());
-        let pad_pours: std::collections::BTreeSet<String> = (0..n)
+        // The islands the pad is on: a pour piece on one of them is
+        // already the pad's; another island of the same pour is not.
+        let pad_islands: std::collections::BTreeSet<_> = (0..n)
             .filter(|&l| {
                 (l == 0 && pd.top) || (l + 1 == n && pd.bottom) || (l > 0 && l + 1 < n && pd.inner)
             })
-            .flat_map(|l| copper.bodies().near_body(l, &body, 0))
-            .filter_map(|x| own_pour(&x.key))
+            .flat_map(|l| {
+                drc::islands_of(
+                    &c.conn,
+                    &Key::Pad {
+                        occ: pd.occurrence.clone(),
+                        pad: pd.pad.clone(),
+                        layer: l as u8,
+                    },
+                )
+            })
             .collect();
         for k in &mine {
             let Some(b) = copper.bodies().body(k) else {
@@ -1318,8 +1324,8 @@ fn fanout_joins(c: &drc::BoardCheck, v: &serde_json::Value) -> Vec<String> {
                 {
                     continue;
                 }
-                if let Some(id) = own_pour(&x.key)
-                    && (layer == to || pad_pours.contains(&id))
+                if own_pour(&x.key)
+                    && (layer == to || !drc::islands_of(&c.conn, &x.key).is_disjoint(&pad_islands))
                 {
                     continue;
                 }

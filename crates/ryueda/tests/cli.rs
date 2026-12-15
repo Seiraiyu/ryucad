@@ -15824,3 +15824,87 @@ fn board_fanout_refuses_typed_and_keeps_its_rule() {
         "{shown}"
     );
 }
+
+/// `board fanout` with its pad's own pour split in two (ryueda 17.C's
+/// second review): a GND pour on the top around U3/19, solid to the pad,
+/// first whole: its stub and via land on the pad's own island and the
+/// pattern's site is taken. Then a cutout splits the pour between the
+/// pad and that site (islands kept): the site's stub and via would join
+/// the far island to the pad, a connection never asked for, so the site
+/// is refused, by island and not by pour.
+#[test]
+fn board_fanout_never_joins_its_pours_other_island() {
+    let p = Pair::rp2040();
+    for args in rp2040_board::placed() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    p.ok(&[
+        "board",
+        "pour",
+        "add",
+        id,
+        "--net",
+        "rail:gnd",
+        "--layer",
+        "top",
+        "--rect",
+        "26,8.5,30,11.5",
+        "--connect",
+        "solid",
+        "--islands",
+        "keep",
+        "--clearance",
+        "0.1mm",
+        "--id",
+        "split",
+    ]);
+    let u19 = |v: &Value| {
+        v["fanned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["pad"] == "U3/19")
+            .cloned()
+    };
+    // Whole: the pour is the pad's own island, so its site is free.
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
+    let f = u19(&v).unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(f["site"], "pattern", "{v}");
+    assert_eq!(f["via"]["at"], json!([27_788_000, 10_000_000]), "{f}");
+    // Split by a cutout between the pad and that site.
+    // `board pour edit` takes no cutouts: the pour's file is given one,
+    // a strip 0.04 mm wide across the pour, outside the session.
+    let rel = format!("board/boards/{id}/pours/split.json");
+    let mut pour: Value =
+        serde_json::from_str(&fs::read_to_string(p.direct.join(&rel)).unwrap()).unwrap();
+    let pt = |x: i64, y: i64| json!([x, y]);
+    let line = |x: i64, y: i64| json!({"type": "line", "to": [x, y]});
+    pour["cutouts"] = json!([{
+        "start": pt(27_620_000, 8_000_000),
+        "edges": [
+            line(27_660_000, 8_000_000),
+            line(27_660_000, 12_000_000),
+            line(27_620_000, 12_000_000),
+            line(27_620_000, 8_000_000),
+        ],
+    }]);
+    p.write(&rel, &serde_json::to_string_pretty(&pour).unwrap());
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
+    match u19(&v) {
+        Some(f) => assert_ne!(
+            f["site"], "pattern",
+            "the fanout joined the pour's islands: {v}"
+        ),
+        None => {
+            let l = v["left"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["pad"] == "U3/19")
+                .unwrap_or_else(|| panic!("{v}"));
+            assert_eq!(l["joins"], format!("{id}:pour/split"), "{v}");
+        }
+    }
+}
