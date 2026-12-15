@@ -9,8 +9,8 @@ use super::layout::Key;
 use super::measure::{Target, full, target};
 use super::shapes::BoardShapes;
 use crate::error::{Code, Error, Result};
-use ryu_board::geom::{Nm, Point};
-use ryu_copper::measure::{self, Body};
+use ryu_board::geom::{Nm, Point, Rect};
+use ryu_copper::measure::{self, Body, BodyOptions};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -219,7 +219,7 @@ pub fn within(
     let src = source(c, s, from)?;
     let mut out = Found::new();
     copper_near(c, &src, d, f, &mut out);
-    plane_near(c, s, &src, d, f, &mut out);
+    plane_near(s, &src, d, f, &mut out);
     let mut v: Vec<Near> = out.into_values().collect();
     v.sort_by(|a, b| {
         (a.distance_nm, &a.reference, &a.layer).cmp(&(b.distance_nm, &b.reference, &b.layer))
@@ -270,14 +270,142 @@ fn copper_near(c: &Connectivity, src: &Source, d: Nm, f: &Filter, out: &mut Foun
     }
 }
 
-fn plane_near(
-    _c: &Connectivity,
-    _s: &BoardShapes,
-    _src: &Source,
-    _d: Nm,
-    _f: &Filter,
-    _out: &mut Found,
-) {
+/// Whether `b`'s box comes within `d` of the box `q`.
+fn reaches(q: &Rect, b: &Body, d: Nm) -> bool {
+    b.bounds().is_some_and(|x| {
+        x.min.x <= q.max.x + d
+            && q.min.x <= x.max.x + d
+            && x.min.y <= q.max.y + d
+            && q.min.y <= x.max.y + d
+    })
+}
+
+/// The box of every body.
+fn bounds_of(bodies: &[Body]) -> Option<Rect> {
+    bodies.iter().filter_map(Body::bounds).reduce(|a, b| Rect {
+        min: Point::new(a.min.x.min(b.min.x), a.min.y.min(b.min.y)),
+        max: Point::new(a.max.x.max(b.max.x), a.max.y.max(b.max.y)),
+    })
+}
+
+/// The nearest of the source's bodies to `b`, when within `d`: an
+/// uncertain distance (its bound reaching `d`) counts as within.
+fn nearest(src: &[Body], b: &Body, d: Nm) -> Option<measure::Distance> {
+    src.iter()
+        .filter_map(|a| measure::distance(a, b))
+        .filter(|x| x.nm - x.bound <= d)
+        .min_by_key(|x| x.nm)
+}
+
+/// A shape off copper that a query may meet: its kind, reference, layer,
+/// net and body.
+type Cand = (&'static str, String, Option<String>, Option<String>, Body);
+
+fn plane_near(s: &BoardShapes, src: &Source, d: Nm, f: &Filter, out: &mut Found) {
+    let Some(q) = bounds_of(&src.all) else {
+        return;
+    };
+    let opts = BodyOptions::default();
+    let mut cands: Vec<Cand> = Vec::new();
+    if f.kind("hole") {
+        for h in &s.holes {
+            let reference = match h.of {
+                super::shapes::HoleOf::Pad { .. } => format!("{}#hole", h.owner),
+                _ => h.owner.clone(),
+            };
+            cands.push(("hole", reference, None, None, h.shape.body()));
+        }
+    }
+    if f.kind("courtyard") {
+        for ct in &s.courtyards {
+            let layer = if ct.bottom {
+                "courtyard.bottom"
+            } else {
+                "courtyard.top"
+            };
+            cands.push((
+                "courtyard",
+                ct.owner.clone(),
+                Some(layer.into()),
+                None,
+                Body::of_shape(&ct.shape, &opts),
+            ));
+        }
+    }
+    if f.kind("designator") {
+        for di in &s.designators {
+            cands.push((
+                "designator",
+                format!("{}#designator", di.owner),
+                Some(di.layer.clone()),
+                None,
+                Body::of_shape(&di.shape, &opts),
+            ));
+        }
+    }
+    if f.kind("silk") {
+        for layer in ["silk.top", "silk.bottom"] {
+            for (owner, shape) in s.layers.get(layer).into_iter().flatten() {
+                cands.push((
+                    "silk",
+                    owner.clone(),
+                    Some(layer.into()),
+                    None,
+                    Body::of_shape(shape, &opts),
+                ));
+            }
+        }
+    }
+    if f.kind("keepout") {
+        for k in &s.keepouts {
+            cands.push((
+                "keepout",
+                k.reference.clone(),
+                Some("keepout".into()),
+                None,
+                Body::of_shape(&k.shape, &opts),
+            ));
+        }
+    }
+    if f.kind("mask") {
+        for p in &s.pads {
+            for (i, side) in ["mask.top", "mask.bottom"].into_iter().enumerate() {
+                if let Some(m) = &p.mask[i] {
+                    cands.push((
+                        "mask",
+                        format!("{}#mask", p.reference),
+                        Some(side.into()),
+                        p.net.clone(),
+                        Body::of_shape(m, &opts),
+                    ));
+                }
+            }
+        }
+    }
+    for (kind, reference, layer, net, body) in cands {
+        if src.own_refs.contains(&reference)
+            || !f.layer(layer.as_deref())
+            || !f.net(net.as_deref())
+            || !reaches(&q, &body, d)
+        {
+            continue;
+        }
+        if let Some(x) = nearest(&src.all, &body, d) {
+            keep(
+                out,
+                Near {
+                    reference,
+                    kind,
+                    layer,
+                    net,
+                    distance_nm: x.nm,
+                    exact: x.exact,
+                    bound_nm: x.bound,
+                    at: [x.a, x.b],
+                },
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -299,9 +427,27 @@ mod tests {
     #[test]
     fn copper_near_a_point_by_exact_distance() {
         let mut s = board(20 * MM, 10 * MM);
-        s.track("t1", "a", CopperLayer::Top, 250 * UM, &[(2 * MM, 2 * MM), (18 * MM, 2 * MM)])
-            .track("t2", "b", CopperLayer::Top, 250 * UM, &[(2 * MM, 4 * MM), (18 * MM, 4 * MM)])
-            .track("t3", "c", CopperLayer::Bottom, 250 * UM, &[(2 * MM, 3 * MM), (18 * MM, 3 * MM)]);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            250 * UM,
+            &[(2 * MM, 2 * MM), (18 * MM, 2 * MM)],
+        )
+        .track(
+            "t2",
+            "b",
+            CopperLayer::Top,
+            250 * UM,
+            &[(2 * MM, 4 * MM), (18 * MM, 4 * MM)],
+        )
+        .track(
+            "t3",
+            "c",
+            CopperLayer::Bottom,
+            250 * UM,
+            &[(2 * MM, 3 * MM), (18 * MM, 3 * MM)],
+        );
         let (c, s) = checked(s);
         let at = From::Point(Point::new(10 * MM, 3 * MM));
         let got = within(&c, &s, &at, MM, &Filter::default()).unwrap();
@@ -312,7 +458,11 @@ mod tests {
         // The bottom track passes under the point.
         assert_eq!(
             refs,
-            vec![("b:track/t3", 0), ("b:track/t1", 875 * UM), ("b:track/t2", 875 * UM)]
+            vec![
+                ("b:track/t3", 0),
+                ("b:track/t1", 875 * UM),
+                ("b:track/t2", 875 * UM)
+            ]
         );
         assert!(got.iter().all(|n| n.exact));
         assert_eq!(got[0].layer.as_deref(), Some("copper.bottom"));
@@ -333,11 +483,36 @@ mod tests {
     #[test]
     fn copper_near_a_reference_leaves_the_reference_out_and_keeps_its_layers() {
         let mut s = board(20 * MM, 10 * MM);
-        s.track("t1", "a", CopperLayer::Top, 250 * UM, &[(2 * MM, 2 * MM), (18 * MM, 2 * MM)])
-            .track("t2", "b", CopperLayer::Top, 250 * UM, &[(2 * MM, 3 * MM), (18 * MM, 3 * MM)])
-            .track("t3", "c", CopperLayer::Bottom, 250 * UM, &[(2 * MM, 2 * MM), (18 * MM, 2 * MM)]);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            250 * UM,
+            &[(2 * MM, 2 * MM), (18 * MM, 2 * MM)],
+        )
+        .track(
+            "t2",
+            "b",
+            CopperLayer::Top,
+            250 * UM,
+            &[(2 * MM, 3 * MM), (18 * MM, 3 * MM)],
+        )
+        .track(
+            "t3",
+            "c",
+            CopperLayer::Bottom,
+            250 * UM,
+            &[(2 * MM, 2 * MM), (18 * MM, 2 * MM)],
+        );
         let (c, s) = checked(s);
-        let got = within(&c, &s, &From::Ref("track/t1".into()), MM, &Filter::default()).unwrap();
+        let got = within(
+            &c,
+            &s,
+            &From::Ref("track/t1".into()),
+            MM,
+            &Filter::default(),
+        )
+        .unwrap();
         assert_eq!(
             got.iter().map(|n| n.reference.as_str()).collect::<Vec<_>>(),
             vec!["b:track/t2"]
@@ -358,6 +533,48 @@ mod tests {
                 .unwrap_err()
                 .code,
             Code::InvalidParam
+        );
+    }
+
+    #[test]
+    fn holes_courtyards_designators_and_mask_are_near_too() {
+        let mut s = board(30 * MM, 20 * MM);
+        s.smd("u1", "1", (10 * MM, 10 * MM), (MM, MM), Some("a"))
+            .courtyard("u1", (10 * MM, 10 * MM), (3 * MM, 3 * MM), false)
+            .designator("U1", (10 * MM, 13 * MM), "silk.top")
+            .hole("h1", (14 * MM, 10 * MM), MM);
+        let (c, s) = checked(s);
+        let at = From::Point(Point::new(12 * MM, 10 * MM));
+        let got = within(&c, &s, &at, 2 * MM, &Filter::default()).unwrap();
+        let kinds: Vec<(&str, &str)> = got.iter().map(|n| (n.kind, n.reference.as_str())).collect();
+        assert!(kinds.contains(&("courtyard", "b:u1")), "{kinds:?}");
+        assert!(kinds.contains(&("hole", "b:hole/h1")), "{kinds:?}");
+        assert!(kinds.contains(&("mask", "b:u1/1#mask")), "{kinds:?}");
+        assert!(kinds.contains(&("pad", "b:u1/1")), "{kinds:?}");
+        // The courtyard's edge is 0.5 mm from the point, the hole's 1.5 mm.
+        let court = got.iter().find(|n| n.kind == "courtyard").unwrap();
+        assert_eq!(court.distance_nm, 500 * UM);
+        assert_eq!(court.layer.as_deref(), Some("courtyard.top"));
+        let hole = got.iter().find(|n| n.kind == "hole").unwrap();
+        assert_eq!(hole.distance_nm, 1_500 * UM);
+        // Designators by kind: out of reach at 2 mm, in at 4 mm.
+        let des = Filter {
+            kinds: ["designator".to_owned()].into(),
+            ..Filter::default()
+        };
+        assert!(within(&c, &s, &at, 2 * MM, &des).unwrap().is_empty());
+        let des = within(&c, &s, &at, 4 * MM, &des).unwrap();
+        assert_eq!(des[0].reference, "b:U1#designator");
+        // A net filter keeps no hole or courtyard: they have no net.
+        let a = Filter {
+            nets: ["a".to_owned()].into(),
+            ..Filter::default()
+        };
+        assert!(
+            within(&c, &s, &at, 2 * MM, &a)
+                .unwrap()
+                .iter()
+                .all(|n| n.net.as_deref() == Some("a"))
         );
     }
 }
