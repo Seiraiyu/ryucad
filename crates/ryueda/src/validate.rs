@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Every kind `merge.status` reports. The strings are stable.
-pub const KINDS: [&str; 18] = [
+pub const KINDS: [&str; 19] = [
     "value",
     "delete_edit",
     "order",
@@ -42,6 +42,7 @@ pub const KINDS: [&str; 18] = [
     "board_unchecked",
     "layout_whole",
     "board_redundant",
+    "component_redundant",
 ];
 
 /// What the merge broke in PDM (`ryupdm::merge::validate_for`): each
@@ -186,6 +187,10 @@ pub fn scope(conflict: &str) -> String {
         } else {
             block.to_owned()
         };
+    }
+    // A duplicate component's item is its block's (ryueda 22.A).
+    if let Some(rest) = conflict.strip_prefix("duplicate:") {
+        return rest.split('/').next().unwrap_or_default().to_owned();
     }
     if conflict.starts_with("refdes:") || conflict.starts_with("faults:erc:") {
         return "project".to_owned();
@@ -999,12 +1004,12 @@ fn findings(
     if !blocked {
         conflicts.extend(pdm_broke(root, repo, state, working)?);
     }
-    // Duplicate work on each merged board (#1362): warnings with repairs.
+    // Duplicate work (#1362): components both sides added (report 1392)
+    // and copper on each merged board; warnings with repairs.
     let mut warnings = std::mem::take(&mut found.warnings);
-    if let (false, Some(_)) = (blocked, project)
-        && boards.values().any(|c| c.is_ok())
-    {
+    if let (false, Some(_)) = (blocked, project) {
         let s = sides(root, state)?;
+        warnings.extend(crate::duplicate::find(working, &s));
         for (id, check) in boards {
             if let Ok(c) = check {
                 warnings.extend(crate::board::redundant::judge(root, id, c, &s, full));
@@ -1762,6 +1767,7 @@ pub(crate) mod tests {
         assert_eq!(scope("name:/GND"), "project");
         assert_eq!(scope("faults:blocks/b/nets/n.json#/class"), "b");
         assert_eq!(scope("faults:erc:0123456789abcdef"), "project");
+        assert_eq!(scope("duplicate:buck/0123456789abcdef"), "buck");
         assert_eq!(scope("faults:rails/gnd.json#/name"), "project");
         // Plan 14.C: a board's items and files are its board's.
         for (id, want) in [

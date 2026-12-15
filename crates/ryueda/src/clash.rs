@@ -1796,7 +1796,9 @@ pub(crate) mod tests {
     fn a_merge_that_breaks_nothing_judges_no_side() {
         let dir = tempfile::tempdir().unwrap();
         let r = dir.path();
-        // Each side adds a part on SDA, with designators of their own.
+        // Each side adds a part on SDA, with designators of their own (to
+        // other rails: the same part on the same nets would be duplicate
+        // work, a warning; ryueda 22.A).
         merging(
             r,
             &[(
@@ -1805,7 +1807,7 @@ pub(crate) mod tests {
             )],
             &[(
                 "blocks/top/components/r3.json",
-                part(json!({"refdes": "R3", "pins": {"1": "sda", "2": {"rail": "gnd"}}})),
+                part(json!({"refdes": "R3", "pins": {"1": "sda", "2": {"rail": "v3v3"}}})),
             )],
         );
         let mut s = Session::open(r).unwrap();

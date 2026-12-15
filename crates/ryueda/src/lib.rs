@@ -40,6 +40,7 @@ pub mod doc;
 pub mod doctor;
 pub mod dreview;
 pub mod drivers;
+pub mod duplicate;
 pub mod edif;
 pub mod edit;
 pub mod erc;
