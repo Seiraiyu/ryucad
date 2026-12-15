@@ -1587,9 +1587,12 @@ impl Picker {
         let (points, curves) = self.near(pr, size, px, filter);
         // Points and curves within reach, nearest first; the first visible
         // one wins.
+        // Only the nearest [`VISIBLE_TRIES`] are tried (#1514): past
+        // them, the face under the pointer.
         let first_visible = |mut v: Candidates| {
             v.sort_by(|a, b| a.0.px.total_cmp(&b.0.px));
             v.into_iter()
+                .take(VISIBLE_TRIES)
                 .find(|(n, s)| visible(n.point, *s))
                 .map(|(n, _)| n)
         };
@@ -2769,5 +2772,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_visible_edge_past_the_bound_of_hidden_ones_is_not_tried() {
+        // Straight down (orthographic, so depth moves nothing on
+        // screen): the plate over 40 hidden vertices, nearer the pointer
+        // than a visible vertex beside the plate: past VISIBLE_TRIES hidden
+        // ones, the hover falls through (design 1384), where a scan of
+        // every candidate would have found it.
+        let mut m = plate_over_edges(4, 0);
+        let mut r = seeded(9);
+        for v in 0..40u32 {
+            let base = m.positions.len() as u32;
+            m.positions.push([
+                0.9995 - r() as f32 * 0.001,
+                0.5 + (r() as f32 - 0.5) * 0.001,
+                -0.1,
+            ]);
+            m.vertices.push(([v as u8 + 1; 16], base));
+        }
+        let base = m.positions.len() as u32;
+        m.positions.push([1.004, 0.5, 0.0]);
+        m.vertices.push(([200; 16], base));
+        let model = model_of(m);
+        let picker = Picker::new(&model);
+        let camera = view::frame(
+            [0.0, 0.0, -0.1],
+            [1.0, 1.0, 0.0],
+            StandardView::Top,
+            ryucad::view::Projection::Orthographic { height: 1.2 },
+        );
+        let pr = Projector::new(&camera, 1.0, [0.5, 0.5, -0.05], 0.8);
+        let size = [400.0, 400.0];
+        let n = pr.ndc([0.999, 0.5, 0.0]).unwrap();
+        let px = [(n[0] + 1.0) / 2.0 * size[0], (1.0 - n[1]) / 2.0 * size[1]];
+        let hit = picker.pick(&pr, size, px).unwrap();
+        assert_eq!(hit.kind, Target::Body(EntityKind::Face), "{hit:?}");
+        // Select other… still lists the visible vertex.
+        let all = picker.pick_all(&pr, size, px, Filter::default());
+        assert!(
+            all.iter().any(|h| h.entity.ends_with(&"c8".repeat(16))),
+            "{all:?}"
+        );
     }
 }
