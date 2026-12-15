@@ -67,6 +67,7 @@ pub mod netlist;
 pub mod notify;
 pub mod output;
 pub mod partcmd;
+pub mod partmake;
 pub mod parts;
 pub mod pdf;
 pub mod pdm;
