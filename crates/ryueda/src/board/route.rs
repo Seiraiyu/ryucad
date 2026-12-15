@@ -79,23 +79,29 @@ pub fn nets(p: &Project, design: &Id) -> Result<Nets> {
     })))
 }
 
+/// The net `text` names, as `net_of` takes it: `None` when it names
+/// none, refused when it names more than one.
+pub fn net_named(nets: &Nets, design: &Id, text: &str) -> Result<Option<String>> {
+    let local = super::occ::local(design, text);
+    if nets.contains(&local) {
+        return Ok(Some(local));
+    }
+    match nets.names.get(&local.to_lowercase()) {
+        Some(Some(id)) => Ok(Some(id.clone())),
+        Some(None) => Err(Error::new(
+            Code::BoardNetNotFound,
+            format!("design {design} has more than one net named {text}: give its ID; `ryueda netlist` lists them"),
+        )
+        .with("net", text)),
+        None => Ok(None),
+    }
+}
+
 /// The net `text` names: its ID (with or without the design's prefix),
 /// else a rail's name after `rail:` or a net's own name, in any case.
 pub fn net_of(nets: &Nets, design: &Id, text: &str) -> Result<String> {
-    let local = super::occ::local(design, text);
-    if nets.contains(&local) {
-        return Ok(local);
-    }
-    match nets.names.get(&local.to_lowercase()) {
-        Some(Some(id)) => return Ok(id.clone()),
-        Some(None) => {
-            return Err(Error::new(
-                Code::BoardNetNotFound,
-                format!("design {design} has more than one net named {text}: give its ID; `ryueda netlist` lists them"),
-            )
-            .with("net", text));
-        }
-        None => {}
+    if let Some(id) = net_named(nets, design, text)? {
+        return Ok(id);
     }
     Err(Error::new(
         Code::BoardNetNotFound,
@@ -646,5 +652,16 @@ mod net_tests {
         assert_eq!(e.code, Code::BoardNetNotFound);
         assert!(e.message.contains("more than one"), "{}", e.message);
         assert_eq!(net_of(&nets(), &d, "s1/k2").unwrap(), "s1/k2");
+        // As `board render --net` takes it: unknown is None (its own
+        // refusal follows), a shared name refused (review of PR #1598).
+        assert_eq!(net_named(&nets(), &d, "nope").unwrap(), None);
+        assert_eq!(
+            net_named(&nets(), &d, "SDA").unwrap_err().code,
+            Code::BoardNetNotFound
+        );
+        assert_eq!(
+            net_named(&nets(), &d, "rail:gnd").unwrap().as_deref(),
+            Some("rail:vutgvrxr72")
+        );
     }
 }

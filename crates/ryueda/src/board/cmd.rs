@@ -1496,12 +1496,15 @@ pub fn render_of(
     // take them (ryueda 11.F, round gate-altium-1: `--net rail:GBVDD`
     // said no pad was on it). A text no net is passes through, to be
     // refused by name below.
+    // A name two nets share is refused by name, as board commands refuse
+    // it (review of PR #1598).
     let net: Option<String> = match (ask.net, board_of(b)) {
-        (Some(t), Ok(file)) => Some(
-            super::route::nets(p, &file.design)
-                .and_then(|n| super::route::net_of(&n, &file.design, t))
-                .unwrap_or_else(|_| t.to_owned()),
-        ),
+        (Some(t), Ok(file)) => match super::route::nets(p, &file.design) {
+            Ok(n) => {
+                Some(super::route::net_named(&n, &file.design, t)?.unwrap_or_else(|| t.to_owned()))
+            }
+            Err(_) => Some(t.to_owned()),
+        },
         (t, _) => t.map(str::to_owned),
     };
     let ask = super::render::Ask {
