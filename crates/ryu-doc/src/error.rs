@@ -1085,6 +1085,10 @@ pub enum Code {
     /// ryueda symbol lint: a pin on a side its class's standards don't
     /// put its role on (a power pin off the top, an output on the left).
     SymPinSide,
+    /// ryueda symbol lint: a pin pointing into its own body (its end on
+    /// the body's side of where it meets the body), which no wire can
+    /// leave without crossing the body (ryueda 21.A, #802).
+    SymPinInward,
     /// ryueda symbol lint: a function's pins (I2C, SPI, GPIO…) split up,
     /// or a numbered group out of order.
     SymPinGroup,
@@ -2151,6 +2155,7 @@ impl Code {
         Code::StandardsInvalid,
         Code::SymPinOffGrid,
         Code::SymPinSide,
+        Code::SymPinInward,
         Code::SymPinGroup,
         Code::SymPinLength,
         Code::SymShape,
@@ -3362,6 +3367,7 @@ mod tests {
         assert_eq!(json!(Code::StandardsInvalid), json!("standards_invalid"));
         assert_eq!(json!(Code::SymPinOffGrid), json!("sym_pin_off_grid"));
         assert_eq!(json!(Code::SymPinSide), json!("sym_pin_side"));
+        assert_eq!(json!(Code::SymPinInward), json!("sym_pin_inward"));
         assert_eq!(json!(Code::SymPinGroup), json!("sym_pin_group"));
         assert_eq!(json!(Code::SymPinLength), json!("sym_pin_length"));
         assert_eq!(json!(Code::SymShape), json!("sym_shape"));
