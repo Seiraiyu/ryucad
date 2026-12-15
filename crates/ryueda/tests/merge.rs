@@ -1513,3 +1513,53 @@ fn a_placement_kept_for_a_deleted_part_is_unplaced() {
         "{after:?}"
     );
 }
+
+#[test]
+fn a_blocks_whole_layout_settles_its_areas_and_places_the_rest() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = laid_out_branches(&top, &run);
+        let (merged, _) = git_try(&top, &[], &["merge", "-q", "theirs"]);
+        assert!(!merged);
+        let list = items(&board, &run, daemon);
+        let areas: Vec<String> = list
+            .iter()
+            .filter(|c| c["kind"] == "layout_conflict")
+            .map(|c| c["id"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(!areas.is_empty(), "{list:?}");
+        // With an area in the same batch: one or the other.
+        let (code, v) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &["merge", "resolve", "breakout#layout", &areas[0], "--ours"],
+        );
+        assert_eq!(code, 1, "{v}");
+        assert_eq!(v["error"]["code"], "invalid_param", "{v}");
+        // Alone: ours' file, theirs' C97 placed, every area settled.
+        let out = ok(
+            &board,
+            &run,
+            daemon,
+            &["merge", "resolve", "breakout#layout", "--ours"],
+        );
+        assert_eq!(out["replaced"], json!(areas), "{out}");
+        let after = items(&board, &run, daemon);
+        assert!(
+            after
+                .iter()
+                .all(|c| !c["kind"].as_str().unwrap().starts_with("layout")),
+            "{after:?}"
+        );
+        let layout: Value = serde_json::from_slice(
+            &std::fs::read(board.join("blocks/breakout/layout.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(layout["placed"].get("c97").is_some(), "{layout}");
+        assert!(layout["placed"].get("c98").is_some(), "{layout}");
+    }
+}

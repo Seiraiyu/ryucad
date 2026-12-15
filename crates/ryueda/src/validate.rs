@@ -1030,12 +1030,15 @@ fn settle(
     files: &mut Files,
     resolutions: &[crate::proto::Resolution],
     at: &Merging,
-) -> Result<Vec<String>> {
+) -> Result<Settled> {
     let unmerged = repo.unmerged()?;
     let mut resolved = Vec::new();
     // A block's areas (by number) and what each takes; a stale block's repair.
     let mut areas: BTreeMap<String, BTreeMap<usize, ryusch::merge::Repair>> = BTreeMap::new();
     let mut stale: Vec<(String, String)> = Vec::new();
+    // Blocks taken whole from one side (#995): block, side, its areas.
+    let mut whole: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut replaced: Vec<String> = Vec::new();
     // Semantic items' repairs, applied in order once every one is found.
     let mut semantic: Vec<(Value, String)> = Vec::new();
     // Board repairs (plan 14.C), applied after the semantic ones.
@@ -1098,6 +1101,16 @@ fn settle(
                         files.remove(&path);
                     }
                 }
+            }
+            ("layout_whole", side @ ("ours" | "theirs")) => {
+                let block = r.conflict.trim_end_matches("#layout").to_owned();
+                let with: Vec<String> = found["with"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .collect();
+                whole.push((block, side.to_owned(), with));
             }
             ("layout_conflict", "ours" | "theirs" | "repair") => {
                 let repair = match (r.choice.as_str(), r.repair.as_deref()) {
@@ -1183,6 +1196,17 @@ fn settle(
         }
         resolved.push(r.conflict.clone());
     }
+    for (block, _, _) in &whole {
+        if areas.contains_key(block) {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!(
+                    "block {block}'s whole layout and its areas are settled one way or the other, not both in one batch"
+                ),
+            )
+            .with("block", block));
+        }
+    }
     if !semantic.is_empty() {
         let sides = sides(at.root, at.state)?;
         for (x, id) in &semantic {
@@ -1217,8 +1241,8 @@ fn settle(
             }
         }
     }
-    if areas.is_empty() && stale.is_empty() {
-        return Ok(resolved);
+    if areas.is_empty() && stale.is_empty() && whole.is_empty() {
+        return Ok(Settled { resolved, replaced });
     }
     let p = at.project.ok_or_else(|| {
         Error::new(
@@ -1301,7 +1325,33 @@ fn settle(
             crate::schem::layout_text(&l).into_bytes().into(),
         );
     }
-    Ok(resolved)
+    for (block, side, with) in &whole {
+        let id = Id::parse(block, "block")?;
+        let path = crate::schem::layout_path(&id);
+        let commit = if side == "ours" {
+            &at.state.ours
+        } else {
+            &at.state.theirs
+        };
+        let rel = crate::source::join(repo.prefix().trim_end_matches('/'), &path);
+        let layout = match repo.file_at(commit, &rel)? {
+            Some(b) => crate::schem::read_layout(&b, &path)?,
+            None => Layout::default(),
+        };
+        // Laid out once over the merged files: what the other side added
+        // is placed, and the side's places stay.
+        let l = current(at.root, files, &id, &layout)?;
+        files.insert(path, crate::schem::layout_text(&l).into_bytes().into());
+        replaced.extend(with.iter().cloned());
+    }
+    Ok(Settled { resolved, replaced })
+}
+
+/// What one `settle` settled: the items asked, and the areas a whole
+/// layout replaced (#995).
+pub(crate) struct Settled {
+    pub resolved: Vec<String>,
+    pub replaced: Vec<String>,
 }
 
 /// Writes what `files` changed from `before`, each atomically.
@@ -1393,7 +1443,7 @@ pub fn resolve(
         project: Some(session.project()),
         board_errors,
     };
-    let resolved = settle(&repo, &now, &mut files, resolutions, &at)?;
+    let done = settle(&repo, &now, &mut files, resolutions, &at)?;
     let changes = write(&root, &before, &files)?;
     session.reload()?;
     let mut deltas = serde_json::Map::new();
@@ -1404,7 +1454,8 @@ pub fn resolve(
         );
     }
     Ok(json!({
-        "resolved": resolved, "changes": changes, "boards": deltas, "status": status(session)?,
+        "resolved": done.resolved, "replaced": done.replaced, "changes": changes, "boards": deltas,
+        "status": status(session)?,
     }))
 }
 
@@ -1450,7 +1501,7 @@ pub fn unloaded(root: &Path, req: crate::proto::Request) -> Result<Value> {
         project: None,
         board_errors: BTreeMap::new(),
     };
-    let resolved = settle(&repo, &now, &mut files, &resolutions, &at)?;
+    let done = settle(&repo, &now, &mut files, &resolutions, &at)?;
     let changes = write(root, &working, &files)?;
     let after_files = own(&crate::session::current(root)?);
     let after = findings(
@@ -1462,7 +1513,7 @@ pub fn unloaded(root: &Path, req: crate::proto::Request) -> Result<Value> {
         None,
         &Default::default(),
     )?;
-    Ok(json!({"resolved": resolved, "changes": changes, "status": answered(after, false), "unloaded": true}))
+    Ok(json!({"resolved": done.resolved, "replaced": done.replaced, "changes": changes, "status": answered(after, false), "unloaded": true}))
 }
 
 #[cfg(test)]
