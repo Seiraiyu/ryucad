@@ -69,6 +69,7 @@ pub mod profile;
 pub mod project;
 pub mod props;
 pub mod proto;
+pub mod query;
 pub mod refs;
 pub mod review;
 pub mod scene;
