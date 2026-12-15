@@ -34,13 +34,14 @@ struct Cli {
     /// RYUEDA_PARTICIPANT); `agent` by default.
     #[arg(long = "as", global = true, value_name = "NAME")]
     as_name: Option<String>,
-    /// For a board write: judge and check it without writing it; the
-    /// answer is the write's, with `dry_run: true`, and nothing reaches
+    /// For any write: judge and check it without writing it; the answer
+    /// is the write's, with `dry_run: true` and what it would do to each
+    /// board's DRC and each design's ERC (`checks`), and nothing reaches
     /// disk, undo or the activity log.
     #[arg(long = "dry-run", global = true)]
     dry_run: bool,
-    /// For a board write or `board drc`: counts of findings by code and
-    /// the first five added and removed, not every finding.
+    /// For any write, `board drc` or `sim run`: counts of findings by
+    /// code and the first five added and removed, not every finding.
     #[arg(long, global = true)]
     brief: bool,
     #[command(subcommand)]

@@ -293,6 +293,13 @@ pub fn answer(
     let (dry, brief) = (preview.dry_run, preview.brief);
     let writes = req.mutates() && !dry;
     let logs_itself = matches!(req, Request::Undo { .. } | Request::Redo { .. });
+    if dry && logs_itself {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "undo and redo take --dry-run from ryueda 15.A's Task 9",
+        )
+        .with("flag", "--dry-run"));
+    }
     let files_before = match (&live, writes && !logs_itself) {
         (Some(_), true) => {
             let _s = crate::profile::stage("files_before");

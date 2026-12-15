@@ -403,6 +403,61 @@ fn projects_and_library_projects_from_the_cli() {
     );
 }
 
+/// ryueda 15.A: design writes take --dry-run; a read refuses it, naming
+/// why.
+#[test]
+fn design_writes_run_dry_and_reads_refuse_it() {
+    let p = Pair::breakout();
+    let files = |top: &Path| ryueda_files(&top.join("board"));
+    let before = (files(&p.direct), files(&p.daemon));
+    let block = p.ok(&["block", "list"])["blocks"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let v = p.ok(&["net", "add", &block, "SPARE", "--dry-run"]);
+    assert_eq!(v["dry_run"], json!(true), "{v}");
+    assert_eq!((files(&p.direct), files(&p.daemon)), before);
+    let (_, h) = p.run_in(&p.daemon, "board", &["history"]);
+    assert!(
+        !h["result"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["method"] == "net.add"),
+        "{h}"
+    );
+    let (code, e) = p.both_in("board", &["netlist", "--dry-run"]);
+    assert_eq!(e["error"]["code"], json!("invalid_param"), "{e}");
+    assert_ne!(code, 0);
+    assert_eq!(e["error"]["details"]["flag"], json!("--dry-run"));
+}
+
+/// Every file under `root` and its bytes, `.git` left out.
+fn ryueda_files(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.file_name().is_some_and(|n| n == ".git") {
+                continue;
+            }
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.insert(
+                    p.strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                    fs::read(&p).unwrap(),
+                );
+            }
+        }
+    }
+    out
+}
+
 /// ryueda 15.A: `lib add` and `doctor repair` take --dry-run, answer as
 /// the write would, and write nothing.
 #[test]
