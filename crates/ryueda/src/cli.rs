@@ -7956,7 +7956,8 @@ mod tests {
                 // sim set --pins` a comma list of pin numbers, not JSON.
                 let json = (a.get_long().is_some_and(|l| LONGS.contains(&l))
                     && !path.ends_with(" import kicad")
-                    && !path.ends_with(" libcomp sim set"))
+                    && !path.ends_with(" libcomp sim set")
+                    && !(path.ends_with(" sim create") || path.ends_with(" sim edit")))
                     || (path.ends_with(" pdm configure") && id == "properties")
                     || (path.ends_with(" standards set") && id == "patch")
                     || (path.ends_with(" merge resolve") && id == "value");
