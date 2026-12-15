@@ -225,6 +225,20 @@ pub fn offset(frame: &Pose, offset: &Offset) -> Pose {
     out
 }
 
+/// `frame` turned so its axis `axis` is its z, exactly (a mate's axis,
+/// ryucad 43.A): for x a quarter turn about its y (x onto -z), for y a
+/// quarter turn back about its x (y onto -z); z as it is.
+pub fn onto_axis(frame: &Pose, axis: crate::doc::pattern::OriginAxis) -> Pose {
+    use crate::doc::pattern::OriginAxis;
+    let neg = |v: [f64; 3]| v.map(|c| -c);
+    let (x, y, z) = (frame.axis(0), frame.axis(1), frame.axis(2));
+    match axis {
+        OriginAxis::Z => *frame,
+        OriginAxis::X => Pose::from_axes(frame.origin, neg(z), y, x),
+        OriginAxis::Y => Pose::from_axes(frame.origin, x, neg(z), y),
+    }
+}
+
 /// What a connector is on, once resolved: an instance of the assembly, or
 /// a copy of a pattern's seed; and the frame in that instance's part
 /// coordinates.
@@ -663,5 +677,27 @@ mod tests {
             angle("90 deg").radians(),
         )));
         assert_eq!(z.rotation, old.rotation);
+    }
+
+    #[test]
+    fn a_frame_brought_onto_x_or_y_is_exact() {
+        use crate::doc::pattern::OriginAxis;
+        let f = Pose::from_axes(
+            [1.0, 2.0, 3.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+        );
+        let x = onto_axis(&f, OriginAxis::X);
+        assert_eq!(x.axis(2), f.axis(0));
+        assert_eq!((x.axis(0), x.axis(1)), ([0.0, 0.0, -1.0], f.axis(1)));
+        let y = onto_axis(&f, OriginAxis::Y);
+        assert_eq!(y.axis(2), f.axis(1));
+        assert_eq!((y.axis(0), y.axis(1)), (f.axis(0), [0.0, 0.0, -1.0]));
+        assert_eq!(onto_axis(&f, OriginAxis::Z), f);
+        for g in [x, y] {
+            assert_eq!(g.origin, f.origin);
+            assert_eq!(g.skew(), 0.0);
+        }
     }
 }

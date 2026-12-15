@@ -666,7 +666,8 @@ impl Scope for Rebuilt<'_> {
 /// no way of its own, so where its z points against the other's at the
 /// poses the instances hold now, it is turned over about its x, as
 /// `offset.flip` turns a frame. A connector flipped by its offset, or one
-/// on a pattern's copy, is taken as it is.
+/// on a pattern's copy, is taken as it is, as is a mate with an axis
+/// (ryucad 43.A): its turned frames' z isn't the face's axis.
 fn agree(
     m: &Mate,
     asm: &ryumate::Assembly,
@@ -675,6 +676,7 @@ fn agree(
     b: &mut Found,
 ) {
     if !matches!(m.form, Form::Revolute | Form::Cylindrical)
+        || m.axis.is_some()
         || m.a.offset.flip
         || m.b.offset.flip
         || a.copy.is_some()
@@ -1061,6 +1063,11 @@ pub fn settle(part: &Part, features: &mut BTreeMap<Id, Result<Output>>) -> Optio
                 frame_ok(id, "a", &a.frame)?;
                 frame_ok(id, "b", &b.frame)?;
                 agree(m, &asm, &body_of, &mut a, &mut b);
+                // The mate's axis brought onto z in both frames (ryucad 43.A).
+                if let Some(axis) = m.axis {
+                    a.frame = crate::connector::onto_axis(&a.frame, axis);
+                    b.frame = crate::connector::onto_axis(&b.frame, axis);
+                }
                 let k = solved_mates.len() as u32;
                 Ok((k, [a, b]))
             })();
@@ -2125,6 +2132,46 @@ pub(crate) mod tests {
         )
         .unwrap_err();
         assert_eq!(e.code, Code::NotFound, "{e}");
+    }
+
+    #[test]
+    fn a_slider_along_x_moves_its_body_along_the_connectors_x() {
+        let (_dir, mut s) = project();
+        // The base turned a quarter about z: its x is the world's y.
+        for (i, of, fixed, x) in [
+            ("base", "plate", true, [0, 1, 0]),
+            ("pin", "bolt", false, [1, 0, 0]),
+        ] {
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": "frame", "type": "instance", "id": i, "of": of, "fixed": fixed,
+                       "placement": {"origin": [0, 0, 0], "z": [0, 0, 1], "x": x}}),
+            )
+            .unwrap();
+        }
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "frame", "type": "mate", "id": "m", "form": "slider",
+                   "a": "frame/base", "b": "frame/pin", "axis": "x", "distance": "12 mm"}),
+        )
+        .unwrap();
+        near_pose(&mut s, "frame", "pin", [0.0, 0.012, 0.0]);
+        // Along y it goes the base's y: the world's -x.
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "frame", "id": "m", "axis": "y"}),
+        )
+        .unwrap();
+        near_pose(&mut s, "frame", "pin", [-0.012, 0.0, 0.0]);
+        // The report's frames are the turned ones: a's z along the base's y.
+        let r = s.rebuilt(&id("frame")).unwrap().clone();
+        let crate::rebuild::Output::Mate(m) = r.output(&id("m")).unwrap() else {
+            panic!("a mate")
+        };
+        near(m.a.axis(2), [-1.0, 0.0, 0.0]);
     }
 
     #[test]
