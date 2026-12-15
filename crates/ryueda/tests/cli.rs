@@ -14496,6 +14496,24 @@ fn comments_requests_and_assumptions_on_the_buck() {
     p.ok(&["board", "rules", "set", "buck", "clearance=0.17mm"]);
     assert!(p.ok(&["comment", "show", "q2"])["stale"].is_object());
     p.fails(&["comment", "apply", "q2"], "comment_stale", 1);
+    // A request someone else has claimed isn't applied: refused before
+    // its write, so the rule doesn't change (19.A's review).
+    let q3 = r#"{"method": "board.rules.set", "params": {"board": "buck", "set": ["clearance=0.18mm"]}}"#;
+    p.ok(&[
+        "comment",
+        "add",
+        "buck:U1",
+        "--text",
+        "or 0.18",
+        "--suggest",
+        q3,
+        "--id",
+        "q3",
+    ]);
+    p.ok(&["--as", "other", "comment", "claim", "q3"]);
+    p.fails(&["comment", "apply", "q3"], "comment_not_open", 1);
+    let rules = p.ok(&["board", "rules", "show", "buck"]);
+    assert!(!rules.to_string().contains("180000"), "{rules}");
     // Assumptions: one made, one marked on a write; `check` lists both
     // as warnings; undo takes the write and its mark back together.
     p.ok(&[
@@ -14525,6 +14543,39 @@ fn comments_requests_and_assumptions_on_the_buck() {
         "buck/r8",
     ]);
     assert_eq!(w["assumptions"].as_array().map(Vec::len), Some(1), "{w}");
+    // A mark that can't be made refuses its write too: R8 keeps 10 kOhm
+    // (19.A's review).
+    p.fails(
+        &[
+            "component",
+            "edit",
+            "buck/r8",
+            "--value",
+            "11 kOhm",
+            "--assume",
+            "x",
+            "--confirm",
+            "y",
+            "--assume-ref",
+            "buck/nonexistent",
+        ],
+        "ref_unresolved",
+        1,
+    );
+    let r8 = p.ok(&["component", "show", "buck/r8"]);
+    assert!(!r8.to_string().contains("11 kOhm"), "{r8}");
+    // `release check` lists the open assumptions and isn't refused for
+    // them.
+    let r = p.ok(&["release", "check"]);
+    let listed: Vec<&Value> = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "assumption_open")
+        .map(|f| &f["details"]["comment"])
+        .collect();
+    assert!(listed.contains(&&json!("a1")), "{r}");
+    assert_eq!(r["passed"], true, "{r}");
     let b = p.ok(&["review", "brief"]);
     let briefed: Vec<&Value> = b["comments"]
         .as_array()

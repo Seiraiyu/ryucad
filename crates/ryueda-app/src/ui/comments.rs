@@ -353,11 +353,18 @@ fn actions(ui: &mut egui::Ui, w: &mut Window, c: &Comment, me: &str) {
                 );
                 note.clear();
             }
+            // Someone else's claim is theirs to apply (the daemon refuses
+            // it too, before writing anything).
+            let theirs = c.claimed_by.as_deref().is_some_and(|who| who != me);
             if c.suggests.is_some()
                 && ui
-                    .add_enabled(!c.stale, egui::Button::new("Apply"))
+                    .add_enabled(!c.stale && !theirs, egui::Button::new("Apply"))
                     .on_hover_text("make its suggested write and resolve it")
-                    .on_disabled_hover_text("its revisions have moved")
+                    .on_disabled_hover_text(if theirs {
+                        "someone else is working on it"
+                    } else {
+                        "its revisions have moved"
+                    })
                     .clicked()
             {
                 w.comment_write("comment.apply", json!({"comment": id}), "Apply");

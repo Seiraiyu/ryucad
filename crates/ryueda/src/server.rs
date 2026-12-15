@@ -823,16 +823,36 @@ fn working(
                 .with("revisions", json!(moved)));
             }
             let inner = Request::from_rpc(&s.method, Some(s.params.clone()))?;
+            let note = format!("applied its suggestion ({})", s.method);
+            let settle = || crate::comment::Settle {
+                note: Some(&note),
+                ..Default::default()
+            };
+            // The write and the resolve are one change or none (19.A's
+            // review): both run as a dry run first, so what would refuse
+            // (someone else's claim) refuses before a byte is written.
+            if !session.is_dry() {
+                session.begin_dry();
+                let probe =
+                    working(session, live.as_deref_mut(), me, inner.clone(), job).and_then(|_| {
+                        crate::comment::close(
+                            session,
+                            by.clone(),
+                            cid.as_str(),
+                            crate::comment::Status::Resolved,
+                            settle(),
+                        )
+                    });
+                session.end_dry();
+                probe?;
+            }
             let mut a = working(session, live, me, inner, job)?;
             let settled = crate::comment::close(
                 session,
                 by,
                 cid.as_str(),
                 crate::comment::Status::Resolved,
-                crate::comment::Settle {
-                    note: Some(&format!("applied its suggestion ({})", s.method)),
-                    ..Default::default()
-                },
+                settle(),
             )?;
             a.result = json!({"comment": settled, "applied": a.result});
             Ok(a)
@@ -855,10 +875,8 @@ fn working(
                 )
                 .with("param", "assume"));
             }
-            let mut a = working(session, live, me, inner, job)?;
-            let mut made = Vec::new();
-            for m in marks {
-                made.push(crate::comment::add(
+            let mark = |session: &mut Session, m: &Assume| {
+                crate::comment::add(
                     session,
                     by.clone(),
                     crate::comment::New {
@@ -870,7 +888,25 @@ fn working(
                         suggest: None,
                         id: None,
                     },
-                )?);
+                )
+            };
+            // The write and its marks are one change or none (19.A's
+            // review): all run as a dry run first, so a mark that can't be
+            // made (a pin that doesn't resolve) refuses the write too.
+            if !session.is_dry() {
+                session.begin_dry();
+                let mut probe =
+                    working(session, live.as_deref_mut(), me, inner.clone(), job).map(|_| ());
+                for m in &marks {
+                    probe = probe.and_then(|()| mark(session, m).map(|_| ()));
+                }
+                session.end_dry();
+                probe?;
+            }
+            let mut a = working(session, live, me, inner, job)?;
+            let mut made = Vec::new();
+            for m in &marks {
+                made.push(mark(session, m)?);
             }
             if let Some(o) = a.result.as_object_mut() {
                 o.insert("assumptions".into(), json!(made));
