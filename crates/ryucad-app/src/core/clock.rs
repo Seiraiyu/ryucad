@@ -244,6 +244,54 @@ pub fn last() -> Frame {
     CLOCK.with_borrow(|c| c.last.clone())
 }
 
+/// How long a frame may take before the trace says so.
+pub const SLOW_FRAME: Duration = Duration::from_millis(50);
+/// At most one slow-frame line this often, so that a window slow on every
+/// frame doesn't fill the trace.
+pub const SLOW_EVERY: Duration = Duration::from_secs(10);
+
+/// Which slow frames get a line: those over `bound`, at most one every
+/// `every`, the next line counting those left out.
+#[derive(Clone, Debug)]
+pub struct SlowLog {
+    pub bound: Duration,
+    pub every: Duration,
+    last: Option<Instant>,
+    skipped: u32,
+}
+
+impl SlowLog {
+    pub fn new(bound: Duration, every: Duration) -> SlowLog {
+        SlowLog {
+            bound,
+            every,
+            last: None,
+            skipped: 0,
+        }
+    }
+
+    /// The line to write for frame `f`, ended at `now`, if any.
+    pub fn note(&mut self, now: Instant, f: &Frame) -> Option<String> {
+        if f.total < self.bound {
+            return None;
+        }
+        if self
+            .last
+            .is_some_and(|l| now.saturating_duration_since(l) < self.every)
+        {
+            self.skipped += 1;
+            return None;
+        }
+        self.last = Some(now);
+        let mut line = format!("slow frame: {}", f.line());
+        if self.skipped > 0 {
+            line.push_str(&format!(" (+{} slow frames since)", self.skipped));
+            self.skipped = 0;
+        }
+        Some(line)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,5 +386,27 @@ mod tests {
         );
         // Under a millisecond is left out, and "other" too.
         assert_eq!(frame(60, &[("tree", 60)]).line(), "60 ms: tree 60");
+    }
+
+    #[test]
+    fn slow_frames_write_a_line_at_most_every_ten_seconds() {
+        let mut log = SlowLog::new(Duration::from_millis(50), Duration::from_secs(10));
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        assert_eq!(log.note(at(0), &frame(49, &[("tree", 49)])), None);
+        assert_eq!(
+            log.note(at(1), &frame(60, &[("tree", 60)])).as_deref(),
+            Some("slow frame: 60 ms: tree 60")
+        );
+        assert_eq!(log.note(at(2), &frame(70, &[("tree", 70)])), None);
+        assert_eq!(log.note(at(9), &frame(80, &[("tree", 80)])), None);
+        assert_eq!(
+            log.note(at(11), &frame(90, &[("tree", 90)])).as_deref(),
+            Some("slow frame: 90 ms: tree 90 (+2 slow frames since)")
+        );
+        assert_eq!(
+            log.note(at(22), &frame(55, &[("tree", 55)])).as_deref(),
+            Some("slow frame: 55 ms: tree 55")
+        );
     }
 }
