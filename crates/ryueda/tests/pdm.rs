@@ -1348,6 +1348,97 @@ fn a_design_waits_for_its_board_to_be_released() {
     );
 }
 
+/// A board's rails' unwaived PI errors are `board_drc_error`s of its
+/// readiness, and a design's recorded reviews' open errors are problems
+/// of its own until waived (ryueda 12.F).
+#[test]
+fn rails_and_reviews_errors_hold_a_release_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let b = buck_board::BOARD;
+    ok(&board, &run, false, &["pdm", "init"]);
+    let problems = |part: &str| -> Vec<Value> {
+        let v = ok(
+            &board,
+            &run,
+            false,
+            &["release", "propose", part, "--dry-run"],
+        );
+        v["parts"][0]["problems"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let pi = |found: &[Value]| -> Vec<String> {
+        found
+            .iter()
+            .filter(|p| p["code"] == "board_drc_error")
+            .filter_map(|p| p["details"]["finding"]["code"].as_str())
+            .filter(|c| c.starts_with("pi_"))
+            .map(str::to_owned)
+            .collect()
+    };
+    for args in buck_board::pi() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ok(&board, &run, false, &args);
+    }
+    let clean = problems(b);
+    assert!(pi(&clean).is_empty(), "{clean:?}");
+    for args in buck_board::pi_faults() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ok(&board, &run, false, &args);
+    }
+    let found = problems(b);
+    assert!(pi(&found).contains(&"pi_ir_drop".to_owned()), "{found:?}");
+    // A review's open error holds the design back until it is waived.
+    let review = |p: &Value| p["code"] == "review_divider_ratio";
+    assert!(!problems("supply").iter().any(review));
+    ok(
+        &board,
+        &run,
+        false,
+        &["review", "record", "add", "--id", "r1"],
+    );
+    let f = ok(
+        &board,
+        &run,
+        false,
+        &[
+            "review",
+            "record",
+            "finding",
+            "r1",
+            "--code",
+            "review_divider_ratio",
+            "--severity",
+            "error",
+            "--ref",
+            "buck/u1/5",
+            "--message",
+            "check the divider",
+        ],
+    );
+    let fid = f["finding"].as_str().unwrap().to_owned();
+    let found = problems("supply");
+    assert!(found.iter().any(review), "{found:?}");
+    ok(
+        &board,
+        &run,
+        false,
+        &[
+            "review",
+            "record",
+            "waive",
+            "r1",
+            &fid,
+            "--reason",
+            "as the datasheet sets it",
+        ],
+    );
+    assert!(!problems("supply").iter().any(review));
+}
+
 /// A design's results cover its boards, by flat names (plan 14.D): a
 /// record's result names are IDs.
 #[test]

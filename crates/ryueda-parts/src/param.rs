@@ -30,7 +30,7 @@ pub enum Kind {
 
 /// The vocabulary: each name, its kind and an example of its values.
 /// Later stages add names; these never change.
-pub const VOCABULARY: [(&str, Kind, &str); 13] = [
+pub const VOCABULARY: [(&str, Kind, &str); 16] = [
     ("resistance", Kind::Quantity(Dim::RESISTANCE), "4.7 kOhm"),
     ("capacitance", Kind::Quantity(Dim::CAPACITANCE), "100 nF"),
     ("inductance", Kind::Quantity(Dim::INDUCTANCE), "2.2 uH"),
@@ -52,6 +52,15 @@ pub const VOCABULARY: [(&str, Kind, &str); 13] = [
         "-55 °C to 125 °C",
     ),
     ("mounting", Kind::Mounting, "smd"),
+    // Design review (ryueda 12.F): a crystal's load, an LED's forward
+    // voltage, a regulator's feedback reference.
+    (
+        "load_capacitance",
+        Kind::Quantity(Dim::CAPACITANCE),
+        "20 pF",
+    ),
+    ("forward_voltage", Kind::Quantity(Dim::VOLTAGE), "2 V"),
+    ("reference_voltage", Kind::Quantity(Dim::VOLTAGE), "0.8 V"),
 ];
 
 /// How sources spell each vocabulary name, letters and digits only in
@@ -59,7 +68,7 @@ pub const VOCABULARY: [(&str, Kind, &str); 13] = [
 /// import and every adapter, so a part from any source has the same
 /// names. Bare `voltage`, `current` and `power` are left out: on a
 /// regulator they mean its output, not a rating.
-const SPELLINGS: [(&str, &[&str]); 13] = [
+const SPELLINGS: [(&str, &[&str]); 16] = [
     ("resistance", &["resistance"]),
     ("capacitance", &["capacitance"]),
     ("inductance", &["inductance"]),
@@ -104,6 +113,15 @@ const SPELLINGS: [(&str, &[&str]); 13] = [
         ],
     ),
     ("mounting", &["mounting", "mountingtype"]),
+    ("load_capacitance", &["loadcapacitance"]),
+    (
+        "forward_voltage",
+        &["forwardvoltage", "voltageforward", "voltageforwardvfmax"],
+    ),
+    (
+        "reference_voltage",
+        &["referencevoltage", "feedbackvoltage", "voltagereference"],
+    ),
 ];
 
 /// The vocabulary name a source's parameter name stands for, if any.
@@ -415,6 +433,31 @@ mod tests {
         assert_eq!(v("mounting", "SMD"), Value::Mounting(Mounting::Smd));
         assert!(read("colour", "red").is_none());
         assert_eq!(names().len(), VOCABULARY.len());
+    }
+
+    #[test]
+    fn design_reviews_names_read_as_quantities() {
+        assert_eq!(
+            v("load_capacitance", "20 pF"),
+            v("load_capacitance", "0.02 nF")
+        );
+        assert!(matches!(
+            v("forward_voltage", "2.1 V"),
+            Value::Quantity {
+                dim: Dim::VOLTAGE,
+                ..
+            }
+        ));
+        assert_eq!(
+            v("reference_voltage", "800 mV"),
+            v("reference_voltage", "0.8 V")
+        );
+        assert_eq!(name_for("Load Capacitance"), Some("load_capacitance"));
+        assert_eq!(
+            name_for("Voltage - Forward (Vf) (Max)"),
+            Some("forward_voltage")
+        );
+        assert_eq!(name_for("Voltage - Reference"), Some("reference_voltage"));
     }
 
     #[test]

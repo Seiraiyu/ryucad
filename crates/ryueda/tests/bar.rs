@@ -44,6 +44,8 @@ mod ipc_gen;
 mod kicad_gen;
 #[path = "support/parts.rs"]
 mod parts;
+#[path = "support/review_round.rs"]
+mod review_round;
 #[path = "support/rp2040.rs"]
 mod rp2040;
 #[path = "support/rp2040_board.rs"]
@@ -787,6 +789,33 @@ fn warm<'a>(
     top: &'a Path,
 ) -> impl Fn(&[&str]) -> serde_json::Value + 'a {
     warm_with(board, run, top, Vec::new())
+}
+
+/// `ryueda args` on the warm daemon as [`warm_with`] runs it, its whole
+/// envelope, whether it succeeded or not.
+fn warm_envelope(
+    board: &Path,
+    run: &Path,
+    top: &Path,
+    env: &[(String, String)],
+    args: &[&str],
+) -> serde_json::Value {
+    let mut cmd = Command::cargo_bin("ryueda").unwrap();
+    // No repository above the test's folder is found (#1004).
+    cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
+    cmd.current_dir(board)
+        .env("RYUEDA_RUNTIME_DIR", run)
+        .env("RYUEDA_CONFIG_DIR", top.join("config"))
+        .env("RYUEDA_IDLE_TIMEOUT", "120")
+        .env_remove("RYUEDA_NO_DAEMON");
+    for v in ryueda_parts::distributor::env_vars() {
+        cmd.env_remove(v);
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.args(args).output().unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
 }
 
 /// [`warm`] with `env` set too.
@@ -3706,6 +3735,119 @@ fn the_bucks_ir_drop_runs_within_its_bar() {
         panic!(
             "the buck's PI bar is unset: measure it on a quiet machine with RYUEDA_BARS=1 \
              cargo test -p ryueda --release --test bar bucks_ir_drop -- --test-threads=1 \
+             --nocapture, and set it to twice the slowest round, rounded up to the next 10 ms"
+        )
+    });
+    assert!(
+        judged(&rounds, strict()) < bar(Duration::from_millis(ms)),
+        "{rounds:?}"
+    );
+}
+
+/// Design 1144's review bar (ryueda 12.F), in milliseconds: the RP2040's
+/// review brief with its board (its review data and the round's faults
+/// seeded), through `review brief` on a warm daemon: twice the slowest
+/// round, rounded up to the next 10 ms.
+///
+/// Measured 2026-12-14 on cox-worker-5 (Intel Core Ultra 7 265KF, 8 CPUs;
+/// load 2.77 to 3.26 before each run, left from the build), release, at
+/// dab02dfe6, three runs of three rounds: 140.12, 146.68 and 159.34 ms;
+/// 158.54, 156.26 and 140.00 ms; 147.73, 140.92 and 157.09 ms.
+const REVIEW_BRIEF_BAR_MS: Option<u64> = Some(320);
+
+/// The RP2040's review brief on a warm daemon (design 1144's bar, ryueda
+/// 12.F): the board replayed and seeded once, then three rounds each on a
+/// daemon and disk cache of its own, its board check warmed by `board
+/// drc` (which fails on the faults, as it must), so every round
+/// flattens, checks, runs the channels and rails and writes the brief.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_rp2040s_review_brief_within_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let run = dir.path().join("run");
+    let cache = |k: usize| {
+        dir.path()
+            .join(format!("cache{k}"))
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    let id = rp2040_board::BOARD;
+    {
+        let ryueda = warm_with(
+            &board,
+            &run,
+            dir.path(),
+            vec![("RYUEDA_CACHE_DIR".to_owned(), cache(9))],
+        );
+        ryueda(&["init"]);
+        for (path, text) in rp2040_parts::footprints()
+            .into_iter()
+            .chain(usb_si::files())
+        {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for args in rp2040::script()
+            .into_iter()
+            .chain(rp2040_parts::script())
+            .chain(rp2040_board::script())
+            .chain(usb_si::script(id))
+            .chain(review_round::rp2040(id))
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&args);
+        }
+        review_round::adjustable_symbol(&board);
+        for args in review_round::faults(id) {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&args);
+        }
+        ryueda(&["daemon", "stop"]);
+    }
+    let mut rounds = Vec::new();
+    let mut last = serde_json::Value::Null;
+    for k in 0..3 {
+        let ryueda = warm_with(
+            &board,
+            &run,
+            dir.path(),
+            vec![("RYUEDA_CACHE_DIR".to_owned(), cache(k))],
+        );
+        // DRC fails on the round's faults (C11 moved, the stub): it runs
+        // only to warm the board's check, so its answer is the envelope.
+        let drc = warm_envelope(
+            &board,
+            &run,
+            dir.path(),
+            &[("RYUEDA_CACHE_DIR".to_owned(), cache(k))],
+            &["board", "drc", id],
+        );
+        assert_eq!(drc["error"]["code"], "check_failed", "{drc}");
+        let t = Instant::now();
+        last = ryueda(&["review", "brief", "--board", id]);
+        rounds.push(t.elapsed());
+        ryueda(&["daemon", "stop"]);
+    }
+    assert!(
+        last["checklists"]["findings"].as_array().unwrap().len() >= 10,
+        "{}",
+        last["checklists"]
+    );
+    println!(
+        "the RP2040's review brief on a warm daemon: {rounds:?} ({})",
+        machine()
+    );
+    let ms = REVIEW_BRIEF_BAR_MS.unwrap_or_else(|| {
+        panic!(
+            "the review brief's bar is unset: measure it on a quiet machine with RYUEDA_BARS=1 \
+             cargo test -p ryueda --release --test bar review_brief -- --test-threads=1 \
              --nocapture, and set it to twice the slowest round, rounded up to the next 10 ms"
         )
     });

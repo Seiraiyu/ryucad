@@ -209,6 +209,16 @@ run board pi run main --out pi
 has '"passed":true' "the rails run clean"
 has '"rail":"VIN"' "VIN is solved"
 [ -s pi/pi-VIN.csv ] || { echo "FAIL board pi run wrote no CSV" && exit 1; }
+# Design review (ryueda 12.F): the checklists run, a review recorded
+# against R1, and the brief with its sheets.
+run review checklist run
+has '"coverage"' "the checklists run"
+run review record add --id r1
+run review record finding r1 --code review_note --ref top/r1 --message "R1 could be 1%"
+has '"finding"' "a finding is recorded"
+run review brief --board main --out brief
+has '"reviews"' "the brief holds the review"
+[ -s brief/sheets-top.svg ] || { echo "FAIL review brief drew no sheets" && exit 1; }
 # R3 turned over to the bottom: its tracks end on the top, so its two nets
 # open; its pick and place row says bottom.
 run board place main R3 --at 4.5,6 --side bottom

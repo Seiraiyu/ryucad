@@ -250,6 +250,25 @@ pub fn diff_with(
     if !sims.is_empty() {
         out.insert("sims".into(), json!(sims));
     }
+    // Design review's files (12.F): reviews and checklists, likewise.
+    let reviews = folder(
+        from.files,
+        to.files,
+        crate::dreview::record::REVIEW,
+        opts.all,
+    );
+    if !reviews.is_empty() {
+        out.insert("reviews".into(), json!(reviews));
+    }
+    let checklists = folder(
+        from.files,
+        to.files,
+        &crate::dreview::checklist::folder(),
+        opts.all,
+    );
+    if !checklists.is_empty() {
+        out.insert("checklists".into(), json!(checklists));
+    }
     if opts.netlist {
         out.insert("netlist".into(), json!(netlist(from, to, opts)?));
     }

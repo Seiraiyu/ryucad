@@ -1271,6 +1271,9 @@ pub fn check_project(
         .iter()
         .map(|s| s["warnings"].as_u64().unwrap_or(0))
         .sum();
+    // Recorded reviews (ryueda 12.F): open findings of severity error,
+    // and findings whose references no longer resolve.
+    let review = crate::dreview::record::check_faults(p, None);
     let errors = faults.iter().filter(|f| f.is_error()).count() as u64
         + erc["errors"].as_u64().unwrap_or(0)
         + schematic.iter().filter(|f| f.is_error()).count() as u64
@@ -1282,7 +1285,8 @@ pub fn check_project(
         + deps_errors
         + bom_errors
         + board_errors
-        + sim_errors;
+        + sim_errors
+        + review.iter().filter(|f| f.is_error()).count() as u64;
     let warnings = faults.iter().filter(|f| !f.is_error()).count() as u64
         + erc["warnings"].as_u64().unwrap_or(0)
         + schematic.iter().filter(|f| !f.is_error()).count() as u64
@@ -1294,7 +1298,8 @@ pub fn check_project(
         + (deps.len() as u64 - deps_errors)
         + (bom.len() as u64 - bom_errors)
         + board_warnings
-        + sim_warnings;
+        + sim_warnings
+        + review.iter().filter(|f| !f.is_error()).count() as u64;
     let mut report = json!({
         "schema": crate::OUTPUT_SCHEMA,
         "faults": fault::list(&faults),
@@ -1321,6 +1326,9 @@ pub fn check_project(
     }
     if let Some(s) = sims {
         report["sims"] = json!(s);
+    }
+    if !review.is_empty() {
+        report["review"] = json!(fault::list(&review));
     }
     if errors > 0 {
         return Err(crate::error::Error::new(

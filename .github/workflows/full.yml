@@ -312,6 +312,10 @@ jobs:
       # (release only: over nextest's 300 s on GitHub's runners in ci.yml).
       - if: matrix.part != 1
         run: cargo test -p ryueda --release --test cli the_rp2040_board_is_routed_clean_and_exports
+      # Plan 12.F: design review on the RP2040, clean and with the review
+      # round's eight seeded faults (release only, as the board's replay is).
+      - if: matrix.part != 1
+        run: cargo test -p ryueda --release --test design_review
       # Design 734's bars: 100,000 items loaded, checked, imported and
       # imported again, and where-used over ten checkouts (ten times looser
       # without RYUPLM_BARS). One test at a time: each bar times one
@@ -337,9 +341,9 @@ jobs:
       - if: matrix.part != 1
         run: cargo test -p ryueda --release --test schematic_corpus the_corpus_from_nothing
       # Plan 4.D: two branches of each corpus circuit merged through Git
-      # and settled by their first repairs.
+      # and settled by their first repairs, and the buck's board (plan 14.C).
       - if: matrix.part != 1
-        run: cargo test -p ryueda --release --test schematic_corpus corpus_branches
+        run: cargo test -p ryueda --release --test schematic_corpus -- corpus_branches corpus_board_branches
       - if: matrix.part != 1
         run: cargo test -p ryucad-app --release --test lazy -- --nocapture
       # #400: the window's open keeps its daemon within its budget.
