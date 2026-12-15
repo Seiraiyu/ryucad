@@ -408,11 +408,188 @@ fn plane_near(s: &BoardShapes, src: &Source, d: Nm, f: &Filter, out: &mut Found)
     }
 }
 
+/// The overlaps `board overlaps` lists (ryueda 17.A), until stage 16
+/// makes them rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overlap {
+    /// Silk (a designator or a footprint's art) on a pad's mask opening.
+    SilkMask,
+    /// A track over a part's courtyard, on its side, of a net the part
+    /// has no pad on.
+    TrackCourtyard,
+    /// A via's disc on a pad's copper, on a layer both have.
+    ViaPad,
+    /// A track partly over a void in a neighbouring plane.
+    TrackSplit,
+}
+
+impl Overlap {
+    pub fn parse(text: &str) -> Result<Overlap> {
+        Ok(match text {
+            "silk-mask" => Overlap::SilkMask,
+            "track-courtyard" => Overlap::TrackCourtyard,
+            "via-pad" => Overlap::ViaPad,
+            "track-split" => Overlap::TrackSplit,
+            _ => {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!(
+                        "--kind is silk-mask, track-courtyard, via-pad or track-split, not {text}"
+                    ),
+                )
+                .with("param", "kind"));
+            }
+        })
+    }
+}
+
+/// Where two bodies touch (a nearest point), and whether that is
+/// uncertain; `None` when they don't.
+fn touching(a: &Body, b: &Body) -> Option<(Point, bool)> {
+    match measure::touches(a, b) {
+        measure::Verdict::No => None,
+        v => {
+            let at = measure::distance(a, b).map_or(Point::new(0, 0), |x| x.a);
+            Some((at, v == measure::Verdict::Uncertain))
+        }
+    }
+}
+
+/// The overlaps of one kind, sorted by their references; `layer` keeps
+/// one copper layer's (by index).
+pub fn overlaps(
+    c: &Connectivity,
+    s: &BoardShapes,
+    rules: &super::rules::Rules,
+    kind: Overlap,
+    layer: Option<usize>,
+) -> Vec<Value> {
+    let opts = BodyOptions::default();
+    let n = s.n();
+    let board = &c.built.board;
+    let mut out = Vec::new();
+    match kind {
+        Overlap::SilkMask => {
+            for (i, side) in ["top", "bottom"].into_iter().enumerate() {
+                let outer = if i == 0 { 0 } else { n - 1 };
+                if layer.is_some_and(|l| l != outer) {
+                    continue;
+                }
+                let silk = format!("silk.{side}");
+                let masks: Vec<(&str, Body)> = s
+                    .pads
+                    .iter()
+                    .filter_map(|p| {
+                        Some((
+                            p.reference.as_str(),
+                            Body::of_shape(p.mask[i].as_ref()?, &opts),
+                        ))
+                    })
+                    .collect();
+                for (owner, shape) in s.layers.get(&silk).into_iter().flatten() {
+                    let a = Body::of_shape(shape, &opts);
+                    for (pad, m) in &masks {
+                        if let Some((at, uncertain)) = touching(&a, m) {
+                            out.push(
+                                json!({"a": owner, "b": format!("{pad}#mask"), "layer": silk,
+                                            "at": [at.x, at.y], "uncertain": uncertain}),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Overlap::TrackCourtyard => {
+            let mut nets_of: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+            for p in &s.pads {
+                if let Some(net) = &p.net {
+                    nets_of
+                        .entry(p.occurrence.as_str())
+                        .or_default()
+                        .insert(net.as_str());
+                }
+            }
+            for t in &s.tracks {
+                let Some(l) = t.layer.index(n) else {
+                    continue;
+                };
+                if (l != 0 && l + 1 != n) || layer.is_some_and(|x| x != l) {
+                    continue;
+                }
+                let bottom = l + 1 == n && n > 1;
+                let a = Body::of_shape(&t.shape, &opts);
+                for ct in s.courtyards.iter().filter(|ct| ct.bottom == bottom) {
+                    let own = nets_of
+                        .get(ct.occurrence.as_str())
+                        .is_some_and(|ns| ns.contains(t.net.as_str()));
+                    if own {
+                        continue;
+                    }
+                    if let Some((at, uncertain)) = touching(&a, &Body::of_shape(&ct.shape, &opts)) {
+                        out.push(
+                            json!({"a": format!("{board}:track/{}", t.id), "b": ct.owner,
+                                        "layer": c.built.layer_name(l), "net": t.net,
+                                        "at": [at.x, at.y], "uncertain": uncertain}),
+                        );
+                    }
+                }
+            }
+        }
+        Overlap::ViaPad => {
+            for v in &s.vias {
+                let a = Body::of_shape(&v.shape, &opts);
+                for p in &s.pads {
+                    let shared =
+                        (v.from..=v.to).find(|&l| p.on(l, n) && layer.is_none_or(|x| x == l));
+                    let Some(l) = shared else {
+                        continue;
+                    };
+                    if let Some((at, uncertain)) = touching(&a, &Body::of_shape(&p.copper, &opts)) {
+                        out.push(
+                            json!({"a": format!("{board}:via/{}", v.id), "b": p.reference,
+                                        "layer": c.built.layer_name(l),
+                                        "same_net": p.net.as_deref() == Some(v.net.as_str()),
+                                        "at": [at.x, at.y], "uncertain": uncertain}),
+                        );
+                    }
+                }
+            }
+        }
+        Overlap::TrackSplit => out = track_split(c, s, rules, layer),
+    }
+    out.sort_by(|x, y| {
+        (x["a"].as_str(), x["b"].as_str(), x["layer"].as_str()).cmp(&(
+            y["a"].as_str(),
+            y["b"].as_str(),
+            y["layer"].as_str(),
+        ))
+    });
+    out
+}
+
+/// Task 6 fills this in.
+fn track_split(
+    _c: &Connectivity,
+    _s: &BoardShapes,
+    _rules: &super::rules::Rules,
+    _layer: Option<usize>,
+) -> Vec<Value> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::board::file::CopperLayer;
     use crate::board::testing::{MM, UM, board};
+
+    fn rules() -> crate::board::rules::Rules {
+        crate::board::rules::Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_2L),
+            None,
+            Default::default(),
+        )
+    }
 
     fn checked(
         s: crate::board::shapes::BoardShapes,
@@ -575,6 +752,59 @@ mod tests {
                 .unwrap()
                 .iter()
                 .all(|n| n.net.as_deref() == Some("a"))
+        );
+    }
+
+    #[test]
+    fn overlaps_name_silk_on_mask_foreign_tracks_and_vias_on_pads() {
+        let mut s = board(30 * MM, 20 * MM);
+        s.smd("u1", "1", (10 * MM, 10 * MM), (MM, MM), Some("a"))
+            .courtyard("u1", (10 * MM, 10 * MM), (4 * MM, 4 * MM), false)
+            .designator("U1", (10 * MM, 10 * MM), "silk.top")
+            .track(
+                "t1",
+                "b",
+                CopperLayer::Top,
+                200 * UM,
+                &[(5 * MM, 11 * MM), (15 * MM, 11 * MM)],
+            )
+            .track(
+                "t2",
+                "a",
+                CopperLayer::Top,
+                200 * UM,
+                &[(10 * MM, 10 * MM), (10 * MM, 15 * MM)],
+            )
+            .via("v1", "a", (10 * MM + 300 * UM, 10 * MM), 300 * UM, 600 * UM);
+        // The designator's strokes also go onto the silk layer, as the
+        // board's shapes put them.
+        let des = s.designators[0].shape.clone();
+        s.layers
+            .entry("silk.top".into())
+            .or_default()
+            .push(("b:U1".into(), des));
+        let (c, s) = checked(s);
+        let silk = overlaps(&c, &s, &rules(), Overlap::SilkMask, None);
+        assert_eq!(silk[0]["a"], "b:U1", "{silk:?}");
+        assert_eq!(silk[0]["b"], "b:u1/1#mask");
+        let tc = overlaps(&c, &s, &rules(), Overlap::TrackCourtyard, None);
+        // t1 (net b) crosses u1's courtyard; t2 (net a) is u1's own.
+        assert_eq!(tc.len(), 1, "{tc:?}");
+        assert_eq!(tc[0]["a"], "b:track/t1");
+        assert_eq!(tc[0]["b"], "b:u1");
+        let vp = overlaps(&c, &s, &rules(), Overlap::ViaPad, None);
+        assert_eq!(vp.len(), 1, "{vp:?}");
+        assert_eq!(
+            (
+                vp[0]["a"].as_str(),
+                vp[0]["b"].as_str(),
+                vp[0]["same_net"].as_bool()
+            ),
+            (Some("b:via/v1"), Some("b:u1/1"), Some(true))
+        );
+        assert_eq!(
+            Overlap::parse("bogus").unwrap_err().code,
+            Code::InvalidParam
         );
     }
 }
