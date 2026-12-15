@@ -3,6 +3,7 @@
 //! line and toasts, over a [`Window`].
 
 use crate::core::command::{COMMANDS, places};
+use crate::core::comments::Type;
 use crate::core::keys::{Keymap, consume};
 use crate::core::link::Daemon;
 use crate::core::prefs;
@@ -131,6 +132,11 @@ impl App {
             "view.compare_stop" => w.set_compare(None),
             "view.blink" => w.flip_key(),
             "view.flip_board" => w.flip_board(),
+            "comment.on_selection" => w.comment_on_selection(Type::Comment),
+            "comment.request" => w.comment_on_selection(Type::Request),
+            "comment.assume" => w.comment_on_selection(Type::Assumption),
+            "comment.area" => w.comment_on_area(),
+            "view.comments" => shell::open(&SPEC, &mut self.tree, "comments"),
             _ => {}
         }
     }
@@ -403,6 +409,7 @@ impl App {
                 }
             }
             Some(ryu_app::toast::Action::Undo(_)) => w.undo(),
+            Some(ryu_app::toast::Action::Annotation(id)) => w.show_comment(&id),
             _ => {}
         }
     }
@@ -444,6 +451,14 @@ impl App {
         }
     }
 
+    /// The Comments tile opens when a comment is begun or chosen (ryueda
+    /// 19.A).
+    fn follow_comments(&mut self) {
+        if self.opened_mut().is_some_and(|w| w.take_open_comments()) {
+            shell::open(&SPEC, &mut self.tree, "comments");
+        }
+    }
+
     /// One frame: what eframe's `ui` and the tests' harness call. `gpu`
     /// is the window's wgpu state, which the Board tile draws with
     /// (`None` with none: `--smoke`).
@@ -473,6 +488,7 @@ impl App {
         }
         self.follow_merge();
         self.follow_board();
+        self.follow_comments();
         let title = self.title();
         if self.titled.as_ref() != Some(&title) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

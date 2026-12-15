@@ -352,6 +352,45 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
         let at = screen(sc.pins[*k].at);
         painter.circle_stroke(at, (0.6 * zoom).max(4.0), Stroke::new(2.0, *c));
     }
+    // Comments' and assumptions' pins on this sheet (ryueda 19.A).
+    let nm = |p: [i64; 2]| screen([p[0] as f64 / 1e6, p[1] as f64 / 1e6]);
+    crate::ui::comments::paint_markers(
+        &painter,
+        &w.comments.on_sheet(&sc.block, &sc.sheet),
+        sc.paper.canvas,
+        nm,
+    );
+    // An area being dragged out for a comment.
+    if crate::ui::comments::arming(w) {
+        let start = ui.make_persistent_id("comment area start");
+        if r.drag_started_by(egui::PointerButton::Primary)
+            // Where the button went down: the drag starts past egui's
+            // threshold, a few points on.
+            && let Some(p) = ui.input(|i| i.pointer.press_origin())
+        {
+            ui.data_mut(|d| d.insert_temp(start, p));
+        }
+        let from: Option<Pos2> = ui.data(|d| d.get_temp(start));
+        if let (Some(a), Some(b)) = (from, r.interact_pointer_pos().or(r.hover_pos())) {
+            painter.rect_stroke(
+                egui::Rect::from_two_pos(a, b),
+                0.0,
+                Stroke::new(1.5, crate::ui::comments::AMBER),
+                egui::StrokeKind::Inside,
+            );
+            if r.drag_stopped() {
+                ui.data_mut(|d| d.remove::<Pos2>(start));
+                let to_nm = |p: Pos2| {
+                    let q = to_sheet(&cam, p);
+                    [(q[0] * 1e6).round() as i64, (q[1] * 1e6).round() as i64]
+                };
+                let (block, sheet) = (sc.block.clone(), sc.sheet.clone());
+                if let Some(d) = w.comments.draft.as_mut() {
+                    d.sheet_area(&block, &sheet, to_nm(a), to_nm(b));
+                }
+            }
+        }
+    }
     // A scene that couldn't be drawn again: greyed, the error over it.
     if let Some(e) = &w.scene_error {
         painter.rect_filled(rect, 0.0, Color32::from_black_alpha(96));
