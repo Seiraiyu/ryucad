@@ -99,6 +99,9 @@ pub struct View {
     picked_at: (u64, bool, bool),
     /// Every mesh's picking trees, kept across pickers (#1506).
     trees: crate::core::pick::MeshTrees,
+    /// What the hover last picked, and what that pick read (#1506): a
+    /// frame that would read the same picks nothing.
+    hovered_at: Option<(HoverAt, Option<Hit>)>,
     /// The point vertex positions are relative to on the GPU.
     reference: Option<[f64; 3]>,
     scene: Option<Scene>,
@@ -186,6 +189,19 @@ enum Handle {
     Step,
     /// The Move tool's arrows and rings.
     Mover,
+}
+
+/// What the hover's pick reads (#1506, design 1384): the pointer, the
+/// viewport's size, the camera, the picker (its id moves with the
+/// model, its meshes, sections, sketches and datums shown) and the
+/// selection filter.
+#[derive(Clone, Debug, PartialEq)]
+struct HoverAt {
+    px: [f64; 2],
+    size: [f64; 2],
+    camera: Camera,
+    picker: u64,
+    filter: crate::core::pick::Filter,
 }
 
 /// The points of meshes that frame them from one direction
@@ -448,6 +464,7 @@ impl View {
             picker: None,
             picked_at: (0, true, true),
             trees: Default::default(),
+            hovered_at: None,
             reference: None,
             scene: None,
             texture: None,
@@ -1837,7 +1854,31 @@ impl View {
         self.hover = match response.hover_pos() {
             Some(p) if !response.dragged() && !over_cube => {
                 let _p = crate::core::clock::enter("hover");
-                self.picker(ws).pick_with(&pr, size, local(p), filter)
+                let at = HoverAt {
+                    px: local(p),
+                    size,
+                    camera: self.nav.camera.clone(),
+                    picker: self.picker(ws).id(),
+                    filter,
+                };
+                match &self.hovered_at {
+                    // Nothing the pick reads has moved: its answer stands.
+                    Some((was, hit)) if *was == at => {
+                        let hit = hit.clone();
+                        // Debug builds (every test) check the cache.
+                        #[cfg(debug_assertions)]
+                        {
+                            let fresh = self.picker(ws).pick_check(&pr, size, at.px, filter);
+                            debug_assert_eq!(hit, fresh, "the hover's cache is stale");
+                        }
+                        hit
+                    }
+                    _ => {
+                        let hit = self.picker(ws).pick_with(&pr, size, at.px, filter);
+                        self.hovered_at = Some((at, hit.clone()));
+                        hit
+                    }
+                }
             }
             _ => None,
         };
