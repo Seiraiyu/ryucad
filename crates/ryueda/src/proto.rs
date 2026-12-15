@@ -2066,6 +2066,15 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
     },
+    /// The board in words (ryueda 17.A): parts, nets and a summary.
+    #[serde(rename = "board.describe")]
+    BoardDescribe {
+        board: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        refs: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
+    },
     /// A finding waived with a reason, or (`remove`) its waiver removed.
     #[serde(rename = "board.waive")]
     BoardWaive {

@@ -525,6 +525,49 @@ pub fn overlaps(
     }))
 }
 
+/// `board.describe` (ryueda 17.A): each part, each net and a summary of
+/// the board, in words an agent can read without a render.
+pub fn describe(
+    session: &mut Session,
+    board: &str,
+    refs: &[String],
+    nets: &[String],
+) -> Result<Value> {
+    let id = find(session.project(), board)?.id.clone();
+    let c = session.board_check(&id)?;
+    let mut parts = super::describe::parts(&c.conn, &c.shapes, refs);
+    let links = connections(&c);
+    for p in &mut parts {
+        let pre = format!("{}/", p["reference"].as_str().unwrap_or_default());
+        let open: Vec<Value> = links
+            .iter()
+            .filter(|x| {
+                x["a"].as_str().is_some_and(|a| a.starts_with(&pre))
+                    || x["b"].as_str().is_some_and(|b| b.starts_with(&pre))
+            })
+            .cloned()
+            .collect();
+        p["open"] = json!(open);
+    }
+    let mut by_code: std::collections::BTreeMap<String, usize> = Default::default();
+    for f in &c.findings {
+        *by_code
+            .entry(json!(f.code).as_str().unwrap_or_default().to_owned())
+            .or_default() += 1;
+    }
+    Ok(json!({
+        "board": format!("board/{id}"),
+        "revision": session.project().boards[&id].revision,
+        "parts": parts,
+        "nets": super::describe::nets(&c.conn, &c.shapes, nets),
+        "summary": {
+            "open": links.len(),
+            "findings": by_code,
+            "density": super::describe::density(&c.conn, &c.shapes),
+        },
+    }))
+}
+
 /// `board ratsnest` (design 924): each open net's unrouted connections,
 /// the nearest links that would join its islands, narrowed to a net or
 /// to the connections with an end on a part; and how many parts are

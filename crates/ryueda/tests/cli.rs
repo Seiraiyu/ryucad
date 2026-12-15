@@ -972,6 +972,7 @@ fn every_protocol_method_has_a_command() {
         ("board.measure", &["board", "measure"]),
         ("board.near", &["board", "near"]),
         ("board.overlaps", &["board", "overlaps"]),
+        ("board.describe", &["board", "describe"]),
         ("board.impedance", &["board", "impedance"]),
         ("board.length", &["board", "length"]),
         ("board.ratsnest", &["board", "ratsnest"]),
@@ -14410,4 +14411,41 @@ fn board_overlaps_lists_each_kind_on_the_buck() {
         "board_layer_not_found",
         1,
     );
+}
+
+#[test]
+fn board_describe_gives_the_buck_in_words() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let v = p.ok(&["board", "describe", id]);
+    let parts = v["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 20, "{v}");
+    let u1 = parts
+        .iter()
+        .find(|x| x["reference"] == format!("{id}:U1"))
+        .unwrap();
+    assert!(
+        u1["neighbours"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|s| !s.as_array().unwrap().is_empty()),
+        "{u1}"
+    );
+    assert!(u1["crowding_ppm"].as_i64().unwrap() > 0, "{u1}");
+    assert!(
+        v["nets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["net"] == "ss"),
+        "{v}"
+    );
+    assert!(v["summary"]["findings"].is_object(), "{v}");
+    assert_eq!(v["summary"]["density"].as_array().unwrap().len(), 4, "{v}");
+    // Narrowed.
+    let one = p.ok(&["board", "describe", id, "--ref", "C4", "--net", "ss"]);
+    assert_eq!(one["parts"].as_array().unwrap().len(), 1, "{one}");
+    assert_eq!(one["nets"].as_array().unwrap().len(), 1, "{one}");
+    assert!(one["parts"][0]["open"].is_array(), "{one}");
 }

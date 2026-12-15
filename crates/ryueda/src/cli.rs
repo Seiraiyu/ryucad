@@ -2712,6 +2712,20 @@ enum BoardCmd {
         #[arg(long)]
         layer: Option<String>,
     },
+    /// The board in words, for an agent that can't see a render: each
+    /// part's neighbours by side (n, e, s, w within 5 mm, with gaps),
+    /// crowding, other nets' tracks over it, its designator (where, how it
+    /// reads, over pads?) and open connections; each net's tracks, vias,
+    /// layers and pours; the board's open connections, findings by code,
+    /// copper density per 5 mm cell and free squares. --ref and --net
+    /// narrow it, each repeatable.
+    Describe {
+        board: String,
+        #[arg(long = "ref")]
+        refs: Vec<String>,
+        #[arg(long = "net")]
+        nets: Vec<String>,
+    },
     /// The unrouted connections of the board's open nets: for each, the
     /// nearest link joining two of its islands, with each end's reference,
     /// layer and point. --net for one net, --ref for a part's.
@@ -6347,6 +6361,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             a: a.clone(),
             b: b.clone(),
             layer: layer.clone(),
+        },
+        Command::Board(BoardCmd::Describe { board, refs, nets }) => Request::BoardDescribe {
+            board: board.clone(),
+            refs: refs.clone(),
+            nets: nets.clone(),
         },
         Command::Board(BoardCmd::Overlaps { board, kind, layer }) => Request::BoardOverlaps {
             board: board.clone(),
