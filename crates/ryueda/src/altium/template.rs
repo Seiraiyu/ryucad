@@ -24,8 +24,10 @@ pub fn field(name: &str) -> String {
         "date" => "{date}".into(),
         "currentdate" => "{output_date}".into(),
         "sheetsize" => "{paper}".into(),
-        "sheetnumber" => "{sheet}".into(),
-        "sheettotal" => "{sheets}".into(),
+        // Altium numbers sheets through the document, as `{page}` does
+        // (`{sheet}` is a sheet's name here).
+        "sheetnumber" => "{page}".into(),
+        "sheettotal" => "{pages}".into(),
         "companyname" | "organization" => "{organisation}".into(),
         other => format!("{{{}}}", property(other)),
     }
@@ -517,7 +519,7 @@ mod tests {
         // 500 × 120 of 10 mil: 127 × 30.48 mm.
         assert_eq!(r.block.size, [127_000_000, 30_480_000]);
         let texts: Vec<&str> = r.block.cells.iter().map(|c| c.text.as_str()).collect();
-        assert_eq!(texts, ["TITLE", "{title}", "SHEET {sheet} OF {sheets}"]);
+        assert_eq!(texts, ["TITLE", "{title}", "SHEET {page} OF {pages}"]);
         assert_eq!(r.block.cells[1].weight, TextWeight::Semibold);
         assert_eq!(r.block.lines.len(), 2);
         assert_eq!(r.logos.len(), 1);

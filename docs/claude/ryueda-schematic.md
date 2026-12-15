@@ -352,3 +352,75 @@ The design is document 519 in the Coxswain planning project `ryucad-ryukei`; thi
 - **Bars.** On cox-worker-3 (Intel Core Ultra 5 250K Plus, 18 threads, Linux 7.0, load about 3.5 from a build just finished), with `RYUEDA_BARS=1`: the RP2040's largest sheet (`s1`, 178 owners) drawn through a warm daemon in 30.8 ms, kept in 9.2 ms (bar 50 ms). A 500-part block's sheet drawn again 3.67 s after the write that edited a value (bar 150 ms): unmet, and the test is ignored until #802. `schem::lay` takes 3.50 s of it (the engine lays the block out again with the stored layout as `previous`, as `render`, `describe` and the write itself do); lint, revisions, paint and owners take about 60 ms.
 - **A block placing itself.** `schem::layers` stops where a block is already on its path, not only at 64 deep: a root placing itself twice walked 2^64 paths (found by the `eda` fuzz target through `scene`; its input is the corpus's seed).
 - **Testing.** Unit tests (`refs`, `scene`'s items, owners, boxes, hashes and cache, `view`'s camera and JSON, `pdf::paper_items`); `tests/live.rs` (a person's window and agents on one `Live` through `server::answer`: selection, highlights, status, views, `view.show`, pruning after a write and after an outside change); `tests/cli.rs` (`scene` both ways, the value edit moving one owner's hash, every participant command through the daemon and refused in process, a watcher hearing `participant.changed` with the view's keys, parity); `tests/golden/ryueda.txt`'s `schematic.*.scene.light|dark` (one thread and eight; no other key moved); the `eda` fuzz target drawing scenes; the bars in `tests/schematic_corpus.rs` and `tests/bar.rs`.
+
+## Paper and names (decided in ryueda phase 18)
+
+The design is document 1362 in the Coxswain planning project `ryucad-ryukei`; this is its plan 18.A (phases 1 and 2), plan document 1371.
+
+- **Title-block templates** (`ryueda::title_block`, #1470).
+  - **The file.** `library/title_blocks/<id>.json` (kind `ryueda.title_block`, format 1), in a library project or the project's own library. It holds `name` and `variants`: `first` and `continuation`; one alone serves every sheet.
+  - **A variant** has `size`, `lines` (polylines, `thin`/`normal`/`heavy`), `cells`, `images` (PNG files beside it, `<id>-logo-<n>.png`) and `shapes` (filled or stroked polylines, `#rrggbb`).
+  - **A cell** has a `rect`, an optional `label` (1.5 mm, its top left), `text` (a property template), `size` (1 to 10 mm), `weight`, `align`, `fit` (`clip` with an ellipsis, or `shrink` by 0.1 mm to 1 mm first), `baseline` (1.625 mm by default) and `left_rule`.
+  - **Units.** Lengths are integer nanometres from the block's lower left; the block's lower right sits on the drawing frame's.
+  - **Checks.** `Template::check` gives `title_block_invalid` at a JSON pointer. A library load adds a fault for a logo missing, past 1 MiB, past 4096 px a side, or not a PNG.
+- **The built-in `ryu` template** (`title_block::builtin`) is plan 2.E's 140 × 16 mm block as data. Drawn, it gives `pdf::title_items_in`'s items in the same order (`the_builtin_template_draws_the_pdfs_items_in_order`), so no PDF or scene of an unstyled project moved.
+- **The style names the template**: `title_block.template` (`<id>`, `<alias>/<id>`, or `ryu`), a sixth `TitleField` beside the five text fields, lockable as `title_block.template`.
+  - `title_block::resolve` gives the template, its logos and, when the named one is missing or has errors, a `template_not_found` warning in `check`'s `style`; the built-in block is drawn then.
+  - `Layers::title_field_from` says where each field came from (`project`, `organisation`, `builtin`) and whether it is locked.
+- **The band** at a page's foot is the template's tallest variant plus `title_block::GAP` (4 mm): `schem::band`, 20 mm for the built-in, as `TITLE_BAND` was. So a sheet's drawing area doesn't depend on which page it lands on, and a template change lays its blocks out again in the same change (`keep_current`: their paper moved).
+- **Pages.**
+  - The first page `output` writes draws the `first` block, the rest the `continuation` one.
+  - A cell reads:
+    - the style's fields as `{title}`, `{number}`, `{revision}`, `{date}`, `{organisation}`;
+    - `{design_block}` and `{sheet_of}` (`n/m`);
+    - the built-ins `design`, `block`, `sheet` (its name), `sheets`, `page`, `pages`, `paper` (`A3`, `ANSI B`: `schem::paper_name`), `commit_date`, `output_date`;
+    - every property the block's levels set (`output::title_values`).
+  - `paper`, `page`, `pages`, `commit_date` and `output_date` joined `props::BUILT_IN`, so a file may not set them.
+  - `scene` and `render` number pages from the committed layouts (`output::stored_pages`: the design depth first as `output` pages it, a block with no layout one sheet); `output` numbers its real pages.
+- **Dates.** No clock unless asked.
+  - `{output_date}` is `output --date YYYY-MM-DD|today` (UTC), else empty.
+  - `{commit_date}` is the last commit that touched the project (`git::commit_date`), empty outside Git or with uncommitted changes, and computed only when a cell or field reads it (`title_block::wants`).
+  - Dates come from `title_block::civil` (integers only).
+- **Images.**
+  - `ryusch::paint::Item::Image { rect, png }`, placed with its aspect kept, centred in its cell's rect.
+  - SVG writes a data URI (`ryusch::svg::base64`).
+  - The PDF writes one XObject per distinct PNG with its alpha as a soft mask (`ryu_draw::pdf::Extras::images`, `Canvas::image`; no images, the bytes as before).
+  - `render`'s PNG draws each `<image>` itself after resvg, which is built without raster images (`schemcmd::svg_images`).
+  - The scene's item is `{"type": "image", "rect", "png"}` (Base64).
+  - **SVG logos** are converted to `shapes` once, when the template is written (`title_cmd::svg_shapes`: usvg, curves in eight segments, fitted to the logo's rect), so drawing never runs usvg, whose transforms use the platform's `f32` sines.
+- **Commands.**
+  - **Templates.** `title-block put ID --json @FILE [--logo FILE.png|FILE.svg --logo-rect X0,Y0,X1,Y1]... [--variant first|continuation]`, `title-block show <id>|<alias>/<id>|ryu`, `title-block list` and `title-block remove ID` (logos with it). These are one logged change each, guarded by the library's revision, written into the project's own library.
+  - **Fields** (#1469). `style title-block` shows each field, its value, its layer and its lock, and the template's cells. `style title-block set FIELD=TEXT... [--template ID]` and `unset FIELD...` refuse an unknown field naming the five and `template`, and a lock with `style_locked`.
+  - **Locks.** `style lock|unlock KEY...` work in a library project only; elsewhere it is `invalid_param` naming `style_from`. A library project's own `style.json` is judged as an organisation's (`style::own_layer`), so its `locks`, `standards` and `lint` are no longer `style_invalid` there.
+  - **The style answer.** `style` answers `title_block` and `lock_details` (`{lock, pins}`) beside `locks`.
+- **`render`'s paper** (#1483).
+  - Without `--fit` each sheet is drawn on its paper (border, zones, title block) as `output` pages it, the sheets side by side in canvas order, `canvas::GAP` apart (`ryusch::svg::draw_on_paper`, `scene::sheet_paper`). `--no-paper` draws the frameless canvas, and `--fit --paper` both.
+  - `--frame` and `--compare` draw no paper, and refuse `--paper`, because the hosted service reads those renders. `place`'s and `layout`'s `--dry-run --render`, and the design review's sheets, stay frameless.
+  - The answer says `paper`.
+- **`scene`'s `blocks`** (#952). Every block a design places, root first, each once, with:
+  - `name`, its occurrences' `instances`, `laid_out`;
+  - its first occurrence's `sheets` (`id`, `name`, `paper`) in canvas order.
+
+  It is built from the committed layouts only (`scene::design_blocks`), and is a field added to a schema-1 answer.
+- **Overline markup** (#1471, `ryusch::markup`).
+  - `~{…}` overlines its text, several spans a name; an unclosed `~{` and a bare `~` are text. Names are stored as written.
+  - `font::width_in` measures the plain text.
+  - One pass at the end of `paint::sheet_in`, and of `title_block::block_items`, makes each such text plain and adds a bar per overlined run: a polyline at cap height (727/1000 em) plus 0.15 mm, a fifteenth of the size wide, the text's owner and colour. Vertical text's bar lies left of its baseline.
+  - The vocabulary matches either form (`U1.PB` is `U1.~{PB}`).
+  - Netlists' and `scene`'s pins give `text` (the plain name) beside `name` when it has markup.
+- **`sym_active_low`** (weight 2 a pin) and the standards' `active_low` (`overline` by default, `suffix_n`, `suffix_hash`, `prefix_n`; written only when not the default):
+  - **Reading.** `ActiveLow::read` reads `~{X}`, `X_N` or `X_B`, `X#`, and `nX` (X upper-case).
+  - **The rule.** A name in another form than the standards' is a finding, its fix the `set` op renaming the pin.
+- **.SchDot import** (#1470). See `ryueda-import.md`.
+- **Departures from the design** (plan 1371's):
+  - nanometres from the lower left;
+  - SVG logos converted when written;
+  - no paper with `--compare` or `--frame`;
+  - `.SchDot`'s `=DocumentNumber`, `=Revision`, `=Date`, `=CompanyName` read the fields `{number}`, `{revision}`, `{date}`, `{organisation}`, and `=SheetNumber`/`=SheetTotal` read `{page}`/`{pages}` (here `{sheet}` is a sheet's name);
+  - `{page}`/`{pages}` in `scene` and `render` from the committed layouts.
+
+  An Altium project's `TemplateFileName` gives a note naming the `import altium <file.SchDot>` to run rather than importing it in the design's change.
+- **Testing.**
+  - Unit tests in `title_block`, `library`, `style`, `cascade`, `pdf`, `output`, `schemcmd` (PNG compositing), `altium::template`, `kicad::sch`, `symlint`, `ryusch::markup`, `ryusch::svg`, `ryu_draw::pdf` and ryueda-app's `core::scene` and `core::geom` (`triangulate`: the app fills concave logos as meshes).
+  - `tests/cli.rs`'s template, style, lock, put, `.SchDot`, render, scene and name tests.
+  - The `title_block` fuzz target.

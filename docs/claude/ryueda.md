@@ -129,3 +129,10 @@ The design is document 1361 in the Coxswain planning project `ryucad-ryukei`; th
 - **Git.** `comments/*.json merge=ryueda diff=ryueda`; a comment's `state`, `pins`, `suggest` and `view` are merge atoms, its replies merge by ID. The attributes line moved `merge.breakout.clashes.files` and `merge.buck.boards.files`, nothing else.
 - **Sessions track comments and recorded reviews.** `session::tracks` named neither `comments/` nor 12.F's `review/` and `review/checklists/`: after a file event the daemon read the project again without them, and a write after it took an ID already used. Found while making 19.A; `tracks_and_keep_agree_with_what_a_session_lists` lists both now.
 - **Testing.** Unit tests in `comment`, `merge` and `session`; `tests/cli.rs`'s `comments_requests_and_assumptions_on_the_buck`, both ways (the in-process copy takes the daemon's files after its undo), and `watchers_hear_of_comments`; the smoke test comments and assumes.
+
+## Title blocks and active low in libraries (decided in ryueda 18.A)
+
+The design is document 1362 in the Coxswain planning project `ryucad-ryukei`; plan 18.A, plan document 1371.
+
+- **`library/title_blocks/`** holds title-block templates (`<id>.json`) and their PNG logos (`[a-z0-9_-].png`), loaded into `Library::title_blocks` and `title_images` and hashed into the library's revision like every file. See `ryueda-schematic.md`'s Paper and names.
+- **Active low.** The standards' `active_low` (`overline`, `suffix_n`, `suffix_hash`, `prefix_n`) says how active-low pins are written. `sym_active_low` holds names to it; a pin name's `~{…}` is drawn with a bar.
