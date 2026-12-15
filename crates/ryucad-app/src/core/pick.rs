@@ -26,6 +26,16 @@ use std::sync::Arc;
 pub const EDGE_REACH: f64 = 5.0;
 pub const VERTEX_REACH: f64 = 7.0;
 
+thread_local! {
+    /// Triangles tested by `face_along` on this thread (#1514's count).
+    static TRIANGLE_TESTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many triangles rays have been tested against on this thread.
+pub fn triangle_tests() -> u64 {
+    TRIANGLE_TESTS.with(std::cell::Cell::get)
+}
+
 /// What is under the mouse.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -954,6 +964,7 @@ impl Picker {
             let m = b.mesh();
             for f in &m.faces {
                 for t in &m.triangles[f.triangles.0 as usize..f.triangles.1 as usize] {
+                    TRIANGLE_TESTS.with(|c| c.set(c.get() + 1));
                     let tri = t.map(|c| at(m, m.corners[c as usize].0));
                     // The nearest, and among equals the first body: the
                     // tree's order mustn't choose.
@@ -2203,5 +2214,91 @@ mod tests {
         let placed: Vec<[f64; 3]> = mesh_points(mesh).iter().map(|p| pose.apply(*p)).collect();
         assert_eq!(placed, picker.points(Some(&key)));
         assert!(picker.body_mesh(&("p".into(), "g".into())).is_none());
+    }
+
+    /// A plate of `n` × `n` quads in z = 0 over the unit square, one face,
+    /// and under its middle, 0.1 below, `k` short edges and `k` vertices
+    /// a few millimetres apart: hidden from above.
+    fn plate_over_edges(n: u32, k: u32) -> WireMesh {
+        let mut m = WireMesh {
+            origin: [0.0; 3],
+            chord: 0.0,
+            angle: 0.0,
+            positions: Vec::new(),
+            corners: Vec::new(),
+            triangles: Vec::new(),
+            faces: Vec::new(),
+            edges: Vec::new(),
+            vertices: Vec::new(),
+            faults: Vec::new(),
+        };
+        for j in 0..=n {
+            for i in 0..=n {
+                m.positions
+                    .push([i as f32 / n as f32, j as f32 / n as f32, 0.0]);
+            }
+        }
+        m.corners = (0..m.positions.len() as u32)
+            .map(|i| (i, [0.0, 0.0, 1.0]))
+            .collect();
+        let at = |i: u32, j: u32| j * (n + 1) + i;
+        for j in 0..n {
+            for i in 0..n {
+                let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+                m.triangles.extend([[a, b, c], [a, c, d]]);
+            }
+        }
+        m.faces.push(WireFace {
+            name: [1; 16],
+            corners: (0, m.corners.len() as u32),
+            triangles: (0, m.triangles.len() as u32),
+        });
+        let mut r = seeded(5);
+        let name = |i: u32, tag: u8| {
+            let mut n = [tag; 16];
+            n[..4].copy_from_slice(&i.to_be_bytes());
+            n
+        };
+        for e in 0..k {
+            let p = [0.497 + r() as f32 * 0.006, 0.497 + r() as f32 * 0.006, -0.1];
+            let q = [p[0] + 0.001, p[1], -0.1];
+            let base = m.positions.len() as u32;
+            m.positions.extend([p, q]);
+            m.edges.push((name(e, 2), vec![base, base + 1]));
+            m.vertices.push((name(e, 3), base));
+        }
+        m
+    }
+
+    #[test]
+    fn a_dense_mesh_from_afar_picks_in_few_triangle_tests() {
+        // #1514's shape: from afar, thousands of hidden edges and vertices
+        // within reach of the pointer, behind a face of 20,000 triangles.
+        // Before the trees and the bound, each was a ray over every
+        // triangle: 4 × 10^7 tests for one pick.
+        let model = model_of(plate_over_edges(100, 1000));
+        let picker = Picker::new(&model);
+        let camera = view::frame(
+            [0.0, 0.0, -0.1],
+            [1.0, 1.0, 0.0],
+            StandardView::Top,
+            view::DEFAULT_PROJECTION,
+        );
+        let pr = Projector::new(&camera, 1.0, [0.5, 0.5, -0.05], 0.8);
+        let size = [400.0, 400.0];
+        let n = pr.ndc([0.5, 0.5, 0.0]).unwrap();
+        let px = [(n[0] + 1.0) / 2.0 * size[0], (1.0 - n[1]) / 2.0 * size[1]];
+        let (points, curves) = picker.near(&pr, size, px, Filter::default());
+        assert!(
+            points.len() > 500 && curves.len() > 500,
+            "{} {}",
+            points.len(),
+            curves.len()
+        );
+        let before = triangle_tests();
+        let hit = picker.pick(&pr, size, px).unwrap();
+        let tested = triangle_tests() - before;
+        assert_eq!(hit.kind, Target::Body(EntityKind::Face));
+        assert!(tested <= 1_000_000, "{tested} triangle tests for one pick");
     }
 }
