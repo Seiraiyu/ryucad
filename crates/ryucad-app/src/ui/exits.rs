@@ -231,12 +231,13 @@ fn doing(out: &mut impl std::fmt::Write) {
     let ago = millis().saturating_sub(FRAME_BEGAN.load(Ordering::Relaxed)) / 1000;
     let _ = write!(out, "frames {frames}");
     if frames > 0 {
-        let still = if IN_FRAME.load(Ordering::Relaxed) {
-            ", still drawing it"
-        } else {
-            ""
-        };
-        let _ = write!(out, " (the last began {ago} s ago{still})");
+        let _ = write!(out, " (the last began {ago} s ago");
+        if IN_FRAME.load(Ordering::Relaxed) {
+            let _ = write!(out, ", still drawing it");
+            // Which phase (#1507): `, in viewport › hover for 98 s`.
+            crate::core::clock::write_running(&mut Prefixed { out, first: true });
+        }
+        let _ = write!(out, ")");
     }
     let _ = write!(
         out,
@@ -246,6 +247,21 @@ fn doing(out: &mut impl std::fmt::Write) {
         MESHES.load(Ordering::Relaxed),
         ASKED.load(Ordering::Relaxed),
     );
+}
+
+/// Writes `, ` before the first thing written through it, if anything is.
+struct Prefixed<'a, W: std::fmt::Write> {
+    out: &'a mut W,
+    first: bool,
+}
+
+impl<W: std::fmt::Write> std::fmt::Write for Prefixed<'_, W> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        if std::mem::take(&mut self.first) {
+            self.out.write_str(", ")?;
+        }
+        self.out.write_str(s)
+    }
 }
 
 /// Formats [`doing`] for an [`emergency`] line.
@@ -1054,5 +1070,25 @@ pub fn fail_for_tests(how: &str) {
             let _ = std::thread::spawn(|| deeper(0)).join();
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_still_drawing_says_which_phase_it_is_in() {
+        let _one = crate::core::clock::test_serial();
+        frame_begins();
+        crate::core::clock::begin();
+        let _v = crate::core::clock::enter("viewport");
+        let _h = crate::core::clock::enter("hover");
+        let mut s = String::new();
+        doing(&mut s);
+        assert!(
+            s.contains(", still drawing it, in viewport › hover for 0 s)"),
+            "{s}"
+        );
     }
 }
