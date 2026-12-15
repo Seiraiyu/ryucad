@@ -14553,6 +14553,23 @@ fn comments_requests_and_assumptions_on_the_buck() {
             "no assumption is on the board"
         );
     }
+    // And a sheet's render marks the assumptions on R9 and R8.
+    p.ok(&[
+        "render",
+        "--block",
+        "buck",
+        "--out",
+        "sheet.svg",
+        "--comments",
+    ]);
+    for top in [&p.direct, &p.daemon] {
+        let svg = fs::read_to_string(top.join("board/sheet.svg")).unwrap();
+        let marks = svg
+            .split("<g data-layer=\"assumptions\"")
+            .nth(1)
+            .expect("assumptions drawn");
+        assert_eq!(marks.matches("<circle").count(), 2, "{marks}");
+    }
     let c = p.ok(&["check"]);
     let codes: Vec<&Value> = c["comments"]
         .as_array()

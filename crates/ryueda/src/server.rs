@@ -601,6 +601,7 @@ fn working(
             fit,
             theme,
             frame,
+            comments,
             ..
         } => {
             let at = frame_projects(session, &frame)?;
@@ -619,6 +620,7 @@ fn working(
                 fit,
                 theme.unwrap_or_default(),
                 &frames,
+                comments,
             )
         }
         Request::LayoutPlace {
@@ -1037,6 +1039,7 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             fit,
             theme,
             frame,
+            comments,
             ..
         } => {
             let at = frame_projects(session, &frame)?;
@@ -1055,6 +1058,7 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
                 fit,
                 theme.unwrap_or_default(),
                 &frames,
+                comments,
             )
         }
         Request::Output { design, layers, .. } => {

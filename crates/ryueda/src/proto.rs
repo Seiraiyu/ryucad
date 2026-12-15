@@ -2663,6 +2663,10 @@ pub enum Request {
         /// Crop the view to what is drawn.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         fit: bool,
+        /// Each open comment's and assumption's pins marked, numbered
+        /// as `comments` numbers them (ryueda 19.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        comments: bool,
         /// light (the default) or dark (plan 2.E).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         theme: Option<ryusch::style::Theme>,

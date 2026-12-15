@@ -163,6 +163,7 @@ pub fn brief(
                 false,
                 ryusch::style::Theme::Light,
                 &[],
+                false,
             )?;
             if let Some(bytes) = a.binary {
                 written.push(json!({"name": format!("sheets-{b}.svg"),

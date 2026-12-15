@@ -492,6 +492,10 @@ enum Command {
         /// Crop to what is drawn, rather than the whole paper.
         #[arg(long)]
         fit: bool,
+        /// Mark each open comment's and assumption's pins, numbered as
+        /// `ryueda comments` numbers them.
+        #[arg(long)]
+        comments: bool,
         /// light (the default) or dark.
         #[arg(long, value_parser = ["light", "dark"])]
         theme: Option<String>,
@@ -6032,6 +6036,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             format,
             scale,
             fit,
+            comments,
             theme,
             compare,
             frame,
@@ -6040,6 +6045,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         } => {
             let format = picture_format(format.as_deref(), out)?;
             Request::Render {
+                comments: *comments,
                 compare: compare.clone(),
                 frame: frame.clone(),
                 design: design.clone(),
