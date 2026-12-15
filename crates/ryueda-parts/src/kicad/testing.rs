@@ -29,7 +29,7 @@ pub fn archive_with(files: &[(&str, &[u8])]) -> Vec<u8> {
         h.set_cksum();
         b.append(&h, *bytes).expect("in memory");
     }
-    crate::jlc::testing::gz(&b.into_inner().expect("in memory"))
+    crate::testing::gz(&b.into_inner().expect("in memory"))
 }
 
 pub const SYMBOLS: &str =

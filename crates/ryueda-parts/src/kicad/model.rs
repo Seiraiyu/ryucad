@@ -62,7 +62,7 @@ pub fn fetch_model(
         return Ok(p);
     }
     let url = format!("{}/{rel}", models_base(base));
-    let body = fetch.get(&url, call)?;
+    let body = fetch.get_at_most(&url, call, MAX_MODEL)?;
     let refuse = |reason: &str, m: String| {
         Error::new(Code::PartsSourceRefused, m)
             .with("source", super::NAME)
@@ -72,7 +72,7 @@ pub fn fetch_model(
     if body.len() > MAX_MODEL {
         return Err(refuse(
             "too_large",
-            format!("{url}: {} bytes, past {MAX_MODEL}", body.len()),
+            format!("{url}: more than {MAX_MODEL} bytes"),
         ));
     }
     if !body.trim_ascii_start().starts_with(b"ISO-10303-21;") {

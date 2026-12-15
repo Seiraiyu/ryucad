@@ -27,4 +27,6 @@ pub mod query;
 pub mod rate;
 pub mod record;
 pub mod source;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod time;
