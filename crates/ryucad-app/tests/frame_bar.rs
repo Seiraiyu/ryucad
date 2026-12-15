@@ -385,14 +385,31 @@ fn along(r: egui::Rect, i: usize, n: usize) -> egui::Pos2 {
 }
 
 /// The hover's scenarios on a loaded window: at rest over the model's
-/// middle, then moving.
-fn hovers(h: &mut Harness<'static, App>, name: &str) {
+/// middle, then moving. The pointer's first frame over the model (its
+/// meshes' trees built) is printed apart. Returns the runs, at rest and
+/// moving, having asserted that the one at rest picked nothing (44.B).
+fn hovers(h: &mut Harness<'static, App>, name: &str) -> (Run, Run) {
+    use ryucad_app::core::pick;
     let r = h.state().opened().view.rect;
     h.hover_at(r.center());
-    let run = measure(h, 300, |_, _| {});
-    report(&format!("{name}: pointer at rest"), &run);
-    let run = measure(h, 300, |h, i| h.hover_at(along(r, i, 150)));
-    report(&format!("{name}: pointer moving"), &run);
+    h.step();
+    eprintln!(
+        "\n== {name}: the first hover: {:.2} ms",
+        ms(clock::last().own("hover"))
+    );
+    let picks = pick::picks();
+    let rest = measure(h, 300, |_, _| {});
+    report(&format!("{name}: pointer at rest"), &rest);
+    let picked = pick::picks() - picks;
+    assert_eq!(
+        picked, 0,
+        "{name}: the pointer at rest picked {picked} times"
+    );
+    let moving = measure(h, 300, |h, i| h.hover_at(along(r, i, 150)));
+    report(&format!("{name}: pointer moving"), &moving);
+    let p99 = quantile(phase(&moving, "hover"), 0.99);
+    eprintln!("   hover p99: {p99:.2} ms");
+    (rest, moving)
 }
 
 #[test]
@@ -405,7 +422,14 @@ fn s4_the_radial_engines_hover() {
     p.ok(&["focus", "engine"]);
     let mut h = window(&p);
     until(&mut h, "the engine drawn", |a| drawn(a, 1));
-    hovers(&mut h, "4. radial engine");
+    let (_, moving) = hovers(&mut h, "4. radial engine");
+    // 44.B's bar (#1506).
+    let p99 = quantile(phase(&moving, "hover"), 0.99);
+    assert!(
+        p99 <= bar(3.0),
+        "the radial engine's hover, moving: p99 {p99:.2} ms, over {} ms",
+        bar(3.0)
+    );
 }
 
 #[test]
@@ -427,8 +451,15 @@ fn s5_a_dense_import_seen_from_afar() {
         o.view.nav.camera = ryucad::view::zoom(&c, 4.0, None);
     }
     h.step();
-    hovers(&mut h, "5. dense import from afar");
+    let (rest, moving) = hovers(&mut h, "5. dense import from afar");
     p.ok(&["config", "set", "display.quality", "normal"]);
+    // 44.B's bar (#1506, #1514's cause).
+    let worst = quantile(phase(&rest, "hover"), 1.0).max(quantile(phase(&moving, "hover"), 1.0));
+    assert!(
+        worst <= bar(8.0),
+        "the dense import's hover: worst {worst:.2} ms, over {} ms",
+        bar(8.0)
+    );
 }
 
 /// #1515's shape: an assembly with a dense import, 30 fixed plates and
