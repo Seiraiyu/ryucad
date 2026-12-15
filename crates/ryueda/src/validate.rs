@@ -709,7 +709,9 @@ pub fn retry_stamp(session: &Session) -> String {
 /// `merge.status`: what the merge in progress leaves to settle. Kept by
 /// [`key`], so asking again about the same state costs nothing.
 pub fn status(session: &mut Session) -> Result<Value> {
-    let key = key(session);
+    // A dry run's files aren't the ones the key is taken from (ryueda
+    // 15.A: every write is one until kept): no cached status then.
+    let key = if session.is_dry() { None } else { key(session) };
     if let (Some(k), Some((was, v))) = (&key, &session.merge_status)
         && k == was
     {

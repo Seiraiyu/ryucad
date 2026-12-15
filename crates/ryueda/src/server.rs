@@ -239,6 +239,13 @@ fn guarded<T>(
     }
 }
 
+/// Writes a real request makes directly, not staged dry first (ryueda
+/// 15.A): their answer reads the disk after the write (doctor's report
+/// is of the files on disk). Their files still go through
+/// `write::commit`, judged as every write's; a dry run of them is still
+/// one.
+const DIRECT: [&str; 1] = ["doctor.repair"];
+
 /// Answers one request against `session`, after bringing it up to date
 /// with the files. `live` is the daemon's live session (`None` in
 /// process) and `me` the participant asking.
@@ -328,7 +335,7 @@ pub fn answer(
             // kept (`write::keep`, 8.A's certificate: nothing is judged
             // twice) or, for --dry-run, put back. Undo and redo put files
             // back themselves.
-            let staged = dry || (mutating && !logs_itself);
+            let staged = dry || (mutating && !logs_itself && !DIRECT.contains(&method.as_str()));
             if staged {
                 session.begin_dry();
             }
