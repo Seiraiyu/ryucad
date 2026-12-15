@@ -52,8 +52,9 @@ pub fn pose(r: &Rigid) -> Pose {
 const SOLVED_REACH_M: f64 = 1e-12;
 
 /// A solved origin component as a file holds it: the whole nanometre within
-/// [`SOLVED_REACH_M`], else as it is. `round`, `*` and `/` are exact in
-/// IEEE arithmetic, so the bits are the same on every platform.
+/// [`SOLVED_REACH_M`], else as it is. `*` and `/` are correctly rounded
+/// in IEEE arithmetic and `round` is exact, with no fused multiply-add, so
+/// the bits are the same on every platform.
 pub(crate) fn snap_solved(x: f64) -> f64 {
     let at = (x * 1e9).round() / 1e9;
     if (at - x).abs() <= SOLVED_REACH_M {
