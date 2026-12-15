@@ -1217,7 +1217,12 @@ pub fn keep_current(
         let Ok(laid) = schem::lay(after, b, None, &[], Relayout::None) else {
             continue;
         };
-        if laid.invalid.is_none() {
+        // A layout that read as broken is written once the lay-out keeps
+        // every hard rule: the write heals the file (ryueda 21.A, #802).
+        // One still broken is never written (#1093).
+        let heals = laid.invalid.is_some()
+            && ryusch::rules::check(&laid.built.input, &laid.outcome.layout).is_empty();
+        if laid.invalid.is_none() || heals {
             out.push((
                 schem::layout_path(id),
                 Some(schem::layout_text(&laid.outcome.layout)),
@@ -1281,6 +1286,55 @@ mod tests {
         let b = p.conn.block(&Id::parse("top", "b").unwrap()).unwrap();
         let laid = schem::lay(p, b, None, &[], Relayout::None).unwrap();
         assert!(laid.invalid.is_none() && !laid.stale, "{:?}", laid.invalid);
+    }
+
+    #[test]
+    fn a_write_heals_a_broken_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board");
+        manifest(&board, ProjectKind::Design, &[]);
+        library_in(&board);
+        design_in(&board);
+        let mut s = Session::open(&board).unwrap();
+        layout(&mut s, None, None, None, false, None, None).unwrap();
+        let path = board.join("blocks/top/layout.json");
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let key = v["placed"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .next()
+            .unwrap()
+            .clone();
+        v["placed"][&key]["at"][1] = serde_json::json!(190_000_000 - 2 * ryusch::geom::GRID);
+        crate::source::write_atomic(&path, crate::canonical::to_string(&v)).unwrap();
+        let mut s = Session::open(&board).unwrap();
+        {
+            let p = s.project();
+            let b = p.conn.block(&Id::parse("top", "b").unwrap()).unwrap();
+            let laid = schem::lay(p, b, None, &[], Relayout::None).unwrap();
+            assert!(laid.invalid.is_some(), "the file is broken");
+        }
+        crate::partcmd::component_add(
+            &mut s,
+            "top",
+            Some("r9"),
+            &crate::partcmd::ComponentFields {
+                of: Some("r_100k".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        let p = s.project();
+        let b = p.conn.block(&Id::parse("top", "b").unwrap()).unwrap();
+        let laid = schem::lay(p, b, None, &[], Relayout::None).unwrap();
+        assert!(
+            laid.invalid.is_none(),
+            "the write left it broken: {:?}",
+            laid.invalid
+        );
     }
 
     #[test]
