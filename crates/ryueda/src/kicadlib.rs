@@ -216,7 +216,10 @@ mod tests {
         assert_eq!(e.details["command"], "ryueda parts sync kicad");
         // An install folder.
         let l = Libraries::find(&none, std::slice::from_ref(&inst), Some(&cache)).unwrap();
-        assert_eq!((l.from, l.symbols.clone()), (From::Install, inst.join("symbols")));
+        assert_eq!(
+            (l.from, l.symbols.clone()),
+            (From::Install, inst.join("symbols"))
+        );
         assert_eq!(l.models, Some(inst.join("3dmodels")));
         // KiCad's variables win.
         let v = var.clone();

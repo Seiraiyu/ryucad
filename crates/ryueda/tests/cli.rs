@@ -82,6 +82,11 @@ fn ryueda_std(run: &Path) -> std::process::Command {
     for v in ryueda_parts::distributor::env_vars() {
         cmd.env_remove(v);
     }
+    // No KiCad of this machine's: a scenario sets its own.
+    for v in ryueda_parts::kicad::env_vars() {
+        cmd.env_remove(v);
+    }
+    cmd.env(ryueda_parts::kicad::INSTALLS_VAR, "");
     cmd
 }
 
