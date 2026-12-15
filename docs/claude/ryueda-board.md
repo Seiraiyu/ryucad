@@ -551,7 +551,7 @@ The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; th
   - **Fixed** (ryucad help only):
     - `feature edit --help` now names an instance's part (`--of`), which already swapped the part in place;
     - `import --help` names ryueda's PCBA documents and `imports/<name>.pcba.json`.
-  - **Filed** (issue #1380): the buck's `jlc-4l` stackup is 1.5862 mm and the blank 1.6 mm, so the PCBA's top sits at the blank's top and the board floats 13.8 µm over the standoffs. The envelope carries no thickness to compare.
+  - **Filed** (issue #1380, closed by ryueda 20.A): the buck's `jlc-4l` stackup is 1.5862 mm and the blank 1.6 mm, so the PCBA's top sits at the blank's top and the board floats 13.8 µm over the standoffs. The envelope carried no thickness to compare; see "The plate's thickness".
   - **Stage notes:**
     - a moved part doesn't drag its tracks' ends;
     - `pour_thermal_starved` doesn't say what blocked its spokes;
@@ -586,3 +586,19 @@ The design is document 1219 in the Coxswain planning project `ryucad-ryukei`; th
 - **A board's delete takes its whole folder (#1411).** `board delete` removes the placements, tracks, vias and holes, and the keepouts, drawings, pours and `rules.json` with them: every collection `BoardFiles` holds. An envelope board's keepouts were left behind, and the delete refused for the fault they made.
 - **IPC-2581's bottom rotation (#1422).** A bottom part is written at `-r`: readers place a mirrored component as turned, then mirrored (`Mx·R`), and ryueda's placement is `R(r)·Mx` (#1423 on main, cherry-picked).
 - **Board SVGs in micrometres (#1439).** `ryu-board`'s SVG writes every coordinate, radius and width as micrometres, exact to the nanometre (up to three decimals, trailing zeros dropped), and the `viewBox` likewise; the owner's choice. In nanometres a board past about 17 mm wide passed what Firefox draws (~1.7e7 user units).
+
+## The plate's thickness (decided in ryueda 20.A)
+
+The design is document 1357 in the Coxswain planning project `ryucad-ryukei`; this is its phase 1, plan 20.A (doc 1365, issue #1380).
+
+- **What the envelope says.** `ryucad envelope` writes `thickness_nm` when the blank is a slab under its face (`ryucad-formats.md`). The board's `mcad` records it (`mcad.thickness_nm`), and `board.json` is then format 5 (`BOARD_NEWEST`), so `--check` and later stackup edits judge it without the file.
+- **The warning.** `envelope_thickness_differs` (`board`, `envelope_nm`, `board_nm`, `difference_nm`: the board's less the envelope's, negative when the PCBA floats; `fix`) when the board's stackup (its own, else its preset's, `stackup::of`) is more than `THICKNESS_FLOOR_NM` (1 µm) off the plate. The floor is the explicit tolerance rule: under it a difference is a quantity's rounding, not a board. It is a warning, never a refusal: a stackup is the fabricator's, and one may differ on purpose. Given by:
+  - `board envelope apply` (the answer's `warnings`);
+  - `board create --envelope`;
+  - `--check`, in its answer when applied, or in `envelope_unapplied`'s `warnings` when not;
+  - `board edit --stackup` or `--layers` on a board whose `mcad` has a thickness.
+- **The fix.** `stackup::fitted` scales the stackup's dielectrics to the plate's thickness, its copper kept (each dielectric its share by thickness, the first taking the rounding). The fix is that stackup as `ryueda board edit B --stackup '<json>'`. It is absent when copper alone is thicker than the plate.
+- **`board mcad`** still puts the PCBA's top at the envelope's frame: where the PCBA sits is MCAD's, and the warning makes the gap visible.
+- **The buck.** `the_plate_envelope_fits_the_buck` (tests/cli.rs, both ways) applies the plate to the buck on `jlc-4l`: −13.8 µm (1.5862 mm against 1.6 mm). Taking the fix quiets the next apply.
+- **Goldens that moved.** `board.buck.envelope` and `board.enclosure.show`: the board's `mcad` holds `thickness_nm`, and the plate's BLAKE3 changed with it. ryucad's `tests/data/pcba/enclosure/` didn't (the PCBA's thickness is the stackup's).
+- **Testing.** Unit tests (`stackup::fitted` at four targets, the warning and its floor, apply, create, `--check` both ways, `edit`); `tests/envelope_props.rs`' `a_thickness_warns_exactly_when_the_stackup_differs`; the `envelope` fuzz target's harness gives a thickness from a trailing pair of bytes, so every earlier seed keeps its meaning.
