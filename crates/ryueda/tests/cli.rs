@@ -14640,4 +14640,3 @@ fn board_swap_removes_what_no_longer_reaches() {
         "{v}"
     );
 }
-

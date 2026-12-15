@@ -1797,3 +1797,98 @@ fn diff_matches_the_objects_changed() {
         }
     }
 }
+
+/// ryueda 17.A on 16 seeded boards: `board unroute` of a part with
+/// copper at its pads removes only tracks and vias and adds no error but
+/// opens and dangling copper; `near` and `describe` answer the same on one
+/// thread and eight.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards unrouted")]
+fn unroutes_remove_only_copper_and_queries_are_deterministic() {
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let pool = |n| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap()
+    };
+    let (one, eight) = (pool(1), pool(8));
+    let (mut boards, mut unrouted) = (0, 0);
+    for seed in 0..64u64 {
+        if boards == 16 {
+            break;
+        }
+        let spec = board_gen::seeded_multilayer(seed);
+        if spec.layers > 4 {
+            continue;
+        }
+        boards += 1;
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        let mut s = ryueda::session::Session::open(d.path()).unwrap();
+        let c = s.board_check(&id).unwrap();
+        // Queries: the same on one thread and eight.
+        let query = |c: &ryueda::board::drc::BoardCheck| {
+            let mid = ryu_board::geom::Point::new(10_000_000, 10_000_000);
+            let near = ryueda::board::near::within(
+                &c.conn,
+                &c.shapes,
+                &ryueda::board::near::From::Point(mid),
+                5_000_000,
+                &Default::default(),
+            )
+            .unwrap();
+            let parts = ryueda::board::describe::parts(&c.conn, &c.shapes, &[]);
+            let density = ryueda::board::describe::density(&c.conn, &c.shapes);
+            (format!("{near:?}"), parts, density)
+        };
+        assert_eq!(
+            one.install(|| query(&c)),
+            eight.install(|| query(&c)),
+            "seed {seed}"
+        );
+        // The first part with copper at its pads.
+        let g = ryueda::board::unroute::Graph::of(&c.conn);
+        let part = c.shapes.courtyards.iter().find(|ct| {
+            !g.from_parts(&[ct.occurrence.clone()], &Default::default())
+                .is_empty()
+        });
+        let Some(part) = part else {
+            continue;
+        };
+        let label = part.owner.rsplit(':').next().unwrap().to_owned();
+        let before: std::collections::BTreeSet<String> = c
+            .findings
+            .iter()
+            .filter(|f| f.is_error())
+            .map(|f| f.id.clone())
+            .collect();
+        drop(c);
+        let v = ryueda::board::unroute::unroute(&mut s, "main", &[label.clone()], &[], None)
+            .unwrap_or_else(|e| panic!("seed {seed} {label}: {e:?}"));
+        unrouted += 1;
+        for r in v["removed"]["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(v["removed"]["vias"].as_array().unwrap())
+        {
+            let r = r.as_str().unwrap();
+            assert!(
+                r.contains(":track/") || r.contains(":via/"),
+                "seed {seed}: {r}"
+            );
+        }
+        let c = s.board_check(&id).unwrap();
+        let added: Vec<_> = c
+            .findings
+            .iter()
+            .filter(|f| f.is_error() && !before.contains(&f.id))
+            .filter(|f| !matches!(f.code, Code::NetOpen | Code::CopperDangling))
+            .collect();
+        assert!(added.is_empty(), "seed {seed} {label}: {added:?}");
+    }
+    println!("unroute properties: {boards} boards, {unrouted} parts unrouted");
+    assert_eq!(boards, 16);
+    assert!(unrouted >= 8, "{unrouted}");
+}
