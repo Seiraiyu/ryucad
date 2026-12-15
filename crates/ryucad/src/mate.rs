@@ -666,7 +666,8 @@ impl Scope for Rebuilt<'_> {
 /// no way of its own, so where its z points against the other's at the
 /// poses the instances hold now, it is turned over about its x, as
 /// `offset.flip` turns a frame. A connector flipped by its offset, or one
-/// on a pattern's copy, is taken as it is.
+/// on a pattern's copy, is taken as it is, as is a mate with an axis
+/// (ryucad 43.A): its turned frames' z isn't the face's axis.
 fn agree(
     m: &Mate,
     asm: &ryumate::Assembly,
@@ -675,6 +676,7 @@ fn agree(
     b: &mut Found,
 ) {
     if !matches!(m.form, Form::Revolute | Form::Cylindrical)
+        || m.axis.is_some()
         || m.a.offset.flip
         || m.b.offset.flip
         || a.copy.is_some()
@@ -694,9 +696,8 @@ fn agree(
         return;
     }
     let over = crate::doc::mate::Offset {
-        origin: None,
-        rotate: None,
         flip: true,
+        ..crate::doc::mate::Offset::NONE
     };
     let turned = if b.axial { b } else { a };
     turned.frame = crate::connector::offset(&turned.frame, &over);
@@ -1062,6 +1063,11 @@ pub fn settle(part: &Part, features: &mut BTreeMap<Id, Result<Output>>) -> Optio
                 frame_ok(id, "a", &a.frame)?;
                 frame_ok(id, "b", &b.frame)?;
                 agree(m, &asm, &body_of, &mut a, &mut b);
+                // The mate's axis brought onto z in both frames (ryucad 43.A).
+                if let Some(axis) = m.axis {
+                    a.frame = crate::connector::onto_axis(&a.frame, axis);
+                    b.frame = crate::connector::onto_axis(&b.frame, axis);
+                }
                 let k = solved_mates.len() as u32;
                 Ok((k, [a, b]))
             })();
@@ -2129,6 +2135,123 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_slider_along_x_moves_its_body_along_the_connectors_x() {
+        let (_dir, mut s) = project();
+        // The base turned a quarter about z: its x is the world's y.
+        for (i, of, fixed, x) in [
+            ("base", "plate", true, [0, 1, 0]),
+            ("pin", "bolt", false, [1, 0, 0]),
+        ] {
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": "frame", "type": "instance", "id": i, "of": of, "fixed": fixed,
+                       "placement": {"origin": [0, 0, 0], "z": [0, 0, 1], "x": x}}),
+            )
+            .unwrap();
+        }
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "frame", "type": "mate", "id": "m", "form": "slider",
+                   "a": "frame/base", "b": "frame/pin", "axis": "x", "distance": "12 mm"}),
+        )
+        .unwrap();
+        near_pose(&mut s, "frame", "pin", [0.0, 0.012, 0.0]);
+        // Along y it goes the base's y: the world's -x.
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "frame", "id": "m", "axis": "y"}),
+        )
+        .unwrap();
+        near_pose(&mut s, "frame", "pin", [-0.012, 0.0, 0.0]);
+        // The report's frames are the turned ones: a's z along the base's y.
+        let r = s.rebuilt(&id("frame")).unwrap().clone();
+        let crate::rebuild::Output::Mate(m) = r.output(&id("m")).unwrap() else {
+            panic!("a mate")
+        };
+        near(m.a.axis(2), [-1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_connector_at_a_subassemblys_own_frame() {
+        let (dir, mut s) = project();
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "stage", "kind": "assembly"}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "machine", "kind": "assembly"}),
+        )
+        .unwrap();
+        place_in(
+            dir.path(),
+            "stage",
+            "r",
+            "plate",
+            json!("working"),
+            [0.0, 0.0, 0.0],
+        );
+        place_in(
+            dir.path(),
+            "machine",
+            "yl",
+            "stage",
+            json!("working"),
+            [0.3, 0.0, 0.0],
+        );
+        s.refresh().unwrap();
+        for (i, of, fixed) in [
+            ("machine", "machine", true),
+            ("car", "bolt", false),
+            ("cap", "bolt", false),
+        ] {
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": "frame", "type": "instance", "id": i, "of": of, "fixed": fixed}),
+            )
+            .unwrap();
+        }
+        // A nested subassembly's frame: 300 mm along x, then 10 mm up.
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "frame", "type": "mate", "id": "m1", "form": "fastened",
+                   "a": "frame/machine/yl", "a_offset": {"origin": ["0 mm", "0 mm", "10 mm"]},
+                   "b": "frame/car"}),
+        )
+        .unwrap();
+        near_pose(&mut s, "frame", "car", [0.3, 0.0, 0.01]);
+        // A top-level subassembly's frame: its own origin.
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "frame", "type": "mate", "id": "m2", "form": "fastened",
+                   "a": "frame/machine", "a_offset": {"origin": ["0 mm", "5 mm", "0 mm"]},
+                   "b": "frame/cap"}),
+        )
+        .unwrap();
+        near_pose(&mut s, "frame", "cap", [0.0, 0.005, 0.0]);
+        // An entity under a path ending at an assembly is refused, saying why.
+        let e = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "frame", "type": "mate", "form": "fastened",
+                   "a": "frame/machine/yl/slab/0123456789abcdef0123456789abcdef",
+                   "b": "frame/cap"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::NotFound, "{e}");
+        assert!(e.message.contains("an assembly"), "{e}");
+    }
+
+    #[test]
     fn mates_move_instances_and_report_their_freedom() {
         let (_dir, mut s) = hinged();
         near(
@@ -2858,6 +2981,45 @@ mod protocol_tests {
             .find(|f| f["id"] == "m1")
             .unwrap();
         assert_eq!(f["mate"]["value"], v["value"]);
+    }
+
+    #[test]
+    fn a_mates_axis_is_added_edited_and_cleared() {
+        let (_dir, mut s) = project();
+        for (i, of, fixed) in [("base", "plate", true), ("pin", "bolt", false)] {
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": "frame", "type": "instance", "id": i, "of": of, "fixed": fixed}),
+            )
+            .unwrap();
+        }
+        let v = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "frame", "type": "mate", "id": "m", "form": "slider",
+                   "a": "frame/base", "b": "frame/pin", "axis": "x", "distance": "7 mm"}),
+        )
+        .unwrap();
+        assert_eq!(v["feature"]["axis"], "x", "{v}");
+        let edit = |s: &mut crate::session::Session, f: serde_json::Value| {
+            let mut f = f;
+            f["part"] = json!("frame");
+            f["id"] = json!("m");
+            call(s, "feature.edit", f)
+        };
+        // z clears it, as does "".
+        let v = edit(&mut s, json!({"axis": "z"})).unwrap();
+        assert!(v["feature"].get("axis").is_none(), "{v}");
+        edit(&mut s, json!({"axis": "y"})).unwrap();
+        let v = edit(&mut s, json!({"axis": ""})).unwrap();
+        assert!(v["feature"].get("axis").is_none(), "{v}");
+        // A form with no axis drops it; given one, it is refused.
+        edit(&mut s, json!({"axis": "y"})).unwrap();
+        let v = edit(&mut s, json!({"form": "fastened"})).unwrap();
+        assert!(v["feature"].get("axis").is_none(), "{v}");
+        let e = edit(&mut s, json!({"axis": "x"})).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e}");
     }
 
     #[test]

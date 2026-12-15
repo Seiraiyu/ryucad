@@ -827,7 +827,9 @@ pub fn step_model(
         occurrences.push(n);
         movers.push(Some(k));
     }
-    Ok((Model::new(occurrences), movers))
+    // A step re-poses occurrences only; sweeps resolve connectors at rest,
+    // so a step's subassembly frames are rest's.
+    Ok((Model::new(occurrences, rest_model.frames.clone()), movers))
 }
 
 /// What a sweep finds besides its solve.

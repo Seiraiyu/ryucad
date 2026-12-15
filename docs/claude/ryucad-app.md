@@ -340,3 +340,28 @@ The design is document 1087 in the Coxswain planning project `ryucad-ryukei`; th
 - **About** is `ryu_app::about` now, shared with ryueda-app and ryuplm-app: ryucad-app passes the same lines (`ui::help::about_lines`), and gains Copy, which puts them on the clipboard for a bug report.
 - **Participants' colours** are ryu-session's, re-picked with ryusch's diff roles for colour-blind eyes (#921, ryueda-app's `core::palette_search`): `colours_stay_apart_for_colour_blind_eyes` holds them against each other, the selection, hover and chosen colours, every viewport and the model, unchanged. No ryucad-app snapshot moved; ryucad's `redlines` golden section did, since a redline mark is drawn in its author's participant colour (`scene.rs`), and no other.
 
+## App performance (decided in ryucad phase 44)
+
+The design is document 1384 in the Coxswain planning project `ryucad-ryukei`; this is its phases 1 and 2, plan 44.A.
+
+- **The frame clock (#1507).** `core::clock` times each frame (`App::ui`, from `exits::frame_begins` to `frame_ends`) by the phases in `clock::PHASES`: `pump` (`decode` under it), `tick`, `bars`, each tile by its id, `viewport` (`picker`, `framing`, `hover`, `levels`, `uploads`, `render` under it) and `dialogs`. `clock::enter(name)` returns a guard. Time is exclusive: a phase entered inside another stops the outer one's clock, so the picker rebuilt lazily inside the hover is charged to `picker`. Reports add each phase's children to it, by the table. The slots are thread-local, so window tests on parallel threads don't mix. The phase running is in two atomics, which the heartbeat reads; unit tests that start frames take turns (`clock::test_serial`). egui's tessellation and paint run after `App::ui` and are in no frame's total.
+- **The slow-frame line.** A frame over 50 ms (`clock::SLOW_FRAME`; `RYUCAD_APP_SLOW_FRAME_MS`, or `exits::set_slow_frame` in tests) writes `slow frame: 104 ms: viewport 89 (framing 81, uploads 5, picker 2), pump 6 (decode 5), activity 7, tree 1, other 1`. Top-level phases come largest first, nested ones in brackets, in whole milliseconds, with anything under one left out; `other` is what no phase covered. At most one line every 10 s (`clock::SlowLog`); the next says `(+N slow frames since)`. `tests/burst.rs` prints the burst's lines.
+- **The heartbeat.** A frame still drawing says which phase it is in: `alive: frames 17308 (the last began 77 s ago, still drawing it, in viewport › hover for 77 s), …`, written without allocating (`clock::write_running`).
+- **The frame bar.** `tests/frame_bar.rs` (ignored; `--ignored --nocapture --test-threads=1`, `RYUCAD_BARS=1` for the bars) drives the real `App` through `egui_kittest` on the hardware adapter against real daemons. It prints each phase's median, 95th percentile and worst per scenario:
+  1. 1,000 pins idle with the default tiles.
+  2. Design 192's generator at 450 parts expanded, then Zoom to fit.
+  3. That generator landing in an open window, then idle with the Activity tile.
+  4. The radial engine's hover, at rest and moving.
+  5. A dense NIST import seen from afar, the pointer over hidden edges (#1514's shape).
+  6. A motion of three turning instances in an assembly with a dense import, alone and with the pointer moving, with the process's CPU.
+
+  A frame past 5 s stops its scenario as `stalled`. 44.A asserts no time; 44.B–44.D add design 1384's bars for their scenarios.
+- **Measured before (44.A).** cox-worker-3 (RTX 5060, Vulkan), release, the frame thread's time per frame from the clock, median / worst (ms), the largest phases:
+  - Pins idle: 22.1 / 27.1, tree 11.7, viewport 7.5, activity 2.4 (#1503).
+  - 4,500 occurrences expanded, idle: 55.8 / 413.9 (Expand all's loads), tree 33.4, viewport 21.9 (#1503). Zoom to fit: 147.6 / 149.7 (#1505).
+  - 4,500 landing in an open window: worst 118, framing 69.9 in one frame (#1505), activity 48.5.
+  - Idle after the burst, Activity shown: 50.5 / 57.4, activity 11.9 (#1504).
+  - Radial engine, pointer at rest: 70.2 / 78.9, hover 6.1 every frame (#1506). Pointer moving: hover p95 24.4, worst 48.8.
+  - Dense import from afar, pointer at rest: 54.8 / 57.0, hover 31.2 every frame (#1506, #1514's shape).
+  - Motion playing: 28.4 / 32.7, the test process at 906% of a core; with the pointer moving 922% (#1515).
+  - The scene's `render` step was 4 to 65 ms a frame in this harness (no present, so wgpu's queue back-pressure lands in the frame). No issue names it; 44.D looks at it with #1515.

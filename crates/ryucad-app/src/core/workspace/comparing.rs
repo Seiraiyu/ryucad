@@ -196,7 +196,11 @@ impl Comparing {
                     return;
                 };
                 c.answered(&key, &hash);
-                match a.map(|a| a.binary.map(|b| ryucad::mesh::decode(&b))) {
+                let decoded = {
+                    let _p = crate::core::clock::enter("decode");
+                    a.map(|a| a.binary.map(|b| ryucad::mesh::decode(&b)))
+                };
+                match decoded {
                     Ok(Some(Ok(bodies))) => {
                         if !bodies.iter().any(|b| b.feature == key.1) {
                             c.no_ghost(&key, &hash);

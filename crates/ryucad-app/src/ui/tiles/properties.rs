@@ -172,6 +172,9 @@ pub(crate) fn mate(ui: &mut egui::Ui, m: &mut crate::core::edit::MateForm) -> Ke
     let mut keys = form::grid(ui, "mate", |rows| {
         let name = m.form.name.clone();
         rows.choice(&name, &mut m.form);
+        if m.takes_axis() {
+            rows.choice("along its frames'", &mut m.axis);
+        }
         for (side, c) in &m.connectors {
             rows.read_only(side, &connector_text(c), true, Some(c));
         }
@@ -199,7 +202,14 @@ pub(crate) fn mate(ui: &mut egui::Ui, m: &mut crate::core::edit::MateForm) -> Ke
                 for (k, f) in ["x", "y", "z"].iter().zip(o.origin.iter_mut()) {
                     rows.quantity(&format!("along {k}"), f);
                 }
-                rows.quantity("turn about z", &mut o.rotate);
+                if let Some(list) = &o.fixed {
+                    rows.note(&format!(
+                        "turns (as read; typing one replaces them): {list}"
+                    ));
+                }
+                for (k, f) in ["x", "y", "z"].iter().zip(o.turns.iter_mut()) {
+                    rows.quantity(&format!("then turn about {k}"), f);
+                }
             });
             keys.apply |= k.apply;
             keys.revert |= k.revert;

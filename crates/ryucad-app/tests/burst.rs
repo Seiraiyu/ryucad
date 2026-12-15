@@ -21,7 +21,6 @@ mod common;
 
 use common::{Project, ryucad, ryucad_beside_app};
 use ryucad::bench::scale::{self, Spec};
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -124,30 +123,6 @@ fn abnormal(trace: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Copies `from`'s files into `to`, but its manifest and attributes: the
-/// project's own stay, as an import leaves them.
-fn copy_project(from: &Path, to: &Path) -> usize {
-    let mut n = 0;
-    let mut stack = vec![from.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for e in std::fs::read_dir(&dir).unwrap() {
-            let e = e.unwrap();
-            let path = e.path();
-            let rel = path.strip_prefix(from).unwrap();
-            if e.file_type().unwrap().is_dir() {
-                std::fs::create_dir_all(to.join(rel)).unwrap();
-                stack.push(path);
-            } else if rel != Path::new(ryucad::doc::project::MANIFEST)
-                && rel != Path::new(".gitattributes")
-            {
-                std::fs::copy(&path, to.join(rel)).unwrap();
-                n += 1;
-            }
-        }
-    }
-    n
-}
-
 /// Waits for the trace to satisfy `done`, failing early if the window
 /// exits or the trace turns abnormal.
 fn wait_for(w: &mut Window, what: &str, limit: Duration, mut done: impl FnMut(&str) -> bool) {
@@ -212,7 +187,7 @@ fn a_burst_of_parts_leaves_the_window_up() {
     let stage = tempfile::tempdir().unwrap();
     let summary = scale::write(stage.path(), &spec, &[]);
     let started = Instant::now();
-    let files = copy_project(stage.path(), &p.root);
+    let files = common::copy_project(stage.path(), &p.root);
     eprintln!(
         "burst: {files} files, {} parts, {} assemblies, {} occurrences",
         summary.parts, summary.assemblies, summary.occurrences
@@ -239,9 +214,60 @@ fn a_burst_of_parts_leaves_the_window_up() {
     });
     let trace = w.trace();
     eprintln!("{trace}");
+    // Where the slow frames went (#1507): printed for the record. 44.C
+    // asserts on them once the tiles are built only on change.
+    let slow = slow_frames(&trace);
+    eprintln!("burst: {} slow-frame lines", slow.len());
+    for (total, phases) in &slow {
+        eprintln!("  {total} ms: {phases:?}");
+    }
     assert!(w.child.try_wait().unwrap().is_none(), "{trace}");
     let b = last_beat(&trace).unwrap();
     assert!(b.listed >= want, "{b:?}");
+}
+
+/// The trace's slow-frame lines (#1507): each frame's length and its
+/// top-level phases, `slow frame: 104 ms: viewport 89 (framing 81), tree 1`.
+fn slow_frames(trace: &str) -> Vec<(u64, Vec<(String, u64)>)> {
+    trace
+        .lines()
+        .filter_map(|l| {
+            let rest = &l[l.find("slow frame: ")? + 12..];
+            let (total, phases) = rest.split_once(" ms: ")?;
+            // Brackets hold the phases inside one, or the slow frames left
+            // out: only the top level.
+            let mut top = String::new();
+            let mut depth = 0;
+            for c in phases.chars() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ if depth == 0 => top.push(c),
+                    _ => {}
+                }
+            }
+            let named = top
+                .split(", ")
+                .filter_map(|p| {
+                    let (n, ms) = p.trim().rsplit_once(' ')?;
+                    Some((n.to_owned(), ms.parse().ok()?))
+                })
+                .collect();
+            Some((total.parse().ok()?, named))
+        })
+        .collect()
+}
+
+#[test]
+fn slow_frame_lines_are_read() {
+    let t = "1 2 slow frame: 104 ms: viewport 89 (framing 81, uploads 5), pump 6 (decode 5), \
+             tree 1 (+3 slow frames since)\n";
+    let s = slow_frames(t);
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].0, 104);
+    assert_eq!(s[0].1[0], ("viewport".to_owned(), 89));
+    assert_eq!(s[0].1[1], ("pump".to_owned(), 6));
+    assert_eq!(s[0].1[2], ("tree".to_owned(), 1));
 }
 
 #[test]

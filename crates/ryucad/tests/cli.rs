@@ -4967,6 +4967,110 @@ fn measure_from_the_cli() {
 }
 
 #[test]
+fn mate_axes_turns_and_subassembly_frames_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "rail"]);
+    p.ok(&[
+        "feature", "add", "rail", "box", "--id", "bar", "--param", "x=200", "--param", "y=20",
+        "--param", "z=10",
+    ]);
+    p.ok(&["part", "create", "car"]);
+    p.ok(&[
+        "feature", "add", "car", "box", "--id", "block", "--param", "x=30", "--param", "y=30",
+        "--param", "z=10",
+    ]);
+    p.ok(&["part", "create", "stage", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "stage", "instance", "--id", "r", "--of", "rail", "--fixed",
+    ]);
+    p.ok(&["part", "create", "gantry", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "gantry", "instance", "--id", "yl", "--of", "stage", "--fixed",
+        "--origin", "300,0,0", "--z", "0,0,1", "--x", "0,1,0",
+    ]);
+    p.ok(&[
+        "feature", "add", "gantry", "instance", "--id", "c1", "--of", "car",
+    ]);
+    p.ok(&[
+        "feature", "add", "gantry", "instance", "--id", "c2", "--of", "car",
+    ]);
+    // Along the subassembly's x, at its own frame, no face named.
+    let r = p.ok(&[
+        "feature",
+        "add",
+        "gantry",
+        "mate",
+        "--id",
+        "s1",
+        "--form",
+        "slider",
+        "--a",
+        "gantry/yl",
+        "--a-offset",
+        r#"{"origin": ["0 mm", "10 mm", "10 mm"]}"#,
+        "--b",
+        "gantry/c1",
+        "--axis",
+        "x",
+        "--distance",
+        "40mm",
+    ]);
+    assert_eq!(r["feature"]["axis"], "x", "{r}");
+    // The same part stood on its side: a quarter turn about y.
+    p.ok(&[
+        "feature",
+        "add",
+        "gantry",
+        "mate",
+        "--id",
+        "f2",
+        "--form",
+        "fastened",
+        "--a",
+        "gantry/yl",
+        "--a-offset",
+        r#"{"origin": ["100 mm", "10 mm", "10 mm"], "rotate": [{"about": "y", "angle": "90 deg"}]}"#,
+        "--b",
+        "gantry/c2",
+    ]);
+    let tree = p.ok(&["assembly", "tree", "gantry"]);
+    let result = &tree;
+    for m in result["mates"].as_array().unwrap() {
+        assert_eq!(m["state"], "well", "{tree}");
+    }
+    let pose = |id: &str| {
+        result["instances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == id)
+            .unwrap_or_else(|| panic!("no {id} in {tree}"))["pose"]
+            .clone()
+    };
+    // 300 mm out, then 40 mm along the stage's x (the world's y), 10 mm
+    // along its y (the world's -x), 10 mm up.
+    let o = &pose("c1")["origin_m"];
+    for (k, want) in [0.29, 0.04, 0.01].into_iter().enumerate() {
+        assert!((o[k].as_f64().unwrap() - want).abs() < 1e-9, "{tree}");
+    }
+    // c2's z along the stage's x: the world's y.
+    let z = &pose("c2")["z"];
+    for (k, want) in [0.0, 1.0, 0.0].into_iter().enumerate() {
+        assert!((z[k].as_f64().unwrap() - want).abs() < 1e-9, "{tree}");
+    }
+    let help = Command::cargo_bin("ryucad")
+        .unwrap()
+        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+        .args(["feature", "add", "--help"])
+        .output()
+        .unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("a subassembly's own frame"), "{help}");
+    assert!(help.contains("--axis x|y|z"), "{help}");
+}
+
+#[test]
 fn datums_from_the_cli() {
     let p = Pair::new();
     p.ok(&["init", "--unit", "mm"]);
