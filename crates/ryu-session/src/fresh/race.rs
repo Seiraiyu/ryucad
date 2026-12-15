@@ -381,6 +381,9 @@ fn race_with(knobs: &Knobs, n: usize, flush: bool) -> Outcome {
         // writer's tamper (9), a late event of that write could still be
         // taken for it: events don't say whose they are.
         w.seen.0.lock().unwrap().ids.remove(&rel);
+        // The trace is written out at each barrier: what comes after this
+        // is the round's.
+        let from = fs::metadata(&trace).map_or(0, |m| m.len());
         writer.write(how, &root.join(&rel), &k.to_string());
         if how == "gt" {
             thread::sleep(knobs.gap);
@@ -414,6 +417,9 @@ fn race_with(knobs: &Knobs, n: usize, flush: bool) -> Outcome {
                     _ => out.after += 1,
                 }
                 let first: Vec<_> = p.iter().take(4).collect();
+                for line in rounds_trace(&trace, from, &rel) {
+                    eprintln!("race:   {line}");
+                }
                 eprintln!(
                     "race: round {k} ({how} {rel}) missed: {shape}, its write's first event {id} against its barrier's marker {barrier}, the check named {} path(s) {first:?}",
                     p.len()
@@ -424,6 +430,25 @@ fn race_with(knobs: &Knobs, n: usize, flush: bool) -> Outcome {
     stop.store(true, Ordering::Relaxed);
     load.join().unwrap();
     out
+}
+
+/// The trace's lines since byte `from` that name `rel`, a marker or a
+/// barrier: a missed round's evidence (ryucad 40).
+fn rounds_trace(trace: &Path, from: u64, rel: &str) -> Vec<String> {
+    let Ok(bytes) = fs::read(trace) else {
+        return Vec::new();
+    };
+    let at = usize::try_from(from).unwrap_or(usize::MAX).min(bytes.len());
+    String::from_utf8_lossy(&bytes[at..])
+        .lines()
+        .filter(|l| {
+            l.ends_with(rel)
+                || l.contains(" barrier ")
+                || l.contains("/marks/")
+                || l.contains("\\marks\\")
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Whether `named` covers `rel`: the file itself, or a folder it is in,
@@ -530,6 +555,34 @@ fn every_shape_runs() {
         assert_eq!(out.misses, 0, "{line}");
     }
     assert_eq!(out.n, knobs.shapes.len() * 2);
+}
+
+/// ryucad 40: a miss's evidence is the trace's lines since its round
+/// began that name its file, a marker or a barrier.
+#[test]
+fn a_rounds_trace_is_its_lines_since_it_began() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = dir.path().join("trace.txt");
+    fs::write(&t, "w1 5 event id=1 flags=0x0 /p/parts/a/f1.json\n").unwrap();
+    let from = fs::metadata(&t).unwrap().len();
+    let more = "w1 9 event id=2 flags=0x0 /p/noise/n1\n\
+                w1 10 event id=3 flags=0x0 /d/marks/4\n\
+                w1 11 event id=4 flags=0x0 /p/parts/a/f1.json\n\
+                w1 12 barrier marker=4 id=3 us=7 paths={}\n";
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&t)
+        .unwrap()
+        .write_all(more.as_bytes())
+        .unwrap();
+    assert_eq!(
+        rounds_trace(&t, from, "parts/a/f1.json"),
+        [
+            "w1 10 event id=3 flags=0x0 /d/marks/4",
+            "w1 11 event id=4 flags=0x0 /p/parts/a/f1.json",
+            "w1 12 barrier marker=4 id=3 us=7 paths={}",
+        ]
+    );
 }
 
 /// A race of `n` rounds, flushed when `RYU_SESSION_RACE_FLUSH=1`, its line
