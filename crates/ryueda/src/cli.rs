@@ -2700,6 +2700,18 @@ enum BoardCmd {
         #[arg(long = "net")]
         nets: Vec<String>,
     },
+    /// Overlaps an agent would otherwise compute, until they are DRC
+    /// rules: --kind silk-mask (silk on a pad's mask opening),
+    /// track-courtyard (an outer-layer track over a part it has no pad
+    /// for), via-pad (a via's disc on a pad), track-split (a track partly
+    /// over a void in a neighbouring plane). --layer for one copper layer.
+    Overlaps {
+        board: String,
+        #[arg(long)]
+        kind: String,
+        #[arg(long)]
+        layer: Option<String>,
+    },
     /// The unrouted connections of the board's open nets: for each, the
     /// nearest link joining two of its islands, with each end's reference,
     /// layer and point. --net for one net, --ref for a part's.
@@ -6334,6 +6346,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board: board.clone(),
             a: a.clone(),
             b: b.clone(),
+            layer: layer.clone(),
+        },
+        Command::Board(BoardCmd::Overlaps { board, kind, layer }) => Request::BoardOverlaps {
+            board: board.clone(),
+            kind: kind.clone(),
             layer: layer.clone(),
         },
         Command::Board(BoardCmd::Near {

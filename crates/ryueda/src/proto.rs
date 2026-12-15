@@ -2057,6 +2057,15 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         nets: Vec<String>,
     },
+    /// Overlaps by kind (ryueda 17.A): silk-mask, track-courtyard,
+    /// via-pad, track-split.
+    #[serde(rename = "board.overlaps")]
+    BoardOverlaps {
+        board: String,
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+    },
     /// A finding waived with a reason, or (`remove`) its waiver removed.
     #[serde(rename = "board.waive")]
     BoardWaive {

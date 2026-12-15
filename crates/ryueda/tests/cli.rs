@@ -971,6 +971,7 @@ fn every_protocol_method_has_a_command() {
         ("board.waive", &["board", "waive"]),
         ("board.measure", &["board", "measure"]),
         ("board.near", &["board", "near"]),
+        ("board.overlaps", &["board", "overlaps"]),
         ("board.impedance", &["board", "impedance"]),
         ("board.length", &["board", "length"]),
         ("board.ratsnest", &["board", "ratsnest"]),
@@ -14364,6 +14365,49 @@ fn board_near_lists_what_lies_round_a_pad_and_a_point() {
             "board", "near", id, "C4/2", "--within", "1mm", "--kind", "bogus",
         ],
         "invalid_param",
+        1,
+    );
+}
+
+#[test]
+fn board_overlaps_lists_each_kind_on_the_buck() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let mut counts = Vec::new();
+    for kind in ["silk-mask", "track-courtyard", "via-pad", "track-split"] {
+        let v = p.ok(&["board", "overlaps", id, "--kind", kind]);
+        assert_eq!(v["kind"], kind, "{v}");
+        counts.push((kind, v["overlaps"].as_array().unwrap().len()));
+    }
+    println!("buck overlaps: {counts:?}");
+    // The buck's DRC is clean, so a via on a pad is its own net's.
+    let vp = p.ok(&["board", "overlaps", id, "--kind", "via-pad"]);
+    assert!(
+        vp["overlaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|x| x["same_net"] == true),
+        "{vp}"
+    );
+    let split = p.ok(&["board", "overlaps", id, "--kind", "track-split"]);
+    assert!(
+        split["overlaps"].as_array().unwrap().iter().all(|x| {
+            let v = x["void_ppm"].as_i64().unwrap();
+            v > 0 && v < 1_000_000
+        }),
+        "{split}"
+    );
+    p.fails(
+        &["board", "overlaps", id, "--kind", "bogus"],
+        "invalid_param",
+        1,
+    );
+    p.fails(
+        &[
+            "board", "overlaps", id, "--kind", "via-pad", "--layer", "in7",
+        ],
+        "board_layer_not_found",
         1,
     );
 }

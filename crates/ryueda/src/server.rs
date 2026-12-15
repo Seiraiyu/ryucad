@@ -2337,6 +2337,9 @@ fn dispatch(
             layers,
             nets,
         } => crate::board::cmd::near(session, &board, &at, &within, &kinds, &layers, &nets),
+        Request::BoardOverlaps { board, kind, layer } => {
+            crate::board::cmd::overlaps(session, &board, &kind, layer.as_deref())
+        }
         Request::BoardTextAdd {
             dry_run: _,
             brief: _,

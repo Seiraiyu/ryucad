@@ -500,6 +500,31 @@ pub fn near(
     Ok(v)
 }
 
+/// `board.overlaps` (ryueda 17.A): one kind's overlaps, optionally on one
+/// copper layer.
+pub fn overlaps(
+    session: &mut Session,
+    board: &str,
+    kind: &str,
+    layer: Option<&str>,
+) -> Result<Value> {
+    let id = find(session.project(), board)?.id.clone();
+    let k = super::near::Overlap::parse(kind)?;
+    let c = session.board_check(&id)?;
+    let n = c.shapes.n();
+    let l = match layer {
+        None => None,
+        Some(t) => super::route::named_layer(t, n, "layer")?.index(n),
+    };
+    let list = super::near::overlaps(&c.conn, &c.shapes, &c.rules, k, l);
+    Ok(json!({
+        "board": format!("board/{id}"),
+        "revision": session.project().boards[&id].revision,
+        "kind": kind,
+        "overlaps": list,
+    }))
+}
+
 /// `board ratsnest` (design 924): each open net's unrouted connections,
 /// the nearest links that would join its islands, narrowed to a net or
 /// to the connections with an end on a part; and how many parts are
