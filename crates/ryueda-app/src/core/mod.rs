@@ -8,6 +8,7 @@ pub mod comments;
 pub mod compare;
 pub mod flash;
 pub mod geom;
+pub mod help;
 pub mod history;
 pub mod keys;
 pub mod link;

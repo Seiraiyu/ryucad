@@ -42,6 +42,20 @@ pub struct App {
     merging: Option<bool>,
     /// The title last set.
     titled: Option<String>,
+    /// Which of the Help menu's windows are open: About, the keyboard
+    /// shortcuts, and Driving ryueda from an agent (ryueda 19.B).
+    pub help: Help,
+    /// The adapter the window draws with (`name (backend)`), for About;
+    /// empty without one.
+    adapter: String,
+}
+
+/// The Help menu's windows, open or not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Help {
+    pub about: bool,
+    pub shortcuts: bool,
+    pub agents: bool,
 }
 
 impl App {
@@ -79,6 +93,8 @@ impl App {
             // or closes one a saved layout kept.
             merging: None,
             titled: None,
+            help: Help::default(),
+            adapter: String::new(),
         }
     }
 
@@ -98,6 +114,12 @@ impl App {
 
     fn run(&mut self, ctx: &egui::Context, id: &'static str) {
         ryu_app::palette::ran(&mut self.recent, id);
+        match id {
+            "help.about" => self.help.about = true,
+            "help.shortcuts" => self.help.shortcuts = true,
+            "help.agents" => self.help.agents = true,
+            _ => {}
+        }
         let Some(w) = self.opened_mut() else { return };
         match id {
             "view.fit" => w.camera = None,
@@ -356,7 +378,8 @@ impl App {
                 ui.colored_label(c, m.summary());
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let version = ryueda::proto::VersionInfo::current().ryueda;
+                // The daemon's own version (it showed the app's).
+                let version = w.daemon_version().ryueda.clone();
                 ryu_app::status::connection(ui, w.lost, &version);
                 ryu_app::status::look(ui, look.0, look.1);
             });
@@ -527,6 +550,89 @@ impl App {
         self.palette(&ctx);
         self.compare_with(&ctx);
         self.toasts(&ctx);
+        if let Some(g) = gpu
+            && self.adapter.is_empty()
+        {
+            let i = g.adapter.get_info();
+            self.adapter = format!("{} ({:?})", i.name, i.backend);
+        }
+        self.help_windows(&ctx);
+    }
+
+    /// The Help menu's windows (ryueda 19.B, #1578).
+    fn help_windows(&mut self, ctx: &egui::Context) {
+        use crate::core::help;
+        let at = ctx.content_rect().center_top() + egui::vec2(0.0, 48.0);
+        let app = ryueda::proto::VersionInfo::current();
+        if self.help.about {
+            let (daemon, root) = match self.opened() {
+                Some(w) => (w.daemon_version().clone(), w.root.clone()),
+                None => (app.clone(), std::path::PathBuf::from("none")),
+            };
+            let lines = help::about_lines(&app, &daemon, &root, &self.adapter);
+            let links = help::links(&app.ryueda);
+            ryu_app::about::show(
+                ctx,
+                &mut self.help.about,
+                at,
+                &ryu_app::about::About {
+                    title: "About ryueda",
+                    blurb: "Electronics CAD for agents to drive, and people to watch, point at and judge.",
+                    lines: &lines,
+                    links: &links,
+                    note: Some(
+                        "Its text faces, Inter and JetBrains Mono, are under the SIL Open Font \
+                         License 1.1, and its icons, Phosphor, under MIT: their texts are in the \
+                         release archive's licenses folder.",
+                    ),
+                },
+            );
+        }
+        if self.help.shortcuts {
+            let rows = help::shortcuts(&self.keymap);
+            egui::Window::new("Keyboard shortcuts")
+                .open(&mut self.help.shortcuts)
+                .collapsible(false)
+                .pivot(egui::Align2::CENTER_TOP)
+                .default_pos(at)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(480.0)
+                        .show(ui, |ui| {
+                            egui::Grid::new("shortcuts").num_columns(3).show(ui, |ui| {
+                                for (menu, title, keys) in &rows {
+                                    ui.weak(menu);
+                                    ui.label(title);
+                                    ui.monospace(keys);
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                    ui.weak("Change them in the preferences file's ui.keys.");
+                });
+        }
+        if self.help.agents {
+            let root = self
+                .opened()
+                .map_or_else(|| std::path::PathBuf::from("."), |w| w.root.clone());
+            let lines = help::agent_lines(&root);
+            egui::Window::new("Driving ryueda from an agent")
+                .open(&mut self.help.agents)
+                .collapsible(false)
+                .resizable(false)
+                .pivot(egui::Align2::CENTER_TOP)
+                .default_pos(at)
+                .show(ctx, |ui| {
+                    ui.label(help::AGENTS);
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.monospace(&lines);
+                    });
+                    if ui.button("Copy").clicked() {
+                        ui.ctx().copy_text(lines.clone());
+                    }
+                    ui.weak("This window shows what agents do as they do it.");
+                });
+        }
     }
 
     /// Keeps the layout for the next window.

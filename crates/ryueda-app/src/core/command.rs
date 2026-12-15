@@ -84,6 +84,14 @@ pub static COMMANDS: &[Command<Here>] = &[
     cmd("comment.assume", "Assume…", Category::Edit).context(&[Here::Canvas, Here::Row]),
     cmd("comment.area", "Comment on area…", Category::Edit),
     cmd("view.comments", "Comments", Category::View).icon("chats"),
+    // Help (ryueda 19.B, #1578).
+    cmd("help.about", "About ryueda", Category::Help).icon("info"),
+    cmd("help.shortcuts", "Keyboard shortcuts", Category::Help),
+    cmd(
+        "help.agents",
+        "Driving ryueda from an agent",
+        Category::Help,
+    ),
 ];
 
 /// A place the palette's `@` offers.

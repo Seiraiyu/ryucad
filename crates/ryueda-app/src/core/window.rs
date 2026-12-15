@@ -539,6 +539,11 @@ impl Window {
         self.send(req("comment.list", json!({})), Why::Comments);
     }
 
+    /// The daemon's build: the status line's and About's (ryueda 19.B).
+    pub fn daemon_version(&self) -> &ryueda::proto::VersionInfo {
+        &self.daemon.version
+    }
+
     /// The window's person's participant name, as comments name their
     /// authors.
     pub fn my_name(&self) -> String {
