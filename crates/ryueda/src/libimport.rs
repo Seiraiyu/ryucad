@@ -12,7 +12,7 @@ use crate::library::{self, Library, ObjKind};
 use crate::name;
 use crate::project::{Project, ref_text, resolve};
 use crate::session::{Session, path_of};
-use crate::source::{join, write_atomic};
+use crate::source::join;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -222,10 +222,14 @@ pub fn finish(session: &mut Session, plan: Plan, dry_run: bool) -> Result<Value>
 
     let written: Vec<&str> = writes.iter().map(|(p, _)| p.as_str()).collect();
     if !dry_run {
-        for (path, bytes) in &writes {
-            write_atomic(&path_of(session.root(), path), bytes)?;
-        }
-        session.reload()?;
+        // Through the one write path (ryueda 15.A): judged, logged, and
+        // dry when the request is.
+        crate::write::commit_with(
+            session,
+            &format!("import into {alias}"),
+            crate::write::Writes::default(),
+            writes.clone(),
+        )?;
     }
     // A dry run's is the library's as it is: nothing moved.
     let revision = session.project().library(&alias)?.revision.clone();

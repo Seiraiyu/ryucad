@@ -403,6 +403,46 @@ fn projects_and_library_projects_from_the_cli() {
     );
 }
 
+/// ryueda 15.A: `lib add` and `doctor repair` take --dry-run, answer as
+/// the write would, and write nothing.
+#[test]
+fn lib_add_and_doctor_repair_run_dry() {
+    let p = Pair::new();
+    for top in [&p.direct, &p.daemon] {
+        assert_eq!(p.run_in(top, "board", &["init"]).0, 0);
+        assert_eq!(p.run_in(top, "passives", &["init", "--library"]).0, 0);
+    }
+    let before = fs::read(p.direct.join("board/ryueda.json")).unwrap();
+    let v = p.ok(&["lib", "add", "passives", "../passives", "--dry-run"]);
+    assert_eq!(v["dry_run"], json!(true), "{v}");
+    for top in [&p.direct, &p.daemon] {
+        assert_eq!(fs::read(top.join("board/ryueda.json")).unwrap(), before);
+    }
+    // A file doctor's repair rewrites: the manifest, not canonical.
+    let loose = format!(
+        "{}\n\n",
+        String::from_utf8(before.clone()).unwrap().trim_end()
+    );
+    p.write("board/ryueda.json", &loose);
+    let d = p.ok(&["doctor"]);
+    let id = d["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|i| i["repairs"].as_array().unwrap().iter())
+        .find_map(|r| r["id"].as_str().filter(|i| i.starts_with("non_canonical")))
+        .unwrap_or_else(|| panic!("no non_canonical repair: {d}"))
+        .to_owned();
+    let v = p.ok(&["doctor", "repair", &id, "--dry-run"]);
+    assert_eq!(v["dry_run"], json!(true), "{v}");
+    for top in [&p.direct, &p.daemon] {
+        assert_eq!(
+            fs::read_to_string(top.join("board/ryueda.json")).unwrap(),
+            loose
+        );
+    }
+}
+
 #[test]
 fn writes_are_logged_and_undone_through_the_daemon() {
     let p = Pair::new();

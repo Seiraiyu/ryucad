@@ -8,7 +8,7 @@ use crate::library::ObjKind;
 use crate::notify::Topic;
 use crate::project::{self, Alias, MANIFEST, Manifest, Project, ProjectKind, SELF};
 use crate::proto::{Answer, Request, VersionInfo};
-use crate::session::{Session, path_of};
+use crate::session::Session;
 use crate::source::write_atomic;
 use crate::units::Unit;
 use crate::{Eda, activity, libcmd, partcmd, topcmd};
@@ -984,9 +984,17 @@ fn doctor_repair(session: &mut Session, ids: &[String]) -> Result<Value> {
     let root = session.root().to_path_buf();
     let plan = crate::doctor::planned_with(&root, session.project(), ids, &*session.pins)?;
     let mut changes = Vec::new();
+    // The files go through the one write path, as one change (ryueda
+    // 15.A), so a repair can be dry; Git's config isn't a project file.
+    let mut gone = crate::write::Writes::default();
+    let mut blobs: Vec<(String, std::sync::Arc<[u8]>)> = Vec::new();
     for r in &plan {
         for c in &r.changes {
             if c.path == crate::doctor::GIT_INSTALL {
+                if session.is_dry() {
+                    changes.push(json!({"change": "git_install", "dry_run": true}));
+                    continue;
+                }
                 let g = crate::drivers::install(&root, true)?;
                 let mut change = json!({"change": "git_install"});
                 // #920: a binary inside a checkout of the clone installs nothing.
@@ -997,20 +1005,19 @@ fn doctor_repair(session: &mut Session, ids: &[String]) -> Result<Value> {
                 changes.push(change);
                 continue;
             }
-            let at = path_of(&root, &c.path);
             match &c.content {
                 Some(bytes) => {
-                    write_atomic(&at, bytes)?;
+                    blobs.push((c.path.clone(), std::sync::Arc::from(&bytes[..])));
                     changes.push(json!({"path": c.path, "change": "written"}));
                 }
                 None => {
-                    crate::source::remove_file(&at)?;
+                    gone.delete(c.path.clone());
                     changes.push(json!({"path": c.path, "change": "deleted"}));
                 }
             }
         }
     }
-    session.reload()?;
+    crate::write::commit_with(session, "doctor repair", gone, blobs)?;
     Ok(json!({
         "applied": ids,
         "changes": changes,
@@ -3587,8 +3594,9 @@ fn lib_add(
     project::resolve(session.root(), &m)
         .remove(&id)
         .expect("just added")?;
-    write_atomic(&path_of(session.root(), MANIFEST), m.to_text())?;
-    session.reload()?;
+    let mut w = crate::write::Writes::default();
+    w.0.push((MANIFEST.to_owned(), Some(m.to_text())));
+    crate::write::commit(session, &format!("lib add {alias}"), w)?;
     let p = session.project();
     Ok(json!({
         "library": library_json(p, alias),
