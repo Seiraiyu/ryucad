@@ -129,6 +129,17 @@ fn libcomp_atom(at: &str) -> bool {
     )
 }
 
+/// A comment's state (status, claim and resolution), its pins, its
+/// suggestion and its view are each one value (ryueda 19.A): two
+/// branches never interleave a claim with a resolution. Replies merge by
+/// their IDs.
+fn comment_atom(at: &str) -> bool {
+    matches!(
+        segs(at).as_slice(),
+        ["state"] | ["pins"] | ["suggest"] | ["view"]
+    )
+}
+
 fn no_atom(_: &str) -> bool {
     false
 }
@@ -153,6 +164,7 @@ fn atoms(kind: &str) -> fn(&str) -> bool {
         crate::board::TRACK_KIND => track_atom,
         crate::si::channel::KIND => channel_atom,
         crate::project::LOCK_KIND => ryupdm::git::lock_atom,
+        crate::comment::KIND => comment_atom,
         _ => no_atom,
     }
 }
@@ -428,6 +440,7 @@ pub fn newest(kind: &str) -> Option<u64> {
         crate::board::RULES_KIND => crate::board::rules::FORMAT,
         crate::dreview::record::KIND => crate::dreview::record::FORMAT,
         crate::dreview::checklist::KIND => crate::dreview::checklist::FORMAT,
+        crate::comment::KIND => crate::comment::FORMAT,
         _ => return None,
     })
 }
@@ -605,6 +618,48 @@ mod tests {
         let theirs = review(json!({"f1": f("waived")}));
         let m = merge(Some(&base), &ours, &theirs);
         assert!(!m.conflicts.is_empty());
+    }
+
+    #[test]
+    fn comments_merge_by_reply_and_state() {
+        let reply = |text: &str| json!({"by": {"participant": "a", "kind": "agent"}, "at": 2, "text": text});
+        let comment = |replies: Value, state: Value| {
+            json!({"format": 1, "kind": crate::comment::KIND, "type": "comment",
+                   "by": {"participant": "ann", "kind": "human"}, "at": 1, "text": "t",
+                   "pins": [{"ref": "b:via/v1"}], "replies": replies, "state": state})
+        };
+        let open = json!({"status": "open"});
+        let base = comment(json!({}), open.clone());
+        let ours = comment(json!({"r1": reply("one")}), open.clone());
+        let claimed = json!({"status": "claimed", "claimed_by": "agent"});
+        let theirs = comment(json!({"r2": reply("two")}), claimed.clone());
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert_eq!(
+            m.value,
+            comment(
+                json!({"r1": reply("one"), "r2": reply("two")}),
+                claimed.clone()
+            )
+        );
+        // Claimed on one side and resolved on the other conflicts whole.
+        let resolved = json!({"status": "resolved", "resolution":
+            {"by": {"participant": "ann", "kind": "human"}, "at": 3}});
+        let ours = comment(json!({}), resolved.clone());
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(!m.conflicts.is_empty());
+        // Claimed by another on one side, resolved on the other: the state
+        // is one value, so this conflicts rather than resolving it with
+        // someone else's claim left on it.
+        let base = comment(json!({}), claimed.clone());
+        let ours = comment(json!({}), json!({"status": "claimed", "claimed_by": "bob"}));
+        let theirs = comment(
+            json!({}),
+            json!({"status": "resolved", "claimed_by": "agent", "resolution":
+                {"by": {"participant": "agent", "kind": "agent"}, "at": 3}}),
+        );
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(!m.conflicts.is_empty(), "{}", m.value);
     }
 
     #[test]

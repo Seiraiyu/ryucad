@@ -13,6 +13,10 @@
 
 #[path = "support/d356.rs"]
 mod d356;
+#[path = "support/gate_altium.rs"]
+mod gate_altium;
+#[path = "support/gate_kicad.rs"]
+mod gate_kicad;
 #[path = "support/gerbv.rs"]
 mod gerbv_support;
 
@@ -2735,5 +2739,87 @@ fn altium_gerbers(
                 )),
             }
         }
+    }
+}
+
+/// The gate (design 1145, plan 11.F): each agent round's writes
+/// (`tests/support/gate_kicad.rs`, `gate_altium.rs`) replayed into an
+/// empty project, `{source}` the fetched copy of its pinned source. The
+/// import checks clean against its source, the part the brief swapped is
+/// an 0805, no finding was waived, `board drc` finds no error, and the
+/// fabrication package exports without `--allow-errors`.
+#[test]
+#[ignore = "needs the fetched import corpus: scripts/fetch-import-corpus.sh --no-kicad"]
+fn the_gate_rounds_replay() {
+    let require = std::env::var("RYUEDA_REQUIRE_ALTIUM").is_ok_and(|v| v == "1");
+    let kicad = std::fs::read_to_string(corpus().join("gb-cart256k-a/PROJECT"))
+        .ok()
+        .and_then(|p| Path::new(p.trim()).parent().map(Path::to_path_buf));
+    let gbpp = Some(corpus().join("altium-projects/gbpp/001"));
+    let cases = [
+        ("gate-kicad", kicad, gate_kicad::script(), "C4"),
+        ("gate-altium", gbpp, gate_altium::script(), "C8"),
+    ];
+    for (name, source, script, swapped) in cases {
+        let Some(source) = source.filter(|p| p.is_dir()) else {
+            assert!(
+                !require,
+                "{name}: no source: run scripts/fetch-import-corpus.sh"
+            );
+            println!("{name}: not fetched, skipped");
+            continue;
+        };
+        assert!(
+            !script
+                .iter()
+                .any(|a| a.len() > 1 && a[0] == "board" && a[1] == "waive"),
+            "{name}: the round waived a finding"
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        ok(&root, &["init"]);
+        let src = source.to_str().unwrap();
+        for args in &script {
+            let args: Vec<String> = args.iter().map(|a| a.replace("{source}", src)).collect();
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ok(&root, &args);
+        }
+        let imports = ok(&root, &["import", "list"]);
+        let import = imports["imports"][0]["name"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: no import: {imports}"))
+            .to_owned();
+        let check = ok(&root, &["import", "check", &import]);
+        assert_eq!(check["ok"], true, "{name}: {check}");
+        let boards = ok(&root, &["board", "list"]);
+        let board = boards["boards"][0]["id"]
+            .as_str()
+            .expect("a board")
+            .to_owned();
+        let show = ok(&root, &["board", "show", &board]);
+        let fp = show["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["refdes"] == swapped)
+            .and_then(|o| o["footprint"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        assert!(fp.contains("0805"), "{name}: {swapped} is {fp}");
+        let (code, drc) = ryueda(&root, &["board", "drc", &board, "--brief"]);
+        assert_eq!(code, 0, "{name}: {drc}");
+        assert_eq!(drc["result"]["errors"], 0, "{name}: {drc}");
+        let fab = tmp.path().join("fab");
+        let export = ok(
+            &root,
+            &["board", "export", &board, "--out", fab.to_str().unwrap()],
+        );
+        assert_eq!(export["allow_errors"], false, "{name}: {export}");
+        println!(
+            "{name}: {} writes replayed; {import} checks clean, {swapped} {fp}, DRC {} warnings, exported",
+            script.len(),
+            drc["result"]["warnings"]
+        );
     }
 }

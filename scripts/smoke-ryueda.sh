@@ -219,6 +219,16 @@ has '"finding"' "a finding is recorded"
 run review brief --board main --out brief
 has '"reviews"' "the brief holds the review"
 [ -s brief/sheets-top.svg ] || { echo "FAIL review brief drew no sheets" && exit 1; }
+# Comments (ryueda 19.A): a request pinned to R1 on the board, listed,
+# claimed and resolved; an assumption on R1's value that check lists.
+run comment add main:R1 --text "move R1 nearer U1" --request --id c1
+run comments --open
+has '"number":1' "the request is numbered"
+run comment claim c1
+run comment resolve c1 --note "moved"
+run assume top/r1 --text "R1 is 1%" --confirm "the BOM's tolerance column" --field value --id a1
+run check
+has '"assumption_open"' "check lists the assumption"
 # R3 turned over to the bottom: its tracks end on the top, so its two nets
 # open; its pick and place row says bottom.
 run board place main R3 --at 4.5,6 --side bottom
@@ -275,6 +285,19 @@ has '"connections":[]' "a routed board has no ratsnest"
 run board track delete main t1
 run board ratsnest main
 has '"net":"out"' "the removed track's connection"
+run undo
+run board ratsnest main
+has '"connections":[]' "undo routes it again"
+# Queries, describe and unroute (ryueda 17.A): what lies near a pad, the
+# board in words, and R1's copper unrouted to its junctions, then undone:
+# t2 (vin) goes; t1 stays, a junction, since OUT's vias v1 and v2 sit on it.
+run board near main R1/2 --within 1mm
+has '"reference":"main:track/t1"' "R1/2's own track is near it"
+run board describe main
+has '"reference":"main:R1"' "describe names the parts"
+run board unroute main R1
+has '"tracks":["main:track/t2"]' "R1's vin track goes, and t1, a junction, stays"
+has '"connection":"ratsnest:rail:vin:0"' "its connection is answered as ratsnest"
 run undo
 run board ratsnest main
 has '"connections":[]' "undo routes it again"

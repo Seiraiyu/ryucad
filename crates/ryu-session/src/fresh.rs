@@ -14,9 +14,11 @@ use ryu_doc::error::{Error, Result};
 use ryu_doc::source::relative;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(test)]
 mod race;
@@ -328,6 +330,121 @@ const MARKER_WAIT: Duration = Duration::from_secs(2);
 /// has its own, so a second round catches what the first released.
 const ROUNDS: u64 = if cfg!(windows) { 2 } else { 1 };
 
+/// How [`Watch::changes`] makes its marker. FSEvents numbered an event
+/// that comes of a rename, or of a write to a file renamed a moment
+/// before, after a marker made by creating a file, though the write came
+/// first. A marker made by a rename queued behind them (ryucad 40, #1389).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marker {
+    /// A new file, `<n>`.
+    Create,
+    /// An empty `t`, renamed to `<n>`.
+    Rename,
+}
+
+/// Sets every watch's [`Marker`] in a process: `create` or `rename`. The
+/// race and `scripts/watch-field.sh` compare the two (ryucad 40).
+pub const MARKER_VAR: &str = "RYU_SESSION_WATCH_MARKER";
+
+impl Marker {
+    /// The platform's marker.
+    pub const DEFAULT: Marker = Marker::Create;
+
+    /// [`MARKER_VAR`]'s marker, or [`Marker::DEFAULT`].
+    fn from_env() -> Marker {
+        match std::env::var(MARKER_VAR).as_deref() {
+            Ok("rename") => Marker::Rename,
+            Ok("create") => Marker::Create,
+            _ => Marker::DEFAULT,
+        }
+    }
+
+    /// Its name, as [`MARKER_VAR`] takes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Marker::Create => "create",
+            Marker::Rename => "rename",
+        }
+    }
+}
+
+/// Names a file every watch in the process appends its events and
+/// barriers to, a line each: what a miss in the field was (ryucad 40).
+/// An absolute path: a daemon runs from its project's folder.
+pub const TRACE_VAR: &str = "RYU_SESSION_WATCH_TRACE";
+
+/// A watch's trace ([`TRACE_VAR`], [`Watch::trace_to`]), off until it is
+/// given a file. Lines are buffered and written out at each barrier, so a
+/// traced event costs no write of its own, and an untraced one one atomic
+/// load.
+struct Trace {
+    on: AtomicBool,
+    out: Mutex<Option<std::io::BufWriter<fs::File>>>,
+    since: Instant,
+    /// This watch's number in the process: watches sharing a file tell
+    /// their lines apart by it.
+    watch: u64,
+}
+
+/// Watches started in this process, for [`Trace::watch`].
+static WATCHES: AtomicU64 = AtomicU64::new(0);
+
+impl Trace {
+    fn new() -> Trace {
+        Trace {
+            on: AtomicBool::new(false),
+            out: Mutex::new(None),
+            since: Instant::now(),
+            watch: WATCHES.fetch_add(1, Ordering::Relaxed) + 1,
+        }
+    }
+
+    fn on(&self) -> bool {
+        self.on.load(Ordering::Relaxed)
+    }
+
+    /// Appends to `path` from now on, starting with a line naming `root`
+    /// and the marker's kind. A file that can't be opened is said once on
+    /// stderr, and nothing is traced.
+    fn to(&self, path: &Path, root: &Path, marker: Marker) {
+        match fs::OpenOptions::new().create(true).append(true).open(path) {
+            Ok(f) => {
+                *self.out.lock().unwrap_or_else(|p| p.into_inner()) =
+                    Some(std::io::BufWriter::new(f));
+                self.on.store(true, Ordering::Relaxed);
+                self.line(
+                    format_args!("start root={} marker={}", root.display(), marker.name()),
+                    true,
+                );
+            }
+            Err(e) => eprintln!(
+                "ryu-session: can't trace to {} ({e}); not tracing",
+                path.display()
+            ),
+        }
+    }
+
+    /// One line, `w<watch> <µs since it started> <what>`, written out now
+    /// when `flush`.
+    fn line(&self, what: std::fmt::Arguments, flush: bool) {
+        if !self.on() {
+            return;
+        }
+        let mut out = self.out.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(o) = out.as_mut() {
+            let _ = writeln!(
+                o,
+                "w{} {} {what}",
+                self.watch,
+                self.since.elapsed().as_micros()
+            );
+            if flush {
+                let _ = o.flush();
+            }
+        }
+    }
+}
+
 /// File events for a project folder (inotify and FSEvents directly,
 /// ReadDirectoryChangesW through the `notify` crate), so a request checks
 /// only the paths they name. Events come on a thread of their own and may
@@ -347,18 +464,24 @@ pub struct Watch {
     /// until ryucad 39.B proves it (#1389).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     flush: bool,
+    /// How [`Watch::changes`] makes its marker.
+    marker: Marker,
+    /// Where its events and barriers are traced, if anywhere.
+    trace: Arc<Trace>,
     // Dropped last: it stops the event thread.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     watcher: Watcher,
 }
 
 /// Where an event came from, as far as its backend says: FSEvents' event
-/// ID (macOS). The other backends give none (`id` 0). Whether this
-/// process caused it isn't asked: the stream takes notify's flags alone,
-/// without `MarkSelf`, which bought only that (ryucad 39.B).
+/// ID and flags (macOS). The other backends give none (`id` and `flags`
+/// 0). Whether this process caused it isn't asked: the stream takes
+/// notify's flags alone, without `MarkSelf`, which bought only that
+/// (ryucad 39.B). The flags are for the trace (ryucad 40).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Origin {
     id: u64,
+    flags: u32,
 }
 
 #[derive(Debug, Default)]
@@ -415,7 +538,22 @@ impl Watch {
         ryu_doc::source::note_writes();
         // One handler for both backends: what an event says, noted under
         // the lock, and anyone waiting on a marker woken.
+        let trace = Arc::new(Trace::new());
+        let traced = Arc::clone(&trace);
         let on = move |raw: Raw, from: Origin| {
+            match &raw {
+                Raw::Failed => traced.line(format_args!("failed"), false),
+                Raw::Overflow => traced.line(format_args!("overflow"), false),
+                Raw::Path(p) => traced.line(
+                    format_args!(
+                        "event id={} flags={:#x} {}",
+                        from.id,
+                        from.flags,
+                        p.display()
+                    ),
+                    false,
+                ),
+            }
             let (lock, ready) = &*into;
             let mut s = lock.lock().unwrap_or_else(|p| p.into_inner());
             match raw {
@@ -426,23 +564,61 @@ impl Watch {
             ready.notify_all();
         };
         let watcher = watch_folders(&watched, &marked, on)?;
+        let marker = Marker::from_env();
+        if let Some(path) = std::env::var_os(TRACE_VAR) {
+            trace.to(Path::new(&path), &own[1], marker);
+        }
         Ok(Watch {
             markers: marked,
             roots: own,
             seen,
             next: 0,
             flush: false,
+            marker,
+            trace,
             watcher,
         })
     }
 
     /// What changed since the last call: once every event of a change
-    /// made before this call has come in.
+    /// made before this call has come in. Traced, when the watch is.
     pub fn changes(&mut self) -> Changes {
+        let started = Instant::now();
+        let got = self.barrier();
+        if self.trace.on() {
+            let id = self
+                .seen
+                .0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .marker_id;
+            let (n, us) = (self.next, started.elapsed().as_micros());
+            match &got {
+                Changes::All(why) => self.trace.line(
+                    format_args!("barrier marker={n} id={id} us={us} full={why}"),
+                    true,
+                ),
+                Changes::Paths(p) => self.trace.line(
+                    format_args!("barrier marker={n} id={id} us={us} paths={p:?}"),
+                    true,
+                ),
+            }
+        }
+        got
+    }
+
+    /// Traces this watch's events and barriers to `path` from now on
+    /// (appended), as [`TRACE_VAR`] does for a daemon's (ryucad 40).
+    pub fn trace_to(&self, path: &Path) {
+        self.trace.to(path, &self.roots[1], self.marker);
+    }
+
+    /// [`Watch::changes`]'s work: the marker, its wait, the flush, the paths.
+    fn barrier(&mut self) -> Changes {
         for _ in 0..ROUNDS {
             self.next += 1;
             let n = self.next;
-            if fs::write(self.markers.join(n.to_string()), b"").is_err() {
+            if self.mark(n).is_err() {
                 return self.take(Some("its marker couldn't be written"));
             }
             let _ = fs::remove_file(self.markers.join((n - 1).to_string()));
@@ -471,6 +647,25 @@ impl Watch {
     /// Elsewhere it changes nothing.
     pub fn flush(&mut self, on: bool) {
         self.flush = on;
+    }
+
+    /// How [`Watch::changes`] makes its marker (ryucad 40): the race's and
+    /// the tests' switch. A daemon's comes from [`MARKER_VAR`].
+    pub fn marker(&mut self, kind: Marker) {
+        self.marker = kind;
+    }
+
+    /// Makes marker `n` as [`Watch::marker`] says.
+    fn mark(&self, n: u64) -> std::io::Result<()> {
+        let at = self.markers.join(n.to_string());
+        match self.marker {
+            Marker::Create => fs::write(at, b""),
+            Marker::Rename => {
+                let t = self.markers.join("t");
+                fs::write(&t, b"")?;
+                fs::rename(&t, at)
+            }
+        }
     }
 
     fn take(&mut self, all: Option<&'static str>) -> Changes {
@@ -1061,6 +1256,98 @@ mod tests {
         }
     }
 
+    /// ryucad 40: a marker made by a rename is heard by its new name, and
+    /// its temporary is never taken for a marker.
+    #[test]
+    fn a_rename_marker_names_a_write_made_just_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        fs::create_dir_all(root.join("parts/a")).unwrap();
+        let mut w = Watch::start(&root, &dir.path().join("marks"), keep_all).unwrap();
+        w.marker(Marker::Rename);
+        assert_eq!(w.changes(), Changes::All("the watch started"));
+        for k in 0..200 {
+            let f = format!("parts/a/f{}.json", k % 7);
+            fs::write(root.join(&f), k.to_string()).unwrap();
+            let got = paths(w.changes());
+            assert!(got.contains(&f), "{k}: {got:?}");
+        }
+        assert!(!dir.path().join("marks/t").exists());
+    }
+
+    /// A marker that can't be made, either way, asks for a full check.
+    #[test]
+    fn a_marker_that_cant_be_made_asks_for_a_full_check() {
+        for kind in [Marker::Create, Marker::Rename] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("p");
+            fs::create_dir_all(&root).unwrap();
+            let marks = dir.path().join("marks");
+            let mut w = Watch::start(&root, &marks, keep_all).unwrap();
+            w.marker(kind);
+            // Marker 1's name taken by a folder with a file in it: neither
+            // a write nor a rename can make it.
+            fs::create_dir_all(marks.join("1/x")).unwrap();
+            assert_eq!(
+                w.changes(),
+                Changes::All("its marker couldn't be written"),
+                "{kind:?}"
+            );
+        }
+    }
+
+    /// ryucad 40: a traced watch writes a line when it starts, one for each
+    /// event and one for each barrier, with the paths it took.
+    #[test]
+    fn a_traced_watch_writes_its_events_and_barriers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        fs::create_dir_all(&root).unwrap();
+        let mut w = Watch::start(&root, &dir.path().join("marks"), keep_all).unwrap();
+        let log = dir.path().join("trace.txt");
+        w.trace_to(&log);
+        assert_eq!(w.changes(), Changes::All("the watch started"));
+        fs::write(root.join("a.json"), "1").unwrap();
+        assert!(paths(w.changes()).contains("a.json"));
+        let text = fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines.iter().all(|l| l.starts_with('w')), "{text}");
+        assert!(
+            lines[0].contains(" start root=") && lines[0].ends_with(" marker=create"),
+            "{text}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(" event id=") && l.ends_with("a.json")),
+            "{text}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(" barrier marker=") && l.ends_with("full=the watch started")),
+            "{text}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains(" barrier marker=") && l.contains("\"a.json\"")),
+            "{text}"
+        );
+    }
+
+    /// A trace file that can't be opened traces nothing and fails nothing.
+    #[test]
+    fn a_trace_that_cant_be_opened_traces_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        fs::create_dir_all(&root).unwrap();
+        let mut w = Watch::start(&root, &dir.path().join("marks"), keep_all).unwrap();
+        w.trace_to(&dir.path().join("no/such/folder/trace.txt"));
+        assert_eq!(w.changes(), Changes::All("the watch started"));
+        assert!(!dir.path().join("no").exists());
+    }
+
     #[test]
     fn the_first_reason_for_a_full_check_stands_until_it_is_taken() {
         // What FSEvents may deliver after the watch started: an event for
@@ -1106,7 +1393,7 @@ mod tests {
             barrier_id: 10,
             ..Seen::default()
         };
-        let at = |id| Origin { id };
+        let at = |id| Origin { id, flags: 0 };
         note(&mut s, &root.join("a"), at(9), roots, markers, keep_all);
         assert_eq!(s.late, 1);
         note(&mut s, &root.join("b"), at(11), roots, markers, keep_all);

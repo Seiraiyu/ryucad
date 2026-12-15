@@ -452,7 +452,6 @@ The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; th
 - **The schema check.** `scripts/fetch-ipc2581.sh` fetches the consortium's IPC-2581C XSD from KiCad 10.0.0's copy (`qa/data/pcbnew/ipc2581/IPC-2581C.xsd`, SHA-256 in `tests/ipc2581/pinned.txt`; webstds.ipc.org refuses scripts) into `target/ipc2581`, never committed (questions 1399 and 1419). `xmllint` (`libxml2-utils`) is in the devcontainer; `tests/ipc2581.rs` (`RYUEDA_REQUIRE_XMLLINT=1`, full.yml's "ryueda's IPC-2581 against the schema") validates the breakout's, the buck's, the notch board's and a generated board's files.
 - **Bars.** `the_scale_boards_ipc2581_through_a_warm_daemon` (5,000 parts, ignored: a quiet machine), 2 s on the worst of five with `RYUEDA_BARS=1`. Met on cox-worker-5 (Intel Core Ultra 7 265KF, 8 cores, load 1.8 falling, `RYUEDA_BARS=1`): a 144,752,346-byte file through a warm daemon in 1.37 to 1.41 s, median 1.40 s. Loose on cox-worker-4 at a load of about 11 it took 7.6 to 18.2 s.
 
-
 ## The PCBA document (decided in ryueda 9.B)
 
 The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; these are its phases 4 and 5, plan 9.B (doc 1183).
@@ -586,6 +585,68 @@ The design is document 1219 in the Coxswain planning project `ryucad-ryukei`; th
 - **A board's delete takes its whole folder (#1411).** `board delete` removes the placements, tracks, vias and holes, and the keepouts, drawings, pours and `rules.json` with them: every collection `BoardFiles` holds. An envelope board's keepouts were left behind, and the delete refused for the fault they made.
 - **IPC-2581's bottom rotation (#1422).** A bottom part is written at `-r`: readers place a mirrored component as turned, then mirrored (`Mx·R`), and ryueda's placement is `R(r)·Mx` (#1423 on main, cherry-picked).
 - **Board SVGs in micrometres (#1439).** `ryu-board`'s SVG writes every coordinate, radius and width as micrometres, exact to the nanometre (up to three decimals, trailing zeros dropped), and the `viewBox` likewise; the owner's choice. In nanometres a board past about 17 mm wide passed what Firefox draws (~1.7e7 user units).
+
+## Spatial queries, describe, unroute and swap (decided in ryueda 17.A)
+
+The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; these are its phases 1 to 3, plan 17.A (document 1369). Nothing in this stage routes connections on the agent's behalf: no autorouter, now or later (question 1886, the owner's).
+
+- **`board near B AT --within D [--kind K]... [--layer L]... [--net N]...`** (`board::near::within`):
+  - AT is a point `X,Y` or a reference as `board measure` takes it (`measure::target`, now shared).
+  - Copper comes from the check's copper index (`Index::near_body`): on the reference's own layers for a copper reference, on every layer for a point or a plane.
+  - Holes, courtyards (`courtyard.top|bottom`), designators (`<board>:<label>#designator`), silk by owner, keepouts and pads' mask openings (`<pad>#mask`, `mask.top|bottom`) are judged by a box test and then the exact distance.
+  - Each (reference, layer) appears once, at its nearest, sorted by distance, then reference, then layer. An uncertain distance (`nm - bound <= D`) counts as within.
+  - `NEAR_MAX_NM` is 50 mm. At most `NEAR_MAX_ITEMS` (500) are listed, and `truncated` gives the total beyond that.
+  - `From::Refs` is the entry for stage 19's query term `within: {distance_nm, of, layer?}` (the shared `ryueda::query`).
+- **`board overlaps B --kind silk-mask|track-courtyard|via-pad|track-split [--layer L]`** (`near::overlaps`), sorted by `a`, `b`, `layer`:
+  - **silk-mask:** silk on a pad's mask opening, on the same side;
+  - **track-courtyard:** an outer-layer track over a same-side courtyard of a part with no pad on its net;
+  - **via-pad:** a via's disc on a pad, on a layer both have, with `same_net`;
+  - **track-split:** a track whose neighbouring pour layer's copper covers part but not all of its centreline (`controlled::void_share`, `void_ppm`).
+
+  Each kind becomes a view of stage 16's rule when that rule lands. On the buck: 2 silk-mask, 5 via-pad (all same net, U1's exposed pad), no track-courtyard and no track-split.
+- **`board describe B [--ref R]... [--net N]...`** (`board::describe`):
+  - **`parts`:**
+    - side and box;
+    - neighbours by side (n/e/s/w by the larger offset, y up, east or west on a tie) within 5 mm, at most four a side, by courtyard gap;
+    - `crowding_ppm`: the share of 0.25 mm samples in a 1 mm ring outside the courtyard's box that lie on another same-side courtyard or another net's copper on the part's outer layer;
+    - `foreign_tracks`;
+    - `designator`, with `side` (or `over`), `orientation` and `over_pads`;
+    - `open` connections.
+  - **`nets`:** tracks, vias, copper layers, pours, routed.
+  - **`summary`:**
+    - open connections and findings by code;
+    - `density` per copper layer per 5 mm cell of the outline's box, rows bottom to top: `copper_ppm` of 0.5 mm samples inside the outline;
+    - `free_square_nm`, the largest all-free square of samples, when at least 2 mm.
+
+  The constants are in `describe.rs`.
+- **`board unroute B (REF | REF/PAD | track/ID | via/ID)... [--net N]...`** (`board::unroute`):
+  - **What it takes.** A part by designator or occurrence reference (`U1`, `s1/u1`: `occ::resolve` first, review of 17.A), else a pad in the board's own form (`U1/5`), `track/<id>` or `via/<id>`.
+  - **The walk.** It runs over the copper's contact graph by item (`Thing`: pad, track, via, or other, meaning pour pieces, graphics and unplated holes). Uncertain contacts count as contacts.
+  - **What it takes.** A track or via that isn't locked, touches nothing but pads, tracks and vias, and meets at most two items. A junction (three items or more), a pour or a locked item stays, and a pad of another part ends the walk.
+  - **What it never does.** Split a track: on the smoke board, OUT's vias sitting on `t1` make `t1` a junction, so unrouting R1 removes only `t2`.
+  - **`--net`** removes every unlocked track and via of the net.
+  - **The answer.** One change; `removed: {tracks, vias}`, `open` (each `ratsnest:<net>:<n>`, as `board route --connection` takes it) and the delta.
+- **`board swap B REF (--of LIBCOMP | --footprint FP)`** (#1546):
+  - **Judged on the proposed project** (`write::proposed`, `drc::check`), not in the session's dry mode, so the global `--dry-run` wraps it.
+  - **What stays.** Copper at the old pads (`Graph::first_hop`) stays where it touches the new pad of its net (`Graph::reaches`) and no new DRC error names it; the rest goes to its junctions.
+  - **Never more than the walk takes** (review of 17.A). Lost copper the walk wouldn't take (`Graph::takes`: locked, a junction of three items or more, touching a pour or a graphic) stays and is answered as `stranded: {tracks, vias}`, a key written only when set. Only the rest seeds the walk.
+  - **Several occurrences.** Every occurrence of the component the board places swaps with it.
+  - **One change** across the block's component file and the board.
+  - **The answer:** `swapped` (occurrences, component, `of`, `footprint`), `kept`, `removed`, `stranded` (only when set), `pads` (pads whose net changed), `open` and the delta.
+  - **Refusal.** `swap_not_placed` (`board`, `ref`; ryu-doc, declared) for a part the board doesn't place.
+  - **On the buck.** C4 0603 → 0805 (`c_4_7uf`) keeps ss's track, which still reaches pad 2. The delta names the new courtyard touching R22's: placing the part again is the agent's step.
+- **`component edit --of|--footprint`** answers `stranded: [{board, tracks, vias, hint}]`, only when copper at the part's pads no longer reaches a pad of its net on some board (`unroute::watch` before the commit, `stranded` after). The hint names `board unroute` and `board swap`.
+- **`undo` in tests.** In-process requests keep no undo history, so `tests/cli.rs` undoes through the daemon only (`p.run_in(&p.daemon, …)`), as earlier stages do.
+- **Goldens.** Five sections added to `buck.txt`, alike on one thread and eight, none moved: `board.near`, `board.overlaps`, `board.describe.buck`, `board.unroute` (a dry run) and `board.swap`.
+- **Bars** (`the_bucks_queries_and_swap_are_within_their_bars`, through a warm daemon, worst of five, strict).
+  - **The runs.** cox-worker-5 (Intel Core Ultra 7 265KF, 8 cores, load 2.7 from other work on the box), three runs:
+    - `board near`: 5.7–6.6 ms against 20 ms;
+    - `board describe`: 28.6–29.2 ms against 150 ms;
+    - `board swap` with its delta: 52.0–53.5 ms against 150 ms (question 1917 set 150 over the design's 80; it met 80 too).
+  - **The RP2040's describe** (`the_rp2040s_describe_is_recorded`): 92.5–96.7 ms, recorded against 250 ms.
+- **Properties and fuzz.**
+  - **`unroutes_remove_only_copper_and_queries_are_deterministic`** (board_props, release): on 16 seeded boards, 16 parts were unrouted. Each removed only tracks and vias and added no error but `net_open` and `copper_dangling`; `near`, `describe::parts` and `density` were alike on one thread and eight.
+  - **The `board` fuzz target** runs near, the three geometric overlaps, `describe::parts` and the unroute walk from every part on each board it builds, one thread against eight. 1,519 runs in 300 s on cox-worker-5, no finding.
 
 ## The plate's thickness (decided in ryueda 20.A)
 

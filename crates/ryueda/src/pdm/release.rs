@@ -696,7 +696,17 @@ pub fn propose(
             );
         }
         out.sort_by(|a, b| a["part"].as_str().cmp(&b["part"].as_str()));
-        return Ok(json!({"parts": out, "supply": supply, "notices": notices}));
+        let mut v = json!({"parts": out, "supply": supply, "notices": notices});
+        // Open assumptions (ryueda 19.A) are listed, never refused for.
+        let assumptions: Vec<Value> = crate::comment::check_faults(session.project())
+            .iter()
+            .filter(|f| f.error.code == Code::AssumptionOpen)
+            .map(crate::fault::Fault::to_json)
+            .collect();
+        if !assumptions.is_empty() {
+            v["assumptions"] = json!(assumptions);
+        }
+        return Ok(v);
     }
     if ready.is_empty() && !refused.is_empty() && !all {
         let first = refused.remove(0).1;
@@ -968,6 +978,14 @@ pub fn check(session: &mut Session, again: bool) -> Result<Value> {
         f["source"] = json!("release");
         f["part"] = json!(design);
         findings.push(f);
+    }
+    // Open assumptions (ryueda 19.A): listed, never refused for.
+    for f in crate::comment::check_faults(session.project()) {
+        if f.error.code == Code::AssumptionOpen {
+            let mut v = f.to_json();
+            v["source"] = json!("comments");
+            findings.push(v);
+        }
     }
     let errors = findings.iter().filter(|f| f["severity"] == "error").count();
     let report = json!({

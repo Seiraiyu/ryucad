@@ -970,6 +970,11 @@ fn every_protocol_method_has_a_command() {
         ("board.rules.explain", &["board", "rules", "explain"]),
         ("board.waive", &["board", "waive"]),
         ("board.measure", &["board", "measure"]),
+        ("board.near", &["board", "near"]),
+        ("board.overlaps", &["board", "overlaps"]),
+        ("board.describe", &["board", "describe"]),
+        ("board.unroute", &["board", "unroute"]),
+        ("board.swap", &["board", "swap"]),
         ("board.impedance", &["board", "impedance"]),
         ("board.length", &["board", "length"]),
         ("board.ratsnest", &["board", "ratsnest"]),
@@ -1080,6 +1085,18 @@ fn every_protocol_method_has_a_command() {
         ("review.record.close", &["review", "record", "resolve"]),
         ("review.record.list", &["review", "record", "list"]),
         ("review.record.show", &["review", "record", "show"]),
+        ("comment.add", &["comment", "add"]),
+        ("comment.list", &["comments"]),
+        ("comment.show", &["comment", "show"]),
+        ("comment.reply", &["comment", "reply"]),
+        ("comment.claim", &["comment", "claim"]),
+        ("comment.resolve", &["comment", "resolve"]),
+        ("comment.reject", &["comment", "reject"]),
+        ("comment.reopen", &["comment", "reopen"]),
+        ("comment.edit", &["comment", "edit"]),
+        ("comment.delete", &["comment", "delete"]),
+        ("comment.apply", &["comment", "apply"]),
+        ("assuming", &["assume"]),
         ("activity.log", &["history"]),
         ("undo", &["undo"]),
         ("redo", &["redo"]),
@@ -7573,6 +7590,33 @@ fn board_route_from_the_cli() {
     );
     assert_eq!(off["details"]["param"], "layer", "{off}");
     assert!(off["message"].as_str().unwrap().contains("R1/2"), "{off}");
+    // Without --net, the net its ends are on (ryueda 11.F, gate-kicad-1):
+    // R1/2 to R2/2 is v33's and strict finds the same block; ends on two
+    // nets are a mismatch; ends on none ask for --net.
+    let e = p.fails(
+        &[
+            "board", "route", "main", "--from", "R1/2", "--to", "R2/2", "--layer", "top", "--mode",
+            "strict",
+        ],
+        "route_blocked",
+        1,
+    );
+    assert_eq!(e["details"]["by"], "main:R2/1", "{e}");
+    p.fails(
+        &[
+            "board", "route", "main", "--from", "R1/2", "--to", "R2/1", "--layer", "top",
+        ],
+        "route_net_mismatch",
+        1,
+    );
+    let none = p.fails(
+        &[
+            "board", "route", "main", "--from", "15,15", "--to", "16,16", "--layer", "top",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(none["details"]["param"], "net", "{none}");
     let open = p.ok(&["board", "ratsnest", "main", "--net", &v33]);
     assert_eq!(open["connections"].as_array().unwrap().len(), 1, "{open}");
     let conn = format!("ratsnest:{v33}:0");
@@ -12816,6 +12860,169 @@ fn listed(v: &Value) -> Vec<String> {
 /// source come in; a track we edited stays ours; both edited is a
 /// conflict, said once and kept, then taken with --take source; undo takes
 /// the update back; a dry run writes nothing.
+/// `import check` and `import show` take the project's one import when
+/// none is named; with two they ask which (ryueda 11.F, round
+/// gate-altium-1: "the following required arguments were not provided:
+/// <NAME>" with one import).
+#[test]
+fn import_check_and_show_default_to_the_one_import() {
+    let p = with_kicad_demo();
+    p.fails(&["import", "check"], "not_found", 1);
+    p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let c = p.ok(&["import", "check"]);
+    assert_eq!(
+        (c["name"].as_str(), &c["ok"]),
+        (Some("ryu_demo"), &json!(true)),
+        "{c}"
+    );
+    let s = p.ok(&["import", "show"]);
+    assert_eq!(s["name"], "ryu_demo", "{s}");
+    p.ok(&[
+        "import",
+        "design",
+        "../src/ryu_demo.kicad_pro",
+        "--name",
+        "again",
+        "--design",
+        "again",
+        "--board",
+        "again",
+    ]);
+    let e = p.fails(&["import", "check"], "invalid_param", 1);
+    assert!(e["message"].as_str().unwrap().contains("again"), "{e}");
+    p.ok(&["import", "check", "again"]);
+}
+
+/// `board show --tracks --ref C4`: the tracks with an end on a part's or
+/// pad's copper, with their ends, as an agent deletes them to re-route a
+/// part (ryueda 11.F, round gate-kicad-1 filtered `board scene` by hand).
+#[test]
+fn board_show_lists_the_tracks_at_a_part() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let all = p.ok(&["board", "show", &board, "--tracks"]);
+    let all = all["tracks"].as_array().unwrap().clone();
+    assert!(
+        all.iter()
+            .all(|t| t["ends"].as_array().is_some_and(|e| e.len() == 2))
+    );
+    let pads = p.ok(&["board", "show", &board, "--pads"]);
+    let pad = |r: &str| {
+        pads["pads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == format!("{board}:{r}"))
+            .cloned()
+            .unwrap_or_else(|| panic!("no pad {r}"))
+    };
+    let r1 = p.ok(&["board", "show", &board, "--tracks", "--ref", "R1"]);
+    let r1 = r1["tracks"].as_array().unwrap().clone();
+    assert!(
+        !r1.is_empty() && r1.len() < all.len(),
+        "{} of {}",
+        r1.len(),
+        all.len()
+    );
+    // Each listed track is on R1's net at one of its pads, and ends there.
+    for t in &r1 {
+        let near = ["R1/1", "R1/2"].iter().any(|r| {
+            let pd = pad(r);
+            pd["net"] == t["net"]
+                && t["ends"].as_array().unwrap().iter().any(|e| {
+                    let d =
+                        |i: usize| (e[i].as_i64().unwrap() - pd["at"][i].as_i64().unwrap()).abs();
+                    d(0) <= 2_000_000 && d(1) <= 2_000_000
+                })
+        });
+        assert!(near, "{t}");
+    }
+    let one = p.ok(&["board", "show", &board, "--tracks", "--ref", "R1/1"]);
+    let one = one["tracks"].as_array().unwrap();
+    assert!(
+        one.len() <= r1.len() && one.iter().all(|t| r1.contains(t)),
+        "{one:?}"
+    );
+    p.fails(
+        &["board", "show", &board, "--tracks", "--ref", "R99"],
+        "not_found",
+        1,
+    );
+}
+
+/// An imported project's components have derived IDs, so a component is
+/// named by its designator too, where its ID isn't given (ryueda 11.F,
+/// round gate-kicad-1: `component show <block>/C4` was refused).
+#[test]
+fn a_component_is_named_by_its_designator() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let design = a["design"].as_str().unwrap().to_owned();
+    let designs = p.ok(&["design", "list"]);
+    let root = designs["designs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == design.as_str())
+        .and_then(|d| d["root"].as_str())
+        .unwrap()
+        .to_owned();
+    let r1 = p.ok(&["component", "show", &format!("{root}/R1")]);
+    assert_eq!(r1["component"]["refdes"], "R1", "{r1}");
+    let id = r1["reference"].as_str().unwrap().to_owned();
+    assert_ne!(id, format!("{root}/R1"), "the import derives the ID");
+    let by_id = p.ok(&["component", "show", &id]);
+    assert_eq!(by_id["reference"], r1["reference"]);
+    p.ok(&["component", "edit", &format!("{root}/R1"), "--value", "2k2"]);
+    let after = p.ok(&["component", "show", &id]);
+    assert_eq!(after["component"]["value"], "2k2", "{after}");
+    // A pin by designator too.
+    p.ok(&["disconnect", &format!("{root}/R1/1")]);
+    p.fails(
+        &["component", "show", &format!("{root}/R99")],
+        "not_found",
+        1,
+    );
+}
+
+/// An imported project's rails have derived IDs (`rail:owv5eudw3z`), so a
+/// board command takes a rail by its name too, in any case (ryueda 11.F,
+/// round gate-kicad-1: `board route --net rail:+5V` was refused).
+#[test]
+fn a_board_command_takes_a_rail_by_its_name() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let rails = p.ok(&["rail", "list"]);
+    let gnd = rails["rails"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "GND")
+        .and_then(|r| r["id"].as_str())
+        .expect("a GND rail")
+        .to_owned();
+    assert_ne!(gnd, "gnd", "the import derives the rail's ID");
+    let by_id = p.ok(&["board", "length", &board, "--net", &format!("rail:{gnd}")]);
+    for name in ["rail:GND", "rail:gnd", "rail:+3V3"] {
+        p.ok(&["board", "length", &board, "--net", name]);
+    }
+    let by_name = p.ok(&["board", "length", &board, "--net", "rail:GND"]);
+    assert_eq!(by_name, by_id);
+    p.fails(
+        &["board", "length", &board, "--net", "rail:nothing"],
+        "board_net_not_found",
+        1,
+    );
+    // And a render's --net (gate-altium-1: `board render --net rail:GBVDD`).
+    let r = p.ok(&[
+        "board", "render", &board, "--net", "rail:GND", "--out", "gnd.png",
+    ]);
+    assert!(r["net"].as_str().unwrap().starts_with("rail:"), "{r}");
+    assert_ne!(r["net"], "rail:GND", "the rail's ID, as the board names it");
+}
+
 #[test]
 fn a_kicad_import_updates_keeping_our_edits() {
     let p = with_kicad_demo();
@@ -14331,5 +14538,864 @@ fn the_bucks_review_checks_records_and_brief() {
     assert_eq!(
         fs::read(p.direct.join("board/brief/sheets-buck.svg")).unwrap(),
         fs::read(p.daemon.join("board/brief/sheets-buck.svg")).unwrap()
+    );
+}
+
+impl Pair {
+    /// The buck and its board (`buck_board`), made in a [`Pair`] whose
+    /// every command, the daemon's included, reads the clock and draws
+    /// IDs from `env`.
+    fn buck_board_with_env(env: &[(&str, &str)]) -> Pair {
+        let p = Pair::projects_in(Pair::with_env(env));
+        for (path, text) in buck_parts::footprints() {
+            p.write(&format!("board/{path}"), &text);
+        }
+        for args in buck::script()
+            .into_iter()
+            .chain(buck_parts::script())
+            .chain(buck_board::script())
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    }
+
+    /// The buck with 7.G's board replayed (ryueda 17.A's scenarios).
+    fn buck_board() -> Pair {
+        let p = Pair::buck();
+        for args in buck_board::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    }
+}
+
+/// Comments, requests and assumptions on the buck (ryueda 19.A), alike
+/// in process and through the daemon: a comment pinned to a board part
+/// and an area, numbered while open; a request whose suggested rule is
+/// checked as a dry run, applied and resolved in one change, then stale
+/// once the board moves; an assumption made by `assume` and one marked on
+/// a write with `--assume`, which `check` lists until a verdict, and
+/// which undo takes back with its write; a part gone outdating its
+/// comment; and comments never moving the project's revision.
+#[test]
+fn comments_requests_and_assumptions_on_the_buck() {
+    let p = Pair::buck_board_with_env(&[("RYUEDA_NOW", "1765800000"), ("RYUEDA_ID_SEED", "19a")]);
+    let rev = p.ok(&["info"])["revision"].clone();
+    // A comment on TP3 by the board's name, held by the board's ID with
+    // TP3's occurrence, and on an area.
+    let c = p.ok(&[
+        "comment",
+        "add",
+        "buck:TP3",
+        "--text",
+        "TP3 sits too close to the corner",
+        "--id",
+        "c1",
+    ]);
+    assert_eq!(
+        (&c["comment"], &c["status"]),
+        (&json!("c1"), &json!("open")),
+        "{c}"
+    );
+    let a = p.ok(&[
+        "comment",
+        "add",
+        "--area",
+        "buck:2,2,6,6",
+        "--text",
+        "keep this corner clear",
+        "--id",
+        "c2",
+    ]);
+    assert_eq!(a["comment"], "c2");
+    assert_eq!(
+        p.ok(&["info"])["revision"],
+        rev,
+        "comments are in no revision"
+    );
+    let l = p.ok(&["comments"]);
+    assert_eq!(l["open"], 2);
+    let first = &l["comments"][0];
+    assert_eq!(first["comment"], "c1");
+    assert_eq!(first["number"], 1);
+    assert_eq!(
+        first["by"],
+        json!({"participant": "agent", "kind": "agent"})
+    );
+    assert_eq!(first["at"], 1765800000);
+    assert_eq!(
+        first["pins"][0]["ref"],
+        format!("{}:TP3", buck_board::BOARD)
+    );
+    assert!(first["pins"][0]["occurrence"].is_string(), "{first}");
+    let at = &first["at_now"][0];
+    assert_eq!(
+        (&at["stands"], &at["kind"], &at["side"]),
+        (&json!(true), &json!("part"), &json!("top")),
+        "{at}"
+    );
+    assert_eq!(at["board"], buck_board::BOARD);
+    assert_eq!(
+        l["comments"][1]["at_now"][0],
+        json!({"area": true, "stands": true, "board": buck_board::BOARD,
+               "box": [[2000000, 2000000], [6000000, 6000000]]})
+    );
+    // Nothing the board doesn't draw, and no pin at all, is refused.
+    p.fails(
+        &["comment", "add", "buck:C99", "--text", "x"],
+        "board_reference_not_found",
+        1,
+    );
+    p.fails(&["comment", "add", "--text", "x"], "usage", 2);
+    // A thread: a reply, a claim, someone else can't resolve it, the
+    // claimer resolves it naming the change.
+    let r = p.ok(&["comment", "reply", "c1", "--text", "moving it"]);
+    assert!(r["reply"].is_string(), "{r}");
+    p.ok(&["comment", "claim", "c1"]);
+    p.fails(
+        &["--as", "other", "comment", "resolve", "c1", "--note", "x"],
+        "comment_not_open",
+        1,
+    );
+    let moved = p.ok(&[
+        "board",
+        "place",
+        "buck",
+        "--ops",
+        r#"[{"ref": "TP3", "at": ["3mm", "3mm"], "rotation": "0"}]"#,
+    ]);
+    assert!(moved.is_object(), "{moved}");
+    let l = p.ok(&["comments", "--ref", "TP3"]);
+    assert_eq!(l["comments"][0]["moved"], true, "{l}");
+    p.ok(&[
+        "comment",
+        "resolve",
+        "c1",
+        "--note",
+        "moved in 0.5 mm",
+        "--change",
+        "7",
+    ]);
+    let s = p.ok(&["comment", "show", "c1"]);
+    assert_eq!(s["state"]["status"], "resolved");
+    assert_eq!(s["state"]["resolution"]["activity"], 7);
+    assert!(s.get("number").is_none(), "{s}");
+    p.fails(&["comment", "claim", "c1"], "comment_not_open", 1);
+    p.ok(&["comment", "reopen", "c1"]);
+    p.ok(&["comment", "reject", "c1", "--note", "fine as it is"]);
+    // A request suggesting a rule: checked as a dry run, its delta kept;
+    // applied, the rule is written and the request resolved.
+    let suggest = r#"{"method": "board.rules.set", "params": {"board": "buck", "set": ["clearance=0.15mm"]}}"#;
+    let q = p.ok(&[
+        "comment",
+        "add",
+        "buck:U1",
+        "--text",
+        "loosen the clearance",
+        "--suggest",
+        suggest,
+        "--id",
+        "q1",
+    ]);
+    assert_eq!(q["comment"], "q1");
+    let shown = p.ok(&["comment", "show", "q1"]);
+    assert_eq!(shown["type"], "request");
+    assert_eq!(shown["suggest"]["method"], "board.rules.set");
+    assert!(shown["suggest"]["delta"]["drc"].is_object(), "{shown}");
+    assert!(shown["suggest"]["revisions"][format!("board:{}", buck_board::BOARD)].is_string());
+    let applied = p.ok(&["comment", "apply", "q1"]);
+    assert_eq!(applied["comment"]["status"], "resolved", "{applied}");
+    let rules = p.ok(&["board", "rules", "show", "buck"]);
+    assert!(rules.to_string().contains("150000"), "{rules}");
+    p.fails(&["comment", "apply", "q1"], "comment_not_open", 1);
+    // A second request goes stale once the board moves under it.
+    let q2 = r#"{"method": "board.rules.set", "params": {"board": "buck", "set": ["clearance=0.16mm"]}}"#;
+    p.ok(&[
+        "comment",
+        "add",
+        "buck:U1",
+        "--text",
+        "or 0.16",
+        "--suggest",
+        q2,
+        "--id",
+        "q2",
+    ]);
+    p.ok(&["board", "rules", "set", "buck", "clearance=0.17mm"]);
+    assert!(p.ok(&["comment", "show", "q2"])["stale"].is_object());
+    p.fails(&["comment", "apply", "q2"], "comment_stale", 1);
+    // A request someone else has claimed isn't applied: refused before
+    // its write, so the rule doesn't change (19.A's review).
+    let q3 = r#"{"method": "board.rules.set", "params": {"board": "buck", "set": ["clearance=0.18mm"]}}"#;
+    p.ok(&[
+        "comment",
+        "add",
+        "buck:U1",
+        "--text",
+        "or 0.18",
+        "--suggest",
+        q3,
+        "--id",
+        "q3",
+    ]);
+    p.ok(&["--as", "other", "comment", "claim", "q3"]);
+    p.fails(&["comment", "apply", "q3"], "comment_not_open", 1);
+    let rules = p.ok(&["board", "rules", "show", "buck"]);
+    assert!(!rules.to_string().contains("180000"), "{rules}");
+    // Assumptions: one made, one marked on a write; `check` lists both
+    // as warnings; undo takes the write and its mark back together.
+    p.ok(&[
+        "assume",
+        "buck/r9",
+        "--text",
+        "R9 is 3.3 kOhm per the reference design",
+        "--confirm",
+        "the TPS54331 datasheet's divider table",
+        "--field",
+        "value",
+        "--id",
+        "a1",
+    ]);
+    p.fails(&["assume", "buck/r9", "--text", "x"], "usage", 2);
+    let w = p.ok(&[
+        "component",
+        "edit",
+        "buck/r8",
+        "--value",
+        "10 kOhm",
+        "--assume",
+        "R8 placeholder until the rail is settled",
+        "--confirm",
+        "the 3V3 rail's final voltage",
+        "--assume-ref",
+        "buck/r8",
+    ]);
+    assert_eq!(w["assumptions"].as_array().map(Vec::len), Some(1), "{w}");
+    // A mark that can't be made refuses its write too: R8 keeps 10 kOhm
+    // (19.A's review).
+    p.fails(
+        &[
+            "component",
+            "edit",
+            "buck/r8",
+            "--value",
+            "11 kOhm",
+            "--assume",
+            "x",
+            "--confirm",
+            "y",
+            "--assume-ref",
+            "buck/nonexistent",
+        ],
+        "ref_unresolved",
+        1,
+    );
+    let r8 = p.ok(&["component", "show", "buck/r8"]);
+    assert!(!r8.to_string().contains("11 kOhm"), "{r8}");
+    // `release check` lists the open assumptions and isn't refused for
+    // them.
+    let r = p.ok(&["release", "check"]);
+    let listed: Vec<&Value> = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "assumption_open")
+        .map(|f| &f["details"]["comment"])
+        .collect();
+    assert!(listed.contains(&&json!("a1")), "{r}");
+    assert_eq!(r["passed"], true, "{r}");
+    let b = p.ok(&["review", "brief"]);
+    let briefed: Vec<&Value> = b["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["comment"])
+        .collect();
+    assert!(briefed.contains(&&json!("a1")), "{briefed:?}");
+    // A render marks open comments' and assumptions' pins on the board.
+    p.ok(&[
+        "board",
+        "render",
+        "buck",
+        "--out",
+        "comments.svg",
+        "--comments",
+    ]);
+    for top in [&p.direct, &p.daemon] {
+        let svg = fs::read_to_string(top.join("board/comments.svg")).unwrap();
+        assert!(
+            svg.contains("<g data-layer=\"comments\">"),
+            "comments drawn"
+        );
+        assert!(
+            !svg.contains("data-layer=\"assumptions\""),
+            "no assumption is on the board"
+        );
+    }
+    // And a sheet's render marks the assumptions on R9 and R8.
+    p.ok(&[
+        "render",
+        "--block",
+        "buck",
+        "--out",
+        "sheet.svg",
+        "--comments",
+    ]);
+    for top in [&p.direct, &p.daemon] {
+        let svg = fs::read_to_string(top.join("board/sheet.svg")).unwrap();
+        let marks = svg
+            .split("<g data-layer=\"assumptions\"")
+            .nth(1)
+            .expect("assumptions drawn");
+        assert_eq!(marks.matches("<circle").count(), 2, "{marks}");
+    }
+    let c = p.ok(&["check"]);
+    let codes: Vec<&Value> = c["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["code"])
+        .collect();
+    assert_eq!(
+        codes,
+        [&json!("assumption_open"), &json!("assumption_open")],
+        "{c}"
+    );
+    assert_eq!(
+        c["comments"][0]["details"]["confirm"],
+        "the TPS54331 datasheet's divider table"
+    );
+    // Undo is the daemon's: the write and its mark go in one step there,
+    // and the in-process copy is given the same files.
+    let marked = w["assumptions"][0]["path"].as_str().unwrap().to_owned();
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let files: Vec<&str> = u["result"]["entry"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        files,
+        ["blocks/buck/components/r8.json", marked.as_str()],
+        "{u}"
+    );
+    fs::copy(
+        p.daemon.join("board/blocks/buck/components/r8.json"),
+        p.direct.join("board/blocks/buck/components/r8.json"),
+    )
+    .unwrap();
+    fs::remove_file(p.direct.join("board").join(&marked)).unwrap();
+    let l = p.ok(&["comments", "--type", "assumption"]);
+    assert_eq!(l["comments"].as_array().unwrap().len(), 1, "{l}");
+    p.fails(&["comment", "resolve", "a1"], "invalid_param", 1);
+    p.fails(
+        &["comment", "resolve", "a1", "--verdict", "confirmed"],
+        "invalid_param",
+        1,
+    );
+    p.ok(&[
+        "comment",
+        "resolve",
+        "a1",
+        "--verdict",
+        "confirmed",
+        "--evidence",
+        "https://www.ti.com/lit/ds/symlink/tps54331.pdf table 2",
+    ]);
+    let c = p.ok(&["check"]);
+    assert!(c.get("comments").is_none(), "{c}");
+    // A comment whose part leaves the board is outdated, and `check` says.
+    p.ok(&[
+        "comment",
+        "add",
+        "buck:R22",
+        "--text",
+        "R22 could go",
+        "--id",
+        "c3",
+    ]);
+    p.ok(&["board", "unplace", "buck", "R22"]);
+    // (R22 unplaced is the board's error; the comment is a warning.)
+    let e = p.fails(&["check"], "check_failed", 1);
+    let c = &e["details"]["report"];
+    assert_eq!(c["comments"][0]["code"], "comment_outdated", "{c}");
+    let s = p.ok(&["comment", "show", "c3"]);
+    assert_eq!(s["outdated"][0]["why"], "gone", "{s}");
+    // Only its author changes or deletes a comment.
+    p.fails(
+        &["--as", "other", "comment", "delete", "c3"],
+        "comment_not_open",
+        1,
+    );
+    p.ok(&["comment", "edit", "c3", "--text", "R22 is gone now"]);
+    p.ok(&["comment", "delete", "c3"]);
+    p.fails(&["comment", "show", "c3"], "comment_not_found", 1);
+}
+
+/// A watcher of `comments` hears a person's comment as it is made and an
+/// agent's reply on it (ryueda 19.A): `comment.changed` with the comment,
+/// whether it was added or changed, its type and status, its author and
+/// who last spoke.
+#[test]
+fn watchers_hear_of_comments() {
+    let p = Pair::breakout();
+    let board = p.daemon.join("board");
+    let mut watch = ryueda_std(&p.run);
+    watch.current_dir(&board).args([
+        "--as",
+        "agent",
+        "watch",
+        "--topic",
+        "comments",
+        "--count",
+        "3",
+        "--timeout",
+        "20",
+    ]);
+    let child = watch
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let waiting = std::thread::spawn(move || child.wait_with_output().unwrap());
+    let attached = || {
+        let (_, v) = p.run_in(&p.daemon, "board", &["participants"]);
+        v["result"]["participants"]
+            .as_array()
+            .is_some_and(|l| l.len() > 1)
+    };
+    for _ in 0..200 {
+        if attached() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    // Nothing says when the watcher has subscribed, so comments are made
+    // (each its own, and a reply on it) until it has heard three changes:
+    // among them one comment's making and its reply, one after the other.
+    let mut n = 0;
+    while !waiting.is_finished() && n < 100 {
+        let id = format!("c{n}");
+        let (code, v) = p.run_in(
+            &p.daemon,
+            "board",
+            &[
+                "--as",
+                "ann",
+                "comment",
+                "add",
+                "breakout/r1",
+                "--text",
+                "R1?",
+                "--id",
+                &id,
+            ],
+        );
+        assert_eq!(code, 0, "{v}");
+        let (code, v) = p.run_in(
+            &p.daemon,
+            "board",
+            &["comment", "reply", &id, "--text", "looking"],
+        );
+        assert_eq!(code, 0, "{v}");
+        n += 1;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (code, v) = parse(waiting.join().unwrap(), &p.daemon);
+    assert_eq!(code, 0, "{v}");
+    let notes = v["result"]["notifications"].as_array().unwrap();
+    assert_eq!(notes.len(), 3, "{v}");
+    assert!(
+        notes.iter().all(|n| n["method"] == "comment.changed"),
+        "{v}"
+    );
+    let i = (0..2)
+        .find(|&i| notes[i]["params"]["change"] == "added")
+        .expect("a comment's making among the first two");
+    let (a, b) = (&notes[i]["params"], &notes[i + 1]["params"]);
+    assert_eq!(a["comment"], b["comment"], "{v}");
+    assert_eq!(
+        (&a["change"], &a["type"], &a["status"], &a["by"]),
+        (
+            &json!("added"),
+            &json!("comment"),
+            &json!("open"),
+            &json!("ann")
+        ),
+        "{v}"
+    );
+    assert_eq!(
+        (&b["change"], &b["last"]),
+        (&json!("changed"), &json!("agent")),
+        "{v}"
+    );
+}
+
+#[test]
+fn board_near_lists_what_lies_round_a_pad_and_a_point() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let v = p.ok(&["board", "near", id, "C4/2", "--within", "1mm"]);
+    let items = v["items"].as_array().unwrap();
+    assert!(!items.is_empty(), "{v}");
+    // C4/2's own track (net ss) touches it: distance 0, first.
+    assert_eq!(items[0]["distance_nm"], 0, "{v}");
+    assert!(
+        items
+            .iter()
+            .any(|x| x["reference"] == format!("{id}:track/ne6fzro7zc") && x["distance_nm"] == 0),
+        "{v}"
+    );
+    let d: Vec<i64> = items
+        .iter()
+        .map(|x| x["distance_nm"].as_i64().unwrap())
+        .collect();
+    assert!(d.windows(2).all(|w| w[0] <= w[1]), "{d:?}");
+    assert!(d.iter().all(|x| *x <= 1_000_000));
+    // A point, one kind.
+    let v = p.ok(&[
+        "board",
+        "near",
+        id,
+        "8.3,6.5",
+        "--within",
+        "2mm",
+        "--kind",
+        "courtyard",
+    ]);
+    let items = v["items"].as_array().unwrap();
+    assert!(items.iter().all(|x| x["kind"] == "courtyard"), "{v}");
+    assert!(
+        items.iter().any(|x| x["reference"] == format!("{id}:C4")),
+        "{v}"
+    );
+    p.fails(
+        &[
+            "board", "near", id, "C4/2", "--within", "1mm", "--kind", "bogus",
+        ],
+        "invalid_param",
+        1,
+    );
+}
+
+#[test]
+fn board_overlaps_lists_each_kind_on_the_buck() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let mut counts = Vec::new();
+    for kind in ["silk-mask", "track-courtyard", "via-pad", "track-split"] {
+        let v = p.ok(&["board", "overlaps", id, "--kind", kind]);
+        assert_eq!(v["kind"], kind, "{v}");
+        counts.push((kind, v["overlaps"].as_array().unwrap().len()));
+    }
+    println!("buck overlaps: {counts:?}");
+    // The buck's DRC is clean, so a via on a pad is its own net's.
+    let vp = p.ok(&["board", "overlaps", id, "--kind", "via-pad"]);
+    assert!(
+        vp["overlaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|x| x["same_net"] == true),
+        "{vp}"
+    );
+    let split = p.ok(&["board", "overlaps", id, "--kind", "track-split"]);
+    assert!(
+        split["overlaps"].as_array().unwrap().iter().all(|x| {
+            let v = x["void_ppm"].as_i64().unwrap();
+            v > 0 && v < 1_000_000
+        }),
+        "{split}"
+    );
+    p.fails(
+        &["board", "overlaps", id, "--kind", "bogus"],
+        "invalid_param",
+        1,
+    );
+    p.fails(
+        &[
+            "board", "overlaps", id, "--kind", "via-pad", "--layer", "in7",
+        ],
+        "board_layer_not_found",
+        1,
+    );
+}
+
+#[test]
+fn board_describe_gives_the_buck_in_words() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let v = p.ok(&["board", "describe", id]);
+    let parts = v["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 20, "{v}");
+    let u1 = parts
+        .iter()
+        .find(|x| x["reference"] == format!("{id}:U1"))
+        .unwrap();
+    assert!(
+        u1["neighbours"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|s| !s.as_array().unwrap().is_empty()),
+        "{u1}"
+    );
+    assert!(u1["crowding_ppm"].as_i64().unwrap() > 0, "{u1}");
+    assert!(
+        v["nets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["net"] == "ss"),
+        "{v}"
+    );
+    assert!(v["summary"]["findings"].is_object(), "{v}");
+    assert_eq!(v["summary"]["density"].as_array().unwrap().len(), 4, "{v}");
+    // Narrowed.
+    let one = p.ok(&["board", "describe", id, "--ref", "C4", "--net", "ss"]);
+    assert_eq!(one["parts"].as_array().unwrap().len(), 1, "{one}");
+    assert_eq!(one["nets"].as_array().unwrap().len(), 1, "{one}");
+    assert!(one["parts"][0]["open"].is_array(), "{one}");
+}
+
+#[test]
+fn board_unroute_leaves_a_parts_connections_as_ratsnest_and_undoes() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    // A net, then a track by ID, each to its junctions (dry runs).
+    let n = p.ok(&["--dry-run", "board", "unroute", id, "--net", "comp"]);
+    assert_eq!(
+        n["removed"]["tracks"],
+        json!([format!("{id}:track/5d5zfq2aya")]),
+        "{n}"
+    );
+    let t = p.ok(&["--dry-run", "board", "unroute", id, "track/ne6fzro7zc"]);
+    assert_eq!(
+        t["removed"]["tracks"],
+        json!([format!("{id}:track/ne6fzro7zc")]),
+        "{t}"
+    );
+    p.fails(&["board", "unroute", id, "Q99"], "not_found", 1);
+    p.fails(&["board", "unroute", id], "invalid_param", 1);
+    // A part, written.
+    let v = p.ok(&["board", "unroute", id, "C4"]);
+    let tracks: Vec<&str> = v["removed"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    assert!(
+        tracks.contains(&format!("{id}:track/ne6fzro7zc").as_str()),
+        "{v}"
+    );
+    // ss is open now, as ratsnest:ss:0.
+    let open = v["open"].as_array().unwrap();
+    assert!(
+        open.iter()
+            .any(|x| x["net"] == "ss" && x["connection"] == "ratsnest:ss:0"),
+        "{v}"
+    );
+    assert!(v["drc"].is_object(), "{v}");
+    // The route command takes the connection it names.
+    let dry = p.ok(&[
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--net",
+        "ss",
+        "--connection",
+        "ratsnest:ss:0",
+    ]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    // One change: undone through the daemon, ss is routed again.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (code, after) = p.run_in(
+        &p.daemon,
+        "board",
+        &["board", "ratsnest", id, "--net", "ss"],
+    );
+    assert_eq!(code, 0, "{after}");
+    assert_eq!(after["result"]["connections"], json!([]), "{after}");
+}
+
+/// #1546's case: the buck's C4 swapped from its 0603 (`c_0_1uf`) to the
+/// 0805 library component (`c_4_7uf`), its copper judged, its open
+/// connections answered, and undone as one change.
+#[test]
+fn board_swap_keeps_what_still_reaches_and_answers_the_rest_as_ratsnest() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.fails(&["board", "swap", id, "C4"], "invalid_param", 1);
+    let v = p.ok(&["board", "swap", id, "C4", "--of", "c_4_7uf"]);
+    println!("swap: {v}");
+    assert_eq!(
+        v["swapped"]["occurrences"].as_array().unwrap().len(),
+        1,
+        "{v}"
+    );
+    let n = |x: &Value| x["tracks"].as_array().unwrap().len() + x["vias"].as_array().unwrap().len();
+    assert!(n(&v["kept"]) + n(&v["removed"]) >= 1, "{v}");
+    for x in v["open"].as_array().unwrap() {
+        assert!(
+            x["connection"].as_str().unwrap().starts_with("ratsnest:"),
+            "{v}"
+        );
+    }
+    // No error the swap made names a kept item.
+    let kept: Vec<&str> = v["kept"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(v["kept"]["vias"].as_array().unwrap())
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    for f in v["drc"]["added"].as_array().into_iter().flatten() {
+        if f["severity"] == "error" {
+            assert!(
+                !f["refs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| kept.contains(&r.as_str().unwrap())),
+                "{f}"
+            );
+        }
+    }
+    // The component took the new library component.
+    let c = p.ok(&["component", "show", "buck/c4"]);
+    assert!(c.to_string().contains("c_4_7uf"), "{c}");
+    // One change: undone through the daemon, C4 is the 0603 again.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (_, c) = p.run_in(&p.daemon, "board", &["component", "show", "buck/c4"]);
+    assert!(c.to_string().contains("c_0_1uf"), "{c}");
+}
+
+#[test]
+fn board_swap_refuses_a_part_the_board_doesnt_place() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&["board", "unplace", id, "C4"]);
+    p.fails(
+        &["board", "swap", id, "C4", "--of", "c_4_7uf"],
+        "swap_not_placed",
+        1,
+    );
+}
+
+/// A component's change that leaves copper off its pads names it
+/// (ryueda 17.A): a stub of ss inside C4/2's 0603 pad but clear of the
+/// 1206's pads, stranded by `component edit --of c_47uf`.
+#[test]
+fn component_edit_names_copper_it_strands_and_the_swap() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "buck",
+        "--ops",
+        r#"[{"net":"ss","layer":"top","width":"0.1mm","path":[["8.8mm","6.2mm"],["8.8mm","5.0mm"]],"id":"stubsabcde"}]"#,
+    ]);
+    // A value strands nothing: no key.
+    let v = p.ok(&["component", "edit", "buck/c4", "--value", "220nF"]);
+    assert!(v.get("stranded").is_none(), "{v}");
+    let v = p.ok(&["component", "edit", "buck/c4", "--of", "c_47uf"]);
+    let s = v["stranded"].as_array().unwrap();
+    assert_eq!(s.len(), 1, "{v}");
+    assert_eq!(s[0]["board"], id, "{v}");
+    assert_eq!(
+        s[0]["tracks"],
+        json!([format!("{id}:track/stubsabcde")]),
+        "{v}"
+    );
+    assert!(
+        s[0]["hint"].as_str().unwrap().contains("board unroute"),
+        "{v}"
+    );
+}
+
+/// `board swap` removes what no longer reaches (#1546): the stub of ss
+/// inside C4/2's 0603 pad, clear of the 1206's, goes; ss's own track
+/// still reaches pad 2 and stays.
+#[test]
+fn board_swap_removes_what_no_longer_reaches() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "buck",
+        "--ops",
+        r#"[{"net":"ss","layer":"top","width":"0.1mm","path":[["8.8mm","6.2mm"],["8.8mm","5.0mm"]],"id":"stubsabcde"}]"#,
+    ]);
+    let v = p.ok(&["board", "swap", id, "C4", "--of", "c_47uf"]);
+    assert_eq!(
+        v["removed"]["tracks"],
+        json!([format!("{id}:track/stubsabcde")]),
+        "{v}"
+    );
+    assert_eq!(
+        v["kept"]["tracks"],
+        json!([format!("{id}:track/ne6fzro7zc")]),
+        "{v}"
+    );
+}
+
+/// Review of 17.A: `board swap` keeps locked copper at the swapped part's
+/// pads, and copper the walk wouldn't take, and names it as stranded
+/// rather than deleting it.
+#[test]
+fn board_swap_keeps_locked_copper_and_names_it_stranded() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "buck",
+        "--ops",
+        r#"[{"net":"ss","layer":"top","width":"0.1mm","path":[["8.8mm","6.2mm"],["8.8mm","5.0mm"]],"id":"stubsabcde"}]"#,
+    ]);
+    p.ok(&["board", "track", "edit", id, "stubsabcde", "--lock"]);
+    let v = p.ok(&["board", "swap", id, "C4", "--of", "c_47uf"]);
+    let stub = format!("{id}:track/stubsabcde");
+    assert_eq!(v["removed"]["tracks"], json!([]), "{v}");
+    assert_eq!(v["stranded"]["tracks"], json!([stub]), "{v}");
+}
+
+/// Review of 17.A: `board unroute` takes a part by its hierarchical
+/// occurrence reference (`s1/u1`) as by its designator (`U1`).
+#[test]
+fn board_unroute_takes_a_hierarchical_occurrence() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let by_label = p.ok(&["--dry-run", "board", "unroute", id, "U1"]);
+    let by_occ = p.ok(&["--dry-run", "board", "unroute", id, "s1/u1"]);
+    assert!(
+        !by_label["removed"]["tracks"].as_array().unwrap().is_empty(),
+        "{by_label}"
+    );
+    assert_eq!(by_occ["removed"], by_label["removed"], "{by_occ}");
+    // A pad, in the board's own form, still works.
+    let pad = p.ok(&["--dry-run", "board", "unroute", id, "U1/5"]);
+    assert!(
+        !pad["removed"]["tracks"].as_array().unwrap().is_empty(),
+        "{pad}"
     );
 }

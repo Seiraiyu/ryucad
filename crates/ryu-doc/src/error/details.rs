@@ -751,6 +751,10 @@ details! {
         key("board", Str, "The board's ID."),
         key("reference", Str, "The reference, which nothing on the board answers to."),
     ],
+    SwapNotPlaced => [
+        key("board", Str, "The board's ID."),
+        key("ref", Str, "The part asked, as given."),
+    ],
     PourEmpty => [
         key("net", Str, "The pour's net."),
         key("islands_removed", Num, "How many islands its net's copper doesn't reach were dropped."),
@@ -1550,6 +1554,28 @@ details! {
         key("review", Str, "The review asked for."),
         key("finding", Str, "The finding asked for, when one was."),
     ],
+    CommentNotFound => [
+        key("comment", Str, "The comment asked for."),
+    ],
+    CommentNotOpen => [
+        key("comment", Str, "The comment."),
+        key("status", Str, "Its status: open, claimed, resolved or rejected."),
+        key("claimed_by", Str, "Who claimed it, when someone has."),
+        key("author", Str, "Its author, when only they may change it."),
+    ],
+    CommentStale => [
+        key("comment", Str, "The comment whose suggestion no longer applies."),
+        key("revisions", Obj, "Each moved scope's revision then (`was`) and now (`now`)."),
+    ],
+    CommentOutdated => [
+        key("comment", Str, "The comment."),
+        key("pins", Arr, "Its pins that no longer resolve, each with why."),
+    ],
+    AssumptionOpen => [
+        key("comment", Str, "The assumption."),
+        key("pins", Arr, "What it marks."),
+        key("confirm", Str, "What would confirm it."),
+    ],
 }
 
 /// Words written their own way in titles.
@@ -2031,6 +2057,7 @@ mod tests {
             Code::BoardStackupInvalid,
             Code::BoardLayerNotFound,
             Code::BoardReferenceNotFound,
+            Code::SwapNotPlaced,
             Code::BoardEdgeCutOutside,
             Code::McadStale,
             Code::ModelProjectMissing,

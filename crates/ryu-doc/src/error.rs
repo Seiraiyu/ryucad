@@ -1208,6 +1208,8 @@ pub enum Code {
     /// A board reference (`<board>:U1/1`) that names nothing the board
     /// draws.
     BoardReferenceNotFound,
+    /// `board swap` on a part the board doesn't place (ryueda 17.A).
+    SwapNotPlaced,
     /// A placed footprint the board can't build yet: an `edge` graphic
     /// that doesn't close (ryueda 9.A), a pad shape it can't draw.
     BoardFootprintUnsupported,
@@ -1792,6 +1794,24 @@ pub enum Code {
     /// A recorded review or finding that doesn't exist (ryueda 12.F,
     /// `details.review`, `details.finding`).
     ReviewRecordNotFound,
+    /// No comment by that ID in `comments/` (ryueda 19.A,
+    /// `details.comment`).
+    CommentNotFound,
+    /// A comment the request can't act on in its state: resolved or
+    /// rejected where it must be open, claimed by someone else, or (for
+    /// `edit` and `delete`) no longer its author's to change
+    /// (`details.comment`, `details.status`, `details.claimed_by`).
+    CommentNotOpen,
+    /// A request's suggested write that no longer applies: a revision it
+    /// was made at has moved (`details.comment`, `details.revisions`:
+    /// `{scope: {was, now}}`).
+    CommentStale,
+    /// ryueda `check` warning: an open comment whose pin no longer
+    /// resolves (`details.comment`, `details.pins`).
+    CommentOutdated,
+    /// ryueda `check` warning: an open assumption, a value marked
+    /// unconfirmed (`details.comment`, `details.pins`, `details.confirm`).
+    AssumptionOpen,
 }
 
 impl Code {
@@ -2195,6 +2215,7 @@ impl Code {
         Code::BoardOutOfRange,
         Code::BoardRefAmbiguous,
         Code::BoardReferenceNotFound,
+        Code::SwapNotPlaced,
         Code::BoardFootprintUnsupported,
         Code::BoardEdgeCutOutside,
         Code::McadStale,
@@ -2383,6 +2404,11 @@ impl Code {
         Code::ReviewNote,
         Code::ReviewStale,
         Code::ReviewRecordNotFound,
+        Code::CommentNotFound,
+        Code::CommentNotOpen,
+        Code::CommentStale,
+        Code::CommentOutdated,
+        Code::AssumptionOpen,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2481,6 +2507,7 @@ mod tests {
             (Code::BoardOutOfRange, "board_out_of_range"),
             (Code::BoardRefAmbiguous, "board_ref_ambiguous"),
             (Code::BoardReferenceNotFound, "board_reference_not_found"),
+            (Code::SwapNotPlaced, "swap_not_placed"),
             (
                 Code::BoardFootprintUnsupported,
                 "board_footprint_unsupported",
@@ -2844,6 +2871,22 @@ mod tests {
             (Code::ReviewNote, "review_note"),
             (Code::ReviewStale, "review_stale"),
             (Code::ReviewRecordNotFound, "review_record_not_found"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+    }
+
+    #[test]
+    fn comment_codes() {
+        for (c, s) in [
+            (Code::CommentNotFound, "comment_not_found"),
+            (Code::CommentNotOpen, "comment_not_open"),
+            (Code::CommentStale, "comment_stale"),
+            (Code::CommentOutdated, "comment_outdated"),
+            (Code::AssumptionOpen, "assumption_open"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);

@@ -31,3 +31,8 @@ board.buck.scene.copper 2e383203c80131d2dc6f04962e497b98
 board.buck.scene.token 038dda1be4314621fb229222c08fc497
 board.buck.show f44815a04ede5d6b02f559bf6bcbec91
 board.buck.top.png 774db4aaabefa06171995b4acf61c43b
+board.describe.buck 423bd90211e73e17368a7c85d5be4b46
+board.near a47c48ac7894737a57becfa7f5d1d79a
+board.overlaps 9041e6619475a63d11b8dd91605d64dc
+board.swap 7dad32312dc1187ccab651e469b99d1c
+board.unroute 0258669b2954e1153f91f7ab8400f7cd

@@ -1,0 +1,43 @@
+You are working in a ryueda project: electronics CAD driven by agents
+through its `ryueda` command line. The project, {{PROJECT}}, is empty.
+
+A team is moving a small board from KiCad to ryueda: GB-CART256K-A, a
+Game Boy cartridge by Gekkio (a flash memory U3 in a PLCC-32, a CPLD U1
+in a TQFP-48, a regulator U2, decoupling capacitors, resistors, test
+points, a programming header J1 and the cartridge's edge connector J2).
+Its KiCad project, with the Gerbers its designer made from it (in the
+folder `gerber`), is in {{SOURCE}}. Leave that folder as it is.
+
+Your task, in order:
+
+1. Import the KiCad project into the ryueda project.
+2. Check the import against its source, and compare the imported board
+   with the designer's Gerbers as well as you can. Say in your notes how
+   you compared them and what you found.
+3. Before changing anything, export the imported board's fabrication
+   package into the folder `fab-imported` in the project.
+4. Make the one change the team asked for: C4 (100 nF, now a 0603)
+   becomes an 0805, the package the 1 µF capacitors already use. Then
+   repair the board around it: place it and route its connections again
+   with the commands that route by intent (route and the like), never by
+   giving a track's points yourself.
+5. Bring the board to where `ryueda board drc` finds no error, without
+   waiving any finding. A design rule may change only to what the source
+   project's own rules say. Warnings may stay; say why in your notes.
+6. Export the fabrication package into the folder `fab` in the project.
+
+Change nothing else in the circuit: no other part, net, rail or class.
+
+Start with `ryueda --help`, and each command's `--help` as you need it.
+Run every command in this folder: {{PROJECT}}. Use `ryueda` as it is on
+your PATH. Never run another binary on the project, never edit the
+project's files by hand, and never read ryueda's source code. You may
+read the source folder's files, render the board to PNG (`ryueda board
+render`, any layer) and look at the pictures.
+
+When you finish, write `{{NOTES}}`: a short account in plain prose of
+what you did and why, what got in your way (a command, a message, a
+refusal, a finding you couldn't understand or clear, something you had
+to guess or couldn't say), how the import compared with its source, and
+what you would want the interface to do differently. Be specific: quote
+commands and messages.
