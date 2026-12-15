@@ -797,10 +797,17 @@ pub fn cache_root() -> Result<std::path::PathBuf> {
     Ok(ryueda_parts::cache::Cache::open()?.root().to_path_buf())
 }
 
-/// Every catalogue this ryueda can sync: each connector's name.
+/// Every catalogue of parts this ryueda can sync: each parts connector's
+/// name.
 pub fn catalogues() -> Vec<&'static str> {
+    ryueda_parts::catalogue::parts().map(|c| c.name).collect()
+}
+
+/// Every connector of libraries this ryueda can sync (`kicad`).
+pub fn libraries() -> Vec<&'static str> {
     ryueda_parts::catalogue::CONNECTORS
         .iter()
+        .filter(|c| c.holds == ryueda_parts::catalogue::Holds::Libraries)
         .map(|c| c.name)
         .collect()
 }

@@ -40,6 +40,17 @@ pub type Shared = Arc<dyn Catalogue>;
 
 pub type Progress<'a> = &'a mut dyn FnMut(usize, usize, &str) -> Result<()>;
 
+/// What a connector's sync brings onto this machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Holds {
+    /// Part records, searched and looked up as a source (`jlc`).
+    Parts,
+    /// CAD libraries a part is made from (`kicad`): never searched for
+    /// parts, never a supply finding's source.
+    Libraries,
+}
+
 /// A connector: its name (`parts sync <name>`, `--in <name>`, a key's
 /// `<name>:`), the supplier names (lower case) whose offers' SKUs are its
 /// keys, its attribution, where it downloads from, and how to open and
@@ -48,6 +59,8 @@ pub struct Connector {
     pub name: &'static str,
     pub suppliers: &'static [&'static str],
     pub attribution: &'static str,
+    /// Part records, or libraries parts are made from.
+    pub holds: Holds,
     pub base: fn() -> String,
     pub open: fn(&Path) -> Result<Option<Shared>>,
     /// When the index in that folder was synced, reading only what says
@@ -63,18 +76,29 @@ pub fn connector(name: &str) -> Option<&'static Connector> {
     CONNECTORS.iter().find(|c| c.name == name)
 }
 
+/// The connectors whose catalogues are part records: the ones searches,
+/// lookups, refreshes and supply findings ask.
+pub fn parts() -> impl Iterator<Item = &'static Connector> {
+    CONNECTORS.iter().filter(|c| c.holds == Holds::Parts)
+}
+
 /// The connectors whose keys a `<supplier>` (an offer's, or a key's
 /// source) names, without regard to case.
 pub fn for_supplier(supplier: &str) -> impl Iterator<Item = &'static Connector> {
     let s = supplier.trim().to_ascii_lowercase();
-    CONNECTORS
-        .iter()
-        .filter(move |c| c.name == s || c.suppliers.contains(&s.as_str()))
+    parts().filter(move |c| c.name == s || c.suppliers.contains(&s.as_str()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connectors_say_what_they_hold() {
+        assert_eq!(connector("jlc").map(|c| c.holds), Some(Holds::Parts));
+        assert!(parts().all(|c| c.holds == Holds::Parts));
+        assert!(parts().any(|c| c.name == "jlc"));
+    }
 
     #[test]
     fn connectors_are_found_by_name_and_supplier() {
