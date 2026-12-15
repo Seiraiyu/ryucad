@@ -459,4 +459,19 @@ mod tests {
         end();
         assert!(!write_running(&mut String::new()));
     }
+
+    #[test]
+    fn decoding_is_timed_as_decode_under_pump() {
+        let _one = test_serial();
+        begin();
+        {
+            let _p = enter("pump");
+            let _d = enter("decode");
+            spin(Duration::from_millis(2));
+        }
+        let f = end().unwrap();
+        assert!(f.inclusive("pump") >= f.own("decode"));
+        assert!(f.own("decode") >= Duration::from_millis(2));
+        assert!(f.line().contains("(decode "), "{}", f.line());
+    }
 }
