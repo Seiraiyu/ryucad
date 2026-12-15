@@ -79,7 +79,7 @@ fn versioned(req: &Request) -> bool {
     matches!(
         req,
         Request::Diff { .. }
-            | Request::MergeStatus {}
+            | Request::MergeStatus { .. }
             | Request::ReleaseList { .. }
             | Request::LibUses { .. }
             | Request::LibUpdate { .. }
@@ -112,8 +112,11 @@ pub fn handle_job(
     let schema = versioned(&req);
     // A merge that left a record in the manifest leaves no project to
     // open: its status and resolutions are read from the files alone.
-    let merge =
-        matches!(req, Request::MergeStatus {} | Request::MergeResolve { .. }).then(|| req.clone());
+    let merge = matches!(
+        req,
+        Request::MergeStatus { .. } | Request::MergeResolve { .. }
+    )
+    .then(|| req.clone());
     // A window opening over that record says hello and lists who is
     // there: both are the live session's, which needs no project (plan
     // 13.B).
@@ -1344,7 +1347,7 @@ fn dispatch(
             &*session.pins,
         )),
         Request::DoctorRepair { repairs } => doctor_repair(session, &repairs),
-        Request::MergeStatus {} => crate::validate::status(session),
+        Request::MergeStatus { full } => crate::validate::status_with(session, full),
         Request::MergeResolve {
             resolutions,
             expected_revisions,

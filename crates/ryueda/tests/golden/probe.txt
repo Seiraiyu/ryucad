@@ -1,0 +1,2 @@
+# ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
+board.probe.cpl 9fb7466d464536b7f9d175b9a58c4442

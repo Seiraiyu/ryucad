@@ -1085,6 +1085,10 @@ pub enum Code {
     /// ryueda symbol lint: a pin on a side its class's standards don't
     /// put its role on (a power pin off the top, an output on the left).
     SymPinSide,
+    /// ryueda symbol lint: a pin pointing into its own body (its end on
+    /// the body's side of where it meets the body), which no wire can
+    /// leave without crossing the body (ryueda 21.A, #802).
+    SymPinInward,
     /// ryueda symbol lint: a function's pins (I2C, SPI, GPIO…) split up,
     /// or a numbered group out of order.
     SymPinGroup,
@@ -1164,6 +1168,20 @@ pub enum Code {
     /// read, or its design doesn't flatten) though each side's could;
     /// `merge status`'s kind, blocking as a record does.
     BoardUnchecked,
+    /// ryueda: a block's whole layout from one side, offered beside its
+    /// conflicting areas (#995, design 1380); `merge status`'s kind.
+    LayoutWhole,
+    /// ryueda: copper both sides of a merge added for the same job: two
+    /// chains of tracks between the same two items, or vias of one net
+    /// crowded together (#1362, design 1380); `merge status`'s kind,
+    /// listed under `warnings` with the repairs `drop_ours` and
+    /// `drop_theirs`. It never blocks the commit.
+    BoardRedundant,
+    /// ryueda: the same part both sides of a merge added under their own
+    /// IDs (one library component, value and nets; ryueda 22.A, report
+    /// 1392); `merge status`'s kind, listed under `warnings` with the
+    /// repairs `drop_ours` and `drop_theirs`. It never blocks the commit.
+    ComponentRedundant,
     /// ryueda: a design's board has no official release whose content is
     /// its current content (design 1035); a problem of
     /// `release_not_ready`, never a `check` fault.
@@ -1254,6 +1272,10 @@ pub enum Code {
     McadOwned,
     /// A board isn't what applying an envelope would make it (`board envelope apply --check`, ryueda 9.C): `differs` names the items.
     EnvelopeUnapplied,
+    /// An envelope's face has no single thickness behind it (a warning, ryueda 20.A): `reason` `not_prismatic` or `not_one_solid`.
+    EnvelopeThicknessUnknown,
+    /// A board's stackup isn't as thick as its envelope's plate (a warning, ryueda 20.A, #1380).
+    EnvelopeThicknessDiffers,
     /// ryueda DRC finding (an error): a part taller than a height keepout it meets, on the keepout's side (ryueda 9.C).
     DrcKeepoutHeight,
     /// ryueda DRC finding (a warning): a part with no footprint height meets a height keepout (ryueda 9.C).
@@ -2173,6 +2195,7 @@ impl Code {
         Code::StandardsInvalid,
         Code::SymPinOffGrid,
         Code::SymPinSide,
+        Code::SymPinInward,
         Code::SymPinGroup,
         Code::SymPinLength,
         Code::SymShape,
@@ -2199,6 +2222,9 @@ impl Code {
         Code::MergeFaults,
         Code::BoardClash,
         Code::BoardUnchecked,
+        Code::LayoutWhole,
+        Code::BoardRedundant,
+        Code::ComponentRedundant,
         Code::BoardNotReleased,
         Code::BoardDrcError,
         Code::ComponentNotReleased,
@@ -2235,6 +2261,8 @@ impl Code {
         Code::EnvelopeFormatTooNew,
         Code::McadOwned,
         Code::EnvelopeUnapplied,
+        Code::EnvelopeThicknessUnknown,
+        Code::EnvelopeThicknessDiffers,
         Code::DrcKeepoutHeight,
         Code::KeepoutHeightUnknown,
         Code::BoardTextMissingGlyph,
@@ -2533,6 +2561,8 @@ mod tests {
             (Code::EnvelopeFormatTooNew, "envelope_format_too_new"),
             (Code::McadOwned, "mcad_owned"),
             (Code::EnvelopeUnapplied, "envelope_unapplied"),
+            (Code::EnvelopeThicknessUnknown, "envelope_thickness_unknown"),
+            (Code::EnvelopeThicknessDiffers, "envelope_thickness_differs"),
             (Code::DrcKeepoutHeight, "drc_keepout_height"),
             (Code::KeepoutHeightUnknown, "keepout_height_unknown"),
         ] {
@@ -3409,6 +3439,7 @@ mod tests {
         assert_eq!(json!(Code::StandardsInvalid), json!("standards_invalid"));
         assert_eq!(json!(Code::SymPinOffGrid), json!("sym_pin_off_grid"));
         assert_eq!(json!(Code::SymPinSide), json!("sym_pin_side"));
+        assert_eq!(json!(Code::SymPinInward), json!("sym_pin_inward"));
         assert_eq!(json!(Code::SymPinGroup), json!("sym_pin_group"));
         assert_eq!(json!(Code::SymPinLength), json!("sym_pin_length"));
         assert_eq!(json!(Code::SymShape), json!("sym_shape"));
@@ -3543,6 +3574,9 @@ mod tests {
             (Code::MergeFaults, "merge_faults"),
             (Code::BoardClash, "board_clash"),
             (Code::BoardUnchecked, "board_unchecked"),
+            (Code::LayoutWhole, "layout_whole"),
+            (Code::BoardRedundant, "board_redundant"),
+            (Code::ComponentRedundant, "component_redundant"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);

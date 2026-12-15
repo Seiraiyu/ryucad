@@ -2,4 +2,4 @@
 board.enclosure.drc 2916c26d1f6db0954163e3dee5328f88
 board.enclosure.ipc2581 3ee7974bca967bed15a165db5376e98a
 board.enclosure.mcad 9cc42095cfba97a2bea27098cc16a078
-board.enclosure.show 8e60db6e9989e0d33755d09c1078687d
+board.enclosure.show c003a6788683bf1c5f108967e563c3d7
