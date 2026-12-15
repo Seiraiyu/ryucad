@@ -313,6 +313,13 @@ pub enum Place {
     Vertex([f64; 3]),
 }
 
+/// A mesh's points in its own frame, in meters.
+pub fn mesh_points(b: &WireBody) -> Vec<[f64; 3]> {
+    mesh_of(b).map_or_else(Vec::new, |m| {
+        (0..m.positions.len()).map(|i| at(m, i as u32)).collect()
+    })
+}
+
 fn mesh_of(b: &WireBody) -> Option<&WireMesh> {
     b.mesh.as_ref().ok()
 }
@@ -815,6 +822,14 @@ impl Picker {
             .filter_map(|r| self.slot(r))
             .flat_map(|s| self.slot_points(s))
             .collect()
+    }
+
+    /// One body's mesh, as picking reads it, and where it is, found by
+    /// its key (#1505): what framing takes of each body.
+    pub fn body_mesh(&self, key: &BodyKey) -> Option<(&Arc<WireBody>, Pose)> {
+        self.by_key
+            .get(key)
+            .map(|i| (&self.bodies[*i].mesh, self.bodies[*i].pose))
     }
 
     /// The mesh points of one body, or the points of one sketch, or of
@@ -2087,5 +2102,106 @@ mod tests {
             (h.kind, h.feature.as_str()),
             (Target::Body(EntityKind::Face), "f")
         );
+    }
+
+    /// The model of one body of part `p`, feature `f`: `mesh`.
+    fn model_of(mesh: WireMesh) -> Model {
+        let mut model = Model::default();
+        model.parts.insert(
+            "p".into(),
+            crate::core::model::Part::from_report(&serde_json::json!({"part": "p"})),
+        );
+        let body = WireBody {
+            feature: "f".into(),
+            hash: "h".into(),
+            mesh: Ok(mesh),
+        };
+        model
+            .meshes
+            .insert(("p".into(), "f".into()), Arc::new(body));
+        model
+    }
+
+    /// A fixed sequence in [0, 1) (Knuth's MMIX constants).
+    fn seeded(seed: u64) -> impl FnMut() -> f64 {
+        let mut state = seed;
+        move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    /// A seeded soup in the unit cube: `n` triangles in faces of up to
+    /// ten, `n / 4` edges of two to five points, `n / 4` vertices.
+    fn soup(seed: u64, n: usize) -> WireMesh {
+        let mut r = seeded(seed);
+        let mut m = WireMesh {
+            origin: [0.0; 3],
+            chord: 0.0,
+            angle: 0.0,
+            positions: Vec::new(),
+            corners: Vec::new(),
+            triangles: Vec::new(),
+            faces: Vec::new(),
+            edges: Vec::new(),
+            vertices: Vec::new(),
+            faults: Vec::new(),
+        };
+        let point = |m: &mut WireMesh, r: &mut dyn FnMut() -> f64| {
+            m.positions.push([r() as f32, r() as f32, r() as f32]);
+            m.positions.len() as u32 - 1
+        };
+        let name = |i: usize, tag: u8| {
+            let mut n = [tag; 16];
+            n[..8].copy_from_slice(&(i as u64).to_be_bytes());
+            n
+        };
+        while m.triangles.len() < n {
+            let (c, t) = (m.corners.len() as u32, m.triangles.len() as u32);
+            let k = (1 + (r() * 10.0) as u32).min(n as u32 - t);
+            for _ in 0..k {
+                // Small triangles, so a ray meets few.
+                let a = point(&mut m, &mut r);
+                let p = m.positions[a as usize];
+                let near = |r: &mut dyn FnMut() -> f64| p.map(|x| x + (r() as f32 - 0.5) * 0.1);
+                let b = near(&mut r);
+                let e = near(&mut r);
+                m.positions.extend([b, e]);
+                let base = m.corners.len() as u32;
+                m.corners
+                    .extend([(a, [0.0; 3]), (a + 1, [0.0; 3]), (a + 2, [0.0; 3])]);
+                m.triangles.push([base, base + 1, base + 2]);
+            }
+            let face = m.faces.len();
+            m.faces.push(WireFace {
+                name: name(face, 1),
+                corners: (c, m.corners.len() as u32),
+                triangles: (t, t + k),
+            });
+        }
+        for e in 0..n / 4 {
+            let k = 2 + (r() * 4.0) as usize;
+            let ps = (0..k).map(|_| point(&mut m, &mut r)).collect();
+            m.edges.push((name(e, 2), ps));
+        }
+        for v in 0..n / 4 {
+            let i = point(&mut m, &mut r);
+            m.vertices.push((name(v, 3), i));
+        }
+        m
+    }
+
+    #[test]
+    fn a_bodys_mesh_is_found_by_its_key() {
+        let model = model_of(soup(3, 50));
+        let picker = Picker::new(&model);
+        let key = ("p".to_owned(), "f".to_owned());
+        let (mesh, pose) = picker.body_mesh(&key).unwrap();
+        assert!(Arc::ptr_eq(mesh, &model.meshes[&key]));
+        let placed: Vec<[f64; 3]> = mesh_points(mesh).iter().map(|p| pose.apply(*p)).collect();
+        assert_eq!(placed, picker.points(Some(&key)));
+        assert!(picker.body_mesh(&("p".into(), "g".into())).is_none());
     }
 }
