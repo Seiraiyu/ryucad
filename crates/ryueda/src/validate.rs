@@ -269,7 +269,7 @@ pub(crate) fn differs(ours: Option<&Value>, theirs: Option<&Value>) -> Vec<Value
 
 /// The conflicts in the working files' records, but for a layout's
 /// pending entry (Task 13 lists those by block).
-fn records(working: &Files) -> Vec<Value> {
+fn records(working: &Files, sides: Option<&Sides>) -> Vec<Value> {
     let mut out = Vec::new();
     for (path, bytes) in working {
         let Some(v) = json_of(bytes) else { continue };
@@ -326,7 +326,89 @@ fn records(working: &Files) -> Vec<Value> {
             out.push(x);
         }
     }
+    keep_both_offers(&mut out, working, sides);
     out
+}
+
+/// The ID theirs' object takes under `keep_both`: the first free one
+/// among every ID of its kind in the merged files and both sides (a
+/// block's components, nets and instances share one).
+fn free_for(what: &crate::clash::Collided, working: &Files, sides: &Sides) -> Option<String> {
+    use crate::clash::Collided;
+    let (dirs, id): (Vec<String>, &String) = match what {
+        Collided::Component { block, id } | Collided::Net { block, id } => (
+            ["components", "nets", "instances"]
+                .iter()
+                .map(|d| format!("blocks/{block}/{d}/"))
+                .collect(),
+            id,
+        ),
+        Collided::Rail { id } => (vec!["rails/".to_owned()], id),
+        Collided::Placement { .. } => return None,
+    };
+    let taken = |s: &str| {
+        [working, &sides.ours, &sides.theirs]
+            .iter()
+            .any(|f| dirs.iter().any(|d| f.contains_key(&format!("{d}{s}.json"))))
+    };
+    Some(crate::name::free(id, taken).to_string())
+}
+
+/// `keep_both` (#860) on each whole-file collision of a component, a net
+/// or a rail, and on each placement collision of a component that has
+/// one, the partners listed under `with` (settled together).
+fn keep_both_offers(out: &mut [Value], working: &Files, sides: Option<&Sides>) {
+    use crate::clash::{Collided, collided, occurrence_blocks};
+    let Some(sides) = sides else { return };
+    let whole: Vec<(usize, Collided)> = out
+        .iter()
+        .enumerate()
+        .filter(|(_, x)| x["kind"] == "id_collision" && x["pointer"] == "")
+        .filter_map(|(i, x)| Some((i, collided(x["files"][0].as_str()?)?)))
+        .collect();
+    for (i, what) in &whole {
+        let Some(to) = free_for(what, working, sides) else {
+            continue;
+        };
+        let mut with = vec![out[*i]["id"].clone()];
+        let mut partners = Vec::new();
+        if let Collided::Component { block, id: c } = what {
+            for (j, p) in &whole {
+                if let Collided::Placement { occurrence, .. } = p {
+                    let last = occurrence.rsplit('/').next().unwrap_or_default();
+                    if last == c && occurrence_blocks(working, occurrence).contains(block) {
+                        with.push(out[*j]["id"].clone());
+                        partners.push((*j, occurrence.clone()));
+                    }
+                }
+            }
+        }
+        let summary = |what: &str| {
+            format!(
+                "keep ours' {what} as it is and write theirs' under {to}: what the merge took from theirs that names it follows"
+            )
+        };
+        out[*i]["repairs"] =
+            json!([{"id": "keep_both", "to": to, "summary": summary("object")}]);
+        if with.len() > 1 {
+            with.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+            out[*i]["with"] = json!(with);
+            for (j, occ) in partners {
+                let new_occ = match occ.rsplit_once('/') {
+                    Some((head, _)) => format!("{head}/{to}"),
+                    None => to.clone(),
+                };
+                out[j]["repairs"] = json!([{"id": "keep_both", "to": to, "occurrence": new_occ,
+                    "summary": summary("placement")}]);
+                out[j]["with"] = json!(with);
+                if let Some(Collided::Placement { board, .. }) =
+                    out[j]["files"][0].as_str().and_then(collided)
+                {
+                    out[j]["concerns"]["board"] = json!(board);
+                }
+            }
+        }
+    }
 }
 
 /// What Git left unmerged that the records don't say: files deleted on
@@ -885,7 +967,22 @@ fn findings(
     let paths = repo.unmerged()?;
     let mut unstaged = repo.unstaged(working)?;
     let untracked = repo.untracked(working)?;
-    let mut conflicts = records(working);
+    // The sides, read only when a collision keep_both could settle is
+    // listed (#860).
+    let needs_sides = working.iter().any(|(path, bytes)| {
+        crate::clash::collided(path).is_some()
+            && json_of(bytes).is_some_and(|v| {
+                ryu_git::value::record(&v)
+                    .get("")
+                    .is_some_and(|c| c.kind == Kind::IdCollision)
+            })
+    });
+    let collided_sides = if needs_sides {
+        Some(sides(root, state)?)
+    } else {
+        None
+    };
+    let mut conflicts = records(working, collided_sides.as_ref());
     let (more, settled) = unmerged(working, &paths);
     conflicts.extend(more);
     unstaged.extend(settled);

@@ -2001,4 +2001,81 @@ pub(crate) mod tests {
         assert_eq!(at("ch_a/u1"), ["s"]);
         assert_eq!(at("nope/u1"), Vec::<String>::new());
     }
+
+    /// Any merge, then whole-file records as the driver writes them for
+    /// what both sides added under one ID: `(path, ours, theirs)`.
+    fn collisions(r: &Path, list: &[(&str, Value, Value)]) {
+        crate::validate::tests::erc_conflict(r);
+        for (path, ours, theirs) in list {
+            let mut rec = ours.clone();
+            rec["conflicts"] =
+                json!({"": {"kind": "id_collision", "ours": ours, "theirs": theirs}});
+            crate::source::write_atomic(&r.join(path), crate::canonical::to_string(&rec))
+                .unwrap();
+        }
+    }
+
+    fn tp(refdes: &str, net: &str) -> Value {
+        json!({"kind": "ryueda.component", "format": 1, "of": {"id": "r_100k"},
+               "refdes": refdes, "pins": {"1": net}})
+    }
+
+    fn place(x: i64) -> Value {
+        json!({"kind": "ryueda.placement", "format": 1, "at": [x, 0], "rotation_mdeg": 0})
+    }
+
+    #[test]
+    fn a_component_both_sides_added_offers_keep_both_with_its_placement() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        crate::project::tests::design_in(r);
+        collisions(
+            r,
+            &[
+                (
+                    "blocks/top/components/tp4.json",
+                    tp("TP4", "sda"),
+                    tp("TP5", "sda"),
+                ),
+                (
+                    "boards/main/placements/tp4.json",
+                    place(1_000_000),
+                    place(2_000_000),
+                ),
+                (
+                    "blocks/top/nets/spare.json",
+                    json!({"kind": "ryueda.net", "format": 1, "name": "SPARE2"}),
+                    json!({"kind": "ryueda.net", "format": 1, "name": "SPARE1"}),
+                ),
+            ],
+        );
+        let mut s = Session::open(r).unwrap();
+        let v = crate::validate::status(&mut s).unwrap();
+        let item = |id: &str| -> Value {
+            v["conflicts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["id"] == id)
+                .cloned()
+                .unwrap_or_else(|| panic!("{id}: {v}"))
+        };
+        let c = item("blocks/top/components/tp4.json#");
+        assert_eq!(c["repairs"][0]["id"], "keep_both", "{c}");
+        assert_eq!(c["repairs"][0]["to"], "tp4-2");
+        let both = json!([
+            "blocks/top/components/tp4.json#",
+            "boards/main/placements/tp4.json#"
+        ]);
+        assert_eq!(c["with"], both);
+        let p = item("boards/main/placements/tp4.json#");
+        assert_eq!(p["repairs"][0]["id"], "keep_both");
+        assert_eq!(p["repairs"][0]["to"], "tp4-2");
+        assert_eq!(p["repairs"][0]["occurrence"], "tp4-2");
+        assert_eq!(p["with"], both);
+        assert_eq!(p["concerns"]["board"], "main");
+        let n = item("blocks/top/nets/spare.json#");
+        assert_eq!(n["repairs"][0]["to"], "spare-2");
+        assert!(n.get("with").is_none(), "{n}");
+    }
 }
