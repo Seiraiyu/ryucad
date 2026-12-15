@@ -2482,6 +2482,74 @@ fn the_rp2040_board_is_bit_exact() {
     golden.finish();
 }
 
+/// `board fanout` on the RP2040 (ryueda 17.C), in a golden file of its
+/// own and in release builds only: the board placed (76 writes) at one
+/// thread and eight, without the 450 of its routed replay.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test determinism"
+)]
+fn the_rp2040_fanout_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/rp2040-fanout.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    rp2040_fanout(&mut golden, &dir.path().join("fanout"));
+    golden.finish();
+}
+
+/// ryueda 17.C on the RP2040 placed with its planes and no copper
+/// (`rp2040_board::placed`): `board fanout` of U3's QFN-56 to in1 and in2
+/// and of U1's SOIC-8, each a dry run, alike on one thread and eight.
+fn rp2040_fanout(golden: &mut Golden, at: &Path) {
+    let id = rp2040_board::BOARD;
+    let mut first: Option<Value> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("t{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init"]);
+        for (path, text) in rp2040_parts::footprints() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for args in rp2040::script()
+            .into_iter()
+            .chain(rp2040_parts::script())
+            .chain(rp2040_board::placed())
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, 1, &args);
+        }
+        let strip = |mut v: Value| {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("revision");
+            }
+            v
+        };
+        let qfn = strip(ryueda(
+            &board,
+            threads,
+            &["--dry-run", "board", "fanout", id, "U3"],
+        ));
+        let soic = strip(ryueda(
+            &board,
+            threads,
+            &["--dry-run", "board", "fanout", id, "U1"],
+        ));
+        let got = serde_json::json!({"qfn": qfn, "soic": soic});
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    let v = first.unwrap();
+    golden.json("board.fanout.qfn", &v["qfn"]);
+    golden.json("board.fanout.soic", &v["soic"]);
+}
+
 /// The buck's board as a part (plan 14.D): its content, its design's
 /// content, the design's readiness problems (a dry run, PDM initialised),
 /// the BOM and the board's and the design's results, alike on one thread
