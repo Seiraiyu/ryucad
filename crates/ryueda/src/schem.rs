@@ -1000,13 +1000,20 @@ pub fn lay_restoring(
                 Error::new(
                     Code::LayoutInvalid,
                     format!(
-                        "block {}'s layout breaks a rule ({}): {}; laid out again",
+                        "block {}'s layout breaks a rule ({}): {}; what it names is placed and drawn again",
                         b.id, v.rule, v.message
                     ),
                 )
                 .with("block", &b.id)
                 .with("rule", v.rule),
             );
+            // What the broken rules name is placed and drawn again as new;
+            // every other part keeps its place (#802: a broken file was
+            // dropped, and a 500-part block laid out from nothing on every
+            // read).
+            let named: std::collections::BTreeSet<String> =
+                broken.iter().flat_map(|v| v.refs.iter().cloned()).collect();
+            built.input.previous = Some(l.without(&named));
         } else {
             built.input.previous = Some(l.clone());
         }
@@ -1488,6 +1495,83 @@ mod tests {
 
     /// A layout made before the title band whose drawing reaches into it
     /// breaks `inside`: read as layout_invalid, laid out again (plan 2.E).
+    #[test]
+    fn a_broken_layout_seeds_the_next_less_what_its_rule_names() {
+        let (dir, p) = project(&[]);
+        let board = dir.path().join("board");
+        let top = Id::parse("top", "block").unwrap();
+        let first = lay(
+            &p,
+            &p.conn.blocks[&top],
+            None,
+            &[],
+            ryusch::input::Relayout::None,
+        )
+        .unwrap()
+        .outcome
+        .layout;
+        assert!(first.placed.len() > 1, "a block of one part proves nothing");
+        // One part pushed into the title band, as the test below does.
+        let mut v: serde_json::Value = serde_json::from_str(&layout_text(&first)).unwrap();
+        let key = v["placed"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .find(|k| k.as_str() == "r1")
+            .expect("the fixture's resistor")
+            .clone();
+        v["placed"][&key]["at"][1] = serde_json::json!(190_000_000 - 2 * GRID);
+        crate::source::write_atomic(
+            &board.join(layout_path(&top)),
+            crate::canonical::to_string(&v),
+        )
+        .unwrap();
+        let p = Project::load(&board).unwrap();
+        let again = lay(
+            &p,
+            &p.conn.blocks[&top],
+            None,
+            &[],
+            ryusch::input::Relayout::None,
+        )
+        .unwrap();
+        assert_eq!(
+            again.invalid.as_ref().map(|e| e.code),
+            Some(Code::LayoutInvalid)
+        );
+        // What the broken rules name, judged as `lay` judges the file.
+        let stored = read_layout(crate::canonical::to_string(&v).as_bytes(), "x").unwrap();
+        let named: std::collections::BTreeSet<String> =
+            ryusch::rules::check(&again.built.input, &stored)
+                .into_iter()
+                .filter(|x| x.rule != "connected")
+                .flat_map(|x| x.refs)
+                .collect();
+        assert!(named.contains(&key));
+        assert!(
+            first.placed.keys().any(|k| !named.contains(k)),
+            "the rules name every part: {named:?}"
+        );
+        // The engine was given the file less what the broken rules name,
+        // never nothing: every other part where the file put it.
+        let previous = again
+            .built
+            .input
+            .previous
+            .as_ref()
+            .expect("the broken file seeds the lay-out");
+        assert!(!previous.placed.contains_key(&key), "{key} is placed again");
+        for (k, at) in &first.placed {
+            if !named.contains(k) {
+                assert_eq!(previous.placed.get(k), Some(at), "{k}");
+            }
+        }
+        assert_eq!(
+            ryusch::rules::check(&again.built.input, &again.outcome.layout),
+            []
+        );
+    }
+
     #[test]
     fn a_layout_reaching_into_the_title_band_is_laid_out_again() {
         let (dir, p) = project(&[]);
