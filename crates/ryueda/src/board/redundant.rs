@@ -232,9 +232,72 @@ fn item(board: &Id, mut refs: Vec<String>, files: [Vec<String>; 2], unit: &str, 
     x
 }
 
+/// `drop_ours` and `drop_theirs` for item `x`: that side's files removed
+/// (the base has none of them), the one with fewer files first,
+/// `drop_theirs` on a tie, each with what the board would still find
+/// that its check now doesn't (`leaves`).
+fn plan(
+    root: &std::path::Path,
+    board: &Id,
+    check: &BoardCheck,
+    x: &mut Value,
+    sides: &Sides,
+    merged: &Files,
+) {
+    let side = |k: &str| -> Vec<String> {
+        x["sides"][k]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.as_str().map(str::to_owned))
+            .collect()
+    };
+    let (o, t) = (side("ours"), side("theirs"));
+    let drop = |name: &str, files: &[String]| {
+        json!({
+            "id": format!("drop_{name}"),
+            "summary": format!("drop {name}' {} file(s): the other side's copper stays", files.len()),
+            "writes": files.iter().map(|p| json!({"path": p, "change": "removed"})).collect::<Vec<_>>(),
+        })
+    };
+    let mut repairs = if o.len() < t.len() {
+        vec![drop("ours", &o), drop("theirs", &t)]
+    } else {
+        vec![drop("theirs", &t), drop("ours", &o)]
+    };
+    let now: BTreeSet<&str> = check
+        .findings
+        .iter()
+        .filter(|f| f.is_error())
+        .map(|f| f.id.as_str())
+        .collect();
+    for r in &mut repairs {
+        let left = super::clash::leaves(root, merged, board, r, sides, &|f| {
+            now.contains(f.id.as_str())
+        });
+        r["leaves"] = json!(left);
+    }
+    x["repairs"] = json!(repairs);
+}
+
 /// Board `board`'s duplicate work in the merge (#1362), from its merged
-/// check and the sides' files.
-pub fn judge(board: &Id, check: &BoardCheck, sides: &Sides, merged: &Files) -> Vec<Value> {
+/// check and the sides' files, each with its repairs planned.
+pub fn judge(
+    root: &std::path::Path,
+    board: &Id,
+    check: &BoardCheck,
+    sides: &Sides,
+    merged: &Files,
+) -> Vec<Value> {
+    let mut out = found(board, check, sides, merged);
+    for x in &mut out {
+        plan(root, board, check, x, sides, merged);
+    }
+    out
+}
+
+/// [`judge`]'s items, unplanned.
+fn found(board: &Id, check: &BoardCheck, sides: &Sides, merged: &Files) -> Vec<Value> {
     let mut out = Vec::new();
     let path = |folder: &str, id: &str| format!("boards/{board}/{folder}/{id}.json");
     let tracks = super::file::TRACKS;

@@ -1011,7 +1011,7 @@ fn findings(
         let s = sides(root, state)?;
         for (id, check) in boards {
             if let Ok(c) = check {
-                warnings.extend(crate::board::redundant::judge(id, c, &s, full));
+                warnings.extend(crate::board::redundant::judge(root, id, c, &s, full));
             }
         }
     }
@@ -1116,10 +1116,10 @@ fn offers(x: &Value, choice: &str) -> bool {
 
 /// The item `id` of a status, or `conflict_not_found`.
 fn find<'a>(now: &'a Value, id: &str) -> Result<&'a Value> {
-    now["conflicts"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    // A board_redundant warning is settled by its ID too (#1362).
+    ["conflicts", "warnings"]
+        .iter()
+        .flat_map(|k| now[*k].as_array().into_iter().flatten())
         .find(|c| c["id"] == id)
         .ok_or_else(|| {
             Error::new(
@@ -1243,6 +1243,9 @@ fn settle(
             }
             ("refdes_clash" | "name_clash" | "delete_edit" | "id_collision", "repair") => {
                 semantic.push((found.clone(), r.repair.clone().unwrap_or_default()));
+            }
+            ("board_redundant", "repair") => {
+                boards.push((found.clone(), r.repair.clone().unwrap_or_default()));
             }
             ("board_clash", "repair") => {
                 boards.push((found.clone(), r.repair.clone().unwrap_or_default()));
@@ -2171,5 +2174,21 @@ pub(crate) mod tests {
         assert!(g.get("items").is_none());
         assert_eq!(grouped(&list, true)["items"], json!(list));
         assert_eq!(grouped(&[], false), json!({"count": 0, "by_code": []}));
+    }
+
+    #[test]
+    fn a_redundant_warning_is_found_by_its_id() {
+        let now = json!({"conflicts": [], "warnings": [
+            {"code": "erc_floating"},
+            {"id": "redundant:main/0123456789abcdef", "kind": "board_redundant"},
+        ]});
+        assert_eq!(
+            find(&now, "redundant:main/0123456789abcdef").unwrap()["kind"],
+            "board_redundant"
+        );
+        assert_eq!(
+            find(&now, "redundant:main/x").unwrap_err().code,
+            Code::ConflictNotFound
+        );
     }
 }
