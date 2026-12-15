@@ -602,7 +602,15 @@ pub fn route(
     let given_steps = !steps.is_empty();
     drop(check);
     if let Some(k) = candidates_of(ask)? {
-        return candidates(session, &ctx, ask, steps, k, &before);
+        return candidates(
+            session,
+            &ctx,
+            ask,
+            steps,
+            k,
+            search && !given_steps,
+            &before,
+        );
     }
     // The route as asked.
     let direct = attempt(session, &ctx, steps, &before);
@@ -725,12 +733,16 @@ pub(crate) fn judged(
 /// `board route --candidates K` (ryueda 17.B): up to K routes DRC passes,
 /// the route as asked first when it passes, then the guide's, each with
 /// the exact `ops` that write it (`search` off). Nothing is written.
+/// The guide runs only when `search` holds: never in strict mode, with
+/// `--search off`, or over waypoints or vias the agent gave; then the
+/// answer is at most the route as asked.
 fn candidates(
     session: &mut Session,
     ctx: &Ctx,
     ask: &Value,
     steps: Vec<Step>,
     k: usize,
+    search: bool,
     before: &Before,
 ) -> Result<Value> {
     let mut out: Vec<(usize, i64, Value)> = Vec::new();
@@ -739,7 +751,11 @@ fn candidates(
     // The route as asked, then each pitch's guides, coarsest first, until
     // K pass.
     let mut tries: Vec<Vec<Step>> = vec![steps];
-    let pitches = pitches_of(session, ctx)?;
+    let pitches = if search {
+        pitches_of(session, ctx)?
+    } else {
+        Vec::new()
+    };
     let mut next = pitches.iter();
     loop {
         if out.len() >= k {

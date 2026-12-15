@@ -15494,6 +15494,60 @@ fn board_route_answers_candidates_that_replay() {
     );
 }
 
+/// ryueda 17.B (the review of #1607): `--candidates` searches only when
+/// the route as asked would. In strict mode, with `--search off`, and over
+/// waypoints the agent gave, the answer is at most the route as asked.
+#[test]
+fn board_route_candidates_never_search_where_route_would_not() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&["board", "unroute", id, "--net", "buck_en"]);
+    let before = p.ok(&["board", "show", id])["revision"].clone();
+    let ask = |extra: &[&str]| {
+        let mut a = vec![
+            "board",
+            "route",
+            id,
+            "--net",
+            "buck_en",
+            "--connection",
+            "ratsnest:buck_en:0",
+            "--candidates",
+            "3",
+        ];
+        a.extend_from_slice(extra);
+        p.ok(&a)
+    };
+    let unsearched = |v: &Value| {
+        assert_eq!(v["dry_run"], true, "{v}");
+        assert_eq!(v["searched"]["expanded"], 0, "{v}");
+        assert_eq!(v["searched"]["windows"], 0, "{v}");
+        let c = v["candidates"].as_array().unwrap().clone();
+        assert!(c.len() <= 1, "{v}");
+        c
+    };
+    // Strict: the route as asked is blocked, so nothing is offered.
+    let strict = ask(&["--mode", "strict"]);
+    assert!(unsearched(&strict).is_empty(), "{strict}");
+    // `--search off`: at most the route as asked, with no steps.
+    let off = ask(&["--search", "off"]);
+    for c in unsearched(&off) {
+        let steps = &c["ops"]["steps"];
+        assert!(steps.as_array().is_none_or(Vec::is_empty), "{off}");
+    }
+    // A waypoint given: the route through it, and none that drops it.
+    let through = ask(&["--through", "7mm,9mm"]);
+    let c = unsearched(&through);
+    assert_eq!(c.len(), 1, "{through}");
+    assert_eq!(
+        c[0]["ops"]["steps"],
+        json!([{"through": [7_000_000, 9_000_000]}]),
+        "{through}"
+    );
+    // Nothing was written.
+    assert_eq!(p.ok(&["board", "show", id])["revision"], before);
+}
+
 /// ryueda 17.B (#1590): legal places for a via with its stub, a
 /// designator and a part, each judged by DRC and answered with ops that
 /// write it; nothing written.

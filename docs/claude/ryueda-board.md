@@ -668,6 +668,7 @@ The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; th
   - **Changed tests.** `board_route_shoves_another_nets_track`'s `route_crosses` passes `--search off`. In `board_route_from_the_cli`, `route_ambiguous` is asserted with `--search off`, and with search on as `searched`.
 - **`--candidates K`** (1–8).
   - **What.** The route as asked, then each pitch's guides, until K pass.
+  - **Searched only where the route would be** (the review of #1607): never in strict mode, with `--search off`, or over waypoints or vias the agent gave. Then the answer is at most the route as asked, `searched` all zeros (`board_route_candidates_never_search_where_route_would_not`).
   - **Judged** by the certificate's rule through `routecmd::as_if`: the session's dry mode, put back; or the proposed project checked whole when the session is already dry (the global `--dry-run`).
   - **Answered** by vias then length, each with `ops` that write it (`search: off`). Nothing written.
 - **`board find-site`** (`sitecmd`). `site_none` (`searched_nm`, `tried`, `blocked_by`) when nothing passes. At most `SITE_TRIES` (64) candidates are judged.
