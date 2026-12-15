@@ -92,7 +92,7 @@ unsafe extern "C-unwind" fn callback(
         };
         let path = Path::new(OsStr::from_bytes(path.to_bytes()));
         if let Some(raw) = read(flag, path) {
-            on(raw, Origin { id });
+            on(raw, Origin { id, flags: flag });
         }
     }
 }
@@ -353,15 +353,48 @@ mod tests {
         }
     }
 
+    /// ryucad 40: each event carries its flags, for the trace: a new file
+    /// is a created file.
+    #[test]
+    fn events_carry_their_flags() {
+        let (_d, root, _w, rx) = watched();
+        let f = root.join("new.json");
+        std::fs::write(&f, "1").unwrap();
+        loop {
+            let (p, from) = rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("an event within 10 s");
+            if p == f {
+                assert_ne!(
+                    from.flags & fs::kFSEventStreamEventFlagItemIsFile,
+                    0,
+                    "{from:?}"
+                );
+                assert_ne!(
+                    from.flags & fs::kFSEventStreamEventFlagItemCreated,
+                    0,
+                    "{from:?}"
+                );
+                break;
+            }
+        }
+    }
+
     /// The handler goes with the stream: once the watcher is dropped, its
-    /// channel closes.
+    /// channel closes. Events FSEvents queued before the drop may come
+    /// first (the folder's own, #1530), so they are drained until it does.
     #[test]
     fn a_dropped_watcher_releases_its_handler() {
         let (_d, _root, w, rx) = watched();
         drop(w);
-        match rx.recv_timeout(Duration::from_secs(10)) {
-            Err(RecvTimeoutError::Disconnected) => {}
-            other => panic!("the handler outlived its watcher: {other:?}"),
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(_) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => panic!("the handler outlived its watcher"),
+            }
         }
     }
 
