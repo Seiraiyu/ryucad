@@ -2205,6 +2205,36 @@ fn dispatch(
             lock,
             expected_revision.as_deref(),
         ),
+        Request::BoardSwap {
+            dry_run: _,
+            brief: _,
+            board,
+            reference,
+            of,
+            footprint,
+            expected_revision,
+        } => crate::board::unroute::swap(
+            session,
+            &board,
+            &reference,
+            of.as_deref(),
+            footprint.as_deref(),
+            expected_revision.as_deref(),
+        ),
+        Request::BoardUnroute {
+            dry_run: _,
+            brief: _,
+            board,
+            what,
+            nets,
+            expected_revision,
+        } => crate::board::unroute::unroute(
+            session,
+            &board,
+            &what,
+            &nets,
+            expected_revision.as_deref(),
+        ),
         Request::BoardTrackDelete {
             dry_run: _,
             brief: _,
@@ -2334,6 +2364,20 @@ fn dispatch(
         }
         Request::BoardMeasure { board, a, b, layer } => {
             crate::board::cmd::measure(session, &board, &a, &b, layer.as_deref())
+        }
+        Request::BoardNear {
+            board,
+            at,
+            within,
+            kinds,
+            layers,
+            nets,
+        } => crate::board::cmd::near(session, &board, &at, &within, &kinds, &layers, &nets),
+        Request::BoardDescribe { board, refs, nets } => {
+            crate::board::cmd::describe(session, &board, &refs, &nets)
+        }
+        Request::BoardOverlaps { board, kind, layer } => {
+            crate::board::cmd::overlaps(session, &board, &kind, layer.as_deref())
         }
         Request::BoardTextAdd {
             dry_run: _,

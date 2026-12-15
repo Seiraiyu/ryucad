@@ -9,6 +9,7 @@ pub mod connect;
 pub mod controlled;
 pub mod courtyard;
 pub mod cut;
+pub mod describe;
 pub mod diff;
 pub mod drawcmd;
 pub mod drawing;
@@ -29,6 +30,7 @@ pub mod live;
 pub mod load;
 pub mod mcad;
 pub mod measure;
+pub mod near;
 pub mod occ;
 pub mod opening;
 pub mod outline;
@@ -55,6 +57,7 @@ pub mod stackup;
 pub(crate) mod testing;
 pub mod text;
 pub mod tunecmd;
+pub mod unroute;
 pub mod zcmd;
 
 pub use file::{

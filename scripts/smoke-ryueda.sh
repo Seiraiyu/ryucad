@@ -278,6 +278,19 @@ has '"net":"out"' "the removed track's connection"
 run undo
 run board ratsnest main
 has '"connections":[]' "undo routes it again"
+# Queries, describe and unroute (ryueda 17.A): what lies near a pad, the
+# board in words, and R1's copper unrouted to its junctions, then undone:
+# t2 (vin) goes; t1 stays, a junction, since OUT's vias v1 and v2 sit on it.
+run board near main R1/2 --within 1mm
+has '"reference":"main:track/t1"' "R1/2's own track is near it"
+run board describe main
+has '"reference":"main:R1"' "describe names the parts"
+run board unroute main R1
+has '"tracks":["main:track/t2"]' "R1's vin track goes, and t1, a junction, stays"
+has '"connection":"ratsnest:rail:vin:0"' "its connection is answered as ratsnest"
+run undo
+run board ratsnest main
+has '"connections":[]' "undo routes it again"
 # Footprints by command (ryueda 7.F): one drawn by ops, rendered, judged
 # by the lint and deleted.
 run footprint create Test_Pad --mount smd --ops '[{"op":"add","pad":null,"number":"1","kind":"smd","shape":"rect","at":[0,0],"size":["1","1"],"layers":["copper.top","mask.top"]},{"op":"add","graphic":null,"type":"rect","layer":"courtyard.top","start":["-1","1"],"end":["1","-1"],"width":"0.05"},{"op":"add","field":"reference","layer":"silk.top","at":[0,"1.5"],"size":["1","1"],"thickness":"0.15"}]'

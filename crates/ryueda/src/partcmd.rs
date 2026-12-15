@@ -175,7 +175,7 @@ pub struct ComponentFields {
 }
 
 /// Writes `f` over `c`, as placed in the project.
-fn fill(p: &Project, c: &mut Component, f: &ComponentFields) -> Result<()> {
+pub(crate) fn fill(p: &Project, c: &mut Component, f: &ComponentFields) -> Result<()> {
     if let Some(of) = &f.of {
         c.of = libcomp_ref(of).map_err(|e| e.with("param", "of"))?;
         p.libcomp(SELF, &c.of).map_err(|e| e.with("param", "of"))?;
@@ -265,7 +265,7 @@ pub fn component_add(
 }
 
 /// The component a request names, as read.
-fn component<'a>(p: &'a Project, text: &str) -> Result<(&'a BlockFiles, Id, Component)> {
+pub(crate) fn component<'a>(p: &'a Project, text: &str) -> Result<(&'a BlockFiles, Id, Component)> {
     let (b, id) = write::in_block(p, text, "component")?;
     let c = b
         .components
@@ -301,8 +301,23 @@ pub fn component_edit(
         &c,
         conn::COMPONENT_KIND,
     );
+    // ryueda 17.A: a change of library component or footprint names the
+    // copper it leaves off its pads, on every board placing it.
+    let label = c.refdes.clone().unwrap_or_else(|| id.to_string());
+    let watched = if fields.of.is_some() || fields.footprint.is_some() {
+        crate::board::unroute::watch(session, &bid, &id)
+    } else {
+        Vec::new()
+    };
     commit(session, &format!("component {bid}/{id}"), w)?;
-    component_json(session.project(), session.project().conn.block(&bid)?, &id)
+    let mut v = component_json(session.project(), session.project().conn.block(&bid)?, &id)?;
+    if !watched.is_empty() {
+        let stranded = crate::board::unroute::stranded(session, &watched, &label);
+        if !stranded.is_empty() {
+            v["stranded"] = json!(stranded);
+        }
+    }
+    Ok(v)
 }
 
 /// `component.delete`: its pins leave their nets.

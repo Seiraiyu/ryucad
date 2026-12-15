@@ -739,6 +739,10 @@ details! {
         key("board", Str, "The board's ID."),
         key("reference", Str, "The reference, which nothing on the board answers to."),
     ],
+    SwapNotPlaced => [
+        key("board", Str, "The board's ID."),
+        key("ref", Str, "The part asked, as given."),
+    ],
     PourEmpty => [
         key("net", Str, "The pour's net."),
         key("islands_removed", Num, "How many islands its net's copper doesn't reach were dropped."),
@@ -2019,6 +2023,7 @@ mod tests {
             Code::BoardStackupInvalid,
             Code::BoardLayerNotFound,
             Code::BoardReferenceNotFound,
+            Code::SwapNotPlaced,
             Code::BoardEdgeCutOutside,
             Code::McadStale,
             Code::ModelProjectMissing,

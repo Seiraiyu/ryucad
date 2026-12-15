@@ -2688,6 +2688,88 @@ enum BoardCmd {
         #[arg(long)]
         layer: Option<String>,
     },
+    /// What lies within --within of AT (a point X,Y, or a reference as
+    /// `board measure` takes it: R1/1, track/t1, via/v1, hole/h1,
+    /// R1/1#hole, R1, net:NAME): pads, tracks, vias, pours, graphics,
+    /// holes, courtyards, designators, silk, keepouts and mask openings,
+    /// each with its exact distance, nearest first. --kind (pad, track,
+    /// via, pour, graphic, hole, courtyard, designator, silk, keepout,
+    /// mask), --layer and --net narrow it, each repeatable.
+    Near {
+        board: String,
+        at: String,
+        #[arg(long)]
+        within: String,
+        #[arg(long = "kind")]
+        kinds: Vec<String>,
+        #[arg(long = "layer")]
+        layers: Vec<String>,
+        #[arg(long = "net")]
+        nets: Vec<String>,
+    },
+    /// Overlaps an agent would otherwise compute, until they are DRC
+    /// rules: --kind silk-mask (silk on a pad's mask opening),
+    /// track-courtyard (an outer-layer track over a part it has no pad
+    /// for), via-pad (a via's disc on a pad), track-split (a track partly
+    /// over a void in a neighbouring plane). --layer for one copper layer.
+    Overlaps {
+        board: String,
+        #[arg(long)]
+        kind: String,
+        #[arg(long)]
+        layer: Option<String>,
+    },
+    /// The board in words, for an agent that can't see a render: each
+    /// part's neighbours by side (n, e, s, w within 5 mm, with gaps),
+    /// crowding, other nets' tracks over it, its designator (where, how it
+    /// reads, over pads?) and open connections; each net's tracks, vias,
+    /// layers and pours; the board's open connections, findings by code,
+    /// copper density per 5 mm cell and free squares. --ref and --net
+    /// narrow it, each repeatable.
+    Describe {
+        board: String,
+        #[arg(long = "ref")]
+        refs: Vec<String>,
+        #[arg(long = "net")]
+        nets: Vec<String>,
+    },
+    /// Swap a placed part's library component (--of) or footprint
+    /// (--footprint, one of its library component's). The part keeps its
+    /// place, rotation, side, constraints and designator. Copper at its old
+    /// pads stays where it still touches the new pad of its net and DRC
+    /// adds no error on it; the rest goes back to its junctions, but locked
+    /// copper and junctions stay, answered as stranded. The answer
+    /// lists what stayed and went, the pads whose net changed, and every
+    /// connection left open, as `board route --connection` takes it. One
+    /// change: `undo` puts both the component and the copper back.
+    Swap {
+        board: String,
+        #[arg(value_name = "REF")]
+        reference: String,
+        #[arg(long)]
+        of: Option<String>,
+        #[arg(long)]
+        footprint: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Remove copper back to its junctions and leave its connections as
+    /// ratsnest: a part's (C4, or its occurrence s1/c4) or a pad's (C4/2)
+    /// tracks and vias, a track
+    /// or via by ID (track/<id>, via/<id>) to its junctions both ways, or
+    /// every unlocked track and via of a net (--net). A junction (a track
+    /// or via meeting three items or more, touching a pour, or locked)
+    /// stays. The answer lists what went and the open connections, as
+    /// `board route --connection` takes them. One change: `undo` puts it
+    /// back.
+    Unroute {
+        board: String,
+        what: Vec<String>,
+        #[arg(long = "net")]
+        nets: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
     /// The unrouted connections of the board's open nets: for each, the
     /// nearest link joining two of its islands, with each end's reference,
     /// layer and point. --net for one net, --ref for a part's.
@@ -6325,6 +6407,59 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             a: a.clone(),
             b: b.clone(),
             layer: layer.clone(),
+        },
+        Command::Board(BoardCmd::Swap {
+            board,
+            reference,
+            of,
+            footprint,
+            expect,
+        }) => Request::BoardSwap {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            reference: reference.clone(),
+            of: of.clone(),
+            footprint: footprint.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Unroute {
+            board,
+            what,
+            nets,
+            expect,
+        }) => Request::BoardUnroute {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            what: what.clone(),
+            nets: nets.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Describe { board, refs, nets }) => Request::BoardDescribe {
+            board: board.clone(),
+            refs: refs.clone(),
+            nets: nets.clone(),
+        },
+        Command::Board(BoardCmd::Overlaps { board, kind, layer }) => Request::BoardOverlaps {
+            board: board.clone(),
+            kind: kind.clone(),
+            layer: layer.clone(),
+        },
+        Command::Board(BoardCmd::Near {
+            board,
+            at,
+            within,
+            kinds,
+            layers,
+            nets,
+        }) => Request::BoardNear {
+            board: board.clone(),
+            at: point_arg("AT", at)?,
+            within: serde_json::json!(within),
+            kinds: kinds.clone(),
+            layers: layers.clone(),
+            nets: nets.clone(),
         },
         Command::Board(BoardCmd::Text(TextCmd::Add {
             board,

@@ -1208,6 +1208,8 @@ pub enum Code {
     /// A board reference (`<board>:U1/1`) that names nothing the board
     /// draws.
     BoardReferenceNotFound,
+    /// `board swap` on a part the board doesn't place (ryueda 17.A).
+    SwapNotPlaced,
     /// A placed footprint the board can't build yet: an `edge` graphic
     /// that doesn't close (ryueda 9.A), a pad shape it can't draw.
     BoardFootprintUnsupported,
@@ -2191,6 +2193,7 @@ impl Code {
         Code::BoardOutOfRange,
         Code::BoardRefAmbiguous,
         Code::BoardReferenceNotFound,
+        Code::SwapNotPlaced,
         Code::BoardFootprintUnsupported,
         Code::BoardEdgeCutOutside,
         Code::McadStale,
@@ -2475,6 +2478,7 @@ mod tests {
             (Code::BoardOutOfRange, "board_out_of_range"),
             (Code::BoardRefAmbiguous, "board_ref_ambiguous"),
             (Code::BoardReferenceNotFound, "board_reference_not_found"),
+            (Code::SwapNotPlaced, "swap_not_placed"),
             (
                 Code::BoardFootprintUnsupported,
                 "board_footprint_unsupported",

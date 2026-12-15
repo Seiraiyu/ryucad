@@ -970,6 +970,11 @@ fn every_protocol_method_has_a_command() {
         ("board.rules.explain", &["board", "rules", "explain"]),
         ("board.waive", &["board", "waive"]),
         ("board.measure", &["board", "measure"]),
+        ("board.near", &["board", "near"]),
+        ("board.overlaps", &["board", "overlaps"]),
+        ("board.describe", &["board", "describe"]),
+        ("board.unroute", &["board", "unroute"]),
+        ("board.swap", &["board", "swap"]),
         ("board.impedance", &["board", "impedance"]),
         ("board.length", &["board", "length"]),
         ("board.ratsnest", &["board", "ratsnest"]),
@@ -14495,5 +14500,380 @@ fn the_bucks_review_checks_records_and_brief() {
     assert_eq!(
         fs::read(p.direct.join("board/brief/sheets-buck.svg")).unwrap(),
         fs::read(p.daemon.join("board/brief/sheets-buck.svg")).unwrap()
+    );
+}
+
+impl Pair {
+    /// The buck with 7.G's board replayed (ryueda 17.A's scenarios).
+    fn buck_board() -> Pair {
+        let p = Pair::buck();
+        for args in buck_board::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    }
+}
+
+#[test]
+fn board_near_lists_what_lies_round_a_pad_and_a_point() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let v = p.ok(&["board", "near", id, "C4/2", "--within", "1mm"]);
+    let items = v["items"].as_array().unwrap();
+    assert!(!items.is_empty(), "{v}");
+    // C4/2's own track (net ss) touches it: distance 0, first.
+    assert_eq!(items[0]["distance_nm"], 0, "{v}");
+    assert!(
+        items
+            .iter()
+            .any(|x| x["reference"] == format!("{id}:track/ne6fzro7zc") && x["distance_nm"] == 0),
+        "{v}"
+    );
+    let d: Vec<i64> = items
+        .iter()
+        .map(|x| x["distance_nm"].as_i64().unwrap())
+        .collect();
+    assert!(d.windows(2).all(|w| w[0] <= w[1]), "{d:?}");
+    assert!(d.iter().all(|x| *x <= 1_000_000));
+    // A point, one kind.
+    let v = p.ok(&[
+        "board",
+        "near",
+        id,
+        "8.3,6.5",
+        "--within",
+        "2mm",
+        "--kind",
+        "courtyard",
+    ]);
+    let items = v["items"].as_array().unwrap();
+    assert!(items.iter().all(|x| x["kind"] == "courtyard"), "{v}");
+    assert!(
+        items.iter().any(|x| x["reference"] == format!("{id}:C4")),
+        "{v}"
+    );
+    p.fails(
+        &[
+            "board", "near", id, "C4/2", "--within", "1mm", "--kind", "bogus",
+        ],
+        "invalid_param",
+        1,
+    );
+}
+
+#[test]
+fn board_overlaps_lists_each_kind_on_the_buck() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let mut counts = Vec::new();
+    for kind in ["silk-mask", "track-courtyard", "via-pad", "track-split"] {
+        let v = p.ok(&["board", "overlaps", id, "--kind", kind]);
+        assert_eq!(v["kind"], kind, "{v}");
+        counts.push((kind, v["overlaps"].as_array().unwrap().len()));
+    }
+    println!("buck overlaps: {counts:?}");
+    // The buck's DRC is clean, so a via on a pad is its own net's.
+    let vp = p.ok(&["board", "overlaps", id, "--kind", "via-pad"]);
+    assert!(
+        vp["overlaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|x| x["same_net"] == true),
+        "{vp}"
+    );
+    let split = p.ok(&["board", "overlaps", id, "--kind", "track-split"]);
+    assert!(
+        split["overlaps"].as_array().unwrap().iter().all(|x| {
+            let v = x["void_ppm"].as_i64().unwrap();
+            v > 0 && v < 1_000_000
+        }),
+        "{split}"
+    );
+    p.fails(
+        &["board", "overlaps", id, "--kind", "bogus"],
+        "invalid_param",
+        1,
+    );
+    p.fails(
+        &[
+            "board", "overlaps", id, "--kind", "via-pad", "--layer", "in7",
+        ],
+        "board_layer_not_found",
+        1,
+    );
+}
+
+#[test]
+fn board_describe_gives_the_buck_in_words() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let v = p.ok(&["board", "describe", id]);
+    let parts = v["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 20, "{v}");
+    let u1 = parts
+        .iter()
+        .find(|x| x["reference"] == format!("{id}:U1"))
+        .unwrap();
+    assert!(
+        u1["neighbours"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|s| !s.as_array().unwrap().is_empty()),
+        "{u1}"
+    );
+    assert!(u1["crowding_ppm"].as_i64().unwrap() > 0, "{u1}");
+    assert!(
+        v["nets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["net"] == "ss"),
+        "{v}"
+    );
+    assert!(v["summary"]["findings"].is_object(), "{v}");
+    assert_eq!(v["summary"]["density"].as_array().unwrap().len(), 4, "{v}");
+    // Narrowed.
+    let one = p.ok(&["board", "describe", id, "--ref", "C4", "--net", "ss"]);
+    assert_eq!(one["parts"].as_array().unwrap().len(), 1, "{one}");
+    assert_eq!(one["nets"].as_array().unwrap().len(), 1, "{one}");
+    assert!(one["parts"][0]["open"].is_array(), "{one}");
+}
+
+#[test]
+fn board_unroute_leaves_a_parts_connections_as_ratsnest_and_undoes() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    // A net, then a track by ID, each to its junctions (dry runs).
+    let n = p.ok(&["--dry-run", "board", "unroute", id, "--net", "comp"]);
+    assert_eq!(
+        n["removed"]["tracks"],
+        json!([format!("{id}:track/5d5zfq2aya")]),
+        "{n}"
+    );
+    let t = p.ok(&["--dry-run", "board", "unroute", id, "track/ne6fzro7zc"]);
+    assert_eq!(
+        t["removed"]["tracks"],
+        json!([format!("{id}:track/ne6fzro7zc")]),
+        "{t}"
+    );
+    p.fails(&["board", "unroute", id, "Q99"], "not_found", 1);
+    p.fails(&["board", "unroute", id], "invalid_param", 1);
+    // A part, written.
+    let v = p.ok(&["board", "unroute", id, "C4"]);
+    let tracks: Vec<&str> = v["removed"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    assert!(
+        tracks.contains(&format!("{id}:track/ne6fzro7zc").as_str()),
+        "{v}"
+    );
+    // ss is open now, as ratsnest:ss:0.
+    let open = v["open"].as_array().unwrap();
+    assert!(
+        open.iter()
+            .any(|x| x["net"] == "ss" && x["connection"] == "ratsnest:ss:0"),
+        "{v}"
+    );
+    assert!(v["drc"].is_object(), "{v}");
+    // The route command takes the connection it names.
+    let dry = p.ok(&[
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--net",
+        "ss",
+        "--connection",
+        "ratsnest:ss:0",
+    ]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    // One change: undone through the daemon, ss is routed again.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (code, after) = p.run_in(
+        &p.daemon,
+        "board",
+        &["board", "ratsnest", id, "--net", "ss"],
+    );
+    assert_eq!(code, 0, "{after}");
+    assert_eq!(after["result"]["connections"], json!([]), "{after}");
+}
+
+/// #1546's case: the buck's C4 swapped from its 0603 (`c_0_1uf`) to the
+/// 0805 library component (`c_4_7uf`), its copper judged, its open
+/// connections answered, and undone as one change.
+#[test]
+fn board_swap_keeps_what_still_reaches_and_answers_the_rest_as_ratsnest() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.fails(&["board", "swap", id, "C4"], "invalid_param", 1);
+    let v = p.ok(&["board", "swap", id, "C4", "--of", "c_4_7uf"]);
+    println!("swap: {v}");
+    assert_eq!(
+        v["swapped"]["occurrences"].as_array().unwrap().len(),
+        1,
+        "{v}"
+    );
+    let n = |x: &Value| x["tracks"].as_array().unwrap().len() + x["vias"].as_array().unwrap().len();
+    assert!(n(&v["kept"]) + n(&v["removed"]) >= 1, "{v}");
+    for x in v["open"].as_array().unwrap() {
+        assert!(
+            x["connection"].as_str().unwrap().starts_with("ratsnest:"),
+            "{v}"
+        );
+    }
+    // No error the swap made names a kept item.
+    let kept: Vec<&str> = v["kept"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(v["kept"]["vias"].as_array().unwrap())
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    for f in v["drc"]["added"].as_array().into_iter().flatten() {
+        if f["severity"] == "error" {
+            assert!(
+                !f["refs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| kept.contains(&r.as_str().unwrap())),
+                "{f}"
+            );
+        }
+    }
+    // The component took the new library component.
+    let c = p.ok(&["component", "show", "buck/c4"]);
+    assert!(c.to_string().contains("c_4_7uf"), "{c}");
+    // One change: undone through the daemon, C4 is the 0603 again.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (_, c) = p.run_in(&p.daemon, "board", &["component", "show", "buck/c4"]);
+    assert!(c.to_string().contains("c_0_1uf"), "{c}");
+}
+
+#[test]
+fn board_swap_refuses_a_part_the_board_doesnt_place() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&["board", "unplace", id, "C4"]);
+    p.fails(
+        &["board", "swap", id, "C4", "--of", "c_4_7uf"],
+        "swap_not_placed",
+        1,
+    );
+}
+
+/// A component's change that leaves copper off its pads names it
+/// (ryueda 17.A): a stub of ss inside C4/2's 0603 pad but clear of the
+/// 1206's pads, stranded by `component edit --of c_47uf`.
+#[test]
+fn component_edit_names_copper_it_strands_and_the_swap() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "buck",
+        "--ops",
+        r#"[{"net":"ss","layer":"top","width":"0.1mm","path":[["8.8mm","6.2mm"],["8.8mm","5.0mm"]],"id":"stubsabcde"}]"#,
+    ]);
+    // A value strands nothing: no key.
+    let v = p.ok(&["component", "edit", "buck/c4", "--value", "220nF"]);
+    assert!(v.get("stranded").is_none(), "{v}");
+    let v = p.ok(&["component", "edit", "buck/c4", "--of", "c_47uf"]);
+    let s = v["stranded"].as_array().unwrap();
+    assert_eq!(s.len(), 1, "{v}");
+    assert_eq!(s[0]["board"], id, "{v}");
+    assert_eq!(
+        s[0]["tracks"],
+        json!([format!("{id}:track/stubsabcde")]),
+        "{v}"
+    );
+    assert!(
+        s[0]["hint"].as_str().unwrap().contains("board unroute"),
+        "{v}"
+    );
+}
+
+/// `board swap` removes what no longer reaches (#1546): the stub of ss
+/// inside C4/2's 0603 pad, clear of the 1206's, goes; ss's own track
+/// still reaches pad 2 and stays.
+#[test]
+fn board_swap_removes_what_no_longer_reaches() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "buck",
+        "--ops",
+        r#"[{"net":"ss","layer":"top","width":"0.1mm","path":[["8.8mm","6.2mm"],["8.8mm","5.0mm"]],"id":"stubsabcde"}]"#,
+    ]);
+    let v = p.ok(&["board", "swap", id, "C4", "--of", "c_47uf"]);
+    assert_eq!(
+        v["removed"]["tracks"],
+        json!([format!("{id}:track/stubsabcde")]),
+        "{v}"
+    );
+    assert_eq!(
+        v["kept"]["tracks"],
+        json!([format!("{id}:track/ne6fzro7zc")]),
+        "{v}"
+    );
+}
+
+/// Review of 17.A: `board swap` keeps locked copper at the swapped part's
+/// pads, and copper the walk wouldn't take, and names it as stranded
+/// rather than deleting it.
+#[test]
+fn board_swap_keeps_locked_copper_and_names_it_stranded() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "buck",
+        "--ops",
+        r#"[{"net":"ss","layer":"top","width":"0.1mm","path":[["8.8mm","6.2mm"],["8.8mm","5.0mm"]],"id":"stubsabcde"}]"#,
+    ]);
+    p.ok(&["board", "track", "edit", id, "stubsabcde", "--lock"]);
+    let v = p.ok(&["board", "swap", id, "C4", "--of", "c_47uf"]);
+    let stub = format!("{id}:track/stubsabcde");
+    assert_eq!(v["removed"]["tracks"], json!([]), "{v}");
+    assert_eq!(v["stranded"]["tracks"], json!([stub]), "{v}");
+}
+
+/// Review of 17.A: `board unroute` takes a part by its hierarchical
+/// occurrence reference (`s1/u1`) as by its designator (`U1`).
+#[test]
+fn board_unroute_takes_a_hierarchical_occurrence() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let by_label = p.ok(&["--dry-run", "board", "unroute", id, "U1"]);
+    let by_occ = p.ok(&["--dry-run", "board", "unroute", id, "s1/u1"]);
+    assert!(
+        !by_label["removed"]["tracks"].as_array().unwrap().is_empty(),
+        "{by_label}"
+    );
+    assert_eq!(by_occ["removed"], by_label["removed"], "{by_occ}");
+    // A pad, in the board's own form, still works.
+    let pad = p.ok(&["--dry-run", "board", "unroute", id, "U1/5"]);
+    assert!(
+        !pad["removed"]["tracks"].as_array().unwrap().is_empty(),
+        "{pad}"
     );
 }
