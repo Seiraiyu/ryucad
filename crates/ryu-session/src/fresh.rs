@@ -325,10 +325,14 @@ pub enum Changes {
 /// gives up and asks for a full check.
 const MARKER_WAIT: Duration = Duration::from_secs(2);
 
-/// Each file a [`Watch`] makes to mark a moment: one round for an event
-/// queue every path shares (inotify, FSEvents); on Windows each folder
-/// has its own, so a second round catches what the first released.
-const ROUNDS: u64 = if cfg!(windows) { 2 } else { 1 };
+/// One marker file, as a [`Marker`]'s round makes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Make {
+    /// A new file, `<n>`.
+    Create,
+    /// An empty `t`, renamed to `<n>`.
+    Rename,
+}
 
 /// How [`Watch::changes`] makes its marker. FSEvents numbered an event
 /// that comes of a rename, or of a write to a file renamed a moment
@@ -364,6 +368,18 @@ impl Marker {
         match self {
             Marker::Create => "create",
             Marker::Rename => "rename",
+        }
+    }
+
+    /// The markers one [`Watch::changes`] makes and waits for, in turn.
+    /// Where every path shares one event queue (inotify, FSEvents) one
+    /// marker is a round; on Windows each folder has its own queue, so a
+    /// second round catches what the first released.
+    fn rounds(self) -> Vec<Make> {
+        let once = if cfg!(windows) { 2 } else { 1 };
+        match self {
+            Marker::Create => vec![Make::Create; once],
+            Marker::Rename => vec![Make::Rename; once],
         }
     }
 }
@@ -466,6 +482,10 @@ pub struct Watch {
     flush: bool,
     /// How [`Watch::changes`] makes its marker.
     marker: Marker,
+    /// The markers the last barrier heard, each with its event's ID (0
+    /// where events carry none): the trace's evidence of which queue a
+    /// late event slipped past (ryucad 47).
+    heard: Vec<(u64, u64)>,
     /// Where its events and barriers are traced, if anywhere.
     trace: Arc<Trace>,
     // Dropped last: it stops the event thread.
@@ -575,6 +595,7 @@ impl Watch {
             next: 0,
             flush: false,
             marker,
+            heard: Vec::new(),
             trace,
             watcher,
         })
@@ -615,14 +636,16 @@ impl Watch {
 
     /// [`Watch::changes`]'s work: the marker, its wait, the flush, the paths.
     fn barrier(&mut self) -> Changes {
-        for _ in 0..ROUNDS {
+        self.heard.clear();
+        let seen = Arc::clone(&self.seen);
+        let (lock, ready) = &*seen;
+        for make in self.marker.rounds() {
             self.next += 1;
             let n = self.next;
-            if self.mark(n).is_err() {
+            if self.mark(n, make).is_err() {
                 return self.take(Some("its marker couldn't be written"));
             }
             let _ = fs::remove_file(self.markers.join((n - 1).to_string()));
-            let (lock, ready) = &*self.seen;
             let s = lock.lock().unwrap_or_else(|p| p.into_inner());
             let (s, wait) = ready
                 .wait_timeout_while(s, MARKER_WAIT, |s| s.marker < n)
@@ -631,6 +654,7 @@ impl Watch {
                 drop(s);
                 return self.take(Some("file events came too late"));
             }
+            self.heard.push((n, s.marker_id));
         }
         // The marker came, so fseventsd has read the kernel's queue past
         // it; a flush hands over whatever it still holds for the stream
@@ -655,12 +679,12 @@ impl Watch {
         self.marker = kind;
     }
 
-    /// Makes marker `n` as [`Watch::marker`] says.
-    fn mark(&self, n: u64) -> std::io::Result<()> {
+    /// Makes marker `n` as `make` says.
+    fn mark(&self, n: u64, make: Make) -> std::io::Result<()> {
         let at = self.markers.join(n.to_string());
-        match self.marker {
-            Marker::Create => fs::write(at, b""),
-            Marker::Rename => {
+        match make {
+            Make::Create => fs::write(at, b""),
+            Make::Rename => {
                 let t = self.markers.join("t");
                 fs::write(&t, b"")?;
                 fs::rename(&t, at)
@@ -1294,6 +1318,15 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    /// ryucad 47: each kind of marker is the rounds a barrier makes: one
+    /// where every path shares an event queue, two on Windows.
+    #[test]
+    fn each_marker_kind_is_its_rounds() {
+        let once = if cfg!(windows) { 2 } else { 1 };
+        assert_eq!(Marker::Create.rounds(), vec![Make::Create; once]);
+        assert_eq!(Marker::Rename.rounds(), vec![Make::Rename; once]);
     }
 
     /// ryucad 40: a traced watch writes a line when it starts, one for each
