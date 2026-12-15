@@ -6,6 +6,7 @@
 
 pub mod corner;
 pub mod drag;
+pub mod escape;
 pub mod hull;
 pub mod leg;
 pub mod length;
