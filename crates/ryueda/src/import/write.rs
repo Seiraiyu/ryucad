@@ -191,7 +191,7 @@ fn plan_layouts(
                 .unwrap_or_default();
             let drawing = b.drawing.as_ref().expect("drawn");
             let (seed, left, _snapped) = super::seed::layout(&built.input, drawing, &keys);
-            for key in left {
+            for (key, rule, why) in left {
                 let refdes = built
                     .input
                     .parts
@@ -203,9 +203,12 @@ fn plan_layouts(
                         Code::ImportPartMoved,
                         &b.name,
                         &refdes,
-                        "where the source drew it breaks a hard rule here: placed by the formatter",
+                        &format!(
+                            "where the source drew it breaks the schematic's hard rule {rule} here ({why}): placed by the formatter"
+                        ),
                     )
-                    .with("block", bid.as_str()),
+                    .with("block", bid.as_str())
+                    .with("rule", rule),
                 );
             }
             out.writes
@@ -588,6 +591,11 @@ fn plan_design(
         },
         conn::DESIGN_KIND,
     );
+    // Placeholders (`R?`, an import's `CHG?`) numbered past the
+    // designators taken, in the blocks' and components' order, as the
+    // notes promise (ryueda 11.F, round gate-altium-1: gbpp's `CHG?`
+    // failed ERC).
+    let numbered = number_placeholders(d, &mut out.notes);
     for (bk, b) in &d.blocks {
         let bid = of(bk);
         if p.conn.blocks.contains_key(&bid) {
@@ -699,7 +707,10 @@ fn plan_design(
                 part_path(&bid, Part::Component, &of(k)),
                 &conn::Component {
                     of: LibRef::local(libcomp),
-                    refdes: (!c.refdes.is_empty()).then(|| c.refdes.clone()),
+                    refdes: numbered
+                        .get(&(bk.clone(), k.clone()))
+                        .or((!c.refdes.is_empty()).then_some(&c.refdes))
+                        .cloned(),
                     footprint,
                     value: c.value.clone(),
                     parameters: c.parameters.clone(),
@@ -927,6 +938,50 @@ pub fn models_line(attributes: Option<&str>, out: &Planned) -> Option<String> {
     text.push_str(MODELS_LINE);
     text.push('\n');
     Some(text)
+}
+
+/// Each placeholder designator's number: by (block, component), the
+/// next free of its prefix past every designator the design takes
+/// (components' and instances' overrides), each said `import_renamed`.
+fn number_placeholders(d: &model::Design, notes: &mut Vec<Note>) -> BTreeMap<(Key, Key), String> {
+    let mut taken: BTreeSet<String> = BTreeSet::new();
+    for b in d.blocks.values() {
+        taken.extend(
+            b.components
+                .values()
+                .map(|c| c.refdes.clone())
+                .filter(|r| !conn::refdes_placeholder(r)),
+        );
+        for i in b.instances.values() {
+            taken.extend(i.overrides.values().cloned());
+        }
+    }
+    let mut next: BTreeMap<String, u64> = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    for (bk, b) in &d.blocks {
+        for (ck, c) in &b.components {
+            if !conn::refdes_placeholder(&c.refdes) {
+                continue;
+            }
+            let prefix = c.refdes.trim_end_matches('?');
+            let n = next.entry(prefix.to_owned()).or_insert(1);
+            let Some(to) = crate::annotate::next_free(prefix, "", n, &taken) else {
+                continue;
+            };
+            taken.insert(to.clone());
+            notes.push(
+                Note::warning(
+                    Code::ImportRenamed,
+                    &d.name,
+                    &c.refdes,
+                    &format!("a placeholder designator: numbered {to}"),
+                )
+                .with("to", &to),
+            );
+            out.insert((bk.clone(), ck.clone()), to);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1157,6 +1212,57 @@ pub(crate) mod tests {
         ]
         .into();
         assert_eq!(pin_sets(&nl), want);
+    }
+
+    #[test]
+    fn placeholders_are_numbered_past_the_designators_taken() {
+        // gbpp's "CHG IN" became `CHG?`, left a placeholder: ERC's
+        // refdes_missing failed `ryueda check` (ryueda 11.F, round
+        // gate-altium-1). Each is numbered past its prefix's designators
+        // already taken, in the blocks' and components' order, and said.
+        let (_dir, mut s) = project();
+        let mut m = two_level_model();
+        let d = m.design.as_mut().unwrap();
+        let root = d.blocks.get_mut(&k("block", "/")).unwrap();
+        root.components
+            .get_mut(&k("component", "/:r2"))
+            .unwrap()
+            .refdes = "R?".into();
+        root.components
+            .insert(k("component", "/:chg"), comp("CHG?", &[]));
+        root.components
+            .insert(k("component", "/:r9"), comp("R?", &[]));
+        let p = plan(&s, &id("demo"), &m, &Options::default()).unwrap();
+        let renamed: Vec<(String, String)> = p
+            .notes
+            .iter()
+            .filter(|n| n.0.error.code == Code::ImportRenamed)
+            .map(|n| {
+                (
+                    n.0.error.details["item"].as_str().unwrap().to_owned(),
+                    n.0.error.details["to"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        // R1, R10 and R11 are taken; /:chg, /:r2 and /:r9 in key order.
+        assert_eq!(
+            renamed,
+            [
+                ("CHG?".to_owned(), "CHG1".to_owned()),
+                ("R?".to_owned(), "R2".to_owned()),
+                ("R?".to_owned(), "R3".to_owned()),
+            ]
+        );
+        crate::write::commit(&mut s, "import demo", p.writes).unwrap();
+        let design = derived("demo", "design", "demo");
+        let nl = crate::netlist::flatten(s.project(), &design).unwrap();
+        let mut refs: Vec<String> = nl
+            .occurrences
+            .iter()
+            .filter_map(|o| o.refdes.clone())
+            .collect();
+        refs.sort();
+        assert_eq!(refs, ["CHG1", "R1", "R10", "R11", "R2", "R3"]);
     }
 
     #[test]

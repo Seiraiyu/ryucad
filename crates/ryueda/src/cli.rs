@@ -854,9 +854,10 @@ enum ImportCmd {
     },
     /// Compare the project with its source as ryueda reads it: the same
     /// pins on the same nets, and no copper open or joined that the source
-    /// has whole. Fails when they differ.
+    /// has whole. Fails when they differ. NAME may be left out when the
+    /// project has one import.
     Check {
-        name: String,
+        name: Option<String>,
         #[command(flatten)]
         long: LongArgs,
     },
@@ -864,9 +865,10 @@ enum ImportCmd {
     /// moved since it was imported.
     List,
     /// One design import's record: its source files then and now. With
-    /// --check, fail when the source has moved.
+    /// --check, fail when the source has moved. NAME may be left out when
+    /// the project has one import.
     Show {
-        name: String,
+        name: Option<String>,
         #[arg(long)]
         check: bool,
     },
@@ -2334,7 +2336,7 @@ enum BoardCmd {
     },
     /// A board: its file, each occurrence's placement, with --pads every
     /// pad, with --pours every pour as filled, with --tracks every track
-    /// and with --vias every via.
+    /// (with its ends) and with --vias every via.
     Show {
         board: String,
         #[arg(long)]
@@ -2345,6 +2347,10 @@ enum BoardCmd {
         tracks: bool,
         #[arg(long)]
         vias: bool,
+        /// With --tracks: only the tracks with an end on this part's (C4)
+        /// or pad's (C4/1) copper, as you'd delete them to re-route it.
+        #[arg(long = "ref", value_name = "REF", requires = "tracks")]
+        at: Option<String>,
         #[command(flatten)]
         rev: Rev,
     },
@@ -2407,7 +2413,8 @@ enum BoardCmd {
     /// [{"through": [x, y]}, {"via": [x, y] | "near:R1/1", "to_layer": "bottom"}].
     Route {
         board: String,
-        /// The net: sda, s1/<net>, rail:gnd.
+        /// The net: sda, s1/<net>, rail:gnd (a rail by its name or ID). Left
+        /// out, the net the ends are on.
         #[arg(long)]
         net: Option<String>,
         /// A pad (R1/1), a via (via/<id>), a track's end (track/<id>:end) or point (track/<id>@X,Y), or X,Y.
@@ -6066,6 +6073,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             pours,
             tracks,
             vias,
+            at,
             rev,
         }) => Request::BoardShow {
             board: board.clone(),
@@ -6073,6 +6081,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             pours: *pours,
             tracks: *tracks,
             vias: *vias,
+            at: at.clone(),
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Route {

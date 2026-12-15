@@ -7573,6 +7573,33 @@ fn board_route_from_the_cli() {
     );
     assert_eq!(off["details"]["param"], "layer", "{off}");
     assert!(off["message"].as_str().unwrap().contains("R1/2"), "{off}");
+    // Without --net, the net its ends are on (ryueda 11.F, gate-kicad-1):
+    // R1/2 to R2/2 is v33's and strict finds the same block; ends on two
+    // nets are a mismatch; ends on none ask for --net.
+    let e = p.fails(
+        &[
+            "board", "route", "main", "--from", "R1/2", "--to", "R2/2", "--layer", "top", "--mode",
+            "strict",
+        ],
+        "route_blocked",
+        1,
+    );
+    assert_eq!(e["details"]["by"], "main:R2/1", "{e}");
+    p.fails(
+        &[
+            "board", "route", "main", "--from", "R1/2", "--to", "R2/1", "--layer", "top",
+        ],
+        "route_net_mismatch",
+        1,
+    );
+    let none = p.fails(
+        &[
+            "board", "route", "main", "--from", "15,15", "--to", "16,16", "--layer", "top",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(none["details"]["param"], "net", "{none}");
     let open = p.ok(&["board", "ratsnest", "main", "--net", &v33]);
     assert_eq!(open["connections"].as_array().unwrap().len(), 1, "{open}");
     let conn = format!("ratsnest:{v33}:0");
@@ -12807,6 +12834,169 @@ fn listed(v: &Value) -> Vec<String> {
 /// source come in; a track we edited stays ours; both edited is a
 /// conflict, said once and kept, then taken with --take source; undo takes
 /// the update back; a dry run writes nothing.
+/// `import check` and `import show` take the project's one import when
+/// none is named; with two they ask which (ryueda 11.F, round
+/// gate-altium-1: "the following required arguments were not provided:
+/// <NAME>" with one import).
+#[test]
+fn import_check_and_show_default_to_the_one_import() {
+    let p = with_kicad_demo();
+    p.fails(&["import", "check"], "not_found", 1);
+    p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let c = p.ok(&["import", "check"]);
+    assert_eq!(
+        (c["name"].as_str(), &c["ok"]),
+        (Some("ryu_demo"), &json!(true)),
+        "{c}"
+    );
+    let s = p.ok(&["import", "show"]);
+    assert_eq!(s["name"], "ryu_demo", "{s}");
+    p.ok(&[
+        "import",
+        "design",
+        "../src/ryu_demo.kicad_pro",
+        "--name",
+        "again",
+        "--design",
+        "again",
+        "--board",
+        "again",
+    ]);
+    let e = p.fails(&["import", "check"], "invalid_param", 1);
+    assert!(e["message"].as_str().unwrap().contains("again"), "{e}");
+    p.ok(&["import", "check", "again"]);
+}
+
+/// `board show --tracks --ref C4`: the tracks with an end on a part's or
+/// pad's copper, with their ends, as an agent deletes them to re-route a
+/// part (ryueda 11.F, round gate-kicad-1 filtered `board scene` by hand).
+#[test]
+fn board_show_lists_the_tracks_at_a_part() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let all = p.ok(&["board", "show", &board, "--tracks"]);
+    let all = all["tracks"].as_array().unwrap().clone();
+    assert!(
+        all.iter()
+            .all(|t| t["ends"].as_array().is_some_and(|e| e.len() == 2))
+    );
+    let pads = p.ok(&["board", "show", &board, "--pads"]);
+    let pad = |r: &str| {
+        pads["pads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == format!("{board}:{r}"))
+            .cloned()
+            .unwrap_or_else(|| panic!("no pad {r}"))
+    };
+    let r1 = p.ok(&["board", "show", &board, "--tracks", "--ref", "R1"]);
+    let r1 = r1["tracks"].as_array().unwrap().clone();
+    assert!(
+        !r1.is_empty() && r1.len() < all.len(),
+        "{} of {}",
+        r1.len(),
+        all.len()
+    );
+    // Each listed track is on R1's net at one of its pads, and ends there.
+    for t in &r1 {
+        let near = ["R1/1", "R1/2"].iter().any(|r| {
+            let pd = pad(r);
+            pd["net"] == t["net"]
+                && t["ends"].as_array().unwrap().iter().any(|e| {
+                    let d =
+                        |i: usize| (e[i].as_i64().unwrap() - pd["at"][i].as_i64().unwrap()).abs();
+                    d(0) <= 2_000_000 && d(1) <= 2_000_000
+                })
+        });
+        assert!(near, "{t}");
+    }
+    let one = p.ok(&["board", "show", &board, "--tracks", "--ref", "R1/1"]);
+    let one = one["tracks"].as_array().unwrap();
+    assert!(
+        one.len() <= r1.len() && one.iter().all(|t| r1.contains(t)),
+        "{one:?}"
+    );
+    p.fails(
+        &["board", "show", &board, "--tracks", "--ref", "R99"],
+        "not_found",
+        1,
+    );
+}
+
+/// An imported project's components have derived IDs, so a component is
+/// named by its designator too, where its ID isn't given (ryueda 11.F,
+/// round gate-kicad-1: `component show <block>/C4` was refused).
+#[test]
+fn a_component_is_named_by_its_designator() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let design = a["design"].as_str().unwrap().to_owned();
+    let designs = p.ok(&["design", "list"]);
+    let root = designs["designs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == design.as_str())
+        .and_then(|d| d["root"].as_str())
+        .unwrap()
+        .to_owned();
+    let r1 = p.ok(&["component", "show", &format!("{root}/R1")]);
+    assert_eq!(r1["component"]["refdes"], "R1", "{r1}");
+    let id = r1["reference"].as_str().unwrap().to_owned();
+    assert_ne!(id, format!("{root}/R1"), "the import derives the ID");
+    let by_id = p.ok(&["component", "show", &id]);
+    assert_eq!(by_id["reference"], r1["reference"]);
+    p.ok(&["component", "edit", &format!("{root}/R1"), "--value", "2k2"]);
+    let after = p.ok(&["component", "show", &id]);
+    assert_eq!(after["component"]["value"], "2k2", "{after}");
+    // A pin by designator too.
+    p.ok(&["disconnect", &format!("{root}/R1/1")]);
+    p.fails(
+        &["component", "show", &format!("{root}/R99")],
+        "not_found",
+        1,
+    );
+}
+
+/// An imported project's rails have derived IDs (`rail:owv5eudw3z`), so a
+/// board command takes a rail by its name too, in any case (ryueda 11.F,
+/// round gate-kicad-1: `board route --net rail:+5V` was refused).
+#[test]
+fn a_board_command_takes_a_rail_by_its_name() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let rails = p.ok(&["rail", "list"]);
+    let gnd = rails["rails"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "GND")
+        .and_then(|r| r["id"].as_str())
+        .expect("a GND rail")
+        .to_owned();
+    assert_ne!(gnd, "gnd", "the import derives the rail's ID");
+    let by_id = p.ok(&["board", "length", &board, "--net", &format!("rail:{gnd}")]);
+    for name in ["rail:GND", "rail:gnd", "rail:+3V3"] {
+        p.ok(&["board", "length", &board, "--net", name]);
+    }
+    let by_name = p.ok(&["board", "length", &board, "--net", "rail:GND"]);
+    assert_eq!(by_name, by_id);
+    p.fails(
+        &["board", "length", &board, "--net", "rail:nothing"],
+        "board_net_not_found",
+        1,
+    );
+    // And a render's --net (gate-altium-1: `board render --net rail:GBVDD`).
+    let r = p.ok(&[
+        "board", "render", &board, "--net", "rail:GND", "--out", "gnd.png",
+    ]);
+    assert!(r["net"].as_str().unwrap().starts_with("rail:"), "{r}");
+    assert_ne!(r["net"], "rail:GND", "the rail's ID, as the board names it");
+}
+
 #[test]
 fn a_kicad_import_updates_keeping_our_edits() {
     let p = with_kicad_demo();

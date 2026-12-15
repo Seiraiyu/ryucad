@@ -54,8 +54,8 @@ project ipc2581 testcase12
 project ipc2581 parallella
   written blocks/*=1 blocks/*/components=552 blocks/*/nets=638 boards/*=1 boards/*/drawings=76731 boards/*/placements=552 boards/*/pours=68 boards/*/tracks=16238 boards/*/vias=1845 designs=1 library/components=42 library/footprints=42 library/symbols=42 presets=1
   notes import_dropped=4 import_feature_dropped=3 import_rounded=1 import_rule_dropped=1 import_shape_as_pour=12
-  board-check errors 459 warnings 95
+  board-check errors 459 warnings 89
 project ipc2581 zuken-t4
   written blocks/*=1 blocks/*/components=720 blocks/*/nets=1549 boards/*=1 boards/*/drawings=43 boards/*/holes=3 boards/*/placements=720 boards/*/pours=73 boards/*/tracks=6759 boards/*/vias=1569 designs=1 library/components=20 library/footprints=28 library/symbols=20 presets=1
   notes import_dropped=6 import_feature_dropped=2 import_ignored=1 import_rule_dropped=1 import_shape_as_pour=6 import_stackup_guessed=1
-  board-check errors 10056 warnings 195
+  board-check errors 10056 warnings 189

@@ -810,8 +810,10 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             pours,
             tracks,
             vias,
+            at,
             ..
-        } => crate::board::cmd::show(p, &board, pads, pours, tracks, vias).map(Answer::json),
+        } => crate::board::cmd::show(p, &board, pads, pours, tracks, vias, at.as_deref())
+            .map(Answer::json),
         Request::BoardScene {
             board,
             layers,
@@ -1277,9 +1279,13 @@ fn dispatch(
             expected_revision.as_deref(),
             job,
         ),
-        Request::ImportCheck { name } => crate::import::request::check(session, &name, job),
+        Request::ImportCheck { name } => {
+            crate::import::request::check(session, name.as_deref(), job)
+        }
         Request::ImportList {} => Ok(crate::import::request::list(session)),
-        Request::ImportShow { name, check } => crate::import::request::show(session, &name, check),
+        Request::ImportShow { name, check } => {
+            crate::import::request::show(session, name.as_deref(), check)
+        }
         Request::ImportForget {
             name,
             expected_revision,
@@ -2599,8 +2605,17 @@ fn dispatch(
             pours,
             tracks,
             vias,
+            at,
             ..
-        } => crate::board::cmd::show(session.project(), &board, pads, pours, tracks, vias),
+        } => crate::board::cmd::show(
+            session.project(),
+            &board,
+            pads,
+            pours,
+            tracks,
+            vias,
+            at.as_deref(),
+        ),
         Request::BlockCreate {
             name,
             id,

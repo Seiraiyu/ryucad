@@ -640,8 +640,8 @@ pub(crate) mod tests {
         b.stream(
             "Polygons6/Data",
             &props_data(&[
-                &format!("|LAYER=TOP|NET=1|POLYGONTYPE=Polygon|HATCHSTYLE=Solid|POURINDEX=1|REMOVEDEAD=FALSE|MINPRIMLENGTH=3mil|UNIQUEID=PA{square}"),
-                &format!("|LAYER=TOP|NET=0|POLYGONTYPE=Polygon|HATCHSTYLE=Solid|POURINDEX=0|UNIQUEID=PB{square}"),
+                &format!("|LAYER=TOP|NET=1|POLYGONTYPE=Polygon|HATCHSTYLE=Solid|POURINDEX=46|REMOVEDEAD=FALSE|MINPRIMLENGTH=3mil|UNIQUEID=PA{square}"),
+                &format!("|LAYER=TOP|NET=0|POLYGONTYPE=Polygon|HATCHSTYLE=Solid|POURINDEX=45|UNIQUEID=PB{square}"),
                 &format!("|LAYER=TOPSOLDER|NET=1|POLYGONTYPE=Polygon|UNIQUEID=PC{square}"),
             ]),
         );
@@ -691,7 +691,9 @@ pub(crate) mod tests {
             .map(|n| &n.0.error.details["reason"])
             .collect();
         assert_eq!(reasons, ["duplicate", "no_net"]);
-        // Pours: POURINDEX 0 pours first (higher), the mask's left out.
+        // Pours: the lower POURINDEX pours first (higher), whatever its
+        // size (gbpp's run 42 to 47: ryueda 11.F, round gate-altium-1), the
+        // mask's left out.
         let pa = &b.pours[&Key::new("pour", "PA")];
         let pb = &b.pours[&Key::new("pour", "PB")];
         assert_eq!(pa.0, NetRef::Rail("GND".into()));

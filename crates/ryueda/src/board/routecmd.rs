@@ -396,10 +396,10 @@ pub fn route(
     let file = board_of(b)?;
     let n = super::stackup::copper_count(file);
     let board_s = id.to_string();
-    let net_text = field(ask, "net")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("a route needs --net", "net"))?;
-    let net = net_of(&nets(p, &file.design)?, &file.design, net_text)?;
+    let given = match field(ask, "net").and_then(Value::as_str) {
+        Some(t) => Some(net_of(&nets(p, &file.design)?, &file.design, t)?),
+        None => None,
+    };
     let mode = mode(ask)?;
     // The ends.
     let (from, to) = match field(ask, "connection").and_then(Value::as_str) {
@@ -467,6 +467,38 @@ pub fn route(
                 anchor(need("from")?, unit, &board_s, &check, n)?,
                 anchor(need("to")?, unit, &board_s, &check, n)?,
             )
+        }
+    };
+    // Without --net, the net its ends are on (ryueda 11.F, round
+    // gate-kicad-1: a route between two pads of one net asked for it).
+    let net = match given {
+        Some(n) => n,
+        None => {
+            let on: BTreeSet<&String> = [&from, &to]
+                .into_iter()
+                .filter_map(|a| a.net.as_ref())
+                .collect();
+            match on.into_iter().collect::<Vec<_>>().as_slice() {
+                [one] => (*one).clone(),
+                [] => {
+                    return Err(invalid(
+                        "a route needs --net: neither end is on a net",
+                        "net",
+                    ));
+                }
+                [a, b, ..] => {
+                    return Err(Error::new(
+                        Code::RouteNetMismatch,
+                        format!(
+                            "{} is on {a} and {} on {b}: a route joins one net",
+                            from.text, to.text
+                        ),
+                    )
+                    .with("anchor", to.text.as_str())
+                    .with("net", a.as_str())
+                    .with("anchor_net", b.as_str()));
+                }
+            }
         }
     };
     for a in [&from, &to] {
@@ -652,6 +684,47 @@ pub(crate) const NOT_LEGALITY: [Code; 8] = [
 /// new, whatever they name (ryueda 8.D).
 const JOINS: [Code; 2] = [Code::NetShort, Code::NetClaimMismatch];
 
+/// The errors a write adds: errors not there before, naming what it
+/// wrote; or copper joined to another net's, whose finding names the
+/// other net's items, never the via that joined them (ryueda 8.D). A
+/// joining error is new only if it joins nets (and netless pads) no
+/// earlier finding of its code joined: its ID hashes its references,
+/// which grow with any copper the shorted island gains (ryueda 11.F,
+/// round gate-altium-1: an existing net_short refused a route).
+fn added_errors(
+    before: &[super::drc::Finding],
+    after: &[super::drc::Finding],
+    ours: &BTreeSet<String>,
+) -> Vec<super::drc::Finding> {
+    let old: BTreeSet<&str> = before.iter().map(|f| f.id.as_str()).collect();
+    let joined_before: BTreeSet<(String, BTreeSet<String>)> =
+        before.iter().filter_map(joined).collect();
+    after
+        .iter()
+        .filter(|f| f.is_error() && !NOT_LEGALITY.contains(&f.code) && !old.contains(f.id.as_str()))
+        .filter(|f| joined(f).is_none_or(|k| !joined_before.contains(&k)))
+        .filter(|f| f.refs.iter().any(|r| ours.contains(r)) || JOINS.contains(&f.code))
+        .cloned()
+        .collect()
+}
+
+/// A joining error's code and what it joins: its nets' names and its
+/// netless pads.
+fn joined(f: &super::drc::Finding) -> Option<(String, BTreeSet<String>)> {
+    if !JOINS.contains(&f.code) {
+        return None;
+    }
+    let mut what = BTreeSet::new();
+    for key in ["nets", "netless"] {
+        for v in f.details[key].as_array().into_iter().flatten() {
+            if let Some(n) = v.as_str().or_else(|| v["net"].as_str()) {
+                what.insert(n.to_owned());
+            }
+        }
+    }
+    Some((json!(f.code).as_str().unwrap_or_default().to_owned(), what))
+}
+
 /// The certificate (ryueda 8.A, shared in 8.B): the would-be write
 /// judged by DRC in a dry run; refused with `route_blocked` and DRC's
 /// findings when it adds an error naming anything written, else kept as
@@ -673,21 +746,7 @@ pub(crate) fn certify(
     let judged = commit(session, what, w).and_then(|()| session.board_check(id));
     drop(certify);
     let violations: Vec<super::drc::Finding> = match &judged {
-        Ok(after) => {
-            let old: BTreeSet<&str> = before.iter().flatten().map(|f| f.id.as_str()).collect();
-            after
-                .findings
-                .iter()
-                .filter(|f| {
-                    f.is_error() && !NOT_LEGALITY.contains(&f.code) && !old.contains(f.id.as_str())
-                })
-                // An error naming what the route wrote; or copper joined
-                // to another net's, whose finding names the other net's
-                // items, never the via that joined them (ryueda 8.D).
-                .filter(|f| f.refs.iter().any(|r| ours.contains(r)) || JOINS.contains(&f.code))
-                .cloned()
-                .collect()
-        }
+        Ok(after) => added_errors(before.as_deref().unwrap_or(&[]), &after.findings, ours),
         Err(_) => Vec::new(),
     };
     // Refused: the session as it was. Certified: the dry run is the write
@@ -1031,4 +1090,37 @@ pub fn via_move(
         made["shoved"] = json!(shoved);
     }
     Ok(answer(session, &id, made, before))
+}
+
+#[cfg(test)]
+mod added_tests {
+    use super::*;
+    use crate::board::drc::finding;
+    use crate::fault::Severity;
+
+    fn short(refs: &[&str], nets: &[&str]) -> crate::board::drc::Finding {
+        finding(
+            Code::NetShort,
+            Severity::Error,
+            "b",
+            refs.iter().map(|r| (*r).to_owned()).collect(),
+            "nets are joined".into(),
+            json!({"nets": nets.iter().map(|n| json!({"net": n, "pads": []})).collect::<Vec<_>>()}),
+        )
+    }
+
+    #[test]
+    fn a_short_already_there_is_not_added_when_its_island_grows() {
+        // gate-altium-1: GND's short with U2's thermal pads gained the new
+        // track's island neighbours; its ID changed and the route was
+        // refused for it.
+        let ours: BTreeSet<String> = ["b:track/new".to_owned()].into();
+        let before = [short(&["b:U2/1", "b:track/a"], &["gnd", "sys"])];
+        let grown = short(&["b:U2/1", "b:track/a", "b:track/b"], &["gnd", "sys"]);
+        assert_ne!(grown.id, before[0].id);
+        assert!(added_errors(&before, &[grown], &ours).is_empty());
+        // A short of other nets is new.
+        let other = short(&["b:R1/1", "b:track/new"], &["gnd", "vbat"]);
+        assert_eq!(added_errors(&before, &[other], &ours).len(), 1);
+    }
 }

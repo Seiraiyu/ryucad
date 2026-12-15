@@ -2,13 +2,22 @@
 //! text graphics, through `ryu-board`'s built-in stroke font. KiCad places
 //! text by its centre, ryu-board by its first character's bottom left:
 //! the origin moves back by half the drawn width and height in the text's
-//! own frame.
+//! own frame. KiCad's overbar markup (`~{RES}`) is a bar over its
+//! characters (ryueda 11.F).
 
 use ryu_board::geom::{Mdeg, Place, Point};
 use ryu_board::model::Text;
 use ryu_board::shape::{BUILTIN_FONT, Shape, ShapeError, builtin_font, text_shape};
 
-/// A centred text in the footprint's frame.
+/// Lines of a text are 5/3 of a character height apart: GB-CART256K-A's
+/// designer's own silkscreen Gerber has its two-line board text's
+/// baselines 2.0 mm apart at 1.2 mm (ryueda 11.F, round gate-kicad-1).
+const LINE_PITCH: (i64, i64) = (5, 3);
+
+/// A centred text in the footprint's frame. A text of several lines
+/// (`\n`) stacks them down the text's own frame, the first on top, each
+/// centred, the block centred on the place (ryueda 11.F: KiCad's
+/// multi-line board text came in as one line).
 pub fn centred(
     string: &str,
     at: [i64; 2],
@@ -16,7 +25,32 @@ pub fn centred(
     size_nm: [i64; 2],
     thickness_nm: i64,
 ) -> Result<Shape, ShapeError> {
+    if string.contains('\n') {
+        let lines: Vec<&str> = string.split('\n').collect();
+        let pitch = size_nm[1] * LINE_PITCH.0 / LINE_PITCH.1;
+        let turn = Place {
+            at: Point::new(at[0], at[1]),
+            rot: Mdeg::new(rotation_mdeg),
+            mirror: false,
+            scale: None,
+        };
+        let last = lines.len() as i64 - 1;
+        let mut out = Shape::default();
+        for (i, line) in lines.iter().enumerate() {
+            // Twice the offset, halved once, so an even count stays exact.
+            let dy2 = (last - 2 * i as i64) * pitch;
+            let c = turn.point(Point::new(0, dy2 / 2));
+            let s = centred(line, [c.x, c.y], rotation_mdeg, size_nm, thickness_nm)?;
+            out.parts.extend(s.parts);
+            out.missing.extend(s.missing);
+        }
+        out.missing.sort_unstable();
+        out.missing.dedup();
+        return Ok(out);
+    }
     let f = builtin_font();
+    let (plain, bars) = overbars(string);
+    let string = plain.as_str();
     let n = string.chars().count() as i128;
     if n == 0 {
         return Ok(Shape::default());
@@ -41,7 +75,77 @@ pub fn centred(
         line_width: thickness_nm.max(1),
         string: string.to_owned(),
     };
-    text_shape(&text, f)
+    let mut shape = text_shape(&text, f)?;
+    // Each bar over its characters' boxes, a fifth of a height above them,
+    // drawn with the text's line width.
+    for (a, z) in bars {
+        let x0 = advance * a as i128 - drawn / 2;
+        let x1 = advance * (z as i128 - 1) + i128::from(w) - drawn / 2;
+        let y = h / 2 + h / 5;
+        let p = |x: i128| turn.point(Point::new(x as i64, y));
+        shape.parts.push(ryu_board::shape::Part {
+            polarity: ryu_board::model::Polarity::Positive,
+            piece: ryu_board::shape::Piece::Stroke(ryu_board::geom::Stroke {
+                path: vec![ryu_board::geom::Edge::line(p(x0), p(x1))],
+                pen: ryu_board::geom::Pen::Round(thickness_nm.max(1)),
+            }),
+        });
+    }
+    Ok(shape)
+}
+
+/// KiCad's overbar markup taken out of a text: the text as drawn, and each
+/// barred run as its characters' range in it. `~{…}` is barred; a tilde
+/// not followed by a brace, or a run never closed, is written as it is.
+fn overbars(text: &str) -> (String, Vec<(usize, usize)>) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut n = 0;
+    let mut bars = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '~'
+            && chars.get(i + 1) == Some(&'{')
+            && let Some(close) = chars[i + 2..].iter().position(|c| *c == '}')
+        {
+            let inner = &chars[i + 2..i + 2 + close];
+            if !inner.is_empty() {
+                bars.push((n, n + inner.len()));
+            }
+            out.extend(inner);
+            n += inner.len();
+            i += close + 3;
+            continue;
+        }
+        out.push(chars[i]);
+        n += 1;
+        i += 1;
+    }
+    (out, bars)
+}
+
+/// The size `centred` draws a text at, characters' boxes only: the
+/// longest line's width and every line's height with the pitch between
+/// them (markup taken out).
+pub fn drawn_size(string: &str, size_nm: [i64; 2]) -> [i64; 2] {
+    let f = builtin_font();
+    let [w, h] = size_nm;
+    let advance = i128::from(f.width + f.offset) * i128::from(w) / i128::from(f.width);
+    let lines: Vec<&str> = string.split('\n').collect();
+    let width = lines
+        .iter()
+        .map(|l| {
+            let n = overbars(l).0.chars().count() as i128;
+            if n == 0 {
+                0
+            } else {
+                advance * (n - 1) + i128::from(w)
+            }
+        })
+        .max()
+        .unwrap_or(0);
+    let pitch = h * LINE_PITCH.0 / LINE_PITCH.1;
+    [width as i64, h + (lines.len() as i64 - 1) * pitch]
 }
 
 /// `${REFERENCE}` and `${VALUE}` in a footprint's text, filled in.
@@ -77,6 +181,59 @@ mod tests {
             t.max.y - t.min.y > t.max.x - t.min.x,
             "turned text runs up: {t:?}"
         );
+    }
+
+    #[test]
+    fn lines_stack_centred_on_the_place() {
+        // KiCad's board text "GB-CART256K-A v1.2\nhttps://gekkio.fi" is two
+        // lines centred on its place, not one running off the board
+        // (ryueda 11.F, round gate-kicad-1).
+        let size = [1_000_000, 1_000_000];
+        let one = centred("HHHH", [0, 0], 0, size, 150_000)
+            .unwrap()
+            .bounds()
+            .unwrap();
+        let two = centred("HHHH\nHH", [0, 0], 0, size, 150_000)
+            .unwrap()
+            .bounds()
+            .unwrap();
+        // As wide as the longer line, and more than two lines tall.
+        assert_eq!(two.max.x - two.min.x, one.max.x - one.min.x, "{two:?}");
+        assert!(two.max.y - two.min.y > 2 * size[1], "{two:?}");
+        // Centred on the place both ways.
+        assert!((two.min.x + two.max.x).abs() <= 2, "{two:?}");
+        assert!((two.min.y + two.max.y).abs() <= 2, "{two:?}");
+        // The first line on top: the second's ink is the lower, narrower one.
+        let second = centred("\nHH", [0, 0], 0, size, 150_000)
+            .unwrap()
+            .bounds()
+            .unwrap();
+        assert!(second.max.y < 0 && second.max.x - second.min.x < one.max.x - one.min.x);
+    }
+
+    #[test]
+    fn an_overbar_is_drawn_over_its_characters() {
+        // KiCad's `~{RES}` is RES with a bar over it, not the braces
+        // (ryueda 11.F, round gate-kicad-1: "1/~{RES}" was drawn literally).
+        let size = [1_000_000, 1_000_000];
+        let plain = centred("1/RES", [0, 0], 0, size, 150_000).unwrap();
+        let barred = centred("1/~{RES}", [0, 0], 0, size, 150_000).unwrap();
+        let (p, b) = (plain.bounds().unwrap(), barred.bounds().unwrap());
+        // As wide as the plain text, taller by the bar, centred alike.
+        assert_eq!((b.min.x, b.max.x), (p.min.x, p.max.x), "{b:?} {p:?}");
+        assert!(b.max.y > p.max.y, "{b:?} {p:?}");
+        assert_eq!(b.min.y, p.min.y);
+        assert!(barred.missing.is_empty(), "{:?}", barred.missing);
+        assert_eq!(barred.parts.len(), plain.parts.len() + 1);
+        // A tilde without its braces is a tilde: no bar.
+        let ab = centred("AB", [0, 0], 0, size, 150_000)
+            .unwrap()
+            .bounds()
+            .unwrap();
+        for literal in ["A~B", "A~{B"] {
+            let t = centred(literal, [0, 0], 0, size, 150_000).unwrap();
+            assert!(t.bounds().unwrap().max.y <= ab.max.y, "{literal}");
+        }
     }
 
     #[test]
