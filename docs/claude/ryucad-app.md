@@ -351,4 +351,12 @@ The design is document 1384 in the Coxswain planning project `ryucad-ryukei`; th
   6. A motion of three turning instances in an assembly with a dense import, alone and with the pointer moving, with the process's CPU.
 
   A frame past 5 s stops its scenario as `stalled`. 44.A asserts no time; 44.B–44.D add design 1384's bars for their scenarios.
-- **Measured before (44.A).** <the table Task 20 records>
+- **Measured before (44.A).** cox-worker-3 (RTX 5060, Vulkan), release, the frame thread's time per frame from the clock, median / worst (ms), the largest phases:
+  - Pins idle: 22.1 / 27.1, tree 11.7, viewport 7.5, activity 2.4 (#1503).
+  - 4,500 occurrences expanded, idle: 55.8 / 413.9 (Expand all's loads), tree 33.4, viewport 21.9 (#1503). Zoom to fit: 147.6 / 149.7 (#1505).
+  - 4,500 landing in an open window: worst 118, framing 69.9 in one frame (#1505), activity 48.5.
+  - Idle after the burst, Activity shown: 50.5 / 57.4, activity 11.9 (#1504).
+  - Radial engine, pointer at rest: 70.2 / 78.9, hover 6.1 every frame (#1506). Pointer moving: hover p95 24.4, worst 48.8.
+  - Dense import from afar, pointer at rest: 54.8 / 57.0, hover 31.2 every frame (#1506, #1514's shape).
+  - Motion playing: 28.4 / 32.7, the test process at 906% of a core; with the pointer moving 922% (#1515).
+  - The scene's `render` step was 4 to 65 ms a frame in this harness (no present, so wgpu's queue back-pressure lands in the frame). No issue names it; 44.D looks at it with #1515.
