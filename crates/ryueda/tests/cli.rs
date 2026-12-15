@@ -15989,6 +15989,27 @@ fn render_draws_the_title_block_unless_fitted_or_told_not_to() {
         "invalid_param",
         1,
     );
+    // --comments marks the frameless canvas: no paper by default, and
+    // --paper refused (ryueda 19.A's pins are in canvas coordinates).
+    let (marked, v) = svg(&["--comments"]);
+    assert!(
+        !marked.contains(">D-0042<"),
+        "no title block with --comments"
+    );
+    assert_eq!(v["paper"], false, "{v}");
+    p.fails(
+        &[
+            "render",
+            "--block",
+            "top",
+            "--comments",
+            "--paper",
+            "--out",
+            "x.svg",
+        ],
+        "invalid_param",
+        1,
+    );
 }
 
 /// Plan 18.A (#952): scene lists every block the design places, each

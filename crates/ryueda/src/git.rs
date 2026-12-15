@@ -264,6 +264,18 @@ pub fn commit_date(root: &Path, files: &Files) -> String {
         .unwrap_or_default()
 }
 
+/// The date of `commit` (`YYYY-MM-DD`, UTC), for `{commit_date}` at a
+/// revision; empty when it can't be read.
+pub fn commit_date_at(root: &Path, commit: &str) -> String {
+    let Ok(repo) = ryu_git::repo::repo(root) else {
+        return String::new();
+    };
+    let repo: Repo = repo;
+    repo.commit_time(commit)
+        .map(|t| crate::title_block::civil(t.div_euclid(86_400)))
+        .unwrap_or_default()
+}
+
 /// `history.log` (plan 13.A): up to `limit` commits that changed the
 /// project at `root`, newest first (`id`, `author`, `time`, `subject`,
 /// `files`), and `uncommitted`, what `files` (the session's) holds that

@@ -117,6 +117,27 @@ fn title_dates(session: &Session, output: Option<&str>) -> Result<crate::title_b
     })
 }
 
+/// [`title_dates`] at revision `commit` (plan 18.A): that commit's date,
+/// and `output --date`'s as given.
+fn title_dates_at(
+    session: &Session,
+    p: &Project,
+    commit: &str,
+    output: Option<&str>,
+) -> Result<crate::title_block::Dates> {
+    Ok(crate::title_block::Dates {
+        commit: if crate::title_block::wants(p, "commit_date") {
+            crate::git::commit_date_at(session.root(), commit)
+        } else {
+            String::new()
+        },
+        output: match output {
+            Some(t) => crate::title_block::output_date(t)?,
+            None => String::new(),
+        },
+    })
+}
+
 /// [`handle_safely`] with a long request's job.
 pub fn handle_job(
     slot: &mut Option<Session>,
@@ -1137,14 +1158,19 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
                 &frames,
                 comments,
                 paper,
-                &Default::default(),
+                &title_dates_at(session, p, commit, None)?,
             )
         }
-        Request::Output { design, layers, .. } => crate::output::output(
+        Request::Output {
+            design,
+            layers,
+            date,
+            ..
+        } => crate::output::output(
             p,
             design.as_deref(),
             layers.unwrap_or_default(),
-            &Default::default(),
+            &title_dates_at(session, p, commit, date.as_deref())?,
         )
         .map(|(v, bytes)| Answer::bytes(v, "application/pdf", bytes)),
         Request::BlockShow { block, .. } => topcmd::block_show(p, &block).map(Answer::json),
@@ -1304,7 +1330,7 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
                 sheet,
                 layer,
                 theme: theme.unwrap_or_default(),
-                dates: Default::default(),
+                dates: title_dates_at(session, p, commit, None)?,
             },
         ),
         other => Err(Error::new(

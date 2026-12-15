@@ -506,7 +506,9 @@ enum Command {
         #[arg(long)]
         comments: bool,
         /// Draw each sheet on its paper (border, zones and title block),
-        /// as output pages it: the default unless --fit.
+        /// as output pages it: the default unless --fit or --comments.
+        /// Refused with --comments, --frame and --compare, which draw
+        /// the frameless canvas.
         #[arg(long, conflicts_with = "no_paper")]
         paper: bool,
         /// Draw the frameless canvas, without paper or title block.

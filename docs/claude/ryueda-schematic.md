@@ -380,6 +380,7 @@ The design is document 1362 in the Coxswain planning project `ryucad-ryukei`; th
 - **Dates.** No clock unless asked.
   - `{output_date}` is `output --date YYYY-MM-DD|today` (UTC), else empty.
   - `{commit_date}` is the last commit that touched the project (`git::commit_date`), empty outside Git or with uncommitted changes, and computed only when a cell or field reads it (`title_block::wants`).
+  - At a revision (`--rev`), `{commit_date}` is that commit's date (`git::commit_date_at`) in `output`, `scene` and `render`, and `output --date` is honoured and checked as in the working files.
   - Dates come from `title_block::civil` (integers only).
 - **Images.**
   - `ryusch::paint::Item::Image { rect, png }`, placed with its aspect kept, centred in its cell's rect.
@@ -395,7 +396,7 @@ The design is document 1362 in the Coxswain planning project `ryucad-ryukei`; th
   - **The style answer.** `style` answers `title_block` and `lock_details` (`{lock, pins}`) beside `locks`.
 - **`render`'s paper** (#1483).
   - Without `--fit` each sheet is drawn on its paper (border, zones, title block) as `output` pages it, the sheets side by side in canvas order, `canvas::GAP` apart (`ryusch::svg::draw_on_paper`, `scene::sheet_paper`). `--no-paper` draws the frameless canvas, and `--fit --paper` both.
-  - `--frame` and `--compare` draw no paper, and refuse `--paper`, because the hosted service reads those renders. `place`'s and `layout`'s `--dry-run --render`, and the design review's sheets, stay frameless.
+  - `--frame` and `--compare` draw no paper, and refuse `--paper`, because the hosted service reads those renders. `--comments` draws no paper either, and refuses `--paper`: ryueda 19.A places its pins on the frameless canvas, and on paper they would need each sheet's paper offset. `place`'s and `layout`'s `--dry-run --render`, and the design review's sheets, stay frameless.
   - The answer says `paper`.
 - **`scene`'s `blocks`** (#952). Every block a design places, root first, each once, with:
   - `name`, its occurrences' `instances`, `laid_out`;

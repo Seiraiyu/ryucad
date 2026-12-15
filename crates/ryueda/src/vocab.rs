@@ -971,7 +971,10 @@ mod tests {
             b,
             built: &built,
         };
-        assert_eq!(names.pin(&format!("{refdes}.Q")).unwrap(), format!("{key}/{a}"));
+        assert_eq!(
+            names.pin(&format!("{refdes}.Q")).unwrap(),
+            format!("{key}/{a}")
+        );
         assert_eq!(
             names.pin(&format!("{refdes}.~{{Q}}")).unwrap(),
             format!("{key}/{z}")
@@ -983,8 +986,14 @@ mod tests {
             b,
             built: &built,
         };
-        assert_eq!(names.pin(&format!("{refdes}.Q")).unwrap(), format!("{key}/{z}"));
-        assert_eq!(names.pin(&format!("{refdes}.~{{D}}")).unwrap(), format!("{key}/{a}"));
+        assert_eq!(
+            names.pin(&format!("{refdes}.Q")).unwrap(),
+            format!("{key}/{z}")
+        );
+        assert_eq!(
+            names.pin(&format!("{refdes}.~{{D}}")).unwrap(),
+            format!("{key}/{a}")
+        );
     }
 
     #[test]
