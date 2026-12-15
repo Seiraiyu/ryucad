@@ -2886,7 +2886,7 @@ fn netlists_and_erc_are_bit_exact() {
         "lcsc:C5446",
         "--dry-run",
     ];
-    let mut one = ryueda_env(&lib, 1, &args, &made_env);
+    let one = ryueda_env(&lib, 1, &args, &made_env);
     assert_eq!(
         ryueda_env(&lib, 8, &args, &made_env),
         one,

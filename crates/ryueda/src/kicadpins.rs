@@ -68,9 +68,14 @@ pub struct Found {
 /// the file's length and modification time: KiCad 9.0.9's 213 MB of
 /// libraries are read once a session, not once a call (#1593's bar).
 type Names = std::sync::Arc<Vec<String>>;
-static NAMES: std::sync::Mutex<
-    std::collections::BTreeMap<PathBuf, (u64, Option<std::time::SystemTime>, Names)>,
-> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// A file's length and modification time, and its names.
+type Kept = (u64, Option<std::time::SystemTime>, Names);
+static NAMES: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Kept>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// A name that matched: its rank (exact, length), library, name, how and
+/// file.
+type Candidate = ((bool, usize), String, String, How, PathBuf);
 
 /// `text`'s top-level symbol names: KiCad writes each at the start of a
 /// line as `\t(symbol "NAME"`, so a line scan finds them without a parse;
@@ -120,8 +125,7 @@ fn names_of(file: &PathBuf) -> Result<Names> {
 /// matching library is parsed, and a candidate that is a power symbol,
 /// doesn't read or draws nothing gives way to the next.
 pub fn find(libs: &crate::kicadlib::Libraries, mpn: &str) -> Result<Option<Found>> {
-    // ((exact, length), library, name, how, file), best first.
-    let mut candidates: Vec<((bool, usize), String, String, How, PathBuf)> = Vec::new();
+    let mut candidates: Vec<Candidate> = Vec::new();
     for file in libs.symbol_files() {
         let lib = file
             .file_stem()

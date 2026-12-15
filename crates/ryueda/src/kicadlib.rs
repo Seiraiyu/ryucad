@@ -263,7 +263,7 @@ mod tests {
         );
         assert_eq!(l.symbol_files().len(), 1);
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad-lib");
-        let l = Libraries::find(&|_: &str| None, &[fixture.clone()], None).unwrap();
+        let l = Libraries::find(&|_: &str| None, std::slice::from_ref(&fixture), None).unwrap();
         assert_eq!(l.models, Some(fixture.join("3dmodels")));
     }
 }

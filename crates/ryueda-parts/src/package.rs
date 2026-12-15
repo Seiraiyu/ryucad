@@ -241,7 +241,7 @@ pub fn footprints(text: &str, category: Option<Category>, index: &[String]) -> M
         return Match::None;
     };
     if let Some(name) = exact(&p, category) {
-        return if index.iter().any(|f| *f == name) {
+        return if index.contains(&name) {
             Match::One(name)
         } else {
             Match::None
