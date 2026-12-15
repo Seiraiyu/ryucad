@@ -426,6 +426,8 @@ class Code(str, Enum):
     ENVELOPE_FORMAT_TOO_NEW = "envelope_format_too_new"
     MCAD_OWNED = "mcad_owned"
     ENVELOPE_UNAPPLIED = "envelope_unapplied"
+    ENVELOPE_THICKNESS_UNKNOWN = "envelope_thickness_unknown"
+    ENVELOPE_THICKNESS_DIFFERS = "envelope_thickness_differs"
     DRC_KEEPOUT_HEIGHT = "drc_keepout_height"
     KEEPOUT_HEIGHT_UNKNOWN = "keepout_height_unknown"
     BOARD_TEXT_MISSING_GLYPH = "board_text_missing_glyph"
@@ -1011,6 +1013,8 @@ EXIT: dict[Code, int] = {
     Code.ENVELOPE_FORMAT_TOO_NEW: 1,
     Code.MCAD_OWNED: 1,
     Code.ENVELOPE_UNAPPLIED: 1,
+    Code.ENVELOPE_THICKNESS_UNKNOWN: 1,
+    Code.ENVELOPE_THICKNESS_DIFFERS: 1,
     Code.DRC_KEEPOUT_HEIGHT: 1,
     Code.KEEPOUT_HEIGHT_UNKNOWN: 1,
     Code.BOARD_TEXT_MISSING_GLYPH: 1,
