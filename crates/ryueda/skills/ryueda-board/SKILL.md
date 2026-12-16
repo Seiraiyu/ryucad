@@ -64,6 +64,15 @@ ryueda board drc main --brief
 
 A pour refills itself around new copper. Thermals, keepouts and islands: [pours and planes](references/pours-and-planes.md).
 
+## Fabrication drawings
+
+```sh run=divider
+ryueda board document create main --type fabrication
+ryueda board document show main fab
+```
+
+One call writes a laid-out drawing for the fab (outline, drill marks, dimensions, drill, stackup and impedance tables, notes). Fill the notes' fields, check and export: [fabrication drawings](references/documents.md).
+
 ## Before you call it done
 
 Work through [the release checklist](references/release-checklist.md): DRC clean, each layer rendered and looked at, designators readable, what DRC doesn't check yet, then the outputs:
@@ -80,4 +89,6 @@ ryueda board export main --out ipc --format ipc2581
 | `route_blocked` | the route would add a DRC error; `details.findings` names it, `details.fix` what to try | move the blocker, give `--through X,Y`, change layer with `--via X,Y --to-layer bottom`, or route another way |
 | `route_crosses` | the path crosses another net on that layer | `--via X,Y --to-layer bottom`, or go round with `--through` |
 | `route_ambiguous` | walkaround could pass either side | a `--through X,Y` waypoint on the side you want |
+| `board_document_not_found` | no such document on the board; `details.documents` lists them | `ryueda board document list main` |
+| `drawing_reference_unresolved` | a dimension or leader names what isn't on the board; `details.candidates` lists what is | use one of the candidates |
 | `board_not_found`, `board_reference_not_found`, `not_found` | no such board, part, pad or connection | `ryueda board list`, `ryueda board show main --pads`, `ryueda board ratsnest main` |
