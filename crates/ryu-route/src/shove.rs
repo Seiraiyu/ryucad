@@ -263,13 +263,17 @@ pub fn pushers_of<K>(m: &Movable<K>) -> Vec<Pusher> {
             span,
             ..
         } => (span.0..=span.1)
-            .map(|l| Pusher {
-                net: *net,
-                layer: l,
-                segs: vec![(*at, *at)],
-                half: (diameter + 1) / 2,
-                body: Body::stroke(*at, *at, *diameter),
-                what: Placing::Via,
+            .filter_map(|l| {
+                // Its copper there, none where it was left out (ryueda 22.B).
+                let body = m.body(l)?;
+                Some(Pusher {
+                    net: *net,
+                    layer: l,
+                    segs: vec![(*at, *at)],
+                    half: (diameter + 1) / 2,
+                    body,
+                    what: Placing::Via,
+                })
             })
             .collect(),
     }
