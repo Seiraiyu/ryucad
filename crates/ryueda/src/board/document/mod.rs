@@ -16,7 +16,7 @@
 // pub mod layout;
 // pub mod notes;
 // pub mod output;
-// pub mod refs;
+pub mod refs;
 // pub mod resolve;
 // pub mod sheet;
 // pub mod tables;
@@ -497,6 +497,120 @@ pub fn find<'a>(
     }
 }
 
+/// A document's faults, beyond what serde refuses: keys of the right
+/// letter, sheets and views that exist, each type's fields, references
+/// that parse, field names, precision.
+pub fn judge(d: &Document) -> Vec<Fault> {
+    let mut out = Vec::new();
+    if d.precision.is_some_and(|p| p > MAX_PRECISION) {
+        out.push(bad("/precision", format!("a precision is 0 to {MAX_PRECISION}")));
+    }
+    for k in d.fields.keys() {
+        let ok = k.len() <= 63
+            && k.bytes().next().is_some_and(|c| c.is_ascii_lowercase() || c == b'_')
+            && k.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
+        if !ok {
+            out.push(bad(&format!("/fields/{k}"), "a field's name is [a-z_][a-z0-9_]*"));
+        }
+    }
+    if d.sheets.is_empty() {
+        out.push(bad("/sheets", "a document has a sheet at least"));
+    }
+    for (k, s) in &d.sheets {
+        if k.kind != 's' {
+            out.push(bad(&format!("/sheets/{k}"), "a sheet's key is s<n>"));
+        }
+        if ryu_draw::paper::Size::parse(&s.size).is_none() {
+            let names: Vec<&str> = ryu_draw::paper::SIZES.iter().map(|(n, _)| *n).collect();
+            out.push(bad(
+                &format!("/sheets/{k}/size"),
+                format!("a sheet's size is one of {}", names.join(", ")),
+            ));
+        }
+    }
+    for (k, v) in &d.views {
+        if k.kind != 'v' {
+            out.push(bad(&format!("/views/{k}"), "a view's key is v<n>"));
+        }
+        if !d.sheets.contains_key(&v.sheet) {
+            out.push(bad(&format!("/views/{k}/sheet"), format!("there is no sheet {}", v.sheet)));
+        }
+    }
+    for (k, a) in &d.annotations {
+        let at = format!("/annotations/{k}");
+        if k.kind != a.kind.letter() {
+            out.push(bad(&at, format!("a {:?} annotation's key is {}<n>", a.kind, a.kind.letter())));
+        }
+        let on_view = matches!(
+            a.kind,
+            AnnType::Linear | AnnType::Ordinate | AnnType::Radius | AnnType::Diameter | AnnType::Datum
+        );
+        match (a.view, a.sheet) {
+            (Some(v), None) if !d.views.contains_key(&v) => {
+                out.push(bad(&format!("{at}/view"), format!("there is no view {v}")))
+            }
+            (None, Some(_)) if on_view => {
+                out.push(bad(&format!("{at}/sheet"), "dimensions and datums are on a view"))
+            }
+            (None, Some(s)) if !d.sheets.contains_key(&s) => {
+                out.push(bad(&format!("{at}/sheet"), format!("there is no sheet {s}")))
+            }
+            (Some(_), Some(_)) | (None, None) => {
+                out.push(bad(&at, "an annotation is on one view or one sheet"))
+            }
+            _ => {}
+        }
+        let refs = |field: &str, v: &Option<String>, out: &mut Vec<Fault>| {
+            if let Some(t) = v
+                && refs::Ref::parse(t).is_none()
+            {
+                out.push(bad(
+                    &format!("{at}/{field}"),
+                    format!("{t:?} isn't a board reference such as outline, hole/h1 or pad/U1/1"),
+                ));
+            }
+        };
+        let need = |field: &str, has: bool, out: &mut Vec<Fault>| {
+            if !has {
+                out.push(bad(&format!("{at}/{field}"), format!("a {:?} needs {field}", a.kind)));
+            }
+        };
+        refs("a", &a.a, &mut out);
+        refs("b", &a.b, &mut out);
+        refs("of", &a.of, &mut out);
+        refs("leader", &a.leader, &mut out);
+        match a.kind {
+            AnnType::Linear => {
+                need("a", a.a.is_some(), &mut out);
+                let extent = a.a.as_deref() == Some("outline") && a.extent.is_some();
+                if a.extent.is_some() && a.a.as_deref() != Some("outline") {
+                    out.push(bad(&format!("{at}/extent"), "extent measures the outline: a is outline"));
+                }
+                need("b", extent || a.b.is_some(), &mut out);
+            }
+            AnnType::Ordinate | AnnType::Radius | AnnType::Diameter => {
+                need("of", a.of.is_some(), &mut out);
+                if let Some(g) = a.datum
+                    && !(g.kind == 'g' && d.annotations.contains_key(&g))
+                {
+                    out.push(bad(&format!("{at}/datum"), format!("there is no datum {g}")));
+                }
+            }
+            AnnType::Note => {
+                if a.text.is_some() == a.template.is_some() {
+                    out.push(bad(&at, "a note has text or a template, one of them"));
+                }
+            }
+            AnnType::Table => need("table", a.table.is_some(), &mut out),
+            AnnType::Datum => {}
+        }
+        if a.precision.is_some_and(|p| p > MAX_PRECISION) {
+            out.push(bad(&format!("{at}/precision"), format!("a precision is 0 to {MAX_PRECISION}")));
+        }
+    }
+    out
+}
+
 /// An `invalid_document` fault at `pointer`.
 pub(crate) fn bad(pointer: &str, message: impl Into<String>) -> Fault {
     Fault::error(Code::InvalidDocument, message.into()).with("pointer", pointer)
@@ -549,6 +663,37 @@ mod tests {
         for bad in ["0:1", "1:01", "1:1001", "1", "a:b"] {
             assert!(Scale::parse(bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_judge_names_each_fault_by_pointer() {
+        let mut d: Document =
+            crate::doc::read(ONE.as_bytes(), "x.json", DOCUMENT_KIND, FORMAT).unwrap();
+        assert!(judge(&d).is_empty());
+        let k = |s: &str| Key::parse(s, LETTERS).unwrap();
+        d.views.get_mut(&k("v1")).unwrap().sheet = k("s9");
+        d.annotations.get_mut(&k("d1")).unwrap().a = Some("net/gnd".into());
+        d.annotations.insert(k("n2"), Annotation::of(AnnType::Table));
+        d.fields.insert("Bad Name".into(), "x".into());
+        d.precision = Some(7);
+        let pointers: Vec<String> = judge(&d)
+            .iter()
+            .map(|f| f.error.details["pointer"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            pointers,
+            [
+                "/precision",
+                "/fields/Bad Name",
+                "/views/v1/sheet",
+                "/annotations/d1/a",
+                "/annotations/d1/extent",
+                "/annotations/d1/b",
+                "/annotations/n2",
+                "/annotations/n2",
+                "/annotations/n2/table",
+            ]
+        );
     }
 
     #[test]
