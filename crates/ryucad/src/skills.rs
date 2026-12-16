@@ -151,6 +151,30 @@ pub fn stale_warning() -> Option<String> {
     ))
 }
 
+/// `init`'s AGENTS.md and CLAUDE.md (one line, `@AGENTS.md`, since Claude
+/// Code reads CLAUDE.md): each written when absent, kept when present, or
+/// left out. Answers each one's word: written, kept or left_out.
+pub fn agents_md(root: &std::path::Path, write: bool) -> Result<(&'static str, &'static str)> {
+    if !write {
+        return Ok(("left_out", "left_out"));
+    }
+    let text = FILES
+        .iter()
+        .find(|(p, _)| *p == "_agents.md")
+        .map_or("", |(_, t)| *t);
+    let one = |name: &str, body: &str| -> Result<&'static str> {
+        let path = root.join(name);
+        if path.exists() {
+            return Ok("kept");
+        }
+        std::fs::write(&path, body).map_err(|e| Error::io(&path, &e))?;
+        Ok("written")
+    };
+    let a = one("AGENTS.md", &shared::render(text, &shipped()))?;
+    let c = one("CLAUDE.md", "@AGENTS.md\n")?;
+    Ok((a, c))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

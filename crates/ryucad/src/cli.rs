@@ -72,11 +72,15 @@ struct Cli {
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Command {
-    /// Create a project in this folder.
+    /// Create a project in this folder, with an AGENTS.md (and a CLAUDE.md
+    /// naming it) for the agents that work in it.
     Init {
         /// The unit for bare numbers.
         #[arg(long, value_parser = unit)]
         unit: Option<Unit>,
+        /// Write no AGENTS.md (and no CLAUDE.md pointing at it).
+        #[arg(long)]
+        no_agents_md: bool,
     },
     /// Create, delete or list parts.
     #[command(subcommand)]
@@ -7199,8 +7203,12 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             let dir = into.as_deref().map(|d| here.join(d));
             ryucad::skills::install(dir.as_deref(), warnings)
         }
-        Command::Init { unit } => {
+        Command::Init { unit, no_agents_md } => {
             let mut v = server::init(&here, *unit)?;
+            // A guide for the agents that work here (design 1436).
+            let (agents, claude) = ryucad::skills::agents_md(&here, !no_agents_md)?;
+            v["agents_md"] = json!(agents);
+            v["claude_md"] = json!(claude);
             // In a repository, the clone is set up for ryucad too; the
             // project is made either way, and `doctor` says what's missing.
             if ryucad::git::Repo::open(&here)?.is_some() {

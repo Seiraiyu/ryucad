@@ -11963,3 +11963,36 @@ fn print_request_is_the_op_a_batch_takes() {
     let e = p.fails(&["--print-request", "version"], "usage", 2);
     assert!(e["message"].as_str().unwrap().contains("sends no request"), "{e}");
 }
+
+#[test]
+fn init_writes_agents_md_and_keeps_what_is_there() {
+    let p = Pair::new();
+    let r = p.ok(&["init", "--unit", "mm"]);
+    assert_eq!(
+        (r["agents_md"].as_str(), r["claude_md"].as_str()),
+        (Some("written"), Some("written")),
+        "{r}"
+    );
+    let agents = fs::read_to_string(p.direct.join("AGENTS.md")).unwrap();
+    assert!(agents.contains("ryucad docs"), "{agents}");
+    assert!(agents.contains(env!("CARGO_PKG_VERSION")), "{agents}");
+    assert_eq!(
+        fs::read_to_string(p.direct.join("CLAUDE.md")).unwrap(),
+        "@AGENTS.md\n"
+    );
+    // A folder with its own AGENTS.md keeps it.
+    let q = Pair::new();
+    q.write("AGENTS.md", "ours\n");
+    let r = q.ok(&["init", "--unit", "mm"]);
+    assert_eq!(r["agents_md"], "kept", "{r}");
+    assert_eq!(fs::read_to_string(q.direct.join("AGENTS.md")).unwrap(), "ours\n");
+    // --no-agents-md writes neither.
+    let s = Pair::new();
+    let r = s.ok(&["init", "--no-agents-md"]);
+    assert_eq!(
+        (r["agents_md"].as_str(), r["claude_md"].as_str()),
+        (Some("left_out"), Some("left_out"))
+    );
+    assert!(!s.direct.join("AGENTS.md").exists());
+    assert!(!s.direct.join("CLAUDE.md").exists());
+}
