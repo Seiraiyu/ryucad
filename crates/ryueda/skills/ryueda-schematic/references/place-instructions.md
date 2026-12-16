@@ -2,7 +2,7 @@
 
 `ryueda place <block> "instruction" ["instruction" …]` adds instructions to a block's layout, and ryueda lays the sheet out again to honour them. Each instruction lasts until you release it. The answer holds `added` (the instructions' IDs, `i4`…) and the block's description, the same as `describe`.
 
-Quote each instruction as one argument. Name parts by designator (`U3`), a unit as `U1:2`, an instance as `instance:<id>`, a port as `port:SDA`, a region as `region:r2` or its title, pins as `U3.4` or `U3.VDD`, and nets by name or `rail:<name>`.
+Quote each instruction as one argument. A title or note with spaces is quoted again inside it: `'region "Resistor ladder" R1 R2'`. Name parts by designator (`U3`), a unit as `U1:2`, an instance as `instance:<id>`, a port as `port:SDA`, a region as `region:r2` or its title, pins as `U3.4` or `U3.VDD`, and nets by name or `rail:<name>`.
 
 ## Every instruction
 

@@ -78,8 +78,8 @@ Not every command takes every form yet: see `ryueda-pitfalls`.
 
 ## Safety
 
-- **`--dry-run`.** Board writes, `import`, `annotate`, `layout` and `release propose` answer what they would do, and write nothing.
-- **`ryueda undo`, `ryueda redo` and `ryueda history`.** Every write is one undo step.
+- **`--dry-run`.** Only board writes (and testbench, review record and comment writes), `import`, `annotate`, `layout` and `release propose` take it: they answer what they would do and write nothing. Elsewhere it is refused (`invalid_param`), `footprint edit` and `libcomp edit` included. Those answer each board's DRC delta (`boards[].drc.added`) when they write, so read it and `undo` if it adds errors.
+- **`ryueda undo`, `ryueda redo` and `ryueda history`.** Every write is one undo step. They work through the project's daemon (it starts by itself). Under `--no-daemon` or `RYUEDA_NO_DAEMON=1` they are refused with `no_live_session`, so keep the daemon if you want undo.
 - **`--expect <revision>`.** A write is refused with `conflict` if the files changed since you read them. Use it when a person or another agent works on the same project.
 - **Git.** Commit when `ryueda check` passes. See [project and Git](references/project-and-git.md).
 

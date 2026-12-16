@@ -38,4 +38,4 @@ ryueda board describe main
 
 ## Designators on silk
 
-`silk_ref_overlap` (a warning) means two designators overlap, or one is under a part. Move one with `board place main R3 --ref-at X,Y`. `--ref-at` is in the part's own frame, not the board's: see `ryueda-pitfalls`. Then render `--layer silk.top` and look.
+`silk_ref_overlap` (a warning) means two designators overlap, or one is under a part. Move one with `board place main R3 --ref-at X,Y`, and turn it with `--ref-rotation 90` (degrees). `--ref-at` is in the part's own frame, not the board's, and in `--ops` (and `find-site --designator`'s answers) `ref_rotation` is in millidegrees: see `ryueda-pitfalls`. Then render `--layer silk.top` and look.

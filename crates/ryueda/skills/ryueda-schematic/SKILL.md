@@ -25,7 +25,8 @@ ryueda netlist
 - **Nets.** `connect PIN NET --new` makes the net in that block when it doesn't exist.
 - **Unconnected pins.** `nc top/u1/5` marks a pin not connected, so ERC stops reporting it.
 - **Values.** `--value 10k` is the text printed on the sheet. Typed parameters take units: `--param "resistance=10 kOhm"`. Change either with `component edit`.
-- **Moving pins.** `net join OLD INTO` moves every pin of a net onto another net or a rail; `disconnect` takes one pin off.
+- **Moving pins.** `connect PIN NET` moves a pin that is already on a net. `net join <block>/<net> INTO` moves every pin of a block's net onto another net or a rail; its first argument can't be a rail. `disconnect` takes one pin off.
+- **Changing a rail or net that is already routed.** The board's copper keeps the old net until you change it: see "Moving copper to another net" in the `ryueda-board` skill (`ryueda docs board/renetting`).
 
 ## Look at it
 

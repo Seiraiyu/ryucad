@@ -53,6 +53,10 @@ Open the PNGs. `--layer` draws only the layers you name (`copper.top`, `silk.top
 
 **`board track add`, `board via add` and `board hole add` don't refuse DRC errors yet** (see `ryueda-pitfalls`): give them `--dry-run` first, or run `board drc --brief` straight after.
 
+## Changing a net that is already routed
+
+Moving pins to another net or rail leaves the board's copper on the old one. See [moving copper to another net](references/renetting.md).
+
 ## Ground planes
 
 ```sh run=divider

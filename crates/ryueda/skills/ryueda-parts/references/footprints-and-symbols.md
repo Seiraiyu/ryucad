@@ -14,7 +14,7 @@ ryueda footprint delete test_pad
 
 - **Pads.** `{"op":"add","pad":null, "number", "kind", "shape", "at", "size", "layers"}`. `kind` is `smd`, `through`, `connector` or `npth`. A `through` or `npth` pad takes a `drill`, written with its shape: `"drill":{"shape":"round","diameter":"3"}` (leaving out the drill's `shape` gives a misleading refusal: see `ryueda-pitfalls`).
 - **Graphics and fields.** Lines, rectangles, circles and arcs on `courtyard.*`, `silk.*` and `fab.*` (`{"op":"add","graphic":null,"type":"rect",…}`), and the `reference` and `value` fields.
-- **Edits.** `footprint edit <id> --ops '[…]'` changes pads and graphics by their numbers and IDs.
+- **Edits.** `footprint edit <id> --ops '[…]'` takes `add`, `remove`, `set` and `move` ops. An existing pad is named by its ID (`p1`, as `footprint show` lists under `pads`), not by its number: `[{"op":"set","pad":"p1","size":["0.6","0.7"]}]`. The answer gives each board placing the footprint its DRC delta (`boards[].drc.added`). `--dry-run` isn't taken here yet (see `ryueda-pitfalls`), so read that delta and `ryueda undo` if it adds errors.
 - **Lengths.** Strings with a unit, or numbers in the project's unit. Coordinates are in the footprint's frame, from its origin.
 - **Courtyard.** Draw it: placement and DRC space parts by it. `footprint show` gives the `courtyard` box and the `bbox` of the pads and of everything.
 

@@ -41,12 +41,15 @@
 | `route_crosses` | the route crosses another net on that layer | change layer with `--via`, or go round with `--through` |
 | `route_ambiguous` | walkaround could pass either side | give a `--through X,Y` waypoint on the side you want |
 | `nothing_to_undo` | the activity log has nothing left to undo | `ryueda history` shows what was done |
+| `no_live_session` | `undo`, `redo`, `history`, `watch` and comments need the project's daemon, and this ran without one | drop `--no-daemon` and `RYUEDA_NO_DAEMON=1`; the daemon starts by itself |
 | `undo_conflict` | the files changed after that write, so undo won't overwrite them | look at `ryueda diff`, and make the reverse change yourself |
 | `daemon` | the project's daemon didn't answer | `ryueda daemon stop`, then retry (it restarts by itself), or add `--no-daemon` |
 | `cancelled` | a long request was cancelled (`ryueda cancel`, Ctrl+C) | run it again if you still need it |
 | `io` | a file couldn't be read or written; `details.path` names it | check the path and its permissions |
 
 Any other code: `ryueda errors <code>` gives its title and the keys of its details.
+
+**`check`'s warnings.** `check` also reports warnings that don't fail it: library lint on parts you don't place (`sym_*`, `pad_without_pin`), `parts_cache_stale` when this machine's catalogues are old, and a new board's `board_layer_empty`. Read them once; act on the ones about parts you use.
 
 ## Try it
 
