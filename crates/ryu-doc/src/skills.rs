@@ -5,6 +5,9 @@
 //! installed by `<product> skills install`. Product neutral and std only:
 //! the hash is the build script's, so this crate gains no dependency.
 
+use crate::error::{Code, Error, Result};
+use serde::Serialize;
+
 /// What a binary ships.
 #[derive(Clone, Copy, Debug)]
 pub struct Shipped {
@@ -66,6 +69,218 @@ pub fn unknown_variables(text: &str) -> Vec<String> {
     out
 }
 
+/// A skill, or one of its references, as `docs` lists it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Topic {
+    /// `ryueda-board`, or `ryueda-board/routing` for a reference.
+    pub name: String,
+    /// The skill's frontmatter description; a reference's first heading.
+    pub description: String,
+    /// Its path in [`Shipped::files`].
+    pub path: String,
+}
+
+/// The top-level `key: value` lines of a SKILL.md's frontmatter (quotes
+/// dropped), and the body after it.
+pub fn frontmatter(text: &str) -> (Vec<(String, String)>, &str) {
+    let Some(rest) = text.strip_prefix("---\n") else {
+        return (Vec::new(), text);
+    };
+    let Some(end) = rest.find("\n---\n") else {
+        return (Vec::new(), text);
+    };
+    let fields = rest[..end]
+        .lines()
+        .filter(|l| !l.starts_with(' '))
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_owned(), v.trim().trim_matches('"').to_owned()))
+        .collect();
+    (fields, &rest[end + 5..])
+}
+
+fn field<'a>(fields: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    fields
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+}
+
+/// Skills, then each one's references, sorted by name.
+pub fn topics(files: &[(&str, &str)]) -> Vec<Topic> {
+    let mut out = Vec::new();
+    for (path, text) in files {
+        let mut parts = path.split('/');
+        let (Some(skill), Some(second)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if second == "SKILL.md" && parts.next().is_none() {
+            let (f, _) = frontmatter(text);
+            out.push(Topic {
+                name: skill.to_owned(),
+                description: field(&f, "description").unwrap_or_default().to_owned(),
+                path: (*path).to_owned(),
+            });
+        } else if second == "references"
+            && let Some(file) = parts.next()
+            && parts.next().is_none()
+        {
+            let heading = text
+                .lines()
+                .find_map(|l| l.strip_prefix("# "))
+                .unwrap_or_default();
+            out.push(Topic {
+                name: format!("{skill}/{}", file.trim_end_matches(".md")),
+                description: heading.to_owned(),
+                path: (*path).to_owned(),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// A template's text: `_<words>.md`, named by its words with `-`
+/// (`_agents.md` is `agents-md`, or `agents`).
+fn template<'a>(files: &'a [(&str, &str)], name: &str) -> Option<&'a str> {
+    let stem = name.trim_end_matches("-md").replace('-', "_");
+    files
+        .iter()
+        .find(|(p, _)| *p == format!("_{stem}.md"))
+        .map(|(_, t)| *t)
+}
+
+/// One topic's text, rendered: a skill by name (`ryueda-board`, or `board`
+/// without the product's prefix), a reference as `skill/reference`
+/// (`board/routing` too) or by its bare name when only one skill has it,
+/// or a template by its name (`_agents.md` as `agents-md`). `Ok(None)`
+/// when nothing matches; `not_found` with `candidates` when several do.
+pub fn topic(s: &Shipped, name: &str) -> Result<Option<String>> {
+    let prefix = format!("{}-", s.product);
+    let wanted = if name.starts_with(&prefix) {
+        name.to_owned()
+    } else {
+        format!("{prefix}{name}")
+    };
+    let all = topics(s.files);
+    if let Some(t) = all.iter().find(|t| t.name == wanted || t.name == name) {
+        return Ok(Some(text_of(s, &t.path)));
+    }
+    if let Some(text) = template(s.files, name) {
+        return Ok(Some(render(text, s)));
+    }
+    let bare: Vec<&Topic> = all
+        .iter()
+        .filter(|t| t.name.rsplit_once('/').is_some_and(|(_, r)| r == name))
+        .collect();
+    match bare.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some(text_of(s, &one.path))),
+        many => Err(Error::new(
+            Code::NotFound,
+            format!("{name:?} names several guides: give one in full"),
+        )
+        .with(
+            "candidates",
+            many.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
+        )),
+    }
+}
+
+fn text_of(s: &Shipped, path: &str) -> String {
+    let text = s
+        .files
+        .iter()
+        .find(|(p, _)| *p == path)
+        .map_or("", |(_, t)| t);
+    render(text, s)
+}
+
+/// A SKILL.md with `metadata` (the product's version, commit and skills
+/// hash) added to its frontmatter, as installed copies carry it. Agent
+/// Skills allows a `metadata` map, so `name` and `description` stay as
+/// written.
+pub fn stamp(skill_md: &str, s: &Shipped) -> String {
+    let Some(rest) = skill_md.strip_prefix("---\n") else {
+        return skill_md.to_owned();
+    };
+    let Some(end) = rest.find("\n---\n") else {
+        return skill_md.to_owned();
+    };
+    let p = s.product;
+    format!(
+        "---\n{}\nmetadata:\n  {p}-version: \"{}\"\n  {p}-commit: \"{}\"\n  {p}-skills: \"{}\"\n---\n{}",
+        &rest[..end],
+        s.version,
+        s.commit,
+        s.hash,
+        &rest[end + 5..]
+    )
+}
+
+/// What the Agent Skills format and these rules refuse in a skills tree,
+/// one line per fault (empty when the tree is good):
+///
+/// - a SKILL.md whose `name` isn't its folder's, with no `description` or
+///   one over 1024 characters, or over 150 lines;
+/// - a link to a reference that isn't shipped;
+/// - a reference no SKILL.md links;
+/// - an unknown `{{variable}}`.
+pub fn check(files: &[(&str, &str)]) -> Vec<String> {
+    let mut out = Vec::new();
+    let paths: Vec<&str> = files.iter().map(|(p, _)| *p).collect();
+    for (path, text) in files {
+        for v in unknown_variables(text) {
+            out.push(format!("{path}: unknown template variable {{{{{v}}}}}"));
+        }
+        let Some((skill, "SKILL.md")) = path.split_once('/') else {
+            continue;
+        };
+        let (f, body) = frontmatter(text);
+        if field(&f, "name") != Some(skill) {
+            out.push(format!(
+                "{path}: name {} is not its folder's",
+                field(&f, "name").unwrap_or("(none)")
+            ));
+        }
+        match field(&f, "description") {
+            None | Some("") => out.push(format!("{path}: no description")),
+            Some(d) if d.chars().count() > 1024 => {
+                out.push(format!("{path}: description over 1024 characters"));
+            }
+            Some(_) => {}
+        }
+        let lines = text.lines().count();
+        if lines > 150 {
+            out.push(format!(
+                "{path}: {lines} lines; keep SKILL.md under 150 and move detail to references"
+            ));
+        }
+        let mut rest = body;
+        while let Some(i) = rest.find("references/") {
+            let link: String = rest[i..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || "/._-".contains(*c))
+                .collect();
+            let link = link.trim_end_matches('.');
+            if !paths.contains(&format!("{skill}/{link}").as_str()) {
+                out.push(format!("{path}: links {link}, which isn't shipped"));
+            }
+            rest = &rest[i + link.len()..];
+        }
+    }
+    for (path, _) in files {
+        if let Some((skill, r)) = path.split_once("/references/") {
+            let linked = files.iter().any(|(p, t)| {
+                *p == format!("{skill}/SKILL.md") && t.contains(&format!("references/{r}"))
+            });
+            if !linked {
+                out.push(format!("{path}: {r} is linked from no SKILL.md"));
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,5 +337,87 @@ mod tests {
             vec!["nope".to_owned(), " x ".to_owned()]
         );
         assert!(unknown_variables("{{version}}{{commit}}{{pip_version}}").is_empty());
+    }
+
+    #[test]
+    fn topics_list_skills_then_their_references() {
+        let t = topics(FILES);
+        let names: Vec<&str> = t.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["demo-board", "demo-board/routing", "demo-start", "demo-start/loop"]
+        );
+        assert_eq!(t[0].description, "Use when laying out a demo board.");
+        assert_eq!(t[1].description, "Routing by intent");
+        assert_eq!(t[1].path, "demo-board/references/routing.md");
+    }
+
+    #[test]
+    fn a_topic_is_found_by_name_short_name_or_reference() {
+        let s = shipped("1.0.0");
+        for name in ["demo-start", "start"] {
+            let t = topic(&s, name).unwrap().unwrap();
+            assert!(t.contains("Run `demo 1.0.0`"), "{name}: {t}");
+        }
+        for name in ["demo-board/routing", "board/routing", "routing"] {
+            let t = topic(&s, name).unwrap().unwrap();
+            assert!(t.starts_with("# Routing"), "{name}: {t}");
+        }
+        for name in ["agents-md", "agents"] {
+            assert_eq!(
+                topic(&s, name).unwrap().unwrap(),
+                "# AGENTS\n\nThis is a demo 1.0.0 project.\n"
+            );
+        }
+        assert!(topic(&s, "nope").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_bare_reference_two_skills_have_is_ambiguous() {
+        static TWO: &[(&str, &str)] = &[
+            ("demo-a/SKILL.md", "---\nname: demo-a\ndescription: a\n---\nreferences/x.md\n"),
+            ("demo-a/references/x.md", "# X\n"),
+            ("demo-b/SKILL.md", "---\nname: demo-b\ndescription: b\n---\nreferences/x.md\n"),
+            ("demo-b/references/x.md", "# X\n"),
+        ];
+        let s = Shipped { files: TWO, ..shipped("1.0.0") };
+        let e = topic(&s, "x").unwrap_err();
+        assert_eq!(e.code, Code::NotFound);
+        assert_eq!(e.details["candidates"], serde_json::json!(["demo-a/x", "demo-b/x"]));
+    }
+
+    #[test]
+    fn stamping_adds_metadata_and_keeps_name_and_description() {
+        let s = shipped("1.0.0");
+        let out = stamp(FILES[3].1, &s);
+        assert!(
+            out.starts_with(
+                "---\nname: demo-start\ndescription: Use when starting demo work.\nmetadata:\n  demo-version: \"1.0.0\"\n  demo-commit: \"0123456789ab\"\n  demo-skills: \"abcdefabcdef\"\n---\n"
+            ),
+            "{out}"
+        );
+        assert!(out.ends_with("See [the loop](references/loop.md).\n"), "{out}");
+    }
+
+    #[test]
+    fn check_finds_what_agent_skills_refuse() {
+        assert!(check(FILES).is_empty(), "{:?}", check(FILES));
+        static BAD: &[(&str, &str)] = &[
+            (
+                "demo-x/SKILL.md",
+                "---\nname: demo-y\n---\n\n# X\n\nSee references/gone.md. {{oops}}\n",
+            ),
+            ("demo-x/references/orphan.md", "# Orphan\n"),
+        ];
+        let found = check(BAD).join("\n");
+        for want in [
+            "name demo-y is not its folder's",
+            "no description",
+            "links references/gone.md, which isn't shipped",
+            "orphan.md is linked from no SKILL.md",
+            "{{oops}}",
+        ] {
+            assert!(found.contains(want), "{want}: {found}");
+        }
     }
 }

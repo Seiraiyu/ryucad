@@ -212,6 +212,8 @@ not_found exit 1 "Not found"
   reason str Why, as a word agents branch on (`no_hole`).
   seed any The reference's seed.
   axis any The axis asked for.
+  known arr The names there are, for one that matched nothing: a guide's topics.
+  candidates arr The names it could mean, when it named several.
 
 rebuild_failed exit 1 "Rebuild failed"
   feature str The feature that failed.
