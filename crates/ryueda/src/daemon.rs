@@ -36,6 +36,7 @@ impl ryu_session::Serve for Eda {
         "parts.refresh",
         "parts.search",
         "parts.show",
+        "libcomp.create",
         "lib.add",
         "lib.fetch",
         "lib.update",

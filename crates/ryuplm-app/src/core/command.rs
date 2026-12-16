@@ -64,6 +64,8 @@ pub static COMMANDS: &[Command<Here>] = &[
         .keys(&["Mod+K"])
         .in_text(),
     cmd("tools.check", "Run check", Category::Tools).icon("check-circle"),
+    // About, as ryucad-app's and ryueda-app's (ryueda 19.B, #1578).
+    cmd("help.about", "About ryuplm", Category::Help).icon("info"),
 ];
 
 /// A place the palette's `@` offers.

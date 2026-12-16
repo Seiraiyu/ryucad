@@ -4,7 +4,7 @@
 //! the models line in `.gitattributes`), the library after judged in
 //! memory, and the answer, `import.kicad`'s shape.
 
-use crate::error::{Error, Result};
+use crate::error::{Code, Error, Result};
 use crate::fault::{self, Fault};
 use crate::id::Id;
 use crate::kicad::import::{GITATTRIBUTES, MODELS_LINE, SPICE_LINE};
@@ -109,6 +109,30 @@ fn written_faults(lib: &Library, planned: &[Planned]) -> Value {
     Value::Array(out)
 }
 
+/// The first error among written objects' faults, as a refusal under
+/// its code naming every object's faults (`faults`).
+fn first_error(faults: &Value) -> Option<Error> {
+    let errors: Vec<&Value> = faults
+        .as_array()?
+        .iter()
+        .flat_map(|o| o["faults"].as_array().into_iter().flatten())
+        .filter(|f| f["severity"] == "error")
+        .collect();
+    let first = errors.first()?;
+    let code = serde_json::from_value(first["code"].clone()).unwrap_or(Code::InvalidDocument);
+    Some(
+        Error::new(
+            code,
+            format!(
+                "the part would add {} library error(s): {}; --allow-findings writes it anyway",
+                errors.len(),
+                first["message"].as_str().unwrap_or("")
+            ),
+        )
+        .with("faults", faults.clone()),
+    )
+}
+
 /// What a library import read and planned, for [`finish`].
 pub struct Plan {
     /// The library written: `self` or a library project's alias.
@@ -135,11 +159,22 @@ pub struct SpiceWrites {
     pub reused: usize,
 }
 
+/// What [`finish`] does when the library after holds errors in the
+/// written objects.
+pub enum Gate {
+    /// Write them and report them (an import).
+    Write,
+    /// Refuse instead, with `findings` (a part made in one call, #1593,
+    /// unless `--allow-findings`).
+    RefuseErrors,
+}
+
 /// Writes the plan's objects that differ from the library's (unless a dry
 /// run), with their models and the models line in `.gitattributes`,
 /// judges the library after in memory, and answers as `import.kicad`
-/// answers.
-pub fn finish(session: &mut Session, plan: Plan, dry_run: bool) -> Result<Value> {
+/// answers. With [`Gate::RefuseErrors`], nothing is written when a
+/// written object would hold an error.
+pub fn finish(session: &mut Session, plan: Plan, dry_run: bool, gate: &Gate) -> Result<Value> {
     let Plan {
         alias,
         planned,
@@ -219,6 +254,11 @@ pub fn finish(session: &mut Session, plan: Plan, dry_run: bool) -> Result<Value>
     let aliases = resolve(session.root(), &p.manifest);
     let after = Project::load_from(session.root(), &after_files, &aliases, &*session.pins)?;
     let faults = written_faults(after.library(&alias)?, &planned);
+    if matches!(gate, Gate::RefuseErrors)
+        && let Some(e) = first_error(&faults)
+    {
+        return Err(e);
+    }
 
     let written: Vec<&str> = writes.iter().map(|(p, _)| p.as_str()).collect();
     if !dry_run {

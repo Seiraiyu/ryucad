@@ -3306,6 +3306,21 @@ mod tests {
         );
     }
 
+    /// #1517: a mirror that drops its source says so in a line.
+    #[test]
+    fn a_mirror_that_drops_its_source_reads_keep_false() {
+        let v = json!({"format": 31, "kind": "ryucad.feature", "type": "mirror",
+                       "solid": "b/plate", "plane": "yz", "operation": "new", "keep": false});
+        assert_eq!(
+            text(v),
+            "ryucad.feature mirror (format 31)\n\
+             keep = false\n\
+             operation = new\n\
+             plane = yz\n\
+             solid = b/plate\n"
+        );
+    }
+
     #[test]
     fn a_splits_tool_is_one_line() {
         let n = "0123456789abcdef0123456789abcdef";

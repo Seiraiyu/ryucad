@@ -667,9 +667,9 @@ fn render_compare_paints_what_changed() {
         for want in [
             "data-ref=\"breakout/r3\"",
             "data-ref=\"breakout/c3\"",
-            "#1a7f37",
-            "#9a6700",
-            "#cf222e",
+            "#18306e",
+            "#5f3c00",
+            "#841048",
             "stroke-dasharray",
             "Against HEAD:",
         ] {
@@ -2084,5 +2084,68 @@ fn ipc2581_takes_the_commits_time_only_while_the_board_is_committed() {
             !xml.contains("2020-01-02T03:04:05Z"),
             "an edited board isn't HEAD's"
         );
+    }
+}
+
+/// Plan 18.A, review of PR #1632: at a revision, `output --date` is
+/// honoured (and checked), and `{commit_date}` is that commit's date,
+/// in `output` and `scene` both ways.
+#[test]
+fn title_dates_are_read_at_a_revision_both_ways() {
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        std::fs::create_dir_all(&top).unwrap();
+        let board = breakout_in_git(&top, &run);
+        std::fs::write(
+            board.join("dated.json"),
+            r#"{"name": "Dated", "variants": {"first": {"size": [100000000, 20000000], "cells": [{"rect": [0, 0, 50000000, 20000000], "text": "C {commit_date}", "size": 3500000}, {"rect": [50000000, 0, 100000000, 20000000], "text": "O {output_date}", "size": 3500000}]}}}"#,
+        )
+        .unwrap();
+        for args in [
+            vec!["title-block", "put", "dated", "--json", "@dated.json"],
+            vec!["style", "title-block", "set", "--template", "dated"],
+            vec!["layout"],
+        ] {
+            let (code, v) = ryueda(&board, &run, false, &args);
+            assert_eq!(code, 0, "{args:?}: {v}");
+        }
+        git(&top, &["add", "."]);
+        git(&top, &["commit", "-q", "-m", "a dated title block"]);
+        // The commit's date (gitrepo's fixed 2026-01-01), at HEAD.
+        let (code, s) = ryueda(&board, &run, daemon, &["scene", "--rev", "HEAD"]);
+        assert_eq!(code, 0, "{s}");
+        assert!(s.to_string().contains("C 2026-01-01"), "{s}");
+        let pdf = |name: &str, extra: &[&str]| {
+            let mut a = vec!["output", "--rev", "HEAD", "--out", name];
+            a.extend_from_slice(extra);
+            let (code, v) = ryueda(&board, &run, daemon, &a);
+            assert_eq!(code, 0, "{a:?}: {v}");
+            std::fs::read(board.join(name)).unwrap()
+        };
+        let undated = pdf("a.pdf", &[]);
+        let dated = pdf("b.pdf", &["--date", "2026-12-15"]);
+        assert_ne!(undated, dated, "--date at --rev is drawn");
+        assert_eq!(dated, pdf("c.pdf", &["--date", "2026-12-15"]));
+        let (code, v) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &[
+                "output",
+                "--rev",
+                "HEAD",
+                "--out",
+                "d.pdf",
+                "--date",
+                "15/12/2026",
+            ],
+        );
+        assert_eq!(code, 1, "{v}");
+        assert_eq!(v["error"]["code"], "invalid_param", "{v}");
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
     }
 }

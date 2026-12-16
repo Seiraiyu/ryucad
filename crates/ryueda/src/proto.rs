@@ -243,6 +243,10 @@ pub enum Request {
         /// The pins a box template places (`number`, `name`, `type`).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pins: Vec<crate::template::PinSpec>,
+        /// A pin table drawn as a box (`--from-pins`, #1593); not with a
+        /// template or its pins.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pin_table: Vec<crate::template::PinSpec>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -364,6 +368,13 @@ pub enum Request {
         id: Option<String>,
         #[serde(default, flatten)]
         fields: crate::libcmd::CompFields,
+        /// With `from`, make the symbol, footprint and model too, from
+        /// this machine's KiCad (#1593).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        make: Option<crate::libcmd::Make>,
+        /// Show what would be made, writing nothing.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -701,6 +712,12 @@ pub enum Request {
     #[serde(rename = "import.altium")]
     ImportAltium {
         paths: Vec<String>,
+        /// A `.SchDot`'s title-block ID (its stem by default; plan 18.A).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        /// A second `.SchDot` for the continuation sheets (plan 18.A).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        continuation: Option<String>,
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         mechanical: std::collections::BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1263,6 +1280,26 @@ pub enum Request {
         what: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         nets: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Pads escaped to vias under the fanout rule (ryueda 17.C): the
+    /// parts' pads on plane nets, or the nets' and classes' pads; one
+    /// via and stub each; what DRC passes written as one change, the
+    /// rest answered under `left`.
+    #[serde(rename = "board.fanout")]
+    BoardFanout {
+        board: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parts: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        classes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        via_in_pad: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -2253,6 +2290,57 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
     },
+    /// Write a title-block template into this project's own library
+    /// (plan 18.A): its JSON, and logos (PNG copied beside it; SVG
+    /// converted to shapes) each into a rect of a variant.
+    #[serde(rename = "title_block.put")]
+    TitleBlockPut {
+        id: String,
+        template: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        logos: Vec<crate::title_cmd::Logo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// One title-block template, and whether the style draws it.
+    #[serde(rename = "title_block.show")]
+    TitleBlockShow { id: String },
+    /// Every title-block template the project's libraries hold.
+    #[serde(rename = "title_block.list")]
+    TitleBlockList {},
+    /// Remove a title-block template and its logos.
+    #[serde(rename = "title_block.remove")]
+    TitleBlockRemove {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// The title block's fields and template, each with where it came
+    /// from (plan 18.A).
+    #[serde(rename = "style.title_block")]
+    StyleTitleBlock {},
+    /// Set and unset title-block fields (and the template) in this
+    /// project's style.
+    #[serde(rename = "style.title_block.set")]
+    StyleTitleBlockSet {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        set: Vec<(String, String)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unset: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Locks added to and removed from an organisation's style (a library
+    /// project's own).
+    #[serde(rename = "style.lock")]
+    StyleLock {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        add: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        remove: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// The style: the project's, the organisation's, the built-in one.
     #[serde(rename = "style.get")]
     StyleGet {},
@@ -2421,6 +2509,10 @@ pub enum Request {
         /// default): any Git revision expression.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
+        /// Each sheet on its paper with its title block (plan 18.A): the
+        /// default unless `fit`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paper: Option<bool>,
     },
     /// A design's canvases paged into a PDF, its bytes after the answer:
     /// a page per sheet, a stack's sheets per layer (`all`) or once
@@ -2440,6 +2532,10 @@ pub enum Request {
         /// default): any Git revision expression.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
+        /// The title block's `{output_date}`: `YYYY-MM-DD` or `today`
+        /// (plan 18.A); without it the PDF reads no clock.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        date: Option<String>,
     },
     /// Whether each thread anchor (`<design>:<block>/<object>`, or a
     /// sheet `<design>:<block>/sheet:<id>`) stands at a revision: its
@@ -2837,7 +2933,7 @@ impl Request {
                 | Request::FootprintCreate { .. }
                 | Request::FootprintEdit { .. }
                 | Request::FootprintDelete { .. }
-                | Request::LibcompCreate { .. }
+                | Request::LibcompCreate { dry_run: false, .. }
                 | Request::LibcompEdit { .. }
                 | Request::LibcompSimSet { .. }
                 | Request::LibcompSimClear { .. }
@@ -2919,6 +3015,7 @@ impl Request {
                 | Request::BoardTrackEdit { .. }
                 | Request::BoardTrackDelete { .. }
                 | Request::BoardUnroute { .. }
+                | Request::BoardFanout { .. }
                 | Request::BoardSwap { .. }
                 | Request::BoardViaAdd { .. }
                 | Request::BoardViaEdit { .. }
@@ -2963,13 +3060,16 @@ impl Request {
     /// request is a write (ryueda 15.A's preview). The requests with a dry
     /// run of their own say they write nothing when theirs is set.
     pub fn mutates_ignoring_dry(&self) -> bool {
-        match self {
-            Request::LibUpdate { .. }
-            | Request::ImportKicad { .. }
-            | Request::ImportAltium { .. }
-            | Request::ImportDesign { .. }
-            | Request::ImportUpdate { .. } => true,
-            _ => self.mutates(),
+        if self.mutates() {
+            return true;
+        }
+        // A request with a dry run of its own, read again without it.
+        let mut p = self.params();
+        match p.as_object_mut().and_then(|o| o.remove("dry_run")) {
+            Some(Value::Bool(true)) => Request::from_rpc(&self.method(), Some(p))
+                .map(|r| r.mutates())
+                .unwrap_or(false),
+            _ => false,
         }
     }
 }
@@ -2995,8 +3095,9 @@ pub struct Call {
 
 /// Requests whose own `dry_run` field is theirs (each runs its dry run
 /// itself): the key stays in their params.
-pub const OWN_DRY: [&str; 10] = [
+pub const OWN_DRY: [&str; 11] = [
     "lib.update",
+    "libcomp.create",
     "release.propose",
     "import.kicad",
     "import.altium",
@@ -3091,20 +3192,20 @@ impl Call {
             )
             .with("flag", "--brief"));
         }
-        // The requests with fields of their own take the flags there too.
-        match &mut self.req {
-            Request::LibUpdate { dry_run, .. }
-            | Request::ReleasePropose { dry_run, .. }
-            | Request::ImportKicad { dry_run, .. }
-            | Request::ImportAltium { dry_run, .. }
-            | Request::ImportDesign { dry_run, .. }
-            | Request::ImportUpdate { dry_run, .. }
-            | Request::LintConfigure { dry_run, .. }
-            | Request::Layout { dry_run, .. }
-            | Request::LayoutPlace { dry_run, .. }
-            | Request::Annotate { dry_run, .. } => *dry_run |= dry,
-            Request::BoardDrc { brief: b, .. } | Request::SimRun { brief: b, .. } => *b |= brief,
-            _ => {}
+        // The requests with fields of their own take the flags there too:
+        // read again from their params with the flag set.
+        let own_dry = dry && OWN_DRY.contains(&method.as_str());
+        if own_dry || (brief && own_brief) {
+            let mut p = self.req.params();
+            if let Some(o) = p.as_object_mut() {
+                if own_dry {
+                    o.insert("dry_run".into(), json!(true));
+                }
+                if brief && own_brief {
+                    o.insert("brief".into(), json!(true));
+                }
+            }
+            self.req = Request::from_rpc(&method, Some(p))?;
         }
         self.preview = Preview {
             dry_run: dry || self.preview.dry_run,
@@ -3117,31 +3218,15 @@ impl Call {
 
 impl From<Request> for Call {
     fn from(req: Request) -> Call {
-        let dry_run = matches!(
-            req,
-            Request::LibUpdate { dry_run: true, .. }
-                | Request::ReleasePropose { dry_run: true, .. }
-                | Request::ImportKicad { dry_run: true, .. }
-                | Request::ImportAltium { dry_run: true, .. }
-                | Request::ImportDesign { dry_run: true, .. }
-                | Request::ImportUpdate { dry_run: true, .. }
-                | Request::LintConfigure { dry_run: true, .. }
-                | Request::Layout { dry_run: true, .. }
-                | Request::LayoutPlace { dry_run: true, .. }
-                | Request::Annotate { dry_run: true, .. }
-        );
-        let brief = matches!(
-            req,
-            Request::BoardDrc { brief: true, .. } | Request::SimRun { brief: true, .. }
-        );
-        Call {
-            req,
-            preview: Preview {
-                dry_run,
-                brief,
-                ..Preview::default()
-            },
-        }
+        // A request's own flags, as its params hold them.
+        let p = req.params();
+        let on = |k: &str| p.get(k) == Some(&json!(true));
+        let preview = Preview {
+            dry_run: on("dry_run"),
+            brief: on("brief"),
+            ..Preview::default()
+        };
+        Call { req, preview }
     }
 }
 
@@ -3168,6 +3253,31 @@ impl ryu_session::client::Call for Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ryueda 15.A: `OWN_DRY` names exactly the requests with a `dry_run`
+    /// field of their own, so a write main adds one to isn't missed.
+    #[test]
+    fn own_dry_names_every_request_with_its_own_dry_run() {
+        let s = include_str!("proto.rs");
+        let enum_at = s.find("pub enum Request {").unwrap();
+        let body = &s[enum_at..enum_at + s[enum_at..].find("\n}\n").unwrap()];
+        let mut rename = "";
+        let mut current = "";
+        let mut owned = std::collections::BTreeSet::new();
+        for line in body.lines() {
+            let l = line.trim();
+            if let Some(r) = l.strip_prefix("#[serde(rename = \"") {
+                rename = r.trim_end_matches("\")]");
+            } else if line.starts_with("    ") && !line.starts_with("     ") && l.ends_with('{') {
+                current = rename;
+            } else if l == "dry_run: bool," {
+                owned.insert(current.to_owned());
+            }
+        }
+        let listed: std::collections::BTreeSet<String> =
+            OWN_DRY.iter().map(|m| (*m).to_owned()).collect();
+        assert_eq!(owned, listed);
+    }
 
     /// ryueda 15.A: dry_run, brief and allow_errors ride beside any
     /// request's params, and a request's own params are what they were.
@@ -3224,6 +3334,35 @@ mod tests {
     }
 
     #[test]
+    fn libcomp_create_carries_its_making() {
+        let r = Request::from_rpc(
+            "libcomp.create",
+            Some(
+                json!({"name": "ldo", "from": "lcsc:C5446", "make": {"symbol": true,
+                "footprint": true, "model": false, "footprint_name": "Package_TO_SOT_SMD:SOT-23-5",
+                "allow_findings": true}, "dry_run": true}),
+            ),
+        )
+        .unwrap();
+        let Request::LibcompCreate {
+            make: Some(m),
+            dry_run,
+            fields,
+            ..
+        } = &r
+        else {
+            panic!("{r:?}")
+        };
+        assert!(m.allow_findings && !m.ask.model && *dry_run);
+        assert_eq!(fields.from.as_deref(), Some("lcsc:C5446"));
+        assert!(!r.mutates());
+        // A plain create still mutates and takes no making.
+        let r =
+            Request::from_rpc("libcomp.create", Some(json!({"name": "c", "symbol": "r"}))).unwrap();
+        assert!(r.mutates());
+    }
+
+    #[test]
     fn long_requests_are_named_and_cancelled_by_token() {
         use ryu_session::Serve;
         assert_eq!(
@@ -3233,6 +3372,7 @@ mod tests {
                 "parts.refresh",
                 "parts.search",
                 "parts.show",
+                "libcomp.create",
                 "lib.add",
                 "lib.fetch",
                 "lib.update",

@@ -24,6 +24,9 @@ ryu-math = { path = "../ryu-math" }
 ryu-session = { path = "../ryu-session" }
 # proto, client and the Eda marker: the daemon's requests and answers.
 ryueda = { path = "../ryueda" }
+# A title block's PNG logo decoded for its texture (plan 18.A), as
+# ryucad-app decodes thumbnails.
+png = "0.18"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]

@@ -45,6 +45,11 @@ pub struct BoardView {
     /// The layers shown; empty for the window's preset.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<String>,
+    /// The current copper layer (ryueda 19.B): the one on top, which
+    /// single-layer mode shows alone. Seen by agents and Follow, never
+    /// adopted by another window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
     /// Where the window looks, in the board's frame (nanometres, y up).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<Camera>,
@@ -55,8 +60,8 @@ fn top() -> String {
 }
 
 impl BoardView {
-    /// Refuses a side that isn't `top` or `bottom`, and a camera
-    /// [`Camera::check`] refuses.
+    /// Refuses a side that isn't `top` or `bottom`, a current layer that
+    /// isn't a copper layer, and a camera [`Camera::check`] refuses.
     pub fn check(&self) -> Result<()> {
         if self.side != "top" && self.side != "bottom" {
             return Err(Error::new(
@@ -64,6 +69,22 @@ impl BoardView {
                 format!("a board's side is top or bottom, not {:?}", self.side),
             )
             .with("param", "board.side"));
+        }
+        if let Some(l) = &self.layer {
+            let copper = l == "copper.top"
+                || l == "copper.bottom"
+                || l.strip_prefix("copper.in")
+                    .and_then(|k| k.parse::<u32>().ok())
+                    .is_some_and(|k| k >= 1);
+            if !copper {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!(
+                        "a board's current layer is a copper layer (copper.top, copper.in1 …, copper.bottom), not {l:?}"
+                    ),
+                )
+                .with("param", "board.layer"));
+            }
         }
         match &self.camera {
             Some(c) => c.check(),
@@ -201,6 +222,7 @@ mod tests {
         let bottom = BoardView {
             side: "bottom".into(),
             layers: vec!["copper.bottom".into()],
+            layer: Some("copper.in2".into()),
             camera: Some(Camera {
                 centre_nm: [1, 2],
                 zoom_nm_per_pt: 10_000,
@@ -214,6 +236,14 @@ mod tests {
         for bad in [
             BoardView {
                 side: "left".into(),
+                ..b.clone()
+            },
+            BoardView {
+                layer: Some("mask.top".into()),
+                ..b.clone()
+            },
+            BoardView {
+                layer: Some("copper.in0".into()),
                 ..b.clone()
             },
             BoardView {

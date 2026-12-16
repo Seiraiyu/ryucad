@@ -941,6 +941,18 @@ pub enum Code {
     /// ryueda supply: a placed part a source says is not recommended for
     /// new designs, at last time buy, or obsolete (a warning).
     PartLifecycle,
+    /// ryueda: a record's package maps to several KiCad footprints and
+    /// none was chosen (`candidates`; `libcomp create --from … --footprint
+    /// kicad:<lib>:<name>` picks one).
+    PartsFootprintAmbiguous,
+    /// ryueda: a record's package maps to no KiCad footprint (`package`).
+    PartsPackageUnmapped,
+    /// ryueda: a pin table that doesn't read: a number twice, an unknown
+    /// type or side, a unit on some pins only (`pointer`).
+    SymbolPinsInvalid,
+    /// ryueda: no KiCad library on this machine: no install found and
+    /// none synced (`command`: `ryueda parts sync kicad`).
+    KicadLibraryMissing,
     /// The kernel refused a sheet metal feature: a body that isn't sheet
     /// metal (recognition's refusal), or an edge flange it can't make.
     /// Its `reason` (the kernel's refusal in snake case), the kernel's
@@ -1104,6 +1116,11 @@ pub enum Code {
     /// ryueda symbol lint: a unit with more pins than its class draws in
     /// one unit.
     SymUnits,
+    /// ryueda symbol lint: a pin's name marks active low another way
+    /// than the standards' `active_low` says (`PB#`, `nPB` or `PB_N`
+    /// where the standard is the overline `~{PB}`, or the reverse;
+    /// plan 18.A).
+    SymActiveLow,
     /// ryueda: a style file (`style.json`, a project's or an
     /// organisation's) whose values its checks refuse; its `path` and a
     /// JSON `pointer` are in the details (plan 2.E).
@@ -1112,6 +1129,14 @@ pub enum Code {
     /// the organisation's style locks; the `lock` and the organisation's
     /// `path` are in the details.
     StyleLocked,
+    /// ryueda: a title-block template (`library/title_blocks/<id>.json`)
+    /// whose values its checks refuse, or an image it names that
+    /// doesn't read; its `path` and a JSON `pointer` are in the details
+    /// (plan 18.A).
+    TitleBlockInvalid,
+    /// ryueda import: an image in an Altium sheet template that isn't
+    /// PNG or BMP, left out of the template (plan 18.A).
+    TitleBlockImageUnsupported,
     /// ryueda style lint: a colour under 3:1 against the paper, a body or
     /// a port's flag it is drawn on, in either theme.
     SchContrast,
@@ -1230,6 +1255,9 @@ pub enum Code {
     SwapNotPlaced,
     /// `board find-site` found no legal place (ryueda 17.B).
     SiteNone,
+    /// `board fanout` had nothing to fan out: no pad named needs a via,
+    /// or none could take one (ryueda 17.C).
+    FanoutNone,
     /// A placed footprint the board can't build yet: an `edge` graphic
     /// that doesn't close (ryueda 9.A), a pad shape it can't draw.
     BoardFootprintUnsupported,
@@ -2157,6 +2185,10 @@ impl Code {
         Code::PartNoData,
         Code::PartsRateLimited,
         Code::PartLifecycle,
+        Code::PartsFootprintAmbiguous,
+        Code::PartsPackageUnmapped,
+        Code::SymbolPinsInvalid,
+        Code::KicadLibraryMissing,
         Code::SheetMetalFailed,
         Code::FillFailed,
         Code::ExtractFailed,
@@ -2201,8 +2233,11 @@ impl Code {
         Code::SymShape,
         Code::SymBodyMargin,
         Code::SymUnits,
+        Code::SymActiveLow,
         Code::StyleInvalid,
         Code::StyleLocked,
+        Code::TitleBlockInvalid,
+        Code::TitleBlockImageUnsupported,
         Code::SchContrast,
         Code::SchOverrideUnused,
         Code::AnnotateConflict,
@@ -2241,6 +2276,7 @@ impl Code {
         Code::BoardReferenceNotFound,
         Code::SwapNotPlaced,
         Code::SiteNone,
+        Code::FanoutNone,
         Code::BoardFootprintUnsupported,
         Code::BoardEdgeCutOutside,
         Code::McadStale,
@@ -2534,6 +2570,7 @@ mod tests {
             (Code::BoardReferenceNotFound, "board_reference_not_found"),
             (Code::SwapNotPlaced, "swap_not_placed"),
             (Code::SiteNone, "site_none"),
+            (Code::FanoutNone, "fanout_none"),
             (
                 Code::BoardFootprintUnsupported,
                 "board_footprint_unsupported",
@@ -3118,6 +3155,14 @@ mod tests {
             (Code::PartNoData, "part_no_data", 1),
             (Code::PartsRateLimited, "parts_rate_limited", 4),
             (Code::PartLifecycle, "part_lifecycle", 1),
+            (
+                Code::PartsFootprintAmbiguous,
+                "parts_footprint_ambiguous",
+                1,
+            ),
+            (Code::PartsPackageUnmapped, "parts_package_unmapped", 1),
+            (Code::SymbolPinsInvalid, "symbol_pins_invalid", 1),
+            (Code::KicadLibraryMissing, "kicad_library_missing", 1),
         ] {
             assert_eq!(json!(code), json!(name));
             assert_eq!(code.exit_code(), exit, "{name}");
@@ -3533,6 +3578,23 @@ mod tests {
         assert_eq!(Code::SweepFailed.exit_code(), 1);
         assert_eq!(json!(Code::LoftFailed), json!("loft_failed"));
         assert_eq!(Code::LoftFailed.exit_code(), 1);
+    }
+
+    #[test]
+    fn ryuedas_paper_and_name_codes_read_as_snake_case() {
+        assert_eq!(json!(Code::TitleBlockInvalid), json!("title_block_invalid"));
+        assert_eq!(
+            json!(Code::TitleBlockImageUnsupported),
+            json!("title_block_image_unsupported")
+        );
+        assert_eq!(json!(Code::SymActiveLow), json!("sym_active_low"));
+        for c in [
+            Code::TitleBlockInvalid,
+            Code::TitleBlockImageUnsupported,
+            Code::SymActiveLow,
+        ] {
+            assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");
+        }
     }
 
     #[test]

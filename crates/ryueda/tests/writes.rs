@@ -32,6 +32,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "pdm/package.rs",
         "a release package written where --out names",
     ),
+    (
+        "parts.rs",
+        "the parts cache: a downloaded model that doesn't parse is removed from it",
+    ),
     ("si/cache.rs", "the SI results cache, outside the project"),
     (
         "sim/cache.rs",

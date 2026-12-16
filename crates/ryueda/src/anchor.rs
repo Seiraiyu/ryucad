@@ -302,6 +302,7 @@ mod tests {
             sheet: r["sheet"].as_str().map(str::to_owned),
             layer: None,
             theme: Default::default(),
+            dates: Default::default(),
         };
         let scene: Value = serde_json::from_str(&crate::scene::scene(&p, &ask).unwrap()).unwrap();
         let owner = scene["owners"]

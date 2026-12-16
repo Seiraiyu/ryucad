@@ -1,0 +1,470 @@
+//! What `libcomp create --from` makes of a record (#1593): a symbol (the
+//! standards' template for a two-pin class, else a box from KiCad's pins
+//! for the part number or the agent's pin table), a footprint (the one
+//! asked for, else the package table's) and its 3D model, and what a
+//! person must still check. Reads this machine's KiCad, never the
+//! project; the write is `libcmd::libcomp_create_made`'s.
+
+use crate::error::{Code, Error, Result};
+use crate::kicadlib::Libraries;
+use crate::standards::Class;
+use crate::template::PinSpec;
+use ryueda_parts::category::Category;
+use ryueda_parts::record::Record;
+
+/// What the call asks to make (`--with`, `--pins`, `--footprint kicad:…`).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ask {
+    #[serde(default = "yes")]
+    pub symbol: bool,
+    #[serde(default = "yes")]
+    pub footprint: bool,
+    #[serde(default = "yes")]
+    pub model: bool,
+    /// The agent's pin table (`--pins FILE`), over KiCad's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pins: Option<Vec<PinSpec>>,
+    /// `<lib>:<name>`, from `--footprint kicad:<lib>:<name>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprint_name: Option<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Ask {
+    fn default() -> Ask {
+        Ask {
+            symbol: true,
+            footprint: true,
+            model: true,
+            pins: None,
+            footprint_name: None,
+        }
+    }
+}
+
+/// Where a box's pins came from.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case", tag = "from")]
+pub enum PinsFrom {
+    Kicad {
+        how: crate::kicadpins::How,
+        library: String,
+    },
+    PinTable,
+}
+
+/// The symbol to make.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SymbolPlan {
+    /// Not asked for, or nothing to draw it from.
+    None,
+    /// A two-pin class's template (or the library's own of the class).
+    Template(Class),
+    /// A box of these pins.
+    Pins {
+        name: String,
+        class: Class,
+        from: PinsFrom,
+        pins: Vec<PinSpec>,
+    },
+}
+
+/// The KiCad footprint to import.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FootprintPlan {
+    pub lib: String,
+    pub name: String,
+}
+
+/// Its model.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModelPlan {
+    /// Not asked for, or the footprint names none.
+    None,
+    /// In the install's models folder, or kept in the cache already.
+    OnDisk,
+    /// To fetch into the cache: `<Lib>.3dshapes/<file>.step`.
+    Fetch(String),
+}
+
+/// One thing a person must still check.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Review {
+    pub item: &'static str,
+    pub reason: &'static str,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+}
+
+/// What a record makes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decision {
+    pub symbol: SymbolPlan,
+    pub footprint: Option<FootprintPlan>,
+    pub model: ModelPlan,
+    pub needs_review: Vec<Review>,
+}
+
+/// The template class a two-pin category is drawn with.
+pub fn two_pin(c: Category) -> Option<Class> {
+    Some(match c {
+        Category::Resistor => Class::Resistor,
+        Category::Capacitor => Class::Capacitor,
+        Category::Inductor | Category::FerriteBead => Class::Inductor,
+        Category::Diode => Class::Diode,
+        Category::Led => Class::Led,
+        _ => return None,
+    })
+}
+
+/// The box class a category's pins are drawn as.
+fn box_class(c: Option<Category>) -> Class {
+    match c {
+        Some(Category::Regulator) => Class::Regulator,
+        Some(Category::Connector) => Class::Connector,
+        _ => Class::Ic,
+    }
+}
+
+/// The designator letters a category's parts take.
+pub fn prefix_for(c: Option<Category>) -> &'static str {
+    match c {
+        Some(Category::Resistor) => "R",
+        Some(Category::Capacitor) => "C",
+        Some(Category::Inductor) => "L",
+        Some(Category::FerriteBead) => "FB",
+        Some(Category::Diode) | Some(Category::Led) => "D",
+        Some(Category::Transistor) => "Q",
+        Some(Category::Crystal) => "Y",
+        Some(Category::Connector) => "J",
+        Some(Category::Switch) => "SW",
+        Some(Category::Fuse) => "F",
+        _ => "U",
+    }
+}
+
+/// The model a KiCad footprint file names, as `<Lib>.3dshapes/<file>`
+/// with a `.step` extension (KiCad 9 names `.step`; an older `.wrl` has a
+/// STEP beside it).
+pub fn model_of(footprint_file: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(footprint_file).ok()?;
+    let line = text
+        .lines()
+        .find(|l| l.trim_start().starts_with("(model "))?;
+    let path = line.split('"').nth(1)?.replace('\\', "/");
+    let mut parts = path.rsplit('/');
+    let (file, folder) = (parts.next()?, parts.next()?);
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+    folder
+        .ends_with(".3dshapes")
+        .then(|| format!("{folder}/{stem}.step"))
+}
+
+fn review(
+    item: &'static str,
+    reason: &'static str,
+    message: String,
+    fix: Option<String>,
+) -> Review {
+    Review {
+        item,
+        reason,
+        message,
+        fix,
+    }
+}
+
+/// Decides what to make of `r` for `ask` from `libs`. A package of
+/// several footprints, none chosen, is `parts_footprint_ambiguous` with
+/// the candidates.
+pub fn decide(r: &Record, ask: &Ask, libs: &Libraries) -> Result<Decision> {
+    let mut reviews = Vec::new();
+    let package = r.parameters.get("package").cloned().unwrap_or_default();
+    // The symbol.
+    let mut kicad_fp = None;
+    let symbol = if !ask.symbol {
+        SymbolPlan::None
+    } else if let Some(pins) = &ask.pins {
+        SymbolPlan::Pins {
+            name: r.mpn.clone(),
+            class: box_class(r.category),
+            from: PinsFrom::PinTable,
+            pins: pins.clone(),
+        }
+    } else if let Some(c) = r.category.and_then(two_pin) {
+        SymbolPlan::Template(c)
+    } else {
+        match crate::kicadpins::find(libs, &r.mpn)? {
+            Some(f) => {
+                if f.how == crate::kicadpins::How::Family {
+                    reviews.push(review(
+                        "symbol",
+                        "pins_from_family",
+                        format!(
+                            "pins from KiCad's {} (a family of {}): check names and types against the datasheet",
+                            f.name, r.mpn
+                        ),
+                        None,
+                    ));
+                }
+                kicad_fp = f.footprint.clone();
+                SymbolPlan::Pins {
+                    name: f.name,
+                    class: box_class(r.category),
+                    from: PinsFrom::Kicad {
+                        how: f.how,
+                        library: f.library,
+                    },
+                    pins: f.pins,
+                }
+            }
+            None => {
+                reviews.push(review(
+                    "symbol",
+                    "no_pin_source",
+                    format!(
+                        "no KiCad symbol names {}: give its pins from the datasheet",
+                        r.mpn
+                    ),
+                    Some(format!(
+                        "ryueda libcomp create <name> --from {}:{} --pins FILE",
+                        r.source, r.key
+                    )),
+                ));
+                SymbolPlan::None
+            }
+        }
+    };
+    // The footprint.
+    let mut footprint = None;
+    if ask.footprint {
+        let index = libs.footprint_names();
+        let chosen = match &ask.footprint_name {
+            Some(n) => Some(n.clone()),
+            None => match ryueda_parts::package::footprints(&package, r.category, &index) {
+                ryueda_parts::package::Match::One(n) => Some(n),
+                ryueda_parts::package::Match::Several(c) => {
+                    match kicad_fp.filter(|k| c.contains(k)) {
+                        // KiCad's own symbol names one of them.
+                        Some(k) => Some(k),
+                        None => {
+                            let cands: Vec<String> =
+                                c.iter().map(|n| format!("kicad:{n}")).collect();
+                            return Err(Error::new(
+                            Code::PartsFootprintAmbiguous,
+                            format!(
+                                "package {package} is {} KiCad footprints: pick one with --footprint",
+                                c.len()
+                            ),
+                        )
+                        .with("package", &package)
+                        .with("fix", format!("--footprint {}", cands[0]))
+                        .with("candidates", cands));
+                        }
+                    }
+                }
+                ryueda_parts::package::Match::None => kicad_fp.filter(|k| index.contains(k)),
+            },
+        };
+        match chosen {
+            Some(n) => {
+                let (lib, name) = n.split_once(':').ok_or_else(|| {
+                    Error::new(Code::InvalidParam, format!("{n} isn't <lib>:<name>"))
+                        .with("param", "footprint")
+                })?;
+                if libs.footprint_file(lib, name).is_none() {
+                    return Err(Error::new(
+                        Code::NotFound,
+                        format!("KiCad's libraries here have no footprint {n}"),
+                    )
+                    .with("param", "footprint"));
+                }
+                reviews.push(review(
+                    "footprint",
+                    "land_pattern_unchecked",
+                    format!(
+                        "{n}'s land pattern is compared with nothing: check it against the datasheet's"
+                    ),
+                    None,
+                ));
+                footprint = Some(FootprintPlan {
+                    lib: lib.to_owned(),
+                    name: name.to_owned(),
+                });
+            }
+            None => reviews.push(review(
+                "footprint",
+                "no_kicad_match",
+                format!("package {package:?} maps to no KiCad footprint"),
+                Some("ryueda libcomp edit <id> --footprint <id> once one is drawn (footprint create)".into()),
+            )),
+        }
+    }
+    // The model.
+    let model = match (&footprint, ask.model) {
+        (Some(f), true) => {
+            let file = libs.footprint_file(&f.lib, &f.name).expect("checked above");
+            match model_of(&file) {
+                None => {
+                    reviews.push(review(
+                        "model",
+                        "no_model",
+                        format!("{}:{} names no 3D model", f.lib, f.name),
+                        None,
+                    ));
+                    ModelPlan::None
+                }
+                Some(rel) => {
+                    let on_disk = libs.models.as_ref().is_some_and(|m| m.join(&rel).is_file())
+                        || libs
+                            .cache
+                            .as_ref()
+                            .is_some_and(|c| ryueda_parts::kicad::model::held(c, &rel).is_some());
+                    if on_disk {
+                        ModelPlan::OnDisk
+                    } else {
+                        ModelPlan::Fetch(rel)
+                    }
+                }
+            }
+        }
+        _ => ModelPlan::None,
+    };
+    Ok(Decision {
+        symbol,
+        footprint,
+        model,
+        needs_review: reviews,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ryueda_parts::category::Category as C;
+
+    fn libs() -> Libraries {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad-lib");
+        Libraries::find(&|_: &str| None, &[root], None).unwrap()
+    }
+
+    fn rec(mpn: &str, cat: C, package: &str) -> Record {
+        let mut r = Record::new("jlc", "C1");
+        r.mpn = mpn.into();
+        r.category = Some(cat);
+        r.parameters.insert("package".into(), package.into());
+        r
+    }
+
+    fn reasons(d: &Decision) -> Vec<(&str, &str)> {
+        d.needs_review.iter().map(|n| (n.item, n.reason)).collect()
+    }
+
+    #[test]
+    fn a_regulator_takes_kicads_pins_footprint_and_model() {
+        let d = decide(
+            &rec("TPS7A2033PDBVR", C::Regulator, "SOT-23-5"),
+            &Ask::default(),
+            &libs(),
+        )
+        .unwrap();
+        let SymbolPlan::Pins {
+            name,
+            class,
+            from,
+            pins,
+        } = &d.symbol
+        else {
+            panic!("{:?}", d.symbol)
+        };
+        assert_eq!(
+            (name.as_str(), *class, pins.len()),
+            ("TPS7A20xxPDBV", Class::Regulator, 5)
+        );
+        assert_eq!(
+            from,
+            &PinsFrom::Kicad {
+                how: crate::kicadpins::How::Family,
+                library: "Ryu_Parts".into()
+            }
+        );
+        assert_eq!(
+            d.footprint,
+            Some(FootprintPlan {
+                lib: "Package_TO_SOT_SMD".into(),
+                name: "SOT-23-5".into()
+            })
+        );
+        assert_eq!(d.model, ModelPlan::OnDisk);
+        assert_eq!(
+            reasons(&d),
+            [
+                ("symbol", "pins_from_family"),
+                ("footprint", "land_pattern_unchecked")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_capacitor_takes_a_two_pin_template_and_the_chip_footprint() {
+        let d = decide(
+            &rec("CL05B104KO5NNNC", C::Capacitor, "0402"),
+            &Ask::default(),
+            &libs(),
+        )
+        .unwrap();
+        assert_eq!(d.symbol, SymbolPlan::Template(Class::Capacitor));
+        assert_eq!(
+            d.footprint.as_ref().map(|f| f.name.as_str()),
+            Some("C_0402_1005Metric")
+        );
+    }
+
+    #[test]
+    fn no_pin_source_and_an_unmapped_package_are_named() {
+        let d = decide(&rec("XYZ123", C::Ic, "TO-92"), &Ask::default(), &libs()).unwrap();
+        assert_eq!(d.symbol, SymbolPlan::None);
+        assert!(d.footprint.is_none());
+        assert_eq!(
+            reasons(&d),
+            [("symbol", "no_pin_source"), ("footprint", "no_kicad_match")]
+        );
+        assert!(
+            d.needs_review[0]
+                .fix
+                .as_deref()
+                .unwrap()
+                .contains("--pins FILE")
+        );
+    }
+
+    #[test]
+    fn a_model_not_on_disk_is_to_fetch_and_a_named_footprint_wins() {
+        let mut l = libs();
+        l.models = None;
+        let ask = Ask {
+            footprint_name: Some("Package_TO_SOT_SMD:SOT-23-5".into()),
+            ..Ask::default()
+        };
+        let d = decide(&rec("LMV358IDR", C::Ic, "SOIC-8"), &ask, &l).unwrap();
+        assert_eq!(
+            d.model,
+            ModelPlan::Fetch("Package_TO_SOT_SMD.3dshapes/SOT-23-5.step".into())
+        );
+        let e = decide(
+            &rec("LMV358IDR", C::Ic, "SOIC-8"),
+            &Ask {
+                footprint_name: Some("Package_SO:Nope".into()),
+                ..Ask::default()
+            },
+            &l,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::NotFound);
+    }
+}

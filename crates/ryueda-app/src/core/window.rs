@@ -304,6 +304,9 @@ pub struct Window {
     sent: Sent,
     pub following: Option<String>,
     pub follow_shows: bool,
+    /// The person's looks for the board's layers (`ui.board_layers`,
+    /// ryueda 19.B).
+    pub board_looks: crate::core::board::Looks,
     pub flash: Flash,
     pub flash_on: bool,
     /// Frames, notes, intent, pin numbers: `ryusch::paint::Layer::ALL`'s
@@ -380,6 +383,9 @@ pub struct BoardShown {
     pub side: BoardSide,
     /// The layers drawn (a preset, less those hidden).
     pub layers: Layers,
+    /// Edges and pour outlines cut for the frame, kept while their
+    /// layer's fans are (ryueda 19.B).
+    pub strokes: crate::core::board::Strokes,
     /// Whether the pointer was over the board at the last frame: `B`
     /// there flips the board's side even while comparing a sheet.
     pub hovered: bool,
@@ -468,6 +474,9 @@ impl Window {
             sent: Sent::default(),
             following: None,
             follow_shows: crate::core::prefs::flag("ui.follow_shows"),
+            board_looks: crate::core::board::Looks::from_json(&crate::core::prefs::get(
+                "ui.board_layers",
+            )),
             flash: Flash::default(),
             flash_on: crate::core::prefs::flag("ui.flash_changes"),
             layers: [true; 4],
@@ -537,6 +546,11 @@ impl Window {
     /// Reads the comments again (ryueda 19.A).
     fn ask_comments(&mut self) {
         self.send(req("comment.list", json!({})), Why::Comments);
+    }
+
+    /// The daemon's build: the status line's and About's (ryueda 19.B).
+    pub fn daemon_version(&self) -> &ryueda::proto::VersionInfo {
+        &self.daemon.version
     }
 
     /// The window's person's participant name, as comments name their
@@ -700,6 +714,40 @@ impl Window {
     pub fn flip_board(&mut self) {
         if let Some(b) = self.board.as_mut() {
             b.side = b.side.flipped();
+            self.view.due();
+        }
+    }
+
+    /// `+` and `-`: the board's current layer `by` copper layers on, round
+    /// the stack (ryueda 19.B, #1582). Redrawn from the held cut, nothing
+    /// asked of the daemon but the view sent.
+    pub fn step_layer(&mut self, by: i64) {
+        if let Some(b) = self.board.as_mut()
+            && let Some(sc) = b.scene.as_ref()
+        {
+            b.layers.step(sc, b.side, by);
+            self.view.due();
+        }
+    }
+
+    /// Sets the person's look for a board layer or kind (a swatch's
+    /// menu), kept in `ui.board_layers`; a failure to keep it toasts.
+    pub fn set_board_look(&mut self, key: &str, look: crate::core::board::Look) {
+        self.board_looks.set(key, look);
+        if let Err(e) = crate::core::prefs::set("ui.board_layers", self.board_looks.to_json()) {
+            self.toasts.note(
+                &format!("Layer colours: {}", e.message),
+                true,
+                Instant::now(),
+            );
+        }
+    }
+
+    /// Shift+S: single-layer mode's next state (off, others dimmed,
+    /// others hidden).
+    pub fn single_layer(&mut self) {
+        if let Some(b) = self.board.as_mut() {
+            b.layers.single = b.layers.single.next();
             self.view.due();
         }
     }
@@ -2113,6 +2161,9 @@ impl Window {
             let mut p = json!({});
             if let Some(b) = &v.board {
                 p["board"] = json!({"id": b.id, "side": b.side.name(), "layers": b.layers});
+                if let Some(l) = &b.layer {
+                    p["board"]["layer"] = json!(l);
+                }
                 if let Some((centre, zoom)) = b.camera {
                     p["board"]["camera"] = json!({"centre_nm": centre, "zoom_nm_per_pt": zoom});
                 }
@@ -2178,6 +2229,11 @@ impl Window {
                         .collect(),
                     _ => Vec::new(),
                 },
+                layer: b
+                    .scene
+                    .as_ref()
+                    .and_then(|sc| b.layers.current(sc, b.side))
+                    .map(str::to_owned),
                 camera: b.camera.as_ref().map(nm),
             });
         SheetView {
@@ -2527,6 +2583,40 @@ pub(crate) mod tests {
         ] {
             assert!(Request::from_rpc(m, Some(p.clone())).is_ok(), "{m} {p}");
         }
+    }
+
+    #[test]
+    fn plus_and_minus_step_the_current_layer_and_shift_s_cycles_single_layer_mode() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        w.board.as_mut().unwrap().scene = Some(Board {
+            copper: ["copper.top", "copper.in1", "copper.in2", "copper.bottom"]
+                .map(String::from)
+                .to_vec(),
+            ..Default::default()
+        });
+        let current = |w: &Window| {
+            let b = w.board.as_ref().unwrap();
+            b.layers
+                .current(b.scene.as_ref().unwrap(), b.side)
+                .map(str::to_owned)
+        };
+        assert_eq!(current(&w).as_deref(), Some("copper.top"));
+        w.step_layer(1);
+        assert_eq!(current(&w).as_deref(), Some("copper.in1"));
+        w.step_layer(-2);
+        assert_eq!(current(&w).as_deref(), Some("copper.bottom"));
+        let single = |w: &Window| w.board.as_ref().unwrap().layers.single;
+        w.single_layer();
+        assert_eq!(single(&w), crate::core::board::Single::Dim);
+        w.single_layer();
+        w.single_layer();
+        assert_eq!(single(&w), crate::core::board::Single::Off);
+        // No board: nothing to step.
+        let mut none = Window::for_test();
+        none.step_layer(1);
+        none.single_layer();
+        assert!(none.board.is_none());
     }
 
     #[test]

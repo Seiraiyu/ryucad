@@ -218,6 +218,7 @@ pub fn symbol_create(
     class: Option<&str>,
     template: Option<&str>,
     pins: &[crate::template::PinSpec],
+    pin_table: &[crate::template::PinSpec],
     ops: &[Value],
     expected: Option<&str>,
 ) -> Result<Value> {
@@ -246,28 +247,53 @@ pub fn symbol_create(
         .with("param", "pins"));
     }
     let class = class.map(|c| class_param(c, false)).transpose()?.flatten();
-    let mut s = match template {
-        Some(t) => {
-            let Some(tc) = class_param(t, false)? else {
-                unreachable!("none is refused")
-            };
-            if class.is_some_and(|c| c != tc) {
-                return Err(Error::new(
-                    Code::InvalidParam,
-                    format!("a {t} template draws a symbol of class {t}"),
-                )
-                .with("param", "template"));
-            }
-            let (st, _) = p.standards_for(SELF)?;
-            crate::template::template_units(name, tc, units.unwrap_or(1), pins, &st)?
+    if !pin_table.is_empty() && (template.is_some() || !pins.is_empty()) {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "a pin table is drawn alone: no --template or --pins",
+        )
+        .with("param", "pin_table"));
+    }
+    let mut s = if !pin_table.is_empty() {
+        let (st, _) = p.standards_for(SELF)?;
+        let s = crate::template::from_pins(
+            name,
+            class.unwrap_or(crate::standards::Class::Ic),
+            pin_table,
+            &st,
+        )?;
+        if units.is_some_and(|u| u != s.units) {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "a pin table's units are its pins' units; give no --units",
+            )
+            .with("param", "units"));
         }
-        None => Symbol {
-            name: name.to_owned(),
-            units: units.unwrap_or(1),
-            class,
-            pins: Default::default(),
-            graphics: Default::default(),
-        },
+        s
+    } else {
+        match template {
+            Some(t) => {
+                let Some(tc) = class_param(t, false)? else {
+                    unreachable!("none is refused")
+                };
+                if class.is_some_and(|c| c != tc) {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        format!("a {t} template draws a symbol of class {t}"),
+                    )
+                    .with("param", "template"));
+                }
+                let (st, _) = p.standards_for(SELF)?;
+                crate::template::template_units(name, tc, units.unwrap_or(1), pins, &st)?
+            }
+            None => Symbol {
+                name: name.to_owned(),
+                units: units.unwrap_or(1),
+                class,
+                pins: Default::default(),
+                graphics: Default::default(),
+            },
+        }
     };
     let applied = edit::apply(&mut s, ops, p.manifest.default_unit)?;
     let errors = added_errors(&[], &s.check());
@@ -1422,6 +1448,280 @@ pub fn libcomp_create(
     Ok(v)
 }
 
+/// What `libcomp create --from` makes besides the component (#1593).
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
+pub struct Make {
+    #[serde(flatten)]
+    pub ask: crate::partmake::Ask,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_findings: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
+}
+
+/// `libcomp.create` with `from` and making: the record's symbol,
+/// footprint and model made from this machine's KiCad (`libs`), the
+/// component tying them, all checked and linted in memory and written as
+/// one change (or shown, on a dry run). Refused with the written objects'
+/// `faults` when they would hold a library error, and with `findings`
+/// when the new symbol has a lint finding, unless `allow_findings`.
+#[allow(clippy::too_many_arguments)]
+pub fn libcomp_create_made(
+    session: &mut Session,
+    name: &str,
+    id: Option<&str>,
+    fields: &CompFields,
+    expected: Option<&str>,
+    cats: &crate::parts::Catalogues,
+    make: &Make,
+    libs: &crate::kicadlib::Libraries,
+) -> Result<Value> {
+    use crate::partmake::{ModelPlan, SymbolPlan};
+    let key = fields.from.as_deref().ok_or_else(|| {
+        Error::new(Code::InvalidParam, "making a part takes --from").with("param", "from")
+    })?;
+    let p = session.project();
+    let lib = writable(p, SELF)?;
+    check_revision("library self", &lib.revision, expected)?;
+    if let Some(t) = id
+        && lib.has(ObjKind::Libcomp, t)
+    {
+        return Err(Error::new(
+            Code::DuplicateId,
+            format!("the library already has libcomp {t}"),
+        )
+        .with(
+            "reference",
+            ref_text(SELF, ObjKind::Libcomp, &Id::parse(t, "libcomp")?),
+        ));
+    }
+    let mut r = record_from(p, key, cats)?;
+    if let Some(m) = &fields.mpn {
+        r.mpn = m.clone();
+    }
+    let d = crate::partmake::decide(&r, &make.ask, libs)?;
+    let review = serde_json::to_value(&d.needs_review).expect("reviews serialize");
+    let mut f = from_record(fields, &r);
+    let mut made = serde_json::Map::new();
+    let mut plan = crate::libimport::Plan {
+        alias: SELF.to_owned(),
+        planned: Vec::new(),
+        model_files: Default::default(),
+        models_added: Vec::new(),
+        models_reused: 0,
+        spice: None,
+        notices: Vec::new(),
+        refused: Vec::new(),
+    };
+    // The footprint and its model, through the KiCad import's own plan.
+    if let Some(fp) = &d.footprint {
+        let file = libs
+            .footprint_file(&fp.lib, &fp.name)
+            .expect("decide checked it");
+        let mut models: Vec<std::path::PathBuf> = libs.models.iter().cloned().collect();
+        models.extend(libs.cache.as_ref().map(|c| c.join("models")));
+        let opts = crate::kicad::import::Options {
+            paths: vec![file.clone()],
+            models: if make.ask.model { models } else { Vec::new() },
+            ..Default::default()
+        };
+        let fplan = crate::kicad::import::plan(session, &opts)?;
+        if !fplan.refused.is_empty() {
+            return Err(Error::new(
+                Code::InvalidDocument,
+                format!("KiCad's {}:{} doesn't import", fp.lib, fp.name),
+            )
+            .with("path", file.display().to_string()));
+        }
+        let mut fplan = fplan;
+        // Without a model asked for, no models folder is given, so the
+        // footprint is planned without its model.
+        let planned = fplan.planned.remove(0);
+        let fid = planned.id.clone();
+        let path = session
+            .project()
+            .library(SELF)?
+            .path(ObjKind::Footprint, &fid);
+        let have = session.snapshot().get(&path).cloned();
+        let source = match have {
+            // The library's own, kept (plan decision 5).
+            Some(b) if *b != *planned.text.as_bytes() => "library",
+            _ => {
+                plan.planned.push(planned);
+                plan.model_files = fplan.model_files;
+                plan.models_added = fplan.models_added;
+                plan.models_reused = fplan.models_reused;
+                plan.notices = fplan.notices;
+                "kicad"
+            }
+        };
+        made.insert(
+            "footprint".into(),
+            json!({
+                "from": source,
+                "name": format!("{}:{}", fp.lib, fp.name),
+                "reference": ref_text(SELF, ObjKind::Footprint, &fid),
+            }),
+        );
+        let stored = !plan.models_added.is_empty() || plan.models_reused > 0;
+        made.insert(
+            "model".into(),
+            match (&d.model, stored, source) {
+                (ModelPlan::None, _, _) => json!({"state": "none"}),
+                (_, _, "library") => json!({"state": "library"}),
+                (_, true, _) => json!({"state": "stored"}),
+                (_, false, _) => json!({"state": "missing"}),
+            },
+        );
+        if f.footprints.is_none() {
+            f.footprints = Some(vec![FootprintArg {
+                footprint: fid.to_string(),
+                pins: Default::default(),
+            }]);
+        }
+    }
+    // The symbol.
+    let (st, from) = session.project().standards_for(SELF)?;
+    let mut new_symbol = None;
+    match &d.symbol {
+        _ if f.symbol.is_some() => {}
+        SymbolPlan::None => {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "no symbol to make for this part; give --symbol, or --pins from the datasheet",
+            )
+            .with("param", "symbol")
+            .with("needs_review", review));
+        }
+        SymbolPlan::Template(class) => {
+            let pr = proposed(
+                session.project(),
+                r.category,
+                r.parameters.get("package").map(String::as_str),
+            );
+            match pr.symbol {
+                Some((sym, uses)) => {
+                    made.insert(
+                        "symbol".into(),
+                        json!({"from": "library", "reference": sym, "uses": uses}),
+                    );
+                    f.symbol = Some(sym);
+                }
+                None => {
+                    let sid = Id::parse(class.as_str(), "symbol")?;
+                    let lib = session.project().library(SELF)?;
+                    if !lib.has(ObjKind::Symbol, sid.as_str()) {
+                        let s = crate::template::template(class.as_str(), *class, &[], &st)?;
+                        new_symbol = Some((sid.clone(), s));
+                    }
+                    made.insert(
+                        "symbol".into(),
+                        json!({
+                            "from": "template",
+                            "class": class.as_str(),
+                            "reference": ref_text(SELF, ObjKind::Symbol, &sid),
+                        }),
+                    );
+                    f.symbol = Some(sid.to_string());
+                }
+            }
+        }
+        SymbolPlan::Pins {
+            name: sname,
+            class,
+            from: pins_from,
+            pins,
+        } => {
+            let s = crate::template::from_pins(sname, *class, pins, &st)?;
+            let lib = session.project().library(SELF)?;
+            let sid = name::free(sname, |x| lib.has(ObjKind::Symbol, x));
+            let mut v = serde_json::to_value(pins_from).expect("serializes");
+            v["name"] = json!(sname);
+            v["reference"] = json!(ref_text(SELF, ObjKind::Symbol, &sid));
+            made.insert("symbol".into(), v);
+            f.symbol = Some(sid.to_string());
+            new_symbol = Some((sid, s));
+        }
+    }
+    // The new symbol's lint, before anything is written.
+    if let Some((sid, s)) = &new_symbol {
+        let prefs = crate::lint::prefs(session.project());
+        let cx = crate::symlint::Context {
+            standards: &st,
+            prefs: &prefs,
+            from: &from,
+        };
+        let findings = crate::symlint::lint(s, s.class, &cx);
+        if !findings.is_empty() && !make.allow_findings {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!(
+                    "the drawn symbol has {} lint finding(s); --allow-findings writes it anyway",
+                    findings.len()
+                ),
+            )
+            .with("param", "allow_findings")
+            .with("reference", ref_text(SELF, ObjKind::Symbol, sid))
+            .with("findings", findings));
+        }
+        plan.planned.push(crate::libimport::Planned {
+            kind: ObjKind::Symbol,
+            id: sid.clone(),
+            text: doc::to_string(s, symbol::KIND, symbol::format_of(s)),
+        });
+    }
+    if f.prefix.is_none() {
+        f.prefix = Some(crate::partmake::prefix_for(r.category).to_owned());
+    }
+    // The component.
+    let lib = session.project().library(SELF)?;
+    let cid = match id {
+        Some(t) => Id::parse(t, "libcomp")?,
+        None => name::free(name, |x| lib.has(ObjKind::Libcomp, x)),
+    };
+    let mut c = crate::libcomp::LibComp {
+        symbol: lib_ref(f.symbol.as_deref().expect("set above"), ObjKind::Symbol)?,
+        prefix: String::new(),
+        value: String::new(),
+        description: String::new(),
+        datasheet: String::new(),
+        parameters: Default::default(),
+        manufacturer: String::new(),
+        mpn: String::new(),
+        offers: Vec::new(),
+        category: None,
+        alternates: Vec::new(),
+        footprints: Vec::new(),
+        sim: None,
+        si: None,
+    };
+    fill(&mut c, &f)?;
+    plan.planned.push(crate::libimport::Planned {
+        kind: ObjKind::Libcomp,
+        id: cid.clone(),
+        text: doc::to_string(&c, crate::libcomp::KIND, crate::libcomp::format_of(&c)),
+    });
+    let gate = if make.allow_findings {
+        crate::libimport::Gate::Write
+    } else {
+        crate::libimport::Gate::RefuseErrors
+    };
+    let written = crate::libimport::finish(session, plan, make.dry_run, &gate)?;
+    let mut v = if make.dry_run {
+        json!({"libcomp": c, "reference": ref_text(SELF, ObjKind::Libcomp, &cid)})
+    } else {
+        comp_json(session.project().library(SELF)?, &cid)?
+    };
+    v["from"] = from_json(&r);
+    v["made"] = Value::Object(made);
+    v["needs_review"] = review;
+    v["dry_run"] = json!(make.dry_run);
+    v["files"] = written["files"].clone();
+    v["faults"] = written["faults"].clone();
+    v["revision"] = written["revision"].clone();
+    Ok(v)
+}
+
 /// `libcomp.edit`: the fields given replace the component's, its
 /// parameters merged. With `from`, each of a record's identifiers the
 /// fields don't give is taken where the component's differs (`changed`
@@ -1753,6 +2053,156 @@ pub(crate) mod part_data_tests {
         crate::parts::tests::synced(dir.path());
         let cats = crate::parts::Catalogues::at(dir.path(), 5_000, crate::parts::MAX_AGE);
         (dir, cats)
+    }
+
+    fn kicad_fixture() -> crate::kicadlib::Libraries {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad-lib");
+        crate::kicadlib::Libraries::find(&|_: &str| None, &[root], None).unwrap()
+    }
+
+    fn session_comp(s: &Session, id: &str) -> crate::libcomp::LibComp {
+        let lib = s.project().library(SELF).unwrap();
+        let l = &lib.components[&Id::parse(id, "libcomp").unwrap()];
+        l.item.as_ref().unwrap().clone()
+    }
+
+    fn make() -> Make {
+        Make {
+            ask: crate::partmake::Ask::default(),
+            allow_findings: false,
+            dry_run: false,
+        }
+    }
+
+    #[test]
+    fn a_regulator_is_made_in_one_call() {
+        let (_c, cats) = synced_catalogue();
+        let (_d, mut s) = session_with_capacitor();
+        let before = s.snapshot();
+        let from = fields(json!({"from": "lcsc:C5446"}));
+        let v = libcomp_create_made(
+            &mut s,
+            "ldo",
+            None,
+            &from,
+            None,
+            &cats,
+            &make(),
+            &kicad_fixture(),
+        )
+        .unwrap();
+        assert_eq!(v["made"]["symbol"]["from"], "kicad", "{v}");
+        assert_eq!(v["made"]["symbol"]["name"], "TPS7A20xxPDBV");
+        assert_eq!(
+            v["made"]["symbol"]["reference"],
+            "lib/self/symbol/tps7a20xxpdbv"
+        );
+        assert_eq!(
+            v["made"]["footprint"]["name"],
+            "Package_TO_SOT_SMD:SOT-23-5"
+        );
+        assert_eq!(v["made"]["footprint"]["from"], "kicad");
+        assert_eq!(v["made"]["model"]["state"], "stored");
+        assert_eq!(v["dry_run"], false);
+        let reasons: Vec<&str> = v["needs_review"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["reason"].as_str().unwrap())
+            .collect();
+        assert_eq!(reasons, ["pins_from_family", "land_pattern_unchecked"]);
+        let c = &session_comp(&s, "ldo");
+        assert_eq!(c.mpn, "TPS7A2033PDBVR");
+        assert_eq!(c.prefix, "U");
+        assert_eq!(
+            c.footprints[0].footprint.id.as_str(),
+            "package_to_sot_smd_sot-23-5"
+        );
+        // Four new files: the symbol, the footprint, its model and the
+        // component (`.gitattributes` may gain its models line too).
+        let added: Vec<String> = s
+            .snapshot()
+            .keys()
+            .filter(|k| !before.contains_key(*k) && !k.ends_with(".gitattributes"))
+            .cloned()
+            .collect();
+        assert_eq!(added.len(), 4, "{added:?}");
+        // A dry run of another writes nothing.
+        let dry = Make {
+            dry_run: true,
+            ..make()
+        };
+        let snap = s.snapshot();
+        let v = libcomp_create_made(
+            &mut s,
+            "ldo2",
+            None,
+            &from,
+            None,
+            &cats,
+            &dry,
+            &kicad_fixture(),
+        )
+        .unwrap();
+        assert_eq!(v["dry_run"], true);
+        // The footprint and model are the library's already.
+        assert_eq!(v["made"]["footprint"]["from"], "kicad");
+        assert_eq!(s.snapshot(), snap);
+    }
+
+    #[test]
+    fn a_capacitor_takes_the_librarys_symbol_and_kicads_footprint() {
+        let (_c, cats) = synced_catalogue();
+        let (_d, mut s) = session_with_capacitor();
+        let from = fields(json!({"from": "lcsc:C1525", "parameters": {"capacitance": "100 nF"}}));
+        let v = libcomp_create_made(
+            &mut s,
+            "100n",
+            None,
+            &from,
+            None,
+            &cats,
+            &make(),
+            &kicad_fixture(),
+        )
+        .unwrap();
+        assert_eq!(v["made"]["symbol"]["from"], "library", "{v}");
+        assert_eq!(
+            v["made"]["footprint"]["name"],
+            "Capacitor_SMD:C_0402_1005Metric"
+        );
+    }
+
+    #[test]
+    fn a_part_with_no_pin_source_is_refused_with_what_to_do() {
+        let (_c, cats) = synced_catalogue();
+        let (_d, mut s) = session_with_capacitor();
+        let mut f = fields(json!({"from": "lcsc:C5446"}));
+        f.mpn = Some("NOPE9000".into());
+        let e = libcomp_create_made(
+            &mut s,
+            "x",
+            None,
+            &f,
+            None,
+            &cats,
+            &make(),
+            &kicad_fixture(),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
+        assert_eq!(e.details["needs_review"][0]["reason"], "no_pin_source");
+        // With a pin table it is made.
+        let mut m = make();
+        m.ask.pins = Some(
+            crate::pintable::read(
+                "number,name,type\n1,IN,pwr\n2,GND,pwr\n3,EN,in\n4,NC,nc\n5,OUT,power_out\n",
+            )
+            .unwrap(),
+        );
+        let v =
+            libcomp_create_made(&mut s, "x", None, &f, None, &cats, &m, &kicad_fixture()).unwrap();
+        assert_eq!(v["made"]["symbol"]["from"], "pin_table", "{v}");
     }
 
     #[test]

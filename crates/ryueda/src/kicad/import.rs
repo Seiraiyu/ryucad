@@ -651,12 +651,21 @@ fn notes_for(path: &Path, notes: &Notes, power: &[String], demorgan: &[String]) 
     out
 }
 
-/// `import.kicad`.
+/// `import.kicad`: [`plan`], then the write.
 pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> Result<Value> {
+    let alias = opts.into.clone().unwrap_or_else(|| SELF.to_owned());
+    let lib = session.project().library(&alias)?;
+    check_revision(&format!("library {alias}"), &lib.revision, expected)?;
+    let plan = plan(session, opts)?;
+    crate::libimport::finish(session, plan, opts.dry_run, &crate::libimport::Gate::Write)
+}
+
+/// What an import of `opts` would write, read and checked, writing
+/// nothing (`libcomp create --from` plans one footprint so, #1593).
+pub fn plan(session: &mut Session, opts: &Options) -> Result<crate::libimport::Plan> {
     let p = session.project();
     let alias = opts.into.clone().unwrap_or_else(|| SELF.to_owned());
     let lib = p.library(&alias)?;
-    check_revision(&format!("library {alias}"), &lib.revision, expected)?;
     let src = classify(&opts.paths)?;
     let mut notices: Vec<Fault> = Vec::new();
     let mut refused: Vec<Value> = Vec::new();
@@ -1061,7 +1070,7 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
         notices,
         refused,
     };
-    crate::libimport::finish(session, plan, opts.dry_run)
+    Ok(plan)
 }
 
 /// A KiCad `Reference`'s letters, after any `#`: a component's prefix.
@@ -1136,5 +1145,28 @@ mod spice_tests {
             Some(syms.join("a.lib"))
         );
         assert_eq!(find_spice("nope.lib", &syms, &dirs), None);
+    }
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+
+    #[test]
+    fn one_footprint_is_planned_with_its_model_and_nothing_written() {
+        let (_d, mut s) = crate::libcmd::part_data_tests::session_with_capacitor();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad-lib");
+        let opts = Options {
+            paths: vec![root.join("footprints/Package_TO_SOT_SMD.pretty/SOT-23-5.kicad_mod")],
+            models: vec![root.join("3dmodels")],
+            ..Default::default()
+        };
+        let before = s.snapshot();
+        let pl = plan(&mut s, &opts).unwrap();
+        assert_eq!(pl.planned.len(), 1);
+        assert_eq!(pl.planned[0].id.as_str(), "package_to_sot_smd_sot-23-5");
+        assert_eq!(pl.models_added, ["sot-23-5.step"]);
+        assert!(pl.refused.is_empty());
+        assert_eq!(s.snapshot(), before);
     }
 }

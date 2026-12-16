@@ -7447,6 +7447,45 @@ fn body_deletes_section(golden: &mut Golden) {
     }
 }
 
+/// Mirrors that drop their source (#1517): pcb inserted, its board
+/// mirrored about yz as a new copy that doesn't keep it, and a founder
+/// `a` mirrored about zx likewise; the shown keys (u1, and the two
+/// copies), their dumps and the part's hash, on 1 and 4 threads.
+fn mirror_drops_section(golden: &mut Golden) {
+    use serde_json::json;
+    let mut s = golden.section("mirror_drops");
+    let make = |s: &mut ryucad::session::Session| {
+        pcb(s);
+        must_call(s, "part.create", json!({"part": "p"}));
+        must_call(
+            s,
+            "feature.add",
+            json!({"part": "p", "type": "box", "id": "a",
+                   "params": {"x": "5 mm", "y": "5 mm", "z": "5 mm"},
+                   "placement": {"origin": ["0 mm", "40 mm", "0 mm"]}}),
+        );
+        must_call(
+            s,
+            "feature.add",
+            json!({"part": "p", "type": "insert", "id": "i", "of": "pcb", "rev": "working"}),
+        );
+        for (id, solid, plane) in [("rb", "i/board", "yz"), ("ra", "a", "zx")] {
+            must_call(
+                s,
+                "feature.add",
+                json!({"part": "p", "type": "mirror", "id": id, "solid": solid,
+                       "plane": plane, "operation": "new", "keep": false}),
+            );
+        }
+    };
+    let one = inserted_lines(1, &["p"], make);
+    let four = inserted_lines(4, &["p"], make);
+    assert_eq!(one, four, "1 thread vs 4");
+    for l in &one {
+        s.str(l);
+    }
+}
+
 /// One test per section (`section::<name>`), each checking only its own
 /// line of the golden file, so no one test runs long and they run in
 /// parallel (issue #441); `section::listed` keeps the file to these
@@ -8057,6 +8096,7 @@ sections! {
     partial_blend_delete => partial_blend_delete_section(&mut golden),
     draft_reports => draft_reports_section(&mut golden),
     mirrors => mirrors_section(&mut golden),
+    mirror_drops => mirror_drops_section(&mut golden),
     splits => splits_section(&mut golden),
     sheet_metal => sheet_metal_section(&mut golden),
     sheet_metal_report => sheet_metal_report_section(&mut golden),
