@@ -718,7 +718,10 @@ fn ryuedas_release_carries_the_skills() {
         "the stage step writes share/skills with the built binary"
     );
     let smoke = std::fs::read_to_string(root().join("scripts/smoke-ryueda.sh")).unwrap();
-    assert!(smoke.contains("skills install --dir"), "the smoke run installs the skills");
+    assert!(
+        smoke.contains("skills install --dir"),
+        "the smoke run installs the skills"
+    );
 }
 
 /// ryuplm's desktop registration (design 938, Shipping): the files the

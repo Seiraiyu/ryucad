@@ -61,7 +61,9 @@ pub fn render(text: &str, s: &Shipped) -> String {
         .replace("{{commit}}", s.commit);
     match pip_version(s.version) {
         Some(v) => text.replace("{{pip_version}}", &v),
-        None => text.replace("=={{pip_version}}", "").replace("{{pip_version}}", ""),
+        None => text
+            .replace("=={{pip_version}}", "")
+            .replace("{{pip_version}}", ""),
     }
 }
 
@@ -704,7 +706,12 @@ mod tests {
         let names: Vec<&str> = t.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
             names,
-            ["demo-board", "demo-board/routing", "demo-start", "demo-start/loop"]
+            [
+                "demo-board",
+                "demo-board/routing",
+                "demo-start",
+                "demo-start/loop"
+            ]
         );
         assert_eq!(t[0].description, "Use when laying out a demo board.");
         assert_eq!(t[1].description, "Routing by intent");
@@ -734,15 +741,27 @@ mod tests {
     #[test]
     fn a_bare_reference_two_skills_have_is_ambiguous() {
         static TWO: &[(&str, &str)] = &[
-            ("demo-a/SKILL.md", "---\nname: demo-a\ndescription: a\n---\nreferences/x.md\n"),
+            (
+                "demo-a/SKILL.md",
+                "---\nname: demo-a\ndescription: a\n---\nreferences/x.md\n",
+            ),
             ("demo-a/references/x.md", "# X\n"),
-            ("demo-b/SKILL.md", "---\nname: demo-b\ndescription: b\n---\nreferences/x.md\n"),
+            (
+                "demo-b/SKILL.md",
+                "---\nname: demo-b\ndescription: b\n---\nreferences/x.md\n",
+            ),
             ("demo-b/references/x.md", "# X\n"),
         ];
-        let s = Shipped { files: TWO, ..shipped("1.0.0") };
+        let s = Shipped {
+            files: TWO,
+            ..shipped("1.0.0")
+        };
         let e = topic(&s, "x").unwrap_err();
         assert_eq!(e.code, Code::NotFound);
-        assert_eq!(e.details["candidates"], serde_json::json!(["demo-a/x", "demo-b/x"]));
+        assert_eq!(
+            e.details["candidates"],
+            serde_json::json!(["demo-a/x", "demo-b/x"])
+        );
     }
 
     #[test]
@@ -755,19 +774,29 @@ mod tests {
             ),
             "{out}"
         );
-        assert!(out.ends_with("See [the loop](references/loop.md).\n"), "{out}");
+        assert!(
+            out.ends_with("See [the loop](references/loop.md).\n"),
+            "{out}"
+        );
     }
 
     #[test]
     fn check_finds_what_agent_skills_refuse() {
-        assert!(check(FILES, "demo").is_empty(), "{:?}", check(FILES, "demo"));
+        assert!(
+            check(FILES, "demo").is_empty(),
+            "{:?}",
+            check(FILES, "demo")
+        );
         static BAD: &[(&str, &str)] = &[
             (
                 "demo-x/SKILL.md",
                 "---\nname: demo-y\n---\n\n# X\n\nSee references/gone.md. {{oops}}\n",
             ),
             ("demo-x/references/orphan.md", "Orphan\n"),
-            ("other_x/SKILL.md", "---\nname: other_x\ndescription: d\n---\n"),
+            (
+                "other_x/SKILL.md",
+                "---\nname: other_x\ndescription: d\n---\n",
+            ),
         ];
         let found = check(BAD, "demo").join("\n");
         for want in [
@@ -866,7 +895,10 @@ mod tests {
             ("sh", Some("divider"), 3)
         );
         assert_eq!(b[0].body, "ryueda check\n");
-        assert_eq!(b[1].attrs.get("op").map(String::as_str), Some("board.place"));
+        assert_eq!(
+            b[1].attrs.get("op").map(String::as_str),
+            Some("board.place")
+        );
         assert_eq!(
             b[2].attrs.get("expect-error").map(String::as_str),
             Some("not_found")
@@ -877,10 +909,19 @@ mod tests {
     fn commands_join_continuations_drop_comments_and_split_words() {
         let body = "# a comment\nryueda board place main R1 \\\n  --at 3,3\n\nryueda place top 'beside R2 R1 right' \"net OUT label\"\nryueda board edit main --stackup '{\"layers\": []}'\n";
         let c = testing::commands(body, "ryueda").unwrap();
-        assert_eq!(c[0], ["ryueda", "board", "place", "main", "R1", "--at", "3,3"]);
+        assert_eq!(
+            c[0],
+            ["ryueda", "board", "place", "main", "R1", "--at", "3,3"]
+        );
         assert_eq!(
             c[1],
-            ["ryueda", "place", "top", "beside R2 R1 right", "net OUT label"]
+            [
+                "ryueda",
+                "place",
+                "top",
+                "beside R2 R1 right",
+                "net OUT label"
+            ]
         );
         assert_eq!(c[2][4], "{\"layers\": []}");
         for bad in [

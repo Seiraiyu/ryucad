@@ -16834,7 +16834,11 @@ fn docs_print_the_skills_as_markdown() {
     assert!(index.status.success());
     let text = String::from_utf8(index.stdout).unwrap();
     assert!(text.starts_with("# ryueda guides"), "{text}");
-    for want in ["ryueda-start", "ryueda skills install", "ryueda docs <topic>"] {
+    for want in [
+        "ryueda-start",
+        "ryueda skills install",
+        "ryueda docs <topic>",
+    ] {
         assert!(text.contains(want), "{want}: {text}");
     }
     for name in ["ryueda-start", "start"] {
@@ -16907,7 +16911,10 @@ fn skills_install_and_list() {
 /// absent, keeps them when present, and --no-agents-md writes neither.
 #[test]
 fn init_writes_agents_md_when_absent() {
-    for (args, written) in [(vec!["init"], true), (vec!["init", "--no-agents-md"], false)] {
+    for (args, written) in [
+        (vec!["init"], true),
+        (vec!["init", "--no-agents-md"], false),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let (code, v) = parse(bare(dir.path(), &args), dir.path());
         assert_eq!(code, 0, "{v}");
@@ -16915,7 +16922,10 @@ fn init_writes_agents_md_when_absent() {
         assert_eq!(dir.path().join("CLAUDE.md").is_file(), written, "{args:?}");
         if written {
             let text = fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
-            assert!(text.contains("ryueda docs") && !text.contains("{{"), "{text}");
+            assert!(
+                text.contains("ryueda docs") && !text.contains("{{"),
+                "{text}"
+            );
             assert_eq!(
                 fs::read_to_string(dir.path().join("CLAUDE.md")).unwrap(),
                 "@AGENTS.md\n"

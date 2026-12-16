@@ -68,7 +68,8 @@ pub fn init_with(root: &Path, unit: Option<Unit>, library: bool, agents_md: bool
     } else if agents.exists() {
         "kept"
     } else {
-        let text = ryu_doc::skills::topic(&crate::skills::shipped(), "agents-md")?.unwrap_or_default();
+        let text =
+            ryu_doc::skills::topic(&crate::skills::shipped(), "agents-md")?.unwrap_or_default();
         write_atomic(&agents, text)?;
         let claude = root.join("CLAUDE.md");
         if !claude.exists() {

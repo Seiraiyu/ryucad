@@ -8678,9 +8678,9 @@ fn command() -> clap::Command {
         .get_subcommands()
         .map(|s| s.get_name().to_owned())
         .collect();
-    names
-        .iter()
-        .fold(root, |root, n| root.mut_subcommand(n, |s| point(s, guide_for(n))))
+    names.iter().fold(root, |root, n| {
+        root.mut_subcommand(n, |s| point(s, guide_for(n)))
+    })
 }
 
 /// `ryueda docs`: one topic's Markdown, or the index; an unknown topic is

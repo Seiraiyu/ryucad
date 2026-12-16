@@ -50,7 +50,10 @@ fn every_code_a_skill_names_exists() {
 fn every_json_op_block_is_a_request() {
     let mut bad = Vec::new();
     for (path, text) in files() {
-        for b in testing::blocks(text).into_iter().filter(|b| b.lang == "json") {
+        for b in testing::blocks(text)
+            .into_iter()
+            .filter(|b| b.lang == "json")
+        {
             let Some(method) = b.attrs.get("op") else {
                 continue;
             };
@@ -82,7 +85,10 @@ fn copy_renamed(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap() {
         let e = e.unwrap();
-        let name = e.file_name().to_string_lossy().replace("Ryu_Test", "MyParts");
+        let name = e
+            .file_name()
+            .to_string_lossy()
+            .replace("Ryu_Test", "MyParts");
         let t = to.join(name);
         if e.path().is_dir() {
             copy_renamed(&e.path(), &t);
