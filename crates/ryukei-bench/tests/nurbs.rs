@@ -28,6 +28,7 @@ use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::geom::{Curve, Frame, KnotVector, Line, NurbsCurve, Point3, Rigid, Vector3};
 use ryukei::intersect::{SurfaceHit, face_box, surface_surface};
 use ryukei::measure::{Entity, Properties, properties};
+use ryukei::name::Derive;
 use ryukei::name::{Name, OpKey};
 use ryukei::offset::{OffsetSpec, ShellSpec, offset_body, shell};
 use ryukei::primitive;

@@ -31,6 +31,9 @@ pub struct Session {
     pub settings: Settings,
     /// The last doctor report, once asked for.
     pub doctor: Option<Value>,
+    /// Bumped whenever `doctor` is set: the tree's badges come from it
+    /// (#1503).
+    pub doctor_rev: u64,
     /// Whether a report is on its way, and whether the project changed
     /// meanwhile, so the badges need another.
     pub(super) doctor_waiting: bool,
@@ -449,7 +452,10 @@ impl Session {
                 }
                 fx.then(Then::MotionShown);
             }
-            (Asked::Doctor, Ok(a)) => self.doctor = Some(crate::core::doctor::report_of(&a.result)),
+            (Asked::Doctor, Ok(a)) => {
+                self.doctor = Some(crate::core::doctor::report_of(&a.result));
+                self.doctor_rev += 1;
+            }
             // A whole reading, or one changed setting: read them all again,
             // which also brings the project revision up to date.
             (Asked::Config, Ok(a)) if a.result.get("settings").is_some() => {

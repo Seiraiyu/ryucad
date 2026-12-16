@@ -2497,6 +2497,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::doc::assembly::Pose;
     use crate::doc::import::FileRef;
+    use ryukei::name::Derive;
 
     fn id(s: &str) -> Id {
         Id::parse(s, "feature").unwrap()

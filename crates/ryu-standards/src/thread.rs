@@ -74,12 +74,11 @@ impl Standard {
 
 use crate::{Nm, Source, Valued, iso_metric, iso_metric_limits, pipe, unified};
 
-/// A thread's pitch: millimetres for ISO metric, threads per inch for
-/// unified threads, tenths of a thread per inch for pipe (11.5).
+/// A thread's pitch: millimetres for ISO metric, tenths of a thread per
+/// inch for unified and pipe threads (`45` is 4.5, `115` is 11.5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pitch {
     Mm(Nm),
-    Tpi(u16),
     Tpi10(u32),
 }
 
@@ -88,19 +87,17 @@ impl Pitch {
     pub fn nm(self) -> (i128, i128) {
         match self {
             Pitch::Mm(n) => (i128::from(n), 1),
-            Pitch::Tpi(t) => (i128::from(crate::NM_PER_IN), i128::from(t)),
             Pitch::Tpi10(t) => (i128::from(crate::NM_PER_IN) * 10, i128::from(t)),
         }
     }
 
-    /// As specs write it: `1.0`, `1.25`; `20`; `11.5`.
+    /// As specs write it: `1.0`, `1.25`; `20`, `4.5`, `11.5`.
     pub fn text(self) -> String {
         match self {
             Pitch::Mm(n) => {
                 let t = crate::mm_decimal(n);
                 if t.contains('.') { t } else { format!("{t}.0") }
             }
-            Pitch::Tpi(t) => t.to_string(),
             Pitch::Tpi10(t) if t % 10 == 0 => (t / 10).to_string(),
             Pitch::Tpi10(t) => format!("{}.{}", t / 10, t % 10),
         }
@@ -285,12 +282,15 @@ pub fn lookup(
             let own = in_series(s).filter(|&t| t != 0);
             let t = match (pitch, own) {
                 (None, Some(t)) => t,
-                (Some(Pitch::Tpi(t)), Some(o)) if t == o => t,
-                (Some(Pitch::Tpi(t)), None) if unified::UN_TPI.contains(&t) => t,
+                (Some(Pitch::Tpi10(t)), Some(o)) if t == o => t,
+                (Some(Pitch::Tpi10(t)), None) if unified::UN_TPI10.contains(&t) => t,
                 _ => {
                     let listed = match own {
-                        Some(o) => vec![o.to_string()],
-                        None => unified::UN_TPI.iter().map(u16::to_string).collect(),
+                        Some(o) => vec![Pitch::Tpi10(o).text()],
+                        None => unified::UN_TPI10
+                            .iter()
+                            .map(|&t| Pitch::Tpi10(t).text())
+                            .collect(),
                     };
                     return Err(Unknown::Pitch { listed });
                 }
@@ -309,7 +309,7 @@ pub fn lookup(
                 standard,
                 size: s.name,
                 major: Some(Valued::new(s.major, fact)),
-                pitch: Valued::new(Pitch::Tpi(t), Source::Public("FED-STD-H28/2B")),
+                pitch: Valued::new(Pitch::Tpi10(t), Source::Public("FED-STD-H28/2B")),
                 coarse: own.is_some(),
                 class: Some(c.text().to_owned()),
                 default_class: c == unified::Class::DEFAULT,
@@ -467,8 +467,10 @@ mod tests {
         let q = lookup(Standard::Unc, "1/4", None, None).unwrap();
         assert_eq!(
             (q.pitch.value, q.class.as_deref()),
-            (Pitch::Tpi(20), Some("2B"))
+            (Pitch::Tpi10(200), Some("2B"))
         );
+        assert_eq!(Pitch::Tpi10(45).text(), "4.5");
+        assert_eq!(Pitch::Tpi10(200).text(), "20");
         let npt = lookup(Standard::Npt, "1/8", None, None).unwrap();
         assert_eq!(
             (npt.pitch.value, npt.taper, npt.minor),
@@ -508,9 +510,26 @@ mod tests {
             Unknown::ClassNotTaken
         );
         assert!(matches!(
-            lookup(Standard::Un, "1/2", Some(Pitch::Tpi(12)), None),
-            Ok(t) if t.pitch.value == Pitch::Tpi(12)
+            lookup(Standard::Un, "1/2", Some(Pitch::Tpi10(120)), None),
+            Ok(t) if t.pitch.value == Pitch::Tpi10(120)
         ));
+    }
+
+    #[test]
+    fn two_inch_unc_is_four_and_a_half_tpi() {
+        let t = lookup(Standard::Unc, "2", None, None).unwrap();
+        assert_eq!(t.pitch.value, Pitch::Tpi10(45));
+        assert_eq!(t.class.as_deref(), Some("2B"));
+        assert!(lookup(Standard::Unc, "2", Some(Pitch::Tpi10(45)), None).is_ok());
+        let Err(Unknown::Pitch { listed }) =
+            lookup(Standard::Unc, "2", Some(Pitch::Tpi10(40)), None)
+        else {
+            panic!()
+        };
+        assert_eq!(listed, ["4.5"]);
+        assert!(lookup(Standard::Un, "3", Some(Pitch::Tpi10(80)), None).is_ok());
+        assert!(sizes(Standard::Unc).contains(&"4"));
+        assert!(!sizes(Standard::Unf).contains(&"2"));
     }
 
     #[test]

@@ -41,6 +41,7 @@ pub(crate) use divide::divide_in;
 pub use divide::{Divided, Sides, divide, divide_sides_with, divide_with};
 
 use crate::geom::{Point3, Rigid};
+use crate::name::Derive;
 use crate::name::{Journal, Name, OpKey};
 use crate::topo::{Body, BodyKind, EdgeId, FaceId, VertexId};
 use crate::work::{Meter, Work};

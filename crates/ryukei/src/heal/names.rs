@@ -19,6 +19,7 @@
 //! edges), and by their order in the shape where that ties too.
 
 use super::{Loop, Shape};
+use crate::name::Derive;
 use crate::name::{ImportRole, Name, OpKey, Role};
 use crate::topo::dump;
 use std::collections::BTreeMap;

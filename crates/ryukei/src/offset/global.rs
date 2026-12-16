@@ -40,6 +40,7 @@ use crate::geom::{Point2, Point3};
 use crate::intersect::{
     Inclusion, Place, face_box, face_off_ball, point_in_body_in, point_in_face,
 };
+use crate::name::Derive;
 use crate::name::{Journal, Name, OpKey};
 use crate::split::Piece;
 use crate::tol::LINEAR_RESOLUTION;

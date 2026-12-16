@@ -1496,6 +1496,8 @@ pub(crate) mod tests {
             (
                 model::NetRef::Pad(r1, "2".into()),
                 Via {
+                    layers: Default::default(),
+                    unused: Default::default(),
                     net: String::new(),
                     at: [10 * mm, 5 * mm],
                     drill_nm: 300_000,

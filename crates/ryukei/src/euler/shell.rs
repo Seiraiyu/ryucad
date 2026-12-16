@@ -280,6 +280,7 @@ pub fn kvr(body: &mut Body, loop_: LoopId) -> Result<Journal, Error> {
 mod tests {
     use super::*;
     use crate::euler::tests::{K, plane_body, shape};
+    use crate::name::Derive;
     use crate::name::Name;
     use crate::topo::Counts;
 

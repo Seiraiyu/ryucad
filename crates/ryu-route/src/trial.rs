@@ -143,6 +143,7 @@ mod tests {
             diameter: 600_000,
             drill: 300_000,
             span: (0, 1),
+            diameters: Vec::new(),
         }
     }
 

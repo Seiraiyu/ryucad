@@ -25,6 +25,7 @@ use crate::geom::{
 };
 use crate::intersect::coincide::{coincident, planar_rows};
 use crate::intersect::{Place, point_in_face};
+use crate::name::Derive;
 use crate::name::{BooleanRole, Journal, Name, OpKey, Role};
 use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, EdgeId, FaceId, FinId, Pcurve, VertexId};

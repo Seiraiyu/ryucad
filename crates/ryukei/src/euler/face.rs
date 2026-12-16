@@ -273,6 +273,7 @@ mod tests {
     use crate::euler::tests::{K, counts, line, plane_body, shape};
     use crate::euler::{Mev, mev, mvfs};
     use crate::geom::{Circle, Curve, Frame, Point3};
+    use crate::name::Derive;
     use crate::name::Name;
 
     fn p(x: f64, y: f64) -> Point3 {

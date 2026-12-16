@@ -10,7 +10,7 @@
 use super::files::{Obj, invalid};
 use super::id::Id;
 use crate::error::{Code, Error, Result};
-use ryukei::name::Name;
+use ryu_name::Name;
 use serde_json::{Value, json};
 
 /// A face, edge or vertex of `feature`'s body.
@@ -22,9 +22,7 @@ pub struct Reference {
 
 /// A stable name from its 32 lowercase hex digits.
 pub fn parse_name(s: &str) -> Option<Name> {
-    let hex = s.len() == 32 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
-    hex.then(|| u128::from_str_radix(s, 16).ok().map(Name::from_u128))
-        .flatten()
+    Name::parse_hex(s)
 }
 
 impl Reference {
@@ -104,6 +102,20 @@ impl Reference {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_read_only_as_written() {
+        let n = parse_name("230a95de0113977e565e67b9356eeaf5").unwrap();
+        assert_eq!(n.to_string(), "230a95de0113977e565e67b9356eeaf5");
+        assert_eq!(n.to_u128(), 0x230a95de0113977e565e67b9356eeaf5);
+        for bad in [
+            "",
+            "230A95DE0113977E565E67B9356EEAF5",
+            "+30a95de0113977e565e67b9356eeaf5",
+        ] {
+            assert!(parse_name(bad).is_none(), "{bad:?}");
+        }
+    }
 
     const NAME: &str = "0123456789abcdef0123456789abcdef";
 

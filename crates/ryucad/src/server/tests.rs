@@ -5762,3 +5762,57 @@ fn a_cut_that_changes_nothing_warns_and_the_part_builds_on() {
     .unwrap();
     assert!(v.get("warnings").is_none(), "{v}");
 }
+
+/// #1661: an assembly placing a part of nested inserts (`c` inserts `b`,
+/// which inserts the box `a`) names its occurrence by the instance path
+/// alone, and the occurrence's solid by its key, `<insert>/<source key>`
+/// at every level: `inspect` and `mesh.get` agree, and the insert's own
+/// path inside the part (`c1/ib/ia`, what 0.12's window asked for) is no
+/// occurrence.
+#[test]
+fn nested_inserts_occurrences_are_named_by_instance_path() {
+    let (_dir, mut s) = fresh();
+    let mut must =
+        |m: &str, p: Value| call(&mut s, m, p.clone()).unwrap_or_else(|e| panic!("{m} {p}: {e:?}"));
+    must("part.create", json!({"part": "a"}));
+    must(
+        "feature.add",
+        json!({"part": "a", "type": "box", "id": "blk",
+               "params": {"x": "10 mm", "y": "10 mm", "z": "10 mm"}}),
+    );
+    for (part, id, of) in [("b", "ia", "a"), ("c", "ib", "b")] {
+        must("part.create", json!({"part": part}));
+        must(
+            "feature.add",
+            json!({"part": part, "type": "insert", "id": id, "of": of, "rev": "working",
+                   "placement": {"origin": ["0 mm", "0 mm", "5 mm"]}}),
+        );
+    }
+    must("part.create", json!({"part": "d", "kind": "assembly"}));
+    must(
+        "feature.add",
+        json!({"part": "d", "type": "instance", "id": "c1", "of": "c"}),
+    );
+    let d = must("inspect", json!({"part": "d"}));
+    let o = &d["occurrences"][0];
+    assert_eq!(
+        (o["path"].as_str(), o["solids"][0]["solid"].as_str()),
+        (Some("c1"), Some("ib/ia/blk")),
+        "{d}"
+    );
+    let v = must("mesh.get", json!({"part": "d", "features": ["c1"]}));
+    let labels: Vec<&str> = v["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["feature"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["c1/ib/ia/blk"], "{v}");
+    let e = call(
+        &mut s,
+        "mesh.get",
+        json!({"part": "d", "features": ["c1/ib/ia"]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, Code::NotFound);
+}

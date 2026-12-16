@@ -958,7 +958,7 @@ impl InstancePattern {
                     Quantity::from_json_as(&o.take("angle")?, Field::Angle, &|n| env.get(n))
                         .map_err(|e| e.with("pointer", "/angle"))?;
                 let a = angle.radians();
-                if a <= 0.0 || a > core::f64::consts::TAU + ryukei::tol::ANGULAR_RESOLUTION {
+                if a <= 0.0 || a > core::f64::consts::TAU + ryu_math::tol::ANGULAR_RESOLUTION {
                     return Err(Error::new(
                         Code::InvalidParam,
                         format!(

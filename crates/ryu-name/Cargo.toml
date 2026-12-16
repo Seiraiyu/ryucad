@@ -1,0 +1,9 @@
+[package]
+name = "ryu-name"
+description = "A stable name: the 128-bit value ryukei derives for a face, edge or vertex and ryucad's files store, without the kernel"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]

@@ -110,6 +110,7 @@ pub fn block(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::name::Derive;
     use crate::name::{FaceRole, Name, Role};
     use crate::primitive::tests::{K, solid, sound, tilted};
     use crate::topo::EntityId;

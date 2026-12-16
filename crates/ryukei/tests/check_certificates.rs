@@ -52,8 +52,12 @@ fn nurbs_sides_crossing_along_an_isoline_check_in_bounded_work() {
 /// at the one vertex they share, cut out with their neighbours. Their
 /// contact there is a saddle (`ctc_02s_pair_is_a_saddle_tangent_contact`):
 /// the surfaces cross along two curves through the vertex, nearly
-/// tangent, which no trace or certificate settles yet, so the pair is
-/// `CannotCheck`. Pinned so a fix shows.
+/// tangent. Outside the vertex's touch cube the trace itself fails, in
+/// the slices beside the fillet edges (3.1 and 5.1 µm tolerances) up to
+/// 3.4 mm from the vertex, so design 1345's tube stretch has no traced
+/// stretch to place; neither face keeps off the other's surface outside
+/// strips round its own tolerant edges up to 100 tolerances wide (ryukei
+/// 28.C). The pair is `CannotCheck`, pinned so a fix shows.
 #[test]
 #[cfg_attr(
     debug_assertions,
