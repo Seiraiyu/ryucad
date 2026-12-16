@@ -1747,6 +1747,8 @@ fn a_breakout_track_write_answers_its_delta_within_its_bar() {
         .unwrap()
         .to_owned();
     let mut worst = Duration::ZERO;
+    // Each timed track lies off the board, an error DRC reports, so it
+    // says --allow-errors (#1565).
     for i in 0..5 {
         let y = format!("{}", 1 + i);
         let t = Instant::now();
@@ -1764,6 +1766,7 @@ fn a_breakout_track_write_answers_its_delta_within_its_bar() {
             &format!("24,{y}"),
             "--id",
             &format!("x{i}"),
+            "--allow-errors",
         ]);
         worst = worst.max(t.elapsed());
         assert!(v["drc"].get("added").is_some(), "{v}");
@@ -1812,7 +1815,7 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
     // The bar's own GND track and via go in the bottom left corner, open
     // top GND pour over the in1 plane in the round's board (32 x 16 mm,
     // TP3 above it): DRC judges them wherever they land, so each delta is
-    // real either way.
+    // real either way, so the writes say --allow-errors (#1565).
     let (x0, y0) = (3.0, 1.2);
     let outer = "top";
     let mut worst = BTreeMap::new();
@@ -1845,6 +1848,7 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
                 &format!("{x},{}", y + 0.4),
                 "--id",
                 &track,
+                "--allow-errors",
             ],
         );
         time(
@@ -1860,6 +1864,7 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
                 &format!("{x},{}", y + 0.4),
                 "--id",
                 &format!("bv{i}"),
+                "--allow-errors",
             ],
         );
         time(
@@ -1904,6 +1909,7 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
                 &format!("{x},{}", y0 + 0.4),
                 "--id",
                 &format!("ba{i}"),
+                "--allow-errors",
             ],
         );
     }

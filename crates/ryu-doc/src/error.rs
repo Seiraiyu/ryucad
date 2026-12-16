@@ -1329,6 +1329,9 @@ pub enum Code {
     /// ryueda DRC finding (an error): a track closer to another island's
     /// solder mask opening than the preset allows.
     DrcMaskClearance,
+    /// ryueda DRC finding (an error): a via in a surface pad of its own
+    /// net, on a preset that doesn't fill and cap vias in pads (#1475).
+    DrcViaInPad,
     /// ryueda DRC finding (an error): a track narrower than the preset's
     /// minimum.
     DrcTrackWidth,
@@ -1375,6 +1378,9 @@ pub enum Code {
     BoardClassNotFound,
     /// A board names a preset that is neither built in nor the project's.
     BoardPresetNotFound,
+    /// ryueda board edit warning: a board's copper layers aren't its
+    /// preset's (#1487); the presets of that count are named.
+    PresetLayersMismatch,
     /// A board's rule is under its preset's floor.
     RuleBelowPreset,
     /// The detail on a finding that has got worse than its waiver's limit:
@@ -2325,6 +2331,7 @@ impl Code {
         Code::BoardPlacementOrphan,
         Code::DrcClearance,
         Code::DrcMaskClearance,
+        Code::DrcViaInPad,
         Code::DrcTrackWidth,
         Code::DrcDrill,
         Code::DrcAnnularRing,
@@ -2340,6 +2347,7 @@ impl Code {
         Code::DrcHoleClearance,
         Code::BoardClassNotFound,
         Code::BoardPresetNotFound,
+        Code::PresetLayersMismatch,
         Code::RuleBelowPreset,
         Code::WaiverExceeded,
         Code::FindingNotFound,
@@ -2819,6 +2827,7 @@ mod tests {
             (Code::BoardPlacementOrphan, "board_placement_orphan"),
             (Code::DrcClearance, "drc_clearance"),
             (Code::DrcMaskClearance, "drc_mask_clearance"),
+            (Code::DrcViaInPad, "drc_via_in_pad"),
             (Code::DrcTrackWidth, "drc_track_width"),
             (Code::DrcDrill, "drc_drill"),
             (Code::DrcAnnularRing, "drc_annular_ring"),
@@ -2854,6 +2863,7 @@ mod tests {
         for (c, s) in [
             (Code::BoardClassNotFound, "board_class_not_found"),
             (Code::BoardPresetNotFound, "board_preset_not_found"),
+            (Code::PresetLayersMismatch, "preset_layers_mismatch"),
             (Code::RuleBelowPreset, "rule_below_preset"),
             (Code::WaiverExceeded, "waiver_exceeded"),
             (Code::FindingNotFound, "finding_not_found"),
