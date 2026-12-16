@@ -369,8 +369,10 @@ fn puts<'a>(s: &'a BoardShapes, nets: &'a HashMap<String, String>) -> Vec<Put<'a
     for pad in &s.pads {
         let part = pad.reference.rsplit_once('/').map_or("", |(a, _)| a);
         for (l, name) in names.iter().enumerate() {
-            if pad.on(l, n) {
-                of_pads.entry((part, name)).or_default().push(&pad.copper);
+            // Its copper on this layer (ryueda 22.B: a stack's own, none
+            // where it was left out), as `shapes::one` put it.
+            if let Some(shape) = pad.copper_on(l, n) {
+                of_pads.entry((part, name)).or_default().push(shape);
             }
         }
         for (m, l) in pad.mask.iter().zip(["mask.top", "mask.bottom"]) {
@@ -406,12 +408,12 @@ fn puts<'a>(s: &'a BoardShapes, nets: &'a HashMap<String, String>) -> Vec<Put<'a
     for pad in &s.pads {
         let net = pad.net.as_deref();
         for (l, name) in names.iter().enumerate() {
-            if pad.on(l, n) {
+            if let Some(shape) = pad.copper_on(l, n) {
                 out.push(Put {
                     owner: Cow::Borrowed(&pad.reference),
                     net,
                     layer: Cow::Owned(name.clone()),
-                    shape: Cow::Borrowed(&pad.copper),
+                    shape: Cow::Borrowed(shape),
                 });
             }
         }
@@ -1176,6 +1178,32 @@ fn poly_json(p: &Polygon) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_scene_puts_a_vias_and_pads_copper_only_where_it_is() {
+        use crate::board::testing::{MM, UM, board};
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .via("v0", "a", (5 * MM, 5 * MM), 300 * UM, 600 * UM);
+        s.vias[0].layers[2] = None;
+        s.through(
+            "j1",
+            "1",
+            (10 * MM, 5 * MM),
+            1_700 * UM,
+            1_000 * UM,
+            Some("a"),
+        );
+        s.pads[0].layers[1] = None;
+        let nets = HashMap::new();
+        let puts = puts(&s, &nets);
+        let on = |owner: &str, layer: &str| {
+            puts.iter()
+                .any(|p| p.owner.ends_with(owner) && p.layer == layer)
+        };
+        assert!(!on("j1/1", "copper.in1"));
+        assert!(on("j1/1", "copper.in2"));
+    }
 
     fn owners_of(
         f: fn() -> (
