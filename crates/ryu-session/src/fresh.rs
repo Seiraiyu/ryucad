@@ -522,6 +522,9 @@ struct Seen {
     paths: BTreeSet<String>,
     all: Option<&'static str>,
     marker: u64,
+    /// The highest marker [`Watch::changes`] has made: no event names a
+    /// marker above it, whatever is in the folder (#1435).
+    made: u64,
     /// The newest marker's event ID (0 where events carry none).
     marker_id: u64,
     /// The marker ID of the last barrier [`Watch::changes`] passed: a
@@ -539,16 +542,24 @@ struct Seen {
 
 impl Watch {
     /// Watches `root` and everything under it, keeping the events whose
-    /// paths (relative, with `/`) `keep` accepts, with its markers in
-    /// `markers` (a private folder outside the project, made if needed
-    /// and emptied). An error says why the folder can't be watched (a
-    /// filesystem without events, a watch limit reached).
+    /// paths (relative, with `/`) `keep` accepts, with its markers in a
+    /// folder of its own in `markers` (a private folder outside the
+    /// project, made if needed and emptied). An error says why the folder
+    /// can't be watched (a filesystem without events, a watch limit
+    /// reached).
+    ///
+    /// The folder is this watch's alone (#1435): a daemon started again on
+    /// the same project empties the last one's markers, and FSEvents can
+    /// hand the new watch that removal as an event on the old daemon's
+    /// last marker. Named by number in a shared folder, it passed every
+    /// barrier up to its number at once.
     pub fn start(
         root: &Path,
         markers: &Path,
         keep: fn(&str) -> bool,
     ) -> std::result::Result<Watch, String> {
         let _ = fs::remove_dir_all(markers);
+        let markers = &markers.join(own_folder());
         fs::create_dir_all(markers).map_err(|e| format!("{}: {e}", markers.display()))?;
         let roots = [
             root.to_path_buf(),
@@ -673,6 +684,7 @@ impl Watch {
         for make in self.marker.rounds() {
             self.next += 1;
             let n = self.next;
+            lock.lock().unwrap_or_else(|p| p.into_inner()).made = n;
             if self.mark(n, make).is_err() {
                 return self.take(Some("its marker couldn't be written"));
             }
@@ -840,6 +852,20 @@ fn watch_folders(
     Ok(watcher)
 }
 
+/// A watch's own markers' folder name, unique to this process and watch:
+/// its ID, the time, and a count (#1435).
+fn own_folder() -> String {
+    static WATCHES: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        "{:x}-{nanos:x}-{}",
+        std::process::id(),
+        WATCHES.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 /// Asks for a full check, for `why`, unless one is asked for already:
 /// the first reason stands until [`Watch::changes`] takes it. A full
 /// check reads every file whatever its reason, so keeping the first
@@ -864,6 +890,7 @@ fn note(
     if let Some(name) = marks.iter().find_map(|m| path.strip_prefix(m).ok()) {
         if let Some(n) = name.to_str().and_then(|n| n.parse::<u64>().ok())
             && n > s.marker
+            && n <= s.made
         {
             s.marker = n;
             s.marker_id = from.id;
@@ -1327,7 +1354,35 @@ mod tests {
             let got = paths(w.changes());
             assert!(got.contains(&f), "{k}: {got:?}");
         }
-        assert!(!dir.path().join("marks/t").exists());
+        assert!(!w.markers.join("t").exists());
+    }
+
+    /// #1435: a marker this watch never made (the last daemon's, heard as
+    /// the new watch empties its folder) doesn't pass a barrier.
+    #[test]
+    fn a_stale_marker_doesn_t_pass_a_barrier() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        fs::create_dir_all(&root).unwrap();
+        let marks = dir.path().join("marks");
+        let mut w = Watch::start(&root, &marks, keep_all).unwrap();
+        assert_eq!(w.changes(), Changes::All("the watch started"));
+        // The old daemon's marker 110, beside this watch's folder and in
+        // it: heard before the next barrier's own marker.
+        fs::write(marks.join("110"), b"").unwrap();
+        fs::write(w.markers.join("110"), b"").unwrap();
+        for k in 0..20 {
+            let f = format!("f{k}.json");
+            fs::write(root.join(&f), "1").unwrap();
+            assert!(paths(w.changes()).contains(&f), "{k}");
+            let s = w.seen.0.lock().unwrap();
+            assert!(
+                s.marker <= w.next,
+                "{k}: marker {} next {}",
+                s.marker,
+                w.next
+            );
+        }
     }
 
     /// A marker that can't be made, either way, asks for a full check.
@@ -1342,7 +1397,7 @@ mod tests {
             w.marker(kind);
             // Marker 1's name taken by a folder with a file in it: neither
             // a write nor a rename can make it.
-            fs::create_dir_all(marks.join("1/x")).unwrap();
+            fs::create_dir_all(w.markers.join("1/x")).unwrap();
             assert_eq!(
                 w.changes(),
                 Changes::All("its marker couldn't be written"),
@@ -1352,7 +1407,7 @@ mod tests {
             // made twice never wrote its second marker's `t`.
             assert!(w.heard.is_empty(), "{kind:?}");
             if kind == Marker::Both {
-                assert!(!marks.join("t").exists());
+                assert!(!w.markers.join("t").exists());
             }
         }
     }
@@ -1369,7 +1424,7 @@ mod tests {
         w.marker(Marker::Both);
         // Marker 1 is created; marker 2's name is a folder with a file in
         // it, so `t` can't be renamed to it.
-        fs::create_dir_all(marks.join("2/x")).unwrap();
+        fs::create_dir_all(w.markers.join("2/x")).unwrap();
         assert_eq!(w.changes(), Changes::All("its marker couldn't be written"));
         assert_eq!(w.heard.len(), 1, "{:?}", w.heard);
         assert_eq!(w.heard[0].0, 1);
@@ -1422,7 +1477,7 @@ mod tests {
             }
             assert_eq!(w.seen.0.lock().unwrap().barrier_id, ib, "{k}");
         }
-        let left: Vec<_> = fs::read_dir(&marks)
+        let left: Vec<_> = fs::read_dir(&w.markers)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
@@ -1556,6 +1611,7 @@ mod tests {
         let (roots, markers) = (std::slice::from_ref(&root), std::slice::from_ref(&marks));
         let mut s = Seen {
             barrier_id: 10,
+            made: 3,
             ..Seen::default()
         };
         let at = |id| Origin { id, flags: 0 };
@@ -1576,6 +1632,9 @@ mod tests {
         // A marker's event: its number and its ID, the newest only.
         note(&mut s, &marks.join("3"), at(20), roots, markers, keep_all);
         note(&mut s, &marks.join("2"), at(21), roots, markers, keep_all);
+        assert_eq!((s.marker, s.marker_id), (3, 20));
+        // A marker above the last one made isn't this watch's (#1435).
+        note(&mut s, &marks.join("4"), at(22), roots, markers, keep_all);
         assert_eq!((s.marker, s.marker_id), (3, 20));
         assert_eq!(s.late, 2);
     }
