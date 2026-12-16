@@ -70,6 +70,22 @@ pub fn show(p: &Project, name: &str) -> Result<Value> {
     )
 }
 
+/// `preset.stackups`: the builds a preset offers (ryueda 19.D), each with
+/// its layers, total thickness and copper count.
+pub fn stackups(p: &Project, name: &str) -> Result<Value> {
+    let chosen = preset::resolve(p, name).ok_or_else(|| not_found(p, name))?;
+    let out: Vec<Value> = chosen
+        .templates()
+        .iter()
+        .map(|t| {
+            let s = t.stackup();
+            json!({"id": t.id, "name": t.name, "source": t.source, "read": t.read,
+                   "thickness_nm": s.thickness(), "copper": s.copper(), "layers": t.layers})
+        })
+        .collect();
+    Ok(json!({"name": name, "stackups": out}))
+}
+
 /// `preset.create`: a project preset copied from another.
 pub fn create(
     session: &mut Session,

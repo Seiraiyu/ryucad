@@ -58,6 +58,7 @@ pub mod select;
 pub mod shapes;
 pub mod sitecmd;
 pub mod stackup;
+pub mod stackupcmd;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod text;

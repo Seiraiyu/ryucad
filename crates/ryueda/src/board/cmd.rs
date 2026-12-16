@@ -277,7 +277,10 @@ pub fn edit(
             .transpose()?;
     }
     if let Some(v) = stackup {
-        file.stackup = Some(stackup_from(v, unit)?);
+        file.stackup = Some(match v.as_str().and_then(|t| t.strip_prefix("template:")) {
+            Some(t) => template(&chosen, t)?,
+            None => stackup_from(v, unit)?,
+        });
     }
     // ryueda 20.A: a stackup that leaves the envelope's plate says so.
     let warning = (layers.is_some() || stackup.is_some())
@@ -330,6 +333,30 @@ pub fn edit(
     Ok(v)
 }
 
+/// The build `id` a preset offers, as a board's stackup (ryueda 19.D).
+pub(crate) fn template(
+    chosen: &super::preset::Preset,
+    id: &str,
+) -> Result<super::stackup::Stackup> {
+    chosen.template(id).map(|t| t.stackup()).ok_or_else(|| {
+        let offered: Vec<String> = chosen.templates().into_iter().map(|t| t.id).collect();
+        Error::new(
+            Code::InvalidParam,
+            if offered.is_empty() {
+                format!("preset {} offers no builds", chosen.name)
+            } else {
+                format!(
+                    "preset {} offers no build {id}; it offers {}",
+                    chosen.name,
+                    offered.join(", ")
+                )
+            },
+        )
+        .with("param", "stackup")
+        .with("templates", &offered)
+    })
+}
+
 /// A stackup from a request: thicknesses as `coord` reads lengths.
 pub fn stackup_from(v: &Value, unit: Unit) -> Result<super::stackup::Stackup> {
     let mut v = v.clone();
@@ -342,6 +369,16 @@ pub fn stackup_from(v: &Value, unit: Unit) -> Result<super::stackup::Stackup> {
     for l in layers {
         if let Some(t) = l.get("thickness_nm").cloned() {
             l["thickness_nm"] = json!(coord::nm(&t, unit)?);
+        }
+    }
+    // A span's drill and diameter are lengths too (ryueda 19.D).
+    if let Some(spans) = v.get_mut("spans").and_then(Value::as_array_mut) {
+        for sp in spans {
+            for k in ["drill_nm", "diameter_nm"] {
+                if let Some(t) = sp.get(k).cloned() {
+                    sp[k] = json!(coord::nm(&t, unit)?);
+                }
+            }
         }
     }
     let s: super::stackup::Stackup = serde_json::from_value(v).map_err(|e| {

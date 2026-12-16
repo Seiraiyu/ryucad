@@ -2627,6 +2627,9 @@ fn dispatch(
         Request::DesignList {} => Ok(topcmd::design_list(session.project())),
         Request::PresetList {} => Ok(crate::board::presetcmd::list(session.project())),
         Request::PresetShow { name } => crate::board::presetcmd::show(session.project(), &name),
+        Request::PresetStackups { name } => {
+            crate::board::presetcmd::stackups(session.project(), &name)
+        }
         Request::PresetCreate {
             dry_run: _,
             brief: _,
@@ -3083,6 +3086,9 @@ fn dispatch(
         } => crate::board::cmd::ratsnest(session, &board, net.as_deref(), reference.as_deref()),
         Request::BoardLength { board, net, class } => {
             crate::board::lengthcmd::length(session, &board, net.as_deref(), class.as_deref())
+        }
+        Request::BoardStackup { board, stackup } => {
+            crate::board::stackupcmd::show(session, &board, stackup.as_ref())
         }
         Request::BoardImpedance { board, ask } => {
             crate::board::zcmd::impedance(session, &board, &ask)

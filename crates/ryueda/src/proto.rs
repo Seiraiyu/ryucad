@@ -951,6 +951,9 @@ pub enum Request {
     PresetList {},
     #[serde(rename = "preset.show")]
     PresetShow { name: String },
+    /// The builds a preset offers (ryueda 19.D).
+    #[serde(rename = "preset.stackups")]
+    PresetStackups { name: String },
     /// A project preset copied from another (`presets/<name>.json`).
     #[serde(rename = "preset.create")]
     PresetCreate {
@@ -2409,6 +2412,14 @@ pub enum Request {
     },
     /// A net's impedance, layer by layer, or the calculator (ryueda 8.C):
     /// `ask` is `{net?, layer?, calc?, width?, gap?}`.
+    /// A board's stackup as a table, or a proposed one in its place,
+    /// written nowhere (ryueda 19.D).
+    #[serde(rename = "board.stackup")]
+    BoardStackup {
+        board: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stackup: Option<Value>,
+    },
     #[serde(rename = "board.impedance")]
     BoardImpedance { board: String, ask: Value },
     /// The exact distance between two items of a board, per copper layer.

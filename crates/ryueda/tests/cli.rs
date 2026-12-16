@@ -1064,6 +1064,7 @@ fn every_protocol_method_has_a_command() {
         ("board.create", &["board", "create"]),
         ("preset.list", &["preset", "list"]),
         ("preset.show", &["preset", "show"]),
+        ("preset.stackups", &["preset", "stackups"]),
         ("preset.create", &["preset", "create"]),
         ("preset.edit", &["preset", "edit"]),
         ("preset.delete", &["preset", "delete"]),
@@ -1107,6 +1108,7 @@ fn every_protocol_method_has_a_command() {
         ("board.unroute", &["board", "unroute"]),
         ("board.fanout", &["board", "fanout"]),
         ("board.swap", &["board", "swap"]),
+        ("board.stackup", &["board", "stackup"]),
         ("board.impedance", &["board", "impedance"]),
         ("board.length", &["board", "length"]),
         ("board.ratsnest", &["board", "ratsnest"]),
@@ -17632,4 +17634,62 @@ fn init_writes_agents_md_when_absent() {
         "ours"
     );
     assert!(!dir.path().join("CLAUDE.md").exists());
+}
+
+/// The buck's stackup as a table (ryueda 19.D): jlc-4l's own build,
+/// matched to its published template; a proposed stackup with a plane
+/// layer and declared spans answered with its warnings and written
+/// nowhere; the template set on the board by id; and roles, spans and
+/// finish written into board format 6, alike in process and through the
+/// daemon.
+#[test]
+fn the_bucks_stackup_as_a_table() {
+    let p = Pair::buck_board();
+    let st = p.ok(&["preset", "stackups", "jlc-4l"]);
+    assert_eq!(st["stackups"][0]["id"], json!("jlc04161h-7628"), "{st:#}");
+    assert_eq!(
+        p.ok(&["preset", "stackups", "jlc-2l"])["stackups"],
+        json!([])
+    );
+    let id = p.ok(&["board", "list"])["boards"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rev = p.ok(&["info"])["revision"].clone();
+    let t = p.ok(&["board", "stackup", &id]);
+    eprintln!("{t:#}");
+    assert_eq!(t["copper"], json!(4));
+    assert_eq!(t["template"], json!("jlc04161h-7628"));
+    assert_eq!(t["layers"][0]["weight_oz"], json!("1.01"));
+    assert_eq!(t["layers"][0]["role"], json!("signal"));
+    let proposed = r#"{"layers":[{"kind":"copper","thickness_nm":"35um"},{"kind":"dielectric","thickness_nm":"0.2104mm","er_ppm":4400000,"form":"prepreg"},{"kind":"copper","thickness_nm":"15.2um","role":"plane","nets":["GND"]},{"kind":"dielectric","thickness_nm":"1.065mm","er_ppm":4600000,"form":"core"},{"kind":"copper","thickness_nm":"15.2um"},{"kind":"dielectric","thickness_nm":"0.2104mm","er_ppm":4400000,"form":"prepreg"},{"kind":"copper","thickness_nm":"35um"}],"spans":[{"id":"th","from":"top","to":"bottom","kind":"through"}],"finish":"enig","mask_colour":"black","thickness_tolerance_ppm":100000}"#;
+    let q = p.ok(&["board", "stackup", &id, "--stackup", proposed]);
+    eprintln!("{q:#}");
+    assert_eq!(q["proposed"], json!(true));
+    assert_eq!(q["layers"][2]["role"], json!("plane"));
+    assert_eq!(
+        p.ok(&["info"])["revision"],
+        rev,
+        "a proposal writes nothing"
+    );
+    let e = p.ok(&["board", "edit", &id, "--stackup", proposed]);
+    eprintln!("{:#}", e["drc"]);
+    let back = p.ok(&["board", "stackup", &id]);
+    assert_eq!(back["finish"], json!("enig"));
+    assert_eq!(back["spans"]["declared"], json!(true));
+    let bad = p.fails(
+        &["board", "edit", &id, "--stackup", "template:nope"],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(
+        bad["details"]["templates"],
+        json!(["jlc04161h-7628"]),
+        "{bad:#}"
+    );
+    p.ok(&["board", "edit", &id, "--stackup", "template:jlc04161h-7628"]);
+    assert_eq!(
+        p.ok(&["board", "stackup", &id])["template"],
+        json!("jlc04161h-7628")
+    );
 }
