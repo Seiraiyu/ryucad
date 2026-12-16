@@ -1366,3 +1366,337 @@ fn path_forms_volumes_are_the_plate_less_their_footprints_and_sizes_rename_nothi
         assert_eq!(names(&out), names(&out2), "{:?}", s.shape);
     }
 }
+
+use ryukei::sheet_metal::BeadEnd;
+
+/// A 5 × 1.5 mm round (10 × 1.5 flat) bead at y = 40 mm on the 120 × 80
+/// plate, along `chain` (from the frame at the plate's `x = 0` edge).
+fn edge_bead(
+    profile: ryukei::sheet_metal::BeadProfile,
+    ends: [BeadEnd; 2],
+    up: bool,
+    chain: Vec<ryukei::sweep::Segment>,
+) -> FormSpec {
+    let width = match profile {
+        ryukei::sheet_metal::BeadProfile::Round => 0.005,
+        ryukei::sheet_metal::BeadProfile::Flat => 0.010,
+    };
+    FormSpec {
+        chain,
+        ..form_at(
+            1,
+            0.0,
+            0.04,
+            up,
+            FormShape::Bead {
+                width,
+                depth: 0.0015,
+                profile,
+                ends,
+            },
+        )
+    }
+}
+
+/// An offset strip 40 × 20 mm along the plate's `y = 0` edge, open
+/// along it, its far corners 5 mm.
+fn edge_strip(up: bool) -> FormSpec {
+    let (x0, x1, h, rc) = (0.04, 0.08, 0.02, 0.005);
+    FormSpec {
+        chain: vec![
+            seg_line(10, (x0, 0.0), (x1, 0.0)),
+            seg_line(11, (x1, 0.0), (x1, h - rc)),
+            seg_arc(12, (x1 - rc, h - rc), rc, 0.0, FRAC_PI_2),
+            seg_line(13, (x1 - rc, h), (x0 + rc, h)),
+            seg_arc(14, (x0 + rc, h - rc), rc, FRAC_PI_2, PI),
+            seg_line(15, (x0, h - rc), (x0, 0.0)),
+        ],
+        open: vec![0],
+        ..form_at(
+            1,
+            0.0,
+            0.0,
+            up,
+            FormShape::Offset {
+                height: 0.002,
+                run: 0.002,
+            },
+        )
+    }
+}
+
+/// The plate's `x = 0` wall: its one planar face whose outward normal is
+/// `-x`.
+fn x0_wall(b: &Body) -> ryukei::name::Name {
+    b.faces()
+        .find(|&f| {
+            let face = b.face(f).unwrap();
+            match b.surface(face.surface) {
+                Some(Surface::Plane(p)) => {
+                    let n = p.frame().z().get();
+                    let n = if face.sense == ryukei::topo::Sense::Reversed {
+                        n * -1.0
+                    } else {
+                        n
+                    };
+                    n.x < -0.5
+                }
+                _ => false,
+            }
+        })
+        .map(|f| b.face(f).unwrap().name)
+        .unwrap()
+}
+
+#[test]
+fn an_open_end_off_its_wall_is_refused_at_once_naming_the_nearest_wall() {
+    use BeadEnd::{Open, Round};
+    use ryukei::sheet_metal::BeadProfile::Round as R;
+    let b = big_plate();
+    let wall = x0_wall(&b);
+    for chain in [
+        // 10 mm in from the wall.
+        vec![seg_line(1, (0.01, 0.0), (0.03, 0.0))],
+        // On the wall but not square to it.
+        vec![seg_line(1, (0.0, 0.0), (0.03, 0.01))],
+    ] {
+        let s = edge_bead(R, [Open, Round], true, chain);
+        let at = std::time::Instant::now();
+        let e = form(K, &b, &[s], &SheetOptions::default(), &[]).unwrap_err();
+        assert!(
+            at.elapsed().as_secs_f64() < 1.0,
+            "built tools before refusing"
+        );
+        match e {
+            Error::InvalidSheetMetal(SheetMetalError::FormOffFlange { face, .. }) => {
+                assert_eq!(face, wall)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // A strip whose open stretch is 10 mm off the `y = 0` wall.
+    let mut s = edge_strip(true);
+    s.frame = form_at(1, 0.0, 0.01, true, DIMPLE).frame;
+    assert!(matches!(
+        form(K, &b, &[s], &SheetOptions::default(), &[]),
+        Err(Error::InvalidSheetMetal(
+            SheetMetalError::FormOffFlange { .. }
+        ))
+    ));
+}
+
+/// The forms `specs` made, as `form` reads them (its faces placed, its
+/// open faces merged into a wall).
+fn made(j: &ryukei::name::Journal, specs: &[FormSpec], out: &Body) -> Vec<Form> {
+    ryukei::sheet_metal::forms_made(out, j, specs)
+}
+
+#[test]
+fn a_strips_open_face_is_the_wall_the_union_merged_its_ends_into() {
+    let b = big_plate();
+    let specs = [edge_strip(true)];
+    let (out, j) = form(K, &b, &specs, &SheetOptions::default(), &[]).unwrap();
+    let f = made(&j, &specs, &out).remove(0);
+    assert_eq!(f.open.len(), 1, "{f:?}");
+    // The open face is a plane square to the plate, at y = 0.
+    let Some(EntityId::Face(w)) = out.by_name(f.open[0]) else {
+        panic!("no face");
+    };
+    let Some(Surface::Plane(p)) = out.surface(out.face(w).unwrap().surface) else {
+        panic!("not a plane");
+    };
+    assert!(p.frame().z().get().z.abs() < 1e-12);
+    assert!(p.frame().origin().y.abs() < 1e-12);
+    // Recognition reads it as its flange's wall.
+    let m = recognize_with(&out, &SheetOptions::default(), std::slice::from_ref(&f)).unwrap();
+    assert_eq!((m.flanges.len(), m.forms.len()), (1, 1));
+    assert_eq!(m.forms[0].open, f.open);
+    assert!(m.flanges[0].faces.contains(&f.open[0]));
+    // A closed form has none.
+    let specs = [form_at(1, 0.06, 0.04, true, DIMPLE)];
+    let (out, j) = form(K, &b, &specs, &SheetOptions::default(), &[]).unwrap();
+    assert!(made(&j, &specs, &out)[0].open.is_empty());
+}
+
+#[test]
+fn a_strip_along_an_edge_unfolds_to_the_blank_with_its_straight_edge() {
+    let b = big_plate();
+    for up in [true, false] {
+        let specs = [edge_strip(up)];
+        let (out, j) = form(K, &b, &specs, &SheetOptions::default(), &[]).unwrap();
+        let forms = made(&j, &specs, &out);
+        let m = recognize_with(&out, &SheetOptions::default(), &forms).unwrap();
+        let u = unfold(K, &out, &m, &UnfoldSpec::all(Allowance::KFactor(0.5))).unwrap();
+        assert_eq!(u.pattern.loops.len(), 1, "{up}");
+        // The blank: 120 × 80 mm, its edge straight across the mouth.
+        assert!(
+            (u.pattern.loops[0].area() - 0.12 * 0.08).abs() < 1e-12,
+            "{up}"
+        );
+        assert!(
+            u.pattern.loops[0]
+                .segments
+                .iter()
+                .any(|s| s.edge == forms[0].open[0])
+        );
+        let (back, _) = refold(K, &u.body, &u.map, &RefoldSpec::default()).unwrap();
+        same_shape(&back, &out, 1e-9);
+    }
+}
+
+#[test]
+fn could_open_names_a_closed_end_or_line_on_a_wall() {
+    use BeadEnd::Round;
+    use ryukei::sheet_metal::BeadProfile::Round as R;
+    use ryukei::sheet_metal::{CouldOpen, could_open};
+    let b = big_plate();
+    let o = SheetOptions::default();
+    // A round-ended bead starting on the x = 0 wall, square to it.
+    let s = edge_bead(
+        R,
+        [Round, Round],
+        true,
+        vec![seg_line(1, (0.0, 0.0), (0.03, 0.0))],
+    );
+    assert_eq!(could_open(&b, &s, &o, &[]).unwrap().ends, [true, false]);
+    // The strip with nothing open: its line on the y = 0 wall.
+    let s = FormSpec {
+        open: Vec::new(),
+        ..edge_strip(true)
+    };
+    assert_eq!(could_open(&b, &s, &o, &[]).unwrap().stretches, vec![0]);
+    // A dimple: nothing.
+    assert_eq!(
+        could_open(&b, &form_at(1, 0.06, 0.04, true, DIMPLE), &o, &[]).unwrap(),
+        CouldOpen::default()
+    );
+}
+
+/// Presses `s` into the 120 × 80 plate; recognizes, unfolds to one
+/// outline of the blank (9600 mm²) and refolds to the same shape.
+fn press_flat_refold(s: FormSpec) {
+    let b = big_plate();
+    let specs = [s];
+    let (out, j) = form(K, &b, &specs, &SheetOptions::default(), &[])
+        .unwrap_or_else(|e| panic!("{:?}: {e:?}", specs[0].shape));
+    assert!(ryukei::check::check(&out).is_empty(), "{:?}", specs[0].shape);
+    let forms = made(&j, &specs, &out);
+    assert!(!forms[0].open.is_empty());
+    let m = recognize_with(&out, &SheetOptions::default(), &forms).unwrap();
+    assert_eq!((m.flanges.len(), m.forms.len()), (1, 1));
+    let u = unfold(K, &out, &m, &UnfoldSpec::all(Allowance::KFactor(0.5))).unwrap();
+    assert_eq!(u.pattern.loops.len(), 1, "{:?}", specs[0].shape);
+    assert!((u.pattern.loops[0].area() - 0.12 * 0.08).abs() < 1e-12);
+    let (back, _) = refold(K, &u.body, &u.map, &RefoldSpec::default()).unwrap();
+    same_shape(&back, &out, 1e-9);
+}
+
+#[test]
+fn beads_open_at_both_ends_across_the_plate_and_round_a_corner() {
+    use BeadEnd::Open;
+    use ryukei::sheet_metal::BeadProfile::{Flat, Round};
+    for up in [true, false] {
+        for p in [Round, Flat] {
+            press_flat_refold(edge_bead(
+                p,
+                [Open, Open],
+                up,
+                vec![seg_line(1, (0.0, 0.0), (0.12, 0.0))],
+            ));
+        }
+    }
+    // From the x = 0 wall round a 20 mm turn to the y = 80 wall.
+    press_flat_refold(edge_bead(
+        Round,
+        [Open, Open],
+        true,
+        vec![
+            seg_line(1, (0.0, 0.0), (0.03, 0.0)),
+            seg_arc(2, (0.03, 0.02), 0.02, -FRAC_PI_2, 0.0),
+            seg_line(3, (0.05, 0.02), (0.05, 0.04)),
+        ],
+    ));
+}
+
+#[test]
+fn offsets_open_along_an_edge_up_and_down() {
+    for up in [true, false] {
+        press_flat_refold(edge_strip(up));
+    }
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "a bead's round end: minutes in debug (#1541)"
+)]
+fn a_bead_open_at_one_end_and_round_at_the_other() {
+    use BeadEnd::{Open, Round};
+    use ryukei::sheet_metal::BeadProfile::{Flat, Round as R};
+    for (p, up) in [(R, true), (Flat, false)] {
+        press_flat_refold(edge_bead(
+            p,
+            [Open, Round],
+            up,
+            vec![seg_line(1, (0.0, 0.0), (0.03, 0.0))],
+        ));
+    }
+    // And the other way round: open at its end.
+    press_flat_refold(edge_bead(
+        R,
+        [Round, Open],
+        true,
+        vec![seg_line(1, (0.09, 0.0), (0.12, 0.0))],
+    ));
+}
+
+/// Changing a bead's start from round to open renames no face of its far
+/// cap, and no face along its sweep but its leads (which the union with
+/// a cap merges, and which merge into the plate's side when pressed).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "a bead's round end: minutes in debug (#1541)"
+)]
+fn one_ends_kind_renames_nothing_at_the_other_or_along_the_sweep() {
+    use BeadEnd::{Open, Round};
+    use ryukei::sheet_metal::BeadProfile::Round as R;
+    use std::collections::BTreeSet;
+    let names = |ends| {
+        let s = edge_bead(
+            R,
+            ends,
+            true,
+            vec![seg_line(1, (0.01, 0.0), (0.04, 0.0))],
+        );
+        let (piece, _, _) = ryukei::sheet_metal::form_tools(&s, T).unwrap();
+        let (mut far, mut along) = (BTreeSet::new(), BTreeSet::new());
+        for f in piece.faces() {
+            let face = piece.face(f).unwrap();
+            let xs: Vec<Point3> = piece
+                .face_loops(f)
+                .flat_map(|l| piece.loop_fins(l).collect::<Vec<_>>())
+                .map(|fin| piece.vertex(piece.fin_start(fin).unwrap()).unwrap().point)
+                .collect();
+            // A lead: a plane in the sheet's top or bottom.
+            let lead = matches!(piece.surface(face.surface), Some(Surface::Plane(_)))
+                && xs
+                    .iter()
+                    .all(|p| (p.z - T).abs() < 1e-12 || p.z.abs() < 1e-12);
+            if xs.iter().all(|p| p.x >= 0.04 - 1e-9) {
+                far.insert(face.name);
+            } else if !lead
+                && xs.iter().any(|p| p.x <= 0.01 + 1e-9)
+                && xs.iter().any(|p| p.x >= 0.04 - 1e-9)
+            {
+                along.insert(face.name);
+            }
+        }
+        (far, along)
+    };
+    let (rr_far, rr_along) = names([Round, Round]);
+    let (or_far, or_along) = names([Open, Round]);
+    assert!(!rr_far.is_empty());
+    assert_eq!(rr_far, or_far);
+    assert_eq!(rr_along, or_along);
+}

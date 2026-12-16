@@ -664,3 +664,69 @@ fn walls(
     }
     Ok(out)
 }
+
+/// Which of a form's closed bead ends, or its offset's lines not yet
+/// open, lie on a flange's thickness wall square to the path (ryucad
+/// 45.A): what a `form_off_flange` refusal's hint offers to open.
+/// `stretches` index the spec's `chain`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CouldOpen {
+    pub ends: [bool; 2],
+    pub stretches: Vec<usize>,
+}
+
+/// [`CouldOpen`] for `s` pressed into `body` (with `forms` in it): each
+/// closed end, or each line, tried open alone against the walls `form`
+/// would find. Nothing is built.
+pub fn could_open(
+    body: &Body,
+    s: &FormSpec,
+    options: &SheetOptions,
+    forms: &[Form],
+) -> Result<CouldOpen, Error> {
+    let model = read(body, options, forms)?.model;
+    let sides = side_faces(&model);
+    let tol = model.tolerance;
+    let ok = |t: &FormSpec| walls(body, &sides, t, tol).is_ok();
+    let mut out = CouldOpen::default();
+    match s.shape {
+        FormShape::Bead {
+            width,
+            depth,
+            profile,
+            ends,
+        } => {
+            for k in 0..2 {
+                if ends[k] == super::BeadEnd::Open {
+                    continue;
+                }
+                let mut alone = [super::BeadEnd::Round; 2];
+                alone[k] = super::BeadEnd::Open;
+                out.ends[k] = ok(&FormSpec {
+                    shape: FormShape::Bead {
+                        width,
+                        depth,
+                        profile,
+                        ends: alone,
+                    },
+                    ..s.clone()
+                });
+            }
+        }
+        FormShape::Offset { .. } => {
+            for (i, g) in s.chain.iter().enumerate() {
+                if s.open.contains(&i) || !matches!(g.curve, crate::geom::Curve2::Line2(_)) {
+                    continue;
+                }
+                if ok(&FormSpec {
+                    open: vec![i],
+                    ..s.clone()
+                }) {
+                    out.stretches.push(i);
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(out)
+}
