@@ -22,6 +22,7 @@ use std::time::Duration;
 #[command(
     name = "ryucad",
     about = "Agent-driven CAD",
+    before_help = "Agents: `ryucad skill` prints how to model a part with ryucad (install, the loop, request shapes, traps).",
     disable_version_flag = true
 )]
 struct Cli {
@@ -1119,6 +1120,16 @@ enum Command {
     Review(ReviewCmd),
     /// Print the ryucad, ryukei and protocol versions.
     Version,
+    /// Print a skill for agents built into this binary, as text: how to
+    /// model a part with ryucad, the request shapes and the traps.
+    /// `ryucad skill` prints ryucad-modeling's SKILL.md; NAME and FILE pick
+    /// another (`ryucad skill ryucad-modeling reference.md`).
+    Skill {
+        /// The skill: ryucad-modeling.
+        name: Option<String>,
+        /// Its file: SKILL.md, reference.md or housing.json.
+        file: Option<String>,
+    },
     /// Every error code with its exit code, title and the detail keys it
     /// declares, or one code's: answered by this build, with no project or
     /// daemon.
@@ -5189,6 +5200,7 @@ fn request(cmd: &Command) -> Option<Request> {
     Some(match cmd {
         Command::Init { .. }
         | Command::Version
+        | Command::Skill { .. }
         | Command::Errors { .. }
         | Command::Daemon(_)
         | Command::Session { .. }
@@ -7001,6 +7013,7 @@ fn sends_none(cmd: &Command) -> bool {
         cmd,
         Command::Init { .. }
             | Command::Version
+            | Command::Skill { .. }
             | Command::Errors { .. }
             | Command::Daemon(_)
             | Command::Session { .. }
@@ -7098,6 +7111,8 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         Command::Errors { code } => ryucad::error::details::listing(code.as_deref()),
         // `main` serves a session before `run`.
         Command::Session { .. } => Err(Error::new(Code::Internal, "a session isn't a command")),
+        // `main` prints a skill before `run`.
+        Command::Skill { .. } => Err(Error::new(Code::Internal, "a skill isn't a command")),
         Command::Init { unit } => {
             let mut v = server::init(&here, *unit)?;
             // In a repository, the clone is set up for ryucad too; the
@@ -8083,6 +8098,19 @@ pub fn main() -> ExitCode {
         && let Err(e) = read_in_order(&args, fields)
     {
         return finish(Err(e), Vec::new(), cli.pretty);
+    }
+    // A skill is text for an agent to read or save, not JSON.
+    if let Command::Skill { name, file } = &cli.command {
+        return match ryucad::skill::file(name.as_deref(), file.as_deref()) {
+            Ok(text) => {
+                use std::io::Write;
+                match std::io::stdout().lock().write_all(text.as_bytes()) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(_) => ExitCode::from(Code::Io.exit_code()),
+                }
+            }
+            Err(e) => finish(Err(e), Vec::new(), cli.pretty),
+        };
     }
     // Git reads a textconv's output as the file's text, not JSON.
     if let Command::Git(GitCmd::Textconv { file }) = &cli.command {

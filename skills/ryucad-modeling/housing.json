@@ -1,0 +1,62 @@
+{
+  "part": "housing",
+  "params": {"t": "12 mm", "h": "40 mm"},
+  "features": [
+    {"id": "flange", "type": "box", "params": {"x": "100", "y": "100", "z": "t"},
+     "placement": {"origin": ["-50", "-50", "0"]}},
+    {"id": "corners", "type": "fillet", "radius": "10", "edges": [
+      "housing/flange/0229b79f843b9a83c038b8ce7562f196",
+      "housing/flange/9ea6d6cc046b9b6be9ebf4cf19c713c2",
+      "housing/flange/abcb94222feae2165ab6293e66575611",
+      "housing/flange/c43382c89b665286f2cea4b66f96a9bb"]},
+    {"id": "boss", "type": "cylinder", "operation": "join", "radius": "30",
+     "params": {"height": "h"}, "placement": {"origin": ["0", "0", "t"]}},
+    {"id": "rib_sk", "type": "sketch", "plane": "zx", "ops": [
+      {"op": "add", "type": "point", "id": "o", "at": ["0", "0"]},
+      {"op": "add", "type": "fix", "a": "o"},
+      {"op": "add", "type": "point", "id": "p1", "at": ["t", "25"]},
+      {"op": "add", "type": "point", "id": "p2", "at": ["t", "50"]},
+      {"op": "add", "type": "point", "id": "p3", "at": ["t + 30 mm", "25"]},
+      {"op": "add", "type": "line", "id": "l1", "start": "p1", "end": "p2"},
+      {"op": "add", "type": "line", "id": "l2", "start": "p2", "end": "p3"},
+      {"op": "add", "type": "line", "id": "l3", "start": "p3", "end": "p1"},
+      {"op": "add", "type": "vertical", "a": "l1"},
+      {"op": "add", "type": "horizontal", "a": "l3"},
+      {"op": "add", "type": "distance_x", "a": "o", "b": "p1", "value": "t"},
+      {"op": "add", "type": "distance_y", "a": "o", "b": "p1", "value": "25 mm"},
+      {"op": "add", "type": "length", "a": "l1", "value": "25 mm"},
+      {"op": "add", "type": "length", "a": "l3", "value": "30 mm"}]},
+    {"id": "rib", "type": "extrude", "sketch": "rib_sk", "operation": "join",
+     "extent": {"type": "symmetric", "length": "8"}},
+    {"id": "ribs", "type": "pattern", "form": "circular", "features": ["rib"],
+     "axis": "z", "count": "4", "angle": "360"},
+    {"id": "junction", "type": "fillet", "radius": "2", "edges": [
+      "housing/flange/0a320da4133061a52c30aefd8f47d7b0",
+      "housing/flange/9b06c316e0598a054d4bfa8a126766e9",
+      "housing/flange/b0c4b5c29a2850d1908a49ac8cc7a478",
+      "housing/flange/e6a48582e6f9edf64404e118518ae551"]},
+    {"id": "bore_sk", "type": "sketch", "placement": {"origin": ["0", "0", "t + h"]}, "ops": [
+      {"op": "add", "type": "point", "id": "c", "at": ["0", "0"]},
+      {"op": "add", "type": "fix", "a": "c"}]},
+    {"id": "bore", "type": "hole", "sketch": "bore_sk", "form": "counterbore",
+     "diameter": "30", "counterbore": {"diameter": "47", "depth": "14"},
+     "depth": "through_all"},
+    {"id": "relief", "type": "cylinder", "operation": "cut", "radius": "35",
+     "params": {"height": "4"}},
+    {"id": "bolt_sk", "type": "sketch", "placement": {"origin": ["0", "0", "t"]}, "ops": [
+      {"op": "add", "type": "point", "id": "b1", "at": ["40", "40"]},
+      {"op": "add", "type": "point", "id": "b2", "at": ["-40", "40"]},
+      {"op": "add", "type": "point", "id": "b3", "at": ["-40", "-40"]},
+      {"op": "add", "type": "point", "id": "b4", "at": ["40", "-40"]},
+      {"op": "add", "type": "fix", "a": "b1"},
+      {"op": "add", "type": "fix", "a": "b2"},
+      {"op": "add", "type": "fix", "a": "b3"},
+      {"op": "add", "type": "fix", "a": "b4"}]},
+    {"id": "bolts", "type": "hole", "sketch": "bolt_sk", "form": "counterbore",
+     "diameter": "9", "counterbore": {"diameter": "15", "depth": "5"},
+     "depth": "through_all"},
+    {"id": "top_ch", "type": "chamfer", "d": "1", "edges": [
+      "housing/flange/846bc254b5e1c7938c9e510d19c3e98d",
+      "housing/flange/9567bf784a42365748cb14eb3559d858"]}
+  ]
+}
