@@ -1,8 +1,99 @@
 ---
 name: ryueda-start
-description: Use when starting electronics design work with the ryueda CLI.
+description: Use when you are asked to design electronics (a schematic, a PCB, a footprint) with the ryueda CLI, or you find a ryueda project (ryueda.json) and need the working loop, how to name things, undo and dry runs, or what an error means. Start here before the other ryueda skills.
 ---
 
 # Working with ryueda
 
-Written in full by Task 11.
+ryueda is electronics CAD you drive from the command line. A project is a folder of JSON files in Git. Every command prints one JSON document:
+
+```text
+{"ok":true,"result":{…},"warnings":[…]}                                   exit 0
+{"ok":false,"error":{"code":"…","message":"…","details":{…}},"warnings":[…]}   exit 1 to 4
+```
+
+On an error, read `error.code`, then `error.details.hint` when there is one. `ryueda errors <code>` explains any code. The common ones and their fixes are in [answers and errors](references/answers-and-errors.md). Read `warnings` too: they say what a write did that you may not expect.
+
+## The loop
+
+Repeat after every few writes:
+
+1. **Write.** One change per command: `component add`, `connect`, `board place`, `board route`.
+2. **Check.** `ryueda check` covers files and ERC; it fails with `check_failed` on any error. On a board, also run `ryueda board drc main --brief`.
+3. **Look.** Render, then open the PNG and look at it: `ryueda render --out sheet.png` for a schematic, `ryueda board render main --out board.png` for a board. A check can pass on a picture a person would reject.
+4. **A person can watch.** `ryueda open` shows the project live in the desktop app.
+
+## A first project, end to end
+
+This assumes a KiCad library in `kicad/` (a `.kicad_sym` symbol file and a `.pretty` footprint folder). Without a library, see the `ryueda-parts` skill.
+
+```sh run=kicad-files
+ryueda init
+ryueda import kicad kicad/MyParts.kicad_sym kicad/MyParts.pretty --models kicad/MyParts.3dshapes
+ryueda libcomp list
+ryueda rail add VIN --id vin --voltage "5 V"
+ryueda rail add GND --id gnd
+ryueda block create Divider --id top
+ryueda component add top --of myparts_r --id r1 --value 10k
+ryueda component add top --of myparts_r --id r2 --value 10k
+ryueda component add top --of myparts_r --id r3 --value 100k
+ryueda net add top OUT --id out
+ryueda connect top/r1/1 rail:VIN
+ryueda connect top/r1/2 OUT
+ryueda connect top/r2/1 OUT
+ryueda connect top/r2/2 rail:GND
+ryueda connect top/r3/1 rail:VIN
+ryueda connect top/r3/2 rail:GND
+ryueda design create Divider --root top --id d
+ryueda check
+ryueda render --out divider.png
+ryueda board create Main --design d --rect 9,9 --id main
+ryueda board place main R1 --at 3,3
+ryueda board place main R2 --at 6,3
+ryueda board place main R3 --at 4.5,6
+ryueda board route main --from R1/2 --to R2/1 --layer top
+ryueda board route main --from R1/1 --to R3/1 --layer top
+ryueda board route main --from R2/2 --to R3/2 --layer top
+ryueda board status main
+ryueda board drc main --brief
+ryueda board render main --out board.png
+```
+
+**Give IDs.** Write `--id r1`: readable IDs are what you type next, and they stay the same when you edit. Without `--id`, IDs are random. `libcomp list` gives the IDs the import made.
+
+## Naming things
+
+| What | Write it as | Example |
+|---|---|---|
+| A component in a block | `<block>/<component>` | `top/r1` |
+| A pin | `<block>/<component>/<pin>` | `top/r1/2` |
+| A net in a block | its ID or name | `OUT`, `out` |
+| A rail (a project-wide net) | `rail:<name or ID>` | `rail:VIN` |
+| A part on a board | its designator | `R1` |
+| A pad | `<designator>/<pad>` | `R1/2` |
+| A library item | `lib/<alias>/<kind>/<id>` | `lib/passives/libcomp/r_0402` |
+| A board object, as findings name it | `<board>:<kind>/<id>` | `main:track/t1` |
+
+Not every command takes every form yet: see `ryueda-pitfalls`.
+
+## Safety
+
+- **`--dry-run`.** Board writes, `import`, `annotate`, `layout` and `release propose` answer what they would do, and write nothing.
+- **`ryueda undo`, `ryueda redo` and `ryueda history`.** Every write is one undo step.
+- **`--expect <revision>`.** A write is refused with `conflict` if the files changed since you read them. Use it when a person or another agent works on the same project.
+- **Git.** Commit when `ryueda check` passes. See [project and Git](references/project-and-git.md).
+
+## More
+
+| Read | When |
+|---|---|
+| [answers and errors](references/answers-and-errors.md) | an answer or a refusal you don't understand |
+| [project and Git](references/project-and-git.md) | files, commits, diff, merge, releases, BOM |
+| [daemon and live](references/daemon-and-live.md) | the daemon, `--as`, a person watching, comments for you |
+| skill `ryueda-schematic` | blocks, components, nets, laying out sheets |
+| skill `ryueda-board` | stackups, placement, routing, pours, DRC, fabrication files |
+| skill `ryueda-parts` | finding parts, libraries, footprints, symbols |
+| skill `ryueda-review` | checking a design before release, testbenches, review records |
+| skill `ryueda-pitfalls` | the traps of this version (read it once) |
+
+No skills installed? `ryueda docs <name>` prints any of these, for example `ryueda docs board`.
