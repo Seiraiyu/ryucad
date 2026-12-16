@@ -18,6 +18,10 @@
 #                           `ryueda git install --global`: try-outs, CI caches)
 #   RYUEDA_NO_APP           set to 1 to install the ryueda command only, not
 #                           the desktop app
+#   RYUEDA_NO_SKILLS        set to 1 to leave the agent skills out; by default
+#                           they go in ~/.claude/skills (CLAUDE_CONFIG_DIR's
+#                           skills when that is set). RYUEDA_NO_MODIFY_PATH=1
+#                           leaves them out too
 #   GH_TOKEN, GITHUB_TOKEN  a token for a private repository (else `gh auth token`)
 #   RYUEDA_DOWNLOAD_BASE    a directory laid out as <base>\releases (the API's
 #                           list of releases) and <base>\download\<tag>\<asset>;
@@ -217,6 +221,23 @@ function Install-Ryueda {
                 Write-Host "ryueda-install: registered $exe with Git (global diff.ryueda.textconv, merge.ryueda.driver)"
             } else {
                 Write-Host 'ryueda-install: warning: couldn''t register ryueda with Git; run: ryueda git install --global'
+            }
+        }
+
+        # Agent skills (ryueda 15.F): the guides agents load, written by the
+        # binary itself; `ryueda docs` prints the same text.
+        if ($env:RYUEDA_NO_SKILLS -eq '1' -or $env:RYUEDA_NO_MODIFY_PATH -eq '1') {
+            Write-Host "ryueda-install: agent skills left out (RYUEDA_NO_SKILLS=1 or RYUEDA_NO_MODIFY_PATH=1); install them with: $exe skills install"
+        } else {
+            $skills = & $exe skills install 2> $null
+            if ($LASTEXITCODE -eq 0) {
+                $answer = ($skills | Out-String | ConvertFrom-Json).result
+                Write-Host "ryueda-install: installed the ryueda skills in $($answer.dir) (ryueda docs prints them too)"
+                if (@($answer.skipped).Count -gt 0) {
+                    Write-Host "ryueda-install: warning: some skills were not installed: a folder of the same name isn't ryueda's: $skills"
+                }
+            } else {
+                Write-Host 'ryueda-install: warning: couldn''t install the agent skills; run: ryueda skills install'
             }
         }
 
