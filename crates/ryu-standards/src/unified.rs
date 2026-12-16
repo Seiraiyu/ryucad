@@ -12,12 +12,13 @@
 //!   ASME B1.1 without restating them; its own printed limits (Appendix A,
 //!   Tables II.A.1 and II.A.2) fix the bounds and the rounding, and every
 //!   one of their 340 rows to 1-3/4 in is checked (`tests/h28_2b.rs`).
-//!   `PRINTED` holds the one value it prints otherwise.
-//! - Sizes from 1-13/16 to 4 in (ryucad 46, #790) are ASME B1.1's
-//!   standard sizes as H28/2B tabulates them: UNC at 4.5 threads per inch
-//!   for 2 and 2-1/4 in and 4 from 2-1/2 in, and the constant-pitch UN
-//!   series at every size. H28/2B's printed limits past 1.750 in check
-//!   them as they check the rest (`tests/h28_2b.rs`).
+//!   `PRINTED` holds the two values it prints otherwise.
+//! - Sizes from 1-13/16 to 3-3/4 in (ryucad 46, #790) are those H28/2B's
+//!   Tables II.A.1 and II.A.2 print: UNC at 4.5 threads per inch for 2
+//!   and 2-1/4 in and 4 from 2-1/2 in, and the constant-pitch UN series.
+//!   Their printed limits check them as they check the rest
+//!   (`tests/h28_2b.rs`). 4 in UNC (4 threads per inch, a fact) is built
+//!   in too; H28/2B prints no row for it, so only the formulas give it.
 //!
 //! External classes (1A, 2A, 3A) arrive with ryucad 28.B.
 
@@ -121,13 +122,9 @@ pub const SIZES: &[Size] = &[
     s!("2-3/4", frac(11, 4), Some(4), None, None),
     s!("2-7/8", frac(23, 8), None, None, None),
     s!("3", frac(3, 1), Some(4), None, None),
-    s!("3-1/8", frac(25, 8), None, None, None),
     s!("3-1/4", frac(13, 4), Some(4), None, None),
-    s!("3-3/8", frac(27, 8), None, None, None),
     s!("3-1/2", frac(7, 2), Some(4), None, None),
-    s!("3-5/8", frac(29, 8), None, None, None),
     s!("3-3/4", frac(15, 4), Some(4), None, None),
-    s!("3-7/8", frac(31, 8), None, None, None),
     s!("4", frac(4, 1), Some(4), None, None),
 ];
 
@@ -189,6 +186,9 @@ pub use crate::iso_metric_limits::{Limits, Which};
 /// 1-1/2-18 UNEF's maximum works out to 1.4399 + 0.0127 = 1.4526 in,
 /// printed 1.453 by the rule every other row follows; H28/2B prints
 /// 1.452 (and a percent of thread to match).
+/// 2-3/8-6 UN's maximum works out to 2.1950 + 0.0300 = 2.2250 in; H28/2B
+/// prints 2.226 (and 68.8 percent of thread to match, where every other
+/// 6 UN size prints 69.3).
 pub const PRINTED: &[(&str, u32, &str, Which, Nm, &str)] = &[
     (
         "1-1/2",
@@ -204,6 +204,22 @@ pub const PRINTED: &[(&str, u32, &str, Which, Nm, &str)] = &[
         "2B",
         Which::MinorMax,
         36_880_800,
+        "FED-STD-H28/2B Table II.A.1",
+    ),
+    (
+        "2-3/8",
+        60,
+        "1B",
+        Which::MinorMax,
+        56_540_400,
+        "FED-STD-H28/2B Table II.A.1",
+    ),
+    (
+        "2-3/8",
+        60,
+        "2B",
+        Which::MinorMax,
+        56_540_400,
         "FED-STD-H28/2B Table II.A.1",
     ),
 ];
@@ -372,7 +388,7 @@ mod tests {
         // UNF and UNEF stop below 2 in; the UN series covers every size.
         let wide = || SIZES.iter().filter(|s| s.major > WIDENED_ABOVE);
         assert!(wide().all(|s| s.unf.is_none() && s.unef.is_none()));
-        assert_eq!(wide().count(), 20);
+        assert_eq!(wide().count(), 16);
         let l = internal_limits(two, 45, Class::B2);
         assert!(l.minor.0.value < l.minor.1.value);
     }

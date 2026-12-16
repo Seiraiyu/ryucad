@@ -1,5 +1,5 @@
-//! Every internal minor-diameter limit FED-STD-H28/2B prints to 1-3/4 in,
-//! against the formulas (and `PRINTED`, one row). A difference is listed,
+//! Every internal minor-diameter limit FED-STD-H28/2B prints to 3-3/4 in,
+//! against the formulas (and `PRINTED`, two rows). A difference is listed,
 //! never silently passed. The rows were read by eye from a scan, so the
 //! formulas check the reading too: all but one follow them exactly, and a
 //! misread digit fails here.
@@ -25,6 +25,9 @@ fn tenths(t: &str) -> u32 {
     let (whole, frac) = t.split_once('.').unwrap_or((t, "0"));
     whole.parse::<u32>().unwrap() * 10 + frac.parse::<u32>().unwrap()
 }
+
+/// The rows past 1.750 in (ryucad 46.A, #790).
+const NEW_ROWS: usize = 140;
 
 #[test]
 fn every_printed_internal_limit_matches() {
@@ -76,7 +79,7 @@ fn every_printed_internal_limit_matches() {
         wrong.len(),
         wrong.join("\n")
     );
-    assert_eq!(rows, 340, "both tables to 1.750 in");
+    assert_eq!(rows, 340 + NEW_ROWS, "both tables to 3.750 in");
 }
 
 #[test]
@@ -87,6 +90,12 @@ fn by_hand() {
     // #8-32 3B: 0.130171 + 0.0087 = 0.1389.
     let l = internal_limits(size("#8").unwrap(), 320, Class::B3);
     assert_eq!((l.minor.0.value, l.minor.1.value), (3_302_000, 3_528_060));
+    // 2-4.5 UNC 2B: printed 1.759 to 1.795.
+    let l = internal_limits(size("2").unwrap(), 45, Class::B2);
+    assert_eq!((l.minor.0.value, l.minor.1.value), (44_678_600, 45_593_000));
+    // 2-3/8-6 UN 2B is printed otherwise too.
+    let l = internal_limits(size("2-3/8").unwrap(), 60, Class::B2);
+    assert_eq!(l.minor.1.value, 56_540_400);
     // 1-1/2-18 2B is printed otherwise, and says so.
     let l = internal_limits(size("1-1/2").unwrap(), 180, Class::B2);
     assert_eq!(l.minor.1.value, 36_880_800);
