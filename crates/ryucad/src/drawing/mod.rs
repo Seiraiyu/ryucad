@@ -1445,10 +1445,7 @@ pub fn build(session: &mut Session, part: &Id, id: &Id) -> Result<Built> {
         }
     }
     let projected = project(session, &plans)?;
-    let style = match standard {
-        Standard::Asme => ryu_draw::Standard::Asme,
-        Standard::Iso => ryu_draw::Standard::Iso,
-    };
+    let style: ryu_draw::Standard = standard.into();
     let mut findings = Vec::new();
     // Each view in its own frame, or why it failed.
     let mut drawings: Vec<std::result::Result<Drawn, Error>> = Vec::new();
@@ -1502,7 +1499,7 @@ pub fn build(session: &mut Session, part: &Id, id: &Id) -> Result<Built> {
         let tid = sheet
             .template
             .clone()
-            .unwrap_or_else(|| sheet.size.template());
+            .unwrap_or_else(|| crate::doc::drawing::template_of(sheet.size));
         let t: Template = template::resolve(
             &tid,
             sheet.size,

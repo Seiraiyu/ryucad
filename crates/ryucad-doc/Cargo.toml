@@ -15,6 +15,8 @@ test-support = []
 blake3 = { version = "1", features = ["pure"] }
 rayon = "1"
 ryu-doc = { path = "../ryu-doc" }
+# Paper sizes, shared with every product's drawings (design 1357).
+ryu-draw = { path = "../ryu-draw" }
 ryu-standards = { path = "../ryu-standards" }
 ryukei = { path = "../ryukei" }
 ryusketch = { path = "../ryusketch" }
