@@ -243,6 +243,10 @@ pub enum Request {
         /// The pins a box template places (`number`, `name`, `type`).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pins: Vec<crate::template::PinSpec>,
+        /// A pin table drawn as a box (`--from-pins`, #1593); not with a
+        /// template or its pins.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pin_table: Vec<crate::template::PinSpec>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -364,6 +368,13 @@ pub enum Request {
         id: Option<String>,
         #[serde(default, flatten)]
         fields: crate::libcmd::CompFields,
+        /// With `from`, make the symbol, footprint and model too, from
+        /// this machine's KiCad (#1593).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        make: Option<crate::libcmd::Make>,
+        /// Show what would be made, writing nothing.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -3337,6 +3348,7 @@ impl Request {
             // Requests with a --dry-run of their own: the global flag is
             // the same clap argument, so theirs is set already.
             Request::LibUpdate { .. }
+            | Request::LibcompCreate { .. }
             | Request::ReleasePropose { .. }
             | Request::ImportKicad { .. }
             | Request::ImportAltium { .. }
@@ -3377,7 +3389,7 @@ impl Request {
                 | Request::FootprintCreate { .. }
                 | Request::FootprintEdit { .. }
                 | Request::FootprintDelete { .. }
-                | Request::LibcompCreate { .. }
+                | Request::LibcompCreate { dry_run: false, .. }
                 | Request::LibcompEdit { .. }
                 | Request::LibcompSimSet { .. }
                 | Request::LibcompSimClear { .. }
@@ -3517,6 +3529,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn libcomp_create_carries_its_making() {
+        let r = Request::from_rpc(
+            "libcomp.create",
+            Some(
+                json!({"name": "ldo", "from": "lcsc:C5446", "make": {"symbol": true,
+                "footprint": true, "model": false, "footprint_name": "Package_TO_SOT_SMD:SOT-23-5",
+                "allow_findings": true}, "dry_run": true}),
+            ),
+        )
+        .unwrap();
+        let Request::LibcompCreate {
+            make: Some(m),
+            dry_run,
+            fields,
+            ..
+        } = &r
+        else {
+            panic!("{r:?}")
+        };
+        assert!(m.allow_findings && !m.ask.model && *dry_run);
+        assert_eq!(fields.from.as_deref(), Some("lcsc:C5446"));
+        assert!(!r.mutates());
+        // A plain create still mutates and takes no making.
+        let r =
+            Request::from_rpc("libcomp.create", Some(json!({"name": "c", "symbol": "r"}))).unwrap();
+        assert!(r.mutates());
+    }
+
+    #[test]
     fn long_requests_are_named_and_cancelled_by_token() {
         use ryu_session::Serve;
         assert_eq!(
@@ -3526,6 +3567,7 @@ mod tests {
                 "parts.refresh",
                 "parts.search",
                 "parts.show",
+                "libcomp.create",
                 "lib.add",
                 "lib.fetch",
                 "lib.update",
