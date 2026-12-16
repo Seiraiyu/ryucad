@@ -3,9 +3,9 @@
 
 use crate::core::geom::{Cut, band, fit};
 use crate::core::paint::marks;
-use crate::core::pick::{pick, pick_ghost};
+use crate::core::pick::{pick, pick_ghost, pick_kept};
 use crate::core::scene::{Anchor, P, Shape};
-use crate::core::window::Window;
+use crate::core::window::{Mode, Window};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke};
 use ryu_app::canvas::{Camera, navigate, visible};
 use std::time::Instant;
@@ -39,6 +39,11 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
         let bar = sheet_bar(w, &rev);
         compare_bar(ui, w, &rev, bar);
     }
+    ui.horizontal(|ui| crate::ui::filter::strip(ui, w, crate::core::filter::Canvas::Sheet));
+    // The selection filter (ryueda 19.C): what a click, hover or box
+    // picks.
+    let filter = w.filter.clone();
+    let keep = |k: &str| filter.sheet(k);
     let size = ui.available_size();
     let (rect, r) = ui.allocate_exact_size(size, Sense::click_and_drag());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Schematic sheet"));
@@ -80,7 +85,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
     let read_only = sc.read_only();
     let hovered_any = r.hover_pos().and_then(|p| {
         let at = to_sheet(&cam, p);
-        pick(sc, at, reach, alt)
+        pick_kept(sc, at, reach, alt, &keep)
             .map(|x| (x, false))
             .or_else(|| pick_ghost(sc, at, reach).map(|x| (x, true)))
     });
@@ -101,7 +106,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
     } else if r.clicked() {
         let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
         let p = r.interact_pointer_pos().map(|p| to_sheet(&cam, p));
-        let working = p.and_then(|p| pick(sc, p, reach, alt));
+        let working = p.and_then(|p| pick_kept(sc, p, reach, alt, &keep));
         let ghost = match &working {
             Some(_) => None,
             None => p.and_then(|p| pick_ghost(sc, p, reach)),
@@ -113,7 +118,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
     }
     let right = if r.secondary_clicked() && !read_only {
         r.interact_pointer_pos()
-            .and_then(|p| pick(sc, to_sheet(&cam, p), reach, alt))
+            .and_then(|p| pick_kept(sc, to_sheet(&cam, p), reach, alt, &keep))
     } else {
         None
     };
@@ -397,6 +402,69 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
             }
         }
     }
+    // A box dragged from empty space (ryueda 19.C): left to right holds
+    // what is inside it, right to left what it touches; Shift adds, Ctrl
+    // or Cmd takes away.
+    let mut boxed: Option<(Vec<String>, Mode)> = None;
+    if !crate::ui::comments::arming(w) {
+        let start = ui.make_persistent_id("sheet box start");
+        if r.drag_started_by(egui::PointerButton::Primary)
+            && let Some(p) = ui.input(|i| i.pointer.press_origin())
+        {
+            ui.data_mut(|d| d.insert_temp(start, p));
+        }
+        let from: Option<Pos2> = ui.data(|d| d.get_temp(start));
+        if let (Some(a), Some(z)) = (from, r.interact_pointer_pos().or(r.hover_pos())) {
+            let touching = z.x < a.x;
+            let colour = if touching {
+                Color32::from_rgb(80, 200, 120)
+            } else {
+                Color32::from_rgb(80, 140, 240)
+            };
+            let area = Rect::from_two_pos(a, z);
+            painter.rect_filled(area, 0.0, colour.gamma_multiply(0.12));
+            if touching {
+                let ring = [
+                    area.left_top(),
+                    area.right_top(),
+                    area.right_bottom(),
+                    area.left_bottom(),
+                    area.left_top(),
+                ];
+                painter.extend(egui::Shape::dashed_line(
+                    &ring,
+                    Stroke::new(1.0, colour),
+                    5.0,
+                    3.0,
+                ));
+            } else {
+                painter.rect_stroke(
+                    area,
+                    0.0,
+                    Stroke::new(1.0, colour),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if r.drag_stopped() {
+                ui.data_mut(|d| d.remove::<Pos2>(start));
+                let mods = ui.input(|i| i.modifiers);
+                let mode = if mods.command {
+                    Mode::Remove
+                } else if mods.shift {
+                    Mode::Add
+                } else {
+                    Mode::Replace
+                };
+                let held = crate::core::pick::in_box(
+                    sc,
+                    &keep,
+                    [to_sheet(&cam, a), to_sheet(&cam, z)],
+                    touching,
+                );
+                boxed = Some((held, mode));
+            }
+        }
+    }
     // A scene that couldn't be drawn again: greyed, the error over it.
     if let Some(e) = &w.scene_error {
         painter.rect_filled(rect, 0.0, Color32::from_black_alpha(96));
@@ -413,6 +481,17 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
         w.hover = hover;
     }
     w.moved(cam);
+    if let Some((refs, mode)) = boxed {
+        if read_only {
+            w.toasts.note(
+                "A revision's sheet is read only: boxes select on the working sheet",
+                false,
+                Instant::now(),
+            );
+        } else {
+            w.select_refs(refs, mode);
+        }
+    }
     if let Some((picked, add, ghost)) = clicked {
         if ghost || read_only {
             w.describe(picked, ghost);

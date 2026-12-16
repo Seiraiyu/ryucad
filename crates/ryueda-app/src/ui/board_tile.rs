@@ -3,10 +3,10 @@
 //! viewport (`ui/view.rs`): registered once as a native texture, updated
 //! after. Without a wgpu state (`--smoke`) it says boards need a GPU.
 
-use crate::core::board::{Board, Look, Looks, Preset, Side, Single, alt_pick, pick_on};
+use crate::core::board::{Board, Look, Looks, Preset, Side, Single, alt_pick};
 use crate::core::paint::board_marks;
 use crate::core::window::BoardShown;
-use crate::core::window::Window;
+use crate::core::window::{Mode, Window};
 use crate::ui::board::{Frame, Gpu};
 use crate::ui::canvas::REACH;
 use eframe::egui;
@@ -259,6 +259,13 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
     if let Some((layer, l)) = look {
         w.set_board_look(&layer, l);
     }
+    if w.board.is_some() {
+        ui.horizontal(|ui| crate::ui::filter::strip(ui, w, crate::core::filter::Canvas::Board));
+    }
+    // The selection filter (ryueda 19.C): what a click, hover or box
+    // picks.
+    let filter = w.filter.clone();
+    let keep = |k: &str| filter.board(k);
     let size = ui.available_size();
     let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Board"));
@@ -272,6 +279,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
     b.hovered = r.hovered();
     let mut drawn = false;
     let mut clicked: Option<(Option<String>, bool)> = None;
+    let mut boxed: Option<(Vec<String>, Mode)> = None;
     if let (Some(scene), Some(cut)) = (b.scene.as_ref(), b.cut.as_ref()) {
         let mut cam = b.camera.unwrap_or_else(|| fit(scene, px));
         if let Some(f) = b.frame.take() {
@@ -314,8 +322,15 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
             .collect();
         let current = b.layers.current(scene, b.side).map(str::to_owned);
         let under = |q: egui::Pos2| {
-            pick_on(scene, &visible, current.as_deref(), to_board(q), reach)
-                .map(|x| if alt { alt_pick(scene, x) } else { x })
+            crate::core::board::pick_kept(
+                scene,
+                &visible,
+                current.as_deref(),
+                to_board(q),
+                reach,
+                &keep,
+            )
+            .map(|x| if alt { alt_pick(scene, x) } else { x })
         };
         let hovered = r.hover_pos().and_then(under);
         if let Some(h) = hovered.clone() {
@@ -458,9 +473,87 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
                 }
             }
         }
+        // A box dragged from empty space (ryueda 19.C): left to right
+        // holds what is inside it, right to left what it touches; Shift
+        // adds, Ctrl or Cmd takes away.
+        let arming = w.comments.draft.as_ref().is_some_and(|d| d.arming);
+        if !arming {
+            let start = ui.make_persistent_id("board box start");
+            if r.drag_started_by(egui::PointerButton::Primary)
+                && let Some(p) = ui.input(|i| i.pointer.press_origin())
+            {
+                ui.data_mut(|d| d.insert_temp(start, p));
+            }
+            let from: Option<egui::Pos2> = ui.data(|d| d.get_temp(start));
+            if let (Some(a), Some(z)) = (from, r.interact_pointer_pos().or(r.hover_pos())) {
+                let touching = z.x < a.x;
+                let colour = if touching {
+                    egui::Color32::from_rgb(80, 200, 120)
+                } else {
+                    egui::Color32::from_rgb(80, 140, 240)
+                };
+                let rect = egui::Rect::from_two_pos(a, z);
+                painter.rect_filled(rect, 0.0, colour.gamma_multiply(0.12));
+                if touching {
+                    let ring = [
+                        rect.left_top(),
+                        rect.right_top(),
+                        rect.right_bottom(),
+                        rect.left_bottom(),
+                        rect.left_top(),
+                    ];
+                    painter.extend(egui::Shape::dashed_line(
+                        &ring,
+                        egui::Stroke::new(1.0, colour),
+                        5.0,
+                        3.0,
+                    ));
+                } else {
+                    painter.rect_stroke(
+                        rect,
+                        0.0,
+                        egui::Stroke::new(1.0, colour),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if r.drag_stopped() {
+                    ui.data_mut(|d| d.remove::<egui::Pos2>(start));
+                    let (p, q) = (to_board(a), to_board(z));
+                    let bx = [
+                        p[0].min(q[0]),
+                        p[1].min(q[1]),
+                        p[0].max(q[0]),
+                        p[1].max(q[1]),
+                    ];
+                    let mods = ui.input(|i| i.modifiers);
+                    let mode = if mods.command {
+                        Mode::Remove
+                    } else if mods.shift {
+                        Mode::Add
+                    } else {
+                        Mode::Replace
+                    };
+                    boxed = Some((
+                        crate::core::board::in_box(scene, &visible, &keep, bx, touching),
+                        mode,
+                    ));
+                }
+            }
+        }
     }
     if let Some((reference, add)) = clicked {
         w.board_click(reference, add);
+    }
+    if let Some((refs, mode)) = boxed {
+        if w.board_read_only() {
+            w.toasts.note(
+                "A revision's board is read only: boxes select on the working board",
+                false,
+                std::time::Instant::now(),
+            );
+        } else {
+            w.select_refs(refs, mode);
+        }
     }
     crate::ui::comments::context_menu(&r, w);
     if view(w) != before {
