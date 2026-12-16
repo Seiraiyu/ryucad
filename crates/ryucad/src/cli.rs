@@ -44,6 +44,12 @@ struct Cli {
     /// document.
     #[arg(long, global = true)]
     progress: bool,
+    /// Print the request this command would send, as a batch op
+    /// ({"method", "params"}), and exit without sending it: paste it into
+    /// `ryucad batch`'s ops, or the Python client's ryucad.op(method,
+    /// **params).
+    #[arg(long, global = true)]
+    print_request: bool,
     /// Mark what this write assumed, a value you took from no source or
     /// measurement (an uncertainty mark, design 1087). Repeatable, each
     /// with its --confirm.
@@ -1047,9 +1053,10 @@ enum Command {
     /// array of ops; the flags override it. An op is any model edit (what
     /// `annotations propose` takes: feature, sketch, param, assembly move,
     /// appearance, materials, props, bom renumber, views, explodes, motions,
-    /// drawings) or part.create or part.delete, with the params `--json`
-    /// help and the protocol name. Each op sees what the ones before it
-    /// wrote. The first refusal stops the batch and nothing is written
+    /// drawings) or part.create or part.delete, with its protocol name and
+    /// params, which --print-request prints for any command (`ryucad
+    /// --print-request feature add …`). Each op sees what the ones before
+    /// it wrote. The first refusal stops the batch and nothing is written
     /// (its error says which op, in details.op). The answer gives each op's
     /// own answer, each part's status (created, updated, unchanged or
     /// deleted, judged from the bytes) and revision, the files written,
@@ -6932,6 +6939,33 @@ fn batch_request(cmd: &Command, here: &Path) -> Result<Option<Request>> {
 }
 
 /// FILE's JSON, or stdin's for `-`; `usage` when it isn't JSON.
+/// `--print-request`: the op this command would send.
+fn print_request(cli: &Cli) -> Result<Value> {
+    let cmd = &cli.command;
+    let local = || {
+        Error::new(
+            Code::Usage,
+            "this command runs here and sends no request; --print-request prints a model command's",
+        )
+    };
+    if sends_none(cmd) {
+        return Err(local());
+    }
+    let here = here(cli)?;
+    if let Command::Annotations(c) = cmd {
+        annotations_usage(c)?;
+    }
+    if let Command::Drawing(d) = cmd {
+        drawing_request(d)?;
+    }
+    let req = built_request(cli, cmd, &here)?.ok_or_else(local)?;
+    let req = match cmd {
+        Command::Assume { .. } => req,
+        _ => assuming(cli, req)?,
+    };
+    serde_json::to_value(&req).map_err(|e| Error::new(Code::Internal, e.to_string()))
+}
+
 /// The request a command sends, before paths are made absolute and the
 /// author and marks are added; None for a command that sends none.
 fn built_request(cli: &Cli, cmd: &Command, here: &Path) -> Result<Option<Request>> {
@@ -8236,6 +8270,9 @@ pub fn main() -> ExitCode {
             }
             Err(e) => finish(Err(e), Vec::new(), cli.pretty),
         };
+    }
+    if cli.print_request {
+        return finish(print_request(&cli), Vec::new(), cli.pretty);
     }
     // Git reads a textconv's output as the file's text, not JSON.
     if let Command::Git(GitCmd::Textconv { file }) = &cli.command {

@@ -19,7 +19,7 @@ sends.
 ## param.set
 
 ```json op=param.set
-{"part": "plate", "name": "w", "value": "70 mm"}
+{"part": "plate", "parameters": {"w": "70 mm"}}
 ```
 
 ## Reading

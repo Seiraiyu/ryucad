@@ -11929,3 +11929,37 @@ fn doctor_warns_of_skills_another_version_installed() {
     let w = v["warnings"][0].as_str().unwrap();
     assert!(w.starts_with("skills_stale:") && w.contains("ryucad skills install"), "{w}");
 }
+
+#[test]
+fn print_request_is_the_op_a_batch_takes() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "plate"]);
+    let op = p.ok(&[
+        "--print-request",
+        "feature",
+        "add",
+        "plate",
+        "box",
+        "--id",
+        "base",
+        "--param",
+        "x=40",
+        "--param",
+        "y=30",
+        "--param",
+        "z=6",
+    ]);
+    assert_eq!(op["method"], "feature.add", "{op}");
+    assert_eq!(op["params"]["part"], "plate", "{op}");
+    // Nothing was sent.
+    assert_eq!(p.ok(&["feature", "list", "plate"])["features"], json!([]));
+    // The op is one a batch runs.
+    p.write("ops.json", &json!([op]).to_string());
+    let done = p.ok(&["batch", "ops.json"]);
+    assert_eq!(done["parts"]["plate"]["status"], "updated", "{done}");
+    assert_eq!(p.ok(&["feature", "list", "plate"])["features"][0]["id"], "base");
+    // A command that runs here sends nothing to print.
+    let e = p.fails(&["--print-request", "version"], "usage", 2);
+    assert!(e["message"].as_str().unwrap().contains("sends no request"), "{e}");
+}
