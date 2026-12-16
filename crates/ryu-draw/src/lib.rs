@@ -24,6 +24,7 @@ pub mod plot;
 pub mod style;
 pub mod svg;
 pub mod symbol;
+pub mod table;
 
 pub use geom::{P, Path, Segment};
 pub use item::{Anchor, Item};
