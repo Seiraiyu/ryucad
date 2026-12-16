@@ -617,6 +617,7 @@ pub fn footprints(
             fields: Default::default(),
             models: Vec::new(),
             height_nm: None,
+            jumpers: Vec::new(),
         };
         for pin in &pkg.pins {
             let number = if names {

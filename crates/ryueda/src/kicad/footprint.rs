@@ -325,6 +325,7 @@ pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read>
     }
     let mut f = Footprint {
         height_nm: None,
+        jumpers: Vec::new(),
         name: top.arg(0, "the footprint's name")?.to_owned(),
         description: String::new(),
         tags: Vec::new(),
