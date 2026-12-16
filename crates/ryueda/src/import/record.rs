@@ -1,4 +1,5 @@
-//! `imports/<name>.json` (kind `ryueda.import`, format 1): what an import
+//! `imports/<name>.json` (kind `ryueda.import`, format 1, or 2 when its
+//! options hold a resolved scope, ryueda 22.B): what an import
 //! read (each source file by its path from the project and its BLAKE3)
 //! and wrote (each file by its path and the BLAKE3 of what it wrote), so
 //! an update (ryueda 11.B) can tell the project's edits from the
@@ -16,7 +17,9 @@ pub use super::model::SourceKind;
 
 pub const IMPORTS: &str = "imports";
 pub const KIND: &str = "ryueda.import";
-pub const FORMAT: u64 = 1;
+/// The newest format read; a record is written at 2 only when it holds
+/// what 1 can't (`options.scope`).
+pub const FORMAT: u64 = 2;
 
 /// How the source's schematic drawing was taken.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +50,24 @@ pub struct Options {
     /// An EDIF design's IPC-2581 board (`--pcb`), as `files` names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pcb: Option<String>,
+    /// The net scope an Altium design resolved (ryueda 22.B): what the
+    /// import found, not what it was asked; `import update` writes it
+    /// again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<NetScope>,
+}
+
+/// The net identifier scope an Altium design import resolved (ryueda
+/// 22.B, #1396): what the project file says, what it resolved to, and
+/// why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetScope {
+    /// `automatic`, `flat`, `hierarchical` or `global`.
+    pub mode: String,
+    /// `flat`, `hierarchical` or `global`.
+    pub resolved: String,
+    pub because: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +177,7 @@ mod tests {
                 design: None,
                 board: None,
                 pcb: None,
+                scope: None,
             },
             ryueda: "0.0.0".into(),
             written: [("designs/x.json".to_owned(), "cd".repeat(32))].into(),
@@ -176,6 +198,23 @@ mod tests {
         assert_eq!(serde_json::to_value(SourceKind::Altium).unwrap(), "altium");
         r.files.remove("../src/a/b.PrjPcb");
         assert_eq!(r.entry(), Some("../src/a/s1.SchDoc"));
+    }
+
+    #[test]
+    fn a_record_with_a_scope_is_format_2_and_one_without_stays_1() {
+        let mut r = record();
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(crate::conn::format_of(KIND, &v), 1);
+        r.options.scope = Some(NetScope {
+            mode: "automatic".into(),
+            resolved: "flat".into(),
+            because: "ports, no sheet entries".into(),
+        });
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(crate::conn::format_of(KIND, &v), 2);
+        let text = crate::doc::to_string(&v, KIND, 2);
+        assert!(text.contains("\"resolved\": \"flat\""), "{text}");
+        assert_eq!(read(text.as_bytes(), "imports/demo.json").unwrap(), r);
     }
 
     #[test]

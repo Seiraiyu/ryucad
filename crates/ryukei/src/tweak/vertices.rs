@@ -288,6 +288,7 @@ fn apart(plan: &Plan, vg: &BTreeMap<VertexId, VertexGeo>) -> Result<(), Error> {
 mod tests {
     use super::*;
     use crate::geom::{Point3, Rigid, Vector3};
+    use crate::name::Derive;
     use crate::name::{FaceRole, Name, OpKey, Role};
     use crate::primitive;
     use crate::tweak::{classify::classes, curves};

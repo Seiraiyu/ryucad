@@ -188,6 +188,7 @@ pub(crate) fn translate(e: Error) -> Error {
 mod tests {
     use super::*;
     use crate::geom::{Rigid, Vector3};
+    use crate::name::Derive;
     use crate::name::{Event, FaceRole, Role};
     use crate::primitive;
 

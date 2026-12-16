@@ -537,6 +537,12 @@ details! {
         key("from", Str, "The copper layer the via starts on."),
         key("to", Str, "The copper layer the via ends on."),
     ],
+    DrcConnectOffCentre => [
+        key("to", Str, "The via or pad the track touches."),
+        key("layer", Str, "The copper layer they touch on."),
+        key("at", Arr, "The via's or pad's centre, its connect point, in nanometres."),
+        key("off_nm", Num, "The distance from the centre to the track's nearest vertex, in nanometres."),
+    ],
     DrcHoleClearance => [
         key("layer", Str, "The copper layer the gap was measured on."),
         key("layers", Arr, "The copper layers the item is on."),
@@ -1273,6 +1279,12 @@ details! {
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The record or object (`record 412`, `R7`)."),
         key("reason", Str, "Why, as a word agents branch on (`half_grid`, `placed_twice`, `no_top`)."),
+    ],
+    ImportScopeAmbiguous => [
+        key("source", Str, "The project file, as the import names it."),
+        key("item", Str, "`HierarchyMode`."),
+        key("tops", Arr, "The sheets no sheet symbol places, in the project's order."),
+        key("resolved", Str, "The scope the first of them gave: `hierarchical`, `flat` or `global`."),
     ],
     ImportShapeAsPour => [
         key("source", Str, "The source file, as the import names it."),
@@ -2158,6 +2170,7 @@ mod tests {
             Code::DrcKeepoutHeight,
             Code::KeepoutHeightUnknown,
             Code::DrcViaSpan,
+            Code::DrcConnectOffCentre,
             Code::DrcHoleClearance,
             Code::SilkRefOverlap,
             Code::ImportConflict,

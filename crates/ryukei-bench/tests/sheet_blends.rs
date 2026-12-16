@@ -17,6 +17,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use ryukei::blend::{BlendKind, Chamfer, EdgeBlend, blend};
 use ryukei::geom::{Point3, Rigid};
 use ryukei::measure::{Entity, Properties, properties};
+use ryukei::name::Derive;
 use ryukei::name::{FaceRole, Name, OpKey, Role};
 use ryukei::primitive;
 use ryukei::sheet::{extract, remove};

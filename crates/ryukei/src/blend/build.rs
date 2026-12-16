@@ -43,6 +43,7 @@ use super::spec::Spec;
 use super::trim::Trim;
 use crate::euler::{self, Corner};
 use crate::geom::{Curve, Curve2, Line, Point3, Surface};
+use crate::name::Derive;
 use crate::name::{BlendRole, Name, OpKey, Role};
 use crate::tol::{LINEAR_RESOLUTION, Tolerance};
 use crate::topo::{

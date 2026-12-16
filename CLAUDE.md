@@ -147,7 +147,8 @@ The product targets Windows, macOS, and Linux natively, not just WSL. CI (`.gith
 
 ## Layout
 
-- `crates/ryu-math`: deterministic scalar math (library): `libm` and `sqrt`, the same bits everywhere. `ryukei` re-exports it as `ryukei::math`, which kernel code uses.
+- `crates/ryu-math`: deterministic scalar math (library): `libm` and `sqrt`, the same bits everywhere. `ryukei` re-exports it as `ryukei::math`, which kernel code uses. Its `tol` holds the numeric policy's constants (`LINEAR_RESOLUTION`, `ANGULAR_RESOLUTION`, `SIZE_BOX_HALF`), which `ryukei::tol` re-exports.
+- `crates/ryu-name`: the stable name's value type (library): `Name`, its text and nothing else; `ryukei::name` re-exports it and derives names through its `Derive` trait. It depends on nothing.
 - `crates/ryukei`: the B-rep geometry kernel (library).
 - `crates/ryusketch`: the 2D constraint solver for sketches (library), and `ryusketch::core`, the solver apart from sketches. It depends on `ryukei` only for `math`.
 - `crates/ryumate`: the rigid-body mate solver for assemblies (library), over `ryusketch::core`. It depends on `ryukei` only for `math`, and never reads files, documents or sessions.

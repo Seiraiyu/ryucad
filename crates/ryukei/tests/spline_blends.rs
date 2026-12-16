@@ -10,6 +10,7 @@ use ryukei::blend::{BlendKind, Chamfer, EdgeBlend, blend};
 use ryukei::check::{check, check_intersections};
 use ryukei::geom::Rigid;
 use ryukei::mesh::{MeshParams, check_mesh, tessellate};
+use ryukei::name::Derive;
 use ryukei::name::{FaceRole, Name, OpKey, Role};
 use ryukei::primitive;
 use ryukei::topo::Body;

@@ -564,6 +564,8 @@ fn in_pad_via(
         from: (!through).then(|| CopperLayer::at(lo, n)),
         to: (!through).then(|| CopperLayer::at(hi, n)),
         locked: false,
+        layers: Default::default(),
+        unused: Default::default(),
     };
     let mut w = Writes::default();
     w.put(route_path(id, VIAS, &vid), &v, VIA_KIND);

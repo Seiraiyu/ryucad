@@ -26,6 +26,7 @@ use super::recognize::read;
 use super::{EdgeFlange, SheetOptions};
 use crate::boolean::{BooleanOp, Tool, boolean};
 use crate::geom::{Rigid, Surface};
+use crate::name::Derive;
 use crate::name::{Event, Journal, Name, OpKey, Role, SheetMetalRole, ToolKey};
 use crate::topo::Body;
 use crate::{Error, SheetMetalError};

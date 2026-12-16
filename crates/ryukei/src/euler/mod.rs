@@ -42,7 +42,7 @@ pub use sheet::{Kfl, Mfl, Mvsr, kfl, mfl, mvsr};
 pub use shell::{Mvfs, Mvr, Mvs, kvfs, kvr, mvfs, mvr, mvs};
 
 use crate::geom::Point3;
-use crate::name::{Name, OpKey, Role};
+use crate::name::{Derive, Name, OpKey, Role};
 use crate::topo::{
     Arena, Body, EdgeId, EntityId, FaceId, FinId, Id, LoopId, RegionId, ShellId, VertexId,
 };
@@ -129,7 +129,7 @@ impl Body {
     }
 
     /// [`Body::derive_name`] where `parents[sorted]` was sorted by value
-    /// ([`Name::derive_sorted`], plan 25.C).
+    /// ([`derive_sorted`](crate::name::derive_sorted), plan 25.C).
     pub(crate) fn derive_name_sorted(
         &mut self,
         kind: &str,
@@ -150,7 +150,7 @@ impl Body {
         sorted: Option<std::ops::Range<usize>>,
     ) -> Name {
         let name = match sorted {
-            Some(r) => Name::derive_sorted(key, role, parents, r),
+            Some(r) => crate::name::derive_sorted(key, role, parents, r),
             None => Name::derive(key, role, parents),
         };
         if let Some(recipes) = &mut self.recipes {
