@@ -151,4 +151,16 @@ mod tests {
         let r = LINEAR_RESOLUTION;
         near(takes(&derive(&h, None).unwrap()), [0.0066 - r, 0.0066 + r]);
     }
+    #[test]
+    fn a_holes_depths() {
+        let h = hole(json!({"diameter": "4 mm", "depth": {"blind": "6 mm"},
+                            "bottom": {"drill": "90 deg"}}));
+        let s = derive(&h, None).unwrap();
+        let (shoulder, tip) = crate::hole::depths(&h, &s);
+        assert!((shoulder - 0.006).abs() < 1e-15 && (tip - 0.008).abs() < 1e-12);
+        // Through all: from its faces, so not a number here.
+        let h = hole(json!({"diameter": "4 mm"}));
+        let (shoulder, tip) = crate::hole::depths(&h, &derive(&h, None).unwrap());
+        assert!(shoulder.is_nan() && tip.is_nan());
+    }
 }

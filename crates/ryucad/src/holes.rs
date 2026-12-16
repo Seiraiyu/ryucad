@@ -8,7 +8,7 @@
 //! Imported bodies list no holes: recognising them is a later stage's.
 
 use crate::doc::files::Feature;
-use crate::doc::hole::{Bottom, Depth, Hole};
+use crate::doc::hole::Hole;
 use crate::doc::id::Id;
 use crate::doc::project::Part;
 use crate::error::{Code, Error, Result};
@@ -881,18 +881,7 @@ fn own(
     );
     let places = crate::hole::mouths(p, fid, h, result)?;
     let spec = crate::hole::spec::canonical(h, unit);
-    let r = sizes.drill.si / 2.0;
-    let shoulder = match (&h.depth, &h.bottom) {
-        (Depth::Blind(q), _) => q.meters(),
-        (Depth::Tip(q), Bottom::Drill(a)) => q.meters() - r / ryukei::math::tan(a.radians() / 2.0),
-        // Through, through_next and up-to: measured from the faces.
-        _ => f64::NAN,
-    };
-    let tip = match (&h.bottom, shoulder.is_finite()) {
-        (Bottom::Drill(a), true) => shoulder + r / ryukei::math::tan(a.radians() / 2.0),
-        (Bottom::Ball, true) => shoulder + r,
-        _ => shoulder,
-    };
+    let (shoulder, tip) = crate::hole::depths(h, &sizes);
     let thread = sizes
         .thread
         .as_ref()
