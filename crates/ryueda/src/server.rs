@@ -535,6 +535,32 @@ fn working(
             size,
             &format,
         ),
+        Request::BoardDocumentRender {
+            board,
+            document,
+            sheet,
+            format,
+            scale,
+        } => crate::board::document::cmd::render(
+            session,
+            &board,
+            &document,
+            sheet.as_deref(),
+            format.as_deref(),
+            scale,
+        ),
+        Request::BoardDocumentExport {
+            board,
+            document,
+            format,
+            sheet,
+        } => crate::board::document::cmd::export(
+            session,
+            &board,
+            &document,
+            &format,
+            sheet.as_deref(),
+        ),
         Request::BoardScene {
             board,
             layers,
@@ -3003,6 +3029,88 @@ fn dispatch(
             });
             crate::board::drawcmd::add(session, &board, vec![op], expected_revision.as_deref())
         }
+        Request::BoardDocumentCreate {
+            board,
+            kind,
+            name,
+            size,
+            orientation,
+            standard,
+            id,
+            expected_revision,
+            ..
+        } => crate::board::document::cmd::create(
+            session,
+            &board,
+            &crate::board::document::cmd::CreateAsk {
+                kind: &kind,
+                name: name.as_deref(),
+                size: size.as_deref(),
+                orientation: orientation.as_deref(),
+                standard: standard.as_deref(),
+                id: id.as_deref(),
+            },
+            expected_revision.as_deref(),
+        ),
+        Request::BoardDocumentList { board } => crate::board::document::cmd::list(session, &board),
+        Request::BoardDocumentShow { board, document } => {
+            crate::board::document::cmd::show(session, &board, &document)
+        }
+        Request::BoardDocumentDescribe { board, document } => {
+            crate::board::document::cmd::describe(session, &board, &document)
+        }
+        Request::BoardDocumentEdit {
+            board,
+            document,
+            ops,
+            expected_revision,
+            ..
+        } => {
+            let ops = crate::board::route::asks(Some(ops), Value::Null)?;
+            crate::board::document::cmd::edit(
+                session,
+                &board,
+                &document,
+                &ops,
+                expected_revision.as_deref(),
+            )
+        }
+        Request::BoardDocumentLayout {
+            board,
+            document,
+            expected_revision,
+            ..
+        } => crate::board::document::cmd::layout_cmd(
+            session,
+            &board,
+            &document,
+            false,
+            expected_revision.as_deref(),
+        ),
+        Request::BoardDocumentDelete {
+            board,
+            documents,
+            expected_revision,
+            ..
+        } => crate::board::document::cmd::delete(
+            session,
+            &board,
+            &documents,
+            expected_revision.as_deref(),
+        ),
+        Request::BoardDocumentRename {
+            board,
+            document,
+            to,
+            expected_revision,
+            ..
+        } => crate::board::document::cmd::rename(
+            session,
+            &board,
+            &document,
+            &to,
+            expected_revision.as_deref(),
+        ),
         Request::BoardDrawingAdd {
             dry_run: _,
             brief: _,
@@ -3678,6 +3786,8 @@ fn dispatch(
         ),
         Request::Render { .. }
         | Request::BoardRender { .. }
+        | Request::BoardDocumentRender { .. }
+        | Request::BoardDocumentExport { .. }
         | Request::BoardScene { .. }
         | Request::FootprintRender { .. }
         | Request::CommentAdd { .. }

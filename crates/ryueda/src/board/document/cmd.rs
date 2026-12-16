@@ -616,6 +616,84 @@ pub fn rename(
     Ok(answer(session, &bid, &new, json!({"was": did})))
 }
 
+fn sheet_of<'b>(built: &'b Built, sheet: Option<&str>) -> Result<&'b super::build::SheetBuilt> {
+    match sheet {
+        None => built
+            .sheets
+            .first()
+            .ok_or_else(|| invalid("the document has no sheet", "sheet")),
+        Some(t) => built
+            .sheets
+            .iter()
+            .find(|s| s.key.to_string() == t)
+            .ok_or_else(|| {
+                invalid(format!("the document has no sheet {t}"), "sheet").with(
+                    "sheets",
+                    built
+                        .sheets
+                        .iter()
+                        .map(|s| s.key.to_string())
+                        .collect::<Vec<_>>(),
+                )
+            }),
+    }
+}
+
+pub fn render(
+    session: &mut Session,
+    board: &str,
+    document: &str,
+    sheet: Option<&str>,
+    format: Option<&str>,
+    scale: Option<f32>,
+) -> Result<ryu_session::rpc::Answer> {
+    let (bid, did, _, _, built) = built(session, board, document)?;
+    let s = sheet_of(&built, sheet)?;
+    let head = json!({"board": format!("board/{bid}"), "document": did, "sheet": s.key.to_string(), "findings": built.findings.len()});
+    match format.unwrap_or("png") {
+        "png" => Ok(ryu_session::rpc::Answer::bytes(
+            head,
+            "image/png",
+            super::output::png(s, scale.unwrap_or(4.0))?,
+        )),
+        "svg" => Ok(ryu_session::rpc::Answer::bytes(
+            head,
+            "image/svg+xml",
+            super::output::svg(s).into_bytes(),
+        )),
+        f => Err(invalid(format!("{f:?} isn't png or svg"), "format")),
+    }
+}
+
+pub fn export(
+    session: &mut Session,
+    board: &str,
+    document: &str,
+    format: &str,
+    sheet: Option<&str>,
+) -> Result<ryu_session::rpc::Answer> {
+    let (bid, did, doc, _, built) = built(session, board, document)?;
+    let head = json!({"board": format!("board/{bid}"), "document": did, "format": format, "sheets": built.sheets.len(), "findings": built.findings.len()});
+    match format {
+        "pdf" => Ok(ryu_session::rpc::Answer::bytes(
+            head,
+            "application/pdf",
+            super::output::pdf(&built, &doc.name),
+        )),
+        "svg" => Ok(ryu_session::rpc::Answer::bytes(
+            head,
+            "image/svg+xml",
+            super::output::svg(sheet_of(&built, sheet)?).into_bytes(),
+        )),
+        "dxf" => Ok(ryu_session::rpc::Answer::bytes(
+            head,
+            "image/vnd.dxf",
+            super::output::dxf(sheet_of(&built, sheet)?, doc.unit())?,
+        )),
+        f => Err(invalid(format!("{f:?} isn't pdf, svg or dxf"), "format")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
