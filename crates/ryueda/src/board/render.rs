@@ -492,8 +492,7 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
         s.pads
             .iter()
             .filter(|p| ask.net.is_some() && p.net.as_deref() == ask.net)
-            .filter(|p| index.is_some_and(|i| p.on(i, n)))
-            .map(|p| &p.copper)
+            .filter_map(|p| index.and_then(|i| p.copper_on(i, n)))
             .chain(
                 s.pours
                     .iter()
@@ -512,14 +511,8 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
     let on_layer = |i: usize| -> Vec<Shape> {
         s.pads
             .iter()
-            .filter(|p| p.on(i, n))
-            .map(|p| &p.copper)
-            .chain(
-                s.vias
-                    .iter()
-                    .filter(|v| v.from <= i && i <= v.to)
-                    .map(|v| &v.shape),
-            )
+            .filter_map(|p| p.copper_on(i, n))
+            .chain(s.vias.iter().filter_map(|v| v.copper_on(i, n)))
             .filter_map(|sh| edged(sh, pen))
             .collect()
     };
