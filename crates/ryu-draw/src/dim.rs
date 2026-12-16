@@ -9,7 +9,7 @@
 
 use crate::geom::{P, Path};
 use crate::item::{Anchor, Item};
-use crate::place::{addp, scale, sub};
+use crate::place::{View, addp, dotp, scale, sub};
 use crate::style::{Colour, LineKind, Standard};
 use crate::symbol::{self, Run};
 
@@ -191,6 +191,230 @@ pub fn text(standard: Standard, label: Label, mid: P, along: P, lift: f64) -> (V
     (items, bx)
 }
 
+/// Which side of `feet` a linear dimension with no offset written stands:
+/// `1` along `normal` where their middle lies that side of the view's
+/// centre (or on it), else `-1`.
+pub fn linear_side(view: &View, feet: [P; 2], normal: P) -> f64 {
+    let mid = scale(addp(feet[0], feet[1]), 0.5);
+    if dotp(sub(mid, view.at), normal) >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    }
+}
+
+/// The offset a linear dimension takes on `side` (from [`linear_side`])
+/// as the `slot`th of its view's dimensions stacked that way: past the
+/// view's box by [`DIM_GAP`] a slot, to a micrometre.
+pub fn linear_offset(view: &View, feet: [P; 2], normal: P, side: f64, slot: usize) -> f64 {
+    let reach = |s: f64| -> f64 {
+        // How far along `s * normal` the view's box reaches past the feet.
+        let corners = [
+            view.bounds[0],
+            [view.bounds[1][0], view.bounds[0][1]],
+            view.bounds[1],
+            [view.bounds[0][0], view.bounds[1][1]],
+        ];
+        let box_most = corners
+            .iter()
+            .map(|c| s * dotp(*c, normal))
+            .fold(f64::NEG_INFINITY, f64::max);
+        let feet_most = feet
+            .iter()
+            .map(|f| s * dotp(*f, normal))
+            .fold(f64::NEG_INFINITY, f64::max);
+        (box_most - feet_most).max(0.0)
+    };
+    let o = side * (reach(side) + DIM_GAP * (slot as f64 + 1.0));
+    (o * 1000.0).round() / 1000.0
+}
+
+/// A linear dimension between `feet`, measured along unit `dir`, its line
+/// standing along `normal` from them by `offset`; its text at `written`
+/// (from the view's centre, slid onto the line), else between the
+/// arrows, else past the second. What it drew, and its text's middle.
+#[allow(clippy::too_many_arguments)]
+pub fn linear(
+    standard: Standard,
+    label: Label,
+    view: &View,
+    feet: [P; 2],
+    dir: P,
+    normal: P,
+    offset: f64,
+    written: Option<P>,
+) -> (Drawn, P) {
+    let st = standard;
+    let sz = text_size(standard);
+    let s = if offset >= 0.0 { 1.0 } else { -1.0 };
+    let line_at = feet
+        .iter()
+        .map(|f| s * dotp(*f, normal))
+        .fold(f64::NEG_INFINITY, f64::max)
+        * s
+        + offset;
+    let d = feet.map(|f| addp(f, scale(normal, line_at - dotp(f, normal))));
+    let mut items = Vec::new();
+    let mut lines = Vec::new();
+    // Extension lines, from a gap off each foot to past the line.
+    for (f, p) in feet.iter().zip(d.iter()) {
+        let run = dotp(sub(*p, *f), normal) * s;
+        if run > EXT_GAP {
+            let a = addp(*f, scale(normal, s * EXT_GAP));
+            let b = addp(*p, scale(normal, s * ext_past(standard)));
+            items.push(stroke(st, LineKind::Dimension, &[a, b], Colour::BLACK));
+            lines.push([a, b]);
+        }
+    }
+    let span = sub(d[1], d[0]);
+    let len = ryu_math::hypot(span[0], span[1]);
+    let u = if len > 0.0 {
+        scale(span, 1.0 / len)
+    } else {
+        dir
+    };
+    let tw = symbol::width(label.runs, sz);
+    // Arrows inside where the text and both fit, else outside.
+    let inside = len >= tw + 2.0 * ARROW + 2.0;
+    let mid = match written {
+        Some(w) => {
+            let p = addp(view.at, w);
+            let t = dotp(sub(p, d[0]), u);
+            addp(d[0], scale(u, t))
+        }
+        None if inside => scale(addp(d[0], d[1]), 0.5),
+        None => addp(d[1], scale(u, ARROW + 2.0 + tw / 2.0)),
+    };
+    let lift = 1.0;
+    let (text_items, tb) = text(standard, label, mid, u, lift);
+    // The dimension line, broken round ASME's level text.
+    let mut segs: Vec<[P; 2]> = Vec::new();
+    let (a0, a1) = if inside {
+        (d[0], d[1])
+    } else {
+        (
+            sub(d[0], scale(u, ARROW + 3.0)),
+            addp(d[1], scale(u, ARROW + 3.0)),
+        )
+    };
+    // Run on to the text when it stands outside.
+    let (lo_t, hi_t) = {
+        let t = dotp(sub(mid, d[0]), u);
+        (t - tw / 2.0 - 1.0, t + tw / 2.0 + 1.0)
+    };
+    let (mut t0, mut t1) = (dotp(sub(a0, d[0]), u), dotp(sub(a1, d[0]), u));
+    t0 = t0.min(lo_t + 1.0).min(0.0);
+    t1 = t1.max(hi_t - 1.0).max(len);
+    if standard == Standard::Asme {
+        if lo_t > t0 {
+            segs.push([addp(d[0], scale(u, t0)), addp(d[0], scale(u, lo_t))]);
+        }
+        if hi_t < t1 {
+            segs.push([addp(d[0], scale(u, hi_t)), addp(d[0], scale(u, t1))]);
+        }
+    } else {
+        segs.push([addp(d[0], scale(u, t0)), addp(d[0], scale(u, t1))]);
+    }
+    for sgm in &segs {
+        items.push(stroke(st, LineKind::Dimension, sgm, Colour::BLACK));
+        lines.push(*sgm);
+    }
+    let (in0, in1) = if inside {
+        (scale(u, -1.0), u)
+    } else {
+        (u, scale(u, -1.0))
+    };
+    items.push(symbol::arrow(d[0], in0, ARROW, ARROW_W, Colour::BLACK));
+    items.push(symbol::arrow(d[1], in1, ARROW, ARROW_W, Colour::BLACK));
+    items.extend(text_items);
+    (
+        Drawn {
+            items,
+            lines,
+            boxes: vec![tb],
+        },
+        mid,
+    )
+}
+
+/// The way an ordinate's leader runs from its foot: up for a horizontal
+/// ordinate, right for a vertical one.
+fn ordinate_normal(horizontal: bool) -> P {
+    if horizontal { [0.0, 1.0] } else { [1.0, 0.0] }
+}
+
+/// The offset an ordinate from `foot` takes with none written: to
+/// [`DIM_GAP`] past the view's box (above it for a horizontal ordinate,
+/// right of it for a vertical one), to a micrometre.
+pub fn ordinate_offset(view: &View, foot: P, horizontal: bool) -> f64 {
+    let n = ordinate_normal(horizontal);
+    let edge = if horizontal {
+        view.bounds[1][1]
+    } else {
+        view.bounds[1][0]
+    };
+    ((edge - dotp(foot, n) + DIM_GAP) * 1000.0).round() / 1000.0
+}
+
+/// The offset that puts an ordinate's text at `written` (from the view's
+/// centre): its leader runs on to it, as a linear dimension's text slides
+/// along its line. Not rounded.
+pub fn ordinate_written(view: &View, foot: P, horizontal: bool, written: P) -> f64 {
+    let n = ordinate_normal(horizontal);
+    let t = dotp(sub(addp(view.at, written), foot), n);
+    let s = if t >= 0.0 { 1.0 } else { -1.0 };
+    t - s * 1.0
+}
+
+/// An ordinate dimension: a leader from `foot` square to its measuring
+/// direction, to `offset`, with `runs` at its end. What it drew, and its
+/// text's place.
+pub fn ordinate(
+    standard: Standard,
+    runs: &[Run],
+    foot: P,
+    horizontal: bool,
+    offset: f64,
+) -> (Drawn, P) {
+    let st = standard;
+    let n = ordinate_normal(horizontal);
+    let s = if offset >= 0.0 { 1.0 } else { -1.0 };
+    let a = addp(foot, scale(n, s * EXT_GAP));
+    let b = addp(foot, scale(n, offset));
+    let mut items = vec![stroke(st, LineKind::Dimension, &[a, b], Colour::BLACK)];
+    let angle = if horizontal {
+        std::f64::consts::FRAC_PI_2
+    } else {
+        0.0
+    };
+    let sz = text_size(standard);
+    let at = addp(b, scale(n, s * 1.0));
+    let at = [
+        at[0] + if horizontal { sz * 0.36 } else { 0.0 },
+        at[1] - if horizontal { 0.0 } else { sz * 0.36 },
+    ];
+    let anchor = if s > 0.0 { Anchor::Start } else { Anchor::End };
+    let stroke_d = st.stroke(LineKind::Dimension);
+    items.extend(symbol::draw(
+        runs,
+        at,
+        sz,
+        angle,
+        anchor,
+        Colour::BLACK,
+        &stroke_d,
+    ));
+    let tb = text_box(runs, at, sz, angle, anchor);
+    (
+        Drawn {
+            items,
+            lines: vec![[a, b]],
+            boxes: vec![tb],
+        },
+        at,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +429,80 @@ mod tests {
         assert_eq!(needs(12.0), 0);
         assert_eq!(text_size(Standard::Iso), 3.5);
         assert_eq!(ext_past(Standard::Asme), 3.0);
+    }
+
+    fn runs(t: &str) -> Vec<Run> {
+        vec![Run::Text(t.into())]
+    }
+
+    const VIEW: View = View {
+        at: [100.0, 100.0],
+        bounds: [[50.0, 50.0], [150.0, 150.0]],
+    };
+
+    #[test]
+    fn a_linear_dimension_stacks_past_its_view_with_arrows_inside_where_they_fit() {
+        let feet = [[50.0, 150.0], [150.0, 150.0]];
+        let normal = [0.0, 1.0];
+        let side = linear_side(&VIEW, feet, normal);
+        assert_eq!(side, 1.0);
+        assert_eq!(linear_offset(&VIEW, feet, normal, side, 0), DIM_GAP);
+        assert_eq!(linear_offset(&VIEW, feet, normal, side, 1), 2.0 * DIM_GAP);
+        let r = runs("100");
+        let label = Label {
+            runs: &r,
+            stack: None,
+            boxed: false,
+        };
+        let (d, mid) = linear(
+            Standard::Iso,
+            label,
+            &VIEW,
+            feet,
+            [1.0, 0.0],
+            normal,
+            8.0,
+            None,
+        );
+        assert_eq!(mid, [100.0, 158.0]);
+        // Two extension lines and one unbroken ISO line.
+        assert_eq!(d.lines.len(), 3);
+        assert_eq!(d.boxes.len(), 1);
+        // ASME breaks its line round the level text.
+        let (a, _) = linear(
+            Standard::Asme,
+            label,
+            &VIEW,
+            feet,
+            [1.0, 0.0],
+            normal,
+            8.0,
+            None,
+        );
+        assert_eq!(a.lines.len(), 4);
+        // A short span puts its arrows and text outside.
+        let short = [[100.0, 150.0], [101.0, 150.0]];
+        let (_, mid) = linear(
+            Standard::Iso,
+            label,
+            &VIEW,
+            short,
+            [1.0, 0.0],
+            normal,
+            8.0,
+            None,
+        );
+        assert!(mid[0] > 101.0);
+    }
+
+    #[test]
+    fn an_ordinate_runs_past_its_view_and_takes_a_written_place() {
+        let foot = [80.0, 150.0];
+        let o = ordinate_offset(&VIEW, foot, true);
+        assert_eq!(o, DIM_GAP);
+        let (d, at) = ordinate(Standard::Asme, &runs("30"), foot, true, o);
+        assert_eq!(d.lines, vec![[[80.0, 151.5], [80.0, 158.0]]]);
+        assert_eq!(at[1], 159.0);
+        assert_eq!(ordinate_written(&VIEW, foot, true, [-20.0, 70.0]), 19.0);
     }
 }
