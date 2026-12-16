@@ -217,11 +217,39 @@ pub struct Label {
     /// Which way it points from there.
     pub side: Side,
     pub kind: LabelKind,
-    /// The pin it serves: `<part key>/<pin number>`.
+    /// The pin it serves, `<part key>/<pin number>`, or for a label on a
+    /// wire `wire:<sheet>@<x>,<y>` (plan 18.B).
     pub on: String,
     /// What it says: its net's name when it was placed. A rename is told
     /// by it, so labels it doesn't touch keep their places first.
     pub text: String,
+}
+
+/// What a label on a wire is anchored by: `wire:<sheet>@<x>,<y>`, its
+/// own point on its sheet (plan 18.B).
+pub const WIRE: &str = "wire:";
+
+/// The anchor of a label standing at `at` on a wire of sheet `sheet`.
+pub fn wire_anchor(sheet: &str, at: Point) -> String {
+    format!("{WIRE}{sheet}@{},{}", at[0], at[1])
+}
+
+impl Label {
+    /// Whether it stands on one of its net's wires (plan 18.B), not at a pin.
+    pub fn on_wire(&self) -> bool {
+        self.on.starts_with(WIRE)
+    }
+
+    /// The pin it serves, `<part key>/<number>`; `None` on a wire.
+    pub fn pin(&self) -> Option<&str> {
+        (!self.on_wire()).then_some(self.on.as_str())
+    }
+
+    /// The part whose pin it serves; `None` on a wire.
+    pub fn part(&self) -> Option<&str> {
+        self.pin()
+            .map(|on| on.rsplit_once('/').map_or(on, |(p, _)| p))
+    }
 }
 
 /// Which way an instruction lines parts up.
@@ -242,6 +270,10 @@ pub enum NetStyle {
     Port,
     /// A bus wire with entries (a bus's style, by its key; plan 2.C).
     Bus,
+    /// Wired within each group of its pins (a region's, else pins within
+    /// the local reach of each other), each group given one label, or a
+    /// rail's port, on its wire (plan 18.B, #1586).
+    Grouped,
 }
 
 /// The connectivity patterns drawn in canonical shapes.
@@ -393,6 +425,20 @@ pub enum Instruction {
     /// A note: one line of text in a region (`region:<id>`) or on a sheet
     /// (its ID), placed by the engine (format 4).
     Note { on: String, text: String },
+    /// A label of `net` on its wiring (plan 18.B, #1586): at a pin
+    /// (`at`, `<part key>/<number>`: at its end, or on the wire leaving
+    /// it), pointing `side` where it can; or within a region
+    /// (`region:<id>`) or a sheet (its ID) (`in`). A net may take any
+    /// number; format 6.
+    Label {
+        net: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<Side>,
+        #[serde(default, rename = "in", skip_serializing_if = "Option::is_none")]
+        within: Option<String>,
+    },
 }
 
 /// The longest a region's title may be, in characters (plan 3.A).
@@ -446,6 +492,7 @@ impl Instruction {
             Instruction::Net { .. }
             | Instruction::Paper { .. }
             | Instruction::Note { .. }
+            | Instruction::Label { .. }
             | Instruction::Title { .. } => &[],
         }
     }
@@ -460,6 +507,13 @@ impl Instruction {
             Instruction::Net { net, .. } => out.push(net),
             Instruction::Paper { sheet, .. } => out.push(sheet),
             Instruction::Note { on, .. } => out.push(on),
+            Instruction::Label {
+                net, at, within, ..
+            } => {
+                out.push(net);
+                out.extend(at.as_deref());
+                out.extend(within.as_deref());
+            }
             _ => {}
         }
         out
@@ -485,6 +539,7 @@ impl Instruction {
             Instruction::Paper { .. } => "paper",
             Instruction::Text { .. } => "text",
             Instruction::Note { .. } => "note",
+            Instruction::Label { .. } => "label",
         }
     }
 }
@@ -517,12 +572,27 @@ impl Layout {
             .any(|i| matches!(i, Instruction::Align { parts, .. } if parts.iter().any(|p| p.contains('/'))))
     }
 
-    /// The lowest layout format that holds it: 5 for a region title by
+    /// The lowest layout format that holds it: 6 for a label on a wire, a
+    /// `label` instruction or a grouped net (plan 18.B); 5 for a region title by
     /// ID (plan 3.A); 4 for an off-sheet connector, a drawn bus, a note or
     /// an instruction format 4 brings (plan 2.C); 3 for regions, a sheet's
     /// own paper or an instruction format 3 brings; 2 for a lasting
     /// pin-level `align`; else 1.
     pub fn format(&self) -> u64 {
+        let six = self.labels.values().flatten().any(Label::on_wire)
+            || self.instructions.values().any(|i| {
+                matches!(
+                    i,
+                    Instruction::Label { .. }
+                        | Instruction::Net {
+                            style: NetStyle::Grouped,
+                            ..
+                        }
+                )
+            });
+        if six {
+            return 6;
+        }
         if self
             .instructions
             .values()
@@ -679,6 +749,57 @@ mod tests {
         assert_eq!(l.instructions["i1"].verb(), "text");
     }
     use serde_json::json;
+
+    /// A label instruction and a label on a wire round-trip, and either,
+    /// or a grouped net, makes the layout format 6 (plan 18.B).
+    #[test]
+    fn labels_on_wires_and_grouped_nets_are_format_6() {
+        let at: Instruction = serde_json::from_value(json!({
+            "op": "label", "net": "rail:gnd", "at": "u1/4", "side": "left"
+        }))
+        .unwrap();
+        assert_eq!(at.verb(), "label");
+        assert_eq!(at.subjects(), ["rail:gnd", "u1/4"]);
+        assert!(at.parts().is_empty());
+        let within: Instruction =
+            serde_json::from_value(json!({"op": "label", "net": "n1", "in": "region:r2"})).unwrap();
+        assert_eq!(within.subjects(), ["n1", "region:r2"]);
+        assert_eq!(
+            serde_json::to_value(&within).unwrap(),
+            json!({"op": "label", "net": "n1", "in": "region:r2"})
+        );
+        let grouped: Instruction =
+            serde_json::from_value(json!({"op": "net", "net": "rail:gnd", "style": "grouped"}))
+                .unwrap();
+        for ins in [at, within, grouped] {
+            let mut l = Layout::default();
+            l.instructions.insert("i1".into(), ins);
+            assert_eq!(l.format(), 6);
+        }
+        let mut l = Layout::default();
+        let on = wire_anchor("s1", [2_540_000, -1_270_000]);
+        assert_eq!(on, "wire:s1@2540000,-1270000");
+        let label = Label {
+            sheet: "s1".into(),
+            at: [2_540_000, -1_270_000],
+            side: Side::Right,
+            kind: LabelKind::Net,
+            on,
+            text: "SDA".into(),
+        };
+        assert!(label.on_wire());
+        assert_eq!(label.pin(), None);
+        assert_eq!(label.part(), None);
+        l.labels.insert("n1".into(), vec![label]);
+        assert_eq!(l.format(), 6);
+        let back: Layout = serde_json::from_value(serde_json::to_value(&l).unwrap()).unwrap();
+        assert_eq!(back, l);
+        let pin = Label {
+            on: "u1/4".into(),
+            ..l.labels["n1"][0].clone()
+        };
+        assert_eq!((pin.pin(), pin.part()), (Some("u1/4"), Some("u1")));
+    }
 
     #[test]
     fn instructions_read_and_write_by_op() {

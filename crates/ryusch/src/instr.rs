@@ -286,6 +286,7 @@ pub fn resolve(block: &Block) -> Result<Resolved, Refusal> {
                     }
                 }
             }
+            Instruction::Label { .. } => {}
             Instruction::Note { on, text } => {
                 if text.trim().is_empty()
                     || text.chars().count() > crate::layout::NOTE_MAX
@@ -1182,6 +1183,7 @@ pub fn achieved(block: &Block, layout: &Layout, ins: &Instruction) -> bool {
     match ins {
         // Applied after the parts are placed, by ID.
         Instruction::Title { .. } => true,
+        Instruction::Label { .. } => false,
         Instruction::Note { .. } => layout
             .instructions
             .iter()
@@ -1276,7 +1278,7 @@ pub fn achieved(block: &Block, layout: &Layout, ins: &Instruction) -> bool {
             let wired = layout.routes.contains_key(net) && !labelled;
             match style {
                 NetStyle::Wire => wired,
-                NetStyle::Label | NetStyle::Port => labelled,
+                NetStyle::Label | NetStyle::Port | NetStyle::Grouped => labelled,
                 // Only a bus is drawn as one.
                 NetStyle::Bus => false,
             }

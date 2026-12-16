@@ -469,9 +469,13 @@ impl Names<'_> {
                     NetStyle::Wire => "wire",
                     NetStyle::Label => "label",
                     NetStyle::Port => "port",
+                    NetStyle::Grouped => "grouped",
                     NetStyle::Bus => "bus",
                 }
             ),
+            Instruction::Label { net, .. } => {
+                format!("label {}", Self::quote(&self.net_text(net)))
+            }
             Instruction::Idiom { parts: l, kind } => format!(
                 "idiom {} {}",
                 parts(l),
