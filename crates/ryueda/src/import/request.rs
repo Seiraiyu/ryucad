@@ -723,6 +723,8 @@ pub fn check_with(session: &Session, name: &str, job: &Job, read: Reader) -> Res
             .map(|n| n.0.clone()),
     );
     let (mut opens, mut shorts) = (Vec::new(), Vec::new());
+    // Every board's findings now, for what the source carried (22.C).
+    let mut here_all: Vec<crate::board::drc::Finding> = Vec::new();
     for (n, k) in model.boards.keys().enumerate() {
         let bid = super::write::board_id(&id, k, n, &r.options)?;
         let Some(sb) = view.boards.get(&bid) else {
@@ -737,14 +739,45 @@ pub fn check_with(session: &Session, name: &str, job: &Job, read: Reader) -> Res
         let (o, s) = copper_differs(&src, &here);
         opens.extend(o);
         shorts.extend(s);
+        here_all.extend(here);
     }
     let ok = differs.is_empty() && opens.is_empty() && shorts.is_empty();
-    let answer = json!({
+    let mut answer = json!({
         "name": id,
         "ok": ok,
         "netlist": {"differs": crate::fault::list(&differs)},
         "copper": {"opens": opens, "shorts": shorts},
     });
+    // ryueda 22.C (#1552): the source's findings still carried, worse,
+    // cleared, and the findings new since the import; `ok` doesn't judge
+    // them (DRC does).
+    if let Some(carried) = &r.findings {
+        super::carried::mark_with(carried, &mut here_all);
+        let ids = |pred: &dyn Fn(&crate::board::drc::Finding) -> bool| -> Vec<String> {
+            let mut v: Vec<String> = here_all
+                .iter()
+                .filter(|f| pred(f))
+                .map(|f| f.id.clone())
+                .collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        let present: std::collections::BTreeSet<&str> =
+            here_all.iter().map(|f| f.id.as_str()).collect();
+        let mut cleared: Vec<String> = carried
+            .iter()
+            .filter(|c| !present.contains(c.id.as_str()))
+            .map(|c| c.id.clone())
+            .collect();
+        cleared.sort();
+        answer["findings"] = json!({
+            "carried": ids(&|f| f.from_source == Some(true)),
+            "worse": ids(&|f| f.from_source == Some(false)),
+            "cleared": cleared,
+            "new": ids(&|f| f.from_source.is_none() && f.code != Code::WaiverUnused),
+        });
+    }
     if !ok {
         return Err(Error::new(
             Code::CheckFailed,

@@ -17266,3 +17266,32 @@ fn board_drc_says_which_findings_the_source_carried() {
     let clean = report_of(&q, &["board", "drc", &only_board(&q)]);
     assert!(clean.get("from_source").is_none(), "{clean}");
 }
+
+/// #1552: `import check` says the findings the source carried that the
+/// board still has, those cleared, and those new since the import
+/// (ryueda 22.C); `ok` judges only the netlist and the copper, as before.
+#[test]
+fn import_check_says_what_the_source_carried_and_what_is_new() {
+    let p = with_kicad_carried();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let c = report_of(&p, &["import", "check", &name]);
+    let carried = c["findings"]["carried"].as_array().unwrap().len();
+    assert!(carried >= 1, "{c}");
+    assert_eq!(c["findings"]["cleared"], json!([]), "{c}");
+    assert_eq!(c["findings"]["new"], json!([]), "{c}");
+    // R3 moved back where the demo draws it (KiCad's 133, 110; y up
+    // here): its edge, silk and open findings are cleared.
+    let board = only_board(&p);
+    p.ok(&["board", "place", &board, "R3", "--at", "133,-110"]);
+    let c = report_of(&p, &["import", "check", &name]);
+    assert!(
+        !c["findings"]["cleared"].as_array().unwrap().is_empty(),
+        "{c}"
+    );
+    // A board of a clean source: nothing carried, the lists empty.
+    let q = with_kicad_demo();
+    let a = q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let c = report_of(&q, &["import", "check", a["name"].as_str().unwrap()]);
+    assert_eq!(c["findings"]["carried"], json!([]), "{c}");
+}
