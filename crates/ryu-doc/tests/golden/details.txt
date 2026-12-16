@@ -628,6 +628,15 @@ keepout_height_unknown exit 1 "Keepout height unknown"
   keepout str The keepout's reference.
   occurrence str The part, as `<board>:<designator>`.
 
+drc_same_net_spacing exit 1 "DRC same net spacing"
+  layer str The copper layer of the closest gap.
+  distance_nm num The copper distance, in nanometres.
+  rule_nm num The same-net spacing the pair's kinds need, in nanometres.
+  kinds str The pair's kinds, the lesser first (`smd_pad/via`).
+  rule str Where the spacing came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`.
+  rule_kind str The rule's catalogue key: `same_net`.
+  uncertain bool Whether a bound kept the verdict from being exact.
+
 silk_ref_overlap exit 1 "Silk ref overlap"
   layer str The silk layer the two designators overlap on.
   uncertain bool Whether the verdict is uncertain.

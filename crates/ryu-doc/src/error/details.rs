@@ -545,6 +545,15 @@ details! {
         key("at", Arr, "The via's or pad's centre, its connect point, in nanometres."),
         key("off_nm", Num, "The distance from the centre to the track's nearest vertex, in nanometres."),
     ],
+    DrcSameNetSpacing => [
+        key("layer", Str, "The copper layer of the closest gap."),
+        key("distance_nm", Num, "The copper distance, in nanometres."),
+        key("rule_nm", Num, "The same-net spacing the pair's kinds need, in nanometres."),
+        key("kinds", Str, "The pair's kinds, the lesser first (`smd_pad/via`)."),
+        key("rule", Str, "Where the spacing came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`."),
+        key("rule_kind", Str, "The rule's catalogue key: `same_net`."),
+        key("uncertain", Bool, "Whether a bound kept the verdict from being exact."),
+    ],
     DrcHoleClearance => [
         key("layer", Str, "The copper layer the gap was measured on."),
         key("layers", Arr, "The copper layers the item is on."),
@@ -2168,6 +2177,7 @@ mod tests {
             Code::DrcViaSpan,
             Code::DrcConnectOffCentre,
             Code::DrcHoleClearance,
+            Code::DrcSameNetSpacing,
             Code::SilkRefOverlap,
             Code::ImportConflict,
             Code::ImportMissing,

@@ -819,6 +819,129 @@ pub fn clearance(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> 
         .collect()
 }
 
+/// Items of one net closer than their kinds' same-net spacing (ryueda
+/// 16.A), not touching: touching copper of one net is joined, and a via
+/// touching an SMD pad is the via-in-pad rule's. One finding per pair,
+/// the closest layer's. By default only a via and an SMD pad have a
+/// spacing, so the query goes from each via; other keys set anywhere make
+/// it ask every pair.
+pub fn same_net(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
+    let board = c.built.board.as_str();
+    let reach = rules.widest_same_net();
+    if reach <= 0 {
+        return Vec::new();
+    }
+    let bodies = c.copper.bodies();
+    let only_vias = !rules.same_net_beyond_vias();
+    let mut best: BTreeMap<(String, String), (Finding, Nm)> = BTreeMap::new();
+    for layer in 0..c.built.layout.layers.len() {
+        let pairs: Vec<(Key, Key)> = if only_vias {
+            let mut v: Vec<(Key, Key)> = c
+                .copper
+                .items()
+                .filter(|(k, it)| {
+                    matches!(k, Key::Via(..)) && it.layer == layer && it.net.is_some()
+                })
+                .flat_map(|(k, _)| {
+                    let near = bodies.near(k, reach);
+                    let keep = match scope {
+                        Scope::All => true,
+                        Scope::Dirty(d) => {
+                            d.keys.contains(k) || near.iter().any(|n| d.keys.contains(&n.key))
+                        }
+                    };
+                    near.into_iter()
+                        .filter(move |_| keep)
+                        .map(move |n| (k.clone(), n.key))
+                })
+                .collect();
+            v.sort();
+            v
+        } else {
+            let ps = match scope {
+                Scope::All => bodies.pairs(layer, reach),
+                Scope::Dirty(d) => bodies.pairs_with(layer, reach, &d.keys),
+            };
+            ps.into_iter().map(|p| (p.a, p.b)).collect()
+        };
+        for (a, b) in pairs {
+            if a == b
+                || matches!(a, Key::Pour { .. } | Key::Graphic { .. })
+                || matches!(b, Key::Pour { .. } | Key::Graphic { .. })
+            {
+                continue;
+            }
+            let net = |k: &Key| c.copper.item(k).and_then(|i| i.net.clone());
+            let (Some(na), Some(nb)) = (net(&a), net(&b)) else {
+                continue;
+            };
+            if na != nb {
+                continue;
+            }
+            // One part's own pads are its footprint's, never judged here.
+            if let (Key::Pad { occ: x, .. }, Key::Pad { occ: y, .. }) = (&a, &b)
+                && x == y
+            {
+                continue;
+            }
+            let (ra, rb) = (c.built.reference(&a), c.built.reference(&b));
+            if !scope.reference(&ra) && !scope.reference(&rb) && !scope.key(&a) && !scope.key(&b) {
+                continue;
+            }
+            scope.judging();
+            let (sa, sb) = (
+                subject_of(c, rules, &a, layer),
+                subject_of(c, rules, &b, layer),
+            );
+            let Some(need) = rules.same_net_need(&sa, &sb) else {
+                continue;
+            };
+            let (Some(ba), Some(bb)) = (bodies.body(&a), bodies.body(&b)) else {
+                continue;
+            };
+            if measure::touches(ba, bb) == Verdict::Yes {
+                continue;
+            }
+            let Some(d) = measure::distance(ba, bb) else {
+                continue;
+            };
+            let verdict = under(&d, need.value);
+            if verdict == Verdict::No {
+                continue;
+            }
+            let (ra, rb) = if ra <= rb { (ra, rb) } else { (rb, ra) };
+            let kinds = super::rules::kinds_key(sa.kind, sb.kind).unwrap_or_default();
+            let f = finding(
+                Code::DrcSameNetSpacing,
+                Severity::Error,
+                board,
+                vec![ra.clone(), rb.clone()],
+                format!(
+                    "{ra} and {rb}, both on {na}, are {} nm apart on {}, under the {} nm {kinds} spacing ({})",
+                    d.nm,
+                    c.built.layer_name(layer),
+                    need.value,
+                    need.source
+                ),
+                json!({
+                    "layer": c.built.layer_name(layer),
+                    "distance_nm": d.nm,
+                    "rule_nm": need.value,
+                    "kinds": kinds,
+                    "rule": need.source,
+                    "rule_kind": "same_net",
+                    "uncertain": verdict == Verdict::Uncertain,
+                }),
+            );
+            let key = (ra, rb);
+            if best.get(&key).is_none_or(|(_, x)| d.nm < *x) {
+                best.insert(key, (f, d.nm));
+            }
+        }
+    }
+    best.into_values().map(|(f, _)| f).collect()
+}
+
 /// Whether a measured distance is under `rule`: exact distances compare
 /// directly, bounded ones by their bound either way, else uncertain.
 fn under(d: &ryu_copper::measure::Distance, rule: Nm) -> Verdict {
@@ -1634,6 +1757,7 @@ const SCOPED: &[Code] = &[
     Code::DrcEdgeClearance,
     Code::DrcClearance,
     Code::DrcMaskClearance,
+    Code::DrcSameNetSpacing,
     Code::DrcHoleSpacing,
     Code::DrcHoleClearance,
     Code::DrcCourtyardOpen,
@@ -1998,11 +2122,12 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 23] = [
+const RULES: [Rule; 24] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
     |c| mask_clearance(c.conn, c.shapes, c.preset, c.scope),
+    |c| same_net(c.conn, c.rules, c.scope),
     |c| widths(c.shapes, c.board, c.rules, c.scope),
     |c| drills(c.shapes, c.board, c.preset, c.scope),
     |c| via_spans(c.shapes, c.board, c.preset, c.scope),
@@ -2930,6 +3055,144 @@ mod tests {
                 crate::board::drc::Scope::All
             )
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_matrix_entry_raises_only_its_kinds() {
+        use serde_json::json;
+        // A via and a track of net b, each 150 µm from an SMD pad of net a.
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("c1", "1", (5 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+            .via(
+                "v1",
+                "b",
+                (5 * MM + 300 * UM + 150 * UM + 300 * UM, 5 * MM),
+                300 * UM,
+                600 * UM,
+            )
+            .smd(
+                "c2",
+                "1",
+                (15 * MM, 5 * MM),
+                (600 * UM, 600 * UM),
+                Some("a"),
+            )
+            .track(
+                "t1",
+                "b",
+                CopperLayer::Top,
+                200 * UM,
+                &[
+                    (14 * MM, 5 * MM + 300 * UM + 150 * UM + 100 * UM),
+                    (16 * MM, 5 * MM + 550 * UM),
+                ],
+            );
+        let conn = connect::connect("b", &s);
+        let f: super::super::rules::RulesFile =
+            serde_json::from_value(json!({"defaults": {"clearance_by": {"smd_pad/via": 200000}}}))
+                .unwrap();
+        let rules = rules_with(f, &[]);
+        let found = clearance(&conn, &rules, Scope::All);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].refs.contains(&"b:via/v1".to_owned()));
+        assert_eq!(
+            (
+                found[0].details["rule_nm"].as_i64(),
+                found[0].details["rule"].as_str()
+            ),
+            (Some(200_000), Some("board"))
+        );
+        // In the dirty scope, the same.
+        let mut d = Dirty::default();
+        d.keys.insert(Key::Via("v1".into(), 0));
+        assert_eq!(clearance(&conn, &rules, Scope::Dirty(&d)).len(), 1);
+    }
+
+    #[test]
+    fn a_via_near_its_own_pad_is_a_same_net_finding_and_touching_isnt() {
+        // jlc-2l: the default smd_pad/via need is 0.10 mm.
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd(
+            "c1",
+            "1",
+            (5 * MM, 5 * MM),
+            (600 * UM, 600 * UM),
+            Some("gnd"),
+        )
+        // 60 µm from the pad: under 0.10 mm.
+        .via(
+            "near",
+            "gnd",
+            (5 * MM + 300 * UM + 60 * UM + 300 * UM, 5 * MM),
+            300 * UM,
+            600 * UM,
+        )
+        .smd(
+            "c2",
+            "1",
+            (15 * MM, 5 * MM),
+            (600 * UM, 600 * UM),
+            Some("gnd"),
+        )
+        // 150 µm from it: clear.
+        .via(
+            "far",
+            "gnd",
+            (15 * MM + 300 * UM + 150 * UM + 300 * UM, 5 * MM),
+            300 * UM,
+            600 * UM,
+        )
+        // Touching c2's other side: joined, never judged.
+        .via(
+            "on",
+            "gnd",
+            (15 * MM - 300 * UM - 300 * UM, 5 * MM),
+            300 * UM,
+            600 * UM,
+        )
+        // Another part's pad 60 µm from c1's (same net): no default.
+        .smd(
+            "c3",
+            "1",
+            (5 * MM, 5 * MM + 300 * UM + 60 * UM + 300 * UM),
+            (600 * UM, 600 * UM),
+            Some("gnd"),
+        );
+        let conn = connect::connect("b", &s);
+        let rules = Rules::plain(&preset::JLC_2L);
+        let found = same_net(&conn, &rules, Scope::All);
+        let refs: Vec<&Vec<String>> = found.iter().map(|f| &f.refs).collect();
+        assert_eq!(
+            refs,
+            [&vec!["b:c1/1".to_owned(), "b:via/near".to_owned()]],
+            "{found:#?}"
+        );
+        let f = &found[0];
+        assert_eq!(f.code, Code::DrcSameNetSpacing);
+        assert_eq!(f.severity, Severity::Error);
+        assert_eq!(f.details["distance_nm"], 60_000);
+        assert_eq!(f.details["rule_nm"], 100_000);
+        assert_eq!(f.details["kinds"], "smd_pad/via");
+        assert_eq!(f.details["rule"], "preset:jlc-2l");
+        assert_eq!(f.details["rule_kind"], "same_net");
+        // In a dirty scope: only the pairs with a dirty end.
+        let mut d = Dirty::default();
+        d.keys.insert(Key::Via("far".into(), 0));
+        assert!(same_net(&conn, &rules, Scope::Dirty(&d)).is_empty());
+        let mut d = Dirty::default();
+        d.keys.insert(Key::Via("near".into(), 0));
+        assert_eq!(same_net(&conn, &rules, Scope::Dirty(&d)).len(), 1);
+        // A board rule of smd_pad/smd_pad judges c1 and c3 too.
+        let f: super::super::rules::RulesFile =
+            serde_json::from_value(json!({"defaults": {"same_net": {"smd_pad/smd_pad": 100000}}}))
+                .unwrap();
+        let found = same_net(&conn, &rules_with(f, &[]), Scope::All);
+        assert_eq!(found.len(), 2, "{found:#?}");
+        assert!(
+            found
+                .iter()
+                .any(|f| f.details["kinds"] == "smd_pad/smd_pad")
         );
     }
 
