@@ -9612,6 +9612,36 @@ fn every_frame_is_timed_by_its_phases() {
 }
 
 #[test]
+fn a_pointer_at_rest_picks_nothing() {
+    // #1506: the hover is answered from its last pick while nothing it
+    // read has moved.
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    let r = h.state().opened().view.rect;
+    h.hover_at(r.center());
+    h.step();
+    assert!(
+        h.state().opened().view.hover.is_some(),
+        "the pointer is over the part"
+    );
+    let before = ryucad_app::core::pick::picks();
+    for _ in 0..10 {
+        h.step();
+    }
+    assert_eq!(ryucad_app::core::pick::picks(), before, "at rest, no pick");
+    // A pixel along: one pick, and the hover follows.
+    h.hover_at(r.center() + egui::vec2(1.0, 0.0));
+    h.step();
+    assert_eq!(ryucad_app::core::pick::picks(), before + 1);
+    assert!(h.state().opened().view.hover.is_some());
+}
+
+#[test]
 fn a_slow_frame_leaves_a_line_naming_its_phases() {
     let _one = one_at_a_time();
     if !gpu() {

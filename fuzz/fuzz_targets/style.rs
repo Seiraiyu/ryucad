@@ -100,6 +100,9 @@ fuzz_target!(|data: &[u8]| {
                 name: n.clone(),
                 ty: types[i % 4],
                 unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
             }
         })
         .collect();

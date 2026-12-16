@@ -128,6 +128,25 @@ fn hex_or_none(c: &Option<Rgb>) -> String {
     c.map_or_else(|| "none".to_owned(), Rgb::hex)
 }
 
+/// Standard Base64 with padding: a logo's bytes in a data URI.
+pub fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(ABC[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 /// One item, in the SVG's frame.
 fn item(out: &mut String, f: &Frame, it: &Item) {
     match it {
@@ -274,6 +293,17 @@ fn item(out: &mut String, f: &Frame, it: &Item) {
                 font::Anchor::End => "end",
             };
             text_el(out, f, text, *at, *size, anchor, *vertical, *colour, *bold);
+        }
+        Item::Image { rect, png } => {
+            let _ = writeln!(
+                out,
+                "<image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,{}\"/>",
+                f.x(rect.min[0]),
+                f.y(rect.max[1]),
+                mm(rect.width()),
+                mm(rect.height()),
+                base64(png)
+            );
         }
         Item::Begin(layer) => {
             let _ = writeln!(out, "<g data-layer=\"{}\">", layer.key());
@@ -438,6 +468,93 @@ pub fn picture_point(
     ])
 }
 
+/// A sheet's page (plan 18.A): its paper's size, where the sheet's
+/// drawing area's lower left sits on it, and what the paper draws there
+/// (border, zones, title block) in the paper's frame.
+pub struct SheetPaper {
+    pub size: [Nm; 2],
+    pub origin: Point,
+    pub items: Vec<Item>,
+}
+
+/// The sheets `which` (all when empty) of a block, each on its paper as
+/// a page, side by side in canvas order ([`crate::canvas::order`], the
+/// PDF's), tops lined up, [`crate::canvas::GAP`] apart.
+pub fn draw_on_paper(
+    block: &Block,
+    layout: &Layout,
+    which: &[&str],
+    look_of: &dyn Fn(&str) -> Look,
+    paint_of: &dyn Fn(&str, &Look) -> crate::paint::Painted,
+    paper_of: &dyn Fn(&str) -> SheetPaper,
+) -> String {
+    let _ = block;
+    let order: Vec<String> = crate::canvas::order(layout)
+        .into_iter()
+        .filter(|s| which.is_empty() || which.contains(&s.as_str()))
+        .collect();
+    let pages: Vec<(&String, SheetPaper)> = order.iter().map(|s| (s, paper_of(s))).collect();
+    let pad = 6 * GRID;
+    let gap = crate::canvas::GAP;
+    let tallest = pages.iter().map(|(_, p)| p.size[1]).max().unwrap_or(0);
+    let wide: Nm =
+        pages.iter().map(|(_, p)| p.size[0]).sum::<Nm>() + gap * (pages.len() as Nm - 1).max(0);
+    let (w, h) = (wide + 2 * pad, tallest + 2 * pad);
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}mm\" height=\"{}mm\" font-family=\"Inter, sans-serif\">",
+        mm(w),
+        mm(h),
+        mm(w),
+        mm(h)
+    );
+    let canvas = order
+        .first()
+        .map_or_else(Look::default, |s| look_of(s))
+        .role(Role::Canvas);
+    let _ = writeln!(
+        out,
+        "<rect x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" fill=\"{}\"/>",
+        mm(w),
+        mm(h),
+        canvas.hex()
+    );
+    let mut x = pad;
+    for (sid, sp) in &pages {
+        let look = look_of(sid);
+        let bottom = h - pad - sp.size[1];
+        let paper = Frame {
+            origin: [x, bottom],
+            top: h,
+        };
+        let _ = writeln!(out, "<g id=\"sheet-{}\">", esc(sid));
+        let _ = writeln!(
+            out,
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{}\"/>",
+            paper.x(0),
+            paper.y(sp.size[1]),
+            mm(sp.size[0]),
+            mm(sp.size[1]),
+            look.role(Role::Paper).hex()
+        );
+        for it in &sp.items {
+            item(&mut out, &paper, it);
+        }
+        let sheet = Frame {
+            origin: [x + sp.origin[0], bottom + sp.origin[1]],
+            top: h,
+        };
+        for it in &paint_of(sid, &look).items {
+            item(&mut out, &sheet, it);
+        }
+        let _ = writeln!(out, "</g>");
+        x += sp.size[0] + gap;
+    }
+    let _ = writeln!(out, "</svg>");
+    out
+}
+
 fn draw_in(
     block: &Block,
     layout: &Layout,
@@ -552,6 +669,74 @@ fn draw_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn on_paper_sheets_are_pages_side_by_side_with_their_paper_items() {
+        let b = crate::testing::seeded(2, 4);
+        let out = crate::engine::lay_out(&b).unwrap();
+        let paper = |sid: &str| SheetPaper {
+            size: [420_000_000, 297_000_000],
+            origin: [10_000_000, 30_000_000],
+            items: vec![Item::Text {
+                text: format!("TB {sid}"),
+                at: [300_000_000, 15_000_000],
+                size: 2_500_000,
+                anchor: crate::font::Anchor::Start,
+                vertical: false,
+                colour: Rgb(0, 0, 0),
+                bold: false,
+            }],
+        };
+        let svg = draw_on_paper(
+            &b,
+            &out.layout,
+            &[],
+            &|_| Look::default(),
+            &|sid, look| crate::paint::sheet_in(&b, &out.layout, sid, look),
+            &paper,
+        );
+        for sid in out.layout.sheets.keys() {
+            assert!(svg.contains(&format!(">TB {sid}<")), "{sid}");
+        }
+        let n = out.layout.sheets.len() as i64;
+        let pad = 6 * GRID;
+        let want_w = n * 420_000_000 + (n - 1) * crate::canvas::GAP + 2 * pad;
+        assert!(
+            svg.contains(&format!("width=\"{}mm\"", mm(want_w))),
+            "{}",
+            &svg[..200]
+        );
+    }
+
+    #[test]
+    fn an_image_is_a_data_uri_in_its_rect() {
+        let mut out = String::new();
+        let f = Frame {
+            origin: [0, 0],
+            top: 20_000_000,
+        };
+        item(
+            &mut out,
+            &f,
+            &Item::Image {
+                rect: Rect::new([1_000_000, 2_000_000], [5_000_000, 4_000_000]),
+                png: std::sync::Arc::from(&b"\x89PNG"[..]),
+            },
+        );
+        assert_eq!(
+            out,
+            "<image x=\"1\" y=\"16\" width=\"4\" height=\"2\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,iVBORw==\"/>\n"
+        );
+    }
+
+    #[test]
+    fn base64_is_standard_with_padding() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
 
     /// #1091: text names Inter, then a generic fallback, so a viewer without
     /// Inter draws a sans-serif, not Times.

@@ -650,3 +650,61 @@ fn a_comment_reaches_the_agent_and_another_window_within_200_ms() {
     let within = bar(Duration::from_millis(200));
     assert!(sb <= within && sa <= within && sr <= within);
 }
+
+/// Design 1361's bar (ryueda 19.B, #1582): on the scale board, a layer
+/// stepped (`+`, `-`) or single-layer mode toggled (Shift+S) redraws in
+/// one frame (16.7 ms, the median; ten times looser without
+/// RYUEDA_BARS) from the held cut, asking the daemon for no scene. The
+/// worst frame, a layer's edges first cut, is reported.
+#[test]
+#[ignore = "release, hardware adapters: cargo test -p ryueda-app --release --test frames -- --ignored --nocapture"]
+fn a_layer_step_on_the_scale_board_is_one_frame() {
+    let _one = common::one_at_a_time();
+    if !gpu() {
+        assert!(!strict(), "no adapter");
+        return;
+    }
+    let root = scale_board("scale-board-layers");
+    let (mut h, info) = window_on(&root, egui::vec2(1280.0, 800.0));
+    on_hardware(&info);
+    scale_opened(&mut h);
+    let asked = |h: &Harness<'static, App>| {
+        h.state()
+            .opened()
+            .unwrap()
+            .board
+            .as_ref()
+            .unwrap()
+            .asked
+            .clone()
+    };
+    let before = asked(&h);
+    let owners = board_of(&h).unwrap().owners.len();
+    let mut times = Vec::new();
+    for f in 0..48 {
+        match f % 6 {
+            0 => h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::S),
+            1 | 2 => h.key_press(egui::Key::Plus),
+            _ => h.key_press(egui::Key::Minus),
+        }
+        let begin = Instant::now();
+        h.step();
+        let _ = h.render();
+        times.push(begin.elapsed().as_secs_f64() * 1e3);
+    }
+    assert_eq!(asked(&h), before, "a scene was asked");
+    let mut sorted = times.clone();
+    sorted.sort_by(f64::total_cmp);
+    let median = sorted[sorted.len() / 2];
+    let worst = sorted[sorted.len() - 1];
+    println!(
+        "{} ({:?}): the scale board's layers stepped, {owners} owners, median {median:.1} ms, worst {worst:.1} ms (load {})",
+        info.name,
+        info.backend,
+        load().trim()
+    );
+    assert!(
+        median <= bar(Duration::from_micros(16_700)).as_secs_f64() * 1e3,
+        "median {median:.1} ms"
+    );
+}

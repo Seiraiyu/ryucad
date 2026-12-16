@@ -92,7 +92,8 @@ pub const THIN_WALL: f64 = 1e-5;
 /// a hole at places and a fill pattern (ryucad 28.C), 27 a partial
 /// `delete_blend` (ryukei 23.D), 28 a board blank and an instance's
 /// `pcba` usage (ryueda 9.B), 29 a form (ryucad 42.B), 30 a mate's axis or a
-/// connector's list of turns (ryucad 43.A). A
+/// connector's list of turns (ryucad 43.A), 31 a mirror that doesn't keep
+/// its source (ryucad 43.C). A
 /// feature is written at the lowest format that holds it, so one with
 /// only literals stays 1.
 pub const FEATURE_FORMAT: u64 = {
@@ -117,6 +118,7 @@ pub const FEATURE_FORMAT: u64 = {
         super::mate::LIMITS_FORMAT,
         super::mate::DRIVEN_FORMAT,
         super::mate::TURNS_FORMAT,
+        super::body::KEEP_FORMAT,
     ];
     let (mut max, mut i) = (0, 0);
     while i < all.len() {
@@ -839,7 +841,11 @@ pub fn manifest_format(v: &Value) -> u64 {
 /// expression.
 pub fn feature_format(v: &Value) -> u64 {
     let ty = v.get("type").and_then(Value::as_str);
-    // Highest first: a mate's axis or a connector's turns are 30 (ryucad 43.A).
+    // Highest first: a mirror that doesn't keep its source is 31 (ryucad 43.C).
+    if ty == Some("mirror") && v.get("keep") == Some(&Value::Bool(false)) {
+        return super::body::KEEP_FORMAT;
+    }
+    // Then a mate's axis or a connector's turns are 30 (ryucad 43.A).
     if super::mate::json_needs_turns(v) {
         return super::mate::TURNS_FORMAT;
     }
@@ -1081,7 +1087,8 @@ pub struct Acts {
     /// solid its source shows, keyed `<insert>/<source key>`.
     pub inserts: bool,
     /// The solids (keys; an insert's ID for every solid it founded) a
-    /// `delete_body` ends.
+    /// `delete_body` ends, or the source a mirror that doesn't keep it
+    /// ends.
     pub deletes: Vec<Id>,
 }
 
@@ -1157,6 +1164,10 @@ pub fn feature_acts(v: &Value) -> Acts {
         Some("mirror") => {
             if v.get("operation").and_then(Value::as_str) == Some("new") {
                 out.founds = true;
+                // A new copy that doesn't keep its source ends it (#1517).
+                if v.get("keep") == Some(&Value::Bool(false)) {
+                    out.deletes = ids(v.get("solid"));
+                }
             } else {
                 out.acts_on = ids(v.get("targets"));
             }
@@ -1296,6 +1307,11 @@ impl Feature {
     /// The lowest format that holds this feature.
     pub fn format(&self) -> u64 {
         // Highest first, as `feature_format`.
+        if let Feature::Mirror(m) = self
+            && !m.keep
+        {
+            return super::body::KEEP_FORMAT;
+        }
         if let Feature::Mate(m) = self
             && (m.axis.is_some() || m.connectors().iter().any(|c| c.offset.turns_listed()))
         {
@@ -1688,10 +1704,12 @@ impl Feature {
         }
     }
 
-    /// The solids a `delete_body` ends, by key; none for anything else.
+    /// The solids a `delete_body` ends, by key, or the source a mirror
+    /// that doesn't keep it ends (#1517); none for anything else.
     pub fn deletes(&self) -> &[Id] {
         match self {
             Feature::DeleteBody(d) => &d.solids,
+            Feature::Mirror(m) => m.ends(),
             _ => &[],
         }
     }
@@ -3427,6 +3445,44 @@ mod tests {
         ] {
             assert_eq!(feature_format(&v), want, "{v}");
         }
+    }
+
+    /// Plan 43.C (#1517): a mirror that doesn't keep its source is format
+    /// 31, from its file and from the feature alike, founds its copy and
+    /// ends its source as a delete would; a kept one is still 10.
+    #[test]
+    fn a_mirror_that_drops_its_source_is_format_31_and_deletes_it() {
+        use super::super::body::{KEEP_FORMAT, MIRROR_FORMAT};
+        assert_eq!(KEEP_FORMAT, 31);
+        const { assert!(FEATURE_FORMAT >= KEEP_FORMAT) };
+        let id = |s: &str| Id::solid_key(s, "feature").unwrap();
+        let v = json!({"format": KEEP_FORMAT, "kind": FEATURE_KIND, "type": "mirror",
+                       "solid": "b/plate", "plane": "yz", "operation": "new", "keep": false});
+        let f = Feature::from_json(&v, Unit::Mm, &Env::empty()).unwrap();
+        assert_eq!((f.format(), feature_format(&v)), (KEEP_FORMAT, KEEP_FORMAT));
+        assert_eq!(f.to_json(), v);
+        assert!(f.founds());
+        assert_eq!(f.deletes(), [id("b/plate")]);
+        assert_eq!(f.source(), Some(&id("b/plate")));
+        assert_eq!(
+            feature_acts(&v),
+            Acts {
+                founds: true,
+                deletes: vec![id("b/plate")],
+                ..Acts::default()
+            }
+        );
+        let mut kept = v.clone();
+        kept.as_object_mut().unwrap().remove("keep");
+        kept["solid"] = json!("half");
+        kept["format"] = json!(MIRROR_FORMAT);
+        let f = Feature::from_json(&kept, Unit::Mm, &Env::empty()).unwrap();
+        assert_eq!(
+            (f.format(), feature_format(&kept)),
+            (MIRROR_FORMAT, MIRROR_FORMAT)
+        );
+        assert!(f.deletes().is_empty());
+        assert!(feature_acts(&kept).deletes.is_empty());
     }
 
     /// Plan 23.D: a partial delete_blend is format 27, a plain one 20,

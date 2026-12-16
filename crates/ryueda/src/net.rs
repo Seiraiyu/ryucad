@@ -38,10 +38,11 @@ impl Https {
     }
 }
 
-impl Fetch for Https {
-    fn get(&self, url: &str, call: &Call) -> Result<Vec<u8>> {
+impl Https {
+    /// `url` asked, once it answers 2xx and the call goes on.
+    fn ok(&self, url: &str, call: &Call) -> Result<ureq::http::Response<ureq::Body>> {
         call.go_on()?;
-        let mut resp = self
+        let resp = self
             .agent
             .get(url)
             .call()
@@ -51,11 +52,33 @@ impl Fetch for Https {
             return Err(unreachable(url, &format!("answered {status}")).with("status", status));
         }
         call.go_on()?;
+        Ok(resp)
+    }
+}
+
+impl Fetch for Https {
+    fn get(&self, url: &str, call: &Call) -> Result<Vec<u8>> {
+        let mut resp = self.ok(url, call)?;
         resp.body_mut()
             .with_config()
             .limit(MAX_BODY)
             .read_to_vec()
             .map_err(|e| unreachable(url, &e.to_string()))
+    }
+
+    fn get_at_most(&self, url: &str, call: &Call, limit: usize) -> Result<Vec<u8>> {
+        use std::io::Read;
+        let mut resp = self.ok(url, call)?;
+        let mut body = Vec::new();
+        resp.body_mut()
+            .with_config()
+            .limit(MAX_BODY)
+            .reader()
+            .take(limit as u64 + 1)
+            .read_to_end(&mut body)
+            .map_err(|e| unreachable(url, &e.to_string()))?;
+        call.go_on()?;
+        Ok(body)
     }
 
     fn send(&self, req: &Request, call: &Call) -> Result<Response> {
@@ -162,6 +185,12 @@ mod tests {
             deadline: None,
         };
         assert_eq!(f.get(&dead, &call).unwrap_err().code, Code::Cancelled);
+        // At most a limit's bytes and one more are read, so a caller can
+        // tell a longer body without holding it.
+        let at = serve_once("200 OK", b"0123456789");
+        assert_eq!(f.get_at_most(&at, &Call::default(), 4).unwrap(), b"01234");
+        let at = serve_once("200 OK", b"0123");
+        assert_eq!(f.get_at_most(&at, &Call::default(), 4).unwrap(), b"0123");
     }
 
     /// Answers one request with `head` and `body`, sending back what it

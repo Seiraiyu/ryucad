@@ -17,6 +17,7 @@ pub mod drc;
 pub mod envelope;
 pub mod export;
 pub mod fab;
+pub mod fanoutcmd;
 pub mod file;
 pub mod graphic;
 pub mod group;

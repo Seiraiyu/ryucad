@@ -195,6 +195,28 @@ fn board_looks_as_it_did_dark() {
     looks_as_it_did(&img, "board-dark");
 }
 
+/// The buck's board with in1 current and the other layers dimmed
+/// (ryueda 19.B, #1582): the ground plane on top, its vias' holes cut and
+/// their edges ringed, the layer bar over the tile.
+#[test]
+fn board_single_layer_looks_as_it_did_dark() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("snapshot-board-single");
+    let mut h = board_loaded(&root, true);
+    let b = h.state_mut().opened_mut().unwrap().board.as_mut().unwrap();
+    b.layers.current = Some("copper.in1".into());
+    b.layers.single = ryueda_app::core::board::Single::Dim;
+    for _ in 0..4 {
+        h.step();
+    }
+    h.get_by_label("Others dimmed");
+    let img = h.render().unwrap();
+    looks_as_it_did(&img, "board-single-layer-dark");
+}
+
 /// The buck's board compared with HEAD (plan 14.B): marks in the diff
 /// colours, ghosts and the leader dashed, the compare bar over the tile
 /// with its controls named.
@@ -238,7 +260,23 @@ fn every_board_control_is_named() {
     }
     let root = buck_board("names-board");
     let h = board_loaded(&root, false);
-    for label in ["Board", "Top", "Bottom", "All", "Copper", "Side", "Layers"] {
+    for label in [
+        "Board",
+        "Top",
+        "Bottom",
+        "All",
+        "Copper",
+        "Side",
+        "Layers",
+        // The layer bar (ryueda 19.B).
+        "top",
+        "in1",
+        "in2",
+        "bottom",
+        "All layers",
+        "More",
+        "copper.in1 colour",
+    ] {
         assert!(
             h.query_all_by_label(label).next().is_some(),
             "nothing named {label}"

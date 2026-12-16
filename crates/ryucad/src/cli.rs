@@ -1662,8 +1662,9 @@ enum FeatureCmd {
     /// blends` lists them); a resize_blend (--face repeated, with --radius, or --form,
     /// --d, --d1, --d2, --angle and --chamfer-face; or --groups) giving blends a new
     /// size and keeping their names; a
-    /// mirror (--solid, --plane, --operation) of a whole solid, joined to
-    /// it unless told otherwise; a split (--target, --plane, or --tool
+    /// mirror (--solid, --plane, --operation, --no-keep) of a whole solid,
+    /// joined to it unless told otherwise, a new copy dropping its source
+    /// with --no-keep; a split (--target, --plane, or --tool
     /// BODY, or --tool-face FACE...; --flip, --keep): the target keeps the
     /// side behind, `--keep behind` trims it, `--keep both` founds what is
     /// in front; a base flange (--sketch, --thickness,
@@ -3967,9 +3968,15 @@ struct FieldArgs {
     #[arg(long = "solid", value_name = "SOLID")]
     solid: Vec<String>,
     /// Which sides of its plane a split keeps: both (the side in front founds a solid
-    /// named by the split, the default) or behind (a trim).
-    #[arg(long, value_name = "SIDES")]
+    /// named by the split, the default) or behind (a trim). A mirror whose copy is new:
+    /// true keeps its source (the default; on an edit, puts it back).
+    #[arg(long, value_name = "SIDES", conflicts_with = "no_keep")]
     keep: Option<String>,
+    /// A mirror whose copy is new (--operation new) drops its source from the model, as
+    /// a delete_body after it would: a right-hand part from a left-hand one in one
+    /// feature (#1517).
+    #[arg(long)]
+    no_keep: bool,
     /// A base flange's or unfold's K-factor, 0 to 1: its bend allowance.
     #[arg(long, value_name = "NUMBER", conflicts_with = "deduction")]
     k_factor: Option<String>,
@@ -4636,7 +4643,11 @@ impl FieldArgs {
             // Two or more are a delete_body's; one goes as `solid`, which a
             // delete takes as its one.
             solids: (self.solid.len() > 1).then(|| self.solid.clone()),
-            keep: self.keep.clone(),
+            keep: if self.no_keep {
+                Some(false.into())
+            } else {
+                self.keep.clone().map(Into::into)
+            },
             allowance: self
                 .k_factor
                 .clone()

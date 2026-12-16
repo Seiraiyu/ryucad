@@ -82,6 +82,11 @@ fn ryueda_std(run: &Path) -> std::process::Command {
     for v in ryueda_parts::distributor::env_vars() {
         cmd.env_remove(v);
     }
+    // No KiCad of this machine's: a scenario sets its own.
+    for v in ryueda_parts::kicad::env_vars() {
+        cmd.env_remove(v);
+    }
+    cmd.env(ryueda_parts::kicad::INSTALLS_VAR, "");
     cmd
 }
 
@@ -975,6 +980,7 @@ fn every_protocol_method_has_a_command() {
         ("board.describe", &["board", "describe"]),
         ("board.find_site", &["board", "find-site"]),
         ("board.unroute", &["board", "unroute"]),
+        ("board.fanout", &["board", "fanout"]),
         ("board.swap", &["board", "swap"]),
         ("board.impedance", &["board", "impedance"]),
         ("board.length", &["board", "length"]),
@@ -1046,6 +1052,13 @@ fn every_protocol_method_has_a_command() {
         ("style.unset", &["style", "unset"]),
         ("style.rule", &["style", "rule", "add"]),
         ("style.palette", &["style", "palette", "set"]),
+        ("style.title_block", &["style", "title-block"]),
+        ("style.title_block.set", &["style", "title-block", "set"]),
+        ("style.lock", &["style", "lock"]),
+        ("title_block.put", &["title-block", "put"]),
+        ("title_block.show", &["title-block", "show"]),
+        ("title_block.list", &["title-block", "list"]),
+        ("title_block.remove", &["title-block", "remove"]),
         ("pdm.init", &["pdm", "init"]),
         ("pdm.new_id", &["pdm", "new-id"]),
         ("pdm.config", &["pdm", "config"]),
@@ -4470,6 +4483,52 @@ fn a_symbols_class_from_the_cli() {
     );
 }
 
+/// #1593: a symbol drawn from a pin table file, CSV or JSON, laid out by
+/// the standards and linting clean; a bad table points at its cell.
+#[test]
+fn a_symbol_from_a_pin_table_from_the_cli() {
+    let p = Pair::projects();
+    p.write(
+        "board/pins.csv",
+        "number,name,type\n1,VDD,power_in\n2,GND,power_in\n3,SDA,io\n4,SCL,io\n5,EN,in\n",
+    );
+    let v = p.ok(&["symbol", "create", "Sensor", "--from-pins", "pins.csv"]);
+    assert_eq!(v["symbol"]["class"], "ic", "{v}");
+    assert_eq!(v["symbol"]["pins"]["1"]["side"], "up");
+    assert_eq!(v["symbol"]["pins"]["2"]["side"], "down");
+    let lint = p.ok(&["lib", "check", "--symbol", "sensor"]);
+    assert_eq!(lint["symbols"][0]["findings"], json!([]), "{lint}");
+    // Units from a JSON table: a box each.
+    p.write(
+        "board/dual.json",
+        r#"[{"number":"1","name":"OUTA","type":"out","unit":1},{"number":"2","name":"INA","type":"in","unit":1},
+            {"number":"7","name":"OUTB","type":"out","unit":2},{"number":"6","name":"INB","type":"in","unit":2}]"#,
+    );
+    let v = p.ok(&["symbol", "create", "Dual", "--from-pins", "dual.json"]);
+    assert_eq!(v["symbol"]["units"], 2, "{v}");
+    // A bad table points at its cell.
+    p.write("board/bad.csv", "number,name,type\n1,A,sideways\n");
+    let e = p.fails(
+        &["symbol", "create", "Bad", "--from-pins", "bad.csv"],
+        "symbol_pins_invalid",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/pins/0/type");
+    p.fails(
+        &[
+            "symbol",
+            "create",
+            "X",
+            "--from-pins",
+            "pins.csv",
+            "--template",
+            "ic",
+        ],
+        "usage",
+        2,
+    );
+}
+
 /// Symbols drawn from the standards' templates: a resistor to the
 /// project's shapes, an IC from its pins, ops applied after.
 #[test]
@@ -5374,11 +5433,22 @@ fn each_sheet_is_drawn_and_paged_at_its_own_paper() {
     p.ok(&["layout", "--relayout", "sensor"]);
     let d = p.ok(&["describe", "--block", "sensor"]);
     assert_eq!(d["blocks"][0]["sheets"][0]["paper"]["size"], "a4", "{d}");
-    p.ok(&["render", "--block", "sensor", "--out", "s.svg"]);
+    p.ok(&[
+        "render",
+        "--block",
+        "sensor",
+        "--no-paper",
+        "--out",
+        "s.svg",
+    ]);
     let svg = fs::read_to_string(p.daemon.join("board/s.svg")).unwrap();
     // The A4 sheet's drawing area: 277 by 170 mm (the title band takes
     // 20 mm at its foot, plan 2.E).
     assert!(svg.contains("width=\"277\" height=\"170\""), "{svg}");
+    // On its paper (plan 18.A): the whole A4 sheet.
+    p.ok(&["render", "--block", "sensor", "--out", "s.svg"]);
+    let svg = fs::read_to_string(p.daemon.join("board/s.svg")).unwrap();
+    assert!(svg.contains("width=\"297\" height=\"210\""), "{svg}");
     p.ok(&["output", "--out", "s.pdf"]);
     let pdf = fs::read(p.daemon.join("board/s.pdf")).unwrap();
     let text = String::from_utf8_lossy(&pdf);
@@ -5539,6 +5609,224 @@ fn parts_configure_from_the_cli() {
 
 #[path = "support/fake_jlc.rs"]
 mod fake_jlc;
+#[path = "support/fake_kicad.rs"]
+mod fake_kicad;
+
+/// #1593: a part made in one call from an LCSC number, both ways: KiCad's
+/// libraries synced from the fake site, a regulator's family symbol
+/// redrawn, its footprint imported and its model fetched once; a
+/// capacitor from the chip table; a pin table for a part KiCad lacks; one
+/// change undone whole.
+#[test]
+fn a_part_is_made_in_one_call_from_the_cli() {
+    let jlc = fake_jlc::start("2026-11-06T11:33:30+00:00", std::time::Duration::ZERO);
+    let kicad = fake_kicad::start();
+    let p = Pair::with_resistor_in(Pair::with_env(&[
+        ("RYUEDA_JLC_URL", &jlc.base),
+        ("RYUEDA_KICAD_URL", &kicad.base),
+        ("RYUEDA_KICAD_SHA256", &kicad.sha256),
+        ("RYUEDA_NOW", "1793964810"),
+    ]));
+    p.ok(&["parts", "sync", "jlc"]);
+    // No KiCad yet: refused with the command that fixes it.
+    let e = p.fails(
+        &["libcomp", "create", "ldo", "--from", "lcsc:C5446"],
+        "kicad_library_missing",
+        1,
+    );
+    assert_eq!(e["details"]["command"], "ryueda parts sync kicad");
+    let v = p.ok(&["parts", "sync", "kicad"]);
+    assert_eq!(v["files"], 2, "{v}");
+    let v = p.ok(&["parts", "sources"]);
+    assert_eq!(v["libraries"][0]["state"], "synced", "{v}");
+    assert_eq!(v["libraries"][0]["from"], "cache");
+    // A dry run shows it all and writes nothing (the model is fetched
+    // into the cache all the same).
+    let v = p.ok(&[
+        "libcomp",
+        "create",
+        "ldo",
+        "--from",
+        "lcsc:C5446",
+        "--dry-run",
+    ]);
+    assert_eq!(v["dry_run"], true, "{v}");
+    p.fails(&["libcomp", "show", "ldo"], "not_found", 1);
+    // The regulator: KiCad's family symbol redrawn, its footprint, its model.
+    let v = p.ok(&["libcomp", "create", "ldo", "--from", "lcsc:C5446"]);
+    assert_eq!(v["made"]["symbol"]["from"], "kicad", "{v}");
+    assert_eq!(v["made"]["symbol"]["how"], "family");
+    assert_eq!(
+        v["made"]["footprint"]["name"],
+        "Package_TO_SOT_SMD:SOT-23-5"
+    );
+    assert_eq!(v["made"]["model"]["state"], "stored");
+    assert_eq!(v["needs_review"][0]["reason"], "pins_from_family");
+    assert_eq!(v["libcomp"]["mpn"], "TPS7A2033PDBVR");
+    let model = "/kicad-packages3D/-/raw/9.0.9/Package_TO_SOT_SMD.3dshapes/SOT-23-5.step";
+    assert_eq!(
+        kicad.served.lock().unwrap().get(model),
+        Some(&1),
+        "fetched once, then kept"
+    );
+    let check = p.ok(&["lib", "check", "--symbol", "tps7a20xxpdbv"]);
+    assert_eq!(check["symbols"][0]["findings"], json!([]), "{check}");
+    // One change: one undo takes the symbol, footprint, model and
+    // component away (the daemon keeps the log).
+    let (_, h) = p.run_in(&p.daemon, "board", &["history"]);
+    let change = h["result"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| {
+            e["method"] == "libcomp.create" && e["files"].to_string().contains("tps7a20xxpdbv")
+        })
+        .unwrap()
+        .clone();
+    let files: Vec<String> = change["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap().to_owned())
+        .filter(|f| !f.ends_with(".gitattributes"))
+        .collect();
+    assert_eq!(files.len(), 4, "{files:?}");
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (code, _) = p.run_in(&p.daemon, "board", &["libcomp", "show", "ldo"]);
+    assert_eq!(code, 1);
+    let (code, _) = p.run_in(&p.daemon, "board", &["redo"]);
+    assert_eq!(code, 0);
+    // The capacitor: the chip footprint.
+    let v = p.ok(&[
+        "libcomp",
+        "create",
+        "100n",
+        "--from",
+        "lcsc:C1525",
+        "--param",
+        "capacitance=100 nF",
+    ]);
+    assert_eq!(
+        v["made"]["footprint"]["name"], "Capacitor_SMD:C_0402_1005Metric",
+        "{v}"
+    );
+    // An agent's pin table, for a part KiCad lacks.
+    p.write(
+        "board/pins.json",
+        r#"[{"number":"1","name":"IN","type":"power_in"},{"number":"2","name":"GND","type":"power_in"},
+            {"number":"3","name":"EN","type":"input"},{"number":"4","name":"NC","type":"no_connect"},
+            {"number":"5","name":"OUT","type":"power_out"}]"#,
+    );
+    let v = p.ok(&[
+        "libcomp",
+        "create",
+        "ldo b",
+        "--from",
+        "lcsc:C5446",
+        "--mpn",
+        "XYZ9000",
+        "--pins",
+        "pins.json",
+        "--with",
+        "symbol",
+    ]);
+    assert_eq!(v["made"]["symbol"]["from"], "pin_table", "{v}");
+    // Without one, what to do is named.
+    let e = p.fails(
+        &[
+            "libcomp",
+            "create",
+            "x",
+            "--from",
+            "lcsc:C5446",
+            "--mpn",
+            "XYZ9000",
+            "--with",
+            "symbol",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["needs_review"][0]["reason"], "no_pin_source");
+}
+
+/// A cancel while the model downloads cancels the whole `libcomp create`:
+/// the answer is `cancelled` and nothing is written, not a part with its
+/// model left out as unreachable.
+#[test]
+fn a_cancel_during_the_model_fetch_writes_nothing() {
+    let jlc = fake_jlc::start("2026-11-06T11:33:30+00:00", std::time::Duration::ZERO);
+    let kicad = fake_kicad::start_slow(std::time::Duration::from_millis(1500));
+    let p = Pair::with_resistor_in(Pair::with_env(&[
+        ("RYUEDA_JLC_URL", &jlc.base),
+        ("RYUEDA_KICAD_URL", &kicad.base),
+        ("RYUEDA_KICAD_SHA256", &kicad.sha256),
+        ("RYUEDA_NOW", "1793964810"),
+    ]));
+    for sync in [["parts", "sync", "jlc"], ["parts", "sync", "kicad"]] {
+        let (code, v) = p.run_in(&p.daemon, "board", &sync);
+        assert_eq!(code, 0, "{v}");
+    }
+    let (_, before) = p.run_in(&p.daemon, "board", &["history"]);
+    // Started without waiting: assert_cmd's commands only run to the end.
+    #[allow(deprecated)]
+    let mut running = std::process::Command::new(assert_cmd::cargo::cargo_bin("ryueda"));
+    running.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
+    for (k, v) in &p.env {
+        running.env(k, v);
+    }
+    running
+        .current_dir(p.daemon.join("board"))
+        .args([
+            "libcomp",
+            "create",
+            "ldo",
+            "--from",
+            "lcsc:C5446",
+            "--token",
+            "make1",
+        ])
+        .env("RYUEDA_RUNTIME_DIR", &p.run)
+        .env("RYUEDA_IDLE_TIMEOUT", "60")
+        .env("RYUEDA_CONFIG_DIR", p.run.with_file_name("config"))
+        .env("RYUEDA_CACHE_DIR", p.run.with_file_name("cache"))
+        .env("RYUEDA_ID_SEED", "cli")
+        .env_remove("RYUEDA_NO_DAEMON")
+        .env_remove("RYUEDA_PARTICIPANT");
+    let running = running
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Asked until the daemon has the request; the model answers only
+    // after a second and a half.
+    let start = std::time::Instant::now();
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let (code, v) = p.run_in(&p.daemon, "board", &["cancel", "make1"]);
+        if code == 0 && v["result"]["cancelled"] == true {
+            break;
+        }
+        assert!(start.elapsed().as_millis() < 1400, "never cancelled: {v}");
+    }
+    let (code, v) = parse(running.wait_with_output().unwrap(), &p.daemon);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (4, Some("cancelled")),
+        "{v}"
+    );
+    let model = "/kicad-packages3D/-/raw/9.0.9/Package_TO_SOT_SMD.3dshapes/SOT-23-5.step";
+    assert_eq!(
+        kicad.served.lock().unwrap().get(model),
+        Some(&1),
+        "fetching"
+    );
+    let (code, _) = p.run_in(&p.daemon, "board", &["libcomp", "show", "ldo"]);
+    assert_eq!(code, 1, "no component written");
+    let (_, after) = p.run_in(&p.daemon, "board", &["history"]);
+    assert_eq!(after["result"], before["result"], "no change logged");
+}
 
 #[test]
 fn the_jlc_catalogue_from_the_cli() {
@@ -5596,6 +5884,8 @@ fn the_jlc_catalogue_from_the_cli() {
         "100n",
         "--from",
         "lcsc:C1525",
+        "--with",
+        "none",
         "--param",
         "capacitance=100 nF",
     ]);
@@ -5612,6 +5902,8 @@ fn the_jlc_catalogue_from_the_cli() {
         "placed",
         "--from",
         "lcsc:C52923",
+        "--with",
+        "none",
         "--param",
         "capacitance=1 uF",
     ]);
@@ -5854,6 +6146,8 @@ fn digikey_from_the_cli() {
         "100n dk",
         "--from",
         "digikey:1276-1001-1-ND",
+        "--with",
+        "none",
         "--symbol",
         "r",
         "--prefix",
@@ -6307,7 +6601,7 @@ fn the_diff_roles_are_linted() {
     let p = Pair::with_placed_resistor();
     assert_eq!(
         p.ok(&["style"])["builtin"]["palette"]["diff_changed"]["light"],
-        "#9a6700"
+        "#5f3c00"
     );
     p.ok(&["style", "palette", "set", "diff_added", "#f0f0f0/#202326"]);
     let s = p.ok(&["style"]);
@@ -6443,6 +6737,28 @@ fn annotate_from_the_cli() {
     assert_eq!(code, 0, "{u}");
     let (_, d) = run(&["annotate", "--reset", "all", "--dry-run"]);
     assert_eq!(d["result"]["changes"], a["result"]["changes"]);
+}
+
+/// `board render --help` says what `--layer` takes besides the board's
+/// layers: the drill, and what each copper layer draws over itself (its
+/// holes, its pads' and vias' edges, and with --net the net), so an agent
+/// finds a via in its own pour (#1174).
+#[test]
+fn board_render_help_names_the_drill_and_the_overlays() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = ryueda(&dir.path().join("run"))
+        .args(["board", "render", "--help"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let help = String::from_utf8(out.stdout).unwrap();
+    let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for word in ["drill", "<layer>:holes", "<layer>:edge", "<layer>:net"] {
+        assert!(
+            flat.contains(word),
+            "board render --help lacks {word:?}:\n{help}"
+        );
+    }
 }
 
 /// Every instruction form the vocabulary reads is in `place --help`
@@ -15429,6 +15745,51 @@ fn board_unroute_takes_a_hierarchical_occurrence() {
     );
 }
 
+/// The paths an SVG's group `layer` draws; 0 when it has none.
+fn svg_group_paths(svg: &str, layer: &str) -> usize {
+    svg.split(&format!("<g data-layer=\"{layer}\""))
+        .nth(1)
+        .map_or(0, |g| g[..g.find("</g>").unwrap()].matches("<path").count())
+}
+
+/// `board render --net` on the buck, alike in process and through the
+/// daemon: the ground pour's net lights its vias on in1, under their
+/// edges, with their holes cut; buck_en's bottom track and via light on
+/// the bottom (#1557, #1174).
+#[test]
+fn board_render_net_lights_tracks_vias_and_holes_on_the_buck() {
+    let p = Pair::buck_board();
+    let b = buck_board::BOARD;
+    for (net, layer, out) in [
+        ("rail:gnd", "copper.in1", "gnd.svg"),
+        ("buck_en", "copper.bottom", "en.svg"),
+    ] {
+        p.ok(&[
+            "board", "render", b, "--net", net, "--layer", layer, "--out", out,
+        ]);
+        let svg = fs::read_to_string(p.direct.join("board").join(out)).unwrap();
+        assert_eq!(
+            svg,
+            fs::read_to_string(p.daemon.join("board").join(out)).unwrap(),
+            "{out}: alike both ways"
+        );
+        let lit = svg_group_paths(&svg, &format!("{layer}:net"));
+        let holes = svg_group_paths(&svg, &format!("{layer}:holes"));
+        let at = |g: &str| svg.find(&format!("data-layer=\"{layer}:{g}\"")).unwrap();
+        assert!(at("net") < at("holes") && at("holes") < at("edge"), "{out}");
+        match net {
+            // The in1 pour and the eighteen ground vias, at least.
+            "rail:gnd" => assert!(lit >= 19, "{out}: {lit} lit"),
+            // The bottom track and the via it starts at.
+            _ => assert!(lit >= 2, "{out}: {lit} lit"),
+        }
+        assert!(
+            holes >= 19,
+            "{out}: every via's hole and the parts' ({holes})"
+        );
+    }
+}
+
 /// ryueda 17.B: on the buck, buck_en's first connection, opened, is
 /// refused as asked and routed by the search, which says what it did.
 #[test]
@@ -15661,4 +16022,781 @@ fn board_find_site_answers_vias_designators_and_parts() {
         "invalid_param",
         1,
     );
+}
+
+/// Plan 18.A: a template file written into a project's own library, in
+/// both tops of a pair.
+fn write_template(p: &Pair, id: &str, t: Value) {
+    let text = format!(
+        "{}\n",
+        ryu_doc::canonical::to_string(&{
+            let mut t = t;
+            t["kind"] = json!("ryueda.title_block");
+            t["format"] = json!(1);
+            t
+        })
+    );
+    p.write(&format!("board/library/title_blocks/{id}.json"), &text);
+}
+
+/// Plan 18.A: a file of bytes in both tops of a pair.
+fn write_bytes(p: &Pair, rel: &str, bytes: &[u8]) {
+    for top in [&p.direct, &p.daemon] {
+        let f = top.join(rel);
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(f, bytes).unwrap();
+    }
+}
+
+fn texts_of(scene: &Value) -> Vec<String> {
+    scene["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["type"] == "text")
+        .map(|i| i["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Plan 18.A (#1470): a taller template takes its height from the
+/// drawing area; its cells read the page, the pages and the paper; the
+/// first page draws the first block.
+#[test]
+fn a_title_block_template_is_drawn_and_sizes_the_band() {
+    let p = Pair::with_placed_resistor();
+    p.ok(&["layout"]);
+    let area = |p: &Pair| -> f64 {
+        let d = p.ok(&["describe", "--block", "top"]);
+        d["blocks"][0]["sheets"][0]["paper"]["area_mm"][1]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let before = area(&p);
+    write_template(
+        &p,
+        "two",
+        json!({"name": "Two", "variants": {
+            "first": {"size": [100_000_000, 30_000_000], "cells": [{"rect": [0, 0, 100_000_000, 30_000_000], "text": "FIRST {page}/{pages} {paper} {organisation}", "size": 2_500_000}]},
+            "continuation": {"size": [100_000_000, 8_000_000], "cells": [{"rect": [0, 0, 100_000_000, 8_000_000], "text": "CONT {page}/{pages}", "size": 2_500_000}]}
+        }}),
+    );
+    p.ok(&["project", "edit", "--property", "organisation=Acme"]);
+    let set = p.ok(&["style", "title-block", "set", "--template", "two"]);
+    let field = |v: &Value, f: &str| {
+        v["title_block"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["field"] == f)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(field(&set, "template")["value"], "two");
+    assert_eq!(field(&set, "template")["from"], "project");
+    assert_eq!(before - area(&p), 14.0, "30 + 4 mm against 20");
+    let scene = p.ok(&["scene"]);
+    let texts = texts_of(&scene);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.starts_with("FIRST 1/1 A") && t.ends_with("Acme")),
+        "{texts:?}"
+    );
+    // A template that doesn't resolve is a warning, and the built-in
+    // block is drawn.
+    p.ok(&["style", "title-block", "set", "--template", "nowhere"]);
+    let (_, check) = p.both_in("board", &["check"]);
+    assert!(check.to_string().contains("template_not_found"), "{check}");
+    assert!(texts_of(&p.ok(&["scene"])).contains(&"Organisation".to_owned()));
+}
+
+/// Plan 18.A (#1469): style title-block sets fields, says where each
+/// came from, refuses unknown ones and unsets them.
+#[test]
+fn style_title_block_sets_fields_and_says_where_they_came_from() {
+    let p = Pair::with_placed_resistor();
+    let v = p.ok(&[
+        "style",
+        "title-block",
+        "set",
+        "title={project_title}",
+        "date={date}",
+    ]);
+    let field = |v: &Value, f: &str| {
+        v["title_block"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["field"] == f)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(field(&v, "title")["value"], "{project_title}");
+    assert_eq!(field(&v, "title")["from"], "project");
+    assert_eq!(field(&v, "number")["from"], "builtin");
+    assert_eq!(field(&v, "template")["value"], "ryu");
+    let shown = p.ok(&["style"]);
+    assert_eq!(field(&shown, "date")["value"], "{date}");
+    let bad = p.fails(
+        &["style", "title-block", "set", "bogus=x"],
+        "invalid_param",
+        1,
+    );
+    assert!(
+        bad["message"]
+            .as_str()
+            .unwrap()
+            .contains("title, number, revision, date, organisation"),
+        "{bad}"
+    );
+    p.ok(&["style", "title-block", "unset", "title", "date"]);
+    assert_eq!(p.ok(&["style"])["project"], json!({}));
+}
+
+/// Plan 18.A (#1469): an organisation's library project locks its title
+/// block; a project is refused; a project has no locks of its own.
+#[test]
+fn an_organisation_locks_its_title_block() {
+    let p = Pair::with_resistor();
+    p.write(
+        "passives/style.json",
+        "{\"format\":1,\"kind\":\"ryueda.style\"}\n",
+    );
+    p.ok(&["project", "edit", "--style-from", "passives"]);
+    p.ok_in(
+        "passives",
+        &["style", "title-block", "set", "organisation=Acme Ltd"],
+    );
+    let v = p.ok_in("passives", &["style", "lock", "title_block.organisation"]);
+    assert!(
+        v["locks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l == "title_block.organisation"),
+        "{v}"
+    );
+    assert!(
+        v["lock_details"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["lock"] == "title_block.organisation"),
+        "{v}"
+    );
+    // The library project's own style holds locks without a fault.
+    let (_, c) = p.both_in("passives", &["check"]);
+    assert!(!c.to_string().contains("style_invalid"), "{c}");
+    p.fails(
+        &["style", "title-block", "set", "organisation=Other"],
+        "style_locked",
+        1,
+    );
+    let shown = p.ok(&["style"]);
+    let org = shown["title_block"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["field"] == "organisation")
+        .cloned()
+        .unwrap();
+    assert_eq!(org["from"], "organisation");
+    assert_eq!(org["locked"], true);
+    assert_eq!(org["value"], "Acme Ltd");
+    let no = p.fails(&["style", "lock", "title_block"], "invalid_param", 1);
+    assert!(
+        no["message"].as_str().unwrap().contains("style_from"),
+        "{no}"
+    );
+    p.ok_in("passives", &["style", "unlock", "title_block.organisation"]);
+    p.ok(&["style", "title-block", "set", "organisation=Other"]);
+}
+
+/// Plan 18.A (#1470): title-block put with a PNG and an SVG logo, list,
+/// show and remove.
+#[test]
+fn title_blocks_are_put_listed_shown_and_removed() {
+    let p = Pair::with_placed_resistor();
+    write_bytes(&p, "board/logo.png", &resvg_png(4, 2));
+    p.write(
+        "board/mark.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0 L10 0 L10 10 L5 5 L0 10 Z" fill="#003366"/></svg>"##,
+    );
+    p.write(
+        "board/acme.json",
+        r#"{"name": "Acme", "variants": {"first": {"size": [100000000, 20000000], "cells": [{"rect": [0, 0, 60000000, 20000000], "label": "TITLE", "text": "{title}", "size": 3500000}]}}}"#,
+    );
+    let v = p.ok(&[
+        "title-block",
+        "put",
+        "acme",
+        "--json",
+        "@acme.json",
+        "--logo",
+        "logo.png",
+        "--logo-rect",
+        "60000000,0,80000000,20000000",
+        "--logo",
+        "mark.svg",
+        "--logo-rect",
+        "80000000,0,100000000,20000000",
+    ]);
+    assert_eq!(v["id"], "acme");
+    let dir = p.direct.join("board/library/title_blocks");
+    assert!(dir.join("acme-logo-1.png").exists());
+    let t: Value = serde_json::from_slice(&fs::read(dir.join("acme.json")).unwrap()).unwrap();
+    assert_eq!(
+        t["variants"]["first"]["images"][0]["file"],
+        "acme-logo-1.png"
+    );
+    let shape = &t["variants"]["first"]["shapes"][0];
+    assert_eq!(shape["fill"], "#003366");
+    assert_eq!(shape["points"].as_array().unwrap().len(), 6, "{shape}");
+    let list = p.ok(&["title-block", "list"]);
+    let all = list["title_blocks"].as_array().unwrap();
+    assert!(
+        all.iter()
+            .any(|x| x["id"] == "acme" && x["library"] == "self")
+    );
+    assert!(all.iter().any(|x| x["id"] == "ryu" && x["drawn"] == true));
+    assert_eq!(
+        p.ok(&["title-block", "show", "acme"])["template"]["name"],
+        "Acme"
+    );
+    p.ok(&["style", "title-block", "set", "--template", "acme"]);
+    let scene = p.ok(&["scene"]);
+    assert!(
+        scene["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["type"] == "image"),
+        "the logo is drawn"
+    );
+    p.ok(&["style", "title-block", "unset", "template"]);
+    p.ok(&["title-block", "remove", "acme"]);
+    assert!(!dir.join("acme.json").exists());
+    assert!(
+        !dir.join("acme-logo-1.png").exists(),
+        "its logos go with it"
+    );
+}
+
+fn resvg_png(w: u32, h: u32) -> Vec<u8> {
+    let mut px = resvg::tiny_skia::Pixmap::new(w, h).unwrap();
+    px.fill(resvg::tiny_skia::Color::from_rgba8(0, 80, 160, 255));
+    px.encode_png().unwrap()
+}
+
+/// Plan 18.A: output --date takes YYYY-MM-DD or today, nothing else.
+#[test]
+fn output_takes_a_date() {
+    let p = Pair::with_placed_resistor();
+    p.ok(&["output", "--out", "a.pdf", "--date", "2026-12-15"]);
+    p.ok(&["output", "--out", "b.pdf", "--date", "today"]);
+    p.fails(
+        &["output", "--out", "c.pdf", "--date", "15/12/2026"],
+        "invalid_param",
+        1,
+    );
+}
+
+/// Plan 18.A (#1483): render draws each sheet on its paper with its title
+/// block unless fitted or told not to; never with --frame.
+#[test]
+fn render_draws_the_title_block_unless_fitted_or_told_not_to() {
+    let p = Pair::with_placed_resistor();
+    p.ok(&["layout"]);
+    p.ok(&["project", "edit", "--property", "doc_number=D-0042"]);
+    let svg = |args: &[&str]| {
+        let mut a = vec!["render", "--block", "top", "--out", "r.svg"];
+        a.extend_from_slice(args);
+        let v = p.ok(&a);
+        (fs::read_to_string(p.direct.join("board/r.svg")).unwrap(), v)
+    };
+    let (paper, v) = svg(&[]);
+    assert!(paper.contains(">D-0042<"), "the title block's number");
+    assert_eq!(v["paper"], true);
+    assert!(!svg(&["--fit"]).0.contains(">D-0042<"));
+    assert!(!svg(&["--no-paper"]).0.contains(">D-0042<"));
+    assert!(svg(&["--fit", "--paper"]).0.contains(">D-0042<"));
+    let png = p.ok(&["render", "--block", "top", "--out", "r.png"]);
+    assert_eq!(png["paper"], true);
+    p.fails(
+        &[
+            "render", "--block", "top", "--fit", "--paper", "--sheet", "s1", "--frame", "working",
+            "--out", "x.svg",
+        ],
+        "invalid_param",
+        1,
+    );
+    // --comments marks the frameless canvas: no paper by default, and
+    // --paper refused (ryueda 19.A's pins are in canvas coordinates).
+    let (marked, v) = svg(&["--comments"]);
+    assert!(
+        !marked.contains(">D-0042<"),
+        "no title block with --comments"
+    );
+    assert_eq!(v["paper"], false, "{v}");
+    p.fails(
+        &[
+            "render",
+            "--block",
+            "top",
+            "--comments",
+            "--paper",
+            "--out",
+            "x.svg",
+        ],
+        "invalid_param",
+        1,
+    );
+}
+
+/// Plan 18.A (#952): scene lists every block the design places, each
+/// once, with its occurrences and sheets.
+#[test]
+fn scene_lists_every_block_the_design_places() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    let s = p.ok(&["scene"]);
+    let blocks = s["blocks"].as_array().expect("blocks");
+    let ids: Vec<&str> = blocks
+        .iter()
+        .map(|b| b["block"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids[0], s["block"].as_str().unwrap(), "the root first");
+    assert!(ids.len() >= 2, "{ids:?}");
+    let mut sorted = ids.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), ids.len(), "each block once");
+    for b in blocks {
+        assert!(b["laid_out"].as_bool().unwrap(), "{b}");
+        let sheets = b["sheets"].as_array().unwrap();
+        assert!(!sheets.is_empty(), "{b}");
+        assert!(sheets[0]["id"].is_string() && sheets[0]["paper"].is_string());
+        assert!(!b["instances"].as_array().unwrap().is_empty());
+    }
+    let one = p.ok(&["scene", "--block", ids[1]]);
+    assert!(
+        one.get("blocks").is_none() || one["blocks"].is_null() || one["blocks"] == s["blocks"],
+        "{one}"
+    );
+}
+
+/// Plan 18.A (#1471): a pin named ~{PB} reads as PB in the netlist and
+/// the scene, its name as written beside it.
+#[test]
+fn an_active_low_pin_reads_without_its_markup() {
+    let p = Pair::with_placed_resistor();
+    p.ok(&[
+        "symbol",
+        "edit",
+        "r",
+        "--ops",
+        r#"[{"op":"set","pin":"1","name":"~{PB}"}]"#,
+    ]);
+    let n = p.ok(&["netlist"]).to_string();
+    assert!(n.contains(r#""name":"~{PB}""#), "{n}");
+    assert!(n.contains(r#""text":"PB""#), "{n}");
+    let s = p.ok(&["scene"]);
+    let pin = s["pins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["name"] == "~{PB}")
+        .cloned()
+        .expect("the pin");
+    assert_eq!(pin["text"], "PB");
+}
+
+/// A `.SchDot` as Altium writes one: a FileHeader of records and a
+/// Storage stream of zlib images (plan 18.A).
+fn schdot(recs: &[&str], images: &[(&str, &[u8])]) -> Vec<u8> {
+    fn text(b: &[u8]) -> Vec<u8> {
+        let mut out = ((b.len() + 1) as u32).to_le_bytes().to_vec();
+        out.extend_from_slice(b);
+        out.push(0);
+        out
+    }
+    let mut b = ryu_cfb::testing::Builder::default();
+    let mut data = text(
+        format!(
+            "|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0|Weight={}",
+            recs.len()
+        )
+        .as_bytes(),
+    );
+    for r in recs {
+        data.extend(text(r.as_bytes()));
+    }
+    b.stream("FileHeader", &data);
+    let mut store = text(format!("|HEADER=Icon storage|Weight={}", images.len()).as_bytes());
+    for (name, bytes) in images {
+        let packed = miniz_oxide::deflate::compress_to_vec_zlib(bytes, 6);
+        let mut body = vec![0xD0, name.len() as u8];
+        body.extend(name.as_bytes());
+        body.extend(&(packed.len() as u32).to_le_bytes());
+        body.extend(&packed);
+        let mut rec = ((body.len() as u32) | (1 << 24)).to_le_bytes().to_vec();
+        rec.extend(body);
+        store.extend(rec);
+    }
+    b.stream("Storage", &store);
+    b.build()
+}
+
+/// Plan 18.A (#1470): an Altium sheet template imported as a title
+/// block, its logo beside it, a JPEG left out with a warning; again,
+/// byte for byte.
+#[test]
+fn a_schdot_becomes_a_title_block() {
+    let p = Pair::with_placed_resistor();
+    let file = schdot(
+        &[
+            "|RECORD=31|FontIdCount=2|Size1=10|Size2=16|Bold2=T",
+            "|RECORD=14|Location.X=1000|Location.Y=0|Corner.X=1500|Corner.Y=120",
+            "|RECORD=13|Location.X=1000|Location.Y=80|Corner.X=1500|Corner.Y=80|LineWidth=2",
+            "|RECORD=4|Location.X=1010|Location.Y=100|Text=TITLE|FontID=1",
+            "|RECORD=4|Location.X=1010|Location.Y=85|Text==Title|FontID=2",
+            "|RECORD=4|Location.X=1010|Location.Y=40|Text=DWG NO =DocumentNumber|FontID=1",
+            "|RECORD=4|Location.X=1010|Location.Y=25|Text=SIZE =SheetSize|FontID=1",
+            "|RECORD=4|Location.X=1010|Location.Y=10|Text=SHEET =SheetNumber OF =SheetTotal|FontID=1",
+            "|RECORD=4|Location.X=1200|Location.Y=60|Text=ACME|FontID=2",
+            "|RECORD=30|Location.X=1400|Location.Y=10|Corner.X=1490|Corner.Y=70|EmbedImage=T|FileName=C:\\logos\\acme.png",
+            "|RECORD=30|Location.X=1300|Location.Y=10|Corner.X=1390|Corner.Y=70|EmbedImage=T|FileName=x.jpg",
+        ],
+        &[
+            ("C:\\logos\\acme.png", &resvg_png(3, 2)),
+            ("x.jpg", &[0xFF, 0xD8, 0xFF]),
+        ],
+    );
+    write_bytes(&p, "board/ACME_A3.SchDot", &file);
+    let v = p.ok(&["import", "altium", "ACME_A3.SchDot", "--id", "acme_a3"]);
+    assert_eq!(v["title_blocks"][0]["id"], "acme_a3");
+    assert!(
+        v["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["code"] == "title_block_image_unsupported"),
+        "{v}"
+    );
+    let path = p.direct.join("board/library/title_blocks/acme_a3.json");
+    let t: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let first = &t["variants"]["first"];
+    assert_eq!(first["size"], json!([127_000_000, 30_480_000]));
+    let texts: Vec<&str> = first["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["text"].as_str().unwrap())
+        .collect();
+    for want in [
+        "{title}", "{number}", "{paper}", "{page}", "{pages}", "TITLE", "ACME",
+    ] {
+        assert!(
+            texts.iter().any(|t| t.contains(want)),
+            "{want} in {texts:?}"
+        );
+    }
+    assert_eq!(first["images"][0]["file"], "acme_a3-logo-1.png");
+    assert!(
+        p.direct
+            .join("board/library/title_blocks/acme_a3-logo-1.png")
+            .exists()
+    );
+    let before = fs::read(&path).unwrap();
+    p.ok(&["import", "altium", "ACME_A3.SchDot", "--id", "acme_a3"]);
+    assert_eq!(before, fs::read(&path).unwrap(), "again, byte for byte");
+    p.ok(&["style", "title-block", "set", "--template", "acme_a3"]);
+    let texts = texts_of(&p.ok(&["scene"]));
+    assert!(
+        texts.iter().any(|t| t.starts_with("SHEET 1 OF")),
+        "{texts:?}"
+    );
+}
+
+/// `board fanout` on the RP2040 placed with its planes and no copper
+/// (ryueda 17.C): U3's QFN recognised as a quad, its ten plane pads each
+/// given a via to its plane (GND to in1, +3V3 to in2) and a stub, most at
+/// the pattern's sites; DRC adds nothing; the exposed pad takes a via in
+/// its own copper only when named; a class fans out its signals; the
+/// write is one change, done once and undone.
+#[test]
+fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
+    let p = Pair::rp2040();
+    for args in rp2040_board::placed() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
+    assert_eq!(v["arrays"], json!({"U3": "quad"}), "{v}");
+    assert_eq!(v["left"], json!([]), "{v}");
+    assert_eq!(v["drc"]["added"], json!([]), "{v}");
+    assert_eq!(v["rounds"], 1, "{v}");
+    let fanned = v["fanned"].as_array().unwrap();
+    assert_eq!(fanned.len(), 10, "{v}");
+    for f in fanned {
+        let want = if f["net"] == "rail:gnd" { "in1" } else { "in2" };
+        assert_eq!(f["via"]["to_layer"], want, "{f}");
+        assert!(f["stub"]["length_nm"].as_i64().unwrap() <= 2_000_000, "{f}");
+    }
+    // U3/49's pattern site would touch U3/48's via (both +3V3): the
+    // guard refuses it and the finder's site is taken.
+    let pattern = fanned.iter().filter(|f| f["site"] == "pattern").count();
+    assert_eq!(pattern, 7, "{v}");
+    assert_eq!(
+        fanned.iter().find(|f| f["pad"] == "U3/49").unwrap()["site"],
+        "finder"
+    );
+    // The exposed pad (U3/57, GND) takes its via in its own copper only
+    // when named.
+    assert_eq!(
+        fanned.iter().find(|f| f["pad"] == "U3/57").unwrap()["site"],
+        "finder"
+    );
+    let v = p.ok(&[
+        "--dry-run",
+        "board",
+        "fanout",
+        id,
+        "U3",
+        "--via-in-pad",
+        "U3/57",
+    ]);
+    let ep = v["fanned"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["pad"] == "U3/57")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (ep["site"].clone(), ep["stub"].clone()),
+        (json!("in_pad"), Value::Null),
+        "{ep}"
+    );
+    // A class's signals (the QSPI bus) on U3 alone.
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3", "--class", "qspi"]);
+    assert_eq!(v["fanned"].as_array().unwrap().len(), 6, "{v}");
+    assert_eq!(v["left"], json!([]), "{v}");
+    // Written: once. Again, nothing is left to fan out; undo puts it back.
+    let v = p.ok(&["board", "fanout", id, "U3"]);
+    assert_eq!(v["drc"]["added"], json!([]), "{v}");
+    let e = p.fails(&["board", "fanout", id, "U3"], "fanout_none", 1);
+    assert_eq!(e["details"]["considered"], 10, "{e}");
+    let (code, _) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0);
+    let (code, v) = p.run_in(
+        &p.daemon,
+        "board",
+        &["--dry-run", "board", "fanout", id, "U3"],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["fanned"].as_array().unwrap().len(), 10, "{v}");
+}
+
+/// `board fanout` on a partly routed board (ryueda 17.C's review): a GND
+/// track already passes over U3/19's pattern site. The pad's via and
+/// stub never touch it (the owner's line: no autorouter): the site is
+/// refused, the pad takes another or is left naming the track under
+/// `joins`, and once written the pad and the track are still apart
+/// (`board measure`'s `same_island`).
+#[test]
+fn board_fanout_never_joins_its_nets_copper() {
+    let p = Pair::rp2040();
+    for args in rp2040_board::placed() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
+    let f19 = v["fanned"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["pad"] == "U3/19")
+        .unwrap()
+        .clone();
+    assert_eq!(f19["site"], "pattern", "{f19}");
+    assert_eq!(f19["via"]["at"], json!([27_788_000, 10_000_000]), "{f19}");
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        id,
+        "--net",
+        "rail:gnd",
+        "--layer",
+        "top",
+        "--path",
+        "27.788,9.5",
+        "27.788,10.5",
+        "--id",
+        "pass",
+    ]);
+    let track = format!("{id}:track/pass");
+    let joined = || {
+        let m = p.ok(&["board", "measure", id, "U3/19", "track/pass"]);
+        m["closest"]["same_island"]
+            .as_bool()
+            .unwrap_or_else(|| panic!("{m}"))
+    };
+    assert!(!joined());
+    let v = p.ok(&["board", "fanout", id, "U3"]);
+    assert_eq!(v["drc"]["added"], json!([]), "{v}");
+    match v["fanned"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["pad"] == "U3/19")
+    {
+        Some(f) => assert_ne!(f["site"], "pattern", "{v}"),
+        None => {
+            let l = v["left"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["pad"] == "U3/19")
+                .unwrap();
+            assert_eq!(l["joins"], track.as_str(), "{v}");
+        }
+    }
+    assert!(!joined(), "the fanout joined U3/19 to {track}: {v}");
+}
+
+/// `board fanout`'s refusals and its rule (ryueda 17.C), on the buck:
+/// nothing named, a part or pad the board doesn't have, a class with no
+/// nets, and the rule's `stub_max` too short for
+/// any site (`fanout_none`, every pad under `left` with `site_none`);
+/// `direction=any` takes the finder's sites, never the pattern's.
+#[test]
+fn board_fanout_refuses_typed_and_keeps_its_rule() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.fails(&["board", "fanout", id], "invalid_param", 1);
+    p.fails(&["board", "fanout", id, "U9"], "not_found", 1);
+    let e = p.fails(
+        &["board", "fanout", id, "C4", "--via-in-pad", "C4/9"],
+        "not_found",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "via_in_pad", "{e}");
+    p.fails(
+        &["board", "fanout", id, "C4", "--class", "nothing"],
+        "invalid_param",
+        1,
+    );
+    p.ok(&["board", "unroute", id, "C4"]);
+    p.ok(&["board", "rules", "set", id, "fanout.stub_max=0.1mm"]);
+    let e = p.fails(&["board", "fanout", id, "C4"], "fanout_none", 1);
+    assert_eq!(e["details"]["left"][0]["pad"], "C4/1", "{e}");
+    assert_eq!(e["details"]["left"][0]["code"], "site_none", "{e}");
+    p.ok(&["board", "rules", "unset", id, "fanout.stub_max"]);
+    p.ok(&["board", "rules", "set", id, "fanout.direction=any"]);
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "C4"]);
+    assert!(v.get("arrays").is_none(), "{v}");
+    assert!(
+        v["fanned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["site"] == "finder"),
+        "{v}"
+    );
+    let shown = p.ok(&["board", "rules", "show", id]);
+    assert_eq!(
+        shown["rules"]["board"]["fanout"],
+        json!({"direction": "any"}),
+        "{shown}"
+    );
+}
+
+/// `board fanout` with its pad's own pour split in two (ryueda 17.C's
+/// second review): a GND pour on the top around U3/19, solid to the pad,
+/// first whole: its stub and via land on the pad's own island and the
+/// pattern's site is taken. Then a cutout splits the pour between the
+/// pad and that site (islands kept): the site's stub and via would join
+/// the far island to the pad, a connection never asked for, so the site
+/// is refused, by island and not by pour.
+#[test]
+fn board_fanout_never_joins_its_pours_other_island() {
+    let p = Pair::rp2040();
+    for args in rp2040_board::placed() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    p.ok(&[
+        "board",
+        "pour",
+        "add",
+        id,
+        "--net",
+        "rail:gnd",
+        "--layer",
+        "top",
+        "--rect",
+        "26,8.5,30,11.5",
+        "--connect",
+        "solid",
+        "--islands",
+        "keep",
+        "--clearance",
+        "0.1mm",
+        "--id",
+        "split",
+    ]);
+    let u19 = |v: &Value| {
+        v["fanned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["pad"] == "U3/19")
+            .cloned()
+    };
+    // Whole: the pour is the pad's own island, so its site is free.
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
+    let f = u19(&v).unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(f["site"], "pattern", "{v}");
+    assert_eq!(f["via"]["at"], json!([27_788_000, 10_000_000]), "{f}");
+    // Split by a cutout between the pad and that site.
+    // `board pour edit` takes no cutouts: the pour's file is given one,
+    // a strip 0.04 mm wide across the pour, outside the session.
+    let rel = format!("board/boards/{id}/pours/split.json");
+    let mut pour: Value =
+        serde_json::from_str(&fs::read_to_string(p.direct.join(&rel)).unwrap()).unwrap();
+    let pt = |x: i64, y: i64| json!([x, y]);
+    let line = |x: i64, y: i64| json!({"type": "line", "to": [x, y]});
+    pour["cutouts"] = json!([{
+        "start": pt(27_620_000, 8_000_000),
+        "edges": [
+            line(27_660_000, 8_000_000),
+            line(27_660_000, 12_000_000),
+            line(27_620_000, 12_000_000),
+            line(27_620_000, 8_000_000),
+        ],
+    }]);
+    p.write(&rel, &serde_json::to_string_pretty(&pour).unwrap());
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
+    match u19(&v) {
+        Some(f) => assert_ne!(
+            f["site"], "pattern",
+            "the fanout joined the pour's islands: {v}"
+        ),
+        None => {
+            let l = v["left"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["pad"] == "U3/19")
+                .unwrap_or_else(|| panic!("{v}"));
+            assert_eq!(l["joins"], format!("{id}:pour/split"), "{v}");
+        }
+    }
 }

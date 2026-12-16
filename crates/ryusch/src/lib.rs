@@ -23,6 +23,7 @@ pub mod instr;
 pub mod label;
 pub mod layout;
 pub mod lint;
+pub mod markup;
 pub mod merge;
 pub mod paint;
 pub mod place;

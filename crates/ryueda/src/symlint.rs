@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 /// `lint.json` and `lint configure` read it as the new one.
 pub const ALIAS: (&str, &str) = ("sch_resistor_style", "sym_shape");
 
-pub const RULES: [Rule; 8] = [
+pub const RULES: [Rule; 9] = [
     Rule {
         code: "sym_pin_off_grid",
         weight: 2,
@@ -95,6 +95,15 @@ pub const RULES: [Rule; 8] = [
         why: "A body with that many pins fills a sheet on its own and pulls every satellite far from its pin; drawn in units (power, ports, functions), each sits beside the circuit it serves.",
         fix: "Split the symbol into units in its library (symbol edit --units N, then each pin's unit): no op does it for you.",
         evidence: "The references draw large MCUs in units, power apart from I/O; design 143 asks for units past a pin count. A drafting convention; no round has judged it yet.",
+    },
+    Rule {
+        code: "sym_active_low",
+        weight: 2,
+        unit: "a pin",
+        what: "An active-low pin's name is written another way than the standards' active_low says: PB#, nPB or PB_N where the standard is the overline ~{PB}, or the reverse.",
+        why: "One library writing active low three ways makes readers guess whether RESET#, nRESET and ~{RESET} mean the same; drawn with a bar, the datasheet's own notation reads at a glance.",
+        fix: "Rename the pin as the finding's op does, or set the standards' active_low (standards set '{\"active_low\": \"suffix_n\"}').",
+        evidence: "#1471: an LTC2955's PB, KILL, INT and EN are drawn with a bar in its datasheet, and KiCad writes them ~{PB}; the e2e library had to invent PB#. IEEE 91 marks active low with a bar or a polarity indicator. A drafting convention; no round has judged it yet.",
     },
 ];
 
@@ -291,6 +300,33 @@ fn length(
             json!({"op": "set", "pin": n, "length": want}),
             json!({"op": "move", "pin": n, "at": at}),
         ]);
+        out.push(r);
+    }
+}
+
+/// `sym_active_low` (plan 18.A): names in an active-low form other than
+/// the standards'.
+fn active_low(s: &Symbol, only: Option<&[String]>, cx: &Context, out: &mut Vec<Raw>) {
+    let want = cx.standards.active_low;
+    for (n, p) in scoped(s, only) {
+        let Some((stem, form)) = crate::standards::ActiveLow::read(&p.name) else {
+            continue;
+        };
+        if form == want {
+            continue;
+        }
+        let new = want.write(&stem);
+        let mut r = raw(
+            "sym_active_low",
+            vec![n.clone()],
+            format!(
+                "pin {n} is named {:?}; these standards write active low as {new:?}",
+                p.name
+            ),
+            json!({"name": p.name, "want": new}),
+        );
+        r.fixes
+            .push(vec![json!({"op": "set", "pin": n, "name": new})]);
         out.push(r);
     }
 }
@@ -802,6 +838,7 @@ fn found(s: &Symbol, class: Option<Class>, cx: &Context) -> Vec<Raw> {
     groups(s, class, cx, &mut out);
     shape(s, class, cx, &mut out);
     margins(s, cx, &mut out);
+    active_low(s, None, cx, &mut out);
     length(s, None, class, cx, &mut out);
     unit_size(s, class, cx, &mut out);
     out
@@ -826,6 +863,7 @@ fn found_by(
         "sym_shape" => shape(s, class, cx, &mut out),
         "sym_body_margin" => margins(s, cx, &mut out),
         "sym_units" => unit_size(s, class, cx, &mut out),
+        "sym_active_low" => active_low(s, Some(pins), cx, &mut out),
         _ => out = found(s, class, cx),
     }
     out
@@ -1411,12 +1449,76 @@ mod tests {
                 name: format!("IN{i}"),
                 ty: PinType::Input,
                 unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
             })
             .collect()
     }
 
     pub(crate) fn codes(found: &[Finding]) -> Vec<(&str, Vec<String>)> {
         found.iter().map(|f| (f.code, f.pins.clone())).collect()
+    }
+
+    #[test]
+    fn active_low_names_are_held_to_the_standards_form() {
+        let st = Standards::default();
+        let prefs = Prefs::default();
+        let cx = Context {
+            standards: &st,
+            prefs: &prefs,
+            from: "built_in",
+        };
+        let names = ["PB#", "nRST", "EN_N", "~{INT}", "VDD", "nc"];
+        let specs: Vec<PinSpec> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| PinSpec {
+                number: (i + 1).to_string(),
+                name: (*n).to_owned(),
+                ty: PinType::Input,
+                unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
+            })
+            .collect();
+        let s = template("U", Class::Ic, &specs, &st).unwrap();
+        let found: Vec<(String, serde_json::Value)> = lint(&s, Some(Class::Ic), &cx)
+            .into_iter()
+            .filter(|f| f.code == "sym_active_low")
+            .map(|f| (f.pins[0].clone(), f.fixes[0][0]["name"].clone()))
+            .collect();
+        assert_eq!(found.len(), 3, "{found:?}");
+        for want in ["~{PB}", "~{RST}", "~{EN}"] {
+            assert!(found.iter().any(|(_, n)| n == want), "{want}: {found:?}");
+        }
+        let st = Standards {
+            active_low: crate::standards::ActiveLow::SuffixN,
+            ..Standards::default()
+        };
+        let cx = Context {
+            standards: &st,
+            prefs: &prefs,
+            from: "built_in",
+        };
+        let under_n: Vec<serde_json::Value> = lint(&s, Some(Class::Ic), &cx)
+            .into_iter()
+            .filter(|f| f.code == "sym_active_low")
+            .map(|f| f.fixes[0][0]["name"].clone())
+            .collect();
+        assert!(under_n.contains(&serde_json::json!("INT_N")), "{under_n:?}");
+        assert!(under_n.contains(&serde_json::json!("PB_N")), "{under_n:?}");
+    }
+
+    #[test]
+    fn standards_without_active_low_write_as_before() {
+        let text = crate::doc::to_string(
+            &Standards::default(),
+            crate::standards::KIND,
+            crate::standards::FORMAT,
+        );
+        assert!(!text.contains("active_low"));
     }
 
     #[test]
@@ -1570,24 +1672,36 @@ mod tests {
                 name: "VDD".into(),
                 ty: PinType::PowerIn,
                 unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
             },
             PinSpec {
                 number: "2".into(),
                 name: "GND".into(),
                 ty: PinType::PowerIn,
                 unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
             },
             PinSpec {
                 number: "3".into(),
                 name: "EN".into(),
                 ty: PinType::Input,
                 unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
             },
             PinSpec {
                 number: "4".into(),
                 name: "OUT".into(),
                 ty: PinType::Output,
                 unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
             },
         ];
         let mut s = template("U", Class::Ic, &pins, &st).unwrap();
@@ -1627,6 +1741,9 @@ mod tests {
             name: format!("GPIO{i}"),
             ty: PinType::Bidirectional,
             unit: None,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
         };
         let pins = vec![gpio("1", 0), gpio("2", 1), gpio("3", 2), gpio("4", 3)];
         let clean = template("U", Class::Ic, &pins, &st).unwrap();
@@ -1724,18 +1841,27 @@ mod tests {
                 name: "RESET_N_LONG_NAME".into(),
                 ty: PinType::Input,
                 unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
             },
             PinSpec {
                 number: "2".into(),
                 name: "IRQ".into(),
                 ty: PinType::Output,
                 unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
             },
             PinSpec {
                 number: "3".into(),
                 name: "VDD".into(),
                 ty: PinType::PowerIn,
                 unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
             },
         ];
         let clean = template("U", Class::Ic, &wide, &st).unwrap();
@@ -1898,6 +2024,9 @@ mod tests {
             name: name.into(),
             ty: PinType::Bidirectional,
             unit: None,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
         };
         let s = template(
             "U",
@@ -1937,6 +2066,9 @@ mod tests {
             name: (*name).into(),
             ty: *ty,
             unit: None,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
         })
         .collect();
         let mut s = template("A", Class::Opamp, &pins, &st).unwrap();
@@ -1953,6 +2085,58 @@ mod tests {
 
     /// Every template, drawn to either standard, passes the lint it is
     /// drawn for: the templates are the standards' own examples.
+    #[test]
+    fn a_pin_table_lays_out_sides_groups_and_units_and_lints_clean() {
+        let spec = |n: &str, name: &str, ty, unit: Option<u32>| PinSpec {
+            number: n.into(),
+            name: name.into(),
+            ty,
+            unit,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
+        };
+        let mut pins = vec![
+            spec("1", "OUTA", PinType::Output, Some(1)),
+            spec("2", "INA-", PinType::Input, Some(1)),
+            spec("3", "INA+", PinType::Input, Some(1)),
+            spec("5", "INB+", PinType::Input, Some(2)),
+            spec("6", "INB-", PinType::Input, Some(2)),
+            spec("7", "OUTB", PinType::Output, Some(2)),
+            spec("4", "V-", PinType::PowerIn, Some(3)),
+            spec("8", "V+", PinType::PowerIn, Some(3)),
+        ];
+        pins[1].side = Some(crate::symbol::Side::Right);
+        pins[2].alternates = vec![crate::symbol::Alternate {
+            name: "AIN".into(),
+            ty: PinType::Input,
+            shape: Default::default(),
+        }];
+        let st = Standards::default();
+        let s = crate::template::from_pins("T", Class::Ic, &pins, &st).unwrap();
+        assert_eq!(s.units, 3);
+        assert_eq!(s.pins["2"].side, crate::symbol::Side::Right);
+        assert_eq!(s.pins["3"].alternates.len(), 1);
+        assert_eq!(s.pins["8"].unit, Some(3));
+        let prefs = Prefs::default();
+        let cx = Context {
+            standards: &st,
+            prefs: &prefs,
+            from: "self",
+        };
+        // The table's own side is the person's call; the lint still says so.
+        let found: Vec<_> = lint(&s, Some(Class::Ic), &cx)
+            .into_iter()
+            .filter(|f| f.code != "sym_pin_side")
+            .collect();
+        assert!(found.is_empty(), "{found:?}");
+        // Some pins with a unit and some without is refused.
+        pins[0].unit = None;
+        let e = crate::template::from_pins("T", Class::Ic, &pins, &st).unwrap_err();
+        assert_eq!(e.code, crate::error::Code::SymbolPinsInvalid);
+        assert_eq!(e.details["pointer"], "/pins/0/unit");
+    }
+
     #[test]
     fn every_template_lints_clean() {
         let mcu: Vec<PinSpec> = [
@@ -1977,12 +2161,18 @@ mod tests {
             name: (*name).into(),
             ty: *ty,
             unit: None,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
         })
         .chain((0..30).map(|i| PinSpec {
             number: format!("{}", 15 + i),
             name: format!("GPIO{}", 29 - i),
             ty: PinType::Bidirectional,
             unit: None,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
         }))
         .collect();
         // #758: the OPA1622, the worst case: an enable, two V- and GND.
@@ -2005,6 +2195,9 @@ mod tests {
             name: (*name).into(),
             ty: *ty,
             unit: *unit,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
         })
         .collect();
         let prefs = Prefs::default();

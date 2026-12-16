@@ -52,6 +52,8 @@ pub mod git;
 pub mod import;
 pub mod ipc2581;
 pub mod kicad;
+pub mod kicadlib;
+pub mod kicadpins;
 pub mod libcmd;
 pub mod libcomp;
 pub mod libdeps;
@@ -65,10 +67,12 @@ pub mod netlist;
 pub mod notify;
 pub mod output;
 pub mod partcmd;
+pub mod partmake;
 pub mod parts;
 pub mod pdf;
 pub mod pdm;
 pub mod pin;
+pub mod pintable;
 pub mod profile;
 pub mod project;
 pub mod props;
@@ -91,6 +95,8 @@ pub mod symbol;
 pub mod symlint;
 pub mod template;
 pub mod textconv;
+pub mod title_block;
+pub mod title_cmd;
 pub mod topcmd;
 pub mod validate;
 pub mod view;
@@ -141,6 +147,7 @@ pub const PREFERENCE_KEYS: &[&str] = &[
     "app.window",
     "ui.flash_changes",
     "ui.follow_shows",
+    "ui.board_layers",
 ];
 
 impl ryu_session::prefs::Schema for Eda {
@@ -171,6 +178,25 @@ impl ryu_session::prefs::Schema for Eda {
             "ui.notify" => one_of(&["all", "errors", "off"]),
             "ui.layout" | "ui.keys" | "app.window" => value.is_object(),
             "ui.flash_changes" | "ui.follow_shows" => value.is_boolean(),
+            // A person's look per board layer, by name or kind (ryueda
+            // 19.B): `{"copper.in1": {"colour": "#5ab45a", "alpha": 128,
+            // "outlined": true}}`.
+            "ui.board_layers" => value.as_object().is_some_and(|m| {
+                m.values().all(|look| {
+                    look.as_object().is_some_and(|l| {
+                        l.iter().all(|(k, v)| match k.as_str() {
+                            "colour" => v.as_str().is_some_and(|c| {
+                                c.len() == 7
+                                    && c.starts_with('#')
+                                    && c[1..].chars().all(|x| x.is_ascii_hexdigit())
+                            }),
+                            "alpha" => v.as_u64().is_some_and(|a| a <= 255),
+                            "outlined" => v.is_boolean(),
+                            _ => false,
+                        })
+                    })
+                })
+            }),
             _ => false,
         }
     }
@@ -186,6 +212,7 @@ impl ryu_session::prefs::Schema for Eda {
             "ui.notify" => Some(json!("all")),
             "ui.layout" | "ui.keys" => Some(json!({})),
             "ui.flash_changes" | "ui.follow_shows" => Some(json!(true)),
+            "ui.board_layers" => Some(json!({})),
             "pdm.dependents" => Some(json!([])),
             "review.url" => Some(json!(ryu_review::DEFAULT_URL)),
             _ => None,
@@ -231,9 +258,27 @@ mod prefs_tests {
             ("ui.flash_changes", json!(false)),
             ("ui.follow_shows", json!(false)),
             ("app.window", json!({"size": [1280, 800]})),
+            (
+                "ui.board_layers",
+                json!({"copper.in1": {"colour": "#5ab45a", "alpha": 128, "outlined": true},
+                       "silk": {"alpha": 0}}),
+            ),
         ] {
             assert!(super::Eda::accepts(k, &v), "{k}");
         }
+        // A layer's look is a colour, an alpha and whether pours are
+        // outlined, nothing else (ryueda 19.B).
+        for bad in [
+            json!({"copper.top": {"colour": "red"}}),
+            json!({"copper.top": {"alpha": 300}}),
+            json!({"copper.top": {"outlined": "yes"}}),
+            json!({"copper.top": {"width": 2}}),
+            json!({"copper.top": 3}),
+            json!([]),
+        ] {
+            assert!(!super::Eda::accepts("ui.board_layers", &bad), "{bad}");
+        }
+        assert_eq!(super::Eda::default_of("ui.board_layers"), Some(json!({})));
         assert!(!super::Eda::accepts("ui.theme", &json!("blue")));
         assert!(!super::Eda::accepts("ui.flash_changes", &json!("yes")));
         assert_eq!(super::Eda::default_of("ui.theme"), Some(json!("system")));

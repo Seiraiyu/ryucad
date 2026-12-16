@@ -3,8 +3,8 @@
 
 use super::cmd::{board_of, find};
 use super::rules::{
-    self, LayerPair, LayerRule, LengthRule, PairRule, PiRule, PourRule, RuleSet, RulesFile,
-    TuneRule, ViaRule,
+    self, FanoutDirection, FanoutPads, FanoutRule, LayerPair, LayerRule, LengthRule, PairRule,
+    PiRule, PourRule, RuleSet, RulesFile, TuneRule, ViaRule,
 };
 use super::{RULES_FILE, RULES_KIND};
 use crate::coord;
@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 30] = [
+pub const KEYS: [&str; 34] = [
     "clearance",
     "track_width",
     "via",
@@ -47,8 +47,12 @@ pub const KEYS: [&str; 30] = [
     "pi.rise_max",
     "pi.temperature",
     "pi.decoupling_loop_max",
+    "fanout.direction",
+    "fanout.stub_max",
+    "fanout.pads",
     "layer.<L>.track_width",
     "layer.<L>.pair.gap|width",
+    "layer.<top|bottom>.fanout.direction|stub_max|pads",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -106,6 +110,53 @@ fn tolerance(t: &str) -> Result<i64> {
             "impedance_tolerance",
         )
     })
+}
+
+/// One field of a fanout rule (ryueda 17.C): `direction` (out, in, any,
+/// pattern), `stub_max` (a length) or `pads` (smd, all); `None` unsets it.
+fn fanout(
+    r: &mut FanoutRule,
+    field: &str,
+    value: Option<&str>,
+    unit: crate::units::Unit,
+    key: &str,
+) -> Result<()> {
+    let word = |t: &str, words: &[&str]| -> Result<String> {
+        let t = t.trim().to_ascii_lowercase();
+        if words.contains(&t.as_str()) {
+            Ok(t)
+        } else {
+            Err(invalid(
+                format!("{key} is {}, not {t}", words.join(", ")),
+                "set",
+            ))
+        }
+    };
+    match field {
+        "direction" => {
+            r.direction = match value {
+                None => None,
+                Some(t) => Some(match word(t, &["out", "in", "any", "pattern"])?.as_str() {
+                    "out" => FanoutDirection::Out,
+                    "in" => FanoutDirection::In,
+                    "any" => FanoutDirection::Any,
+                    _ => FanoutDirection::Pattern,
+                }),
+            }
+        }
+        "stub_max" => r.stub_max_nm = value.map(|t| coord::nm(&json!(t), unit)).transpose()?,
+        "pads" => {
+            r.pads = match value {
+                None => None,
+                Some(t) => Some(match word(t, &["smd", "all"])?.as_str() {
+                    "all" => FanoutPads::All,
+                    _ => FanoutPads::Smd,
+                }),
+            }
+        }
+        _ => return Err(unknown(key)),
+    }
+    Ok(())
 }
 
 fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Unit) -> Result<()> {
@@ -242,10 +293,15 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
             }
             s.pi = (r != PiRule::default()).then_some(r);
         }
+        (k, v) if k.starts_with("fanout.") => {
+            let mut r = s.fanout.unwrap_or_default();
+            fanout(&mut r, &k[7..], v, unit, k)?;
+            s.fanout = (r != FanoutRule::default()).then_some(r);
+        }
         (k, v) if k.starts_with("layer.") => {
             let (layer, field) = k[6..].split_once('.').ok_or_else(|| {
                 invalid(
-                    "layer.<L>.track_width, layer.<L>.pair.gap or layer.<L>.pair.width",
+                    "layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width or layer.<L>.fanout.<field>",
                     "set",
                 )
             })?;
@@ -256,15 +312,26 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
                 ));
             }
             let mut r = s.layers.get(layer).copied().unwrap_or_default();
-            let x = v.map(len).transpose()?;
+            let x = || v.map(len).transpose();
             match field {
-                "track_width" => r.track_width_nm = x,
+                f if f.starts_with("fanout.") => {
+                    if layer != "top" && layer != "bottom" {
+                        return Err(invalid(
+                            format!("{k}: pads lie on top or bottom; fanout by layer is theirs"),
+                            "set",
+                        ));
+                    }
+                    let mut fr = r.fanout.unwrap_or_default();
+                    fanout(&mut fr, &f[7..], v, unit, k)?;
+                    r.fanout = (fr != FanoutRule::default()).then_some(fr);
+                }
+                "track_width" => r.track_width_nm = x()?,
                 "pair.gap" | "pair.width" => {
                     let mut pr = r.pair.unwrap_or_default();
                     if field == "pair.gap" {
-                        pr.gap_nm = x;
+                        pr.gap_nm = x()?;
                     } else {
-                        pr.width_nm = x;
+                        pr.width_nm = x()?;
                     }
                     r.pair = (pr != LayerPair::default()).then_some(pr);
                 }
@@ -542,6 +609,42 @@ pub fn waive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fanout_keys_read_their_values() {
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "fanout.direction", Some("out"), mm).unwrap();
+        apply(&mut s, "fanout.stub_max", Some("1.5"), mm).unwrap();
+        apply(&mut s, "fanout.pads", Some("ALL"), mm).unwrap();
+        assert_eq!(
+            s.fanout,
+            Some(FanoutRule {
+                direction: Some(FanoutDirection::Out),
+                stub_max_nm: Some(1_500_000),
+                pads: Some(FanoutPads::All),
+            })
+        );
+        apply(&mut s, "layer.bottom.fanout.direction", Some("in"), mm).unwrap();
+        assert_eq!(
+            s.layers["bottom"].fanout.unwrap().direction,
+            Some(FanoutDirection::In)
+        );
+        for (k, v) in [
+            ("fanout.direction", "sideways"),
+            ("fanout.pads", "bga"),
+            ("fanout.width", "1"),
+            ("layer.in1.fanout.direction", "out"),
+        ] {
+            let e = apply(&mut s, k, Some(v), mm).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam, "{k}={v}");
+        }
+        for k in ["fanout.direction", "fanout.stub_max", "fanout.pads"] {
+            apply(&mut s, k, None, mm).unwrap();
+        }
+        apply(&mut s, "layer.bottom.fanout.direction", None, mm).unwrap();
+        assert_eq!(s, RuleSet::default());
+    }
 
     #[test]
     fn pi_keys_read_their_values() {
