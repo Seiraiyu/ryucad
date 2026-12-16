@@ -1,5 +1,6 @@
 //! The app without a window: what it knows and how it learns it.
 
+pub mod act;
 pub mod activity;
 pub mod board;
 pub mod changes;
@@ -7,6 +8,7 @@ pub mod command;
 pub mod comments;
 pub mod compare;
 pub mod filter;
+pub mod find;
 pub mod flash;
 pub mod geom;
 pub mod help;
