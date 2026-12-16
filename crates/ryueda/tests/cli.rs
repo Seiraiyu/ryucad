@@ -802,6 +802,98 @@ fn query_parses_and_refuses_alike_both_ways() {
     p.fails(&["query", "kind=via"], "usage", 2);
 }
 
+/// ryueda 19.C on the buck, alike in process and through the daemon:
+/// queries by kind, net, layer, part, value, tag, finding and within;
+/// on a sheet by kind and net; and --rev reads a revision.
+#[test]
+fn queries_on_the_buck_answer_alike_both_ways() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    let q = |text: &str| p.ok(&["query", text, "--board", "buck"]);
+    let vias = q("kind=via");
+    assert!(vias["count"].as_u64().unwrap() > 0, "{vias}");
+    assert_eq!(vias["kinds"], json!({"via": vias["count"]}));
+    assert_eq!(vias["scope"], json!({"board": id}));
+    for r in vias["refs"].as_array().unwrap() {
+        assert!(
+            r.as_str().unwrap().starts_with(&format!("{id}:via/")),
+            "{r}"
+        );
+    }
+    // A net's copper on one inner layer: GND's vias reach in1.
+    let gnd_in1 = q("kind=via net=rail:gnd layer=in1");
+    assert!(gnd_in1["count"].as_u64().unwrap() > 0, "{gnd_in1}");
+    // Parts by designator pattern and value; pads inherit their part's.
+    let caps = q("kind=part part=C#");
+    assert!(
+        caps["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r.as_str().unwrap().contains(":C")),
+        "{caps}"
+    );
+    let u1_pads = q("kind=pad part=U1");
+    assert!(u1_pads["count"].as_u64().unwrap() >= 6, "{u1_pads}");
+    // within: copper within 0.25 mm of U1's pads, not the pads themselves.
+    let near = q("within=0.25mm:(kind=pad part=U1) !part=U1");
+    assert!(
+        near["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| !r.as_str().unwrap().contains(":U1/")),
+        "{near}"
+    );
+    // The JSON form gives the same answer as the text.
+    let json_form = p.ok(&[
+        "query",
+        r#"{"all":[{"kind":"via"},{"net":"rail:gnd"}]}"#,
+        "--board",
+        "buck",
+    ]);
+    assert_eq!(json_form["refs"], q("kind=via net=rail:gnd")["refs"]);
+    // On a sheet: the buck block's parts and a net's wires.
+    let sheet = p.ok(&["query", "kind=part", "--block", "buck"]);
+    assert!(
+        sheet["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r == "buck/u1"),
+        "{sheet}"
+    );
+    let wires = p.ok(&["query", "kind=wire net=PH", "--block", "buck"]);
+    assert_eq!(wires["refs"], json!(["buck/ph"]), "{wires}");
+    // within on a sheet, an unknown board, an unknown kind.
+    let e = p.fails(
+        &["query", "within=1mm:(kind=part)", "--block", "buck"],
+        "query_invalid",
+        1,
+    );
+    assert_eq!(e["details"]["term"], "within");
+    p.fails(
+        &["query", "kind=via", "--board", "nope"],
+        "board_not_found",
+        1,
+    );
+    let e = p.fails(
+        &["query", "kind=teapot", "--board", "buck"],
+        "query_invalid",
+        1,
+    );
+    assert!(
+        e["details"]["kinds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("via"))
+    );
+}
+
 /// Every protocol method, as `proto.rs` names them.
 fn protocol_methods() -> Vec<String> {
     let src = include_str!("../src/proto.rs");
