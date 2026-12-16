@@ -564,7 +564,7 @@ fn nm(q: &Quantity) -> i64 {
 pub(crate) fn pitch_size(p: Pitch, source: Source) -> Size {
     match p {
         Pitch::Mm(n) => Size::nm(n, false, source),
-        Pitch::Tpi(_) | Pitch::Tpi10(_) => {
+        Pitch::Tpi10(_) => {
             let (num, den) = p.nm();
             Size {
                 si: num as f64 / den as f64 / 1e9,
@@ -1139,6 +1139,31 @@ pub(crate) mod tests {
         );
         let h = hole(json!({"diameter": "5 mm"}));
         assert!(derive(&h, Some(&broken)).is_ok());
+    }
+
+    #[test]
+    fn a_decimal_tpi_reads_and_a_bad_one_is_refused() {
+        // 1/4-20 written with its own TPI as a decimal: the same thread.
+        let h = hole(json!({"thread": {"standard": "unc", "size": "1/4", "tpi": 20.0}}));
+        let t = derive(&h, None).unwrap().thread.unwrap();
+        assert_eq!(t.tpi.as_deref(), Some("20"));
+        assert_eq!(t.designation, "1/4-20 UNC-2B");
+        // A TPI that isn't a whole number of tenths is no unified pitch.
+        let mut v = json!({"format": 23, "kind": "ryucad.feature", "type": "hole",
+                           "sketch": "s", "form": "simple", "depth": "through_all",
+                           "targets": ["b"],
+                           "thread": {"standard": "un", "size": "1/2", "tpi": 12.25}});
+        let read = |v: &Value| {
+            Feature::from_json(v, Unit::Mm, &Env::empty()).and_then(|f| match f {
+                Feature::Hole(h) => derive(&h, None).map(|_| ()),
+                _ => unreachable!(),
+            })
+        };
+        let e = read(&v).unwrap_err();
+        assert_eq!(e.details["reason"], "pitch_not_standard", "{e}");
+        assert_eq!(e.details["pointer"], "/thread/tpi");
+        v["thread"]["tpi"] = json!(12);
+        assert!(read(&v).is_ok());
     }
 
     #[test]

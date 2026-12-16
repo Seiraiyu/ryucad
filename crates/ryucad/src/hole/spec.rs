@@ -1360,13 +1360,7 @@ pub fn thread_line(t: &Value) -> Option<String> {
                     .or(n.as_u64().map(|x| x.to_string()))
             })
             .and_then(|n| n.parse::<f64>().ok())
-            .map(|n| {
-                if b.is_pipe() {
-                    Pitch::Tpi10((n * 10.0).round() as u32)
-                } else {
-                    Pitch::Tpi(n.round() as u16)
-                }
-            });
+            .map(|n| Pitch::Tpi10((n * 10.0).round() as u32));
         lookup(b, size, written.or(tpi), None)
             .ok()
             .map(|x| x.pitch.value)
@@ -1596,6 +1590,18 @@ pub(crate) mod tests {
 
     fn text(fields: serde_json::Value) -> String {
         Spec::of(&hole(fields), Unit::Mm).text()
+    }
+
+    #[test]
+    fn textconv_reads_a_tpi_in_tenths() {
+        assert_eq!(
+            thread_line(&json!({"standard": "un", "size": "1/2", "tpi": 12})).unwrap(),
+            "1/2-12 UN-2B, full"
+        );
+        assert_eq!(
+            thread_line(&json!({"standard": "npt", "size": "1/8"})).unwrap(),
+            "1/8-27 NPT, full"
+        );
     }
 
     #[test]
