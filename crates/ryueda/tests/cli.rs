@@ -974,6 +974,7 @@ fn every_protocol_method_has_a_command() {
         ("board.rules.unset", &["board", "rules", "unset"]),
         ("board.rules.explain", &["board", "rules", "explain"]),
         ("board.waive", &["board", "waive"]),
+        ("board.waive_import", &["board", "waive"]),
         ("board.measure", &["board", "measure"]),
         ("board.near", &["board", "near"]),
         ("board.overlaps", &["board", "overlaps"]),
@@ -17294,4 +17295,75 @@ fn import_check_says_what_the_source_carried_and_what_is_new() {
     let a = q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
     let c = report_of(&q, &["import", "check", a["name"].as_str().unwrap()]);
     assert_eq!(c["findings"]["carried"], json!([]), "{c}");
+}
+
+/// #1552, question 1928: `board waive --from-import` waives what the
+/// source carried, each limited by its recorded measurement and its
+/// reason naming the record; again it waives nothing more and says so;
+/// it is undone as any write; a finding beside --from-import is refused
+/// (ryueda 22.C).
+#[test]
+fn the_sources_carried_findings_are_waived_from_the_import() {
+    let p = with_kicad_carried();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = only_board(&p);
+    let before = report_of(&p, &["board", "drc", &board]);
+    let w = p.ok(&["board", "waive", &board, "--from-import", &name]);
+    assert!(!w["waived"].as_array().unwrap().is_empty(), "{w}");
+    let drc = report_of(&p, &["board", "drc", &board]);
+    let edge = drc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "drc_edge_clearance")
+        .unwrap();
+    assert_eq!(
+        edge["waived"]["reason"],
+        format!("carried from ../src/ryu_demo.kicad_pro (imports/{name}.json)"),
+        "{edge}"
+    );
+    assert_eq!(
+        edge["waived"]["limit"], edge["details"]["distance_nm"],
+        "{edge}"
+    );
+    // Only codes asked for, and again nothing more: said, not refused.
+    let again = p.ok(&[
+        "board",
+        "waive",
+        &board,
+        "--from-import",
+        &name,
+        "--code",
+        "drc_edge_clearance",
+    ]);
+    assert_eq!(again["waived"], json!([]), "{again}");
+    assert_eq!(again["skipped"][0]["reason"], "waived", "{again}");
+    // A finding and --from-import together: a usage error.
+    let (code, _) = p.both_in(
+        "board",
+        &[
+            "board",
+            "waive",
+            &board,
+            "abcdef0123456789",
+            "--from-import",
+            &name,
+        ],
+    );
+    assert_eq!(code, 2);
+    // An import that isn't there: not_found.
+    p.fails(
+        &["board", "waive", &board, "--from-import", "nope"],
+        "not_found",
+        1,
+    );
+    // Undone with the activity log, as every write (the daemon's).
+    let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, drc) = p.run_in(&p.daemon, "board", &["board", "drc", &board]);
+    assert_eq!(
+        drc["error"]["details"]["report"]["errors"], before["errors"],
+        "{drc}"
+    );
 }

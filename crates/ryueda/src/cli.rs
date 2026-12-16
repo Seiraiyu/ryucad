@@ -2999,14 +2999,28 @@ enum BoardCmd {
     },
     /// Waive a finding by ID with --reason (kept with its measurement as a
     /// limit: a finding that gets worse counts again), or --remove its
-    /// waiver. Shorts can't be waived.
+    /// waiver; or with --from-import every finding that import's source
+    /// carried, each limited by its recorded measurement. Shorts can't be
+    /// waived.
     Waive {
         board: String,
-        finding: String,
+        #[arg(required_unless_present = "from_import")]
+        finding: Option<String>,
         #[arg(long)]
         reason: Option<String>,
         #[arg(long, conflicts_with = "reason")]
         remove: bool,
+        /// Waive what this import's source carried (`import list` names
+        /// them): `board drc` marks those findings `from_source`.
+        #[arg(
+            long = "from-import",
+            value_name = "IMPORT",
+            conflicts_with_all = ["finding", "reason", "remove"]
+        )]
+        from_import: Option<String>,
+        /// Only findings of these codes, with --from-import (repeatable).
+        #[arg(long = "code", requires = "from_import")]
+        codes: Vec<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -7732,13 +7746,28 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         },
         Command::Board(BoardCmd::Waive {
             board,
+            from_import: Some(import),
+            codes,
+            expect,
+            ..
+        }) => Request::BoardWaiveImport {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            import: import.clone(),
+            codes: codes.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Waive {
+            board,
             finding,
             reason,
             remove,
             expect,
+            ..
         }) => Request::BoardWaive { dry_run: false, brief: false,
             board: board.clone(),
-            finding: finding.clone(),
+            finding: finding.clone().expect("clap requires a finding without --from-import"),
             reason: reason.clone(),
             remove: *remove,
             expected_revision: expect.expect.clone(),

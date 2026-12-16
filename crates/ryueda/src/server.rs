@@ -3195,6 +3195,24 @@ fn dispatch(
                 expected_revision.as_deref(),
             )
         }
+        Request::BoardWaiveImport {
+            dry_run: _,
+            brief: _,
+            board,
+            import,
+            codes,
+            expected_revision,
+        } => {
+            let by = caller_name(live, me);
+            crate::board::rulecmd::waive_import(
+                session,
+                &board,
+                &import,
+                &codes,
+                &by,
+                expected_revision.as_deref(),
+            )
+        }
         Request::BoardMcad { board, vias, check } => crate::board::mcad::run(
             session,
             &board,

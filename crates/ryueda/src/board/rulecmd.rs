@@ -525,6 +525,112 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
     Ok(v)
 }
 
+/// `board.waive_import`: a waiver for each finding import `import`'s
+/// source carried that the board has no worse (ryueda 22.C, #1552), its
+/// reason naming the record and its limit the recorded measurement, so a
+/// finding that gets worse counts again. Shorts and the other
+/// `NOT_WAIVABLE` codes, worse findings and ones already waived are
+/// skipped and said.
+pub fn waive_import(
+    session: &mut Session,
+    board: &str,
+    import: &str,
+    codes: &[String],
+    by: &str,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let p = session.project();
+    let b = find(p, board)?;
+    check_revision(&format!("board {}", b.id), &b.revision, expected)?;
+    let id = b.id.clone();
+    board_of(b)?;
+    let iid = crate::id::Id::parse(import, "import")?;
+    let rec = p
+        .imports
+        .get(&iid)
+        .and_then(|l| l.item.as_ref().ok())
+        .cloned()
+        .ok_or_else(|| {
+            Error::new(
+                Code::NotFound,
+                format!("no import {import}; `ryueda import list` names them"),
+            )
+            .with("import", import)
+        })?;
+    let want: Vec<Code> = codes
+        .iter()
+        .map(|c| {
+            serde_json::from_value::<Code>(json!(c))
+                .map_err(|_| invalid(format!("{c} isn't a finding's code"), "code"))
+        })
+        .collect::<Result<_>>()?;
+    let source = rec.entry().unwrap_or("its source").to_owned();
+    let reason = format!("carried from {source} (imports/{iid}.json)");
+    let carried = rec.findings.clone().unwrap_or_default();
+    let recorded: std::collections::BTreeMap<&str, Option<i64>> = carried
+        .iter()
+        .map(|x| (x.id.as_str(), x.measured))
+        .collect();
+    let mut f = file_of(b)?;
+    let c = session.board_check(&id)?;
+    let mut list = c.findings.clone();
+    crate::import::carried::mark_with(&carried, &mut list);
+    let (mut waived, mut skipped) = (Vec::new(), Vec::new());
+    for x in list
+        .iter()
+        .filter(|x| x.from_source.is_some() && (want.is_empty() || want.contains(&x.code)))
+    {
+        let why = if rules::NOT_WAIVABLE.contains(&x.code) {
+            Some("not_waivable")
+        } else if x.from_source == Some(false) {
+            Some("worse")
+        } else if f.waivers.contains_key(&x.id) {
+            Some("waived")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            skipped.push(json!({"finding": x.id, "code": x.code, "reason": why}));
+            continue;
+        }
+        f.waivers.insert(
+            x.id.clone(),
+            rules::Waiver {
+                code: x.code,
+                refs: x.refs.clone(),
+                reason: reason.clone(),
+                by: by.to_owned(),
+                limit: recorded.get(x.id.as_str()).copied().flatten(),
+            },
+        );
+        waived.push(x.id.clone());
+    }
+    if waived.is_empty() && skipped.is_empty() {
+        return Err(Error::new(
+            Code::FindingNotFound,
+            format!("board {id} has no finding import {iid}'s source carried"),
+        )
+        .with("import", iid.as_str()));
+    }
+    let mut v = if waived.is_empty() {
+        show(session.project(), id.as_str())?
+    } else {
+        let before = super::drc::now(session, &id);
+        write(
+            session,
+            &id,
+            &f,
+            &format!("board {id} waivers from import {iid}"),
+        )?;
+        let mut v = show(session.project(), id.as_str())?;
+        v["drc"] = super::drc::delta(session, &id, before);
+        v
+    };
+    v["waived"] = json!(waived);
+    v["skipped"] = json!(skipped);
+    Ok(v)
+}
+
 /// `board.waive`: a finding waived with a reason (its measurement kept as
 /// the limit), or its waiver removed.
 pub fn waive(
