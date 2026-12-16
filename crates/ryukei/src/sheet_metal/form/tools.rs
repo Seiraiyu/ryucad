@@ -464,7 +464,16 @@ fn open_in_loop(s: &FormSpec, lp: &[Segment]) -> Result<Vec<usize>, Error> {
     let mut out: Vec<usize> = s
         .open
         .iter()
-        .map(|&i| if same { i } else { n - 1 - i })
+        .map(|&i| {
+            if i >= n {
+                // Refused below as out of range.
+                n
+            } else if same {
+                i
+            } else {
+                n - 1 - i
+            }
+        })
         .collect();
     out.sort_unstable();
     out.dedup();
