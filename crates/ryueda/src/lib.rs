@@ -78,6 +78,7 @@ pub mod project;
 pub mod props;
 pub mod proto;
 pub mod query;
+pub mod querytext;
 pub mod refs;
 pub mod review;
 pub mod scene;
