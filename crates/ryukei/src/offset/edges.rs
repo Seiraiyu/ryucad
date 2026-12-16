@@ -124,6 +124,16 @@ pub(crate) fn edge(plan: &Plan, e: EdgeId, meter: &crate::work::Meter) -> Result
             } else {
                 Sense::Reversed
             };
+            if !plan.inverted.contains(&e)
+                && let Some((f, s)) = band(plan, e, fins, d, sense)
+            {
+                return Ok(EdgeGeo::Open {
+                    rails,
+                    fill: f,
+                    sense: s,
+                    spindle: None,
+                });
+            }
             if let Some(f) = fill(plan, e, fins, d) {
                 return Ok(EdgeGeo::Open {
                     rails,
@@ -490,6 +500,94 @@ fn spindle(
             outer,
         },
     ))
+}
+
+/// A forward fill about a circle no larger than the distance: the band
+/// of the spindle torus between its rails, the section's arc from one
+/// rail to the other turned about the circle's axis (a
+/// [`crate::geom::Revolution`], as a spindle's halves are), where that
+/// arc stays off the axis by `100 × LINEAR_RESOLUTION` (ρ = R + r cos φ
+/// over the arc, at its ends and wherever it passes φ = π). `None` for any
+/// other edge, a circle larger than the distance (a torus, as before), or
+/// where the arc comes nearer the axis: the fill is then refused, as
+/// before.
+fn band(
+    plan: &Plan,
+    e: EdgeId,
+    fins: [FinId; 2],
+    d: f64,
+    sense: Sense,
+) -> Option<(Surface, Sense)> {
+    use crate::geom::Revolution;
+    use core::f64::consts::{PI, TAU};
+    let body = plan.body;
+    let edge = &body.edges[e];
+    let Curve::Circle(c) = &body.curves[edge.curve] else {
+        return None;
+    };
+    let (f, big_r, r) = (c.frame(), c.radius(), d.abs());
+    if r < big_r {
+        return None;
+    }
+    let [t0, t1] = edge.interval;
+    let tm = (t0 + t1) / 2.0;
+    let curve = &body.curves[edge.curve];
+    let rad = (curve.point(tm) - f.origin()) / big_r;
+    let z = f.z().get();
+    let local = |q: Point3| {
+        let v = q - f.origin();
+        (v.dot(rad), v.dot(z))
+    };
+    let e_pt = curve.point(tm);
+    let pa = e_pt + plan.normal(fins[0], tm) * d;
+    let pb = e_pt + plan.normal(fins[1], tm) * d;
+    let angle = |(x, y): (f64, f64)| crate::math::atan2(y, x - big_r);
+    let (fa, fb) = (angle(local(pa)), angle(local(pb)));
+    // The shorter way from the first rail to the second.
+    let to = fa + (fb - fa + PI).rem_euclid(TAU) - PI;
+    // ρ = R + r cos φ is least at an end, or at φ = π where the arc
+    // passes it.
+    let (lo_phi, hi_phi) = (fa.min(to), fa.max(to));
+    let passes_pi = (lo_phi..=hi_phi).contains(&PI) || (lo_phi..=hi_phi).contains(&-PI);
+    let least = if passes_pi {
+        big_r - r
+    } else {
+        big_r + r * crate::math::cos(fa).min(crate::math::cos(to))
+    };
+    if least <= 100.0 * LINEAR_RESOLUTION {
+        return None;
+    }
+    let mid = 0.5 * (fa + to);
+    let x = f.x().get();
+    // The section circle in the frame's xz half-plane, its seam opposite
+    // the arc's middle.
+    let dir = -(x * crate::math::cos(mid) + z * crate::math::sin(mid));
+    let frame = crate::geom::Frame::new(f.origin() + x * big_r, -f.y().get(), dir).ok()?;
+    let (n, _) = Circle::new(frame, r).ok()?.to_nurbs().ok()?;
+    let at = |phi: f64| {
+        f.origin() + x * (big_r + r * crate::math::cos(phi)) + z * (r * crate::math::sin(phi))
+    };
+    let (s0, s1) = (n.project(at(fa)).param, n.project(at(to)).param);
+    let part = n.part([s0.min(s1), s0.max(s1)]).ok()?;
+    let surface = Surface::Revolution(Arc::new(
+        Revolution::new(*f, Curve::Nurbs(Arc::new(part))).ok()?,
+    ));
+    // The sense whose normal points as the torus fill's would: away from
+    // the edge for `Forward`.
+    let p = e_pt + (rad * crate::math::cos(mid) + z * crate::math::sin(mid)) * r;
+    let q = surface.project(p);
+    let normal = surface.normal(q.param.0, q.param.1)?.get();
+    let want = if sense == Sense::Forward {
+        p - e_pt
+    } else {
+        e_pt - p
+    };
+    let s = if normal.dot(want) > 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    Some((surface, s))
 }
 
 /// Where a closing edge's faces' offsets meet. Both analytic: the branch
