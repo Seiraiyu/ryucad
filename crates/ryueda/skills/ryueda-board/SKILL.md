@@ -11,17 +11,15 @@ The examples continue the divider from `ryueda-start`, whose board `main` holds 
 
 ## Make a board
 
-```sh
-ryueda preset list
-ryueda board create Main --design d --rect 30,20 --preset jlc-4l --id main
-```
-
 ```sh run=divider
+ryueda preset list
+ryueda board create Big --design d --rect 30,20 --preset jlc-4l --id big
+ryueda board list
 ryueda board rules show main
 ryueda board rules set main clearance=0.15mm
 ```
 
-The preset sets the stackup and the fab's limits. The rules (clearance, track widths, vias, classes, impedance) start from it. See [stackup and rules](references/stackup-and-rules.md).
+A design can have several boards; each board command names its board's ID (`big`, `main`), which must be new (`duplicate_id` otherwise). The preset sets the stackup and the fab's limits. The rules (clearance, track widths, vias, classes, impedance) start from it. See [stackup and rules](references/stackup-and-rules.md).
 
 ## Place, then route
 
