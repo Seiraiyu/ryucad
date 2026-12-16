@@ -1454,3 +1454,9 @@ assumption_open exit 1 "Assumption open"
   comment str The assumption.
   pins arr What it marks.
   confirm str What would confirm it.
+
+query_invalid exit 1 "Query invalid"
+  term str The term that doesn't read, as written.
+  at num Its byte offset in the text form, when it was text.
+  keys arr The keys a query takes, when the key was unknown.
+  kinds arr The kinds `kind` takes, when the kind was unknown.

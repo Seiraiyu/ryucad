@@ -1847,6 +1847,11 @@ pub enum Code {
     /// ryueda `check` warning: an open assumption, a value marked
     /// unconfirmed (`details.comment`, `details.pins`, `details.confirm`).
     AssumptionOpen,
+    /// A query (ryueda 19.C, `ryueda query`, `select --query`) that
+    /// doesn't read: an unknown key, kind or operator, an empty pattern,
+    /// a term a canvas can't answer (`details.term`, `details.keys`,
+    /// `details.kinds`, `details.at`).
+    QueryInvalid,
 }
 
 impl Code {
@@ -2454,6 +2459,7 @@ impl Code {
         Code::CommentStale,
         Code::CommentOutdated,
         Code::AssumptionOpen,
+        Code::QueryInvalid,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2924,6 +2930,15 @@ mod tests {
             assert!(Code::ALL.contains(&c), "{c:?} in ALL");
             assert!(c.keys().is_some(), "{c:?} declares its details");
         }
+    }
+
+    #[test]
+    fn query_codes() {
+        let c = Code::QueryInvalid;
+        assert_eq!(json!(c), json!("query_invalid"));
+        assert_eq!(c.exit_code(), 1);
+        assert!(Code::ALL.contains(&c), "in ALL");
+        assert!(c.keys().is_some(), "declares its details");
     }
 
     #[test]

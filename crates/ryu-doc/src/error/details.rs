@@ -1622,6 +1622,12 @@ details! {
         key("pins", Arr, "What it marks."),
         key("confirm", Str, "What would confirm it."),
     ],
+    QueryInvalid => [
+        key("term", Str, "The term that doesn't read, as written."),
+        key("at", Num, "Its byte offset in the text form, when it was text."),
+        key("keys", Arr, "The keys a query takes, when the key was unknown."),
+        key("kinds", Arr, "The kinds `kind` takes, when the kind was unknown."),
+    ],
 }
 
 /// Words written their own way in titles.
