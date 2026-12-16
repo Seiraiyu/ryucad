@@ -54,6 +54,9 @@ pub struct Pipe {
     /// offset's envelope makes one, for a face it drops untested
     /// (design 1448).
     folds: bool,
+    /// Built by [`Pipe::banded`]: certified regular over this range of
+    /// `θ` alone, which is its domain there (not periodic).
+    band: Option<[f64; 2]>,
 }
 
 impl PartialEq for Pipe {
@@ -64,12 +67,14 @@ impl PartialEq for Pipe {
             &self.anchor,
             &self.rail,
             self.folds,
+            self.band,
         ) == (
             &other.spine,
             other.radius,
             &other.anchor,
             &other.rail,
             other.folds,
+            other.band,
         )
     }
 }
@@ -321,6 +326,7 @@ impl Pipe {
             bounds,
             frames: Vec::new(),
             folds,
+            band: None,
         };
         let pipe = Self {
             frames: pipe.stretches().iter().map(|_| OnceLock::new()).collect(),
@@ -412,6 +418,7 @@ impl Pipe {
             bounds,
             frames: Vec::new(),
             folds,
+            band: None,
         };
         let pipe = Self {
             frames: pipe.stretches().iter().map(|_| OnceLock::new()).collect(),
@@ -483,9 +490,19 @@ impl Pipe {
             }
         }
         let (c, cp) = spine_jets(d);
-        self.frame(c, cp, self.rail_box(range)?)?;
+        let (e1, e2) = self.frame(c, cp, self.rail_box(range)?)?;
         let dot = |a: IVec3, b: IVec3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let speed2 = dot(d[1], d[1]);
+        if let Some(band) = self.band {
+            // `P_s · c' = |c'|² - r u(θ) · c''` with `u = cos θ e₁ +
+            // sin θ e₂` (e₁, e₂ ⟂ c', so e·c' = 0 and e'·c' = -e·c''):
+            // positive over the band, the pipe is regular there.
+            let (cos, sin) = trig_box(band);
+            let v = |e: JVec<Interval>| [e[0].v, e[1].v, e[2].v];
+            let u: IVec3 = core::array::from_fn(|k| cos * v(e1)[k] + sin * v(e2)[k]);
+            let f = speed2 - Interval::point(self.radius) * dot(u, d[2]);
+            return (speed2.lo() > 0.0 && (self.folds || f.lo() > 0.0)).then_some(true);
+        }
         let cross: IVec3 = [
             d[1][1] * d[2][2] - d[1][2] * d[2][1],
             d[1][2] * d[2][0] - d[1][0] * d[2][2],
@@ -622,11 +639,36 @@ impl Pipe {
     }
 
     pub(crate) fn domain(&self) -> [[f64; 2]; 2] {
-        [self.spine.domain(), [-PI, PI]]
+        [self.spine.domain(), self.band.unwrap_or([-PI, PI])]
     }
 
     pub(crate) fn periods(&self) -> (Option<f64>, Option<f64>) {
-        (self.spine.period(), Some(TAU))
+        (
+            self.spine.period(),
+            if self.band.is_some() { None } else { Some(TAU) },
+        )
+    }
+
+    /// `self` certified regular over `band` of `θ` alone, which becomes
+    /// its domain there: a forward fill whose whole turn folds past its
+    /// spine's curvature but whose band between its rails doesn't
+    /// (design 1448). Fails `Degenerate` where the band can't be
+    /// certified, or is empty or wider than a turn.
+    pub(crate) fn banded(&self, band: [f64; 2]) -> Result<Self, Error> {
+        if !(band[0] < band[1] && band[1] - band[0] < TAU) {
+            return Err(Error::Degenerate);
+        }
+        let mut p = self.clone();
+        p.band = Some(band);
+        p.folds = false;
+        p.frames = p.stretches().iter().map(|_| OnceLock::new()).collect();
+        p.certify()?;
+        Ok(p)
+    }
+
+    /// The band of `θ` a banded pipe is certified over.
+    pub(crate) fn band(&self) -> Option<[f64; 2]> {
+        self.band
     }
 
     /// 1 about a closed spine (a tube, like a torus); otherwise open.
@@ -730,6 +772,7 @@ impl Pipe {
             side: self.side,
             frames: self.frames.iter().map(|_| OnceLock::new()).collect(),
             folds: self.folds,
+            band: self.band.map(|[a, b]| [-b, -a]),
         })
     }
 
@@ -751,6 +794,7 @@ impl Pipe {
             side: self.side,
             frames: self.frames.iter().map(|_| OnceLock::new()).collect(),
             folds: self.folds,
+            band: self.band,
         }
     }
 
@@ -763,33 +807,39 @@ impl Pipe {
     /// [`Pipe::with_radius`], but where the new radius folds the pipe a
     /// folding one (see [`Pipe::new_folding`]).
     pub(crate) fn with_radius_folding(&self, radius: f64) -> Result<Self, Error> {
-        self.with_radius(radius).or_else(|_| match &self.rail {
-            None => Self::new_in(self.spine.clone(), radius, self.anchor.clone(), true),
-            Some(r) => Self::on_rail_in(
-                self.spine.clone(),
-                radius,
-                self.anchor.clone(),
-                r.pcurve.clone(),
-                r.map,
-                true,
-            ),
-        })
+        self.with_radius(radius)
+            .or_else(|_| self.with_radius_in(radius, true))
     }
 
     /// The pipe about the same spine, anchored alike (so with the same
-    /// frame), of another radius, certified again.
+    /// frame), of another radius, certified again (over its band, for a
+    /// banded one).
     pub(crate) fn with_radius(&self, radius: f64) -> Result<Self, Error> {
-        match &self.rail {
-            None => Self::new_in(self.spine.clone(), radius, self.anchor.clone(), self.folds),
+        self.with_radius_in(radius, self.folds)
+    }
+
+    fn with_radius_in(&self, radius: f64, folds: bool) -> Result<Self, Error> {
+        // A banded pipe's whole turn may fold: built folding, then
+        // certified over its band.
+        let whole = folds || self.band.is_some();
+        let mut p = match &self.rail {
+            None => Self::new_in(self.spine.clone(), radius, self.anchor.clone(), whole),
             Some(r) => Self::on_rail_in(
                 self.spine.clone(),
                 radius,
                 self.anchor.clone(),
                 r.pcurve.clone(),
                 r.map,
-                self.folds,
+                whole,
             ),
+        }?;
+        if let Some(band) = self.band {
+            p.band = Some(band);
+            p.folds = folds;
+            p.frames = p.stretches().iter().map(|_| OnceLock::new()).collect();
+            p.certify()?;
         }
+        Ok(p)
     }
 
     /// Enclosures of the point and natural normal jets over a parameter
