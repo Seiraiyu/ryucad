@@ -784,6 +784,24 @@ pub(crate) fn faces_apart(
     };
     let sa = &ba.surfaces[ba.faces[fa].surface];
     let sb = &bb.surfaces[bb.faces[fb].surface];
+    // Surfaces one within the resolution are one surface, however far
+    // apart their exact forms lie: two planes a few ulps apart are apart
+    // exactly, but their faces overlap (#585: Voron's molex body, its
+    // halves' planes 4e-17 m apart, certified apart here, so the check
+    // never listed their overlap and the self-union never cancelled it).
+    // `face_face_over` takes such planes as coincident (`planes_within`).
+    if super::coincide::coincident(sa, sb).is_some() {
+        return false;
+    }
+    let slack = super::face::max_tolerance((ba, fa)).max(super::face::max_tolerance((bb, fb)));
+    if let Some(region) = super::face::overlap(
+        &super::face::face_box(ba, fa),
+        &super::face::face_box(bb, fb),
+        slack,
+    ) && super::coincide::planes_within(sa, sb, &region).is_some()
+    {
+        return false;
+    }
     let skip_a = |c: Cell| outside(ba, fa, &wa, sa.periods(), c);
     let skip_b = |c: Cell| outside(bb, fb, &wb, sb.periods(), c);
     super::general::apart_within(sa, ra, sb, Some(rb), &skip_a, &skip_b, budget, m) == Some(true)
@@ -1213,6 +1231,41 @@ mod tests {
     use crate::geom::{Frame, Line2, Plane, Point2, Point3, Vector2, Vector3};
     use core::f64::consts::PI;
     use std::sync::Arc;
+
+    /// #585: blocks stacked face to face, the upper one's bottom a few
+    /// ulps above the lower one's top (Voron's molex body: 4e-17 m), are
+    /// one plane within the resolution, so their faces are never certified
+    /// apart; lifted a micrometre, a hundred resolutions, they are.
+    #[test]
+    fn faces_on_planes_within_the_resolution_are_not_apart() {
+        use crate::geom::Rigid;
+        use crate::name::OpKey;
+        use crate::primitive::block;
+        let lower = block(OpKey(1), 2e-3, 2e-3, 2.55e-3, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let named = |b: &Body, z: f64| {
+            b.faces()
+                .find(|&f| {
+                    let p = b.surfaces[b.faces[f].surface].frame().unwrap().origin();
+                    let n = b.surfaces[b.faces[f].surface].frame().unwrap().z();
+                    n.get().z.abs() == 1.0 && (p.z - z).abs() < 1e-9
+                })
+                .unwrap()
+        };
+        let top = named(&lower, 2.55e-3);
+        let m = Meter::free();
+        for (lift, apart) in [(4e-17, false), (0.0, false), (1e-6, true)] {
+            let shift = Rigid::translation(Vector3::new(1e-3, 1e-3, 2.55e-3 + lift));
+            let upper = block(OpKey(2), 2e-3, 2e-3, 1e-3, &shift).unwrap().0;
+            let bottom = named(&upper, 2.55e-3 + lift);
+            assert_eq!(
+                faces_apart((&lower, top), (&upper, bottom), 1 << 12, &m),
+                apart,
+                "lifted {lift:e}"
+            );
+        }
+    }
 
     #[test]
     fn a_pipe_beside_its_rail() {
