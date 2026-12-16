@@ -21,6 +21,7 @@ use feat::{Feat, Resolved, Shown};
 use ryu_draw::dim::{self, ARROW, ARROW_W, stroke, text_box};
 use ryu_draw::place::{self, Clearance, Placed, unit};
 use ryu_draw::symbol::{self, Run, Symbol};
+use ryu_draw::table::{self, Cell, Grow, Table};
 use ryu_draw::{Anchor, Colour, Item, LineKind, P, Path};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -1915,89 +1916,30 @@ fn bom_table(
         .iter()
         .filter(|r| !(r.first().is_some_and(|l| l == "0")))
         .collect();
-    let tsz = 2.5;
-    let pad = 1.5;
-    let rh = 6.0;
-    let widths: Vec<f64> = cols
-        .iter()
-        .map(|i| {
-            std::iter::once(header[*i].to_uppercase().replace('_', " "))
-                .chain(body.iter().map(|r| r.get(*i).cloned().unwrap_or_default()))
-                .map(|t| ryu_draw::font::width(&t, tsz))
-                .fold(0.0, f64::max)
-                + 2.0 * pad
-        })
-        .collect();
-    let width: f64 = widths.iter().sum();
+    let cell = |t: String| Cell::Text(t);
+    let t = Table::new(
+        cols.iter()
+            .map(|i| cell(header[*i].to_uppercase().replace('_', " ")))
+            .collect(),
+        body.iter()
+            .map(|r| {
+                cols.iter()
+                    .map(|i| cell(r.get(*i).cloned().unwrap_or_default()))
+                    .collect()
+            })
+            .collect(),
+    );
     let corner = written.unwrap_or_else(|| match sheet.keep_out.first() {
         Some([_, hi]) => [hi[0], hi[1]],
         None => [sheet.area[1][0], sheet.area[0][1]],
     });
-    let top = sheet.area[1][1];
-    let per = (((top - corner[1]) / rh).floor() as usize)
-        .saturating_sub(1)
-        .max(1);
-    let st = ctx.style;
-    let mut items = Vec::new();
-    let mut lines = Vec::new();
-    let mut boxes = Vec::new();
-    let chunks: Vec<&[&Vec<String>]> = if body.is_empty() {
-        vec![&[][..]]
-    } else {
-        body.chunks(per).collect()
-    };
-    for (b, chunk) in chunks.iter().enumerate() {
-        let right = corner[0] - b as f64 * (width + 4.0);
-        let left = right - width;
-        let n = chunk.len() + 1;
-        let lo = [left, corner[1]];
-        let hi = [right, corner[1] + rh * n as f64];
-        items.push(stroke(
-            st,
-            LineKind::Visible,
-            &[lo, [hi[0], lo[1]], hi, [lo[0], hi[1]], lo],
-            Colour::BLACK,
-        ));
-        boxes.push([lo, hi]);
-        for j in 1..n {
-            let y = corner[1] + rh * j as f64;
-            items.push(stroke(
-                st,
-                LineKind::Thin,
-                &[[left, y], [right, y]],
-                Colour::BLACK,
-            ));
-        }
-        let mut x = left;
-        for (ci, w) in widths.iter().enumerate() {
-            if ci > 0 {
-                items.push(stroke(
-                    st,
-                    LineKind::Thin,
-                    &[[x, lo[1]], [x, hi[1]]],
-                    Colour::BLACK,
-                ));
-            }
-            let cells = std::iter::once(header[cols[ci]].to_uppercase().replace('_', " ")).chain(
-                chunk
-                    .iter()
-                    .map(|r| r.get(cols[ci]).cloned().unwrap_or_default()),
-            );
-            for (j, t) in cells.enumerate() {
-                let y = corner[1] + rh * j as f64 + (rh - tsz * 0.727) / 2.0;
-                items.push(Item::Text {
-                    text: t,
-                    at: [x + pad, y],
-                    size: tsz,
-                    angle: 0.0,
-                    anchor: Anchor::Start,
-                    colour: Colour::BLACK,
-                });
-            }
-            x += w;
-        }
-        lines.push([lo, hi]);
-    }
+    let laid = table::draw(
+        ctx.style,
+        &t,
+        corner,
+        Grow::Up,
+        sheet.area[1][1] - corner[1],
+    );
     let base = match a.view {
         Some(v) => sheet
             .views
@@ -2007,13 +1949,13 @@ fn bom_table(
         None => [0.0, 0.0],
     };
     Ok(Out {
-        items,
-        report: json!({"rows": body.len(), "columns": columns, "blocks": chunks.len(), "of": asm}),
+        items: laid.drawn.items,
+        report: json!({"rows": body.len(), "columns": columns, "blocks": laid.blocks, "of": asm}),
         text: format!("BOM of {asm}, {} rows", body.len()),
         at: sub(corner, base),
         at_placed: written.is_none(),
         lines: Vec::new(),
-        boxes,
+        boxes: laid.drawn.boxes,
         ..Out::default()
     })
 }
@@ -2175,93 +2117,35 @@ fn hole_table(
         tags.push(format!("{}{n}", letters(group)));
     }
     let tsz = 2.5;
-    let pad = 1.5;
-    let rh = 6.0;
     const HEADER: [&str; 4] = ["TAG", "X", "Y", "SPEC"];
     let num = |v: f64| units.number(v, units.precision, false);
-    let rows: Vec<[Vec<Run>; 4]> = listed
-        .iter()
-        .zip(&tags)
-        .map(|(l, t)| {
-            [
-                vec![Run::Text(t.clone())],
-                vec![Run::Text(num(l.x))],
-                vec![Run::Text(num(l.y))],
-                l.cells.clone(),
-            ]
-        })
-        .collect();
-    let mut widths = HEADER.map(|h| symbol::width(&[Run::Text(h.into())], tsz) + 2.0 * pad);
-    for r in &rows {
-        for (c, cell) in r.iter().enumerate() {
-            widths[c] = widths[c].max(symbol::width(cell, tsz) + 2.0 * pad);
-        }
-    }
-    let width: f64 = widths.iter().sum();
+    let text = |t: String| Cell::Runs(vec![Run::Text(t)]);
+    let t = Table::new(
+        HEADER.iter().map(|h| text((*h).into())).collect(),
+        listed
+            .iter()
+            .zip(&tags)
+            .map(|(l, t)| {
+                vec![
+                    text(t.clone()),
+                    text(num(l.x)),
+                    text(num(l.y)),
+                    Cell::Runs(l.cells.clone()),
+                ]
+            })
+            .collect(),
+    );
     let corner = written
         .map(|w| addp(vb.at, w))
         .unwrap_or([vb.bounds[1][0] + 10.0, vb.bounds[1][1]]);
-    let per = (((corner[1] - sheet.area[0][1]) / rh).floor() as usize)
-        .saturating_sub(1)
-        .max(1);
-    let st = ctx.style;
-    let text_stroke = st.stroke(LineKind::Dimension);
-    let mut items = Vec::new();
-    let mut boxes = Vec::new();
-    let chunks: Vec<&[[Vec<Run>; 4]]> = if rows.is_empty() {
-        vec![&[][..]]
-    } else {
-        rows.chunks(per).collect()
-    };
-    for (b, chunk) in chunks.iter().enumerate() {
-        let left = corner[0] + b as f64 * (width + 4.0);
-        let right = left + width;
-        let lines_n = chunk.len() + 1;
-        let lo = [left, corner[1] - rh * lines_n as f64];
-        let hi = [right, corner[1]];
-        items.push(stroke(
-            st,
-            LineKind::Visible,
-            &[lo, [hi[0], lo[1]], hi, [lo[0], hi[1]], lo],
-            Colour::BLACK,
-        ));
-        boxes.push([lo, hi]);
-        for j in 1..lines_n {
-            let y = corner[1] - rh * j as f64;
-            items.push(stroke(
-                st,
-                LineKind::Thin,
-                &[[left, y], [right, y]],
-                Colour::BLACK,
-            ));
-        }
-        let mut x = left;
-        for (c, w) in widths.iter().enumerate() {
-            if c > 0 {
-                items.push(stroke(
-                    st,
-                    LineKind::Thin,
-                    &[[x, lo[1]], [x, hi[1]]],
-                    Colour::BLACK,
-                ));
-            }
-            let cells = std::iter::once(vec![Run::Text(HEADER[c].into())])
-                .chain(chunk.iter().map(|r| r[c].clone()));
-            for (j, cell) in cells.enumerate() {
-                let y = corner[1] - rh * (j + 1) as f64 + (rh - tsz * symbol::CAP) / 2.0;
-                items.extend(symbol::draw(
-                    &cell,
-                    [x + pad, y],
-                    tsz,
-                    0.0,
-                    Anchor::Start,
-                    Colour::BLACK,
-                    &text_stroke,
-                ));
-            }
-            x += w;
-        }
-    }
+    let laid = table::draw(
+        ctx.style,
+        &t,
+        corner,
+        Grow::Down,
+        corner[1] - sheet.area[0][1],
+    );
+    let mut items = laid.drawn.items;
     // Each hole's tag up and right of its mouth, clear of its circle.
     for (l, t) in listed.iter().zip(&tags) {
         let off = l.r * m.k * std::f64::consts::FRAC_1_SQRT_2 + 1.0;
@@ -2299,11 +2183,11 @@ fn hole_table(
     Ok(Out {
         items,
         report: json!({"of": plan.of, "rows": listed.len(), "groups": groups,
-                       "holes": rows_json, "blocks": chunks.len()}),
+                       "holes": rows_json, "blocks": laid.blocks}),
         text: format!("hole table of {}, {} holes", plan.of, listed.len()),
         at: sub(corner, vb.at),
         at_placed: written.is_none(),
-        boxes,
+        boxes: laid.drawn.boxes,
         listed: seen,
         ..Out::default()
     })
