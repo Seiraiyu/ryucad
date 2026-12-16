@@ -2101,4 +2101,47 @@ mod tests {
             assert_eq!(found, [Tangency::Saddle; 2], "radius {radius:e}");
         }
     }
+
+    /// CTC 02's cylinder and cone (#264) with their parameters both ways,
+    /// over the whole box they share and with no reach: every part
+    /// settles, and each of the cover's four rules settles some, so a
+    /// rule that never fires shows here (plan 30.A's mutations).
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "release only")]
+    fn every_rule_of_the_cover_settles_parts_at_ctc_02s_vertex() {
+        let bytes = include_bytes!("../../tests/data/nist_ctc_02_tangent_vertex.body");
+        let body = crate::codec::decode_body(bytes).unwrap();
+        let named = |x: u128| {
+            body.faces()
+                .find(|&f| body.faces[f].name == crate::name::Name::from_u128(x))
+                .unwrap()
+        };
+        let a = named(0x03fb1a8c5bb71be1bd31f756f6eb7ec3);
+        let b = named(0xa6571fb65f4e1ff5d03edcaaa985a9bd);
+        let vertices = shared_vertices(&body, a, b);
+        let tol = slack(&body, a).max(slack(&body, b));
+        let (x, y) = (face_box(&body, a).grow(tol), face_box(&body, b).grow(tol));
+        let region = Box3::new(x.min().max(y.min()), x.max().min(y.max()));
+        for (p, q) in [(a, b), (b, a)] {
+            // unmetered: a test, its fixture small and bounded
+            let m = Meter::free();
+            let c = crate::intersect::face_cover(
+                &body,
+                p,
+                q,
+                &[region],
+                &vertices,
+                0.0,
+                crate::intersect::COVER_CELLS,
+                &m,
+            )
+            .unwrap();
+            assert!(c.apart > 0, "{p:?}: {c:?}");
+            assert!(c.outside_a > 0, "{p:?}: {c:?}");
+            assert!(c.outside_b > 0, "{p:?}: {c:?}");
+            assert!(c.tube > 0, "{p:?}: {c:?}");
+            assert_eq!(c.reach, 0, "{p:?}: {c:?}");
+            assert!(c.parts <= 128, "{p:?}: {c:?}");
+        }
+    }
 }
