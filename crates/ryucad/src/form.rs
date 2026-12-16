@@ -497,6 +497,44 @@ pub(crate) fn radius(part: &Part, x: &Form, t: f64) -> f64 {
         .unwrap_or(t)
 }
 
+/// The indices of `chain`'s segments that `x.open_along` names (ryucad
+/// 45.A), by their entity keys.
+fn open_of(part: &Part, x: &Form, chain: &[ryukei::sweep::Segment]) -> Vec<usize> {
+    let keys: Vec<u128> = x
+        .open_along
+        .iter()
+        .map(|e| crate::profile::entity_key(&part.id, &x.sketch, e))
+        .collect();
+    chain
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| keys.contains(&g.key.0))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Refuses an `open_along` entity on none of `x`'s loops (ryucad 45.A).
+fn check_open_along(
+    part: &Part,
+    id: &Id,
+    x: &Form,
+    at: &[(Id, Frame, Vec<ryukei::sweep::Segment>)],
+) -> Result<()> {
+    for (i, e) in x.open_along.iter().enumerate() {
+        let k = crate::profile::entity_key(&part.id, &x.sketch, e);
+        if !at.iter().any(|(_, _, c)| c.iter().any(|g| g.key.0 == k)) {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!("form {id}: {e} is on none of its loops"),
+            )
+            .with("pointer", format!("/open_along/{i}"))
+            .with("feature", id)
+            .with("entities", [e.clone()]));
+        }
+    }
+    Ok(())
+}
+
 /// The seed's place a site of `x` was made from (its origin's
 /// `form_at`) as the kernel's spec, at the sketch.
 pub(crate) fn home_spec(
@@ -518,6 +556,7 @@ pub(crate) fn home_spec(
         .ok()?
         .into_iter()
         .find(|(p, _, _)| *p == at)?;
+    let open = open_of(part, x, &chain);
     Some(FormSpec {
         key: site.name,
         frame,
@@ -525,7 +564,7 @@ pub(crate) fn home_spec(
         shape: shape(x),
         radius: radius(part, x, t),
         chain,
-        open: Vec::new(),
+        open,
     })
 }
 
@@ -757,6 +796,7 @@ pub(crate) fn build(
             .map_err(refuse)?;
     let (shape, radius) = (shape(x), radius(part, x, model.thickness));
     let at = places(part, id, x, before)?;
+    check_open_along(part, id, x, &at)?;
     let specs: Vec<FormSpec> = at
         .iter()
         .map(|(p, frame, chain)| FormSpec {
@@ -766,7 +806,7 @@ pub(crate) fn build(
             shape,
             radius,
             chain: chain.clone(),
-            open: Vec::new(),
+            open: open_of(part, x, chain),
         })
         .collect();
     for spec in &specs {
@@ -1031,7 +1071,7 @@ pub(crate) fn build_pattern(
                         shape,
                         radius,
                         chain: chain.clone(),
-                        open: Vec::new(),
+                        open: open_of(part, x, &chain),
                     },
                     label,
                 ));

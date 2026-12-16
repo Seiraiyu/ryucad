@@ -1019,3 +1019,89 @@ fn forms_list_centres_path_and_region_forms() {
         assert!((c[1].as_f64().unwrap() - at[1]).abs() < 1e-6, "{row}");
     }
 }
+
+/// Sketch `t`'s edge chains (mm) on the 100 × 60 plate: a path `l1` from
+/// (0, 30) on the x = 0 edge to (30, 30); a line `l9` across from (0, 45)
+/// to (100, 45); and a strip `s1`…`s6` along the y = 0 edge, `s1` from
+/// (40, 0) to (80, 0) on the edge, up to 8 mm corners at y = 25 (the
+/// raised plate's corners inside a 2 mm sheet's 5 mm lead keep 3 mm).
+fn edge_chains(s: &mut Session) {
+    let mut ops = Vec::new();
+    let pt = |ops: &mut Vec<Value>, id: &str, at: [f64; 2], fix: bool| {
+        ops.push(json!({"op": "add", "id": id, "type": "point", "at": at}));
+        if fix {
+            ops.push(json!({"op": "add", "type": "fix", "a": id}));
+        }
+    };
+    for (id, at) in [
+        ("e1", [0.0, 30.0]),
+        ("e2", [30.0, 30.0]),
+        ("e8", [0.0, 45.0]),
+        ("e9", [100.0, 45.0]),
+    ] {
+        pt(&mut ops, id, at, true);
+    }
+    ops.push(json!({"op": "add", "id": "l1", "type": "line", "start": "e1", "end": "e2"}));
+    ops.push(json!({"op": "add", "id": "l9", "type": "line", "start": "e8", "end": "e9"}));
+    for (id, at, fix) in [
+        ("g1", [40.0, 0.0], true),
+        ("g2", [80.0, 0.0], true),
+        ("g3", [80.0, 17.0], true),
+        ("g4", [72.0, 25.0], false),
+        ("g5", [48.0, 25.0], true),
+        ("g6", [40.0, 17.0], false),
+        ("c1", [72.0, 17.0], true),
+        ("c2", [48.0, 17.0], true),
+    ] {
+        pt(&mut ops, id, at, fix);
+    }
+    for (id, a, b) in [
+        ("s1", "g1", "g2"),
+        ("s2", "g2", "g3"),
+        ("s4", "g4", "g5"),
+        ("s6", "g6", "g1"),
+    ] {
+        ops.push(json!({"op": "add", "id": id, "type": "line", "start": a, "end": b}));
+    }
+    for (id, c, a, b) in [("s3", "c1", "g3", "g4"), ("s5", "c2", "g5", "g6")] {
+        ops.push(json!({"op": "add", "id": id, "type": "arc", "center": c, "start": a, "end": b}));
+    }
+    must(
+        s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "t", "ops": ops}),
+    );
+}
+
+#[test]
+fn an_open_along_entity_off_the_loops_is_refused_at_its_pointer() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    edge_chains(&mut s);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "o", "sketch": "t", "loops": ["s1"], "shape": "offset",
+               "height": "3 mm", "ramp": {"length": "3 mm"}, "open_along": ["s1", "l9"]}),
+    );
+    let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap();
+    let (_, out) = r.features.iter().find(|(i, _)| i.as_str() == "o").unwrap();
+    let e = out.as_ref().unwrap_err();
+    assert_eq!(e.code, ryucad::error::Code::InvalidParam, "{e:?}");
+    assert_eq!(e.details["pointer"], "/open_along/1");
+}
+
+#[test]
+fn a_strip_open_along_the_plates_edge_builds() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    edge_chains(&mut s);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "o", "sketch": "t", "loops": ["s1"], "shape": "offset",
+               "height": "3 mm", "ramp": {"length": "3 mm"}, "open_along": ["s1"]}),
+    );
+    let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap();
+    assert_eq!(r.failed(), 0, "{:?}", r.features);
+}
