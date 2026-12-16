@@ -1691,7 +1691,7 @@ impl Model {
             return false;
         }
         self.exploded = moved;
-        self.generation += 1;
+        self.poses += 1;
         true
     }
 
@@ -2799,10 +2799,13 @@ mod tests {
             1.0,
         );
         let picker = crate::core::pick::Picker::of(&m, false);
-        let g = m.generation;
+        let (g, poses) = (m.generation, m.poses);
         assert!(m.explode(Some(("frame".into(), lift.clone()))));
-        assert!(m.generation > g);
+        // Only where it sits moved: the tree and its tiles keep their rows,
+        // the picker is re-posed (#1515).
+        assert_eq!((m.generation, m.poses), (g, poses + 1));
         assert!(!m.explode(Some(("frame".into(), lift))), "no change");
+        assert_eq!(m.poses, poses + 1);
         let mut picker = picker;
         // Debug builds check it against a fresh picker as it goes.
         picker.repose(&m, false);
