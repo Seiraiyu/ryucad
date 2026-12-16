@@ -5,10 +5,11 @@ use super::*;
 /// A datum's, path's or helix's form (design 297): how it is built and
 /// what from, shown as requests write it, never changed here (as a
 /// mate's connectors are); its quantities, a point's coordinates, a
-/// plane's or axis's flip, a path's reverse and a helix's hand, edited.
+/// plane's or axis's flip, a path's reverse, a helix's hand, and a
+/// coordinate system's translate and turns' angles, edited.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DatumForm {
-    /// `plane`, `axis`, `point`, `path` or `helix`.
+    /// `plane`, `axis`, `point`, `coordinate_system`, `path` or `helix`.
     pub kind: String,
     /// A datum's construction (`offset`, `angle`, …); empty for a path or
     /// a helix.
@@ -23,6 +24,11 @@ pub struct DatumForm {
     pub flag: Option<Flag>,
     /// A helix's hand.
     pub hand: Option<Choice>,
+    /// An offset coordinate system's translate, x, y and z.
+    pub translate: Option<[Field; 3]>,
+    /// An offset coordinate system's turns: each axis it turns about,
+    /// shown, and its angle, edited.
+    pub turns: Vec<(String, Field)>,
 }
 
 /// The quantities a datum, path or helix may have, in the order shown.
@@ -31,9 +37,9 @@ const DATUM_SIZES: [&str; 8] = [
 ];
 
 /// What a datum, path or helix may be built from, in the order shown.
-const DATUM_REFS: [&str; 17] = [
+const DATUM_REFS: [&str; 20] = [
     "from", "about", "through", "axis", "point", "points", "plane", "curve", "at", "between", "of",
-    "in", "onto", "origin", "x", "start", "segments",
+    "in", "onto", "origin", "x", "z", "on_x", "in_xy", "start", "segments",
 ];
 
 impl DatumForm {
@@ -88,6 +94,24 @@ impl DatumForm {
             let read = v["hand"].as_str().unwrap_or("right");
             Choice::new("hand", &["right", "left"], read.to_owned())
         });
+        let translate = v["translate"].as_array().map(|t| {
+            [0, 1, 2].map(|i| {
+                Field::new(
+                    &format!("translate {}", ["x", "y", "z"][i]),
+                    text(t.get(i).unwrap_or(&Value::Null)),
+                )
+            })
+        });
+        let turns = v["rotate"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| {
+                let about = text(&t["about"]);
+                let f = Field::new(&format!("rotate about {about}"), text(&t["angle"]));
+                (about, f)
+            })
+            .collect();
         DatumForm {
             by: text(&v["by"]),
             kind,
@@ -96,11 +120,17 @@ impl DatumForm {
             coordinates,
             flag,
             hand,
+            translate,
+            turns,
         }
     }
 
     pub(super) fn fields(&self) -> impl Iterator<Item = &Field> {
-        self.sizes.iter().chain(self.coordinates.iter().flatten())
+        self.sizes
+            .iter()
+            .chain(self.coordinates.iter().flatten())
+            .chain(self.translate.iter().flatten())
+            .chain(self.turns.iter().map(|(_, f)| f))
     }
 
     pub fn dirty(&self) -> bool {
@@ -114,6 +144,8 @@ impl DatumForm {
             .sizes
             .iter_mut()
             .chain(self.coordinates.iter_mut().flatten())
+            .chain(self.translate.iter_mut().flatten())
+            .chain(self.turns.iter_mut().map(|(_, f)| f))
         {
             f.text.clone_from(&f.read);
         }
@@ -158,6 +190,21 @@ impl DatumForm {
         if let Some(h) = self.hand.as_ref().filter(|h| h.dirty()) {
             out.hand = Some(h.chosen.clone());
         }
+        if let Some(t) = self
+            .translate
+            .as_ref()
+            .filter(|t| t.iter().any(Field::dirty))
+        {
+            out.translate = Some(t.iter().map(|f| json!(f.text.trim())).collect());
+        }
+        if self.turns.iter().any(|(_, f)| f.dirty()) {
+            out.rotate = Some(
+                self.turns
+                    .iter()
+                    .map(|(a, f)| json!({"about": a, "angle": f.text.trim()}))
+                    .collect(),
+            );
+        }
     }
 }
 
@@ -171,6 +218,8 @@ impl FeatureForm for DatumForm {
     fn kind_fields_mut(&mut self) -> Vec<&mut Field> {
         let mut out: Vec<&mut Field> = self.sizes.iter_mut().collect();
         out.extend(self.coordinates.iter_mut().flatten());
+        out.extend(self.translate.iter_mut().flatten());
+        out.extend(self.turns.iter_mut().map(|(_, f)| f));
         out
     }
     fn kind_dirty(&self) -> bool {
@@ -191,7 +240,53 @@ pub(crate) fn icon(ty: &str, _op: Option<&str>, _form: Option<&str>) -> Option<&
         "plane" => "datum-plane",
         "axis" => "datum-axis",
         "point" => "datum-point",
+        "coordinate_system" => "crosshair",
         "path" | "helix" => "path",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_coordinate_systems_moves_and_turns_are_edited() {
+        let shown = json!({"type": "coordinate_system", "by": "offset", "from": "p/cs1",
+            "translate": [{"value": "0 mm"}, {"value": "0 mm"}, {"value": "5 mm"}],
+            "rotate": [{"about": "z", "angle": {"value": "90 deg"}},
+                       {"about": "x", "angle": {"value": "15 deg"}}]});
+        let mut f = DatumForm::from_show(&shown);
+        assert_eq!(f.kind, "coordinate_system");
+        assert!(f.flag.is_none(), "a coordinate system has no flip");
+        assert_eq!(f.refs, [("from".to_owned(), "p/cs1".to_owned())]);
+        assert_eq!(f.translate.as_ref().unwrap()[2].text, "5 mm");
+        assert_eq!(f.turns.len(), 2);
+        assert_eq!(f.turns[1].0, "x");
+        assert!(!f.dirty());
+        f.turns[1].1.text = "20 deg".into();
+        f.translate.as_mut().unwrap()[0].text = "1 mm".into();
+        assert!(f.dirty());
+        let mut out = FeatureFields::default();
+        f.given(&mut out);
+        assert_eq!(
+            out.rotate,
+            Some(vec![
+                json!({"about": "z", "angle": "90 deg"}),
+                json!({"about": "x", "angle": "20 deg"})
+            ])
+        );
+        assert_eq!(
+            out.translate,
+            Some(vec![json!("1 mm"), json!("0 mm"), json!("5 mm")])
+        );
+        f.revert();
+        assert!(!f.dirty());
+        // An axes system shows its references, z among them.
+        let f = DatumForm::from_show(&json!({"type": "coordinate_system", "by": "axes",
+            "origin": "origin", "z": "p/b/abc", "x": "y"}));
+        let names: Vec<&str> = f.refs.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["origin", "x", "z"]);
+    }
 }
