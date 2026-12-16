@@ -2501,6 +2501,9 @@ fn a_region_moved_on_one_side_and_edited_on_the_other_merge() {
 /// models, bindings and too weak pull-ups, for the testbench round
 /// (12.C), and `rp2040-review`, the routed RP2040 with its channels,
 /// review data and eight seeded faults, for the review round (12.F),
+/// and `rp2040-searched`, the RP2040 placed with its planes and no
+/// copper and J11, a TC2030 Tag-Connect, on the bottom among the QSPI
+/// escape, for the searched round (17.D),
 /// written into
 /// `RYUEDA_ROUND_OUT/<circuit>` for a round's sessions to start from (with
 /// each block's lint as `<circuit>/baseline.json`). Run by hand:
@@ -2634,6 +2637,26 @@ fn round_projects() {
             for args in review_round::faults(id) {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 ryueda(&review, 1, &args);
+            }
+            // The searched round (ryueda 17.D) starts from the RP2040
+            // placed with its planes and no copper (8.D's round without
+            // its routes), and J11, the TC2030 Tag-Connect, in the design
+            // and on the bottom among the QSPI escape: `rp2040-searched`.
+            let searched = out.join("rp2040-searched");
+            copy_dir(&board, &searched);
+            let (path, text) = rp2040_parts::tag_connect_footprint();
+            std::fs::write(searched.join(path), text).unwrap();
+            for args in rp2040_parts::tag_connect() {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                ryueda(&searched, 1, &args);
+            }
+            ryueda(&searched, 1, &["layout"]);
+            for args in rp2040_board::placed()
+                .into_iter()
+                .chain(rp2040_parts::tag_connect_placed())
+            {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                ryueda(&searched, 1, &args);
             }
         }
     }
