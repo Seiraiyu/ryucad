@@ -12,7 +12,8 @@ use crate::doc::id::Id;
 use crate::doc::project::Part;
 use crate::doc::reference::Reference;
 use crate::doc::sketch::{
-    ConstraintType, Entity, Geometry, Index, OnFace, Plane, Sketch, clean, constraint_from_json,
+    ConstraintType, ENTITY_FIELDS, Entity, Geometry, Index, OnFace, Plane, Sketch, clean,
+    constraint_fault, constraint_from_json, entity_fault, no_entity, si,
 };
 use crate::doc::sweep::RevolveAxis;
 use crate::error::{Code, Error, Result};
@@ -149,6 +150,124 @@ pub struct Solved {
     pub frame: Rigid,
     /// BLAKE3 of the solved positions, frame and report.
     pub hash: String,
+}
+
+/// A sketch file as the solver takes it, and the solver's positions taken
+/// back. This is ryucad's half of a sketch. ryucad-doc leaves it out, so
+/// readers of projects build without the solver (ryucad 48).
+pub trait Bridge {
+    /// The sketch as the solver takes it, with the IDs it uses.
+    fn solver(&self) -> Result<(ryusketch::Sketch, Index)>;
+
+    /// [`Bridge::solver`], with the points and circles in `fixed` held
+    /// where they are.
+    fn solver_fixing(&self, fixed: &BTreeSet<&Id>) -> Result<(ryusketch::Sketch, Index)>;
+
+    /// Takes solved positions and radii from the solver's sketch, as clean
+    /// values.
+    fn take_positions(&mut self, solved: &ryusketch::Sketch, index: &Index);
+}
+
+impl Bridge for Sketch {
+    fn solver(&self) -> Result<(ryusketch::Sketch, Index)> {
+        self.solver_fixing(&BTreeSet::new())
+    }
+
+    fn solver_fixing(&self, fixed: &BTreeSet<&Id>) -> Result<(ryusketch::Sketch, Index)> {
+        let index = Index::of(self);
+        let mut out = ryusketch::Sketch::default();
+        let find = |id: &Id, at: String| index.entity(id).ok_or_else(|| no_entity(id, at));
+        for (i, (id, e)) in self.entities.iter().enumerate() {
+            let at = |f: &str| format!("/entities/{id}/{f}");
+            let construction = e.construction;
+            let solver = match &e.geometry {
+                Geometry::Point { m } => ryusketch::Entity::Point {
+                    at: *m,
+                    fixed: fixed.contains(id),
+                },
+                Geometry::Line { start, end } => ryusketch::Entity::Line {
+                    a: find(start, at("start"))?,
+                    b: find(end, at("end"))?,
+                    construction,
+                },
+                Geometry::Arc { center, start, end } => ryusketch::Entity::Arc {
+                    center: find(center, at("center"))?,
+                    start: find(start, at("start"))?,
+                    end: find(end, at("end"))?,
+                    construction,
+                },
+                Geometry::Circle { center, r_m } => ryusketch::Entity::Circle {
+                    center: find(center, at("center"))?,
+                    r: *r_m,
+                    fixed: fixed.contains(id),
+                    construction,
+                },
+            };
+            out.entities.insert(i as u32, solver);
+        }
+        for (i, (id, c)) in self.constraints.iter().enumerate() {
+            let e: Vec<u32> = c
+                .entities
+                .iter()
+                .zip(ENTITY_FIELDS)
+                .map(|(e, f)| find(e, format!("/constraints/{id}/{f}")))
+                .collect::<Result<_>>()?;
+            let v = c.value.as_ref().map_or(0.0, si);
+            use ConstraintType as T;
+            use ryusketch::Constraint as S;
+            let solver = match c.ty {
+                T::Coincident => S::Coincident(e[0], e[1]),
+                T::Horizontal => S::Horizontal(e[0]),
+                T::Vertical => S::Vertical(e[0]),
+                T::Parallel => S::Parallel(e[0], e[1]),
+                T::Perpendicular => S::Perpendicular(e[0], e[1]),
+                T::Tangent => S::Tangent(e[0], e[1]),
+                T::Equal => S::Equal(e[0], e[1]),
+                T::Symmetric => S::Symmetric(e[0], e[1], e[2]),
+                T::Midpoint => S::Midpoint(e[0], e[1]),
+                T::On => S::On(e[0], e[1]),
+                T::Concentric => S::Concentric(e[0], e[1]),
+                T::Fix => S::Fix(e[0]),
+                T::Distance => S::Distance(e[0], e[1], v),
+                T::DistanceX => S::DistanceX(e[0], e[1], v),
+                T::DistanceY => S::DistanceY(e[0], e[1], v),
+                T::Length => S::Length(e[0], v),
+                T::Angle => S::Angle(e[0], e[1], v),
+                T::Radius => S::Radius(e[0], v),
+                T::Diameter => S::Diameter(e[0], v),
+            };
+            out.constraints.insert(i as u32, solver);
+        }
+        out.validate().map_err(|e| solver_fault(&index, e))?;
+        Ok((out, index))
+    }
+
+    fn take_positions(&mut self, solved: &ryusketch::Sketch, index: &Index) {
+        for (i, id) in index.entities.iter().enumerate() {
+            let e = self.entities.get_mut(id).expect("indexed");
+            match (&mut e.geometry, &solved.entities[&(i as u32)]) {
+                (Geometry::Point { m }, ryusketch::Entity::Point { at, .. }) => {
+                    *m = at.map(clean);
+                }
+                (Geometry::Circle { r_m, .. }, ryusketch::Entity::Circle { r, .. }) => {
+                    *r_m = clean(*r);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// A solver's validation fault, in the file's terms.
+fn solver_fault(index: &Index, e: ryusketch::SketchError) -> Error {
+    match e {
+        ryusketch::SketchError::BadEntity { entity, why } => {
+            entity_fault(&index.entities[entity as usize], why)
+        }
+        ryusketch::SketchError::BadConstraint { constraint, why } => {
+            constraint_fault(&index.constraints[constraint as usize], why)
+        }
+    }
 }
 
 /// Solves a sketch from its stored positions, whether or not every
@@ -1416,6 +1535,31 @@ pub(crate) mod tests {
 
     fn id(s: &str) -> Id {
         Id::parse(s, "feature").unwrap()
+    }
+
+    #[test]
+    fn the_solver_sees_ids_in_order() {
+        let s = rectangle();
+        let (solver, index) = Bridge::solver(&s).unwrap();
+        assert_eq!(index.entities[0].as_str(), "l1");
+        assert_eq!(index.entity(&Id::parse("p1", "entity").unwrap()), Some(5));
+        assert_eq!(solver.entities.len(), 9);
+        assert_eq!(
+            solver.constraints[&2],
+            ryusketch::Constraint::Length(0, 0.02)
+        );
+    }
+
+    #[test]
+    fn fixed_points_are_fixed_for_the_solver() {
+        let s = rectangle();
+        let fixed = [Id::parse("p1", "entity").unwrap()];
+        let (solver, index) = Bridge::solver_fixing(&s, &fixed.iter().collect()).unwrap();
+        let p1 = index.entity(&fixed[0]).unwrap();
+        assert!(matches!(
+            solver.entities[&p1],
+            ryusketch::Entity::Point { fixed: true, .. }
+        ));
     }
 
     pub(crate) fn rectangle() -> Sketch {

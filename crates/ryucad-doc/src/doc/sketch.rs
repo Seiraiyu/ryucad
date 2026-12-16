@@ -677,114 +677,6 @@ impl Sketch {
         }
     }
 
-    /// The sketch as the solver takes it, with the IDs it uses.
-    pub fn solver(&self) -> Result<(ryusketch::Sketch, Index)> {
-        self.solver_fixing(&std::collections::BTreeSet::new())
-    }
-
-    /// [`Sketch::solver`], with the points and circles in `fixed` held
-    /// where they are.
-    pub fn solver_fixing(
-        &self,
-        fixed: &std::collections::BTreeSet<&Id>,
-    ) -> Result<(ryusketch::Sketch, Index)> {
-        let index = Index::of(self);
-        let mut out = ryusketch::Sketch::default();
-        let find = |id: &Id, at: String| index.entity(id).ok_or_else(|| no_entity(id, at));
-        for (i, (id, e)) in self.entities.iter().enumerate() {
-            let at = |f: &str| format!("/entities/{id}/{f}");
-            let construction = e.construction;
-            let solver = match &e.geometry {
-                Geometry::Point { m } => ryusketch::Entity::Point {
-                    at: *m,
-                    fixed: fixed.contains(id),
-                },
-                Geometry::Line { start, end } => ryusketch::Entity::Line {
-                    a: find(start, at("start"))?,
-                    b: find(end, at("end"))?,
-                    construction,
-                },
-                Geometry::Arc { center, start, end } => ryusketch::Entity::Arc {
-                    center: find(center, at("center"))?,
-                    start: find(start, at("start"))?,
-                    end: find(end, at("end"))?,
-                    construction,
-                },
-                Geometry::Circle { center, r_m } => ryusketch::Entity::Circle {
-                    center: find(center, at("center"))?,
-                    r: *r_m,
-                    fixed: fixed.contains(id),
-                    construction,
-                },
-            };
-            out.entities.insert(i as u32, solver);
-        }
-        for (i, (id, c)) in self.constraints.iter().enumerate() {
-            let e: Vec<u32> = c
-                .entities
-                .iter()
-                .zip(ENTITY_FIELDS)
-                .map(|(e, f)| find(e, format!("/constraints/{id}/{f}")))
-                .collect::<Result<_>>()?;
-            let v = c.value.as_ref().map_or(0.0, si);
-            use ConstraintType as T;
-            use ryusketch::Constraint as S;
-            let solver = match c.ty {
-                T::Coincident => S::Coincident(e[0], e[1]),
-                T::Horizontal => S::Horizontal(e[0]),
-                T::Vertical => S::Vertical(e[0]),
-                T::Parallel => S::Parallel(e[0], e[1]),
-                T::Perpendicular => S::Perpendicular(e[0], e[1]),
-                T::Tangent => S::Tangent(e[0], e[1]),
-                T::Equal => S::Equal(e[0], e[1]),
-                T::Symmetric => S::Symmetric(e[0], e[1], e[2]),
-                T::Midpoint => S::Midpoint(e[0], e[1]),
-                T::On => S::On(e[0], e[1]),
-                T::Concentric => S::Concentric(e[0], e[1]),
-                T::Fix => S::Fix(e[0]),
-                T::Distance => S::Distance(e[0], e[1], v),
-                T::DistanceX => S::DistanceX(e[0], e[1], v),
-                T::DistanceY => S::DistanceY(e[0], e[1], v),
-                T::Length => S::Length(e[0], v),
-                T::Angle => S::Angle(e[0], e[1], v),
-                T::Radius => S::Radius(e[0], v),
-                T::Diameter => S::Diameter(e[0], v),
-            };
-            out.constraints.insert(i as u32, solver);
-        }
-        out.validate().map_err(|e| self.fault(&index, e))?;
-        Ok((out, index))
-    }
-
-    /// A solver's validation fault, in the file's terms.
-    fn fault(&self, index: &Index, e: ryusketch::SketchError) -> Error {
-        match e {
-            ryusketch::SketchError::BadEntity { entity, why } => {
-                entity_fault(&index.entities[entity as usize], why)
-            }
-            ryusketch::SketchError::BadConstraint { constraint, why } => {
-                constraint_fault(&index.constraints[constraint as usize], why)
-            }
-        }
-    }
-
-    /// Takes solved positions and radii from the solver's sketch, as clean
-    /// values.
-    pub fn take_positions(&mut self, solved: &ryusketch::Sketch, index: &Index) {
-        for (i, id) in index.entities.iter().enumerate() {
-            let e = self.entities.get_mut(id).expect("indexed");
-            match (&mut e.geometry, &solved.entities[&(i as u32)]) {
-                (Geometry::Point { m }, ryusketch::Entity::Point { at, .. }) => {
-                    *m = at.map(clean);
-                }
-                (Geometry::Circle { r_m, .. }, ryusketch::Entity::Circle { r, .. }) => {
-                    *r_m = clean(*r);
-                }
-                _ => {}
-            }
-        }
-    }
-
     /// The expression strings of its dimensions, from a feature file's
     /// `constraints` object.
     pub(crate) fn expression_strings(constraints: &mut Value) -> Vec<&mut String> {
@@ -1115,13 +1007,6 @@ pub(crate) mod tests {
             ["entities.l1", "entities.p3"]
         );
         assert_eq!(read(&Feature::Sketch(s.clone()).to_json()).unwrap(), s);
-        let fixed = [Id::parse("p1", "entity").unwrap()];
-        let (solver, index) = s.solver_fixing(&fixed.iter().collect()).unwrap();
-        let p1 = index.entity(&fixed[0]).unwrap();
-        assert!(matches!(
-            solver.entities[&p1],
-            ryusketch::Entity::Point { fixed: true, .. }
-        ));
         v["entities"]["l1"]["projected"] = json!("b");
         assert_eq!(
             read(&v).unwrap_err().details["pointer"],
@@ -1328,18 +1213,5 @@ pub(crate) mod tests {
         assert_eq!(feature_names(&v).into_iter().collect::<Vec<_>>(), ["width"]);
         assert!(rename_in_feature(&mut v, "width", "w"));
         assert_eq!(v["constraints"]["d1"]["value"], "w");
-    }
-
-    #[test]
-    fn the_solver_sees_ids_in_order() {
-        let s = read(&rectangle()).unwrap();
-        let (solver, index) = s.solver().unwrap();
-        assert_eq!(index.entities[0].as_str(), "l1");
-        assert_eq!(index.entity(&Id::parse("p1", "entity").unwrap()), Some(5));
-        assert_eq!(solver.entities.len(), 9);
-        assert_eq!(
-            solver.constraints[&2],
-            ryusketch::Constraint::Length(0, 0.02)
-        );
     }
 }
