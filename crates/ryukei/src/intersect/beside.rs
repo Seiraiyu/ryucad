@@ -1310,6 +1310,7 @@ mod tests {
                 .unwrap()
         };
         let top = named(&lower, 2.55e-3);
+        // unmetered: a test, its blocks small and bounded
         let m = Meter::free();
         // Overlapping, then lifted, then on the plane but 5 mm along it.
         for (lift, along, apart) in [
