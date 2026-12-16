@@ -107,7 +107,7 @@ board.route.impedance.calc 328835f1212080067b783659114e4a44
 board.route.length 9b9c47649864c3cc44dbab8915408d24
 board.route.pair ce7ece24fd98192e3afa5f7dbbf5db0e
 board.route.pair.copper-top.gbr 247d07588c8df63e5b797fe922fb5d9a
-board.route.pair.drc 276f89d1898d3e440673e581bee17f71
+board.route.pair.drc 28c0b9e050a084dd050cab92bfc4d8dd
 board.route.shove e2a99c67f4416e9d275cdcc46da572fe
 board.route.tune 3093367cb7876db3abac3a575fbbf98d
 board.route.tune.skew fb6a96080d7555c876019e0c6199823d
