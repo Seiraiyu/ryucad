@@ -1181,3 +1181,23 @@ fn a_strips_mark_is_open_on_the_edge_and_flat_get_names_its_open_along() {
     }
     assert!(o.get("ends").is_none());
 }
+
+#[test]
+fn forms_list_gives_open_and_leaves_the_open_edge_out_of_its_clearance() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    edge_chains(&mut s);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "o", "sketch": "t", "loops": ["s1"], "shape": "offset",
+               "height": "3 mm", "ramp": {"length": "3 mm"}, "open_along": ["s1"]}),
+    );
+    let v = must(&mut s, "forms.list", json!({"part": "p"}));
+    let row = &v["forms"][0];
+    assert_eq!(row["open"], json!(["s1"]), "{row}");
+    assert!(row.get("ends").is_none());
+    // The strip is open through y = 0; its nearest other edge is x = 100,
+    // 20 mm past its outline at x = 80 + 3 + 5 = 88 mm: 12 mm.
+    let edge = row["clearances_mm"]["edge"].as_f64().unwrap();
+    assert!((edge - 12.0).abs() < 0.05, "{edge}");
+}

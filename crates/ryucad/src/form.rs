@@ -1901,7 +1901,21 @@ pub fn request(
             })
             .collect()
     };
-    let (outlines, holes) = (lines(true), lines(false));
+    let holes = lines(false);
+    // Each outline segment as a polyline, with the pattern's edge name.
+    let outline_segments: Vec<(Name, Vec<ryukei::geom::Point2>)> = pat
+        .loops
+        .iter()
+        .filter(|l| l.outer)
+        .flat_map(|l| {
+            l.segments
+                .iter()
+                .map(|sg| (sg.edge, crate::sheet_metal::flat::polyline(sg, chord)))
+        })
+        .collect();
+    // The flat's own forms: its open faces carry the flat's names, which
+    // the pattern's segments across a form's mouth name (ryucad 45.A).
+    let flat_refs = site_refs(&f.body);
     let least =
         |of: &[ryukei::geom::Point2], others: &[Vec<ryukei::geom::Point2>], closed: bool| {
             let d = others
@@ -1971,14 +1985,41 @@ pub fn request(
             .filter(|o| o.reference != m.reference)
             .map(|o| o.mark.outline.clone())
             .collect();
+        // The lines the form is open through (ryucad 45.A): the pattern's
+        // segments across its mouths name its open faces; every outline
+        // segment on one of those lines is left out of `edge`.
+        let open_faces: Vec<Name> = flat_refs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, x)| x.open.clone())
+            .unwrap_or_else(|| site.open.clone());
+        let open_lines: Vec<[ryukei::geom::Point2; 2]> = outline_segments
+            .iter()
+            .filter(|(e, _)| open_faces.contains(e))
+            .filter_map(|(_, p)| Some([*p.first()?, *p.last()?]))
+            .collect();
+        let on_open = |p: &[ryukei::geom::Point2]| {
+            open_lines.iter().any(|[a, b]| {
+                let (dx, dy) = (b.x - a.x, b.y - a.y);
+                let l = ryukei::math::hypot(dx, dy);
+                l > 0.0
+                    && p.iter()
+                        .all(|q| ((q.x - a.x) * dy - (q.y - a.y) * dx).abs() <= 1e-9 * l)
+            })
+        };
+        let outlines: Vec<Vec<ryukei::geom::Point2>> = outline_segments
+            .iter()
+            .filter(|(_, p)| !on_open(p))
+            .map(|(_, p)| p.clone())
+            .collect();
         let clear = json!({
             "bend": least(&m.mark.outline, &bends, false),
-            "edge": least(&m.mark.outline, &outlines, true),
+            "edge": least(&m.mark.outline, &outlines, false),
             "hole": least(&m.mark.outline, &holes, true),
             "form": least(&m.mark.outline, &others, true),
         });
         let owner = key.split('/').next().unwrap_or_default();
-        rows.push(json!({
+        let mut row = json!({
             "ref": m.reference,
             "feature": owner,
             "shape": m.shape,
@@ -1989,7 +2030,15 @@ pub fn request(
             "flange": format!("{pid}/{solid}/{}", flange.name),
             "faces": site.faces.iter().map(|n| format!("{pid}/{solid}/{n}")).collect::<Vec<_>>(),
             "clearances_mm": clear,
-        }));
+        });
+        // Open ends (ryucad 45.A), only when not the defaults.
+        if let Some(e) = m.ends {
+            row["ends"] = json!(e);
+        }
+        if !m.open_along.is_empty() {
+            row["open"] = json!(m.open_along);
+        }
+        rows.push(row);
     }
     let mut v = if csv {
         let num = |x: &Value| x.as_f64().map(|v| format!("{v}")).unwrap_or_default();
