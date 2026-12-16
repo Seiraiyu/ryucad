@@ -1027,14 +1027,17 @@ fn suggestion(
         revisions.insert(format!("board:{}", f.id), f.revision.clone());
     }
     let (method, params) = (inner.method(), inner.params());
-    // Judged as the write would be, without writing it; inside a dry run
-    // already, it isn't judged twice.
+    // Judged as the write would be, without writing it. The request's own
+    // staging (ryueda 15.A) has written nothing yet, so it is set aside
+    // for this dry run; inside a dry run that has, it isn't judged twice.
+    let suspended = session.suspend_empty_dry();
     let delta = if session.is_dry() {
         None
     } else {
         session.begin_dry();
         let r = working(session, live, me, inner, job);
         session.end_dry();
+        session.resume_dry(suspended);
         Some(r?.result)
     };
     Ok(crate::comment::Suggest {

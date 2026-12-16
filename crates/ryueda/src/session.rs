@@ -645,6 +645,26 @@ impl Session {
         self.dry = Some(None);
     }
 
+    /// Sets aside a dry run that has written nothing yet (every write is
+    /// staged as one, ryueda 15.A), so a request can judge another write
+    /// as a dry run of its own; `true` when one was set aside, for
+    /// [`Session::resume_dry`]. A dry run that has written keeps going.
+    pub(crate) fn suspend_empty_dry(&mut self) -> bool {
+        if matches!(self.dry, Some(None)) {
+            self.dry = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Puts back what [`Session::suspend_empty_dry`] set aside.
+    pub(crate) fn resume_dry(&mut self, suspended: bool) {
+        if suspended {
+            self.dry = Some(None);
+        }
+    }
+
     /// Whether a dry run is in progress.
     pub fn is_dry(&self) -> bool {
         self.dry.is_some()
