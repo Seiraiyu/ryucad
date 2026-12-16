@@ -191,6 +191,10 @@ pub struct Applied {
     /// whose far side or through_next depends on each place's exit
     /// (ryucad 28.B). Empty for everything else.
     pub others: Vec<(usize, Arc<Built>)>,
+    /// Places, by their index in `places`, whose tool removed nothing
+    /// because their drill is on a bore already there: they thread it
+    /// (ryucad 46.B, #1463). Empty for everything else.
+    pub claimed: Vec<usize>,
     /// BLAKE3 of the body's hash and every place, for what reads it.
     pub hash: String,
 }
@@ -231,8 +235,26 @@ impl Applied {
             operation,
             places,
             others,
+            claimed: Vec::new(),
             hash,
         }
+    }
+
+    /// The same, with places `claimed`: hashed after everything else, so
+    /// an Applied claiming nothing keeps its hash.
+    pub fn claiming(mut self, claimed: Vec<usize>) -> Applied {
+        if claimed.is_empty() {
+            return self;
+        }
+        let mut h = blake3::Hasher::new();
+        h.update(self.hash.as_bytes());
+        h.update(b"claimed\0");
+        for i in &claimed {
+            h.update(&(*i as u64).to_le_bytes());
+        }
+        self.hash = h.finalize().to_hex()[..32].to_owned();
+        self.claimed = claimed;
+        self
     }
 
     /// The tool of place `i`.
@@ -1407,8 +1429,14 @@ fn build_body(
     };
     // A tool that changed nothing still applied its body: a pattern of
     // it may reach what it missed (#816).
-    let applied = Arc::new(Applied::new(Arc::clone(&own), operation, places, others));
-    let _ = claimed; // recorded in Applied by Task 5
+    let claimed: Vec<usize> = places
+        .iter()
+        .enumerate()
+        .filter(|(_, (p, _))| p.as_ref().is_some_and(|p| claimed.contains(p)))
+        .map(|(i, _)| i)
+        .collect();
+    let applied =
+        Arc::new(Applied::new(Arc::clone(&own), operation, places, others).claiming(claimed));
     let made = made.map(|(solids, warnings)| Made {
         applied: Some(applied),
         warnings: missed

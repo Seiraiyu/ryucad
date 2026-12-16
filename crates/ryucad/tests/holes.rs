@@ -719,6 +719,13 @@ fn a_tapped_hole_threads_a_bore_already_there() {
         let part = Id::parse("p", "part").unwrap();
         assert_eq!(s.rebuilt(&part).unwrap().warnings(&part), Vec::<Value>::new());
         near(volume_b(&mut s), bored(20.0, r));
+        let r = s.rebuilt(&part).unwrap().clone();
+        let a = r
+            .output(&Id::parse("t", "feature").unwrap())
+            .unwrap()
+            .applied()
+            .unwrap();
+        assert_eq!(a.claimed, [0], "the place at c threads the bore");
     }
 }
 
