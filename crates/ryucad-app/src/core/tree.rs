@@ -13,6 +13,7 @@ use crate::core::pdm::States;
 use crate::ui::style::{self, Rgb};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 /// What colours an icon, a badge or a row's text: the look's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -678,6 +679,82 @@ pub struct Source<'a> {
     /// (`<part>/<feature>`), as `Annotations::assumed` gives them: a "?"
     /// badge on each.
     pub assumed: &'a BTreeMap<String, Vec<String>>,
+}
+
+/// What the rows were built from, by revision (#1503): each input of
+/// [`Source`] has a counter bumped wherever its value is set, and the
+/// rows are built again only when one moves.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Inputs {
+    /// `Model::generation`: the parts, listings, meshes, hidden set,
+    /// focus and marks.
+    pub model: u64,
+    /// `Compare::generation`, while comparing.
+    pub compare: Option<u64>,
+    /// `States::generation`.
+    pub states: u64,
+    /// `Session::doctor_rev`.
+    pub doctor: u64,
+    /// `Branches::merge_rev`.
+    pub merge: u64,
+    /// `BomTab::rev`: the parts' PDM numbers and names.
+    pub bom: u64,
+    /// `Tile::rows_rev`: each part's drawings.
+    pub drawings: u64,
+    /// `Annotations::generation`: the open uncertainty marks.
+    pub annotations: u64,
+    /// The parts the window shows.
+    pub shown: Vec<String>,
+}
+
+/// The rows last built, and what from (`ui::tiles::tree::rows`).
+#[derive(Debug, Default)]
+pub struct Cached {
+    at: Option<(Inputs, Arc<Vec<Row>>)>,
+    /// How many times the rows were built (tests read it).
+    pub builds: u64,
+}
+
+impl Cached {
+    /// The rows for `inputs`: those kept, when they were built from the
+    /// same, else `build`'s. Debug builds also build fresh rows on a hit
+    /// and check them against the kept ones, so a counter bumped in too
+    /// few places fails the tests rather than showing a stale tree.
+    pub fn rows(&mut self, inputs: Inputs, build: impl FnOnce() -> Vec<Row>) -> Arc<Vec<Row>> {
+        if let Some((at, rows)) = &self.at
+            && *at == inputs
+        {
+            if cfg!(debug_assertions) {
+                same_rows(rows, &build(), &inputs);
+            }
+            return rows.clone();
+        }
+        let rows = Arc::new(build());
+        self.builds += 1;
+        self.at = Some((inputs, rows.clone()));
+        rows
+    }
+}
+
+/// Panics, naming the first row that differs, when `kept` isn't `fresh`:
+/// a cache's input changed without its counter (#1503).
+pub fn same_rows(kept: &[Row], fresh: &[Row], inputs: &Inputs) {
+    if kept == fresh {
+        return;
+    }
+    let at = kept
+        .iter()
+        .zip(fresh)
+        .position(|(a, b)| a != b)
+        .unwrap_or(kept.len().min(fresh.len()));
+    panic!(
+        "the tree's kept rows are stale at {inputs:?}: {} rows kept, {} fresh; \
+         the first that differs, {at}: kept {:?}, fresh {:?}",
+        kept.len(),
+        fresh.len(),
+        kept.get(at),
+        fresh.get(at)
+    );
 }
 
 /// The parts and features a merge's conflicts concern: `(part, None)`
@@ -3419,5 +3496,48 @@ mod tests {
         // In a small project it opens it, which loads it.
         assert_eq!(tree.expand(&rows, None, true), 0);
         assert_eq!(tree.loads(&rows[0]), Some("big"));
+    }
+
+    #[test]
+    fn rows_are_kept_until_an_input_moves() {
+        let (states, pdm) = (States::default(), BTreeMap::new());
+        let m = model();
+        let build = || rows(&source(&m, &states, &pdm));
+        let mut c = Cached::default();
+        let at = Inputs {
+            model: 1,
+            ..Inputs::default()
+        };
+        let kept = c.rows(at.clone(), build);
+        assert!(Arc::ptr_eq(&kept, &c.rows(at.clone(), build)));
+        assert_eq!(c.builds, 1);
+        for moved in [
+            Inputs {
+                model: 2,
+                ..at.clone()
+            },
+            Inputs {
+                doctor: 1,
+                ..at.clone()
+            },
+            Inputs {
+                shown: vec!["frame".into()],
+                ..at.clone()
+            },
+        ] {
+            assert!(!Arc::ptr_eq(&kept, &c.rows(moved, build)));
+        }
+        assert_eq!(c.builds, 4);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the tree's kept rows are stale")]
+    fn kept_rows_that_differ_from_fresh_ones_fail_in_debug_builds() {
+        let mut c = Cached::default();
+        let row = |t: &str| Row::new("part:p".into(), 0, "cube", t.into());
+        c.rows(Inputs::default(), || vec![row("p")]);
+        // An input changed without its counter.
+        c.rows(Inputs::default(), || vec![row("p (1 failed)")]);
     }
 }
