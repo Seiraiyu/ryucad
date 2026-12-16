@@ -4959,6 +4959,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryu-name"
+version = "0.0.0"
+
+[[package]]
 name = "ryu-part21"
 version = "0.0.0"
 dependencies = [
