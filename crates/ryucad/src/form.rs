@@ -633,7 +633,7 @@ fn path_mark(
         Point2::new(l.x, l.y)
     };
     let home = home_spec(part, &f.body, site, x, before, t)?;
-    let fit = motion_of(&f.body.body, &site.faces, &home, n)?;
+    let fit = motion_of(&f.body.body, &site.faces, &site.open, &home, n)?;
     // Standing towards the flat's viewer: the side's normal carried.
     let o = home.frame.origin();
     let up_dir = fit.apply(o + home.frame.z().get() * 1e-3) - fit.apply(o);
@@ -1350,6 +1350,16 @@ fn turned_about(spec: &FormSpec) -> Vec<ryukei::geom::Point3> {
         put(first.curve.point(first.t0));
         put(last.curve.point(last.t1));
     }
+    // An offset's open stretches' middles (ryucad 45.A), where its mouths
+    // lie on the walls.
+    if let FormShape::Offset { .. } = spec.shape {
+        for &i in &spec.open {
+            if let Some(g) = spec.chain.get(i) {
+                let (a, c) = (g.curve.point(g.t0), g.curve.point(g.t1));
+                put(ryukei::geom::Point2::new(0.5 * (a.x + c.x), 0.5 * (a.y + c.y)));
+            }
+        }
+    }
     for g in &spec.chain {
         if let Curve2::Circle2(c) = &g.curve {
             put(c.frame().origin());
@@ -1370,6 +1380,7 @@ fn turned_about(spec: &FormSpec) -> Vec<ryukei::geom::Point3> {
 pub(crate) fn motion_of(
     b: &ryukei::topo::Body,
     faces: &[Name],
+    open: &[Name],
     spec: &FormSpec,
     n: Vector3,
 ) -> Option<Fit> {
@@ -1399,6 +1410,16 @@ pub(crate) fn motion_of(
         };
         if !lines.iter().any(|q| off(*q) <= 1e-9) {
             lines.push(o);
+        }
+    }
+    // A form running out through a wall (ryucad 45.A): a vertical line
+    // through each mouth's middle too.
+    for m in mouths(b, faces, open, n) {
+        if !lines.iter().any(|q| {
+            let d = m - *q;
+            (d - n * d.dot(n)).length() <= 1e-9
+        }) {
+            lines.push(m);
         }
     }
     let to_line = |p: Point3, o: Point3| {
@@ -1453,6 +1474,97 @@ pub(crate) fn motion_of(
         }
     }
     None
+}
+
+/// The middle of each of a form's mouths (ryucad 45.A): on each open
+/// face, each connected run of its edges that border the form's own
+/// faces, the middle of the run's vertices across the face (along
+/// `n` × the face's normal). A bead's section and an offset's ramps are
+/// symmetric about the path, so this is the path's end, or an open
+/// stretch's middle.
+fn mouths(
+    b: &ryukei::topo::Body,
+    faces: &[Name],
+    open: &[Name],
+    n: Vector3,
+) -> Vec<ryukei::geom::Point3> {
+    use ryukei::geom::Surface;
+    use ryukei::topo::{EntityId, FaceId, VertexId};
+    let face_of = |x: &Name| match b.by_name(*x) {
+        Some(EntityId::Face(f)) => Some(f),
+        _ => None,
+    };
+    let own: std::collections::BTreeSet<FaceId> = faces.iter().filter_map(face_of).collect();
+    let mut out = Vec::new();
+    for w in open.iter().filter_map(face_of) {
+        let Some(Surface::Plane(p)) = b.face(w).and_then(|f| b.surface(f.surface)) else {
+            continue;
+        };
+        let across = n.cross(p.frame().z().get());
+        // The mouth's edges, each as its two vertices.
+        let mut pairs: Vec<[VertexId; 2]> = Vec::new();
+        for l in b.face_loops(w) {
+            for fin in b.loop_fins(l) {
+                let Some(e) = b.fin(fin).map(|x| x.edge) else {
+                    continue;
+                };
+                let borders = b
+                    .edge_fins(e)
+                    .filter_map(|g| b.fin(g).and_then(|g| b.loop_(g.loop_)).map(|l| l.face))
+                    .any(|f| own.contains(&f));
+                let (Some(a), Some(c)) = (b.fin_start(fin), b.fin_end(fin)) else {
+                    continue;
+                };
+                if borders {
+                    pairs.push([a, c]);
+                }
+            }
+        }
+        // Runs joined by shared vertices.
+        let mut group: BTreeMap<VertexId, usize> = BTreeMap::new();
+        let mut next = 0;
+        for [a, c] in &pairs {
+            match (group.get(a).copied(), group.get(c).copied()) {
+                (Some(x), Some(y)) if x != y => {
+                    for g in group.values_mut() {
+                        if *g == y {
+                            *g = x;
+                        }
+                    }
+                }
+                (Some(x), None) => {
+                    group.insert(*c, x);
+                }
+                (None, Some(y)) => {
+                    group.insert(*a, y);
+                }
+                (None, None) => {
+                    group.insert(*a, next);
+                    group.insert(*c, next);
+                    next += 1;
+                }
+                _ => {}
+            }
+        }
+        let mut runs: BTreeMap<usize, Vec<ryukei::geom::Point3>> = BTreeMap::new();
+        for (v, g) in &group {
+            let Some(vx) = b.vertex(*v) else {
+                continue;
+            };
+            runs.entry(*g).or_default().push(vx.point);
+        }
+        for pts in runs.values() {
+            let o = pts[0];
+            let (lo, hi) = pts
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), q| {
+                    let d = (*q - o).dot(across);
+                    (lo.min(d), hi.max(d))
+                });
+            out.push(o + across * (0.5 * (lo + hi)));
+        }
+    }
+    out
 }
 
 /// A form's mark in a flat (ryucad 42.B): its reference, shape and
@@ -1802,7 +1914,7 @@ pub fn request(
             // centred on a bead's path's middle or its outline's centre.
             let n = side.frame().z().get();
             let home = home_spec(&p, &built, site, x, &r, t)?;
-            let fit = motion_of(&built.body, &site.faces, &home, n)?;
+            let fit = motion_of(&built.body, &site.faces, &site.open, &home, n)?;
             let on = |q: ryukei::geom::Point3| {
                 let o = side.frame().origin();
                 q - n * (q - o).dot(n)
@@ -2194,7 +2306,7 @@ mod tests {
                     .unwrap(),
                 ..spec.clone()
             };
-            let m = motion_of(&body, &faces, &home, z).unwrap();
+            let m = motion_of(&body, &faces, &[], &home, z).unwrap();
             // The form's own points land on the pressed form's (a shape
             // the same turned, as a rounded rectangle half a turn, may fit
             // either way: its marks are the same).
@@ -2262,5 +2374,61 @@ mod tests {
                 .code,
             Code::InvalidParam
         );
+    }
+
+    /// A straight bead open at both ends has no vertical axis: it is fitted
+    /// from its mouths on the walls, and found again when the plate is
+    /// turned (ryucad 45.A).
+    #[test]
+    fn a_bead_open_at_both_ends_is_fitted_from_its_mouths() {
+        use ryukei::sheet_metal::{BeadEnd, BeadProfile, form, forms_made};
+        let t = 0.001;
+        let plate = ryukei::primitive::block(OpKey(1), 0.06, 0.04, t, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let line = |a: (f64, f64), b: (f64, f64)| {
+            let (a, b) = (
+                ryukei::geom::Point2::new(a.0, a.1),
+                ryukei::geom::Point2::new(b.0, b.1),
+            );
+            ryukei::sweep::Segment {
+                key: ryukei::sweep::SegmentKey(1),
+                curve: ryukei::geom::Curve2::Line2(ryukei::geom::Line2::through(a, b).unwrap()),
+                t0: 0.0,
+                t1: a.distance(b),
+            }
+        };
+        let spec = FormSpec {
+            key: Name::from_u128(5),
+            frame: Frame::new(
+                Point3::new(0.0, 0.02, t),
+                Vector3::new(0.0, 0.0, 1.0),
+                Vector3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+            up: true,
+            shape: FormShape::Bead {
+                width: 0.005,
+                depth: 0.0015,
+                profile: BeadProfile::Round,
+                ends: [BeadEnd::Open; 2],
+            },
+            radius: 0.0005,
+            chain: vec![line((0.0, 0.0), (0.06, 0.0))],
+            open: Vec::new(),
+        };
+        let specs = [spec.clone()];
+        let (out, j) = form(OpKey(9), &plate, &specs, &SheetOptions::default(), &[]).unwrap();
+        let f = forms_made(&out, &j, &specs).remove(0);
+        let fit = motion_of(
+            &out,
+            &f.faces,
+            &f.open,
+            &spec,
+            Vector3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        let p = Point3::new(0.03, 0.02, t);
+        assert!(fit.apply(p).distance(p) < 1e-7, "{:?}", fit.apply(p));
     }
 }
