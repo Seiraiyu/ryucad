@@ -382,7 +382,7 @@ pub fn wire(session: &mut Session, pin: &str, how: Wire, expected: Option<&str>)
         Wire::Nc => Some(Node::Nc),
         Wire::To { net, new: false } => Some(write::node(p, b, net)?),
         Wire::To { net, new: true } => {
-            let nid = new_id(None, "net", |s| b.has(s))?;
+            let nid = write::new_named_id(None, Some(net), "net", |s| b.has(s))?;
             let n = conn::Net {
                 name: net.to_owned(),
                 class: None,
@@ -498,7 +498,7 @@ pub fn net_add(
     let p = session.project();
     let b = write::block(p, block)?;
     check_revision(&format!("block {}", b.id), &b.revision, expected)?;
-    let id = new_id(id, "net", |s| b.has(s))?;
+    let id = write::new_named_id(id, Some(name), "net", |s| b.has(s))?;
     let mut n = conn::Net {
         name: name.to_owned(),
         class: None,

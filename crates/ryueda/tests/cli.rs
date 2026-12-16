@@ -2980,13 +2980,13 @@ fn blocks_rails_classes_and_designs_from_the_cli() {
         "--class",
         "Power",
     ]);
-    // A random ID, the seed's: ten base32 characters.
+    // An ID read from its name (ryueda 18.B).
     let v3_id = v3["reference"]
         .as_str()
         .unwrap()
         .strip_prefix("rail/")
         .unwrap();
-    assert_eq!(v3_id.len(), 10);
+    assert_eq!(v3_id, "3v3");
     assert_eq!(
         v3["rail"],
         json!({"name": "3V3", "class": "power", "voltage": "3.3 V"})
@@ -3289,6 +3289,27 @@ fn components_and_connections_from_the_cli() {
         text.contains("\"pins\": {\n    \"1\": {\n      \"port\""),
         "{text}"
     );
+}
+
+/// Nets, rails, ports and buses take IDs from their names (ryueda 18.B):
+/// `SDA` is `sda`, `+3V3` is `3v3`, a taken one `-2`; `--id` still wins.
+#[test]
+fn new_design_objects_take_readable_ids() {
+    let p = Pair::with_resistor();
+    p.ok(&["block", "create", "Top", "--id", "top"]);
+    let a = p.ok(&["net", "add", "top", "SDA"]);
+    assert_eq!(a["reference"], "top/sda", "{a}");
+    // Another name with the same readable form.
+    let b = p.ok(&["net", "add", "top", "sda"]);
+    assert_eq!(b["reference"], "top/sda-2", "{b}");
+    let c = p.ok(&["net", "add", "top", "SCL", "--id", "k1"]);
+    assert_eq!(c["reference"], "top/k1", "{c}");
+    let r = p.ok(&["rail", "add", "+3V3"]);
+    assert_eq!(r["reference"], "rail/3v3", "{r}");
+    let port = p.ok(&["block", "edit", "top", "--add-port", "EN:in"]);
+    assert!(port.to_string().contains("\"en\""), "{port}");
+    let bus = p.ok(&["block", "edit", "top", "--add-bus", "I2C=sda,k1"]);
+    assert!(bus.to_string().contains("\"i2c\""), "{bus}");
 }
 
 #[test]

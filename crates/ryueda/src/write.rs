@@ -400,6 +400,18 @@ pub fn node_name(p: &Project, block: &Id, n: &Node) -> String {
 
 /// An ID for a new object: the one asked for, if free, or a random one.
 pub fn new_id(asked: Option<&str>, what: &str, taken: impl Fn(&str) -> bool) -> Result<Id> {
+    new_named_id(asked, None, what, taken)
+}
+
+/// An ID for a new object called `name` (ryueda 18.B): the one asked
+/// for, if free; else one read from its name (`name::design_id`), random
+/// for an object with none.
+pub fn new_named_id(
+    asked: Option<&str>,
+    name: Option<&str>,
+    what: &str,
+    taken: impl Fn(&str) -> bool,
+) -> Result<Id> {
     match asked {
         Some(t) => {
             let id = Id::parse(t, what)?;
@@ -419,7 +431,7 @@ pub fn new_id(asked: Option<&str>, what: &str, taken: impl Fn(&str) -> bool) -> 
             }
             Ok(id)
         }
-        None => crate::name::random(taken),
+        None => crate::name::design_id(name, |s| taken(s) || (what == "net" && s == NC)),
     }
 }
 

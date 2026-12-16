@@ -149,7 +149,7 @@ pub fn rail_add(
 ) -> Result<Value> {
     let p = session.project();
     check_revision("the project", &p.revision, expected)?;
-    let id = new_id(id, "rail", |s| p.conn.has_rail(s))?;
+    let id = crate::write::new_named_id(id, Some(name), "rail", |s| p.conn.has_rail(s))?;
     let mut r = Rail {
         name: name.to_owned(),
         class: None,
@@ -593,7 +593,7 @@ pub fn block_edit(
                 voltage,
                 id,
             } => {
-                let id = new_id(id.as_deref(), "port", |s| {
+                let id = crate::write::new_named_id(id.as_deref(), Some(name), "port", |s| {
                     b.ports.keys().any(|k| k.as_str() == s)
                 })
                 .map_err(at)?;
@@ -654,7 +654,7 @@ pub fn block_edit(
         };
         match op {
             BusOp::Add { name, nets, id } => {
-                let id = new_id(id.as_deref(), "bus", |s| {
+                let id = crate::write::new_named_id(id.as_deref(), Some(name), "bus", |s| {
                     b.buses.keys().any(|k| k.as_str() == s)
                 })
                 .map_err(at)?;
