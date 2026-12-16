@@ -356,8 +356,13 @@ pub enum Marker {
 pub const MARKER_VAR: &str = "RYU_SESSION_WATCH_MARKER";
 
 impl Marker {
-    /// The platform's marker.
-    pub const DEFAULT: Marker = Marker::Create;
+    /// The platform's marker: made twice on macOS (ryucad 47), created
+    /// elsewhere.
+    pub const DEFAULT: Marker = if cfg!(target_os = "macos") {
+        Marker::Both
+    } else {
+        Marker::Create
+    };
 
     /// The marker [`Marker::name`] names.
     pub fn parse(name: &str) -> Option<Marker> {
@@ -1480,6 +1485,18 @@ mod tests {
         assert_eq!(Marker::parse("t"), None);
     }
 
+    /// ryucad 47: macOS's marker is made twice, proved on an Intel and an
+    /// Apple Silicon Mac; Linux and Windows create theirs.
+    #[test]
+    fn the_platform_s_marker() {
+        let want = if cfg!(target_os = "macos") {
+            Marker::Both
+        } else {
+            Marker::Create
+        };
+        assert_eq!(Marker::DEFAULT, want);
+    }
+
     /// ryucad 47: a marker made twice names a write made just before it,
     /// hears both its markers (the created one first), takes the second's
     /// ID as its barrier, and leaves only that marker behind.
@@ -1530,7 +1547,8 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines.iter().all(|l| l.starts_with('w')), "{text}");
         assert!(
-            lines[0].contains(" start root=") && lines[0].ends_with(" marker=create"),
+            lines[0].contains(" start root=")
+                && lines[0].ends_with(&format!(" marker={}", Marker::DEFAULT.name())),
             "{text}"
         );
         assert!(
