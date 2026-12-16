@@ -80,6 +80,20 @@ MUTE
 chmod 755 "$work/mute-ryucad"
 mute="$work/mute"
 release "$mute" "$work/mute-ryucad"
+# A ryucad from before 49 (RYUCAD_VERSION=0.11.1, say): no `skills`
+# command, answered as such a ryucad answers it (exit 2, a usage error),
+# and the real one otherwise.
+cat >"$work/older-ryucad" <<OLDER
+#!/bin/sh
+if [ "\$1" = skills ]; then
+    printf '%s\n' '{"error":{"code":"usage","message":"error: unrecognized subcommand '\''skills'\''"},"ok":false,"warnings":[]}'
+    exit 2
+fi
+exec "$binary" "\$@"
+OLDER
+chmod 755 "$work/older-ryucad"
+older="$work/older"
+release "$older" "$work/older-ryucad"
 
 # run NAME BASE [VAR=VALUE...]: run the installer in a fresh HOME (kept
 # across runs of the same NAME), capturing output and status.
@@ -128,11 +142,24 @@ if command -v git >/dev/null 2>&1; then
     check "registers ryucad's merge driver with Git" 'git config -f "$work/home-fresh/.gitconfig" merge.ryucad.driver | grep -q "/.ryucad/bin/ryucad'"'"' git merge-driver %O %A %B %P$"'
     check "says it registered ryucad with Git" 'grep -q "registered .*/.ryucad/bin/ryucad with Git" "$work/out"'
 fi
+# Agent skills (ryucad 49): installed by default, stamped and marked.
+skills="$work/home-fresh/.claude/skills"
+check "agent skills installed by default" '[ -f "$skills/ryucad-start/SKILL.md" ] && [ -f "$skills/ryucad-start/.ryucad-skill" ]'
+check "the installed SKILL.md is stamped with ryucad's version" 'grep -q "^  ryucad-version: \"" "$skills/ryucad-start/SKILL.md"'
+check "says where the skills went, and which" 'grep -q "installed the ryucad skills in .*/.claude/skills (.*ryucad-start.*); ryucad docs prints them too" "$work/out"'
+# Before the reinstall: a user's own skill, and a stray file in ours.
+printf 'mine\n' >"$work/mine.md"
+mkdir -p "$skills/mine" "$skills/ryucad-start"
+cp "$work/mine.md" "$skills/mine/SKILL.md"
+echo stray >"$skills/ryucad-start/stray.md"
 run fresh "$good"
 check "reinstall succeeds" '[ "$status" -eq 0 ]'
 check "a clean stop says nothing of daemons" '! grep -q "daemon didn" "$work/out"'
 check "reinstall adds no second PATH line" '[ "$(markers "$work/home-fresh/.profile")" = 1 ]'
 check "a reinstall says the profile has the line already" 'grep -q "/.ryucad/bin is in your shell profile but not this shell'"'"'s PATH" "$work/out" && ! grep -q "added .* to PATH" "$work/out"'
+check "a reinstall replaces ryucad's skills whole" '[ -f "$skills/ryucad-start/SKILL.md" ] && [ ! -e "$skills/ryucad-start/stray.md" ]'
+check "a reinstall leaves the user's own skill byte for byte" 'cmp -s "$work/mine.md" "$skills/mine/SKILL.md"'
+check "a reinstall leaves no half-written folder" '[ -z "$(find "$skills" -maxdepth 1 -name ".ryucad-*")" ]'
 
 # The desktop app and what lets the desktop open projects in it.
 check "app installed" '[ -x "$work/home-fresh/.ryucad/bin/ryucad-app" ]'
@@ -215,8 +242,24 @@ check "RYUCAD_NO_MODIFY_PATH leaves Git's global config alone" '[ ! -e "$work/ho
 check "RYUCAD_NO_MODIFY_PATH leaves the desktop registration alone" '[ ! -e "$work/home-custom/.local/share/applications" ] && [ ! -e "$work/home-custom/Applications" ]'
 check "RYUCAD_NO_MODIFY_PATH says the registration was left" 'grep -q "RYUCAD_NO_MODIFY_PATH=1: the desktop registration is left as it was" "$work/out"'
 check "RYUCAD_NO_MODIFY_PATH still installs the app" '[ -x "$work/elsewhere/bin/ryucad-app" ]'
+check "RYUCAD_NO_MODIFY_PATH leaves the skills out" '[ ! -e "$work/home-custom/.claude" ] && grep -q "agent skills left out" "$work/out"'
 run nogit "$good" RYUCAD_NO_GIT_CONFIG=1
 check "RYUCAD_NO_GIT_CONFIG leaves Git's config alone, profiles still edited" '[ "$status" -eq 0 ] && [ ! -e "$work/home-nogit/.gitconfig" ] && [ "$(markers "$work/home-nogit/.profile")" = 1 ]'
+run noskills "$good" RYUCAD_NO_SKILLS=1
+check "RYUCAD_NO_SKILLS leaves the skills out" '[ "$status" -eq 0 ] && [ ! -e "$work/home-noskills/.claude" ]'
+check "RYUCAD_NO_SKILLS says how to install them later" 'grep -q "agent skills left out (RYUCAD_NO_SKILLS=1 or RYUCAD_NO_MODIFY_PATH=1); install them later with: .*/.ryucad/bin/ryucad skills install" "$work/out"'
+mkdir -p "$work/home-foreign/.claude/skills/ryucad-start"
+printf 'theirs\n' >"$work/theirs.md"
+cp "$work/theirs.md" "$work/home-foreign/.claude/skills/ryucad-start/SKILL.md"
+run foreign "$good"
+check "a skill folder that isn't ryucad's is left alone" '[ "$status" -eq 0 ] && cmp -s "$work/theirs.md" "$work/home-foreign/.claude/skills/ryucad-start/SKILL.md" && [ ! -e "$work/home-foreign/.claude/skills/ryucad-start/.ryucad-skill" ]'
+check "the install says a skill was left out" 'grep -q "warning: some ryucad skills were not installed" "$work/out"'
+check "the other skills still go in beside it" '[ -f "$work/home-foreign/.claude/skills/ryucad-parts/.ryucad-skill" ]'
+run claudecfg "$good" CLAUDE_CONFIG_DIR="$work/claude-cfg"
+check "CLAUDE_CONFIG_DIR moves the skills" '[ -f "$work/claude-cfg/skills/ryucad-start/SKILL.md" ] && [ ! -e "$work/home-claudecfg/.claude" ]'
+run older "$older"
+check "a ryucad without skills still installs" '[ "$status" -eq 0 ] && [ -x "$work/home-older/.ryucad/bin/ryucad" ]'
+check "and says it ships none" 'grep -q "ryucad 0.1.0 ships no agent skills" "$work/out" && [ ! -e "$work/home-older/.claude" ]'
 run onpath "$good" PATH="$work/home-onpath/.ryucad/bin:/usr/bin:/bin"
 check "no PATH edit when already on PATH" '[ "$status" -eq 0 ] && [ ! -e "$work/home-onpath/.profile" ]'
 
