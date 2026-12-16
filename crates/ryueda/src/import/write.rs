@@ -936,6 +936,31 @@ fn plan_library(lib: &Library, m: &Import, out: &mut Planned) -> Result<()> {
         out.blobs.push((join(&models_dir, &file), bytes));
     }
     out.models.0.sort();
+    // SPICE files (ryueda 22.C): each kept by its name, or, where the
+    // project's library holds that name with other bytes, the next `-n`
+    // free, every binding naming it renamed.
+    let spice_dir = join(&join(&lib.base, library::DIR), library::SPICE);
+    let mut renamed: BTreeMap<String, String> = BTreeMap::new();
+    for (name, bytes) in &m.library.spice {
+        let blake3 = blake3::hash(bytes).to_hex().to_string();
+        let held = lib.spice.get(name);
+        let file = match held {
+            Some(f) if f.blake3 != blake3 => {
+                let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "lib"));
+                (2u64..)
+                    .map(|n| format!("{stem}-{n}.{ext}"))
+                    .find(|n| !lib.spice.contains_key(n) && !m.library.spice.contains_key(n))
+                    .expect("a free name")
+            }
+            _ => name.clone(),
+        };
+        if held.is_none_or(|f| f.blake3 != blake3) {
+            out.blobs.push((join(&spice_dir, &file), bytes.clone()));
+        }
+        if file != *name {
+            renamed.insert(name.clone(), file);
+        }
+    }
     // Library components, their symbol and footprints by the IDs above.
     let mut comps = Vec::new();
     for (key, spec) in &m.library.components {
@@ -946,6 +971,11 @@ fn plan_library(lib: &Library, m: &Import, out: &mut Planned) -> Result<()> {
             )
         })?;
         let mut c = spec.fields.clone();
+        if let Some(model) = c.sim.as_mut().and_then(|s| s.model.as_mut())
+            && let Some(to) = renamed.get(&model.file)
+        {
+            model.file = to.clone();
+        }
         c.symbol = LibRef::local(sym.clone());
         c.footprints = spec
             .footprints
@@ -965,22 +995,35 @@ fn plan_library(lib: &Library, m: &Import, out: &mut Planned) -> Result<()> {
     Ok(())
 }
 
-/// The `.gitattributes` line that keeps model files byte for byte, if the
-/// plan stores models and the project lacks it.
+/// The `.gitattributes` text with the lines the plan's blobs need (models
+/// binary, SPICE files byte for byte: ryueda 22.C), if the project lacks
+/// any of them.
 pub fn models_line(attributes: Option<&str>, out: &Planned) -> Option<String> {
-    if out.blobs.is_empty() {
-        return None;
-    }
+    let under = |dir: &str| {
+        out.blobs
+            .iter()
+            .any(|(p, _)| p.split('/').any(|x| x == dir) && p.contains("library/"))
+    };
     let now = attributes.unwrap_or_default();
-    if now.lines().any(|l| l.trim() == MODELS_LINE) {
+    let missing: Vec<&str> = [
+        (under(library::MODELS), MODELS_LINE),
+        (under(library::SPICE), crate::kicad::import::SPICE_LINE),
+    ]
+    .into_iter()
+    .filter(|(want, line)| *want && !now.lines().any(|l| l.trim() == *line))
+    .map(|(_, l)| l)
+    .collect();
+    if missing.is_empty() {
         return None;
     }
     let mut text = now.to_owned();
-    if !text.is_empty() && !text.ends_with('\n') {
+    for line in missing {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(line);
         text.push('\n');
     }
-    text.push_str(MODELS_LINE);
-    text.push('\n');
     Some(text)
 }
 

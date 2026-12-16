@@ -12487,6 +12487,71 @@ fn with_kicad_demo() -> Pair {
     p
 }
 
+/// #1495: a KiCad design's `Sim.*` fields bind as the library import
+/// binds them (ryueda 22.C): the demo's R made a diode from a model file
+/// in the project's folder (`${KIPRJMOD}`), stored in `library/spice/`
+/// with its `.gitattributes` line, and an update and a check judge it
+/// unchanged.
+#[test]
+fn a_kicad_design_import_stores_its_spice_files_and_binds_them() {
+    let p = with_kicad_demo();
+    let sch = fs::read_to_string(p.direct.join("src/ryu_demo.kicad_sch")).unwrap();
+    let sch = sch.replacen(
+        r#"(property "Description" "Resistor" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        r#"(property "Description" "Resistor" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Device" "D" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Library" "${KIPRJMOD}/models/diodes.lib" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Name" "D1N4148" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        1,
+    );
+    p.write("src/ryu_demo.kicad_sch", &sch);
+    p.write(
+        "src/models/diodes.lib",
+        ".model D1N4148 D(Is=2.52n N=1.752)\n",
+    );
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let written: Vec<&str> = a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .collect();
+    assert!(written.contains(&"library/spice/diodes.lib"), "{written:?}");
+    let attrs = fs::read_to_string(p.direct.join("board/.gitattributes")).unwrap();
+    assert!(
+        attrs.lines().any(|l| l == "library/spice/** -text"),
+        "{attrs}"
+    );
+    // The R's library component names the stored file.
+    let comps: Vec<Value> = written
+        .iter()
+        .filter(|w| w.starts_with("library/components/"))
+        .map(|w| {
+            serde_json::from_str(&fs::read_to_string(p.direct.join("board").join(w)).unwrap())
+                .unwrap()
+        })
+        .collect();
+    let bound: Vec<&Value> = comps.iter().filter(|c| !c["sim"].is_null()).collect();
+    assert!(
+        bound
+            .iter()
+            .any(|c| c["sim"]["model"]["file"] == "diodes.lib"),
+        "{comps:?}"
+    );
+    let dropped: Vec<&Value> = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| {
+            n["code"] == "import_sim_model_dropped" && n["details"]["field"] != "Sim.Device"
+        })
+        .collect();
+    assert!(dropped.is_empty(), "{dropped:?}");
+    let name = a["name"].as_str().unwrap();
+    assert_eq!(p.ok(&["import", "check", name])["ok"], true);
+    assert_eq!(p.ok(&["import", "update", name])["changed"], json!([]));
+}
+
 /// A pair of projects at `board`, the Altium fixture project copied into
 /// each's `src/` (ryueda 11.D).
 fn with_altium_fixture() -> Pair {
