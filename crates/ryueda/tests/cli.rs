@@ -10014,6 +10014,109 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
     }
 }
 
+/// A via's per-layer diameters and unused rule from the CLI (ryueda
+/// 22.B, #1402): added, edited, a layer the board lacks refused, undone.
+#[test]
+fn a_via_takes_per_layer_diameters_and_an_unused_rule() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Four", "--design", "board", "--rect", "30,20", "--layers", "4", "--id",
+        "four",
+    ]);
+    let net = "rail:gnd";
+    let v = p.ok(&[
+        "board",
+        "via",
+        "add",
+        "four",
+        "--net",
+        net,
+        "--at",
+        "5,5",
+        "--id",
+        "v1",
+        "--diameter-on",
+        "in1=0.45",
+        "--diameter-on",
+        "in2=0.5",
+        "--unused",
+        "remove_keep_ends",
+    ]);
+    let made = &v["vias"][0]["via"];
+    assert_eq!(
+        made["layers"],
+        json!({"in1": 450_000, "in2": 500_000}),
+        "{v}"
+    );
+    assert_eq!(made["unused"], "remove_keep_ends");
+    assert_eq!(made["format"], 3);
+    let e = p.ok(&[
+        "board",
+        "via",
+        "edit",
+        "four",
+        "v1",
+        "--diameter-on",
+        "in1=",
+        "--unused",
+        "keep",
+    ]);
+    assert_eq!(
+        e["vias"][0]["via"]["layers"],
+        json!({"in2": 500_000}),
+        "{e}"
+    );
+    assert!(e["vias"][0]["via"].get("unused").is_none(), "{e}");
+    let bad = p.fails(
+        &[
+            "board",
+            "via",
+            "add",
+            "four",
+            "--net",
+            net,
+            "--at",
+            "6,5",
+            "--diameter-on",
+            "in7=0.4",
+        ],
+        "board_layer_not_found",
+        1,
+    );
+    assert_eq!(bad["details"]["layer"], "in7", "{bad}");
+    // A layer the board has but the via's span doesn't.
+    let off = p.fails(
+        &[
+            "board",
+            "via",
+            "add",
+            "four",
+            "--net",
+            net,
+            "--at",
+            "6,5",
+            "--to",
+            "in1",
+            "--diameter-on",
+            "in2=0.4",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(off["details"]["param"], "diameter-on", "{off}");
+    let nothing = p.fails(&["board", "via", "edit", "four", "v1"], "invalid_param", 1);
+    assert_eq!(nothing["details"]["param"], "lock", "{nothing}");
+    // Undo (the daemon's) takes the edit back: in1's diameter returns.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let back: Value = serde_json::from_str(
+        &fs::read_to_string(p.daemon.join("board/boards/four/vias/v1.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(back["layers"]["in1"], 450_000, "{back}");
+    assert_eq!(back["unused"], "remove_keep_ends", "{back}");
+}
+
 /// Boards of four copper layers from the CLI (ryueda 7.A): a stackup
 /// written only when asked for, tracks on inner layers, vias with spans,
 /// and layers a board lacks refused by name.
