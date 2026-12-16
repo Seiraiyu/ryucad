@@ -339,3 +339,57 @@ fn bytes_go_up_by_put_and_their_refusals_say_why() {
     c.put_file("/repos/acme/w/documents/ok", file.path())
         .unwrap();
 }
+
+#[test]
+fn a_download_streams_into_a_writer_up_to_its_limit() {
+    use ryu_doc::error::Code;
+    let bytes = || b"abcd".to_vec();
+    let own = Fake::start(vec![(
+        "GET",
+        "/api/v1/links/x".into(),
+        200,
+        "application/octet-stream",
+        bytes(),
+    )]);
+    let other = Fake::start(vec![(
+        "GET",
+        "/links/y".into(),
+        200,
+        "application/octet-stream",
+        bytes(),
+    )]);
+    let c = Client::new(&own.url, "tok");
+    // The body, written in pieces, and its count; the token to the
+    // service itself only.
+    let mut got = Vec::new();
+    assert_eq!(c.download_to("/api/v1/links/x", 5, &mut got).unwrap(), 4);
+    assert_eq!(got, b"abcd");
+    assert_eq!(
+        own.seen.lock().unwrap()[0].auth.as_deref(),
+        Some("Bearer tok")
+    );
+    let mut got = Vec::new();
+    let far = format!("{}/links/y", other.url);
+    assert_eq!(c.download_to(&far, 5, &mut got).unwrap(), 4);
+    assert_eq!(other.seen.lock().unwrap()[0].auth, None);
+    // ureq's limit is exclusive: a body of the limit or more is the
+    // bytes' fault, `review_failed` with `details.limit`.
+    let e = c
+        .download_to("/api/v1/links/x", 4, &mut Vec::new())
+        .unwrap_err();
+    assert_eq!((e.code, &e.details["limit"]), (Code::ReviewFailed, &j!(4)));
+    // download_up_to is the same call into a Vec.
+    assert_eq!(c.download_up_to("/api/v1/links/x", 5).unwrap(), b"abcd");
+    // A writer that refuses is `io`, not the network's fault.
+    struct Full;
+    impl std::io::Write for Full {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("disk full"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let e = c.download_to("/api/v1/links/x", 5, &mut Full).unwrap_err();
+    assert_eq!(e.code, Code::Io);
+}
