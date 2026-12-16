@@ -1068,3 +1068,30 @@ fn an_open_stretch_must_be_a_lone_line_and_not_the_whole_loop() {
         ..edge_strip(true)
     }));
 }
+
+#[test]
+fn an_open_footprint_ends_on_its_wall_and_names_its_open_sides() {
+    use super::super::BeadEnd::{Open, Round};
+    use super::super::BeadProfile::Round as R;
+    // A bead open at its start (x = 0 in the frame: the sheet's x = 0).
+    let s = open_bead_at(true, R, [Open, Round]);
+    let (pts, open) = super::form_footprint(&s, T).unwrap();
+    assert!(pts.iter().all(|p| p.x >= -1e-12), "{pts:?}");
+    assert_eq!(open.len(), 1);
+    let k = open[0];
+    let (a, b) = (pts[k], pts[(k + 1) % pts.len()]);
+    assert!(a.x.abs() < 1e-12 && b.x.abs() < 1e-12, "{a:?} {b:?}");
+    // Open at both ends: two open sides, the polygon all between.
+    let (pts, open) = super::form_footprint(&open_bead_at(true, R, [Open, Open]), T).unwrap();
+    assert_eq!(open.len(), 2);
+    assert!(pts.iter().all(|p| p.x >= -1e-12 && p.x <= 0.03 + 1e-12));
+    // A strip: its one open side on y = 0, nothing below it.
+    let (pts, open) = super::form_footprint(&edge_strip(true), T).unwrap();
+    assert!(pts.iter().all(|p| p.y >= -1e-12));
+    assert_eq!(open.len(), 1);
+    let k = open[0];
+    assert!(pts[k].y.abs() < 1e-12 && pts[(k + 1) % pts.len()].y.abs() < 1e-12);
+    // A closed form has none.
+    let (_, open) = super::form_footprint(&open_bead_at(true, R, [Round, Round]), T).unwrap();
+    assert!(open.is_empty());
+}

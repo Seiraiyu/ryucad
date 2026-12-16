@@ -454,7 +454,7 @@ pub(crate) fn open_ends(s: &FormSpec) -> Result<Vec<OpenEnd>, Error> {
 /// counterclockwise by `chain::counterclockwise`, which reverses the
 /// order of a clockwise one), sorted; each a line whose neighbours are
 /// not open. `Err` (the form's width) otherwise.
-fn open_in_loop(s: &FormSpec, lp: &[Segment]) -> Result<Vec<usize>, Error> {
+pub(crate) fn open_in_loop(s: &FormSpec, lp: &[Segment]) -> Result<Vec<usize>, Error> {
     let n = s.chain.len();
     let same = lp.len() == n
         && lp
@@ -716,7 +716,7 @@ fn loop_path(s: &FormSpec, lp: &[Segment]) -> Result<Path, Error> {
 /// square to it, now meet its line, and joined to them across the step
 /// `d_open - 0` by a short line where `d_open` isn't zero. Keyed from
 /// `base`.
-fn mixed(lp: &[Segment], d: f64, d_open: f64, open: &[usize], base: u128) -> Option<Vec<Segment>> {
+pub(crate) fn mixed(lp: &[Segment], d: f64, d_open: f64, open: &[usize], base: u128) -> Option<Vec<Segment>> {
     if open.is_empty() {
         return chain::offset(lp, d, base);
     }

@@ -227,7 +227,7 @@ fn footprint(s: &FormSpec, reach: f64, t: f64) -> Vec<Point3> {
                 .collect()
         }
         FormShape::Bead { .. } | FormShape::Offset { .. } | FormShape::FlangedCutout { .. } => {
-            path_outline(s, reach)
+            path_outline(s, reach).0
         }
         FormShape::LancedBridge {
             width, kerf, open, ..
@@ -262,11 +262,15 @@ fn footprint(s: &FormSpec, reach: f64, t: f64) -> Vec<Point3> {
 /// A path or region form's footprint as a closed polyline in the world
 /// (64 sides a turn, ryucad 42.D): a bead's path offset `reach` either
 /// side, joined by half-circles about its ends; a loop's offset `reach`
-/// outward. Empty where the chain can't be offset.
-fn path_outline(s: &FormSpec, reach: f64) -> Vec<Point3> {
+/// outward. Empty where the chain can't be offset. With it, the indices
+/// `k` of its sides (`pts[k]` to `pts[k + 1]`, the last closing to the
+/// first) that lie on a wall the form runs out through (ryucad 45.A): a
+/// bead's open end straight across, an offset's open stretch's line.
+fn path_outline(s: &FormSpec, reach: f64) -> (Vec<Point3>, Vec<usize>) {
     use crate::geom::{Point2, Vector2};
+    let none = (Vec::new(), Vec::new());
     let Some(fwd) = chain::forward(&s.chain) else {
-        return Vec::new();
+        return none;
     };
     let s = &FormSpec {
         chain: fwd,
@@ -275,14 +279,14 @@ fn path_outline(s: &FormSpec, reach: f64) -> Vec<Point3> {
     let f = s.frame;
     let world = |p: Point2| f.to_world(p.x, p.y, 0.0);
     if s.chain.is_empty() {
-        return Vec::new();
+        return none;
     }
-    if let FormShape::Bead { .. } = s.shape {
+    if let FormShape::Bead { ends, .. } = s.shape {
         let (Some(l), Some(r)) = (
             chain::offset(&s.chain, reach, 50),
             chain::offset(&s.chain, -reach, 60),
         ) else {
-            return Vec::new();
+            return none;
         };
         // Half a turn clockwise about `c` from the side `n` points to.
         let cap = |c: Point2, n: Vector2| -> Vec<Point2> {
@@ -300,21 +304,53 @@ fn path_outline(s: &FormSpec, reach: f64) -> Vec<Point3> {
             chain::tangent(first, first.t0),
             chain::tangent(last, last.t1),
         ) else {
-            return Vec::new();
+            return none;
         };
         let left = |t: Vector2| Vector2::new(-t.y, t.x);
+        let mut open = Vec::new();
         let mut pts = chain::sample(&l);
-        pts.extend(cap(chain::ends(last).1, left(t1)));
+        if ends[1] == super::BeadEnd::Open {
+            // Straight across the end, on its wall.
+            open.push(pts.len() - 1);
+        } else {
+            pts.extend(cap(chain::ends(last).1, left(t1)));
+        }
         let mut right = chain::sample(&r);
         right.reverse();
         pts.extend(right);
-        pts.extend(cap(chain::ends(first).0, left(t0) * -1.0));
-        return pts.into_iter().map(world).collect();
+        if ends[0] == super::BeadEnd::Open {
+            open.push(pts.len() - 1);
+        } else {
+            pts.extend(cap(chain::ends(first).0, left(t0) * -1.0));
+        }
+        return (pts.into_iter().map(world).collect(), open);
     }
-    match chain::counterclockwise(&s.chain, 10).and_then(|lp| chain::offset(&lp, -reach, 40)) {
-        Some(outer) => chain::sample(&outer).into_iter().map(world).collect(),
-        None => Vec::new(),
-    }
+    let Some(lp) = chain::counterclockwise(&s.chain, 10) else {
+        return none;
+    };
+    let open_at = match s.shape {
+        FormShape::Offset { .. } => tools::open_in_loop(s, &lp).unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let Some(outer) = tools::mixed(&lp, -reach, 0.0, &open_at, 40) else {
+        return none;
+    };
+    let pts = chain::sample(&outer);
+    // The sides lying along an open stretch's line.
+    let on = |p: Point2, i: usize| {
+        let (a, b) = chain::ends(&lp[i]);
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        ((p.x - a.x) * dy - (p.y - a.y) * dx).abs() <= 1e-12 * crate::math::hypot(dx, dy)
+    };
+    let n = pts.len();
+    let open = (0..n)
+        .filter(|&k| {
+            open_at
+                .iter()
+                .any(|&i| on(pts[k], i) && on(pts[(k + 1) % n], i))
+        })
+        .collect();
+    (pts.into_iter().map(world).collect(), open)
 }
 
 /// A region form's loop moved `outward` (inward when negative), sampled
@@ -332,13 +368,12 @@ pub fn form_loop(s: &FormSpec, outward: f64) -> Option<Vec<Point3>> {
     )
 }
 
-/// A form's footprint on its side as a closed polygon in the world: a
-/// point form's convex one, a path or region form's outline (ryucad
-/// 42.D), for ryucad's marks.
-pub fn form_outline(s: &FormSpec, t: f64) -> Result<Vec<Point3>, Error> {
-    // A path or region form's reach is a closed form of its sizes, so its
-    // outline needs no sweep (a bead's takes a minute in a debug build).
-    let reach = match s.shape {
+/// How far a form's footprint reaches from its path, loop or centre on
+/// its side. A path or region form's reach is a closed form of its
+/// sizes, so its outline needs no sweep (a bead's takes a minute in a
+/// debug build).
+fn outline_reach(s: &FormSpec, t: f64) -> Result<f64, Error> {
+    Ok(match s.shape {
         FormShape::Bead {
             width,
             depth,
@@ -358,8 +393,28 @@ pub fn form_outline(s: &FormSpec, t: f64) -> Result<Vec<Point3>, Error> {
             collar + if s.up { s.radius } else { s.radius + t } + t
         }
         _ => form_tools(s, t)?.2,
-    };
-    Ok(footprint(s, reach, t))
+    })
+}
+
+/// A form's footprint on its side as a closed polygon in the world, and
+/// the indices of its sides that lie on a wall it runs out through
+/// (ryucad 45.A; empty for a closed form): ryucad's marks draw every
+/// other side.
+pub fn form_footprint(s: &FormSpec, t: f64) -> Result<(Vec<Point3>, Vec<usize>), Error> {
+    let reach = outline_reach(s, t)?;
+    Ok(match s.shape {
+        FormShape::Bead { .. } | FormShape::Offset { .. } | FormShape::FlangedCutout { .. } => {
+            path_outline(s, reach)
+        }
+        _ => (footprint(s, reach, t), Vec::new()),
+    })
+}
+
+/// A form's footprint on its side as a closed polygon in the world: a
+/// point form's convex one, a path or region form's outline (ryucad
+/// 42.D), for ryucad's marks.
+pub fn form_outline(s: &FormSpec, t: f64) -> Result<Vec<Point3>, Error> {
+    Ok(form_footprint(s, t)?.0)
 }
 
 /// The least distance between two segments in the plane.
