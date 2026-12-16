@@ -4,13 +4,14 @@
 //! focus.
 
 use crate::core::model::BodyKey;
-use crate::core::tree::{Act, Key, Row, Shown, Source, Tint};
+use crate::core::tree::{Act, Inputs, Key, Row, Shown, Source, Tint};
 pub use crate::core::tree::{assembly_text, mark_text, part_text, row_of, row_text};
 use crate::core::workspace::Workspace;
 use crate::ui::icon::{self, Icon};
 use crate::ui::style::{self, Palette};
 use crate::ui::view::View;
 use eframe::egui::{self, Color32, Sense, text::LayoutJob};
+use std::sync::Arc;
 
 /// A row's height at `ui.scale` 1.0.
 pub const ROW: f32 = 20.0;
@@ -227,24 +228,44 @@ struct Did {
 
 /// The tree's rows from what the window holds, and whether the project is
 /// small enough to load whole (at most `LOAD_WHOLE` parts), so Expand all
-/// may load what it opens.
-pub fn rows(ws: &Workspace) -> (Vec<Row>, bool) {
-    let pdm = crate::core::palette::pdm_names(&ws.pdm.bom);
+/// may load what it opens. Built again only when one of their inputs'
+/// revisions moves (`core::tree::Inputs`, #1503); the tile, the tree's
+/// saving and its commands share them.
+pub fn rows(ws: &Workspace) -> (Arc<Vec<Row>>, bool) {
     let whole = ws.model.listed.len() <= crate::core::workspace::LOAD_WHOLE;
     let shown: Vec<String> = ws.model.shown().into_iter().map(str::to_owned).collect();
-    let assumed = ws.annotations.assumed();
-    let src = Source {
-        model: &ws.model,
-        compare: ws.comparing.compare.as_ref(),
-        states: &ws.pdm.states,
-        doctor: ws.session.doctor.as_ref(),
-        merge: ws.branches.merge.as_ref().map(|m| &m.status),
-        pdm: &pdm,
-        shown: &shown,
-        drawings: &ws.drawings.drawing_rows,
-        assumed: &assumed,
+    let inputs = Inputs {
+        model: ws.model.generation,
+        compare: ws.comparing.compare.as_ref().map(|c| c.generation),
+        states: ws.pdm.states.generation,
+        doctor: ws.session.doctor_rev,
+        merge: ws.branches.merge_rev,
+        bom: ws.pdm.bom.rev,
+        drawings: ws.drawings.rows_rev,
+        annotations: ws.annotations.generation,
+        shown: shown.clone(),
     };
-    (crate::core::tree::rows(&src), whole)
+    let mut cached = ws
+        .tree_rows
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let rows = cached.rows(inputs, || {
+        let pdm = crate::core::palette::pdm_names(&ws.pdm.bom);
+        let assumed = ws.annotations.assumed();
+        let src = Source {
+            model: &ws.model,
+            compare: ws.comparing.compare.as_ref(),
+            states: &ws.pdm.states,
+            doctor: ws.session.doctor.as_ref(),
+            merge: ws.branches.merge.as_ref().map(|m| &m.status),
+            pdm: &pdm,
+            shown: &shown,
+            drawings: &ws.drawings.drawing_rows,
+            assumed: &assumed,
+        };
+        crate::core::tree::rows(&src)
+    });
+    (rows, whole)
 }
 
 /// Draws one row.
@@ -551,7 +572,9 @@ pub fn tree(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
         .tree_reveal
         .take()
         .filter(|id| view.tree.reveal(&rows, id));
-    let shown = view.tree.shown(&rows, &|b, q| names(ws, b, q));
+    let shown = view
+        .tree_shown
+        .shown(&view.tree, &rows, &|b, q| names(ws, b, q));
     let narrowed_by =
         |t: &crate::core::tree::Tree| (t.query.clone(), t.failing, t.changed, t.hidden);
     let before = narrowed_by(&view.tree);
@@ -591,7 +614,7 @@ pub fn tree(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
         ui.spacing_mut().item_spacing.y = 0.0;
         let top = ui.cursor().min.y;
         let focused = ui.memory(|m| m.has_focus(id));
-        for s in &shown {
+        for s in shown.iter() {
             let row = &rows[s.index];
             let open = narrowing || view.tree.is_open(row);
             if reveal.as_deref() == Some(row.id.as_str()) {
