@@ -1478,6 +1478,7 @@ impl Workspace {
             "merge.changed" => {
                 // A resolution in hand, and why the last one failed, outlast
                 // a status the files' moving made.
+                self.branches.merge_rev += 1;
                 self.branches.merge = match (params["merging"].as_bool(), params.get("status")) {
                     (Some(true), Some(s)) => {
                         Some(Merge::of(s.clone()).keeping(self.branches.merge.as_ref()))

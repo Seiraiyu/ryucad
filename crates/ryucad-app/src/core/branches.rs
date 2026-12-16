@@ -76,6 +76,9 @@ pub struct Branches {
     /// The merge Git is in the middle of, while it is in one: what is left
     /// to settle.
     pub merge: Option<Merge>,
+    /// Bumped whenever `merge` is set or its status changes: the tree's
+    /// conflict badges come from it (#1503).
+    pub merge_rev: u64,
 }
 
 impl Branches {
