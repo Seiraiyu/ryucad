@@ -168,6 +168,41 @@ pub(crate) fn from_given(
         }
         None => {}
     }
+    // A bead's ends: one kind is both (ryucad 45.A).
+    match f.ends.as_deref() {
+        Some("") => {
+            o.remove("ends");
+        }
+        Some(e) => {
+            let kinds: Vec<&str> = e.split(',').map(str::trim).collect();
+            let both = match kinds.as_slice() {
+                [k] => vec![*k, *k],
+                [a, b] => vec![*a, *b],
+                _ => {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        format!(
+                            "a bead has two ends, not {}: give one kind or two",
+                            kinds.len()
+                        ),
+                    )
+                    .with("param", "ends"));
+                }
+            };
+            o.insert("ends".into(), json!(both));
+        }
+        None => {}
+    }
+    match f.open_along.as_deref() {
+        Some("") => {
+            o.remove("open_along");
+        }
+        Some(l) => {
+            let ids: Vec<&str> = l.split(',').map(str::trim).collect();
+            o.insert("open_along".into(), json!(ids));
+        }
+        None => {}
+    }
     match f.open_side.as_deref() {
         Some("") => {
             o.remove("open_side");
@@ -2102,5 +2137,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn one_end_kind_is_both_and_open_along_takes_a_list() {
+        let env = crate::expr::Env::empty();
+        let g = FeatureFields {
+            target: Some("plate".into()),
+            sketch: Some("t".into()),
+            shape: Some("bead".into()),
+            path: Some("l1".into()),
+            width: Some(json!("6 mm")),
+            depth: Some(json!("2 mm")),
+            ends: Some("open".into()),
+            ..FeatureFields::default()
+        };
+        let Feature::Form(x) = from_given(None, &g, crate::units::Unit::Mm, &env).unwrap() else {
+            panic!()
+        };
+        assert_eq!(x.fields()["ends"], json!(["open", "open"]));
+        // "" drops them: round at both ends again.
+        let again = FeatureFields {
+            ends: Some(String::new()),
+            ..FeatureFields::default()
+        };
+        let Feature::Form(y) =
+            from_given(Some(&Feature::Form(x)), &again, crate::units::Unit::Mm, &env).unwrap()
+        else {
+            panic!()
+        };
+        assert!(y.fields().get("ends").is_none());
+        let g = FeatureFields {
+            target: Some("plate".into()),
+            sketch: Some("t".into()),
+            shape: Some("offset".into()),
+            loops: Some(vec!["r1".into()]),
+            height: Some(json!("3 mm")),
+            ramp: Some(json!({"angle": "45 deg"})),
+            open_along: Some("r1, r5".into()),
+            ..FeatureFields::default()
+        };
+        let Feature::Form(x) = from_given(None, &g, crate::units::Unit::Mm, &env).unwrap() else {
+            panic!()
+        };
+        assert_eq!(x.fields()["open_along"], json!(["r1", "r5"]));
+        // Three kinds is refused.
+        let bad = FeatureFields {
+            ends: Some("open,round,open".into()),
+            ..g.clone()
+        };
+        assert_eq!(
+            from_given(None, &bad, crate::units::Unit::Mm, &env)
+                .unwrap_err()
+                .code,
+            Code::InvalidParam
+        );
     }
 }

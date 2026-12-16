@@ -697,6 +697,15 @@ pub struct FeatureFields {
     /// for round.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// A bead's ends (ryucad 45.A): one kind for both or the start's and
+    /// the end's, `round` or `open`, comma-separated (`open,round`); `""`
+    /// for round at both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<String>,
+    /// An offset's loop entities that run along a flange's edge, no ramp
+    /// there (ryucad 45.A), comma-separated; `""` for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_along: Option<String>,
     /// A helix's hand: `right` (the default) or `left`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hand: Option<String>,

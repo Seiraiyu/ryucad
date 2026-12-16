@@ -3827,6 +3827,14 @@ struct FieldArgs {
     /// A bead's cross-section: round (the default) or flat.
     #[arg(long, value_name = "PROFILE")]
     profile: Option<String>,
+    /// A bead's ends: round (the default) or open (running out through a flange's edge);
+    /// one kind for both, or the start's and the end's (open,round).
+    #[arg(long, value_name = "KIND[,KIND]")]
+    ends: Option<String>,
+    /// An offset's loop entities that run along a flange's edge, with no ramp there
+    /// (E5[,E6]; "" for none).
+    #[arg(long = "open-along", value_name = "ENTITY[,ENTITY]")]
+    open_along: Option<String>,
     /// A helix's hand: right (the default) or left.
     #[arg(long, value_name = "HAND")]
     hand: Option<String>,
@@ -4585,6 +4593,8 @@ impl FieldArgs {
             hole_diameter: self.hole_diameter.clone().map(Value::String),
             open_side: self.open_side.clone(),
             profile: self.profile.clone(),
+            ends: self.ends.clone(),
+            open_along: self.open_along.clone(),
             // A helix's --hand, or a tapped hole's --left-hand/--right-hand.
             hand: if self.left_hand {
                 Some("left".into())
@@ -9257,6 +9267,41 @@ mod tests {
         .unwrap();
         let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
         assert_eq!(v["loops"], serde_json::json!(["l5"]));
+    }
+
+    #[test]
+    fn a_beads_ends_and_an_offsets_open_along_are_flags() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct W {
+            #[command(flatten)]
+            f: FieldArgs,
+        }
+        let w = W::try_parse_from([
+            "x", "--shape", "bead", "--sketch", "t", "--path", "l1", "--width", "6mm", "--depth",
+            "2mm", "--ends", "open,round",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["ends"], "open,round");
+        let w = W::try_parse_from([
+            "x",
+            "--shape",
+            "offset",
+            "--sketch",
+            "t",
+            "--loop",
+            "r1",
+            "--height",
+            "3mm",
+            "--ramp-angle",
+            "45deg",
+            "--open-along",
+            "r1,r5",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["open_along"], "r1,r5");
     }
 
     #[test]
