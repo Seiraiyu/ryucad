@@ -222,6 +222,35 @@ pub struct Reach {
     pub layer: usize,
     pub net: String,
     pub shape: Shape,
+    /// The shape's box, grown by [`REACH_MARGIN_NM`]: copper outside it
+    /// is never measured.
+    bounds: Option<ryu_board::geom::Rect>,
+}
+
+/// What a reach's box is grown by: more than any curve's approximation in
+/// a body, so the box only ever spares measuring copper that can't touch.
+const REACH_MARGIN_NM: i64 = 10_000;
+
+impl Reach {
+    pub fn new(layer: usize, net: String, shape: Shape) -> Reach {
+        let bounds = shape.bounds().map(|r| ryu_board::geom::Rect {
+            min: r.min.offset(-REACH_MARGIN_NM, -REACH_MARGIN_NM),
+            max: r.max.offset(REACH_MARGIN_NM, REACH_MARGIN_NM),
+        });
+        Reach {
+            layer,
+            net,
+            shape,
+            bounds,
+        }
+    }
+
+    /// Whether its box meets `b`, closed: touching counts.
+    fn may_meet(&self, b: &ryu_board::geom::Rect) -> bool {
+        self.bounds.is_some_and(|r| {
+            r.min.x <= b.max.x && b.min.x <= r.max.x && r.min.y <= b.max.y && b.min.y <= r.max.y
+        })
+    }
 }
 
 /// Whether a via's or through pad's copper is on layer `l` (design 1380,
@@ -260,12 +289,21 @@ pub fn flashed(
     {
         return true;
     }
+    let Some(bounds) = copper.bounds() else {
+        return false;
+    };
     let opts = BodyOptions::default();
-    let own = Body::of_shape(copper, &opts);
+    // Only copper whose box meets the via's or pad's is measured, and the
+    // own body built only if some does: a board's every track isn't made
+    // a body for every via.
+    let mut own = None;
     reach
         .iter()
-        .filter(|r| r.layer == l && r.net == net)
-        .any(|r| measure::touches(&own, &Body::of_shape(&r.shape, &opts)) != Verdict::No)
+        .filter(|r| r.layer == l && r.net == net && r.may_meet(&bounds))
+        .any(|r| {
+            let own = own.get_or_insert_with(|| Body::of_shape(copper, &opts));
+            measure::touches(own, &Body::of_shape(&r.shape, &opts)) != Verdict::No
+        })
 }
 
 /// Everything a board draws.
@@ -1336,9 +1374,6 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
     Ok(out)
 }
 
-/// The board's shapes from its pieces, in their order, its pours filled
-/// around them (`prev_pours`, the last fills, for Task 17's reuse) and put
-/// first on their layers, and its outline.
 /// Unused copper left out (`flashed`): each via and pad whose rule
 /// isn't `keep` loses its copper on the layers nothing of its net meets,
 /// in `layers` and in the board's layer lists, before the pours fill.
@@ -1381,11 +1416,11 @@ fn flash_with(
         .tracks
         .iter()
         .filter_map(|t| {
-            Some(Reach {
-                layer: t.layer.index(n)?,
-                net: t.net.clone(),
-                shape: t.shape.clone(),
-            })
+            Some(Reach::new(
+                t.layer.index(n)?,
+                t.net.clone(),
+                t.shape.clone(),
+            ))
         })
         .collect();
     let mut gone: Vec<(String, String, Shape)> = Vec::new();
@@ -1445,6 +1480,9 @@ fn flash_with(
     }
 }
 
+/// The board's shapes from its pieces, in their order, its pours filled
+/// around them (`prev_pours`, the last fills, for Task 17's reuse) and put
+/// first on their layers, and its outline.
 pub fn assemble(
     p: &Project,
     b: &BoardFiles,
@@ -1567,10 +1605,12 @@ pub(crate) mod tests {
         use ryu_copper::poly::Polygons;
         let at = Point::new(5_000_000, 5_000_000);
         let copper = disc(at, 600_000);
-        let track = |layer: usize, net: &str, x: i64| Reach {
-            layer,
-            net: net.to_owned(),
-            shape: crate::board::testing::rect(Point::new(x, 5_000_000), 2_000_000, 200_000),
+        let track = |layer: usize, net: &str, x: i64| {
+            Reach::new(
+                layer,
+                net.to_owned(),
+                crate::board::testing::rect(Point::new(x, 5_000_000), 2_000_000, 200_000),
+            )
         };
         let tracks = vec![
             track(1, "a", 4_000_000),
