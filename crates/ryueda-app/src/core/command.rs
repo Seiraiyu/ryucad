@@ -66,6 +66,16 @@ pub static COMMANDS: &[Command<Here>] = &[
     cmd("edit.clear_selection", "Clear selection", Category::Edit)
         .keys(&["Escape"])
         .viewport(),
+    // Find and acting on a selection (ryueda 19.C, #1584).
+    cmd("edit.find", "Find…", Category::Edit)
+        .icon("magnifying-glass-plus")
+        .keys(&["Mod+F"]),
+    cmd("edit.delete", "Delete", Category::Edit)
+        .keys(&["Delete"])
+        .viewport()
+        .context(&[Here::Canvas]),
+    cmd("edit.set_width", "Set width…", Category::Edit).context(&[Here::Canvas]),
+    cmd("edit.set_class", "Set net class…", Category::Edit).context(&[Here::Canvas]),
     cmd("edit.undo", "Undo", Category::Edit)
         .icon("arrow-u-up-left")
         .keys(&["Mod+Z"])
@@ -233,6 +243,24 @@ mod tests {
         ] {
             let c = ryu_app::command::get(COMMANDS, id).unwrap();
             assert_eq!(c.category, Category::View, "{id}");
+        }
+    }
+
+    #[test]
+    fn mod_f_finds() {
+        let km = Keymap::new((), &serde_json::Value::Null);
+        assert_eq!(km.chords("edit.find")[0].text(), "Mod+F");
+        for id in [
+            "edit.find",
+            "edit.delete",
+            "edit.set_width",
+            "edit.set_class",
+        ] {
+            assert_eq!(
+                ryu_app::command::get(COMMANDS, id).unwrap().category,
+                Category::Edit,
+                "{id}"
+            );
         }
     }
 
