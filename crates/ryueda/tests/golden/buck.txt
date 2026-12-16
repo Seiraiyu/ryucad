@@ -1,5 +1,5 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
-board.buck.bottom.svg 683755e4559d764755004a0c9e104937
+board.buck.bottom.svg a4a6cfe33712419ff578adc0657efef3
 board.buck.drc 438642c610619d079bdaba815f728d6b
 board.buck.envelope 1b48c92429a312873252a3c84d28e918
 board.buck.export.buck-bom-jlc.csv ddf4917beb5b611ec94b800266452f8b
@@ -30,14 +30,14 @@ board.buck.scene 0be7939eb83b4986f039965588109cd9
 board.buck.scene.copper f5dff4807295c7b489584327fbb8de96
 board.buck.scene.token 038dda1be4314621fb229222c08fc497
 board.buck.show f44815a04ede5d6b02f559bf6bcbec91
-board.buck.top.png 83eb71b5acdfacaaa7ea0540156a717d
+board.buck.top.png 067af6eda88800376ff5b5dcc807b89d
 board.describe.buck 57de78e5adb34f346332a5a78953c6e0
 board.find-site.designator f05ad991d6f2fa609cc24fd64264a397
 board.find-site.part 8b1854097e6dd77921414cd6f509615f
 board.find-site.via efc42756789c690a14a64ab3ee2f2865
 board.near a47c48ac7894737a57becfa7f5d1d79a
 board.overlaps 9041e6619475a63d11b8dd91605d64dc
-board.route.candidates 2ab23f7d1f155b8afc1bee0932f273d5
-board.route.search 636da65c7bf6fedcd887b9e174e209b8
+board.route.candidates e15832003fee9da77745aa2c5717427b
+board.route.search c9baf83a62fabbe29ab0a703ab11ca46
 board.swap 4f7bdae29837e0f2307105f097a7e3a0
 board.unroute 8bba94bd3017ff14aafcb68beff341e3

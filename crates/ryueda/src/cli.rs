@@ -2392,8 +2392,9 @@ enum BoardCmd {
         r#ref: Option<String>,
         /// X,Y (lengths; bare numbers in the project's unit). Re-placing a
         /// part keeps its constraints, group and designator place unless the
-        /// request changes them; --at puts it on the top unless --side says
-        /// bottom; without --at a placed part stays where it is, on its
+        /// request changes them, and its side unless --side is given (a part
+        /// placed for the first time is on the top unless --side says
+        /// bottom); without --at a placed part stays where it is, on its
         /// side, unless a constraint given doesn't hold there: then the
         /// legaliser moves it, its entry says moved_from and the answer's
         /// moved says from where to where. Parts placed by one request don't
@@ -2403,7 +2404,8 @@ enum BoardCmd {
         /// Degrees counterclockwise.
         #[arg(long, allow_hyphen_values = true)]
         rotation: Option<String>,
-        /// The side: top (the default) or bottom. A bottom part is its
+        /// The side: top or bottom; a placed part keeps its own, a new one
+        /// is on the top. A bottom part is its
         /// footprint mirrored about its own y axis, then turned by --rotation
         /// counterclockwise as seen from the top.
         #[arg(long)]
@@ -2652,7 +2654,9 @@ enum BoardCmd {
         /// --through or --via was given, search for one round the obstacle
         /// or through other layers by vias, each certified by DRC; the
         /// answer's `searched` says what it tried and chose. off: refuse as
-        /// asked. --mode strict never searches.
+        /// asked. --mode strict never searches. A search (and
+        /// --candidates) never uses an inner layer another net's pour
+        /// holds, a plane, unless the route starts or ends on it.
         #[arg(long)]
         search: Option<String>,
         /// Answer up to K routes DRC passes without writing (1 to 8),
@@ -2958,9 +2962,13 @@ enum BoardCmd {
     /// reads, over pads?) and open connections; each net's tracks, vias,
     /// layers and pours; the board's open connections, findings by code,
     /// copper density per 5 mm cell and free squares. --ref and --net
-    /// narrow it, each repeatable.
+    /// narrow it, each repeatable; a REF may also follow the board
+    /// (`board describe B U2`).
     Describe {
         board: String,
+        /// Parts or pads, as --ref names them.
+        #[arg(value_name = "REF")]
+        items: Vec<String>,
         #[arg(long = "ref")]
         refs: Vec<String>,
         #[arg(long = "net")]
@@ -3039,8 +3047,9 @@ enum BoardCmd {
     /// layer and point. --net for one net, --ref for a part's.
     Ratsnest {
         board: String,
+        /// Only these nets' connections; repeatable.
         #[arg(long)]
-        net: Option<String>,
+        net: Vec<String>,
         #[arg(long = "ref")]
         reference: Option<String>,
     },
@@ -7261,7 +7270,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             reference,
         }) => Request::BoardRatsnest {
             board: board.clone(),
-            net: net.clone(),
+            net: None,
+            nets: net.clone(),
             reference: reference.clone(),
         },
         Command::Board(BoardCmd::Length { board, net, class }) => Request::BoardLength {
@@ -7360,9 +7370,9 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                     "to_layer": to_layer, "count": count}),
             }
         }
-        Command::Board(BoardCmd::Describe { board, refs, nets }) => Request::BoardDescribe {
+        Command::Board(BoardCmd::Describe { board, items, refs, nets }) => Request::BoardDescribe {
             board: board.clone(),
-            refs: refs.clone(),
+            refs: items.iter().chain(refs).cloned().collect(),
             nets: nets.clone(),
         },
         Command::Board(BoardCmd::Overlaps { board, kind, layer }) => Request::BoardOverlaps {

@@ -2950,8 +2950,12 @@ fn dispatch(
         Request::BoardRatsnest {
             board,
             net,
+            nets,
             reference,
-        } => crate::board::cmd::ratsnest(session, &board, net.as_deref(), reference.as_deref()),
+        } => {
+            let all: Vec<String> = net.into_iter().chain(nets).collect();
+            crate::board::cmd::ratsnest(session, &board, &all, reference.as_deref())
+        }
         Request::BoardLength { board, net, class } => {
             crate::board::lengthcmd::length(session, &board, net.as_deref(), class.as_deref())
         }

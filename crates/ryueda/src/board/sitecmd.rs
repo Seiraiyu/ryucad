@@ -627,9 +627,28 @@ fn parts(
     let f = o
         .footprint
         .ok_or_else(|| invalid(format!("{} has no footprint", o.label()), "part"))?;
+    // A point isn't a REF (ryueda 17.D's round): said so, with what is.
+    let point = |what: &str| {
+        invalid(
+            format!(
+                "--near for a part's site is a part or pad (U3, U3/24), not a point ({what}): name the part beside the place you want"
+            ),
+            "near",
+        )
+    };
+    if let Some(v @ Value::Array(_)) = field(ask, "near") {
+        return Err(point(&v.to_string()));
+    }
     let near = field(ask, "near")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("a part's site needs --near REF", "near"))?;
+    if near.split(',').count() == 2
+        && near
+            .split(',')
+            .all(|x| coord::nm(&json!(x.trim()), unit).is_ok())
+    {
+        return Err(point(near));
+    }
     let within = match field(ask, "within") {
         Some(v) => coord::nm(v, unit)?,
         None => PART_NEAR_NM,

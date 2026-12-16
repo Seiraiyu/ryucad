@@ -153,8 +153,17 @@ fn anchor(
             text: text.to_owned(),
         });
     }
-    // A bare `X,Y`.
-    if let Ok(p) = coord::point(&json!(text), unit) {
+    // A bare `X,Y`: as a pair, or as one string (in `--ops`, ryueda
+    // 17.D's round: `"to":"7.42,17.45"` was refused as no pad).
+    let xy: Vec<&str> = text.split(',').map(str::trim).collect();
+    let bare = coord::point(&json!(text), unit).or_else(|e| {
+        if xy.len() == 2 {
+            coord::point(&json!(xy), unit)
+        } else {
+            Err(e)
+        }
+    });
+    if let Ok(p) = bare {
         return Ok(Anchor {
             at: pt(p),
             layers: vec![],
@@ -171,15 +180,18 @@ fn anchor(
 
 pub(crate) fn refusal(w: &RouteWorld, r: Refusal<RouteKey>) -> Error {
     match r {
-        Refusal::Blocked { by } => Error::new(
-            Code::RouteBlocked,
-            format!("nothing legal goes round {}", w.reference(&by)),
-        )
-        .with("by", w.reference(&by))
-        .with(
-            "fix",
-            "give a waypoint (--through) round it, or another layer by a via",
-        ),
+        Refusal::Blocked { by } => {
+            let r = w.reference(&by);
+            let (board, item) = r.split_once(':').unwrap_or(("<board>", r.as_str()));
+            Error::new(Code::RouteBlocked, format!("nothing legal goes round {r}"))
+                .with("by", r.as_str())
+                .with(
+                    "fix",
+                    format!(
+                        "give a waypoint (--through) round it, or another layer by a via; `ryueda board near {board} {item} --within 1mm` shows what crowds it"
+                    ),
+                )
+        }
         Refusal::Ambiguous { by, sides } => Error::new(
             Code::RouteAmbiguous,
             format!(
@@ -757,6 +769,9 @@ fn candidates(
         Vec::new()
     };
     let mut next = pitches.iter();
+    // Why the route as asked failed, for an empty answer (ryueda 17.D's
+    // round, finding 2): its refusal, or the first error DRC found.
+    let mut why: Option<Value> = None;
     loop {
         if out.len() >= k {
             break;
@@ -776,10 +791,31 @@ fn candidates(
         if !seen.insert(key) {
             continue;
         }
-        let Ok((w, ours, made, _)) = build(session, ctx, t.clone()) else {
-            continue;
+        let first = why.is_none();
+        let (w, ours, made, _) = match build(session, ctx, t.clone()) {
+            Ok(b) => b,
+            Err(e) => {
+                if first {
+                    why = Some(json!({
+                        "code": e.code,
+                        "message": e.message,
+                        "by": e.details.get("by").cloned().unwrap_or(Value::Null),
+                    }));
+                }
+                continue;
+            }
         };
-        if !judged(session, &ctx.id, w, &ours, before)?.is_empty() {
+        let errors = judged(session, &ctx.id, w, &ours, before)?;
+        if let Some(f) = errors.first() {
+            if first {
+                let by = f.refs.iter().find(|r| !ours.contains(*r)).cloned();
+                why = Some(json!({
+                    "code": Code::RouteBlocked,
+                    "message": format!("DRC refuses the route: {}", f.message),
+                    "by": by,
+                    "finding": f.code,
+                }));
+            }
             continue;
         }
         let vias = made["vias"].as_array().map_or(0, Vec::len);
@@ -816,13 +852,28 @@ fn candidates(
             v
         })
         .collect();
-    Ok(json!({
+    let mut answer = json!({
         "board": format!("board/{}", ctx.id),
         "revision": session.project().boards[&ctx.id].revision,
         "dry_run": true,
         "candidates": list,
         "searched": {"expanded": expanded, "windows": windows, "pitch_nm": last},
-    }))
+    });
+    if list_empty(&answer)
+        && let Some(mut w) = why
+    {
+        w["fix"] = json!(if search {
+            "no legal route at any lane pitch: give a waypoint (--through) round what blocks it, or a via to another layer (--via X,Y --to-layer L); `board near` at the blocker shows what is close"
+        } else {
+            "it didn't search (--mode strict, --search off, or waypoints or vias given): give a waypoint (--through) round what blocks it, or drop them and the strict mode to let it search"
+        });
+        answer["why"] = w;
+    }
+    Ok(answer)
+}
+
+fn list_empty(answer: &Value) -> bool {
+    answer["candidates"].as_array().is_none_or(Vec::is_empty)
 }
 
 impl Ctx {
@@ -923,6 +974,28 @@ pub(crate) fn pitches_of(session: &mut Session, ctx: &Ctx) -> Result<Vec<i64>> {
     Ok(out)
 }
 
+/// The layers a search may lay `ctx` on (ryueda 17.D's round): every
+/// copper layer but an inner one another net's pour holds, a plane, since
+/// a track there cuts the plane and nobody routing would put it there.
+/// The layer the route starts on stays allowed (the agent named it), and
+/// the layers it may end on when it can end on no other (a through-hole
+/// pad ends on every layer, so it doesn't count).
+pub(crate) fn search_layers(pours: &[super::pour::PourInfo], ctx: &Ctx) -> Vec<bool> {
+    let mut allowed = vec![true; ctx.n];
+    for po in pours {
+        let l = po.layer;
+        if l > 0 && l + 1 < ctx.n && po.net != ctx.net && l != ctx.layer {
+            allowed[l] = false;
+        }
+    }
+    if !ctx.ends.iter().any(|&l| allowed[l]) {
+        for &l in &ctx.ends {
+            allowed[l] = true;
+        }
+    }
+    allowed
+}
+
 /// The guide's routes for `ctx` at one lane pitch (design 1358): its
 /// search over the board's kept check.
 pub(crate) fn guides_of(
@@ -945,7 +1018,7 @@ pub(crate) fn guides_of(
         to: ctx.to,
         layer: ctx.layer,
         ends: ctx.ends.clone(),
-        allowed: vec![true; ctx.n],
+        allowed: search_layers(&check.shapes.pours, ctx),
         width: ctx.widths.clone(),
         via_diameter: ctx.via.diameter_nm,
         via_span: (!ctx.blind).then_some((0, ctx.n - 1)),
@@ -1185,8 +1258,22 @@ pub(crate) fn added_errors(
         .iter()
         .filter(|f| f.is_error() && !NOT_LEGALITY.contains(&f.code) && !old.contains(f.id.as_str()))
         .filter(|f| joined(f).is_none_or(|k| !joined_before.contains(&k)))
-        .filter(|f| f.refs.iter().any(|r| ours.contains(r)) || JOINS.contains(&f.code))
+        .filter(|f| {
+            f.refs.iter().chain(&caused_by(f)).any(|r| ours.contains(r)) || JOINS.contains(&f.code)
+        })
         .cloned()
+        .collect()
+}
+
+/// What a finding says made it besides its references (ryueda 17.D's
+/// round): a reference void's `details.by`, the vias whose holes cut the
+/// plane under the track.
+pub(crate) fn caused_by(f: &super::drc::Finding) -> Vec<String> {
+    f.details["by"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.as_str().map(str::to_owned))
         .collect()
 }
 

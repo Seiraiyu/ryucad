@@ -2303,6 +2303,9 @@ pub enum Request {
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
+        /// More nets, each's connections (ryueda 17.D's round).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
         /// A part (its designator or occurrence): only connections with an
         /// end on it.
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -759,7 +759,11 @@ fn certify_set(
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .flat_map(|f| f["refs"].as_array().cloned().unwrap_or_default())
+                    .flat_map(|f| {
+                        let mut r = f["refs"].as_array().cloned().unwrap_or_default();
+                        r.extend(f["details"]["by"].as_array().cloned().unwrap_or_default());
+                        r
+                    })
                     .filter_map(|r| r.as_str().map(str::to_owned))
                     .collect();
                 let by = e.details.get("by").cloned().unwrap_or(Value::Null);

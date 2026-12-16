@@ -9217,6 +9217,200 @@ fn the_tag_connect_crowds_the_qspi_escape() {
     );
 }
 
+/// The RP2040 with its Tag-Connect placed, as 17.D's round starts.
+fn searched_round_start() -> Pair {
+    let p = Pair::rp2040();
+    let (path, text) = rp2040_parts::tag_connect_footprint();
+    p.write(&format!("board/{path}"), &text);
+    for args in rp2040_parts::tag_connect()
+        .into_iter()
+        .chain(rp2040_board::placed())
+        .chain(rp2040_parts::tag_connect_placed())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    p
+}
+
+/// ryueda 17.D's round (finding 1): route's search and `--candidates`
+/// never lay a signal on an inner layer another net's plane pours (GND
+/// on in1, +3V3 on in2): a track there cuts the plane, and no one routing
+/// would put it there. The round's agent was offered `["in1","top"]` for
+/// SWD and gave up on search.
+#[test]
+fn board_route_search_keeps_off_the_planes() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    for (from, to) in [("U3/24", "J5/1"), ("U3/25", "J5/3"), ("U3/30", "J4/19")] {
+        let v = p.ok(&[
+            "board",
+            "route",
+            id,
+            "--from",
+            from,
+            "--to",
+            to,
+            "--layer",
+            "top",
+            "--width",
+            "0.15",
+            "--candidates",
+            "3",
+        ]);
+        let c = v["candidates"].as_array().unwrap();
+        assert!(!c.is_empty(), "{from}: {v}");
+        for x in c {
+            let layers = x["layers"].to_string();
+            assert!(
+                !layers.contains("in1") && !layers.contains("in2"),
+                "{from} to {to} offered a plane layer: {x}"
+            );
+        }
+    }
+}
+
+/// ryueda 17.D's round (finding 7): moving a placed part (`at` without
+/// `side`, by flag or in `--ops`) keeps its side; the round's agent moved
+/// the bottom C10 to the top by leaving `side` out. A new placement is on
+/// the top unless asked, as stage 5's are.
+#[test]
+fn board_place_keeps_a_moved_parts_side() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let side_of = |r: &str| {
+        let show = p.ok(&["board", "show", id]);
+        let o = show["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["refdes"] == r)
+            .cloned()
+            .unwrap();
+        (o["placement"]["side"].clone(), o["placement"]["at"].clone())
+    };
+    let (side, at) = side_of("U1");
+    assert_eq!(side, "bottom");
+    let x = at[0].as_i64().unwrap();
+    let y = at[1].as_i64().unwrap();
+    let ops = json!([{"ref": "U1", "at": [x, y]}]).to_string();
+    let v = p.ok(&["--dry-run", "board", "place", id, "--ops", &ops]);
+    assert_eq!(v["placed"][0]["side"], "bottom", "{v}");
+    let to = format!("{}mm,{}mm", x as f64 / 1e6, y as f64 / 1e6);
+    let v = p.ok(&["--dry-run", "board", "place", id, "U1", "--at", &to]);
+    assert_eq!(v["placed"][0]["side"], "bottom", "{v}");
+    let v = p.ok(&[
+        "--dry-run",
+        "board",
+        "place",
+        id,
+        "U1",
+        "--at",
+        &to,
+        "--side",
+        "top",
+    ]);
+    // A top placement's JSON leaves `side` out.
+    assert_ne!(v["placed"][0]["side"], "bottom", "{v}");
+}
+
+/// ryueda 17.D's round (finding 9): in `--ops`, an end given as a bare
+/// "X,Y" string is a point, as the flags take it, never `not_found`
+/// against the pads (the round's agent wrote `"to":"7.42,17.45"`).
+#[test]
+fn board_route_ops_take_a_bare_point_as_an_end() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let ops = json!({
+        "from": "U3/24", "to": "30mm,12mm", "layer": "top", "width": "0.15",
+        "steps": [{"through": ["30mm", "11mm"]}, {"via": ["30mm", "12mm"], "to_layer": "bottom"}],
+    })
+    .to_string();
+    let (_, v) = p.both_in("board", &["--dry-run", "board", "route", id, "--ops", &ops]);
+    assert_ne!(v["error"]["code"], "not_found", "{v}");
+}
+
+/// ryueda 17.D's round (finding 4): a route refused by something names
+/// it as `board near` takes it, and says to look there; J11's unplated
+/// legs, which the router names `J11/@p5`, are readable by `board near`.
+#[test]
+fn a_blocked_route_points_at_board_near() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let n = p.ok(&["board", "near", id, "J11/@p5", "--within", "1mm"]);
+    assert!(n["items"].as_array().is_some(), "{n}");
+    // Straight across J11's leg on the bottom, strict: refused by it.
+    let (code, v) = p.both_in(
+        "board",
+        &[
+            "--dry-run",
+            "board",
+            "route",
+            id,
+            "--from",
+            "J11/5",
+            "--to",
+            "J11/1",
+            "--layer",
+            "bottom",
+            "--mode",
+            "strict",
+        ],
+    );
+    assert_ne!(code, 0, "{v}");
+    if v["error"]["code"] == "route_blocked" && v["error"]["details"]["by"].is_string() {
+        let fix = v["error"]["details"]["fix"].as_str().unwrap();
+        assert!(fix.contains(&format!("ryueda board near {id} ")), "{v}");
+        let by = v["error"]["details"]["by"].as_str().unwrap();
+        let item = by.split_once(':').unwrap().1;
+        p.ok(&["board", "near", id, item, "--within", "1mm"]);
+    }
+}
+
+/// ryueda 17.D's round (findings 10 to 12): the usage the round's agent
+/// reached for: `board ratsnest --net` repeated, `board describe B REF`,
+/// and `find-site --part P --near X,Y` refused saying --near is a part.
+#[test]
+fn the_rounds_usage_is_taken_or_explained() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let one = |n: &str| {
+        p.ok(&["board", "ratsnest", id, "--net", n])["connections"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    let both = p.ok(&["board", "ratsnest", id, "--net", "swdio", "--net", "swclk"]);
+    assert_eq!(
+        both["connections"].as_array().unwrap().len(),
+        one("swdio") + one("swclk"),
+        "{both}"
+    );
+    let a = p.ok(&["board", "describe", id, "U2"]);
+    let b = p.ok(&["board", "describe", id, "--ref", "U2"]);
+    assert_eq!(a, b);
+    let (_, v) = p.both_in(
+        "board",
+        &[
+            "board",
+            "find-site",
+            id,
+            "--part",
+            "R10",
+            "--near",
+            "28.4,12.8",
+        ],
+    );
+    assert_eq!(v["error"]["code"], "invalid_param", "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("part or pad"),
+        "{v}"
+    );
+}
+
 /// `board find-site --part` judges a site as if the part stood there and
 /// nowhere else (ryueda 17.D, found making room for J11): with J11 placed
 /// badly on the bottom (its holes on U1's pads), every site it answers,
@@ -16287,9 +16481,24 @@ fn board_route_candidates_never_search_where_route_would_not() {
         assert!(c.len() <= 1, "{v}");
         c
     };
-    // Strict: the route as asked is blocked, so nothing is offered.
+    // Strict: the route as asked is blocked, so nothing is offered, and
+    // the answer says why: the route as asked's refusal, what blocked it
+    // and what to do (ryueda 17.D's round, finding 2).
     let strict = ask(&["--mode", "strict"]);
     assert!(unsearched(&strict).is_empty(), "{strict}");
+    let why = &strict["why"];
+    assert_eq!(why["code"], "route_blocked", "{strict}");
+    assert!(
+        why["by"].as_str().is_some_and(|b| !b.is_empty()),
+        "{strict}"
+    );
+    assert!(why["message"].as_str().is_some(), "{strict}");
+    assert!(
+        why["fix"]
+            .as_str()
+            .is_some_and(|f| f.contains("--mode strict")),
+        "{strict}"
+    );
     // `--search off`: at most the route as asked, with no steps.
     let off = ask(&["--search", "off"]);
     for c in unsearched(&off) {
