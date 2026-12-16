@@ -431,6 +431,10 @@ pub struct Style {
     /// The organisation's lint weights and severities.
     #[serde(skip_serializing_if = "LintLayer::is_empty")]
     pub lint: LintLayer,
+    /// The drafting standard board documents take when they don't name
+    /// one (ryueda 20.D): `asme` or `iso`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drawing_standard: Option<crate::board::document::DocStandard>,
 }
 
 /// Which layer a style file is.

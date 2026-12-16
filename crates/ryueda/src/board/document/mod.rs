@@ -1,0 +1,561 @@
+//! Board documents (ryueda 20.D, design 1357): a board's fabrication
+//! drawings, `boards/<b>/documents/<id>.json`. A document holds its sheets,
+//! views and annotations by key, their places and options only. What
+//! they show (the outline, holes, tables) is read from the board each
+//! time, so a document never goes stale. Layout writes every place it
+//! chooses back to the file, so the file is what gets drawn.
+//!
+//! Places are sheet nanometres from the sheet's lower left, y up; a
+//! datum's origin is board nanometres. Drawing is in sheet millimetres
+//! through `ryu_draw`.
+
+// pub mod build;
+// pub mod cmd;
+// pub mod defaults;
+// pub mod dims;
+// pub mod layout;
+// pub mod notes;
+// pub mod output;
+// pub mod refs;
+// pub mod resolve;
+// pub mod sheet;
+// pub mod tables;
+// pub mod title;
+// pub mod view;
+
+use crate::error::Code;
+use crate::fault::Fault;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// The folder under a board, and the kind and format of its files.
+pub const DOCUMENTS: &str = "documents";
+pub const DOCUMENT_KIND: &str = "ryueda.board-document";
+pub const FORMAT: u64 = 1;
+/// The most decimals a document prints.
+pub const MAX_PRECISION: u32 = 6;
+/// Every key's letter: sheets, views, dimensions, notes, tables, datums.
+pub const LETTERS: &str = "svdntg";
+
+/// A member's key: its letter and a number from 1 (`s1`, `v2`, `d10`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Key {
+    pub kind: char,
+    pub number: u32,
+}
+
+impl Key {
+    /// `text` as a key whose letter is one of `kinds`: a number from 1,
+    /// with no leading zero.
+    pub fn parse(text: &str, kinds: &str) -> Option<Key> {
+        let mut c = text.chars();
+        let kind = c.next()?;
+        let rest = c.as_str();
+        if !kinds.contains(kind)
+            || rest.is_empty()
+            || rest.starts_with('0')
+            || !rest.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        Some(Key {
+            kind,
+            number: rest.parse().ok()?,
+        })
+    }
+
+    /// The next key of `kind` after every one `taken` holds.
+    pub fn next(kind: char, taken: impl IntoIterator<Item = Key>) -> Key {
+        let n = taken
+            .into_iter()
+            .filter(|k| k.kind == kind)
+            .map(|k| k.number)
+            .max()
+            .unwrap_or(0);
+        Key {
+            kind,
+            number: n + 1,
+        }
+    }
+}
+
+impl fmt::Display for Key {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}{}", self.kind, self.number)
+    }
+}
+
+impl Serialize for Key {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Key {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Key, D::Error> {
+        let s = String::deserialize(d)?;
+        Key::parse(&s, LETTERS)
+            .ok_or_else(|| serde::de::Error::custom(format!("{s:?} isn't a key such as s1 or v1")))
+    }
+}
+
+/// A scale, sheet to board: `1:2` draws a board millimetre as half a
+/// sheet millimetre. Each side 1 to 1000.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Scale {
+    pub sheet: u32,
+    pub board: u32,
+}
+
+impl Scale {
+    pub fn parse(text: &str) -> Option<Scale> {
+        let (a, b) = text.split_once(':')?;
+        let side = |t: &str| -> Option<u32> {
+            if t.is_empty() || t.starts_with('0') || !t.bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            t.parse().ok().filter(|n| (1..=1000).contains(n))
+        };
+        Some(Scale {
+            sheet: side(a)?,
+            board: side(b)?,
+        })
+    }
+
+    /// Sheet millimetres per board millimetre.
+    pub fn k(self) -> f64 {
+        f64::from(self.sheet) / f64::from(self.board)
+    }
+}
+
+impl fmt::Display for Scale {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}:{}", self.sheet, self.board)
+    }
+}
+
+impl Serialize for Scale {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Scale {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Scale, D::Error> {
+        let s = String::deserialize(d)?;
+        Scale::parse(&s).ok_or_else(|| {
+            serde::de::Error::custom(format!("{s:?} isn't a scale such as 1:1 or 2:1"))
+        })
+    }
+}
+
+/// What a document is: it only chooses `create`'s defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocType {
+    Fabrication,
+    Custom,
+}
+
+/// The drafting standard: ASME Y14 or ISO.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocStandard {
+    #[default]
+    Asme,
+    Iso,
+}
+
+impl DocStandard {
+    pub fn draw(self) -> ryu_draw::Standard {
+        match self {
+            DocStandard::Asme => ryu_draw::Standard::Asme,
+            DocStandard::Iso => ryu_draw::Standard::Iso,
+        }
+    }
+}
+
+/// The unit a document's values print in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocUnit {
+    #[default]
+    Mm,
+    In,
+}
+
+impl DocUnit {
+    /// Nanometres per unit.
+    pub fn nm(self) -> f64 {
+        match self {
+            DocUnit::Mm => 1e6,
+            DocUnit::In => 25.4e6,
+        }
+    }
+
+    pub fn default_precision(self) -> u32 {
+        match self {
+            DocUnit::Mm => 2,
+            DocUnit::In => 3,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocOrientation {
+    #[default]
+    Landscape,
+    Portrait,
+}
+
+impl DocOrientation {
+    pub fn draw(self) -> ryu_draw::paper::Orientation {
+        match self {
+            DocOrientation::Landscape => ryu_draw::paper::Orientation::Landscape,
+            DocOrientation::Portrait => ryu_draw::paper::Orientation::Portrait,
+        }
+    }
+}
+
+fn is_default<T: Default + PartialEq>(t: &T) -> bool {
+    *t == T::default()
+}
+
+/// One sheet: its paper (`ansi_b`, `iso_a3`, … as `ryu_draw::paper`
+/// names them), its orientation and a scale its views share.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sheet {
+    pub size: String,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub orientation: DocOrientation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Scale>,
+}
+
+impl Sheet {
+    /// Its paper size; `judge` refuses a file whose size doesn't parse.
+    pub fn paper(&self) -> ryu_draw::paper::Size {
+        ryu_draw::paper::Size::parse(&self.size).unwrap_or(ryu_draw::paper::Size::AnsiB)
+    }
+}
+
+/// Which side a view shows: the bottom is drawn as seen from below,
+/// mirrored, and says so in its caption.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    #[default]
+    Top,
+    Bottom,
+}
+
+/// What a board view draws. 20.E adds `assembly`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Content {
+    /// The outline, cutouts, slots, and every drilled hole by its mark.
+    Fabrication,
+}
+
+/// A view of the board on a sheet: its centre (`at`) and scale, written
+/// by layout when the file has none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct View {
+    pub sheet: Key,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[i64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Scale>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub side: Side,
+    pub content: Content,
+}
+
+/// An annotation's type; its key's letter follows from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnType {
+    Linear,
+    Ordinate,
+    Radius,
+    Diameter,
+    Note,
+    Table,
+    Datum,
+}
+
+impl AnnType {
+    pub fn letter(self) -> char {
+        match self {
+            AnnType::Linear | AnnType::Ordinate | AnnType::Radius | AnnType::Diameter => 'd',
+            AnnType::Note => 'n',
+            AnnType::Table => 't',
+            AnnType::Datum => 'g',
+        }
+    }
+}
+
+/// Which way a linear dimension or an ordinate measures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Along {
+    Horizontal,
+    Vertical,
+    Aligned,
+}
+
+/// The outline's overall extent a dimension measures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Axis {
+    X,
+    Y,
+}
+
+/// A derived table. 20.E adds `bom` and `dnp`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TableKind {
+    Drill,
+    Stackup,
+    Impedance,
+    Layers,
+}
+
+impl TableKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            TableKind::Drill => "DRILL TABLE",
+            TableKind::Stackup => "STACKUP",
+            TableKind::Impedance => "CONTROLLED IMPEDANCE",
+            TableKind::Layers => "FABRICATION FILES",
+        }
+    }
+}
+
+/// An annotation, on a view (`view`, its `at` from the view's centre) or
+/// a sheet (`sheet`, its `at` from the sheet's corner). One flat record:
+/// `judge` says which fields each type takes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Annotation {
+    #[serde(rename = "type")]
+    pub kind: AnnType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<Key>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<Key>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[i64; 2]>,
+    /// A dimension's line from its feet, sheet nanometres, signed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<i64>,
+    /// A linear dimension's ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub a: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub b: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extent: Option<Axis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub along: Option<Along>,
+    /// An ordinate's datum; the board's origin when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub datum: Option<Key>,
+    /// What an ordinate, radius or diameter measures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// A built-in note (`fab-notes`) in place of `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// A note's leader, to an entity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leader: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<TableKind>,
+    /// A datum's place on the board, board nanometres; the origin when
+    /// left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<[i64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precision: Option<u32>,
+}
+
+impl Annotation {
+    /// An annotation of `kind` with every other field empty.
+    pub fn of(kind: AnnType) -> Annotation {
+        Annotation {
+            kind,
+            view: None,
+            sheet: None,
+            at: None,
+            offset: None,
+            a: None,
+            b: None,
+            extent: None,
+            along: None,
+            datum: None,
+            of: None,
+            text: None,
+            template: None,
+            leader: None,
+            table: None,
+            origin: None,
+            precision: None,
+        }
+    }
+}
+
+/// A board document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Document {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: DocType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard: Option<DocStandard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<DocUnit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precision: Option<u32>,
+    /// Free text for the title block and notes' `{field}`s.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, String>,
+    pub sheets: BTreeMap<Key, Sheet>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub views: BTreeMap<Key, View>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub annotations: BTreeMap<Key, Annotation>,
+}
+
+impl Document {
+    pub fn unit(&self) -> DocUnit {
+        self.unit.unwrap_or_default()
+    }
+
+    pub fn precision(&self) -> u32 {
+        self.precision
+            .unwrap_or_else(|| self.unit().default_precision())
+    }
+
+    /// The standard: the document's, else `project`'s.
+    pub fn standard(&self, project: DocStandard) -> DocStandard {
+        self.standard.unwrap_or(project)
+    }
+
+    /// The sheet an annotation is on: its own, or its view's.
+    pub fn sheet_of(&self, a: &Annotation) -> Option<Key> {
+        a.sheet
+            .or_else(|| a.view.and_then(|v| self.views.get(&v)).map(|v| v.sheet))
+    }
+}
+
+/// The project's drawing standard: its style's, else its organisation
+/// style's, else ASME.
+pub fn project_standard(p: &crate::project::Project) -> DocStandard {
+    let own = p.style.item.as_ref().ok().and_then(|s| s.drawing_standard);
+    let org = p
+        .org_style
+        .as_ref()
+        .and_then(|o| o.style.item.as_ref().ok())
+        .and_then(|s| s.drawing_standard);
+    own.or(org).unwrap_or_default()
+}
+
+/// A board's document by ID, or `board_document_not_found`.
+#[cfg(any())]
+pub fn find<'a>(
+    b: &'a crate::board::load::BoardFiles,
+    text: &str,
+) -> crate::error::Result<(crate::id::Id, &'a Document)> {
+    let not_found = || {
+        crate::error::Error::new(
+            Code::BoardDocumentNotFound,
+            format!("board {} has no document {text}", b.id),
+        )
+        .with("board", b.id.as_str())
+        .with("document", text)
+        .with(
+            "documents",
+            b.documents.keys().map(ToString::to_string).collect::<Vec<_>>(),
+        )
+    };
+    let id = crate::id::Id::parse(text, "document").map_err(|_| not_found())?;
+    match b.documents.get(&id) {
+        None => Err(not_found()),
+        Some(l) => match &l.item {
+            Ok(d) => Ok((id, d)),
+            Err(e) => Err(e.clone()),
+        },
+    }
+}
+
+/// An `invalid_document` fault at `pointer`.
+pub(crate) fn bad(pointer: &str, message: impl Into<String>) -> Fault {
+    Fault::error(Code::InvalidDocument, message.into()).with("pointer", pointer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ONE: &str = r#"{
+  "kind": "ryueda.board-document",
+  "format": 1,
+  "name": "Fabrication",
+  "type": "fabrication",
+  "sheets": {"s1": {"size": "ansi_b", "scale": "2:1"}},
+  "views": {"v1": {"sheet": "s1", "at": [150000000, 120000000], "content": "fabrication"}},
+  "annotations": {
+    "d1": {"type": "linear", "view": "v1", "a": "outline", "extent": "x"},
+    "t1": {"type": "table", "sheet": "s1", "table": "drill"},
+    "n1": {"type": "note", "sheet": "s1", "template": "fab-notes"}
+  }
+}
+"#;
+
+    #[test]
+    fn a_document_reads_and_writes_canonically() {
+        let d: Document =
+            crate::doc::read(ONE.as_bytes(), "x.json", DOCUMENT_KIND, FORMAT).unwrap();
+        assert_eq!(d.sheets[&Key::parse("s1", "s").unwrap()].scale.unwrap().k(), 2.0);
+        assert_eq!(d.unit(), DocUnit::Mm);
+        assert_eq!(d.precision(), 2);
+        let text = crate::doc::to_string(&d, DOCUMENT_KIND, FORMAT);
+        assert!(ryu_doc::canonical::is_canonical(&text));
+        let again: Document =
+            crate::doc::read(text.as_bytes(), "x.json", DOCUMENT_KIND, FORMAT).unwrap();
+        assert_eq!(again, d);
+        // Defaults are left out: no orientation, side or standard.
+        assert!(!text.contains("orientation") && !text.contains("side"));
+    }
+
+    #[test]
+    fn keys_and_scales_parse_strictly() {
+        assert_eq!(Key::parse("v12", "v"), Some(Key { kind: 'v', number: 12 }));
+        for bad in ["v0", "v01", "v", "x1", "v1a", ""] {
+            assert_eq!(Key::parse(bad, LETTERS), None, "{bad}");
+        }
+        let k = |s: &str| Key::parse(s, LETTERS).unwrap();
+        assert_eq!(Key::next('d', [k("d1"), k("d4"), k("n9")]).to_string(), "d5");
+        assert_eq!(Scale::parse("1:2").map(|s| s.k()), Some(0.5));
+        for bad in ["0:1", "1:01", "1:1001", "1", "a:b"] {
+            assert!(Scale::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn unknown_fields_and_types_are_refused() {
+        let extra = ONE.replace("\"type\": \"fabrication\",", "\"type\": \"assembly\",");
+        assert!(crate::doc::read::<Document>(extra.as_bytes(), "x", DOCUMENT_KIND, FORMAT).is_err());
+        let extra = ONE.replace("\"scale\": \"2:1\"", "\"scale\": \"2:1\", \"zoom\": 3");
+        assert!(crate::doc::read::<Document>(extra.as_bytes(), "x", DOCUMENT_KIND, FORMAT).is_err());
+    }
+}

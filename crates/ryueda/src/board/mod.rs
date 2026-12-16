@@ -10,6 +10,7 @@ pub mod controlled;
 pub mod courtyard;
 pub mod cut;
 pub mod describe;
+pub mod document;
 pub mod diff;
 pub mod drawcmd;
 pub mod drawing;
