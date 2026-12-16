@@ -194,7 +194,7 @@ fn export_hash(name: &str, bytes: &[u8]) -> String {
 fn pdm(golden: &mut Golden, board: &Path) {
     use ryupdm::product::Product;
     std::fs::create_dir_all(board).unwrap();
-    ryueda(board, 1, &["init"]);
+    ryueda(board, 1, &["init", "--no-agents-md"]);
     breakout_at(board);
     let files = ryueda::session::current(board).unwrap();
     let id = ryueda::id::Id::parse("board", "part").unwrap();
@@ -420,7 +420,7 @@ fn boards(golden: &mut Golden, at: &Path) {
     for threads in [1, 8] {
         let board = at.join(format!("t{threads}")).join("board");
         std::fs::create_dir_all(&board).unwrap();
-        ryueda(&board, 1, &["init"]);
+        ryueda(&board, 1, &["init", "--no-agents-md"]);
         breakout_at(&board);
         for args in breakout_board::script() {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -537,7 +537,7 @@ fn four_layers(golden: &mut Golden, at: &Path) {
     for threads in [1, 8] {
         let board = at.join(format!("t{threads}")).join("board");
         std::fs::create_dir_all(&board).unwrap();
-        ryueda(&board, 1, &["init"]);
+        ryueda(&board, 1, &["init", "--no-agents-md"]);
         breakout_at(&board);
         for args in breakout_board::script() {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -649,7 +649,7 @@ fn four_layers(golden: &mut Golden, at: &Path) {
 /// and the supply's, parts' and board's scripts replayed on `threads`.
 fn make_buck(board: &Path, threads: usize) {
     std::fs::create_dir_all(board).unwrap();
-    ryueda(board, 1, &["init"]);
+    ryueda(board, 1, &["init", "--no-agents-md"]);
     for (path, text) in buck_parts::footprints() {
         let at = board.join(path);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -1036,7 +1036,7 @@ fn buck_envelope(golden: &mut Golden, at: &Path) {
     for threads in [1, 8] {
         let board = at.join(format!("envelope{threads}")).join("board");
         std::fs::create_dir_all(&board).unwrap();
-        ryueda(&board, 1, &["init"]);
+        ryueda(&board, 1, &["init", "--no-agents-md"]);
         for (path, text) in buck_parts::footprints() {
             let at = board.join(path);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -1277,7 +1277,7 @@ fn enclosure_board(golden: &mut Golden, at: &Path) {
     for threads in [1, 8] {
         let board = at.join(format!("enc{threads}")).join("board");
         std::fs::create_dir_all(&board).unwrap();
-        ryueda(&board, 1, &["init"]);
+        ryueda(&board, 1, &["init", "--no-agents-md"]);
         for (path, text) in buck_bodies::footprints() {
             let at = board.join(path);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -1407,7 +1407,7 @@ fn buck_mcad(golden: &mut Golden, at: &Path) {
     for threads in [1, 8] {
         let board = at.join(format!("mcad{threads}")).join("board");
         std::fs::create_dir_all(&board).unwrap();
-        ryueda(&board, 1, &["init"]);
+        ryueda(&board, 1, &["init", "--no-agents-md"]);
         for (path, text) in buck_models::footprints() {
             let at = board.join(path);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -1476,7 +1476,7 @@ fn rp2040_board(golden: &mut Golden, at: &Path) {
     for threads in [1, 8] {
         let board = at.join(format!("t{threads}")).join("board");
         std::fs::create_dir_all(&board).unwrap();
-        ryueda(&board, 1, &["init"]);
+        ryueda(&board, 1, &["init", "--no-agents-md"]);
         for (path, text) in rp2040_parts::footprints() {
             let at = board.join(path);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -1634,7 +1634,7 @@ fn notch_board(golden: &mut Golden, at: &Path) {
     for threads in [1, 8] {
         let board = at.join(format!("t{threads}")).join("board");
         std::fs::create_dir_all(&board).unwrap();
-        ryueda(&board, 1, &["init"]);
+        ryueda(&board, 1, &["init", "--no-agents-md"]);
         for (path, text) in notch_board::footprints() {
             let at = board.join(path);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -1706,7 +1706,7 @@ fn rules(golden: &mut Golden, at: &Path) {
     for threads in [1, 8] {
         let board = at.join(format!("t{threads}")).join("board");
         std::fs::create_dir_all(&board).unwrap();
-        ryueda(&board, 1, &["init"]);
+        ryueda(&board, 1, &["init", "--no-agents-md"]);
         breakout_at(&board);
         for args in breakout_board::script() {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1790,7 +1790,7 @@ fn placed(golden: &mut Golden, at: &Path) {
     for threads in [1, 8] {
         let board = at.join(format!("t{threads}")).join("board");
         std::fs::create_dir_all(&board).unwrap();
-        ryueda(&board, 1, &["init"]);
+        ryueda(&board, 1, &["init", "--no-agents-md"]);
         breakout_at(&board);
         for args in breakout_board::script() {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1922,7 +1922,7 @@ fn pours(golden: &mut Golden, at: &Path) {
     for threads in [1, 8] {
         let board = at.join(format!("t{threads}")).join("board");
         std::fs::create_dir_all(&board).unwrap();
-        ryueda(&board, 1, &["init"]);
+        ryueda(&board, 1, &["init", "--no-agents-md"]);
         breakout_at(&board);
         for args in breakout_board::script() {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -2036,7 +2036,7 @@ fn routes(golden: &mut Golden, at: &Path) {
     for threads in [1, 8] {
         let board = at.join(format!("t{threads}")).join("board");
         std::fs::create_dir_all(&board).unwrap();
-        ryueda(&board, 1, &["init"]);
+        ryueda(&board, 1, &["init", "--no-agents-md"]);
         breakout_at(&board);
         let run = |args: &[&str]| ryueda(&board, threads, args);
         run(&[
@@ -2196,7 +2196,7 @@ fn pairs_and_lengths(golden: &mut Golden, at: &Path) {
         let board = at.join(format!("t{threads}")).join("board");
         std::fs::create_dir_all(&board).unwrap();
         let run = |args: &[&str]| ryueda(&board, threads, args);
-        run(&["init"]);
+        run(&["init", "--no-agents-md"]);
         for (path, text) in buck_parts::footprints() {
             let at = board.join(path);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -2497,7 +2497,7 @@ fn the_impedance_judges_cache_changes_no_verdict() {
     // The buck: no targets, nothing judged either way.
     let buck_at = dir.path().join("buck");
     std::fs::create_dir_all(&buck_at).unwrap();
-    ryueda(&buck_at, 1, &["init"]);
+    ryueda(&buck_at, 1, &["init", "--no-agents-md"]);
     for (path, text) in buck_parts::footprints() {
         let at = buck_at.join(path);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -2515,7 +2515,7 @@ fn the_impedance_judges_cache_changes_no_verdict() {
     // The RP2040, clean.
     let rp = dir.path().join("rp2040");
     std::fs::create_dir_all(&rp).unwrap();
-    ryueda(&rp, 1, &["init"]);
+    ryueda(&rp, 1, &["init", "--no-agents-md"]);
     for (path, text) in rp2040_parts::footprints() {
         let at = rp.join(path);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -2610,7 +2610,7 @@ fn rp2040_fanout(golden: &mut Golden, at: &Path) {
     for threads in [1, 8] {
         let board = at.join(format!("t{threads}")).join("board");
         std::fs::create_dir_all(&board).unwrap();
-        ryueda(&board, 1, &["init"]);
+        ryueda(&board, 1, &["init", "--no-agents-md"]);
         for (path, text) in rp2040_parts::footprints() {
             let at = board.join(path);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -2857,7 +2857,7 @@ fn netlists_and_erc_are_bit_exact() {
     let dir = tempfile::tempdir().unwrap();
     let board = dir.path().join("board");
     std::fs::create_dir_all(&board).unwrap();
-    ryueda(&board, 1, &["init"]);
+    ryueda(&board, 1, &["init", "--no-agents-md"]);
     breakout_at(&board);
     for what in ["netlist", "erc"] {
         let one = ryueda(&board, 1, &[what]);
@@ -2899,7 +2899,7 @@ fn netlists_and_erc_are_bit_exact() {
     clashes(&mut golden, &repo);
     let pico = dir.path().join("pico");
     std::fs::create_dir_all(&pico).unwrap();
-    ryueda(&pico, 1, &["init"]);
+    ryueda(&pico, 1, &["init", "--no-agents-md"]);
     for args in rp2040::script() {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         ryueda(&pico, 1, &args);
@@ -2914,7 +2914,7 @@ fn netlists_and_erc_are_bit_exact() {
     ] {
         let at = dir.path().join(name);
         std::fs::create_dir_all(&at).unwrap();
-        ryueda(&at, 1, &["init"]);
+        ryueda(&at, 1, &["init", "--no-agents-md"]);
         for args in script {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             ryueda(&at, 1, &args);
@@ -3124,7 +3124,7 @@ fn netlists_and_erc_are_bit_exact() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("t");
         std::fs::create_dir_all(&p).unwrap();
-        ryueda(&p, 1, &["init"]);
+        ryueda(&p, 1, &["init", "--no-agents-md"]);
         ryueda(
             &p,
             1,
@@ -3231,7 +3231,7 @@ fn bottom_probe(golden: &mut Golden, at: &Path) {
     use serde_json::json;
     let board = at.join("probe");
     std::fs::create_dir_all(&board).unwrap();
-    ryueda(&board, 1, &["init"]);
+    ryueda(&board, 1, &["init", "--no-agents-md"]);
     // The breakout's library alone: its design would take U1 and U2.
     for (path, text) in breakout::footprints() {
         let at = board.join(path);
@@ -3397,7 +3397,7 @@ fn polar_probe(golden: &mut Golden, at: &Path) {
     use serde_json::json;
     let board = at.join("polar");
     std::fs::create_dir_all(&board).unwrap();
-    ryueda(&board, 1, &["init"]);
+    ryueda(&board, 1, &["init", "--no-agents-md"]);
     let footprints = [
         (
             "led_0603",
@@ -3712,7 +3712,7 @@ fn altium_library(threads: usize) -> (Value, Value) {
     let (sch, pcb, _) = altium_gen::write(&src);
     let root = dir.path().join("a");
     std::fs::create_dir_all(&root).unwrap();
-    ryueda(&root, threads, &["init"]);
+    ryueda(&root, threads, &["init", "--no-agents-md"]);
     let mut a = ryueda(
         &root,
         threads,
@@ -4076,7 +4076,7 @@ fn kicad_sim(threads: usize) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("p");
     std::fs::create_dir_all(&root).unwrap();
-    ryueda(&root, threads, &["init"]);
+    ryueda(&root, threads, &["init", "--no-agents-md"]);
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad");
     ryueda(
         &root,
@@ -4131,7 +4131,7 @@ fn kicad_project(threads: usize) -> Value {
             .unwrap()
             .success()
     );
-    ryueda(&root, threads, &["init"]);
+    ryueda(&root, threads, &["init", "--no-agents-md"]);
     let mut answer = ryueda(
         &root,
         threads,
@@ -4222,7 +4222,7 @@ fn altium_project(threads: usize) -> Value {
             .unwrap()
             .success()
     );
-    ryueda(&root, threads, &["init"]);
+    ryueda(&root, threads, &["init", "--no-agents-md"]);
     let mut answer = ryueda(&root, threads, &["import", "design", "../src/gen.PrjPcb"]);
     answer.as_object_mut().unwrap().remove("revision");
     let design = answer["design"].as_str().unwrap().to_owned();
@@ -4307,7 +4307,7 @@ fn cadence_import(threads: usize, files: &[&str], args: &[&str], schematic: bool
             .unwrap()
             .success()
     );
-    ryueda(&root, threads, &["init"]);
+    ryueda(&root, threads, &["init", "--no-agents-md"]);
     let mut all = vec!["import", "design"];
     all.extend_from_slice(args);
     let mut answer = ryueda(&root, threads, &all);
@@ -4639,7 +4639,7 @@ fn clashes(golden: &mut Golden, repo: &Path) {
     git(repo, &["init", "-q"]);
     let board = repo.join("board");
     std::fs::create_dir_all(&board).unwrap();
-    ryueda(&board, 1, &["init"]);
+    ryueda(&board, 1, &["init", "--no-agents-md"]);
     breakout_at(&board);
     git(repo, &["add", "-A"]);
     git(repo, &["commit", "-q", "-m", "base"]);
@@ -4748,7 +4748,7 @@ fn merged(golden: &mut Golden, repo: &Path) {
     git(repo, &["init", "-q"]);
     let board = repo.join("board");
     std::fs::create_dir_all(&board).unwrap();
-    ryueda(&board, 1, &["init"]);
+    ryueda(&board, 1, &["init", "--no-agents-md"]);
     breakout_at(&board);
     ryueda(&board, 1, &["layout"]);
     git(repo, &["add", "-A"]);
@@ -4830,7 +4830,7 @@ fn footprint_section(golden: &mut Golden, at: &Path) {
     for threads in [1, 8] {
         let dir = at.join(format!("t{threads}")).join("p");
         std::fs::create_dir_all(&dir).unwrap();
-        ryueda(&dir, 1, &["init"]);
+        ryueda(&dir, 1, &["init", "--no-agents-md"]);
         let made = ryueda(
             &dir,
             threads,
@@ -4980,7 +4980,7 @@ fn testbenches(threads: usize) -> BTreeMap<String, String> {
 
     let board = dir.path().join("board");
     std::fs::create_dir_all(&board).unwrap();
-    ryueda(&board, threads, &["init"]);
+    ryueda(&board, threads, &["init", "--no-agents-md"]);
     breakout_at(&board);
     write(&board, breakout_sim::files());
     run(&board, breakout_sim::script());
@@ -4995,7 +4995,7 @@ fn testbenches(threads: usize) -> BTreeMap<String, String> {
 
     let sk = dir.path().join("sk");
     std::fs::create_dir_all(&sk).unwrap();
-    ryueda(&sk, threads, &["init"]);
+    ryueda(&sk, threads, &["init", "--no-agents-md"]);
     write(&sk, sallen_key::files());
     run(&sk, sallen_key::script());
     out.extend(bench_hashes(&sk, threads, "ac", "sim.sallen_key.ac"));
@@ -5025,7 +5025,7 @@ fn channels(threads: usize) -> BTreeMap<String, String> {
     let dir = tempfile::tempdir().unwrap();
     let rp = dir.path().join("rp2040");
     std::fs::create_dir_all(&rp).unwrap();
-    ryueda(&rp, threads, &["init"]);
+    ryueda(&rp, threads, &["init", "--no-agents-md"]);
     for (path, text) in rp2040_parts::footprints()
         .into_iter()
         .chain(usb_si::files())
@@ -5158,7 +5158,7 @@ fn review(threads: usize) -> BTreeMap<String, String> {
     let dir = tempfile::tempdir().unwrap();
     let rp = dir.path().join("rp2040");
     std::fs::create_dir_all(&rp).unwrap();
-    ryueda(&rp, threads, &["init"]);
+    ryueda(&rp, threads, &["init", "--no-agents-md"]);
     for (path, text) in rp2040_parts::footprints()
         .into_iter()
         .chain(usb_si::files())
@@ -5242,3 +5242,16 @@ const RP2040_OFF_CENTRE: &[(&str, &str)] = &[
     ("track/r218-0", "J6/6@p6"),
     ("track/r219-0", "J6/6@p13"),
 ];
+
+/// ryueda 15.F: the shipped skills hash the same on every platform (the
+/// tree is embedded with `eol=lf`); this moves with any skill's text, so
+/// regenerate it with the skills and review that only `skills` moved.
+#[test]
+fn the_skills_hash_the_same_everywhere() {
+    let mut golden = Golden::new("tests/golden/skills.txt");
+    let s = ryueda::skills::shipped();
+    golden
+        .got
+        .insert("skills".to_owned(), format!("{} {}", s.files.len(), s.hash));
+    golden.finish();
+}

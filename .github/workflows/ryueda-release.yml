@@ -144,6 +144,10 @@ jobs:
             Linux) mkdir -p "dist/$NAME/share" && cp packaging/linux/ryueda.desktop packaging/linux/ryueda.xml "dist/$NAME/share/" ;;
             macOS) mkdir -p "dist/$NAME/share" && cp packaging/macos/ryueda.applescript "dist/$NAME/share/" ;;
           esac
+          # Agent skills (ryueda 15.F), stamped with this version by the
+          # built binary itself, for agents that take them from the archive.
+          mkdir -p "dist/$NAME/share"
+          "dist/$NAME/ryueda$x" skills install --dir "dist/$NAME/share/skills" >/dev/null
       - name: smoke test
         shell: bash
         run: |
