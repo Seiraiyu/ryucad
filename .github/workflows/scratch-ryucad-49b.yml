@@ -1,0 +1,55 @@
+name: scratch ryucad 49.B (never merged)
+
+# Runs ryucad 49.B's Windows installer tests on windows-latest, which
+# nothing on a pull request does (ryucad-core.md, sign.A). This workflow
+# lives only on the two scratch branches, which are never merged and never
+# deleted. It runs on a push to them and on nothing else.
+on:
+  push:
+    branches: [scratch/ryucad-49b-windows, scratch/ryucad-49b-windows-before]
+
+permissions:
+  contents: read
+
+jobs:
+  installers:
+    name: install.ps1's tests and the archive's skills
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - run: cargo build --locked --release -p ryucad
+      - name: PSScriptAnalyzer
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) {
+            Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          }
+          $findings = 'install.ps1', 'scripts/test-install.ps1' |
+            ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Severity Warning, Error }
+          $findings
+          if ($findings) { throw 'PSScriptAnalyzer findings' }
+      - name: Windows PowerShell 5.1
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: scripts/test-install.ps1 -Shell powershell
+      - name: PowerShell 7
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: scripts/test-install.ps1 -Shell pwsh
+      - name: the archive's share/skills, as release.yml's stage step writes them
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          NAME=ryucad-0.0.0-x86_64-pc-windows-msvc
+          x=.exe
+          mkdir -p "dist/$NAME/share"
+          cp "target/release/ryucad$x" "dist/$NAME/"
+          "dist/$NAME/ryucad$x" skills install --dir "dist/$NAME/share/skills" >/dev/null
+          test -f "dist/$NAME/share/skills/ryucad-start/.ryucad-skill"
+          grep -q 'ryucad-version: "0.0.0"' "dist/$NAME/share/skills/ryucad-start/SKILL.md"
+          ls -a "dist/$NAME/share/skills" "dist/$NAME/share/skills/ryucad-start"
