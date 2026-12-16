@@ -453,6 +453,8 @@ pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read>
             "version" | "generator" | "generator_version" | "uuid" | "tstamp" | "tedit"
             | "locked" | "placed" => {}
             "embedded_fonts" if !yes(node) => {}
+            // KiCad 10's default: pads sharing a number aren't jumpers.
+            "duplicate_pad_numbers_are_jumpers" if !yes(node) => {}
             h => notes.ignore(h),
         }
     }

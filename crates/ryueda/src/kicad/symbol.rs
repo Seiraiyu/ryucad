@@ -294,7 +294,9 @@ pub(crate) fn item(node: &Sexpr, notes: &mut Notes) -> Result<Item> {
             // Look, and KiCad's bookkeeping: the style's, not data.
             Some("pin_names" | "pin_numbers" | "embedded_fonts") => {}
             // KiCad's flags at their defaults say nothing.
-            Some("in_bom" | "on_board") if yes(child) => {}
+            Some("in_bom" | "on_board" | "in_pos_files") if yes(child) => {}
+            // KiCad 10's: pins sharing a number aren't jumpers.
+            Some("duplicate_pin_numbers_are_jumpers") if !yes(child) => {}
             Some("exclude_from_sim") => it.exclude_from_sim = yes(child),
             Some(h) => notes.ignore(format!("symbol.{h}")),
             None => return Err(unreadable(child.pos(), "a list was expected")),
@@ -770,6 +772,29 @@ pub(crate) mod tests {
         );
         let newer = read("(kicad_symbol_lib (version 20260101))").unwrap();
         assert_eq!(newer.notes.newer, Some(20260101));
+    }
+
+    #[test]
+    fn kicad_10s_flags_at_their_defaults_say_nothing() {
+        let lib = read(
+            r#"(kicad_symbol_lib (version 20251024)
+  (symbol "R" (exclude_from_sim no) (in_bom yes) (on_board yes) (in_pos_files yes)
+    (duplicate_pin_numbers_are_jumpers no)
+    (property "Reference" "R") (property "Value" "R")
+    (symbol "R_1_1" (pin passive line (at 0 0 0) (length 2.54) (name "~") (number "1")))))"#,
+        )
+        .unwrap();
+        assert!(lib.notes.ignored.is_empty(), "{:?}", lib.notes.ignored);
+        let jumpers = read(
+            r#"(kicad_symbol_lib (version 20251024)
+  (symbol "J" (in_pos_files no) (duplicate_pin_numbers_are_jumpers yes)
+    (property "Reference" "J") (property "Value" "J")))"#,
+        )
+        .unwrap();
+        assert_eq!(
+            jumpers.notes.ignored.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["symbol.duplicate_pin_numbers_are_jumpers", "symbol.in_pos_files"]
+        );
     }
 
     const STACKED: &str = r##"(lib_symbols (symbol "J:RJ" (property "Reference" "J") (property "Value" "RJ")

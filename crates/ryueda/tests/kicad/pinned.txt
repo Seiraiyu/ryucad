@@ -19,3 +19,9 @@ imports 9.0.9 footprints 15361
 imports 9.0.9 models 7047
 imports 9.0.9 sim_builtin 129
 imports 9.0.9 sim_exclude 32
+imports 10.0.9 symbols 10352
+imports 10.0.9 components 22506
+imports 10.0.9 footprints 15418
+imports 10.0.9 models 7093
+imports 10.0.9 sim_builtin 129
+imports 10.0.9 sim_exclude 32
