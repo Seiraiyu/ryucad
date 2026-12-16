@@ -1667,6 +1667,66 @@ pub struct Tree {
     /// Rows were opened or closed by hand since the window last saved
     /// them (`ui.tree`, #1271).
     dirty: bool,
+    /// Bumped whenever a row is opened or closed: what is shown is kept
+    /// under it ([`ShownCached`], #1503).
+    rev: u64,
+}
+
+/// What [`Tree::shown`] reads of the tile's state, besides the rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ShownKey {
+    query: String,
+    filters: [bool; 3],
+    open: u64,
+}
+
+/// Shown rows kept: the rows (held, so the `Arc` is never another's)
+/// and the tile's state they were worked out from.
+type KeptShown = (Arc<Vec<Row>>, ShownKey, Arc<Vec<Shown>>);
+
+/// The rows [`Tree::shown`] kept, for the rows and the tile's state they
+/// were kept from (#1503).
+#[derive(Debug, Default)]
+pub struct ShownCached {
+    at: Option<KeptShown>,
+    /// How many times they were worked out (tests read it).
+    pub builds: u64,
+}
+
+impl ShownCached {
+    /// `tree.shown(rows, names)`, kept while the rows (the same `Arc`)
+    /// and the query, filters and open rows are unchanged. `names` reads
+    /// meshes, which only change with the model, and so with the rows.
+    /// Debug builds work it out again on a hit and check it.
+    pub fn shown(
+        &mut self,
+        tree: &Tree,
+        rows: &Arc<Vec<Row>>,
+        names: &dyn Fn(&BodyKey, &str) -> bool,
+    ) -> Arc<Vec<Shown>> {
+        let key = ShownKey {
+            query: tree.query.clone(),
+            filters: [tree.failing, tree.changed, tree.hidden],
+            open: tree.rev,
+        };
+        if let Some((r, k, shown)) = &self.at
+            && Arc::ptr_eq(r, rows)
+            && *k == key
+        {
+            if cfg!(debug_assertions) {
+                assert_eq!(
+                    **shown,
+                    tree.shown(rows, names),
+                    "the tree's kept shown rows are stale at {key:?}"
+                );
+            }
+            return shown.clone();
+        }
+        let shown = Arc::new(tree.shown(rows, names));
+        self.builds += 1;
+        self.at = Some((rows.clone(), key, shown.clone()));
+        shown
+    }
 }
 
 impl Tree {
@@ -1686,6 +1746,7 @@ impl Tree {
     pub fn set_open(&mut self, id: &str, open: bool) {
         if self.open.insert(id.to_owned(), open) != Some(open) {
             self.dirty = true;
+            self.rev += 1;
         }
     }
 
@@ -1743,6 +1804,7 @@ impl Tree {
                 self.open.insert(id.clone(), o);
             }
         }
+        self.rev += 1;
     }
 
     /// Opens every row above the row `id` names, so it is drawn (#782):
@@ -3539,5 +3601,34 @@ mod tests {
         c.rows(Inputs::default(), || vec![row("p")]);
         // An input changed without its counter.
         c.rows(Inputs::default(), || vec![row("p (1 failed)")]);
+    }
+
+    #[test]
+    fn shown_rows_are_kept_until_the_rows_or_the_tiles_state_move() {
+        let (states, pdm) = (States::default(), BTreeMap::new());
+        let m = model();
+        let rows = Arc::new(rows(&source(&m, &states, &pdm)));
+        let names = |_: &BodyKey, _: &str| false;
+        let mut t = Tree::default();
+        let mut c = ShownCached::default();
+        let closed = c.shown(&t, &rows, &names);
+        assert!(Arc::ptr_eq(&closed, &c.shown(&t, &rows, &names)));
+        assert_eq!(c.builds, 1);
+        // A row opened: worked out again.
+        t.set_open("part:frame", true);
+        let open = c.shown(&t, &rows, &names);
+        assert_eq!(*open, t.shown(&rows, &names));
+        assert!(open.len() > closed.len());
+        // The same state again is no change.
+        t.set_open("part:frame", true);
+        c.shown(&t, &rows, &names);
+        assert_eq!(c.builds, 2);
+        // A query, a filter, and rows built again each are.
+        t.query = "pin".into();
+        c.shown(&t, &rows, &names);
+        t.failing = true;
+        c.shown(&t, &rows, &names);
+        c.shown(&t, &Arc::new((*rows).clone()), &names);
+        assert_eq!(c.builds, 5);
     }
 }
