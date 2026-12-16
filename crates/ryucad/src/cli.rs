@@ -8202,6 +8202,14 @@ pub fn main() -> ExitCode {
     }
     let mut warnings = Vec::new();
     let outcome = run(&cli, &mut warnings);
+    // The agent's skills are the user's, not the project's: a warning,
+    // never an issue that makes the project unhealthy.
+    if outcome.is_ok()
+        && matches!(&cli.command, Command::Doctor { repairs, .. } if repairs.is_empty())
+        && let Some(w) = ryucad::skills::stale_warning()
+    {
+        warnings.push(w);
+    }
     finish(outcome, warnings, cli.pretty)
 }
 

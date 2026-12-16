@@ -61,6 +61,8 @@ impl Pair {
             .env("RYUCAD_ID_SEED", "cli")
             .env("RYUCAD_NOW", "2026-11-05T14:02:11Z")
             .env("RYUCAD_CONFIG_DIR", self.run.with_file_name("config"))
+            // The agent skills folder too: doctor reads it.
+            .env("CLAUDE_CONFIG_DIR", self.run.with_file_name("claude"))
             .env("RYUCAD_CACHE_DIR", root.with_extension("cache"))
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -82,6 +84,8 @@ impl Pair {
             .env("RYUCAD_ID_SEED", "cli")
             .env("RYUCAD_NOW", "2026-11-05T14:02:11Z")
             .env("RYUCAD_CONFIG_DIR", self.run.with_file_name("config"))
+            // The agent skills folder too: doctor reads it.
+            .env("CLAUDE_CONFIG_DIR", self.run.with_file_name("claude"))
             // Each project its own disk cache, as two machines would have.
             .env("RYUCAD_CACHE_DIR", root.with_extension("cache"));
         if root == self.direct {
@@ -180,6 +184,8 @@ impl Pair {
             .env("RYUCAD_ID_SEED", "cli")
             .env("RYUCAD_NOW", "2026-11-05T14:02:11Z")
             .env("RYUCAD_CONFIG_DIR", self.run.with_file_name("config"))
+            // The agent skills folder too: doctor reads it.
+            .env("CLAUDE_CONFIG_DIR", self.run.with_file_name("claude"))
             .env("RYUCAD_CACHE_DIR", root.with_extension("cache"))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -11907,4 +11913,19 @@ fn skills_install_where_asked_and_list_their_state() {
     };
     assert_eq!(state("ryucad-start"), "foreign", "{v}");
     assert_eq!(state("ryucad-parts"), "installed", "{v}");
+}
+
+#[test]
+fn doctor_warns_of_skills_another_version_installed() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    assert_eq!(p.ok(&["doctor"])["healthy"], true);
+    let skill = p.run.with_file_name("claude").join("skills/ryucad-start");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join(".ryucad-skill"), "ryucad 0.0.1-old abc\n").unwrap();
+    let (code, v) = p.both_from("", &["doctor"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["healthy"], true, "a user's skills are not the project's health");
+    let w = v["warnings"][0].as_str().unwrap();
+    assert!(w.starts_with("skills_stale:") && w.contains("ryucad skills install"), "{w}");
 }

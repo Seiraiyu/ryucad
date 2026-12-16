@@ -137,6 +137,20 @@ pub fn install(dir: Option<&std::path::Path>, warnings: &mut Vec<String>) -> Res
     }))
 }
 
+/// doctor's warning when the default folder holds ryucad skills of
+/// another version than this binary's; None when none are installed.
+pub fn stale_warning() -> Option<String> {
+    let dir = shared::default_dir()?;
+    let v = env!("CARGO_PKG_VERSION");
+    let mine = shared::installed(&dir, PRODUCT);
+    let old = mine.iter().find(|i| i.version != v)?;
+    Some(format!(
+        "skills_stale: the ryucad skills in {} are ryucad {}'s and this is {v}; run `ryucad skills install`",
+        dir.display(),
+        old.version
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
