@@ -515,3 +515,27 @@ fn a_spline_cornered_prism_shrunk_past_its_corners_is_the_inset_box() {
         );
     }
 }
+
+/// Design 1448 (question 2013): cylinders grown past their radius, a
+/// thin pin and a thick one, and a rounded prism grown past its
+/// corners: the fills about the circles are bands of spindle tori, and
+/// each encloses Steiner's volume.
+#[test]
+fn pins_and_prisms_grown_past_their_radius() {
+    use core::f64::consts::PI;
+    use ryukei_testkit::prisms::{grown_volume, rounded_prism, rounded_section};
+    for (r, h, d) in [(0.04, 0.5, 0.05), (0.5, 1.0, 0.6)] {
+        let (c, _) = primitive::cylinder(K, r, h, &Rigid::IDENTITY).unwrap();
+        let (o, _) = offset_body(OFF, &c, &by(d)).unwrap_or_else(|e| panic!("r {r} by {d}: {e:?}"));
+        near(
+            volume(&o, 2e-4),
+            grown_volume(PI * r * r, 2.0 * PI * r, h, d),
+            2e-3,
+        );
+    }
+    let (a, b, h, q, d) = (1.0, 0.6, 0.5, 0.05, 0.08);
+    let p = rounded_prism(K, a, b, h, q, false).unwrap();
+    let (o, _) = offset_body(OFF, &p, &by(d)).unwrap();
+    let (area, perimeter) = rounded_section(a, b, q);
+    near(volume(&o, 2e-4), grown_volume(area, perimeter, h, d), 2e-3);
+}
