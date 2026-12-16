@@ -115,7 +115,15 @@ pub fn plan_over(
     if let Some(d) = &m.design {
         {
             let _s = crate::profile::stage("import.plan.design");
-            plan_design(p, name, d, &m.footprint_names, opts, &mut out)?;
+            plan_design(
+                p,
+                session.project(),
+                name,
+                d,
+                &m.footprint_names,
+                opts,
+                &mut out,
+            )?;
         }
         {
             let _s = crate::profile::stage("import.plan.layouts");
@@ -431,7 +439,24 @@ fn taken(id: &Id, key: &Key, path: &str) -> Error {
 
 /// The one footprint named `want` in the project's own library or a
 /// library it names, as a reference; `None` when none or several are.
-fn footprint_by_name(p: &Project, want: &str) -> Option<LibRef> {
+/// `held`, what the component names now (an update's), wins while it
+/// still names a footprint called `want` (ryueda 22.C, #1426), so a
+/// second footprint of that name appearing changes nothing.
+fn footprint_by_name(p: &Project, want: &str, held: Option<&LibRef>) -> Option<LibRef> {
+    let names = |r: &LibRef| {
+        let alias = r
+            .library
+            .as_ref()
+            .map_or(crate::project::SELF, |l| l.as_str());
+        p.libraries
+            .get(alias)
+            .and_then(|l| l.as_ref().ok())
+            .and_then(|l| l.footprints.get(&r.id))
+            .is_some_and(|f| f.item.as_ref().is_ok_and(|f| f.name == want))
+    };
+    if let Some(h) = held.filter(|h| names(h)) {
+        return Some(h.clone());
+    }
     let mut found = Vec::new();
     for (alias, lib) in &p.libraries {
         let Ok(lib) = lib else { continue };
@@ -454,8 +479,17 @@ fn footprint_by_name(p: &Project, want: &str) -> Option<LibRef> {
     }
 }
 
+/// The footprint the component file at `path` names now, if any.
+fn held_footprint(p: &Project, path: &str) -> Option<LibRef> {
+    let bytes = std::fs::read(p.root.join(path)).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    serde_json::from_value(v.get("footprint")?.clone()).ok()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn plan_design(
     p: &Project,
+    held: &Project,
     name: &Id,
     d: &model::Design,
     names: &BTreeMap<(Key, Key), (String, String)>,
@@ -688,7 +722,8 @@ fn plan_design(
                 )?)),
                 None => match names.get(&(bk.clone(), k.clone())) {
                     Some((want, source)) => {
-                        let found = footprint_by_name(p, want);
+                        let now = held_footprint(held, &part_path(&bid, Part::Component, &of(k)));
+                        let found = footprint_by_name(p, want, now.as_ref());
                         if found.is_none() {
                             out.notes.push(
                                 Note::warning(

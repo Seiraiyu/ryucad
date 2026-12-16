@@ -12676,6 +12676,96 @@ fn a_capture_edif_design_imports() {
     assert!(u["changed"].as_array().unwrap().is_empty(), "{u}");
 }
 
+/// The component file an import wrote for `refdes`.
+fn component_written(p: &Pair, a: &Value, refdes: &str) -> Value {
+    a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .filter(|w| w.contains("/components/"))
+        .map(|w| {
+            serde_json::from_str::<Value>(
+                &fs::read_to_string(p.direct.join("board").join(w)).unwrap(),
+            )
+            .unwrap()
+        })
+        .find(|c| c["refdes"] == refdes)
+        .unwrap()
+}
+
+/// A library project `name` beside the project holding one footprint
+/// `footprint`, the same bytes in both of the pair's folders.
+fn library_beside(p: &Pair, name: &str, footprint: &str) {
+    fs::create_dir_all(p.direct.join(name)).unwrap();
+    let (code, v) = p.run_in(&p.direct, name, &["init", "--library"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = p.run_in(&p.direct, name, &["footprint", "create", footprint]);
+    assert_eq!(code, 0, "{v}");
+    let _ = fs::remove_dir_all(p.daemon.join(name));
+    copy_tree(&p.direct.join(name), &p.daemon.join(name));
+    // Added in each folder apart: the daemon's `lib add` answers another
+    // revision for the library than the library itself says.
+    for top in [&p.direct, &p.daemon] {
+        let (code, v) = p.run_in(top, "board", &["lib", "add", name, &format!("../{name}")]);
+        assert_eq!(code, 0, "{v}");
+    }
+}
+
+/// The import's parts whose footprints are missing, by designator.
+fn footprints_missing(a: &Value) -> Vec<String> {
+    a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["code"] == "import_footprint_missing")
+        .map(|n| n["details"]["item"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// #1426: a part's PCB Footprint found in a library the project aliases,
+/// kept by `import update` when a second footprint of that name appears
+/// in another library (ryueda 22.C).
+#[test]
+fn an_edif_parts_footprint_resolves_in_an_aliased_library_and_stays_on_update() {
+    let p = with_edif_fixture("capture-small.edf");
+    library_beside(&p, "parts", "SOIC8");
+    let a = p.ok(&["import", "design", "../src/capture-small.edf"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    assert!(!footprints_missing(&a).contains(&"U1".to_owned()), "{a}");
+    let u1 = component_written(&p, &a, "U1");
+    assert_eq!(
+        u1["footprint"],
+        json!({"library": "parts", "id": "soic8"}),
+        "{u1}"
+    );
+    assert_eq!(p.ok(&["import", "check", &name])["ok"], true);
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([]), "{u}");
+
+    // A second SOIC8 in the project's own library: U1 keeps the one it
+    // resolved to, and an update changes nothing.
+    p.ok(&["footprint", "create", "SOIC8"]);
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([]), "{u}");
+    assert_eq!(
+        component_written(&p, &a, "U1")["footprint"],
+        json!({"library": "parts", "id": "soic8"})
+    );
+    assert_eq!(p.ok(&["import", "check", &name])["ok"], true);
+}
+
+/// #1426: two footprints of one name, in two libraries, leave the part
+/// missing at a first import.
+#[test]
+fn two_footprints_of_one_name_leave_an_edif_part_missing() {
+    let p = with_edif_fixture("capture-small.edf");
+    library_beside(&p, "parts", "SOIC8");
+    p.ok(&["footprint", "create", "SOIC8"]);
+    let a = p.ok(&["import", "design", "../src/capture-small.edf"]);
+    assert!(footprints_missing(&a).contains(&"U1".to_owned()), "{a}");
+}
+
 #[test]
 fn an_edif_parts_footprint_is_found_by_name_in_the_projects_library() {
     // U1's PCB Footprint is SOIC8: one footprint of that name in the
