@@ -469,18 +469,87 @@ impl Flat {
     }
 }
 
-/// A datum's flat geometry, placed; `None` for a reference that names no
-/// datum.
-fn datum_flat(s: &mut Session, reference: &str) -> Result<Option<(Flat, &'static str)>> {
+/// A side of a datum measure: its flat geometry, what it is, and a
+/// coordinate system's frame.
+type Side = (Flat, &'static str, Option<ryukei::geom::Frame>);
+
+/// The sketch point `reference` names, placed in the model it starts at:
+/// `<part>/<sketch>/<point>`, or through an assembly's instances
+/// `<assembly>/<instance>/…/<sketch>/<point>` (placed by the occurrence's
+/// pose, as a datum is). `None` for anything else, which measures as it
+/// always has: a sketch's line, arc or circle is still refused by
+/// [`locate`] (ryucad 46.C).
+fn sketch_point(s: &mut Session, reference: &str) -> Result<Option<Point3>> {
+    let segments: Vec<&str> = reference.split('/').collect();
+    let [first, path @ .., sketch, entity] = segments.as_slice() else {
+        return Ok(None);
+    };
+    let (Ok(part), Ok(sketch), Ok(entity)) = (
+        Id::parse(first, "part"),
+        Id::parse(sketch, "feature"),
+        Id::parse(entity, "entity"),
+    ) else {
+        return Ok(None);
+    };
+    let Some(p) = s.project().parts.get(&part) else {
+        return Ok(None);
+    };
+    let (leaf, pose) = if crate::part::part_kind(p) == PartKind::Assembly {
+        if path.is_empty() {
+            return Ok(None);
+        }
+        let Ok(r) = EntityRef::parse(&format!("{part}/{}", path.join("/"))) else {
+            return Ok(None);
+        };
+        let path = r.in_assembly().path;
+        let model = s.model(&part, &crate::doc::assembly::Rev::Working)?;
+        match model.occurrences.iter().find(|o| o.path == path) {
+            Some(o) => (o.part.clone(), o.pose),
+            None => return Ok(None),
+        }
+    } else if path.is_empty() {
+        (part, Rigid::IDENTITY)
+    } else {
+        return Ok(None);
+    };
+    let built = s.rebuilt(&leaf)?;
+    let Some((_, Ok(out))) = built.features.iter().find(|(id, _)| *id == sketch) else {
+        return Ok(None);
+    };
+    let Some(sk) = out.sketch() else {
+        return Ok(None);
+    };
+    Ok(match sk.sketch.entities.get(&entity).map(|e| &e.geometry) {
+        Some(crate::doc::sketch::Geometry::Point { m }) => {
+            Some(pose.apply_point(sk.frame.apply_point(Point3::new(m[0], m[1], 0.0))))
+        }
+        _ => None,
+    })
+}
+
+/// A datum's flat geometry, placed, what it is, and a coordinate system's
+/// frame (it measures against another reference as its origin); `None`
+/// for a reference that names no datum. A sketch point is a point,
+/// measured as a datum point is.
+fn datum_flat(s: &mut Session, reference: &str) -> Result<Option<Side>> {
     use crate::geometry::Geom;
+    if let Some(p) = sketch_point(s, reference)? {
+        return Ok(Some((Flat::Point(p), "sketch point", None)));
+    }
     Ok(
         crate::geometry::locate(s, reference)?.map(|d| match d.geom {
+            Geom::Plane(p) if d.system => (
+                Flat::Point(p.frame.origin()),
+                "coordinate system",
+                Some(p.frame),
+            ),
             Geom::Plane(p) => (
                 Flat::Plane(p.frame.origin(), p.frame.z().get()),
                 "datum plane",
+                None,
             ),
-            Geom::Axis(l) => (Flat::Line(l.origin, l.dir.get()), "datum axis"),
-            Geom::Point(q) => (Flat::Point(q), "datum point"),
+            Geom::Axis(l) => (Flat::Line(l.origin, l.dir.get()), "datum axis", None),
+            Geom::Point(q) => (Flat::Point(q), "datum point", None),
             Geom::Curve(_) => unreachable!("a datum is no curve"),
         }),
     )
@@ -627,7 +696,7 @@ fn flat_report(f: Flat, unit: Unit) -> Value {
 /// `measure` where a reference names a datum: one gives its geometry; two
 /// give the distance and angle in closed form. `None` when neither does.
 fn datum_measure(s: &mut Session, refs: &[&str], unit: Unit) -> Result<Option<Value>> {
-    let sides: Vec<Option<(Flat, &'static str)>> = refs
+    let sides: Vec<Option<Side>> = refs
         .iter()
         .map(|r| datum_flat(s, r))
         .collect::<Result<_>>()?;
@@ -641,18 +710,28 @@ fn datum_measure(s: &mut Session, refs: &[&str], unit: Unit) -> Result<Option<Va
             None => {
                 let l = locate(s, r)?;
                 let kind = l.first().map_or("entity", |x| x.kind);
-                flats.push((body_flat(&l, r)?, kind));
+                flats.push((body_flat(&l, r)?, kind, None));
             }
         }
     }
     Ok(Some(match flats.as_slice() {
-        [(f, kind)] => {
-            let mut v = flat_report(*f, unit);
+        [(f, kind, frame)] => {
+            let mut v = match frame {
+                Some(fr) => {
+                    let u = |u: UnitVector3| {
+                        let u = u.get();
+                        json!([u.x, u.y, u.z])
+                    };
+                    json!({"origin": point(fr.origin(), unit), "x": u(fr.x()),
+                           "y": u(fr.y()), "z": u(fr.z())})
+                }
+                None => flat_report(*f, unit),
+            };
             v["entity"] = json!(refs[0]);
             v["kind"] = json!(kind);
             v
         }
-        [(a, ka), (b, kb)] => {
+        [(a, ka, _), (b, kb, _)] => {
             let (d, points) = flat_distance(*a, *b);
             let mut v = json!({
                 "entities": refs,
@@ -863,6 +942,7 @@ pub fn run(
             .and_then(|r| r.split('/').next()),
     )?;
     add_components(&mut v, &axes, unit);
+    add_coordinates(&mut v, &axes, unit);
     v["mode"] = json!(mode.name());
     if let Some(c) = commit {
         v["commit"] = json!(c);
@@ -939,6 +1019,32 @@ fn direction_of(s: &mut Session, r: &str) -> Result<Option<Vector3>> {
         }) => Some(l.pose.apply_unit(normal).get()),
         _ => None,
     })
+}
+
+/// `coordinates: {x, y, z}` of an answer's one point in a coordinate
+/// system: a vertex's or free point's `point`, or a datum point's or a
+/// sketch point's `origin`. Nothing for two points, or for a frame with no origin.
+fn add_coordinates(v: &mut Value, axes: &frame::Axes, unit: Unit) {
+    let Some(o) = axes.1 else { return };
+    if v.get("points").is_some() {
+        return;
+    }
+    let at = if v["point"]["m"].is_array() {
+        &v["point"]["m"]
+    } else if v["kind"] == "datum point" || v["kind"] == "sketch point" {
+        &v["origin"]["m"]
+    } else {
+        return;
+    };
+    let Some(p) = (|| {
+        let m = at.as_array()?;
+        Some(Point3::new(m[0].as_f64()?, m[1].as_f64()?, m[2].as_f64()?))
+    })() else {
+        return;
+    };
+    let w = p - o;
+    let c = |k: usize| value(Measured::Exact(w.dot(axes.0[k])), Kind::Length, unit);
+    v["coordinates"] = json!({"x": c(0), "y": c(1), "z": c(2)});
 }
 
 /// `components: {dx, dy, dz}` of the answer's two points in `axes`, each
@@ -1611,6 +1717,125 @@ mod tests {
             .code,
             Code::InvalidParam
         );
+    }
+
+    #[test]
+    fn components_and_coordinates_in_a_coordinate_system() {
+        let (_dir, mut s, body) = boxed();
+        // At (2, 0, 1) mm, turned a quarter about z: its x is the world's y.
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "coordinate_system", "id": "cs", "by": "offset",
+                   "from": "world", "translate": ["2 mm", "0 mm", "1 mm"],
+                   "rotate": [{"about": "z", "angle": "90 deg"}]}),
+        )
+        .unwrap();
+        let pts = json!([{"point": [0, 0, 0]}, {"point": ["3 mm", "4 mm", "12 mm"]}]);
+        let r = call(&mut s, "measure", json!({"picks": pts, "frame": "p/cs"})).unwrap();
+        let c = |k: &str| r["components"][k]["m"].as_f64().unwrap();
+        assert!((c("dx") - 0.004).abs() < 1e-15, "{r}");
+        assert!((c("dy") + 0.003).abs() < 1e-15, "{r}");
+        assert!((c("dz") - 0.012).abs() < 1e-15, "{r}");
+        assert!(
+            r.get("coordinates").is_none(),
+            "two points: components only"
+        );
+        // One point: its coordinates in the system.
+        let r = call(
+            &mut s,
+            "measure",
+            json!({"picks": [{"point": ["3 mm", "4 mm", "12 mm"]}], "frame": "p/cs"}),
+        )
+        .unwrap();
+        let k = |a: &str| r["coordinates"][a]["m"].as_f64().unwrap();
+        assert!((k("x") - 0.004).abs() < 1e-15, "{r}");
+        assert!((k("y") + 0.001).abs() < 1e-15, "{r}");
+        assert!((k("z") - 0.011).abs() < 1e-15, "{r}");
+        // A vertex, and a datum point, alike.
+        let v = format!("p/b/{}", body["vertices"][0]["name"].as_str().unwrap());
+        let r = call(&mut s, "measure", json!({"picks": [v], "frame": "p/cs"})).unwrap();
+        assert!(r["coordinates"]["x"]["m"].is_number(), "{r}");
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "point", "id": "q", "by": "coordinates",
+                   "coordinates": ["2 mm", "5 mm", "1 mm"]}),
+        )
+        .unwrap();
+        let r = call(
+            &mut s,
+            "measure",
+            json!({"picks": ["p/q"], "frame": "p/cs"}),
+        )
+        .unwrap();
+        assert!(
+            (r["coordinates"]["x"]["m"].as_f64().unwrap() - 0.005).abs() < 1e-15,
+            "{r}"
+        );
+        // A datum plane gives components but no coordinates, as before.
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "plane", "id": "d", "by": "offset", "from": "xy",
+                   "distance": 1}),
+        )
+        .unwrap();
+        let r = call(&mut s, "measure", json!({"picks": ["p/q"], "frame": "p/d"})).unwrap();
+        assert!(r.get("coordinates").is_none(), "{r}");
+    }
+
+    #[test]
+    fn a_sketch_point_is_measured_as_a_point() {
+        let (_dir, mut s, _) = boxed();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "sketch", "id": "sk", "plane": "xy"}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "sketch.edit",
+            json!({"part": "p", "sketch": "sk", "ops": [
+                {"op": "add", "id": "p1", "type": "point", "at": [3, 4]},
+                {"op": "add", "type": "fix", "a": "p1"},
+                {"op": "add", "id": "p2", "type": "point", "at": [8, 4]},
+                {"op": "add", "type": "fix", "a": "p2"},
+                {"op": "add", "id": "l1", "type": "line", "start": "p1", "end": "p2"}]}),
+        )
+        .unwrap();
+        // Alone: where it is, as a datum point answers.
+        let r = call(&mut s, "measure", json!({"picks": ["p/sk/p1"]})).unwrap();
+        assert_eq!(r["kind"], "sketch point", "{r}");
+        assert_eq!(r["origin"]["m"], json!([0.003, 0.004, 0.0]), "{r}");
+        // Two of them: the distance between, in closed form.
+        let r = call(&mut s, "measure", json!({"picks": ["p/sk/p1", "p/sk/p2"]})).unwrap();
+        assert_eq!(r["distance"]["m"], 0.005, "{r}");
+        // In a coordinate system: its coordinates. The system is at
+        // (2, 0, 1) mm, turned a quarter about z, so its x is the world's y.
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "coordinate_system", "id": "cs", "by": "offset",
+                   "from": "world", "translate": ["2 mm", "0 mm", "1 mm"],
+                   "rotate": [{"about": "z", "angle": "90 deg"}]}),
+        )
+        .unwrap();
+        let r = call(
+            &mut s,
+            "measure",
+            json!({"picks": ["p/sk/p1"], "frame": "p/cs"}),
+        )
+        .unwrap();
+        let k = |a: &str| r["coordinates"][a]["m"].as_f64().unwrap();
+        assert!((k("x") - 0.004).abs() < 1e-15, "{r}");
+        assert!((k("y") + 0.001).abs() < 1e-15, "{r}");
+        assert!((k("z") + 0.001).abs() < 1e-15, "{r}");
+        // A sketch's line is still refused.
+        let e = call(&mut s, "measure", json!({"picks": ["p/sk/l1"]})).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e}");
+        assert!(e.message.contains("sketch entity"), "{e}");
     }
 
     #[test]

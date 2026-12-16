@@ -9,12 +9,18 @@ use ryukei::geom::Point3;
 use ryukei::measure::{self as kernel, EdgeShape, FaceShape, Properties, Value as Measured};
 use serde_json::{Value, json};
 
+/// Whether `kind` is measured in closed form as a datum is: a datum, a
+/// coordinate system or a sketch point (ryucad 46.C).
+fn closed_form(kind: &str) -> bool {
+    kind.starts_with("datum") || matches!(kind, "coordinate system" | "sketch point")
+}
+
 /// Whether `legacy` answered as a hole, a path or a datum (one, two, or a
 /// datum and an entity): no picks to resolve, its own rule.
 pub fn own(v: &Value) -> bool {
     let special = |k: &Value| {
         k.as_str()
-            .is_some_and(|k| matches!(k, "hole" | "path" | "helix") || k.starts_with("datum"))
+            .is_some_and(|k| matches!(k, "hole" | "path" | "helix") || closed_form(k))
     };
     special(&v["kind"])
         || v["kinds"]
@@ -27,11 +33,7 @@ pub fn own(v: &Value) -> bool {
 pub fn annotate(v: &mut Value, picks: &[Resolved], unit: Unit) {
     if own(v) {
         let k = v["kind"].as_str().unwrap_or("datum").to_owned();
-        v["rule"] = json!(if k.starts_with("datum") {
-            "datum"
-        } else {
-            k.as_str()
-        });
+        v["rule"] = json!(if closed_form(&k) { "datum" } else { k.as_str() });
         return;
     }
     let one = |r: &Resolved| match r.sides.as_slice() {
