@@ -760,6 +760,22 @@ impl Pipe {
         self.with_radius(self.radius + d)
     }
 
+    /// [`Pipe::with_radius`], but where the new radius folds the pipe a
+    /// folding one (see [`Pipe::new_folding`]).
+    pub(crate) fn with_radius_folding(&self, radius: f64) -> Result<Self, Error> {
+        self.with_radius(radius).or_else(|_| match &self.rail {
+            None => Self::new_in(self.spine.clone(), radius, self.anchor.clone(), true),
+            Some(r) => Self::on_rail_in(
+                self.spine.clone(),
+                radius,
+                self.anchor.clone(),
+                r.pcurve.clone(),
+                r.map,
+                true,
+            ),
+        })
+    }
+
     /// The pipe about the same spine, anchored alike (so with the same
     /// frame), of another radius, certified again.
     pub(crate) fn with_radius(&self, radius: f64) -> Result<Self, Error> {

@@ -48,10 +48,10 @@ pub(crate) fn inverted(s: &Surface, d: f64) -> Option<Option<(Surface, Inversion
     }
     let r2 = -r2;
     // The other side of the spine: the same frame, its angle `θ + π`, as
-    // the torus's `v + π`. Refused where the new radius folds the pipe
-    // (`Pipe::new`'s own check against the spine's curvature).
+    // the torus's `v + π`. Where the new radius folds the pipe it may
+    // fold: the envelope drops the face untested (design 1448).
     if let Surface::Pipe(p) = s {
-        return Some(p.with_radius(r2).ok().map(|c| {
+        return Some(p.with_radius_folding(r2).ok().map(|c| {
             (
                 Surface::Pipe(Arc::new(c)),
                 Inversion {
@@ -170,7 +170,13 @@ mod tests {
             // At the spine, and past the spine's least radius of
             // curvature, it is refused.
             assert_eq!(inverted(&s, -R), Some(None));
-            assert_eq!(inverted(&s, -(R + 5.0)), Some(None));
+            // Past the spine's least radius of curvature it folds, which
+            // the envelope allows: it drops the face untested.
+            let Some(Some((Surface::Pipe(q), _))) = inverted(&s, -(R + 5.0)) else {
+                panic!("an inverted pipe");
+            };
+            assert!(q.folds());
+            assert_eq!(q.radius(), 5.0);
         }
     }
 
