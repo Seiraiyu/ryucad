@@ -12,7 +12,9 @@
 //! onto the plane, replace either. `flip` turns the normal over, keeping
 //! `x`.
 
-use crate::doc::datum::{Along, AxisBy, CurveAt, Datum, End, PlaneBy, PointBy};
+use crate::doc::datum::{
+    Along, AxisBy, CurveAt, Datum, End, PlaneBy, PointBy, SystemBy, SystemFrom,
+};
 use crate::doc::geometry::GeomRef;
 use crate::doc::project::Part;
 use crate::error::{Code, Error, Result};
@@ -29,6 +31,9 @@ use serde_json::{Value, json};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Made {
     pub geom: Geom,
+    /// Whether it is a coordinate system: `geom` is then its xy plane,
+    /// whose frame is the system (ryucad 46.C).
+    pub system: bool,
     pub hash: String,
 }
 
@@ -68,12 +73,62 @@ impl Made {
         }
         Made {
             geom,
+            system: false,
             hash: h.finalize().to_hex()[..32].to_owned(),
         }
     }
 
-    /// `plane`, `axis` or `point`.
+    /// A coordinate system (ryucad 46.C): its frame, kept as the plane it
+    /// gives (its xy, its own x), so every reader of a datum plane's frame
+    /// takes it exactly. Its hash is a tag and the frame's bits.
+    pub fn system(frame: Frame) -> Made {
+        let mut h = blake3::Hasher::new();
+        let mut bits = |xs: &[f64]| {
+            for x in xs {
+                h.update(&x.to_bits().to_le_bytes());
+            }
+        };
+        let o = frame.origin();
+        bits(&[3.0]);
+        bits(&[o.x, o.y, o.z]);
+        for u in [frame.x(), frame.y(), frame.z()] {
+            let u = u.get();
+            bits(&[u.x, u.y, u.z]);
+        }
+        Made {
+            geom: Geom::Plane(plane_of(frame)),
+            system: true,
+            hash: h.finalize().to_hex()[..32].to_owned(),
+        }
+    }
+
+    /// A coordinate system's frame; `None` for a plane, axis or point.
+    pub fn frame(&self) -> Option<Frame> {
+        match (&self.geom, self.system) {
+            (Geom::Plane(p), true) => Some(p.frame),
+            _ => None,
+        }
+    }
+
+    /// What it gives a field that takes geometry: a coordinate system its
+    /// xy plane, its z axis and its origin, in that order; any other datum
+    /// itself.
+    pub fn gives(&self) -> Vec<Geom> {
+        match self.frame() {
+            Some(f) => vec![
+                Geom::Plane(plane_of(f)),
+                Geom::Axis(Line::along(f.origin(), f.z())),
+                Geom::Point(f.origin()),
+            ],
+            None => vec![self.geom.clone()],
+        }
+    }
+
+    /// `plane`, `axis`, `point` or `coordinate_system`.
     pub fn kind(&self) -> &'static str {
+        if self.system {
+            return "coordinate_system";
+        }
         match self.geom {
             Geom::Plane(_) => "plane",
             Geom::Axis(_) => "axis",
@@ -83,10 +138,20 @@ impl Made {
     }
 
     /// Its geometry as rebuild reports and `inspect` give it, in meters:
-    /// `{kind, origin_m, normal | direction, x}`.
+    /// `{kind, origin_m, normal | direction, x}`, or a coordinate system's
+    /// `{kind, origin_m, x, y, z}`.
     pub fn report(&self) -> Value {
         let p = |p: Point3| json!([p.x, p.y, p.z]);
         let v = |v: Vector3| json!([v.x, v.y, v.z]);
+        if let Some(f) = self.frame() {
+            return json!({
+                "kind": "coordinate_system",
+                "origin_m": p(f.origin()),
+                "x": v(f.x().get()),
+                "y": v(f.y().get()),
+                "z": v(f.z().get()),
+            });
+        }
         match &self.geom {
             Geom::Plane(pl) => json!({
                 "kind": "plane",
@@ -107,6 +172,9 @@ impl Made {
 
 /// Builds datum `at.owner` from what its references resolve to.
 pub fn build(at: &At, d: &Datum) -> Result<Made> {
+    if let Datum::System(s) = d {
+        return Ok(Made::system(system_by(at, &s.by)?));
+    }
     let geom = match d {
         Datum::Plane(p) => {
             let mut plane = plane_by(at, &p.by)?;
@@ -132,6 +200,7 @@ pub fn build(at: &At, d: &Datum) -> Result<Made> {
             Geom::Axis(axis)
         }
         Datum::Point(p) => Geom::Point(point_by(at, &p.by)?),
+        Datum::System(_) => unreachable!("built above"),
     };
     Ok(Made::new(geom))
 }
@@ -702,6 +771,122 @@ fn cut(at: &At, p: Plane, g: Geom, none: &dyn Fn(&str) -> Error) -> Result<Point
 
 /// Where two axes meet within resolution: halfway between their nearest
 /// points. Parallel axes, and skew ones, don't.
+/// A frame at `o` with axis `z` and `x` projected normal to it, or
+/// `invalid_placement` outside the size box.
+fn frame_at(o: Point3, z: Vector3, x: Vector3) -> Result<Frame> {
+    Frame::new(o, z, x).map_err(|e| {
+        Error::new(
+            Code::InvalidPlacement,
+            "a coordinate system outside the ±500 m size box",
+        )
+        .with("kernel", format!("{e:?}"))
+    })
+}
+
+/// The frame of the coordinate system `g` (`{feature}`) names, in `role`:
+/// anything but a coordinate system is `reference_wrong_kind`.
+pub(crate) fn system_of(at: &At, role: &str, g: &GeomRef) -> Result<Frame> {
+    let GeomRef::Feature(f) = g else {
+        unreachable!("an offset's from reads as world or {{feature}}")
+    };
+    let wrong = |got: String| {
+        at.fail(
+            Code::ReferenceWrongKind,
+            role,
+            g,
+            format!("is a {got}, not a coordinate system"),
+        )
+        .with("wanted", vec!["a coordinate system"])
+        .with("got", got)
+    };
+    match at.output(role, g, f)? {
+        crate::rebuild::Output::Datum(d) => d
+            .frame()
+            .ok_or_else(|| wrong(format!("datum {}", d.kind()))),
+        _ => Err(wrong("feature".to_owned())),
+    }
+}
+
+/// A coordinate system's frame by its construction.
+fn system_by(at: &At, by: &SystemBy) -> Result<Frame> {
+    match by {
+        SystemBy::Axes { origin, z, x } => {
+            let o = point(at, "origin", origin)?;
+            let zd = match resolve(at, "z", z, &[Want::Axis, Want::Plane])? {
+                Geom::Axis(a) => a.dir.get(),
+                Geom::Plane(p) => p.normal,
+                g => unreachable!("an axis or a plane, not {g:?}"),
+            };
+            let xd = axis(at, "x", x)?.dir.get();
+            let zu = zd.normalize().expect("a unit direction").get();
+            let flat = xd - zu * xd.dot(zu);
+            if flat.length() <= ANGULAR_RESOLUTION {
+                return Err(degenerate(at, "its x runs along its z", &[z, x]));
+            }
+            frame_at(o, zu, flat)
+        }
+        SystemBy::Plane { plane: pl, origin } => {
+            let p = plane(at, "plane", pl)?;
+            match origin {
+                None => Ok(p.frame),
+                Some(g) => {
+                    let q = point(at, "origin", g)?;
+                    let n = p.frame.z().get();
+                    moved(&p.frame, q - n * (q - p.frame.origin()).dot(n))
+                }
+            }
+        }
+        SystemBy::Points {
+            origin,
+            on_x,
+            in_xy,
+        } => {
+            let o = point(at, "origin", origin)?;
+            let a = point(at, "on_x", on_x)?;
+            let b = point(at, "in_xy", in_xy)?;
+            let (u, w) = (a - o, b - o);
+            if u.length() <= LINEAR_RESOLUTION {
+                return Err(degenerate(
+                    at,
+                    "its point on x is its origin",
+                    &[origin, on_x],
+                ));
+            }
+            let n = u.cross(w);
+            if n.length() <= LINEAR_RESOLUTION * u.length().max(w.length()) {
+                return Err(degenerate(
+                    at,
+                    "its three points lie on one line",
+                    &[origin, on_x, in_xy],
+                ));
+            }
+            frame_at(o, n, u)
+        }
+        SystemBy::Offset {
+            from,
+            translate,
+            rotate,
+        } => {
+            let base = match from {
+                SystemFrom::World => Frame::WORLD,
+                SystemFrom::System(g) => system_of(at, "from", g)?,
+            };
+            let off = crate::doc::mate::Offset {
+                origin: translate.clone(),
+                turns: rotate.clone(),
+                flip: false,
+            };
+            let p = crate::connector::offset(&crate::connector::frame_of(&base), &off);
+            let v = |a: [f64; 3]| Vector3::new(a[0], a[1], a[2]);
+            frame_at(
+                Point3::new(p.origin[0], p.origin[1], p.origin[2]),
+                v(p.axis(2)),
+                v(p.axis(0)),
+            )
+        }
+    }
+}
+
 fn axes_meet(a: Line, b: Line) -> Option<Point3> {
     let (d1, d2) = (a.dir.get(), b.dir.get());
     let n = d1.cross(d2);
@@ -726,6 +911,18 @@ pub fn request_fields(ty: &str) -> &'static [&'static str] {
             "curve", "at", "between", "origin", "x", "flip",
         ],
         "axis" => &["by", "axis", "points", "point", "between", "plane", "flip"],
+        "coordinate_system" => &[
+            "by",
+            "origin",
+            "z",
+            "x",
+            "plane",
+            "on_x",
+            "in_xy",
+            "from",
+            "translate",
+            "rotate",
+        ],
         _ => &[
             "by",
             "points",
@@ -756,6 +953,9 @@ pub fn from_given(
     env: &crate::expr::Env,
 ) -> Result<crate::doc::files::Feature> {
     use crate::doc::datum::constructions;
+    if ty == "coordinate_system" {
+        return system_from_given(current, f, part, unit, env);
+    }
     let geom = |t: &str, at: &str| crate::geometry::geom_json(t, part, at);
     let mut v = current.map_or_else(|| json!({}), Datum::fields);
     let by = match (&f.by, current) {
@@ -936,6 +1136,114 @@ pub fn from_given(
     crate::doc::files::Feature::from_json(&v, unit, env)
 }
 
+/// A coordinate system from `current` with the request's fields laid
+/// over it, as [`from_given`] does a plane's: references as text,
+/// `from` `world` or a coordinate system, `translate` three lengths and
+/// `rotate` a list of `{about, angle}` (`[]` takes either away). A new
+/// `by` keeps only the fields it takes.
+fn system_from_given(
+    current: Option<&Datum>,
+    f: &crate::proto::FeatureFields,
+    part: &crate::doc::id::Id,
+    unit: crate::units::Unit,
+    env: &crate::expr::Env,
+) -> Result<crate::doc::files::Feature> {
+    use crate::doc::datum::SYSTEM_BY;
+    let geom = |t: &str, at: &str| crate::geometry::geom_json(t, part, at);
+    let names: Vec<&str> = SYSTEM_BY.iter().map(|(n, _)| *n).collect();
+    let mut v = current.map_or_else(|| json!({}), Datum::fields);
+    let by = match (&f.by, current) {
+        (Some(b), _) => b.clone(),
+        (None, Some(d)) => d.by().to_owned(),
+        (None, None) => {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!(
+                    "a coordinate_system says how it is built: by is one of {}",
+                    names.join(", ")
+                ),
+            )
+            .with("param", "by")
+            .with("known", names));
+        }
+    };
+    let takes: &[&str] = SYSTEM_BY
+        .iter()
+        .find(|(n, _)| *n == by)
+        .map(|(_, f)| *f)
+        .ok_or_else(|| {
+            Error::new(
+                Code::InvalidParam,
+                format!(
+                    "a coordinate_system is built by one of {}, not {by}",
+                    names.join(", ")
+                ),
+            )
+            .with("param", "by")
+            .with("known", names.clone())
+        })?;
+    if current.is_some_and(|d| d.by() != by)
+        && let Some(o) = v.as_object_mut()
+    {
+        o.retain(|k, _| takes.contains(&k.as_str()));
+    }
+    v["by"] = json!(by);
+    let set = |v: &mut Value, k: &str, x: Value| {
+        if let Some(o) = v.as_object_mut() {
+            o.insert(k.to_owned(), x);
+        }
+    };
+    let unset = |v: &mut Value, k: &str| {
+        if let Some(o) = v.as_object_mut() {
+            o.remove(k);
+        }
+    };
+    for (k, x) in [
+        ("origin", &f.origin),
+        ("z", &f.z),
+        ("x", &f.x),
+        ("plane", &f.plane),
+        ("on_x", &f.on_x),
+        ("in_xy", &f.in_xy),
+    ] {
+        match x.as_deref() {
+            None => {}
+            Some("") => unset(&mut v, k),
+            Some(t) => set(&mut v, k, geom(t, &format!("/{k}"))?),
+        }
+    }
+    if let Some(t) = &f.from {
+        let x = if t == "world" {
+            json!("world")
+        } else {
+            geom(t, "/from")?
+        };
+        set(&mut v, "from", x);
+    }
+    for (k, x) in [("translate", &f.translate), ("rotate", &f.rotate)] {
+        match x {
+            None => {}
+            Some(list) if list.is_empty() => unset(&mut v, k),
+            Some(list) => set(&mut v, k, json!(list)),
+        }
+    }
+    if let Some(o) = v.as_object() {
+        for k in o.keys() {
+            if k != "by" && !takes.contains(&k.as_str()) {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!("a coordinate_system by {by} has no {k}"),
+                )
+                .with("param", k.as_str()));
+            }
+        }
+    }
+    v["format"] = json!(crate::doc::datum::SYSTEM_FORMAT);
+    v["kind"] = json!(crate::doc::files::FEATURE_KIND);
+    v["type"] = json!("coordinate_system");
+    crate::doc::files::Feature::from_json(&v, unit, env)
+}
+
 /// Refuses datum `id` whose references don't resolve to the kinds their
 /// fields want now; what they make of each other (parallel, collinear)
 /// only rebuild can tell.
@@ -953,6 +1261,12 @@ pub fn check(
         results,
     };
     for (role, g) in d.geometry() {
+        // An offset's from is a coordinate system, which no field kind
+        // names (design 1404).
+        if matches!(d, Datum::System(_)) && role == "from" {
+            system_of(&at, &role, g)?;
+            continue;
+        }
         resolve(&at, &role, g, wants(d, &role))?;
     }
     Ok(())
@@ -963,6 +1277,8 @@ pub fn check(
 pub fn wants(d: &Datum, role: &str) -> &'static [Want] {
     let field = role.split('.').next().unwrap_or(role);
     match (d, field) {
+        (Datum::System(_), "z") => &[Want::Axis, Want::Plane],
+        (_, "on_x" | "in_xy") => &[Want::Point],
         (_, "from" | "between" | "plane" | "in") => &[Want::Plane],
         (_, "about" | "axis" | "x") => &[Want::Axis],
         (_, "points" | "point" | "through" | "origin" | "at") => &[Want::Point],
@@ -1007,7 +1323,7 @@ fn datum_of(f: &crate::doc::files::Feature) -> &Datum {
 
 impl FeatureKind for Datums {
     fn types(&self) -> &'static [&'static str] {
-        &["plane", "axis", "point"]
+        &["plane", "axis", "point", "coordinate_system"]
     }
 
     fn fields(&self, ty: &str) -> &'static [&'static str] {
@@ -1358,5 +1674,284 @@ mod tests {
         .unwrap_err();
         assert_eq!(e.code, Code::ReferenceWrongKind);
         assert_eq!(e.details["got"], "origin plane");
+    }
+
+    #[test]
+    fn a_coordinate_system_is_its_frame_and_hashes_apart_from_its_plane() {
+        let f = Frame::new(
+            Point3::new(0.001, 0.002, 0.003),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap();
+        let m = Made::system(f);
+        assert!(m.system);
+        assert_eq!(m.frame(), Some(f));
+        assert_eq!(m.kind(), "coordinate_system");
+        let r = m.report();
+        assert_eq!(r["kind"], "coordinate_system");
+        assert_eq!(r["origin_m"], json!([0.001, 0.002, 0.003]));
+        assert_eq!(r["x"], json!([0.0, 1.0, 0.0]));
+        assert_eq!(r["y"], json!([-1.0, 0.0, 0.0]));
+        assert_eq!(r["z"], json!([0.0, 0.0, 1.0]));
+        // Its plane, its z axis and its origin, in that order.
+        let gives = m.gives();
+        assert_eq!(gives.len(), 3);
+        assert_eq!(gives[0].clone().plane().frame, f);
+        assert_eq!(
+            gives[1].clone().axis().dir.get(),
+            Vector3::new(0.0, 0.0, 1.0)
+        );
+        assert_eq!(gives[2].clone().point(), f.origin());
+        // Not the plane it gives, by hash; a plane is as it was.
+        let plane = Made::new(Geom::Plane(plane_of(f)));
+        assert_ne!(m.hash, plane.hash);
+        assert!(!plane.system && plane.frame().is_none());
+        assert_eq!(plane.gives(), vec![plane.geom.clone()]);
+    }
+
+    /// Builds the coordinate system `fields` describe as feature `cs`,
+    /// read after everything in part `p`.
+    fn system(s: &mut Session, fields: Value) -> Result<Made> {
+        let id = |x: &str| crate::doc::id::Id::parse(x, "feature").unwrap();
+        let p = s.project().part(&id("p")).unwrap().clone();
+        let results = s.rebuilt(&id("p")).unwrap().clone();
+        let mut order = p.order().to_vec();
+        order.push(id("cs"));
+        let at = At {
+            part: &p,
+            order: &order,
+            owner: &id("cs"),
+            results: &results,
+        };
+        let mut v = fields;
+        // References written as text, `p/b/<name>`, as a file holds them.
+        for x in v.as_object_mut().unwrap().values_mut() {
+            if let Some(t) = x.as_str().filter(|t| t.contains('/')) {
+                *x = GeomRef::parse(t, &id("p")).unwrap().to_json();
+            }
+        }
+        v["format"] = json!(crate::doc::datum::SYSTEM_FORMAT);
+        v["kind"] = json!("ryucad.feature");
+        v["type"] = json!("coordinate_system");
+        let f = crate::doc::files::Feature::from_json(
+            &v,
+            crate::units::Unit::Mm,
+            &crate::expr::Env::default(),
+        )
+        .unwrap();
+        let crate::doc::files::Feature::Datum(d) = f else {
+            panic!("a datum")
+        };
+        build(&at, &d)
+    }
+
+    #[test]
+    fn coordinate_systems_by_every_construction() {
+        let (_dir, mut s, body) = with_box();
+        let top = format!("p/b/{}", face_along(&body, [0.0, 0.0, 1.0]));
+        let v = |at: [f64; 3]| format!("p/b/{}", vertex_at(&body, at));
+        // At the box's corner, z up the top's normal, x along y.
+        let r = system(
+            &mut s,
+            json!({"by": "axes", "origin": v([0.02, 0.0, 0.0]), "z": top, "x": "y"}),
+        )
+        .unwrap()
+        .report();
+        assert_eq!(r["kind"], "coordinate_system");
+        near(&r["origin_m"], [0.02, 0.0, 0.0]);
+        near(&r["x"], [0.0, 1.0, 0.0]);
+        near(&r["y"], [-1.0, 0.0, 0.0]);
+        near(&r["z"], [0.0, 0.0, 1.0]);
+        // The top's own frame, moved to its far corner.
+        let r = system(
+            &mut s,
+            json!({"by": "plane", "plane": top, "origin": v([0.02, 0.01, 0.005])}),
+        )
+        .unwrap()
+        .report();
+        near(&r["origin_m"], [0.02, 0.01, 0.005]);
+        near(&r["x"], [1.0, 0.0, 0.0]);
+        near(&r["z"], [0.0, 0.0, 1.0]);
+        // x towards a point along y, y towards one above: z is along x.
+        let r = system(
+            &mut s,
+            json!({"by": "points", "origin": v([0.0, 0.0, 0.0]),
+                   "on_x": v([0.0, 0.01, 0.0]), "in_xy": v([0.0, 0.0, 0.005])}),
+        )
+        .unwrap()
+        .report();
+        near(&r["x"], [0.0, 1.0, 0.0]);
+        near(&r["y"], [0.0, 0.0, 1.0]);
+        near(&r["z"], [1.0, 0.0, 0.0]);
+        // The world moved and turned a quarter about x, exactly.
+        let r = system(
+            &mut s,
+            json!({"by": "offset", "from": "world", "translate": ["1 mm", "2 mm", "3 mm"],
+                   "rotate": [{"about": "x", "angle": "90 deg"}]}),
+        )
+        .unwrap()
+        .report();
+        assert_eq!(r["origin_m"], json!([0.001, 0.002, 0.003]));
+        assert_eq!(r["x"], json!([1.0, 0.0, 0.0]));
+        assert_eq!(r["y"], json!([0.0, 0.0, 1.0]));
+        assert_eq!(r["z"], json!([0.0, -1.0, 0.0]));
+        // Two turns about the moving axes: z a quarter, then x a quarter.
+        let r = system(
+            &mut s,
+            json!({"by": "offset", "from": "world",
+                   "rotate": [{"about": "z", "angle": "90 deg"}, {"about": "x", "angle": "90 deg"}]}),
+        )
+        .unwrap()
+        .report();
+        near(&r["x"], [0.0, 1.0, 0.0]);
+        near(&r["z"], [1.0, 0.0, 0.0]);
+        // Nothing moved: the world.
+        let r = system(&mut s, json!({"by": "offset", "from": "world"}))
+            .unwrap()
+            .report();
+        assert_eq!(r["origin_m"], json!([0.0, 0.0, 0.0]));
+        assert_eq!(r["z"], json!([0.0, 0.0, 1.0]));
+    }
+
+    #[test]
+    fn degenerate_coordinate_systems_say_why() {
+        let (_dir, mut s, body) = with_box();
+        let v = |at: [f64; 3]| format!("p/b/{}", vertex_at(&body, at));
+        for fields in [
+            json!({"by": "axes", "origin": "origin", "z": "x", "x": "x"}),
+            json!({"by": "points", "origin": v([0.0, 0.0, 0.0]), "on_x": "origin",
+                   "in_xy": v([0.0, 0.01, 0.0])}),
+            json!({"by": "points", "origin": v([0.0, 0.0, 0.0]), "on_x": v([0.02, 0.0, 0.0]),
+                   "in_xy": "origin"}),
+        ] {
+            let e = system(&mut s, fields.clone()).unwrap_err();
+            assert_eq!(e.code, Code::DatumDegenerate, "{fields}: {e}");
+            assert!(e.details["references"].is_array(), "{e}");
+        }
+    }
+
+    #[test]
+    fn coordinate_systems_are_written_edited_and_refused() {
+        let (dir, mut s, body) = with_box();
+        let corner = format!("p/b/{}", vertex_at(&body, [0.02, 0.0, 0.0]));
+        let top = format!("p/b/{}", face_along(&body, [0.0, 0.0, 1.0]));
+        add(
+            &mut s,
+            json!({"type": "coordinate_system", "id": "cs1", "by": "axes",
+                   "origin": corner, "z": top, "x": "y"}),
+        )
+        .unwrap();
+        let read = |f: &str| -> Value {
+            serde_json::from_str(
+                &std::fs::read_to_string(dir.path().join(format!("parts/p/features/{f}.json")))
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let file = read("cs1");
+        assert_eq!(file["format"], 33);
+        assert_eq!(file["x"], "y");
+        assert_eq!(datum(&mut s, "cs1")["kind"], "coordinate_system");
+        // Offset from it: 5 mm up its z and turned about it.
+        add(
+            &mut s,
+            json!({"type": "coordinate_system", "id": "cs2", "by": "offset", "from": "p/cs1",
+                   "translate": ["0 mm", "0 mm", "5 mm"],
+                   "rotate": [{"about": "z", "angle": "180 deg"}]}),
+        )
+        .unwrap();
+        let cs2 = datum(&mut s, "cs2");
+        near(&cs2["origin_m"], [0.02, 0.0, 0.005]);
+        near(&cs2["x"], [0.0, -1.0, 0.0]);
+        // Shown with references as text and quantities as values.
+        let shown = call(&mut s, "feature.show", json!({"part": "p", "id": "cs2"})).unwrap();
+        assert_eq!(shown["from"], "p/cs1", "{shown}");
+        assert_eq!(shown["rotate"][0]["about"], "z", "{shown}");
+        assert_eq!(shown["translate"][2]["value"], "5 mm", "{shown}");
+        // Built another way: only what that way takes is kept.
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "p", "id": "cs2", "by": "plane", "plane": top}),
+        )
+        .unwrap();
+        let file = read("cs2");
+        assert!(
+            file.get("translate").is_none() && file.get("from").is_none(),
+            "{file}"
+        );
+        // From a datum plane: refused when written.
+        add(
+            &mut s,
+            json!({"type": "plane", "id": "d1", "by": "offset", "from": "xy", "distance": 1}),
+        )
+        .unwrap();
+        let e = add(
+            &mut s,
+            json!({"type": "coordinate_system", "id": "cs3", "by": "offset", "from": "p/d1"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::ReferenceWrongKind, "{e}");
+        assert_eq!(e.details["got"], "datum plane");
+        // A field its way doesn't take.
+        let e = add(
+            &mut s,
+            json!({"type": "coordinate_system", "id": "cs4", "by": "plane", "plane": "xy",
+                   "z": "z"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e}");
+        assert_eq!(e.details["param"], "z");
+        // x along z: refused at rebuild.
+        add(
+            &mut s,
+            json!({"type": "coordinate_system", "id": "cs5", "by": "axes", "origin": "origin",
+                   "z": "z", "x": "z"}),
+        )
+        .unwrap();
+        let r = call(&mut s, "rebuild", json!({"part": "p"})).unwrap_err();
+        let f = r.details["parts"][0]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == "cs5")
+            .unwrap()
+            .clone();
+        assert_eq!(f["error"]["code"], "datum_degenerate", "{f}");
+    }
+
+    #[test]
+    fn a_coordinate_system_is_a_plane_an_axis_or_a_point_by_what_a_field_wants() {
+        let (_dir, mut s, _) = with_box();
+        add(
+            &mut s,
+            json!({"type": "coordinate_system", "id": "cs", "by": "offset", "from": "world",
+                   "translate": ["5 mm", "0 mm", "10 mm"],
+                   "rotate": [{"about": "x", "angle": "90 deg"}]}),
+        )
+        .unwrap();
+        for f in [
+            json!({"type": "point", "id": "q", "by": "of", "point": "p/cs"}),
+            json!({"type": "axis", "id": "a", "by": "of", "axis": "p/cs"}),
+            json!({"type": "plane", "id": "d", "by": "offset", "from": "p/cs", "distance": 0}),
+        ] {
+            add(&mut s, f).unwrap();
+        }
+        near(&datum(&mut s, "q")["origin_m"], [0.005, 0.0, 0.01]);
+        near(&datum(&mut s, "a")["direction"], [0.0, -1.0, 0.0]);
+        let d = datum(&mut s, "d");
+        near(&d["normal"], [0.0, -1.0, 0.0]);
+        near(&d["x"], [1.0, 0.0, 0.0]);
+        near(&d["origin_m"], [0.005, 0.0, 0.01]);
+        // Located, it says it is a coordinate system.
+        let l = crate::geometry::locate(&mut s, "p/cs").unwrap().unwrap();
+        assert!(l.system);
+        assert!(
+            !crate::geometry::locate(&mut s, "p/d")
+                .unwrap()
+                .unwrap()
+                .system
+        );
     }
 }
