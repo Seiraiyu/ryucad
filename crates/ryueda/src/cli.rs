@@ -800,7 +800,8 @@ enum SkillsCmd {
     List {
         /// The skills folder (CLAUDE_CONFIG_DIR's skills, else
         /// ~/.claude/skills).
-        #[arg(long, value_name = "DIR")]
+        // Its own id: `dir` is the global -C's, and would take this value too.
+        #[arg(long = "dir", id = "skills_dir", value_name = "DIR")]
         dir: Option<PathBuf>,
     },
     /// Write this build's skills into the folder, each stamped with this
@@ -810,7 +811,8 @@ enum SkillsCmd {
     Install {
         /// The skills folder (CLAUDE_CONFIG_DIR's skills, else
         /// ~/.claude/skills).
-        #[arg(long, value_name = "DIR")]
+        // Its own id: `dir` is the global -C's, and would take this value too.
+        #[arg(long = "dir", id = "skills_dir", value_name = "DIR")]
         dir: Option<PathBuf>,
     },
 }

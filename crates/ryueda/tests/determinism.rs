@@ -5132,3 +5132,16 @@ fn review(threads: usize) -> BTreeMap<String, String> {
     }
     out
 }
+
+/// ryueda 15.F: the shipped skills hash the same on every platform (the
+/// tree is embedded with `eol=lf`); this moves with any skill's text, so
+/// regenerate it with the skills and review that only `skills` moved.
+#[test]
+fn the_skills_hash_the_same_everywhere() {
+    let mut golden = Golden::new("tests/golden/skills.txt");
+    let s = ryueda::skills::shipped();
+    golden
+        .got
+        .insert("skills".to_owned(), format!("{} {}", s.files.len(), s.hash));
+    golden.finish();
+}
