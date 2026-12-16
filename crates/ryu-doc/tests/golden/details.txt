@@ -319,6 +319,12 @@ label_not_found exit 1 "Label not found"
   component str The library component whose label is missing (ryueda).
   param str The request parameter that named the label.
 
+net_ambiguous exit 1 "Net ambiguous"
+  reference str The net as written.
+  nets arr Each net it names: `{id, name}`, by ID.
+  design str The design whose nets were searched, for a design's net.
+  block str The block whose nets were searched, for a block's net.
+
 import_exists exit 1 "Import exists"
   name str The import's name, as `imports/<name>.json` records it.
 
@@ -429,6 +435,10 @@ dependency_project_mismatch exit 1 "Dependency project mismatch"
   found str An older spelling of `got`, carried beside it.
   url str The dependency's URL.
   alias str The dependency's alias.
+
+sch_label_crowded exit 1 "Sch label crowded"
+  distance_nm num How far apart the two labels stand.
+  threshold_nm num The reach under which two labels of one wire crowd it.
 
 parts_footprint_ambiguous exit 1 "Parts footprint ambiguous"
   package str The record's package, as it gives it.

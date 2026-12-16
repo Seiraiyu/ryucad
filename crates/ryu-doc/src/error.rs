@@ -412,6 +412,9 @@ pub enum Code {
     PortNotFound,
     /// A block has no net of that ID or name.
     NetNotFound,
+    /// ryueda: net text that names more than one net (a name two nets
+    /// share); `nets` lists each with its ID (plan 18.B).
+    NetAmbiguous,
     /// Two nets, or a net and a port, of one block share a name, or a
     /// block's net takes a rail's name.
     NetNameDuplicate,
@@ -735,6 +738,9 @@ pub enum Code {
     SchLongWire,
     /// A pair of labels a short wire would replace.
     SchLabelWhereWire,
+    /// ryueda's schematic lint: two labels of one net closer than the
+    /// local reach on one wire (plan 18.B).
+    SchLabelCrowded,
     /// A wire long or crowded enough that labels would read better.
     SchWireWhereLabel,
     /// A sheet holding more ink than its area reads well with.
@@ -2014,6 +2020,7 @@ impl Code {
         Code::BlockCycle,
         Code::PortNotFound,
         Code::NetNotFound,
+        Code::NetAmbiguous,
         Code::NetNameDuplicate,
         Code::NetHasPins,
         Code::PinConflict,
@@ -2124,6 +2131,7 @@ impl Code {
         Code::SchBends,
         Code::SchLongWire,
         Code::SchLabelWhereWire,
+        Code::SchLabelCrowded,
         Code::SchWireWhereLabel,
         Code::SchDensity,
         Code::SchFlowReversed,
@@ -3578,6 +3586,16 @@ mod tests {
         assert_eq!(Code::SweepFailed.exit_code(), 1);
         assert_eq!(json!(Code::LoftFailed), json!("loft_failed"));
         assert_eq!(Code::LoftFailed.exit_code(), 1);
+    }
+
+    #[test]
+    fn ryuedas_net_name_and_label_codes_read_as_snake_case() {
+        assert_eq!(json!(Code::NetAmbiguous), json!("net_ambiguous"));
+        assert_eq!(json!(Code::SchLabelCrowded), json!("sch_label_crowded"));
+        for c in [Code::NetAmbiguous, Code::SchLabelCrowded] {
+            assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");
+            assert_eq!(c.exit_code(), 1);
+        }
     }
 
     #[test]

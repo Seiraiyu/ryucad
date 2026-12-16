@@ -791,6 +791,16 @@ details! {
         key("side", Str, "The side it points to now, back across its body."),
         key("wanted", Str, "The side that points it away from its body."),
     ],
+    NetAmbiguous => [
+        key("reference", Str, "The net as written."),
+        key("nets", Arr, "Each net it names: `{id, name}`, by ID."),
+        key("design", Str, "The design whose nets were searched, for a design's net."),
+        key("block", Str, "The block whose nets were searched, for a block's net."),
+    ],
+    SchLabelCrowded => [
+        key("distance_nm", Num, "How far apart the two labels stand."),
+        key("threshold_nm", Num, "The reach under which two labels of one wire crowd it."),
+    ],
     SymActiveLow => [
         key("symbol", Str, "The symbol, by its library reference."),
         key("pins", Arr, "The pin whose name is written another way, by number."),
