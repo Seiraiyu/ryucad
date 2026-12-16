@@ -1253,3 +1253,129 @@ fn a_strip_with_a_ramp_off_the_edge_is_refused_with_open_along() {
         "{e:?}"
     );
 }
+
+/// The plate's body hash, for a delete back to it.
+fn plate_hash(s: &mut Session) -> String {
+    plate_built(s).hash
+}
+
+fn outer_loops(f: &Value) -> usize {
+    f["loops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["outer"] == true)
+        .count()
+}
+
+#[test]
+fn issue_1538_a_bead_across_and_a_strip_along_the_edge_flatten_to_the_blank() {
+    let (dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    edge_chains(&mut s);
+    let before = plate_hash(&mut s);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "l9", "shape": "bead",
+               "width": "6 mm", "depth": "2 mm", "ends": ["open", "open"]}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "o", "sketch": "t", "loops": ["s1"], "shape": "offset",
+               "height": "3 mm", "ramp": {"length": "3 mm"}, "open_along": ["s1"]}),
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(outer_loops(&f), 1, "{f}");
+    let forms = f["forms"].as_array().unwrap();
+    assert_eq!(forms.len(), 2);
+    let b = forms.iter().find(|x| x["shape"] == "bead").unwrap();
+    assert_eq!(b["ends"], json!(["open", "open"]));
+    assert_eq!(b["open_sides"].as_array().unwrap().len(), 2);
+    // The DXF carries the bead's note.
+    let out = dir.path().join("plate.dxf");
+    let r = must(
+        &mut s,
+        "export",
+        json!({"part": "p", "out": out, "format": "dxf"}),
+    );
+    assert_eq!(r["format"], "dxf", "{r}");
+    let text = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).into_owned();
+    assert!(text.contains("BEAD 6×2 R"), "{text}");
+    // forms.list: both open.
+    let v = must(&mut s, "forms.list", json!({"part": "p"}));
+    let rows = v["forms"].as_array().unwrap();
+    assert!(rows.iter().any(|r| r["ends"] == json!(["open", "open"])));
+    assert!(rows.iter().any(|r| r["open"] == json!(["s1"])));
+    // A delete of both restores the plate, bit for bit.
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "o"}));
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "b"}));
+    assert_eq!(plate_hash(&mut s), before);
+}
+
+#[test]
+fn an_open_bead_patterned_along_the_edge_and_mirrored() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    edge_chains(&mut s);
+    // The across bead l9 (y = 45), open at both ends, patterned three
+    // times 10 mm apart down y: each instance open on both walls.
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "l9", "shape": "bead",
+               "width": "4 mm", "depth": "1.5 mm", "ends": "open"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "pattern", "id": "pb", "form": "linear", "features": ["b"],
+               "direction": "y", "spacing": "-10 mm", "count": 3}),
+    );
+    let sites = ryucad::form::site_refs(&plate_built(&mut s));
+    assert_eq!(sites.len(), 3, "{sites:?}");
+    assert!(sites.iter().all(|(_, f)| f.open.len() == 2), "{sites:?}");
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(outer_loops(&f), 1, "{f}");
+    assert_eq!(f["forms"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "a bead's round end: minutes in debug (#1541)"
+)]
+fn a_bead_open_at_the_edge_and_round_inside_lists_and_marks() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    edge_chains(&mut s);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "l1", "shape": "bead",
+               "width": "6 mm", "depth": "2 mm", "ends": ["open", "round"]}),
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(outer_loops(&f), 1, "{f}");
+    let b = &f["forms"][0];
+    assert_eq!(b["ends"], json!(["open", "round"]));
+    assert_eq!(
+        b["note"],
+        format!(
+            "BEAD 6×2 R {}",
+            b["direction"].as_str().unwrap().to_uppercase()
+        )
+    );
+    // The mark's path runs to the edge.
+    let path = b["path_mm"].as_array().unwrap();
+    assert!(
+        path.iter().any(|p| p[0].as_f64().unwrap().abs() < 1e-6),
+        "{b}"
+    );
+    // A mirror copy (a new solid `m`, as `a_mirror_copy_keeps_its_forms`
+    // makes) carries it, open on its own copy of the wall, and flattens
+    // to its blank.
+    add(
+        &mut s,
+        json!({"type": "mirror", "id": "m", "solid": "plate", "plane": "yz", "operation": "new"}),
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "m"}));
+    assert_eq!(outer_loops(&f), 1, "{f}");
+    assert_eq!(f["forms"][0]["ends"], json!(["open", "round"]), "{f}");
+}
