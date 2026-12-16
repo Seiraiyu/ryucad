@@ -406,19 +406,24 @@ mod tests {
         );
     }
 
-    /// The built-in style's diff colours, as `scene` answers them in
-    /// `paper.diff` (ryueda's scene test pins `#1a7f37`), light and dark.
-    const DIFF: [([u8; 3], [u8; 3]); 3] = [
-        ([0x1a, 0x7f, 0x37], [0x3f, 0xb9, 0x50]),
-        ([0x9a, 0x67, 0x00], [0xd2, 0x99, 0x22]),
-        ([0xcf, 0x22, 0x2e], [0xf8, 0x51, 0x49]),
-    ];
+    /// The built-in style's diff colours (added, changed, removed), as
+    /// `scene` answers them in `paper.diff`, in the light or dark theme.
+    fn diff(dark: bool) -> [Color32; 3] {
+        use ryusch::style::{Theme, builtin};
+        let theme = if dark { Theme::Dark } else { Theme::Light };
+        ["diff_added", "diff_changed", "diff_removed"].map(|r| {
+            let c = builtin(r, theme).unwrap();
+            Color32::from_rgb(c.0, c.1, c.2)
+        })
+    }
 
     /// ryueda's marks stay apart (CIEDE2000 at least 10) under each of
-    /// ryu-app's visions, on white and dark paper (#879), where 13.A can
-    /// hold them so: the selection and the hover (ryueda's own shades)
-    /// against everything, and the diff roles among themselves under
-    /// normal vision. EXCLUDED_PAIRS lists what it can't settle.
+    /// ryu-app's visions, on white and dark paper (#879, #921): every pair
+    /// among the selection, the hover, the three diff roles (the changed
+    /// one is the halo too) and ryu-session's six participants. The diff
+    /// and participant palettes were picked for it by
+    /// `core::palette_search`; shape stays a second cue (ghosts and
+    /// leaders dashed, added and changed solid).
     #[test]
     fn ryuedas_marks_stay_apart_for_colour_blind_eyes() {
         use ryu_app::style::vision::{VISIONS, apart};
@@ -428,44 +433,32 @@ mod tests {
             (false, Color32::WHITE),
             (true, Color32::from_rgb(0x1d, 0x20, 0x25)),
         ] {
-            let diff = |i: usize| {
-                let c = if dark { DIFF[i].1 } else { DIFF[i].0 };
-                Color32::from_rgb(c[0], c[1], c[2])
-            };
-            let ours = [
+            let [added, changed, removed] = diff(dark);
+            let mut all: Vec<(String, Color32)> = vec![
                 (
-                    "selection",
+                    "selection".into(),
                     on_paper_at(color32(SELECTED), paper, SELECTED_ON_PAPER),
                 ),
-                ("hover", on_paper_at(color32(HOVER), paper, HOVER_ON_PAPER)),
-                ("diff_added", diff(0)),
-                ("diff_changed and the halo", diff(1)),
-                ("diff_removed", diff(2)),
+                (
+                    "hover".into(),
+                    on_paper_at(color32(HOVER), paper, HOVER_ON_PAPER),
+                ),
+                ("diff_added".into(), added),
+                ("diff_changed and the halo".into(), changed),
+                ("diff_removed".into(), removed),
             ];
-            let people: Vec<(String, Color32)> = ryu_app::style::PALETTE
-                .iter()
-                .enumerate()
-                .map(|(i, c)| (format!("participant {i}"), on_paper(color32(*c), paper)))
-                .collect();
+            all.extend(
+                ryu_app::style::PALETTE
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| (format!("participant {i}"), on_paper(color32(*c), paper))),
+            );
             for (vision, m) in VISIONS {
-                for (i, (a, x)) in ours.iter().enumerate() {
-                    let others = ours[i + 1..]
-                        .iter()
-                        .map(|(n, c)| ((*n).to_owned(), *c))
-                        .chain(people.iter().cloned());
-                    for (b, y) in others {
-                        let line = format!("dark={dark} {vision}: {a} vs {b}");
-                        let d = apart(rgb(*x), rgb(y), &m);
-                        let held = match (a.starts_with("diff"), b.starts_with("diff")) {
-                            // The selection and the hover against everything.
-                            (false, _) => true,
-                            // The diff roles among themselves, normal vision.
-                            (true, true) => vision == "normal",
-                            // The diff roles against ryu-session's palette.
-                            (true, false) => false,
-                        } && !EXCLUDED_PAIRS.contains(&line.as_str());
-                        if held && d < 10.0 {
-                            fails.push(format!("{line}: {d:.1}"));
+                for (i, (a, x)) in all.iter().enumerate() {
+                    for (b, y) in &all[i + 1..] {
+                        let d = apart(rgb(*x), rgb(*y), &m);
+                        if d < 10.0 {
+                            fails.push(format!("dark={dark} {vision}: {a} vs {b}: {d:.1}"));
                         }
                     }
                 }
@@ -473,45 +466,6 @@ mod tests {
         }
         assert!(fails.is_empty(), "{}", fails.join("\n"));
     }
-
-    /// What 13.A can't settle (#921): the pairs under ΔE 10 the test
-    /// leaves out, each with its ΔE and why. Diff marks are told apart by
-    /// shape too (ghosts dashed and unfilled, leaders dashed, added and
-    /// changed solid), so colour alone isn't the cue.
-    ///
-    /// Against ryu-session's participant palette (shared with ryucad, not
-    /// ryueda's to move):
-    /// - dark=false protanopia: selection vs participant 0: 3.8 (the one
-    ///   pair of the selection's left after its own target; listed below)
-    /// - dark=false protanopia: diff_added vs participant 1: 8.4
-    /// - dark=false protanopia: diff_added vs participant 2: 9.9
-    /// - dark=false deuteranopia: diff_changed vs participant 2: 4.3
-    /// - dark=false deuteranopia: diff_removed vs participant 2: 3.9
-    /// - dark=true normal: diff_removed vs participant 4: 8.2
-    /// - dark=true protanopia: diff_added vs participant 1: 3.6
-    /// - dark=true protanopia: diff_changed vs participant 1: 7.1
-    /// - dark=true protanopia: diff_changed vs participant 2: 7.5
-    /// - dark=true protanopia: diff_removed vs participant 4: 9.5
-    /// - dark=true deuteranopia: diff_added vs participant 1: 8.0
-    /// - dark=true deuteranopia: diff_added vs participant 4: 5.5
-    /// - dark=true deuteranopia: diff_changed vs participant 1: 5.4
-    /// - dark=true deuteranopia: diff_removed vs participant 1: 8.5
-    /// - dark=true deuteranopia: diff_removed vs participant 2: 8.7
-    /// - dark=true deuteranopia: diff_removed vs participant 4: 7.3
-    /// - dark=true tritanopia: diff_added vs participant 5: 6.3
-    /// - dark=true tritanopia: diff_changed vs participant 1: 5.2
-    /// - dark=true tritanopia: diff_removed vs participant 4: 3.1
-    ///
-    /// The diff roles among themselves under colour-blind vision (red
-    /// against green and amber; no move within each role's hue clears 10):
-    /// - dark=false protanopia: diff_added vs diff_changed: 5.7
-    /// - dark=false deuteranopia: diff_added vs diff_removed: 8.2
-    /// - dark=false deuteranopia: diff_changed vs diff_removed: 3.0
-    /// - dark=true protanopia: diff_added vs diff_changed: 5.9
-    /// - dark=true deuteranopia: diff_added vs diff_changed: 8.2
-    /// - dark=true deuteranopia: diff_added vs diff_removed: 3.1
-    /// - dark=true deuteranopia: diff_changed vs diff_removed: 6.7
-    const EXCLUDED_PAIRS: &[&str] = &["dark=false protanopia: selection vs participant 0"];
 
     /// `me` and one agent, `id`, selecting `selection`.
     fn people_with(id: &str, selection: Vec<String>) -> People {

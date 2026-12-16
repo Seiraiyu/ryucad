@@ -75,3 +75,8 @@ The design is document 938 in the Coxswain planning project `ryucad-ryukei` (pha
 - **History** in the Item tile: `item.history`'s implemented ECOs newest first, with the day they arrived (ryuplm's `Arrival.date`) and the item's own labels made official, then the open ones, each with `Show <ECO number>`.
 - **Live targets.** `eco/<id>` and `eco/<id>/affected/<part>` select, highlight and show. A show opens the ECO at the ECOs tab (`View.eco`), and the window sends and adopts `eco` as it does `item`. ECO rows are marked like item rows (`marks::mark_eco`). A finding with `details.eco` shows the ECO or its entry; `eco_uncovered` shows its item.
 - **Tests.** `core` unit tests (`ecos`: rows, groups, sorts, the card, coverage, impact, history; `lists`: ECO findings; `window`: readers; `marks`: ECO rows). `tests/window.rs`: the ECOs tab and the Navigator's filter, a row picked and read by an agent, an affected item's and a parent's Show, an agent's show of an ECO adopted, an uncovered change's Show and the item's History with its Show, an ECO finding's Show, a supporting document opened. `tests/snapshot.rs`: the `ecos-*` pair, and every control named on `ryuplm::testing::ecos`. Every earlier pair moved by the right tile's ECO tab title. The tests' process clears `USER`, `USERNAME` and `LOGNAME`, so no login name reaches a daemon.
+
+## About (decided in ryueda 19.B)
+
+- **Help › About ryuplm** (`help.about`, `core::help`) is `ryu_app::about`'s window: ryuplm's version, commit, target, protocol and output schema, the daemon's build when it differs, the catalogue and the preferences folder, links to the docs and the release notes, and Copy. The participant palette re-picked for colour-blind eyes (#921) moved `ecos-light` and `ecos-dark`.
+

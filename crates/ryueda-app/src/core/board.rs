@@ -128,13 +128,136 @@ impl Preset {
     }
 }
 
+/// Single-layer mode (Shift+S, ryueda 19.B, #1582), Altium's three
+/// states: off, the other layers dimmed, or the other layers hidden but
+/// the drill and the outline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Single {
+    #[default]
+    Off,
+    Dim,
+    Hide,
+}
+
+impl Single {
+    /// The next state, round: off, dimmed, hidden, off.
+    pub fn next(self) -> Single {
+        match self {
+            Single::Off => Single::Dim,
+            Single::Dim => Single::Hide,
+            Single::Hide => Single::Off,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Single::Off => "All layers",
+            Single::Dim => "Others dimmed",
+            Single::Hide => "Others hidden",
+        }
+    }
+}
+
+/// A person's look for one board layer (`ui.board_layers`, ryueda 19.B):
+/// a colour and an alpha in place of `board render`'s, and whether the
+/// layer's pours are drawn as outlines. Never in the project.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Look {
+    pub colour: Option<[u8; 3]>,
+    pub alpha: Option<u8>,
+    pub outlined: bool,
+}
+
+/// A person's looks, by layer name (`copper.in1`) or kind (`copper`); a
+/// layer's own wins over its kind's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Looks(BTreeMap<String, Look>);
+
+impl Looks {
+    /// From `ui.board_layers`; what it can't read is left out.
+    pub fn from_json(v: &Value) -> Looks {
+        let hex = |s: &str| -> Option<[u8; 3]> {
+            let s = s.strip_prefix('#').filter(|s| s.len() == 6)?;
+            let b = |i: usize| u8::from_str_radix(s.get(i..i + 2)?, 16).ok();
+            Some([b(0)?, b(2)?, b(4)?])
+        };
+        let mut out = BTreeMap::new();
+        for (k, l) in v.as_object().into_iter().flatten() {
+            if !l.is_object() {
+                continue;
+            }
+            out.insert(
+                k.clone(),
+                Look {
+                    colour: l["colour"].as_str().and_then(hex),
+                    alpha: l["alpha"].as_u64().and_then(|a| u8::try_from(a).ok()),
+                    outlined: l["outlined"].as_bool().unwrap_or(false),
+                },
+            );
+        }
+        Looks(out)
+    }
+
+    /// As `ui.board_layers` keeps them.
+    pub fn to_json(&self) -> Value {
+        let mut m = serde_json::Map::new();
+        for (k, l) in &self.0 {
+            let mut o = serde_json::Map::new();
+            if let Some(c) = l.colour {
+                o.insert(
+                    "colour".into(),
+                    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]).into(),
+                );
+            }
+            if let Some(a) = l.alpha {
+                o.insert("alpha".into(), a.into());
+            }
+            if l.outlined {
+                o.insert("outlined".into(), true.into());
+            }
+            m.insert(k.clone(), Value::Object(o));
+        }
+        Value::Object(m)
+    }
+
+    /// Layer `name`'s look: its own, else its kind's, else none.
+    pub fn of(&self, name: &str) -> Look {
+        let kind = name.split(['.', ':']).next().unwrap_or(name);
+        self.0
+            .get(name)
+            .or_else(|| self.0.get(kind))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Sets a layer's or kind's look; the default look unsets it.
+    pub fn set(&mut self, key: &str, look: Look) {
+        if look == Look::default() {
+            self.0.remove(key);
+        } else {
+            self.0.insert(key.to_owned(), look);
+        }
+    }
+}
+
+/// A layer's alpha while single-layer mode dims it: a quarter, rounded
+/// up.
+pub fn dimmed(alpha: u8) -> u8 {
+    alpha.div_ceil(4)
+}
+
 /// The layers the Board tile draws: a preset, less the layers hidden,
-/// plus those checked outside it.
+/// plus those checked outside it; the current copper layer and
+/// single-layer mode (ryueda 19.B).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Layers {
     pub preset: Preset,
     hidden: BTreeSet<String>,
     added: BTreeSet<String>,
+    /// The copper layer chosen as current; `None` (or one the board
+    /// lacks) is the side's outer one.
+    pub current: Option<String>,
+    pub single: Single,
 }
 
 /// `board render`'s order of kinds; a kind it doesn't know draws last.
@@ -163,9 +286,101 @@ impl Layers {
         self.hidden.is_empty() && self.added.is_empty()
     }
 
-    /// Another preset, without the last one's hidden or added layers.
+    /// Another preset, without the last one's hidden or added layers;
+    /// the current layer and single-layer mode stay.
     pub fn choose(&mut self, p: Preset) {
-        *self = Layers::preset(p);
+        *self = Layers {
+            current: self.current.take(),
+            single: self.single,
+            ..Layers::preset(p)
+        };
+    }
+
+    /// The current copper layer: the one chosen while the board has it,
+    /// else the outer one of the side seen.
+    pub fn current<'a>(&'a self, b: &'a Board, side: Side) -> Option<&'a str> {
+        self.current
+            .as_deref()
+            .filter(|c| b.copper.iter().any(|x| x == c))
+            .or_else(|| {
+                match side {
+                    Side::Top => b.copper.first(),
+                    Side::Bottom => b.copper.last(),
+                }
+                .map(String::as_str)
+            })
+    }
+
+    /// Steps the current layer `by` through the copper layers in stack
+    /// order (top first), round from the last to the first (`+` and `-`).
+    pub fn step(&mut self, b: &Board, side: Side, by: i64) {
+        let n = b.copper.len() as i64;
+        if n == 0 {
+            return;
+        }
+        let at = self
+            .current(b, side)
+            .and_then(|c| b.copper.iter().position(|x| x == c))
+            .unwrap_or(0) as i64;
+        self.current = Some(b.copper[(at + by).rem_euclid(n) as usize].clone());
+    }
+
+    /// The layers to draw, bottom first, each with its colour and alpha
+    /// (`looks`' where a person set them, else the answer's):
+    /// [`Layers::visible`]'s with the current copper layer over the other
+    /// copper layers (the mask and silk still over it). In single-layer
+    /// mode the current layer is drawn whatever the preset hides, over
+    /// everything but the drill and the outline (its holes cut, the
+    /// board's edge seen), and the others are dimmed to a quarter of their
+    /// alpha, or hidden but the drill and the outline.
+    pub fn drawn<'a>(
+        &self,
+        b: &'a Board,
+        side: Side,
+        looks: &Looks,
+    ) -> Vec<(&'a Layer, [u8; 3], u8)> {
+        let current = self.current(b, side).map(str::to_owned);
+        let is_current = |l: &Layer| current.as_deref() == Some(l.name.as_str());
+        let over = |l: &Layer| l.name == "drill" || l.name == "outline";
+        let mut v = self.visible(b, side);
+        if self.single != Single::Off {
+            let wanted = |l: &&Layer| is_current(l) || (self.single == Single::Hide && over(l));
+            for l in b.layers.iter().filter(wanted) {
+                if !v.iter().any(|x| x.name == l.name) {
+                    v.push(l);
+                }
+            }
+            if self.single == Single::Hide {
+                v.retain(|l| is_current(l) || over(l));
+            }
+            // Drill, then outline, last.
+            v.sort_by_key(|l| (over(l), l.name == "outline"));
+        }
+        // Off, over the other copper layers, under the mask and silk; in
+        // single-layer mode over everything but the drill and outline.
+        if let Some(i) = v.iter().position(|l| is_current(l)) {
+            let c = v.remove(i);
+            let at = if self.single == Single::Off {
+                v.iter()
+                    .rposition(|l| l.name.starts_with("copper."))
+                    .map_or(0, |k| k + 1)
+            } else {
+                v.iter().position(|l| over(l)).unwrap_or(v.len())
+            };
+            v.insert(at, c);
+        }
+        v.into_iter()
+            .map(|l| {
+                let look = looks.of(&l.name);
+                let alpha = look.alpha.unwrap_or(l.alpha);
+                let a = if self.single == Single::Dim && !is_current(l) && !over(l) {
+                    dimmed(alpha)
+                } else {
+                    alpha
+                };
+                (l, look.colour.unwrap_or(l.colour), a)
+            })
+            .collect()
     }
 
     pub fn hide(&mut self, name: &str) {
@@ -215,6 +430,183 @@ impl Layers {
             (kind(l), if side == Side::Top { -d } else { d })
         });
         out
+    }
+
+    /// A frame's drawing ([`Drawing`]): [`Layers::drawn`]'s layers, each
+    /// copper layer whose pours a person outlines drawn without them and
+    /// followed by their outline, the current layer followed by its pads'
+    /// and vias' edges in a lighter tone, and in single-layer mode the
+    /// drill only where a hole reaches the current layer (ryueda 19.B).
+    pub fn frame(
+        &self,
+        b: &Board,
+        side: Side,
+        looks: &Looks,
+        cut: &Cut,
+        strokes: &mut Strokes,
+    ) -> Drawing {
+        let current = self.current(b, side).map(str::to_owned);
+        let mut d = Drawing::default();
+        for (l, colour, alpha) in self.drawn(b, side, looks) {
+            d.layers.push((l.name.clone(), colour, alpha, l.cut));
+            let name = l.name.as_str();
+            if name.starts_with("copper.") && looks.of(name).outlined {
+                if let Some(f) = cut.layer(name) {
+                    let kept = runs(f, |r| b.owners.get(r).is_none_or(|o| o.kind != "pour"));
+                    d.only.insert(name.to_owned(), kept);
+                }
+                if let Some(f) = strokes.get(b, cut, name, true) {
+                    d.layers
+                        .push((format!("{name}:pours"), colour, alpha, false));
+                    d.extra.push((format!("{name}:pours"), f));
+                }
+            }
+            if current.as_deref() == Some(name)
+                && let Some(f) = strokes.get(b, cut, name, false)
+            {
+                d.layers
+                    .push((format!("{name}:edge"), lighter(colour), 255, false));
+                d.extra.push((format!("{name}:edge"), f));
+            }
+            if name == "drill"
+                && self.single != Single::Off
+                && let (Some(c), Some(f)) = (current.as_deref(), cut.layer(name))
+            {
+                d.only
+                    .insert(name.to_owned(), runs(f, |r| reaches(b, r, c)));
+            }
+        }
+        d
+    }
+}
+
+/// A layer as the Board tile draws it: its name, colour (sRGB), alpha
+/// and whether it cuts (a drill, covered in the background at alpha
+/// 255).
+pub type Shown = (String, [u8; 3], u8, bool);
+
+/// What a frame of the Board tile draws (ryueda 19.B): the layers in
+/// order, with the strokes among them (`<layer>:edge`, `<layer>:pours`)
+/// whose fans are in `extra`, and the layers drawn over some of their
+/// owners only (`only`: vertex ranges), the rest left out.
+#[derive(Clone, Debug, Default)]
+pub struct Drawing {
+    pub layers: Vec<Shown>,
+    pub extra: Vec<(String, Arc<Fans>)>,
+    pub only: BTreeMap<String, Vec<Range<usize>>>,
+}
+
+/// How wide the current layer's pad and via edges are drawn, and a pour
+/// drawn as its outline, in mm (`board render`'s pour outline, and an
+/// edge a window sees when it zooms in).
+pub const EDGE_MM: f64 = 0.05;
+pub const POUR_OUTLINE_MM: f64 = 0.1;
+
+/// A layer's colour halfway to white: its pads' and vias' edges, as
+/// `board render` draws them.
+pub fn lighter(c: [u8; 3]) -> [u8; 3] {
+    c.map(|v| v + (255 - v) / 2)
+}
+
+/// Each ring of `b`'s owners of `kinds` on `layer`, stroked `width` mm
+/// wide: a quad along each edge, half a width longer at both ends so
+/// corners close, in mm from the board's centre, by owner.
+pub fn strokes(b: &Board, layer: &str, kinds: &[&str], width: f64) -> Fans {
+    let centre = b.centre();
+    let at = |p: [i64; 2]| -> [f64; 2] {
+        let q = mm_from(centre, p);
+        [f64::from(q[0]), f64::from(q[1])]
+    };
+    let h = width / 2.0;
+    let mut f = Fans::default();
+    for o in b
+        .owners
+        .values()
+        .filter(|o| kinds.contains(&o.kind.as_str()))
+    {
+        let Some(polys) = o.layers.get(layer) else {
+            continue;
+        };
+        let start = f.vertices.len();
+        for ring in polys.iter().flatten() {
+            let n = ring.len();
+            for i in 0..n {
+                let (a, c) = (at(ring[i]), at(ring[(i + 1) % n]));
+                let d = [c[0] - a[0], c[1] - a[1]];
+                let len = ryu_math::sqrt(d[0] * d[0] + d[1] * d[1]);
+                if len == 0.0 {
+                    continue;
+                }
+                let u = [d[0] / len * h, d[1] / len * h];
+                let (a, c) = ([a[0] - u[0], a[1] - u[1]], [c[0] + u[0], c[1] + u[1]]);
+                let q = [
+                    [a[0] - u[1], a[1] + u[0]],
+                    [c[0] - u[1], c[1] + u[0]],
+                    [c[0] + u[1], c[1] - u[0]],
+                    [a[0] + u[1], a[1] - u[0]],
+                ]
+                .map(|p| [p[0] as f32, p[1] as f32]);
+                f.vertices.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
+            }
+        }
+        if f.vertices.len() > start {
+            f.owners
+                .insert(o.reference.clone(), start..f.vertices.len());
+        }
+    }
+    f
+}
+
+/// The ranges of `fans`' vertices whose owners `keep`, neighbours
+/// merged: a layer drawn without some of its owners.
+pub fn runs(fans: &Fans, keep: impl Fn(&str) -> bool) -> Vec<Range<usize>> {
+    let mut owned: Vec<(&String, &Range<usize>)> = fans.owners.iter().collect();
+    owned.sort_by_key(|(_, r)| r.start);
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (o, r) in owned {
+        if !keep(o) || r.is_empty() {
+            continue;
+        }
+        match out.last_mut() {
+            Some(last) if last.end == r.start => last.end = r.end,
+            _ => out.push(r.clone()),
+        }
+    }
+    out
+}
+
+/// Whether owner `r` reaches copper layer `layer`: it draws on it, or on
+/// no copper layer at all (an unplated hole).
+pub fn reaches(b: &Board, r: &str, layer: &str) -> bool {
+    b.owners.get(r).is_none_or(|o| {
+        o.layers.contains_key(layer) || !o.layers.keys().any(|k| k.starts_with("copper."))
+    })
+}
+
+/// Strokes cut for the Board tile ([`strokes`]), by name, each with the
+/// layer's fans it was cut beside: cut again only when that layer's fans
+/// change.
+#[derive(Clone, Debug, Default)]
+pub struct Strokes(BTreeMap<String, (Arc<Fans>, Arc<Fans>)>);
+
+impl Strokes {
+    /// `<layer>:edge` (pads and vias) or `<layer>:pours`, cut now unless
+    /// held for `cut`'s fans of the layer.
+    fn get(&mut self, b: &Board, cut: &Cut, layer: &str, pours: bool) -> Option<Arc<Fans>> {
+        let source = cut.layers.get(layer)?;
+        let name = format!("{layer}:{}", if pours { "pours" } else { "edge" });
+        if let Some((s, f)) = self.0.get(&name)
+            && Arc::ptr_eq(s, source)
+        {
+            return Some(Arc::clone(f));
+        }
+        let f = Arc::new(if pours {
+            strokes(b, layer, &["pour"], POUR_OUTLINE_MM)
+        } else {
+            strokes(b, layer, &["pad", "via"], EDGE_MM)
+        });
+        self.0.insert(name, (Arc::clone(source), Arc::clone(&f)));
+        Some(f)
     }
 }
 
@@ -1201,6 +1593,19 @@ fn polygon_distance2(rings: &[Ring], p: [i64; 2]) -> f64 {
 /// or whose edge is nearest, then by reference. Only the owner's polygons
 /// on a visible layer count.
 pub fn pick(board: &Board, visible: &[String], p: [i64; 2], reach: i64) -> Option<String> {
+    pick_on(board, visible, None, p, reach)
+}
+
+/// [`pick`], an owner on the `current` layer preferred over others of
+/// its rank (ryueda 19.B): of two tracks one over the other, the current
+/// layer's.
+pub fn pick_on(
+    board: &Board,
+    visible: &[String],
+    current: Option<&str>,
+    p: [i64; 2],
+    reach: i64,
+) -> Option<String> {
     let reach2 = (i128::from(reach) * i128::from(reach)) as f64;
     let near = |b: [i64; 4]| {
         p[0] >= b[0].saturating_sub(reach)
@@ -1219,9 +1624,10 @@ pub fn pick(board: &Board, visible: &[String], p: [i64; 2], reach: i64) -> Optio
         .map(|o| (pick_rank(&o.kind), o))
         .collect();
     near_owners.sort_by_key(|(rank, _)| *rank);
-    let mut best: Option<(usize, f64, &str)> = None;
+    // (rank, off the current layer, distance², reference): least wins.
+    let mut best: Option<(usize, bool, f64, &str)> = None;
     for (rank, o) in near_owners {
-        if best.is_some_and(|(r, _, _)| r < rank) {
+        if best.is_some_and(|(r, _, _, _)| r < rank) {
             break;
         }
         let mut d = f64::INFINITY;
@@ -1240,14 +1646,16 @@ pub fn pick(board: &Board, visible: &[String], p: [i64; 2], reach: i64) -> Optio
         if d > reach2 {
             continue;
         }
-        let key = (rank, d, o.reference.as_str());
+        let off = current.is_some_and(|c| !o.layers.contains_key(c));
+        let key = (rank, off, d, o.reference.as_str());
         if best.is_none_or(|b| {
-            (key.0, key.1) < (b.0, b.1) || ((key.0, key.1) == (b.0, b.1) && key.2 < b.2)
+            (key.0, key.1, key.2) < (b.0, b.1, b.2)
+                || ((key.0, key.1, key.2) == (b.0, b.1, b.2) && key.3 < b.3)
         }) {
             best = Some(key);
         }
     }
-    best.map(|(_, _, r)| r.to_string())
+    best.map(|(_, _, _, r)| r.to_string())
 }
 
 /// A ring's box, `[x0, y0, x1, y1]`.
@@ -1740,6 +2148,251 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_current_layer_draws_last_and_single_layer_mode_dims_or_hides_the_rest() {
+        let b = four_layer_fixture();
+        let drawn = |l: &Layers, s| {
+            l.drawn(&b, s, &Looks::default())
+                .iter()
+                .map(|(x, _, a)| (x.name.clone(), *a))
+                .collect::<Vec<_>>()
+        };
+        let names = |l: &Layers, s| drawn(l, s).into_iter().map(|x| x.0).collect::<Vec<_>>();
+        let mut l = Layers::preset(Preset::Copper);
+        // The side's outer copper layer is current until one is chosen.
+        assert_eq!(l.current(&b, Side::Top), Some("copper.top"));
+        assert_eq!(l.current(&b, Side::Bottom), Some("copper.bottom"));
+        l.step(&b, Side::Top, 1);
+        assert_eq!(l.current(&b, Side::Top), Some("copper.in1"));
+        assert_eq!(
+            names(&l, Side::Top),
+            [
+                "copper.bottom",
+                "copper.in2",
+                "copper.top",
+                "copper.in1",
+                "drill",
+                "outline"
+            ],
+            "the current layer last, but for the drill and outline over it"
+        );
+        // With every layer, the current one is over the other copper but
+        // under the mask and silk; in single-layer mode over them too.
+        let mut all = Layers {
+            current: Some("copper.in1".into()),
+            ..Layers::default()
+        };
+        assert_eq!(
+            names(&all, Side::Top),
+            [
+                "copper.bottom",
+                "copper.in2",
+                "copper.top",
+                "copper.in1",
+                "mask.bottom",
+                "mask.top",
+                "silk.bottom",
+                "silk.top",
+                "drill",
+                "outline"
+            ]
+        );
+        all.single = Single::Dim;
+        assert_eq!(
+            names(&all, Side::Top)[6..],
+            ["silk.top", "copper.in1", "drill", "outline"]
+        );
+        // Stepping goes round the stack both ways.
+        l.step(&b, Side::Top, -2);
+        assert_eq!(l.current(&b, Side::Top), Some("copper.bottom"));
+        l.step(&b, Side::Top, 1);
+        assert_eq!(l.current(&b, Side::Top), Some("copper.top"));
+        l.step(&b, Side::Top, 1);
+        // Dimmed: the others at a quarter of their alpha.
+        l.single = l.single.next();
+        assert_eq!(l.single, Single::Dim);
+        let d = drawn(&l, Side::Top);
+        assert_eq!(d.iter().find(|x| x.0 == "copper.in1").unwrap().1, 255);
+        assert_eq!(d.iter().find(|x| x.0 == "copper.top").unwrap().1, 64);
+        assert_eq!(d.iter().find(|x| x.0 == "drill").unwrap().1, 255);
+        // Hidden: the current layer, the drill and the outline alone,
+        // whatever the preset hides.
+        l.single = l.single.next();
+        assert_eq!(l.single, Single::Hide);
+        let mut side = Layers::preset(Preset::Side);
+        side.single = Single::Hide;
+        side.current = Some("copper.in2".into());
+        side.hide("drill");
+        assert_eq!(names(&side, Side::Top), ["copper.in2", "drill", "outline"]);
+        assert_eq!(names(&l, Side::Top), ["copper.in1", "drill", "outline"]);
+        // A preset chosen keeps the current layer and the mode.
+        l.choose(Preset::All);
+        assert_eq!(
+            (l.current(&b, Side::Top), l.single),
+            (Some("copper.in1"), Single::Hide)
+        );
+        assert_eq!(l.single.next(), Single::Off);
+        // A current layer the board lacks falls back to the side's.
+        l.current = Some("copper.in7".into());
+        assert_eq!(l.current(&b, Side::Top), Some("copper.top"));
+    }
+
+    #[test]
+    fn a_persons_looks_recolour_layers_by_name_or_kind_and_read_back() {
+        let b = four_layer_fixture();
+        let looks = Looks::from_json(&serde_json::json!({
+            "copper": {"colour": "#102030"},
+            "copper.in1": {"colour": "#5ab45a", "alpha": 128, "outlined": true},
+            "silk": {"alpha": 0},
+            "nonsense": 3,
+        }));
+        assert_eq!(looks.of("copper.in1").colour, Some([0x5a, 0xb4, 0x5a]));
+        assert_eq!(
+            looks.of("copper.top").colour,
+            Some([0x10, 0x20, 0x30]),
+            "by kind"
+        );
+        assert!(looks.of("copper.in1").outlined && !looks.of("copper.top").outlined);
+        assert_eq!(looks.of("mask.top"), Look::default());
+        assert_eq!(Looks::from_json(&looks.to_json()), looks, "read back");
+        let l = Layers {
+            current: Some("copper.in1".into()),
+            single: Single::Dim,
+            ..Layers::default()
+        };
+        let d = l.drawn(&b, Side::Top, &looks);
+        let get = |n: &str| d.iter().find(|x| x.0.name == n).map(|x| (x.1, x.2));
+        assert_eq!(
+            get("copper.in1"),
+            Some(([0x5a, 0xb4, 0x5a], 128)),
+            "its own alpha"
+        );
+        assert_eq!(get("copper.top"), Some(([0x10, 0x20, 0x30], 64)), "dimmed");
+        assert_eq!(
+            get("silk.top"),
+            Some(([1, 2, 3], 0)),
+            "a person's alpha, dimmed"
+        );
+        // A look set, then unset back to the answer's.
+        let mut looks = looks;
+        looks.set(
+            "mask",
+            Look {
+                alpha: Some(10),
+                ..Look::default()
+            },
+        );
+        assert_eq!(looks.of("mask.bottom").alpha, Some(10));
+        looks.set("mask", Look::default());
+        assert!(!looks.to_json().as_object().unwrap().contains_key("mask"));
+    }
+
+    #[test]
+    fn edges_outlined_pours_and_the_current_layers_holes_are_drawn_as_asked() {
+        let mut b = pad_in_pour_fixture();
+        let sq = |x0: i64, y0: i64, x1: i64, y1: i64| vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        let owner = |r: &str, kind: &str, layers: &[(&str, Vec<[i64; 2]>)]| Owner {
+            reference: r.into(),
+            kind: kind.into(),
+            net: None,
+            bbox: [0, 0, 10_000_000, 10_000_000],
+            hash: r.into(),
+            layers: Arc::new(
+                layers
+                    .iter()
+                    .map(|(l, ring)| ((*l).to_string(), vec![vec![ring.clone()]]))
+                    .collect(),
+            ),
+        };
+        // A via on top (blind), a pad on the bottom with its hole, and an
+        // unplated hole.
+        let small = sq(7_000_000, 7_000_000, 7_400_000, 7_400_000);
+        for o in [
+            owner(
+                "b:via/v",
+                "via",
+                &[
+                    ("copper.top", sq(6_900_000, 6_900_000, 7_500_000, 7_500_000)),
+                    ("drill", small.clone()),
+                ],
+            ),
+            owner(
+                "b:J1/1",
+                "pad",
+                &[
+                    (
+                        "copper.bottom",
+                        sq(1_000_000, 8_000_000, 2_000_000, 9_000_000),
+                    ),
+                    ("drill", small.clone()),
+                ],
+            ),
+            owner("b:hole/h", "hole", &[("drill", small)]),
+        ] {
+            b.owners.insert(o.reference.clone(), o);
+        }
+        b.copper = vec!["copper.top".into(), "copper.bottom".into()];
+        let layer = |name: &str, cut: bool| Layer {
+            name: name.into(),
+            side: "both".into(),
+            colour: [200, 130, 50],
+            alpha: 230,
+            cut,
+        };
+        b.layers = vec![
+            layer("copper.top", false),
+            layer("copper.bottom", false),
+            layer("drill", true),
+            layer("outline", false),
+        ];
+        let cut = Cut::of(&b);
+        let looks = Looks::from_json(&serde_json::json!({"copper.top": {"outlined": true}}));
+        let l = Layers {
+            single: Single::Dim,
+            ..Layers::default()
+        };
+        let mut strokes = Strokes::default();
+        let d = l.frame(&b, Side::Top, &looks, &cut, &mut strokes);
+        let names: Vec<&str> = d.layers.iter().map(|x| x.0.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "copper.bottom",
+                "copper.top",
+                "copper.top:pours",
+                "copper.top:edge",
+                "drill",
+                "outline"
+            ]
+        );
+        let edge = d.layers.iter().find(|x| x.0 == "copper.top:edge").unwrap();
+        assert_eq!((edge.1, edge.2), ([227, 192, 152], 255), "lighter, opaque");
+        // The pour isn't filled, and is outlined.
+        let top = cut.layer("copper.top").unwrap();
+        let pour = top.owners["b:pour/p"].clone();
+        let filled: usize = d.only["copper.top"].iter().map(|r| r.len()).sum();
+        assert_eq!(filled, top.len() - pour.len());
+        let fans = |n: &str| d.extra.iter().find(|(x, _)| x == n).unwrap().1.clone();
+        assert_eq!(
+            fans("copper.top:pours").owners.keys().collect::<Vec<_>>(),
+            ["b:pour/p"]
+        );
+        assert_eq!(
+            fans("copper.top:edge").owners.keys().collect::<Vec<_>>(),
+            ["b:R1/1", "b:via/v"]
+        );
+        // Only the holes that reach the current layer cut it.
+        let drill = cut.layer("drill").unwrap();
+        let cuts: usize = d.only["drill"].iter().map(|r| r.len()).sum();
+        assert_eq!(cuts, drill.len() - drill.owners["b:J1/1"].len());
+        // Cut once while the layer's fans are the same.
+        let again = l.frame(&b, Side::Top, &looks, &cut, &mut strokes);
+        assert!(Arc::ptr_eq(&again.extra[0].1, &d.extra[0].1));
+        // Off: every hole, nothing left out but the outlined pour.
+        let off = Layers::default().frame(&b, Side::Top, &looks, &cut, &mut strokes);
+        assert!(!off.only.contains_key("drill"));
+    }
+
+    #[test]
     fn the_side_preset_shows_that_sides_layers_and_the_near_side_draws_last() {
         let b = four_layer_fixture();
         let names = |l: &Layers, s| {
@@ -1889,6 +2542,46 @@ pub(crate) mod tests {
             owners: [(pour.reference.clone(), pour), (pad.reference.clone(), pad)].into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_pick_prefers_the_current_layers_owner_at_equal_rank() {
+        let sq = vec![
+            [0, 0],
+            [2_000_000, 0],
+            [2_000_000, 2_000_000],
+            [0, 2_000_000],
+        ];
+        let track = |r: &str, layer: &str| Owner {
+            reference: r.into(),
+            kind: "track".into(),
+            net: None,
+            bbox: [0, 0, 2_000_000, 2_000_000],
+            hash: r.into(),
+            layers: Arc::new([(layer.to_string(), vec![vec![sq.clone()]])].into()),
+        };
+        let mut b = Board {
+            id: "b".into(),
+            ..Default::default()
+        };
+        for o in [
+            track("b:track/a", "copper.top"),
+            track("b:track/z", "copper.in1"),
+        ] {
+            b.owners.insert(o.reference.clone(), o);
+        }
+        let all = vec!["copper.top".to_owned(), "copper.in1".to_owned()];
+        let at = [1_000_000, 1_000_000];
+        assert_eq!(pick(&b, &all, at, 10_000).as_deref(), Some("b:track/a"));
+        assert_eq!(
+            pick_on(&b, &all, Some("copper.in1"), at, 10_000).as_deref(),
+            Some("b:track/z"),
+            "the current layer's, at the same rank and distance"
+        );
+        assert_eq!(
+            pick_on(&b, &all, Some("copper.top"), at, 10_000).as_deref(),
+            Some("b:track/a")
+        );
     }
 
     #[test]

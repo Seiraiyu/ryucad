@@ -648,6 +648,15 @@ The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; th
   - **`unroutes_remove_only_copper_and_queries_are_deterministic`** (board_props, release): on 16 seeded boards, 16 parts were unrouted. Each removed only tracks and vias and added no error but `net_open` and `copper_dangling`; `near`, `describe::parts` and `density` were alike on one thread and eight.
   - **The `board` fuzz target** runs near, the three geometric overlaps, `describe::parts` and the unroute walk from every part on each board it builds, one thread against eight. 1,519 runs in 300 s on cox-worker-5, no finding.
 
+## Renders: the net, holes and edges (decided in ryueda 19.B)
+
+The design is document 1361 in the Coxswain planning project `ryucad-ryukei`; this is its phase 3, plan 19.B (#1557, #1174). The window's side is in `ryueda-app.md` ("Seeing the board").
+
+- **`--net`** marks every copper owner of the net on each copper layer drawn: its pours' fills, tracks, pads and vias (it marked pads and pours only, so an agent couldn't see the stub it reviewed). A net is found when a placed pad, a track, a via or a filled pour is on it; otherwise `not_found` says so.
+- **Each copper layer draws over itself, unasked:** with `--net` the net's copper (`<layer>:net`), then the holes whose span takes the layer in, cut (`<layer>:holes`, whether `drill` is asked or not), then its pads' and vias' edges (`<layer>:edge`). So a via in its own net's pour shows as its ring and its hole on every copper layer, the highlight included. A cut shows the background through what was drawn before it, so a blind via's hole also cuts copper layers drawn earlier in the same picture; the side views draw only the holes that reach their side, as before (#1283).
+- **`--layer`'s help** names the drill and the three overlays, so an agent finds them (`board_render_help_names_the_drill_and_the_overlays`).
+- **Goldens moved** (every board picture that draws copper): `board.buck.top.png`, `board.buck.bottom.svg`, `board.buck.in1.svg`, `board.buck.compare.top.png`, `board.buck.compare.top.svg`, `board.breakout.top.png`, `board.breakout.bottom.svg`, `board.four.in1.svg`, `board.notch.top.png`, `board.pour.bottom.svg`, `board.rp2040.top.png`, `board.rp2040.bottom.svg`, `board.rp2040.in1.svg`, `review.rp2040.files.board-*.png` and `.svg`, `pdm.buck.package.board`, `import.kicad.project.board.top.png`, `altium.project.board.top.png`, `cadence.ipc2581.board.top.png`, `cadence.edif.board.top.png`. The palettes (#921) moved every `schematic.*.scene.*` key (a scene names its paper's diff colours), `schematic.breakout.compare.*` and `board.buck.compare.scene*`.
+
 ## Route search and site finders (decided in ryueda 17.B)
 
 The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; these are its phases 4 and 5, plan 17.B (document 1383). Nothing routes connections on the agent's behalf (question 1886): the search routes the one connection asked; `--candidates` and `board find-site` write nothing.

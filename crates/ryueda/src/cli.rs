@@ -2356,9 +2356,13 @@ enum BoardCmd {
         #[arg(long)]
         out: PathBuf,
         /// Layers bottom first: copper.top, mask.top, paste.top, silk.top, fab.top,
-        /// courtyard.top, their .bottom, keepout, drill, outline; copper.in1 … on a
-        /// board with inner layers; and any layer a drawing is on (drawings,
-        /// comments, eco.1, eco.2, user.N).
+        /// courtyard.top, their .bottom, keepout, drill (every hole, cut through
+        /// what is drawn before it), outline; copper.in1 … on a board with inner
+        /// layers; and any layer a drawing is on (drawings, comments, eco.1,
+        /// eco.2, user.N). Each copper layer draws over itself, unasked: with
+        /// --net the net's copper (<layer>:net), then the holes that span it
+        /// (<layer>:holes), then its pads' and vias' edges (<layer>:edge), so a
+        /// via in its own net's pour shows as its ring and its hole.
         #[arg(long = "layer")]
         layers: Vec<String>,
         /// top (the default) or bottom, seen from below.

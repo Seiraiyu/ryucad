@@ -6308,7 +6308,7 @@ fn the_diff_roles_are_linted() {
     let p = Pair::with_placed_resistor();
     assert_eq!(
         p.ok(&["style"])["builtin"]["palette"]["diff_changed"]["light"],
-        "#9a6700"
+        "#5f3c00"
     );
     p.ok(&["style", "palette", "set", "diff_added", "#f0f0f0/#202326"]);
     let s = p.ok(&["style"]);
@@ -6444,6 +6444,28 @@ fn annotate_from_the_cli() {
     assert_eq!(code, 0, "{u}");
     let (_, d) = run(&["annotate", "--reset", "all", "--dry-run"]);
     assert_eq!(d["result"]["changes"], a["result"]["changes"]);
+}
+
+/// `board render --help` says what `--layer` takes besides the board's
+/// layers: the drill, and what each copper layer draws over itself (its
+/// holes, its pads' and vias' edges, and with --net the net), so an agent
+/// finds a via in its own pour (#1174).
+#[test]
+fn board_render_help_names_the_drill_and_the_overlays() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = ryueda(&dir.path().join("run"))
+        .args(["board", "render", "--help"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let help = String::from_utf8(out.stdout).unwrap();
+    let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for word in ["drill", "<layer>:holes", "<layer>:edge", "<layer>:net"] {
+        assert!(
+            flat.contains(word),
+            "board render --help lacks {word:?}:\n{help}"
+        );
+    }
 }
 
 /// Every instruction form the vocabulary reads is in `place --help`
@@ -15428,6 +15450,51 @@ fn board_unroute_takes_a_hierarchical_occurrence() {
         !pad["removed"]["tracks"].as_array().unwrap().is_empty(),
         "{pad}"
     );
+}
+
+/// The paths an SVG's group `layer` draws; 0 when it has none.
+fn svg_group_paths(svg: &str, layer: &str) -> usize {
+    svg.split(&format!("<g data-layer=\"{layer}\""))
+        .nth(1)
+        .map_or(0, |g| g[..g.find("</g>").unwrap()].matches("<path").count())
+}
+
+/// `board render --net` on the buck, alike in process and through the
+/// daemon: the ground pour's net lights its vias on in1, under their
+/// edges, with their holes cut; buck_en's bottom track and via light on
+/// the bottom (#1557, #1174).
+#[test]
+fn board_render_net_lights_tracks_vias_and_holes_on_the_buck() {
+    let p = Pair::buck_board();
+    let b = buck_board::BOARD;
+    for (net, layer, out) in [
+        ("rail:gnd", "copper.in1", "gnd.svg"),
+        ("buck_en", "copper.bottom", "en.svg"),
+    ] {
+        p.ok(&[
+            "board", "render", b, "--net", net, "--layer", layer, "--out", out,
+        ]);
+        let svg = fs::read_to_string(p.direct.join("board").join(out)).unwrap();
+        assert_eq!(
+            svg,
+            fs::read_to_string(p.daemon.join("board").join(out)).unwrap(),
+            "{out}: alike both ways"
+        );
+        let lit = svg_group_paths(&svg, &format!("{layer}:net"));
+        let holes = svg_group_paths(&svg, &format!("{layer}:holes"));
+        let at = |g: &str| svg.find(&format!("data-layer=\"{layer}:{g}\"")).unwrap();
+        assert!(at("net") < at("holes") && at("holes") < at("edge"), "{out}");
+        match net {
+            // The in1 pour and the eighteen ground vias, at least.
+            "rail:gnd" => assert!(lit >= 19, "{out}: {lit} lit"),
+            // The bottom track and the via it starts at.
+            _ => assert!(lit >= 2, "{out}: {lit} lit"),
+        }
+        assert!(
+            holes >= 19,
+            "{out}: every via's hole and the parts' ({holes})"
+        );
+    }
 }
 
 /// ryueda 17.B: on the buck, buck_en's first connection, opened, is
