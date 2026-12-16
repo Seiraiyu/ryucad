@@ -1310,10 +1310,9 @@ fn left_where_it_leaves(
     let [r0, r1] = s.range;
     let out = |t: f64| -> Option<bool> {
         let mut outside = false;
-        for k in 0..2 {
-            let (c2, map) = &s.pcurves[k];
+        for (&face, (c2, map)) in faces.iter().zip(&s.pcurves) {
             let uv = c2.point(map[0] + map[1] * t);
-            outside |= point_in_face(body, faces[k], uv).ok()? == Place::Outside;
+            outside |= point_in_face(body, face, uv).ok()? == Place::Outside;
         }
         Some(outside)
     };
@@ -1354,16 +1353,15 @@ fn left_where_it_leaves(
     for (i, w) in ends.windows(2).enumerate() {
         let mid = 0.5 * (w[0] + w[1]);
         let mut places = [Place::Outside; 2];
-        for k in 0..2 {
-            let (c2, map) = &s.pcurves[k];
+        for ((place, &face), (c2, map)) in places.iter_mut().zip(&faces).zip(&s.pcurves) {
             let uv = c2.point(map[0] + map[1] * mid);
             match crate::intersect::point_in_face_near(
                 body,
-                faces[k],
+                face,
                 uv,
                 s.tolerance + crate::intersect::SLACK,
             ) {
-                Ok(p) => places[k] = p,
+                Ok(p) => *place = p,
                 Err(_) => return vec![s],
             }
         }
