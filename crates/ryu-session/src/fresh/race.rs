@@ -205,8 +205,8 @@ struct Knobs {
 
 impl Knobs {
     /// `RYU_SESSION_RACE_SHAPES` (digits, [`SHAPES`] by default; 8 and 9
-    /// dropped without git), `RYU_SESSION_RACE_MARK` (`create` or
-    /// `rename`, [`Marker::DEFAULT`] otherwise), `RYU_SESSION_RACE_GAP_MS`
+    /// dropped without git), `RYU_SESSION_RACE_MARK` (`create`, `rename`
+    /// or `both`, [`Marker::DEFAULT`] otherwise), `RYU_SESSION_RACE_GAP_MS`
     /// and `RYU_SESSION_RACE_TRACE`.
     fn read() -> Knobs {
         let mut shapes: Vec<u8> = env::var("RYU_SESSION_RACE_SHAPES")
@@ -220,11 +220,10 @@ impl Knobs {
             shapes.retain(|s| *s < 8);
         }
         assert!(!shapes.is_empty(), "race: no shapes to run");
-        let marker = match env::var("RYU_SESSION_RACE_MARK").as_deref() {
-            Ok("rename") => Marker::Rename,
-            Ok("create") => Marker::Create,
-            _ => Marker::DEFAULT,
-        };
+        let marker = env::var("RYU_SESSION_RACE_MARK")
+            .ok()
+            .and_then(|v| Marker::parse(&v))
+            .unwrap_or(Marker::DEFAULT);
         Knobs {
             shapes,
             marker,
