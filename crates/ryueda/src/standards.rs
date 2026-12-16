@@ -40,6 +40,71 @@ impl Shapes {
     }
 }
 
+/// How a library writes an active-low pin's name (plan 18.A, #1471).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActiveLow {
+    /// `~{RESET}`: drawn with a bar over it (KiCad's markup).
+    #[default]
+    Overline,
+    /// `RESET_N`.
+    SuffixN,
+    /// `RESET#`.
+    SuffixHash,
+    /// `nRESET`.
+    PrefixN,
+}
+
+impl ActiveLow {
+    /// The stem `name` writes active low, and the form it is in; `None`
+    /// for a name in no active-low form.
+    pub fn read(name: &str) -> Option<(String, ActiveLow)> {
+        let runs = ryusch::markup::runs(name);
+        if let [one] = runs.as_slice()
+            && one.over
+        {
+            return Some((one.text.clone(), ActiveLow::Overline));
+        }
+        if ryusch::markup::has(name) {
+            return None;
+        }
+        let upper = |s: &&str| {
+            s.len() >= 2
+                && s.as_bytes()[0].is_ascii_uppercase()
+                && s.bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        };
+        if let Some(st) = name
+            .strip_suffix("_N")
+            .or_else(|| name.strip_suffix("_B"))
+            .filter(upper)
+        {
+            return Some((st.to_owned(), ActiveLow::SuffixN));
+        }
+        if let Some(st) = name.strip_suffix('#').filter(upper) {
+            return Some((st.to_owned(), ActiveLow::SuffixHash));
+        }
+        if let Some(st) = name.strip_prefix('n').filter(upper) {
+            return Some((st.to_owned(), ActiveLow::PrefixN));
+        }
+        None
+    }
+
+    /// `stem` written in this form.
+    pub fn write(self, stem: &str) -> String {
+        match self {
+            ActiveLow::Overline => format!("~{{{stem}}}"),
+            ActiveLow::SuffixN => format!("{stem}_N"),
+            ActiveLow::SuffixHash => format!("{stem}#"),
+            ActiveLow::PrefixN => format!("n{stem}"),
+        }
+    }
+}
+
+fn is_overline(a: &ActiveLow) -> bool {
+    *a == ActiveLow::Overline
+}
+
 /// A class of part: what the standards' rules and templates are per.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -180,6 +245,9 @@ pub struct ClassRule {
 #[serde(default, deny_unknown_fields)]
 pub struct Standards {
     pub shapes: Shapes,
+    /// How active-low pins' names are written (plan 18.A).
+    #[serde(skip_serializing_if = "is_overline")]
+    pub active_low: ActiveLow,
     /// Pins' connection points lie on multiples of it.
     pub grid_nm: i64,
     /// A pin's length, for classes whose rule says `pin_length`.
@@ -245,6 +313,7 @@ impl Default for Standards {
         let list = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         Standards {
             shapes: Shapes::Ansi,
+            active_low: ActiveLow::Overline,
             grid_nm: ryusch::geom::GRID,
             pin_length_nm: 2 * ryusch::geom::GRID,
             body_margin_nm: ryusch::geom::GRID / 2,

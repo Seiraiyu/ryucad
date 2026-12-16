@@ -1442,11 +1442,29 @@ fn hole_derive_answers_with_no_model() {
     assert_eq!(d["spec"], "M8x1.25-6H 16 DEEP, DRILL 6.9 20 DEEP 118DEG");
     assert_eq!(d["sizes"]["drill"]["source"], "override");
     let e = p.fails(
-        &["hole", "derive", "--spec", "CBORE ISO4762 M5"],
+        &["hole", "derive", "--spec", "CBORE ISO4762 M30"],
         "invalid_param",
         1,
     );
     assert_eq!(e["details"]["reason"], "needs_project_table", "{e}");
+    assert_eq!(e["details"]["why"], "paid_standard", "{e}");
+    let msg = e["message"].as_str().unwrap();
+    assert!(
+        msg.contains("deliberate") && msg.contains("datasheet"),
+        "{msg}"
+    );
+    // ISO 4762 M5 is common practice: no table needed.
+    let d = p.ok(&["hole", "derive", "--spec", "CBORE ISO4762 M5"]);
+    assert_eq!(
+        d["sizes"]["counterbore"]["diameter"]["source"], "common_practice",
+        "{d}"
+    );
+    let d = p.ok(&["hole", "derive", "--spec", "2-4.5 UNC-2B THRU"]);
+    assert_eq!(d["spec"], "2-4.5 UNC-2B THRU", "{d}");
+    assert_eq!(d["sizes"]["thread"]["designation"], "2-4.5 UNC-2B");
+    assert_eq!(d["sizes"]["drill"]["value"], "1.7835 in");
+    assert_eq!(d["sizes"]["drill"]["source"], "rule");
+    assert_eq!(d["sizes"]["drill_standard"], false);
     let e = p.fails(&["hole", "derive", "--spec", "M6x"], "invalid_param", 1);
     assert_eq!(e["details"]["position"], 3);
 }
@@ -1514,9 +1532,36 @@ fn standards_say_what_they_hold_and_where_it_came_from() {
         "a pipe thread's tap drill is a project's"
     );
     let f = p.ok(&["standards", "fasteners"]);
-    assert_eq!(f["standards"], json!([]), "no fastener is built in");
-    let e = p.fails(&["standards", "fasteners", "iso4762"], "not_found", 1);
+    let row = f["standards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["standard"] == "iso10642")
+        .cloned()
+        .unwrap();
+    assert_eq!(row["source"], "common_practice", "{f}");
+    assert_eq!(row["built_in"], true);
+    let m3 = p.ok(&["standards", "fasteners", "iso4762", "M3"]);
+    let r = &m3["sizes"][0];
+    assert_eq!(r["source"], "common_practice", "{m3}");
+    assert_eq!(r["values"]["clearance"]["normal"], "3.4 mm");
+    assert_eq!(
+        r["values"]["counterbore"],
+        json!({"diameter": "6.5 mm", "depth": "3.4 mm"})
+    );
+    assert!(
+        r["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("common practice value")
+    );
+    let e = p.fails(&["standards", "fasteners", "house_cap"], "not_found", 1);
     assert_eq!(e["details"]["file"], "hole_standards.json");
+    p.fails(
+        &["standards", "fasteners", "iso4762", "M30"],
+        "not_found",
+        1,
+    );
     let d = p.ok(&["standards", "drills", "number"]);
     assert_eq!(
         d["drills"][6],
@@ -6140,6 +6185,103 @@ fn unfold_and_refold_from_the_cli() {
     assert_eq!(code, 0, "{v}");
     let (_, v) = p.run_in(&p.daemon, "", &["sheet", "p"]);
     assert_eq!(v["result"]["state"], "flat", "{v}");
+}
+
+/// #1517 as the bake-off wrote it: a part inserted from a left-hand one,
+/// mirrored about yz as a new copy with --no-keep, is the copy alone; a
+/// combining mirror is refused --no-keep; --keep true puts the source
+/// back. Both ways.
+#[test]
+fn issue_1517_a_right_hand_part_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "side_skin"]);
+    p.ok(&[
+        "feature",
+        "add",
+        "side_skin",
+        "box",
+        "--id",
+        "plate",
+        "--param",
+        "x=20",
+        "--param",
+        "y=10",
+        "--param",
+        "z=2",
+    ]);
+    p.ok(&["part", "create", "right_skin"]);
+    p.ok(&[
+        "feature",
+        "add",
+        "right_skin",
+        "insert",
+        "--id",
+        "b",
+        "--of",
+        "side_skin",
+        "--rev",
+        "working",
+    ]);
+    let v = p.ok(&[
+        "feature",
+        "add",
+        "right_skin",
+        "mirror",
+        "--id",
+        "m",
+        "--solid",
+        "b/plate",
+        "--plane",
+        "yz",
+        "--operation",
+        "new",
+        "--no-keep",
+    ]);
+    assert_eq!(v["feature"]["keep"], false, "{v}");
+    // The copy alone, its source's box reflected in yz.
+    let model = p.ok(&["inspect", "right_skin"]);
+    let bodies = model["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 1, "{model}");
+    assert_eq!(
+        bodies[0]["bounds"]["min"],
+        json!([-0.02, 0.0, 0.0]),
+        "{model}"
+    );
+    // No material: mass warns, and still gives the volume.
+    let (_, m) = p.both_from("", &["mass", "right_skin"]);
+    let got = m["result"]["volume"]["m3"].as_f64().unwrap();
+    assert!((got - 4e-7).abs() < 1e-15, "{got}");
+    // The file says so, at format 31.
+    let file = fs::read_to_string(p.direct.join("parts/right_skin/features/m.json")).unwrap();
+    assert!(
+        file.contains("\"keep\": false") && file.contains("\"format\": 31"),
+        "{file}"
+    );
+    p.fails(
+        &[
+            "feature",
+            "add",
+            "right_skin",
+            "mirror",
+            "--solid",
+            "b/plate",
+            "--plane",
+            "zx",
+            "--operation",
+            "join",
+            "--target",
+            "m",
+            "--no-keep",
+        ],
+        "invalid_param",
+        1,
+    );
+    // --keep true puts the source back: twice the volume.
+    p.ok(&["feature", "edit", "right_skin", "m", "--keep", "true"]);
+    let (_, m) = p.both_from("", &["mass", "right_skin"]);
+    let got = m["result"]["volume"]["m3"].as_f64().unwrap();
+    assert!((got - 8e-7).abs() < 1e-15, "{got}");
 }
 
 #[test]

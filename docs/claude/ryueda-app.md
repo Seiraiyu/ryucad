@@ -188,6 +188,14 @@ The design is document 1361 in the Coxswain planning project `ryucad-ryukei`; th
 - **Bar** (`tests/frames.rs`, ignored, `RYUEDA_BARS=1`, release), on cox-worker-3 (NVIDIA GeForce RTX 5060 on Vulkan; one-minute load 0.20 to 0.55, nothing else running), the worst of three runs: a person's comment seen by another window in 73.8 ms and by the agent in 69.9 ms, the agent's reply in the first window in 4.1 ms (bar 200 ms each; `a_comment_reaches_the_agent_and_another_window_within_200_ms`).
 - **By hand on the monitor** (ryueda 19.A's Task 24): on cox-worker-3's GNOME Wayland desktop, ryueda-app ran as an Xwayland window over the buck; an agent's `view show` of a via opened the Board tile on it with its request in Properties, and the board drew the request's pin by R22, U1's assumption amber and an area dashed round TP3. Input couldn't be driven there: GNOME's compositor passes XTEST pointer motion (hover tooltips showed) but not clicks or keys to the window, so a person's side (the right click, Post) rests on `tests/comments.rs`, run on the same adapter.
 
+## Logos and concave fills (decided in ryueda 18.A)
+
+The design is document 1362 in the Coxswain planning project `ryucad-ryukei`; plan 18.A, plan document 1371.
+
+- **Images.** A scene's `image` item (a title block's PNG logo) is `Shape::Image`, decoded once with the `png` crate (any colour type to RGBA) into a texture kept per its bytes' hash on the canvas (`Kept::textures`), drawn into its rect, and picked and bounded by its rect.
+- **Unknown items.** An item type the window doesn't know is skipped, not the whole scene.
+- **Filled polylines** are drawn as meshes of `core::geom::triangulate`'s ear-clipped triangles, since egui fills convex polygons only and a logo's letters aren't.
+
 ## Seeing the board (decided in ryueda 19.B)
 
 The design is document 1361 in the Coxswain planning project `ryucad-ryukei`; this is its phases 3 and 4, plan 19.B (#1582, #1174, #921, #1578). The renders' side is in `ryueda-board.md` ("Renders: the net, holes and edges").

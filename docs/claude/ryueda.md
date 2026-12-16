@@ -138,3 +138,10 @@ The design is document 1361 in the Coxswain planning project `ryucad-ryukei`; th
 - **`query`** needs exactly one of `--board` and `--block` (`--json` parses only); it lists 10,000 references at most and counts all. **`select --query`** selects every match, uncapped.
 - **Speed.** A query of an unchanged board reuses its scene owners (`Session::board_scene_owners_kept`, by the board's key), and reads a part's facts, arc tracks and findings only when a term asks for them. Loose on cox-worker-2's scale board: `kind=via net=…` 6.5 ms, `within=0.25mm:(kind=smd_pad)` 114 ms (bars 100 and 500 ms).
 - **Codes:** `query_invalid` (`term`, `at`, `keys`, `kinds`).
+
+## Title blocks and active low in libraries (decided in ryueda 18.A)
+
+The design is document 1362 in the Coxswain planning project `ryucad-ryukei`; plan 18.A, plan document 1371.
+
+- **`library/title_blocks/`** holds title-block templates (`<id>.json`) and their PNG logos (`[a-z0-9_-].png`), loaded into `Library::title_blocks` and `title_images` and hashed into the library's revision like every file. See `ryueda-schematic.md`'s Paper and names.
+- **Active low.** The standards' `active_low` (`overline`, `suffix_n`, `suffix_hash`, `prefix_n`) says how active-low pins are written. `sym_active_low` holds names to it; a pin name's `~{…}` is drawn with a bar.

@@ -149,6 +149,12 @@ impl Cut {
                     Vec::new(),
                     Some(text_box(*at, *size, *width, *anchor, *vertical)),
                 ),
+                Shape::Image { rect, .. } => {
+                    let r = *rect;
+                    let pts = vec![r[0], [r[1][0], r[0][1]], r[1], [r[0][0], r[1][1]], r[0]];
+                    let b = bounds(&pts, 0.0);
+                    (pts, b)
+                }
             };
             lines.push(pts);
             boxes.push(b);
@@ -166,10 +172,88 @@ impl Cut {
     }
 }
 
+/// A simple polygon's triangles by ear clipping (either winding), as
+/// indices into `pts`: what a concave fill (a logo's letter) needs, since
+/// egui fills convex polygons only. A polygon that isn't simple gives
+/// what it can (plan 18.A).
+pub fn triangulate(pts: &[P]) -> Vec<[usize; 3]> {
+    let n = pts.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let cross = |a: P, b: P, c: P| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let area: f64 = (0..n)
+        .map(|i| cross([0.0, 0.0], pts[i], pts[(i + 1) % n]))
+        .sum();
+    let ccw = area > 0.0;
+    let mut idx: Vec<usize> = (0..n).collect();
+    let mut out = Vec::with_capacity(n - 2);
+    while idx.len() > 3 {
+        let m = idx.len();
+        let mut clipped = false;
+        for i in 0..m {
+            let (a, b, c) = (idx[(i + m - 1) % m], idx[i], idx[(i + 1) % m]);
+            let turn = cross(pts[a], pts[b], pts[c]);
+            if turn == 0.0 || (turn > 0.0) != ccw {
+                continue;
+            }
+            let inside = idx.iter().any(|&q| {
+                q != a && q != b && q != c && {
+                    let (d1, d2, d3) = (
+                        cross(pts[a], pts[b], pts[q]),
+                        cross(pts[b], pts[c], pts[q]),
+                        cross(pts[c], pts[a], pts[q]),
+                    );
+                    if ccw {
+                        d1 >= 0.0 && d2 >= 0.0 && d3 >= 0.0
+                    } else {
+                        d1 <= 0.0 && d2 <= 0.0 && d3 <= 0.0
+                    }
+                }
+            });
+            if !inside {
+                out.push([a, b, c]);
+                idx.remove(i);
+                clipped = true;
+                break;
+            }
+        }
+        if !clipped {
+            break;
+        }
+    }
+    if idx.len() == 3 {
+        out.push([idx[0], idx[1], idx[2]]);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::scene::{Scene, tests::small};
+
+    #[test]
+    fn an_l_shape_is_four_triangles_covering_its_area() {
+        let l = [
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 2.0],
+            [0.0, 2.0],
+        ];
+        let t = triangulate(&l);
+        assert_eq!(t.len(), 4);
+        let area: f64 = t
+            .iter()
+            .map(|[a, b, c]| {
+                let (a, b, c) = (l[*a], l[*b], l[*c]);
+                ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
+            })
+            .sum();
+        assert!((area - 3.0).abs() < 1e-12);
+    }
 
     #[test]
     fn curves_are_cut_once_per_zoom_band_and_boxes_cull() {

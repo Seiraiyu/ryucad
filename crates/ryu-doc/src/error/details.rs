@@ -256,6 +256,8 @@ details! {
         key("missing", Any, "What is missing."),
         key("entry", Any, "The entry at fault."),
         key("listed", Arr, "The values the standard lists."),
+        key("why", Str, "Why the value isn't built in, as a code (`paid_standard`)."),
+        key("built_in", Arr, "The common-practice fastener standards built in, with their sizes."),
         key("todo", Arr, "What is left to fix before it can be saved."),
         key("constraint", Str, "The sketch constraint at fault."),
         key("allowed", Arr, "The values the parameter takes."),
@@ -326,6 +328,8 @@ details! {
         key("id", Str, "The ID asked for."),
         key("file", Str, "The file it was looked for in."),
         key("size", Any, "The size asked for."),
+        key("why", Str, "Why the value isn't built in, as a code (`paid_standard`)."),
+        key("built_in", Arr, "The common-practice fastener standards built in, with their sizes."),
         key("import", Str, "The mapping asked for."),
         key("imports", Arr, "The mappings there are."),
         key("move", Num, "The index of the schematic move that named it."),
@@ -790,6 +794,20 @@ details! {
         key("at", Arr, "The pin's connection point, [x, y] nm in the symbol's frame."),
         key("side", Str, "The side it points to now, back across its body."),
         key("wanted", Str, "The side that points it away from its body."),
+    ],
+    SymActiveLow => [
+        key("symbol", Str, "The symbol, by its library reference."),
+        key("pins", Arr, "The pin whose name is written another way, by number."),
+        key("name", Str, "The pin's name as written."),
+        key("want", Str, "The name in the standards' active-low form."),
+        key("fixes", Arr, "The ops that rename the pin so."),
+    ],
+    // `pointer` and `path` (common keys) name the value at fault in the
+    // template file: a variant's image whose file is missing or not a PNG.
+    TitleBlockInvalid => [],
+    TitleBlockImageUnsupported => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The source item left out of the title block."),
     ],
     RouteBlocked => [
         key("by", Str, "What blocked the route, by its board reference."),

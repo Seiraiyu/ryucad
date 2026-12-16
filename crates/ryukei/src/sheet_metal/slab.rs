@@ -200,9 +200,28 @@ pub(super) fn face_within(b: &Body, f: FaceId, slab: &Slab, tol: f64) -> Verdict
             closed(range(1).map(|[v0, v1]| sorted(h0 + k * v0, h0 + k * v1)))
         }
         Surface::Cone(_) if along(frame.z()) => {
-            let k = frame.z().get().dot(up.get());
-            let h0 = slab.height(frame.origin());
-            closed(range(1).map(|[v0, v1]| sorted(h0 + k * v0, h0 + k * v1)))
+            // Height runs with v, and v has no extremum inside a face off the
+            // apex, so the face's range is its boundary's: its edges' and its
+            // lone vertices' (an apex it reaches is one). Not `face_rect`'s,
+            // which takes every cone face on to its apex: a countersink's
+            // lies past a thin plate's far side (#1516).
+            let mut out = Verdict::Yes;
+            for l in b.face_loops(f) {
+                if let Some(v) = b.loops[l].vertex {
+                    let h = slab.height(b.vertices[v].point);
+                    if !slab.holds([h, h], eps) {
+                        return Verdict::No;
+                    }
+                }
+            }
+            for e in edges_of(b, f) {
+                match edge_within(b, e, slab, tol) {
+                    Verdict::Yes => {}
+                    Verdict::No => return Verdict::No,
+                    Verdict::Unsure => out = Verdict::Unsure,
+                }
+            }
+            out
         }
         Surface::Cylinder(c) if across(frame.z()) => {
             let fr = frame;

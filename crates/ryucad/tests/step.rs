@@ -273,6 +273,72 @@ fn occt_files_import_and_check_clean() {
     exports_import_again(&mut s, &[]);
 }
 
+/// A hole tapped 2-4.5 UNC-2B, exported (ryucad 46.A): its callout and
+/// designation carry the decimal TPI as H28/2B prints it, and its class
+/// is 2B.
+#[test]
+fn a_two_inch_unc_hole_is_called_out_with_its_decimal_tpi() {
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = Session::open(dir.path()).unwrap();
+    let mut must = |m: &str, p: Value| call(&mut s, m, p).unwrap_or_else(|e| panic!("{m}: {e}"));
+    must("part.create", json!({"part": "p"}));
+    must(
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 100, "y": 100, "z": 20}}),
+    );
+    must(
+        "feature.add",
+        json!({"part": "p", "type": "sketch", "id": "s", "placement": {"origin": [0, 0, 20]}}),
+    );
+    must(
+        "sketch.edit",
+        json!({"part": "p", "sketch": "s", "ops": [
+            {"op": "add", "type": "point", "at": [50, 50]}, {"op": "add", "type": "fix", "a": "p1"}]}),
+    );
+    let h = must(
+        "feature.add",
+        json!({"part": "p", "type": "hole", "id": "t", "sketch": "s", "points": ["p1"],
+               "spec": "2-4.5 UNC-2B THRU"}),
+    );
+    assert_eq!(
+        h["feature"]["sizes"]["thread"]["designation"], "2-4.5 UNC-2B",
+        "{h}"
+    );
+    let out = dir.path().join("p.stp");
+    must(
+        "export",
+        json!({"part": "p", "out": out, "time_stamp": "2026-12-16T00:00:00"}),
+    );
+    let bytes = std::fs::read(&out).unwrap();
+    let f = ryustep::part21::parse(&bytes).unwrap();
+    let texts: Vec<(String, String)> = f
+        .instances
+        .iter()
+        .filter_map(|i| match &i.record {
+            ryustep::part21::Record::Simple(p) if &*p.name == "DESCRIPTIVE_REPRESENTATION_ITEM" => {
+                match (&p.params[0], &p.params[1]) {
+                    (ryustep::part21::Param::Str(a), ryustep::part21::Param::Str(b)) => {
+                        Some((a.to_string(), b.to_string()))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    for want in [
+        ("hole spec", "2-4.5 UNC-2B THRU"),
+        ("thread designation", "2-4.5 UNC-2B"),
+        ("thread class", "2B"),
+    ] {
+        assert!(
+            texts.contains(&(want.0.to_owned(), want.1.to_owned())),
+            "{want:?} in {texts:?}"
+        );
+    }
+}
+
 /// A plate drilled with a tapped pattern, a fitted bore and a plain hole,
 /// exported (design 533, STEP export): one shape aspect per hole, named by
 /// its reference, over its faces, with its intent as attributes; read

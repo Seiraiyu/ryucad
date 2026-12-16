@@ -169,8 +169,13 @@ fn stream_recs(
 /// A `.SchDoc` from its bytes.
 pub fn read(bytes: &[u8]) -> Result<SchDoc, Bad> {
     let c = ryu_cfb::Cfb::parse(bytes).map_err(|e| super::cfb_bad(&e, ""))?;
+    read_cfb(&c)
+}
+
+/// A `.SchDoc` (or `.SchDot`) from its container, parsed once.
+pub fn read_cfb(c: &ryu_cfb::Cfb) -> Result<SchDoc, Bad> {
     let mut text = Text::default();
-    let recs = stream_recs(&c, "FileHeader", &mut text, true)?;
+    let recs = stream_recs(c, "FileHeader", &mut text, true)?;
     if recs.first().map(|r| r.kind) != Some(31) {
         return Err(Bad::new(
             "FileHeader",
@@ -180,7 +185,7 @@ pub fn read(bytes: &[u8]) -> Result<SchDoc, Bad> {
         ));
     }
     let additional = if c.find("Additional").is_some() {
-        let mut a = stream_recs(&c, "Additional", &mut text, false)?;
+        let mut a = stream_recs(c, "Additional", &mut text, false)?;
         // `Additional`'s owners are its own records; one with no
         // `OwnerIndexAdditionalList` and no owner is free.
         for r in &mut a {
