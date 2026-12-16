@@ -239,6 +239,66 @@ fuzz_target!(|data: &[u8]| {
             }
             rules["waivers"][id] = w;
         }
+        // Scoped rules, the spacing keys and severities (ryueda 16.A):
+        // drawn after 7.B's, so older inputs read as they did.
+        const KINDS: [&str; 7] = ["track", "via", "smd_pad", "th_pad", "pad", "pour", "graphic"];
+        const SPACING: [&str; 6] = ["graphic", "pour", "smd_pad", "th_pad", "track", "via"];
+        const SAME: [&str; 7] = ["smd_pad/smd_pad", "smd_pad/track", "smd_pad/via", "th_pad/via", "track/via", "via/via", "pour/via"];
+        let query = |b: &mut Bytes| -> Value {
+            let leaf = |b: &mut Bytes| match b.next() % 6 {
+                0 => { let n = ["N1", "N2", "GND", "*"][b.next() % 4]; json!({"net": n}) },
+                1 => { let c = ["power", "ghost"][b.next() % 2]; json!({"class": c}) },
+                2 => { let k = KINDS[b.next() % KINDS.len()]; json!({"kind": k}) },
+                3 => { let l = ["top", "in7"][b.next() % 2]; json!({"layer": [l]}) },
+                4 => { let p = ["R1", "R*", "U?"][b.next() % 3]; json!({"part": p}) },
+                _ => json!({"everything": true}),
+            };
+            match b.next() % 5 {
+                0 => json!({"not": leaf(b)}),
+                1 => json!({"all": [leaf(b), leaf(b)]}),
+                2 => json!({"any": [leaf(b), leaf(b)]}),
+                _ => leaf(b),
+            }
+        };
+        for i in 0..b.next() % 4 {
+            let mut set = json!({});
+            if b.next() % 2 == 0 {
+                set["clearance_nm"] = json!(around(&mut b));
+            }
+            if b.next() % 2 == 0 {
+                let (x, y) = (SPACING[b.next() % 6], SPACING[b.next() % 6]);
+                set["clearance_by"][format!("{x}/{y}")] = json!(around(&mut b));
+            }
+            if b.next() % 2 == 0 {
+                set["same_net"][SAME[b.next() % SAME.len()]] = json!(around(&mut b));
+            }
+            if b.next() % 3 == 0 {
+                set["via_in_pad"] = json!(VIP[b.next() % 3]);
+            }
+            let (priority, scope) = (b.next() as i64 - 8, query(&mut b));
+            let mut r = json!({"priority": priority, "scope": scope, "set": set});
+            if b.next() % 4 == 0 {
+                r["scope2"] = query(&mut b);
+            }
+            rules["scoped"][format!("s{i}")] = r;
+        }
+        if b.next() % 3 == 0 {
+            if b.next() % 2 == 0 {
+                rules["defaults"]["clearance_by"]["smd_pad/via"] = json!(around(&mut b));
+            }
+            if b.next() % 2 == 0 {
+                rules["defaults"]["same_net"]["smd_pad/via"] = json!(around(&mut b));
+            }
+            if b.next() % 2 == 0 {
+                rules["defaults"]["via_in_pad"] = json!(VIP[b.next() % 3]);
+            }
+        }
+        const VIP: [&str; 3] = ["forbidden", "filled", "allowed"];
+        const SEVERE: [&str; 4] = ["silk_ref_overlap", "net_short", "drc_keepout", "drc_same_net_spacing"];
+        for _ in 0..b.next() % 3 {
+            let code = SEVERE[b.next() % SEVERE.len()];
+            rules["severity"][code] = json!(["error", "warning", "off", "loud"][b.next() % 4]);
+        }
         put(&mut files, "boards/f/rules.json", "ryueda.board-rules", rules);
     }
     // Keepouts and drawings (ryueda 7.C).
