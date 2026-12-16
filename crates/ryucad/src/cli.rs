@@ -8093,14 +8093,98 @@ fn version_flag(args: &[String]) -> bool {
     !flags.is_empty() && rest.iter().all(|a| *a == "--pretty")
 }
 
+/// What the top-level help says to agents (design 1436; the owner's
+/// ruling: --help points an agent to the skills).
+const AGENT_HELP: &str = "Agents: start with `ryucad docs` (the workflow, recipes, errors and \
+pitfalls), or `ryucad docs <topic>`. `ryucad skills install` puts them in ~/.claude/skills as \
+agent skills (the installers do it for you). For a build of more than a few features, use the \
+Python client: `ryucad docs python`.";
+
+/// Each top-level command's guide, by name; every other is `start`'s.
+const HELP_TOPICS: &[(&str, &str)] = &[
+    ("part", "parts"),
+    ("feature", "parts"),
+    ("param", "parts"),
+    ("equations", "parts"),
+    ("sketch", "parts/sketches"),
+    ("path", "parts"),
+    ("sweep", "parts"),
+    ("hole", "parts/holes"),
+    ("holes", "parts/holes"),
+    ("standards", "parts/holes"),
+    ("forms", "parts/sheet-metal"),
+    ("sheet", "parts/sheet-metal"),
+    ("flat", "parts/sheet-metal"),
+    ("inspect", "parts/edges-and-faces"),
+    ("feature-faces", "parts/edges-and-faces"),
+    ("blends", "parts/blends"),
+    ("assembly", "assemblies"),
+    ("insert", "assemblies"),
+    ("motion", "assemblies"),
+    ("explode", "assemblies"),
+    ("bom", "assemblies"),
+    ("where-used", "assemblies"),
+    ("interference", "assemblies/checks"),
+    ("clearance", "assemblies/checks"),
+    ("export", "deliver/export"),
+    ("import", "deliver/export"),
+    ("drawing", "deliver/drawings"),
+    ("release", "deliver/git-and-releases"),
+    ("pdm", "deliver/git-and-releases"),
+    ("props", "deliver/git-and-releases"),
+    ("diff", "deliver/git-and-releases"),
+    ("merge", "deliver/git-and-releases"),
+    ("git", "deliver/git-and-releases"),
+    ("review", "deliver/git-and-releases"),
+    ("batch", "python"),
+    ("session", "python"),
+    ("render", "start/loop"),
+    ("check", "start/loop"),
+    ("rebuild", "start/loop"),
+    ("mass", "start/loop"),
+    ("measure", "start/loop"),
+    ("errors", "start/errors"),
+];
+
+/// `cmd` with its help ending in `line`, after what it had.
+fn append_help(cmd: clap::Command, line: &str) -> clap::Command {
+    let text = match cmd.get_after_help() {
+        Some(h) => format!("{h}\n\n{line}"),
+        None => line.to_owned(),
+    };
+    cmd.after_help(text)
+}
+
+/// Every command's help ends with `Guide: ryucad docs <topic>`, its
+/// top-level command's topic; the top level's with [`AGENT_HELP`].
+fn with_guides(cmd: clap::Command) -> clap::Command {
+    fn guide(cmd: &mut clap::Command, topic: &str) {
+        let c = std::mem::take(cmd);
+        *cmd = append_help(c, &format!("Guide: ryucad docs {topic}"));
+        for sub in cmd.get_subcommands_mut() {
+            guide(sub, topic);
+        }
+    }
+    let mut cmd = append_help(cmd, AGENT_HELP);
+    for sub in cmd.get_subcommands_mut() {
+        let name = sub.get_name().to_owned();
+        let topic = HELP_TOPICS
+            .iter()
+            .find(|(c, _)| *c == name)
+            .map_or("start", |(_, t)| t);
+        guide(sub, topic);
+    }
+    cmd
+}
+
 /// The command line, parsed as `Cli::try_parse` does, with `feature add
 /// --help` ending with the feature registry's types.
 fn parse_with_types() -> std::result::Result<Cli, clap::Error> {
     use clap::{CommandFactory, FromArgMatches};
     let types = crate::feature::type_list();
-    let mut cmd = Cli::command().mut_subcommand("feature", |f| {
+    let mut cmd = with_guides(Cli::command().mut_subcommand("feature", |f| {
         f.mut_subcommand("add", |a| a.after_help(types))
-    });
+    }));
     let mut matches = cmd.try_get_matches_from_mut(std::env::args_os())?;
     Cli::from_arg_matches_mut(&mut matches).map_err(|e| e.format(&mut cmd))
 }
@@ -8378,6 +8462,34 @@ mod tests {
             .expect("a thread")
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    }
+
+    #[test]
+    fn every_command_names_its_guide() {
+        on_cli_stack(|| {
+            use clap::CommandFactory;
+            let cmd = with_guides(Cli::command());
+            let top = cmd.get_after_help().unwrap().to_string();
+            assert!(top.contains("`ryucad docs`") && top.contains("ryucad skills install"), "{top}");
+            assert!(top.contains("ryucad docs python"), "{top}");
+            fn walk(c: &clap::Command, path: &str) {
+                for sub in c.get_subcommands() {
+                    let path = format!("{path} {}", sub.get_name());
+                    let help = sub.get_after_help().map(|h| h.to_string()).unwrap_or_default();
+                    let last = help.lines().last().unwrap_or("");
+                    let topic = last
+                        .strip_prefix("Guide: ryucad docs ")
+                        .unwrap_or_else(|| panic!("{path}: no guide line in {help:?}"));
+                    let s = crate::skills::shipped();
+                    assert!(
+                        matches!(ryu_doc::skills::topic(&s, topic), Ok(Some(_))),
+                        "{path}: {topic} is no docs topic"
+                    );
+                    walk(sub, &path);
+                }
+            }
+            walk(&cmd, "ryucad");
+        });
     }
 
     #[test]
