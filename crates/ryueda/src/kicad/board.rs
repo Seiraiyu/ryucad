@@ -669,23 +669,48 @@ pub fn map(
                 ),
             ));
         }
-        board.vias.insert(
-            Key::new("via", v.uuid.clone()),
-            (
-                r,
-                Via {
-                    layers: Default::default(),
-                    unused: Default::default(),
-                    net: String::new(),
-                    at: v.at,
-                    drill_nm: v.drill,
-                    diameter_nm: v.size,
-                    from,
-                    to,
-                    locked: false,
-                },
-            ),
-        );
+        let mut via = Via {
+            layers: Default::default(),
+            unused: v.unused,
+            net: String::new(),
+            at: v.at,
+            drill_nm: v.drill,
+            diameter_nm: v.size,
+            from,
+            to,
+            locked: false,
+        };
+        // Its padstack (ryueda 22.B): `Inner` is every inner layer of its
+        // span; a diameter only where it differs from its own.
+        if let Some((lo, hi)) = via.span(n) {
+            for (name, d) in &v.stack {
+                let ls: Vec<CopperLayer> = match name.as_str() {
+                    "Inner" => (1..n - 1).map(|k| CopperLayer::at(k, n)).collect(),
+                    other => match copper(other, n) {
+                        Some(l) => vec![l],
+                        None => {
+                            notes.push(
+                                Note::warning(
+                                    Code::ImportIgnored,
+                                    src,
+                                    &v.uuid,
+                                    &format!("a via's padstack names {other}, which the board's stackup lacks"),
+                                )
+                                .with("fields", ["via.padstack.layer"]),
+                            );
+                            continue;
+                        }
+                    },
+                };
+                for l in ls {
+                    let i = l.index(n).unwrap_or(usize::MAX);
+                    if lo <= i && i <= hi && *d != via.diameter_nm {
+                        via.layers.insert(l, *d);
+                    }
+                }
+            }
+        }
+        board.vias.insert(Key::new("via", v.uuid.clone()), (r, via));
     }
     let mut written = rules::Written::default();
     for z in &b.zones {
@@ -1282,10 +1307,28 @@ mod tests {
         items: &str,
         pf: Option<&super::super::project::ProjectFile>,
     ) -> Result<Mapped> {
+        map_on(
+            f,
+            r#"(0 "F.Cu" signal) (2 "B.Cu" signal)"#,
+            edges,
+            items,
+            pf,
+        )
+    }
+
+    /// [`map_with`] on the copper layers `copper` (KiCad's `layers`
+    /// entries).
+    fn map_on(
+        f: &crate::kicad::hier::Files,
+        copper: &str,
+        edges: &str,
+        items: &str,
+        pf: Option<&super::super::project::ProjectFile>,
+    ) -> Result<Mapped> {
         let built = crate::kicad::hier::build(f).unwrap();
         let text = format!(
             r#"(kicad_pcb (version 20241229)
-              (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user) (35 "F.SilkS" user))
+              (layers {copper} (25 "Edge.Cuts" user) (35 "F.SilkS" user))
               (net 0 "") (net 1 "A") (net 2 "B")
               {edges}
               {items})"#
@@ -1470,6 +1513,48 @@ mod tests {
         assert!(
             why.contains(&serde_json::json!("footprint_per_occurrence")),
             "{notes:?}"
+        );
+    }
+
+    /// KiCad 9's via padstack and unused layers on a four-layer board
+    /// (ryueda 22.B, #1402): named layers keep their sizes, `Inner` is
+    /// every inner layer of the via's span.
+    #[test]
+    fn a_vias_padstack_and_unused_layers_are_read() {
+        let r1 = fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5);
+        let vias = r#"(via (at 10 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")
+              (remove_unused_layers yes) (keep_end_layers yes) (zone_layer_connections "In1.Cu")
+              (padstack (mode custom) (layer "In1.Cu" (size 0.45)) (layer "In2.Cu" (size 0.5)))
+              (net 1) (uuid "v1"))
+            (via (at 20 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")
+              (padstack (mode front_inner_back) (layer "Inner" (size 0.4)))
+              (net 1) (uuid "v2"))"#;
+        let (b, _, _, _) = map_on(
+            &one_sheet(),
+            r#"(0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal)"#,
+            r#"(gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))"#,
+            &format!("{r1}{vias}"),
+            None,
+        )
+        .unwrap();
+        let via = |u: &str| &b.vias[&Key::new("via", u)].1;
+        let v1 = via("v1");
+        assert_eq!(v1.unused, crate::footprint::Unused::RemoveKeepEnds);
+        assert_eq!(
+            v1.layers,
+            BTreeMap::from([
+                (CopperLayer::Inner(1), 450_000),
+                (CopperLayer::Inner(2), 500_000)
+            ])
+        );
+        let v2 = via("v2");
+        assert_eq!(v2.unused, crate::footprint::Unused::Keep);
+        assert_eq!(
+            v2.layers,
+            BTreeMap::from([
+                (CopperLayer::Inner(1), 400_000),
+                (CopperLayer::Inner(2), 400_000)
+            ])
         );
     }
 
