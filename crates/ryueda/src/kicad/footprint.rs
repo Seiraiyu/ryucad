@@ -339,6 +339,9 @@ pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read>
         models: Vec::new(),
     };
     let mut models = Vec::new();
+    // KiCad 10's jumpered pads (ryueda 22.C), joined once the pads are read.
+    let mut jumper_groups: Vec<Vec<String>> = Vec::new();
+    let mut duplicate_jumpers = false;
     for node in top.items().iter().skip(1) {
         let Some(head) = node.head() else {
             // KiCad 6 writes `locked` and `placed` bare.
@@ -454,11 +457,28 @@ pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read>
             "version" | "generator" | "generator_version" | "uuid" | "tstamp" | "tedit"
             | "locked" | "placed" => {}
             "embedded_fonts" if !yes(node) => {}
-            // KiCad 10's default: pads sharing a number aren't jumpers.
-            "duplicate_pad_numbers_are_jumpers" if !yes(node) => {}
+            "jumper_pad_groups" => {
+                for g in node.items() {
+                    // `("1" "2")`: a list with no head, every element a number.
+                    let all: &[Sexpr] = match g {
+                        Sexpr::List(all, _) => all,
+                        _ => &[],
+                    };
+                    let group: Vec<String> = all
+                        .iter()
+                        .filter_map(Sexpr::text)
+                        .map(str::to_owned)
+                        .collect();
+                    if !group.is_empty() {
+                        jumper_groups.push(group);
+                    }
+                }
+            }
+            "duplicate_pad_numbers_are_jumpers" => duplicate_jumpers = yes(node),
             h => notes.ignore(h),
         }
     }
+    jumpers(&mut f, jumper_groups, duplicate_jumpers, notes);
     if embedded {
         // A board's pads carry their nets and pins: board data, not the
         // footprint's.
@@ -478,6 +498,43 @@ pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read>
         models,
         board: embedded.then_some(board),
     })
+}
+
+/// The footprint's jumper groups: each of KiCad's `jumper_pad_groups`
+/// with the numbers its pads have (a number it lacks said, a group left
+/// with fewer than two left out), and with `duplicate_pad_numbers_are_jumpers`
+/// a group of one number for every number two pads share.
+fn jumpers(f: &mut Footprint, groups: Vec<Vec<String>>, duplicates: bool, notes: &mut Notes) {
+    let numbers: std::collections::BTreeSet<String> =
+        f.pads.values().filter_map(|p| p.number.clone()).collect();
+    for g in groups {
+        let (kept, gone): (Vec<String>, Vec<String>) =
+            g.into_iter().partition(|n| numbers.contains(n));
+        for n in gone {
+            notes.ignore(format!("jumper_pad_groups.{n}"));
+        }
+        if kept.len() >= 2 {
+            f.jumpers.push(kept);
+        }
+    }
+    if duplicates {
+        let mut count: BTreeMap<&str, usize> = BTreeMap::new();
+        for p in f.pads.values() {
+            if let Some(n) = p.number.as_deref() {
+                *count.entry(n).or_default() += 1;
+            }
+        }
+        let shared: Vec<String> = count
+            .into_iter()
+            .filter(|(_, c)| *c >= 2)
+            .map(|(n, _)| n.to_owned())
+            .collect();
+        for n in shared {
+            if f.jumper_of(&n).is_none() {
+                f.jumpers.push(vec![n]);
+            }
+        }
+    }
 }
 
 fn attributes(f: &mut Footprint, node: &Sexpr, notes: &mut Notes) {
@@ -897,6 +954,53 @@ fn model(node: &Sexpr, notes: &mut Notes) -> Result<ModelRef> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn kicad_10s_jumpered_pads_are_read() {
+        let text = r#"(footprint "SJ" (version 20260206)
+  (layer "F.Cu")
+  (jumper_pad_groups ("1" "2") ("2" "9"))
+  (duplicate_pad_numbers_are_jumpers yes)
+  (pad "1" smd rect (at -1 0) (size 1 1) (layers "F.Cu"))
+  (pad "2" smd rect (at 1 0) (size 1 1) (layers "F.Cu"))
+  (pad "3" smd rect (at 0 2) (size 1 1) (layers "F.Cu"))
+  (pad "3" smd rect (at 0 4) (size 1 1) (layers "F.Cu")))"#;
+        let mut notes = Notes::default();
+        let r = read(text, &mut notes).unwrap();
+        assert_eq!(
+            r.footprint.jumpers,
+            vec![vec!["1".to_owned(), "2".to_owned()], vec!["3".to_owned()]]
+        );
+        // A group naming a pad the footprint lacks: said, the rest kept
+        // only while two pads remain.
+        assert_eq!(
+            notes.ignored.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["jumper_pad_groups.9"]
+        );
+        assert_eq!(notes.newer, None);
+        // "no": only the explicit group.
+        let mut notes = Notes::default();
+        let off = read(
+            &text.replace(
+                "(duplicate_pad_numbers_are_jumpers yes)",
+                "(duplicate_pad_numbers_are_jumpers no)",
+            ),
+            &mut notes,
+        )
+        .unwrap();
+        assert_eq!(
+            off.footprint.jumpers,
+            vec![vec!["1".to_owned(), "2".to_owned()]]
+        );
+        assert_eq!(
+            off.footprint
+                .check()
+                .iter()
+                .filter(|f| f.is_error())
+                .count(),
+            0
+        );
+    }
 
     /// A footprint of our own, written as KiCad 6 writes them: every pad
     /// kind and shape, a keepout, user text, and a model named the
