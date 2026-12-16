@@ -216,6 +216,38 @@ fn loaded(app: &App) -> bool {
 }
 
 #[test]
+fn every_tree_row_is_twenty_points_high() {
+    // #1503: the tree draws only the rows in view, each at its place, so
+    // every row is exactly `ROW` high, an instance's with its Show box
+    // too (that box once made its row 23 points).
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    common::expand_all(&mut h);
+    let o = h.state().opened();
+    let rows = ryucad_app::ui::tiles::tree::rows(&o.ws).0;
+    let shown = o.view.tree.shown(&rows, &|_, _| false);
+    assert!(shown.iter().any(|s| rows[s.index].hideable));
+    let tops: Vec<f32> = shown
+        .iter()
+        .map(|s| h.get_by_label(&rows[s.index].text).rect().top())
+        .collect();
+    for (k, w) in tops.windows(2).enumerate() {
+        assert_eq!(
+            w[1] - w[0],
+            ryucad_app::ui::tiles::tree::ROW,
+            "{} to {}",
+            rows[shown[k].index].text,
+            rows[shown[k + 1].index].text
+        );
+    }
+}
+
+#[test]
 fn the_tree_lists_features_and_frames_a_chosen_one() {
     let _one = one_at_a_time();
     if !gpu() {

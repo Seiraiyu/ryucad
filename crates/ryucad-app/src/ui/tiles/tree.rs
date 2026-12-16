@@ -372,7 +372,9 @@ fn row_ui(
             egui::Rect::from_min_size(egui::pos2(x, rect.min.y + 1.0), egui::vec2(18.0, ROW - 2.0));
         let mut shown_now = !row.hidden;
         let label = format!("Show {reference}");
-        let cb = ui.put(b, egui::Checkbox::without_text(&mut shown_now));
+        // Placed, not put: the row stays `ROW` high (`put` moved the
+        // cursor past the box, so a row with one was 23 points).
+        let cb = ui.place(b, egui::Checkbox::without_text(&mut shown_now));
         cb.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::CheckBox, true, shown_now, &label)
         });
