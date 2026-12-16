@@ -8510,6 +8510,27 @@ mod tests {
     }
 
     #[test]
+    fn skills_parse_against_the_cli() {
+        on_cli_stack(|| {
+            use ryu_doc::skills::testing;
+            let mut n = 0;
+            for (path, text) in crate::skills::FILES {
+                for b in testing::blocks(text).iter().filter(|b| b.lang == "sh") {
+                    let cmds = testing::commands(&b.body, "ryucad")
+                        .unwrap_or_else(|e| panic!("{path}:{}: {e}", b.line));
+                    for args in cmds {
+                        n += 1;
+                        if let Err(e) = Cli::try_parse_from(&args) {
+                            panic!("{path}:{}: {args:?}: {e}", b.line);
+                        }
+                    }
+                }
+            }
+            assert!(n > 50, "only {n} commands in the skills");
+        });
+    }
+
+    #[test]
     fn every_command_names_its_guide() {
         on_cli_stack(|| {
             use clap::CommandFactory;

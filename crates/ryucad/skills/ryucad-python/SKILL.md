@@ -12,7 +12,7 @@ only those.
 
 ## Install, at ryucad's version
 
-```sh
+```bash
 pip install ryucad=={{pip_version}}
 ryucad version
 python -c "import ryucad; print(ryucad.__version__)"

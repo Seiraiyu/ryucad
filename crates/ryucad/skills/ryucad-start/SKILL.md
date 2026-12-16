@@ -17,7 +17,7 @@ ryucad version
 
 For scripts, the Python client at the same version (see `ryucad docs python`):
 
-```sh
+```bash
 pip install ryucad=={{pip_version}}
 python -c "import ryucad; print(ryucad.__version__)"
 ```
