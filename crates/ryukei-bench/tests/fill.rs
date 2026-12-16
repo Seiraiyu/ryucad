@@ -20,6 +20,7 @@ use ryukei::geom::{
 };
 use ryukei::math;
 use ryukei::measure::{Entity, Properties, properties};
+use ryukei::name::Derive;
 use ryukei::name::{Name, OpKey, Role, SheetRole};
 use ryukei::topo::Body;
 use ryukei_bench::occt;

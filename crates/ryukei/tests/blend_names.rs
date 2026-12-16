@@ -2,6 +2,7 @@
 
 use ryukei::blend::{BlendKind, EdgeBlend, blend};
 use ryukei::geom::{Rigid, Vector3};
+use ryukei::name::Derive;
 use ryukei::name::{BlendRole, Event, FaceRole, Journal, Name, OpKey, Role};
 use ryukei::primitive;
 use ryukei::topo::{Body, EntityId};

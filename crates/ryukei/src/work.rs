@@ -719,6 +719,7 @@ pub mod stats {
 
 #[cfg(test)]
 mod tests {
+    use crate::name::Derive;
     /// A face pair of a re-trim's table is capped by its own scope (plan
     /// 25.D): 16 times the largest pair of a build that builds, inside a
     /// rung's cap.

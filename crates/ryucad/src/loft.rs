@@ -33,6 +33,7 @@ use crate::geometry::{At, Geom, Want, resolve};
 use crate::profile::{Keys, natural};
 use crate::rebuild::{Built, Results, Run, op_key};
 use ryukei::geom::{Frame, ParamFlip, Point2, Point3, Vector3};
+use ryukei::name::Derive;
 use ryukei::name::{Name, OpKey, Role, SweepRole as R};
 use ryukei::sweep::{
     Chain, ChainKey, LoftOptions, Loop, LoopKey, Profile, Segment, Tangent, ValidChain, ValidLoop,

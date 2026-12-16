@@ -7,6 +7,7 @@ use core::f64::consts::PI;
 use ryukei::check::{check, check_intersections};
 use ryukei::geom::{Line2, Point2, Rigid, Vector3};
 use ryukei::mesh::{MeshParams, check_mesh, tessellate};
+use ryukei::name::Derive;
 use ryukei::name::{FaceRole, Name, OpKey, Role};
 use ryukei::offset::{OffsetSpec, offset_body};
 use ryukei::primitive;
