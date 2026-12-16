@@ -1562,6 +1562,142 @@ pub(crate) mod tests {
         ));
     }
 
+    /// The file's checks (`doc::Sketch::validate`) and the solver's
+    /// (`Bridge::solver`) agree on every sketch: either both accept it, or
+    /// both refuse it with the same error (ryucad 48). The sketches are
+    /// the rectangle with one to three seeded faults: points moved to any
+    /// number, lines re-pointed at any ID (a missing one, a constraint's,
+    /// a line), circles and arcs on any IDs, and constraints of every type
+    /// on any IDs with any value. Between them the refusals give every
+    /// reason a file can meet, so no rule goes untested.
+    #[test]
+    fn the_files_checks_and_the_solvers_agree() {
+        use crate::doc::sketch::Entity as DocEntity;
+        use ryukei_testkit::Lcg;
+        let ids = [
+            "l1", "l2", "l3", "l4", "l5", "p1", "p2", "p3", "p4", "k1", "c1", "p9",
+        ];
+        let numbers = [
+            0.0,
+            0.01,
+            -0.01,
+            499.0,
+            500.0,
+            501.0,
+            -600.0,
+            f64::NAN,
+            f64::INFINITY,
+        ];
+        let values = [
+            "0 mm", "5 mm", "-1 mm", "999 m", "1001 m", "-2000 m", "30 deg", "400 deg", "-30 deg",
+        ];
+        let id = |s: &str| Id::parse(s, "entity").unwrap();
+        let mut g = Lcg::new(48);
+        let mut pick = move |n: usize| (g.next_u64() % n as u64) as usize;
+        let env = Env::new(&BTreeMap::new());
+        let (mut accepted, mut refused) = (0, 0);
+        let mut reasons = BTreeSet::new();
+        for _ in 0..4000 {
+            let mut s = rectangle();
+            for _ in 0..1 + pick(3) {
+                match pick(5) {
+                    0 => {
+                        let p = id(["p1", "p2", "p3", "p4"][pick(4)]);
+                        let m = [numbers[pick(numbers.len())], numbers[pick(numbers.len())]];
+                        s.entities.get_mut(&p).unwrap().geometry = Geometry::Point { m };
+                    }
+                    1 => {
+                        let l = id(["l1", "l2", "l3", "l4", "l5"][pick(5)]);
+                        let geometry = Geometry::Line {
+                            start: id(ids[pick(ids.len())]),
+                            end: id(ids[pick(ids.len())]),
+                        };
+                        s.entities.get_mut(&l).unwrap().geometry = geometry;
+                    }
+                    3 => {
+                        let l = id(["l1", "l2", "l3", "l4", "l5"][pick(5)]);
+                        let p = id(["p1", "p2", "p3", "p4"][pick(4)]);
+                        let geometry = Geometry::Line {
+                            start: p.clone(),
+                            end: p,
+                        };
+                        s.entities.get_mut(&l).unwrap().geometry = geometry;
+                    }
+                    2 => {
+                        let geometry = if pick(2) == 0 {
+                            Geometry::Circle {
+                                center: id(ids[pick(ids.len())]),
+                                r_m: numbers[pick(numbers.len())],
+                            }
+                        } else {
+                            Geometry::Arc {
+                                center: id(ids[pick(ids.len())]),
+                                start: id(ids[pick(ids.len())]),
+                                end: id(ids[pick(ids.len())]),
+                            }
+                        };
+                        let e = DocEntity {
+                            geometry,
+                            construction: false,
+                            projected: None,
+                        };
+                        s.entities.insert(id("k1"), e);
+                    }
+                    _ => {
+                        let ty = ConstraintType::ALL[pick(ConstraintType::ALL.len())];
+                        let mut v = json!({"type": ty.as_str()});
+                        for f in &ENTITY_FIELDS[..ty.arity()] {
+                            v[*f] = json!(ids[pick(ids.len())]);
+                        }
+                        if ty.value().is_some() {
+                            v["value"] = json!(values[pick(values.len())]);
+                        }
+                        // A value of the wrong dimension is refused while
+                        // reading, before either check: skip it.
+                        if let Ok(c) = constraint_from_json(&v, "/constraints/c9", Unit::Mm, &env) {
+                            s.constraints
+                                .insert(Id::parse("c9", "constraint").unwrap(), c);
+                        }
+                    }
+                }
+            }
+            let file = s.validate();
+            let solver = Bridge::solver(&s).map(|_| ());
+            assert_eq!(file, solver, "{s:?}");
+            match file {
+                Ok(()) => accepted += 1,
+                Err(e) => {
+                    refused += 1;
+                    let why = e.message.split_once(": ").map_or("no entity", |(_, w)| w);
+                    reasons.insert(why.to_owned());
+                }
+            }
+        }
+        // Every reason but a non-finite value, which no file can hold: a
+        // value is an expression, and expressions are finite.
+        for why in [
+            "no entity",
+            "refers to an entity that isn't a point",
+            "uses one point twice",
+            "position is not finite",
+            "position is outside the size box (±500 m)",
+            "radius must be finite and not negative",
+            "radius is larger than the size box allows (500 m)",
+            "refers to entities of the wrong kind, or missing ones",
+            "a distance, length or radius can't be negative",
+            "value is longer than the size box allows (1000 m)",
+        ] {
+            assert!(
+                reasons.contains(why),
+                "no sketch was refused for {why:?}: {reasons:?}"
+            );
+        }
+        assert!(
+            accepted > 200 && refused > 200,
+            "{accepted} accepted, {refused} refused"
+        );
+    }
+
     pub(crate) fn rectangle() -> Sketch {
         let v = crate::doc::fixtures::rectangle();
         let p = [(
