@@ -266,9 +266,45 @@ pub fn select(f: &Facts, owners: &[Owner], q: &Query) -> Result<Vec<(String, Kin
     Ok(out)
 }
 
-/// `within`'s reach: Task 6.
-fn reach(_f: &Facts, _owners: &[Owner], _d: i64, _of: &Query) -> Result<BTreeSet<String>> {
-    Ok(BTreeSet::new())
+/// The owners within `d` of the copper of every owner `of` matches,
+/// through `near::within` (exact, an uncertain distance counted as
+/// within), never those owners themselves.
+fn reach(f: &Facts, owners: &[Owner], d: i64, of: &Query) -> Result<BTreeSet<String>> {
+    let from: Vec<String> = select(f, owners, of)?.into_iter().map(|(r, _)| r).collect();
+    if from.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let own: BTreeSet<&str> = from.iter().map(String::as_str).collect();
+    let got = super::near::within(
+        f.conn,
+        f.shapes,
+        &super::near::From::Refs(from.iter().map(|r| local(r).to_owned()).collect()),
+        d,
+        &super::near::Filter::default(),
+    )?;
+    let board = f.shapes.id.as_str();
+    Ok(got
+        .into_iter()
+        .map(|n| {
+            // `R1/1#hole` and a part's drawn designator are the owner's.
+            let r = n
+                .reference
+                .split_once('#')
+                .map_or(n.reference.as_str(), |(a, _)| a);
+            if r.contains(':') {
+                r.to_owned()
+            } else {
+                format!("{board}:{r}")
+            }
+        })
+        .filter(|r| !own.contains(r.as_str()))
+        .collect())
+}
+
+/// A board reference without its board's prefix, as `board measure`
+/// takes it (`R1/1`, `track/t1`).
+fn local(r: &str) -> &str {
+    r.split_once(':').map_or(r, |(_, x)| x)
 }
 
 #[cfg(test)]
@@ -399,5 +435,26 @@ pub(crate) mod tests {
         assert_eq!(by("kind=outline"), ["b:outline"]);
         // A part fact unknown on a track: never a match, even negated.
         assert!(by("kind=track !tag=dnp").is_empty());
+    }
+
+    #[test]
+    fn within_is_what_lies_within_reach_of_what_of_matches() {
+        // t2 is 0.3 mm from t1's edge less half widths: 0.55 - 0.125 - 0.125.
+        assert_eq!(
+            by("within=0.35mm:(kind=track net=a) kind=track"),
+            ["b:track/t2"]
+        );
+        assert!(by("within=0.2mm:(kind=track net=a) kind=track").is_empty());
+        // Never the matched owners themselves.
+        assert!(
+            !by("within=1mm:(part=R1)")
+                .iter()
+                .any(|r| r.starts_with("b:R1/"))
+        );
+        // Nested: within of a within.
+        assert_eq!(
+            by("within=3mm:(within=0.35mm:(net=a) kind=track) kind=via"),
+            ["b:via/v1"]
+        );
     }
 }
