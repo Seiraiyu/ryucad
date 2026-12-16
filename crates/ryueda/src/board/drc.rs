@@ -2143,6 +2143,28 @@ pub fn via_spans(
         .collect()
 }
 
+/// A stackup that is none of the builds its preset offers (ryueda 19.D):
+/// a warning, never an error; a preset that offers none says nothing.
+pub fn unoffered(board: &str, preset: &Preset, stackup: &super::stackup::Stackup) -> Vec<Finding> {
+    let t = preset.templates();
+    if t.is_empty() || t.iter().any(|x| x.offers(stackup)) {
+        return Vec::new();
+    }
+    let offered: Vec<&str> = t.iter().map(|x| x.id.as_str()).collect();
+    vec![finding(
+        Code::BoardStackupUnoffered,
+        Severity::Warning,
+        board,
+        Vec::new(),
+        format!(
+            "{board}'s stackup is none of the builds preset {} offers ({}): the fab may not build it",
+            preset.name,
+            offered.join(", ")
+        ),
+        json!({"preset": preset.name, "offered": offered}),
+    )]
+}
+
 /// Plane layers against their roles (ryueda 19.D): a `plane` layer's
 /// tracks of a net not among its nets (`stackup_role`, one finding per
 /// net), and a plane or mixed layer's net with no pour of it on that
@@ -2221,7 +2243,7 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 25] = [
+const RULES: [Rule; 26] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
@@ -2239,6 +2261,7 @@ const RULES: [Rule; 25] = [
         )
     },
     |c| planes(c.shapes, c.board, &c.stackup),
+    |c| unoffered(c.board, c.preset, &c.stackup),
     |c| rings(c.conn, c.shapes, c.preset, c.scope),
     |c| hole_spacing(c.shapes, c.board, c.preset, c.scope),
     |c| hole_clearance(c.conn, c.shapes, c.rules, c.scope),
@@ -3064,6 +3087,29 @@ mod tests {
         assert_eq!(f[2].details["net"], "vcc");
         // A signal stackup says nothing.
         assert!(planes(&s, "b", &preset::JLC_4L.stackup()).is_empty());
+    }
+
+    #[test]
+    fn a_stackup_jlc_doesnt_offer_is_a_warning() {
+        let four = preset::JLC_4L.stackup();
+        assert!(unoffered("b", &preset::JLC_4L, &four).is_empty());
+        assert!(
+            unoffered(
+                "b",
+                &preset::JLC_2L,
+                &crate::board::stackup::even(&preset::JLC_2L, 4).unwrap()
+            )
+            .is_empty()
+        );
+        let even = crate::board::stackup::even(&preset::JLC_4L, 4).unwrap();
+        let f = unoffered("b", &preset::JLC_4L, &even);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].code, Code::BoardStackupUnoffered);
+        assert_eq!(f[0].severity, Severity::Warning);
+        assert_eq!(
+            f[0].details,
+            json!({"preset": "jlc-4l", "offered": ["jlc04161h-7628"]})
+        );
     }
 
     #[test]
