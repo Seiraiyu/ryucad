@@ -21,6 +21,7 @@ pub mod rules;
 pub mod sch;
 pub mod sexpr;
 pub mod sim;
+pub mod spice;
 pub mod symbol;
 pub mod vars;
 
