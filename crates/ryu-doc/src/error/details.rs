@@ -276,8 +276,6 @@ details! {
         key("sketch", Str, "The sketch asked for."),
         key("block", Str, "The block asked for."),
         key("topic", Str, "The docs topic asked for (`ryucad docs`)."),
-        key("known", Arr, "The names accepted."),
-        key("candidates", Arr, "The names a short one could mean."),
         key("sheet", Str, "The sheet asked for."),
         key("sheets", Arr, "The sheets there are."),
         key("net", Str, "The net asked for."),
@@ -341,6 +339,8 @@ details! {
         key("reason", Str, "Why, as a word agents branch on (`no_hole`)."),
         key("seed", Any, "The reference's seed."),
         key("axis", Any, "The axis asked for."),
+        key("known", Arr, "The names there are, for one that matched nothing: a guide's topics."),
+        key("candidates", Arr, "The names it could mean, when it named several."),
     ],
     InvalidDocument => [
         key("entity", Str, "The entity at fault."),
