@@ -289,6 +289,9 @@ fn version_names_ryueda() {
     for k in ["ryueda", "commit", "target", "protocol"] {
         assert!(r.get(k).is_some(), "{k}: {r}");
     }
+    // ryueda 15.F: the skills this build ships.
+    assert!(r["skills"]["count"].as_u64().unwrap() >= 1, "{r}");
+    assert_eq!(r["skills"]["hash"].as_str().unwrap().len(), 12, "{r}");
     assert!(r.get("ryucad").is_none());
     let flag = Command::cargo_bin("ryueda")
         .unwrap()
@@ -309,6 +312,14 @@ fn bad_arguments_are_a_usage_error_in_json() {
         .unwrap();
     let (code, v) = parse(out, Path::new("/nowhere"));
     assert_eq!((code, &v["error"]["code"]), (2, &json!("usage")));
+    // ryueda 15.F: the hint names the guide.
+    assert!(
+        v["error"]["details"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("ryueda docs ryueda-start"),
+        "{v}"
+    );
 }
 
 #[test]
@@ -16799,4 +16810,128 @@ fn board_fanout_never_joins_its_pours_other_island() {
             assert_eq!(l["joins"], format!("{id}:pour/split"), "{v}");
         }
     }
+}
+
+/// `ryueda` alone, with the test's own settings, in `dir`.
+fn bare(dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::cargo_bin("ryueda")
+        .unwrap()
+        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+        .env("RYUEDA_RUNTIME_DIR", dir.join("run"))
+        .env("RYUEDA_CONFIG_DIR", dir.join("config"))
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// ryueda 15.F: `docs` prints the guides as Markdown, with no project.
+#[test]
+fn docs_print_the_skills_as_markdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = bare(dir.path(), &["docs"]);
+    assert!(index.status.success());
+    let text = String::from_utf8(index.stdout).unwrap();
+    assert!(text.starts_with("# ryueda guides"), "{text}");
+    for want in ["ryueda-start", "ryueda skills install", "ryueda docs <topic>"] {
+        assert!(text.contains(want), "{want}: {text}");
+    }
+    for name in ["ryueda-start", "start"] {
+        let out = bare(dir.path(), &["docs", name]);
+        assert!(out.status.success());
+        let md = String::from_utf8(out.stdout).unwrap();
+        assert!(md.starts_with("---\nname: ryueda-start"), "{md}");
+    }
+    let (code, v) = parse(bare(dir.path(), &["docs", "no-such-topic"]), dir.path());
+    assert_eq!((code, &v["error"]["code"]), (1, &json!("not_found")), "{v}");
+    assert!(
+        v["error"]["details"]["known"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("ryueda-start")),
+        "{v}"
+    );
+}
+
+/// ryueda 15.F: skills install writes the stamped skills and their
+/// markers; list says what is installed; a foreign folder is left alone.
+#[test]
+fn skills_install_and_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let to = dir.path().join("skills");
+    fs::create_dir_all(to.join("ryueda-review")).unwrap();
+    fs::write(to.join("ryueda-review/SKILL.md"), "mine").unwrap();
+    let (code, v) = parse(
+        bare(dir.path(), &["skills", "install", "--dir", "skills"]),
+        dir.path(),
+    );
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        v["result"]["installed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("ryueda-start")),
+        "{v}"
+    );
+    assert_eq!(v["result"]["skipped"][0][0], "ryueda-review", "{v}");
+    assert!(
+        v["warnings"][0].as_str().unwrap().contains("ryueda-review"),
+        "{v}"
+    );
+    assert_eq!(
+        fs::read_to_string(to.join("ryueda-review/SKILL.md")).unwrap(),
+        "mine"
+    );
+    let md = fs::read_to_string(to.join("ryueda-start/SKILL.md")).unwrap();
+    assert!(md.contains("ryueda-version:"), "{md}");
+    assert!(to.join("ryueda-start/.ryueda-skill").is_file());
+    let (code, v) = parse(
+        bare(dir.path(), &["skills", "list", "--dir", "skills"]),
+        dir.path(),
+    );
+    assert_eq!(code, 0, "{v}");
+    let state = |name: &str| {
+        v["result"]["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name)
+            .map(|s| s["state"].clone())
+    };
+    assert_eq!(state("ryueda-start"), Some(json!("installed")), "{v}");
+    assert_eq!(state("ryueda-review"), Some(json!("foreign")), "{v}");
+}
+
+/// ryueda 15.F: init writes AGENTS.md (and CLAUDE.md naming it) when
+/// absent, keeps them when present, and --no-agents-md writes neither.
+#[test]
+fn init_writes_agents_md_when_absent() {
+    for (args, written) in [(vec!["init"], true), (vec!["init", "--no-agents-md"], false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (code, v) = parse(bare(dir.path(), &args), dir.path());
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(dir.path().join("AGENTS.md").is_file(), written, "{args:?}");
+        assert_eq!(dir.path().join("CLAUDE.md").is_file(), written, "{args:?}");
+        if written {
+            let text = fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
+            assert!(text.contains("ryueda docs") && !text.contains("{{"), "{text}");
+            assert_eq!(
+                fs::read_to_string(dir.path().join("CLAUDE.md")).unwrap(),
+                "@AGENTS.md\n"
+            );
+            assert_eq!(v["result"]["agents_md"], "written");
+        } else {
+            assert_eq!(v["result"]["agents_md"], "skipped");
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("AGENTS.md"), "ours").unwrap();
+    let (_, v) = parse(bare(dir.path(), &["init"]), dir.path());
+    assert_eq!(v["result"]["agents_md"], "kept");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("AGENTS.md")).unwrap(),
+        "ours"
+    );
+    assert!(!dir.path().join("CLAUDE.md").exists());
 }

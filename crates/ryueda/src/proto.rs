@@ -23,6 +23,17 @@ pub struct VersionInfo {
     /// read (0 from a ryueda before it was said).
     #[serde(default)]
     pub schema_outputs: u64,
+    /// The agent skills this build ships (ryueda 15.F): how many, and
+    /// build.rs's hash of their files (empty from a ryueda before them).
+    #[serde(default)]
+    pub skills: SkillsInfo,
+}
+
+/// [`VersionInfo::skills`]: the same shape as ryucad's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillsInfo {
+    pub count: usize,
+    pub hash: String,
 }
 
 impl VersionInfo {
@@ -34,6 +45,17 @@ impl VersionInfo {
             target: env!("RYUEDA_TARGET").to_owned(),
             protocol: PROTOCOL_VERSION,
             schema_outputs: crate::OUTPUT_SCHEMA,
+            skills: {
+                let s = crate::skills::shipped();
+                SkillsInfo {
+                    count: s
+                        .files
+                        .iter()
+                        .filter(|(p, _)| p.ends_with("/SKILL.md"))
+                        .count(),
+                    hash: s.hash.to_owned(),
+                }
+            },
         }
     }
 
