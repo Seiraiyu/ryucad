@@ -671,3 +671,21 @@ fn a_band_is_certified_alone() {
     // Another radius keeps the band, certified over it again.
     assert_eq!(b.with_radius(0.55).unwrap().band(), Some(band));
 }
+
+/// A banded pipe projects within its band: a point off the band's side
+/// has its foot on the band's nearer edge.
+#[test]
+fn a_banded_pipe_projects_within_its_band() {
+    let (raw, away) = folding_ring();
+    let band = [away.min(0.0), away.max(0.0)];
+    let b = raw.banded(band).unwrap();
+    let s = 0.2;
+    // On the band: its own parameters back.
+    let mid = 0.5 * (band[0] + band[1]);
+    let q = b.project(b.point(s, mid));
+    assert!((q.param.0 - s).abs() < 1e-9 && (q.param.1 - mid).abs() < 1e-9);
+    // Straight off the side opposite the band: clamped to an edge.
+    let p = b.spine().point(s) + (b.spine().point(s) - b.point(s, mid)) * 0.5;
+    let q = b.project(p);
+    assert!(q.param.1 >= band[0] && q.param.1 <= band[1]);
+}

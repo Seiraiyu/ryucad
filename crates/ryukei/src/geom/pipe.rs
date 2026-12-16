@@ -689,7 +689,9 @@ impl Pipe {
     /// circle. At each such `s` the nearest point of the circle there is
     /// along `p - c(s)` seen in the circle's plane: angle `θ` from its
     /// components along `e₁` and `e₂`. The least distance among them wins,
-    /// ties going to the lowest parameter.
+    /// ties going to the lowest parameter. On a banded pipe, the nearest
+    /// point within the band where the turn's nearest point lies in it,
+    /// else a point of the band's nearer edge.
     pub(crate) fn project(&self, p: Point3) -> Projection<(f64, f64), Point3> {
         let mut ss = match (&self.spine, &self.flat) {
             (Curve::Nurbs(n), _) => n.stationary(p),
@@ -720,6 +722,21 @@ impl Pipe {
                 0.0
             } else {
                 math::atan2(y, x)
+            };
+            // A banded pipe's foot stays in its band: the nearer edge
+            // where the turn's foot lies outside it.
+            let t = match self.band {
+                Some([lo, hi]) => {
+                    let t = lo + (t - lo).rem_euclid(TAU);
+                    if t <= hi {
+                        t
+                    } else if t - hi < lo + TAU - t {
+                        hi
+                    } else {
+                        lo
+                    }
+                }
+                None => t,
             };
             let point = self.point(s, t);
             feet.push(Projection {
