@@ -262,6 +262,14 @@ struct Retry {
     trying: Option<Receiver<Result<Link>>>,
 }
 
+/// How a box or a query changes the selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Replace,
+    Add,
+    Remove,
+}
+
 /// What the window shows: a block's sheet, as one of its layers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shown {
@@ -307,6 +315,9 @@ pub struct Window {
     /// The person's looks for the board's layers (`ui.board_layers`,
     /// ryueda 19.B).
     pub board_looks: crate::core::board::Looks,
+    /// What a click, hover or box picks, per canvas (`ui.select_filter`,
+    /// ryueda 19.C).
+    pub filter: crate::core::filter::Filter,
     pub flash: Flash,
     pub flash_on: bool,
     /// Frames, notes, intent, pin numbers: `ryusch::paint::Layer::ALL`'s
@@ -476,6 +487,9 @@ impl Window {
             follow_shows: crate::core::prefs::flag("ui.follow_shows"),
             board_looks: crate::core::board::Looks::from_json(&crate::core::prefs::get(
                 "ui.board_layers",
+            )),
+            filter: crate::core::filter::Filter::from_json(&crate::core::prefs::get(
+                "ui.select_filter",
             )),
             flash: Flash::default(),
             flash_on: crate::core::prefs::flag("ui.flash_changes"),
@@ -1337,6 +1351,45 @@ impl Window {
             req("view.show", json!({"ref": reference, "participant": me})),
             Why::GoTo(reference.to_owned()),
         );
+    }
+
+    /// The person's box or query chose `refs` (ryueda 19.C): the
+    /// selection replaced, added to or taken from, in order, once each.
+    pub fn select_refs(&mut self, refs: Vec<String>, mode: Mode) {
+        self.described = None;
+        match mode {
+            Mode::Replace => {
+                self.selection.clear();
+                for r in refs {
+                    if !self.selection.contains(&r) {
+                        self.selection.push(r);
+                    }
+                }
+            }
+            Mode::Add => {
+                for r in refs {
+                    if !self.selection.contains(&r) {
+                        self.selection.push(r);
+                    }
+                }
+            }
+            Mode::Remove => self.selection.retain(|r| !refs.contains(r)),
+        }
+        self.select.due();
+        self.ask_props();
+    }
+
+    /// The person's filter, kept in their preferences; a failure to keep
+    /// it is a toast, and the filter holds for this window anyway.
+    pub fn set_filter(&mut self, f: crate::core::filter::Filter) {
+        if let Err(e) = crate::core::prefs::set("ui.select_filter", f.to_json()) {
+            self.toasts.note(
+                &format!("Selection filter: {}", e.message),
+                true,
+                Instant::now(),
+            );
+        }
+        self.filter = f;
     }
 
     /// The person picked `reference` (or nothing): one, or with `add`
@@ -2514,6 +2567,23 @@ pub(crate) mod tests {
         w.refuse_for_test("scene", e);
         assert!(w.scene_error.is_some());
         assert!(w.sent_for_test().iter().all(|a| a.method != "scene"));
+    }
+
+    #[test]
+    fn a_box_replaces_adds_to_or_takes_from_the_selection() {
+        let mut w = Window::for_test();
+        w.select_refs(vec!["top/r1".into(), "top/r2".into()], Mode::Replace);
+        assert_eq!(w.selection, ["top/r1", "top/r2"]);
+        w.select_refs(vec!["top/r3".into(), "top/r1".into()], Mode::Add);
+        assert_eq!(w.selection, ["top/r1", "top/r2", "top/r3"]);
+        w.select_refs(vec!["top/r2".into()], Mode::Remove);
+        assert_eq!(w.selection, ["top/r1", "top/r3"]);
+        let sent = w.tick_for_test();
+        let set = sent
+            .iter()
+            .find(|a| a.method == "selection.set")
+            .expect("the selection was shared");
+        assert_eq!(set.params["refs"], serde_json::json!(["top/r1", "top/r3"]));
     }
 
     #[test]
