@@ -391,8 +391,9 @@ impl Workspace {
             // What `mesh.get` names: an occurrence by its path, a solid by
             // its founder. An assembly's own key without a path goes
             // alone, as it always did.
-            let label = match key.1.rsplit_once('/') {
-                Some((path, _)) if assembly => path.to_owned(),
+            let path = self.model.parts.get(&key.0).and_then(|p| p.path_of(&key.1));
+            let label = match path {
+                Some(path) if assembly => path.to_owned(),
                 None if assembly => {
                     self.fetch_one(&key.0, &key.1, quality.clone(), key.clone(), hash);
                     continue;
@@ -436,6 +437,23 @@ impl Workspace {
         }
     }
 
+    /// Each of a failed batch's bodies asked for again in a request of
+    /// its own, at the display quality.
+    pub(super) fn fetch_alone(&mut self, asked: Vec<(BodyKey, String)>) {
+        let level = self.model.fetch_level();
+        let quality = (level != self.model.base).then(|| level.as_str().to_owned());
+        for (key, hash) in asked {
+            let label = self
+                .model
+                .parts
+                .get(&key.0)
+                .filter(|p| p.assembly)
+                .and_then(|p| p.path_of(&key.1))
+                .map_or_else(|| key.1.clone(), str::to_owned);
+            self.fetch_one(&key.0.clone(), &label, quality.clone(), key, hash);
+        }
+    }
+
     /// One body's mesh, in a request of its own.
     fn fetch_one(
         &mut self,
@@ -475,8 +493,9 @@ impl Workspace {
         for (key, hash, level) in self.model.ask_levels(wanted) {
             self.model.fetched += 1;
             let assembly = self.model.parts.get(&key.0).is_some_and(|p| p.assembly);
-            let label = match key.1.rsplit_once('/') {
-                Some((path, _)) if assembly => path.to_owned(),
+            let path = self.model.parts.get(&key.0).and_then(|p| p.path_of(&key.1));
+            let label = match path {
+                Some(path) if assembly => path.to_owned(),
                 None if assembly => {
                     self.fetch_level(&key.0, vec![(key.1.clone(), hash)], level);
                     continue;
@@ -985,6 +1004,9 @@ impl Model {
                     self.take_mesh(&part, b);
                 }
             }
+            // A batch that failed is asked again a body at a time: one
+            // body the daemon refuses fails alone (#1661).
+            Err(_) if asked.len() > 1 => fx.then(Then::FetchAlone(asked)),
             Ok(Some(Err(e))) | Err(e) => fx.fail(e),
             Ok(None) => {
                 fx.fail(Error::new(Code::Daemon, "a mesh came without its bytes"));

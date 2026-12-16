@@ -339,3 +339,107 @@ fn bytes_go_up_by_put_and_their_refusals_say_why() {
     c.put_file("/repos/acme/w/documents/ok", file.path())
         .unwrap();
 }
+
+#[test]
+fn a_download_streams_into_a_writer_up_to_its_limit() {
+    use ryu_doc::error::Code;
+    let bytes = || b"abcd".to_vec();
+    let own = Fake::start(vec![(
+        "GET",
+        "/api/v1/links/x".into(),
+        200,
+        "application/octet-stream",
+        bytes(),
+    )]);
+    let other = Fake::start(vec![(
+        "GET",
+        "/links/y".into(),
+        200,
+        "application/octet-stream",
+        bytes(),
+    )]);
+    let c = Client::new(&own.url, "tok");
+    // The body, written in pieces, and its count; the token to the
+    // service itself only.
+    let mut got = Vec::new();
+    assert_eq!(c.download_to("/api/v1/links/x", 5, &mut got).unwrap(), 4);
+    assert_eq!(got, b"abcd");
+    assert_eq!(
+        own.seen.lock().unwrap()[0].auth.as_deref(),
+        Some("Bearer tok")
+    );
+    let mut got = Vec::new();
+    let far = format!("{}/links/y", other.url);
+    assert_eq!(c.download_to(&far, 5, &mut got).unwrap(), 4);
+    assert_eq!(other.seen.lock().unwrap()[0].auth, None);
+    // ureq's limit is exclusive: a body of the limit or more is the
+    // bytes' fault, `review_failed` with `details.limit`.
+    let e = c
+        .download_to("/api/v1/links/x", 4, &mut Vec::new())
+        .unwrap_err();
+    assert_eq!((e.code, &e.details["limit"]), (Code::ReviewFailed, &j!(4)));
+    // download_up_to is the same call into a Vec.
+    assert_eq!(c.download_up_to("/api/v1/links/x", 5).unwrap(), b"abcd");
+    // A writer that refuses is `io`, not the network's fault.
+    struct Full;
+    impl std::io::Write for Full {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("disk full"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let e = c.download_to("/api/v1/links/x", 5, &mut Full).unwrap_err();
+    assert_eq!(e.code, Code::Io);
+}
+
+#[test]
+fn the_spool_keeps_bytes_as_files_and_links_them() {
+    use ryu_doc::error::Code;
+    use ryu_review::testing::Spool;
+    let d = tempfile::tempdir().unwrap();
+    let s = Spool::start("acme/w", d.path());
+    let c = Client::new(&s.url, "t");
+    let h = blake3_hex(b"pdf");
+    let has = |c: &Client| {
+        c.post(
+            "/repos/acme/w/documents/has",
+            &j!({"schema": 1, "blake3": [&h]}),
+        )
+        .unwrap()["held"]
+            .clone()
+    };
+    assert_eq!(has(&c), j!([]));
+    let file = d.path().join("src.pdf");
+    std::fs::write(&file, b"pdf").unwrap();
+    let v = c
+        .put_file(&format!("/repos/acme/w/documents/{h}"), &file)
+        .unwrap();
+    assert_eq!(
+        (v["size"].as_u64(), v["held"].as_bool()),
+        (Some(3), Some(false))
+    );
+    assert_eq!(std::fs::read(d.path().join(&h)).unwrap(), b"pdf");
+    assert_eq!(has(&c), j!([&h]));
+    // The wrong bytes under a key are refused and nothing is kept.
+    let e = c
+        .put_bytes(
+            &format!("/repos/acme/w/documents/{}", blake3_hex(b"x")),
+            b"y",
+        )
+        .unwrap_err();
+    assert_eq!(e.code, Code::ReviewInvalidRequest);
+    assert!(!d.path().join(blake3_hex(b"x")).exists());
+    let v = c.get(&format!("/repos/acme/w/documents/{h}")).unwrap();
+    let mut got = Vec::new();
+    c.download_to(v["url"].as_str().unwrap(), 4, &mut got)
+        .unwrap();
+    assert_eq!(got, b"pdf");
+    let e = c.get("/repos/acme/w/documents/nope").unwrap_err();
+    assert_eq!(e.code, Code::ReviewNotFound);
+}
+
+fn blake3_hex(b: &[u8]) -> String {
+    ryu_review::testing::blake3_hex(b)
+}

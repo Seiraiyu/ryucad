@@ -1733,6 +1733,15 @@ mod tests {
         t["fasteners"]["house_cap"]["M5"]["clearance"]["normal"] = serde_json::json!("5.7 mm");
         write_table(&t);
         assert_ne!(rev(), with);
+        // A note is no size: adding one, at any level, moves nothing.
+        let edited = rev();
+        t["format"] = serde_json::json!(2);
+        t["note"] = serde_json::json!("house standard HS-12");
+        t["fasteners"]["house_cap"]["M5"]["note"] = serde_json::json!("HS-12 table 4");
+        t["fasteners"]["house_cap"]["M5"]["clearance"]["normal"] =
+            serde_json::json!({"value": "5.7 mm", "note": "ISO 273 medium"});
+        write_table(&t);
+        assert_eq!(rev(), edited, "notes are unhashed");
         // A part whose holes read nothing hashes as before the table existed.
         write_hole(serde_json::json!({"diameter": "5 mm"}));
         let plain = rev();
