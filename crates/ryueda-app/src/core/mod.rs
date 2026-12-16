@@ -6,6 +6,7 @@ pub mod changes;
 pub mod command;
 pub mod comments;
 pub mod compare;
+pub mod filter;
 pub mod flash;
 pub mod geom;
 pub mod help;
