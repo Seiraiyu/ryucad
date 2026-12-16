@@ -5122,6 +5122,7 @@ dependencies = [
  "rayon",
  "ryu-doc",
  "ryu-math",
+ "ryu-name",
  "ryu-standards",
  "ryukei",
  "ryusketch",
