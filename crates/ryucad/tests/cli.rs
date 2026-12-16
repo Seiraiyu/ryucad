@@ -11863,3 +11863,48 @@ fn docs_print_markdown_and_name_their_topics() {
     let known = v["error"]["details"]["known"].as_array().unwrap();
     assert!(known.iter().any(|t| t == "ryucad-start"), "{v}");
 }
+
+#[test]
+fn skills_install_where_asked_and_list_their_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = dir.path().join("claude");
+    let run = |args: &[&str]| {
+        let out = Command::cargo_bin("ryucad")
+            .unwrap()
+            .current_dir(dir.path())
+            .env("CLAUDE_CONFIG_DIR", &claude)
+            .args(args)
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code().unwrap(), v)
+    };
+    let (_, v) = run(&["skills", "list"]);
+    let states = v["result"]["installed"].as_array().unwrap();
+    assert_eq!(states.len(), 5, "{v}");
+    assert!(states.iter().all(|s| s["state"] == "missing"), "{v}");
+    // A foreign folder of a shipped name is left alone, with a warning.
+    let skills = claude.join("skills");
+    fs::create_dir_all(skills.join("ryucad-start")).unwrap();
+    fs::write(skills.join("ryucad-start/SKILL.md"), "mine").unwrap();
+    let (code, v) = run(&["skills", "install"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["skipped"][0]["name"], "ryucad-start", "{v}");
+    assert!(v["warnings"][0].as_str().unwrap().contains("ryucad-start"), "{v}");
+    assert_eq!(fs::read_to_string(skills.join("ryucad-start/SKILL.md")).unwrap(), "mine");
+    assert!(skills.join("ryucad-parts/.ryucad-skill").is_file());
+    // Into --dir (relative to the folder it runs in): every skill, stamped
+    // and marked.
+    let (_, v) = run(&["skills", "install", "--dir", "other"]);
+    assert_eq!(v["result"]["installed"].as_array().unwrap().len(), 5, "{v}");
+    let other = dir.path().join("other");
+    let md = fs::read_to_string(other.join("ryucad-start/SKILL.md")).unwrap();
+    assert!(md.contains(&format!("ryucad-version: \"{}\"", env!("CARGO_PKG_VERSION"))), "{md}");
+    assert!(other.join("ryucad-start/.ryucad-skill").is_file());
+    let (_, v) = run(&["skills", "list"]);
+    let state = |n: &str| {
+        v["result"]["installed"].as_array().unwrap().iter().find(|s| s["name"] == n).unwrap()["state"].clone()
+    };
+    assert_eq!(state("ryucad-start"), "foreign", "{v}");
+    assert_eq!(state("ryucad-parts"), "installed", "{v}");
+}

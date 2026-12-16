@@ -1126,6 +1126,11 @@ enum Command {
         /// it (holes).
         topic: Option<String>,
     },
+    /// ryucad's agent skills: list them, or install them where Claude Code
+    /// finds them ($CLAUDE_CONFIG_DIR/skills, else ~/.claude/skills). The
+    /// installers install them; `ryucad docs` prints them.
+    #[command(subcommand)]
+    Skills(SkillsCmd),
     /// Print the ryucad, ryukei and protocol versions.
     Version,
     /// Every error code with its exit code, title and the detail keys it
@@ -1134,6 +1139,23 @@ enum Command {
     Errors {
         /// One code, such as not_found.
         code: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum SkillsCmd {
+    /// The skills this build ships, and whether each is installed in the
+    /// default folder: installed, stale (another version), missing, or
+    /// foreign (a folder of that name ryucad didn't write).
+    List,
+    /// Write the skills into the default folder, or --dir, replacing only
+    /// folders ryucad wrote (each carries .ryucad-skill); a folder of the
+    /// same name without it is left alone, with a warning.
+    Install {
+        /// The folder to install into, instead of ~/.claude/skills. (Its
+        /// own id: `dir` is -C's, a global.)
+        #[arg(long = "dir", id = "into", value_name = "DIR")]
+        into: Option<PathBuf>,
     },
 }
 
@@ -5210,6 +5232,7 @@ fn request(cmd: &Command) -> Option<Request> {
         Command::Init { .. }
         | Command::Version
         | Command::Docs { .. }
+        | Command::Skills(_)
         | Command::Errors { .. }
         | Command::Daemon(_)
         | Command::Session { .. }
@@ -7038,6 +7061,7 @@ fn sends_none(cmd: &Command) -> bool {
         Command::Init { .. }
             | Command::Version
             | Command::Docs { .. }
+            | Command::Skills(_)
             | Command::Errors { .. }
             | Command::Daemon(_)
             | Command::Session { .. }
@@ -7136,6 +7160,11 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         // `main` serves a session before `run`.
         Command::Session { .. } => Err(Error::new(Code::Internal, "a session isn't a command")),
         Command::Docs { .. } => Err(Error::new(Code::Internal, "docs print before run")),
+        Command::Skills(SkillsCmd::List) => Ok(ryucad::skills::list()),
+        Command::Skills(SkillsCmd::Install { into }) => {
+            let dir = into.as_deref().map(|d| here.join(d));
+            ryucad::skills::install(dir.as_deref(), warnings)
+        }
         Command::Init { unit } => {
             let mut v = server::init(&here, *unit)?;
             // In a repository, the clone is set up for ryucad too; the

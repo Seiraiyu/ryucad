@@ -68,6 +68,75 @@ fn index() -> String {
     out
 }
 
+/// `skills list`: the embedded skills, and the state of each in the
+/// default folder: installed (this version), stale (another), missing,
+/// or foreign (a folder of that name ryucad didn't write).
+pub fn list() -> serde_json::Value {
+    use serde_json::json;
+    let s = shipped();
+    let dir = shared::default_dir();
+    let mine = dir
+        .as_deref()
+        .map(|d| shared::installed(d, PRODUCT))
+        .unwrap_or_default();
+    let topics = shared::topics(FILES);
+    let names = s.skills();
+    let skills: Vec<serde_json::Value> = names
+        .iter()
+        .map(|name| {
+            let description = topics.iter().find(|t| &t.name == name).map(|t| t.description.clone());
+            let prefix = format!("{name}/");
+            let files: Vec<&str> = FILES.iter().filter(|(p, _)| p.starts_with(&prefix)).map(|(p, _)| *p).collect();
+            json!({"name": name, "description": description, "files": files})
+        })
+        .collect();
+    let installed: Vec<serde_json::Value> = names
+        .iter()
+        .map(|name| {
+            let at = mine.iter().find(|i| &i.name == name);
+            let state = match (at, &dir) {
+                (Some(i), _) if i.version == s.version => "installed",
+                (Some(_), _) => "stale",
+                (None, Some(d)) if d.join(name).exists() => "foreign",
+                _ => "missing",
+            };
+            json!({"name": name, "state": state, "version": at.map(|i| i.version.clone())})
+        })
+        .collect();
+    json!({"skills": skills, "dir": dir, "installed": installed, "hash": HASH})
+}
+
+/// `skills install [--dir]`: every skill into `dir`, else the default
+/// folder; a foreign folder skipped is a warning.
+pub fn install(dir: Option<&std::path::Path>, warnings: &mut Vec<String>) -> Result<serde_json::Value> {
+    use serde_json::json;
+    let dir = match dir {
+        Some(d) => d.to_owned(),
+        None => shared::default_dir().ok_or_else(|| {
+            Error::new(
+                Code::Io,
+                "no home folder to install into (HOME, or USERPROFILE on Windows); give --dir",
+            )
+        })?,
+    };
+    let r = shared::install(&dir, &shipped())?;
+    for (name, why) in &r.skipped {
+        warnings.push(format!("skill {name} skipped: {why}"));
+    }
+    let skipped: Vec<serde_json::Value> = r
+        .skipped
+        .iter()
+        .map(|(n, w)| json!({"name": n, "reason": w}))
+        .collect();
+    Ok(json!({
+        "dir": r.dir,
+        "installed": r.installed,
+        "removed": r.removed,
+        "skipped": skipped,
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
