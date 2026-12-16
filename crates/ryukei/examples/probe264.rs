@@ -134,7 +134,7 @@ fn main() {
                     2.0 * PI * f64::from(k + 1) / f64::from(n),
                 );
                 let (mut g0, g1) = (g(t0), g(t1));
-                if !(g0 * g1 < 0.0) {
+                if (g0 * g1).partial_cmp(&0.0) != Some(core::cmp::Ordering::Less) {
                     continue;
                 }
                 for _ in 0..60 {
@@ -163,7 +163,7 @@ fn main() {
                     worst = worst.min(d / tol);
                 }
             }
-            s *= 2f64.powf(0.25);
+            s *= ryukei::math::sqrt(core::f64::consts::SQRT_2);
         }
     }
     if worst.is_finite() {
