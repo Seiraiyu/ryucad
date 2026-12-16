@@ -142,6 +142,7 @@ mod ffi {
             samples: u32,
         ) -> Result<Vec<f64>>;
         fn hlr(s: &Shape, view: &[f64]) -> Result<Vec<f64>>;
+        fn self_interference(s: &Shape) -> Vec<f64>;
     }
 }
 
@@ -374,6 +375,23 @@ impl Solid {
         ffi::face_areas(&self.0)
     }
 
+    /// Each solid's self-interferences, by OCCT's
+    /// `BOPAlgo_ArgumentAnalyzer` in self-interference mode (fuzzy value
+    /// 0), in OCCT's order: empty where OCCT finds none.
+    pub fn self_interference(&self) -> Vec<Interference> {
+        ffi::self_interference(&self.0)
+            .chunks(14)
+            .map(|c| Interference {
+                solid: c[0] as usize,
+                status: c[1] as u32,
+                boxes: [
+                    [c[2], c[3], c[4], c[5], c[6], c[7]],
+                    [c[8], c[9], c[10], c[11], c[12], c[13]],
+                ],
+            })
+            .collect()
+    }
+
     /// Each solid's volume, area and face count, in OCCT's order.
     pub fn solids(&self) -> Vec<SolidProps> {
         ffi::solid_props(&self.0)
@@ -385,6 +403,17 @@ impl Solid {
             })
             .collect()
     }
+}
+
+/// One self-interference OCCT found ([`Solid::self_interference`]): the
+/// solid's index, `BOPAlgo_CheckStatus` (2 is `BOPAlgo_SelfIntersect`),
+/// and the boxes of its first two faulty shapes (`[x0, y0, z0, x1, y1,
+/// z1]`, NaN where there is no second).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Interference {
+    pub solid: usize,
+    pub status: u32,
+    pub boxes: [[f64; 6]; 2],
 }
 
 /// A solid's measures, as [`Solid::solids`] gives them.
