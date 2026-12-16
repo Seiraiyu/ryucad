@@ -1039,7 +1039,7 @@ fn sheeted() -> (tempfile::TempDir, Session, String) {
 
 /// One random edit of [`sheeted`]'s part.
 fn sheet_edit(g: &mut Lcg, s: &mut Session, corner: &str) {
-    let (method, params) = match g.next_u64() % 6 {
+    let (method, params) = match g.next_u64() % 7 {
         0 => ("param.set", json!({"parameters": {"t": mm(g, 1, 2)}})),
         1 => ("param.set", json!({"parameters": {"r": mm(g, 1, 3)}})),
         2 => (
@@ -2065,7 +2065,7 @@ fn drafted() -> (tempfile::TempDir, Session, Vec<String>) {
 
 /// One random edit of [`drafted`]'s part.
 fn draft_edit(g: &mut Lcg, s: &mut Session, walls: &[String]) {
-    let (method, params) = match g.next_u64() % 6 {
+    let (method, params) = match g.next_u64() % 7 {
         0 => ("param.set", json!({"parameters": {"w": mm(g, 15, 30)}})),
         1 => (
             "param.set",
