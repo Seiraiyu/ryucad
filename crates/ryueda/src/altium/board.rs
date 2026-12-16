@@ -1434,6 +1434,40 @@ fn net_refs(
     out
 }
 
+/// A via's stack read into ryueda's (ryueda 22.B, #1402): its diameter
+/// on each copper layer `layer` names that differs from `own` (stack
+/// mode 1 or 2 only), and its unused rule from Altium's per-layer
+/// removal flags. Altium's flags are per layer, ryueda's rule the via's:
+/// a via whose outer layers are never removed keeps its ends.
+pub fn via_stack(
+    stack: &super::pcblib::ViaStack,
+    own: i64,
+    layer: &dyn Fn(u8) -> Option<CopperLayer>,
+    r: &mut Rounding,
+) -> (BTreeMap<CopperLayer, i64>, crate::footprint::Unused) {
+    use crate::footprint::Unused;
+    let mut by = BTreeMap::new();
+    if stack.mode != 0 {
+        for (k, d) in stack.diameters.iter().enumerate() {
+            let Some(l) = layer((k + 1) as u8) else {
+                continue;
+            };
+            let d = units::nm(i64::from(*d), r);
+            if d > 0 && d != own {
+                by.insert(l, d);
+            }
+        }
+    }
+    let unused = if !stack.removed.iter().any(|x| *x) {
+        Unused::Keep
+    } else if !stack.removed[0] && !stack.removed[31] {
+        Unused::RemoveKeepEnds
+    } else {
+        Unused::Remove
+    };
+    (by, unused)
+}
+
 /// The board's free tracks, arcs and vias, each on its net by a pad it
 /// reaches or a rail, keyed by its contents (Altium's tracks have no
 /// identity: an untouched one keeps its key through an update). Copper
@@ -1600,7 +1634,7 @@ fn free_copper(
                 diameter,
                 hole,
                 span,
-                ..
+                stack,
             } => {
                 let Some(n) = pre.net else {
                     vias.add("no_net");
@@ -1616,10 +1650,17 @@ fn free_copper(
                     continue;
                 };
                 let through = matches!(from, CopperLayer::Top) && matches!(to, CopperLayer::Bottom);
+                // The stack's mode only when it isn't simple, so existing
+                // keys keep their bytes.
+                let mode = if stack.mode != 0 {
+                    format!(":m{}", stack.mode)
+                } else {
+                    String::new()
+                };
                 let key = Key::new(
                     "via",
                     format!(
-                        "{}:{},{}:{hole}:{diameter}:{}-{}",
+                        "{}:{},{}:{hole}:{diameter}:{}-{}{mode}",
                         net_name(n),
                         c[0],
                         c[1],
@@ -1627,13 +1668,25 @@ fn free_copper(
                         span[1]
                     ),
                 );
+                let diameter_nm = nm(*diameter, r);
+                // Its stack: only layers of its span hold a diameter.
+                let (fi, ti) = (
+                    layers.copper.values().filter(|l| **l < *from).count(),
+                    layers.copper.values().filter(|l| **l <= *to).count(),
+                );
+                let span_of = |id: u8| {
+                    let l = *layers.copper.get(&id)?;
+                    let i = layers.copper.values().filter(|x| **x < l).count();
+                    (fi <= i && i < ti).then_some(l)
+                };
+                let (by, unused) = via_stack(stack, diameter_nm, &span_of, r);
                 let v = Via {
-                    layers: Default::default(),
-                    unused: Default::default(),
+                    layers: by,
+                    unused,
                     net: String::new(),
                     at: [nm(c[0], r), nm(c[1], r)],
                     drill_nm: nm(*hole, r),
-                    diameter_nm: nm(*diameter, r),
+                    diameter_nm,
                     from: (!through).then_some(*from),
                     to: (!through).then_some(*to),
                     locked: false,

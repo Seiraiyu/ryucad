@@ -989,15 +989,43 @@ pub fn to_footprint(
                 f.pads.insert(id("p", n), pad);
             }
             Prim::Via {
-                c, diameter, hole, ..
+                c,
+                diameter,
+                hole,
+                stack,
+                ..
             } => {
                 let d = nm(*diameter, r);
                 let n = f.pads.len() + 1;
+                // A library knows no board's layers: Altium's ids name
+                // them (1 top, 2–31 its mid layers, 32 bottom).
+                let by_id = |id: u8| match id {
+                    1 => Some(crate::board::file::CopperLayer::Top),
+                    32 => Some(crate::board::file::CopperLayer::Bottom),
+                    2..=31 => Some(crate::board::file::CopperLayer::Inner(id - 1)),
+                    _ => None,
+                };
+                let (by, unused) = super::board::via_stack(stack, d, &by_id, r);
+                let stack = (!by.is_empty()).then(|| crate::footprint::PadStack {
+                    layers: by
+                        .into_iter()
+                        .map(|(l, d)| {
+                            (
+                                l,
+                                crate::footprint::LayerPad {
+                                    shape: PadShape::Circle,
+                                    size: [d, d],
+                                },
+                            )
+                        })
+                        .collect(),
+                    ..Default::default()
+                });
                 f.pads.insert(
                     id("p", n),
                     Pad {
-                        stack: None,
-                        unused: Default::default(),
+                        stack,
+                        unused,
                         number: None,
                         kind: PadKind::Through,
                         shape: PadShape::Circle,
