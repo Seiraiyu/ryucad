@@ -188,7 +188,9 @@ impl Fastener {
     /// The clearance at a fit (`close`, `normal`, `loose`).
     pub fn clearance(&self, size: &str, fit: &str) -> Option<Valued<Nm>> {
         self.mouth(size)?;
-        let i = ["close", "normal", "loose"].iter().position(|f| *f == fit)?;
+        let i = ["close", "normal", "loose"]
+            .iter()
+            .position(|f| *f == fit)?;
         let (_, row) = CLEARANCE.iter().find(|(s, _)| *s == size)?;
         Some(Valued::new(um(row[i]), Source::CommonPractice))
     }

@@ -1557,7 +1557,11 @@ fn standards_say_what_they_hold_and_where_it_came_from() {
     );
     let e = p.fails(&["standards", "fasteners", "house_cap"], "not_found", 1);
     assert_eq!(e["details"]["file"], "hole_standards.json");
-    p.fails(&["standards", "fasteners", "iso4762", "M30"], "not_found", 1);
+    p.fails(
+        &["standards", "fasteners", "iso4762", "M30"],
+        "not_found",
+        1,
+    );
     let d = p.ok(&["standards", "drills", "number"]);
     assert_eq!(
         d["drills"][6],

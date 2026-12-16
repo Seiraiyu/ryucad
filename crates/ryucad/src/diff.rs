@@ -4304,7 +4304,10 @@ mod tests {
     #[test]
     fn hole_standards_notes_are_on_their_lines() {
         let t = text(crate::doc::fixtures::noted_standards());
-        assert!(t.contains("fasteners.house_cap.note = HS-12 table 4\n"), "{t}");
+        assert!(
+            t.contains("fasteners.house_cap.note = HS-12 table 4\n"),
+            "{t}"
+        );
         assert!(
             t.contains(
                 "fasteners.house_cap.M5 = clearance.close 5.4 mm, clearance.loose 6.1 mm, \

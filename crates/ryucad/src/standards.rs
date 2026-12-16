@@ -7,8 +7,8 @@
 
 use crate::doc::hole_standards::{HOLE_STANDARDS, HoleStandards, Kind};
 use crate::error::{Code, Error, Result};
-use ryu_standards::thread::{Pitch, Standard, lookup, sizes};
 use ryu_standards::common_practice::{self, Fastener as Common, NOTE};
+use ryu_standards::thread::{Pitch, Standard, lookup, sizes};
 use ryu_standards::{Source, drill};
 use serde_json::{Value, json};
 

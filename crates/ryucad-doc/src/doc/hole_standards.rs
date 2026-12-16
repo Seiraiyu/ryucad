@@ -556,10 +556,8 @@ impl HoleStandards {
         if let Some(at) = first
             && plain["format"].as_u64() == Some(PLAIN_FORMAT)
         {
-            return Err(
-                invalid(&at, "a note needs format 2: write \"format\": 2")
-                    .with("reason", "note_needs_format_2"),
-            );
+            return Err(invalid(&at, "a note needs format 2: write \"format\": 2")
+                .with("reason", "note_needs_format_2"));
         }
         let mut out = HoleStandards::default();
         if let Some(t) = o.take_opt("threads") {
