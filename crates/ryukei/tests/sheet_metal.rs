@@ -1579,7 +1579,11 @@ fn press_flat_refold(s: FormSpec) {
     let specs = [s];
     let (out, j) = form(K, &b, &specs, &SheetOptions::default(), &[])
         .unwrap_or_else(|e| panic!("{:?}: {e:?}", specs[0].shape));
-    assert!(ryukei::check::check(&out).is_empty(), "{:?}", specs[0].shape);
+    assert!(
+        ryukei::check::check(&out).is_empty(),
+        "{:?}",
+        specs[0].shape
+    );
     let forms = made(&j, &specs, &out);
     assert!(!forms[0].open.is_empty());
     let m = recognize_with(&out, &SheetOptions::default(), &forms).unwrap();
@@ -1663,12 +1667,7 @@ fn one_ends_kind_renames_nothing_at_the_other_or_along_the_sweep() {
     use ryukei::sheet_metal::BeadProfile::Round as R;
     use std::collections::BTreeSet;
     let names = |ends| {
-        let s = edge_bead(
-            R,
-            ends,
-            true,
-            vec![seg_line(1, (0.01, 0.0), (0.04, 0.0))],
-        );
+        let s = edge_bead(R, ends, true, vec![seg_line(1, (0.01, 0.0), (0.04, 0.0))]);
         let (piece, _, _) = ryukei::sheet_metal::form_tools(&s, T).unwrap();
         let (mut far, mut along) = (BTreeSet::new(), BTreeSet::new());
         for f in piece.faces() {

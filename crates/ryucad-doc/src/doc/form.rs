@@ -666,18 +666,24 @@ mod tests {
         assert_eq!(at(bead(json!(["open", "round", "open"]))), "/ends");
         assert_eq!(at(bead(json!(["open", "mitre"]))), "/ends/1");
         assert_eq!(
-            at(json!({"target": "plate", "sketch": "t", "shape": "offset", "loops": ["r1"],
-                      "height": "3 mm", "ramp": {"angle": "45 deg"}, "ends": ["open", "open"]})),
+            at(
+                json!({"target": "plate", "sketch": "t", "shape": "offset", "loops": ["r1"],
+                      "height": "3 mm", "ramp": {"angle": "45 deg"}, "ends": ["open", "open"]})
+            ),
             "/ends"
         );
         assert_eq!(
-            at(json!({"target": "plate", "sketch": "t", "shape": "bead", "path": ["l1"],
-                      "width": "6 mm", "depth": "2 mm", "open_along": ["l1"]})),
+            at(
+                json!({"target": "plate", "sketch": "t", "shape": "bead", "path": ["l1"],
+                      "width": "6 mm", "depth": "2 mm", "open_along": ["l1"]})
+            ),
             "/open_along"
         );
         assert_eq!(
-            at(json!({"target": "plate", "sketch": "t", "shape": "offset", "loops": ["r1"],
-                      "height": "3 mm", "ramp": {"angle": "45 deg"}, "open_along": []})),
+            at(
+                json!({"target": "plate", "sketch": "t", "shape": "offset", "loops": ["r1"],
+                      "height": "3 mm", "ramp": {"angle": "45 deg"}, "open_along": []})
+            ),
             "/open_along"
         );
     }

@@ -1042,7 +1042,8 @@ pub(crate) fn origins(
         }
         k
     };
-    let shared: std::collections::BTreeSet<Name> = open.keys().chain(carried.keys()).copied().collect();
+    let shared: std::collections::BTreeSet<Name> =
+        open.keys().chain(carried.keys()).copied().collect();
     for n in shared {
         let mine = open.get(&n).map(Vec::as_slice).unwrap_or_default();
         let before = carried.get(&n).map(Vec::as_slice).unwrap_or_default();
@@ -1566,7 +1567,10 @@ fn turned_about(spec: &FormSpec) -> Vec<ryukei::geom::Point3> {
         for &i in &spec.open {
             if let Some(g) = spec.chain.get(i) {
                 let (a, c) = (g.curve.point(g.t0), g.curve.point(g.t1));
-                put(ryukei::geom::Point2::new(0.5 * (a.x + c.x), 0.5 * (a.y + c.y)));
+                put(ryukei::geom::Point2::new(
+                    0.5 * (a.x + c.x),
+                    0.5 * (a.y + c.y),
+                ));
             }
         }
     }
@@ -2622,9 +2626,13 @@ mod tests {
             ends: Some(json!("")),
             ..FeatureFields::default()
         };
-        let Feature::Form(y) =
-            from_given(Some(&Feature::Form(x)), &again, crate::units::Unit::Mm, &env).unwrap()
-        else {
+        let Feature::Form(y) = from_given(
+            Some(&Feature::Form(x)),
+            &again,
+            crate::units::Unit::Mm,
+            &env,
+        )
+        .unwrap() else {
             panic!()
         };
         assert!(y.fields().get("ends").is_none());
@@ -2699,14 +2707,7 @@ mod tests {
         let specs = [spec.clone()];
         let (out, j) = form(OpKey(9), &plate, &specs, &SheetOptions::default(), &[]).unwrap();
         let f = forms_made(&out, &j, &specs).remove(0);
-        let fit = motion_of(
-            &out,
-            &f.faces,
-            &f.open,
-            &spec,
-            Vector3::new(0.0, 0.0, 1.0),
-        )
-        .unwrap();
+        let fit = motion_of(&out, &f.faces, &f.open, &spec, Vector3::new(0.0, 0.0, 1.0)).unwrap();
         let p = Point3::new(0.03, 0.02, t);
         assert!(fit.apply(p).distance(p) < 1e-7, "{:?}", fit.apply(p));
     }

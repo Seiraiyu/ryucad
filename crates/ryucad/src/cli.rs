@@ -9279,8 +9279,19 @@ mod tests {
             f: FieldArgs,
         }
         let w = W::try_parse_from([
-            "x", "--shape", "bead", "--sketch", "t", "--path", "l1", "--width", "6mm", "--depth",
-            "2mm", "--ends", "open,round",
+            "x",
+            "--shape",
+            "bead",
+            "--sketch",
+            "t",
+            "--path",
+            "l1",
+            "--width",
+            "6mm",
+            "--depth",
+            "2mm",
+            "--ends",
+            "open,round",
         ])
         .unwrap();
         let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();

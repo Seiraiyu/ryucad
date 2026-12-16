@@ -716,7 +716,13 @@ fn loop_path(s: &FormSpec, lp: &[Segment]) -> Result<Path, Error> {
 /// square to it, now meet its line, and joined to them across the step
 /// `d_open - 0` by a short line where `d_open` isn't zero. Keyed from
 /// `base`.
-pub(crate) fn mixed(lp: &[Segment], d: f64, d_open: f64, open: &[usize], base: u128) -> Option<Vec<Segment>> {
+pub(crate) fn mixed(
+    lp: &[Segment],
+    d: f64,
+    d_open: f64,
+    open: &[usize],
+    base: u128,
+) -> Option<Vec<Segment>> {
     if open.is_empty() {
         return chain::offset(lp, d, base);
     }

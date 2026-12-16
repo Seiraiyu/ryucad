@@ -4962,8 +4962,8 @@ fn open_ends_section(golden: &mut Golden) {
     use core::f64::consts::{FRAC_PI_2, PI};
     use ryukei::geom::{Circle2, Curve2, Frame2, Line2, Point2, Vector2};
     use ryukei::sheet_metal::{
-        Allowance, BeadEnd, BeadProfile, FormShape, FormSpec, RefoldSpec, SheetOptions,
-        UnfoldSpec, form, forms_made, recognize_with, refold, unfold,
+        Allowance, BeadEnd, BeadProfile, FormShape, FormSpec, RefoldSpec, SheetOptions, UnfoldSpec,
+        form, forms_made, recognize_with, refold, unfold,
     };
     use ryukei::sweep::{Segment, SegmentKey};
     let mut s = golden.section("open_ends");

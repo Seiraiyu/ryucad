@@ -1004,9 +1004,25 @@ fn edge_strip(up: bool) -> FormSpec {
         chain: vec![
             line(10, p(x0, 0.0), p(x1, 0.0)).unwrap(),
             line(11, p(x1, 0.0), p(x1, h - rc)).unwrap(),
-            arc(12, p(x1 - rc, h - rc), rc, p(x1, h - rc), p(x1 - rc, h), true).unwrap(),
+            arc(
+                12,
+                p(x1 - rc, h - rc),
+                rc,
+                p(x1, h - rc),
+                p(x1 - rc, h),
+                true,
+            )
+            .unwrap(),
             line(13, p(x1 - rc, h), p(x0 + rc, h)).unwrap(),
-            arc(14, p(x0 + rc, h - rc), rc, p(x0 + rc, h), p(x0, h - rc), true).unwrap(),
+            arc(
+                14,
+                p(x0 + rc, h - rc),
+                rc,
+                p(x0 + rc, h),
+                p(x0, h - rc),
+                true,
+            )
+            .unwrap(),
             line(15, p(x0, h - rc), p(x0, 0.0)).unwrap(),
         ],
         open: vec![0],
@@ -1046,10 +1062,12 @@ fn an_open_stretch_must_be_a_lone_line_and_not_the_whole_loop() {
     let width = |s: &FormSpec| {
         matches!(
             super::tools::tools(OpKey(3), OpKey(4), s, T),
-            Err(crate::Error::InvalidSheetMetal(SheetMetalError::BadFormSize {
-                what: crate::FormSize::Width,
-                ..
-            }))
+            Err(crate::Error::InvalidSheetMetal(
+                SheetMetalError::BadFormSize {
+                    what: crate::FormSize::Width,
+                    ..
+                }
+            ))
         )
     };
     // An arc.
