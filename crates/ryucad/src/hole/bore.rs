@@ -41,9 +41,11 @@ pub fn takes(s: &crate::hole::derive::Sizes) -> [f64; 2] {
     }
 }
 
-/// One internal cylindrical face: its name, axis, radius and the
+/// One internal cylindrical face: its place, name, axis, radius and the
 /// vertices of its loops.
 struct Cylinder {
+    /// Its place in the body's face order.
+    index: usize,
     name: String,
     origin: Point3,
     direction: Vector3,
@@ -52,8 +54,22 @@ struct Cylinder {
 }
 
 /// A body's internal cylindrical faces, read once for every drill asked
-/// about.
-pub struct Cylinders(Vec<Cylinder>);
+/// about, sorted by [`foot`]'s x so that a drill tests only the few whose
+/// axis lines pass near its own.
+pub struct Cylinders(Vec<(f64, Cylinder)>);
+
+/// Where the line through `p` along unit `u` comes closest to the origin.
+/// Coaxial lines share it to within the resolutions times the size box
+/// (about 2e-8 m), whichever way they point.
+fn foot(p: Point3, u: Vector3) -> Point3 {
+    let v = p - Point3::ORIGIN;
+    p - u * v.dot(u)
+}
+
+/// How far apart two coaxial lines' [`foot`]s may be: fifty times what the
+/// resolutions allow, so the index never drops a bore the exact test
+/// would keep.
+const NEAR: f64 = 1e-6;
 
 impl Cylinders {
     pub fn of(b: &Built) -> Cylinders {
@@ -79,14 +95,20 @@ impl Cylinders {
                     }
                 }
             }
-            out.push(Cylinder {
-                name: face.name.to_string(),
-                origin: frame.origin(),
-                direction: frame.z().get(),
-                radius: k.radius(),
-                points,
-            });
+            let (origin, direction) = (frame.origin(), frame.z().get());
+            out.push((
+                foot(origin, direction).x,
+                Cylinder {
+                    index: out.len(),
+                    name: face.name.to_string(),
+                    origin,
+                    direction,
+                    radius: k.radius(),
+                    points,
+                },
+            ));
         }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
         Cylinders(out)
     }
 
@@ -95,7 +117,13 @@ impl Cylinders {
     /// the linear resolution, in the body's face order.
     pub fn coaxial(&self, at: Point3, axis: Vector3, depth: f64) -> Vec<Bore> {
         let mut out = Vec::new();
-        for c in &self.0 {
+        let x = foot(at, axis).x;
+        let from = self.0.partition_point(|(k, _)| *k < x - NEAR);
+        let to = self.0.partition_point(|(k, _)| *k <= x + NEAR);
+        let mut near: Vec<&Cylinder> = self.0[from..to].iter().map(|(_, c)| c).collect();
+        // Answered in the body's face order, as before the index.
+        near.sort_by_key(|c| c.index);
+        for c in near {
             if c.direction.cross(axis).length() > ANGULAR_RESOLUTION {
                 continue;
             }
