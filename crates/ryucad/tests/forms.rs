@@ -1140,3 +1140,44 @@ fn an_open_face_is_its_forms_with_the_part_open_end() {
         Some(&json!({"feature": "o", "form_at": "s1", "part": "open_end"}))
     );
 }
+
+#[test]
+fn a_strips_mark_is_open_on_the_edge_and_flat_get_names_its_open_along() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    edge_chains(&mut s);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "o", "sketch": "t", "loops": ["s1"], "shape": "offset",
+               "height": "3 mm", "ramp": {"length": "3 mm"}, "open_along": ["s1"]}),
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(
+        f["loops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|l| l["outer"] == true)
+            .count(),
+        1,
+        "{f}"
+    );
+    let o = &f["forms"][0];
+    assert_eq!(
+        o["note"],
+        format!(
+            "OFFSET 3 {}",
+            o["direction"].as_str().unwrap().to_uppercase()
+        )
+    );
+    assert_eq!(o["open_along"], json!(["s1"]));
+    let sides = o["open_sides"].as_array().unwrap();
+    assert_eq!(sides.len(), 1, "{o}");
+    // The open side lies on the blank's edge (y = 0 in the flat).
+    let pts = o["outline_mm"].as_array().unwrap();
+    let k = sides[0].as_u64().unwrap() as usize;
+    for p in [&pts[k], &pts[(k + 1) % pts.len()]] {
+        assert!(p[1].as_f64().unwrap().abs() < 1e-6, "{p}");
+    }
+    assert!(o.get("ends").is_none());
+}

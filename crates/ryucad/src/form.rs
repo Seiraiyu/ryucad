@@ -639,11 +639,8 @@ fn path_mark(
     let up_dir = fit.apply(o + home.frame.z().get() * 1e-3) - fit.apply(o);
     let stands = (up_dir.dot(n) > 0.0) == !x.down;
     let direction = if stands { "UP" } else { "DOWN" };
-    let outline: Vec<Point2> = ryukei::sheet_metal::form_outline(&home, t)
-        .ok()?
-        .into_iter()
-        .map(|q| flat(fit.apply(q)))
-        .collect();
+    let (outline, open) = ryukei::sheet_metal::form_footprint(&home, t).ok()?;
+    let outline: Vec<Point2> = outline.into_iter().map(|q| flat(fit.apply(q))).collect();
     let world = |q: Point2| fit.apply(home.frame.to_world(q.x, q.y, 0.0));
     let mm = mm3;
     let (name, note, path, cuts) = match shape {
@@ -710,6 +707,7 @@ fn path_mark(
             lances: Vec::new(),
             cuts,
             path,
+            open,
         },
     ))
 }
@@ -1575,6 +1573,10 @@ pub struct Mark {
     pub shape: &'static str,
     pub direction: &'static str,
     pub mark: ryuformats::dxf::FormMark,
+    /// A bead's ends when not round at both (ryucad 45.A).
+    pub ends: Option<[&'static str; 2]>,
+    /// An offset's `open_along` entities (ryucad 45.A).
+    pub open_along: Vec<String>,
 }
 
 /// `x` (metres) in millimetres to three decimals, trailing zeros dropped.
@@ -1614,6 +1616,15 @@ pub(crate) fn marks(
                     shape: name,
                     direction,
                     mark,
+                    ends: match &x.shape {
+                        crate::doc::form::Shape::Bead { ends, .. }
+                            if *ends != [crate::doc::form::End::Round; 2] =>
+                        {
+                            Some([ends[0].as_str(), ends[1].as_str()])
+                        }
+                        _ => None,
+                    },
+                    open_along: x.open_along.iter().map(|e| e.to_string()).collect(),
                 });
             }
             continue;
@@ -1662,6 +1673,7 @@ pub(crate) fn marks(
                         lances: Vec::new(),
                         cuts: hole.map(|h| vec![circle(0.5 * h)]).unwrap_or_default(),
                         path: Vec::new(),
+                        open: Vec::new(),
                     },
                 )
             }
@@ -1691,6 +1703,7 @@ pub(crate) fn marks(
                         lances: vec![[at(-0.5 * length, lance), at(0.5 * length, lance)]],
                         cuts: Vec::new(),
                         path: Vec::new(),
+                        open: Vec::new(),
                     },
                 )
             }
@@ -1717,6 +1730,7 @@ pub(crate) fn marks(
                         lances: Vec::new(),
                         cuts,
                         path: Vec::new(),
+                        open: Vec::new(),
                     },
                 )
             }
@@ -1746,6 +1760,7 @@ pub(crate) fn marks(
                         lances: vec![[at(-half, lane), at(half, lane)]],
                         cuts: Vec::new(),
                         path: Vec::new(),
+                        open: Vec::new(),
                     },
                 )
             }
@@ -1775,6 +1790,7 @@ pub(crate) fn marks(
                         ],
                         cuts: Vec::new(),
                         path: Vec::new(),
+                        open: Vec::new(),
                     },
                 )
             }
@@ -1784,6 +1800,8 @@ pub(crate) fn marks(
             shape: name,
             direction: if stands { "up" } else { "down" },
             mark,
+            ends: None,
+            open_along: Vec::new(),
         });
     }
     out
