@@ -1,4 +1,6 @@
-//! `.kicad_sym` symbol libraries (KiCad 6 to 9). Each symbol becomes a
+//! `.kicad_sym` symbol libraries (KiCad 6 to 10), and KiCad 10's
+//! `.kicad_symdir` folders of them, one file a symbol, read as one
+//! library (ryueda 22.C). Each symbol becomes a
 //! ryueda symbol and its properties; a derived symbol (`extends`) keeps
 //! only its properties and draws its parent. KiCad's symbol y axis
 //! already points up. Sub-symbols `<name>_<unit>_<style>` give units
@@ -76,6 +78,61 @@ pub fn read(text: &str) -> Result<Library> {
         }
     }
     Ok(Library { items, notes })
+}
+
+/// Whether `path` is a KiCad 10 symbol library folder (`<lib>.kicad_symdir`).
+pub fn is_symdir(path: &std::path::Path) -> bool {
+    path.is_dir()
+        && path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("kicad_symdir"))
+}
+
+/// A library's name: its file's or folder's stem.
+pub fn library_name(path: &std::path::Path) -> &str {
+    path.file_stem().and_then(|s| s.to_str()).unwrap_or_default()
+}
+
+/// The files a library is read from: a `.kicad_sym` itself, or a
+/// `.kicad_symdir` folder's `.kicad_sym` files, sorted by name.
+pub fn files_of(path: &std::path::Path) -> Result<Vec<std::path::PathBuf>> {
+    if !is_symdir(path) {
+        return Ok(vec![path.to_path_buf()]);
+    }
+    let mut out: Vec<std::path::PathBuf> = std::fs::read_dir(path)
+        .map_err(|e| Error::io(path, &e))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("kicad_sym"))
+        })
+        .collect();
+    out.sort();
+    Ok(out)
+}
+
+/// Reads a `.kicad_sym` file, or a `.kicad_symdir` folder as one library:
+/// its files' symbols in file order, their notes together. A file of the
+/// folder that isn't a symbol library fails the whole, naming it.
+pub fn read_path(path: &std::path::Path) -> Result<Library> {
+    let mut out = Library {
+        items: Vec::new(),
+        notes: Notes::default(),
+    };
+    for file in files_of(path)? {
+        let bytes = std::fs::read(&file).map_err(|e| Error::io(&file, &e))?;
+        let text = String::from_utf8(bytes).map_err(|_| {
+            Error::new(
+                Code::KicadUnreadable,
+                format!("{} isn't UTF-8", file.display()),
+            )
+        })?;
+        let l = read(&text).map_err(|e| e.with("path", &file))?;
+        out.items.extend(l.items);
+        out.notes.absorb(l.notes);
+    }
+    Ok(out)
 }
 
 fn pin_type(node: &Sexpr, t: &str) -> Result<PinType> {

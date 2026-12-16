@@ -474,3 +474,31 @@ fn kicads_simulation_fields_become_bindings() {
     assert_eq!(again["components"]["added"], json!([]));
     assert_eq!(again["components"]["updated"], json!([]));
 }
+
+/// KiCad 10's symbol libraries are folders, one `.kicad_sym` per symbol
+/// (`Device.kicad_symdir/R.kicad_sym`): one is read as one library, its
+/// name the folder's, a derived symbol finding its parent in another
+/// file of it (ryueda 22.C, #1575).
+#[test]
+fn a_kicad_10_symbol_folder_imports_as_one_library() {
+    let (_dir, mut s) = project();
+    let opts = Options {
+        paths: vec![data().join("symbols/Ryu_Dir.kicad_symdir")],
+        ..Options::default()
+    };
+    let r = import(&mut s, &opts, None).unwrap();
+    assert_eq!(r["refused"], json!([]), "{r}");
+    assert_eq!(r["symbols"]["added"], json!(["lib/self/symbol/ryu_dir_r"]), "{r}");
+    assert_eq!(
+        r["components"]["added"],
+        json!(["lib/self/libcomp/ryu_dir_r", "lib/self/libcomp/ryu_dir_r_10k"]),
+        "{r}"
+    );
+    let codes: Vec<&str> = r["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["code"].as_str().unwrap())
+        .collect();
+    assert!(!codes.contains(&"import_version_newer"), "{r}");
+}

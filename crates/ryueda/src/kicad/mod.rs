@@ -57,6 +57,18 @@ impl Notes {
         self.ignored.insert(what.into());
     }
 
+    /// Another file's notes taken in (a `.kicad_symdir`'s files read as
+    /// one library): every set joined, the newest version kept.
+    pub fn absorb(&mut self, other: Notes) {
+        self.ignored.extend(other.ignored);
+        self.rounded.extend(other.rounded);
+        self.unmapped.extend(other.unmapped);
+        self.newer = self.newer.max(other.newer);
+        if let Some(s) = other.stacked {
+            self.stacked.get_or_insert_with(Default::default).extend(s);
+        }
+    }
+
     /// `text` times `factor`, exactly, rounded half to even once.
     pub fn scaled(&mut self, node: &Sexpr, factor: i64) -> Result<i64> {
         let text = node

@@ -40,7 +40,8 @@ pub const GITATTRIBUTES: &str = crate::project::ATTRIBUTES;
 /// What an import is asked to read, every path absolute.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
-    /// `.kicad_sym` files, `.pretty` folders (or `.kicad_mod` files in
+    /// `.kicad_sym` files and `.kicad_symdir` folders (KiCad 10), `.pretty`
+    /// folders (or `.kicad_mod` files in
     /// one) and `.3dshapes` folders.
     pub paths: Vec<PathBuf>,
     /// Where to look for footprints symbols name: folders holding
@@ -126,7 +127,9 @@ fn classify(paths: &[PathBuf]) -> Result<Sources> {
             );
         }
         match (ext.as_deref(), p.is_dir()) {
-            (Some("kicad_sym"), false) => s.symbols.push(p.clone()),
+            (Some("kicad_sym"), false) | (Some("kicad_symdir"), true) => {
+                s.symbols.push(p.clone())
+            }
             (Some("pretty"), true) => {
                 s.footprints.extend(pretty(p)?);
                 s.pretties.push(p.clone());
@@ -155,7 +158,7 @@ fn classify(paths: &[PathBuf]) -> Result<Sources> {
                 return Err(Error::new(
                     Code::InvalidParam,
                     format!(
-                        "{} isn't a .kicad_sym file, a .pretty or .3dshapes folder or a .kicad_mod file",
+                        "{} isn't a .kicad_sym file, a .kicad_symdir, .pretty or .3dshapes folder or a .kicad_mod file",
                         p.display()
                     ),
                 )
@@ -675,8 +678,7 @@ pub fn plan(session: &mut Session, opts: &Options) -> Result<crate::libimport::P
         .symbols
         .par_iter()
         .map(|path| {
-            let text = read_text(path)?;
-            ksym::read(&text)
+            ksym::read_path(path)
                 .map(|l| (path.clone(), l))
                 .map_err(|e| e.with("path", path))
         })
@@ -851,7 +853,7 @@ pub fn plan(session: &mut Session, opts: &Options) -> Result<crate::libimport::P
     // Symbols and their library components.
     let mut sym_items: Vec<(String, String, &PathBuf, &Result<Item>)> = Vec::new();
     for (path, l) in &symbol_libs {
-        let klib = stem(path, ".kicad_sym").unwrap_or_default().to_owned();
+        let klib = ksym::library_name(path).to_owned();
         for (n, it) in &l.items {
             sym_items.push((klib.clone(), n.clone(), path, it));
         }
