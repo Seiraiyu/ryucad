@@ -12868,6 +12868,27 @@ fn an_edif_parts_footprint_is_found_by_name_in_the_projects_library() {
     assert_eq!(c["ok"], true, "{c}");
 }
 
+/// #1535: an EDIF part's array ports, their members on nets and in a
+/// bus, and a block's array port, import, check and update clean; a
+/// member past the array is said, never the old `bus` drop (ryueda 22.C).
+#[test]
+fn an_edif_array_ports_members_import_and_check_clean() {
+    let p = with_edif_fixture("capture-array.edf");
+    let a = p.ok(&["import", "design", "../src/capture-array.edf"]);
+    let reasons: Vec<&str> = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n["details"]["reason"].as_str())
+        .collect();
+    assert!(reasons.contains(&"bus_member_out_of_range"), "{reasons:?}");
+    assert!(!reasons.contains(&"bus"), "{reasons:?}");
+    let name = a["name"].as_str().unwrap();
+    let c = p.ok(&["import", "check", name]);
+    assert_eq!(c["ok"], true, "{c}");
+    assert_eq!(p.ok(&["import", "update", name])["changed"], json!([]));
+}
+
 #[test]
 fn an_edif_net_bundle_imports_as_a_bus() {
     let p = with_edif_fixture("capture-small.edf");

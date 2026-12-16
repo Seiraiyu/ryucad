@@ -346,6 +346,9 @@ import_dropped exit 1 "Import dropped"
   source str The source file, as the import names it.
   item str The source item left out.
   reason str Why, as a word agents branch on.
+  member num `bus_member_out_of_range`: the member's index (ryueda 22.C).
+  size num `bus_member_out_of_range`: how many members the array has.
+  port str `bus_member_out_of_range`: the array port's name.
 
 import_rule_dropped exit 1 "Import rule dropped"
   source str The source file, as the import names it.
