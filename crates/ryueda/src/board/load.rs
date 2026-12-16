@@ -1,6 +1,6 @@
 //! Every board's folder read from a [`Source`]: `board.json` and
 //! `placements/*.json`, each with what its own checks find, and the
-//! folder's revision (BLAKE3 over its files' names and bytes).
+//! folder's revision (a set hash of its files' own hashes).
 
 use super::file::*;
 use crate::design::piece;
@@ -9,6 +9,7 @@ use crate::error::{Code, Error, Result};
 use crate::fault::{Fault, Severity};
 use crate::id::Id;
 use crate::library::Loaded;
+use crate::pmap::PMap;
 use crate::source::{Kind, Source, join};
 use std::collections::BTreeMap;
 
@@ -16,25 +17,31 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug)]
 pub struct BoardFiles {
     pub id: Id,
-    /// BLAKE3 over the folder's files: board writes are guarded by it.
+    /// BLAKE3 over the folder's files' paths and hashes ([`revision_of`]):
+    /// board writes are guarded by it.
     pub revision: String,
+    /// Each file's own hash ([`file_hash`]), by its path within the
+    /// folder (`tracks/t1.json`): a write rehashes only what it wrote.
+    pub hashes: PMap<String, [u8; 32]>,
+    /// The hashes' [`digest_of`], kept so a write updates it.
+    pub digest: [u8; 32],
     pub board: Loaded<Board>,
     /// By occurrence (`s1/u1`).
-    pub placements: BTreeMap<String, Loaded<Placement>>,
+    pub placements: PMap<String, Loaded<Placement>>,
     /// By ID.
-    pub tracks: BTreeMap<Id, Loaded<Track>>,
-    pub vias: BTreeMap<Id, Loaded<Via>>,
-    pub holes: BTreeMap<Id, Loaded<Hole>>,
+    pub tracks: PMap<Id, Loaded<Track>>,
+    pub vias: PMap<Id, Loaded<Via>>,
+    pub holes: PMap<Id, Loaded<Hole>>,
     /// `rules.json`, when the board has one (design 924).
     pub rules: Option<Loaded<super::rules::RulesFile>>,
     /// By ID (ryueda 7.C).
-    pub keepouts: BTreeMap<Id, Loaded<super::keepout::Keepout>>,
+    pub keepouts: PMap<Id, Loaded<super::keepout::Keepout>>,
     /// By ID (ryueda 7.C).
-    pub drawings: BTreeMap<Id, Loaded<super::drawing::Graphic>>,
+    pub drawings: PMap<Id, Loaded<super::drawing::Graphic>>,
     /// By ID (ryueda 7.D).
-    pub pours: BTreeMap<Id, Loaded<super::pour::Pour>>,
+    pub pours: PMap<Id, Loaded<super::pour::Pour>>,
     /// By ID (ryueda 12.D).
-    pub channels: BTreeMap<Id, Loaded<crate::si::channel::Channel>>,
+    pub channels: PMap<Id, Loaded<crate::si::channel::Channel>>,
 }
 
 fn unknown(path: &str) -> Fault {
@@ -147,8 +154,7 @@ fn load_one(
     dir: &str,
     faults: &mut Vec<Fault>,
 ) -> Result<Option<BoardFiles>> {
-    let mut h = blake3::Hasher::new();
-    h.update(b"ryueda.board.1");
+    let mut hashes: BTreeMap<String, [u8; 32]> = BTreeMap::new();
     let mut board = None;
     let mut placements = BTreeMap::new();
     let mut tracks = BTreeMap::new();
@@ -166,8 +172,7 @@ fn load_one(
             (BOARD_FILE, Kind::File) => {
                 any = true;
                 let bytes = read(src, &path)?;
-                piece(&mut h, name.as_bytes());
-                piece(&mut h, &bytes);
+                hashes.insert(name.clone(), file_hash(&bytes));
                 board = Some(
                     match doc::read::<Board>(&bytes, &path, BOARD_KIND, super::file::BOARD_NEWEST) {
                         Ok(b) => Loaded {
@@ -191,8 +196,7 @@ fn load_one(
                     };
                     any = true;
                     let bytes = read(src, &at)?;
-                    piece(&mut h, join(PLACEMENTS, &file).as_bytes());
-                    piece(&mut h, &bytes);
+                    hashes.insert(join(PLACEMENTS, &file), file_hash(&bytes));
                     let loaded = match parse::<Placement>(&bytes, &at, PLACEMENT_KIND, NEWEST) {
                         Ok(p) => Loaded {
                             faults: placement_faults(&p)
@@ -216,7 +220,7 @@ fn load_one(
                     TRACKS,
                     TRACK_KIND,
                     "track",
-                    &mut h,
+                    &mut hashes,
                     faults,
                     &mut tracks,
                     track_faults,
@@ -224,7 +228,7 @@ fn load_one(
             }
             (VIAS, Kind::Dir) => {
                 any |= routes(
-                    src, &path, VIAS, VIA_KIND, "via", &mut h, faults, &mut vias, via_faults,
+                    src, &path, VIAS, VIA_KIND, "via", &mut hashes, faults, &mut vias, via_faults,
                 )?;
             }
             (HOLES, Kind::Dir) => {
@@ -234,7 +238,7 @@ fn load_one(
                     HOLES,
                     HOLE_KIND,
                     "hole",
-                    &mut h,
+                    &mut hashes,
                     faults,
                     &mut holes,
                     hole_faults,
@@ -247,7 +251,7 @@ fn load_one(
                     DRAWINGS,
                     DRAWING_KIND,
                     "drawing",
-                    &mut h,
+                    &mut hashes,
                     faults,
                     &mut drawings,
                     super::drawing::judge,
@@ -260,7 +264,7 @@ fn load_one(
                     KEEPOUTS,
                     KEEPOUT_KIND,
                     "keepout",
-                    &mut h,
+                    &mut hashes,
                     faults,
                     &mut keepouts,
                     |_| Vec::new(),
@@ -273,7 +277,7 @@ fn load_one(
                     POURS,
                     POUR_KIND,
                     "pour",
-                    &mut h,
+                    &mut hashes,
                     faults,
                     &mut pours,
                     |_| Vec::new(),
@@ -286,7 +290,7 @@ fn load_one(
                     crate::si::channel::CHANNELS,
                     crate::si::channel::KIND,
                     "channel",
-                    &mut h,
+                    &mut hashes,
                     faults,
                     &mut channels,
                     crate::si::channel::Channel::check,
@@ -295,8 +299,7 @@ fn load_one(
             (RULES_FILE, Kind::File) => {
                 any = true;
                 let bytes = read(src, &path)?;
-                piece(&mut h, name.as_bytes());
-                piece(&mut h, &bytes);
+                hashes.insert(name.clone(), file_hash(&bytes));
                 rules = Some(
                     match doc::read::<super::rules::RulesFile>(
                         &bytes,
@@ -374,6 +377,7 @@ fn load_one(
             }
         }
     }
+    let digest = digest_of(&hashes);
     let board = board.unwrap_or_else(|| Loaded {
         item: Err(Error::new(
             Code::InvalidDocument,
@@ -384,18 +388,60 @@ fn load_one(
     });
     Ok(Some(BoardFiles {
         id,
-        revision: h.finalize().to_hex()[..32].to_owned(),
+        revision: revision_of(&digest, hashes.len()),
+        digest,
+        hashes: hashes.into(),
         board,
-        placements,
-        tracks,
-        vias,
-        holes,
+        placements: placements.into(),
+        tracks: tracks.into(),
+        vias: vias.into(),
+        holes: holes.into(),
         rules,
-        keepouts,
-        drawings,
-        pours,
-        channels,
+        keepouts: keepouts.into(),
+        drawings: drawings.into(),
+        pours: pours.into(),
+        channels: channels.into(),
     }))
+}
+
+/// A file's own hash (ryueda 21.B): its board's revision is a hash over
+/// these, so a write hashes only the files it wrote.
+pub fn file_hash(bytes: &[u8]) -> [u8; 32] {
+    *blake3::hash(bytes).as_bytes()
+}
+
+/// One file's part of its board's revision: its path and its hash.
+fn entry(path: &str, file: &[u8; 32]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    piece(&mut h, path.as_bytes());
+    h.update(file);
+    *h.finalize().as_bytes()
+}
+
+/// A set of files' entries combined: each [`entry`] XORed in, so one is
+/// put in or taken out without the rest (ryueda 21.B, #1126). The paths
+/// are distinct, so no entry cancels another.
+pub fn digest_of<'a>(hashes: impl IntoIterator<Item = (&'a String, &'a [u8; 32])>) -> [u8; 32] {
+    let mut d = [0u8; 32];
+    for (path, file) in hashes {
+        xor(&mut d, &entry(path, file));
+    }
+    d
+}
+
+fn xor(d: &mut [u8; 32], e: &[u8; 32]) {
+    for (a, b) in d.iter_mut().zip(e) {
+        *a ^= b;
+    }
+}
+
+/// A board's revision from its files' [`digest_of`] and their count.
+pub fn revision_of(digest: &[u8; 32], files: usize) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(b"ryueda.board.2");
+    h.update(digest);
+    h.update(&(files as u64).to_le_bytes());
+    h.finalize().to_hex()[..32].to_owned()
 }
 
 /// One route folder's files, each `<id>.json`, hashed into the board's
@@ -407,7 +453,7 @@ fn routes<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
     folder: &str,
     kind: &'static str,
     what: &str,
-    h: &mut blake3::Hasher,
+    hashes: &mut BTreeMap<String, [u8; 32]>,
     faults: &mut Vec<Fault>,
     out: &mut BTreeMap<Id, Loaded<T>>,
     check: fn(&T) -> Vec<Fault>,
@@ -424,8 +470,7 @@ fn routes<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
         };
         any = true;
         let bytes = read(src, &at)?;
-        piece(h, join(folder, &file).as_bytes());
-        piece(h, &bytes);
+        hashes.insert(join(folder, &file), file_hash(&bytes));
         // Drawings and pours have no format 2; holes and keepouts an
         // envelope wrote do (ryueda 9.C).
         let newest = if [DRAWING_KIND, POUR_KIND, crate::si::channel::KIND].contains(&kind) {
@@ -678,6 +723,37 @@ mod tests {
             vec!["boards/b/notes.txt", "boards/b/placements/Bad.json"]
         );
         assert!(faults.iter().all(|f| f.error.code == Code::UnknownFile));
+    }
+
+    /// A board's revision is a set hash of its files' entries (ryueda
+    /// 21.B): put in or taken out one by one it is the whole's, it
+    /// doesn't follow the order they are listed in, and two files' bytes
+    /// swapped move it.
+    #[test]
+    fn a_boards_revision_is_its_files_set_hash() {
+        let h = |s: &str| file_hash(s.as_bytes());
+        let a: BTreeMap<String, [u8; 32]> = [
+            ("board.json".to_owned(), h("b")),
+            ("tracks/t1.json".to_owned(), h("t1")),
+        ]
+        .into();
+        let mut d = digest_of(&a);
+        let mut b = a.clone();
+        b.insert("tracks/t2.json".to_owned(), h("t2"));
+        xor(&mut d, &entry("tracks/t2.json", &h("t2")));
+        assert_eq!(d, digest_of(&b));
+        assert_eq!(digest_of(b.iter().rev()), digest_of(&b));
+        assert_ne!(
+            revision_of(&d, b.len()),
+            revision_of(&digest_of(&a), a.len())
+        );
+        xor(&mut d, &entry("tracks/t2.json", &h("t2")));
+        assert_eq!(d, digest_of(&a));
+        let mut c = b.clone();
+        c.insert("tracks/t1.json".to_owned(), h("t2"));
+        c.insert("tracks/t2.json".to_owned(), h("t1"));
+        assert_ne!(digest_of(&c), digest_of(&b));
+        assert_eq!(revision_of(&digest_of(&a), 2).len(), 32);
     }
 
     #[test]
