@@ -1105,3 +1105,38 @@ fn a_strip_open_along_the_plates_edge_builds() {
     let r = s.rebuilt(&part).unwrap();
     assert_eq!(r.failed(), 0, "{:?}", r.features);
 }
+
+/// The plate as its last feature leaves it.
+fn plate_built(s: &mut Session) -> ryucad::rebuild::Built {
+    let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap();
+    assert_eq!(r.failed(), 0, "{:?}", r.features);
+    let (_, last) = r.features.last().unwrap();
+    last.as_ref()
+        .unwrap()
+        .solid(&ryucad::doc::id::Id::parse("plate", "feature").unwrap())
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn an_open_face_is_its_forms_with_the_part_open_end() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    edge_chains(&mut s);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "o", "sketch": "t", "loops": ["s1"], "shape": "offset",
+               "height": "3 mm", "ramp": {"length": "3 mm"}, "open_along": ["s1"]}),
+    );
+    let b = plate_built(&mut s);
+    let sites = ryucad::form::site_refs(&b);
+    assert_eq!(sites.len(), 1);
+    let (key, site) = &sites[0];
+    assert_eq!(key, "o/s1");
+    assert_eq!(site.open.len(), 1, "{site:?}");
+    assert_eq!(
+        b.origins.get(&site.open[0].to_string()),
+        Some(&json!({"feature": "o", "form_at": "s1", "part": "open_end"}))
+    );
+}

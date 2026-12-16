@@ -832,18 +832,21 @@ pub(crate) fn build(
             )
         })
         .collect();
-    let origins = origins(id, target, &labels, &made);
+    let open = open_labels(&made, &specs, &labels);
+    let origins = origins(id, target, &labels, &open, &made);
     let built = crate::rebuild::finish(id, "form", made, origins)?;
     Ok(Made::new(vec![(x.target.clone(), Arc::new(built))]))
 }
 
 /// A form's origins: what each place's piece or cut `Placed` is that
-/// place's label with `part: form | cut`, carried through splits; a name
+/// place's label with `part: form | cut`, carried through splits; an open
+/// face (ryucad 45.A) is its place's label with `part: open_end`; a name
 /// the target had keeps its origin; anything else is the feature's.
 pub(crate) fn origins(
     id: &Id,
     target: &Built,
     labels: &BTreeMap<Name, Value>,
+    open: &BTreeMap<Name, Value>,
     made: &(ryukei::topo::Body, ryukei::name::Journal),
 ) -> Origins {
     let mut tools: BTreeMap<u128, (Value, &'static str)> = BTreeMap::new();
@@ -871,6 +874,13 @@ pub(crate) fn origins(
             _ => {}
         }
     }
+    // A form's open face (ryucad 45.A): its place's label with `part:
+    // open_end`, not the bare `{feature}` a face of mixed parents gets.
+    for (n, label) in open {
+        let mut o = label.clone();
+        o["part"] = json!("open_end");
+        from.insert(*n, o);
+    }
     crate::rebuild::names(&made.0)
         .into_iter()
         .map(|n| {
@@ -880,6 +890,23 @@ pub(crate) fn origins(
                 .or_else(|| target.origins.get(&n.to_string()).map(|o| (*o).clone()))
                 .unwrap_or_else(|| json!({"feature": id}));
             (n.to_string(), o)
+        })
+        .collect()
+}
+
+/// Each open face `made` holds, with its form's label (ryucad 45.A).
+fn open_labels(
+    made: &(ryukei::topo::Body, ryukei::name::Journal),
+    specs: &[FormSpec],
+    labels: &BTreeMap<Name, Value>,
+) -> BTreeMap<Name, Value> {
+    ryukei::sheet_metal::forms_made(&made.0, &made.1, specs)
+        .into_iter()
+        .flat_map(|f| {
+            let label = labels.get(&f.name).cloned();
+            f.open
+                .into_iter()
+                .filter_map(move |n| label.clone().map(|l| (n, l)))
         })
         .collect()
 }
@@ -918,37 +945,39 @@ pub(crate) fn form_origin(o: &Value) -> Option<(String, &Value)> {
         let (k, at) = form_origin(inner)?;
         return Some((format!("{}/{k}", o.get("feature")?.as_str()?), at));
     }
-    (o.get("form_at").is_some() && o["part"] == "form").then(|| (form_ref_key(o), o))
+    (o.get("form_at").is_some() && matches!(o["part"].as_str(), Some("form" | "open_end")))
+        .then(|| (form_ref_key(o), o))
 }
 
 /// The forms `b` holds, each with its reference key (see
 /// [`form_ref_key`], under a mirror for a mirror's copy): its piece's
 /// faces grouped by the place their origins name, as the kernel's
-/// `Form`, named by a hash of the key.
+/// `Form`, named by a hash of the key; its open faces (origin part
+/// open_end, ryucad 45.A) as the Form's open.
 pub fn site_refs(b: &Built) -> Vec<(String, ryukei::sheet_metal::Form)> {
-    let mut by: BTreeMap<String, Vec<Name>> = BTreeMap::new();
+    let mut by: BTreeMap<String, (Vec<Name>, Vec<Name>)> = BTreeMap::new();
     for f in b.body.faces() {
         let n = b.body.face(f).expect("a face").name;
         let Some(o) = b.origins.get(&n.to_string()) else {
             continue;
         };
-        let Some((key, _)) = form_origin(o) else {
+        let Some((key, at)) = form_origin(o) else {
             continue;
         };
-        by.entry(key).or_default().push(n);
+        let e = by.entry(key).or_default();
+        if at["part"] == "open_end" {
+            e.1.push(n);
+        } else {
+            e.0.push(n);
+        }
     }
     by.into_iter()
-        .map(|(k, mut faces)| {
+        .filter(|(_, (faces, _))| !faces.is_empty())
+        .map(|(k, (mut faces, mut open))| {
             faces.sort();
+            open.sort();
             let name = Name::from_u128(OpKey::from_bytes(format!("ryucad.form\0{k}").as_bytes()).0);
-            (
-                k,
-                ryukei::sheet_metal::Form {
-                    name,
-                    faces,
-                    open: Vec::new(),
-                },
-            )
+            (k, ryukei::sheet_metal::Form { name, faces, open })
         })
         .collect()
 }
@@ -1101,7 +1130,8 @@ pub(crate) fn build_pattern(
                 run.job.check()?;
                 let labels: BTreeMap<Name, Value> =
                     specs.iter().map(|(s, l)| (s.key, l.clone())).collect();
-                let origins = origins(id, target, &labels, &made);
+                let open = open_labels(&made, &kernel, &labels);
+                let origins = origins(id, target, &labels, &open, &made);
                 let built = crate::rebuild::finish(id, "pattern", made, origins)?;
                 return Ok(Made {
                     warnings,
