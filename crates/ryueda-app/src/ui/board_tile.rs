@@ -259,9 +259,6 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
     if let Some((layer, l)) = look {
         w.set_board_look(&layer, l);
     }
-    if w.board.is_some() {
-        ui.horizontal(|ui| crate::ui::filter::strip(ui, w, crate::core::filter::Canvas::Board));
-    }
     // The selection filter (ryueda 19.C): what a click, hover or box
     // picks.
     let filter = w.filter.clone();

@@ -107,6 +107,25 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
         egui_tiles::UiResponse::None
     }
 
+    /// The selection filter's menu (ryueda 19.C) at the right of the tab
+    /// bar over the sheet or the board, whichever tab is showing: there,
+    /// it takes no room from the canvas.
+    fn top_bar_right_ui(
+        &mut self,
+        tiles: &egui_tiles::Tiles<Pane>,
+        ui: &mut egui::Ui,
+        _: TileId,
+        tabs: &egui_tiles::Tabs,
+        _: &mut f32,
+    ) {
+        let canvas = match tabs.active.and_then(|t| tiles.get(t)) {
+            Some(egui_tiles::Tile::Pane(p)) if *p == "canvas" => crate::core::filter::Canvas::Sheet,
+            Some(egui_tiles::Tile::Pane(p)) if *p == "board" => crate::core::filter::Canvas::Board,
+            _ => return,
+        };
+        crate::ui::filter::strip(ui, self.w, canvas);
+    }
+
     fn tab_title_for_pane(&mut self, pane: &Pane) -> egui::WidgetText {
         SPEC.title(pane).unwrap_or(pane).into()
     }

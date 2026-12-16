@@ -39,7 +39,6 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
         let bar = sheet_bar(w, &rev);
         compare_bar(ui, w, &rev, bar);
     }
-    ui.horizontal(|ui| crate::ui::filter::strip(ui, w, crate::core::filter::Canvas::Sheet));
     // The selection filter (ryueda 19.C): what a click, hover or box
     // picks.
     let filter = w.filter.clone();
