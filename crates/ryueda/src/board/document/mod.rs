@@ -9,7 +9,7 @@
 //! datum's origin is board nanometres. Drawing is in sheet millimetres
 //! through `ryu_draw`.
 
-// pub mod build;
+pub mod build;
 // pub mod cmd;
 // pub mod defaults;
 pub mod dims;
