@@ -784,9 +784,84 @@ pub(crate) fn faces_apart(
     };
     let sa = &ba.surfaces[ba.faces[fa].surface];
     let sb = &bb.surfaces[bb.faces[fb].surface];
+    // Surfaces one within the resolution are one surface, however far
+    // apart their exact forms lie: two planes a few ulps apart are apart
+    // exactly, but their faces overlap (#585: Voron's molex body, its
+    // halves' planes 4e-17 m apart, certified apart here, so the check
+    // never listed their overlap and the self-union never cancelled it).
+    // `face_face_over` takes such planes as coincident (`planes_within`).
+    // On one surface, faces are apart only where their regions are.
+    let slack = super::face::max_tolerance((ba, fa)).max(super::face::max_tolerance((bb, fb)));
+    let one = super::coincide::coincident(sa, sb).is_some()
+        || super::face::overlap(
+            &super::face::face_box(ba, fa),
+            &super::face::face_box(bb, fb),
+            slack,
+        )
+        .is_some_and(|region| super::coincide::planes_within(sa, sb, &region).is_some());
+    if one {
+        return match (plane_rect(ba, fa), plane_rect(bb, fb)) {
+            (Some(ra), Some(rb)) => rects_apart(sa, ra, sb, rb, slack),
+            _ => false,
+        };
+    }
     let skip_a = |c: Cell| outside(ba, fa, &wa, sa.periods(), c);
     let skip_b = |c: Cell| outside(bb, fb, &wb, sb.periods(), c);
     super::general::apart_within(sa, ra, sb, Some(rb), &skip_a, &skip_b, budget, m) == Some(true)
+}
+
+/// A planar face's box in its plane's parameters, tight round its arcs
+/// ([`Curve2::arc_bounds`]): its outer boundary's, which holds the face.
+/// `None` for a face not on a plane, with no loops, with a lone vertex
+/// or with a fin that has no pcurve.
+fn plane_rect(body: &Body, face: FaceId) -> Option<Cell> {
+    if !matches!(body.surfaces[body.faces[face].surface], Surface::Plane(_)) {
+        return None;
+    }
+    let mut out: Option<Box2> = None;
+    for l in body.face_loops(face) {
+        if body.loops[l].vertex.is_some() {
+            return None;
+        }
+        for fin in body.loop_fins(l) {
+            let pc = body.fins[fin].pcurve?;
+            let [s0, s1] = body.edges[body.fins[fin].edge]
+                .interval
+                .map(|t| pc.param(t));
+            let b = body.curves2[pc.curve].arc_bounds([s0.min(s1), s0.max(s1)]);
+            out = Some(out.map_or(b, |o| o.union(&b)));
+        }
+    }
+    let b = out?;
+    Some([[b.min().x, b.max().x], [b.min().y, b.max().y]])
+}
+
+/// Faces on planes one within the resolution are apart where their
+/// parameter rectangles are: the second's carried into the first's plane
+/// by its four corners (planes parallel within the resolution map a
+/// rectangle onto a parallelogram, so the corners' box holds it), and
+/// the two each grown by `slack`, the faces' widest tolerance, missing:
+/// so they must lie more than twice `slack` apart (PR #1674's review).
+/// Each face lies over its rectangle, so faces whose rectangles miss
+/// share no point of the plane (Voron's molex body: two slivers of one
+/// plane 7 mm apart, whose tolerant arcs' boxes overlap, #585).
+fn rects_apart(sa: &Surface, ra: Cell, sb: &Surface, rb: Cell, slack: f64) -> bool {
+    let gap = 2.0 * slack;
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for (u, v) in [
+        (rb[0][0], rb[1][0]),
+        (rb[0][1], rb[1][0]),
+        (rb[0][0], rb[1][1]),
+        (rb[0][1], rb[1][1]),
+    ] {
+        let (x, y) = sa.project(sb.point(u, v)).param;
+        lo = [lo[0].min(x), lo[1].min(y)];
+        hi = [hi[0].max(x), hi[1].max(y)];
+    }
+    lo[0] - gap > ra[0][1]
+        || hi[0] + gap < ra[0][0]
+        || lo[1] - gap > ra[1][1]
+        || hi[1] + gap < ra[1][0]
 }
 
 /// A face's box in its surface's parameter plane: its pcurves', or the
@@ -1213,6 +1288,54 @@ mod tests {
     use crate::geom::{Frame, Line2, Plane, Point2, Point3, Vector2, Vector3};
     use core::f64::consts::PI;
     use std::sync::Arc;
+
+    /// #585: blocks stacked face to face, the upper one's bottom a few
+    /// ulps above the lower one's top (Voron's molex body: 4e-17 m), are
+    /// one plane within the resolution, so their faces are certified apart
+    /// only where their regions are; lifted a micrometre, a hundred
+    /// resolutions, they are apart as surfaces.
+    #[test]
+    fn faces_on_one_plane_are_apart_only_where_their_regions_are() {
+        use crate::geom::Rigid;
+        use crate::name::OpKey;
+        use crate::primitive::block;
+        let lower = block(OpKey(1), 2e-3, 2e-3, 2.55e-3, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let named = |b: &Body, z: f64| {
+            b.faces()
+                .find(|&f| {
+                    let p = b.surfaces[b.faces[f].surface].frame().unwrap().origin();
+                    let n = b.surfaces[b.faces[f].surface].frame().unwrap().z();
+                    n.get().z.abs() == 1.0 && (p.z - z).abs() < 1e-9
+                })
+                .unwrap()
+        };
+        let top = named(&lower, 2.55e-3);
+        // unmetered: a test, its blocks small and bounded
+        let m = Meter::free();
+        // Overlapping, then lifted, then on the plane but 5 mm along it,
+        // then side by side within two tolerances.
+        for (lift, along, apart) in [
+            (4e-17, 1e-3, false),
+            (0.0, 1e-3, false),
+            (1e-6, 1e-3, true),
+            (4e-17, 5e-3, true),
+            // Side by side 1.5e-8 apart, between one and two of the
+            // blocks' 1e-8 tolerances: both rectangles grow by it, so
+            // they meet, and the faces are left to the trace.
+            (4e-17, 2e-3 + 1.5e-8, false),
+        ] {
+            let shift = Rigid::translation(Vector3::new(along, 1e-3, 2.55e-3 + lift));
+            let upper = block(OpKey(2), 2e-3, 2e-3, 1e-3, &shift).unwrap().0;
+            let bottom = named(&upper, 2.55e-3 + lift);
+            assert_eq!(
+                faces_apart((&lower, top), (&upper, bottom), 1 << 12, &m),
+                apart,
+                "lifted {lift:e}, {along:e} along"
+            );
+        }
+    }
 
     #[test]
     fn a_pipe_beside_its_rail() {

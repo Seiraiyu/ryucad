@@ -404,7 +404,6 @@ fn a_wide_edge_widens_only_the_triangles_beside_it() {
     // A's top rim, nearest B.
     let s = 1.0 * MM / 2f64.sqrt();
     let near = spent(&wide(Point3::new(8.0 * MM - s, 8.0 * MM - s, 6.0 * MM)));
-    eprintln!("PROTO plain {plain} far {far} near {near}");
     assert!(far <= plain + plain / 10, "far {far}, plain {plain}");
     assert!(near > 2 * far, "near {near}, far {far}");
 }
