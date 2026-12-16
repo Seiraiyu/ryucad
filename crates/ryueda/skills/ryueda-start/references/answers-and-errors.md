@@ -28,7 +28,7 @@
 | `usage` | the command line doesn't parse | run the command with `--help`; `details.hint` names its guide |
 | `not_found` | no object by that name or ID | list them: `ryueda libcomp list`, `ryueda board list`, `ryueda board show main --pads`, `ryueda net list top` |
 | `invalid_param` | a value the command can't take | `details.param` names it, and `details.known` or `details.wanted` what it takes |
-| `invalid_quantity` | a value without its unit, or a unit it can't read | write units: `"5 V"`, `10k`, `100nF`, `0.2mm`; bare lengths are in the project's unit (mm by default) |
+| `invalid_quantity` | a value without its unit, or a unit it can't read | write the unit: `"5 V"`, `100nF`, `0.2mm`, `"4.7 kOhm"` or `4.7kΩ` (not `4k7` or `1k`); bare lengths are in the project's unit (mm by default) |
 | `invalid_json` | a JSON flag that doesn't parse | quote it in single quotes in the shell, or put it in a file and pass `@file.json` |
 | `duplicate_id` | that `--id` is taken | pick another, or edit the existing one |
 | `conflict` | the files changed since the revision you gave `--expect` | read again (the answer's `revision`), check that your change still makes sense, and retry with the new revision |

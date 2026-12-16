@@ -31,7 +31,7 @@ Each ERC finding has an `id`, a `code`, a `severity`, a `message` and `refs` (th
 | `library_fault` | a placed part fails its library's checks | fix it in the library (see `ryueda-parts`) |
 | `part_unidentified` | a part with no maker part number | `libcomp edit … --mpn … --manufacturer …`, or `--from lcsc:C…` |
 | `part_unsourced` | no supplier offers the part | add an offer (`--offer LCSC=C…`) or an alternate |
-| `parameter_invalid` | a parameter that doesn't read (`10 kk`) | write it with its unit: `--param resistance=10k` |
+| `parameter_invalid` | a parameter that doesn't read (`4k7`) | write it with its unit: `--param "resistance=4.7 kOhm"` (a component's `--value` is free text, `4k7` is fine there) |
 | `waiver_unused` | a waiver for a finding no design has any more | remove it: `ryueda erc waive <ID> --remove` |
 
 ## Accepting a finding

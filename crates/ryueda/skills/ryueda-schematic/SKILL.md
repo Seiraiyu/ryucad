@@ -24,7 +24,7 @@ ryueda netlist
 - **Pins.** A pin is `<block>/<component>/<pin>`, by pin number or name (`top/u1/VDD`).
 - **Nets.** `connect PIN NET --new` makes the net in that block when it doesn't exist.
 - **Unconnected pins.** `nc top/u1/5` marks a pin not connected, so ERC stops reporting it.
-- **Values.** `component add --value 10k --param tolerance=1%`; change them with `component edit`.
+- **Values.** `--value 10k` is the text printed on the sheet. Typed parameters take units: `--param "resistance=10 kOhm"`. Change either with `component edit`.
 - **Moving pins.** `net join OLD INTO` moves every pin of a net onto another net or a rail; `disconnect` takes one pin off.
 
 ## Look at it
