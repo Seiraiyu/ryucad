@@ -12,7 +12,7 @@ ryueda footprint show test_pad
 ryueda footprint delete test_pad
 ```
 
-- **Pads.** `{"op":"add","pad":null, "number", "kind", "shape", "at", "size", "layers"}`. `kind` is `smd`, `through`, `connector` or `npth`. A `through` or `npth` pad takes a `drill`, and an `npth` drill needs its `shape` (see `ryueda-pitfalls`).
+- **Pads.** `{"op":"add","pad":null, "number", "kind", "shape", "at", "size", "layers"}`. `kind` is `smd`, `through`, `connector` or `npth`. A `through` or `npth` pad takes a `drill`, written with its shape: `"drill":{"shape":"round","diameter":"3"}` (leaving out the drill's `shape` gives a misleading refusal: see `ryueda-pitfalls`).
 - **Graphics and fields.** Lines, rectangles, circles and arcs on `courtyard.*`, `silk.*` and `fab.*` (`{"op":"add","graphic":null,"type":"rect",…}`), and the `reference` and `value` fields.
 - **Edits.** `footprint edit <id> --ops '[…]'` changes pads and graphics by their numbers and IDs.
 - **Lengths.** Strings with a unit, or numbers in the project's unit. Coordinates are in the footprint's frame, from its origin.
