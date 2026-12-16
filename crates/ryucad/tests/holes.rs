@@ -602,3 +602,88 @@ fn a_dowel_skipped_from_a_fill_and_drilled_alone() {
         plate - 11.0 * PI * 1.25 * 1.25 * 10.0 - PI * 2.25 * 10.0,
     );
 }
+
+/// Part `p`: a block `b` 20 × 20 × `z` mm from the origin, a sketch
+/// `top` on its top face's plane and a sketch `bottom` on its bottom's,
+/// facing down, each with a fixed point `c` over the block's centre
+/// line (10, 10): holes from either end share one axis.
+fn block(z: f64) -> (tempfile::TempDir, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = Session::open(dir.path()).unwrap();
+    must(&mut s, "part.create", json!({"part": "p"}));
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 20, "y": 20, "z": z}}),
+    );
+    // The bottom sketch's y is the part's -y (x along x, z down).
+    for (id, placement, at) in [
+        ("top", json!({"origin": [0, 0, z]}), [10.0, 10.0]),
+        (
+            "bottom",
+            json!({"origin": [0, 0, 0], "x": [1, 0, 0], "z": [0, 0, -1]}),
+            [10.0, -10.0],
+        ),
+    ] {
+        must(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "sketch", "id": id, "placement": placement}),
+        );
+        must(
+            &mut s,
+            "sketch.edit",
+            json!({"part": "p", "sketch": id, "ops": [
+                {"op": "add", "id": "c", "type": "point", "at": at},
+                {"op": "add", "type": "fix", "a": "c"}]}),
+        );
+    }
+    (dir, s)
+}
+
+/// A cylinder cut `id` of radius `r` mm right through the block's centre
+/// line, as an extrusion's bore is.
+fn bore(s: &mut Session, id: &str, r: f64, z: f64) -> Value {
+    must(
+        s,
+        "feature.add",
+        json!({"part": "p", "type": "cylinder", "id": id, "operation": "cut", "targets": ["b"],
+               "params": {"radius": r, "height": z + 2.0}, "placement": {"origin": [10, 10, -1]}}),
+    )
+}
+
+/// Solid `b` after the part's last feature.
+fn solid_b(s: &mut Session) -> ryucad::rebuild::Built {
+    let part = Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap().clone();
+    let (_, last) = r.features.last().unwrap();
+    last.as_ref()
+        .unwrap()
+        .solid(&Id::parse("b", "feature").unwrap())
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn a_bodys_bores_coaxial_with_a_drill() {
+    let (_dir, mut s) = block(20.0);
+    bore(&mut s, "bore", 2.5, 20.0);
+    let b = solid_b(&mut s);
+    let cyl = ryucad::hole::bore::Cylinders::of(&b);
+    let down = ryukei::geom::Vector3::new(0.0, 0.0, -1.0);
+    let top = ryukei::geom::Point3::new(0.01, 0.01, 0.02);
+    // From the top, down the centre line: the bore, the whole 20 mm.
+    let found = cyl.coaxial(top, down, f64::INFINITY);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!((found[0].diameter - 0.005).abs() < 1e-12, "{found:?}");
+    assert!(found[0].span.0.abs() < 1e-9 && (found[0].span.1 - 0.02).abs() < 1e-9);
+    // Up from the bottom, the same bore; a drill 1 mm off the line, none.
+    let up = ryukei::geom::Point3::new(0.01, 0.01, 0.0);
+    assert_eq!(cyl.coaxial(up, -down, 0.005).len(), 1);
+    let off = ryukei::geom::Point3::new(0.011, 0.01, 0.02);
+    assert!(cyl.coaxial(off, down, f64::INFINITY).is_empty());
+    // A drill whose span ends above the block's top: nothing overlaps.
+    let above = ryukei::geom::Point3::new(0.01, 0.01, 0.03);
+    assert!(cyl.coaxial(above, down, 0.005).is_empty());
+}
