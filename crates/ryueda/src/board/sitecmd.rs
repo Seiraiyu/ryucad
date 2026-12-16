@@ -18,7 +18,9 @@ use super::file::{
     placement_path, route_path,
 };
 use super::route::{Before, field, named_layer, net_of, nets, start};
-use super::routecmd::{Ctx, ROUTING_GRID_NM, VIA_SEARCH_NM, as_if, build, judged, steps_json};
+use super::routecmd::{
+    Ctx, ROUTING_GRID_NM, VIA_SEARCH_NM, added_errors, as_if, build, judged, steps_json,
+};
 use super::routeworld::RouteWorld;
 use crate::coord;
 use crate::error::{Code, Error, Result};
@@ -561,6 +563,41 @@ fn designators(
     Ok(found)
 }
 
+/// The errors a part's site would have (ryueda 17.D): judged as if the
+/// part stood there and nowhere else. The findings the board has now that
+/// name the part (its present place may be bad) excuse nothing, and an
+/// error naming one of its pads or holes (`J11/@p2#hole`) is its own.
+fn part_errors(
+    session: &mut Session,
+    id: &Id,
+    w: Writes,
+    label: &str,
+    before: &Before,
+) -> Result<Vec<super::drc::Finding>> {
+    let me = format!("{id}:{label}");
+    let mine = |r: &str| {
+        r == me
+            || r.strip_prefix(me.as_str())
+                .is_some_and(|t| t.starts_with('/') || t.starts_with('#'))
+    };
+    let base: Vec<super::drc::Finding> = before
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|f| !f.refs.iter().any(|r| mine(r)))
+        .collect();
+    as_if(session, id, w, |after| {
+        let ours: BTreeSet<String> = after
+            .findings
+            .iter()
+            .flat_map(|f| f.refs.iter())
+            .filter(|r| mine(r))
+            .cloned()
+            .collect();
+        added_errors(&base, &after.findings, &ours)
+    })
+}
+
 /// Part sites: the legaliser's places at each quarter turn on the part's
 /// side, near `--near`, ranked by the sum of each pad's distance to the
 /// nearest pad of its net elsewhere (shortest routing first), then the
@@ -683,8 +720,7 @@ fn parts(
         pl.side = side;
         let mut w = Writes::default();
         w.put(placement_path(id, &reference), &pl, PLACEMENT_KIND);
-        let owner: BTreeSet<String> = [format!("{id}:{label}")].into();
-        if !judged(session, id, w, &owner, before)?.is_empty() {
+        if !part_errors(session, id, w, &label, before)?.is_empty() {
             continue;
         }
         out.push(json!({

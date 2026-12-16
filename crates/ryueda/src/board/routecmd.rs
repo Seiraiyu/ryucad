@@ -1171,7 +1171,7 @@ const JOINS: [Code; 2] = [Code::NetShort, Code::NetClaimMismatch];
 /// earlier finding of its code joined: its ID hashes its references,
 /// which grow with any copper the shorted island gains (ryueda 11.F,
 /// round gate-altium-1: an existing net_short refused a route).
-fn added_errors(
+pub(crate) fn added_errors(
     before: &[super::drc::Finding],
     after: &[super::drc::Finding],
     ours: &BTreeSet<String>,
