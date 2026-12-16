@@ -1155,6 +1155,9 @@ enum FootprintCmd {
     },
     /// Apply a batch of ops (add, remove, set, move on pads, graphics,
     /// keepouts, fields and models) all or nothing, and set its fields.
+    /// A through pad also takes "stack": {"inner": {"shape", "size"},
+    /// "bottom": {...}, "layers": {"in1": {...}}} and "unused": keep,
+    /// remove or remove_keep_ends (ryueda 22.B).
     /// The answer gives each board placing it its DRC delta.
     Edit {
         footprint: String,
