@@ -7,6 +7,8 @@
 
 use crate::error::{Code, Error, Result};
 use serde::Serialize;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 /// What a binary ships.
 #[derive(Clone, Copy, Debug)]
@@ -281,6 +283,169 @@ pub fn check(files: &[(&str, &str)]) -> Vec<String> {
     out
 }
 
+/// What [`install`] did.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Report {
+    pub dir: PathBuf,
+    /// Skills written, new or replaced.
+    pub installed: Vec<String>,
+    /// Folders of ours whose skill is no longer shipped, removed.
+    pub removed: Vec<String>,
+    /// Skills not written, and why: a folder of that name we didn't write.
+    pub skipped: Vec<(String, String)>,
+}
+
+/// A skill of ours found installed: its marker's version and commit.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Installed {
+    pub name: String,
+    pub version: String,
+    pub commit: String,
+}
+
+/// The marker file in each skill folder a product installs; it holds
+/// `<product> <version> <commit>`.
+pub fn marker(product: &str) -> String {
+    format!(".{product}-skill")
+}
+
+/// Where skills go by default: `$CLAUDE_CONFIG_DIR/skills` when that is
+/// set, else `~/.claude/skills` (`$HOME`, or `%USERPROFILE%`). `None` with
+/// no home folder: the caller asks for `--dir`.
+pub fn default_dir() -> Option<PathBuf> {
+    default_dir_from(
+        std::env::var_os("CLAUDE_CONFIG_DIR"),
+        std::env::var_os("HOME"),
+        std::env::var_os("USERPROFILE"),
+    )
+}
+
+fn default_dir_from(
+    config: Option<OsString>,
+    home: Option<OsString>,
+    profile: Option<OsString>,
+) -> Option<PathBuf> {
+    if let Some(c) = config.filter(|c| !c.is_empty()) {
+        return Some(PathBuf::from(c).join("skills"));
+    }
+    home.filter(|h| !h.is_empty())
+        .or(profile.filter(|p| !p.is_empty()))
+        .map(|h| PathBuf::from(h).join(".claude").join("skills"))
+}
+
+/// The skills' names in `files`: top-level folders holding a SKILL.md.
+fn names(files: &[(&str, &str)]) -> Vec<String> {
+    let mut v: Vec<String> = files
+        .iter()
+        .filter_map(|(p, _)| p.strip_suffix("/SKILL.md"))
+        .filter(|n| !n.contains('/'))
+        .map(str::to_owned)
+        .collect();
+    v.sort();
+    v
+}
+
+/// Writes every shipped skill into `dir`, rendered, its SKILL.md stamped,
+/// each with its marker. A folder of a skill's name without our marker is
+/// skipped, never touched; a marked folder whose skill isn't shipped any
+/// more is removed. Each skill is written beside its folder as
+/// `.<name>.new` and swapped in by rename, so a failure leaves the old one
+/// whole.
+pub fn install(dir: &Path, s: &Shipped) -> Result<Report> {
+    let io = |p: &Path, e: std::io::Error| Error::io(p, &e);
+    std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+    let mark = marker(s.product);
+    let mut report = Report {
+        dir: dir.to_owned(),
+        ..Report::default()
+    };
+    let shipped = names(s.files);
+    for name in &shipped {
+        let target = dir.join(name);
+        if target.exists() && !target.join(&mark).is_file() {
+            report.skipped.push((
+                name.clone(),
+                format!(
+                    "{} holds a skill {} didn't install; remove it, or install with --dir",
+                    target.display(),
+                    s.product
+                ),
+            ));
+            continue;
+        }
+        let new = dir.join(format!(".{name}.new"));
+        if new.exists() {
+            std::fs::remove_dir_all(&new).map_err(|e| io(&new, e))?;
+        }
+        let own = format!("{name}/");
+        for (path, text) in s.files.iter().filter(|(p, _)| p.starts_with(&own)) {
+            let rel = &path[own.len()..];
+            let to = new.join(rel);
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| io(parent, e))?;
+            }
+            let body = if rel == "SKILL.md" {
+                stamp(&render(text, s), s)
+            } else {
+                render(text, s)
+            };
+            std::fs::write(&to, body).map_err(|e| io(&to, e))?;
+        }
+        let m = new.join(&mark);
+        std::fs::write(&m, format!("{} {} {}\n", s.product, s.version, s.commit))
+            .map_err(|e| io(&m, e))?;
+        // Windows can't rename onto a folder: the old one steps aside first.
+        let old = dir.join(format!(".{name}.old"));
+        if old.exists() {
+            std::fs::remove_dir_all(&old).map_err(|e| io(&old, e))?;
+        }
+        if target.exists() {
+            std::fs::rename(&target, &old).map_err(|e| io(&target, e))?;
+        }
+        std::fs::rename(&new, &target).map_err(|e| io(&new, e))?;
+        if old.exists() {
+            std::fs::remove_dir_all(&old).map_err(|e| io(&old, e))?;
+        }
+        report.installed.push(name.clone());
+    }
+    for found in installed(dir, s.product) {
+        if !shipped.contains(&found.name) {
+            let p = dir.join(&found.name);
+            std::fs::remove_dir_all(&p).map_err(|e| io(&p, e))?;
+            report.removed.push(found.name);
+        }
+    }
+    Ok(report)
+}
+
+/// `product`'s skills in `dir`, by their markers, sorted by name.
+pub fn installed(dir: &Path, product: &str) -> Vec<Installed> {
+    let mark = marker(product);
+    let mut out: Vec<Installed> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            if name.starts_with('.') {
+                return None;
+            }
+            let text = std::fs::read_to_string(e.path().join(&mark)).ok()?;
+            let mut w = text.split_whitespace();
+            if w.next()? != product {
+                return None;
+            }
+            Some(Installed {
+                name,
+                version: w.next()?.to_owned(),
+                commit: w.next().unwrap_or_default().to_owned(),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -419,5 +584,74 @@ mod tests {
         ] {
             assert!(found.contains(want), "{want}: {found}");
         }
+    }
+
+    #[test]
+    fn install_writes_stamped_skills_with_a_marker_and_replaces_only_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        // Someone else's skill with one of ours' names, and one of their own.
+        std::fs::create_dir_all(d.join("demo-board")).unwrap();
+        std::fs::write(d.join("demo-board/SKILL.md"), "theirs").unwrap();
+        std::fs::create_dir_all(d.join("other")).unwrap();
+        // One of ours from an older version that no longer ships.
+        std::fs::create_dir_all(d.join("demo-gone")).unwrap();
+        std::fs::write(d.join("demo-gone/.demo-skill"), "demo 0.9.0 aaaaaaaaaaaa\n").unwrap();
+        let r = install(d, &shipped("1.0.0")).unwrap();
+        assert_eq!(r.installed, ["demo-start"]);
+        assert_eq!(r.removed, ["demo-gone"]);
+        assert_eq!(r.skipped.len(), 1);
+        assert_eq!(r.skipped[0].0, "demo-board");
+        assert_eq!(
+            std::fs::read_to_string(d.join("demo-board/SKILL.md")).unwrap(),
+            "theirs"
+        );
+        assert!(d.join("other").is_dir());
+        let md = std::fs::read_to_string(d.join("demo-start/SKILL.md")).unwrap();
+        assert!(
+            md.contains("demo-version: \"1.0.0\"") && md.contains("Run `demo 1.0.0`"),
+            "{md}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.join("demo-start/.demo-skill")).unwrap(),
+            "demo 1.0.0 0123456789ab\n"
+        );
+        assert!(d.join("demo-start/references/loop.md").is_file());
+        // Templates are not skills.
+        assert!(!d.join("_agents.md").exists());
+        // Again, a newer version: replaced whole, nothing left beside it.
+        std::fs::write(d.join("demo-start/stray.md"), "x").unwrap();
+        install(d, &shipped("1.1.0")).unwrap();
+        assert!(!d.join("demo-start/stray.md").exists());
+        let names: Vec<String> = std::fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(names.iter().all(|n| !n.starts_with('.')), "{names:?}");
+        assert_eq!(
+            installed(d, "demo"),
+            vec![Installed {
+                name: "demo-start".into(),
+                version: "1.1.0".into(),
+                commit: "0123456789ab".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn the_default_folder_is_claude_configs_or_homes() {
+        assert_eq!(
+            default_dir_from(Some("/c".into()), Some("/h".into()), None),
+            Some(PathBuf::from("/c").join("skills"))
+        );
+        assert_eq!(
+            default_dir_from(None, Some("/h".into()), None),
+            Some(PathBuf::from("/h").join(".claude").join("skills"))
+        );
+        assert_eq!(
+            default_dir_from(Some("".into()), None, Some("C:\\Users\\a".into())),
+            Some(PathBuf::from("C:\\Users\\a").join(".claude").join("skills"))
+        );
+        assert_eq!(default_dir_from(Some("".into()), None, None), None);
     }
 }
