@@ -223,8 +223,50 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
                     built.boxes.extend(d.boxes.iter().map(|b| (*ak, *b)));
                     built.items.extend(d.items);
                 }
-                // Task 19 draws notes here.
-                AnnType::Note => {}
+                AnnType::Note => {
+                    let Some(at) = a.at else { continue };
+                    let text = match (&a.text, &a.template) {
+                        (Some(t), _) => t.clone(),
+                        (None, Some(name)) => match super::notes::template(name) {
+                            Some(t) => t.to_owned(),
+                            None => {
+                                out.findings.push(super::dims::finding(
+                                    &ak.to_string(),
+                                    Error::new(
+                                        Code::TemplateNotFound,
+                                        format!("there is no note template {name}"),
+                                    )
+                                    .with("template", name.as_str()),
+                                ));
+                                continue;
+                            }
+                        },
+                        (None, None) => continue,
+                    };
+                    let lines = super::notes::fill(
+                        &text,
+                        &doc.fields,
+                        &super::notes::builtins(&inp.file.name, unit),
+                    );
+                    for l in &lines {
+                        out.missing_fields.extend(l.missing.iter().cloned());
+                    }
+                    let tip = a
+                        .leader
+                        .as_deref()
+                        .and_then(|l| super::refs::Ref::parse(l))
+                        .and_then(|r| super::resolve::resolve(&board, &r).ok())
+                        .zip(a.view.and_then(|v| maps.get(&v)))
+                        .map(|(f, m)| m.p(f.point()));
+                    let d = super::notes::draw(
+                        &lines,
+                        [at[0] as f64 / 1e6, at[1] as f64 / 1e6],
+                        tip,
+                        standard,
+                    );
+                    built.boxes.extend(d.boxes.iter().map(|b| (*ak, *b)));
+                    built.items.extend(d.items);
+                }
             }
         }
         out.sheets.push(built);

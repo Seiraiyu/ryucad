@@ -6,7 +6,8 @@
 //! chooses back to the file, so the file is what gets drawn.
 //!
 //! Places are sheet nanometres from the sheet's lower left, y up; a
-//! datum's origin is board nanometres. Drawing is in sheet millimetres
+//! datum's origin is board nanometres. A note's or table's `at` is on the
+//! sheet even when it names a view, which only maps a note's leader. Drawing is in sheet millimetres
 //! through `ryu_draw`.
 
 pub mod build;
@@ -14,7 +15,7 @@ pub mod build;
 // pub mod defaults;
 pub mod dims;
 pub mod layout;
-// pub mod notes;
+pub mod notes;
 pub mod output;
 pub mod refs;
 pub mod resolve;

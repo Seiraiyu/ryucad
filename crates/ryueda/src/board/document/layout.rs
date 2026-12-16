@@ -59,6 +59,16 @@ pub fn view_region(doc: &Document, sk: Key, inp: &Inputs) -> [P; 2] {
     if left.is_finite() {
         r[1][0] = r[1][0].min(left - GAP);
     }
+    let notes_top = doc
+        .annotations
+        .values()
+        .filter(|a| a.kind == AnnType::Note && doc.sheet_of(a) == Some(sk))
+        .filter_map(|a| a.at)
+        .map(|at| at[1] as f64 / 1e6 + ryu_draw::dim::text_size(doc.standard(inp.standard).draw()))
+        .fold(f64::NEG_INFINITY, f64::max);
+    if notes_top.is_finite() {
+        r[0][1] = r[0][1].max(notes_top + GAP);
+    }
     r
 }
 
@@ -107,6 +117,36 @@ pub fn place(doc: &Document, inp: &Inputs) -> Document {
             col_w = col_w.max(sz[0]);
             d.annotations.get_mut(&tk).expect("listed").at = Some([nm(x_right - sz[0]), nm(y)]);
             y -= sz[1] + GAP;
+        }
+        let mut y_note = f.area[0][1] + 4.0;
+        let notes: Vec<Key> = d
+            .annotations
+            .iter()
+            .filter(|(_, a)| {
+                a.kind == AnnType::Note && d.sheet_of(a) == Some(*sk) && a.at.is_none()
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        for nk in notes {
+            let a = &d.annotations[&nk];
+            let text = a
+                .text
+                .clone()
+                .or_else(|| {
+                    a.template
+                        .as_deref()
+                        .and_then(super::notes::template)
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
+            let n = text.split('\n').count();
+            let h = super::notes::height(n, std);
+            let at = [
+                f.area[0][0] + 4.0,
+                y_note + h - ryu_draw::dim::text_size(std),
+            ];
+            d.annotations.get_mut(&nk).expect("listed").at = Some([nm(at[0]), nm(at[1])]);
+            y_note += h + GAP;
         }
         let region = view_region(&d, *sk, inp);
         let views: Vec<Key> = d
