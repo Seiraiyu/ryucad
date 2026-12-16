@@ -17,7 +17,7 @@
 // pub mod notes;
 // pub mod output;
 pub mod refs;
-// pub mod resolve;
+pub mod resolve;
 // pub mod sheet;
 // pub mod tables;
 // pub mod title;
