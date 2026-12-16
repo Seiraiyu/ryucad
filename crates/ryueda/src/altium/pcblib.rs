@@ -875,6 +875,8 @@ impl Pad6 {
             margins.paste_margin_nm = Some(nm(self.paste, r));
         }
         Ok(Pad {
+            stack: None,
+            unused: Default::default(),
             number: (!self.name.is_empty()).then(|| self.name.clone()),
             kind,
             shape,
@@ -953,6 +955,8 @@ pub fn to_footprint(
                 f.pads.insert(
                     id("p", n),
                     Pad {
+                        stack: None,
+                        unused: Default::default(),
                         number: None,
                         kind: PadKind::Through,
                         shape: PadShape::Circle,

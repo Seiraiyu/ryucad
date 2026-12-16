@@ -543,6 +543,8 @@ fn pad(node: &Sexpr, notes: &mut Notes) -> Result<Pad> {
         .child("size")
         .ok_or_else(|| unreadable(node.pos(), "(size …) is missing"))?;
     let mut p = Pad {
+        stack: None,
+        unused: Default::default(),
         number: (!number.is_empty()).then(|| number.to_owned()),
         kind,
         shape: PadShape::Rect,
