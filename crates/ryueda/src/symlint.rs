@@ -1478,6 +1478,9 @@ mod tests {
                 name: (*n).to_owned(),
                 ty: PinType::Input,
                 unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
             })
             .collect();
         let s = template("U", Class::Ic, &specs, &st).unwrap();
