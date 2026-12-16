@@ -33,6 +33,8 @@ pub struct App {
     palette: Option<String>,
     recent: Vec<&'static str>,
     titled: Option<String>,
+    /// Whether About ryuplm is open (ryueda 19.B).
+    pub about: bool,
 }
 
 /// The tile a `view.tile_<id>` toggle opens and closes.
@@ -78,6 +80,7 @@ impl App {
             palette: None,
             recent: Vec::new(),
             titled: None,
+            about: false,
         }
     }
 
@@ -122,6 +125,10 @@ impl App {
             "view.show_in_bom" => shell::open(&SPEC, &mut self.tree, "bom"),
             "view.where_used" => shell::open(&SPEC, &mut self.tree, "where_used"),
             "tools.check" => shell::open(&SPEC, &mut self.tree, "findings"),
+            "help.about" => {
+                self.about = true;
+                return;
+            }
             _ => {}
         }
         let Some(w) = self.opened_mut() else { return };
@@ -462,6 +469,37 @@ impl App {
         });
         self.palette(&ctx);
         self.toasts(&ctx);
+        self.about_window(&ctx);
+    }
+
+    /// About ryuplm (ryueda 19.B, #1578): `ryu_app::about`'s window.
+    fn about_window(&mut self, ctx: &egui::Context) {
+        if !self.about {
+            return;
+        }
+        let app = ryuplm::proto::VersionInfo::current();
+        let (daemon, root) = match self.opened() {
+            Some(w) => (w.daemon_version().clone(), w.root.clone()),
+            None => (app.clone(), std::path::PathBuf::from("none")),
+        };
+        let lines = crate::core::help::about_lines(&app, &daemon, &root);
+        let links = crate::core::help::links(&app.ryuplm);
+        ryu_app::about::show(
+            ctx,
+            &mut self.about,
+            ctx.content_rect().center_top() + egui::vec2(0.0, 48.0),
+            &ryu_app::about::About {
+                title: "About ryuplm",
+                blurb: "Product lifecycle management beside PDM, for agents to drive and people to watch and judge.",
+                lines: &lines,
+                links: &links,
+                note: Some(
+                    "Its text faces, Inter and JetBrains Mono, are under the SIL Open Font \
+                     License 1.1, and its icons, Phosphor, under MIT: their texts are in the \
+                     release archive's licenses folder.",
+                ),
+            },
+        );
     }
 
     /// Keeps the layout for the next window.

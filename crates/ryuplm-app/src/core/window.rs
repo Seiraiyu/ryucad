@@ -341,6 +341,11 @@ pub struct Window {
 impl Window {
     /// Connects to the daemon of the catalogue at `root` as the human
     /// `name`, and asks for what every window shows.
+    /// The daemon's build, for About (ryueda 19.B).
+    pub fn daemon_version(&self) -> &ryuplm::proto::VersionInfo {
+        &self.daemon.version
+    }
+
     pub fn open(root: &Path, daemon: &Daemon, name: &str, wake: Wake) -> Result<Window> {
         let link = Link::open(root, daemon, name, wake.clone())?;
         let mut people = People::default();

@@ -1359,7 +1359,7 @@ mod tests {
         let got: BTreeSet<String> = marked.iter().map(|(r, _)| (*r).to_owned()).collect();
         assert_eq!(got, want);
         // Every scene names the diff colours in its paper.
-        assert_eq!(v["paper"]["diff"]["added"], "#1a7f37");
+        assert_eq!(v["paper"]["diff"]["added"], "#18306e");
         let plain: Value = serde_json::from_str(&scene(s.project(), &ask).unwrap()).unwrap();
         assert_eq!(plain["paper"]["diff"], v["paper"]["diff"]);
         assert!(plain.get("against").is_none() && plain.get("ghosts").is_none());

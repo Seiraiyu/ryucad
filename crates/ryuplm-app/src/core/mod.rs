@@ -6,6 +6,7 @@ pub mod compliance;
 pub mod documents;
 pub mod ecos;
 pub mod flash;
+pub mod help;
 pub mod keys;
 pub mod launch;
 pub mod link;

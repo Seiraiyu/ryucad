@@ -8,6 +8,7 @@ pub mod comments;
 pub mod compare;
 pub mod flash;
 pub mod geom;
+pub mod help;
 pub mod history;
 pub mod keys;
 pub mod link;
@@ -15,6 +16,8 @@ pub mod lists;
 pub mod merge;
 pub mod nav;
 pub mod paint;
+#[cfg(test)]
+mod palette_search;
 pub mod people;
 pub mod pick;
 pub mod prefs;

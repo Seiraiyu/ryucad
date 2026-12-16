@@ -1243,6 +1243,9 @@ pub enum Code {
     SwapNotPlaced,
     /// `board find-site` found no legal place (ryueda 17.B).
     SiteNone,
+    /// `board fanout` had nothing to fan out: no pad named needs a via,
+    /// or none could take one (ryueda 17.C).
+    FanoutNone,
     /// A placed footprint the board can't build yet: an `edge` graphic
     /// that doesn't close (ryueda 9.A), a pad shape it can't draw.
     BoardFootprintUnsupported,
@@ -2257,6 +2260,7 @@ impl Code {
         Code::BoardReferenceNotFound,
         Code::SwapNotPlaced,
         Code::SiteNone,
+        Code::FanoutNone,
         Code::BoardFootprintUnsupported,
         Code::BoardEdgeCutOutside,
         Code::McadStale,
@@ -2550,6 +2554,7 @@ mod tests {
             (Code::BoardReferenceNotFound, "board_reference_not_found"),
             (Code::SwapNotPlaced, "swap_not_placed"),
             (Code::SiteNone, "site_none"),
+            (Code::FanoutNone, "fanout_none"),
             (
                 Code::BoardFootprintUnsupported,
                 "board_footprint_unsupported",

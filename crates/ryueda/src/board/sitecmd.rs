@@ -73,6 +73,90 @@ pub fn find_site(session: &mut Session, board: &str, ask: &Value) -> Result<Valu
     }))
 }
 
+/// The via finder's own rule (ryueda 17.B; shared with 17.C's fanout):
+/// a via's disc off every pad's copper on its span (until stage 16's
+/// `via_in_pad`), but the one pad a caller allows; its drill
+/// `drc::hole_spacing` from every drill whatever their net, and from
+/// vias a request will write before it.
+pub(crate) struct ViaSiteRule {
+    /// Each pad's reference and copper, on a layer of the span.
+    pads: Vec<(String, Body)>,
+    /// Each drill and the spacing a via's drill keeps from it.
+    holes: Vec<(Body, i64)>,
+    diameter: i64,
+    drill: i64,
+    via_spacing: i64,
+}
+
+impl ViaSiteRule {
+    pub(crate) fn new(
+        check: &super::drc::BoardCheck,
+        span: &[usize],
+        via: super::rules::ViaRule,
+    ) -> ViaSiteRule {
+        let n = check.shapes.n();
+        let opts = BodyOptions::default();
+        let pads = check
+            .shapes
+            .pads
+            .iter()
+            .filter(|pd| span.iter().any(|&l| pd.on(l, n)))
+            .map(|pd| (pd.reference.clone(), Body::of_shape(&pd.copper, &opts)))
+            .collect();
+        // Drills keep their spacing whatever their net (`drc::hole_spacing`'s
+        // rule): the router's world leaves the via's own net out.
+        let holes = check
+            .shapes
+            .holes
+            .iter()
+            .map(|h| {
+                let via_hole = matches!(h.of, super::shapes::HoleOf::Via(_));
+                let rule = if via_hole {
+                    check.preset.via_hole_spacing_nm
+                } else {
+                    check.preset.hole_spacing_nm
+                };
+                (h.shape.body(), rule)
+            })
+            .collect();
+        ViaSiteRule {
+            pads,
+            holes,
+            diameter: via.diameter_nm,
+            drill: via.drill_nm,
+            via_spacing: check.preset.via_hole_spacing_nm,
+        }
+    }
+
+    /// Whether a via at `at` keeps the rule; `allowed` names the pad
+    /// (`<board>:<ref>/<pad>`) it may sit in.
+    pub(crate) fn ok(&self, at: Point, allowed: Option<&str>) -> bool {
+        let disc = Body::stroke(at, at, self.diameter);
+        let hole = Body::stroke(at, at, self.drill);
+        self.pads
+            .iter()
+            .filter(|(r, _)| Some(r.as_str()) != allowed)
+            .all(|(_, pb)| measure::touches(&disc, pb) == Verdict::No)
+            && self
+                .holes
+                .iter()
+                .all(|(hb, rule)| measure::closer(&hole, hb, *rule) == Verdict::No)
+    }
+
+    /// The via size later sites are judged for (a fanout's next net's).
+    pub(crate) fn set_via(&mut self, via: super::rules::ViaRule) {
+        self.diameter = via.diameter_nm;
+        self.drill = via.drill_nm;
+    }
+
+    /// A via a request will write at `at`: later sites keep their
+    /// spacing from its drill.
+    pub(crate) fn add_via(&mut self, at: Point) {
+        self.holes
+            .push((Body::stroke(at, at, self.drill), self.via_spacing));
+    }
+}
+
 /// Via sites: the routing grid round the target, nearest first, each
 /// clear of other nets on every layer of its span and off every pad's
 /// copper (a via in a pad waits for stage 16's `via_in_pad`); with
@@ -145,42 +229,9 @@ fn vias(
         (0..n).collect()
     };
     let (via, _) = check.rules.via_default(Some(net.as_str()));
-    let opts = BodyOptions::default();
-    // No via on a pad's copper, its own net's included.
-    let pads: Vec<Body> = check
-        .shapes
-        .pads
-        .iter()
-        .filter(|pd| span.iter().any(|&l| pd.on(l, n)))
-        .map(|pd| Body::of_shape(&pd.copper, &opts))
-        .collect();
     let d = via.diameter_nm;
-    // Drills keep their spacing whatever their net (`drc::hole_spacing`'s
-    // rule): the router's world leaves the via's own net out.
-    let holes: Vec<(Body, i64)> = check
-        .shapes
-        .holes
-        .iter()
-        .map(|h| {
-            let via_hole = matches!(h.of, super::shapes::HoleOf::Via(_));
-            let rule = if via_hole {
-                check.preset.via_hole_spacing_nm
-            } else {
-                check.preset.hole_spacing_nm
-            };
-            (h.shape.body(), rule)
-        })
-        .collect();
-    let drill = via.drill_nm;
-    let off_pads = |at: Point| {
-        let disc = Body::stroke(at, at, d);
-        let hole = Body::stroke(at, at, drill);
-        pads.iter()
-            .all(|pb| measure::touches(&disc, pb) == Verdict::No)
-            && holes
-                .iter()
-                .all(|(hb, rule)| measure::closer(&hole, hb, *rule) == Verdict::No)
-    };
+    let rule = ViaSiteRule::new(&check, &span, via);
+    let off_pads = |at: Point| rule.ok(at, None);
     let world = RouteWorld::new(&check);
     let rnet = world.net_or_new(&net);
     let (cands, by) = ryu_route::via::via_sites(

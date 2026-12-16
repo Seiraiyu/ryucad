@@ -2386,9 +2386,13 @@ enum BoardCmd {
         #[arg(long)]
         out: PathBuf,
         /// Layers bottom first: copper.top, mask.top, paste.top, silk.top, fab.top,
-        /// courtyard.top, their .bottom, keepout, drill, outline; copper.in1 … on a
-        /// board with inner layers; and any layer a drawing is on (drawings,
-        /// comments, eco.1, eco.2, user.N).
+        /// courtyard.top, their .bottom, keepout, drill (every hole, cut through
+        /// what is drawn before it), outline; copper.in1 … on a board with inner
+        /// layers; and any layer a drawing is on (drawings, comments, eco.1,
+        /// eco.2, user.N). Each copper layer draws over itself, unasked: with
+        /// --net the net's copper (<layer>:net), then the holes that span it
+        /// (<layer>:holes), then its pads' and vias' edges (<layer>:edge), so a
+        /// via in its own net's pour shows as its ring and its hole.
         #[arg(long = "layer")]
         layers: Vec<String>,
         /// top (the default) or bottom, seen from below.
@@ -2919,6 +2923,32 @@ enum BoardCmd {
         what: Vec<String>,
         #[arg(long = "net")]
         nets: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Escape pads to vias (no route beyond each pad's own stub): a
+    /// part's pads on plane nets (a pour on an inner layer), or with
+    /// --net / --class those nets' pads (on the parts, when named too).
+    /// Each pad not already on a via or track gets one via, at its
+    /// array's escape pattern's site (two rows, quad, grid) or the
+    /// nearest legal one, reaching --layer (else the net's nearest
+    /// plane, else the far side), with its stub; the board rules'
+    /// fanout.direction, .stub_max and .pads apply. --via-in-pad PAD lets
+    /// one pad (an exposed pad) take its via in its own copper. What DRC
+    /// passes is written as one change; the rest is listed under `left`
+    /// with why.
+    Fanout {
+        board: String,
+        #[arg(value_name = "REF")]
+        parts: Vec<String>,
+        #[arg(long = "net")]
+        nets: Vec<String>,
+        #[arg(long = "class")]
+        classes: Vec<String>,
+        #[arg(long)]
+        layer: Option<String>,
+        #[arg(long = "via-in-pad", value_name = "PAD")]
+        via_in_pad: Vec<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -7086,6 +7116,25 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             reference: reference.clone(),
             of: of.clone(),
             footprint: footprint.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Fanout {
+            board,
+            parts,
+            nets,
+            classes,
+            layer,
+            via_in_pad,
+            expect,
+        }) => Request::BoardFanout {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            parts: parts.clone(),
+            nets: nets.clone(),
+            classes: classes.clone(),
+            layer: layer.clone(),
+            via_in_pad: via_in_pad.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Unroute {
