@@ -169,12 +169,33 @@ pub(crate) fn from_given(
         None => {}
     }
     // A bead's ends: one kind is both (ryucad 45.A).
-    match f.ends.as_deref() {
-        Some("") => {
+    let given: Option<Vec<String>> = match &f.ends {
+        None => None,
+        Some(Value::String(e)) if e.trim().is_empty() => Some(Vec::new()),
+        Some(Value::String(e)) => Some(e.split(',').map(|k| k.trim().to_owned()).collect()),
+        Some(Value::Array(a)) => Some(
+            a.iter()
+                .map(|k| k.as_str().map(str::to_owned))
+                .collect::<Option<_>>()
+                .ok_or_else(|| {
+                    Error::new(Code::InvalidParam, "a bead's ends are round or open")
+                        .with("param", "ends")
+                })?,
+        ),
+        Some(_) => {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "a bead's ends are a kind or two: round or open",
+            )
+            .with("param", "ends"));
+        }
+    };
+    match given.as_deref() {
+        Some([]) => {
             o.remove("ends");
         }
-        Some(e) => {
-            let kinds: Vec<&str> = e.split(',').map(str::trim).collect();
+        Some(kinds) => {
+            let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
             let both = match kinds.as_slice() {
                 [k] => vec![*k, *k],
                 [a, b] => vec![*a, *b],
@@ -2474,7 +2495,7 @@ mod tests {
             path: Some("l1".into()),
             width: Some(json!("6 mm")),
             depth: Some(json!("2 mm")),
-            ends: Some("open".into()),
+            ends: Some(json!("open")),
             ..FeatureFields::default()
         };
         let Feature::Form(x) = from_given(None, &g, crate::units::Unit::Mm, &env).unwrap() else {
@@ -2483,7 +2504,7 @@ mod tests {
         assert_eq!(x.fields()["ends"], json!(["open", "open"]));
         // "" drops them: round at both ends again.
         let again = FeatureFields {
-            ends: Some(String::new()),
+            ends: Some(json!("")),
             ..FeatureFields::default()
         };
         let Feature::Form(y) =
@@ -2508,7 +2529,7 @@ mod tests {
         assert_eq!(x.fields()["open_along"], json!(["r1", "r5"]));
         // Three kinds is refused.
         let bad = FeatureFields {
-            ends: Some("open,round,open".into()),
+            ends: Some(json!("open,round,open")),
             ..g.clone()
         };
         assert_eq!(

@@ -4593,7 +4593,6 @@ impl FieldArgs {
             hole_diameter: self.hole_diameter.clone().map(Value::String),
             open_side: self.open_side.clone(),
             profile: self.profile.clone(),
-            ends: self.ends.clone(),
             open_along: self.open_along.clone(),
             // A helix's --hand, or a tapped hole's --left-hand/--right-hand.
             hand: if self.left_hand {
@@ -4690,6 +4689,8 @@ impl FieldArgs {
             },
             ends: if self.no_ends {
                 Some(json!([]))
+            } else if let Some(kinds) = &self.ends {
+                Some(json!(kinds))
             } else {
                 ends_json(&self.end_setbacks, &self.end_reliefs)
             },
