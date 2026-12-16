@@ -36,7 +36,8 @@ pub fn docs(topic: Option<&str>) -> Result<String> {
     match shared::topic(&s, name)? {
         Some(text) => Ok(text),
         None => {
-            let mut known: Vec<String> = shared::topics(FILES).into_iter().map(|t| t.name).collect();
+            let mut known: Vec<String> =
+                shared::topics(FILES).into_iter().map(|t| t.name).collect();
             known.push("agents-md".to_owned());
             Err(Error::new(
                 Code::NotFound,
@@ -84,9 +85,16 @@ pub fn list() -> serde_json::Value {
     let skills: Vec<serde_json::Value> = names
         .iter()
         .map(|name| {
-            let description = topics.iter().find(|t| &t.name == name).map(|t| t.description.clone());
+            let description = topics
+                .iter()
+                .find(|t| &t.name == name)
+                .map(|t| t.description.clone());
             let prefix = format!("{name}/");
-            let files: Vec<&str> = FILES.iter().filter(|(p, _)| p.starts_with(&prefix)).map(|(p, _)| *p).collect();
+            let files: Vec<&str> = FILES
+                .iter()
+                .filter(|(p, _)| p.starts_with(&prefix))
+                .map(|(p, _)| *p)
+                .collect();
             json!({"name": name, "description": description, "files": files})
         })
         .collect();
@@ -108,7 +116,10 @@ pub fn list() -> serde_json::Value {
 
 /// `skills install [--dir]`: every skill into `dir`, else the default
 /// folder; a foreign folder skipped is a warning.
-pub fn install(dir: Option<&std::path::Path>, warnings: &mut Vec<String>) -> Result<serde_json::Value> {
+pub fn install(
+    dir: Option<&std::path::Path>,
+    warnings: &mut Vec<String>,
+) -> Result<serde_json::Value> {
     use serde_json::json;
     let dir = match dir {
         Some(d) => d.to_owned(),

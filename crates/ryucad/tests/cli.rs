@@ -227,7 +227,10 @@ fn version_reports_every_component() {
     assert_eq!(r["protocol"], 5);
     assert!(r["target"].as_str().unwrap().contains('-'));
     assert!(!r["commit"].as_str().unwrap().is_empty());
-    assert_eq!(r["skills"]["count"], ryucad::skills::shipped().skills().len());
+    assert_eq!(
+        r["skills"]["count"],
+        ryucad::skills::shipped().skills().len()
+    );
     assert_eq!(r["skills"]["hash"], ryucad::skills::HASH);
 }
 
@@ -11880,7 +11883,10 @@ fn docs_print_markdown_and_name_their_topics() {
             .args(args)
             .output()
             .unwrap();
-        (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap())
+        (
+            out.status.code().unwrap(),
+            String::from_utf8(out.stdout).unwrap(),
+        )
     };
     // The list: every skill with its description, then its references.
     let (code, list) = docs(&[]);
@@ -11904,7 +11910,14 @@ fn docs_print_markdown_and_name_their_topics() {
     let (code, two) = docs(&["errors"]);
     assert_eq!(code, 1, "{two}");
     let v: Value = serde_json::from_str(&two).unwrap();
-    assert_eq!(v["error"]["details"]["candidates"].as_array().unwrap().len(), 2, "{v}");
+    assert_eq!(
+        v["error"]["details"]["candidates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{v}"
+    );
     // An unknown topic is the envelope's not_found, naming the topics.
     let (code, bad) = docs(&["nothing-here"]);
     assert_eq!(code, 1);
@@ -11941,8 +11954,14 @@ fn skills_install_where_asked_and_list_their_state() {
     let (code, v) = run(&["skills", "install"]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["result"]["skipped"][0]["name"], "ryucad-start", "{v}");
-    assert!(v["warnings"][0].as_str().unwrap().contains("ryucad-start"), "{v}");
-    assert_eq!(fs::read_to_string(skills.join("ryucad-start/SKILL.md")).unwrap(), "mine");
+    assert!(
+        v["warnings"][0].as_str().unwrap().contains("ryucad-start"),
+        "{v}"
+    );
+    assert_eq!(
+        fs::read_to_string(skills.join("ryucad-start/SKILL.md")).unwrap(),
+        "mine"
+    );
     assert!(skills.join("ryucad-parts/.ryucad-skill").is_file());
     // Into --dir (relative to the folder it runs in): every skill, stamped
     // and marked.
@@ -11950,11 +11969,23 @@ fn skills_install_where_asked_and_list_their_state() {
     assert_eq!(v["result"]["installed"].as_array().unwrap().len(), 5, "{v}");
     let other = dir.path().join("other");
     let md = fs::read_to_string(other.join("ryucad-start/SKILL.md")).unwrap();
-    assert!(md.contains(&format!("ryucad-version: \"{}\"", env!("CARGO_PKG_VERSION"))), "{md}");
+    assert!(
+        md.contains(&format!(
+            "ryucad-version: \"{}\"",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{md}"
+    );
     assert!(other.join("ryucad-start/.ryucad-skill").is_file());
     let (_, v) = run(&["skills", "list"]);
     let state = |n: &str| {
-        v["result"]["installed"].as_array().unwrap().iter().find(|s| s["name"] == n).unwrap()["state"].clone()
+        v["result"]["installed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == n)
+            .unwrap()["state"]
+            .clone()
     };
     assert_eq!(state("ryucad-start"), "foreign", "{v}");
     assert_eq!(state("ryucad-parts"), "installed", "{v}");
@@ -11970,9 +12001,15 @@ fn doctor_warns_of_skills_another_version_installed() {
     fs::write(skill.join(".ryucad-skill"), "ryucad 0.0.1-old abc\n").unwrap();
     let (code, v) = p.both_from("", &["doctor"]);
     assert_eq!(code, 0, "{v}");
-    assert_eq!(v["result"]["healthy"], true, "a user's skills are not the project's health");
+    assert_eq!(
+        v["result"]["healthy"], true,
+        "a user's skills are not the project's health"
+    );
     let w = v["warnings"][0].as_str().unwrap();
-    assert!(w.starts_with("skills_stale:") && w.contains("ryucad skills install"), "{w}");
+    assert!(
+        w.starts_with("skills_stale:") && w.contains("ryucad skills install"),
+        "{w}"
+    );
 }
 
 #[test]
@@ -12003,10 +12040,16 @@ fn print_request_is_the_op_a_batch_takes() {
     p.write("ops.json", &json!([op]).to_string());
     let done = p.ok(&["batch", "ops.json"]);
     assert_eq!(done["parts"]["plate"]["status"], "updated", "{done}");
-    assert_eq!(p.ok(&["feature", "list", "plate"])["features"][0]["id"], "base");
+    assert_eq!(
+        p.ok(&["feature", "list", "plate"])["features"][0]["id"],
+        "base"
+    );
     // A command that runs here sends nothing to print.
     let e = p.fails(&["--print-request", "version"], "usage", 2);
-    assert!(e["message"].as_str().unwrap().contains("sends no request"), "{e}");
+    assert!(
+        e["message"].as_str().unwrap().contains("sends no request"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -12030,7 +12073,10 @@ fn init_writes_agents_md_and_keeps_what_is_there() {
     q.write("AGENTS.md", "ours\n");
     let r = q.ok(&["init", "--unit", "mm"]);
     assert_eq!(r["agents_md"], "kept", "{r}");
-    assert_eq!(fs::read_to_string(q.direct.join("AGENTS.md")).unwrap(), "ours\n");
+    assert_eq!(
+        fs::read_to_string(q.direct.join("AGENTS.md")).unwrap(),
+        "ours\n"
+    );
     // --no-agents-md writes neither.
     let s = Pair::new();
     let r = s.ok(&["init", "--no-agents-md"]);

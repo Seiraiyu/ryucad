@@ -8536,12 +8536,18 @@ mod tests {
             use clap::CommandFactory;
             let cmd = with_guides(Cli::command());
             let top = cmd.get_after_help().unwrap().to_string();
-            assert!(top.contains("`ryucad docs`") && top.contains("ryucad skills install"), "{top}");
+            assert!(
+                top.contains("`ryucad docs`") && top.contains("ryucad skills install"),
+                "{top}"
+            );
             assert!(top.contains("ryucad docs python"), "{top}");
             fn walk(c: &clap::Command, path: &str) {
                 for sub in c.get_subcommands() {
                     let path = format!("{path} {}", sub.get_name());
-                    let help = sub.get_after_help().map(|h| h.to_string()).unwrap_or_default();
+                    let help = sub
+                        .get_after_help()
+                        .map(|h| h.to_string())
+                        .unwrap_or_default();
                     let last = help.lines().last().unwrap_or("");
                     let topic = last
                         .strip_prefix("Guide: ryucad docs ")

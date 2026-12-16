@@ -44,7 +44,13 @@ fn every_docs_topic_they_name_exists() {
 fn the_codes_they_name_exist() {
     let known: Vec<String> = ryucad::error::Code::ALL
         .iter()
-        .map(|c| serde_json::to_value(c).unwrap().as_str().unwrap().to_owned())
+        .map(|c| {
+            serde_json::to_value(c)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
         .collect();
     let mut seen = 0;
     for (path, text) in FILES {
