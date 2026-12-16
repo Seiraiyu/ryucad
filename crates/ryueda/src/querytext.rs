@@ -186,8 +186,9 @@ impl Parser<'_> {
                         self.i += 1;
                         return Ok((out, true));
                     }
-                    Some('\\') if self.s[self.i + 1..].starts_with('"') => {
-                        out.push('"');
+                    // `\"` is a quote and `\\` a backslash, inside quotes.
+                    Some('\\') if self.s[self.i + 1..].starts_with(['"', '\\']) => {
+                        out.push(self.s[self.i + 1..].chars().next().expect("a char"));
                         self.i += 2;
                     }
                     Some(c) => {
@@ -404,11 +405,11 @@ fn quoted(v: &str) -> String {
     if !v.is_empty()
         && !v
             .chars()
-            .any(|c| c.is_whitespace() || "()!,|\"".contains(c))
+            .any(|c| c.is_whitespace() || "()!,|\"\\".contains(c))
     {
         v.to_owned()
     } else {
-        format!("\"{}\"", v.replace('"', "\\\""))
+        format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
     }
 }
 
@@ -516,5 +517,12 @@ mod tests {
             to_text(&parse("kind=via  net=GND").unwrap()),
             "kind=via net=GND"
         );
+        // Backslashes and quotes in a value print back escaped (the
+        // fuzz target's first find).
+        for v in [r"a\", r#"a\"b("#, r"(\", r#"x"y"#, r"a\\b c"] {
+            let q = Query::Net(v.to_owned());
+            let back = to_text(&q);
+            assert_eq!(parse(&back).unwrap(), q, "{v:?} -> {back}");
+        }
     }
 }
