@@ -8688,7 +8688,7 @@ const ROOT_GUIDE: &str = "Agents: start with `ryueda docs` (guides from this bui
 /// The skill whose guide covers a top-level command (ryueda 15.F).
 fn guide_for(command: &str) -> &'static str {
     match command {
-        "board" | "preset" | "class" => "ryueda-board",
+        "board" | "preset" | "class" | "query" => "ryueda-board",
         "block" | "component" | "connect" | "disconnect" | "nc" | "net" | "instance" | "rail"
         | "design" | "netlist" | "erc" | "lint" | "annotate" | "tag" | "title-block" | "style"
         | "place" | "layout" | "describe" | "render" | "output" | "scene" => "ryueda-schematic",
