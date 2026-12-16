@@ -1,0 +1,19 @@
+# Errors and their fixes
+
+`ryucad errors` lists every code; `ryucad errors <code>` gives one's details.
+These are the ones you will meet first.
+
+| Code | Why | Fix |
+|---|---|---|
+| `project_not_found` | No `ryucad.json` here or above. | `ryucad init --unit mm`, or `-C <project folder>`. |
+| `not_found` | A part, feature, face or edge name that isn't there. | `ryucad feature list <part>`, `ryucad inspect <part>`; names come from `inspect`. |
+| `invalid_param` | A flag the feature type doesn't take, or a reference in the wrong place. | Read the message. `ryucad feature types` lists each type's fields. A mate's connector starts with the assembly: `drive/h/flange/<name>`. |
+| `unit_mismatch` | A bare number where a length was wanted, in a parameter. | Give the unit: `param set p w="100 mm"`. |
+| `rebuild_failed` | The feature was written but doesn't build. | Read `details.parts[].features[]`: the failing feature's `error`. Edit it or `ryucad undo`. |
+| `invalid_extent` | A hole or extrude would cut nothing: it points away from the solid. | For a hole, put its sketch on the face it enters, or add `--reverse` to a `--coaxial` hole. See `ryucad docs holes`. |
+| `conflict` | `--expect` was given and the part changed since. | Read the part again, then write with the new `revision`. |
+| `no_live_session` | `undo` and live views need the project's daemon. | Drop `--no-daemon` (and `RYUCAD_NO_DAEMON`). |
+| `usage` | Bad arguments. | `ryucad <command> --help`. A negative list needs `=`: `--origin=-40,-40,0`. |
+
+An error that names an op (`details.op`) came from that op of a batch; nothing
+in the batch was written.

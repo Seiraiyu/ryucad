@@ -1,0 +1,65 @@
+# Holes
+
+## Into a face, through a sketch
+
+Sketch on the face the hole enters, put a point where it goes, drill at the
+sketch. The hole goes into the material, against the face's outward normal.
+
+```sh run=empty
+ryucad init --unit mm
+ryucad part create housing
+ryucad feature add housing box --id flange --param x=80 --param y=80 --param z=10 --origin=-40,-40,0
+ryucad feature add housing sketch --id bolt-sketch --face housing/flange/3c6abb8b056a30e104ca301d87dab6ce --face-origin ""
+ryucad sketch edit housing bolt-sketch '[{"op": "add", "type": "point", "id": "p1", "at": ["30 mm", "30 mm"]}]'
+ryucad feature add housing hole --id bolt --sketch bolt-sketch --form counterbore --diameter 6.6 --counterbore-diameter 11 --counterbore-depth 4 --depth through_all
+ryucad rebuild housing
+```
+
+- The face's name came from `ryucad inspect housing`: the plane facing `+z`
+  at z = 0.01 m (`ryucad docs edges-and-faces`).
+- `--face-origin ""` puts the sketch's origin at the part's origin, projected
+  onto the face, so the point's `at` is in part coordinates.
+- A tapped hole: `--spec "M6x1.0-6H THRU"` instead of the sizes;
+  `ryucad hole derive --spec "M6x1.0-6H THRU"` shows what it derives.
+
+## Coaxial with a boss: a bore
+
+A bore down the middle of a cylinder: `--coaxial` with one of its circular
+edges.
+
+```sh run=bore
+ryucad init --unit mm
+ryucad part create housing
+ryucad feature add housing box --id flange --param x=80 --param y=80 --param z=10 --origin=-40,-40,0
+ryucad feature add housing cylinder --id boss --radius 25 --param height=30 --origin 0,0,10 --operation join --target flange
+ryucad feature add housing hole --id bore --coaxial housing/flange/9567bf784a42365748cb14eb3559d858 --diameter 30 --depth through_all --reverse
+ryucad rebuild housing
+```
+
+**Which way it goes.** A coaxial hole drills along its edge's circle normal.
+On a boss's top edge that normal points up, out of the material, so the hole
+needs `--reverse` (#1633). Without it, the write is accepted and `rebuild`
+fails with `invalid_extent`:
+
+```sh run=bore expect-error=rebuild_failed
+ryucad feature add housing hole --id wrong --coaxial housing/flange/9567bf784a42365748cb14eb3559d858 --diameter 20 --depth through_all
+ryucad rebuild housing
+```
+
+- `--face` is ignored when `--coaxial` is given (#1634): the edge decides.
+- `feature edit <part> <hole> --reverse` is refused (#1635): delete the hole
+  and add it again.
+
+```sh run=bore
+ryucad feature delete housing wrong
+ryucad rebuild housing
+ryucad check housing
+```
+
+## Read the holes back
+
+```sh run=bore
+ryucad holes housing
+```
+
+Diameters and positions there are in metres (#1637).
