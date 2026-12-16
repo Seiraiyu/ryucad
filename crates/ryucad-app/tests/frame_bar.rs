@@ -5,10 +5,11 @@
 //! percentile and worst per scenario; a frame past `STALL` stops its
 //! scenario as stalled. 44.A asserted no time; 44.B asserts scenarios 2
 //! (Zoom to fit), 3 (framing), 4 and 5, 44.C scenarios 1, 2 (idle) and
-//! 3 (Activity), on the frame outside the viewport, and 44.D the rest,
-//! design 1384's bars, under `RYUCAD_BARS=1` (ten times looser without;
-//! a software adapter is refused). Ignored by default: it means something
-//! only on hardware.
+//! 3 (Activity), on the frame outside the viewport, and 44.D the whole
+//! frame in 1 and 2, one occurrence moving every frame in 2, the motion
+//! in 6 and #1514's repro in 7: design 1384's bars, under `RYUCAD_BARS=1`
+//! (ten times looser without; a software adapter is refused). Ignored by
+//! default: it means something only on hardware.
 //!
 //! ```text
 //! cargo test -p ryucad-app --release --test frame_bar -- --ignored --nocapture --test-threads=1
@@ -72,13 +73,30 @@ fn hardware() -> bool {
     true
 }
 
-/// The window at the mockups' size on `p`, its tiles the default.
+/// The window at the mockups' size on `p`, its tiles the default, on
+/// the adapter the window itself would choose (`platform::wgpu_options`).
+/// egui_kittest's own `.wgpu()` prefers a software adapter, so before
+/// 44.D the scene was drawn by lavapipe here (#1515).
 fn window(p: &Project) -> Harness<'static, App> {
     p.ok(&["--no-daemon", "config", "set", "ui.layout", "{}"]);
     let root = p.root.clone();
+    let rs = egui_kittest::wgpu::create_render_state(
+        ryucad_app::ui::platform::wgpu_options().wgpu_setup,
+        eframe::egui_wgpu::RendererOptions::PREDICTABLE,
+    );
+    let info = rs.adapter.get_info();
+    if strict() {
+        assert_ne!(
+            info.device_type,
+            eframe::wgpu::DeviceType::Cpu,
+            "the window draws with {}, a software adapter",
+            info.name
+        );
+    }
+    eprintln!("window adapter: {} ({:?})", info.name, info.backend);
     Harness::builder()
         .with_size(egui::vec2(1600.0, 1000.0))
-        .wgpu()
+        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
         .build_eframe(move |cc| App::open(&cc.egui_ctx, Some(&root), ryucad()))
 }
 
