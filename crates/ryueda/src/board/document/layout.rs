@@ -49,6 +49,16 @@ pub fn view_region(doc: &Document, sk: Key, inp: &Inputs) -> [P; 2] {
     );
     let mut r = f.area;
     r[0][1] += super::sheet::TITLE[1] + GAP;
+    let left = doc
+        .annotations
+        .values()
+        .filter(|a| a.kind == AnnType::Table && doc.sheet_of(a) == Some(sk))
+        .filter_map(|a| a.at)
+        .map(|at| at[0] as f64 / 1e6)
+        .fold(f64::INFINITY, f64::min);
+    if left.is_finite() {
+        r[1][0] = r[1][0].min(left - GAP);
+    }
     r
 }
 
@@ -71,6 +81,33 @@ pub fn place(doc: &Document, inp: &Inputs) -> Document {
         (outline.max.y - outline.min.y) as f64 / 1e6,
     );
     for sk in doc.sheets.keys() {
+        let std = d.standard(inp.standard).draw();
+        let f = super::sheet::frame(&d.sheets[sk], std, &Default::default());
+        let floor = f.area[0][1] + super::sheet::TITLE[1] + GAP;
+        let (mut x_right, mut y) = (f.area[1][0] - 4.0, f.area[1][1] - 4.0);
+        let mut col_w: f64 = 0.0;
+        let tables: Vec<Key> = d
+            .annotations
+            .iter()
+            .filter(|(_, a)| {
+                a.kind == AnnType::Table && d.sheet_of(a) == Some(*sk) && a.at.is_none()
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        for tk in tables {
+            let Some(kind) = d.annotations[&tk].table else {
+                continue;
+            };
+            let sz = super::tables::size(&super::tables::table_of(kind, &d, inp));
+            if y - sz[1] < floor && col_w > 0.0 {
+                x_right -= col_w + GAP;
+                y = f.area[1][1] - 4.0;
+                col_w = 0.0;
+            }
+            col_w = col_w.max(sz[0]);
+            d.annotations.get_mut(&tk).expect("listed").at = Some([nm(x_right - sz[0]), nm(y)]);
+            y -= sz[1] + GAP;
+        }
         let region = view_region(&d, *sk, inp);
         let views: Vec<Key> = d
             .views
@@ -197,6 +234,7 @@ pub fn strip(doc: &Document) -> Document {
 mod tests {
     use super::*;
     use crate::board::document::build::tests::{doc, inputs};
+    use crate::board::document::{AnnType, TableKind};
 
     const BARE: &str = r#"{"kind":"ryueda.board-document","format":1,"name":"Fab","type":"fabrication",
       "sheets":{"s1":{"size":"ansi_b"}},
@@ -225,5 +263,42 @@ mod tests {
         assert_eq!(place(&placed, &inputs()), placed);
         // And stripping it gives the same places again.
         assert_eq!(place(&strip(&placed), &inputs()), placed);
+    }
+    #[test]
+    fn tables_stand_in_a_column_right_of_the_views_and_draw_with_their_titles() {
+        let mut d = doc(BARE);
+        let k = |s: &str| crate::board::document::Key::parse(s, "svdt").unwrap();
+        for (key, kind) in [("t1", TableKind::Drill), ("t2", TableKind::Stackup)] {
+            let mut a = crate::board::document::Annotation::of(AnnType::Table);
+            a.sheet = Some(k("s1"));
+            a.table = Some(kind);
+            d.annotations.insert(k(key), a);
+        }
+        let placed = place(&d, &inputs());
+        let t1 = placed.annotations[&k("t1")].at.unwrap();
+        let t2 = placed.annotations[&k("t2")].at.unwrap();
+        assert!(t2[1] < t1[1], "the second table stands under the first");
+        let v = placed.views[&k("v1")].at.unwrap();
+        assert!(v[0] < t1[0].min(t2[0]), "views stay left of the column");
+        let b = crate::board::document::build::build(&placed, &inputs());
+        let s = &b.sheets[0];
+        for title in ["DRILL TABLE", "STACKUP"] {
+            assert!(
+                s.items
+                    .iter()
+                    .any(|i| matches!(i, ryu_draw::Item::Text { text, .. } if text == title))
+            );
+        }
+        // No table box crosses the frame's area or the title block.
+        for (key, bx) in s.boxes.iter().filter(|(key, _)| key.kind == 't') {
+            assert!(ryu_draw::place::inside(*bx, s.area), "{key}");
+            assert!(
+                !s.keep_out
+                    .iter()
+                    .any(|ko| ryu_draw::place::overlap(*bx, *ko)),
+                "{key}"
+            );
+        }
+        assert_eq!(place(&placed, &inputs()), placed);
     }
 }

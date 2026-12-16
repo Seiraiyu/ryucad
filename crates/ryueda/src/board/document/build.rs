@@ -209,8 +209,22 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
                     built.boxes.extend(d.boxes.iter().map(|b| (*ak, *b)));
                     built.items.extend(d.items);
                 }
-                // Tasks 18 and 19 draw tables and notes here.
-                AnnType::Note | AnnType::Table => {}
+                AnnType::Table => {
+                    let (Some(kind), Some(at)) = (a.table, a.at) else {
+                        continue;
+                    };
+                    let t = super::tables::table_of(kind, doc, inp);
+                    let d = super::tables::draw(
+                        kind,
+                        &t,
+                        [at[0] as f64 / 1e6, at[1] as f64 / 1e6],
+                        standard,
+                    );
+                    built.boxes.extend(d.boxes.iter().map(|b| (*ak, *b)));
+                    built.items.extend(d.items);
+                }
+                // Task 19 draws notes here.
+                AnnType::Note => {}
             }
         }
         out.sheets.push(built);

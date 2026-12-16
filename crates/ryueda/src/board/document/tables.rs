@@ -359,6 +359,67 @@ pub fn files_cells(files: &[(String, String)]) -> Table {
     )
 }
 
+/// Above a table to its title's baseline, and the title's size.
+pub const TITLE_GAP: f64 = 2.0;
+pub const TITLE_SIZE: f64 = 3.5;
+
+/// `kind`'s cells for `doc` on the board `inp` read.
+pub fn table_of(
+    kind: super::TableKind,
+    doc: &super::Document,
+    inp: &super::build::Inputs,
+) -> Table {
+    let (u, p, st) = (
+        doc.unit(),
+        doc.precision(),
+        doc.standard(inp.standard).draw(),
+    );
+    match kind {
+        super::TableKind::Drill => drill_cells(&drill_rows(&inp.shapes), u, p, st),
+        super::TableKind::Stackup => stackup_cells(&inp.stackup, u, p, st),
+        super::TableKind::Impedance => impedance_cells(&inp.impedance, u, p, st),
+        super::TableKind::Layers => files_cells(&inp.files),
+    }
+}
+
+/// A table's size on the sheet, its title included: width, height.
+pub fn size(t: &Table) -> [f64; 2] {
+    [
+        t.widths().iter().sum(),
+        t.row * (t.rows.len() + 1) as f64 + TITLE_GAP + TITLE_SIZE,
+    ]
+}
+
+/// `kind` drawn with its upper left corner (its title's) at `corner`, in
+/// one block.
+pub fn draw(
+    kind: super::TableKind,
+    t: &Table,
+    corner: ryu_draw::P,
+    standard: Standard,
+) -> ryu_draw::dim::Drawn {
+    let top = [corner[0], corner[1] - TITLE_SIZE - TITLE_GAP];
+    let mut laid = ryu_draw::table::draw(
+        standard,
+        t,
+        top,
+        ryu_draw::table::Grow::Down,
+        t.row * (t.rows.len() + 2) as f64,
+    );
+    laid.drawn.items.push(ryu_draw::Item::Text {
+        text: kind.title().into(),
+        at: [corner[0], corner[1] - TITLE_SIZE],
+        size: TITLE_SIZE,
+        angle: 0.0,
+        anchor: ryu_draw::Anchor::Start,
+        colour: ryu_draw::Colour::BLACK,
+    });
+    let w = t.widths().iter().sum::<f64>();
+    let h = size(t)[1];
+    laid.drawn.boxes = vec![[[corner[0], corner[1] - h], [corner[0] + w, corner[1]]]];
+    laid.drawn
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
