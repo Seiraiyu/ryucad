@@ -1759,6 +1759,12 @@ fn testbenches_run_from_the_cli() {
         (&json!("nope"), &json!("sims/bad.json"))
     );
     p.fails(&["sim", "netlist", "bad"], "sim_net_not_found", 1);
+    // A net by its name, as every command reads one (ryueda 18.B).
+    p.write(
+        "board/sims/named.json",
+        "{\n  \"design\": \"d\",\n  \"format\": 1,\n  \"ground\": \"GND\",\n  \"kind\": \"ryueda.sim\",\n  \"name\": \"Named\"\n}\n",
+    );
+    p.ok(&["sim", "netlist", "named"]);
     p.fails(&["sim", "run", "nope"], "not_found", 1);
 }
 

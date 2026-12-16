@@ -310,7 +310,11 @@ impl Builder<'_> {
 
     /// The node of net reference `text` (judged to resolve already).
     fn net(&mut self, n: &Netlist, text: &str) -> Result<String> {
-        let local = crate::board::occ::local(self.design, text);
+        // By ID, else by name as every command reads a net (ryueda 18.B).
+        let local = match crate::netref::Index::of(n).find(text)? {
+            Some(r) => r.local.clone(),
+            None => crate::board::occ::local(self.design, text),
+        };
         let i = n
             .nets
             .iter()

@@ -215,6 +215,20 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
     // As DRC's and ERC's findings name them too (the round's second
     // agent): an unplaced part on the board (R20 is the I²C fault's) and
     // a library component.
+    // A net by its name (ryueda 18.B), recorded by its flattened ID.
+    let f = finding(&["I2C0_SCL"]);
+    assert_eq!(f["ok"], true, "{f}");
+    let fid = f["result"]["finding"].as_str().unwrap();
+    let refs = &f["result"]["record"]["findings"][fid]["refs"];
+    let stored = refs[0].as_str().unwrap();
+    assert!(stored.starts_with(&format!("{design}:")), "{f}");
+    let nl = ryueda::netlist::flatten(&p, &design).unwrap();
+    assert!(
+        nl.nets
+            .iter()
+            .any(|n| n.id == stored && n.name == "I2C0_SCL"),
+        "{f}"
+    );
     let unplaced = format!("{id}:R20");
     let f = finding(&[&unplaced, "lib/self/libcomp/c_0_1uf"]);
     assert_eq!(f["ok"], true, "{f}");
