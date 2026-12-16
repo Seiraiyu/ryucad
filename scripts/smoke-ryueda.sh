@@ -151,6 +151,12 @@ run board drc main
 # and track is on the top.
 has '"errors":0' "DRC finds no error"
 has '"counts":{"board_layer_empty":1}' "DRC's only finding is the empty bottom layer"
+# One query language for agents and the window (ryueda 19.C): the
+# tracks of a net, and the parts on a sheet.
+run query "kind=track net=out" --board main
+has '"refs":["main:track/t1"]' "the query names out's track"
+run query "kind=part" --block top
+has '"count":3' "the sheet has three parts"
 run board render main --out board.png
 [ -s board.png ] || { echo "FAIL board render wrote nothing" && exit 1; }
 run board export main --out fab
