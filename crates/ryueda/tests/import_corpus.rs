@@ -2862,3 +2862,52 @@ fn pinned_limesdr_vias_say_their_stacks() {
     assert_eq!(modes, BTreeMap::from([(0, 2_099)]));
     assert_eq!((removed, ends), (1_401, 0), "inner pads only");
 }
+
+/// The pinned Altium boards' pads by stack mode (ryueda 22.B): mode 1
+/// (top-middle-bottom) and mode 2 (a full stack, its mid layers' sizes in
+/// the size-and-shape block) become a through pad's stack.
+#[test]
+#[ignore]
+fn pinned_altium_pad_stacks() {
+    let dir = corpus().join("altium-projects");
+    if !dir.exists() {
+        assert!(
+            std::env::var_os("RYUEDA_REQUIRE_ALTIUM").is_none(),
+            "{} isn't fetched: sh scripts/fetch-import-corpus.sh",
+            dir.display()
+        );
+        return;
+    }
+    let mut files = Vec::new();
+    let mut todo = vec![dir];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else if p
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("pcbdoc"))
+            {
+                files.push(p);
+            }
+        }
+    }
+    files.sort();
+    let mut modes: BTreeMap<u8, usize> = BTreeMap::new();
+    for f in &files {
+        let d = ryueda::altium::pcb::read(&std::fs::read(f).unwrap()).unwrap();
+        for (_, _, _, p) in &d.prims {
+            if let ryueda::altium::pcblib::Prim::Pad(pd) = p {
+                *modes.entry(pd.stack).or_default() += 1;
+            }
+        }
+    }
+    println!("{} boards' pads by stack mode {modes:?}", files.len());
+    // titan's two full stacks and one top-middle-bottom (a square top on
+    // a round mid), us-plus-cpm's four top-middle-bottom ones of no mid
+    // or bottom size, and cf2loco's one full stack of no size
+    // (`pcblib::Pad6::pad` reads them all).
+    assert_eq!(modes.get(&1), Some(&5), "{modes:?}");
+    assert_eq!(modes.get(&2), Some(&3), "{modes:?}");
+}

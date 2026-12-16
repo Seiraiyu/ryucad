@@ -25,8 +25,8 @@ use super::units::{self, Rounding};
 use super::{Bad, inflate, stream};
 use crate::error::{Code, Error};
 use crate::footprint::{
-    Corner, Drill, Field, Footprint, Graphic, Keep, Keepout, Margins, Mount, Pad, PadKind,
-    PadShape, Shape,
+    Corner, Drill, Field, Footprint, Graphic, Keep, Keepout, LayerPad, Margins, Mount, Pad,
+    PadKind, PadShape, PadStack, Shape,
 };
 use crate::id::Id;
 use std::collections::{BTreeMap, BTreeSet};
@@ -153,6 +153,11 @@ pub struct Sr6 {
     pub rounded: bool,
     pub shape: u8,
     pub radius_pct: u8,
+    /// A full stack's mid layers 1–29 (ryueda 22.B): each one's size
+    /// (x from byte 0, y from 116) and shape (from 232). Confirmed on
+    /// titan's two full-stack pads, whose entries all repeat the pad's
+    /// own mid size.
+    pub mids: Vec<([i32; 2], u8)>,
 }
 
 /// One footprint, as read.
@@ -400,6 +405,14 @@ fn pad6(c: &mut Cursor<'_>) -> Result<(Pad6, Prefix), Bad> {
             rounded: sr.u8(531, "rounded")? != 0,
             shape: sr.u8(532, "shape")?,
             radius_pct: sr.u8(564, "corner radius")?,
+            mids: (0..29)
+                .map(|k| {
+                    Ok((
+                        [sr.i32(4 * k, "mid size")?, sr.i32(116 + 4 * k, "mid size")?],
+                        sr.u8(232 + k, "mid shape")?,
+                    ))
+                })
+                .collect::<Result<_, Bad>>()?,
         })
     } else {
         None
@@ -814,38 +827,88 @@ impl Pad6 {
             Some(s) if s.rounded => (s.shape, s.radius_pct),
             _ => (self.shapes[0], 0),
         };
-        let shape = match code {
-            1 if size[0] == size[1] => PadShape::Circle,
-            1 => PadShape::Oval,
-            2 => PadShape::Rect,
-            // An octagon: each corner cut by (1 − 1/√2) of the
-            // smaller side, 29.2893 %.
-            3 => PadShape::Chamfered {
-                ratio_ppm: 292_893,
-                corners: vec![
-                    Corner::TopLeft,
-                    Corner::TopRight,
-                    Corner::BottomLeft,
-                    Corner::BottomRight,
-                ],
-                round_ratio_ppm: 0,
-            },
-            // The corner radius in percent of the smaller side: 50 % is a
-            // full round (Celeron's override of a round pad, observed).
-            9 => PadShape::Roundrect {
-                ratio_ppm: (i64::from(pct) * 10_000).min(500_000),
-            },
-            other => {
-                return Err(unsupported(
-                    fp,
-                    "pad_shape",
-                    format!("pad {} has shape {other}", self.name),
-                ));
+        let shape_code = |code: u8, size: [i64; 2], pct: u8| -> Option<PadShape> {
+            Some(match code {
+                1 if size[0] == size[1] => PadShape::Circle,
+                1 => PadShape::Oval,
+                2 => PadShape::Rect,
+                // An octagon: each corner cut by (1 − 1/√2) of the
+                // smaller side, 29.2893 %.
+                3 => PadShape::Chamfered {
+                    ratio_ppm: 292_893,
+                    corners: vec![
+                        Corner::TopLeft,
+                        Corner::TopRight,
+                        Corner::BottomLeft,
+                        Corner::BottomRight,
+                    ],
+                    round_ratio_ppm: 0,
+                },
+                // The corner radius in percent of the smaller side: 50 %
+                // is a full round (Celeron's override of a round pad,
+                // observed).
+                9 => PadShape::Roundrect {
+                    ratio_ppm: (i64::from(pct) * 10_000).min(500_000),
+                },
+                _ => return None,
+            })
+        };
+        let Some(shape) = shape_code(code, size, pct) else {
+            return Err(unsupported(
+                fp,
+                "pad_shape",
+                format!("pad {} has shape {code}", self.name),
+            ));
+        };
+        // Its mid and bottom (ryueda 22.B, #1402): a through pad's stack
+        // where they differ from its top; an SMD pad has one layer. A 0
+        // size says none was given (us-plus-cpm's mode 1 pads): the top's. A
+        // full stack (mode 2) names each mid layer in the size-and-shape
+        // block: one size on every mid is its inner pad; sizes that
+        // differ by layer are noted, its mid size kept.
+        let stack = match (self.stack, kind) {
+            (0, _) => None,
+            (mode, PadKind::Through) => {
+                let mut mid = (self.mid, self.shapes[1]);
+                if mode == 2
+                    && let Some(sr) = &self.sr6
+                {
+                    let given: BTreeSet<([i32; 2], u8)> = sr
+                        .mids
+                        .iter()
+                        .filter(|(sz, _)| sz[0] > 0 && sz[1] > 0)
+                        .copied()
+                        .collect();
+                    match given.len() {
+                        0 => {}
+                        1 => mid = *given.first().expect("one"),
+                        _ => {
+                            noted.ignored.insert("pad.stack.full".into());
+                        }
+                    }
+                }
+                let mut side = |sz: [i32; 2], code: u8| {
+                    if sz[0] <= 0 || sz[1] <= 0 {
+                        return None;
+                    }
+                    let at = [nm(sz[0], r), nm(sz[1], r)];
+                    let s = shape_code(code, at, pct).unwrap_or_else(|| shape.clone());
+                    (at != size || s != shape).then_some(LayerPad { shape: s, size: at })
+                };
+                let st = PadStack {
+                    inner: side(mid.0, mid.1),
+                    bottom: side(self.bottom, self.shapes[2]),
+                    layers: BTreeMap::new(),
+                };
+                (st.inner.is_some() || st.bottom.is_some()).then_some(st)
+            }
+            _ => {
+                if self.mid != self.top || self.bottom != self.top {
+                    noted.ignored.insert("pad.stack".into());
+                }
+                None
             }
         };
-        if self.stack != 0 && (self.mid != self.top || self.bottom != self.top) {
-            noted.ignored.insert("pad.stack".into());
-        }
         let rotation_mdeg = units::mdeg(self.rotation, r);
         let off = self
             .sr6
@@ -916,7 +979,7 @@ impl Pad6 {
             margins.paste_margin_nm = Some(nm(self.paste, r));
         }
         Ok(Pad {
-            stack: None,
+            stack,
             unused: Default::default(),
             number: (!self.name.is_empty()).then(|| self.name.clone()),
             kind,
@@ -1490,6 +1553,42 @@ pub(crate) mod tests {
         let Prim::Pad(pd) = &prims[0] else { panic!() };
         pd.pad("F", &mut Rounding::default(), &mut Noted::default())
             .unwrap()
+    }
+
+    /// A plated through pad: 1.6 mm round top and bottom, 1.2 mm mid,
+    /// stack mode 1 (top-middle-bottom): its stack, not ignored (ryueda
+    /// 22.B, #1402).
+    #[test]
+    fn a_pads_mid_and_bottom_sizes_are_its_stack_not_ignored() {
+        let data = [
+            string_block("F"),
+            pad("1", 74, [0, 0], [629_921, 629_921], 393_700, 1, true, None),
+        ]
+        .concat();
+        let (_, prims) = prims("F/Data", &data, &mut Text::default()).unwrap();
+        let Prim::Pad(pd) = &prims[0] else { panic!() };
+        let mut p = (**pd).clone();
+        p.mid = [472_441, 472_441];
+        p.stack = 1;
+        let mut noted = Noted::default();
+        let pad = p.pad("F", &mut Rounding::default(), &mut noted).unwrap();
+        assert!(!noted.ignored.contains("pad.stack"), "{:?}", noted.ignored);
+        let s = pad.stack.unwrap();
+        assert_eq!(
+            s.inner,
+            Some(LayerPad {
+                shape: PadShape::Circle,
+                size: [1_200_000, 1_200_000]
+            })
+        );
+        assert!(s.bottom.is_none(), "the bottom is the top's");
+        // A 0 mid and bottom say none was given: no stack.
+        p.mid = [0, 0];
+        p.bottom = [0, 0];
+        let pad = p
+            .pad("F", &mut Rounding::default(), &mut Noted::default())
+            .unwrap();
+        assert!(pad.stack.is_none());
     }
 
     #[test]
