@@ -3,6 +3,7 @@ use super::edges::EdgeGeo;
 use super::vertices::FillEnd;
 use super::*;
 use crate::geom::{Curve, Line2, Point2, Point3, Rigid, Surface, Vector3};
+use crate::name::Derive;
 use crate::name::{FaceRole, Role};
 use crate::primitive;
 use crate::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude};

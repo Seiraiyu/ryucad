@@ -16,6 +16,7 @@ use super::recognize::read;
 use super::{Form, FormShape, FormSpec, OpenSide, SheetModel, SheetOptions};
 use crate::boolean::{BooleanOp, Tool, boolean};
 use crate::geom::{Point3, Rigid};
+use crate::name::Derive;
 use crate::name::{Event, Journal, Name, OpKey, Role, SheetMetalRole, ToolKey};
 use crate::topo::Body;
 use crate::{Error, SheetMetalError};

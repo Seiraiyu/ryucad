@@ -40,6 +40,7 @@ pub(crate) mod spine;
 mod stage;
 mod trim;
 
+use crate::name::Derive;
 use crate::name::{BlendRole, Journal, Name, OpKey, Role};
 use crate::topo::{Body, EdgeId, EntityId};
 use crate::work::{Meter, Work};

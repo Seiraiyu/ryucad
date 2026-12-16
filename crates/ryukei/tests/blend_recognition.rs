@@ -6,6 +6,7 @@ use ryukei::blend::{BlendKind, Chamfer, EdgeBlend, blend};
 use ryukei::boolean::{BooleanOp, Tool, boolean};
 use ryukei::check::check;
 use ryukei::geom::{Frame, Point3, Rigid, Surface, Vector3};
+use ryukei::name::Derive;
 use ryukei::name::{FaceRole, Name, OpKey, Role, ToolKey};
 use ryukei::primitive;
 use ryukei::topo::{Body, EdgeId};

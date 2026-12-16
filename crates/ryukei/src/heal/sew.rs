@@ -43,6 +43,7 @@
 use super::names::Names;
 use super::{Edge, Loop, Shape, Use, Vertex};
 use crate::geom::{Box3, Curve, Point3, Vector3};
+use crate::name::Derive;
 use crate::name::{Event, Journal, Name, OpKey, Role};
 use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::Sense;
