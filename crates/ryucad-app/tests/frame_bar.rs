@@ -360,6 +360,35 @@ fn s2_thousands_expanded_then_zoom_to_fit() {
     );
     // 44.D's (#1515): the whole frame.
     frame_bar("4,500 expanded, idle", &run, 6.0, 16.0);
+    // One occurrence moved on every frame, as a playing motion moves its
+    // instances: the tree builds nothing, the picker is re-posed (#1515).
+    let (asm, path) = {
+        let m = &h.state().opened().ws.model;
+        let (name, a) = (m.parts.iter())
+            .filter(|(_, p)| p.assembly)
+            .max_by_key(|(_, p)| p.occurrences.len())
+            .expect("the generator's assembly");
+        (name.clone(), a.occurrences[0].path.clone())
+    };
+    let builds = h.state().opened().ws.tree_builds();
+    let moving = measure(&mut h, 120, |h, i| {
+        let step = ryucad::explode::Step::from_json(&serde_json::json!({
+            "occurrences": [path.clone()],
+            "translate_m": [0.001 * (i + 1) as f64, 0.0, 0.0],
+            "centre_m": [0.0, 0.0, 0.0]}))
+        .expect("a step");
+        let offsets = ryucad::explode::offsets(&[step], 1.0);
+        let ws = &mut h.state_mut().opened_mut().ws;
+        ws.model.explode(Some((asm.clone(), offsets)));
+    });
+    report("2. 4,500 expanded, one occurrence moving", &moving);
+    assert_eq!(
+        h.state().opened().ws.tree_builds(),
+        builds,
+        "a pose built the tree's rows"
+    );
+    frame_bar("4,500 expanded, one occurrence moving", &moving, 3.0, 16.0);
+    h.state_mut().opened_mut().ws.model.explode(None);
     // Zoom to fit, from a new direction each time, so every body's points
     // are framed again.
     let mut fits = Vec::new();
