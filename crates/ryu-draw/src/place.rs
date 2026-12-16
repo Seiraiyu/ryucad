@@ -214,7 +214,7 @@ pub fn balloon(room: &Clearance, view: &View, tip: P, away: P, r: f64) -> P {
     let mut t = 18.0;
     while t <= reach.max(18.0) {
         for k in 0..=16 {
-            // 0, +5°, -5°, +10°, … ±80°.
+            // 0, +5°, -5°, +10°, … ±40°.
             let turn =
                 f64::from((k + 1) / 2) * 5.0f64.to_radians() * if k % 2 == 1 { 1.0 } else { -1.0 };
             let (s, co) = ryu_math::sin_cos(turn);
