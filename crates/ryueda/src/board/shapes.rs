@@ -1458,6 +1458,8 @@ pub(crate) mod tests {
             stackup: None,
         };
         let via = super::super::file::Via {
+            layers: Default::default(),
+            unused: Default::default(),
             net: net.clone(),
             at: [x, 5_000_000],
             drill_nm: 300_000,

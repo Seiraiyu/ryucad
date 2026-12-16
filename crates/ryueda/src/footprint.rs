@@ -173,6 +173,37 @@ pub enum PadKind {
     Npth,
 }
 
+/// What happens to a via's or through pad's copper on a layer where
+/// nothing of its net connects (ryueda 22.B, #1402; Altium's unused pad
+/// removal, KiCad's `remove_unused_layers` and `keep_end_layers`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unused {
+    /// Copper on every layer it spans.
+    #[default]
+    Keep,
+    /// None on an unconnected layer.
+    Remove,
+    /// None on an unconnected layer but its span's first and last.
+    RemoveKeepEnds,
+}
+
+impl Unused {
+    pub fn is_keep(&self) -> bool {
+        *self == Unused::Keep
+    }
+
+    /// `keep`, `remove`, `remove_keep_ends`.
+    pub fn parse(text: &str) -> Option<Unused> {
+        match text {
+            "keep" => Some(Unused::Keep),
+            "remove" => Some(Unused::Remove),
+            "remove_keep_ends" => Some(Unused::RemoveKeepEnds),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PadProperty {

@@ -426,9 +426,8 @@ pub fn newest(kind: &str) -> Option<u64> {
         ryupdm::record::OBSOLETE_KIND => ryupdm::record::FORMAT,
         crate::project::LOCK_KIND => ryu_doc::lock::FORMAT,
         crate::board::BOARD_KIND => crate::board::file::BOARD_NEWEST,
-        crate::board::PLACEMENT_KIND | crate::board::TRACK_KIND | crate::board::VIA_KIND => {
-            crate::board::file::NEWEST
-        }
+        crate::board::PLACEMENT_KIND | crate::board::TRACK_KIND => crate::board::file::NEWEST,
+        crate::board::VIA_KIND => crate::board::file::VIA_NEWEST,
         crate::board::HOLE_KIND | crate::board::file::KEEPOUT_KIND => {
             crate::board::file::NEWEST_ITEM
         }
@@ -577,13 +576,13 @@ mod tests {
 
     #[test]
     fn a_newer_board_merges_as_text() {
-        for k in [
-            crate::board::PLACEMENT_KIND,
-            crate::board::TRACK_KIND,
-            crate::board::VIA_KIND,
-        ] {
+        for k in [crate::board::PLACEMENT_KIND, crate::board::TRACK_KIND] {
             assert_eq!(newest(k), Some(crate::board::file::NEWEST), "{k}");
         }
+        assert_eq!(
+            newest(crate::board::VIA_KIND),
+            Some(crate::board::file::VIA_NEWEST)
+        );
         // An envelope's board, hole and keepout marks (ryueda 9.C).
         assert_eq!(
             newest(crate::board::BOARD_KIND),

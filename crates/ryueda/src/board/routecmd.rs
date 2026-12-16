@@ -1046,6 +1046,8 @@ pub(crate) fn build(
         made_v.insert(vid.to_string());
         let through = (*lo, *hi) == (0, n - 1);
         let v = Via {
+            layers: Default::default(),
+            unused: Default::default(),
             net: net.clone(),
             at: [at.x, at.y],
             drill_nm: via.drill_nm,

@@ -537,6 +537,8 @@ pub fn via_add(
                 .transpose()
         };
         let v = Via {
+            layers: Default::default(),
+            unused: Default::default(),
             net,
             at,
             drill_nm: drill,

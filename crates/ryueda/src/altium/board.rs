@@ -1627,6 +1627,8 @@ fn free_copper(
                     ),
                 );
                 let v = Via {
+                    layers: Default::default(),
+                    unused: Default::default(),
                     net: String::new(),
                     at: [nm(c[0], r), nm(c[1], r)],
                     drill_nm: nm(*hole, r),
