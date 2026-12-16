@@ -1006,10 +1006,11 @@ pub(crate) fn origins(
     let mut carried: BTreeMap<Name, Vec<Value>> = BTreeMap::new();
     for f in target.body.faces() {
         let n = target.body.face(f).expect("a face").name;
-        if let Some(o) = target.origins.get(&n.to_string()) {
-            if o["part"] == "open_end" && form_origin(o).is_some() {
-                carried.insert(n, vec![(*o).clone()]);
-            }
+        if let Some(o) = target.origins.get(&n.to_string())
+            && o["part"] == "open_end"
+            && form_origin(o).is_some()
+        {
+            carried.insert(n, vec![(*o).clone()]);
         }
     }
     for e in made.1.events() {
