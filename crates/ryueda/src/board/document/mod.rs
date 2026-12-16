@@ -12,7 +12,7 @@
 
 pub mod build;
 // pub mod cmd;
-// pub mod defaults;
+pub mod defaults;
 pub mod dims;
 pub mod layout;
 pub mod notes;
