@@ -18,6 +18,7 @@ pub mod hatch;
 pub mod item;
 pub mod paper;
 pub mod pdf;
+pub mod place;
 pub mod plot;
 pub mod style;
 pub mod svg;
