@@ -8,10 +8,12 @@
 
 use super::sexpr::{self, Sexpr, unreadable};
 use super::{Notes, hidden, yes};
+use crate::board::file::CopperLayer;
 use crate::error::{Code, Error, Result};
 use crate::footprint::{
-    Anchor, Corner, Drill, Field, Fields, Flag, Footprint, Graphic, Keep, Keepout, Margins, Mount,
-    Pad, PadKind, PadProperty, PadShape, Shape, Thermal, ZoneConnect,
+    Anchor, Corner, Drill, Field, Fields, Flag, Footprint, Graphic, Keep, Keepout, LayerPad,
+    Margins, Mount, Pad, PadKind, PadProperty, PadShape, PadStack, Shape, Thermal, Unused,
+    ZoneConnect,
 };
 use crate::id::Id;
 use crate::symbol::Point;
@@ -637,6 +639,7 @@ fn pad(node: &Sexpr, notes: &mut Notes) -> Result<Pad> {
         }
     };
     let (mut spoke, mut gap, mut turn) = (None, None, None);
+    let mut keep_ends = false;
     for c in node.items().iter().skip(3) {
         if margin(&mut p.margins, c, notes)? {
             continue;
@@ -692,7 +695,19 @@ fn pad(node: &Sexpr, notes: &mut Notes) -> Result<Pad> {
                     notes.ignore("pad.options.clearance");
                 }
             }
-            Some("remove_unused_layers") if !yes(c) => {}
+            // Its copper where nothing of its net connects (ryueda 22.B).
+            // Only a through pad has copper on more than one layer.
+            Some("remove_unused_layers") => {
+                if yes(c) && kind == PadKind::Through && p.unused.is_keep() {
+                    p.unused = Unused::Remove;
+                }
+            }
+            Some("keep_end_layers") => keep_ends = yes(c),
+            // KiCad's record of where zones meet the pad: ryueda judges
+            // that again from the pours (`board::shapes::flashed`).
+            Some("zone_layer_connections") => {}
+            Some("padstack") if kind == PadKind::Through => p.stack = padstack(c, notes)?,
+            Some("padstack") => notes.ignore("pad.padstack"),
             Some(h) => notes.ignore(format!("pad.{h}")),
             None => {
                 if c.text() != Some("locked") {
@@ -700,6 +715,9 @@ fn pad(node: &Sexpr, notes: &mut Notes) -> Result<Pad> {
                 }
             }
         }
+    }
+    if keep_ends && p.unused == Unused::Remove {
+        p.unused = Unused::RemoveKeepEnds;
     }
     if spoke.is_some() || gap.is_some() || turn.is_some() {
         p.thermal = Some(Thermal {
@@ -709,6 +727,61 @@ fn pad(node: &Sexpr, notes: &mut Notes) -> Result<Pad> {
         });
     }
     Ok(p)
+}
+
+/// KiCad 9's `padstack` (ryueda 22.B, #1402): `front_inner_back`'s
+/// `Inner` and `B.Cu`, or `custom`'s named layers, each `(shape …)
+/// (size w h)`, a roundrect's `(roundrect_rratio r)` beside them.
+fn padstack(node: &Sexpr, notes: &mut Notes) -> Result<Option<PadStack>> {
+    let mut s = PadStack::default();
+    for l in node.items().iter().filter(|c| c.head() == Some("layer")) {
+        let Some(name) = l.items().first().and_then(Sexpr::text) else {
+            continue;
+        };
+        let Some(size) = l.child("size") else {
+            continue;
+        };
+        let size = [
+            notes.mm_at(size, 0, "the width")?,
+            notes.mm_at(size, 1, "the height")?,
+        ];
+        let shape = match l
+            .child("shape")
+            .and_then(|x| x.items().first())
+            .and_then(Sexpr::text)
+        {
+            Some("circle") if size[0] == size[1] => PadShape::Circle,
+            Some("circle" | "oval") => PadShape::Oval,
+            Some("rect") => PadShape::Rect,
+            Some("roundrect") => PadShape::Roundrect {
+                ratio_ppm: match l.child("roundrect_rratio").and_then(|r| r.items().first()) {
+                    Some(r) => notes.scaled(r, 1_000_000)?,
+                    None => 0,
+                },
+            },
+            Some(other) => {
+                notes.ignore(format!("pad.padstack.shape.{other}"));
+                PadShape::Rect
+            }
+            None => PadShape::Circle,
+        };
+        let lp = LayerPad { shape, size };
+        match name {
+            "Inner" => s.inner = Some(lp),
+            "B.Cu" => s.bottom = Some(lp),
+            "F.Cu" => {}
+            n => match n
+                .strip_suffix(".Cu")
+                .and_then(|k| CopperLayer::parse(&k.to_ascii_lowercase()))
+            {
+                Some(cl) => {
+                    s.layers.insert(cl, lp);
+                }
+                None => notes.ignore(format!("pad.padstack.layer.{n}")),
+            },
+        }
+    }
+    Ok((s.inner.is_some() || s.bottom.is_some() || !s.layers.is_empty()).then_some(s))
 }
 
 /// `(drill D)`, `(drill oval W H)`, each with an optional `(offset x y)`.
@@ -851,6 +924,47 @@ pub(crate) mod tests {
   (model "${KICAD6_3DMODEL_DIR}/Test.3dshapes/Every_Pad.wrl" (offset (xyz 0 0 0.1)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 -90)))
 )
 "#;
+
+    /// KiCad 9's padstack and unused layers on a pad (ryueda 22.B).
+    #[test]
+    fn a_pads_padstack_and_unused_layers_are_read_not_ignored() {
+        let text = r#"(footprint "x" (version 20241229) (layer "F.Cu")
+          (pad "1" thru_hole circle (at 0 0) (size 1.7 1.7) (drill 1) (layers "*.Cu" "*.Mask")
+            (remove_unused_layers yes) (keep_end_layers yes) (zone_layer_connections "In1.Cu")
+            (padstack (mode front_inner_back)
+              (layer "Inner" (shape circle) (size 1.2 1.2))
+              (layer "B.Cu" (shape rect) (size 1.7 1.7))))
+          (pad "2" thru_hole circle (at 3 0) (size 1.7 1.7) (drill 1) (layers "*.Cu" "*.Mask")
+            (remove_unused_layers yes)
+            (padstack (mode custom) (layer "In2.Cu" (shape circle) (size 1.0 1.0)))))"#;
+        let mut notes = Notes::default();
+        let f = read(text, &mut notes).unwrap().footprint;
+        let pad = |n: &str| {
+            f.pads
+                .values()
+                .find(|p| p.number.as_deref() == Some(n))
+                .unwrap()
+        };
+        let p1 = pad("1");
+        assert_eq!(p1.unused, Unused::RemoveKeepEnds);
+        let s = p1.stack.as_ref().unwrap();
+        assert_eq!(s.inner.as_ref().unwrap().size, [1_200_000, 1_200_000]);
+        assert_eq!(s.bottom.as_ref().unwrap().shape, PadShape::Rect);
+        let p2 = pad("2");
+        assert_eq!(p2.unused, Unused::Remove);
+        assert_eq!(
+            p2.stack.as_ref().unwrap().layers[&CopperLayer::Inner(2)].size,
+            [1_000_000, 1_000_000]
+        );
+        assert!(
+            !notes.ignored.iter().any(|i| i.starts_with("pad.padstack")
+                || i.starts_with("pad.remove_unused_layers")
+                || i.starts_with("pad.keep_end_layers")
+                || i.starts_with("pad.zone_layer_connections")),
+            "{:?}",
+            notes.ignored
+        );
+    }
 
     #[test]
     fn a_kicad_6_footprint_reads_with_y_up() {
