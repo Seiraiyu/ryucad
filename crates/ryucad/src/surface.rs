@@ -14,6 +14,7 @@ use crate::error::{Code, Error, Result};
 use crate::feature::{BodyUse, Check, FeatureKind, Write};
 use crate::rebuild::{Built, Origins, Results, Run};
 use ryukei::fill::{FillBoundary, FillOptions, FillReport, FillSide};
+use ryukei::name::Derive;
 use ryukei::name::{FillRole, Name, OpKey, Role};
 use ryukei::topo::{Body, EntityId};
 use serde_json::{Value, json};

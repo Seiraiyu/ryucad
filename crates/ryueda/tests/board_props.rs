@@ -28,8 +28,14 @@ fn check(spec: &Spec) -> Vec<drc::Finding> {
     drc::check(&p, &p.boards[&id]).unwrap().findings
 }
 
+/// The findings' codes, but `drc_connect_off_centre` (ryueda 22.B): a
+/// seeded fault's track crossing a pad off its centre warns of that too,
+/// which isn't the fault judged here.
 fn codes(f: &[drc::Finding]) -> Vec<Code> {
-    f.iter().map(|x| x.code).collect()
+    f.iter()
+        .map(|x| x.code)
+        .filter(|c| *c != Code::DrcConnectOffCentre)
+        .collect()
 }
 
 #[test]

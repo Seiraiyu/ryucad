@@ -10,6 +10,7 @@ use ryukei::geom::{
 use ryukei::interval::Interval;
 use ryukei::math;
 use ryukei::mesh::{BodyMesh, MeshParams, tessellate, tessellate_with};
+use ryukei::name::Derive;
 use ryukei::name::{Event, OpKey};
 use ryukei::predicates::{self, Sign};
 use ryukei::primitive;

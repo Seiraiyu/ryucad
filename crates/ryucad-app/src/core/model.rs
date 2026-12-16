@@ -839,13 +839,41 @@ impl Part {
     /// The occurrence a solid key (`<path>/<solid>`) of an assembly names,
     /// with the solid.
     pub fn occurrence(&self, key: &str) -> Option<(&Occurrence, &str)> {
-        let (path, solid) = key.rsplit_once('/')?;
-        let o = match self.by_path.is_empty() {
-            true => self.occurrences.iter().find(|o| o.path == path)?,
-            false => &self.occurrences[*self.by_path.get(path)?],
-        };
+        let (o, solid) = self.split_key(key)?;
         let (_, hash) = o.solids.iter().find(|(s, _)| s == solid)?;
         Some((o, hash))
+    }
+
+    /// An assembly's solid key (`<path>/<solid>`) split into the
+    /// occurrence it names and its solid. A solid's key may hold `/` (an
+    /// inserted solid's is `<insert>/<source key>`, nested inserts' more:
+    /// #1661), so the split is where an occurrence's path ends and one of
+    /// its solids follows, never simply at the last `/`.
+    pub fn split_key<'k>(&self, key: &'k str) -> Option<(&Occurrence, &'k str)> {
+        let find = |path: &str| match self.by_path.is_empty() {
+            true => self.occurrences.iter().find(|o| o.path == path),
+            false => self.by_path.get(path).map(|i| &self.occurrences[*i]),
+        };
+        let mut first = None;
+        for (i, _) in key.match_indices('/') {
+            let (path, solid) = (&key[..i], &key[i + 1..]);
+            let Some(o) = find(path) else { continue };
+            if o.solids.iter().any(|(s, _)| s == solid) {
+                return Some((o, solid));
+            }
+            first.get_or_insert((o, solid));
+        }
+        first
+    }
+
+    /// The occurrence path of an assembly's solid key (`<path>/<solid>`),
+    /// split as [`Part::split_key`] does; at its last `/` when no
+    /// occurrence the part knows matches.
+    pub fn path_of<'k>(&self, key: &'k str) -> Option<&'k str> {
+        match self.split_key(key) {
+            Some((_, solid)) => Some(&key[..key.len() - solid.len() - 1]),
+            None => key.rsplit_once('/').map(|(p, _)| p),
+        }
     }
 
     pub fn feature(&self, id: &str) -> Option<&Feature> {
@@ -1180,7 +1208,7 @@ impl Model {
         let Some((o, _)) = p.occurrence(feature) else {
             return String::new();
         };
-        let solid = feature.rsplit_once('/').map_or(feature, |(_, s)| s);
+        let solid = p.split_key(feature).map_or(feature, |(_, s)| s);
         match self.parts.get(&o.part).and_then(|q| ty(q, solid)) {
             Some(t) => format!("{}, {t}", o.part),
             None => o.part.clone(),
@@ -1614,10 +1642,14 @@ impl Model {
     /// occurrence's `<asm>/<path>` (its solid dropped), else
     /// `<part>/<founder>`.
     pub fn on_of(&self, key: &BodyKey) -> String {
-        let assembly = self.parts.get(&key.0).is_some_and(|p| p.assembly);
-        match key.1.rsplit_once('/') {
-            Some((path, _)) if assembly => format!("{}/{path}", key.0),
-            _ => format!("{}/{}", key.0, key.1),
+        let path = self
+            .parts
+            .get(&key.0)
+            .filter(|p| p.assembly)
+            .and_then(|p| p.path_of(&key.1));
+        match path {
+            Some(path) => format!("{}/{path}", key.0),
+            None => format!("{}/{}", key.0, key.1),
         }
     }
 
@@ -1703,12 +1735,10 @@ impl Model {
             return BTreeMap::new();
         };
         for (key, mesh) in self.meshes.iter().filter(|(k, _)| k.0 == part) {
-            let Some((path, _)) = key.1.rsplit_once('/') else {
-                continue;
-            };
             let Some((o, _)) = p.occurrence(&key.1) else {
                 continue;
             };
+            let path = o.path.as_str();
             let Ok(m) = &mesh.mesh else { continue };
             let at = o.pose();
             for q in &m.positions {
@@ -1877,10 +1907,14 @@ impl Model {
     /// occurrence in an assembly (`<asm>/<path>`), else its solid
     /// (`<part>/<solid>`).
     pub fn leaf(&self, key: &BodyKey) -> String {
-        let assembly = self.parts.get(&key.0).is_some_and(|p| p.assembly);
-        match key.1.rsplit_once('/') {
-            Some((path, _)) if assembly => format!("{}/{path}", key.0),
-            _ => format!("{}/{}", key.0, key.1),
+        let path = self
+            .parts
+            .get(&key.0)
+            .filter(|p| p.assembly)
+            .and_then(|p| p.path_of(&key.1));
+        match path {
+            Some(path) => format!("{}/{path}", key.0),
+            None => format!("{}/{}", key.0, key.1),
         }
     }
 
@@ -2007,10 +2041,7 @@ impl Model {
         let reaches = |o: &Occurrence| o.path == path || o.path.starts_with(&format!("{path}/"));
         p.solids
             .iter()
-            .filter(|s| {
-                s.id.rsplit_once('/')
-                    .is_some_and(|(at, _)| p.occurrences.iter().any(|o| o.path == at && reaches(o)))
-            })
+            .filter(|s| p.split_key(&s.id).is_some_and(|(o, _)| reaches(o)))
             .map(|s| (asm.to_owned(), s.id.clone()))
             .collect()
     }
@@ -2632,6 +2663,51 @@ mod tests {
                     "pose": {"origin_m": [0, 0, 0], "z": [0, 0, 1], "x": [1, 0, 0]}},
                    {"path": "b2", "part": "bolt", "solids": [{"solid": "s", "hash": "1"}],
                     "pose": {"origin_m": [1, 0, 0], "z": [0, 0, 1], "x": [0, 1, 0]}}]})
+    }
+
+    /// #1661: an inserted solid's key holds `/` (`<insert>/<source
+    /// key>`, deeper for nested inserts), so an occurrence's key splits
+    /// where the occurrence's path ends, not at its last `/`.
+    #[test]
+    fn a_nested_inserts_key_splits_at_its_occurrence() {
+        let o = |path: &str, solid: &str, x: f64| {
+            json!({"path": path, "part": "c", "solids": [{"solid": solid, "hash": path}],
+                   "pose": {"origin_m": [x, 0, 0], "z": [0, 0, 1], "x": [1, 0, 0]}})
+        };
+        let mut m = Model::default();
+        m.apply_part(&json!({"part": "d", "revision": "r", "kind": "assembly",
+            "features": [], "solids": [], "occurrences": [
+                o("base/c1", "brkt/b/blade", 1.0), o("c2", "ib/ia/blk", 2.0),
+                o("a1", "blk", 3.0),
+                // A path that is a key's prefix elsewhere: `x` with solid
+                // `y/z` beside `x/y` with solid `z`.
+                o("x", "y/z", 4.0), o("x/y", "w", 5.0)]}));
+        let p = &m.parts["d"];
+        fn split<'a>(p: &'a Part, k: &'a str) -> Option<(&'a str, &'a str)> {
+            p.split_key(k).map(|(o, s)| (o.path.as_str(), s))
+        }
+        let split = |k| split(p, k);
+        assert_eq!(
+            split("base/c1/brkt/b/blade"),
+            Some(("base/c1", "brkt/b/blade"))
+        );
+        assert_eq!(split("c2/ib/ia/blk"), Some(("c2", "ib/ia/blk")));
+        assert_eq!(split("a1/blk"), Some(("a1", "blk")));
+        assert_eq!(split("x/y/z"), Some(("x", "y/z")));
+        assert_eq!(split("x/y/w"), Some(("x/y", "w")));
+        assert_eq!(split("nope/blk"), None);
+        assert_eq!(p.path_of("base/c1/brkt/b/blade"), Some("base/c1"));
+        assert_eq!(
+            p.path_of("nope/q/blk"),
+            Some("nope/q"),
+            "unknown: its last `/`"
+        );
+        let k = |s: &str| ("d".to_owned(), s.to_owned());
+        assert_eq!(m.pose(&k("base/c1/brkt/b/blade")).origin, [1.0, 0.0, 0.0]);
+        assert_eq!(m.pose(&k("c2/ib/ia/blk")).origin, [2.0, 0.0, 0.0]);
+        assert_eq!(m.leaf(&k("base/c1/brkt/b/blade")), "d/base/c1");
+        assert_eq!(m.on_of(&k("c2/ib/ia/blk")), "d/c2");
+        assert_eq!(m.occurrence_bodies("d/base"), [k("base/c1/brkt/b/blade")]);
     }
 
     #[test]

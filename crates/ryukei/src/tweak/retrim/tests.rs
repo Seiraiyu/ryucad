@@ -2,6 +2,7 @@
 
 use crate::boolean::{BooleanOp, Tool, boolean};
 use crate::geom::{Rigid, Vector3};
+use crate::name::Derive;
 use crate::name::{FaceRole, Name, OpKey, Role, ToolKey};
 use crate::primitive;
 use crate::topo::{Body, EntityId, FaceId};

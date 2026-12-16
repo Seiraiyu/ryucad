@@ -13,6 +13,7 @@ use crate::doc::id::Id;
 use crate::error::{Code, Error};
 use crate::feature::{BodyUse, Check, FeatureKind, Given, Write};
 use crate::rebuild::Built;
+use ryukei::name::Derive;
 use ryukei::name::Name;
 use ryukei::{FlangeSize, SheetMetalError as S};
 use serde_json::{Value, json};

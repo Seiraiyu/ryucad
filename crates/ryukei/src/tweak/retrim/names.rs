@@ -13,14 +13,14 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) fn edge_name(key: OpKey, a: Name, b: Name, k: usize, of: usize) -> Name {
     let (a, b) = (a.min(b), a.max(b));
     if of > 1 {
-        Name::derive_sorted(
+        crate::name::derive_sorted(
             key,
             Role::Edit(EditRole::Edge),
             &[a, b, Name::from_u128(k as u128)],
             0..2,
         )
     } else {
-        Name::derive_sorted(key, Role::Edit(EditRole::Edge), &[a, b], 0..2)
+        crate::name::derive_sorted(key, Role::Edit(EditRole::Edge), &[a, b], 0..2)
     }
 }
 
@@ -138,7 +138,8 @@ pub(crate) fn finish(
                     if list.len() > 1 {
                         edges.push(Name::from_u128(k as u128));
                     }
-                    let n = Name::derive_sorted(key, Role::Edit(EditRole::Vertex), &edges, set);
+                    let n =
+                        crate::name::derive_sorted(key, Role::Edit(EditRole::Vertex), &edges, set);
                     rename.insert(out.vertices[v].name, (n, false));
                     out.rename(EntityId::Vertex(v), n);
                 }
@@ -278,6 +279,7 @@ fn names(e: &Event) -> Vec<Name> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::name::Derive;
 
     #[test]
     fn edges_between_the_same_faces_take_ordinals_in_order() {

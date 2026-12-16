@@ -186,7 +186,7 @@ impl Angle {
         let q = Quantity::from_json_as(v, Field::Angle, &|n| env.get(n))
             .map_err(|e| e.with("pointer", "/angle"))?;
         let a = q.radians();
-        if a <= 0.0 || a > core::f64::consts::TAU + ryukei::tol::ANGULAR_RESOLUTION {
+        if a <= 0.0 || a > core::f64::consts::TAU + ryu_math::tol::ANGULAR_RESOLUTION {
             return Err(invalid_extent(
                 "/angle",
                 format!("a revolve's angle is in (0, 360 deg], or \"full\"; not {q}"),

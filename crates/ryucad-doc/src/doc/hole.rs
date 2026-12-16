@@ -1538,7 +1538,7 @@ impl Hole {
             HoleForm::Countersink { diameter, angle } => {
                 let run = (diameter.as_ref()?.meters() - self.diameter.as_ref()?.meters()) / 2.0;
                 let half = angle.as_ref()?.radians() / 2.0;
-                Some((run / ryukei::math::tan(half), "/countersink"))
+                Some((run / ryu_math::tan(half), "/countersink"))
             }
             HoleForm::Counterdrill {
                 diameter,
@@ -1548,7 +1548,7 @@ impl Hole {
                 let half = angle.as_ref().map_or(118f64.to_radians(), |a| a.radians()) / 2.0;
                 let run = (diameter.as_ref()?.meters() - self.diameter.as_ref()?.meters()) / 2.0;
                 Some((
-                    depth.as_ref()?.meters() + run / ryukei::math::tan(half),
+                    depth.as_ref()?.meters() + run / ryu_math::tan(half),
                     "/counterdrill/depth",
                 ))
             }

@@ -15,6 +15,7 @@ use ryuformats::usd::stage::{Model, Options, Product, Solid, layer};
 use ryuformats::usd::{usda, usdc, usdz};
 use ryukei::measure::{Entity, Properties, properties};
 use ryukei::mesh::{BodyMesh, MeshParams, tessellate};
+use ryukei::name::Derive;
 use ryukei::topo::Body;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};

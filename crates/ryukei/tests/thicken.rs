@@ -8,6 +8,7 @@ use ryukei::check::{check, check_intersections};
 use ryukei::geom::{Cylinder, Frame, Plane, Point3, Rigid, Sphere, Surface, Vector3};
 use ryukei::measure::{Entity, Properties, Value, properties};
 use ryukei::mesh::{MeshParams, check_mesh, tessellate};
+use ryukei::name::Derive;
 use ryukei::name::{FaceRole, Name, OpKey, Role};
 use ryukei::offset::{OffsetSpec, ThickenSpec, offset_body, thicken};
 use ryukei::primitive;

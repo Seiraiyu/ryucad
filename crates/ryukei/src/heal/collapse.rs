@@ -29,6 +29,7 @@ use super::sew::{find, sorted, to_edge};
 use super::{Edge, Loop, Shape, Vertex};
 use crate::geom::{Curve, Point3};
 use crate::intersect::coincide::coincident;
+use crate::name::Derive;
 use crate::name::{Event, Journal, Name, OpKey, Role};
 use crate::topo::Sense;
 use crate::{Error, HealError};

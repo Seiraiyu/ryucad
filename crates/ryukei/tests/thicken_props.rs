@@ -22,6 +22,7 @@ use ryukei::check::{check, check_intersections};
 use ryukei::geom::{Cylinder, Frame, Plane, Rigid, Sphere, Surface, Torus};
 use ryukei::measure::{Entity, Properties, Value, properties};
 use ryukei::mesh::{MeshParams, check_mesh, tessellate};
+use ryukei::name::Derive;
 use ryukei::name::{FaceRole, Name, OpKey, Role};
 use ryukei::offset::{ThickenSpec, thicken};
 use ryukei::primitive;

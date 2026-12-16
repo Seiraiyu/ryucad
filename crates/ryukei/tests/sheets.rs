@@ -8,6 +8,7 @@ use ryukei::intersect::point_in_body;
 use ryukei::measure::{
     DistanceOptions, Entity, MassOptions, Properties, distance, mass, properties,
 };
+use ryukei::name::Derive;
 use ryukei::name::{FaceRole, Name, OpKey, Role};
 use ryukei::primitive;
 use ryukei::topo::{Body, BodyKind, EntityId};

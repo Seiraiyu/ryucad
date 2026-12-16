@@ -457,3 +457,173 @@ fn a_mate_says_its_value_and_its_limits_are_edited_in_the_form() {
     assert!((lo.unwrap() + 10f64.to_radians()).abs() < 1e-12);
     assert!((hi.unwrap() - 35f64.to_radians()).abs() < 1e-12);
 }
+
+/// Issue #1661's case, a level deeper too: a box `a`; `b` inserts `a`;
+/// `c` inserts `b`; `e` inserts `c`. Each insert moves its source, so
+/// every level's body has a hash of its own. The assembly `d` places `c`
+/// twice (two levels of inserts), `e` once (three), `b` once (one) and
+/// the box once.
+fn nested_inserts() -> Project {
+    let p = Project::new();
+    p.ok(&["part", "create", "a"]);
+    p.ok(&[
+        "feature", "add", "a", "box", "--id", "blk", "--param", "x=10", "--param", "y=10",
+        "--param", "z=10",
+    ]);
+    for (part, id, of, z) in [
+        ("b", "ia", "a", "5"),
+        ("c", "ib", "b", "7"),
+        ("e", "ic", "c", "11"),
+    ] {
+        p.ok(&["part", "create", part]);
+        p.ok(&[
+            "feature",
+            "add",
+            part,
+            "insert",
+            "--id",
+            id,
+            "--of",
+            of,
+            "--rev",
+            "working",
+            "--origin",
+            &format!("0,0,{z}"),
+        ]);
+    }
+    p.ok(&["part", "create", "d", "--assembly"]);
+    for (id, of, at) in [
+        ("c1", "c", "0,0,0"),
+        ("c2", "c", "40,0,0"),
+        ("e1", "e", "0,80,0"),
+        ("b1", "b", "0,120,0"),
+        ("a1", "a", "0,40,0"),
+    ] {
+        p.ok(&[
+            "feature", "add", "d", "instance", "--id", id, "--of", of, "--origin", at,
+        ]);
+    }
+    p
+}
+
+/// Every nested insert's occurrence the assembly `d` places.
+const NESTED: [&str; 5] = [
+    "c1/ib/ia/blk",
+    "c2/ib/ia/blk",
+    "e1/ic/ib/ia/blk",
+    "b1/ia/blk",
+    "a1/blk",
+];
+
+fn all_meshed(ws: &Workspace, keys: &[&str]) -> bool {
+    ws.idle()
+        && keys
+            .iter()
+            .all(|k| ws.model.meshes.contains_key(&key("d", k)))
+}
+
+#[test]
+fn nested_inserts_draw_every_occurrence_where_it_is() {
+    let p = nested_inserts();
+    // The daemon names an inserted solid by its key, `<insert>/<source
+    // key>`, at every level.
+    let d = p.ok(&["inspect", "d"]);
+    let mut solids: Vec<String> = d["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|o| {
+            let path = o["path"].as_str().unwrap().to_owned();
+            o["solids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(move |s| format!("{path}/{}", s["solid"].as_str().unwrap()))
+        })
+        .collect();
+    solids.sort();
+    let mut want = NESTED.map(str::to_owned).to_vec();
+    want.sort();
+    assert_eq!(solids, want, "{d}");
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    assert!(
+        ws.wait_until(WAIT, |ws| all_meshed(ws, &NESTED)),
+        "meshes {:?}, errors {:?}",
+        ws.model.meshes.keys().collect::<Vec<_>>(),
+        ws.errors
+    );
+    assert!(ws.errors.is_empty(), "{:?}", ws.errors);
+    let part = ws.part("d").unwrap();
+    for (k, path) in [
+        ("c1/ib/ia/blk", "c1"),
+        ("e1/ic/ib/ia/blk", "e1"),
+        ("b1/ia/blk", "b1"),
+        ("a1/blk", "a1"),
+    ] {
+        assert_eq!(part.occurrence(k).unwrap().0.path, path);
+        // Hiding an inserted solid's body hides its occurrence.
+        assert_eq!(ws.model.leaf(&key("d", k)), format!("d/{path}"));
+    }
+    // Each drawn where its instance puts it.
+    let at = |k: &str| ws.model.pose(&key("d", k)).origin;
+    assert!(
+        (at("c2/ib/ia/blk")[0] - 0.04).abs() < 1e-9,
+        "{:?}",
+        at("c2/ib/ia/blk")
+    );
+    assert!(
+        (at("e1/ic/ib/ia/blk")[1] - 0.08).abs() < 1e-9,
+        "{:?}",
+        at("e1/ic/ib/ia/blk")
+    );
+    assert!((at("b1/ia/blk")[1] - 0.12).abs() < 1e-9);
+    assert!((at("a1/blk")[1] - 0.04).abs() < 1e-9);
+    // Meshes are the source's moved: c's body sits 12 mm up in c, e's
+    // 23 mm up in e.
+    let low = |k: &str| {
+        let m = ws.model.meshes[&key("d", k)].mesh.as_ref().unwrap();
+        m.positions
+            .iter()
+            .map(|q| f64::from(q[2]) + m.origin[2])
+            .fold(f64::MAX, f64::min)
+    };
+    assert!(
+        (low("c1/ib/ia/blk") - 0.012).abs() < 1e-6,
+        "{}",
+        low("c1/ib/ia/blk")
+    );
+    assert!(
+        (low("e1/ic/ib/ia/blk") - 0.023).abs() < 1e-6,
+        "{}",
+        low("e1/ic/ib/ia/blk")
+    );
+}
+
+#[test]
+fn an_occurrence_the_daemon_cant_find_doesnt_blank_the_others() {
+    let p = nested_inserts();
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    assert!(ws.wait_until(WAIT, |ws| all_meshed(ws, &NESTED)));
+    // The window believes in an occurrence `a9` the daemon doesn't place
+    // (as 0.12.1's window made up `c1/brkt/b`): the box's solid renamed.
+    let part = ws.model.parts.get_mut("d").unwrap();
+    let i = part.by_id.remove("a1/blk").unwrap();
+    part.solids[i].id = "a9/blk".into();
+    // A body of its own, or the box part's own key would ask for it.
+    part.solids[i].hash = Some("0bad".into());
+    part.by_id.insert("a9/blk".into(), i);
+    // Every mesh fetched again, in one batch with the unknown one.
+    p.ok(&["config", "set", "display.quality", "fine"]);
+    let rest = &NESTED[..4];
+    assert!(
+        ws.wait_until(WAIT, |ws| all_meshed(ws, rest) && !ws.errors.is_empty()),
+        "meshes {:?}, errors {:?}",
+        ws.model.meshes.keys().collect::<Vec<_>>(),
+        ws.errors
+    );
+    // Only the unknown occurrence failed.
+    assert_eq!(ws.errors.len(), 1, "{:?}", ws.errors);
+    assert_eq!(ws.errors[0].code, ryucad::error::Code::NotFound);
+    assert!(ws.errors[0].message.contains("a9"), "{:?}", ws.errors[0]);
+    assert!(!ws.model.meshes.contains_key(&key("d", "a9/blk")));
+}

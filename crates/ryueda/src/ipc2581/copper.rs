@@ -397,6 +397,8 @@ pub fn vias(
         }
         let through = from == 0 && to == last;
         let v = Via {
+            layers: Default::default(),
+            unused: Default::default(),
             net: String::new(),
             at,
             drill_nm: drill,
@@ -922,6 +924,8 @@ mod tests {
         assert_eq!(
             v,
             [Via {
+                layers: Default::default(),
+                unused: Default::default(),
                 net: String::new(),
                 at: [41_910_000, 12_065_000],
                 drill_nm: 609_600,

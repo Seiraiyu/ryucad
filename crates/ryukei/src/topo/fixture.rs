@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::geom::{Frame, Line, Plane, Point3};
+use crate::name::Derive;
 use crate::name::{OpKey, Role};
 use crate::tol::Tolerance;
 

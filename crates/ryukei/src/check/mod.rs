@@ -167,6 +167,7 @@ mod tests {
     use super::*;
     use crate::geom::Rigid;
     use crate::geom::{Frame, Point3, Surface, Torus};
+    use crate::name::Derive;
     use crate::name::{FaceRole, OpKey, Role};
     use crate::topo::fixture::{self, polyhedron, tetrahedron};
     use crate::topo::{BodyKind, CurveId, Id, Region, RegionKind, Sense};
