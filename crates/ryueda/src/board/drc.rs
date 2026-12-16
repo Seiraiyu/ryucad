@@ -1756,6 +1756,120 @@ pub fn hole_clearance(
         .collect()
 }
 
+/// A track's centre-line vertices: its stroke's start and each edge's end.
+fn vertices(s: &Shape) -> Vec<ryu_board::geom::Point> {
+    let mut out = Vec::new();
+    for p in &s.parts {
+        if let Piece::Stroke(st) = &p.piece {
+            if let Some(first) = st.path.first() {
+                out.push(first.start());
+            }
+            out.extend(st.path.iter().map(|e| e.end()));
+        }
+    }
+    out
+}
+
+/// How close a vertex must be to count as at the centre: a micrometre,
+/// which forgives mil and 0.1 µin rounding from imports.
+const CENTRE_NM: i64 = 1_000;
+
+/// `drc_connect_off_centre` (a warning, ryueda 22.B, question 1962): each
+/// track whose copper touches a via or pad of its net on a layer, by the
+/// connectivity's own contacts, with no vertex within `CENTRE_NM` of that
+/// via's or pad's centre. One finding per track and via or pad. ryueda,
+/// like Altium, counts the touch connected; Allegro connects only at the
+/// origin, so this is what a hand-off to it would leave dangling. An
+/// uncertain contact isn't a contact here (`copper_contact_uncertain`
+/// says it), so doubt never warns.
+pub fn connect_off_centre(
+    c: &Connectivity,
+    s: &BoardShapes,
+    board: &str,
+    scope: Scope,
+) -> Vec<Finding> {
+    let n = s.n();
+    let vias: BTreeMap<String, &super::shapes::ViaInfo> =
+        s.vias.iter().map(|v| (v.id.to_string(), v)).collect();
+    let pads: BTreeMap<(&str, &str), &super::shapes::PadInfo> = s
+        .pads
+        .iter()
+        .map(|p| ((p.occurrence.as_str(), p.pad.as_str()), p))
+        .collect();
+    let mut out = Vec::new();
+    for t in &s.tracks {
+        let track = format!("{board}:track/{}", t.id);
+        if !scope.reference(&track) {
+            continue;
+        }
+        scope.judging();
+        let key = Key::Track(t.id.to_string());
+        let ends = vertices(&t.shape);
+        // (target's reference, layer, centre), each once.
+        let mut met: BTreeSet<(String, usize, (i64, i64))> = BTreeSet::new();
+        for i in 0..c.copper.pieces(&key) {
+            for node in c.copper.contacts(&Node::Piece(key.clone(), i)) {
+                let Node::Piece(k, _) = node else {
+                    continue;
+                };
+                let (to, layer, at) = match &k {
+                    Key::Via(v, l) => {
+                        let Some(v) = vias.get(v.as_str()) else {
+                            continue;
+                        };
+                        if v.net != t.net {
+                            continue;
+                        }
+                        (format!("{board}:via/{}", v.id), usize::from(*l), v.at)
+                    }
+                    Key::Pad { occ, pad, layer } => {
+                        let Some(p) = pads.get(&(occ.as_str(), pad.as_str())) else {
+                            continue;
+                        };
+                        if p.net.as_deref() != Some(t.net.as_str()) {
+                            continue;
+                        }
+                        (p.reference.clone(), usize::from(*layer), p.at)
+                    }
+                    _ => continue,
+                };
+                met.insert((to, layer, (at.x, at.y)));
+            }
+        }
+        for (to, layer, (x, y)) in met {
+            // Squared, exactly: no float decides it.
+            let Some(off2) = ends
+                .iter()
+                .map(|e| {
+                    let (dx, dy) = (i128::from(e.x - x), i128::from(e.y - y));
+                    dx * dx + dy * dy
+                })
+                .min()
+            else {
+                continue;
+            };
+            if off2 <= i128::from(CENTRE_NM) * i128::from(CENTRE_NM) {
+                continue;
+            }
+            let off_nm = (off2 as u128).isqrt() as i64;
+            let name = super::file::CopperLayer::at(layer, n).short();
+            out.push(finding(
+                Code::DrcConnectOffCentre,
+                Severity::Warning,
+                board,
+                vec![track.clone()],
+                format!(
+                    "track {} touches {to} on {name} {} µm from its centre; Allegro connects only at the centre",
+                    t.id,
+                    off_nm / 1_000
+                ),
+                json!({"to": to, "layer": name, "at": [x, y], "off_nm": off_nm}),
+            ));
+        }
+    }
+    out
+}
+
 /// Blind and buried vias where the preset makes only through vias.
 pub fn via_spans(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) -> Vec<Finding> {
     if preset.blind_vias {
@@ -3596,6 +3710,83 @@ mod tests {
             on_v0(&stacked(true)),
             "with its copper on in2, the track is too close"
         );
+    }
+
+    #[test]
+    fn a_track_touching_a_via_or_pad_off_its_centre_is_warned() {
+        let warned = |s: &BoardShapes| {
+            let c = connect::connect("b", s);
+            connect_off_centre(&c, s, "b", super::Scope::All)
+        };
+        // Ends at the via's centre: nothing.
+        let mut s = board(20 * MM, 10 * MM);
+        s.via("v1", "a", (10 * MM, 5 * MM), 300 * UM, 600 * UM);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM), (10 * MM, 5 * MM)],
+        );
+        assert!(warned(&s).is_empty());
+        // Ends inside the via, 100 µm short of its centre: warned.
+        let mut s = board(20 * MM, 10 * MM);
+        s.via("v1", "a", (10 * MM, 5 * MM), 300 * UM, 600 * UM);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM), (10 * MM - 100 * UM, 5 * MM)],
+        );
+        let f = warned(&s);
+        assert_eq!(codes(&f), [Code::DrcConnectOffCentre], "{f:?}");
+        assert_eq!(f[0].severity, Severity::Warning);
+        assert_eq!(f[0].details["at"], json!([10 * MM, 5 * MM]));
+        assert_eq!(f[0].details["to"], json!("b:via/v1"));
+        assert_eq!(f[0].details["off_nm"], json!(100 * UM));
+        // Passes over the via without a vertex at its centre: warned.
+        let mut s = board(20 * MM, 10 * MM);
+        s.via("v1", "a", (10 * MM, 5 * MM), 300 * UM, 600 * UM);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM + 200 * UM), (18 * MM, 5 * MM + 200 * UM)],
+        );
+        assert_eq!(codes(&warned(&s)), [Code::DrcConnectOffCentre]);
+        // A pad: ending at its centre passes, ending at its edge is warned.
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("u1", "1", (10 * MM, 5 * MM), (MM, MM), Some("a"));
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM), (10 * MM, 5 * MM)],
+        );
+        s.track(
+            "t2",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(10 * MM, 9 * MM), (10 * MM, 5 * MM + 450 * UM)],
+        );
+        let f = warned(&s);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].refs, ["b:track/t2"]);
+        // Another net's via: a short, not this warning.
+        let mut s = board(20 * MM, 10 * MM);
+        s.via("v1", "b", (10 * MM, 5 * MM), 300 * UM, 600 * UM);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM), (10 * MM - 100 * UM, 5 * MM)],
+        );
+        assert!(warned(&s).is_empty());
     }
 
     #[test]

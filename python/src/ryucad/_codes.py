@@ -454,6 +454,7 @@ class Code(str, Enum):
     BOARD_STACKUP_INVALID = "board_stackup_invalid"
     BOARD_LAYER_NOT_FOUND = "board_layer_not_found"
     DRC_VIA_SPAN = "drc_via_span"
+    DRC_CONNECT_OFF_CENTRE = "drc_connect_off_centre"
     DRC_HOLE_CLEARANCE = "drc_hole_clearance"
     BOARD_CLASS_NOT_FOUND = "board_class_not_found"
     BOARD_PRESET_NOT_FOUND = "board_preset_not_found"
@@ -1053,6 +1054,7 @@ EXIT: dict[Code, int] = {
     Code.BOARD_STACKUP_INVALID: 1,
     Code.BOARD_LAYER_NOT_FOUND: 1,
     Code.DRC_VIA_SPAN: 1,
+    Code.DRC_CONNECT_OFF_CENTRE: 1,
     Code.DRC_HOLE_CLEARANCE: 1,
     Code.BOARD_CLASS_NOT_FOUND: 1,
     Code.BOARD_PRESET_NOT_FOUND: 1,

@@ -600,6 +600,12 @@ drc_via_span exit 1 "DRC via span"
   from str The copper layer the via starts on.
   to str The copper layer the via ends on.
 
+drc_connect_off_centre exit 1 "DRC connect off centre"
+  to str The via or pad the track touches.
+  layer str The copper layer they touch on.
+  at arr The via's or pad's centre, its connect point, in nanometres.
+  off_nm num The distance from the centre to the track's nearest vertex, in nanometres.
+
 drc_hole_clearance exit 1 "DRC hole clearance"
   layer str The copper layer the gap was measured on.
   layers arr The copper layers the item is on.

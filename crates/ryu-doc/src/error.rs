@@ -1333,6 +1333,13 @@ pub enum Code {
     /// ryueda DRC finding (an error): a blind or buried via on a board
     /// whose preset makes only through vias.
     DrcViaSpan,
+    /// ryueda DRC finding (a warning, ryueda 22.B, question 1962): a track
+    /// whose copper touches a via or pad of its net on a layer with none of
+    /// its vertices at that via's or pad's centre. ryueda counts it
+    /// connected, as Altium does; Allegro connects only at the origin, so
+    /// it reads the track as dangling (`details.to`, `details.layer`,
+    /// `details.at`, `details.off_nm`).
+    DrcConnectOffCentre,
     /// ryueda DRC finding (an error): copper closer to a hole's wall than
     /// the preset allows, on a layer where the hole doesn't join it.
     DrcHoleClearance,
@@ -2288,6 +2295,7 @@ impl Code {
         Code::BoardStackupInvalid,
         Code::BoardLayerNotFound,
         Code::DrcViaSpan,
+        Code::DrcConnectOffCentre,
         Code::DrcHoleClearance,
         Code::BoardClassNotFound,
         Code::BoardPresetNotFound,
@@ -2789,6 +2797,7 @@ mod tests {
             (Code::BoardStackupInvalid, "board_stackup_invalid"),
             (Code::BoardLayerNotFound, "board_layer_not_found"),
             (Code::DrcViaSpan, "drc_via_span"),
+            (Code::DrcConnectOffCentre, "drc_connect_off_centre"),
             (Code::DrcHoleClearance, "drc_hole_clearance"),
         ] {
             assert_eq!(json!(c), json!(s));

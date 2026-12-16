@@ -531,6 +531,12 @@ details! {
         key("from", Str, "The copper layer the via starts on."),
         key("to", Str, "The copper layer the via ends on."),
     ],
+    DrcConnectOffCentre => [
+        key("to", Str, "The via or pad the track touches."),
+        key("layer", Str, "The copper layer they touch on."),
+        key("at", Arr, "The via's or pad's centre, its connect point, in nanometres."),
+        key("off_nm", Num, "The distance from the centre to the track's nearest vertex, in nanometres."),
+    ],
     DrcHoleClearance => [
         key("layer", Str, "The copper layer the gap was measured on."),
         key("layers", Arr, "The copper layers the item is on."),
@@ -2113,6 +2119,7 @@ mod tests {
             Code::DrcKeepoutHeight,
             Code::KeepoutHeightUnknown,
             Code::DrcViaSpan,
+            Code::DrcConnectOffCentre,
             Code::DrcHoleClearance,
             Code::SilkRefOverlap,
             Code::ImportConflict,
