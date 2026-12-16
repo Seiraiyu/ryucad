@@ -88,13 +88,29 @@ mod tests {
     #[test]
     fn every_form_parses_and_writes_back() {
         for text in [
-            "outline", "outline/e3", "cutout/c2", "cutout/env-hole-1", "cutout/c1/e4",
-            "hole/h1", "via/v7", "pad/U1/14", "part/R3", "datum/g1",
+            "outline",
+            "outline/e3",
+            "cutout/c2",
+            "cutout/env-hole-1",
+            "cutout/c1/e4",
+            "hole/h1",
+            "via/v7",
+            "pad/U1/14",
+            "part/R3",
+            "datum/g1",
         ] {
             let r = Ref::parse(text).unwrap_or_else(|| panic!("{text}"));
             assert_eq!(r.to_string(), text);
         }
-        for bad in ["", "outline/e0", "outline/x", "cutout/", "pad/U1", "datum/d1", "net/gnd"] {
+        for bad in [
+            "",
+            "outline/e0",
+            "outline/x",
+            "cutout/",
+            "pad/U1",
+            "datum/d1",
+            "net/gnd",
+        ] {
             assert!(Ref::parse(bad).is_none(), "{bad}");
         }
     }

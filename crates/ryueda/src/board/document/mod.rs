@@ -483,7 +483,10 @@ pub fn find<'a>(
         .with("document", text)
         .with(
             "documents",
-            b.documents.keys().map(ToString::to_string).collect::<Vec<_>>(),
+            b.documents
+                .keys()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
         )
     };
     let id = crate::id::Id::parse(text, "document").map_err(|_| not_found())?;
@@ -502,14 +505,23 @@ pub fn find<'a>(
 pub fn judge(d: &Document) -> Vec<Fault> {
     let mut out = Vec::new();
     if d.precision.is_some_and(|p| p > MAX_PRECISION) {
-        out.push(bad("/precision", format!("a precision is 0 to {MAX_PRECISION}")));
+        out.push(bad(
+            "/precision",
+            format!("a precision is 0 to {MAX_PRECISION}"),
+        ));
     }
     for k in d.fields.keys() {
         let ok = k.len() <= 63
-            && k.bytes().next().is_some_and(|c| c.is_ascii_lowercase() || c == b'_')
-            && k.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
+            && k.bytes()
+                .next()
+                .is_some_and(|c| c.is_ascii_lowercase() || c == b'_')
+            && k.bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
         if !ok {
-            out.push(bad(&format!("/fields/{k}"), "a field's name is [a-z_][a-z0-9_]*"));
+            out.push(bad(
+                &format!("/fields/{k}"),
+                "a field's name is [a-z_][a-z0-9_]*",
+            ));
         }
     }
     if d.sheets.is_empty() {
@@ -532,28 +544,40 @@ pub fn judge(d: &Document) -> Vec<Fault> {
             out.push(bad(&format!("/views/{k}"), "a view's key is v<n>"));
         }
         if !d.sheets.contains_key(&v.sheet) {
-            out.push(bad(&format!("/views/{k}/sheet"), format!("there is no sheet {}", v.sheet)));
+            out.push(bad(
+                &format!("/views/{k}/sheet"),
+                format!("there is no sheet {}", v.sheet),
+            ));
         }
     }
     for (k, a) in &d.annotations {
         let at = format!("/annotations/{k}");
         if k.kind != a.kind.letter() {
-            out.push(bad(&at, format!("a {:?} annotation's key is {}<n>", a.kind, a.kind.letter())));
+            out.push(bad(
+                &at,
+                format!("a {:?} annotation's key is {}<n>", a.kind, a.kind.letter()),
+            ));
         }
         let on_view = matches!(
             a.kind,
-            AnnType::Linear | AnnType::Ordinate | AnnType::Radius | AnnType::Diameter | AnnType::Datum
+            AnnType::Linear
+                | AnnType::Ordinate
+                | AnnType::Radius
+                | AnnType::Diameter
+                | AnnType::Datum
         );
         match (a.view, a.sheet) {
             (Some(v), None) if !d.views.contains_key(&v) => {
                 out.push(bad(&format!("{at}/view"), format!("there is no view {v}")))
             }
-            (None, Some(_)) if on_view => {
-                out.push(bad(&format!("{at}/sheet"), "dimensions and datums are on a view"))
-            }
-            (None, Some(s)) if !d.sheets.contains_key(&s) => {
-                out.push(bad(&format!("{at}/sheet"), format!("there is no sheet {s}")))
-            }
+            (None, Some(_)) if on_view => out.push(bad(
+                &format!("{at}/sheet"),
+                "dimensions and datums are on a view",
+            )),
+            (None, Some(s)) if !d.sheets.contains_key(&s) => out.push(bad(
+                &format!("{at}/sheet"),
+                format!("there is no sheet {s}"),
+            )),
             (Some(_), Some(_)) | (None, None) => {
                 out.push(bad(&at, "an annotation is on one view or one sheet"))
             }
@@ -571,7 +595,10 @@ pub fn judge(d: &Document) -> Vec<Fault> {
         };
         let need = |field: &str, has: bool, out: &mut Vec<Fault>| {
             if !has {
-                out.push(bad(&format!("{at}/{field}"), format!("a {:?} needs {field}", a.kind)));
+                out.push(bad(
+                    &format!("{at}/{field}"),
+                    format!("a {:?} needs {field}", a.kind),
+                ));
             }
         };
         refs("a", &a.a, &mut out);
@@ -583,7 +610,10 @@ pub fn judge(d: &Document) -> Vec<Fault> {
                 need("a", a.a.is_some(), &mut out);
                 let extent = a.a.as_deref() == Some("outline") && a.extent.is_some();
                 if a.extent.is_some() && a.a.as_deref() != Some("outline") {
-                    out.push(bad(&format!("{at}/extent"), "extent measures the outline: a is outline"));
+                    out.push(bad(
+                        &format!("{at}/extent"),
+                        "extent measures the outline: a is outline",
+                    ));
                 }
                 need("b", extent || a.b.is_some(), &mut out);
             }
@@ -592,7 +622,10 @@ pub fn judge(d: &Document) -> Vec<Fault> {
                 if let Some(g) = a.datum
                     && !(g.kind == 'g' && d.annotations.contains_key(&g))
                 {
-                    out.push(bad(&format!("{at}/datum"), format!("there is no datum {g}")));
+                    out.push(bad(
+                        &format!("{at}/datum"),
+                        format!("there is no datum {g}"),
+                    ));
                 }
             }
             AnnType::Note => {
@@ -604,7 +637,10 @@ pub fn judge(d: &Document) -> Vec<Fault> {
             AnnType::Datum => {}
         }
         if a.precision.is_some_and(|p| p > MAX_PRECISION) {
-            out.push(bad(&format!("{at}/precision"), format!("a precision is 0 to {MAX_PRECISION}")));
+            out.push(bad(
+                &format!("{at}/precision"),
+                format!("a precision is 0 to {MAX_PRECISION}"),
+            ));
         }
     }
     out
@@ -638,7 +674,10 @@ mod tests {
     fn a_document_reads_and_writes_canonically() {
         let d: Document =
             crate::doc::read(ONE.as_bytes(), "x.json", DOCUMENT_KIND, FORMAT).unwrap();
-        assert_eq!(d.sheets[&Key::parse("s1", "s").unwrap()].scale.unwrap().k(), 2.0);
+        assert_eq!(
+            d.sheets[&Key::parse("s1", "s").unwrap()].scale.unwrap().k(),
+            2.0
+        );
         assert_eq!(d.unit(), DocUnit::Mm);
         assert_eq!(d.precision(), 2);
         let text = crate::doc::to_string(&d, DOCUMENT_KIND, FORMAT);
@@ -652,12 +691,21 @@ mod tests {
 
     #[test]
     fn keys_and_scales_parse_strictly() {
-        assert_eq!(Key::parse("v12", "v"), Some(Key { kind: 'v', number: 12 }));
+        assert_eq!(
+            Key::parse("v12", "v"),
+            Some(Key {
+                kind: 'v',
+                number: 12
+            })
+        );
         for bad in ["v0", "v01", "v", "x1", "v1a", ""] {
             assert_eq!(Key::parse(bad, LETTERS), None, "{bad}");
         }
         let k = |s: &str| Key::parse(s, LETTERS).unwrap();
-        assert_eq!(Key::next('d', [k("d1"), k("d4"), k("n9")]).to_string(), "d5");
+        assert_eq!(
+            Key::next('d', [k("d1"), k("d4"), k("n9")]).to_string(),
+            "d5"
+        );
         assert_eq!(Scale::parse("1:2").map(|s| s.k()), Some(0.5));
         for bad in ["0:1", "1:01", "1:1001", "1", "a:b"] {
             assert!(Scale::parse(bad).is_none(), "{bad}");
@@ -672,7 +720,8 @@ mod tests {
         let k = |s: &str| Key::parse(s, LETTERS).unwrap();
         d.views.get_mut(&k("v1")).unwrap().sheet = k("s9");
         d.annotations.get_mut(&k("d1")).unwrap().a = Some("net/gnd".into());
-        d.annotations.insert(k("n2"), Annotation::of(AnnType::Table));
+        d.annotations
+            .insert(k("n2"), Annotation::of(AnnType::Table));
         d.fields.insert("Bad Name".into(), "x".into());
         d.precision = Some(7);
         let pointers: Vec<String> = judge(&d)
@@ -698,8 +747,12 @@ mod tests {
     #[test]
     fn unknown_fields_and_types_are_refused() {
         let extra = ONE.replace("\"type\": \"fabrication\",", "\"type\": \"assembly\",");
-        assert!(crate::doc::read::<Document>(extra.as_bytes(), "x", DOCUMENT_KIND, FORMAT).is_err());
+        assert!(
+            crate::doc::read::<Document>(extra.as_bytes(), "x", DOCUMENT_KIND, FORMAT).is_err()
+        );
         let extra = ONE.replace("\"scale\": \"2:1\"", "\"scale\": \"2:1\", \"zoom\": 3");
-        assert!(crate::doc::read::<Document>(extra.as_bytes(), "x", DOCUMENT_KIND, FORMAT).is_err());
+        assert!(
+            crate::doc::read::<Document>(extra.as_bytes(), "x", DOCUMENT_KIND, FORMAT).is_err()
+        );
     }
 }

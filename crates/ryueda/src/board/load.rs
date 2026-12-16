@@ -920,7 +920,11 @@ mod tests {
         let b = &boards[&id];
         assert!(faults.is_empty(), "a documents folder is known: {faults:?}");
         assert_ne!(b.revision, before);
-        assert!(b.documents[&Id::parse("fab", "document").unwrap()].item.is_ok());
+        assert!(
+            b.documents[&Id::parse("fab", "document").unwrap()]
+                .item
+                .is_ok()
+        );
         assert!(b.faults().is_empty(), "{:?}", b.faults());
         // A bad key is the document's fault, not unknown_file.
         let bad = doc.replace("\"s1\"", "\"x1\"");
