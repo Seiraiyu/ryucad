@@ -2018,7 +2018,7 @@ pub(crate) mod tests {
         let mut g = g;
         g["layer"] = json!("edge");
         let g: crate::footprint::Graphic = serde_json::from_value(g).unwrap();
-        for lib in p.libraries.values_mut().flatten() {
+        for lib in std::sync::Arc::make_mut(&mut p.libraries).values_mut().flatten() {
             for f in lib.footprints.values_mut() {
                 if let Ok(f) = f.item.as_mut() {
                     f.graphics
@@ -2033,7 +2033,7 @@ pub(crate) mod tests {
         let mut g = g;
         g["layer"] = json!(layer);
         let g: crate::footprint::Graphic = serde_json::from_value(g).unwrap();
-        for lib in p.libraries.values_mut().flatten() {
+        for lib in std::sync::Arc::make_mut(&mut p.libraries).values_mut().flatten() {
             for f in lib.footprints.values_mut() {
                 if let Ok(f) = f.item.as_mut() {
                     f.graphics
@@ -2099,7 +2099,7 @@ pub(crate) mod tests {
     fn pads_carry_their_own_pour_connections() {
         use crate::footprint::{Thermal, ZoneConnect};
         let (_dir, mut p, id) = placed();
-        for lib in p.libraries.values_mut().flatten() {
+        for lib in std::sync::Arc::make_mut(&mut p.libraries).values_mut().flatten() {
             for f in lib.footprints.values_mut() {
                 if let Ok(f) = f.item.as_mut() {
                     let mut pads = f.pads.values_mut();

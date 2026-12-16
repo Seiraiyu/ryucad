@@ -1281,7 +1281,7 @@ fn proposed(
     let mut symbols: BTreeMap<String, usize> = BTreeMap::new();
     let mut footprints: BTreeMap<String, usize> = BTreeMap::new();
     let mut prefixes: BTreeMap<String, usize> = BTreeMap::new();
-    for (alias, lib) in &p.libraries {
+    for (alias, lib) in p.libraries.iter() {
         let Ok(lib) = lib else { continue };
         for l in lib.components.values() {
             let Ok(c) = &l.item else { continue };

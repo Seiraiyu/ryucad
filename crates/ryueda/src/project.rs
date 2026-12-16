@@ -17,6 +17,7 @@ use crate::units::Unit;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const MANIFEST: &str = "ryueda.json";
 pub const KIND: &str = "ryueda.project";
@@ -525,6 +526,9 @@ fn resolve_one(
     Ok(path.to_owned())
 }
 
+/// Each pinned component, by (alias, component): [`Project::pinned`].
+pub type PinnedMap = BTreeMap<(String, Id), Result<Arc<crate::pin::Pinned>>>;
+
 /// A loaded project.
 #[derive(Clone, Debug)]
 pub struct Project {
@@ -535,12 +539,14 @@ pub struct Project {
     /// them are guarded by it.
     pub revision: String,
     /// `self` and every alias, each its library or why it can't be used.
-    pub libraries: BTreeMap<String, Result<Library>>,
+    /// Shared: a project carried by a board write
+    /// ([`Project::with_writes`]) copies a pointer (ryueda 21.B).
+    pub libraries: Arc<BTreeMap<String, Result<Library>>>,
     /// Each pinned component, by (alias, component), as its label has it
     /// or why it can't be read: a library of its own (design 629).
-    pub pinned: BTreeMap<(String, Id), Result<std::sync::Arc<crate::pin::Pinned>>>,
-    /// Designs, blocks, rails and classes.
-    pub conn: Connectivity,
+    pub pinned: Arc<PinnedMap>,
+    /// Designs, blocks, rails and classes; shared as the libraries are.
+    pub conn: Arc<Connectivity>,
     /// `erc.json`, read (empty when there is none) with its faults.
     pub erc: Loaded<crate::erc::Config>,
     /// `lint.json`, read (the defaults when there is none) with its faults.
@@ -881,9 +887,9 @@ impl Project {
             root: root.to_path_buf(),
             manifest,
             revision,
-            libraries,
-            pinned,
-            conn: Connectivity::default(),
+            libraries: Arc::new(libraries),
+            pinned: Arc::new(pinned),
+            conn: Arc::default(),
             erc,
             lint,
             parts,
@@ -957,7 +963,7 @@ impl Project {
                 }
             }
         }
-        p.conn = conn;
+        p.conn = Arc::new(conn);
         for (id, b) in &p.boards {
             if let Ok(board) = &b.board.item
                 && !p.conn.designs.contains_key(&board.design)
@@ -1242,7 +1248,7 @@ impl Project {
     /// the symbol and footprints it names.
     fn judge_components(&mut self) {
         let mut found: Vec<(String, Id, Vec<Fault>)> = Vec::new();
-        for (alias, lib) in &self.libraries {
+        for (alias, lib) in self.libraries.iter() {
             let Ok(lib) = lib else { continue };
             for (id, c) in &lib.components {
                 let Ok(c) = &c.item else { continue };
@@ -1267,7 +1273,7 @@ impl Project {
             }
         }
         for (alias, id, faults) in found {
-            if let Some(Ok(lib)) = self.libraries.get_mut(&alias) {
+            if let Some(Ok(lib)) = Arc::make_mut(&mut self.libraries).get_mut(&alias) {
                 lib.components.get_mut(&id).expect("judged").faults = faults;
             }
         }
@@ -1277,7 +1283,7 @@ impl Project {
     /// read, and what checks find, in library and path order.
     pub fn faults(&self) -> Vec<Fault> {
         let mut out = Vec::new();
-        for (alias, lib) in &self.libraries {
+        for (alias, lib) in self.libraries.iter() {
             let lib = match lib {
                 Ok(l) => l,
                 // A library in another repository has no working library:
