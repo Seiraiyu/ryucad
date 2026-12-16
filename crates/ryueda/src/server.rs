@@ -1040,12 +1040,18 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             ..
         } => {
             let scope = crate::select::scope(board.as_deref(), block.as_deref())?;
-            crate::select::run(p, &query, scope, &mut |id| {
-                let b = &p.boards[id];
-                let c = crate::board::drc::check(p, b)?;
-                let owners = crate::board::scene::owners(&c.shapes, &mut Default::default());
-                Ok((std::sync::Arc::new(c), std::sync::Arc::new(owners)))
-            })
+            crate::select::run(
+                p,
+                &query,
+                scope,
+                &mut |id| {
+                    let b = &p.boards[id];
+                    let c = crate::board::drc::check(p, b)?;
+                    let owners = crate::board::scene::owners(&c.shapes, &mut Default::default());
+                    Ok((std::sync::Arc::new(c), std::sync::Arc::new(owners)))
+                },
+                crate::select::QUERY_MAX,
+            )
             .map(Answer::json)
         }
         Request::Netlist { design, .. } => {
@@ -1381,9 +1387,13 @@ fn dispatch(
         } => {
             let scope = crate::select::scope(board.as_deref(), block.as_deref())?;
             let held = kept_board(session, &scope)?;
-            crate::select::run(session.project(), &query, scope, &mut |_| {
-                Ok(held.clone().expect("a board scope's check"))
-            })
+            crate::select::run(
+                session.project(),
+                &query,
+                scope,
+                &mut |_| Ok(held.clone().expect("a board scope's check")),
+                crate::select::QUERY_MAX,
+            )
         }
         Request::ProjectInfo {} => Ok(info(session.project())),
         Request::Doctor {} => Ok(crate::doctor::report_with(
@@ -3653,14 +3663,45 @@ fn dispatch(
                 None => json!({"participant": null, "selection": [], "objects": []}),
             })
         }
-        Request::SelectionSet { refs, mode } => {
+        Request::SelectionSet {
+            refs,
+            mode,
+            query,
+            board,
+            block,
+        } => {
             let live = live.ok_or_else(|| live::no_live_session("selection.set"))?;
+            // A query's matches (ryueda 19.C): every one, not the answer's
+            // listed ones; owners of the board just built, so selectable.
+            let matched: Vec<String> = match query {
+                None => Vec::new(),
+                Some(q) => {
+                    let scope = crate::select::scope(board.as_deref(), block.as_deref())?;
+                    let held = kept_board(session, &scope)?;
+                    let v = crate::select::run(
+                        session.project(),
+                        &q,
+                        scope,
+                        &mut |_| Ok(held.clone().expect("a board scope's check")),
+                        usize::MAX,
+                    )?;
+                    v["refs"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|r| r.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                }
+            };
             // What is taken out may be gone already.
-            let refs = if mode == SelectMode::Remove {
+            let mut refs = if mode == SelectMode::Remove {
                 refs
             } else {
                 selectable(session, &refs)?
             };
+            refs.extend(matched);
             let id = live.caller(me);
             let selection = live.select(&id, refs, mode)?.to_vec();
             Ok(json!({"participant": id, "selection": selection}))

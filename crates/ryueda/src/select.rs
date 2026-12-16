@@ -352,6 +352,7 @@ pub fn run(
     v: &Value,
     scope: Scope,
     board: &mut dyn FnMut(&crate::id::Id) -> Result<Held>,
+    limit: usize,
 ) -> Result<Value> {
     let q = read(v)?;
     match scope {
@@ -360,18 +361,19 @@ pub fn run(
             let (c, owners) = board(&b.id)?;
             let f = crate::board::select::facts(p, b, &c);
             let hits = crate::board::select::select(&f, &owners, &q)?;
-            Ok(answer(&q, json!({"board": b.id}), &hits))
+            Ok(answer(&q, json!({"board": b.id}), &hits, limit))
         }
         Scope::Block(k) => {
             let hits = sheet(p, k, &q)?;
-            Ok(answer(&q, json!({"block": k}), &hits))
+            Ok(answer(&q, json!({"block": k}), &hits, limit))
         }
     }
 }
 
 /// `query`'s answer: the parsed query in both forms, the scope, the
-/// count of each kind and the references, at most [`QUERY_MAX`].
-pub fn answer(q: &Query, scope: Value, hits: &[(String, Kind)]) -> Value {
+/// count of each kind and the references, at most `limit` (`query`
+/// lists [`QUERY_MAX`]).
+pub fn answer(q: &Query, scope: Value, hits: &[(String, Kind)], limit: usize) -> Value {
     let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
     for (_, k) in hits {
         *kinds.entry(k.as_str()).or_default() += 1;
@@ -382,10 +384,10 @@ pub fn answer(q: &Query, scope: Value, hits: &[(String, Kind)]) -> Value {
         "scope": scope,
         "count": hits.len(),
         "kinds": kinds,
-        "refs": hits.iter().take(QUERY_MAX).map(|(r, _)| r).collect::<Vec<_>>(),
+        "refs": hits.iter().take(limit).map(|(r, _)| r).collect::<Vec<_>>(),
     });
-    if hits.len() > QUERY_MAX {
-        v["truncated"] = json!(hits.len() - QUERY_MAX);
+    if hits.len() > limit {
+        v["truncated"] = json!(hits.len() - limit);
     }
     v
 }

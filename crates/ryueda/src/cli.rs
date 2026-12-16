@@ -683,6 +683,15 @@ enum Command {
         remove: bool,
         #[arg(long)]
         clear: bool,
+        /// Select what a query matches (`ryueda query`'s text form), on
+        /// --board's board or in --block's sheets; with --add or --remove
+        /// it changes the selection.
+        #[arg(long, conflicts_with = "clear")]
+        query: Option<String>,
+        #[arg(long, requires = "query", conflicts_with = "block")]
+        board: Option<String>,
+        #[arg(long, requires = "query")]
+        block: Option<String>,
     },
     /// What a participant has selected (the one person attached by
     /// default), each reference with what it names. Through the daemon.
@@ -5229,8 +5238,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             add,
             remove,
             clear,
+            query,
+            board,
+            block,
         } => {
-            if refs.is_empty() != *clear {
+            if (refs.is_empty() && query.is_none()) != *clear {
                 return Err(Error::new(
                     Code::Usage,
                     "name references to select, or --clear, not both",
@@ -5238,6 +5250,9 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             }
             Request::SelectionSet {
                 refs: refs.clone(),
+                query: query.clone().map(serde_json::Value::String),
+                board: board.clone(),
+                block: block.clone(),
                 mode: if *add {
                     SelectMode::Add
                 } else if *remove {

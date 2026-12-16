@@ -9201,6 +9201,53 @@ fn an_agent_shows_a_person_a_pad_on_the_board() {
     let (code, v) = run(&["--as", "person", "select", "buck:net:nope"]);
     assert_eq!(code, 1, "{v}");
     assert_eq!(v["error"]["code"], "board_reference_not_found", "{v}");
+    // A query sets the selection to every match (ryueda 19.C).
+    let (code, v) = run(&[
+        "--as", "person", "select", "--query", "kind=via", "--board", "buck",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    let sel = v["result"]["selection"].as_array().unwrap().clone();
+    assert!(!sel.is_empty(), "{v}");
+    assert!(
+        sel.iter().all(|r| r
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{}:via/", buck_board::BOARD))),
+        "{v}"
+    );
+    let (code, v) = run(&[
+        "--as",
+        "person",
+        "select",
+        "--query",
+        "kind=smd_pad part=U1",
+        "--board",
+        "buck",
+        "--add",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        v["result"]["selection"].as_array().unwrap().len() > sel.len(),
+        "{v}"
+    );
+    let (code, v) = run(&[
+        "--as", "person", "select", "--query", "kind=via", "--board", "buck", "--remove",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        v["result"]["selection"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r.as_str().unwrap().contains(":U1/")),
+        "{v}"
+    );
+    let (code, v) = run(&["--as", "person", "select", "--query", "kind=via"]);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (2, Some("usage")),
+        "{v}"
+    );
     // A sheet shown afterwards clears the board.
     let (code, v) = run(&["view", "show", "buck/u1", "--for", &person]);
     assert_eq!(code, 0, "{v}");
