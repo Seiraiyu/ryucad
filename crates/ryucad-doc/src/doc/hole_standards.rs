@@ -366,20 +366,44 @@ fn check_gap(standard: Standard, size: &str, e: &ThreadEntry, at: &str) -> Resul
         }
         return Ok(());
     };
-    for (k, given) in [("pitch", e.pitch.is_some()), ("tpi", e.tpi.is_some())] {
-        if given {
-            return Err(shadows(key, size, k, &format!("{at}/{k}")));
-        }
+    // A unified size built in since ryucad 46 may have been the
+    // project's: an exact restatement of it reads, and the built-in is
+    // used (design 1404, "no existing file moves").
+    let widened = !standard.is_pipe()
+        && standard != Standard::IsoMetric
+        && t.major
+            .is_some_and(|m| m.value > ryu_standards::unified::WIDENED_ABOVE);
+    let nm = |q: &Quantity| (q.meters() * 1e9).round() as i64;
+    let same_tpi = e.tpi.as_ref().is_some_and(|n| {
+        ryu_standards::thread::Pitch::Tpi10((n.number() * 10.0).round() as u32) == t.pitch.value
+    });
+    if e.pitch.is_some() {
+        return Err(shadows(key, size, "pitch", &format!("{at}/pitch")));
+    }
+    if e.tpi.is_some() && !(widened && same_tpi) {
+        return Err(shadows(key, size, "tpi", &format!("{at}/tpi")));
     }
     for (k, d) in [("major", &e.major), ("minor", &e.minor)] {
         let p = format!("{at}/{k}");
         match d {
-            Some(Diameters::Basic(_)) if t.major.is_some() => {
-                return Err(shadows(key, size, k, &p));
+            Some(Diameters::Basic(q)) if t.major.is_some() => {
+                let same = k == "major" && t.major.is_some_and(|m| m.value == nm(q));
+                if !(widened && same) {
+                    return Err(shadows(key, size, k, &p));
+                }
             }
             Some(Diameters::Classes(m)) => {
-                for class in m.keys() {
-                    if lookup(standard, size, None, Some(class)).is_ok() {
+                for (class, [lo, hi]) in m {
+                    let Ok(b) = lookup(standard, size, None, Some(class)) else {
+                        continue;
+                    };
+                    let same = match k {
+                        "minor" => b
+                            .minor
+                            .is_some_and(|(a, c)| (a.value, c.value) == (nm(lo), nm(hi))),
+                        _ => b.major_min.is_some_and(|a| a.value == nm(lo)),
+                    };
+                    if !(widened && same) {
                         return Err(shadows(key, size, &format!("{k} in {class}"), &p));
                     }
                 }
@@ -597,6 +621,27 @@ mod tests {
         // What a built-in size lacks is the project's to add: a house tap
         // drill, a roll-form drill, a pipe thread's sizes.
         assert!(HoleStandards::from_json(&house()).is_ok());
+    }
+
+    #[test]
+    fn a_size_built_in_since_46_may_be_restated_exactly() {
+        // #790's workaround: 2-4.5 UNC defined by the project before
+        // ryucad built it in. The same values still read.
+        let mut v = house();
+        v["threads"]["unc"] = json!({"2": {"tpi": 4.5, "major": "2 in", "tap_drill": "1.75 in"}});
+        assert!(HoleStandards::from_json(&v).is_ok());
+        // A differing value is the project's numbers against H28/2B's.
+        v["threads"]["unc"]["2"]["tpi"] = json!(4);
+        let e = HoleStandards::from_json(&v).unwrap_err();
+        assert_eq!(e.details["reason"], "shadows_builtin", "{e}");
+        assert_eq!(e.details["pointer"], "/threads/unc/2/tpi");
+        // At 1-3/4 in and below, restating is refused as before.
+        let mut v = house();
+        v["threads"]["unc"] = json!({"1-3/4": {"tpi": 5}});
+        assert_eq!(
+            HoleStandards::from_json(&v).unwrap_err().details["reason"],
+            "shadows_builtin"
+        );
     }
 
     #[test]

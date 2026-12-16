@@ -229,6 +229,25 @@ mod tests {
     }
 
     #[test]
+    fn past_one_and_three_quarters_the_drill_is_computed() {
+        // 2-4.5 UNC: no fractional drill (they stop at 1-3/4 in) lies in
+        // 2B's minor limits, so the rule's 75% target to 0.0001 in:
+        // 2 - 9√3/16 · (1/4.5) = 1.78349… in.
+        let t = lookup(Standard::Unc, "2", None, None).unwrap();
+        let d = rule(&t).unwrap();
+        assert_eq!(
+            (d.name.as_str(), d.nm, d.standard),
+            ("1.7835", 45_300_900, false)
+        );
+        let (lo, hi) = t.minor.map(|(a, b)| (a.value, b.value)).unwrap();
+        assert!(lo <= d.nm && d.nm <= hi);
+        for size in ["2-1/4", "2-1/2", "3", "4"] {
+            let t = lookup(Standard::Unc, size, None, None).unwrap();
+            assert!(!rule(&t).unwrap().standard, "{size}");
+        }
+    }
+
+    #[test]
     fn computed_unified_drills_are_in_inches() {
         // 9/16-18: 0.5625 - 9√3/16 / 18 = 0.50837 in.
         let t = lookup(Standard::Unf, "9/16", None, None).unwrap();

@@ -1593,6 +1593,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_decimal_tpi_spec_round_trips() {
+        let (named, _) = Spec::parse("2-4.5 UNC-2B THRU")
+            .unwrap()
+            .apply(Unit::Mm)
+            .unwrap();
+        // The size's own TPI is the default, so it isn't written.
+        assert_eq!(named["thread"], json!({"standard": "unc", "size": "2"}));
+        assert_eq!(
+            text(json!({"thread": {"standard": "unc", "size": "2"}})),
+            "2-4.5 UNC-2B THRU"
+        );
+        assert_eq!(
+            text(json!({"thread": {"standard": "unc", "size": "1/4"}})),
+            "1/4-20 UNC-2B THRU",
+            "a whole TPI keeps its bytes"
+        );
+    }
+
+    #[test]
     fn textconv_reads_a_tpi_in_tenths() {
         assert_eq!(
             thread_line(&json!({"standard": "un", "size": "1/2", "tpi": 12})).unwrap(),

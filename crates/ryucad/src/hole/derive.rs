@@ -1167,6 +1167,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_two_inch_unc_tap_drill_is_the_rules_computed_size() {
+        let h = hole(json!({"thread": {"standard": "unc", "size": "2"}}));
+        let s = derive(&h, None).unwrap();
+        assert_eq!(s.drill.text, "1.7835 in");
+        assert_eq!(s.drill.source, Source::Rule);
+        assert!(!s.drill_standard);
+        assert_eq!(s.to_json()["drill_standard"], json!(false));
+        let t = s.thread.unwrap();
+        assert_eq!(t.designation, "2-4.5 UNC-2B");
+        assert_eq!(t.tpi.as_deref(), Some("4.5"));
+        assert_eq!(t.pitch.text, "1/4.5 in");
+    }
+
+    #[test]
     fn a_left_hand_two_start_thread() {
         let h = hole(
             json!({"thread": {"standard": "iso_metric", "size": "M8", "hand": "left", "starts": 2}}),

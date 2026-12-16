@@ -1447,6 +1447,12 @@ fn hole_derive_answers_with_no_model() {
         1,
     );
     assert_eq!(e["details"]["reason"], "needs_project_table", "{e}");
+    let d = p.ok(&["hole", "derive", "--spec", "2-4.5 UNC-2B THRU"]);
+    assert_eq!(d["spec"], "2-4.5 UNC-2B THRU", "{d}");
+    assert_eq!(d["sizes"]["thread"]["designation"], "2-4.5 UNC-2B");
+    assert_eq!(d["sizes"]["drill"]["value"], "1.7835 in");
+    assert_eq!(d["sizes"]["drill"]["source"], "rule");
+    assert_eq!(d["sizes"]["drill_standard"], false);
     let e = p.fails(&["hole", "derive", "--spec", "M6x"], "invalid_param", 1);
     assert_eq!(e["details"]["position"], 3);
 }
