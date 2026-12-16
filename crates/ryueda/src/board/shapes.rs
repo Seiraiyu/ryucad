@@ -1215,6 +1215,9 @@ fn file_entry(
 
 /// Each object's shapes, in [`build`]'s order. Objects whose inputs hash
 /// as they did in `prev` keep `prev`'s pieces (Task 4 of ryueda 7.E).
+/// Where `prev` was built against this project's design, shared
+/// ([`crate::project::Project::shares_design`]), and the same base, only
+/// the objects whose files changed are looked at (ryueda 21.B, #1128).
 pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Pieces> {
     let (file, preset, n) = base_of(p, b)?;
     let board = b.id.to_string();
@@ -1227,6 +1230,9 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
         board.as_bytes(),
     ]);
     let prev = prev.filter(|p| p.base == base);
+    if let Some(pr) = prev.filter(|x| x.design.as_ref().is_some_and(|d| d.holds(p))) {
+        return carried(p, b, pr, &board, &preset, n);
+    }
     let _st = crate::profile::stage("pieces.all");
     let (_, occs) = occ::occurrences(p, &file.design)?;
     let mut key = String::new();
@@ -1315,6 +1321,70 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
         files: b.hashes.clone(),
         design: Some(crate::project::DesignToken::of(p)),
     })
+}
+
+/// [`pieces`] carried from `pr` to `b`: only the objects whose files'
+/// hashes moved are looked at (ryueda 21.B, #1128); the design is the
+/// one `pr` was built against, so no other object's inputs moved.
+fn carried(
+    p: &Project,
+    b: &BoardFiles,
+    pr: &Pieces,
+    board: &str,
+    preset: &preset::Preset,
+    n: usize,
+) -> Result<Pieces> {
+    let _st = crate::profile::stage("pieces.carried");
+    let mut out = pr.clone();
+    out.files = b.hashes.clone();
+    let changed = pr.files.changed(&b.hashes);
+    let mut occs = None;
+    for rel in changed {
+        let Some(k) = obj_of(&rel) else { continue };
+        let file = b.hashes.get(rel.as_str()).copied().unwrap_or_default();
+        let entry = match &k {
+            Obj::Placement(r) => {
+                if occs.is_none() {
+                    let design = &b.board.item.as_ref().map_err(Clone::clone)?.design;
+                    occs = Some(occ::occurrences(p, design)?.1);
+                }
+                let occs = occs.as_ref().expect("read");
+                let o = occs
+                    .binary_search_by(|o| o.reference.as_str().cmp(r))
+                    .ok()
+                    .map(|i| &occs[i]);
+                let pl = b.placements.get(r).and_then(|l| l.item.as_ref().ok());
+                match (o, pl) {
+                    (Some(o), Some(pl)) => {
+                        let h = placement_hash(&pr.base, o, &file, &footprint_hash(o));
+                        let piece = match pr.by.get(&k) {
+                            Some((g, piece)) if *g == h => piece.clone(),
+                            _ => std::sync::Arc::new(placement_piece(
+                                board,
+                                o,
+                                place_of(pl),
+                                &pl.fields,
+                                preset,
+                                n,
+                            )),
+                        };
+                        Some((h, piece))
+                    }
+                    _ => None,
+                }
+            }
+            _ => file_entry(board, n, &pr.base, b, &k, &file, Some(pr)),
+        };
+        match entry {
+            Some(e) => {
+                out.by.insert(k, e);
+            }
+            None => {
+                out.by.remove(&k);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The board's shapes from its pieces, in their order, its pours filled
@@ -1960,6 +2030,51 @@ pub(crate) mod tests {
         }
     }
 
+    /// A one-track write carried to the board's pieces builds that
+    /// track's piece and no other (ryueda 21.B, #1128), and they assemble
+    /// as a build from the files does.
+    #[test]
+    fn a_one_track_write_builds_one_piece() {
+        let (_d, p, id) = placed();
+        let first = pieces(&p, &p.boards[&id], None).unwrap();
+        let net = a_net(&p);
+        let track = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[2000000,1000000]],"width_nm":250000}}"#
+        );
+        let base = crate::session::current(&p.root).unwrap();
+        let path = "boards/b/tracks/t9.json";
+        let over = BTreeMap::from([(path.to_owned(), Some(Arc::from(track.as_bytes())))]);
+        let src = crate::source::Overlay {
+            base: &base,
+            over: &over,
+        };
+        let p2 = p
+            .with_board_writes(&src, &[path])
+            .unwrap()
+            .expect("a board write is carried");
+        let b2 = &p2.boards[&id];
+        let again = pieces(&p2, b2, Some(&first)).unwrap();
+        let built: Vec<&Obj> = again
+            .by
+            .iter()
+            .filter(|(k, (_, piece))| {
+                first
+                    .by
+                    .get(*k)
+                    .is_none_or(|(_, old)| !Arc::ptr_eq(old, piece))
+            })
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(
+            built,
+            [&Obj::Track(crate::id::Id::parse("t9", "track").unwrap())]
+        );
+        assert_eq!(
+            format!("{:?}", assemble(&p2, b2, &again, &[]).unwrap()),
+            format!("{:?}", build(&p2, b2).unwrap())
+        );
+    }
+
     #[test]
     fn unchanged_objects_reuse_their_pieces() {
         let (_d, p, id) = placed();
@@ -2196,7 +2311,10 @@ pub(crate) mod tests {
         let mut g = g;
         g["layer"] = json!("edge");
         let g: crate::footprint::Graphic = serde_json::from_value(g).unwrap();
-        for lib in std::sync::Arc::make_mut(&mut p.libraries).values_mut().flatten() {
+        for lib in std::sync::Arc::make_mut(&mut p.libraries)
+            .values_mut()
+            .flatten()
+        {
             for f in lib.footprints.values_mut() {
                 if let Ok(f) = f.item.as_mut() {
                     f.graphics
@@ -2211,7 +2329,10 @@ pub(crate) mod tests {
         let mut g = g;
         g["layer"] = json!(layer);
         let g: crate::footprint::Graphic = serde_json::from_value(g).unwrap();
-        for lib in std::sync::Arc::make_mut(&mut p.libraries).values_mut().flatten() {
+        for lib in std::sync::Arc::make_mut(&mut p.libraries)
+            .values_mut()
+            .flatten()
+        {
             for f in lib.footprints.values_mut() {
                 if let Ok(f) = f.item.as_mut() {
                     f.graphics
@@ -2277,7 +2398,10 @@ pub(crate) mod tests {
     fn pads_carry_their_own_pour_connections() {
         use crate::footprint::{Thermal, ZoneConnect};
         let (_dir, mut p, id) = placed();
-        for lib in std::sync::Arc::make_mut(&mut p.libraries).values_mut().flatten() {
+        for lib in std::sync::Arc::make_mut(&mut p.libraries)
+            .values_mut()
+            .flatten()
+        {
             for f in lib.footprints.values_mut() {
                 if let Ok(f) = f.item.as_mut() {
                     let mut pads = f.pads.values_mut();
