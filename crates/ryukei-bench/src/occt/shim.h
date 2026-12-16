@@ -98,5 +98,6 @@ rust::Vec<double> intersect_faces(const Shape &a, rust::Slice<const double> pa,
 // visible sharp, smooth (G1) and outline lines, then the hidden ones,
 // then the seconds HLRBRep_Algo and HLRBRep_HLRToShape took.
 rust::Vec<double> hlr(const Shape &s, rust::Slice<const double> view);
+rust::Vec<double> self_interference(const Shape &s);
 
 } // namespace ryukei_occt

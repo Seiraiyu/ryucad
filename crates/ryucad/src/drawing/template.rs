@@ -2,15 +2,14 @@
 //! ASME Y14.1 borders, zones and title block, and `iso-a4` to `iso-a0`,
 //! ISO 5457 borders and zones with an ISO 7200 title block. Each is made
 //! for the sheet it is used on, in either orientation, from its paper
-//! alone: no file, so a drawing builds with nothing but `ryucad`.
+//! alone: no file, so a drawing builds with nothing but `ryucad`. The
+//! border, margins and zones are `ryu_draw::frame`'s (design 1357); the
+//! title blocks are ryucad's.
 
 use crate::doc::drawing::{Orientation, Size};
 use crate::doc::drawing_template::{Anchor, Part, Template, Text, builtin, parse_fields};
 use crate::error::{Code, Error, Result};
-
-/// The text size of a title block's labels, and of its values.
-const LABEL: f64 = 2.0;
-const VALUE: f64 = 3.5;
+use ryu_draw::frame::{self, Rows};
 
 /// The template `id` for a sheet of `size` turned `orientation`: a
 /// built-in one made for it, else the project's file (`project`). A
@@ -36,208 +35,106 @@ pub fn resolve(
     }
 }
 
-fn text(at: [f64; 2], size: f64, anchor: Anchor, s: &str) -> Text {
+/// A frame's text as a template's: its fields parsed (a frame's texts
+/// are ryucad's own, so they always parse).
+fn text(t: ryu_draw::frame::Text) -> Text {
+    let pieces = parse_fields(&t.text).unwrap_or_else(|_| vec![Part::Literal(t.text.clone())]);
     Text {
-        at,
-        size,
-        anchor,
-        text: s.to_owned(),
-        pieces: parse_fields(s).unwrap_or_else(|_| vec![Part::Literal(s.to_owned())]),
+        at: t.at,
+        size: t.size,
+        anchor: match t.anchor {
+            ryu_draw::Anchor::Start => Anchor::Start,
+            ryu_draw::Anchor::Middle => Anchor::Middle,
+            ryu_draw::Anchor::End => Anchor::End,
+        },
+        text: t.text,
+        pieces,
     }
 }
 
-fn rect(lo: [f64; 2], hi: [f64; 2]) -> Vec<[f64; 2]> {
-    vec![lo, [hi[0], lo[1]], hi, [lo[0], hi[1]], lo]
-}
+/// ISO 7200's title block: 180 mm wide, its fields in rows of cells.
+const ISO_BLOCK: Rows = &[
+    (
+        9.0,
+        &[
+            (40.0, "Created by", "{drawn_by}"),
+            (40.0, "Approved by", "{approved_by}"),
+            (40.0, "Date of issue", "{date}"),
+            (30.0, "Scale", "{scale}"),
+            (30.0, "Sheet", "{sheet}/{sheets}"),
+        ],
+    ),
+    (
+        9.0,
+        &[
+            (40.0, "Material", "{material}"),
+            (40.0, "Standard", "{standard}"),
+            (60.0, "Document number", "{number}"),
+            (40.0, "Revision", "{revision}"),
+        ],
+    ),
+    (
+        14.0,
+        &[(120.0, "Title", "{name}"), (60.0, "Owner", "{owner}")],
+    ),
+];
 
-/// A title block's cells: its rows from the bottom, each a height and
-/// cells of a width, a label and a value's text.
-type Rows<'a> = &'a [(f64, &'a [(f64, &'a str, &'a str)])];
-
-/// Draws `rows` as a block whose lower right corner is `corner`: its
-/// frame thick, its cells thin, each label at its cell's upper left and
-/// its value under it. The block's box.
-fn block(t: &mut Template, corner: [f64; 2], width: f64, rows: Rows) -> [[f64; 2]; 2] {
-    let height: f64 = rows.iter().map(|r| r.0).sum();
-    let lo = [corner[0] - width, corner[1]];
-    let hi = [corner[0], corner[1] + height];
-    t.lines.push(rect(lo, hi));
-    let mut y = corner[1];
-    for (k, (h, cells)) in rows.iter().enumerate() {
-        if k > 0 {
-            t.thin.push(vec![[lo[0], y], [hi[0], y]]);
-        }
-        let mut x = lo[0];
-        for (i, (w, label, value)) in cells.iter().enumerate() {
-            if i > 0 {
-                t.thin.push(vec![[x, y], [x, y + h]]);
-            }
-            t.texts.push(text(
-                [x + 1.5, y + h - 1.5 - LABEL],
-                LABEL,
-                Anchor::Start,
-                label,
-            ));
-            let size = if *h < 9.0 { LABEL * 1.25 } else { VALUE };
-            t.texts
-                .push(text([x + 1.5, y + 2.0], size, Anchor::Start, value));
-            x += w;
-        }
-        y += h;
-    }
-    [lo, hi]
-}
-
-/// Zone marks round the border: columns numbered from the right and rows
-/// lettered from the bottom (ASME Y14.1) or from the top (ISO 5457), each
-/// zone about `zone` wide, marked in the margin between the trimmed edge
-/// and the border.
-fn zones(t: &mut Template, paper: [f64; 2], border: [[f64; 2]; 2], zone: f64, iso: bool) {
-    let [lo, hi] = border;
-    let w = hi[0] - lo[0];
-    let h = hi[1] - lo[1];
-    let cols = ((w / zone).round() as usize).max(2);
-    let rows = ((h / zone).round() as usize).max(2);
-    let letters = "ABCDEFGHJKLMNPRSTUVWXYZ".as_bytes();
-    for i in 0..=cols {
-        let x = lo[0] + w * i as f64 / cols as f64;
-        if i > 0 && i < cols {
-            t.thin.push(vec![[x, lo[1]], [x, lo[1] - 3.0]]);
-            t.thin.push(vec![[x, hi[1]], [x, hi[1] + 3.0]]);
-        }
-        if i < cols {
-            let mid = x + w / cols as f64 / 2.0;
-            let n = if iso { i + 1 } else { cols - i };
-            for y in [lo[1] / 2.0 - 1.2, (hi[1] + paper[1]) / 2.0 - 1.2] {
-                t.texts
-                    .push(text([mid, y], 2.5, Anchor::Middle, &n.to_string()));
-            }
-        }
-    }
-    for j in 0..=rows {
-        let y = lo[1] + h * j as f64 / rows as f64;
-        if j > 0 && j < rows {
-            t.thin.push(vec![[lo[0], y], [lo[0] - 3.0, y]]);
-            t.thin.push(vec![[hi[0], y], [hi[0] + 3.0, y]]);
-        }
-        if j < rows {
-            let mid = y + h / rows as f64 / 2.0 - 1.2;
-            let k = if iso { rows - 1 - j } else { j };
-            let l = (letters[k % letters.len()] as char).to_string();
-            for x in [lo[0] / 2.0, (hi[0] + paper[0]) / 2.0] {
-                t.texts.push(text([x, mid], 2.5, Anchor::Middle, &l));
-            }
-        }
-    }
-}
+/// ASME Y14.1's title block: 178 mm (7 in) wide on every size here.
+const ASME_BLOCK: Rows = &[
+    (
+        8.0,
+        &[
+            (50.0, "SCALE", "{scale}"),
+            (50.0, "STANDARD", "{standard}"),
+            (77.8, "SHEET", "{sheet} OF {sheets}"),
+        ],
+    ),
+    (
+        10.0,
+        &[
+            (20.0, "SIZE", "{size}"),
+            (117.8, "DWG NO", "{number}"),
+            (40.0, "REV", "{revision}"),
+        ],
+    ),
+    (
+        10.0,
+        &[
+            (60.0, "DRAWN", "{drawn_by}"),
+            (40.0, "DATE", "{date}"),
+            (77.8, "MATERIAL", "{material}"),
+        ],
+    ),
+    (14.0, &[(177.8, "TITLE", "{name}")]),
+];
 
 /// The built-in template `id` (one of [`builtin`]'s) made for a sheet of
-/// `size` turned `orientation`.
+/// `size` turned `orientation`: `ryu_draw`'s frame in the template's
+/// standard, with its title block in the frame's lower right corner.
 pub fn compiled(id: &str, size: Size, orientation: Orientation) -> Template {
-    let paper = size.paper(orientation);
     let iso = id.starts_with("iso-");
-    let mut t = Template {
-        size,
-        orientation,
-        area: [[0.0, 0.0], paper],
-        keep_out: Vec::new(),
-        lines: Vec::new(),
-        thin: Vec::new(),
-        texts: Vec::new(),
-    };
-    // Margins: ASME Y14.1's half inch on C and larger, 10 mm on A and B;
-    // ISO 5457's 20 mm filing margin on the left and 10 mm elsewhere.
-    let (left, other) = if iso {
-        (20.0, 10.0)
-    } else if matches!(size, Size::AnsiA | Size::AnsiB) {
-        (10.0, 10.0)
+    let standard = if iso {
+        ryu_draw::Standard::Iso
     } else {
-        (12.7, 12.7)
+        ryu_draw::Standard::Asme
     };
-    let lo = [left, other];
-    let hi = [paper[0] - other, paper[1] - other];
-    t.lines.push(rect(lo, hi));
-    // Zones: none on an A (ASME) or A4 (ISO) sheet, else about 50 mm.
-    if !matches!(size, Size::AnsiA | Size::IsoA4) {
-        zones(
-            &mut t,
-            paper,
-            [lo, hi],
-            if iso { 50.0 } else { 2.0 * 25.4 * 2.0 },
-            iso,
-        );
-    }
-    let corner = [hi[0], lo[1]];
+    let mut f = frame::sheet(size, orientation, standard);
+    let corner = [f.area[1][0], f.area[0][1]];
     let keep = if iso {
-        // ISO 7200: 180 mm wide, its fields in two rows of cells.
-        block(
-            &mut t,
-            corner,
-            180.0,
-            &[
-                (
-                    9.0,
-                    &[
-                        (40.0, "Created by", "{drawn_by}"),
-                        (40.0, "Approved by", "{approved_by}"),
-                        (40.0, "Date of issue", "{date}"),
-                        (30.0, "Scale", "{scale}"),
-                        (30.0, "Sheet", "{sheet}/{sheets}"),
-                    ],
-                ),
-                (
-                    9.0,
-                    &[
-                        (40.0, "Material", "{material}"),
-                        (40.0, "Standard", "{standard}"),
-                        (60.0, "Document number", "{number}"),
-                        (40.0, "Revision", "{revision}"),
-                    ],
-                ),
-                (
-                    14.0,
-                    &[(120.0, "Title", "{name}"), (60.0, "Owner", "{owner}")],
-                ),
-            ],
-        )
+        frame::block(&mut f, corner, 180.0, ISO_BLOCK)
     } else {
-        // ASME Y14.1: 178 mm (7 in) wide on every size here.
-        block(
-            &mut t,
-            corner,
-            177.8,
-            &[
-                (
-                    8.0,
-                    &[
-                        (50.0, "SCALE", "{scale}"),
-                        (50.0, "STANDARD", "{standard}"),
-                        (77.8, "SHEET", "{sheet} OF {sheets}"),
-                    ],
-                ),
-                (
-                    10.0,
-                    &[
-                        (20.0, "SIZE", "{size}"),
-                        (117.8, "DWG NO", "{number}"),
-                        (40.0, "REV", "{revision}"),
-                    ],
-                ),
-                (
-                    10.0,
-                    &[
-                        (60.0, "DRAWN", "{drawn_by}"),
-                        (40.0, "DATE", "{date}"),
-                        (77.8, "MATERIAL", "{material}"),
-                    ],
-                ),
-                (14.0, &[(177.8, "TITLE", "{name}")]),
-            ],
-        )
+        frame::block(&mut f, corner, 177.8, ASME_BLOCK)
     };
-    t.area = [lo, hi];
-    t.keep_out.push(keep);
-    t
+    f.keep_out.push(keep);
+    Template {
+        size: f.size,
+        orientation: f.orientation,
+        area: f.area,
+        keep_out: f.keep_out,
+        lines: f.lines,
+        thin: f.thin,
+        texts: f.texts.into_iter().map(text).collect(),
+    }
 }
 
 #[cfg(test)]

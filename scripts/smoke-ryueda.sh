@@ -1,5 +1,6 @@
 #!/bin/sh
-# Drives a built ryueda binary through a short agent session: a project,
+# Drives a built ryueda binary through a short agent session: the agent
+# skills printed and installed, a project,
 # the committed KiCad test library imported (a dry run, then for real), a
 # small design (rails, a block, three resistors wired between them, a
 # net of its own), its netlist, ERC and check, a library component
@@ -77,6 +78,22 @@ has() {
 }
 
 run version
+# Agent skills (ryueda 15.F): docs prints them, skills install writes them.
+guide=$("$exe" docs ryueda-start)
+case "$guide" in
+    *"name: ryueda-start"*) echo "ok   ryueda docs ryueda-start" ;;
+    *)
+        echo "FAIL ryueda docs ryueda-start: $guide"
+        exit 1
+        ;;
+esac
+run skills install --dir "$work/skills"
+[ -f "$work/skills/ryueda-start/SKILL.md" ] || {
+    echo "FAIL skills install wrote no ryueda-start"
+    exit 1
+}
+run skills list --dir "$work/skills"
+has '"state":"installed"' "the installed skills are this build's"
 run init
 run import kicad kicad/symbols/Ryu_Test.kicad_sym kicad/footprints/Ryu_Test.pretty --models kicad/3dmodels --dry-run
 has '"dry_run":true' "the dry run says so"

@@ -150,40 +150,7 @@ pub fn prefs(session: &Session) -> Prefs {
         .unwrap_or_default()
 }
 
-pub(super) fn overlap(a: [P; 2], b: [P; 2]) -> bool {
-    a[0][0] < b[1][0] && b[0][0] < a[1][0] && a[0][1] < b[1][1] && b[0][1] < a[1][1]
-}
-
-pub(super) fn grow(b: [P; 2], d: f64) -> [P; 2] {
-    [[b[0][0] - d, b[0][1] - d], [b[1][0] + d, b[1][1] + d]]
-}
-
-pub(super) fn inside(b: [P; 2], area: [P; 2]) -> bool {
-    b[0][0] >= area[0][0] - 1e-6
-        && b[0][1] >= area[0][1] - 1e-6
-        && b[1][0] <= area[1][0] + 1e-6
-        && b[1][1] <= area[1][1] + 1e-6
-}
-
-/// Whether segments `a` and `b` cross (not merely touch at an end).
-fn cross(a: [P; 2], b: [P; 2]) -> bool {
-    let o = |p: P, q: P, r: P| (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
-    let (d1, d2) = (o(a[0], a[1], b[0]), o(a[0], a[1], b[1]));
-    let (d3, d4) = (o(b[0], b[1], a[0]), o(b[0], b[1], a[1]));
-    let eps = 1e-9;
-    ((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps))
-        && ((d3 > eps && d4 < -eps) || (d3 < -eps && d4 > eps))
-}
-
-/// Whether segment `s` passes through box `b`.
-pub(super) fn hits(s: [P; 2], b: [P; 2]) -> bool {
-    let inb = |p: P| p[0] > b[0][0] && p[0] < b[1][0] && p[1] > b[0][1] && p[1] < b[1][1];
-    if inb(s[0]) || inb(s[1]) {
-        return true;
-    }
-    let c = [b[0], [b[1][0], b[0][1]], b[1], [b[0][0], b[1][1]]];
-    (0..4).any(|i| cross(s, [c[i], c[(i + 1) % 4]]))
-}
+pub(super) use ryu_draw::place::{cross, grow, hits, inside, overlap};
 
 fn bbox(boxes: &[[P; 2]], lines: &[[P; 2]]) -> Option<[P; 2]> {
     let mut out: Option<[P; 2]> = None;

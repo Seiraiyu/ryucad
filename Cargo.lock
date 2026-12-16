@@ -5121,6 +5121,7 @@ dependencies = [
  "blake3",
  "rayon",
  "ryu-doc",
+ "ryu-draw",
  "ryu-math",
  "ryu-name",
  "ryu-standards",

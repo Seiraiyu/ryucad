@@ -44,38 +44,9 @@ impl Units {
     }
 }
 
-/// Ten to the `p`, exactly (`p` at most 6).
-fn ten(p: u32) -> f64 {
-    [1.0, 10.0, 100.0, 1e3, 1e4, 1e5, 1e6][p.min(6) as usize]
-}
-
-/// `x` at `places` decimals, rounded half to even, `-0` as `0`.
-pub(crate) fn decimal(x: f64, places: u32, drop_lead: bool) -> String {
-    let k = ten(places);
-    let mut r = (x * k).round_ties_even() / k;
-    if r == 0.0 {
-        r = 0.0;
-    }
-    let mut s = format!("{r:.*}", places as usize);
-    if drop_lead {
-        if let Some(t) = s.strip_prefix("0.") {
-            s = format!(".{t}");
-        } else if let Some(t) = s.strip_prefix("-0.") {
-            s = format!("-.{t}");
-        }
-    }
-    s
-}
-
-/// The decimals `x` needs, at most 6: `0.005` three.
-pub(crate) fn needs(x: f64) -> u32 {
-    (0u32..=6)
-        .find(|p| {
-            let k = ten(*p);
-            ((x * k).round() / k - x).abs() <= 1e-9 * x.abs().max(1e-9)
-        })
-        .unwrap_or(6)
-}
+/// A value at its decimals, and the decimals it needs: `ryu_draw`'s
+/// (design 1357).
+pub(crate) use ryu_draw::dim::{decimal, needs};
 
 /// A deviation's text: signed, `0` bare.
 fn signed(u: &Units, v: f64, places: u32, angle: bool) -> String {
@@ -101,6 +72,15 @@ pub(crate) struct Shown {
 }
 
 impl Shown {
+    /// What `ryu_draw` draws of it.
+    pub(crate) fn label(&self) -> ryu_draw::dim::Label<'_> {
+        ryu_draw::dim::Label {
+            runs: &self.runs,
+            stack: self.stack.as_ref(),
+            boxed: self.boxed,
+        }
+    }
+
     /// The runs as plain text, symbols by their signs.
     pub(crate) fn plain(&self) -> String {
         let mut s: String = self

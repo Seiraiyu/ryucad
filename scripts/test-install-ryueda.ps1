@@ -51,7 +51,7 @@ function Invoke-Installer($name, $base, $vars) {
     $profileDir = Join-Path $work "home-$name"
     New-Item -ItemType Directory -Force $profileDir | Out-Null
     $saved = @{}
-    $all = @{ USERPROFILE = $profileDir; HOME = $profileDir; RYUEDA_DOWNLOAD_BASE = $base; RYUEDA_NO_MODIFY_PATH = '1' }
+    $all = @{ USERPROFILE = $profileDir; HOME = $profileDir; RYUEDA_DOWNLOAD_BASE = $base; RYUEDA_NO_MODIFY_PATH = '1'; CLAUDE_CONFIG_DIR = ''; RYUEDA_NO_SKILLS = '' }
     if ($vars) { foreach ($k in $vars.Keys) { $all[$k] = $vars[$k] } }
     foreach ($k in $all.Keys) {
         $saved[$k] = [Environment]::GetEnvironmentVariable($k)
@@ -114,9 +114,14 @@ try {
     $command = (Get-Item -Path "$($menuKeys[0])\command").GetValue('')
     Test-Case '"Open in ryueda" runs the installed app on the folder' ($command -eq "`"$app`" `"%V`"") $r
     Test-Case '"Open in ryueda" on a folder''s background too' (Test-Path "$($menuKeys[1])\command") $r
+    $skills = Join-Path $r.Home '.claude\skills'
+    Test-Case 'agent skills installed by default' ((Test-Path (Join-Path $skills 'ryueda-start\SKILL.md')) -and (Test-Path (Join-Path $skills 'ryueda-start\.ryueda-skill'))) $r
+    Test-Case 'says where the skills went' ($r.Out -match 'installed the ryueda skills in .*\.claude\\skills') $r
     $r = Invoke-Installer 'fresh' $good @{ RYUEDA_NO_MODIFY_PATH = '' }
     $count = @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ -eq (Split-Path $exe) }).Count
     Test-Case 'reinstall adds no second PATH entry' ($r.Ok -and $count -eq 1) $r
+    $copies = @(Get-ChildItem -Force (Join-Path $r.Home '.claude\skills') | Where-Object { $_.Name -like '*ryueda-start*' }).Count
+    Test-Case 'a reinstall keeps one copy of each skill' ($copies -eq 1) $r
 
     # Replacing running binaries: long-running stand-ins hold ryueda.exe and
     # the app, as an agent's `watch` and a window left open do.
@@ -182,6 +187,14 @@ try {
     Test-Case 'RYUEDA_NO_MODIFY_PATH says the registration was left' ($r.Out -match 'the desktop registration is left as it was') $r
     Test-Case 'RYUEDA_NO_MODIFY_PATH still installs the app' (Test-Path (Join-Path $elsewhere 'bin\ryueda-app.exe')) $r
 
+    Test-Case 'RYUEDA_NO_MODIFY_PATH leaves the skills out' (-not (Test-Path (Join-Path $r.Home '.claude'))) $r
+    $r = Invoke-Installer 'noskills' $good @{ RYUEDA_NO_MODIFY_PATH = ''; RYUEDA_NO_SKILLS = '1' }
+    Test-Case 'RYUEDA_NO_SKILLS leaves the skills out' ($r.Ok -and -not (Test-Path (Join-Path $r.Home '.claude')) -and $r.Out -match 'RYUEDA_NO_SKILLS=1') $r
+    $foreign = Join-Path $work 'home-foreign\.claude\skills\ryueda-start'
+    New-Item -ItemType Directory -Force $foreign | Out-Null
+    Set-Content -Path (Join-Path $foreign 'SKILL.md') -Value 'mine'
+    $r = Invoke-Installer 'foreign' $good @{ RYUEDA_NO_MODIFY_PATH = '' }
+    Test-Case 'a skill folder that isn''t ryueda''s is left alone' ($r.Ok -and ((Get-Content (Join-Path $foreign 'SKILL.md')) -eq 'mine') -and $r.Out -match 'some skills were not installed') $r
     $r = Invoke-Installer 'arm' $good @{ PROCESSOR_ARCHITECTURE = 'ARM64' }
     Test-Case 'unsupported platform fails' ((-not $r.Ok) -and $r.Out -match 'no ryueda build for Windows ARM64') $r
     # A first install blocked: no binary and no PATH entry are left.
