@@ -2315,28 +2315,30 @@ const KNOWN_ALTIUM_PNP: &[(&str, &str, &str)] = &[];
 /// Copper layers of the Altium projects whose Gerber differs from ours
 /// where it may not: (set, our layer, the most pixels of ours that may
 /// lack Altium's copper, why). The ceiling sits a little over what the
-/// difference is (LimeSDR's 42,481 to 47,937), so a regression still
-/// fails.
+/// difference is (LimeSDR's 12,867 to 16,763 since 22.B read its vias'
+/// removed pads, 42,481 to 47,937 before), so a regression still fails.
 const KNOWN_ALTIUM_GERBER: &[(&str, &str, usize, &str)] = &[
-    ("limesdr-usb", "in1", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in2", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in3", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in4", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in5", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in6", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in7", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in8", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in9", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in10", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in1", 18_500, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in2", 17_500, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in3", 18_000, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in4", 14_500, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in5", 18_000, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in6", 18_500, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in7", 17_000, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in8", 17_500, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in9", 18_500, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in10", 18_500, OUTPUT_LEFT_OUT),
 ];
 
-/// LimeSDR's Gerbers leave out inner pads that connect to nothing (about
-/// 900 flashes an inner layer against 4,000 on the outer ones, where its
-/// board has 2,041 vias), as Altium's per-layer via and pad sizes say;
-/// ryueda's vias and through pads have one size on every layer they span
-/// (per-layer via diameters wait: #1402).
-const UNUSED_INNER_PADS: &str =
-    "Altium left out unconnected inner pads; ryueda's vias have one size on every layer (#1402)";
+/// What LimeSDR's Gerbers still leave out that its PcbDoc doesn't say
+/// (ryueda 22.B, #1402): on every inner layer, about 14 through pads
+/// (J13–J21, LEDS1 and LEDS2) and vias with no removal flag that connect
+/// to nothing there, which Altium's output removed (its CAM's
+/// unconnected mid-layer pads option; no Pads6 field or other stream
+/// says so). The vias' own flags (1,401 vias) are read, and `flashed`
+/// judges the rest; checked by matching ours' flashes against Altium's.
+const OUTPUT_LEFT_OUT: &str =
+    "Altium's output removed unconnected inner pads its PcbDoc doesn't record (#1402)";
 
 /// The pinned Altium projects against the outputs their repositories
 /// publish (ryueda 11.D): each pick-and-place row (gbpp's and LimeSDR's
