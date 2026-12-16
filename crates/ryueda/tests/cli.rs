@@ -8849,6 +8849,63 @@ fn the_tag_connect_is_in_the_design() {
     p.ok(&["board", "delete", "b"]);
 }
 
+/// J11 placed for 17.D's round (`rp2040_parts::tag_connect_placed`): on
+/// the bottom, the board otherwise 8.D's placed one, DRC finding nothing
+/// but the open nets of a board with no copper, and some of J11's holes
+/// within 2.5 mm of a QSPI pad of U1 or U3.
+#[test]
+fn the_tag_connect_crowds_the_qspi_escape() {
+    let p = Pair::rp2040();
+    let (path, text) = rp2040_parts::tag_connect_footprint();
+    p.write(&format!("board/{path}"), &text);
+    for args in rp2040_parts::tag_connect()
+        .into_iter()
+        .chain(rp2040_board::placed())
+        .chain(rp2040_parts::tag_connect_placed())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let s = p.ok(&["board", "status", id]);
+    assert_eq!(s["unplaced"], 0, "{s}");
+    // A board with no copper fails its check on open nets alone.
+    let (_, d) = p.both_in("board", &["board", "drc", id]);
+    let findings = d["error"]["details"]["report"]["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{d}"));
+    assert!(!findings.is_empty(), "{d}");
+    for f in findings {
+        assert_eq!(f["code"], "net_open", "only open nets: {f}");
+    }
+    let show = p.ok(&["board", "show", id]);
+    let j11 = show["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["refdes"] == "J11")
+        .unwrap();
+    assert_eq!(j11["placement"]["side"], "bottom", "{j11}");
+    let mut crowded = Vec::new();
+    for pad in [
+        "U1/1", "U1/2", "U1/3", "U1/5", "U1/6", "U1/7", "U3/51", "U3/52", "U3/53", "U3/54",
+        "U3/55", "U3/56",
+    ] {
+        let n = p.ok(&[
+            "board", "near", id, pad, "--within", "2.5mm", "--kind", "hole",
+        ]);
+        for e in n["items"].as_array().unwrap() {
+            if e["reference"].as_str().unwrap().contains("J11") {
+                crowded.push(format!("{pad}: {}", e["reference"]));
+            }
+        }
+    }
+    assert!(
+        !crowded.is_empty(),
+        "no J11 hole within 2.5 mm of a QSPI pad"
+    );
+}
+
 /// `board find-site --part` judges a site as if the part stood there and
 /// nowhere else (ryueda 17.D, found making room for J11): with J11 placed
 /// badly on the bottom (its holes on U1's pads), every site it answers,

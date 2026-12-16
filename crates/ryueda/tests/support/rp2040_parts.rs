@@ -465,7 +465,15 @@ pub fn tag_connect() -> Vec<Vec<String>> {
     let symbol = super::draw::connector(6);
     let mut out = vec![
         args(&[
-            "symbol", "create", "Conn_01x06", "--id", "conn6", "--units", "1", "--ops", &symbol,
+            "symbol",
+            "create",
+            "Conn_01x06",
+            "--id",
+            "conn6",
+            "--units",
+            "1",
+            "--ops",
+            &symbol,
         ]),
         args(&[
             "libcomp",
@@ -480,7 +488,13 @@ pub fn tag_connect() -> Vec<Vec<String>> {
             "--value",
             "TC2030",
         ]),
-        args(&["libcomp", "edit", "conn6_tc2030", "--footprint", "tc2030_idc_fp"]),
+        args(&[
+            "libcomp",
+            "edit",
+            "conn6_tc2030",
+            "--footprint",
+            "tc2030_idc_fp",
+        ]),
         args(&[
             "component",
             "add",
@@ -504,6 +518,48 @@ pub fn tag_connect() -> Vec<Vec<String>> {
     }
     out.push(args(&["nc", "mitayi/j11/6"]));
     out
+}
+
+/// Where J11 sits for 17.D's round, after `rp2040_board::placed()`, and
+/// the parts moved to make room for it (plan 17.D, Task 3, the
+/// coxswain's option 1): J11 on the bottom at (16, 8.5) mm, 180°, its
+/// legs and alignment holes, through every layer, 0.6 to 1.3 mm from U3's
+/// QSPI pins 51-56 and U1's pins 5-7. 8.D's board has no legal place for
+/// it: U1's right-hand pads and U3's left-hand ones are about 2 mm apart,
+/// and J11's holes span 7.5 mm; scans of 612 places round the QSPI path
+/// and 990 over the board's middle found none. So U1 (the flash) goes to
+/// the bottom at (7, 5), 180°, the nearest legal place a whole-board scan
+/// found for it, C1 and R2 (held `near U1/8` and `near U1/1`) over those
+/// pins on the top, and six small parts round J11 move to the nearest
+/// legal place to where they stood. Every move checked by DRC: the board then
+/// has nothing but open nets.
+pub fn tag_connect_placed() -> Vec<Vec<String>> {
+    let place = |r: &str, side: &str, at: &str, rot: &str| {
+        args(&[
+            "board",
+            "place",
+            "pico",
+            r,
+            "--side",
+            side,
+            "--at",
+            at,
+            "--rotation",
+            rot,
+        ])
+    };
+    vec![
+        place("U1", "bottom", "7,5", "180"),
+        place("R1", "bottom", "19.9,5.6", "270"),
+        place("R2", "top", "3.41,3.3", "0"),
+        place("C1", "top", "10.59,3.3", "0"),
+        place("C5", "bottom", "22.2,8.2", "180"),
+        place("C4", "bottom", "21.6,10", "90"),
+        place("C11", "bottom", "19.1,13.5", "270"),
+        place("JP6", "bottom", "9.9,10.2", "0"),
+        place("R4", "bottom", "8.6,8.5", "180"),
+        place("J11", "bottom", "16,8.5", "180"),
+    ]
 }
 
 /// Each library component's footprint: `(libcomp, footprint)`.
