@@ -506,7 +506,7 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
         notices,
         refused,
     };
-    crate::libimport::finish(session, plan, opts.dry_run)
+    crate::libimport::finish(session, plan, opts.dry_run, &crate::libimport::Gate::Write)
 }
 
 #[cfg(test)]

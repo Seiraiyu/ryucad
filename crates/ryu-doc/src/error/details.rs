@@ -259,6 +259,8 @@ details! {
         key("todo", Arr, "What is left to fix before it can be saved."),
         key("constraint", Str, "The sketch constraint at fault."),
         key("allowed", Arr, "The values the parameter takes."),
+        key("findings", Arr, "The symbol lint findings a part made in one call would add (`libcomp create --from`, #1593)."),
+        key("needs_review", Arr, "What a part made in one call leaves for a person to check, each with its `reason`."),
     ],
     NotFound => [
         key("part", Str, "The part asked for."),
@@ -736,6 +738,22 @@ details! {
         key("board_nm", Num, "The board's stackup thickness."),
         key("difference_nm", Num, "The board's less the envelope's: positive presses, negative floats."),
         key("fix", Str, "The `ryueda board edit` that fits the stackup to the plate."),
+    ],
+    PartsFootprintAmbiguous => [
+        key("package", Str, "The record's package, as it gives it."),
+        key("candidates", Arr, "The KiCad footprints it maps to, `kicad:<lib>:<name>`, sorted."),
+        key("fix", Str, "The `--footprint kicad:…` to give, naming the first candidate."),
+    ],
+    PartsPackageUnmapped => [
+        key("package", Str, "The record's package, as it gives it."),
+        key("category", Str, "The record's category."),
+    ],
+    SymbolPinsInvalid => [
+        key("line", Num, "A CSV table's line, from 1, when it is one (`pointer` is `/pins/<i>/<field>`, a CSV row's index counting from the first row after the header)."),
+    ],
+    KicadLibraryMissing => [
+        key("command", Str, "`ryueda parts sync kicad`."),
+        key("looked", Arr, "The folders looked in, install and cache."),
     ],
     DrcKeepoutHeight => [
         key("keepout", Str, "The keepout's reference."),
@@ -2109,6 +2127,10 @@ mod tests {
             Code::EnvelopeUnapplied,
             Code::EnvelopeThicknessUnknown,
             Code::EnvelopeThicknessDiffers,
+            Code::PartsFootprintAmbiguous,
+            Code::PartsPackageUnmapped,
+            Code::SymbolPinsInvalid,
+            Code::KicadLibraryMissing,
             Code::DrcKeepoutHeight,
             Code::KeepoutHeightUnknown,
             Code::DrcViaSpan,

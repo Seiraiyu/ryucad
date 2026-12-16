@@ -3,15 +3,10 @@
 //! lookup table and the manifest, gzipped as jlcparts serves them.
 
 use serde_json::{Value, json};
-use std::io::Write;
 
 pub const BASE: &str = "https://jlc.test/data";
 
-pub fn gz(bytes: &[u8]) -> Vec<u8> {
-    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-    e.write_all(bytes).expect("in memory");
-    e.finish().expect("in memory")
-}
+pub use crate::testing::gz;
 
 fn attr(primary: &str, value: Value, unit: &str) -> Value {
     json!({"format": format!("${{{primary}}}"), "primary": primary,

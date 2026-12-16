@@ -140,6 +140,11 @@ fn ryueda_out(dir: &Path, threads: usize, args: &[&str], env: &[(&str, &str)]) -
     for v in ryueda_parts::distributor::env_vars() {
         cmd.env_remove(v);
     }
+    // No KiCad of this machine's: a scenario sets its own.
+    for v in ryueda_parts::kicad::env_vars() {
+        cmd.env_remove(v);
+    }
+    cmd.env(ryueda_parts::kicad::INSTALLS_VAR, "");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -2919,6 +2924,50 @@ fn netlists_and_erc_are_bit_exact() {
         }
         golden.json(name, &one);
     }
+    // #1593: a part made in one call (a dry run) from the jlc fixture
+    // catalogue and the fixture KiCad as an install, one thread and eight;
+    // nothing is fetched.
+    let made_cache = dir.path().join("made-cache");
+    ryueda_parts::jlc::sync::sync(
+        &ryueda_parts::jlc::testing::fake("2026-11-06T11:33:30+00:00"),
+        ryueda_parts::jlc::testing::BASE,
+        &made_cache.join("parts").join("jlc"),
+        1_793_964_810,
+        &Default::default(),
+        &mut |_, _, _| Ok(()),
+    )
+    .unwrap();
+    let kicad_lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad-lib");
+    let made_env = [
+        ("RYUEDA_CACHE_DIR", made_cache.to_str().unwrap()),
+        ("RYUEDA_NOW", "1793964810"),
+        (
+            ryueda_parts::kicad::INSTALLS_VAR,
+            kicad_lib.to_str().unwrap(),
+        ),
+    ];
+    let args = [
+        "libcomp",
+        "create",
+        "ldo",
+        "--from",
+        "lcsc:C5446",
+        "--dry-run",
+    ];
+    let one = ryueda_env(&lib, 1, &args, &made_env);
+    assert_eq!(
+        ryueda_env(&lib, 8, &args, &made_env),
+        one,
+        "parts.libcomp.from_lcsc"
+    );
+    assert_eq!(one["made"]["symbol"]["from"], "kicad", "{one}");
+    assert_eq!(one["dry_run"], true);
+    // No path of this machine's is in it.
+    assert!(
+        !one.to_string().contains(kicad_lib.to_str().unwrap()),
+        "{one}"
+    );
+    golden.json("parts.libcomp.from_lcsc", &one);
     // DigiKey (6.C): our fixtures' products as records, at a fixed time.
     let records: Vec<Value> = [
         ryueda_parts::digikey::testing::CAP,

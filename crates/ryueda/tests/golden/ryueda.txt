@@ -22,7 +22,8 @@ parts.digikey.records 22ee956abb9ece594e25dd55164199c9
 parts.erc 2ff58524a6d1db3950b280aa911f6dcb
 parts.jlc.search 89035579682f3f880b534a9c10a8223e
 parts.jlc.show 276be3419d839140017e4d8d0b58a28c
-parts.jlc.sources dec518645eab153423a70dbc9bb57012
+parts.jlc.sources f6a212ff41eea197c73e4909773920c3
+parts.libcomp.from_lcsc 9776b9f8b6fbd5a1d892d079c0a513c2
 parts.search.capacitor 5be75fa2b26f83eabfcd01291ce286c7
 parts.search.like e1035f75997d04ad056b470f50a16999
 parts.search.resistor a4d933aa8d4db78a5a774af86b274f4e

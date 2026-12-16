@@ -31,7 +31,9 @@ fn depends_on_ryu_doc_and_nothing_of_a_product() {
             "rayon",
             "ryu-doc",
             "serde",
-            "serde_json"
+            "serde_json",
+            "sha2",
+            "tar"
         ]
     );
     for section in ["[dependencies]", "[dev-dependencies]"] {
