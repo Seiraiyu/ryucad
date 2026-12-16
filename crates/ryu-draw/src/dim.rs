@@ -9,7 +9,7 @@
 
 use crate::geom::{P, Path};
 use crate::item::{Anchor, Item};
-use crate::place::{View, addp, dotp, scale, sub};
+use crate::place::{self, Clearance, View, addp, dotp, scale, sub, unit};
 use crate::style::{Colour, LineKind, Standard};
 use crate::symbol::{self, Run};
 
@@ -415,9 +415,149 @@ pub fn ordinate(
     )
 }
 
+/// A leader from `tip` to a shoulder at `t`, `lines` of text `sz` high
+/// past it.
+pub fn leader(standard: Standard, lines: &[Vec<Run>], tip: P, t: P, sz: f64) -> Drawn {
+    let st = standard;
+    let right = t[0] >= tip[0];
+    let shoulder_end = addp(t, [if right { 3.0 } else { -3.0 }, 0.0]);
+    let mut items = vec![stroke(
+        st,
+        LineKind::Dimension,
+        &[tip, t, shoulder_end],
+        Colour::BLACK,
+    )];
+    items.push(symbol::arrow(
+        tip,
+        unit(sub(tip, t)),
+        ARROW,
+        ARROW_W,
+        Colour::BLACK,
+    ));
+    let anchor = if right { Anchor::Start } else { Anchor::End };
+    let x = addp(shoulder_end, [if right { 1.0 } else { -1.0 }, 0.0]);
+    let stroke_d = st.stroke(LineKind::Dimension);
+    let mut boxes = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let at = [x[0], x[1] - sz * 0.36 - 1.6 * sz * i as f64];
+        items.extend(symbol::draw(
+            l,
+            at,
+            sz,
+            0.0,
+            anchor,
+            Colour::BLACK,
+            &stroke_d,
+        ));
+        boxes.push(text_box(l, at, sz, 0.0, anchor));
+    }
+    Drawn {
+        items,
+        boxes,
+        lines: vec![[tip, t], [t, shoulder_end]],
+    }
+}
+
+/// Lines of text past a shoulder at `written` (from the view's centre);
+/// else 12 mm out and up from `tip`, away from the view's centre, moved
+/// clear of the sheet's `room` where that isn't (#662). A leader goes to
+/// `tip`, ending in an arrow. What it drew, and its shoulder's place from
+/// the view's centre.
+pub fn leader_at<'s>(
+    standard: Standard,
+    room: &dyn Fn() -> Clearance<'s>,
+    view: &View,
+    lines: &[Vec<Run>],
+    tip: P,
+    written: Option<P>,
+    sz: f64,
+) -> (Drawn, P) {
+    let away = unit(sub(tip, view.at));
+    let away = if away[0].abs() < 1e-9 && away[1].abs() < 1e-9 {
+        [1.0, 1.0]
+    } else {
+        away
+    };
+    let t = match written {
+        Some(w) => addp(view.at, w),
+        None => {
+            let first = addp(
+                tip,
+                [
+                    12.0 * away[0].signum().max(-1.0),
+                    12.0 * if away[1] >= 0.0 { 1.0 } else { -1.0 },
+                ],
+            );
+            let room = room();
+            place::leader(view, tip, first, |t| {
+                let d = leader(standard, lines, tip, t, sz);
+                room.clear(&d.boxes, &d.lines)
+            })
+        }
+    };
+    (leader(standard, lines, tip, t, sz), sub(t, view.at))
+}
+
+/// A radius or diameter on a circle seen as one, of centre `centre` and
+/// radius `r` on the sheet: a leader from outside to the circle, its
+/// arrow on the circle, its text past a shoulder at `written` (from the
+/// view's centre), else up and right, clear of `room`. What it drew, and
+/// its shoulder's place from the view's centre.
+#[allow(clippy::too_many_arguments)]
+pub fn radial<'s>(
+    standard: Standard,
+    room: &dyn Fn() -> Clearance<'s>,
+    view: &View,
+    runs: &[Run],
+    centre: P,
+    r: f64,
+    written: Option<P>,
+) -> (Drawn, P) {
+    let sz = text_size(standard);
+    let lines = [runs.to_vec()];
+    // The leader runs from the centre towards the text, so a written place
+    // decides the tip too: each candidate is laid with the tip it will
+    // have once its place is written back (#662).
+    let tip_for = |t: P| addp(centre, scale(unit(sub(t, centre)), r));
+    let t = match written {
+        Some(w) => addp(view.at, w),
+        None => {
+            let w = [
+                std::f64::consts::FRAC_1_SQRT_2,
+                std::f64::consts::FRAC_1_SQRT_2,
+            ];
+            let tip = addp(centre, scale(w, r));
+            let first = addp(centre, scale(w, r + 10.0));
+            let room = room();
+            place::leader(view, tip, first, |t| {
+                let d = leader(standard, &lines, tip_for(t), t, sz);
+                room.clear(&d.boxes, &d.lines)
+            })
+        }
+    };
+    leader_at(
+        standard,
+        room,
+        view,
+        &lines,
+        tip_for(t),
+        Some(sub(t, view.at)),
+        sz,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn runs(t: &str) -> Vec<Run> {
+        vec![Run::Text(t.into())]
+    }
+
+    const VIEW: View = View {
+        at: [100.0, 100.0],
+        bounds: [[50.0, 50.0], [150.0, 150.0]],
+    };
 
     #[test]
     fn values_round_half_to_even_and_drop_a_lead_when_asked() {
@@ -430,15 +570,6 @@ mod tests {
         assert_eq!(text_size(Standard::Iso), 3.5);
         assert_eq!(ext_past(Standard::Asme), 3.0);
     }
-
-    fn runs(t: &str) -> Vec<Run> {
-        vec![Run::Text(t.into())]
-    }
-
-    const VIEW: View = View {
-        at: [100.0, 100.0],
-        bounds: [[50.0, 50.0], [150.0, 150.0]],
-    };
 
     #[test]
     fn a_linear_dimension_stacks_past_its_view_with_arrows_inside_where_they_fit() {
@@ -504,5 +635,45 @@ mod tests {
         assert_eq!(d.lines, vec![[[80.0, 151.5], [80.0, 158.0]]]);
         assert_eq!(at[1], 159.0);
         assert_eq!(ordinate_written(&VIEW, foot, true, [-20.0, 70.0]), 19.0);
+    }
+
+    #[test]
+    fn a_leader_takes_its_written_place_or_one_clear_of_the_room() {
+        let room = || Clearance::new(&[], Vec::new(), [[0.0, 0.0], [400.0, 300.0]], &[]);
+        let lines = [runs("4X ⌀5")];
+        let (d, at) = leader_at(
+            Standard::Asme,
+            &room,
+            &VIEW,
+            &lines,
+            [150.0, 150.0],
+            None,
+            3.0,
+        );
+        assert_eq!(at, [62.0, 62.0]);
+        assert_eq!(d.lines[0], [[150.0, 150.0], [162.0, 162.0]]);
+        let (_, at) = leader_at(
+            Standard::Asme,
+            &room,
+            &VIEW,
+            &lines,
+            [150.0, 150.0],
+            Some([10.0, 70.0]),
+            3.0,
+        );
+        assert_eq!(at, [10.0, 70.0]);
+        let (d, at) = radial(
+            Standard::Iso,
+            &room,
+            &VIEW,
+            &runs("R5"),
+            [100.0, 100.0],
+            5.0,
+            None,
+        );
+        assert!((at[0] - (5.0 + 10.0) * std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-9);
+        // Its arrow stands on the circle.
+        let tip = d.lines[0][0];
+        assert!((ryu_math::hypot(tip[0] - 100.0, tip[1] - 100.0) - 5.0).abs() < 1e-9);
     }
 }
