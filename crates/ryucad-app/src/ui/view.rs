@@ -161,6 +161,9 @@ pub struct View {
     /// was asked, in seconds: sought each frame the tree is drawn until
     /// its own row is there (#1272).
     pub tree_seek: Option<(String, f64)>,
+    /// The tree's shown rows, kept while its rows and state are
+    /// unchanged (#1503).
+    pub tree_shown: crate::core::tree::ShownCached,
     /// The dimension lines' labels as last drawn (Measure's, a shown
     /// clearance's), and where, in points: each clear of the others
     /// (#1252).
@@ -506,6 +509,7 @@ impl View {
             tree_note: None,
             tree_reveal: None,
             tree_seek: None,
+            tree_shown: Default::default(),
             dimension_labels: Vec::new(),
         }
     }
