@@ -55,6 +55,18 @@ pub(crate) struct SpiceStore {
 }
 
 impl SpiceStore {
+    /// A store over no library's files (a design import's model, ryueda
+    /// 22.C; the writer judges names against the project's library).
+    pub(crate) fn empty() -> SpiceStore {
+        SpiceStore {
+            existing: BTreeMap::new(),
+            names: BTreeSet::new(),
+            written: BTreeMap::new(),
+            added: Vec::new(),
+            reused: BTreeSet::new(),
+        }
+    }
+
     pub(crate) fn new(lib: &Library) -> SpiceStore {
         SpiceStore {
             existing: lib
