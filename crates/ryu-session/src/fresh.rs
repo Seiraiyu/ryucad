@@ -1319,6 +1319,35 @@ mod tests {
         }
     }
 
+    /// #1435: a watch started again on the same project and markers, after
+    /// the last one made 110 markers, names every write made just before it
+    /// is asked: the field's daemon restart in one process (`--ignored`;
+    /// macOS's proof, where the old markers' removal comes as events).
+    #[test]
+    #[ignore]
+    fn a_restarted_watch_waits_for_its_own_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        fs::create_dir_all(&root).unwrap();
+        let marks = dir.path().join("marks");
+        let mut old = Watch::start(&root, &marks, keep_all).unwrap();
+        for _ in 0..110 {
+            let _ = old.changes();
+        }
+        drop(old);
+        let mut w = Watch::start(&root, &marks, keep_all).unwrap();
+        assert_eq!(w.changes(), Changes::All("the watch started"));
+        let mut missed = Vec::new();
+        for k in 0..200 {
+            let f = format!("f{}.json", k % 7);
+            fs::write(root.join(&f), k.to_string()).unwrap();
+            if !paths(w.changes()).contains(&f) {
+                missed.push(k);
+            }
+        }
+        assert!(missed.is_empty(), "missed rounds {missed:?}");
+    }
+
     /// The same race as `a_watch_names_a_write_made_just_before_it_is_asked`,
     /// with FSEvents flushed after the marker (#1389). Elsewhere the switch
     /// changes nothing.
