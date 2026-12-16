@@ -724,6 +724,30 @@ fn ryuedas_release_carries_the_skills() {
     );
 }
 
+/// ryucad 49 (design 1436): every archive carries the agent skills,
+/// written and stamped by the built binary itself, and the smoke step
+/// checks they carry the tag's version. Both installers install them,
+/// with RYUCAD_NO_SKILLS to leave them out.
+#[test]
+fn ryucads_release_carries_the_skills() {
+    let text = std::fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+    assert!(
+        text.contains("\"dist/$NAME/ryucad$x\" skills install --dir \"dist/$NAME/share/skills\""),
+        "the stage step writes share/skills with the built binary"
+    );
+    assert!(
+        text.contains("\"dist/$NAME/share/skills/ryucad-start/SKILL.md\""),
+        "the smoke step reads the archive's stamped skill"
+    );
+    for installer in ["install.sh", "install.ps1"] {
+        let text = std::fs::read_to_string(root().join(installer)).unwrap();
+        assert!(
+            text.contains("RYUCAD_NO_SKILLS") && text.contains(" skills install"),
+            "{installer} installs the skills, and RYUCAD_NO_SKILLS leaves them out"
+        );
+    }
+}
+
 /// ryuplm's desktop registration (design 938, Shipping): the files the
 /// installers register, each checked by full.yml's installers job.
 #[test]
