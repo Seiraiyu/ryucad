@@ -3780,8 +3780,8 @@ fn open_flat_section(golden: &mut Golden) {
             ("g2", [80, 0]),
             ("g3", [80, 17]),
             ("g5", [48, 25]),
-            ("c1", [72, 17]),
-            ("c2", [48, 17]),
+            ("k1", [72, 17]),
+            ("k2", [48, 17]),
         ],
         &[
             json!({"op": "add", "id": "l9", "type": "line", "start": "e8", "end": "e9"}),
@@ -3789,9 +3789,9 @@ fn open_flat_section(golden: &mut Golden) {
             json!({"op": "add", "id": "g6", "type": "point", "at": [40, 17]}),
             json!({"op": "add", "id": "s1", "type": "line", "start": "g1", "end": "g2"}),
             json!({"op": "add", "id": "s2", "type": "line", "start": "g2", "end": "g3"}),
-            json!({"op": "add", "id": "s3", "type": "arc", "center": "c1", "start": "g3", "end": "g4"}),
+            json!({"op": "add", "id": "s3", "type": "arc", "center": "k1", "start": "g3", "end": "g4"}),
             json!({"op": "add", "id": "s4", "type": "line", "start": "g4", "end": "g5"}),
-            json!({"op": "add", "id": "s5", "type": "arc", "center": "c2", "start": "g5", "end": "g6"}),
+            json!({"op": "add", "id": "s5", "type": "arc", "center": "k2", "start": "g5", "end": "g6"}),
             json!({"op": "add", "id": "s6", "type": "line", "start": "g6", "end": "g1"}),
         ],
         &[
