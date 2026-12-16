@@ -791,6 +791,7 @@ fn a_bore_tapped_where_it_was_is_listed_with_its_thread() {
     assert_eq!(v["gone"], json!([]), "{v}");
     let t = row(&mut s, "p/t/c");
     assert_eq!(faces_of(&t, "wall").len(), 1, "{t}");
+    assert!(t.get("shared").is_none(), "a hole alone writes no shared: {t}");
     assert_eq!(t["thread"]["designation"], "M6x1.0-6H", "{t}");
     // Through: its depths measured from the bore it threads.
     assert!((t["depth"]["drill"].as_f64().unwrap() - 0.02).abs() < 1e-9, "{t}");
@@ -835,5 +836,7 @@ fn coaxial_tapped_holes_from_both_ends_are_both_listed() {
         assert_eq!(t["thread"]["designation"], "M6x1.0-6H", "{t}");
         let (bw, tw) = (faces_of(&b, "wall"), faces_of(&t, "wall"));
         assert!(bw.iter().any(|f| tw.contains(f)), "a shared wall: {bw:?} {tw:?}");
+        assert_eq!(b["shared"], json!(["p/ht/c"]), "{b}");
+        assert_eq!(t["shared"], json!(["p/hb/c"]), "{t}");
     }
 }

@@ -58,6 +58,9 @@ pub struct Row {
     /// feature that placed it saw it, and its place. A mirror's copy
     /// keeps its source's.
     pub material: Option<Material>,
+    /// The other rows' references holding any of its faces, in list
+    /// order: holes sharing a wall (#1463). Empty for most.
+    pub shared: Vec<String>,
 }
 
 /// A hole's solid as the feature that placed it saw it, and the place,
@@ -284,6 +287,31 @@ fn build(p: &Part, result: &PartResult, unit: crate::units::Unit) -> Result<Hole
         rows.extend(r);
         gone.extend(g);
     }
+    // Rows holding a face in common share it (#1463).
+    let mut holding: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
+    for (i, r) in rows.iter().enumerate() {
+        for n in r.faces.values().flatten() {
+            let at = holding.entry((r.solid.as_str(), n.as_str())).or_default();
+            if !at.contains(&i) {
+                at.push(i);
+            }
+        }
+    }
+    let mut shared: Vec<Vec<usize>> = vec![Vec::new(); rows.len()];
+    for at in holding.values().filter(|at| at.len() > 1) {
+        for &i in at {
+            for &j in at {
+                if i != j && !shared[i].contains(&j) {
+                    shared[i].push(j);
+                }
+            }
+        }
+    }
+    let refs: Vec<String> = rows.iter().map(|r| r.reference.clone()).collect();
+    for (r, mut with) in rows.iter_mut().zip(shared) {
+        with.sort_unstable();
+        r.shared = with.into_iter().map(|j| refs[j].clone()).collect();
+    }
     // Cosmetic threads, as data beside the holes.
     let mut threads = Vec::new();
     for fid in p.order() {
@@ -498,6 +526,10 @@ impl Row {
         }
         if let Some(t) = crate::thread::of_row(self) {
             v["thread"] = t.to_json();
+        }
+        // Only where holes share a face: every other row keeps its bytes.
+        if !self.shared.is_empty() {
+            v["shared"] = json!(self.shared);
         }
         v
     }
@@ -943,6 +975,7 @@ fn own(
             left: h.thread.as_ref().is_some_and(|t| t.left),
             by: fid.to_string(),
             material: None,
+            shared: Vec::new(),
         })
         .collect())
 }
