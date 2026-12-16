@@ -532,3 +532,66 @@ fn a_plain_holes_drawing_draws_no_threads() {
         .count();
     assert_eq!(quarter, 0);
 }
+
+/// A blind tapped hole `hb` from the plate's bottom and a through one
+/// `ht` from its top on one axis, at (10, 15): `ht` re-cuts `hb`'s wall.
+fn shared_wall() -> (tempfile::TempDir, Session) {
+    let (d, mut s) = plate(&[[10.0, 15.0]]);
+    add(
+        &mut s,
+        json!({"type": "sketch", "id": "u",
+               "placement": {"origin": [0, 0, 0], "x": [1, 0, 0], "z": [0, 0, -1]}}),
+    );
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "u", "ops": [
+            {"op": "add", "type": "point", "at": [10, -15]},
+            {"op": "add", "type": "fix", "a": "p1"}]}),
+    );
+    add(
+        &mut s,
+        json!({"type": "hole", "id": "hb", "sketch": "u", "points": ["p1"],
+               "spec": "M6x1.0-6H 5 DEEP", "depth": {"blind": 7}}),
+    );
+    drill(&mut s, "ht", &["p1"], "M6x1.0-6H THRU");
+    add(
+        &mut s,
+        json!({"type": "point", "id": "o", "by": "coordinates",
+               "coordinates": ["0 mm", "0 mm", "10 mm"]}),
+    );
+    (d, s)
+}
+
+#[test]
+fn a_shared_walls_callout_gives_both_holes_and_the_table_lists_both() {
+    let (_d, mut s) = shared_wall();
+    let v = must(&mut s, "holes.list", json!({"part": "p"}));
+    assert_eq!(v["gone"], json!([]), "{v}");
+    let wb = wall(&mut s, "p/hb/p1");
+    let g = annotate(
+        &mut s,
+        json!({"type": "hole_callout", "view": "v2", "of": wb}),
+    )
+    .unwrap();
+    let c = ann(&g, "d1");
+    assert_eq!(c["value"]["holes"], json!(["hb", "ht"]), "{c}");
+    assert!(c["text"].as_str().unwrap().contains("M6X1-6H THRU"), "{c}");
+    let g = annotate(
+        &mut s,
+        json!({"type": "hole_table", "view": "v1", "origin": "o"}),
+    )
+    .unwrap();
+    let t = ann(&g, "t1");
+    let refs: Vec<&str> = t["value"]["holes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["ref"].as_str().unwrap())
+        .collect();
+    assert_eq!(refs.len(), 2, "{t}");
+    assert!(
+        refs.contains(&"p/hb/p1") && refs.contains(&"p/ht/p1"),
+        "{t}"
+    );
+}

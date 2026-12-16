@@ -1254,6 +1254,7 @@ fn prune(body: &Body, a: FaceId, b: FaceId, meet: FaceMeet) -> FaceMeet {
     };
     let stretches = stretches
         .into_iter()
+        .flat_map(|s| left_where_it_leaves(body, [a, b], s))
         .filter(|s| {
             let reach = TOUCH * s.tolerance.max(tol);
             let pts: Vec<_> = (0..=8)
@@ -1283,6 +1284,100 @@ fn prune(body: &Body, a: FaceId, b: FaceId, meet: FaceMeet) -> FaceMeet {
         stretches,
         contacts,
     }
+}
+
+/// How many places along a stretch [`left_where_it_leaves`] samples.
+const LEAVE_SAMPLES: u32 = 16;
+
+/// A stretch cut where its pcurve leaves either face, and its parts
+/// placed again, those outside a face dropped. A traced stretch is cut
+/// only where an edge's hit on the other surface lies within reach of
+/// it, and placed by its middle: where an edge grazes the other surface
+/// (AAVID 573300's fillet corner, tangent to a plane at a vertex, #1428)
+/// its hit lies microns from where the branch leaves the face, no cut
+/// is made, and a middle in the face's sliver at that corner places the
+/// whole stretch inside. Sampled at [`LEAVE_SAMPLES`] places; where two
+/// neighbours lie on either side of a face's boundary, the crossing is
+/// found by halving and the stretch cut there. Only cuts: a stretch with
+/// no such pair, or any sample that can't be placed, is returned as it
+/// was, bit for bit. Each part is placed as [`crate::intersect`] places
+/// a piece, by its middle within its tolerance.
+fn left_where_it_leaves(
+    body: &Body,
+    faces: [FaceId; 2],
+    s: crate::intersect::Stretch,
+) -> Vec<crate::intersect::Stretch> {
+    let [r0, r1] = s.range;
+    let out = |t: f64| -> Option<bool> {
+        let mut outside = false;
+        for (&face, (c2, map)) in faces.iter().zip(&s.pcurves) {
+            let uv = c2.point(map[0] + map[1] * t);
+            outside |= point_in_face(body, face, uv).ok()? == Place::Outside;
+        }
+        Some(outside)
+    };
+    let at = |k: u32| r0 + (r1 - r0) * f64::from(k) / f64::from(LEAVE_SAMPLES);
+    let Some(sides) = (0..=LEAVE_SAMPLES)
+        .map(|k| out(at(k)))
+        .collect::<Option<Vec<bool>>>()
+    else {
+        return vec![s];
+    };
+    let mut cuts = Vec::new();
+    for k in 0..LEAVE_SAMPLES as usize {
+        if sides[k] == sides[k + 1] {
+            continue;
+        }
+        let (mut lo, mut hi) = (at(k as u32), at(k as u32 + 1));
+        for _ in 0..48 {
+            let mid = 0.5 * (lo + hi);
+            if mid <= lo || mid >= hi {
+                break;
+            }
+            match out(mid) {
+                Some(o) if o == sides[k] => lo = mid,
+                Some(_) => hi = mid,
+                None => return vec![s],
+            }
+        }
+        cuts.push(0.5 * (lo + hi));
+    }
+    if cuts.is_empty() {
+        return vec![s];
+    }
+    let mut ends = vec![r0];
+    ends.extend(cuts);
+    ends.push(r1);
+    let n = ends.len() - 1;
+    let mut parts = Vec::new();
+    for (i, w) in ends.windows(2).enumerate() {
+        let mid = 0.5 * (w[0] + w[1]);
+        let mut places = [Place::Outside; 2];
+        for ((place, &face), (c2, map)) in places.iter_mut().zip(&faces).zip(&s.pcurves) {
+            let uv = c2.point(map[0] + map[1] * mid);
+            match crate::intersect::point_in_face_near(
+                body,
+                face,
+                uv,
+                s.tolerance + crate::intersect::SLACK,
+            ) {
+                Ok(p) => *place = p,
+                Err(_) => return vec![s],
+            }
+        }
+        if places.contains(&Place::Outside) {
+            continue;
+        }
+        let mut part = s.clone();
+        part.range = [w[0], w[1]];
+        part.places = places;
+        part.ends = [
+            if i == 0 { s.ends[0] } else { 0.0 },
+            if i + 1 == n { s.ends[1] } else { 0.0 },
+        ];
+        parts.push(part);
+    }
+    parts
 }
 
 /// The fault two faces' meeting makes, if any.
@@ -1552,6 +1647,52 @@ mod tests {
                 &[3, 0, 4, 7],
             ],
         )
+    }
+
+    /// #1428: a stretch placed by its middle inside a face but running out
+    /// of it uncut (AAVID 573300's grazing corner) is cut where it leaves,
+    /// and only its part inside is kept; a stretch inside throughout comes
+    /// back as it was.
+    #[test]
+    fn a_stretch_leaving_a_face_is_cut_where_it_leaves() {
+        use crate::geom::{Curve, Curve2, Line, Line2, Point2};
+        use crate::intersect::Stretch;
+        let body = unit_cube();
+        let top = body.faces().nth(1).unwrap();
+        let surface = &body.surfaces[body.faces[top].surface];
+        let uv = |p: Point3| {
+            let (u, v) = surface.project(p).param;
+            Point2::new(u, v)
+        };
+        let stretch = |x0: f64, x1: f64| {
+            let o = Point3::new(0.0, 0.5, 1.0);
+            let line = Line::new(o, Vector3::new(1.0, 0.0, 0.0)).unwrap();
+            let pc =
+                Curve2::Line2(Line2::new(uv(o), uv(Point3::new(1.0, 0.5, 1.0)) - uv(o)).unwrap());
+            Stretch {
+                curve: Curve::Line(line),
+                range: [x0, x1],
+                tangent: false,
+                tolerance: 1e-9,
+                pcurves: [(pc.clone(), [0.0, 1.0]), (pc, [0.0, 1.0])],
+                places: [Place::Inside; 2],
+                ends: [0.0; 2],
+            }
+        };
+        let inside = stretch(0.2, 0.8);
+        assert_eq!(
+            left_where_it_leaves(&body, [top, top], inside.clone()),
+            vec![inside]
+        );
+        let parts = left_where_it_leaves(&body, [top, top], stretch(0.2, 1.1));
+        assert_eq!(parts.len(), 1, "{parts:?}");
+        // Within the edge's tolerance (1e-8) a point is on the edge, not outside.
+        assert!(
+            (parts[0].range[1] - 1.0).abs() <= 2e-8,
+            "{:?}",
+            parts[0].range
+        );
+        assert_eq!(parts[0].places, [Place::Inside; 2]);
     }
 
     /// Faces that share no vertex are never apart by their own edges: the
@@ -1927,6 +2068,8 @@ mod tests {
     /// (ryukei 18.A found it so to 1.4 nm): the surfaces cross along two
     /// curves through the vertex, so design 551's certificate of a definite
     /// contact can't settle the pair, and it stays `CannotCheck`.
+    /// Ryukei 28.C: outside the touch cube the trace fails beside the
+    /// fillet edges, so no stretch is left for a tube rule to settle.
     #[test]
     fn ctc_02s_pair_is_a_saddle_tangent_contact() {
         use crate::intersect::{Tangency, tangency};

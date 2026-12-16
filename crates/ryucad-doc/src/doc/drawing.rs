@@ -124,110 +124,24 @@ impl Angle {
     }
 }
 
-/// A sheet's paper.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Size {
-    IsoA0,
-    IsoA1,
-    IsoA2,
-    IsoA3,
-    IsoA4,
-    AnsiA,
-    AnsiB,
-    AnsiC,
-    AnsiD,
-    AnsiE,
-}
+pub use ryu_draw::paper::{Orientation, SIZES, Size};
 
-/// Every size, as files write them.
-pub const SIZES: [(&str, Size); 10] = [
-    ("iso_a0", Size::IsoA0),
-    ("iso_a1", Size::IsoA1),
-    ("iso_a2", Size::IsoA2),
-    ("iso_a3", Size::IsoA3),
-    ("iso_a4", Size::IsoA4),
-    ("ansi_a", Size::AnsiA),
-    ("ansi_b", Size::AnsiB),
-    ("ansi_c", Size::AnsiC),
-    ("ansi_d", Size::AnsiD),
-    ("ansi_e", Size::AnsiE),
-];
-
-impl Size {
-    pub fn as_str(self) -> &'static str {
-        SIZES.iter().find(|(_, s)| *s == self).expect("listed").0
-    }
-
-    pub fn parse(s: &str) -> Option<Size> {
-        SIZES.iter().find(|(n, _)| *n == s).map(|(_, z)| *z)
-    }
-
-    /// Its long and short sides in millimetres (ISO 216; ANSI Y14.1's
-    /// inches times 25.4).
-    pub fn sides(self) -> [f64; 2] {
-        match self {
-            Size::IsoA0 => [1189.0, 841.0],
-            Size::IsoA1 => [841.0, 594.0],
-            Size::IsoA2 => [594.0, 420.0],
-            Size::IsoA3 => [420.0, 297.0],
-            Size::IsoA4 => [297.0, 210.0],
-            Size::AnsiA => [279.4, 215.9],
-            Size::AnsiB => [431.8, 279.4],
-            Size::AnsiC => [558.8, 431.8],
-            Size::AnsiD => [863.6, 558.8],
-            Size::AnsiE => [1117.6, 863.6],
-        }
-    }
-
-    /// The sheet's width and height, in millimetres.
-    pub fn paper(self, o: Orientation) -> [f64; 2] {
-        let [long, short] = self.sides();
-        match o {
-            Orientation::Landscape => [long, short],
-            Orientation::Portrait => [short, long],
-        }
-    }
-
-    /// The size a new sheet takes in `standard`: ANSI B or ISO A3.
-    pub fn default_for(standard: Standard) -> Size {
-        match standard {
-            Standard::Asme => Size::AnsiB,
-            Standard::Iso => Size::IsoA3,
-        }
-    }
-
-    /// The built-in template for this size: `asme-<letter>` for an ANSI
-    /// sheet, `iso-a<n>` for an ISO one.
-    pub fn template(self) -> String {
-        let s = self.as_str();
-        match s.strip_prefix("ansi_") {
-            Some(letter) => format!("asme-{letter}"),
-            None => format!("iso-{}", &s[4..]),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Orientation {
-    #[default]
-    Landscape,
-    Portrait,
-}
-
-impl Orientation {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Orientation::Landscape => "landscape",
-            Orientation::Portrait => "portrait",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Orientation> {
+impl From<Standard> for ryu_draw::Standard {
+    fn from(s: Standard) -> ryu_draw::Standard {
         match s {
-            "landscape" => Some(Orientation::Landscape),
-            "portrait" => Some(Orientation::Portrait),
-            _ => None,
+            Standard::Asme => ryu_draw::Standard::Asme,
+            Standard::Iso => ryu_draw::Standard::Iso,
         }
+    }
+}
+
+/// The built-in template for a sheet of `size`: `asme-<letter>` for an
+/// ANSI sheet, `iso-a<n>` for an ISO one.
+pub fn template_of(size: Size) -> String {
+    let s = size.as_str();
+    match s.strip_prefix("ansi_") {
+        Some(letter) => format!("asme-{letter}"),
+        None => format!("iso-{}", &s[4..]),
     }
 }
 
@@ -1817,8 +1731,8 @@ mod tests {
     fn sizes_scales_and_templates() {
         assert_eq!(Size::AnsiB.paper(Orientation::Landscape), [431.8, 279.4]);
         assert_eq!(Size::IsoA4.paper(Orientation::Portrait), [210.0, 297.0]);
-        assert_eq!(Size::AnsiB.template(), "asme-b");
-        assert_eq!(Size::IsoA3.template(), "iso-a3");
+        assert_eq!(template_of(Size::AnsiB), "asme-b");
+        assert_eq!(template_of(Size::IsoA3), "iso-a3");
         assert_eq!(Scale::parse("2:1").unwrap().mm_per_m(), 2000.0);
         assert!(Scale::parse("1:01").is_none() && Scale::parse("1:1001").is_none());
         assert_eq!(Standard::Iso.projection(), Angle::First);

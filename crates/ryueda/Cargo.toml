@@ -94,6 +94,10 @@ gix = { version = "0.89", default-features = false, features = ["sha1"] }
 # The merge's properties (tests/merge_props.rs), as ryucad's.
 proptest = "1"
 
+[build-dependencies]
+# The skills' hash (ryueda 15.F): build time only, never in the binary's code.
+sha2 = "0.11"
+
 [[bench]]
 name = "eda"
 harness = false
