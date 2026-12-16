@@ -446,6 +446,144 @@ pub fn installed(dir: &Path, product: &str) -> Vec<Installed> {
     out
 }
 
+/// What the products' drift tests read from skills: fenced blocks with
+/// their attributes, the command lines in them, and the codes in errors
+/// tables. Shared, so ryucad's and ryueda's tests read skills alike.
+pub mod testing {
+    use std::collections::BTreeMap;
+
+    /// A fenced block: ```` ```sh run=divider ```` is `lang` `sh` with
+    /// `attrs` `{run: divider}`; `line` is the opening fence's, from 1.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Block {
+        pub lang: String,
+        pub attrs: BTreeMap<String, String>,
+        pub body: String,
+        pub line: usize,
+    }
+
+    /// Every fenced block in `md`, in order.
+    pub fn blocks(md: &str) -> Vec<Block> {
+        let mut out = Vec::new();
+        let mut open: Option<Block> = None;
+        for (i, line) in md.lines().enumerate() {
+            match (&mut open, line.trim_start().strip_prefix("```")) {
+                (None, Some(info)) => {
+                    let mut words = info.split_whitespace();
+                    let lang = words.next().unwrap_or_default().to_owned();
+                    let attrs = words
+                        .map(|w| match w.split_once('=') {
+                            Some((k, v)) => (k.to_owned(), v.to_owned()),
+                            None => (w.to_owned(), String::new()),
+                        })
+                        .collect();
+                    open = Some(Block {
+                        lang,
+                        attrs,
+                        body: String::new(),
+                        line: i + 1,
+                    });
+                }
+                (Some(_), Some(_)) => out.extend(open.take()),
+                (Some(b), None) => {
+                    b.body.push_str(line);
+                    b.body.push('\n');
+                }
+                (None, None) => {}
+            }
+        }
+        out
+    }
+
+    /// The command lines of a `sh` block, each split into words as a POSIX
+    /// shell would: `\` continuations joined, blank lines and `#` comments
+    /// dropped. Refused, so every line can be pasted and run as it is: a
+    /// line that isn't `program …`, a `<placeholder>`, `$` expansion,
+    /// backticks, and pipes, redirections, `;` and `&` outside quotes.
+    pub fn commands(body: &str, program: &str) -> Result<Vec<Vec<String>>, String> {
+        let mut out = Vec::new();
+        let mut joined = String::new();
+        for line in body.lines() {
+            if let Some(head) = line.strip_suffix('\\') {
+                joined.push_str(head);
+                continue;
+            }
+            joined.push_str(line);
+            let whole = std::mem::take(&mut joined);
+            let l = whole.trim();
+            if l.is_empty() || l.starts_with('#') {
+                continue;
+            }
+            let w = words(l)?;
+            if w.first().map(String::as_str) != Some(program) {
+                return Err(format!("not a {program} command: {l}"));
+            }
+            out.push(w);
+        }
+        Ok(out)
+    }
+
+    /// `line` split into words: '…' literal, "…" with \" \\ \$ \`, and a
+    /// backslash outside quotes escaping the next character.
+    pub fn words(line: &str) -> Result<Vec<String>, String> {
+        let mut out = Vec::new();
+        let mut word: Option<String> = None;
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                ' ' | '\t' => out.extend(word.take()),
+                '\'' => {
+                    let w = word.get_or_insert_with(String::new);
+                    loop {
+                        match chars.next() {
+                            Some('\'') => break,
+                            Some(c) => w.push(c),
+                            None => return Err(format!("unclosed ' in: {line}")),
+                        }
+                    }
+                }
+                '"' => {
+                    let w = word.get_or_insert_with(String::new);
+                    loop {
+                        match chars.next() {
+                            Some('"') => break,
+                            Some('\\') if matches!(chars.peek(), Some('"' | '\\' | '$' | '`')) => {
+                                w.extend(chars.next());
+                            }
+                            Some('$' | '`') => return Err(format!("expansion in \"…\": {line}")),
+                            Some(c) => w.push(c),
+                            None => return Err(format!("unclosed \" in: {line}")),
+                        }
+                    }
+                }
+                '\\' => word.get_or_insert_with(String::new).extend(chars.next()),
+                '$' | '`' => return Err(format!("expansion: {line}")),
+                '|' | '>' | ';' | '&' => return Err(format!("{c} outside quotes: {line}")),
+                '<' => return Err(format!("a <placeholder> or redirection: {line}")),
+                c => word.get_or_insert_with(String::new).push(c),
+            }
+        }
+        out.extend(word);
+        Ok(out)
+    }
+
+    /// The codes in a Markdown table: each row's first cell, when it is
+    /// one backticked snake_case word.
+    pub fn codes(md: &str) -> Vec<String> {
+        md.lines()
+            .filter_map(|l| l.trim().strip_prefix("| `"))
+            .filter_map(|l| l.split_once('`'))
+            .map(|(c, _)| c)
+            .filter(|c| {
+                !c.is_empty()
+                    && c.chars()
+                        .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -653,5 +791,54 @@ mod tests {
             Some(PathBuf::from("C:\\Users\\a").join(".claude").join("skills"))
         );
         assert_eq!(default_dir_from(Some("".into()), None, None), None);
+    }
+
+    #[test]
+    fn blocks_carry_their_language_attributes_and_line() {
+        let md = "# T\n\n```sh run=divider\nryueda check\n```\n\ntext\n\n```json op=board.place\n{\"board\": \"main\"}\n```\n\n```sh expect-error=not_found\nryueda board show nope\n```\n";
+        let b = testing::blocks(md);
+        assert_eq!(b.len(), 3);
+        assert_eq!(
+            (
+                b[0].lang.as_str(),
+                b[0].attrs.get("run").map(String::as_str),
+                b[0].line
+            ),
+            ("sh", Some("divider"), 3)
+        );
+        assert_eq!(b[0].body, "ryueda check\n");
+        assert_eq!(b[1].attrs.get("op").map(String::as_str), Some("board.place"));
+        assert_eq!(
+            b[2].attrs.get("expect-error").map(String::as_str),
+            Some("not_found")
+        );
+    }
+
+    #[test]
+    fn commands_join_continuations_drop_comments_and_split_words() {
+        let body = "# a comment\nryueda board place main R1 \\\n  --at 3,3\n\nryueda place top 'beside R2 R1 right' \"net OUT label\"\nryueda board edit main --stackup '{\"layers\": []}'\n";
+        let c = testing::commands(body, "ryueda").unwrap();
+        assert_eq!(c[0], ["ryueda", "board", "place", "main", "R1", "--at", "3,3"]);
+        assert_eq!(
+            c[1],
+            ["ryueda", "place", "top", "beside R2 R1 right", "net OUT label"]
+        );
+        assert_eq!(c[2][4], "{\"layers\": []}");
+        for bad in [
+            "ryueda board show <BOARD>",
+            "ryueda render --out $(pwd)/x.png",
+            "ryueda check | jq .",
+            "ryueda x `y`",
+            "ryueda parts search capacitance>=100nF",
+            "ls",
+        ] {
+            assert!(testing::commands(bad, "ryueda").is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn codes_are_read_from_tables() {
+        let md = "| Code | Fix |\n|---|---|\n| `not_found` | Look it up |\n| `route_blocked` | Move it |\n| `ryueda docs` | not a code |\n\nprose `dry_run`\n";
+        assert_eq!(testing::codes(md), ["not_found", "route_blocked"]);
     }
 }
