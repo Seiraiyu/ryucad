@@ -256,21 +256,17 @@ pub fn pushers_of<K>(m: &Movable<K>) -> Vec<Pusher> {
             body: m.body(*layer).expect("a track is on its layer"),
             what: Placing::Track,
         }],
-        Movable::Via {
-            net,
-            at,
-            diameter,
-            span,
-            ..
-        } => (span.0..=span.1)
+        Movable::Via { net, at, span, .. } => (span.0..=span.1)
             .filter_map(|l| {
-                // Its copper there, none where it was left out (ryueda 22.B).
+                // Its copper there, none where it was left out, and its
+                // size there (ryueda 22.B).
                 let body = m.body(l)?;
+                let d = m.diameter_on(l)?;
                 Some(Pusher {
                     net: *net,
                     layer: l,
                     segs: vec![(*at, *at)],
-                    half: (diameter + 1) / 2,
+                    half: (d + 1) / 2,
                     body,
                     what: Placing::Via,
                 })
@@ -637,6 +633,34 @@ mod tests {
         assert_eq!(
             via(&3u32, P::new(5_000_000, 0), 600_000, &p, 150_000),
             Err(Refusal::Crosses { by: 3 })
+        );
+    }
+
+    #[test]
+    fn a_stacked_via_pushes_with_its_size_on_each_layer() {
+        // 0.4 mm nominal, 0.8 mm on its inner layer (ryueda 22.B).
+        let m: Movable<u32> = Movable::Via {
+            key: 1,
+            net: 1,
+            at: P::new(0, 0),
+            diameter: 400_000,
+            drill: 200_000,
+            span: (0, 1),
+            diameters: vec![400_000, 800_000],
+        };
+        let ps = pushers_of(&m);
+        assert_eq!(
+            ps.iter().map(|p| (p.layer, p.half)).collect::<Vec<_>>(),
+            [(0, 200_000), (1, 400_000)]
+        );
+        // A 0.6 mm via of another net beside it on the inner layer moves
+        // clear of the larger disc: 400 000 + 150 000 + 300 000 away.
+        let c = via(&3u32, P::new(0, 600_000), 600_000, &ps[1], 150_000).unwrap();
+        assert_eq!(c.x, 0);
+        assert!((850_000..=850_004).contains(&c.y), "{c:?}");
+        assert_eq!(
+            measure::closer(&Body::stroke(c, c, 600_000), &ps[1].body, 150_000),
+            Verdict::No
         );
     }
 
