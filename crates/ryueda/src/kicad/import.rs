@@ -127,9 +127,7 @@ fn classify(paths: &[PathBuf]) -> Result<Sources> {
             );
         }
         match (ext.as_deref(), p.is_dir()) {
-            (Some("kicad_sym"), false) | (Some("kicad_symdir"), true) => {
-                s.symbols.push(p.clone())
-            }
+            (Some("kicad_sym"), false) | (Some("kicad_symdir"), true) => s.symbols.push(p.clone()),
             (Some("pretty"), true) => {
                 s.footprints.extend(pretty(p)?);
                 s.pretties.push(p.clone());

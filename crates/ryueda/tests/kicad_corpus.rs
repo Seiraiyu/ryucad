@@ -24,30 +24,75 @@ const VERSIONS: &[&str] = &["9.0.9", "10.0.9"];
 /// with why. An `import_ignored` field not here fails the test: map it,
 /// or add it here with its reason.
 const IGNORED: &[(&str, &str)] = &[
-    ("dimension", "a dimension drawn on a footprint: a drawing, no copper or connection"),
-    ("fp_text_box", "a footprint's text box: drawn text, which footprints don't hold"),
-    ("text_box", "a symbol's text box: drawn text, which symbols don't hold"),
+    (
+        "dimension",
+        "a dimension drawn on a footprint: a drawing, no copper or connection",
+    ),
+    (
+        "fp_text_box",
+        "a footprint's text box: drawn text, which footprints don't hold",
+    ),
+    (
+        "text_box",
+        "a symbol's text box: drawn text, which symbols don't hold",
+    ),
     ("group", "KiCad's editor grouping of a footprint's items"),
-    ("model.hide", "a model KiCad's 3D view hides; ryueda places it as given"),
+    (
+        "model.hide",
+        "a model KiCad's 3D view hides; ryueda places it as given",
+    ),
     (
         "net_tie_pad_groups",
         "a net tie's bridged pads: stage 16.E's solder jumpers read it (design 1380); \
          whichever of 16.E and 22.C lands second takes this line out",
     ),
     ("pad.drill", "a drill on a surface pad, which has no hole"),
-    ("point", "KiCad 10's reference point on a fab or user layer: a drawing aid"),
+    (
+        "point",
+        "KiCad 10's reference point on a fab or user layer: a drawing aid",
+    ),
     ("private_layers", "layers private to the footprint editor"),
-    ("property.Datasheet", "a footprint's datasheet link: the library component holds one"),
+    (
+        "property.Datasheet",
+        "a footprint's datasheet link: the library component holds one",
+    ),
     ("property.Field4", "a free footprint property: metadata"),
-    ("property.KLC_7.3_PAD1", "a KiCad library convention note: metadata"),
-    ("property.KiLib_Generator", "the name of the script that made the footprint: metadata"),
-    ("symbol.body_styles", "KiCad 10's named body styles: ryueda keeps the first, as De Morgan's"),
-    ("symbol.in_bom", "a library symbol kept out of the BOM: a design's component says that"),
-    ("symbol.in_pos_files", "a library symbol kept out of position files: a placement says that"),
-    ("symbol.on_board", "a library symbol kept off the board: a design's component says that"),
-    ("unit_name", "KiCad 10's names for a symbol's units: ryueda numbers units"),
-    ("zone", "a copper zone drawn in a footprint: left out, as stage 0 decided"),
-    ("zone.keepout.footprints", "a keepout's rule against footprints: ryueda's keepouts rule copper"),
+    (
+        "property.KLC_7.3_PAD1",
+        "a KiCad library convention note: metadata",
+    ),
+    (
+        "property.KiLib_Generator",
+        "the name of the script that made the footprint: metadata",
+    ),
+    (
+        "symbol.body_styles",
+        "KiCad 10's named body styles: ryueda keeps the first, as De Morgan's",
+    ),
+    (
+        "symbol.in_bom",
+        "a library symbol kept out of the BOM: a design's component says that",
+    ),
+    (
+        "symbol.in_pos_files",
+        "a library symbol kept out of position files: a placement says that",
+    ),
+    (
+        "symbol.on_board",
+        "a library symbol kept off the board: a design's component says that",
+    ),
+    (
+        "unit_name",
+        "KiCad 10's names for a symbol's units: ryueda numbers units",
+    ),
+    (
+        "zone",
+        "a copper zone drawn in a footprint: left out, as stage 0 decided",
+    ),
+    (
+        "zone.keepout.footprints",
+        "a keepout's rule against footprints: ryueda's keepouts rule copper",
+    ),
 ];
 
 /// The corpus folder, or `None` when it hasn't been fetched.
@@ -200,7 +245,11 @@ fn one_version(dir: &Path, v: &str) -> Vec<String> {
     let (_dir, mut s) = project();
     let opts = Options {
         // KiCad 10's libraries are `.kicad_symdir` folders.
-        paths: [sorted(&symbols, "kicad_sym"), sorted(&symbols, "kicad_symdir")].concat(),
+        paths: [
+            sorted(&symbols, "kicad_sym"),
+            sorted(&symbols, "kicad_symdir"),
+        ]
+        .concat(),
         footprints: vec![footprints.clone()],
         // KiCad's ${KICAD<N>_SYMBOL_DIR}/Simulation_SPICE.sp (ryueda 12.A).
         spice: vec![symbols.clone()],
@@ -270,10 +319,16 @@ fn one_version(dir: &Path, v: &str) -> Vec<String> {
     println!("footprint libraries with models in {fp_time:?}, symbol libraries in {sym_time:?}");
     for (k, floor) in floors(v) {
         let n = got.get(&k).copied().unwrap_or(0);
-        assert!(n >= floor, "KiCad {v} {k}: {n} imported, pinned.txt records {floor}");
+        assert!(
+            n >= floor,
+            "KiCad {v} {k}: {n} imported, pinned.txt records {floor}"
+        );
     }
     println!("KiCad {v}: fields read nothing from: {ignored:?}");
-    assert!(newer.is_empty(), "KiCad {v} files newer than ryueda reads: {newer:?}");
+    assert!(
+        newer.is_empty(),
+        "KiCad {v} files newer than ryueda reads: {newer:?}"
+    );
     ignored
         .keys()
         .filter(|k| !IGNORED.iter().any(|(f, _)| f == k))

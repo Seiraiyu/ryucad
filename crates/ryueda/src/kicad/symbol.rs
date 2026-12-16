@@ -90,7 +90,9 @@ pub fn is_symdir(path: &std::path::Path) -> bool {
 
 /// A library's name: its file's or folder's stem.
 pub fn library_name(path: &std::path::Path) -> &str {
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or_default()
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
 }
 
 /// The files a library is read from: a `.kicad_sym` itself, or a
@@ -792,8 +794,16 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(
-            jumpers.notes.ignored.iter().map(String::as_str).collect::<Vec<_>>(),
-            ["symbol.duplicate_pin_numbers_are_jumpers", "symbol.in_pos_files"]
+            jumpers
+                .notes
+                .ignored
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [
+                "symbol.duplicate_pin_numbers_are_jumpers",
+                "symbol.in_pos_files"
+            ]
         );
     }
 

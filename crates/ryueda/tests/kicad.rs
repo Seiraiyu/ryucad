@@ -488,10 +488,17 @@ fn a_kicad_10_symbol_folder_imports_as_one_library() {
     };
     let r = import(&mut s, &opts, None).unwrap();
     assert_eq!(r["refused"], json!([]), "{r}");
-    assert_eq!(r["symbols"]["added"], json!(["lib/self/symbol/ryu_dir_r"]), "{r}");
+    assert_eq!(
+        r["symbols"]["added"],
+        json!(["lib/self/symbol/ryu_dir_r"]),
+        "{r}"
+    );
     assert_eq!(
         r["components"]["added"],
-        json!(["lib/self/libcomp/ryu_dir_r", "lib/self/libcomp/ryu_dir_r_10k"]),
+        json!([
+            "lib/self/libcomp/ryu_dir_r",
+            "lib/self/libcomp/ryu_dir_r_10k"
+        ]),
         "{r}"
     );
     let codes: Vec<&str> = r["notices"]

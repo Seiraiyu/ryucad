@@ -22,6 +22,7 @@ pub mod sch;
 pub mod sexpr;
 pub mod sim;
 pub mod symbol;
+pub mod vars;
 
 use crate::coord;
 use crate::error::{Code, Result};
@@ -334,7 +335,10 @@ mod version_tests {
             ("(kicad_symbol_lib (version 20251024))", SYMBOL_VERSION),
             ("(footprint \"x\" (version 20260206))", FOOTPRINT_VERSION),
             ("(kicad_pcb (version 20260206))", super::pcb::BOARD_VERSION),
-            ("(kicad_sch (version 20260306))", super::sch::SCHEMATIC_VERSION),
+            (
+                "(kicad_sch (version 20260306))",
+                super::sch::SCHEMATIC_VERSION,
+            ),
         ] {
             let top = parse(text).unwrap();
             let mut notes = Notes::default();
