@@ -959,6 +959,7 @@ fn live_equals_a_rebuild_after_every_edit() {
         };
         let p = load(&files);
         let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let mut carried = p.clone();
         let mut history = vec![files.clone()];
         let mut r = seed;
         for step in 0..12u32 {
@@ -983,6 +984,7 @@ fn live_equals_a_rebuild_after_every_edit() {
                 assert_eq!(said(live.check()), before, "seed {seed} step {step}: kept");
                 assert_eq!(files, kept, "seed {seed} step {step}: files");
             }
+            let before = files.clone();
             // Kinds 8 and 9 are what a shove, a drag and a via move write
             // (ryueda 8.B).
             match board_gen::next(&mut r) % 11 {
@@ -995,7 +997,15 @@ fn live_equals_a_rebuild_after_every_edit() {
                     history.push(files.clone());
                 }
             }
-            let p = load(&files);
+            // Carried as a session carries it (ryueda 21.B), so the kept
+            // pieces take their carried path.
+            let p = carry(&carried, &before, &files, &Default::default());
+            assert_eq!(
+                format!("{p:#?}"),
+                format!("{:#?}", load(&files)),
+                "seed {seed} step {step}: carried"
+            );
+            carried = p.clone();
             let b = &p.boards[&id];
             *how.entry(format!("{:?}", live.update(&p, b).unwrap()))
                 .or_insert(0) += 1;
