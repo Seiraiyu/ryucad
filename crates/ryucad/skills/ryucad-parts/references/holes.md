@@ -39,7 +39,8 @@ ryucad rebuild housing
 **Which way it goes.** A coaxial hole drills along its edge's circle normal.
 On a boss's top edge that normal points up, out of the material, so the hole
 needs `--reverse` (#1633). Without it, the write is accepted and `rebuild`
-fails with `invalid_extent`:
+answers `rebuild_failed`, whose feature error is `invalid_extent`
+(`error.details.parts[0].features[]`, the hole's `error.code`):
 
 ```sh run=bore expect-error=rebuild_failed
 ryucad feature add housing hole --id wrong --coaxial housing/flange/9567bf784a42365748cb14eb3559d858 --diameter 20 --depth through_all

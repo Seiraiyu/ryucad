@@ -32,42 +32,56 @@ ryucad init --unit mm
 ```python run=empty
 import ryucad
 
-TOP = "3c6abb8b056a30e104ca301d87dab6ce"   # the flange's top face, from inspect
-
-def housing(width="80 mm", bore="30 mm"):
-    return ryucad.op(
-        "part.ensure",
-        part="housing",
-        params={"w": width, "bore_d": bore},
-        features=[
-            {"id": "flange", "type": "box",
-             "params": {"x": "w", "y": "w", "z": "10 mm"},
-             "placement": {"origin": ["-w / 2", "-w / 2", "0 mm"]}},
-            {"id": "boss", "type": "cylinder", "operation": "join", "targets": ["flange"],
-             "params": {"radius": "25 mm", "height": "30 mm"},
-             "placement": {"origin": ["0 mm", "0 mm", "10 mm"]}},
+def housing(width="80 mm", holes=True, top=None):
+    """The whole part, every time: one part.ensure with its full feature list."""
+    features = [
+        {"id": "flange", "type": "box",
+         "params": {"x": "w", "y": "w", "z": "10 mm"},
+         "placement": {"origin": ["-w / 2", "-w / 2", "0 mm"]}},
+        {"id": "boss", "type": "cylinder", "operation": "join", "targets": ["flange"],
+         "params": {"radius": "25 mm", "height": "30 mm"},
+         "placement": {"origin": ["0 mm", "0 mm", "10 mm"]}},
+    ]
+    if holes:
+        features += [
             {"id": "bolt-sketch", "type": "sketch",
-             "face": f"housing/flange/{TOP}", "face_origin": "",
+             "face": f"housing/flange/{top}", "face_origin": "",
              "ops": [{"op": "add", "type": "point", "id": "p1", "at": ["30 mm", "30 mm"]}]},
             {"id": "bolt", "type": "hole", "sketch": "bolt-sketch", "form": "counterbore",
              "diameter": "6.6 mm", "counterbore": {"diameter": "11 mm", "depth": "4 mm"},
              "depth": "through_all"},
             {"id": "bolts", "type": "pattern", "features": ["bolt"], "form": "circular",
              "axis": "z", "count": 4, "angle": "360 deg"},
-        ],
-    )
+        ]
+    return ryucad.op("part.ensure", part="housing", params={"w": width}, features=features)
+
+def top_face(cad):
+    """The flange's top face: a plane facing +z at z = 10 mm (inspect is in metres)."""
+    body = cad.call("inspect", part="housing")["bodies"][0]
+    return next(f["name"] for f in body["faces"]
+                if f["origin"]["feature"] == "flange"
+                and f["surface"]["type"] == "plane"
+                and f["surface"]["frame"]["z"] == [0.0, 0.0, 1.0]
+                and abs(f["surface"]["frame"]["origin"][2] - 0.010) < 1e-9)
 
 with ryucad.connect(".") as cad:
-    answer = cad.batch([housing()])
-    print(answer["parts"])                       # {'housing': {'status': 'created', ...}}
+    # 1. The base, so there are faces to name.
+    cad.batch([housing(holes=False)])
+    # 2. Name the face from inspect, then the whole part in one batch.
+    top = top_face(cad)
+    answer = cad.batch([housing(top=top)])
     assert answer["rebuild"]["failed"] == 0, answer["rebuild"]
+    print(answer["parts"])                        # {'housing': {'status': 'updated', ...}}
     print(cad.call("mass", of="housing")["parts"][0]["volume"]["value"])
-    again = cad.batch([housing(width="90 mm")])  # only the parameters change
-    print(again["parts"]["housing"]["status"])   # updated
+    # 3. Change a parameter: the same ensure, only what differs is written.
+    again = cad.batch([housing(width="90 mm", top=top)])
+    print(again["parts"]["housing"]["status"])    # updated
 ```
 
-- **Names are stable.** Build once, `inspect`, and put face and edge names in
-  the script. They survive parameter changes.
+- **Names are stable.** A face's name survives parameter changes, so once
+  `top_face` has found it, the same name works for every rebuild. Pick faces
+  and edges by what `inspect` says of them (type, normal, position), never by
+  a name copied from another project.
 - **Always send the whole feature list.** An empty `features` deletes the part
   (#1639).
 - **Check `answer["rebuild"]["failed"]`.** A batch can be written and still

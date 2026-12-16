@@ -10,7 +10,7 @@ These are the ones you will meet first.
 | `invalid_param` | A flag the feature type doesn't take, or a reference in the wrong place. | Read the message. `ryucad feature types` lists each type's fields. A mate's connector starts with the assembly: `drive/h/flange/<name>`. |
 | `unit_mismatch` | A bare number where a length was wanted, in a parameter. | Give the unit: `param set p w="100 mm"`. |
 | `rebuild_failed` | The feature was written but doesn't build. | Read `details.parts[].features[]`: the failing feature's `error`. Edit it or `ryucad undo`. |
-| `invalid_extent` | A hole or extrude would cut nothing: it points away from the solid. | For a hole, put its sketch on the face it enters, or add `--reverse` to a `--coaxial` hole. See `ryucad docs holes`. |
+| `rebuild_failed`, whose feature error is `invalid_extent` | A hole or extrude would cut nothing: it points away from the solid. | For a hole, put its sketch on the face it enters, or add `--reverse` to a `--coaxial` hole. See `ryucad docs holes`. |
 | `conflict` | `--expect` was given and the part changed since. | Read the part again, then write with the new `revision`. |
 | `no_live_session` | `undo` and live views need the project's daemon. | Drop `--no-daemon` (and `RYUCAD_NO_DAEMON`). |
 | `usage` | Bad arguments. | `ryucad <command> --help`. A negative list needs `=`: `--origin=-40,-40,0`. |
