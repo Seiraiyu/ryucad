@@ -532,6 +532,11 @@ details! {
         key("unit", Str, "The unit the item is counted in."),
     ],
     BoardStackupInvalid => [],
+    BoardDocumentNotFound => [
+        key("board", Str, "The board the document was asked of."),
+        key("document", Str, "The document ID asked for."),
+        key("documents", Arr, "The documents the board has, by ID."),
+    ],
     BoardLayerNotFound => [
         key("layer", Str, "The layer named, which the board's stackup doesn't have."),
     ],

@@ -357,6 +357,7 @@ class Code(str, Enum):
     HOLE_PLACE_AMBIGUOUS = "hole_place_ambiguous"
     EXPORT_SHEET_BREP_SKIPPED = "export_sheet_brep_skipped"
     DRAWING_NOT_FOUND = "drawing_not_found"
+    BOARD_DOCUMENT_NOT_FOUND = "board_document_not_found"
     DRAWING_VIEW_FAILED = "drawing_view_failed"
     DRAWING_VIEW_UNCERTAIN = "drawing_view_uncertain"
     DRAWING_REFERENCE_UNRESOLVED = "drawing_reference_unresolved"
@@ -965,6 +966,7 @@ EXIT: dict[Code, int] = {
     Code.HOLE_PLACE_AMBIGUOUS: 1,
     Code.EXPORT_SHEET_BREP_SKIPPED: 1,
     Code.DRAWING_NOT_FOUND: 1,
+    Code.BOARD_DOCUMENT_NOT_FOUND: 1,
     Code.DRAWING_VIEW_FAILED: 1,
     Code.DRAWING_VIEW_UNCERTAIN: 1,
     Code.DRAWING_REFERENCE_UNRESOLVED: 1,

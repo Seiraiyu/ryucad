@@ -1057,6 +1057,10 @@ pub enum Code {
     /// No drawing of that ID in the part (design 417); the details name
     /// the part and the drawings it has (`drawings`).
     DrawingNotFound,
+    /// No board document of that ID on the board (ryueda 20.D, design
+    /// 1357): the details name the board, the document asked for and the
+    /// documents it has.
+    BoardDocumentNotFound,
     /// A view the kernel couldn't project (`ViewError::Uncertain` at a
     /// face, an edge whose image couldn't be found): its `reason`, the
     /// kernel's text (`kernel`) and the faces it names as references
@@ -2226,6 +2230,7 @@ impl Code {
         Code::HolePlaceAmbiguous,
         Code::ExportSheetBrepSkipped,
         Code::DrawingNotFound,
+        Code::BoardDocumentNotFound,
         Code::DrawingViewFailed,
         Code::DrawingViewUncertain,
         Code::DrawingReferenceUnresolved,
@@ -3226,6 +3231,7 @@ mod tests {
     fn drawing_codes_are_the_agents_to_fix() {
         for (c, name) in [
             (Code::DrawingNotFound, "drawing_not_found"),
+            (Code::BoardDocumentNotFound, "board_document_not_found"),
             (Code::DrawingViewFailed, "drawing_view_failed"),
             (Code::DrawingViewUncertain, "drawing_view_uncertain"),
             (

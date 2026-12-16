@@ -467,6 +467,11 @@ measure_check_failed exit 1 "Measure check failed"
   range any Its range as written (null without one).
   status str Its status now: fail, failed, measured or outdated.
 
+board_document_not_found exit 1 "Board document not found"
+  board str The board the document was asked of.
+  document str The document ID asked for.
+  documents arr The documents the board has, by ID.
+
 sym_pin_inward exit 1 "Sym pin inward"
   at arr The pin's connection point, [x, y] nm in the symbol's frame.
   side str The side it points to now, back across its body.
