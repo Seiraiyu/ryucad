@@ -293,7 +293,12 @@ pub(crate) fn shape(x: &Form) -> FormShape {
             diameter: diameter.meters(),
             height: height.meters(),
         },
-        Shape::Bead { width, depth, flat } => FormShape::Bead {
+        Shape::Bead {
+            width,
+            depth,
+            flat,
+            ends,
+        } => FormShape::Bead {
             width: width.meters(),
             depth: depth.meters(),
             profile: if *flat {
@@ -301,7 +306,10 @@ pub(crate) fn shape(x: &Form) -> FormShape {
             } else {
                 ryukei::sheet_metal::BeadProfile::Round
             },
-            ends: [ryukei::sheet_metal::BeadEnd::Round; 2],
+            ends: ends.map(|e| match e {
+                crate::doc::form::End::Round => ryukei::sheet_metal::BeadEnd::Round,
+                crate::doc::form::End::Open => ryukei::sheet_metal::BeadEnd::Open,
+            }),
         },
         Shape::Offset { height, ramp } => {
             let h = height.meters();

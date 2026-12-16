@@ -2004,7 +2004,9 @@ fn form_callout(
             line.push(Run::Symbol(Symbol::Diameter));
             line.push(Run::Text(format!("{}{by}{}", len(diameter), len(height))));
         }
-        Shape::Bead { width, depth, flat } => line.push(Run::Text(format!(
+        Shape::Bead {
+            width, depth, flat, ..
+        } => line.push(Run::Text(format!(
             "BEAD {}{by}{} {}",
             len(width),
             len(depth),

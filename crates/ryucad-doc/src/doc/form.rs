@@ -23,6 +23,42 @@ use serde_json::{Value, json};
 /// The feature format forms are new in.
 pub const FORMAT: u64 = 29;
 
+/// The feature format a bead's `ends` or an offset's `open_along` are
+/// new in (ryucad 45.A): only a form that writes one is at it.
+pub const ENDS_FORMAT: u64 = 32;
+
+/// Whether a feature's JSON needs [`ENDS_FORMAT`]: a form with `ends`
+/// or `open_along`.
+pub fn json_needs_ends(v: &Value) -> bool {
+    v.get("type").and_then(Value::as_str) == Some("form")
+        && (v.get("ends").is_some() || v.get("open_along").is_some())
+}
+
+/// How a bead's end is closed (ryucad 45.A): `round` (42.D's) or `open`
+/// (running out through a flange's edge).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Round,
+    Open,
+}
+
+impl End {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            End::Round => "round",
+            End::Open => "open",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<End> {
+        match s {
+            "round" => Some(End::Round),
+            "open" => Some(End::Open),
+            _ => None,
+        }
+    }
+}
+
 /// The kerf a bridge's lances take unless written, in millimetres.
 pub const KERF_MM: f64 = 0.1;
 
@@ -83,6 +119,8 @@ pub enum Shape {
         width: Quantity,
         depth: Quantity,
         flat: bool,
+        /// Its path's start's end and its end's (ryucad 45.A).
+        ends: [End; 2],
     },
     /// Round each of `loops` (ryucad 42.D).
     Offset { height: Quantity, ramp: Ramp },
@@ -127,6 +165,9 @@ pub struct Form {
     pub rotation: Option<Quantity>,
     pub down: bool,
     pub radius: Option<Quantity>,
+    /// An offset's loop entities that run along a flange's edge (ryucad
+    /// 45.A): no ramp there.
+    pub open_along: Vec<Id>,
 }
 
 /// The fields a request may give a form.
@@ -149,6 +190,8 @@ pub const REQUEST_FIELDS: &[&str] = &[
     "path",
     "loops",
     "profile",
+    "ends",
+    "open_along",
     "rotation",
     "direction",
     "radius",
@@ -237,11 +280,19 @@ impl Form {
                 v["diameter"] = json!(diameter.text());
                 v["height"] = json!(height.text());
             }
-            Shape::Bead { width, depth, flat } => {
+            Shape::Bead {
+                width,
+                depth,
+                flat,
+                ends,
+            } => {
                 v["width"] = json!(width.text());
                 v["depth"] = json!(depth.text());
                 if *flat {
                     v["profile"] = json!("flat");
+                }
+                if *ends != [End::Round; 2] {
+                    v["ends"] = json!([ends[0].as_str(), ends[1].as_str()]);
                 }
             }
             Shape::Offset { height, ramp } => {
@@ -274,6 +325,9 @@ impl Form {
             Shape::Bead { .. } => v["path"] = json!(self.path),
             Shape::Offset { .. } | Shape::FlangedCutout { .. } => v["loops"] = json!(self.loops),
             _ => v["points"] = json!(self.points),
+        }
+        if !self.open_along.is_empty() {
+            v["open_along"] = json!(self.open_along);
         }
         if let Some(r) = &self.rotation {
             v["rotation"] = json!(r.text());
@@ -411,6 +465,10 @@ impl Form {
                     "profile is round or flat",
                 )?
                 .unwrap_or(false),
+                ends: match o.take_opt("ends") {
+                    None => [End::Round; 2],
+                    Some(v) => ends(&v)?,
+                },
             },
             Some("offset") => Shape::Offset {
                 height: positive(
@@ -447,6 +505,22 @@ impl Form {
             _ => points_ = points(o.take("points")?)?,
         }
         let points = points_;
+        // `ends` belongs to a bead and `open_along` to an offset alone.
+        if !matches!(shape, Shape::Bead { .. }) && o.take_opt("ends").is_some() {
+            return Err(invalid("/ends", "only a bead has ends"));
+        }
+        let open_along = match o.take_opt("open_along") {
+            None => Vec::new(),
+            Some(v) if matches!(shape, Shape::Offset { .. }) => {
+                entities(v, "/open_along", "open_along")?
+            }
+            Some(_) => {
+                return Err(invalid(
+                    "/open_along",
+                    "only an offset runs open along a flange's edge",
+                ));
+            }
+        };
         let rotation = if !shape.at_points() {
             None
         } else {
@@ -479,8 +553,23 @@ impl Form {
             rotation,
             down,
             radius,
+            open_along,
         })
     }
+}
+
+/// A bead's `ends`: two kinds, the path's start's and its end's.
+fn ends(v: &Value) -> Result<[End; 2]> {
+    let a = v
+        .as_array()
+        .filter(|a| a.len() == 2)
+        .ok_or_else(|| invalid("/ends", "ends is [start, end], each round or open"))?;
+    let kind = |i: usize| {
+        a[i].as_str()
+            .and_then(End::parse)
+            .ok_or_else(|| invalid(&format!("/ends/{i}"), "an end is round or open"))
+    };
+    Ok([kind(0)?, kind(1)?])
 }
 
 /// A bead's path or a form's loops: a non-empty list of sketch entity
@@ -543,6 +632,54 @@ mod tests {
         let f = Form::from_fields(&mut o, Unit::Mm, &Env::empty())?;
         o.finish()?;
         Ok(f)
+    }
+
+    #[test]
+    fn a_beads_ends_and_an_offsets_open_along_round_trip_and_defaults_write_nothing() {
+        let bead = json!({"target": "plate", "sketch": "t", "shape": "bead", "path": ["l1"],
+                          "width": "6 mm", "depth": "2 mm", "ends": ["open", "round"]});
+        let b = read(bead.clone()).unwrap();
+        let Shape::Bead { ends, .. } = &b.shape else {
+            panic!()
+        };
+        assert_eq!(*ends, [End::Open, End::Round]);
+        assert_eq!(b.fields(), bead);
+        // Round at both ends is written as nothing.
+        let plain = json!({"target": "plate", "sketch": "t", "shape": "bead", "path": ["l1"],
+                           "width": "6 mm", "depth": "2 mm", "ends": ["round", "round"]});
+        assert!(read(plain).unwrap().fields().get("ends").is_none());
+        let offset = json!({"target": "plate", "sketch": "t", "shape": "offset", "loops": ["r1"],
+                            "height": "3 mm", "ramp": {"angle": "45 deg"}, "open_along": ["r1"]});
+        let o = read(offset.clone()).unwrap();
+        assert_eq!(o.open_along, vec![Id::parse("r1", "entity").unwrap()]);
+        assert_eq!(o.fields(), offset);
+    }
+
+    #[test]
+    fn ends_and_open_along_out_of_place_are_refused_at_their_pointers() {
+        let at = |v: Value| read(v).unwrap_err().details["pointer"].clone();
+        let bead = |ends: Value| {
+            json!({"target": "plate", "sketch": "t", "shape": "bead",
+                   "path": ["l1"], "width": "6 mm", "depth": "2 mm", "ends": ends})
+        };
+        assert_eq!(at(bead(json!(["open"]))), "/ends");
+        assert_eq!(at(bead(json!(["open", "round", "open"]))), "/ends");
+        assert_eq!(at(bead(json!(["open", "mitre"]))), "/ends/1");
+        assert_eq!(
+            at(json!({"target": "plate", "sketch": "t", "shape": "offset", "loops": ["r1"],
+                      "height": "3 mm", "ramp": {"angle": "45 deg"}, "ends": ["open", "open"]})),
+            "/ends"
+        );
+        assert_eq!(
+            at(json!({"target": "plate", "sketch": "t", "shape": "bead", "path": ["l1"],
+                      "width": "6 mm", "depth": "2 mm", "open_along": ["l1"]})),
+            "/open_along"
+        );
+        assert_eq!(
+            at(json!({"target": "plate", "sketch": "t", "shape": "offset", "loops": ["r1"],
+                      "height": "3 mm", "ramp": {"angle": "45 deg"}, "open_along": []})),
+            "/open_along"
+        );
     }
 
     #[test]
