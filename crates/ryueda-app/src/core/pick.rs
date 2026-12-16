@@ -127,6 +127,7 @@ pub fn distance(shape: &Shape, p: P) -> f64 {
             width,
             ..
         } => box_distance(p, text_box(*at, *size, *width, *anchor, *vertical)),
+        Shape::Image { rect, .. } => box_distance(p, *rect),
     }
 }
 

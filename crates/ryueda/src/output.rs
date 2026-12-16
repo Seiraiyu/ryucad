@@ -12,7 +12,7 @@ use crate::id::Id;
 use crate::netlist;
 use crate::pdf::{self, Link, Mark, Page};
 use crate::project::Project;
-use crate::schem::{self, BORDER, Laid, TITLE_BAND};
+use crate::schem::{self, BORDER, Laid};
 use ryusch::font::{Anchor, MIN_SIZE};
 use ryusch::geom::{Nm, Rect};
 use ryusch::layout::LabelKind;
@@ -208,8 +208,13 @@ pub struct Against<'a> {
 }
 
 /// `output`: design `design`'s PDF and what it holds.
-pub fn output(p: &Project, design: Option<&str>, layers: Layers) -> Result<(Value, Vec<u8>)> {
-    let (v, design_name, pages, tree) = output_pages(p, design, layers, None)?;
+pub fn output(
+    p: &Project,
+    design: Option<&str>,
+    layers: Layers,
+    dates: &crate::title_block::Dates,
+) -> Result<(Value, Vec<u8>)> {
+    let (v, design_name, pages, tree) = output_pages(p, design, layers, None, dates)?;
     Ok((v, pdf::write(&design_name, &pages, &tree)))
 }
 
@@ -222,8 +227,13 @@ pub fn compare(
     design: Option<&str>,
     layers: Layers,
 ) -> Result<(Value, Option<Vec<u8>>)> {
-    let (mut v, name, pages, tree) =
-        output_pages(p, design, layers, Some(&Against { project: then, rev }))?;
+    let (mut v, name, pages, tree) = output_pages(
+        p,
+        design,
+        layers,
+        Some(&Against { project: then, rev }),
+        &Default::default(),
+    )?;
     if pages.is_empty() {
         v["unchanged"] = json!(true);
         return Ok((v, None));
@@ -238,9 +248,11 @@ fn output_pages(
     design: Option<&str>,
     layers: Layers,
     compare: Option<&Against>,
+    dates: &crate::title_block::Dates,
 ) -> Result<(Value, String, Vec<Page>, Vec<Mark>)> {
     let d = netlist::one_design(p, design)?;
     let root = netlist::design_root(p, &d)?;
+    let band = schem::band(p);
     let mut laid: BTreeMap<Id, Laid> = BTreeMap::new();
     let mut failed: BTreeMap<Id, Error> = BTreeMap::new();
     let nodes = walk(p, &mut laid, &mut failed, &root, layers)?;
@@ -419,8 +431,8 @@ fn output_pages(
         // Where on the page each is: its paper and the sheet's origin as
         // the page draws them.
         let area = l.built.input.area_in(&l.outcome.layout, &s.sheet);
-        let paper = [area[0] + 2 * BORDER, area[1] + 2 * BORDER + TITLE_BAND];
-        let origin = [BORDER, BORDER + TITLE_BAND];
+        let paper = [area[0] + 2 * BORDER, area[1] + 2 * BORDER + band];
+        let origin = [BORDER, BORDER + band];
         let mut drawn: Vec<(Vec<String>, Rect)> = paint
             .labels
             .iter()
@@ -443,10 +455,16 @@ fn output_pages(
     let mut pages: Vec<Page> = Vec::new();
     let mut listing = Vec::new();
     let style_layers = crate::cascade::Layers::of(p);
+    let resolved = crate::title_block::resolve(p);
     for (pg, s) in sheets.iter().enumerate() {
         let node = &nodes[s.node];
         let b = p.conn.block(&node.block)?;
-        let title = title_block(
+        let paper_size = {
+            let l = &laid[&node.block];
+            let area = l.built.input.area_in(&l.outcome.layout, &s.sheet);
+            [area[0] + 2 * BORDER, area[1] + 2 * BORDER + band]
+        };
+        let values = title_values(
             p,
             &style_layers,
             b,
@@ -455,6 +473,17 @@ fn output_pages(
             &s.name,
             s.count,
             format!("{}/{}", pg + 1, sheets.len()),
+            pg + 1,
+            sheets.len(),
+            schem::paper_name(p, &laid[&node.block].outcome.layout, &s.sheet),
+            dates,
+        );
+        let under = crate::title_block::under(
+            paper_size,
+            &resolved,
+            pg == 0,
+            &values,
+            &ryusch::style::Look::default(),
         );
         let paint = &painted[pg];
         let mut items = paint.items.clone();
@@ -501,12 +530,10 @@ fn output_pages(
         }));
         // Its sheet's own paper (plan 2.A): the drawing area, the border
         // and the title band at its foot (plan 2.E).
-        let l = &laid[&node.block];
-        let area = l.built.input.area_in(&l.outcome.layout, &s.sheet);
         pages.push(Page {
-            paper: [area[0] + 2 * BORDER, area[1] + 2 * BORDER + TITLE_BAND],
-            title,
-            origin: [BORDER, BORDER + TITLE_BAND],
+            paper: paper_size,
+            under,
+            origin: [BORDER, BORDER + band],
             items,
             links,
         });
@@ -605,12 +632,14 @@ fn output_pages(
     Ok((v, design_name, pages, tree))
 }
 
-/// What a sheet's title block says (plan 2.E): the style's title fields
-/// filled from block `b`'s levels (with `design`, `block`, `sheet` and
-/// `sheets` built in), `<design> · <block>` with the layer, and `sheet`
-/// (`n/m`). The PDF's pages and `scene` (plan 3.B) fill theirs so.
+/// What a page's title block reads (plans 2.E and 18.A): the style's
+/// five fields filled from block `b`'s levels, the page's `design_block`
+/// and `sheet_of` (`n/m`), the built-ins (`design`, `block`, `sheet`,
+/// `sheets`, `page`, `pages`, `paper`, `commit_date`, `output_date`),
+/// and every property the levels set. The PDF's pages and `scene` (plan
+/// 3.B) fill theirs so.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn title_block(
+pub(crate) fn title_values(
     p: &Project,
     style: &crate::cascade::Layers,
     b: &crate::design::BlockFiles,
@@ -618,41 +647,157 @@ pub(crate) fn title_block(
     layer: &str,
     sheet_name: &str,
     count: usize,
-    sheet: String,
-) -> crate::pdf::TitleBlock {
+    sheet_of: String,
+    page: usize,
+    pages: usize,
+    paper: String,
+    dates: &crate::title_block::Dates,
+) -> crate::title_block::Values {
     let block_name = b
         .block
         .item
         .as_ref()
         .map_or(b.id.to_string(), |x| x.name.clone());
-    let lv = schem::levels(
-        p,
-        b,
-        BTreeMap::from([
-            ("design", design_name.to_owned()),
-            ("block", block_name.clone()),
-            ("sheet", sheet_name.to_owned()),
-            ("sheets", count.to_string()),
-        ]),
-    );
-    let fill = |f: crate::style::TitleField| {
-        crate::props::Template::parse(&style.title_field(f))
+    let built = BTreeMap::from([
+        ("design", design_name.to_owned()),
+        ("block", block_name.clone()),
+        ("sheet", sheet_name.to_owned()),
+        ("sheets", count.to_string()),
+        ("page", page.to_string()),
+        ("pages", pages.to_string()),
+        ("paper", paper),
+        ("commit_date", dates.commit.clone()),
+        ("output_date", dates.output.clone()),
+    ]);
+    let lv = schem::levels(p, b, built.clone());
+    let mut v: BTreeMap<String, String> = lv.flatten();
+    for (k, x) in built {
+        v.insert(k.to_owned(), x);
+    }
+    for f in crate::style::TitleField::ALL {
+        let text = crate::props::Template::parse(&style.title_field(f))
             .and_then(|t| t.render(&|n| Some(lv.get(n).unwrap_or_default())))
-            .unwrap_or_default()
-    };
+            .unwrap_or_default();
+        v.insert(f.as_str().to_owned(), text);
+    }
     let mut design_block = format!("{design_name} · {block_name}");
     if !layer.is_empty() {
         design_block.push_str(&format!(" · layer {layer}"));
     }
-    crate::pdf::TitleBlock {
-        title: fill(crate::style::TitleField::Title),
-        number: fill(crate::style::TitleField::Number),
-        organisation: fill(crate::style::TitleField::Organisation),
-        design_block,
-        revision: fill(crate::style::TitleField::Revision),
-        date: fill(crate::style::TitleField::Date),
-        sheet,
+    v.insert("design_block".into(), design_block);
+    v.insert("sheet_of".into(), sheet_of);
+    crate::title_block::Values(v)
+}
+
+/// One sheet of a design as its committed layouts page it (plan 18.A):
+/// its block, the instance path and stack letters reaching it, its
+/// sheet's ID and name. A block with no layout that reads is one sheet
+/// (`sheet` empty).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredPage {
+    pub block: Id,
+    pub path: Vec<Id>,
+    pub layer: String,
+    pub sheet: String,
+    pub name: String,
+}
+
+/// Every page of the design whose root is `root` (its root first, depth
+/// first, a block's sheets in canvas order and then the blocks its
+/// symbols place, by where they sit), from the committed layout files
+/// alone: what `output` pages with every layer, without laying anything
+/// out.
+pub fn stored_pages(p: &Project, root: &Id) -> Vec<StoredPage> {
+    let mut out = Vec::new();
+    // Each entry: the block, the instance path, the stack letters, and
+    // the blocks above it (a block placing itself stops there, as
+    // `schem::layers` does).
+    let mut stack: Vec<(Id, Vec<Id>, String, Vec<Id>)> =
+        vec![(root.clone(), Vec::new(), String::new(), Vec::new())];
+    while let Some((block, path, layer, above)) = stack.pop() {
+        if path.len() > 64 {
+            continue;
+        }
+        let Ok(b) = p.conn.block(&block) else {
+            continue;
+        };
+        let layout = b.layout.as_ref().and_then(|l| l.as_ref().ok());
+        match layout {
+            Some(l) => {
+                for sid in ryusch::canvas::order(l) {
+                    let name = l.sheets[&sid].name.clone();
+                    out.push(StoredPage {
+                        block: block.clone(),
+                        path: path.clone(),
+                        layer: layer.clone(),
+                        sheet: sid,
+                        name,
+                    });
+                }
+            }
+            None => out.push(StoredPage {
+                block: block.clone(),
+                path: path.clone(),
+                layer: layer.clone(),
+                sheet: String::new(),
+                name: String::new(),
+            }),
+        }
+        // Children by where their symbols (a stack's front's) sit: sheet,
+        // top down, left to right; unplaced ones last, by ID.
+        let order = layout.map(ryusch::canvas::order).unwrap_or_default();
+        let place = |iid: &Id| {
+            let at = layout.and_then(|l| {
+                l.placed.get(&format!("instance:{iid}")).or_else(|| {
+                    // A stack is placed under its front: its first
+                    // instance of the same block, by ID.
+                    let of = &b.instances.get(iid)?.item.as_ref().ok()?.of;
+                    let front = b
+                        .instances
+                        .iter()
+                        .find(|(_, x)| x.item.as_ref().is_ok_and(|x| &x.of == of))?;
+                    l.placed.get(&format!("instance:{}", front.0))
+                })
+            });
+            at.map_or((usize::MAX, 0, 0), |x| {
+                (
+                    order
+                        .iter()
+                        .position(|k| *k == x.sheet)
+                        .unwrap_or(usize::MAX),
+                    -x.at[1],
+                    x.at[0],
+                )
+            })
+        };
+        let mut kids: Vec<((usize, i64, i64), Id)> = b
+            .instances
+            .keys()
+            .map(|iid| (place(iid), iid.clone()))
+            .collect();
+        kids.sort();
+        // Pushed in reverse, so the first child is walked first.
+        for (_, iid) in kids.into_iter().rev() {
+            let Some(inst) = b.instances.get(&iid).and_then(|x| x.item.as_ref().ok()) else {
+                continue;
+            };
+            if above.contains(&inst.of) || inst.of == block {
+                continue;
+            }
+            let (index, count) = netlist::stack_of(b, &iid);
+            let mine = if count > 1 {
+                crate::props::letter(index)
+            } else {
+                String::new()
+            };
+            let mut next = path.clone();
+            next.push(iid.clone());
+            let mut up = above.clone();
+            up.push(block.clone());
+            stack.push((inst.of.clone(), next, join(&layer, &mine), up));
+        }
     }
+    out
 }
 
 /// The layout key of what a pin's connection names.
@@ -755,18 +900,33 @@ mod tests {
     fn the_title_block_reads_the_style_and_the_properties() {
         let (_dir, p) =
             crate::netlist::tests::project_with_properties(&[("doc_number", "SB-1"), ("rev", "C")]);
-        let (_, _, pages, _) = output_pages(&p, None, Layers::All, None).unwrap();
-        let t = &pages[0].title;
-        assert_eq!((t.number.as_str(), t.revision.as_str()), ("SB-1", "C"));
-        assert_eq!(t.date, "", "no date property: empty, never a time stamp");
-        assert!(t.sheet.starts_with("1/"));
-        assert!(!t.title.is_empty(), "the design's name by default");
+        let (_, _, pages, _) =
+            output_pages(&p, None, Layers::All, None, &Default::default()).unwrap();
+        // The built-in block's values, in its cells' order: Title,
+        // Number, Organisation, Design · block, Rev, Date, Sheet.
+        let values: Vec<&str> = pages[0]
+            .under
+            .iter()
+            .filter_map(|i| match i {
+                ryusch::paint::Item::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(values.contains(&"SB-1"), "{values:?}");
+        assert!(values.contains(&"C"), "{values:?}");
+        assert!(values.iter().any(|v| v.starts_with("1/")), "{values:?}");
+        let i = values.iter().position(|v| *v == "Date").unwrap();
+        assert_eq!(
+            values[i + 1],
+            "",
+            "no date property: empty, never a time stamp"
+        );
     }
 
     #[test]
     fn a_design_pages_its_stack_once_per_layer() {
         let (_dir, p) = crate::netlist::tests::project(&[]);
-        let (v, bytes) = output(&p, None, Layers::All).unwrap();
+        let (v, bytes) = output(&p, None, Layers::All, &Default::default()).unwrap();
         let pages = v["pages"].as_array().unwrap();
         // The root's sheet, then block s for ch_a and for ch_b.
         let at: Vec<(&str, &str)> = pages
@@ -779,8 +939,13 @@ mod tests {
             text.contains("/Subtype /Link"),
             "the stack links to its block"
         );
-        assert_eq!(bytes, output(&p, None, Layers::All).unwrap().1);
-        let (v, _) = output(&p, None, Layers::First).unwrap();
+        assert_eq!(
+            bytes,
+            output(&p, None, Layers::All, &Default::default())
+                .unwrap()
+                .1
+        );
+        let (v, _) = output(&p, None, Layers::First, &Default::default()).unwrap();
         let at: Vec<&str> = v["pages"]
             .as_array()
             .unwrap()
@@ -796,7 +961,7 @@ mod tests {
             "blocks/s/block.json",
             serde_json::json!({"kind": "ryueda.block", "format": 1, "name": 7}),
         )]);
-        let (v, bytes) = output(&p, None, Layers::All).unwrap();
+        let (v, bytes) = output(&p, None, Layers::All, &Default::default()).unwrap();
         let blocks: Vec<&str> = v["pages"]
             .as_array()
             .unwrap()
@@ -901,7 +1066,8 @@ mod tests {
         .unwrap();
         session.reload().unwrap();
         let p = session.project();
-        let (v, _, pages, _) = output_pages(p, None, Layers::All, None).unwrap();
+        let (v, _, pages, _) =
+            output_pages(p, None, Layers::All, None, &Default::default()).unwrap();
         let listing: Vec<(&str, &str)> = v["pages"]
             .as_array()
             .unwrap()

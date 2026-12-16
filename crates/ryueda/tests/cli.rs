@@ -1052,6 +1052,13 @@ fn every_protocol_method_has_a_command() {
         ("style.unset", &["style", "unset"]),
         ("style.rule", &["style", "rule", "add"]),
         ("style.palette", &["style", "palette", "set"]),
+        ("style.title_block", &["style", "title-block"]),
+        ("style.title_block.set", &["style", "title-block", "set"]),
+        ("style.lock", &["style", "lock"]),
+        ("title_block.put", &["title-block", "put"]),
+        ("title_block.show", &["title-block", "show"]),
+        ("title_block.list", &["title-block", "list"]),
+        ("title_block.remove", &["title-block", "remove"]),
         ("pdm.init", &["pdm", "init"]),
         ("pdm.new_id", &["pdm", "new-id"]),
         ("pdm.config", &["pdm", "config"]),
@@ -5426,11 +5433,22 @@ fn each_sheet_is_drawn_and_paged_at_its_own_paper() {
     p.ok(&["layout", "--relayout", "sensor"]);
     let d = p.ok(&["describe", "--block", "sensor"]);
     assert_eq!(d["blocks"][0]["sheets"][0]["paper"]["size"], "a4", "{d}");
-    p.ok(&["render", "--block", "sensor", "--out", "s.svg"]);
+    p.ok(&[
+        "render",
+        "--block",
+        "sensor",
+        "--no-paper",
+        "--out",
+        "s.svg",
+    ]);
     let svg = fs::read_to_string(p.daemon.join("board/s.svg")).unwrap();
     // The A4 sheet's drawing area: 277 by 170 mm (the title band takes
     // 20 mm at its foot, plan 2.E).
     assert!(svg.contains("width=\"277\" height=\"170\""), "{svg}");
+    // On its paper (plan 18.A): the whole A4 sheet.
+    p.ok(&["render", "--block", "sensor", "--out", "s.svg"]);
+    let svg = fs::read_to_string(p.daemon.join("board/s.svg")).unwrap();
+    assert!(svg.contains("width=\"297\" height=\"210\""), "{svg}");
     p.ok(&["output", "--out", "s.pdf"]);
     let pdf = fs::read(p.daemon.join("board/s.pdf")).unwrap();
     let text = String::from_utf8_lossy(&pdf);
@@ -16003,6 +16021,502 @@ fn board_find_site_answers_vias_designators_and_parts() {
         ],
         "invalid_param",
         1,
+    );
+}
+
+/// Plan 18.A: a template file written into a project's own library, in
+/// both tops of a pair.
+fn write_template(p: &Pair, id: &str, t: Value) {
+    let text = format!(
+        "{}\n",
+        ryu_doc::canonical::to_string(&{
+            let mut t = t;
+            t["kind"] = json!("ryueda.title_block");
+            t["format"] = json!(1);
+            t
+        })
+    );
+    p.write(&format!("board/library/title_blocks/{id}.json"), &text);
+}
+
+/// Plan 18.A: a file of bytes in both tops of a pair.
+fn write_bytes(p: &Pair, rel: &str, bytes: &[u8]) {
+    for top in [&p.direct, &p.daemon] {
+        let f = top.join(rel);
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(f, bytes).unwrap();
+    }
+}
+
+fn texts_of(scene: &Value) -> Vec<String> {
+    scene["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["type"] == "text")
+        .map(|i| i["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Plan 18.A (#1470): a taller template takes its height from the
+/// drawing area; its cells read the page, the pages and the paper; the
+/// first page draws the first block.
+#[test]
+fn a_title_block_template_is_drawn_and_sizes_the_band() {
+    let p = Pair::with_placed_resistor();
+    p.ok(&["layout"]);
+    let area = |p: &Pair| -> f64 {
+        let d = p.ok(&["describe", "--block", "top"]);
+        d["blocks"][0]["sheets"][0]["paper"]["area_mm"][1]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let before = area(&p);
+    write_template(
+        &p,
+        "two",
+        json!({"name": "Two", "variants": {
+            "first": {"size": [100_000_000, 30_000_000], "cells": [{"rect": [0, 0, 100_000_000, 30_000_000], "text": "FIRST {page}/{pages} {paper} {organisation}", "size": 2_500_000}]},
+            "continuation": {"size": [100_000_000, 8_000_000], "cells": [{"rect": [0, 0, 100_000_000, 8_000_000], "text": "CONT {page}/{pages}", "size": 2_500_000}]}
+        }}),
+    );
+    p.ok(&["project", "edit", "--property", "organisation=Acme"]);
+    let set = p.ok(&["style", "title-block", "set", "--template", "two"]);
+    let field = |v: &Value, f: &str| {
+        v["title_block"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["field"] == f)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(field(&set, "template")["value"], "two");
+    assert_eq!(field(&set, "template")["from"], "project");
+    assert_eq!(before - area(&p), 14.0, "30 + 4 mm against 20");
+    let scene = p.ok(&["scene"]);
+    let texts = texts_of(&scene);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.starts_with("FIRST 1/1 A") && t.ends_with("Acme")),
+        "{texts:?}"
+    );
+    // A template that doesn't resolve is a warning, and the built-in
+    // block is drawn.
+    p.ok(&["style", "title-block", "set", "--template", "nowhere"]);
+    let (_, check) = p.both_in("board", &["check"]);
+    assert!(check.to_string().contains("template_not_found"), "{check}");
+    assert!(texts_of(&p.ok(&["scene"])).contains(&"Organisation".to_owned()));
+}
+
+/// Plan 18.A (#1469): style title-block sets fields, says where each
+/// came from, refuses unknown ones and unsets them.
+#[test]
+fn style_title_block_sets_fields_and_says_where_they_came_from() {
+    let p = Pair::with_placed_resistor();
+    let v = p.ok(&[
+        "style",
+        "title-block",
+        "set",
+        "title={project_title}",
+        "date={date}",
+    ]);
+    let field = |v: &Value, f: &str| {
+        v["title_block"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["field"] == f)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(field(&v, "title")["value"], "{project_title}");
+    assert_eq!(field(&v, "title")["from"], "project");
+    assert_eq!(field(&v, "number")["from"], "builtin");
+    assert_eq!(field(&v, "template")["value"], "ryu");
+    let shown = p.ok(&["style"]);
+    assert_eq!(field(&shown, "date")["value"], "{date}");
+    let bad = p.fails(
+        &["style", "title-block", "set", "bogus=x"],
+        "invalid_param",
+        1,
+    );
+    assert!(
+        bad["message"]
+            .as_str()
+            .unwrap()
+            .contains("title, number, revision, date, organisation"),
+        "{bad}"
+    );
+    p.ok(&["style", "title-block", "unset", "title", "date"]);
+    assert_eq!(p.ok(&["style"])["project"], json!({}));
+}
+
+/// Plan 18.A (#1469): an organisation's library project locks its title
+/// block; a project is refused; a project has no locks of its own.
+#[test]
+fn an_organisation_locks_its_title_block() {
+    let p = Pair::with_resistor();
+    p.write(
+        "passives/style.json",
+        "{\"format\":1,\"kind\":\"ryueda.style\"}\n",
+    );
+    p.ok(&["project", "edit", "--style-from", "passives"]);
+    p.ok_in(
+        "passives",
+        &["style", "title-block", "set", "organisation=Acme Ltd"],
+    );
+    let v = p.ok_in("passives", &["style", "lock", "title_block.organisation"]);
+    assert!(
+        v["locks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l == "title_block.organisation"),
+        "{v}"
+    );
+    assert!(
+        v["lock_details"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["lock"] == "title_block.organisation"),
+        "{v}"
+    );
+    // The library project's own style holds locks without a fault.
+    let (_, c) = p.both_in("passives", &["check"]);
+    assert!(!c.to_string().contains("style_invalid"), "{c}");
+    p.fails(
+        &["style", "title-block", "set", "organisation=Other"],
+        "style_locked",
+        1,
+    );
+    let shown = p.ok(&["style"]);
+    let org = shown["title_block"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["field"] == "organisation")
+        .cloned()
+        .unwrap();
+    assert_eq!(org["from"], "organisation");
+    assert_eq!(org["locked"], true);
+    assert_eq!(org["value"], "Acme Ltd");
+    let no = p.fails(&["style", "lock", "title_block"], "invalid_param", 1);
+    assert!(
+        no["message"].as_str().unwrap().contains("style_from"),
+        "{no}"
+    );
+    p.ok_in("passives", &["style", "unlock", "title_block.organisation"]);
+    p.ok(&["style", "title-block", "set", "organisation=Other"]);
+}
+
+/// Plan 18.A (#1470): title-block put with a PNG and an SVG logo, list,
+/// show and remove.
+#[test]
+fn title_blocks_are_put_listed_shown_and_removed() {
+    let p = Pair::with_placed_resistor();
+    write_bytes(&p, "board/logo.png", &resvg_png(4, 2));
+    p.write(
+        "board/mark.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0 L10 0 L10 10 L5 5 L0 10 Z" fill="#003366"/></svg>"##,
+    );
+    p.write(
+        "board/acme.json",
+        r#"{"name": "Acme", "variants": {"first": {"size": [100000000, 20000000], "cells": [{"rect": [0, 0, 60000000, 20000000], "label": "TITLE", "text": "{title}", "size": 3500000}]}}}"#,
+    );
+    let v = p.ok(&[
+        "title-block",
+        "put",
+        "acme",
+        "--json",
+        "@acme.json",
+        "--logo",
+        "logo.png",
+        "--logo-rect",
+        "60000000,0,80000000,20000000",
+        "--logo",
+        "mark.svg",
+        "--logo-rect",
+        "80000000,0,100000000,20000000",
+    ]);
+    assert_eq!(v["id"], "acme");
+    let dir = p.direct.join("board/library/title_blocks");
+    assert!(dir.join("acme-logo-1.png").exists());
+    let t: Value = serde_json::from_slice(&fs::read(dir.join("acme.json")).unwrap()).unwrap();
+    assert_eq!(
+        t["variants"]["first"]["images"][0]["file"],
+        "acme-logo-1.png"
+    );
+    let shape = &t["variants"]["first"]["shapes"][0];
+    assert_eq!(shape["fill"], "#003366");
+    assert_eq!(shape["points"].as_array().unwrap().len(), 6, "{shape}");
+    let list = p.ok(&["title-block", "list"]);
+    let all = list["title_blocks"].as_array().unwrap();
+    assert!(
+        all.iter()
+            .any(|x| x["id"] == "acme" && x["library"] == "self")
+    );
+    assert!(all.iter().any(|x| x["id"] == "ryu" && x["drawn"] == true));
+    assert_eq!(
+        p.ok(&["title-block", "show", "acme"])["template"]["name"],
+        "Acme"
+    );
+    p.ok(&["style", "title-block", "set", "--template", "acme"]);
+    let scene = p.ok(&["scene"]);
+    assert!(
+        scene["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["type"] == "image"),
+        "the logo is drawn"
+    );
+    p.ok(&["style", "title-block", "unset", "template"]);
+    p.ok(&["title-block", "remove", "acme"]);
+    assert!(!dir.join("acme.json").exists());
+    assert!(
+        !dir.join("acme-logo-1.png").exists(),
+        "its logos go with it"
+    );
+}
+
+fn resvg_png(w: u32, h: u32) -> Vec<u8> {
+    let mut px = resvg::tiny_skia::Pixmap::new(w, h).unwrap();
+    px.fill(resvg::tiny_skia::Color::from_rgba8(0, 80, 160, 255));
+    px.encode_png().unwrap()
+}
+
+/// Plan 18.A: output --date takes YYYY-MM-DD or today, nothing else.
+#[test]
+fn output_takes_a_date() {
+    let p = Pair::with_placed_resistor();
+    p.ok(&["output", "--out", "a.pdf", "--date", "2026-12-15"]);
+    p.ok(&["output", "--out", "b.pdf", "--date", "today"]);
+    p.fails(
+        &["output", "--out", "c.pdf", "--date", "15/12/2026"],
+        "invalid_param",
+        1,
+    );
+}
+
+/// Plan 18.A (#1483): render draws each sheet on its paper with its title
+/// block unless fitted or told not to; never with --frame.
+#[test]
+fn render_draws_the_title_block_unless_fitted_or_told_not_to() {
+    let p = Pair::with_placed_resistor();
+    p.ok(&["layout"]);
+    p.ok(&["project", "edit", "--property", "doc_number=D-0042"]);
+    let svg = |args: &[&str]| {
+        let mut a = vec!["render", "--block", "top", "--out", "r.svg"];
+        a.extend_from_slice(args);
+        let v = p.ok(&a);
+        (fs::read_to_string(p.direct.join("board/r.svg")).unwrap(), v)
+    };
+    let (paper, v) = svg(&[]);
+    assert!(paper.contains(">D-0042<"), "the title block's number");
+    assert_eq!(v["paper"], true);
+    assert!(!svg(&["--fit"]).0.contains(">D-0042<"));
+    assert!(!svg(&["--no-paper"]).0.contains(">D-0042<"));
+    assert!(svg(&["--fit", "--paper"]).0.contains(">D-0042<"));
+    let png = p.ok(&["render", "--block", "top", "--out", "r.png"]);
+    assert_eq!(png["paper"], true);
+    p.fails(
+        &[
+            "render", "--block", "top", "--fit", "--paper", "--sheet", "s1", "--frame", "working",
+            "--out", "x.svg",
+        ],
+        "invalid_param",
+        1,
+    );
+    // --comments marks the frameless canvas: no paper by default, and
+    // --paper refused (ryueda 19.A's pins are in canvas coordinates).
+    let (marked, v) = svg(&["--comments"]);
+    assert!(
+        !marked.contains(">D-0042<"),
+        "no title block with --comments"
+    );
+    assert_eq!(v["paper"], false, "{v}");
+    p.fails(
+        &[
+            "render",
+            "--block",
+            "top",
+            "--comments",
+            "--paper",
+            "--out",
+            "x.svg",
+        ],
+        "invalid_param",
+        1,
+    );
+}
+
+/// Plan 18.A (#952): scene lists every block the design places, each
+/// once, with its occurrences and sheets.
+#[test]
+fn scene_lists_every_block_the_design_places() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    let s = p.ok(&["scene"]);
+    let blocks = s["blocks"].as_array().expect("blocks");
+    let ids: Vec<&str> = blocks
+        .iter()
+        .map(|b| b["block"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids[0], s["block"].as_str().unwrap(), "the root first");
+    assert!(ids.len() >= 2, "{ids:?}");
+    let mut sorted = ids.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), ids.len(), "each block once");
+    for b in blocks {
+        assert!(b["laid_out"].as_bool().unwrap(), "{b}");
+        let sheets = b["sheets"].as_array().unwrap();
+        assert!(!sheets.is_empty(), "{b}");
+        assert!(sheets[0]["id"].is_string() && sheets[0]["paper"].is_string());
+        assert!(!b["instances"].as_array().unwrap().is_empty());
+    }
+    let one = p.ok(&["scene", "--block", ids[1]]);
+    assert!(
+        one.get("blocks").is_none() || one["blocks"].is_null() || one["blocks"] == s["blocks"],
+        "{one}"
+    );
+}
+
+/// Plan 18.A (#1471): a pin named ~{PB} reads as PB in the netlist and
+/// the scene, its name as written beside it.
+#[test]
+fn an_active_low_pin_reads_without_its_markup() {
+    let p = Pair::with_placed_resistor();
+    p.ok(&[
+        "symbol",
+        "edit",
+        "r",
+        "--ops",
+        r#"[{"op":"set","pin":"1","name":"~{PB}"}]"#,
+    ]);
+    let n = p.ok(&["netlist"]).to_string();
+    assert!(n.contains(r#""name":"~{PB}""#), "{n}");
+    assert!(n.contains(r#""text":"PB""#), "{n}");
+    let s = p.ok(&["scene"]);
+    let pin = s["pins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["name"] == "~{PB}")
+        .cloned()
+        .expect("the pin");
+    assert_eq!(pin["text"], "PB");
+}
+
+/// A `.SchDot` as Altium writes one: a FileHeader of records and a
+/// Storage stream of zlib images (plan 18.A).
+fn schdot(recs: &[&str], images: &[(&str, &[u8])]) -> Vec<u8> {
+    fn text(b: &[u8]) -> Vec<u8> {
+        let mut out = ((b.len() + 1) as u32).to_le_bytes().to_vec();
+        out.extend_from_slice(b);
+        out.push(0);
+        out
+    }
+    let mut b = ryu_cfb::testing::Builder::default();
+    let mut data = text(
+        format!(
+            "|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0|Weight={}",
+            recs.len()
+        )
+        .as_bytes(),
+    );
+    for r in recs {
+        data.extend(text(r.as_bytes()));
+    }
+    b.stream("FileHeader", &data);
+    let mut store = text(format!("|HEADER=Icon storage|Weight={}", images.len()).as_bytes());
+    for (name, bytes) in images {
+        let packed = miniz_oxide::deflate::compress_to_vec_zlib(bytes, 6);
+        let mut body = vec![0xD0, name.len() as u8];
+        body.extend(name.as_bytes());
+        body.extend(&(packed.len() as u32).to_le_bytes());
+        body.extend(&packed);
+        let mut rec = ((body.len() as u32) | (1 << 24)).to_le_bytes().to_vec();
+        rec.extend(body);
+        store.extend(rec);
+    }
+    b.stream("Storage", &store);
+    b.build()
+}
+
+/// Plan 18.A (#1470): an Altium sheet template imported as a title
+/// block, its logo beside it, a JPEG left out with a warning; again,
+/// byte for byte.
+#[test]
+fn a_schdot_becomes_a_title_block() {
+    let p = Pair::with_placed_resistor();
+    let file = schdot(
+        &[
+            "|RECORD=31|FontIdCount=2|Size1=10|Size2=16|Bold2=T",
+            "|RECORD=14|Location.X=1000|Location.Y=0|Corner.X=1500|Corner.Y=120",
+            "|RECORD=13|Location.X=1000|Location.Y=80|Corner.X=1500|Corner.Y=80|LineWidth=2",
+            "|RECORD=4|Location.X=1010|Location.Y=100|Text=TITLE|FontID=1",
+            "|RECORD=4|Location.X=1010|Location.Y=85|Text==Title|FontID=2",
+            "|RECORD=4|Location.X=1010|Location.Y=40|Text=DWG NO =DocumentNumber|FontID=1",
+            "|RECORD=4|Location.X=1010|Location.Y=25|Text=SIZE =SheetSize|FontID=1",
+            "|RECORD=4|Location.X=1010|Location.Y=10|Text=SHEET =SheetNumber OF =SheetTotal|FontID=1",
+            "|RECORD=4|Location.X=1200|Location.Y=60|Text=ACME|FontID=2",
+            "|RECORD=30|Location.X=1400|Location.Y=10|Corner.X=1490|Corner.Y=70|EmbedImage=T|FileName=C:\\logos\\acme.png",
+            "|RECORD=30|Location.X=1300|Location.Y=10|Corner.X=1390|Corner.Y=70|EmbedImage=T|FileName=x.jpg",
+        ],
+        &[
+            ("C:\\logos\\acme.png", &resvg_png(3, 2)),
+            ("x.jpg", &[0xFF, 0xD8, 0xFF]),
+        ],
+    );
+    write_bytes(&p, "board/ACME_A3.SchDot", &file);
+    let v = p.ok(&["import", "altium", "ACME_A3.SchDot", "--id", "acme_a3"]);
+    assert_eq!(v["title_blocks"][0]["id"], "acme_a3");
+    assert!(
+        v["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["code"] == "title_block_image_unsupported"),
+        "{v}"
+    );
+    let path = p.direct.join("board/library/title_blocks/acme_a3.json");
+    let t: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let first = &t["variants"]["first"];
+    assert_eq!(first["size"], json!([127_000_000, 30_480_000]));
+    let texts: Vec<&str> = first["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["text"].as_str().unwrap())
+        .collect();
+    for want in [
+        "{title}", "{number}", "{paper}", "{page}", "{pages}", "TITLE", "ACME",
+    ] {
+        assert!(
+            texts.iter().any(|t| t.contains(want)),
+            "{want} in {texts:?}"
+        );
+    }
+    assert_eq!(first["images"][0]["file"], "acme_a3-logo-1.png");
+    assert!(
+        p.direct
+            .join("board/library/title_blocks/acme_a3-logo-1.png")
+            .exists()
+    );
+    let before = fs::read(&path).unwrap();
+    p.ok(&["import", "altium", "ACME_A3.SchDot", "--id", "acme_a3"]);
+    assert_eq!(before, fs::read(&path).unwrap(), "again, byte for byte");
+    p.ok(&["style", "title-block", "set", "--template", "acme_a3"]);
+    let texts = texts_of(&p.ok(&["scene"]));
+    assert!(
+        texts.iter().any(|t| t.starts_with("SHEET 1 OF")),
+        "{texts:?}"
     );
 }
 
