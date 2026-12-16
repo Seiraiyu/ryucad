@@ -2070,6 +2070,8 @@ mod tests {
     /// (ryukei 18.A found it so to 1.4 nm): the surfaces cross along two
     /// curves through the vertex, so design 551's certificate of a definite
     /// contact can't settle the pair, and it stays `CannotCheck`.
+    /// Ryukei 28.C: outside the touch cube the trace fails beside the
+    /// fillet edges, so no stretch is left for a tube rule to settle.
     #[test]
     fn ctc_02s_pair_is_a_saddle_tangent_contact() {
         use crate::intersect::{Tangency, tangency};
