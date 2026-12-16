@@ -2282,4 +2282,156 @@ mod tests {
         assert!(m.spent() - before < COVER_UNITS, "{}", m.spent() - before);
         assert_eq!(pair(&body, a, b, &Meter::free()), None);
     }
+    /// CTC 02's body with its cylinder face (`b`) turned by `deg` about
+    /// the line through the shared vertex along the cone's (`a`'s) normal
+    /// there: the cylinder's surface, every curve of its edges and every
+    /// vertex of them, so the pair stays consistent (no edge but the vertex is
+    /// shared, and the turn keeps the vertex) and tangent at the vertex.
+    fn ctc_02_turned(deg: f64) -> (Body, FaceId, FaceId, crate::geom::Point3) {
+        let bytes = include_bytes!("../../tests/data/nist_ctc_02_tangent_vertex.body");
+        let mut body = crate::codec::decode_body(bytes).unwrap();
+        let named = |b: &Body, x: u128| {
+            b.faces()
+                .find(|&f| b.faces[f].name == crate::name::Name::from_u128(x))
+                .unwrap()
+        };
+        let a = named(&body, 0x03fb1a8c5bb71be1bd31f756f6eb7ec3);
+        let b = named(&body, 0xa6571fb65f4e1ff5d03edcaaa985a9bd);
+        let p = body.vertices[shared_vertices(&body, a, b)[0]].point;
+        let sa = &body.surfaces[body.faces[a].surface];
+        let (u, w) = sa.project(p).param;
+        let n = sa.normal(u, w).unwrap();
+        let turn = crate::geom::Rigid::translation(p.to_vector())
+            .then_after(&crate::geom::Rigid::rotation(
+                n,
+                deg * core::f64::consts::PI / 180.0,
+            ))
+            .then_after(&crate::geom::Rigid::translation(-p.to_vector()));
+        let sid = body.faces[b].surface;
+        body.surfaces[sid] = body.surfaces[sid].transformed(&turn);
+        let (mut curves, mut points) = (Vec::new(), Vec::new());
+        for l in body.face_loops(b).collect::<Vec<_>>() {
+            for fin in body.loop_fins(l).collect::<Vec<_>>() {
+                let e = body.fins[fin].edge;
+                curves.push(body.edges[e].curve);
+                points.extend([body.edges[e].start, body.edges[e].end]);
+            }
+        }
+        curves.sort();
+        curves.dedup();
+        points.sort();
+        points.dedup();
+        for c in curves {
+            body.curves[c] = body.curves[c].transformed(&turn);
+        }
+        for x in points {
+            body.vertices[x].point = turn.apply_point(body.vertices[x].point);
+        }
+        (body, a, b, p)
+    }
+
+    /// A point where `a`'s surface crosses `b`'s inside both faces and
+    /// past the touch reach of `v`, independent of the check: circles on
+    /// `a` round `v` from the reach to 8 mm, a quarter octave apart, 720
+    /// samples each; where the offset from `b` along `b`'s normal changes
+    /// sign it is bisected, and the crossing placed in both faces.
+    fn crossing_witness(
+        body: &Body,
+        a: FaceId,
+        b: FaceId,
+        v: crate::geom::Point3,
+    ) -> Option<crate::geom::Point3> {
+        use crate::intersect::point_in_face;
+        let sa = &body.surfaces[body.faces[a].surface];
+        let sb = &body.surfaces[body.faces[b].surface];
+        let reach = TOUCH * slack(body, a).max(slack(body, b));
+        let side = |q: crate::geom::Point3| {
+            let pr = sb.project(q);
+            let (u, w) = pr.param;
+            sb.normal(u, w)
+                .map_or(f64::NAN, |n| (q - pr.point).dot(n.get()))
+        };
+        let (u0, v0) = sa.project(v).param;
+        let ev = sa.eval(u0, v0);
+        let (lu, lv) = (ev.du.length(), ev.dv.length());
+        let tau = 2.0 * core::f64::consts::PI;
+        let mut s = reach;
+        while s <= 8e-3 {
+            let at = |t: f64| {
+                (
+                    u0 + s * crate::math::cos(t) / lu,
+                    v0 + s * crate::math::sin(t) / lv,
+                )
+            };
+            let g = |t: f64| {
+                let (u, w) = at(t);
+                side(sa.point(u, w))
+            };
+            for k in 0..720u32 {
+                let (mut t0, mut t1) = (tau * f64::from(k) / 720.0, tau * f64::from(k + 1) / 720.0);
+                let mut g0 = g(t0);
+                if (g0 * g(t1)).partial_cmp(&0.0) != Some(core::cmp::Ordering::Less) {
+                    continue;
+                }
+                for _ in 0..60 {
+                    let tm = (t0 + t1) / 2.0;
+                    let gm = g(tm);
+                    if gm * g0 <= 0.0 {
+                        t1 = tm;
+                    } else {
+                        (t0, g0) = (tm, gm);
+                    }
+                }
+                let (u, w) = at((t0 + t1) / 2.0);
+                let q = sa.point(u, w);
+                let (ub, wb) = sb.project(q).param;
+                let inside = |f: FaceId, u: f64, w: f64| {
+                    matches!(
+                        point_in_face(body, f, crate::geom::Point2::new(u, w)),
+                        Ok(Place::Inside)
+                    )
+                };
+                if inside(a, u, w) && inside(b, ub, wb) && q.distance(v) > reach {
+                    return Some(q);
+                }
+            }
+            s *= crate::math::sqrt(core::f64::consts::SQRT_2);
+        }
+        None
+    }
+
+    /// Design 1454's twins (plan 30.A's departure 1): CTC 02's cylinder
+    /// turned about the shared normal. Where the walk finds no crossing
+    /// past the reach, the cover settles the pair (0°, 30°: `CannotCheck`
+    /// on main). Where it finds one, the pair crosses: at 210° and 225°
+    /// main's trace says so and still does; at 180° and 240° the trace
+    /// fails and the cover refuses, so they stay `CannotCheck`. (120° to
+    /// 165° are clean by `apart_at_vertices`' tangent-wedge ball before
+    /// the cover runs, #1697.)
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "release only")]
+    fn turned_twins_keep_their_crossings() {
+        for (deg, crossing, want) in [
+            (0.0, false, None),
+            (30.0, false, None),
+            (180.0, true, Some("CannotCheck")),
+            (210.0, true, Some("FacesCross")),
+            (225.0, true, Some("FacesCross")),
+            (240.0, true, Some("CannotCheck")),
+        ] {
+            let (body, a, b, v) = ctc_02_turned(deg);
+            assert_eq!(
+                crossing_witness(&body, a, b, v).is_some(),
+                crossing,
+                "{deg}°: the walk"
+            );
+            // unmetered: a test, its fixture small and bounded
+            let got = pair(&body, a, b, &Meter::free()).map(|f| match f {
+                Fault::CannotCheck { .. } => "CannotCheck",
+                Fault::FacesCross { .. } => "FacesCross",
+                _ => "other",
+            });
+            assert_eq!(got, want, "{deg}°");
+        }
+    }
 }
