@@ -317,6 +317,48 @@ pub fn impedance_cells(
     Table::new(header, body)
 }
 
+/// What a fabrication file holds, from its name's function part.
+fn content(function: &str) -> String {
+    match function {
+        "profile" => "BOARD OUTLINE".into(),
+        "pth" => "PLATED DRILL".into(),
+        "npth" => "NON-PLATED DRILL".into(),
+        f if f.starts_with("pth-l") => {
+            let span = f
+                .trim_start_matches("pth-")
+                .to_uppercase()
+                .replace('-', "–");
+            format!("PLATED DRILL {span}")
+        }
+        f => f.replace('-', " ").to_uppercase(),
+    }
+}
+
+/// The files `board export` writes for fabrication, named as it names
+/// them (`<stem>-<function>.<ext>`, drills `.drl`), with their content.
+pub fn files_of(stem: &str, layers: &[(&str, &str)], drills: &[&str]) -> Vec<(String, String)> {
+    layers
+        .iter()
+        .map(|(f, ext)| (format!("{stem}-{f}.{ext}"), content(f)))
+        .chain(
+            drills
+                .iter()
+                .map(|f| (format!("{stem}-{f}.drl"), content(f))),
+        )
+        .collect()
+}
+
+pub fn files_cells(files: &[(String, String)]) -> Table {
+    let header = vec![Cell::Text("FILE".into()), Cell::Text("CONTENT".into())];
+    Table::new(
+        header,
+        files
+            .iter()
+            .map(|(n, c)| vec![Cell::Text(n.clone()), Cell::Text(c.clone())])
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +521,31 @@ mod tests {
         );
         assert_eq!(t.rows[0][1], Cell::Text("50 Ω".into()));
         assert_eq!(t.rows[1][3], Cell::Text("—".into()));
+    }
+    #[test]
+    fn the_files_table_names_each_file_as_the_package_does() {
+        let files = files_of(
+            "buck",
+            &[
+                ("copper-top", "gtl"),
+                ("copper-bottom", "gbl"),
+                ("profile", "gm1"),
+            ],
+            &["pth", "pth-l1-l2", "npth"],
+        );
+        assert_eq!(
+            files,
+            [
+                ("buck-copper-top.gtl".to_owned(), "COPPER TOP".to_owned()),
+                ("buck-copper-bottom.gbl".into(), "COPPER BOTTOM".into()),
+                ("buck-profile.gm1".into(), "BOARD OUTLINE".into()),
+                ("buck-pth.drl".into(), "PLATED DRILL".into()),
+                ("buck-pth-l1-l2.drl".into(), "PLATED DRILL L1–L2".into()),
+                ("buck-npth.drl".into(), "NON-PLATED DRILL".into()),
+            ]
+        );
+        let t = files_cells(&files);
+        assert_eq!(t.header.len(), 2);
+        assert_eq!(t.rows.len(), 6);
     }
 }

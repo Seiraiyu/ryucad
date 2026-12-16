@@ -28,6 +28,8 @@ pub struct Inputs {
     pub title: crate::pdf::TitleBlock,
     pub stackup: crate::board::stackup::Stackup,
     pub impedance: Vec<super::tables::ImpRow>,
+    /// The fabrication files `board export` writes, with their content.
+    pub files: Vec<(String, String)>,
 }
 
 /// One sheet as built.
@@ -240,6 +242,17 @@ pub fn inputs(
         .iter()
         .filter_map(|(occ, l)| l.item.as_ref().ok().map(|pl| (occ.clone(), pl.at)))
         .collect();
+    let stem = crate::board::file_stem(&file.name, board, &crate::board::other_stems(p, board));
+    let layers = crate::board::fab::layers(board.as_str(), &shapes).unwrap_or_default();
+    let drills = crate::board::fab::drills(&shapes);
+    let files = super::tables::files_of(
+        &stem,
+        &layers
+            .iter()
+            .map(|l| (l.function.as_str(), l.ext.as_str()))
+            .collect::<Vec<_>>(),
+        &drills.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>(),
+    );
     Ok(Inputs {
         board: board.to_string(),
         document: document.to_string(),
@@ -247,6 +260,7 @@ pub fn inputs(
         standard: super::project_standard(p),
         stackup: crate::board::stackup::of(&file),
         impedance,
+        files,
         file,
         shapes,
         placements,
@@ -266,6 +280,7 @@ pub(crate) mod tests {
         Inputs {
             stackup,
             impedance: Vec::new(),
+            files: Vec::new(),
             board: "b".into(),
             document: "fab".into(),
             design: "d".into(),
