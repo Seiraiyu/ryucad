@@ -35,6 +35,8 @@ pub struct BoardFiles {
     pub pours: BTreeMap<Id, Loaded<super::pour::Pour>>,
     /// By ID (ryueda 12.D).
     pub channels: BTreeMap<Id, Loaded<crate::si::channel::Channel>>,
+    /// By ID (ryueda 20.D).
+    pub documents: BTreeMap<Id, Loaded<super::document::Document>>,
 }
 
 fn unknown(path: &str) -> Fault {
@@ -159,6 +161,7 @@ fn load_one(
     let mut drawings = BTreeMap::new();
     let mut pours = BTreeMap::new();
     let mut channels = BTreeMap::new();
+    let mut documents = BTreeMap::new();
     let mut any = false;
     for (name, kind) in src.list(dir)? {
         let path = join(dir, &name);
@@ -292,6 +295,19 @@ fn load_one(
                     crate::si::channel::Channel::check,
                 )?;
             }
+            (super::document::DOCUMENTS, Kind::Dir) => {
+                any |= routes(
+                    src,
+                    &path,
+                    super::document::DOCUMENTS,
+                    super::document::DOCUMENT_KIND,
+                    "document",
+                    &mut h,
+                    faults,
+                    &mut documents,
+                    super::document::judge,
+                )?;
+            }
             (RULES_FILE, Kind::File) => {
                 any = true;
                 let bytes = read(src, &path)?;
@@ -408,6 +424,7 @@ fn load_one(
         drawings,
         pours,
         channels,
+        documents,
     }))
 }
 
@@ -441,7 +458,14 @@ fn routes<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
         piece(h, &bytes);
         // Drawings and pours have no format 2; holes and keepouts an
         // envelope wrote do (ryueda 9.C).
-        let newest = if [DRAWING_KIND, POUR_KIND, crate::si::channel::KIND].contains(&kind) {
+        let newest = if [
+            DRAWING_KIND,
+            POUR_KIND,
+            crate::si::channel::KIND,
+            super::document::DOCUMENT_KIND,
+        ]
+        .contains(&kind)
+        {
             FORMAT
         } else if [HOLE_KIND, KEEPOUT_KIND].contains(&kind) {
             super::file::NEWEST_ITEM
@@ -656,6 +680,9 @@ impl BoardFiles {
         }
         for c in self.channels.values() {
             one(c.item.as_ref().err(), &c.faults);
+        }
+        for d in self.documents.values() {
+            one(d.item.as_ref().err(), &d.faults);
         }
         out
     }
@@ -876,6 +903,36 @@ mod tests {
             without[&b.id].revision, b.revision,
             "routes move the revision"
         );
+    }
+
+    #[test]
+    fn documents_load_with_their_board_and_move_its_revision() {
+        let id = Id::parse("b", "board").unwrap();
+        let before = load(&files(&[("boards/b/board.json", BOARD)])).unwrap().0[&id]
+            .revision
+            .clone();
+        let doc = r#"{"format":1,"kind":"ryueda.board-document","name":"Fab","sheets":{"s1":{"size":"ansi_b"}},"type":"fabrication"}"#;
+        let (boards, faults) = load(&files(&[
+            ("boards/b/board.json", BOARD),
+            ("boards/b/documents/fab.json", doc),
+        ]))
+        .unwrap();
+        let b = &boards[&id];
+        assert!(faults.is_empty(), "a documents folder is known: {faults:?}");
+        assert_ne!(b.revision, before);
+        assert!(b.documents[&Id::parse("fab", "document").unwrap()].item.is_ok());
+        assert!(b.faults().is_empty(), "{:?}", b.faults());
+        // A bad key is the document's fault, not unknown_file.
+        let bad = doc.replace("\"s1\"", "\"x1\"");
+        let f = load(&files(&[
+            ("boards/b/board.json", BOARD),
+            ("boards/b/documents/fab.json", &bad),
+        ]))
+        .unwrap()
+        .0[&id]
+            .faults();
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].error.code, Code::InvalidDocument);
     }
 
     #[test]

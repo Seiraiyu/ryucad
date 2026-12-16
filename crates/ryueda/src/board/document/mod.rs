@@ -470,7 +470,6 @@ pub fn project_standard(p: &crate::project::Project) -> DocStandard {
 }
 
 /// A board's document by ID, or `board_document_not_found`.
-#[cfg(any())]
 pub fn find<'a>(
     b: &'a crate::board::load::BoardFiles,
     text: &str,
