@@ -630,6 +630,20 @@ details! {
         key("layers", Num, "The board's copper layers."),
         key("presets", Arr, "The presets with the board's count: `board edit --preset` takes one."),
     ],
+    BoardStackupUnoffered => [
+        key("preset", Str, "The board's preset."),
+        key("offered", Arr, "The builds it offers: `board edit --stackup template:<id>` takes one."),
+    ],
+    StackupRole => [
+        key("layer", Str, "The plane layer."),
+        key("nets", Arr, "Its plane's nets."),
+        key("net", Str, "The net whose tracks it carries."),
+        key("tracks", Num, "How many of that net's tracks it carries."),
+    ],
+    StackupPlaneEmpty => [
+        key("layer", Str, "The plane layer."),
+        key("net", Str, "The plane net with no pour on it."),
+    ],
     RuleBelowPreset => [
         key("floor_nm", Num, "The preset's floor, in nanometres."),
         key("max_nm", Num, "The preset's greatest drill, in nanometres."),

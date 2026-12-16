@@ -674,6 +674,20 @@ preset_layers_mismatch exit 1 "Preset layers mismatch"
   layers num The board's copper layers.
   presets arr The presets with the board's count: `board edit --preset` takes one.
 
+board_stackup_unoffered exit 1 "Board stackup unoffered"
+  preset str The board's preset.
+  offered arr The builds it offers: `board edit --stackup template:<id>` takes one.
+
+stackup_role exit 1 "Stackup role"
+  layer str The plane layer.
+  nets arr Its plane's nets.
+  net str The net whose tracks it carries.
+  tracks num How many of that net's tracks it carries.
+
+stackup_plane_empty exit 1 "Stackup plane empty"
+  layer str The plane layer.
+  net str The plane net with no pour on it.
+
 rule_below_preset exit 1 "Rule below preset"
   floor_nm num The preset's floor, in nanometres.
   max_nm num The preset's greatest drill, in nanometres.

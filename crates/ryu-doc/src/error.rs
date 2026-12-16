@@ -1381,6 +1381,15 @@ pub enum Code {
     /// ryueda board edit warning: a board's copper layers aren't its
     /// preset's (#1487); the presets of that count are named.
     PresetLayersMismatch,
+    /// A board's stackup is none of the builds its preset offers (ryueda
+    /// 19.D): a warning, since a custom stackup is legitimate, but the
+    /// fab may not build it.
+    BoardStackupUnoffered,
+    /// A plane copper layer carries tracks of a net that isn't one of its
+    /// plane's nets (ryueda 19.D): a warning.
+    StackupRole,
+    /// A plane net has no pour on its plane layer (ryueda 19.D): a warning.
+    StackupPlaneEmpty,
     /// A board's rule is under its preset's floor.
     RuleBelowPreset,
     /// The detail on a finding that has got worse than its waiver's limit:
@@ -2348,6 +2357,9 @@ impl Code {
         Code::BoardClassNotFound,
         Code::BoardPresetNotFound,
         Code::PresetLayersMismatch,
+        Code::BoardStackupUnoffered,
+        Code::StackupRole,
+        Code::StackupPlaneEmpty,
         Code::RuleBelowPreset,
         Code::WaiverExceeded,
         Code::FindingNotFound,
@@ -2965,6 +2977,20 @@ mod tests {
             (Code::ReviewNote, "review_note"),
             (Code::ReviewStale, "review_stale"),
             (Code::ReviewRecordNotFound, "review_record_not_found"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+    }
+
+    #[test]
+    fn stackup_codes() {
+        for (c, s) in [
+            (Code::BoardStackupUnoffered, "board_stackup_unoffered"),
+            (Code::StackupRole, "stackup_role"),
+            (Code::StackupPlaneEmpty, "stackup_plane_empty"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
