@@ -571,6 +571,23 @@ enum Command {
         #[command(flatten)]
         rev: Rev,
     },
+    /// What a query selects (ryueda 19.C): references on --board's board
+    /// or in --block's sheets. QUERY is the text form (`kind=via
+    /// net=GND layer=in1`, `within=0.25mm:(kind=smd_pad)`, `!tag=dnp`,
+    /// `a | b`, `capacitance>=100nF`) or JSON; --json parses it and
+    /// prints both forms, needing no board, so a selection's query can be
+    /// pasted into a rule's scope.
+    Query {
+        query: String,
+        #[arg(long, conflicts_with = "block")]
+        board: Option<String>,
+        #[arg(long)]
+        block: Option<String>,
+        #[arg(long, conflicts_with_all = ["board", "block"])]
+        json: bool,
+        #[command(flatten)]
+        rev: Rev,
+    },
     /// Add, edit, delete or list rails: project-wide nets (GND, 3V3).
     #[command(subcommand)]
     Rail(RailCmd),
@@ -6381,6 +6398,20 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         },
         Command::Resolve { refs, rev } => Request::Resolve {
             refs: refs.clone(),
+            rev: rev.rev.clone(),
+        },
+        Command::Query { query, board, block, json, rev } => Request::Query {
+            query: if query.trim_start().starts_with('{') {
+                serde_json::from_str(query).map_err(|e| {
+                    Error::new(Code::QueryInvalid, format!("the JSON query doesn't read: {e}"))
+                        .with("term", query.as_str())
+                })?
+            } else {
+                serde_json::Value::String(query.clone())
+            },
+            board: board.clone(),
+            block: block.clone(),
+            parse_only: *json,
             rev: rev.rev.clone(),
         },
         Command::Rail(RailCmd::Add {

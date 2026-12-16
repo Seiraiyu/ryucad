@@ -2837,6 +2837,22 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
+    /// What a query selects (ryueda 19.C, #1584): `query` the text form
+    /// or the JSON form; over `board`'s owners or `block`'s sheet items
+    /// (exactly one), or with `parse_only` neither, parsed and answered
+    /// in both forms only. Read only.
+    #[serde(rename = "query")]
+    Query {
+        query: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        parse_only: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
     /// One sheet as a window draws it (design 519): its items with their
     /// owners' reference paths, boxes and hashes, the paper, pins and the
     /// sheet's findings; a design's root block and its first sheet unless
@@ -3182,6 +3198,7 @@ impl Request {
             | Request::Describe { rev, .. }
             | Request::Render { rev, .. }
             | Request::Resolve { rev, .. }
+            | Request::Query { rev, .. }
             | Request::Output { rev, .. }
             | Request::BlockShow { rev, .. }
             | Request::ComponentShow { rev, .. }

@@ -785,6 +785,23 @@ fn watchers_hear_of_library_changes() {
     assert_eq!(changed, &json!(["lib/passives", "project"]));
 }
 
+/// `ryueda query` (ryueda 19.C): the text form parsed alone with
+/// `--json`, a scope required otherwise, and query_invalid naming its
+/// term, alike both ways.
+#[test]
+fn query_parses_and_refuses_alike_both_ways() {
+    let p = Pair::projects();
+    let v = p.ok(&["query", "kind=via net=GND layer=in1", "--json"]);
+    assert_eq!(
+        v["query"],
+        json!({"all": [{"kind": "via"}, {"net": "GND"}, {"layer": ["in1"]}]})
+    );
+    assert_eq!(v["text"], "kind=via net=GND layer=in1");
+    let e = p.fails(&["query", "colour=red", "--json"], "query_invalid", 1);
+    assert_eq!(e["details"]["term"], "colour=red");
+    p.fails(&["query", "kind=via"], "usage", 2);
+}
+
 /// Every protocol method, as `proto.rs` names them.
 fn protocol_methods() -> Vec<String> {
     let src = include_str!("../src/proto.rs");
@@ -1084,6 +1101,7 @@ fn every_protocol_method_has_a_command() {
         ("output", &["output"]),
         ("scene", &["scene"]),
         ("resolve", &["resolve"]),
+        ("query", &["query"]),
         ("review.brief", &["review", "brief"]),
         ("review.checklist.run", &["review", "checklist", "run"]),
         ("review.checklist.list", &["review", "checklist", "list"]),

@@ -305,6 +305,70 @@ fn occurrence_findings(
     out
 }
 
+/// A query as asked: the text form, or the JSON form checked.
+pub fn read(v: &Value) -> Result<Query> {
+    match v {
+        Value::String(t) => crate::querytext::parse(t),
+        other => {
+            let q: Query = serde_json::from_value(other.clone()).map_err(|e| {
+                Error::new(Code::QueryInvalid, format!("the query doesn't read: {e}"))
+                    .with("term", other.to_string())
+                    .with("keys", crate::querytext::KEYS)
+            })?;
+            q.check()?;
+            Ok(q)
+        }
+    }
+}
+
+/// A board's kept check and scene owners, as `query` matches them.
+pub type Held = (
+    std::sync::Arc<crate::board::drc::BoardCheck>,
+    std::sync::Arc<Vec<crate::board::scene::Owner>>,
+);
+
+/// The scope a query runs over: exactly one of a board and a block.
+pub enum Scope<'a> {
+    Board(&'a str),
+    Block(&'a str),
+}
+
+pub fn scope<'a>(board: Option<&'a str>, block: Option<&'a str>) -> Result<Scope<'a>> {
+    match (board, block) {
+        (Some(b), None) => Ok(Scope::Board(b)),
+        (None, Some(k)) => Ok(Scope::Block(k)),
+        _ => Err(Error::new(
+            Code::Usage,
+            "name what to query: --board B or --block K, one of them",
+        )),
+    }
+}
+
+/// `query` over `p` (the working files' or a revision's): a board's
+/// check and owners come from `board` — the session's kept ones for the
+/// working files, built for a revision.
+pub fn run(
+    p: &Project,
+    v: &Value,
+    scope: Scope,
+    board: &mut dyn FnMut(&crate::id::Id) -> Result<Held>,
+) -> Result<Value> {
+    let q = read(v)?;
+    match scope {
+        Scope::Board(name) => {
+            let b = crate::board::cmd::find(p, name)?;
+            let (c, owners) = board(&b.id)?;
+            let f = crate::board::select::facts(p, b, &c);
+            let hits = crate::board::select::select(&f, &owners, &q)?;
+            Ok(answer(&q, json!({"board": b.id}), &hits))
+        }
+        Scope::Block(k) => {
+            let hits = sheet(p, k, &q)?;
+            Ok(answer(&q, json!({"block": k}), &hits))
+        }
+    }
+}
+
 /// `query`'s answer: the parsed query in both forms, the scope, the
 /// count of each kind and the references, at most [`QUERY_MAX`].
 pub fn answer(q: &Query, scope: Value, hits: &[(String, Kind)]) -> Value {
