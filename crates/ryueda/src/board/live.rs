@@ -322,7 +322,7 @@ fn rules_key(p: &Project, b: &BoardFiles) -> [u8; 32] {
         if let Some(pr) = super::preset::resolve(p, &f.preset) {
             h.update(serde_json::to_string(&*pr).unwrap_or_default().as_bytes());
         }
-        if let Ok(n) = crate::netlist::flatten(p, &f.design) {
+        if let Ok(n) = crate::netlist::flattened(p, &f.design) {
             for x in &n.nets {
                 h.update(format!("{}={:?};", x.id, x.class).as_bytes());
             }

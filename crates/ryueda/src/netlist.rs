@@ -400,6 +400,19 @@ pub fn flatten(p: &Project, design: &Id) -> Result<Netlist> {
     flatten_ungated(p, design)
 }
 
+/// [`flatten`], once per project value (ryueda 21.B, #1126): kept in the
+/// project's memo, which a board write carries, so a board write
+/// flattens nothing. The same result as [`flatten`], shared.
+pub fn flattened(p: &Project, design: &Id) -> Result<std::sync::Arc<Netlist>> {
+    if let Some(n) = p.memo.get(design) {
+        return n;
+    }
+    let _s = crate::profile::stage("netlist.flatten");
+    let n = flatten(p, design).map(std::sync::Arc::new);
+    p.memo.put(design, n.clone());
+    n
+}
+
 /// [`flatten`] without its refusal of file faults: what a merge's status
 /// reads designators from while a pin still names a net the merge lost
 /// (`clash`). Connectivity through a faulty file is whatever the file
@@ -957,6 +970,28 @@ pub(crate) mod tests {
 
     fn id(s: &str) -> Id {
         Id::parse(s, "test").unwrap()
+    }
+
+    /// A design is flattened once per project value (ryueda 21.B): the
+    /// memo gives the very netlist again, equal to `flatten`'s, and a
+    /// clone (which may be changed) flattens afresh.
+    #[test]
+    fn a_design_is_flattened_once_per_project() {
+        let (_dir, p) = project(&[]);
+        let a = flattened(&p, &id("d")).unwrap();
+        let b = flattened(&p, &id("d")).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&a, &b));
+        assert_eq!(
+            format!("{a:?}"),
+            format!("{:?}", flatten(&p, &id("d")).unwrap())
+        );
+        let q = p.clone();
+        let c = flattened(&q, &id("d")).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&a, &c));
+        assert_eq!(format!("{a:?}"), format!("{c:?}"));
+        // A design that doesn't flatten keeps its refusal.
+        assert!(flattened(&p, &id("nope")).is_err());
+        assert!(flattened(&p, &id("nope")).is_err());
     }
 
     #[test]

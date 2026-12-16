@@ -17,7 +17,7 @@ use crate::units::Unit;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub const MANIFEST: &str = "ryueda.json";
 pub const KIND: &str = "ryueda.project";
@@ -586,6 +586,53 @@ pub struct Project {
     pub comments: BTreeMap<Id, Loaded<crate::comment::Comment>>,
     /// The faults of files in `comments/` that aren't comments.
     pub comment_faults: Vec<Fault>,
+    /// What is derived from the design, kept for this project value
+    /// (ryueda 21.B, #1126): see [`Memo`].
+    pub(crate) memo: Memo,
+}
+
+/// The design's flattened netlists, each computed once for a project
+/// value ([`crate::netlist::flattened`]) and carried by
+/// [`Project::with_writes`] while no design file is written (ryueda
+/// 21.B, #1126). Computed outside the lock, never inside a `OnceLock`
+/// (the 7.G deadlock). A clone of a project starts empty: a clone can be
+/// changed, and nothing it derived before may survive that.
+#[derive(Default)]
+pub struct Memo(Arc<Mutex<BTreeMap<Id, Result<Arc<crate::netlist::Netlist>>>>>);
+
+impl Memo {
+    pub(crate) fn get(&self, design: &Id) -> Option<Result<Arc<crate::netlist::Netlist>>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(design)
+            .cloned()
+    }
+
+    pub(crate) fn put(&self, design: &Id, n: Result<Arc<crate::netlist::Netlist>>) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(design.clone())
+            .or_insert(n);
+    }
+
+    /// The same memo, shared: only for a project whose design is this
+    /// one's.
+    fn share(&self) -> Memo {
+        Memo(Arc::clone(&self.0))
+    }
+}
+
+impl Clone for Memo {
+    fn clone(&self) -> Memo {
+        Memo::default()
+    }
+}
+impl std::fmt::Debug for Memo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Memo")
+    }
 }
 
 /// The organisation's style: the library project `schematic.style_from`
@@ -906,6 +953,7 @@ impl Project {
             review_faults,
             comments,
             comment_faults,
+            memo: Memo::default(),
         };
         let builtin = crate::style::builtin();
         let org_palette: Vec<String> = p
@@ -1024,7 +1072,7 @@ impl Project {
             if let Ok(board) = &b.board.item
                 && p.conn.designs.contains_key(&board.design)
                 && (!b.tracks.is_empty() || !b.vias.is_empty() || !b.pours.is_empty())
-                && let Ok(n) = crate::netlist::flatten(&p, &board.design)
+                && let Ok(n) = crate::netlist::flattened(&p, &board.design)
             {
                 let nets: std::collections::BTreeSet<String> = n
                     .nets
