@@ -415,6 +415,8 @@ fn routes<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
             FORMAT
         } else if [HOLE_KIND, KEEPOUT_KIND].contains(&kind) {
             super::file::NEWEST_ITEM
+        } else if kind == VIA_KIND {
+            super::file::VIA_NEWEST
         } else {
             NEWEST
         };

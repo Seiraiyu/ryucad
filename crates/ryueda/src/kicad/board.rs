@@ -674,6 +674,8 @@ pub fn map(
             (
                 r,
                 Via {
+                    layers: Default::default(),
+                    unused: Default::default(),
                     net: String::new(),
                     at: v.at,
                     drill_nm: v.drill,
