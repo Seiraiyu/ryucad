@@ -2840,6 +2840,10 @@ enum BoardCmd {
     /// rectangles, arcs, circles, polygons, Béziers, text.
     #[command(subcommand)]
     Drawing(DrawingCmd),
+    /// Fabrication drawings of the board (board documents): sheets laid
+    /// out by ryueda, edited by ops, exported as PDF, SVG and DXF.
+    #[command(subcommand)]
+    Document(DocumentCmd),
     /// Routed lengths (ryueda 8.C).
     ///
     /// Each net's longest pad-to-pad path along its tracks' centrelines,
@@ -3374,6 +3378,186 @@ enum DrawingCmd {
         board: String,
         #[arg(required = true)]
         drawings: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
+enum DocumentCmd {
+    /// A complete document in one call: views, dimensions, datum, tables
+    /// and notes, laid out.
+    Create {
+        board: String,
+        #[arg(long = "type", default_value = "fabrication", value_parser = ["fabrication", "custom"])]
+        kind: String,
+        #[arg(long)]
+        name: Option<String>,
+        /// ansi_a … ansi_e, iso_a4 … iso_a0.
+        #[arg(long)]
+        size: Option<String>,
+        #[arg(long, value_parser = ["landscape", "portrait"])]
+        orientation: Option<String>,
+        #[arg(long, value_parser = ["asme", "iso"])]
+        standard: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// The board's documents: ID, name, type and sheets.
+    List { board: String },
+    /// The document, its tables' rows, places, and fields its notes lack.
+    Show { board: String, document: String },
+    /// Each sheet in words.
+    Describe { board: String, document: String },
+    /// Ops, all or nothing: [{"op":"add","kind":"annotation","value":{…}},
+    /// {"op":"set","id":"v1","fields":{…}}, {"op":"move","id":"t1","at":["300mm","200mm"]},
+    /// {"op":"remove","id":"d2"}].
+    Edit {
+        board: String,
+        document: String,
+        /// JSON, @FILE or - for stdin.
+        #[arg(long)]
+        ops: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Every place and scale chosen again.
+    Layout {
+        board: String,
+        document: String,
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// One sheet as PNG or SVG (by --out's extension, or --format).
+    Render {
+        board: String,
+        document: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        sheet: Option<String>,
+        #[arg(long, value_parser = ["png", "svg"])]
+        format: Option<String>,
+        /// Pixels a millimetre, 0.5 to 40 (PNG).
+        #[arg(long)]
+        scale: Option<f32>,
+    },
+    /// The document as PDF, or one sheet as SVG or DXF (by --out's
+    /// extension, or --format).
+    Export {
+        board: String,
+        document: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, value_parser = ["pdf", "svg", "dxf"])]
+        format: Option<String>,
+        #[arg(long)]
+        sheet: Option<String>,
+    },
+    /// Delete documents by ID.
+    Delete {
+        board: String,
+        #[arg(required = true)]
+        documents: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Give a document a new ID.
+    Rename {
+        board: String,
+        document: String,
+        to: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// A dimension, as an add op.
+    #[command(subcommand)]
+    Dim(DocumentDimCmd),
+    /// A note, as an add op.
+    #[command(subcommand)]
+    Note(DocumentNoteCmd),
+    /// A derived table, as an add op.
+    #[command(subcommand)]
+    Table(DocumentTableCmd),
+}
+
+#[derive(Subcommand)]
+enum DocumentDimCmd {
+    /// A dimension on a view: linear (--a and --b, or --a outline
+    /// --extent x|y), ordinate (--of), radius or diameter (--of).
+    Add {
+        board: String,
+        document: String,
+        #[arg(long, value_parser = ["linear", "ordinate", "radius", "diameter"])]
+        r#type: String,
+        #[arg(long)]
+        view: String,
+        /// A board reference: outline, outline/e2, cutout/c1, hole/h1,
+        /// via/v1, pad/U1/1, part/R1.
+        #[arg(long)]
+        a: Option<String>,
+        #[arg(long)]
+        b: Option<String>,
+        #[arg(long)]
+        of: Option<String>,
+        #[arg(long, value_parser = ["x", "y"])]
+        extent: Option<String>,
+        #[arg(long, value_parser = ["horizontal", "vertical", "aligned"])]
+        along: Option<String>,
+        #[arg(long)]
+        datum: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
+enum DocumentNoteCmd {
+    /// A note on a sheet: --text with {field}s, or --template fab-notes.
+    Add {
+        board: String,
+        document: String,
+        #[arg(
+            long,
+            conflicts_with = "template",
+            required_unless_present = "template"
+        )]
+        text: Option<String>,
+        /// fab-notes.
+        #[arg(long)]
+        template: Option<String>,
+        #[arg(long, default_value = "s1")]
+        sheet: String,
+        /// The first line's start on the sheet, X,Y (millimetres unless a unit is given).
+        #[arg(long)]
+        at: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
+enum DocumentTableCmd {
+    /// A table read from the board: drill, stackup, impedance or layers.
+    Add {
+        board: String,
+        document: String,
+        #[arg(long, value_parser = ["drill", "stackup", "impedance", "layers"])]
+        table: String,
+        #[arg(long, default_value = "s1")]
+        sheet: String,
+        #[arg(long)]
+        at: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -7399,6 +7583,216 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             id: id.clone(),
             expected_revision: expect.expect.clone(),
         },
+        Command::Board(BoardCmd::Document(DocumentCmd::Dim(DocumentDimCmd::Add {
+            board, document, r#type, view, a, b, of, extent, along, datum, id, expect,
+        }))) => {
+            let mut value = json!({"type": r#type, "view": view});
+            for (k, x) in [("a", a), ("b", b), ("of", of), ("extent", extent), ("along", along), ("datum", datum)] {
+                if let Some(x) = x {
+                    value[k] = json!(x);
+                }
+            }
+            let mut op = json!({"op": "add", "kind": "annotation", "value": value});
+            if let Some(id) = id {
+                op["id"] = json!(id);
+            }
+            Request::BoardDocumentEdit {
+                dry_run: false,
+                brief: false,
+                board: board.clone(),
+                document: document.clone(),
+                ops: json!([op]),
+                expected_revision: expect.expect.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Document(DocumentCmd::Note(DocumentNoteCmd::Add {
+            board,
+            document,
+            text,
+            template,
+            sheet,
+            at,
+            id,
+            expect,
+        }))) => {
+            let mut value = json!({"type": "note", "sheet": sheet});
+            if let Some(t) = text {
+                value["text"] = json!(t);
+            }
+            if let Some(t) = template {
+                value["template"] = json!(t);
+            }
+            if let Some(at) = at {
+                value["at"] = json!(sheet_at(at)?);
+            }
+            let mut op = json!({"op": "add", "kind": "annotation", "value": value});
+            if let Some(id) = id {
+                op["id"] = json!(id);
+            }
+            Request::BoardDocumentEdit {
+                dry_run: false,
+                brief: false,
+                board: board.clone(),
+                document: document.clone(),
+                ops: json!([op]),
+                expected_revision: expect.expect.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Document(DocumentCmd::Table(DocumentTableCmd::Add {
+            board,
+            document,
+            table,
+            sheet,
+            at,
+            id,
+            expect,
+        }))) => {
+            let mut value = json!({"type": "table", "sheet": sheet, "table": table});
+            if let Some(at) = at {
+                value["at"] = json!(sheet_at(at)?);
+            }
+            let mut op = json!({"op": "add", "kind": "annotation", "value": value});
+            if let Some(id) = id {
+                op["id"] = json!(id);
+            }
+            Request::BoardDocumentEdit {
+                dry_run: false,
+                brief: false,
+                board: board.clone(),
+                document: document.clone(),
+                ops: json!([op]),
+                expected_revision: expect.expect.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Document(DocumentCmd::Create {
+            board,
+            kind,
+            name,
+            size,
+            orientation,
+            standard,
+            id,
+            expect,
+        })) => Request::BoardDocumentCreate {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            kind: kind.clone(),
+            name: name.clone(),
+            size: size.clone(),
+            orientation: orientation.clone(),
+            standard: standard.clone(),
+            id: id.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Document(DocumentCmd::List { board })) => {
+            Request::BoardDocumentList { board: board.clone() }
+        }
+        Command::Board(BoardCmd::Document(DocumentCmd::Show { board, document })) => {
+            Request::BoardDocumentShow {
+                board: board.clone(),
+                document: document.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Document(DocumentCmd::Describe { board, document })) => {
+            Request::BoardDocumentDescribe {
+                board: board.clone(),
+                document: document.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Document(DocumentCmd::Edit {
+            board,
+            document,
+            ops,
+            expect,
+        })) => Request::BoardDocumentEdit {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            document: document.clone(),
+            ops: json_arg("--ops", ops)?,
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Document(DocumentCmd::Layout {
+            board,
+            document,
+            dry_run,
+            expect,
+        })) => Request::BoardDocumentLayout {
+            dry_run: *dry_run,
+            brief: false,
+            board: board.clone(),
+            document: document.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Document(DocumentCmd::Render {
+            board,
+            document,
+            out,
+            sheet,
+            format,
+            scale,
+        })) => Request::BoardDocumentRender {
+            board: board.clone(),
+            document: document.clone(),
+            sheet: sheet.clone(),
+            format: Some(
+                match picture_format(format.as_deref(), out)? {
+                    ryueda::schemcmd::Format::Png => "png",
+                    ryueda::schemcmd::Format::Svg => "svg",
+                }
+                .to_owned(),
+            ),
+            scale: *scale,
+        },
+        Command::Board(BoardCmd::Document(DocumentCmd::Export {
+            board,
+            document,
+            out,
+            format,
+            sheet,
+        })) => Request::BoardDocumentExport {
+            board: board.clone(),
+            document: document.clone(),
+            format: match format {
+                Some(f) => f.clone(),
+                None => match out.extension().and_then(|e| e.to_str()) {
+                    Some(e @ ("pdf" | "svg" | "dxf")) => e.to_owned(),
+                    _ => {
+                        return Err(Error::new(
+                            Code::InvalidParam,
+                            "--out ends .pdf, .svg or .dxf, or --format names one",
+                        )
+                        .with("param", "format"));
+                    }
+                },
+            },
+            sheet: sheet.clone(),
+        },
+        Command::Board(BoardCmd::Document(DocumentCmd::Delete {
+            board,
+            documents,
+            expect,
+        })) => Request::BoardDocumentDelete {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            documents: documents.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Document(DocumentCmd::Rename {
+            board,
+            document,
+            to,
+            expect,
+        })) => Request::BoardDocumentRename {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            document: document.clone(),
+            to: to.clone(),
+            expected_revision: expect.expect.clone(),
+        },
         Command::Board(BoardCmd::Drawing(DrawingCmd::Add { board, ops, expect })) => {
             Request::BoardDrawingAdd { dry_run: false, brief: false,
                 board: board.clone(),
@@ -8301,6 +8695,13 @@ fn picture_format(given: Option<&str>, out: &std::path::Path) -> Result<ryueda::
 
 /// The result to print; bytes the answer carries go to `--out` (relative
 /// to where the CLI runs as if started), atomically.
+/// `--at X,Y` on a sheet: two lengths, millimetres unless a unit is given.
+fn sheet_at(at: &str) -> Result<[String; 2]> {
+    let v: Vec<String> = at.split(',').map(|s| s.trim().to_owned()).collect();
+    <[String; 2]>::try_from(v)
+        .map_err(|_| Error::new(Code::InvalidParam, "--at is X,Y").with("param", "at"))
+}
+
 fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     // A report written as text (lib check's, #711) is read back here, in
     // a process that ends once it prints it.
@@ -8406,6 +8807,8 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     };
     let (Command::Render { out, .. }
     | Command::Board(BoardCmd::Render { out, .. })
+    | Command::Board(BoardCmd::Document(DocumentCmd::Render { out, .. }))
+    | Command::Board(BoardCmd::Document(DocumentCmd::Export { out, .. }))
     | Command::Board(BoardCmd::Scene { out: Some(out), .. })
     | Command::Footprint(FootprintCmd::Render { out, .. })
     | Command::Output { out, .. }
