@@ -154,6 +154,78 @@ pub fn drill_cells(rows: &[DrillRow], unit: DocUnit, precision: u32, standard: S
     Table::new(header, body)
 }
 
+/// A copper thickness as its weight to the half ounce: 35 µm is `1 oz`.
+pub fn weight(t_nm: i64) -> String {
+    let halves = (t_nm * 2 + 17_500) / 35_000;
+    if halves % 2 == 0 {
+        format!("{} oz", halves / 2)
+    } else {
+        format!("{}.5 oz", halves / 2)
+    }
+}
+
+/// The stackup table: each layer top down, its material, thickness (one
+/// decimal more than the document's), εr and copper weight, and the
+/// total. A value the board doesn't hold prints `—` (#1588's fields
+/// arrive with stage 19).
+pub fn stackup_cells(
+    s: &crate::board::stackup::Stackup,
+    unit: DocUnit,
+    precision: u32,
+    standard: Standard,
+) -> Table {
+    use crate::board::stackup::StackLayer;
+    let t = |s: &str| Cell::Text(s.to_owned());
+    let header = ["LAYER", "MATERIAL", "THICKNESS", "εr", "COPPER"]
+        .map(t)
+        .to_vec();
+    let names = crate::board::stackup::names(s.copper());
+    let (mut copper, mut dielectric) = (0, 0);
+    let thick = |nm: i64| value(nm, unit, precision + 1, standard);
+    let mut rows: Vec<Vec<Cell>> = s
+        .layers
+        .iter()
+        .map(|l| match l {
+            StackLayer::Copper { thickness_nm } => {
+                copper += 1;
+                vec![
+                    Cell::Text(names.get(copper - 1).cloned().unwrap_or_default()),
+                    t("Cu"),
+                    Cell::Text(thick(*thickness_nm)),
+                    t(""),
+                    Cell::Text(weight(*thickness_nm)),
+                ]
+            }
+            StackLayer::Dielectric {
+                thickness_nm,
+                material,
+                er_ppm,
+                ..
+            } => {
+                dielectric += 1;
+                vec![
+                    Cell::Text(format!("dielectric {dielectric}")),
+                    Cell::Text(material.clone().unwrap_or_else(|| "—".into())),
+                    Cell::Text(thick(*thickness_nm)),
+                    Cell::Text(er_ppm.map_or_else(
+                        || "—".into(),
+                        |e| ryu_draw::dim::decimal(e as f64 / 1e6, 2, false),
+                    )),
+                    t(""),
+                ]
+            }
+        })
+        .collect();
+    rows.push(vec![
+        t("TOTAL"),
+        t(""),
+        Cell::Text(thick(s.thickness())),
+        t(""),
+        t(""),
+    ]);
+    Table::new(header, rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,5 +261,48 @@ mod tests {
             cells.rows[2][1],
             ryu_draw::table::Cell::Text("0.80 × 2.00 SLOT".into())
         );
+    }
+    #[test]
+    fn a_stackup_reads_by_layer_with_copper_weights_and_its_total() {
+        use crate::board::stackup::{StackLayer, Stackup};
+        let s = Stackup {
+            layers: vec![
+                StackLayer::Copper {
+                    thickness_nm: 35_000,
+                },
+                StackLayer::Dielectric {
+                    thickness_nm: 1_530_000,
+                    material: Some("FR-4".into()),
+                    er_ppm: Some(4_500_000),
+                    loss_ppm: None,
+                    er_at_hz: None,
+                },
+                StackLayer::Copper {
+                    thickness_nm: 17_500,
+                },
+            ],
+            roughness_nm: None,
+        };
+        let t = stackup_cells(
+            &s,
+            crate::board::document::DocUnit::Mm,
+            2,
+            ryu_draw::Standard::Asme,
+        );
+        let text = |r: usize, c: usize| match &t.rows[r][c] {
+            Cell::Text(s) => s.clone(),
+            _ => panic!(),
+        };
+        assert_eq!(text(0, 0), "copper.top");
+        assert_eq!(text(0, 4), "1 oz");
+        assert_eq!(text(1, 1), "FR-4");
+        assert_eq!(text(1, 2), "1.530");
+        assert_eq!(text(1, 3), "4.50");
+        assert_eq!(text(2, 4), "0.5 oz");
+        assert_eq!(text(3, 0), "TOTAL");
+        // 1.5825 mm, rounded half to even by `dim::decimal`.
+        assert_eq!(text(3, 2), "1.582");
+        assert_eq!(weight(70_000), "2 oz");
+        assert_eq!(weight(52_500), "1.5 oz");
     }
 }
