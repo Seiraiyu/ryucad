@@ -10,6 +10,15 @@
 //! prefix (layer, flags, net, polygon, component; 1021–1033); fields are
 //! read by offset (1042–1993) and bound-checked. Lengths are i32 in
 //! 1/10,000 mil; layer ids are `PcbLibWriter.cs` 1676–1710's.
+//!
+//! A via's stack (ryueda 22.B, #1402), past its span (bytes 29, 30):
+//! byte 74 its diameter stack mode (0 simple, 1 top-middle-bottom, 2
+//! full), an i32 diameter per Altium copper layer id 1–32 from byte 75,
+//! and a byte per layer id 1–32 from byte 209, 1 where its pad on that
+//! layer was removed as unused. Confirmed on LimeSDR-USB's 2,099 vias
+//! (12 layers, ids 1–11 and 32): the diameters repeat the via's own on
+//! every layer at mode 0, and the flags are set only on inner layer ids,
+//! on 1,401 of them. A block too short for them is a simple via.
 
 use super::records::{Cursor, Props, Text};
 use super::units::{self, Rounding};
@@ -21,6 +30,35 @@ use crate::footprint::{
 };
 use crate::id::Id;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// A via's copper stack (ryueda 22.B): the mode (0 simple, 1 top-mid-
+/// bottom, 2 full), each Altium copper layer's diameter (index layer id
+/// - 1) and whether its pad there was removed as unused.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct ViaStack {
+    pub mode: u8,
+    pub diameters: [i32; 32],
+    pub removed: [bool; 32],
+}
+
+impl ViaStack {
+    /// The stack of a via block `b`, if it is long enough to hold one.
+    fn of(b: &[u8]) -> ViaStack {
+        if b.len() < 209 + 32 {
+            return ViaStack::default();
+        }
+        let mut s = ViaStack {
+            mode: b[74],
+            ..ViaStack::default()
+        };
+        for k in 0..32 {
+            let at = 75 + 4 * k;
+            s.diameters[k] = i32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+            s.removed[k] = b[209 + k] != 0;
+        }
+        s
+    }
+}
 
 /// The largest model inflated (design 1145: a model by 512 MiB).
 pub const MODEL_LIMIT: usize = 512 << 20;
@@ -44,6 +82,8 @@ pub enum Prim {
         /// The first and last copper layers it joins (bytes 29, 30; top
         /// and bottom when the block is too short to say).
         span: [u8; 2],
+        /// Its copper stack (ryueda 22.B).
+        stack: ViaStack,
     },
     Track {
         layer: u8,
@@ -259,6 +299,7 @@ pub fn prim(
                 b.get(29).copied().unwrap_or(1),
                 b.get(30).copied().unwrap_or(32),
             ],
+            stack: ViaStack::of(b),
         },
         4 => Prim::Track {
             layer: blk.layer()?,

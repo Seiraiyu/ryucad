@@ -1600,6 +1600,7 @@ fn free_copper(
                 diameter,
                 hole,
                 span,
+                ..
             } => {
                 let Some(n) = pre.net else {
                     vias.add("no_net");

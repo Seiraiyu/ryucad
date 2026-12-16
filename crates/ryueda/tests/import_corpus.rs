@@ -2824,3 +2824,41 @@ fn the_gate_rounds_replay() {
         );
     }
 }
+
+/// LimeSDR-USB's vias as its PcbDoc stores them (ryueda 22.B, #1402's
+/// oracle): how many say each stack mode, and how many left some of
+/// their pads out as unused. Its inner Gerbers flash far fewer pads than
+/// its vias span; the flags say which.
+#[test]
+#[ignore]
+fn pinned_limesdr_vias_say_their_stacks() {
+    let pcb =
+        corpus().join("altium-projects/limesdr-usb/hardware/plug/1v4/PCB/LimeSDR-USB_1v4.PcbDoc");
+    if !pcb.exists() {
+        assert!(
+            std::env::var_os("RYUEDA_REQUIRE_ALTIUM").is_none(),
+            "{} isn't fetched: sh scripts/fetch-import-corpus.sh",
+            pcb.display()
+        );
+        return;
+    }
+    let d = ryueda::altium::pcb::read(&std::fs::read(&pcb).unwrap()).unwrap();
+    let mut modes: BTreeMap<u8, usize> = BTreeMap::new();
+    let (mut removed, mut ends) = (0, 0);
+    for (_, _, _, p) in &d.prims {
+        if let ryueda::altium::pcblib::Prim::Via {
+            stack, diameter, ..
+        } = p
+        {
+            *modes.entry(stack.mode).or_default() += 1;
+            removed += usize::from(stack.removed.iter().any(|r| *r));
+            ends += usize::from(stack.removed[0] || stack.removed[31]);
+            if stack.mode == 0 {
+                assert!(stack.diameters[..11].iter().all(|x| x == diameter));
+            }
+        }
+    }
+    println!("limesdr vias by stack mode {modes:?}, {removed} with removed pads");
+    assert_eq!(modes, BTreeMap::from([(0, 2_099)]));
+    assert_eq!((removed, ends), (1_401, 0), "inner pads only");
+}
