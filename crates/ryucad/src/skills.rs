@@ -178,6 +178,7 @@ pub fn agents_md(root: &std::path::Path, write: bool) -> Result<(&'static str, &
         if path.exists() {
             return Ok("kept");
         }
+        // no session: init writes the guide beside the project it makes, before any session.
         std::fs::write(&path, body).map_err(|e| Error::io(&path, &e))?;
         Ok("written")
     };
