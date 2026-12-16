@@ -277,5 +277,18 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
   - Every test that builds a bead's tools is ignored in debug builds, where a bead takes minutes and CI's tests time out at 300 s. That covers the unit tests and `tests/sheet_metal.rs`'s path forms; offsets and cut-outs stay. `full.yml`'s release suites run them (`--lib sheet_metal::form`, `--test sheet_metal`). The golden runs in every build.
   - Seeded parts (`sheet_metal_bytes`) now press up to two dimples or bridges before the unfold, cut and refold. The trip renames each form through the journals and recognizes it again: 9 of 59 held parts are formed.
 - **Limits.**
-  - No open ends: beads are round at both ends, and offsets have a ramp all round. Open ends are #1538 (question 1850, departure 10).
+  - Open ends came in ryucad 45.A (#1538): see below. Square and ramp bead ends are 45.B's.
   - Flat beads' walls are 45° only.
+
+## Open ends (decided in ryucad 45.A, design 1386)
+
+- **Told, not found.** A bead's end is `BeadEnd::Open` and an offset's open stretches are `FormSpec.open` (indices of lines in its chain); the kernel never decides an end is open from shape.
+- **Walls first.** `form` finds each open end's wall before building any tool: a planar face, not a side, holding the end's point within tolerance, its outward normal the end's outward direction within the angular resolution, the path square to it there. None: `FormOffFlange` naming the nearest wall square to the sides. `could_open` tries each closed end or line alone against the same rule, for ryucad's hint.
+- **Building.** An open bead end has no cap: the sweep's planar end face lies in the wall. An offset's runs of ramped stretches are swept as open paths, square into the walls; its raised plate keeps to the wall along open stretches (`mixed` offsets). Each cut runs `2t` past the wall (the design said it ends in the wall's plane), so the subtract never leaves coplanar faces there and `inside` sees the wall's split pieces, which it accepts for that form alone.
+- **Open faces.** The union merges a form's end faces into the wall; `forms_made` reads each merge of a form's face whose child is square to the form's side as the form's open face (`Form.open`, `FormIn.open`). A merge into a side (a lead into the top) is the plate's.
+- **Recognition** keeps an open face in its flange and checks it as a wall: a plane square to the sides, each edge in the slab or bordering a form's face.
+- **The flat.** A rim loop's pieces between runs bordering a form, each run bounded by open faces, are joined end to start across the form's mouth by a straight segment naming the open face: the blank's straight edge. A bead across a plate splits its side in two, so pieces join across loops.
+- **Footprints** end on the wall; `form_footprint` gives the polygon and its sides on the wall.
+- **Names.** An end's kind changes nothing at the other end; along the sweep only the leads, which merge with a cap's (and into the plate when pressed).
+- **Timings** (release, cox-worker-2, one thread): TIMINGS.
+- **`FormIn`'s `Debug`** leaves out an empty `open`, so models of closed forms hash as before.
