@@ -347,8 +347,12 @@ pub fn design_with(
     for (p, b) in &planned.blobs {
         written.insert(p.clone(), hash(b));
     }
+    let findings = {
+        let _s = crate::profile::stage("import.findings");
+        super::carried::of_planned(session, &name, &model, &opts, &planned)?
+    };
     let rec = Record {
-        findings: None,
+        findings,
         source: model.kind,
         files,
         options: opts,
@@ -601,8 +605,12 @@ pub fn update_with(
     ) {
         w.0.push((attrs.to_owned(), Some(text)));
     }
+    let findings = {
+        let _s = crate::profile::stage("import.findings");
+        super::carried::of_planned(session, &id, &model, &r.options, &planned)?
+    };
     let rec = Record {
-        findings: None,
+        findings,
         source: r.source,
         files,
         options: Options {

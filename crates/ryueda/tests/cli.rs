@@ -17149,3 +17149,57 @@ fn board_fanout_never_joins_its_pours_other_island() {
         }
     }
 }
+
+/// The KiCad demo with R3 moved to 0.45 mm under the board's top edge:
+/// its pads break the edge clearance in the source itself (ryueda 22.C,
+/// #1552).
+fn with_kicad_carried() -> Pair {
+    let p = with_kicad_demo();
+    let pcb = fs::read_to_string(p.direct.join("src/ryu_demo.kicad_pcb")).unwrap();
+    let moved = pcb.replacen(
+        r#"(uuid "090863d6-de4b-54c9-bea5-29d12207ce3d") (at 133 110 0)"#,
+        r#"(uuid "090863d6-de4b-54c9-bea5-29d12207ce3d") (at 133 100.45 0)"#,
+        1,
+    );
+    assert_ne!(moved, pcb, "R3's place in the demo board moved");
+    p.write("src/ryu_demo.kicad_pcb", &moved);
+    p
+}
+
+/// An import's record, read from the direct project.
+fn record_of(p: &Pair, name: &str) -> Value {
+    serde_json::from_str(
+        &fs::read_to_string(p.direct.join(format!("board/imports/{name}.json"))).unwrap(),
+    )
+    .unwrap()
+}
+
+/// #1552: an import records the DRC findings its source's board carries
+/// (ryueda 22.C): format 3, sorted by ID, each its code, references and
+/// measurement; a clean board's record says so with an empty list.
+#[test]
+fn an_import_records_the_findings_its_source_carried() {
+    let p = with_kicad_carried();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let rec = record_of(&p, &name);
+    assert_eq!(rec["format"], 3, "{rec}");
+    let f = rec["findings"].as_array().unwrap();
+    assert!(
+        f.iter()
+            .any(|x| x["code"] == "drc_edge_clearance" && x["measured"].is_i64()),
+        "{rec}"
+    );
+    let ids: Vec<&str> = f.iter().map(|x| x["id"].as_str().unwrap()).collect();
+    let mut sorted = ids.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(ids, sorted, "sorted, each once");
+    // An unchanged update writes nothing, the record included.
+    assert_eq!(p.ok(&["import", "update", &name])["changed"], json!([]));
+    // The demo as drawn: clean, an empty list.
+    let q = with_kicad_demo();
+    let a = q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let rec = record_of(&q, a["name"].as_str().unwrap());
+    assert_eq!(rec["findings"], json!([]), "{rec}");
+}

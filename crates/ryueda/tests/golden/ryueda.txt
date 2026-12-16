@@ -9,7 +9,7 @@ generated.netlist 5320f73be71d1afe60130384cd00fcea
 import.kicad.project.answer 4ab02d05584f7df2e1f32c1eb5611111
 import.kicad.project.board.drc 686b35c8d719ad68d6c0dc7ad558fc50
 import.kicad.project.board.top.png ddcf98057448e3d23e037a8e8c35b4c8
-import.kicad.project.files 8e7a52e765666f553c83051f602c0350
+import.kicad.project.files f196cc682a80d0122007c1d50c6525c0
 import.kicad.project.netlist 88b87c994c1b06cc6291df1a5da3e311
 import.kicad.project.root.png bd80813228dd13966bca8a13ba146927
 kicad.library 9acdf4c928678cfba0ea7435e1848d06
