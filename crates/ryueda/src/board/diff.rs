@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// A board's object folders: the name `diff` gives their kind, the
 /// folder, and an object's reference word (`<board>:<word>/<id>`; a
 /// placement's reference is its part's).
-pub const KINDS: [(&str, &str, &str); 8] = [
+pub const KINDS: [(&str, &str, &str); 9] = [
     ("placements", PLACEMENTS, "placement"),
     ("tracks", TRACKS, "track"),
     ("vias", VIAS, "via"),
@@ -25,6 +25,7 @@ pub const KINDS: [(&str, &str, &str); 8] = [
     ("keepouts", KEEPOUTS, "keepout"),
     ("drawings", DRAWINGS, "drawing"),
     ("channels", crate::si::channel::CHANNELS, "channel"),
+    ("documents", crate::board::document::DOCUMENTS, "document"),
 ];
 
 /// The boards on either side, by ID: every folder under `boards/`.

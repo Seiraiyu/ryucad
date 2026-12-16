@@ -469,6 +469,7 @@ pub(crate) fn delete(
             DRAWINGS => b.drawings.contains_key(&rid),
             super::file::POURS => b.pours.contains_key(&rid),
             crate::si::channel::CHANNELS => b.channels.contains_key(&rid),
+            crate::board::document::DOCUMENTS => b.documents.contains_key(&rid),
             _ => b.holes.contains_key(&rid),
         };
         if !held {

@@ -333,6 +333,9 @@ pub fn delete(session: &mut Session, board: &str, expected: Option<&str>) -> Res
     for p in b.pours.keys() {
         w.delete(route_path(&id, POURS, p));
     }
+    for d in b.documents.keys() {
+        w.delete(route_path(&id, crate::board::document::DOCUMENTS, d));
+    }
     if b.rules.is_some() {
         w.delete(crate::source::join(&board_dir(&id), RULES_FILE));
     }

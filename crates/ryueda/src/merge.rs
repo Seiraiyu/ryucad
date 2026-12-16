@@ -437,6 +437,7 @@ pub fn newest(kind: &str) -> Option<u64> {
         crate::import::record::KIND => crate::import::record::FORMAT,
         crate::sim::bench::KIND => crate::sim::bench::FORMAT,
         crate::si::channel::KIND => crate::si::channel::FORMAT,
+        crate::board::document::DOCUMENT_KIND => crate::board::document::FORMAT,
         crate::board::RULES_KIND => crate::board::rules::FORMAT,
         crate::dreview::record::KIND => crate::dreview::record::FORMAT,
         crate::dreview::checklist::KIND => crate::dreview::checklist::FORMAT,
@@ -873,6 +874,28 @@ mod tests {
             m.value["ports"]["p"],
             json!({"name": "SDA2", "direction": "out"})
         );
+    }
+
+    #[test]
+    fn documents_merge_by_member_and_a_place_is_one_value() {
+        let base = json!({"kind": "ryueda.board-document", "format": 1, "name": "F", "type": "fabrication",
+            "sheets": {"s1": {"size": "ansi_b"}},
+            "views": {"v1": {"sheet": "s1", "at": [1, 1], "content": "fabrication"}}});
+        let mut ours = base.clone();
+        ours["views"]["v1"]["at"] = json!([5, 1]);
+        ours["fields"] = json!({"finish": "ENIG"});
+        let mut theirs = base.clone();
+        theirs["views"]["v1"]["scale"] = json!("2:1");
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert_eq!(m.value["views"]["v1"]["at"], json!([5, 1]));
+        assert_eq!(m.value["views"]["v1"]["scale"], "2:1");
+        assert_eq!(m.value["fields"]["finish"], "ENIG");
+        // Both sides moving a view conflict at its place, whole.
+        theirs["views"]["v1"]["at"] = json!([1, 9]);
+        let m = merge(Some(&base), &ours, &theirs);
+        assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/views/v1/at"]);
+        assert_eq!(newest(crate::board::document::DOCUMENT_KIND), Some(1));
     }
 
     fn libcomp(footprints: Value) -> Value {
