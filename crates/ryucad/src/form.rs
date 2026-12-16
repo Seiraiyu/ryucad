@@ -819,7 +819,14 @@ pub(crate) fn build(
         &SheetOptions::default(),
         &in_force,
     )
-    .map_err(|e| crate::sheet_metal::refusal(&part.id, id, "form", (&x.target, target), e))?;
+    .map_err(|e| {
+        let hint = open_hint(part, x, &target.body, &specs, &in_force, &e);
+        let err = crate::sheet_metal::refusal(&part.id, id, "form", (&x.target, target), e);
+        match hint {
+            Some(h) => err.with("hint", h),
+            None => err,
+        }
+    })?;
     run.job.check()?;
     let labels: BTreeMap<Name, Value> = at
         .iter()
@@ -834,6 +841,75 @@ pub(crate) fn build(
     let origins = origins(id, target, &labels, &open, &made);
     let built = crate::rebuild::finish(id, "form", made, origins)?;
     Ok(Made::new(vec![(x.target.clone(), Arc::new(built))]))
+}
+
+/// For a `form_off_flange` refusal of one of `specs`: the flag that opens
+/// what lies on a wall (ryucad 45.A), `--ends open,round` for a bead's
+/// closed end on a wall square to its path, `--open-along s1` for an
+/// offset's line along one.
+fn open_hint(
+    part: &Part,
+    x: &Form,
+    body: &ryukei::topo::Body,
+    specs: &[FormSpec],
+    in_force: &[ryukei::sheet_metal::Form],
+    e: &ryukei::Error,
+) -> Option<String> {
+    let ryukei::Error::InvalidSheetMetal(ryukei::SheetMetalError::FormOffFlange { form, .. }) = e
+    else {
+        return None;
+    };
+    let s = specs.iter().find(|s| s.key == *form)?;
+    let could =
+        ryukei::sheet_metal::could_open(body, s, &SheetOptions::default(), in_force).ok()?;
+    if let crate::doc::form::Shape::Bead { ends, .. } = &x.shape {
+        if could.ends == [false, false] {
+            return None;
+        }
+        let kind = |k: usize| {
+            if could.ends[k] {
+                "open"
+            } else {
+                ends[k].as_str()
+            }
+        };
+        return Some(format!(
+            "the path's end lies on the flange's edge: run the bead out through it with --ends {},{}",
+            kind(0),
+            kind(1)
+        ));
+    }
+    let names: Vec<String> = could
+        .stretches
+        .iter()
+        .filter_map(|&i| {
+            let k = s.chain.get(i)?.key.0;
+            x.loops
+                .iter()
+                .chain(&x.open_along)
+                .find(|e| crate::profile::entity_key(&part.id, &x.sketch, e) == k)
+                .map(|e| e.to_string())
+                .or_else(|| entity_named(part, x, k))
+        })
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "the loop runs along the flange's edge: leave its ramp off there with --open-along {}",
+            names.join(",")
+        )
+    })
+}
+
+/// The entity of `x`'s sketch whose segment key is `k`: a loop's other
+/// entities aren't listed in the file.
+fn entity_named(part: &Part, x: &Form, k: u128) -> Option<String> {
+    let Some(Ok(Feature::Sketch(sk))) = part.features.get(&x.sketch) else {
+        return None;
+    };
+    sk.entities
+        .keys()
+        .find(|e| crate::profile::entity_key(&part.id, &x.sketch, e) == k)
+        .map(|e| e.to_string())
 }
 
 /// A form's origins: what each place's piece or cut `Placed` is that

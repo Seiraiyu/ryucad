@@ -1201,3 +1201,55 @@ fn forms_list_gives_open_and_leaves_the_open_edge_out_of_its_clearance() {
     let edge = row["clearances_mm"]["edge"].as_f64().unwrap();
     assert!((edge - 12.0).abs() < 0.05, "{edge}");
 }
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "a bead's round end: minutes in debug (#1541)"
+)]
+fn a_closed_end_on_a_wall_is_refused_with_the_flag_that_opens_it() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    edge_chains(&mut s);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "l1", "shape": "bead",
+               "width": "6 mm", "depth": "2 mm"}),
+    );
+    let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap();
+    let (_, out) = r.features.iter().find(|(i, _)| i.as_str() == "b").unwrap();
+    let e = out.as_ref().unwrap_err();
+    assert_eq!(e.details["reason"], "form_off_flange", "{e:?}");
+    assert!(
+        e.details["hint"]
+            .as_str()
+            .unwrap()
+            .contains("--ends open,round"),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn a_strip_with_a_ramp_off_the_edge_is_refused_with_open_along() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    edge_chains(&mut s);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "o", "sketch": "t", "loops": ["s1"], "shape": "offset",
+               "height": "3 mm", "ramp": {"length": "3 mm"}}),
+    );
+    let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap();
+    let (_, out) = r.features.iter().find(|(i, _)| i.as_str() == "o").unwrap();
+    let e = out.as_ref().unwrap_err();
+    assert_eq!(e.details["reason"], "form_off_flange", "{e:?}");
+    assert!(
+        e.details["hint"]
+            .as_str()
+            .unwrap()
+            .contains("--open-along s1"),
+        "{e:?}"
+    );
+}
