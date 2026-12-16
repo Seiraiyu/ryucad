@@ -289,7 +289,52 @@ pub fn in_block<'a>(p: &'a Project, text: &str, what: &str) -> Result<(&'a Block
         )
         .with("reference", text));
     };
-    Ok((block(p, b)?, Id::parse(id, what)?))
+    let block = block(p, b)?;
+    if what == "component" {
+        return Ok((block, component_in(block, id)?));
+    }
+    Ok((block, Id::parse(id, what)?))
+}
+
+/// A component of `block` by its ID or, where no component has that ID,
+/// by its designator (ryueda 11.F: round gate-kicad-1's `component show
+/// <block>/C4` was refused, and an import's component IDs are derived).
+/// A designator several components share is refused by name.
+pub fn component_in(block: &BlockFiles, text: &str) -> Result<Id> {
+    if let Ok(id) = Id::parse(text, "component")
+        && block.components.contains_key(&id)
+    {
+        return Ok(id);
+    }
+    let by: Vec<&Id> = block
+        .components
+        .iter()
+        .filter(|(_, c)| c.item.as_ref().ok().and_then(|c| c.refdes.as_deref()) == Some(text))
+        .map(|(k, _)| k)
+        .collect();
+    match by.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Id::parse(text, "component").map_err(|_| {
+            Error::new(
+                Code::NotFound,
+                format!(
+                    "block {} has no component {text}, by ID or designator; `ryueda block show {}` lists them",
+                    block.id, block.id
+                ),
+            )
+            .with("reference", text)
+        }),
+        many => Err(Error::new(
+            Code::InvalidParam,
+            format!(
+                "block {} has {} components designated {text}: give its ID (`ryueda block show {}`)",
+                block.id,
+                many.len(),
+                block.id
+            ),
+        )
+        .with("reference", text)),
+    }
 }
 
 /// A pin, from `<block>/<component>/<pin>`.
@@ -297,7 +342,7 @@ pub fn pin<'a>(p: &'a Project, text: &str) -> Result<(&'a BlockFiles, Id, String
     match text.splitn(3, '/').collect::<Vec<_>>().as_slice() {
         [b, c, pin] => {
             let block = block(p, b)?;
-            let comp = Id::parse(c, "component")?;
+            let comp = component_in(block, c)?;
             if !block.components.contains_key(&comp) {
                 return Err(
                     Error::new(Code::NotFound, format!("block {b} has no component {c}"))

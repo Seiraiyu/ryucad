@@ -71,6 +71,13 @@ fn paths(entry: &Value) -> impl Iterator<Item = &str> {
 impl ryu_app::toast::Words for Eda {
     const OBJECTS: &'static str = "objects";
     const GROUPS: &'static str = "blocks";
+    /// Comments' own writes make no change toast: a reply on, or the
+    /// settling of, a person's comment toasts for them (ryueda 19.A).
+    fn quiet(entry: &Value) -> bool {
+        entry["method"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("comment."))
+    }
     fn verb(method: &str, kind: &Value) -> String {
         match kind.as_str() {
             Some("undo") => return "undid".into(),
@@ -89,6 +96,8 @@ impl ryu_app::toast::Words for Eda {
             "annotate" => "annotated",
             "style.set" | "style.unset" | "style.rule" => "styled",
             "merge.resolve" => "settled",
+            // A write with assumptions marked on it (ryueda 19.A).
+            "assuming" => "edited",
             m => m,
         }
         .to_owned()
@@ -125,6 +134,10 @@ mod tests {
         assert_eq!(Eda::verb("component.edit", &e["kind"]), "edited");
         assert_eq!(Eda::verb("component.edit", &json!("undo")), "undid");
         assert_eq!(Eda::verb("merge.resolve", &json!("change")), "settled");
+        assert_eq!(Eda::verb("assuming", &json!("change")), "edited");
+        let reply = json!({"method": "comment.reply", "kind": "change", "files": [{"path": "comments/c1.json"}]});
+        assert!(Eda::quiet(&reply));
+        assert!(!Eda::quiet(&e));
         assert!(Eda::undoable(&e));
     }
 }

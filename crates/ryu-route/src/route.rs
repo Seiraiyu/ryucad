@@ -35,7 +35,7 @@ impl<K: Clone, O: Obstacles<K>> Obstacles<K> for FixedOnly<'_, O> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     /// A waypoint, with its own posture for the leg into it.
     Through { at: Point, posture: Option<Posture> },
@@ -320,6 +320,15 @@ mod tests {
             },
             caps: Caps::DEFAULT,
         }
+    }
+
+    #[test]
+    fn steps_compare() {
+        let a = Step::Through {
+            at: P::new(1, 2),
+            posture: None,
+        };
+        assert_eq!(a.clone(), a);
     }
 
     #[test]

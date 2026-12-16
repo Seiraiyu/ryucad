@@ -724,6 +724,18 @@ details! {
     ],
     EnvelopeUnapplied => [
         key("differs", Arr, "The envelope items that would change, at most 16."),
+        key("warnings", Arr, "Warnings applying would give (`envelope_thickness_differs`), when any."),
+    ],
+    EnvelopeThicknessUnknown => [
+        key("face", Str, "The face's reference."),
+        key("reason", Str, "`not_prismatic` (a face is neither the board's, a parallel bottom nor a wall along the normal) or `not_one_solid`."),
+    ],
+    EnvelopeThicknessDiffers => [
+        key("board", Str, "The board's ID."),
+        key("envelope_nm", Num, "The envelope's plate thickness."),
+        key("board_nm", Num, "The board's stackup thickness."),
+        key("difference_nm", Num, "The board's less the envelope's: positive presses, negative floats."),
+        key("fix", Str, "The `ryueda board edit` that fits the stackup to the plate."),
     ],
     DrcKeepoutHeight => [
         key("keepout", Str, "The keepout's reference."),
@@ -739,9 +751,23 @@ details! {
         key("board", Str, "The board's ID."),
         key("reference", Str, "The reference, which nothing on the board answers to."),
     ],
+    SwapNotPlaced => [
+        key("board", Str, "The board's ID."),
+        key("ref", Str, "The part asked, as given."),
+    ],
+    SiteNone => [
+        key("searched_nm", Num, "How far round its target the search went."),
+        key("tried", Num, "How many candidate places it judged."),
+        key("blocked_by", Arr, "What blocked the nearest candidate, by board reference, when known."),
+    ],
     PourEmpty => [
         key("net", Str, "The pour's net."),
         key("islands_removed", Num, "How many islands its net's copper doesn't reach were dropped."),
+    ],
+    SymPinInward => [
+        key("at", Arr, "The pin's connection point, [x, y] nm in the symbol's frame."),
+        key("side", Str, "The side it points to now, back across its body."),
+        key("wanted", Str, "The side that points it away from its body."),
     ],
     RouteBlocked => [
         key("by", Str, "What blocked the route, by its board reference."),
@@ -780,6 +806,20 @@ details! {
     BoardUnchecked => [
         key("board", Str, "The board, by ID."),
         key("error", Obj, "Why the merged board can't be checked."),
+    ],
+    LayoutWhole => [
+        key("block", Str, "The block, by ID."),
+        key("with", Arr, "The block's area items it settles in place of."),
+    ],
+    BoardRedundant => [
+        key("board", Str, "The board, by ID."),
+        key("sides", Obj, "Each side's files the finding names: `ours` and `theirs`."),
+        key("added", Obj, "How many each side added: `ours`, `theirs` and `unit` (`tracks` or `vias`)."),
+    ],
+    ComponentRedundant => [
+        key("block", Str, "The block, by ID."),
+        key("sides", Obj, "Each side's component file: `ours` and `theirs`."),
+        key("components", Obj, "Each side's component, by reference: `ours` and `theirs`."),
     ],
     BoardNotReleased => [
         key("board", Str, "The board, by ID."),
@@ -1538,6 +1578,28 @@ details! {
         key("review", Str, "The review asked for."),
         key("finding", Str, "The finding asked for, when one was."),
     ],
+    CommentNotFound => [
+        key("comment", Str, "The comment asked for."),
+    ],
+    CommentNotOpen => [
+        key("comment", Str, "The comment."),
+        key("status", Str, "Its status: open, claimed, resolved or rejected."),
+        key("claimed_by", Str, "Who claimed it, when someone has."),
+        key("author", Str, "Its author, when only they may change it."),
+    ],
+    CommentStale => [
+        key("comment", Str, "The comment whose suggestion no longer applies."),
+        key("revisions", Obj, "Each moved scope's revision then (`was`) and now (`now`)."),
+    ],
+    CommentOutdated => [
+        key("comment", Str, "The comment."),
+        key("pins", Arr, "Its pins that no longer resolve, each with why."),
+    ],
+    AssumptionOpen => [
+        key("comment", Str, "The assumption."),
+        key("pins", Arr, "What it marks."),
+        key("confirm", Str, "What would confirm it."),
+    ],
 }
 
 /// Words written their own way in titles.
@@ -2019,6 +2081,8 @@ mod tests {
             Code::BoardStackupInvalid,
             Code::BoardLayerNotFound,
             Code::BoardReferenceNotFound,
+            Code::SwapNotPlaced,
+            Code::SiteNone,
             Code::BoardEdgeCutOutside,
             Code::McadStale,
             Code::ModelProjectMissing,
@@ -2038,6 +2102,8 @@ mod tests {
             Code::EnvelopeFormatTooNew,
             Code::McadOwned,
             Code::EnvelopeUnapplied,
+            Code::EnvelopeThicknessUnknown,
+            Code::EnvelopeThicknessDiffers,
             Code::DrcKeepoutHeight,
             Code::KeepoutHeightUnknown,
             Code::DrcViaSpan,

@@ -70,7 +70,7 @@ The design is document 924 in the Coxswain planning project `ryucad-ryukei`; the
 - **Pads on inner layers.** A through pad, or a pad on `copper.all`, has copper on every layer; `copper.inner` means every inner layer (`pad::copper_sides`). `board_footprint_unsupported` no longer fires for it. A pad's drill spans the whole board.
 - **The copper layout** has one layer per copper layer (`Built::layers`, `layer_name`), inner ones `Side::Inner`; through holes span them all, a via its span. DRC's mask rule judges the outer two (`0` and `n - 1`).
 - **Bottom-side parts.** A placement's `side: bottom` (written only then). The footprint is mirrored about its own y axis, then turned by `rotation_mdeg` counterclockwise as seen from the top, then moved (`Place {mirror: true}`); its sided layers swap (`silk.top` to `silk.bottom`, mask, paste, fab, courtyard alike) and its pads' copper sides with them. A bottom pad's reported rotation is the placement's less its own. Courtyards only overlap on one side. Regions keep their orientation through the mirror (`Place::contour` reverses them; a test checks the areas).
-- **Pick and place.** `<board>-pos.csv`'s `Side` is `top` or `bottom`; X and Y are board coordinates as seen from the top, never negated; the rotation is the placement's. JLC's form (`AssemblyForm::bottom`) writes `Bottom`: its CPL page (https://jlcpcb.com/help/article/pick-place-file-for-pcb-assembly, read by the coxswain on 2026-11-18) gives Layer as "Top / Bottom", "the board side where the component should be placed". **The bottom rotation convention is unconfirmed**: neither that page nor JLC's KiCad guide (https://jlcpcb.com/help/article/how-to-generate-bom-and-centroid-files-from-kicad-8) says whether a bottom part's angle is mirrored; KiBot's position-file notes and its issue #510 say KiCad mirrors it, JLC doesn't, and JLC has changed its convention several times. ryueda writes the placement's rotation; #999 verifies it in JLC's placement viewer before the first bottom-side order. A change would go in `pos_form` only.
+- **Pick and place.** `<board>-pos.csv`'s `Side` is `top` or `bottom`; X and Y are board coordinates as seen from the top, never negated; the rotation is the placement's. JLC's form (`AssemblyForm::bottom`) writes `Bottom`: its CPL page (https://jlcpcb.com/help/article/pick-place-file-for-pcb-assembly, read by the coxswain on 2026-11-18) gives Layer as "Top / Bottom", "the board side where the component should be placed". Neither that page nor JLC's KiCad guide (https://jlcpcb.com/help/article/how-to-generate-bom-and-centroid-files-from-kicad-8) says whether a bottom part's angle is mirrored, so **JLC's own viewer was asked on 2026-12-15** (ryueda 20.A, #999): two probes went through JLC's quote to its Component Placements step, never ordered (`tests/data/jlc/viewer-2026-12-15/RESULT.md`). In JLC's CPL a bottom part's rotation is the placement's negated: the form's `bottom_rotation` is `{mirror: true, offset_mdeg: 0}`, and `bottom_verified("jlc")` is that date. `<board>-pos.csv` (ryueda's own) still writes the placement's rotation. See "JLC's bottom rotation".
 - **Fabrication files.** Copper in stack order: `-copper-top.gtl` (`Copper,L1,Top`), `-copper-in<k>.g<k+1>` (`Copper,L<k+1>,Inr`), `-copper-bottom.gbl` (`Copper,L<n>,Bot`), then the other seven as before; a two-layer board's are `fab::LAYERS`' exactly. Drills: `-pth.drl` (`Plated,1,<n>,PTH`), one `-pth-l<a>-l<b>.drl` per other via span in use (`Plated,<a>,<b>,Blind` when it reaches an outer layer, else `Buried`; its holes `Plated,Blind,ViaDrill`), `-npth.drl` (`NonPlated,1,<n>,NPTH`). The manifest gains `copper_layers` and `stackup` only for a board with a stackup of its own. Renders take `copper.in<k>` on boards that have it (`render::layers(n)`), each inner layer its own colour.
 - **Hole clearances (#946).** `ryu_copper::Copper::hole_clearance(layer, below)`: pieces on a layer of a hole's span closer than `below` to its wall, where the hole's plating doesn't join them; an unplated hole, and a plated one's back-drilled spans, join nothing. ryueda's `drc_hole_clearance` (an error) applies the preset's `via_hole_clearance_nm`, `pth_hole_clearance_nm` or `npth_hole_clearance_nm` by the hole's kind, each judged at its own distance, once per hole and item (the closest layer, and `layers`); a hole's own pad or via is never a finding, nor, for a plated hole, copper of the hole's own single net (two islands of one net are its `net_open`). JLC's numbers, read by the coxswain from https://jlcpcb.com/capabilities/pcb-capabilities on 2026-11-18: "Via hole to Track: 0.2mm", "PTH to Track: 0.35mm is recommended, minimum 0.28mm" (the preset takes the minimum), "NPTH to Track: 0.2mm". The page's inner-layer rows ("Inner layer via hole to copper clearance": 0.2 mm, "Inner layer PTH pad hole to copper clearance": 0.3 mm) wait for 7.B's 4-layer preset. The breakout and the generated boards stay clean under it.
 - **`board drc`'s rules.** `blind_vias` and the three hole clearances are printed as `layer_rules` only for a board with a stackup of its own: added to `rules` they would have moved every stage 5 answer (`board.breakout.drc` hashes the whole answer).
@@ -452,7 +452,6 @@ The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; th
 - **The schema check.** `scripts/fetch-ipc2581.sh` fetches the consortium's IPC-2581C XSD from KiCad 10.0.0's copy (`qa/data/pcbnew/ipc2581/IPC-2581C.xsd`, SHA-256 in `tests/ipc2581/pinned.txt`; webstds.ipc.org refuses scripts) into `target/ipc2581`, never committed (questions 1399 and 1419). `xmllint` (`libxml2-utils`) is in the devcontainer; `tests/ipc2581.rs` (`RYUEDA_REQUIRE_XMLLINT=1`, full.yml's "ryueda's IPC-2581 against the schema") validates the breakout's, the buck's, the notch board's and a generated board's files.
 - **Bars.** `the_scale_boards_ipc2581_through_a_warm_daemon` (5,000 parts, ignored: a quiet machine), 2 s on the worst of five with `RYUEDA_BARS=1`. Met on cox-worker-5 (Intel Core Ultra 7 265KF, 8 cores, load 1.8 falling, `RYUEDA_BARS=1`): a 144,752,346-byte file through a warm daemon in 1.37 to 1.41 s, median 1.40 s. Loose on cox-worker-4 at a load of about 11 it took 7.6 to 18.2 s.
 
-
 ## The PCBA document (decided in ryueda 9.B)
 
 The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; these are its phases 4 and 5, plan 9.B (doc 1183).
@@ -551,7 +550,7 @@ The design is document 1037 in the Coxswain planning project `ryucad-ryukei`; th
   - **Fixed** (ryucad help only):
     - `feature edit --help` now names an instance's part (`--of`), which already swapped the part in place;
     - `import --help` names ryueda's PCBA documents and `imports/<name>.pcba.json`.
-  - **Filed** (issue #1380): the buck's `jlc-4l` stackup is 1.5862 mm and the blank 1.6 mm, so the PCBA's top sits at the blank's top and the board floats 13.8 µm over the standoffs. The envelope carries no thickness to compare.
+  - **Filed** (issue #1380, closed by ryueda 20.A): the buck's `jlc-4l` stackup is 1.5862 mm and the blank 1.6 mm, so the PCBA's top sits at the blank's top and the board floats 13.8 µm over the standoffs. The envelope carried no thickness to compare; see "The plate's thickness".
   - **Stage notes:**
     - a moved part doesn't drag its tracks' ends;
     - `pour_thermal_starved` doesn't say what blocked its spokes;
@@ -586,3 +585,140 @@ The design is document 1219 in the Coxswain planning project `ryucad-ryukei`; th
 - **A board's delete takes its whole folder (#1411).** `board delete` removes the placements, tracks, vias and holes, and the keepouts, drawings, pours and `rules.json` with them: every collection `BoardFiles` holds. An envelope board's keepouts were left behind, and the delete refused for the fault they made.
 - **IPC-2581's bottom rotation (#1422).** A bottom part is written at `-r`: readers place a mirrored component as turned, then mirrored (`Mx·R`), and ryueda's placement is `R(r)·Mx` (#1423 on main, cherry-picked).
 - **Board SVGs in micrometres (#1439).** `ryu-board`'s SVG writes every coordinate, radius and width as micrometres, exact to the nanometre (up to three decimals, trailing zeros dropped), and the `viewBox` likewise; the owner's choice. In nanometres a board past about 17 mm wide passed what Firefox draws (~1.7e7 user units).
+
+## Spatial queries, describe, unroute and swap (decided in ryueda 17.A)
+
+The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; these are its phases 1 to 3, plan 17.A (document 1369). Nothing in this stage routes connections on the agent's behalf: no autorouter, now or later (question 1886, the owner's).
+
+- **`board near B AT --within D [--kind K]... [--layer L]... [--net N]...`** (`board::near::within`):
+  - AT is a point `X,Y` or a reference as `board measure` takes it (`measure::target`, now shared).
+  - Copper comes from the check's copper index (`Index::near_body`): on the reference's own layers for a copper reference, on every layer for a point or a plane.
+  - Holes, courtyards (`courtyard.top|bottom`), designators (`<board>:<label>#designator`), silk by owner, keepouts and pads' mask openings (`<pad>#mask`, `mask.top|bottom`) are judged by a box test and then the exact distance.
+  - Each (reference, layer) appears once, at its nearest, sorted by distance, then reference, then layer. An uncertain distance (`nm - bound <= D`) counts as within.
+  - `NEAR_MAX_NM` is 50 mm. At most `NEAR_MAX_ITEMS` (500) are listed, and `truncated` gives the total beyond that.
+  - `From::Refs` is the entry for stage 19's query term `within: {distance_nm, of, layer?}` (the shared `ryueda::query`).
+- **`board overlaps B --kind silk-mask|track-courtyard|via-pad|track-split [--layer L]`** (`near::overlaps`), sorted by `a`, `b`, `layer`:
+  - **silk-mask:** silk on a pad's mask opening, on the same side;
+  - **track-courtyard:** an outer-layer track over a same-side courtyard of a part with no pad on its net;
+  - **via-pad:** a via's disc on a pad, on a layer both have, with `same_net`;
+  - **track-split:** a track whose neighbouring pour layer's copper covers part but not all of its centreline (`controlled::void_share`, `void_ppm`).
+
+  Each kind becomes a view of stage 16's rule when that rule lands. On the buck: 2 silk-mask, 5 via-pad (all same net, U1's exposed pad), no track-courtyard and no track-split.
+- **`board describe B [--ref R]... [--net N]...`** (`board::describe`):
+  - **`parts`:**
+    - side and box;
+    - neighbours by side (n/e/s/w by the larger offset, y up, east or west on a tie) within 5 mm, at most four a side, by courtyard gap;
+    - `crowding_ppm`: the share of 0.25 mm samples in a 1 mm ring outside the courtyard's box that lie on another same-side courtyard or another net's copper on the part's outer layer;
+    - `foreign_tracks`;
+    - `designator`, with `side` (or `over`), `orientation` and `over_pads`;
+    - `open` connections.
+  - **`nets`:** tracks, vias, copper layers, pours, routed.
+  - **`summary`:**
+    - open connections and findings by code;
+    - `density` per copper layer per 5 mm cell of the outline's box, rows bottom to top: `copper_ppm` of 0.5 mm samples inside the outline;
+    - `free_square_nm`, the largest all-free square of samples, when at least 2 mm.
+
+  The constants are in `describe.rs`.
+- **`board unroute B (REF | REF/PAD | track/ID | via/ID)... [--net N]...`** (`board::unroute`):
+  - **What it takes.** A part by designator or occurrence reference (`U1`, `s1/u1`: `occ::resolve` first, review of 17.A), else a pad in the board's own form (`U1/5`), `track/<id>` or `via/<id>`.
+  - **The walk.** It runs over the copper's contact graph by item (`Thing`: pad, track, via, or other, meaning pour pieces, graphics and unplated holes). Uncertain contacts count as contacts.
+  - **What it takes.** A track or via that isn't locked, touches nothing but pads, tracks and vias, and meets at most two items. A junction (three items or more), a pour or a locked item stays, and a pad of another part ends the walk.
+  - **What it never does.** Split a track: on the smoke board, OUT's vias sitting on `t1` make `t1` a junction, so unrouting R1 removes only `t2`.
+  - **`--net`** removes every unlocked track and via of the net.
+  - **The answer.** One change; `removed: {tracks, vias}`, `open` (each `ratsnest:<net>:<n>`, as `board route --connection` takes it) and the delta.
+- **`board swap B REF (--of LIBCOMP | --footprint FP)`** (#1546):
+  - **Judged on the proposed project** (`write::proposed`, `drc::check`), not in the session's dry mode, so the global `--dry-run` wraps it.
+  - **What stays.** Copper at the old pads (`Graph::first_hop`) stays where it touches the new pad of its net (`Graph::reaches`) and no new DRC error names it; the rest goes to its junctions.
+  - **Never more than the walk takes** (review of 17.A). Lost copper the walk wouldn't take (`Graph::takes`: locked, a junction of three items or more, touching a pour or a graphic) stays and is answered as `stranded: {tracks, vias}`, a key written only when set. Only the rest seeds the walk.
+  - **Several occurrences.** Every occurrence of the component the board places swaps with it.
+  - **One change** across the block's component file and the board.
+  - **The answer:** `swapped` (occurrences, component, `of`, `footprint`), `kept`, `removed`, `stranded` (only when set), `pads` (pads whose net changed), `open` and the delta.
+  - **Refusal.** `swap_not_placed` (`board`, `ref`; ryu-doc, declared) for a part the board doesn't place.
+  - **On the buck.** C4 0603 → 0805 (`c_4_7uf`) keeps ss's track, which still reaches pad 2. The delta names the new courtyard touching R22's: placing the part again is the agent's step.
+- **`component edit --of|--footprint`** answers `stranded: [{board, tracks, vias, hint}]`, only when copper at the part's pads no longer reaches a pad of its net on some board (`unroute::watch` before the commit, `stranded` after). The hint names `board unroute` and `board swap`.
+- **`undo` in tests.** In-process requests keep no undo history, so `tests/cli.rs` undoes through the daemon only (`p.run_in(&p.daemon, …)`), as earlier stages do.
+- **Goldens.** Five sections added to `buck.txt`, alike on one thread and eight, none moved: `board.near`, `board.overlaps`, `board.describe.buck`, `board.unroute` (a dry run) and `board.swap`.
+- **Bars** (`the_bucks_queries_and_swap_are_within_their_bars`, through a warm daemon, worst of five, strict).
+  - **The runs.** cox-worker-5 (Intel Core Ultra 7 265KF, 8 cores, load 2.7 from other work on the box), three runs:
+    - `board near`: 5.7–6.6 ms against 20 ms;
+    - `board describe`: 28.6–29.2 ms against 150 ms;
+    - `board swap` with its delta: 52.0–53.5 ms against 150 ms (question 1917 set 150 over the design's 80; it met 80 too).
+  - **The RP2040's describe** (`the_rp2040s_describe_is_recorded`): 92.5–96.7 ms, recorded against 250 ms.
+- **Properties and fuzz.**
+  - **`unroutes_remove_only_copper_and_queries_are_deterministic`** (board_props, release): on 16 seeded boards, 16 parts were unrouted. Each removed only tracks and vias and added no error but `net_open` and `copper_dangling`; `near`, `describe::parts` and `density` were alike on one thread and eight.
+  - **The `board` fuzz target** runs near, the three geometric overlaps, `describe::parts` and the unroute walk from every part on each board it builds, one thread against eight. 1,519 runs in 300 s on cox-worker-5, no finding.
+
+## Route search and site finders (decided in ryueda 17.B)
+
+The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; these are its phases 4 and 5, plan 17.B (document 1383). Nothing routes connections on the agent's behalf (question 1886): the search routes the one connection asked; `--candidates` and `board find-site` write nothing.
+
+- **`ryu_route::search`**: A* over a lane grid.
+  - **Moves.** Eight directions (axis 1,000 and diagonal 1,414 per pitch). Via moves are allowed where the via legaliser's own test passes on the via's span, at `VIA_COST_NM` (the cost of 1 mm of track). In shove mode movable copper is passable at `SHOVE_FACTOR` (4).
+  - **Cells.** A track's cell is blocked inside a fixed item's hull as the walk grows it (`hull::hull` at the need plus half the width), not only by its exact clearance. A waypoint the walk would refuse is never proposed.
+  - **Determinism.** Ties break by f, larger g, layer, y, x.
+  - **Windows and bounds.** The first window is the ends' box grown by 2 mm, doubled up to the board's box. At most `SEARCH_EXPANSIONS` (2,000,000) cells a call.
+  - **Guides.** String-pulled to waypoints (`walk::collisions`), with a via step at each change of layer. Candidates come from `DIVERSITY_COST` (3,000) added on each found path's cells, deduplicated by steps, cheapest first (vias, cost, steps).
+- **`board route`** (`routecmd`: `Ctx`, `build`, `attempt`).
+  - **The route as asked comes first.** It is searched only on `route_blocked`, `route_ambiguous`, `route_no_room` or `route_crosses` (the router's or the certificate's), with no waypoints or vias given and `--search auto` (the default). Strict mode never searches.
+  - **Pitches.** `routecmd::pitches_of`: the net's width plus the world's reach, rounded up to the 50 µm grid, then halved (rounded up) down to the grid. At each pitch the guide's routes (`SEARCH_ALTERNATIVES` = 2 past the first) are built and certified as the route as asked is.
+    - **Why.** On the RP2040 the 0.5 mm lanes all fell between U3's QFN pads, and the search was enclosed after 5 cells; at 0.25 mm it found a waypoint and a via to in1 (`the_rp2040s_search_is_recorded`).
+  - **The answer** adds `searched: {tried, expanded, windows, pitch_nm, chose, alternatives, steps}`. A refusal after searching keeps its code and adds `details.searched`.
+  - **`route_ambiguous`** is settled by the guide's order (question 1887).
+  - **Changed tests.** `board_route_shoves_another_nets_track`'s `route_crosses` passes `--search off`. In `board_route_from_the_cli`, `route_ambiguous` is asserted with `--search off`, and with search on as `searched`.
+- **`--candidates K`** (1–8).
+  - **What.** The route as asked, then each pitch's guides, until K pass.
+  - **Searched only where the route would be** (the review of #1607): never in strict mode, with `--search off`, or over waypoints or vias the agent gave. Then the answer is at most the route as asked, `searched` all zeros (`board_route_candidates_never_search_where_route_would_not`).
+  - **Judged** by the certificate's rule through `routecmd::as_if`: the session's dry mode, put back; or the proposed project checked whole when the session is already dry (the global `--dry-run`).
+  - **Answered** by vias then length, each with `ops` that write it (`search: off`). Nothing written.
+- **`board find-site`** (`sitecmd`). `site_none` (`searched_nm`, `tried`, `blocked_by`) when nothing passes. At most `SITE_TRIES` (64) candidates are judged.
+  - **`--via --net N (--for PAD | --near X,Y) [--to-layer L] [--within D]`.**
+    - Candidates from `ryu_route::via::via_sites`, the legaliser's grid order (`place_via` is its first).
+    - The caller's own rule: off every pad's copper (until stage 16's `via_in_pad`), and drills `drc::hole_spacing` apart whatever their net. Before the hole rule, the buck's seven nearest sites for C4/1 were each refused by `drc_hole_spacing` against a GND via.
+    - With `--for`, each site has its stub (`Ctx::stub`, walkaround), ranked by the stub's length and answered as `board route` ops. Otherwise ranked by distance and answered as `board via add` ops.
+  - **`--designator REF`.**
+    - Candidates in the part's frame round its courtyard: n, s, e, w, then the corners; 0° then 90°; from 0.1 mm out by 0.25 mm to 3 mm.
+    - Each drawn by `shapes::designator` (as the board draws it) and kept when clear of other silk, every pad's mask opening and the outline.
+    - Judged: no new `silk_ref_overlap` or `silk_off_board` naming the part. Answered as `board place` ops (`ref_at`, `ref_rotation`).
+  - **`--part REF --near T [--within D]`.**
+    - Candidates from `place::legal_sites` (the legaliser, generalised) at each quarter turn on the part's side.
+    - Ranked by the sum of each pad's distance to its net's nearest pad elsewhere, then turn, then the legaliser's order.
+    - Judged, and answered as `board place` ops.
+- **Goldens.** Five sections added to `buck.txt`, alike on one thread and eight, none moved: `board.route.search`, `board.route.candidates`, `board.find-site.via`, `.designator`, `.part`.
+- **Bars** (`RYUEDA_BARS=1`, through a warm daemon, worst of five; cox-worker-5, Intel Core Ultra 7 265KF, 8 cores, load 1.6–2.8; question 1934).
+  - **The buck:**
+    - a search: 46–49 ms against 250 ms;
+    - `--candidates 3`: 186–192 ms against 600 ms;
+    - a via site with its stub: 56–60 ms against 150 ms (the design's 60 ms met too);
+    - designator sites: 36–39 ms against 150 ms;
+    - part sites: 554–573 ms against 1 s.
+  - **The RP2040's search:** 116 ms, recorded against 250 ms.
+- **Properties and fuzz.**
+  - **`search_props`** (ryu-route, release): 256 seeded two-layer worlds. 94 are refused as asked, and 79 of those are rescued by one of three guides; every routed guide is clear. Alike on one thread and eight.
+    - **Why most guides fail.** The ones that fail are refused near the ends, where a leg from a new angle meets a pad whose hull holds the route's own end.
+  - **The `route` fuzz target** searches where its route is refused: 132,223 runs in 300 s on cox-worker-5, no finding.
+
+## The plate's thickness (decided in ryueda 20.A)
+
+The design is document 1357 in the Coxswain planning project `ryucad-ryukei`; this is its phase 1, plan 20.A (doc 1365, issue #1380).
+
+- **What the envelope says.** `ryucad envelope` writes `thickness_nm` when the blank is a slab under its face (`ryucad-formats.md`). The board's `mcad` records it (`mcad.thickness_nm`), and `board.json` is then format 5 (`BOARD_NEWEST`), so `--check` and later stackup edits judge it without the file.
+- **The warning.** `envelope_thickness_differs` (`board`, `envelope_nm`, `board_nm`, `difference_nm`: the board's less the envelope's, negative when the PCBA floats; `fix`) when the board's stackup (its own, else its preset's, `stackup::of`) is more than `THICKNESS_FLOOR_NM` (1 µm) off the plate. The floor is the explicit tolerance rule: under it a difference is a quantity's rounding, not a board. It is a warning, never a refusal: a stackup is the fabricator's, and one may differ on purpose. Given by:
+  - `board envelope apply` (the answer's `warnings`);
+  - `board create --envelope`;
+  - `--check`, in its answer when applied, or in `envelope_unapplied`'s `warnings` when not;
+  - `board edit --stackup` or `--layers` on a board whose `mcad` has a thickness.
+- **The fix.** `stackup::fitted` scales the stackup's dielectrics to the plate's thickness, its copper kept (each dielectric its share by thickness, the first taking the rounding). The fix is that stackup as `ryueda board edit B --stackup '<json>'`. It is absent when copper alone is thicker than the plate.
+- **`board mcad`** still puts the PCBA's top at the envelope's frame: where the PCBA sits is MCAD's, and the warning makes the gap visible.
+- **The buck.** `the_plate_envelope_fits_the_buck` (tests/cli.rs, both ways) applies the plate to the buck on `jlc-4l`: −13.8 µm (1.5862 mm against 1.6 mm). Taking the fix quiets the next apply.
+- **Goldens that moved.** `board.buck.envelope` and `board.enclosure.show`: the board's `mcad` holds `thickness_nm`, and the plate's BLAKE3 changed with it. ryucad's `tests/data/pcba/enclosure/` didn't (the PCBA's thickness is the stackup's).
+- **Testing.** Unit tests (`stackup::fitted` at four targets, the warning and its floor, apply, create, `--check` both ways, `edit`); `tests/envelope_props.rs`' `a_thickness_warns_exactly_when_the_stackup_differs`; the `envelope` fuzz target's harness gives a thickness from a trailing pair of bytes, so every earlier seed keeps its meaning.
+
+## JLC's bottom rotation (decided in ryueda 20.A)
+
+The design is document 1357 in the Coxswain planning project `ryucad-ryukei`; this is its phase 2, plan 20.A (doc 1365, issue #999).
+
+- **`BottomRotation`** (`board::preset`): how an assembly form writes a bottom part's rotation from the placement's, counterclockwise as seen from the top. `mirror` negates it, then `offset_mdeg` is added, modulo a turn. Only `pos_form` applies it; the top and `<board>-pos.csv` are never turned. The identity isn't written into a preset's document, so a form that keeps it keeps its bytes.
+- **`bottom_verified(form)`**: the day a built-in form's convention was checked in its fabricator's own viewer (`BOTTOM_VERIFIED`), kept out of the preset's document since a date isn't a fact about the process. `board export` answers `assembly: {form, bottom_rotation, verified}`.
+- **What was verified.** Two probes, built and held by `the_bottom_probe_is_bit_exact` and `the_polar_probe_is_bit_exact` (`tests/determinism.rs`, `tests/data/jlc/bottom-probe/` and `polar-probe/`), were uploaded to JLC's PCB quote with assembly on both sides, and the Component Placements step was read on 2026-12-15 (the owner logged the browser in; no agent held credentials; nothing was ordered). The first was SOT-23-5s (C51118 had no stock, so C82942 stood in for it in the quote). The second was 0603 LEDs (C2286) and SOIC-8s (C7593), each at 0, 90, 180 and 270 on both sides, with a silk dot beyond pad 1. Each package has a correction `c` of its own, the same on both sides (0603 LED 0, SOT-23-5 and SOIC-8 270: JLC's models lie with their leads along x). The top needs placed + c, and the bottom needs −placed + c. The LEDs (c = 0) decided between −placed and 180 − placed, which the SOT-23-5s alone couldn't. So JLC's form is `{mirror: true, offset_mdeg: 0}`. Per-package corrections are #1608, not this form's.
+- **JLC's viewer draws the bottom copper out of place** (shifted about 12 mm in y, on the quote preview and the placement step) while the bottom silk and the parts are right; the probes' Gerbers are right. Read pad 1 from the silk there.
+- **Goldens that moved.** `board.probe.cpl` and `board.polar.cpl` with their CPL files (the bottom rows at 90 and 270 swap). Every board content hash on a JLC preset moved, because the preset's document now writes `bottom_rotation`: `pdm.buck.board.content` and `design_content`, `altium.project.files`, and `cadence.edif.files` and `cadence.ipc2581.files`. `tests/cli.rs`' `parts_on_the_bottom_from_the_cli` reads the export's `assembly`.

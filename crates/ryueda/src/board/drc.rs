@@ -290,31 +290,60 @@ fn copper_in(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -
             json!({"net": o.net, "at": [o.at.x, o.at.y], "uncertain": o.uncertain}),
         ));
     }
-    // Uncertain contacts, once per pair of references (a pad or via is
-    // one reference on both layers), with the layers it is on.
-    let mut uncertain: BTreeMap<(String, String), (BTreeSet<usize>, i64)> = BTreeMap::new();
-    for u in c.copper.uncertain() {
-        let (a, b) = (node_ref(c, &u.a), node_ref(c, &u.b));
-        let key = if a <= b { (a, b) } else { (b, a) };
-        let e = uncertain.entry(key).or_insert((BTreeSet::new(), u.bound));
-        e.0.insert(u.layer);
-        e.1 = e.1.max(u.bound);
-    }
-    for ((a, b), (layers, bound)) in uncertain {
-        let names: Vec<&str> = layers.iter().map(|l| c.built.layer_name(*l)).collect();
-        out.push(finding(
-            Code::CopperContactUncertain,
-            Severity::Warning,
-            board,
-            vec![a.clone(), b.clone()],
-            format!("{a} and {b} lie within {bound} nm of touching: kept apart"),
-            json!({"layer": names[0], "layers": names, "bound_nm": bound}),
-        ));
-    }
+    // Uncertain contacts, with whether their copper is one island anyway.
+    let contacts = c
+        .copper
+        .uncertain()
+        .into_iter()
+        .map(|u| {
+            let same = matches!(
+                (c.copper.island_of(&u.a), c.copper.island_of(&u.b)),
+                (Some(p), Some(q)) if p == q
+            );
+            (node_ref(c, &u.a), node_ref(c, &u.b), u.layer, u.bound, same)
+        })
+        .collect();
+    out.extend(uncertain_said(board, contacts, |l| c.built.layer_name(l)));
     out.extend(netless(c, incomplete));
     out.extend(pad_free_shorts(c, incomplete));
     out.extend(padless(c, incomplete, measured));
     out
+}
+
+/// Uncertain contacts `(a, b, layer, bound, same island)` as findings:
+/// once per pair of references (a pad or via is one reference on both
+/// layers), with the layers it is on and the largest bound. A contact
+/// between copper already one island decides nothing, and isn't said
+/// (ryueda 11.F, round gate-kicad-1).
+fn uncertain_said<'a>(
+    board: &str,
+    contacts: Vec<(String, String, usize, i64, bool)>,
+    layer_name: impl Fn(usize) -> &'a str,
+) -> Vec<Finding> {
+    let mut uncertain: BTreeMap<(String, String), (BTreeSet<usize>, i64)> = BTreeMap::new();
+    for (a, b, layer, bound, same) in contacts {
+        if same {
+            continue;
+        }
+        let key = if a <= b { (a, b) } else { (b, a) };
+        let e = uncertain.entry(key).or_insert((BTreeSet::new(), bound));
+        e.0.insert(layer);
+        e.1 = e.1.max(bound);
+    }
+    uncertain
+        .into_iter()
+        .map(|((a, b), (layers, bound))| {
+            let names: Vec<&str> = layers.iter().map(|l| layer_name(*l)).collect();
+            finding(
+                Code::CopperContactUncertain,
+                Severity::Warning,
+                board,
+                vec![a.clone(), b.clone()],
+                format!("{a} and {b} lie within {bound} nm of touching: kept apart"),
+                json!({"layer": names[0], "layers": names, "bound_nm": bound}),
+            )
+        })
+        .collect()
 }
 
 /// The islands the netlist's points landed on.
@@ -2094,6 +2123,37 @@ mod tests {
         assert_eq!(empty[0].refs, vec!["b:layer/in2".to_string()]);
         assert!(!matches!(empty[0].severity, Severity::Error));
         assert!(empty_layers(&c, "b", true).is_empty(), "incomplete");
+    }
+
+    /// A contact the bounds can't decide between copper already on one
+    /// island changes nothing and isn't said; one between two islands
+    /// (whether the net joins there) is, once per pair with its layers
+    /// (ryueda 11.F, round gate-kicad-1: six such warnings on
+    /// GB-CART256K-A's +5V, where `board measure` found the copper one
+    /// island).
+    #[test]
+    fn an_uncertain_contact_within_one_island_is_not_said() {
+        let names = ["copper.top", "copper.bottom"];
+        let said = uncertain_said(
+            "b",
+            vec![
+                ("b:TP1/1".into(), "b:track/t1".into(), 0, 78, true),
+                ("b:track/t2".into(), "b:track/t1".into(), 0, 54, true),
+                ("b:track/t3".into(), "b:track/t4".into(), 0, 40, false),
+                ("b:track/t4".into(), "b:track/t3".into(), 1, 60, false),
+            ],
+            |l| names[l],
+        );
+        assert_eq!(said.len(), 1, "{said:?}");
+        let f = &said[0];
+        assert_eq!(f.code, Code::CopperContactUncertain);
+        assert_eq!(
+            f.refs,
+            vec!["b:track/t3".to_string(), "b:track/t4".to_string()]
+        );
+        assert_eq!(f.details["layers"], json!(["copper.top", "copper.bottom"]));
+        assert_eq!(f.details["bound_nm"], json!(60));
+        assert!(f.message.contains("kept apart"), "{}", f.message);
     }
 
     fn two_and_one() -> BoardShapes {

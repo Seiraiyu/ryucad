@@ -749,7 +749,9 @@ pub enum Request {
     /// source has moved.
     #[serde(rename = "import.show")]
     ImportShow {
-        name: String,
+        /// Left out: the project's one import.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         check: bool,
     },
@@ -776,7 +778,11 @@ pub enum Request {
     /// copper open or joined that the source has whole; `check_failed`
     /// with the report when they differ.
     #[serde(rename = "import.check")]
-    ImportCheck { name: String },
+    ImportCheck {
+        /// Left out: the project's one import.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// A design import's record deleted; the files it wrote stay, as the
     /// project's own.
     #[serde(rename = "import.forget")]
@@ -1078,6 +1084,10 @@ pub enum Request {
         /// Each finding's place marked.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         findings: bool,
+        /// Each open comment's and assumption's pins marked, numbered
+        /// as `comments` numbers them (ryueda 19.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        comments: bool,
         /// The working board marked against this Git revision (plan
         /// 14.B): what changed in the diff colours, gone and old places
         /// dashed, each owner's group keyed by `data-ref` (SVG).
@@ -1135,6 +1145,10 @@ pub enum Request {
         tracks: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         vias: bool,
+        /// With `tracks`: only those with an end on this part's (`C4`) or
+        /// pad's (`C4/1`) copper.
+        #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
@@ -1223,6 +1237,32 @@ pub enum Request {
         /// Lock (true) or unlock (false) it against shoves (ryueda 8.A).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lock: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A placed part's library component or footprint swapped; copper
+    /// that no longer reaches its pads removed to its junctions (ryueda
+    /// 17.A, #1546).
+    #[serde(rename = "board.swap")]
+    BoardSwap {
+        board: String,
+        reference: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        footprint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Copper back to its junctions, its connections left as ratsnest
+    /// (ryueda 17.A).
+    #[serde(rename = "board.unroute")]
+    BoardUnroute {
+        board: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        what: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -1554,6 +1594,104 @@ pub enum Request {
     /// A recorded review whole.
     #[serde(rename = "review.record.show")]
     ReviewRecordShow { review: String },
+    /// A comment, a request to the agent, or an assumption pinned to
+    /// what a sheet or board draws, or to an area of one (ryueda 19.A):
+    /// its author the caller, its pins resolved now. A request may carry
+    /// one write it suggests, checked as a dry run.
+    #[serde(rename = "comment.add")]
+    CommentAdd {
+        /// `comment` (the default), `request` or `assumption`.
+        #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+        kind: Option<crate::comment::Type>,
+        text: String,
+        /// An assumption's: what would confirm it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirm: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pins: Vec<crate::comment::Asked>,
+        /// The view it was made from, as `view.set` takes it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<Value>,
+        /// A request's suggested write: `{method, params}`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suggest: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// The comments, open first, each with where its pins are drawn now
+    /// and whether it is outdated, moved or stale.
+    #[serde(rename = "comment.list")]
+    CommentList {
+        /// Open and claimed ones only.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        open: bool,
+        #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+        kind: Option<crate::comment::Type>,
+        /// One author's only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        /// Those pinned to this reference only.
+        #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+    },
+    /// One comment whole.
+    #[serde(rename = "comment.show")]
+    CommentShow { comment: String },
+    /// A reply in a comment's thread.
+    #[serde(rename = "comment.reply")]
+    CommentReply { comment: String, text: String },
+    /// An open comment taken on by the caller.
+    #[serde(rename = "comment.claim")]
+    CommentClaim { comment: String },
+    /// A comment settled: what settled it (a note, the activity entry or
+    /// commit of the change), and an assumption's verdict and evidence.
+    #[serde(rename = "comment.resolve")]
+    CommentResolve {
+        comment: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verdict: Option<crate::comment::Verdict>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        evidence: Option<String>,
+    },
+    /// A comment rejected, saying why.
+    #[serde(rename = "comment.reject")]
+    CommentReject { comment: String, note: String },
+    /// A settled or claimed comment open again.
+    #[serde(rename = "comment.reopen")]
+    CommentReopen { comment: String },
+    /// Its author's open, unclaimed comment changed.
+    #[serde(rename = "comment.edit")]
+    CommentEdit {
+        comment: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirm: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pins: Option<Vec<crate::comment::Asked>>,
+    },
+    /// Its author's open, unclaimed comment deleted.
+    #[serde(rename = "comment.delete")]
+    CommentDelete { comment: String },
+    /// A request's suggested write made, guarded by the revisions it was
+    /// suggested at, and the request resolved, in one change.
+    #[serde(rename = "comment.apply")]
+    CommentApply { comment: String },
+    /// A write with assumptions marked on it (ryueda 19.A): the write
+    /// and its assumptions are one logged, undoable change.
+    #[serde(rename = "assuming")]
+    Assuming {
+        /// Each assumption: `{text, confirm, pins}`.
+        assume: Vec<Value>,
+        /// The write: `{method, params}`.
+        request: Value,
+    },
     /// A board's rails (or one) solved for their DC drop, their items'
     /// currents against capacity, and its decoupling loops (ryueda 12.E).
     #[serde(rename = "board.pi.run")]
@@ -1769,6 +1907,45 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
     },
+    /// What lies within a distance of a point or a reference (ryueda
+    /// 17.A): copper, holes, courtyards, designators, silk, keepouts and
+    /// mask openings, nearest first.
+    #[serde(rename = "board.near")]
+    BoardNear {
+        board: String,
+        /// `[x, y]`, or a reference as `board.measure` takes it.
+        at: Value,
+        within: Value,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kinds: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        layers: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
+    },
+    /// Overlaps by kind (ryueda 17.A): silk-mask, track-courtyard,
+    /// via-pad, track-split.
+    #[serde(rename = "board.overlaps")]
+    BoardOverlaps {
+        board: String,
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+    },
+    /// The board in words (ryueda 17.A): parts, nets and a summary.
+    #[serde(rename = "board.describe")]
+    BoardDescribe {
+        board: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        refs: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
+    },
+    /// Legal places for a via, a designator or a part (ryueda 17.B):
+    /// `ask` is `{kind, count?, net?, for?, near?, within?, to_layer?,
+    /// designator?, part?}`. Nothing is written.
+    #[serde(rename = "board.find_site")]
+    BoardFindSite { board: String, ask: Value },
     /// A finding waived with a reason, or (`remove`) its waiver removed.
     #[serde(rename = "board.waive")]
     BoardWaive {
@@ -2223,6 +2400,10 @@ pub enum Request {
         /// Crop the view to what is drawn.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         fit: bool,
+        /// Each open comment's and assumption's pins marked, numbered
+        /// as `comments` numbers them (ryueda 19.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        comments: bool,
         /// light (the default) or dark (plan 2.E).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         theme: Option<ryusch::style::Theme>,
@@ -2400,7 +2581,11 @@ pub enum Request {
     /// What the merge in progress leaves to settle: conflict records, paths
     /// Git left unmerged, and layouts to merge (design 518).
     #[serde(rename = "merge.status")]
-    MergeStatus {},
+    MergeStatus {
+        /// `already_failing`'s every entry beside its groups (#861).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        full: bool,
+    },
     /// Settles conflicts as asked, in order, as one logged change; guarded
     /// by block revisions (`<block>`) and the project's (`project`).
     #[serde(rename = "merge.resolve")]
@@ -2690,6 +2875,16 @@ impl Request {
                 | Request::ReviewRecordAdd { .. }
                 | Request::ReviewRecordFinding { .. }
                 | Request::ReviewRecordClose { .. }
+                | Request::CommentAdd { .. }
+                | Request::CommentReply { .. }
+                | Request::CommentClaim { .. }
+                | Request::CommentResolve { .. }
+                | Request::CommentReject { .. }
+                | Request::CommentReopen { .. }
+                | Request::CommentEdit { .. }
+                | Request::CommentDelete { .. }
+                | Request::CommentApply { .. }
+                | Request::Assuming { .. }
                 | Request::BoardCreate { .. }
                 | Request::BoardRulesSet { .. }
                 | Request::BoardRulesUnset { .. }
@@ -2723,6 +2918,8 @@ impl Request {
                 | Request::BoardTrackAdd { .. }
                 | Request::BoardTrackEdit { .. }
                 | Request::BoardTrackDelete { .. }
+                | Request::BoardUnroute { .. }
+                | Request::BoardSwap { .. }
                 | Request::BoardViaAdd { .. }
                 | Request::BoardViaEdit { .. }
                 | Request::BoardViaDelete { .. }
@@ -2763,131 +2960,17 @@ impl Request {
         )
     }
     /// [`Request::mutates`] whatever its own `dry_run` says: whether the
-    /// request is a write (ryueda 15.A's preview).
+    /// request is a write (ryueda 15.A's preview). The requests with a dry
+    /// run of their own say they write nothing when theirs is set.
     pub fn mutates_ignoring_dry(&self) -> bool {
-        matches!(
-            self,
-            Request::LibAdd { .. }
-                | Request::LibPin { .. }
-                | Request::LibUpdate { .. }
-                | Request::DoctorRepair { .. }
-                | Request::MergeResolve { .. }
-                | Request::ProjectEdit { .. }
-                | Request::SymbolCreate { .. }
-                | Request::SymbolEdit { .. }
-                | Request::SymbolDelete { .. }
-                | Request::FootprintCreate { .. }
-                | Request::FootprintEdit { .. }
-                | Request::FootprintDelete { .. }
-                | Request::LibcompCreate { .. }
-                | Request::LibcompEdit { .. }
-                | Request::LibcompSimSet { .. }
-                | Request::LibcompSimClear { .. }
-                | Request::LibcompSiSet { .. }
-                | Request::LibcompSiClear { .. }
-                | Request::LibcompDelete { .. }
-                | Request::ImportKicad { .. }
-                | Request::ImportAltium { .. }
-                | Request::ImportForget { .. }
-                | Request::ImportDesign { .. }
-                | Request::ImportUpdate { .. }
-                | Request::RailAdd { .. }
-                | Request::RailEdit { .. }
-                | Request::Tag { .. }
-                | Request::Annotate { .. }
-                | Request::AnnotateLock { .. }
-                | Request::AnnotateUnlock { .. }
-                | Request::StyleSet { .. }
-                | Request::StyleUnset { .. }
-                | Request::StyleRule { .. }
-                | Request::StylePalette { .. }
-                | Request::RailDelete { .. }
-                | Request::ClassAdd { .. }
-                | Request::ClassEdit { .. }
-                | Request::ClassDelete { .. }
-                | Request::DesignCreate { .. }
-                | Request::DesignEdit { .. }
-                | Request::DesignDelete { .. }
-                | Request::PresetCreate { .. }
-                | Request::PresetEdit { .. }
-                | Request::PresetDelete { .. }
-                | Request::SimCreate { .. }
-                | Request::SimEdit { .. }
-                | Request::SimDelete { .. }
-                | Request::ReviewRecordAdd { .. }
-                | Request::ReviewRecordFinding { .. }
-                | Request::ReviewRecordClose { .. }
-                | Request::BoardCreate { .. }
-                | Request::BoardRulesSet { .. }
-                | Request::BoardRulesUnset { .. }
-                | Request::BoardWaive { .. }
-                | Request::BoardGroupMove { .. }
-                | Request::BoardKeepoutAdd { .. }
-                | Request::BoardSiChannelAdd { .. }
-                | Request::BoardSiChannelEdit { .. }
-                | Request::BoardSiChannelDelete { .. }
-                | Request::BoardTextAdd { .. }
-                | Request::BoardDrawingAdd { .. }
-                | Request::BoardDrawingEdit { .. }
-                | Request::BoardDrawingDelete { .. }
-                | Request::BoardKeepoutEdit { .. }
-                | Request::BoardKeepoutDelete { .. }
-                | Request::BoardPourAdd { .. }
-                | Request::BoardPourEdit { .. }
-                | Request::BoardPourDelete { .. }
-                | Request::BoardGroupFlip { .. }
-                | Request::BoardEdit { .. }
-                | Request::BoardEnvelopeApply { .. }
-                | Request::BoardEnvelopeDetach { .. }
-                | Request::BoardDelete { .. }
-                | Request::BoardPlace { .. }
-                | Request::BoardUnplace { .. }
-                | Request::BoardRoute { .. }
-                | Request::BoardPair { .. }
-                | Request::BoardTune { .. }
-                | Request::BoardTrackDrag { .. }
-                | Request::BoardViaMove { .. }
-                | Request::BoardTrackAdd { .. }
-                | Request::BoardTrackEdit { .. }
-                | Request::BoardTrackDelete { .. }
-                | Request::BoardViaAdd { .. }
-                | Request::BoardViaEdit { .. }
-                | Request::BoardViaDelete { .. }
-                | Request::BoardHoleAdd { .. }
-                | Request::BoardHoleDelete { .. }
-                | Request::BlockCreate { .. }
-                | Request::BlockEdit { .. }
-                | Request::BlockDelete { .. }
-                | Request::ComponentAdd { .. }
-                | Request::ComponentEdit { .. }
-                | Request::ComponentDelete { .. }
-                | Request::Connect { .. }
-                | Request::Disconnect { .. }
-                | Request::Nc { .. }
-                | Request::NetAdd { .. }
-                | Request::NetEdit { .. }
-                | Request::NetRename { .. }
-                | Request::NetJoin { .. }
-                | Request::NetDelete { .. }
-                | Request::InstanceAdd { .. }
-                | Request::InstanceEdit { .. }
-                | Request::InstanceDelete { .. }
-                | Request::ErcWaive { .. }
-                | Request::ErcConfigure { .. }
-                | Request::LintConfigure { .. }
-                | Request::StandardsSet { .. }
-                | Request::PartsConfigure { .. }
-                | Request::PdmInit { .. }
-                | Request::PdmNewId { .. }
-                | Request::PdmConfigure { .. }
-                | Request::PropsSet { .. }
-                | Request::ReleasePropose { .. }
-                | Request::ReleaseObsolete { .. }
-                | Request::Layout { .. }
-                | Request::LayoutPlace { .. }
-                | Request::Undo { .. }
-                | Request::Redo { .. }
-        )
+        match self {
+            Request::LibUpdate { .. }
+            | Request::ImportKicad { .. }
+            | Request::ImportAltium { .. }
+            | Request::ImportDesign { .. }
+            | Request::ImportUpdate { .. } => true,
+            _ => self.mutates(),
+        }
     }
 }
 
@@ -3225,6 +3308,7 @@ mod tests {
                 pours: true,
                 tracks: true,
                 vias: true,
+                at: None,
                 rev: None,
             },
             Request::BoardTrackAdd {

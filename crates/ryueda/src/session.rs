@@ -176,6 +176,12 @@ pub fn tracks(rel: &str) -> bool {
     use crate::library::DIR as LIBRARY;
     use crate::pdm::{PROPERTIES, RELEASES};
     use crate::sim::bench::SIMS;
+    // Recorded reviews and their checklists (12.F) and comments (19.A):
+    // without them here, a file event read the project again without
+    // them, and a write after it made one over an ID already taken.
+    use crate::comment::COMMENTS;
+    use crate::dreview::checklist::CHECKLISTS_DIR;
+    use crate::dreview::record::REVIEW;
     let p: Vec<&str> = rel.split('/').collect();
     if p.iter().any(|s| s.is_empty() || *s == "..") {
         return false;
@@ -184,8 +190,10 @@ pub fn tracks(rel: &str) -> bool {
         [f] => crate::project::ROOT_FILES.contains(f),
         [d, _] => [
             DESIGNS, RAILS, CLASSES, PRESETS, IMPORTS, SIMS, PROPERTIES, LIBRARY, BLOCKS, BOARDS,
+            REVIEW, COMMENTS,
         ]
         .contains(d),
+        [d, c, _] if *d == REVIEW => *c == CHECKLISTS_DIR,
         [d, _, _] => [RELEASES, BLOCKS, BOARDS, LIBRARY].contains(d),
         [d, _, _, _] => [BLOCKS, BOARDS].contains(d),
         _ => false,
@@ -1306,12 +1314,16 @@ mod tests {
             "boards/b/placements/s1.u1.json",
             "boards/b/notes.json",
             "boards/stray",
+            "review/r1.json",
+            "review/checklists/power.json",
+            "comments/c1.json",
             // Not listed.
             "README.md",
             "designs/x/d.json",
             "releases/d.json",
             "library/a/b/c.json",
             "boards/b/a/b/c.json",
+            "review/notes/x.json",
             "other/z.json",
         ] {
             let p = path_of(&board, rel);
@@ -1339,6 +1351,7 @@ mod tests {
             "README.md",
             "designs/x/d.json",
             "boards/b/a/b/c.json",
+            "review/notes/x.json",
             "other/z.json",
         ] {
             assert!(!rels.contains(&f.to_owned()), "{f}: {rels:?}");

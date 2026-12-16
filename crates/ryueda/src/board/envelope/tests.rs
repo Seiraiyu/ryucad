@@ -350,3 +350,115 @@ fn a_cutout_that_changes_shape_under_its_item_is_changed() {
     assert_eq!(changed, ["circle/0", "loop/round"], "{v}");
     assert!(v["written"]["added"].as_array().unwrap().is_empty(), "{v}");
 }
+
+#[test]
+fn a_thinner_stackup_than_the_plate_warns_with_its_fit() {
+    let (_dir, s) = board();
+    let f = board_file(&s);
+    let w = thickness_warning(&id(), &f, 1_613_800).expect("1.6 mm against 1.6138 mm");
+    let j = w.to_json();
+    assert_eq!(j["code"], "envelope_thickness_differs", "{j}");
+    assert_eq!(j["details"]["difference_nm"], -13_800, "{j}");
+    assert!(
+        j["details"]["fix"]
+            .as_str()
+            .unwrap()
+            .starts_with("ryueda board edit b --stackup '"),
+        "{j}"
+    );
+    assert!(thickness_warning(&id(), &f, 1_600_000).is_none(), "equal");
+    assert!(
+        thickness_warning(&id(), &f, 1_600_999).is_none(),
+        "within the micrometre floor"
+    );
+}
+
+fn thick_plate(t: i64) -> Envelope {
+    Envelope {
+        thickness_nm: Some(t),
+        ..plate()
+    }
+}
+
+#[test]
+fn applying_a_thicker_plate_warns_and_records_it() {
+    let (dir, mut s) = board();
+    let path = file(&dir, "p.envelope.json", &thick_plate(1_613_800));
+    let v = apply(&mut s, "b", &path, false, None).unwrap();
+    assert_eq!(
+        v["warnings"][0]["code"], "envelope_thickness_differs",
+        "{v}"
+    );
+    assert_eq!(board_file(&s).mcad.unwrap().thickness_nm, Some(1_613_800));
+    let again = apply(&mut s, "b", &path, true, None).unwrap();
+    assert_eq!(again["applied"], true);
+    assert_eq!(
+        again["warnings"][0]["code"], "envelope_thickness_differs",
+        "{again}"
+    );
+}
+
+#[test]
+fn a_plate_as_thick_as_the_stackup_says_nothing() {
+    let (dir, mut s) = board();
+    let path = file(&dir, "p.envelope.json", &thick_plate(1_600_000));
+    let v = apply(&mut s, "b", &path, false, None).unwrap();
+    assert!(v.get("warnings").is_none(), "{v}");
+}
+
+#[test]
+fn an_unapplied_check_carries_the_warning_too() {
+    let (dir, mut s) = board();
+    let path = file(&dir, "p.envelope.json", &thick_plate(1_613_800));
+    let e = apply(&mut s, "b", &path, true, None).unwrap_err();
+    assert_eq!(e.code, Code::EnvelopeUnapplied);
+    assert_eq!(
+        e.details["warnings"][0]["code"], "envelope_thickness_differs",
+        "{e:?}"
+    );
+}
+
+#[test]
+fn creating_a_board_from_a_thicker_plate_warns() {
+    let (dir, mut s) = board();
+    let path = file(&dir, "p.envelope.json", &thick_plate(1_613_800));
+    let design = board_file(&s).design.to_string();
+    let v = crate::board::cmd::create(
+        &mut s,
+        "C",
+        &design,
+        None,
+        None,
+        Some(&path),
+        None,
+        None,
+        Some("c"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        v["warnings"][0]["code"], "envelope_thickness_differs",
+        "{v}"
+    );
+}
+
+#[test]
+fn a_stackup_edited_away_from_the_plate_warns() {
+    let (dir, mut s) = board();
+    let path = file(&dir, "p.envelope.json", &thick_plate(1_600_000));
+    apply(&mut s, "b", &path, false, None).unwrap();
+    // `even` on the default preset fills its 1.6 mm, so four layers say nothing.
+    let v = crate::board::cmd::edit(&mut s, "b", None, None, None, Some(4), None, None).unwrap();
+    assert!(v.get("warnings").is_none(), "{v}");
+    let thin = serde_json::json!({"layers": [
+        {"kind": "copper", "thickness_nm": 35_000},
+        {"kind": "dielectric", "thickness_nm": 1_000_000},
+        {"kind": "copper", "thickness_nm": 35_000}]});
+    let v =
+        crate::board::cmd::edit(&mut s, "b", None, None, None, None, Some(&thin), None).unwrap();
+    assert_eq!(
+        v["warnings"][0]["code"], "envelope_thickness_differs",
+        "{v}"
+    );
+    assert_eq!(v["warnings"][0]["details"]["difference_nm"], -530_000);
+}

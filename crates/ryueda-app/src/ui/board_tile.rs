@@ -201,6 +201,14 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
             let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
             clicked = Some((r.interact_pointer_pos().and_then(under), add));
         }
+        // A right click picks what is under it for the context menu
+        // (ryueda 19.A), unless it is selected already.
+        if r.secondary_clicked()
+            && let Some(u) = r.interact_pointer_pos().and_then(under)
+            && !w.selection.contains(&u)
+        {
+            clicked = Some((Some(u), false));
+        }
         if let Some(rs) = gpu {
             let marks = board_marks(
                 scene,
@@ -258,10 +266,59 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
                 .image(id, rect, uv, egui::Color32::WHITE);
             drawn = true;
         }
+        // Comments' and assumptions' pins on this board (ryueda 19.A),
+        // and an area being dragged out for a comment.
+        let to_screen = |p: [i64; 2]| {
+            let mut x = p[0] as f64 / 1e6;
+            if mirror {
+                x = 2.0 * cam.centre[0] - x;
+            }
+            let q = cam.to_screen([x, p[1] as f64 / 1e6], px);
+            egui::Pos2::new(rect.left() + q[0] as f32, rect.top() + q[1] as f32)
+        };
+        let background = egui::Color32::from_rgb(
+            scene.background[0],
+            scene.background[1],
+            scene.background[2],
+        );
+        let painter = ui.painter_at(rect);
+        crate::ui::comments::paint_markers(
+            &painter,
+            &w.comments.on_board(&b.id),
+            background,
+            to_screen,
+        );
+        if w.comments.draft.as_ref().is_some_and(|d| d.arming) {
+            let start = ui.make_persistent_id("comment board area start");
+            if r.drag_started_by(egui::PointerButton::Primary)
+                // Where the button went down: the drag starts past egui's
+            // threshold, a few points on.
+            && let Some(p) = ui.input(|i| i.pointer.press_origin())
+            {
+                ui.data_mut(|d| d.insert_temp(start, p));
+            }
+            let from: Option<egui::Pos2> = ui.data(|d| d.get_temp(start));
+            if let (Some(a), Some(z)) = (from, r.interact_pointer_pos().or(r.hover_pos())) {
+                painter.rect_stroke(
+                    egui::Rect::from_two_pos(a, z),
+                    0.0,
+                    egui::Stroke::new(1.5, crate::ui::comments::AMBER),
+                    egui::StrokeKind::Inside,
+                );
+                if r.drag_stopped() {
+                    ui.data_mut(|d| d.remove::<egui::Pos2>(start));
+                    let id = b.id.clone();
+                    if let Some(d) = w.comments.draft.as_mut() {
+                        d.board_area(&id, to_board(a), to_board(z));
+                    }
+                }
+            }
+        }
     }
     if let Some((reference, add)) = clicked {
         w.board_click(reference, add);
     }
+    crate::ui::comments::context_menu(&r, w);
     if view(w) != before {
         w.board_view_changed();
     }

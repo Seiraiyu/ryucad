@@ -194,7 +194,7 @@ pub fn layout(
             &laid.outcome.layout,
             ryusch::style::Theme::Light,
         );
-        let (mime, bytes, px) = picture(&laid, &[], &ask, &looks, None)?;
+        let (mime, bytes, px) = picture(&laid, &[], &ask, &looks, None, "")?;
         let mut v = json!({"blocks": out, "dry_run": dry_run, "format": ask.format});
         if let Some(px) = px {
             v["scale"] = json!(px);
@@ -645,7 +645,7 @@ pub fn place(
                 &laid.outcome.layout,
                 ryusch::style::Theme::Light,
             );
-            let (mime, bytes, px) = picture(&laid, &[], &ask, &looks, None)?;
+            let (mime, bytes, px) = picture(&laid, &[], &ask, &looks, None, "")?;
             v["format"] = json!(ask.format);
             if let Some(px) = px {
                 v["scale"] = json!(px);
@@ -940,6 +940,7 @@ fn picture(
     ask: &RenderAsk,
     looks: &BTreeMap<String, ryusch::style::Look>,
     view: Option<Option<ryusch::geom::Rect>>,
+    overlay: &str,
 ) -> Result<(&'static str, Vec<u8>, Option<f32>)> {
     let layout = &laid.outcome.layout;
     let one: Vec<String> = match &ask.sheet {
@@ -962,7 +963,7 @@ fn picture(
         one.iter().map(String::as_str).collect()
     };
     let look_of = |sid: &str| looks.get(sid).cloned().unwrap_or_default();
-    let svg = match view {
+    let mut svg = match view {
         None => ryusch::svg::draw_looks(&laid.built.input, layout, &refs, ask.fit, &look_of),
         Some(v) => ryusch::svg::draw_within(
             &laid.built.input,
@@ -974,6 +975,11 @@ fn picture(
             None,
         ),
     };
+    if !overlay.is_empty()
+        && let Some(end) = svg.rfind("</svg>")
+    {
+        svg.insert_str(end, overlay);
+    }
     Ok(match ask.format {
         Format::Svg => ("image/svg+xml", svg.into_bytes(), None),
         Format::Png => {
@@ -1085,6 +1091,7 @@ pub fn render(
     fit: bool,
     theme: ryusch::style::Theme,
     frames: &[&Project],
+    comments: bool,
 ) -> Result<Answer> {
     frame_needs_fit(frames, fit)?;
     let b = blocks(p, design, block)?[0];
@@ -1133,6 +1140,11 @@ pub fn render(
             sid,
         ))
     };
+    let overlay = if comments {
+        comment_marks(p, &b.id, &laid, &refs)
+    } else {
+        String::new()
+    };
     let (mime, bytes, px) = picture(
         &laid,
         &refs,
@@ -1144,11 +1156,89 @@ pub fn render(
         },
         &looks,
         view,
+        &overlay,
     )?;
     if let Some(px) = px {
         v["scale"] = json!(px);
     }
     Ok(Answer::bytes(v, mime, bytes))
+}
+
+/// Open comments' and assumptions' pins on block `block`'s sheets
+/// `which` (all when empty), as SVG drawn over a picture of them (ryueda
+/// 19.A): a ring 2 mm across each pin's centre with its comment's number
+/// beside it, an area's outline; comments blue, assumptions amber.
+fn comment_marks(p: &Project, block: &crate::id::Id, laid: &Laid, which: &[&str]) -> String {
+    use std::fmt::Write as _;
+    let numbers = crate::comment::numbers(p);
+    let owners = crate::comment::Owners::default();
+    let layout = &laid.outcome.layout;
+    let (mut comments, mut assumptions) = (String::new(), String::new());
+    for (cid, l) in &p.comments {
+        let (Ok(c), Some(n)) = (&l.item, numbers.get(cid)) else {
+            continue;
+        };
+        let out = if c.kind == crate::comment::Type::Assumption {
+            &mut assumptions
+        } else {
+            &mut comments
+        };
+        for pin in &c.pins {
+            let at = crate::comment::place(p, &owners, pin);
+            let (Some(sheet), true) = (at["sheet"].as_str(), at["block"] == block.as_str()) else {
+                continue;
+            };
+            if !which.is_empty() && !which.contains(&sheet) {
+                continue;
+            }
+            let Ok([[x0, y0], [x1, y1]]) =
+                serde_json::from_value::<[[i64; 2]; 2]>(at["box"].clone())
+            else {
+                continue;
+            };
+            let point = |x: i64, y: i64| {
+                ryusch::svg::picture_point(&laid.built.input, layout, which, sheet, [x, y])
+            };
+            let (Some(a), Some(z), Some(m)) = (
+                point(x0, y0),
+                point(x1, y1),
+                point(x0 + (x1 - x0) / 2, y0 + (y1 - y0) / 2),
+            ) else {
+                continue;
+            };
+            if at["area"] == true {
+                let _ = writeln!(
+                    out,
+                    "<rect x=\"{:.3}\" y=\"{:.3}\" width=\"{:.3}\" height=\"{:.3}\" fill=\"none\" stroke-width=\"0.4\"/>",
+                    a[0].min(z[0]),
+                    a[1].min(z[1]),
+                    (z[0] - a[0]).abs(),
+                    (z[1] - a[1]).abs()
+                );
+            }
+            let _ = writeln!(
+                out,
+                "<circle cx=\"{:.3}\" cy=\"{:.3}\" r=\"2\" fill=\"none\" stroke-width=\"0.5\"/>\n<text x=\"{:.3}\" y=\"{:.3}\" font-size=\"3\" font-weight=\"600\" stroke=\"none\">{n}</text>",
+                m[0],
+                m[1],
+                m[0] + 2.4,
+                m[1] - 2.4
+            );
+        }
+    }
+    let mut svg = String::new();
+    for (name, colour, body) in [
+        ("comments", "#1f6feb", comments),
+        ("assumptions", "#b26b00", assumptions),
+    ] {
+        if !body.is_empty() {
+            let _ = write!(
+                svg,
+                "<g data-layer=\"{name}\" stroke=\"{colour}\" fill=\"{colour}\">\n{body}</g>\n"
+            );
+        }
+    }
+    svg
 }
 
 /// `render`'s `frame` crops a fitted picture: refused without `fit`, over
@@ -1217,7 +1307,12 @@ pub fn keep_current(
         let Ok(laid) = schem::lay(after, b, None, &[], Relayout::None) else {
             continue;
         };
-        if laid.invalid.is_none() {
+        // A layout that read as broken is written once the lay-out keeps
+        // every hard rule: the write heals the file (ryueda 21.A, #802).
+        // One still broken is never written (#1093).
+        let heals = laid.invalid.is_some()
+            && ryusch::rules::check(&laid.built.input, &laid.outcome.layout).is_empty();
+        if laid.invalid.is_none() || heals {
             out.push((
                 schem::layout_path(id),
                 Some(schem::layout_text(&laid.outcome.layout)),
@@ -1284,6 +1379,55 @@ mod tests {
     }
 
     #[test]
+    fn a_write_heals_a_broken_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board");
+        manifest(&board, ProjectKind::Design, &[]);
+        library_in(&board);
+        design_in(&board);
+        let mut s = Session::open(&board).unwrap();
+        layout(&mut s, None, None, None, false, None, None).unwrap();
+        let path = board.join("blocks/top/layout.json");
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let key = v["placed"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .next()
+            .unwrap()
+            .clone();
+        v["placed"][&key]["at"][1] = serde_json::json!(190_000_000 - 2 * ryusch::geom::GRID);
+        crate::source::write_atomic(&path, crate::canonical::to_string(&v)).unwrap();
+        let mut s = Session::open(&board).unwrap();
+        {
+            let p = s.project();
+            let b = p.conn.block(&Id::parse("top", "b").unwrap()).unwrap();
+            let laid = schem::lay(p, b, None, &[], Relayout::None).unwrap();
+            assert!(laid.invalid.is_some(), "the file is broken");
+        }
+        crate::partcmd::component_add(
+            &mut s,
+            "top",
+            Some("r9"),
+            &crate::partcmd::ComponentFields {
+                of: Some("r_100k".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        let p = s.project();
+        let b = p.conn.block(&Id::parse("top", "b").unwrap()).unwrap();
+        let laid = schem::lay(p, b, None, &[], Relayout::None).unwrap();
+        assert!(
+            laid.invalid.is_none(),
+            "the write left it broken: {:?}",
+            laid.invalid
+        );
+    }
+
+    #[test]
     fn a_stacked_blocks_layers_draw_their_own_designators() {
         let (_dir, p) = crate::netlist::tests::project(&[]);
         let svg = |layer: Option<&str>| {
@@ -1298,6 +1442,7 @@ mod tests {
                 false,
                 Default::default(),
                 &[],
+                false,
             )
             .unwrap();
             (String::from_utf8(a.binary.unwrap()).unwrap(), a.result)
@@ -1334,6 +1479,7 @@ mod tests {
             false,
             Default::default(),
             &[],
+            false,
         )
         .unwrap_err();
         assert_eq!(e.code, Code::NotFound);
@@ -1351,6 +1497,7 @@ mod tests {
                 false,
                 Default::default(),
                 &[],
+                false,
             )
             .unwrap();
             (String::from_utf8(a.binary.unwrap()).unwrap(), a.result)

@@ -575,6 +575,11 @@ pub struct Project {
     pub reviews: BTreeMap<Id, Loaded<crate::dreview::record::Review>>,
     /// The faults of files in `review/` that are neither.
     pub review_faults: Vec<Fault>,
+    /// Comments, requests and assumptions (ryueda 19.A), by ID; never in
+    /// the revision, so they never trip `--expect`.
+    pub comments: BTreeMap<Id, Loaded<crate::comment::Comment>>,
+    /// The faults of files in `comments/` that aren't comments.
+    pub comment_faults: Vec<Fault>,
 }
 
 /// The organisation's style: the library project `schematic.style_from`
@@ -661,6 +666,8 @@ impl Project {
         let (checklists, mut review_faults) = crate::dreview::checklist::load(src)?;
         let (reviews, record_faults) = crate::dreview::record::load(src)?;
         review_faults.extend(record_faults);
+        // Comments (ryueda 19.A) are read, never hashed into the revision.
+        let (comments, comment_faults) = crate::comment::load(src)?;
         let mut h = blake3::Hasher::new();
         h.update(b"ryueda.project.1");
         design::piece(&mut h, &bytes);
@@ -891,6 +898,8 @@ impl Project {
             checklists,
             reviews,
             review_faults,
+            comments,
+            comment_faults,
         };
         let builtin = crate::style::builtin();
         let org_palette: Vec<String> = p
@@ -1397,12 +1406,18 @@ impl Project {
             out.extend(l.faults.iter().cloned());
         }
         out.extend(self.review_faults.iter().cloned());
+        out.extend(self.comment_faults.iter().cloned());
         let errs = self
             .checklists
             .values()
             .map(|l| (l.item.as_ref().err(), &l.faults))
             .chain(
                 self.reviews
+                    .values()
+                    .map(|l| (l.item.as_ref().err(), &l.faults)),
+            )
+            .chain(
+                self.comments
                     .values()
                     .map(|l| (l.item.as_ref().err(), &l.faults)),
             );
@@ -1442,6 +1457,7 @@ impl Project {
             crate::import::record::IMPORTS,
             crate::sim::bench::SIMS,
             crate::dreview::record::REVIEW,
+            crate::comment::COMMENTS,
         ] {
             out.extend(files_of(root, folder));
         }

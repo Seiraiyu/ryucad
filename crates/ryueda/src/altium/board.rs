@@ -1686,7 +1686,17 @@ fn pours(
     use crate::board::pour::{Connect, Islands, Pour};
     let mut left = Left::default();
     let mut hatched = 0;
-    let count = doc.polygons.len() as i64;
+    // Altium pours the lowest POURINDEX first, so it wins: priorities by
+    // the indices' rank, not their values (gbpp's run 42 to 47 and, taken
+    // from the polygon count, all came out 0: ryueda 11.F, round
+    // gate-altium-1).
+    let indices: std::collections::BTreeSet<i64> = doc
+        .polygons
+        .iter()
+        .map(|p| p.int("POURINDEX").max(0))
+        .collect();
+    let count = indices.len() as i64;
+    let rank = |pi: i64| indices.iter().position(|&x| x == pi.max(0)).unwrap_or(0) as i64;
     let mut split_layers: std::collections::BTreeSet<u8> = std::collections::BTreeSet::new();
     for (i, p) in doc.polygons.iter().enumerate() {
         let kind = p
@@ -1739,7 +1749,7 @@ fn pours(
         let priority = if split {
             1
         } else {
-            count - p.int("POURINDEX").clamp(0, count)
+            count - rank(p.int("POURINDEX"))
         };
         b.pours.insert(
             Key::new("pour", key),
@@ -2456,7 +2466,31 @@ pub fn map(
     free_copper(doc, &layers, &refs, &mut b, source, notes, r);
     pours(doc, &layers, &refs, &mut b, source, notes, r);
     shapes(doc, &layers, &refs, mech, &mut b, source, notes, r);
-    super::rules::apply(doc, design, &mut b, &refs, source, notes, r);
+    let ring_rule = super::rules::apply(doc, design, &mut b, &refs, source, notes, r);
+    // A source that states no MinimumAnnularRing rule: the preset is no
+    // stricter than the source's own plated pads, and the import says so
+    // (ryueda 11.F, round gate-altium-1 and the review of PR #1598).
+    if !ring_rule
+        && let Some(ring) = footprints
+            .values()
+            .filter_map(|(f, _)| super::pcblib::least_ring(f))
+            .min()
+        && ring < b.preset.annular_ring_min_nm
+    {
+        notes.push(
+            Note::warning(
+                Code::ImportRuleDropped,
+                source,
+                "MinimumAnnularRing",
+                &format!(
+                    "the source states no pad annular-ring rule: the preset's pad ring is its own plated pads' least, {ring} nm, not {} nm",
+                    b.preset.annular_ring_min_nm
+                ),
+            )
+            .with("constraint", "pad ring"),
+        );
+        b.preset.annular_ring_min_nm = ring;
+    }
     // Shapes ryueda's boards refuse (Altium draws pours that touch
     // themselves, cutouts past the outline): left out, counted.
     let mut left = Left::default();

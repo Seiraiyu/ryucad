@@ -4967,6 +4967,110 @@ fn measure_from_the_cli() {
 }
 
 #[test]
+fn mate_axes_turns_and_subassembly_frames_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "rail"]);
+    p.ok(&[
+        "feature", "add", "rail", "box", "--id", "bar", "--param", "x=200", "--param", "y=20",
+        "--param", "z=10",
+    ]);
+    p.ok(&["part", "create", "car"]);
+    p.ok(&[
+        "feature", "add", "car", "box", "--id", "block", "--param", "x=30", "--param", "y=30",
+        "--param", "z=10",
+    ]);
+    p.ok(&["part", "create", "stage", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "stage", "instance", "--id", "r", "--of", "rail", "--fixed",
+    ]);
+    p.ok(&["part", "create", "gantry", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "gantry", "instance", "--id", "yl", "--of", "stage", "--fixed",
+        "--origin", "300,0,0", "--z", "0,0,1", "--x", "0,1,0",
+    ]);
+    p.ok(&[
+        "feature", "add", "gantry", "instance", "--id", "c1", "--of", "car",
+    ]);
+    p.ok(&[
+        "feature", "add", "gantry", "instance", "--id", "c2", "--of", "car",
+    ]);
+    // Along the subassembly's x, at its own frame, no face named.
+    let r = p.ok(&[
+        "feature",
+        "add",
+        "gantry",
+        "mate",
+        "--id",
+        "s1",
+        "--form",
+        "slider",
+        "--a",
+        "gantry/yl",
+        "--a-offset",
+        r#"{"origin": ["0 mm", "10 mm", "10 mm"]}"#,
+        "--b",
+        "gantry/c1",
+        "--axis",
+        "x",
+        "--distance",
+        "40mm",
+    ]);
+    assert_eq!(r["feature"]["axis"], "x", "{r}");
+    // The same part stood on its side: a quarter turn about y.
+    p.ok(&[
+        "feature",
+        "add",
+        "gantry",
+        "mate",
+        "--id",
+        "f2",
+        "--form",
+        "fastened",
+        "--a",
+        "gantry/yl",
+        "--a-offset",
+        r#"{"origin": ["100 mm", "10 mm", "10 mm"], "rotate": [{"about": "y", "angle": "90 deg"}]}"#,
+        "--b",
+        "gantry/c2",
+    ]);
+    let tree = p.ok(&["assembly", "tree", "gantry"]);
+    let result = &tree;
+    for m in result["mates"].as_array().unwrap() {
+        assert_eq!(m["state"], "well", "{tree}");
+    }
+    let pose = |id: &str| {
+        result["instances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == id)
+            .unwrap_or_else(|| panic!("no {id} in {tree}"))["pose"]
+            .clone()
+    };
+    // 300 mm out, then 40 mm along the stage's x (the world's y), 10 mm
+    // along its y (the world's -x), 10 mm up.
+    let o = &pose("c1")["origin_m"];
+    for (k, want) in [0.29, 0.04, 0.01].into_iter().enumerate() {
+        assert!((o[k].as_f64().unwrap() - want).abs() < 1e-9, "{tree}");
+    }
+    // c2's z along the stage's x: the world's y.
+    let z = &pose("c2")["z"];
+    for (k, want) in [0.0, 1.0, 0.0].into_iter().enumerate() {
+        assert!((z[k].as_f64().unwrap() - want).abs() < 1e-9, "{tree}");
+    }
+    let help = Command::cargo_bin("ryucad")
+        .unwrap()
+        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+        .args(["feature", "add", "--help"])
+        .output()
+        .unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("a subassembly's own frame"), "{help}");
+    assert!(help.contains("--axis x|y|z"), "{help}");
+}
+
+#[test]
 fn datums_from_the_cli() {
     let p = Pair::new();
     p.ok(&["init", "--unit", "mm"]);
@@ -10635,6 +10739,108 @@ fn a_sweep_from_the_cli_three_ways() {
         "motion_not_found",
         1,
     );
+}
+
+#[test]
+fn sweep_clearance_leaves_out_mated_pairs_from_the_cli_both_ways() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    let (top, foot) = plate_and_bolt(&p);
+    p.ok(&[
+        "feature",
+        "add",
+        "frame",
+        "mate",
+        "--id",
+        "m1",
+        "--form",
+        "revolute",
+        "--a",
+        &top,
+        "--a-offset",
+        r#"{"origin": ["20 mm", "10 mm", "0 mm"]}"#,
+        "--b",
+        &foot,
+        "--b-offset",
+        r#"{"flip": true}"#,
+    ]);
+    let sweep = |extra: &[&str]| {
+        let mut args = vec![
+            "assembly",
+            "sweep",
+            "frame",
+            "--mate",
+            "m1",
+            "--from",
+            "0deg",
+            "--to",
+            "90deg",
+            "--steps",
+            "3",
+            "--clearance",
+            "--below",
+            "10",
+        ];
+        args.extend_from_slice(extra);
+        p.ok(&args)
+    };
+    let pair = |v: &serde_json::Value| -> std::collections::BTreeSet<String> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .map(|x| x.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let rested: std::collections::BTreeSet<String> = ["frame/base/slab", "frame/pin/shank"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let gone = |st: &serde_json::Value| {
+        st["clearance"].is_null() && st["contacts"] == serde_json::json!([])
+    };
+    // The bolt standing on the plate is the revolute's pair: left out.
+    let v = sweep(&[]);
+    for st in v["steps"].as_array().unwrap() {
+        assert!(gone(st), "{st}");
+        assert!(st["reach"]["m"].is_number(), "{st}");
+    }
+    assert_eq!(v["min_clearance"], serde_json::Value::Null, "{v}");
+    // --mated puts it back, at 0.
+    let m = sweep(&["--mated"]);
+    for st in m["steps"].as_array().unwrap() {
+        let back = st["contacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| pair(c) == rested)
+            || (pair(&st["clearance"]["pair"]) == rested
+                && st["clearance"]["distance"]["m"].as_f64().unwrap() < 1e-9);
+        assert!(back, "{st}");
+    }
+    // --exclude pin drops it even with --mated.
+    let e = sweep(&["--mated", "--exclude", "pin"]);
+    assert!(e["steps"].as_array().unwrap().iter().all(gone), "{e}");
+    p.fails(
+        &[
+            "assembly",
+            "sweep",
+            "frame",
+            "--mate",
+            "m1",
+            "--from",
+            "0deg",
+            "--to",
+            "90deg",
+            "--clearance",
+            "--exclude",
+            "nope",
+        ],
+        "not_found",
+        1,
+    );
+    // The standalone command takes --exclude too.
+    let c = p.ok(&["clearance", "frame", "--exclude", "pin"]);
+    assert_eq!(c["clearances"], serde_json::json!([]), "{c}");
 }
 
 #[test]

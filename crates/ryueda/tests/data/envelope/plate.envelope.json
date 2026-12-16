@@ -33,7 +33,7 @@
       "id": "circle/d7e3973145bb3632977714db8ee4156d"
     }
   ],
-  "format": 1,
+  "format": 2,
   "frame": {
     "origin_nm": [
       0,
@@ -178,5 +178,6 @@
     "project": "00000000000000000000000000000000",
     "rev": "working",
     "ryucad": "0.0.0"
-  }
+  },
+  "thickness_nm": 1600000
 }

@@ -785,7 +785,11 @@ impl Model {
             // its ghosts and its failures alike are dropped.
             (Asked::Deleted(key), _) if !self.deleted.as_ref().is_some_and(|d| d.is_for(&key)) => {}
             (Asked::Deleted(key), a) => {
-                match a.map(|a| a.binary.map(|b| ryucad::mesh::decode(&b))) {
+                let decoded = {
+                    let _p = crate::core::clock::enter("decode");
+                    a.map(|a| a.binary.map(|b| ryucad::mesh::decode(&b)))
+                };
+                match decoded {
                     Ok(Some(Ok(bodies))) => {
                         for b in bodies {
                             if self.deleted.as_mut().is_some_and(|d| d.take(&key, b)) {
@@ -880,7 +884,11 @@ impl Model {
                 if !wanted {
                     return;
                 }
-                match a.map(|a| a.binary.map(|b| ryucad::mesh::decode(&b))) {
+                let decoded = {
+                    let _p = crate::core::clock::enter("decode");
+                    a.map(|a| a.binary.map(|b| ryucad::mesh::decode(&b)))
+                };
+                match decoded {
                     Ok(Some(Ok(mut bodies))) if bodies.len() == 1 => {
                         let body = bodies.remove(0);
                         // The solid it is, named now the daemon has chosen it.
@@ -918,7 +926,11 @@ impl Model {
                 }
             }
             (Asked::Levels(hashes, level), a) => {
-                let bodies = match a.map(|a| a.binary.map(|b| ryucad::mesh::decode(&b))) {
+                let decoded = {
+                    let _p = crate::core::clock::enter("decode");
+                    a.map(|a| a.binary.map(|b| ryucad::mesh::decode(&b)))
+                };
+                let bodies = match decoded {
                     Ok(Some(Ok(bodies))) => bodies,
                     Ok(Some(Err(e))) | Err(e) => {
                         fx.fail(e);
@@ -963,7 +975,11 @@ impl Model {
         let Some(part) = asked.first().map(|(k, _)| k.0.clone()) else {
             return;
         };
-        match a.map(|a| a.binary.map(|b| ryucad::mesh::decode(&b))) {
+        let decoded = {
+            let _p = crate::core::clock::enter("decode");
+            a.map(|a| a.binary.map(|b| ryucad::mesh::decode(&b)))
+        };
+        match decoded {
             Ok(Some(Ok(bodies))) => {
                 for b in bodies {
                     self.take_mesh(&part, b);

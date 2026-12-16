@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Every kind `merge.status` reports. The strings are stable.
-pub const KINDS: [&str; 16] = [
+pub const KINDS: [&str; 19] = [
     "value",
     "delete_edit",
     "order",
@@ -40,6 +40,9 @@ pub const KINDS: [&str; 16] = [
     "pdm_broke",
     "board_clash",
     "board_unchecked",
+    "layout_whole",
+    "board_redundant",
+    "component_redundant",
 ];
 
 /// What the merge broke in PDM (`ryupdm::merge::validate_for`): each
@@ -173,6 +176,7 @@ pub fn scope(conflict: &str) -> String {
     if let Some(rest) = conflict
         .strip_prefix("board:")
         .or_else(|| conflict.strip_prefix("faults:board:"))
+        .or_else(|| conflict.strip_prefix("redundant:"))
     {
         return board_of(rest);
     }
@@ -183,6 +187,10 @@ pub fn scope(conflict: &str) -> String {
         } else {
             block.to_owned()
         };
+    }
+    // A duplicate component's item is its block's (ryueda 22.A).
+    if let Some(rest) = conflict.strip_prefix("duplicate:") {
+        return rest.split('/').next().unwrap_or_default().to_owned();
     }
     if conflict.starts_with("refdes:") || conflict.starts_with("faults:erc:") {
         return "project".to_owned();
@@ -243,9 +251,30 @@ fn shown(bytes: Option<&[u8]>) -> Option<Value> {
     Some(json_of(b).unwrap_or_else(|| Value::String(String::from_utf8_lossy(b).into_owned())))
 }
 
+/// What an `id_collision`'s sides differ in (#1361): each leaf by JSON
+/// pointer, theirs against ours, objects walked by key and arrays as one
+/// value, as `diff` walks them ([`crate::diff::changes`]); a side that
+/// lacks a leaf has no value for it.
+pub(crate) fn differs(ours: Option<&Value>, theirs: Option<&Value>) -> Vec<Value> {
+    let mut c = Vec::new();
+    crate::diff::changes("", ours, theirs, &mut c);
+    c.into_iter()
+        .map(|x| {
+            let mut d = json!({ "at": x["at"] });
+            if let Some(o) = x.get("from") {
+                d["ours"] = o.clone();
+            }
+            if let Some(t) = x.get("to") {
+                d["theirs"] = t.clone();
+            }
+            d
+        })
+        .collect()
+}
+
 /// The conflicts in the working files' records, but for a layout's
 /// pending entry (Task 13 lists those by block).
-fn records(working: &Files) -> Vec<Value> {
+fn records(working: &Files, sides: Option<&Sides>) -> Vec<Value> {
     let mut out = Vec::new();
     for (path, bytes) in working {
         let Some(v) = json_of(bytes) else { continue };
@@ -267,6 +296,24 @@ fn records(working: &Files) -> Vec<Value> {
                     x[k] = s.clone();
                 }
             }
+            if c.kind == Kind::IdCollision {
+                let d = differs(c.ours.as_ref(), c.theirs.as_ref());
+                if !d.is_empty() {
+                    let first: Vec<&str> =
+                        d.iter().take(3).filter_map(|x| x["at"].as_str()).collect();
+                    let more = if d.len() > 3 { ", …" } else { "" };
+                    let at = if pointer.is_empty() {
+                        path.clone()
+                    } else {
+                        format!("{path} at {pointer}")
+                    };
+                    x["message"] = json!(format!(
+                        "{at}: each side added something different under this ID ({}{more})",
+                        first.join(", ")
+                    ));
+                }
+                x["differs"] = json!(d);
+            }
             x["choices"] = json!(["ours", "theirs", "value"]);
             // A library object both sides made under one readable ID:
             // theirs' can take the next one.
@@ -284,7 +331,88 @@ fn records(working: &Files) -> Vec<Value> {
             out.push(x);
         }
     }
+    keep_both_offers(&mut out, working, sides);
     out
+}
+
+/// The ID theirs' object takes under `keep_both`: the first free one
+/// among every ID of its kind in the merged files and both sides (a
+/// block's components, nets and instances share one).
+fn free_for(what: &crate::clash::Collided, working: &Files, sides: &Sides) -> Option<String> {
+    use crate::clash::Collided;
+    let (dirs, id): (Vec<String>, &String) = match what {
+        Collided::Component { block, id } | Collided::Net { block, id } => (
+            ["components", "nets", "instances"]
+                .iter()
+                .map(|d| format!("blocks/{block}/{d}/"))
+                .collect(),
+            id,
+        ),
+        Collided::Rail { id } => (vec!["rails/".to_owned()], id),
+        Collided::Placement { .. } => return None,
+    };
+    let taken = |s: &str| {
+        [working, &sides.ours, &sides.theirs]
+            .iter()
+            .any(|f| dirs.iter().any(|d| f.contains_key(&format!("{d}{s}.json"))))
+    };
+    Some(crate::name::free(id, taken).to_string())
+}
+
+/// `keep_both` (#860) on each whole-file collision of a component, a net
+/// or a rail, and on each placement collision of a component that has
+/// one, the partners listed under `with` (settled together).
+fn keep_both_offers(out: &mut [Value], working: &Files, sides: Option<&Sides>) {
+    use crate::clash::{Collided, collided, occurrence_blocks};
+    let Some(sides) = sides else { return };
+    let whole: Vec<(usize, Collided)> = out
+        .iter()
+        .enumerate()
+        .filter(|(_, x)| x["kind"] == "id_collision" && x["pointer"] == "")
+        .filter_map(|(i, x)| Some((i, collided(x["files"][0].as_str()?)?)))
+        .collect();
+    for (i, what) in &whole {
+        let Some(to) = free_for(what, working, sides) else {
+            continue;
+        };
+        let mut with = vec![out[*i]["id"].clone()];
+        let mut partners = Vec::new();
+        if let Collided::Component { block, id: c } = what {
+            for (j, p) in &whole {
+                if let Collided::Placement { occurrence, .. } = p {
+                    let last = occurrence.rsplit('/').next().unwrap_or_default();
+                    if last == c && occurrence_blocks(working, occurrence).contains(block) {
+                        with.push(out[*j]["id"].clone());
+                        partners.push((*j, occurrence.clone()));
+                    }
+                }
+            }
+        }
+        let summary = |what: &str| {
+            format!(
+                "keep ours' {what} as it is and write theirs' under {to}: what the merge took from theirs that names it follows"
+            )
+        };
+        out[*i]["repairs"] = json!([{"id": "keep_both", "to": to, "summary": summary("object")}]);
+        if with.len() > 1 {
+            with.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+            out[*i]["with"] = json!(with);
+            for (j, occ) in partners {
+                let new_occ = match occ.rsplit_once('/') {
+                    Some((head, _)) => format!("{head}/{to}"),
+                    None => to.clone(),
+                };
+                out[j]["repairs"] = json!([{"id": "keep_both", "to": to, "occurrence": new_occ,
+                    "summary": summary("placement")}]);
+                out[j]["with"] = json!(with);
+                if let Some(Collided::Placement { board, .. }) =
+                    out[j]["files"][0].as_str().and_then(collided)
+                {
+                    out[j]["concerns"]["board"] = json!(board);
+                }
+            }
+        }
+    }
 }
 
 /// What Git left unmerged that the records don't say: files deleted on
@@ -635,6 +763,21 @@ fn layouts(
                 "lay this area out again from the base layout, with the merged connectivity and both sides' instructions"}]);
             out.push(x);
         }
+        // One side's whole file instead (#995, question 1927).
+        let mut w = item(
+            format!("{id}#layout"),
+            "layout_whole",
+            vec![path.clone()],
+            json!({"block": id, "refs": []}),
+            "both",
+            format!(
+                "or take one side's whole layout of block {id} in place of its {} area(s): what the other side added is then placed by the engine, and the side's places stay",
+                ids.len()
+            ),
+        );
+        w["with"] = json!(ids);
+        w["choices"] = json!(["ours", "theirs"]);
+        out.push(w);
     }
     // Blocks no record names whose drawing the merge moved past.
     for (id, b) in &p.conn.blocks {
@@ -706,11 +849,77 @@ pub fn retry_stamp(session: &Session) -> String {
     }
 }
 
-/// `merge.status`: what the merge in progress leaves to settle. Kept by
-/// [`key`], so asking again about the same state costs nothing.
+/// The reference an `already_failing` entry is listed by: a finding's ID
+/// (ERC's and DRC's), `board:<id>` for a board that didn't check, else a
+/// fault's `<path>#<pointer>`.
+fn failing_ref(x: &Value) -> String {
+    if let Some(id) = x["id"].as_str() {
+        return id.to_owned();
+    }
+    if let Some(b) = x["board"].as_str() {
+        return format!("board:{b}");
+    }
+    let d = &x["details"];
+    format!(
+        "{}#{}",
+        d["path"].as_str().unwrap_or_default(),
+        d["pointer"].as_str().unwrap_or_default()
+    )
+}
+
+/// `already_failing` as `merge status` answers it (#861): how many, and
+/// per code how many with the first three references and the line the
+/// panel shows, most first, then by code; with `full`, every entry under
+/// `items` too.
+pub(crate) fn grouped(list: &[Value], full: bool) -> Value {
+    let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for x in list {
+        by.entry(x["code"].as_str().unwrap_or("unknown").to_owned())
+            .or_default()
+            .push(failing_ref(x));
+    }
+    let mut codes: Vec<(String, Vec<String>)> = by.into_iter().collect();
+    codes.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+    let by_code: Vec<Value> = codes
+        .into_iter()
+        .map(|(code, mut refs)| {
+            refs.sort();
+            let first: Vec<String> = refs.iter().take(3).cloned().collect();
+            let more = if refs.len() > 3 { ", …" } else { "" };
+            let line = format!("{code} × {}: {}{more}", refs.len(), first.join(", "));
+            json!({"code": code, "count": refs.len(), "first": first, "line": line})
+        })
+        .collect();
+    let mut v = json!({"count": list.len(), "by_code": by_code});
+    if full {
+        v["items"] = json!(list);
+    }
+    v
+}
+
+/// A status as answered: `already_failing` grouped ([`grouped`]).
+fn answered(mut v: Value, full: bool) -> Value {
+    let list = v["already_failing"].as_array().cloned().unwrap_or_default();
+    v["already_failing"] = grouped(&list, full);
+    v
+}
+
+/// `merge.status`: what the merge in progress leaves to settle, kept by
+/// [`key`]; `already_failing` grouped, with every entry under `full`.
+pub fn status_with(session: &mut Session, full: bool) -> Result<Value> {
+    Ok(answered(kept(session)?, full))
+}
+
+/// [`status_with`], grouped only.
 pub fn status(session: &mut Session) -> Result<Value> {
-    // A dry run's files aren't the ones the key is taken from (ryueda
-    // 15.A: every write is one until kept): no cached status then.
+    status_with(session, false)
+}
+
+/// What `merge.status` holds, `already_failing` in full. Kept by [`key`],
+/// so asking again about the same state costs nothing; a dry run's files
+/// aren't the ones the key is taken from (ryueda 15.A: every write is one
+/// until kept), so nothing is cached then.
+fn kept(session: &mut Session) -> Result<Value> {
     let key = if session.is_dry() { None } else { key(session) };
     if let (Some(k), Some((was, v))) = (&key, &session.merge_status)
         && k == was
@@ -761,7 +970,22 @@ fn findings(
     let paths = repo.unmerged()?;
     let mut unstaged = repo.unstaged(working)?;
     let untracked = repo.untracked(working)?;
-    let mut conflicts = records(working);
+    // The sides, read only when a collision keep_both could settle is
+    // listed (#860).
+    let needs_sides = working.iter().any(|(path, bytes)| {
+        crate::clash::collided(path).is_some()
+            && json_of(bytes).is_some_and(|v| {
+                ryu_git::value::record(&v)
+                    .get("")
+                    .is_some_and(|c| c.kind == Kind::IdCollision)
+            })
+    });
+    let collided_sides = if needs_sides {
+        Some(sides(root, state)?)
+    } else {
+        None
+    };
+    let mut conflicts = records(working, collided_sides.as_ref());
     let (more, settled) = unmerged(working, &paths);
     conflicts.extend(more);
     unstaged.extend(settled);
@@ -782,9 +1006,51 @@ fn findings(
     if !blocked {
         conflicts.extend(pdm_broke(root, repo, state, working)?);
     }
+    // Duplicate work (#1362): components both sides added (report 1392)
+    // and copper on each merged board; warnings with repairs.
+    let mut warnings = std::mem::take(&mut found.warnings);
+    if let (false, Some(_)) = (blocked, project) {
+        let s = sides(root, state)?;
+        for mut x in crate::duplicate::find(working, &s) {
+            crate::duplicate::plan(&mut x, working, &s, boards);
+            warnings.push(x);
+        }
+        for (id, check) in boards {
+            if let Ok(c) = check {
+                warnings.extend(crate::board::redundant::judge(root, id, c, &s, full));
+            }
+        }
+    }
     conflicts.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    // What wasn't judged yet, and until what (#1360).
+    const JUDGED: [&str; 4] = ["semantic", "boards", "pdm", "layouts"];
+    let held_back = |what: &[&str], until: &str| -> Vec<Value> {
+        what.iter()
+            .map(|w| json!({"judgement": w, "until": until}))
+            .collect()
+    };
+    let pending = if project.is_none() {
+        held_back(&JUDGED, "manifest")
+    } else if blocked {
+        held_back(&JUDGED, "records")
+    } else if held {
+        held_back(&["layouts"], "clashes")
+    } else {
+        Vec::new()
+    };
+    let next = (!pending.is_empty()).then(|| {
+        let then = if blocked || project.is_none() {
+            "designators, nets, boards and layouts are judged"
+        } else {
+            "layouts are merged"
+        };
+        format!(
+            "settle these {} item(s); then {then} and more items may follow",
+            conflicts.len()
+        )
+    });
     let commit = |c: Option<&String>| json!({ "commit": c });
-    Ok(json!({
+    let mut out = json!({
         "step": state.step.as_str(),
         "ours": commit(Some(&state.ours)),
         "theirs": commit(Some(&state.theirs)),
@@ -792,10 +1058,15 @@ fn findings(
         "clean": conflicts.is_empty(),
         "conflicts": conflicts,
         "already_failing": found.already,
-        "warnings": found.warnings,
+        "warnings": warnings,
         "unstaged": unstaged,
         "untracked": untracked,
-    }))
+        "pending": pending,
+    });
+    if let Some(next) = next {
+        out["next"] = json!(next);
+    }
+    Ok(out)
 }
 
 /// A file's JSON from the files being written.
@@ -851,10 +1122,10 @@ fn offers(x: &Value, choice: &str) -> bool {
 
 /// The item `id` of a status, or `conflict_not_found`.
 fn find<'a>(now: &'a Value, id: &str) -> Result<&'a Value> {
-    now["conflicts"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    // A board_redundant warning is settled by its ID too (#1362).
+    ["conflicts", "warnings"]
+        .iter()
+        .flat_map(|k| now[*k].as_array().into_iter().flatten())
         .find(|c| c["id"] == id)
         .ok_or_else(|| {
             Error::new(
@@ -874,12 +1145,15 @@ fn settle(
     files: &mut Files,
     resolutions: &[crate::proto::Resolution],
     at: &Merging,
-) -> Result<Vec<String>> {
+) -> Result<Settled> {
     let unmerged = repo.unmerged()?;
     let mut resolved = Vec::new();
     // A block's areas (by number) and what each takes; a stale block's repair.
     let mut areas: BTreeMap<String, BTreeMap<usize, ryusch::merge::Repair>> = BTreeMap::new();
     let mut stale: Vec<(String, String)> = Vec::new();
+    // Blocks taken whole from one side (#995): block, side, its areas.
+    let mut whole: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut replaced: Vec<String> = Vec::new();
     // Semantic items' repairs, applied in order once every one is found.
     let mut semantic: Vec<(Value, String)> = Vec::new();
     // Board repairs (plan 14.C), applied after the semantic ones.
@@ -943,6 +1217,16 @@ fn settle(
                     }
                 }
             }
+            ("layout_whole", side @ ("ours" | "theirs")) => {
+                let block = r.conflict.trim_end_matches("#layout").to_owned();
+                let with: Vec<String> = found["with"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .collect();
+                whole.push((block, side.to_owned(), with));
+            }
             ("layout_conflict", "ours" | "theirs" | "repair") => {
                 let repair = match (r.choice.as_str(), r.repair.as_deref()) {
                     ("ours", _) => ryusch::merge::Repair::Ours,
@@ -965,6 +1249,12 @@ fn settle(
             }
             ("refdes_clash" | "name_clash" | "delete_edit" | "id_collision", "repair") => {
                 semantic.push((found.clone(), r.repair.clone().unwrap_or_default()));
+            }
+            ("component_redundant", "repair") => {
+                semantic.push((found.clone(), r.repair.clone().unwrap_or_default()));
+            }
+            ("board_redundant", "repair") => {
+                boards.push((found.clone(), r.repair.clone().unwrap_or_default()));
             }
             ("board_clash", "repair") => {
                 boards.push((found.clone(), r.repair.clone().unwrap_or_default()));
@@ -1027,7 +1317,74 @@ fn settle(
         }
         resolved.push(r.conflict.clone());
     }
+    // keep_both's partners settle together (#860): one choice for all,
+    // the rest added when one asks for keep_both.
+    let chosen: BTreeMap<&str, (&str, Option<&str>)> = resolutions
+        .iter()
+        .map(|r| {
+            (
+                r.conflict.as_str(),
+                (r.choice.as_str(), r.repair.as_deref()),
+            )
+        })
+        .collect();
+    let mut added: Vec<Value> = Vec::new();
+    for r in resolutions {
+        let found = find(now, &r.conflict)?;
+        let with: Vec<&str> = found["with"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if found["kind"] != "id_collision" || with.is_empty() {
+            continue;
+        }
+        let mine = (r.choice.as_str(), r.repair.as_deref());
+        let differ: Vec<&str> = with
+            .iter()
+            .copied()
+            .filter(|w| chosen.get(w).is_some_and(|c| *c != mine))
+            .collect();
+        if !differ.is_empty() {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!(
+                    "{} and {} are settled together, with one choice",
+                    r.conflict,
+                    differ.join(", ")
+                ),
+            )
+            .with("conflict", &r.conflict)
+            .with("with", &with));
+        }
+        if r.repair.as_deref() == Some("keep_both") {
+            for w in with.iter().filter(|w| !chosen.contains_key(*w)) {
+                if !added.iter().any(|x| x["id"] == *w) {
+                    added.push(find(now, w)?.clone());
+                }
+            }
+        }
+    }
+    for x in added {
+        resolved.push(x["id"].as_str().unwrap_or_default().to_owned());
+        semantic.push((x, "keep_both".to_owned()));
+    }
+    for (block, _, _) in &whole {
+        if areas.contains_key(block) {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!(
+                    "block {block}'s whole layout and its areas are settled one way or the other, not both in one batch"
+                ),
+            )
+            .with("block", block));
+        }
+    }
     if !semantic.is_empty() {
+        // The files before the repairs: a kept placement's board is
+        // judged against them with every keep_both record taken as ours'.
+        let pre = files.clone();
         let sides = sides(at.root, at.state)?;
         for (x, id) in &semantic {
             crate::clash::repair(at.root, files, x, id, &sides)?;
@@ -1038,6 +1395,40 @@ fn settle(
             let added = crate::write::added_errors(&p.faults(), &after.faults());
             if !added.is_empty() {
                 return Err(crate::write::refused("the repairs", &added));
+            }
+        }
+        // A kept placement may not add a board error (plan 14.C's rule).
+        let touched: BTreeSet<&str> = semantic
+            .iter()
+            .filter_map(|(x, _)| x["concerns"]["board"].as_str())
+            .collect();
+        if !touched.is_empty() {
+            let p = project_over(at.root, files)?;
+            let mut ours_only = pre;
+            for (x, rep) in &semantic {
+                if rep == "keep_both"
+                    && let Some(path) = x["files"][0].as_str()
+                {
+                    settle_record(
+                        &mut ours_only,
+                        path,
+                        "",
+                        Kind::IdCollision,
+                        x.get("ours").cloned(),
+                    )?;
+                }
+            }
+            let q = project_over(at.root, &ours_only)?;
+            for b in touched {
+                let id = Id::parse(b, "board")?;
+                if let Some(bf) = p.boards.get(&id) {
+                    let found = crate::board::drc::check(&p, bf)?.findings;
+                    let before = match q.boards.get(&id) {
+                        Some(qf) => crate::board::drc::check(&q, qf)?.findings,
+                        None => Vec::new(),
+                    };
+                    crate::board::clash::refuse_new(b, &found, &before)?;
+                }
             }
         }
     }
@@ -1061,8 +1452,8 @@ fn settle(
             }
         }
     }
-    if areas.is_empty() && stale.is_empty() {
-        return Ok(resolved);
+    if areas.is_empty() && stale.is_empty() && whole.is_empty() {
+        return Ok(Settled { resolved, replaced });
     }
     let p = at.project.ok_or_else(|| {
         Error::new(
@@ -1145,7 +1536,33 @@ fn settle(
             crate::schem::layout_text(&l).into_bytes().into(),
         );
     }
-    Ok(resolved)
+    for (block, side, with) in &whole {
+        let id = Id::parse(block, "block")?;
+        let path = crate::schem::layout_path(&id);
+        let commit = if side == "ours" {
+            &at.state.ours
+        } else {
+            &at.state.theirs
+        };
+        let rel = crate::source::join(repo.prefix().trim_end_matches('/'), &path);
+        let layout = match repo.file_at(commit, &rel)? {
+            Some(b) => crate::schem::read_layout(&b, &path)?,
+            None => Layout::default(),
+        };
+        // Laid out once over the merged files: what the other side added
+        // is placed, and the side's places stay.
+        let l = current(at.root, files, &id, &layout)?;
+        files.insert(path, crate::schem::layout_text(&l).into_bytes().into());
+        replaced.extend(with.iter().cloned());
+    }
+    Ok(Settled { resolved, replaced })
+}
+
+/// What one `settle` settled: the items asked, and the areas a whole
+/// layout replaced (#995).
+pub(crate) struct Settled {
+    pub resolved: Vec<String>,
+    pub replaced: Vec<String>,
 }
 
 /// [`changes`]' answer: the change list, the deletions and the bytes.
@@ -1229,14 +1646,28 @@ pub fn resolve(
         crate::server::check_revision(scope, &actual, Some(rev))?;
     }
     let root = session.root().to_path_buf();
-    let now = status(session)?;
+    let now = kept(session)?;
     let (repo, state) = merging(&root)?;
     // The boards the batch's items concern, and each board's findings
     // before it (plan 14.C).
     let mut befores: BTreeMap<Id, Option<Vec<crate::board::drc::Finding>>> = BTreeMap::new();
     let mut board_errors = BTreeMap::new();
+    // Each item asked and its keep_both partners (#860).
+    let mut asked: Vec<String> = Vec::new();
     for r in resolutions {
-        let Some(b) = find(&now, &r.conflict)
+        asked.push(r.conflict.clone());
+        if let Ok(x) = find(&now, &r.conflict) {
+            asked.extend(
+                x["with"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|w| w.as_str().map(str::to_owned)),
+            );
+        }
+    }
+    for conflict in &asked {
+        let Some(b) = find(&now, conflict)
             .ok()
             .and_then(|x| x["concerns"]["board"].as_str())
         else {
@@ -1264,7 +1695,7 @@ pub fn resolve(
         project: Some(session.project()),
         board_errors,
     };
-    let resolved = settle(&repo, &now, &mut files, resolutions, &at)?;
+    let done = settle(&repo, &now, &mut files, resolutions, &at)?;
     let (changes, gone, blobs) = changes(&before, &files);
     crate::write::commit_with(session, "merge resolve", gone, blobs)?;
     let mut deltas = serde_json::Map::new();
@@ -1275,7 +1706,8 @@ pub fn resolve(
         );
     }
     Ok(json!({
-        "resolved": resolved, "changes": changes, "boards": deltas, "status": status(session)?,
+        "resolved": done.resolved, "replaced": done.replaced, "changes": changes, "boards": deltas,
+        "status": status(session)?,
     }))
 }
 
@@ -1314,7 +1746,7 @@ pub fn unloaded(root: &Path, req: crate::proto::Request, dry: bool) -> Result<Va
         &Default::default(),
     )?;
     let crate::proto::Request::MergeResolve { resolutions, .. } = req else {
-        return Ok(now);
+        return Ok(answered(now, false));
     };
     let mut files = working.clone();
     let at = Merging {
@@ -1323,11 +1755,12 @@ pub fn unloaded(root: &Path, req: crate::proto::Request, dry: bool) -> Result<Va
         project: None,
         board_errors: BTreeMap::new(),
     };
-    let resolved = settle(&repo, &now, &mut files, &resolutions, &at)?;
+    let done = settle(&repo, &now, &mut files, &resolutions, &at)?;
     let (changes, gone, blobs) = changes(&working, &files);
     if dry {
         return Ok(json!({
-            "resolved": resolved, "changes": changes, "status": now, "unloaded": true, "dry_run": true,
+            "resolved": done.resolved, "replaced": done.replaced, "changes": changes,
+            "status": answered(now, false), "unloaded": true, "dry_run": true,
         }));
     }
     put(root, &gone, &blobs)?;
@@ -1341,7 +1774,9 @@ pub fn unloaded(root: &Path, req: crate::proto::Request, dry: bool) -> Result<Va
         None,
         &Default::default(),
     )?;
-    Ok(json!({"resolved": resolved, "changes": changes, "status": after, "unloaded": true}))
+    Ok(
+        json!({"resolved": done.resolved, "replaced": done.replaced, "changes": changes, "status": answered(after, false), "unloaded": true}),
+    )
 }
 
 #[cfg(test)]
@@ -1376,6 +1811,7 @@ pub(crate) mod tests {
         assert_eq!(scope("name:/GND"), "project");
         assert_eq!(scope("faults:blocks/b/nets/n.json#/class"), "b");
         assert_eq!(scope("faults:erc:0123456789abcdef"), "project");
+        assert_eq!(scope("duplicate:buck/0123456789abcdef"), "buck");
         assert_eq!(scope("faults:rails/gnd.json#/name"), "project");
         // Plan 14.C: a board's items and files are its board's.
         for (id, want) in [
@@ -1384,6 +1820,7 @@ pub(crate) mod tests {
             ("faults:board:main/71fe55cf69247988", "board:main"),
             ("boards/main/tracks/tspare.json#/net", "board:main"),
             ("faults:boards/main/tracks/t.json#/net", "board:main"),
+            ("redundant:main/0123456789abcdef", "board:main"),
         ] {
             assert_eq!(scope(id), want, "{id}");
         }
@@ -1392,6 +1829,8 @@ pub(crate) mod tests {
             "annotate_conflict",
             "name_clash",
             "merge_faults",
+            "layout_whole",
+            "board_redundant",
         ] {
             assert!(KINDS.contains(&k), "{k}");
         }
@@ -1438,7 +1877,32 @@ pub(crate) mod tests {
         let v = status(&mut s).unwrap();
         assert_eq!(
             (v["already_failing"].clone(), v["warnings"].clone()),
-            (json!([]), json!([]))
+            (json!({"count": 0, "by_code": []}), json!([]))
+        );
+        // A record is listed, so nothing semantic was judged yet (#1360).
+        let held: Vec<(&str, &str)> = v["pending"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                (
+                    p["judgement"].as_str().unwrap(),
+                    p["until"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            held,
+            [
+                ("semantic", "records"),
+                ("boards", "records"),
+                ("pdm", "records"),
+                ("layouts", "records")
+            ]
+        );
+        assert_eq!(
+            v["next"],
+            "settle these 1 item(s); then designators, nets, boards and layouts are judged and more items may follow"
         );
         assert_eq!(
             (v["step"].as_str(), v["clean"].as_bool()),
@@ -1626,7 +2090,9 @@ pub(crate) mod tests {
             "{list}"
         );
         // The merge is answered from the files; anything else is refused.
-        let v = ask(crate::proto::Request::MergeStatus {}).unwrap().result;
+        let v = ask(crate::proto::Request::MergeStatus { full: false })
+            .unwrap()
+            .result;
         assert_eq!(v["clean"], false, "{v}");
         let scene = crate::proto::Request::from_rpc("scene", Some(json!({}))).unwrap();
         assert_eq!(ask(scene).err().map(|e| e.code), Some(Code::MergeConflict));
@@ -1657,7 +2123,9 @@ pub(crate) mod tests {
             Some(Code::MergeConflict)
         );
         let ask = |req| crate::server::handle_safely(&mut None, None, None, r, req);
-        let v = ask(crate::proto::Request::MergeStatus {}).unwrap().result;
+        let v = ask(crate::proto::Request::MergeStatus { full: false })
+            .unwrap()
+            .result;
         let ids: Vec<&str> = v["conflicts"]
             .as_array()
             .unwrap()
@@ -1714,5 +2182,101 @@ pub(crate) mod tests {
             ("blocks/c/layout.json", "{}"),
         ]);
         assert_eq!(pending(&w), [crate::id::Id::parse("b", "block").unwrap()]);
+    }
+
+    #[test]
+    fn an_id_collision_says_what_its_sides_differ_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        erc_conflict(r);
+        let part = |refdes: &str, net: &str| {
+            json!({"kind": "ryueda.component", "format": 1, "of": {"id": "c_100n"},
+                   "refdes": refdes, "pins": {"1": net}})
+        };
+        let mut rec = part("C98", "sda");
+        rec["conflicts"] = json!({"": {"kind": "id_collision",
+            "ours": part("C98", "sda"), "theirs": part("C97", "scl")}});
+        crate::source::write_atomic(
+            &r.join("blocks/top/components/tp4.json"),
+            crate::canonical::to_string(&rec),
+        )
+        .unwrap();
+        let mut s = Session::open(r).unwrap();
+        let v = status(&mut s).unwrap();
+        let c = v["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "blocks/top/components/tp4.json#")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            c["differs"],
+            json!([
+                {"at": "/pins/1", "ours": "sda", "theirs": "scl"},
+                {"at": "/refdes", "ours": "C98", "theirs": "C97"},
+            ]),
+            "{c}"
+        );
+        assert_eq!(
+            c["message"],
+            "blocks/top/components/tp4.json: each side added something different under this ID (/pins/1, /refdes)"
+        );
+    }
+
+    #[test]
+    fn already_failing_is_grouped_by_code() {
+        let fault = |code: &str, path: &str| {
+            json!({"code": code, "severity": "error",
+            "message": "m", "details": {"path": path, "pointer": "/footprint"}})
+        };
+        let mut list: Vec<Value> = (1..=5)
+            .map(|n| {
+                fault(
+                    "footprint_missing",
+                    &format!("blocks/b/components/c{n}.json"),
+                )
+            })
+            .collect();
+        list.push(json!({"id": "71fe55cf69247988", "code": "net_open", "message": "m"}));
+        list.push(json!({"code": "board_unchecked", "board": "main", "error": {}}));
+        let g = grouped(&list, false);
+        assert_eq!(g["count"], 7);
+        assert_eq!(g["by_code"][0]["code"], "footprint_missing");
+        assert_eq!(g["by_code"][0]["count"], 5);
+        assert_eq!(
+            g["by_code"][0]["first"],
+            json!([
+                "blocks/b/components/c1.json#/footprint",
+                "blocks/b/components/c2.json#/footprint",
+                "blocks/b/components/c3.json#/footprint",
+            ])
+        );
+        assert_eq!(
+            g["by_code"][0]["line"],
+            "footprint_missing × 5: blocks/b/components/c1.json#/footprint, blocks/b/components/c2.json#/footprint, blocks/b/components/c3.json#/footprint, …"
+        );
+        // Ties by code: board_unchecked before net_open.
+        assert_eq!(g["by_code"][1]["first"], json!(["board:main"]));
+        assert_eq!(g["by_code"][2]["first"], json!(["71fe55cf69247988"]));
+        assert!(g.get("items").is_none());
+        assert_eq!(grouped(&list, true)["items"], json!(list));
+        assert_eq!(grouped(&[], false), json!({"count": 0, "by_code": []}));
+    }
+
+    #[test]
+    fn a_redundant_warning_is_found_by_its_id() {
+        let now = json!({"conflicts": [], "warnings": [
+            {"code": "erc_floating"},
+            {"id": "redundant:main/0123456789abcdef", "kind": "board_redundant"},
+        ]});
+        assert_eq!(
+            find(&now, "redundant:main/0123456789abcdef").unwrap()["kind"],
+            "board_redundant"
+        );
+        assert_eq!(
+            find(&now, "redundant:main/x").unwrap_err().code,
+            Code::ConflictNotFound
+        );
     }
 }

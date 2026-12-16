@@ -366,6 +366,7 @@ class Code(str, Enum):
     STANDARDS_INVALID = "standards_invalid"
     SYM_PIN_OFF_GRID = "sym_pin_off_grid"
     SYM_PIN_SIDE = "sym_pin_side"
+    SYM_PIN_INWARD = "sym_pin_inward"
     SYM_PIN_GROUP = "sym_pin_group"
     SYM_PIN_LENGTH = "sym_pin_length"
     SYM_SHAPE = "sym_shape"
@@ -392,6 +393,9 @@ class Code(str, Enum):
     MERGE_FAULTS = "merge_faults"
     BOARD_CLASH = "board_clash"
     BOARD_UNCHECKED = "board_unchecked"
+    LAYOUT_WHOLE = "layout_whole"
+    BOARD_REDUNDANT = "board_redundant"
+    COMPONENT_REDUNDANT = "component_redundant"
     BOARD_NOT_RELEASED = "board_not_released"
     BOARD_DRC_ERROR = "board_drc_error"
     COMPONENT_NOT_RELEASED = "component_not_released"
@@ -406,6 +410,8 @@ class Code(str, Enum):
     BOARD_OUT_OF_RANGE = "board_out_of_range"
     BOARD_REF_AMBIGUOUS = "board_ref_ambiguous"
     BOARD_REFERENCE_NOT_FOUND = "board_reference_not_found"
+    SWAP_NOT_PLACED = "swap_not_placed"
+    SITE_NONE = "site_none"
     BOARD_FOOTPRINT_UNSUPPORTED = "board_footprint_unsupported"
     BOARD_EDGE_CUT_OUTSIDE = "board_edge_cut_outside"
     MCAD_STALE = "mcad_stale"
@@ -426,6 +432,8 @@ class Code(str, Enum):
     ENVELOPE_FORMAT_TOO_NEW = "envelope_format_too_new"
     MCAD_OWNED = "mcad_owned"
     ENVELOPE_UNAPPLIED = "envelope_unapplied"
+    ENVELOPE_THICKNESS_UNKNOWN = "envelope_thickness_unknown"
+    ENVELOPE_THICKNESS_DIFFERS = "envelope_thickness_differs"
     DRC_KEEPOUT_HEIGHT = "drc_keepout_height"
     KEEPOUT_HEIGHT_UNKNOWN = "keepout_height_unknown"
     BOARD_TEXT_MISSING_GLYPH = "board_text_missing_glyph"
@@ -592,6 +600,11 @@ class Code(str, Enum):
     REVIEW_NOTE = "review_note"
     REVIEW_STALE = "review_stale"
     REVIEW_RECORD_NOT_FOUND = "review_record_not_found"
+    COMMENT_NOT_FOUND = "comment_not_found"
+    COMMENT_NOT_OPEN = "comment_not_open"
+    COMMENT_STALE = "comment_stale"
+    COMMENT_OUTDATED = "comment_outdated"
+    ASSUMPTION_OPEN = "assumption_open"
 
 
 #: Each code's exit class.
@@ -951,6 +964,7 @@ EXIT: dict[Code, int] = {
     Code.STANDARDS_INVALID: 1,
     Code.SYM_PIN_OFF_GRID: 1,
     Code.SYM_PIN_SIDE: 1,
+    Code.SYM_PIN_INWARD: 1,
     Code.SYM_PIN_GROUP: 1,
     Code.SYM_PIN_LENGTH: 1,
     Code.SYM_SHAPE: 1,
@@ -977,6 +991,9 @@ EXIT: dict[Code, int] = {
     Code.MERGE_FAULTS: 1,
     Code.BOARD_CLASH: 1,
     Code.BOARD_UNCHECKED: 1,
+    Code.LAYOUT_WHOLE: 1,
+    Code.BOARD_REDUNDANT: 1,
+    Code.COMPONENT_REDUNDANT: 1,
     Code.BOARD_NOT_RELEASED: 1,
     Code.BOARD_DRC_ERROR: 1,
     Code.COMPONENT_NOT_RELEASED: 1,
@@ -991,6 +1008,8 @@ EXIT: dict[Code, int] = {
     Code.BOARD_OUT_OF_RANGE: 1,
     Code.BOARD_REF_AMBIGUOUS: 1,
     Code.BOARD_REFERENCE_NOT_FOUND: 1,
+    Code.SWAP_NOT_PLACED: 1,
+    Code.SITE_NONE: 1,
     Code.BOARD_FOOTPRINT_UNSUPPORTED: 1,
     Code.BOARD_EDGE_CUT_OUTSIDE: 1,
     Code.MCAD_STALE: 1,
@@ -1011,6 +1030,8 @@ EXIT: dict[Code, int] = {
     Code.ENVELOPE_FORMAT_TOO_NEW: 1,
     Code.MCAD_OWNED: 1,
     Code.ENVELOPE_UNAPPLIED: 1,
+    Code.ENVELOPE_THICKNESS_UNKNOWN: 1,
+    Code.ENVELOPE_THICKNESS_DIFFERS: 1,
     Code.DRC_KEEPOUT_HEIGHT: 1,
     Code.KEEPOUT_HEIGHT_UNKNOWN: 1,
     Code.BOARD_TEXT_MISSING_GLYPH: 1,
@@ -1177,4 +1198,9 @@ EXIT: dict[Code, int] = {
     Code.REVIEW_NOTE: 1,
     Code.REVIEW_STALE: 1,
     Code.REVIEW_RECORD_NOT_FOUND: 1,
+    Code.COMMENT_NOT_FOUND: 1,
+    Code.COMMENT_NOT_OPEN: 1,
+    Code.COMMENT_STALE: 1,
+    Code.COMMENT_OUTDATED: 1,
+    Code.ASSUMPTION_OPEN: 1,
 }

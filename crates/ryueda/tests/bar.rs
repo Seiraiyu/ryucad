@@ -588,7 +588,7 @@ fn a_netlist_diff_and_a_clean_merges_status_are_within_their_bars() {
     println!(
         "10,000 occurrences: diff --netlist from HEAD in {diffed:?}; a clean merge's status in {status:?} ({} warnings, {} already failing)",
         v["warnings"].as_array().map_or(0, Vec::len),
-        v["already_failing"].as_array().map_or(0, Vec::len)
+        v["already_failing"]["count"].as_u64().unwrap_or(0) as usize
     );
     assert_eq!(v["clean"], true, "{}", v["conflicts"]);
     assert!(diffed < bar(Duration::from_secs(1)), "{diffed:?}");
@@ -687,11 +687,12 @@ fn the_jlc_catalogue_searches_under_its_bar() {
 
 /// Design 519's bar: a 500-part block's sheet drawn again within 150 ms
 /// of the write that edited one of its values, through a warm daemon
-/// (ten times looser without RYUEDA_BARS=1). Unmet (plan 3.B): laying
-/// the 500 parts out again takes 3.5 s of the 3.7 s, the engine's cost
-/// whatever reads the block (#802, incremental lay-out of a big block).
+/// (ten times looser without RYUEDA_BARS=1), and the edit itself within
+/// 500 ms (design 1374, question 1921). Unmet until ryueda 21.A (#802):
+/// the fixture's resistor pointed its pins into its body, so every
+/// layout broke `through` and every read laid 500 parts out from nothing
+/// (3.5 s).
 #[test]
-#[ignore = "unmet until #802: cargo test -p ryueda --release --test bar an_edited_sheet -- --ignored"]
 fn an_edited_sheet_is_drawn_again_within_its_bar() {
     let dir = tempfile::tempdir().unwrap();
     let board = dir.path().join("board");
@@ -718,6 +719,23 @@ fn an_edited_sheet_is_drawn_again_within_its_bar() {
     let start = Instant::now();
     ryueda(&["layout", "--block", "ch"]);
     println!("500 parts laid out in {:?}", start.elapsed());
+    // The layout keeps every hard rule, so nothing reads it as broken and
+    // lays the block out from nothing (#802: the old fixture's resistor
+    // pointed into its body, and every read laid 500 parts out anew).
+    {
+        let p = ryueda::project::Project::load(&board).unwrap();
+        let ch = ryueda::id::Id::parse("ch", "block").unwrap();
+        let laid = ryueda::schem::lay(
+            &p,
+            &p.conn.blocks[&ch],
+            None,
+            &[],
+            ryusch::input::Relayout::None,
+        )
+        .unwrap();
+        assert!(laid.invalid.is_none(), "{:?}", laid.invalid);
+        assert!(!laid.stale, "laid out over itself it moved");
+    }
     let before = ryueda(&["scene", "--block", "ch"]);
     let sheet = before["sheet"].as_str().unwrap().to_owned();
     let part = before["owners"]
@@ -751,6 +769,13 @@ fn an_edited_sheet_is_drawn_again_within_its_bar() {
         after["owners"].as_array().unwrap().len()
     );
     assert!(drawn < bar(Duration::from_millis(150)), "{drawn:?}");
+    // The edit itself (question 1921, answered by the coxswain; design
+    // 1374): one lay-out over the previous layout, never 500 parts from
+    // nothing.
+    assert!(
+        wrote < bar(Duration::from_millis(500)),
+        "the edit: {wrote:?}"
+    );
 }
 
 /// `git` in `dir` without anyone's config, a fixed identity and dates.
@@ -1060,12 +1085,10 @@ fn a_compare_scene_is_within_its_bar() {
     );
 }
 
-/// Design 688's bar, unmet with #802: a 500-part block's compare scene
-/// drawn again within 150 ms of a value edit, through a warm daemon (ten
-/// times looser without RYUEDA_BARS=1). Laying the 500 parts out again
-/// is the engine's cost, whatever reads the block (#802).
+/// Design 688's bar: a 500-part block's compare scene drawn again within
+/// 150 ms of a value edit, through a warm daemon (ten times looser
+/// without RYUEDA_BARS=1). Met in ryueda 21.A (#802; see the test above).
 #[test]
-#[ignore = "unmet until #802: cargo test -p ryueda --release --test bar a_redraw_while_comparing -- --ignored"]
 fn a_redraw_while_comparing_is_within_its_bar() {
     let dir = tempfile::tempdir().unwrap();
     let board = dir.path().join("board");
@@ -2554,6 +2577,299 @@ fn a_buck_pair_is_within_its_bar() {
     }
     println!("buck pair through a warm daemon, worst {worst:?}");
     assert!(worst < bar(Duration::from_millis(75)), "{worst:?}");
+    ryueda(&["daemon", "stop"]);
+}
+
+/// Design 1358's query bars (ryueda 17.A, plan 1369, question 1917) on
+/// the buck through a warm daemon, worst of five: `board near` 20 ms,
+/// `board describe` 150 ms, `board swap` with its delta 150 ms.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_bucks_queries_and_swap_are_within_their_bars() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let id = buck_board::BOARD;
+    ryueda(&["board", "status", id]);
+    let time = |args: &[&str], undo: bool| -> Duration {
+        let mut worst = Duration::ZERO;
+        for _ in 0..5 {
+            let t = Instant::now();
+            ryueda(args);
+            let e = t.elapsed();
+            println!("  {}: {e:?}", args[1]);
+            worst = worst.max(e);
+            if undo {
+                ryueda(&["undo"]);
+                // The daemon takes an undo's files in on the next request.
+                ryueda(&["board", "status", id]);
+            }
+        }
+        worst
+    };
+    let near = time(&["board", "near", id, "C4/2", "--within", "1mm"], false);
+    let describe = time(&["board", "describe", id], false);
+    let swap = time(&["board", "swap", id, "C4", "--of", "c_4_7uf"], true);
+    println!("buck near {near:?}, describe {describe:?}, swap {swap:?}, worst of five");
+    assert!(near < bar(Duration::from_millis(20)), "{near:?}");
+    assert!(describe < bar(Duration::from_millis(150)), "{describe:?}");
+    assert!(swap < bar(Duration::from_millis(150)), "{swap:?}");
+    ryueda(&["daemon", "stop"]);
+}
+
+/// Design 1358's describe on the RP2040 (ryueda 17.A, question 1917),
+/// round 8.D's board through a warm daemon, worst of five, recorded
+/// against 250 ms rather than asserted.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_rp2040s_describe_is_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in rp2040_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in rp2040::script()
+        .into_iter()
+        .chain(rp2040_parts::script())
+        .chain(rp2040_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let id = rp2040_board::BOARD;
+    ryueda(&["board", "status", id]);
+    let mut worst = Duration::ZERO;
+    for _ in 0..5 {
+        let t = Instant::now();
+        let v = ryueda(&["board", "describe", id]);
+        let e = t.elapsed();
+        println!("  describe: {e:?}");
+        worst = worst.max(e);
+        assert_eq!(v["parts"].as_array().map(Vec::len), Some(53), "{v}");
+    }
+    println!("rp2040 describe through a warm daemon, worst {worst:?}");
+    recorded(
+        worst,
+        Duration::from_millis(250),
+        "design 1358, question 1917",
+    );
+    ryueda(&["daemon", "stop"]);
+}
+
+/// Design 1358's search and site bars (ryueda 17.B, question 1934) on
+/// the buck through a warm daemon, worst of five, nothing written:
+/// buck_en's opened connection routed by the search (a dry run) 250 ms,
+/// its three candidates 600 ms, a via site with its stub 150 ms, a
+/// designator's sites 150 ms, a part's sites 1 s.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_bucks_search_and_sites_are_within_their_bars() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in buck_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let id = buck_board::BOARD;
+    ryueda(&["board", "unroute", id, "--net", "buck_en"]);
+    ryueda(&["board", "status", id]);
+    let time = |args: &[&str]| -> Duration {
+        let mut worst = Duration::ZERO;
+        for _ in 0..5 {
+            let t = Instant::now();
+            ryueda(args);
+            let e = t.elapsed();
+            println!("  {}: {e:?}", args.join(" "));
+            worst = worst.max(e);
+        }
+        worst
+    };
+    let conn = "ratsnest:buck_en:0";
+    let search = time(&[
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--net",
+        "buck_en",
+        "--connection",
+        conn,
+        "--mode",
+        "walkaround",
+    ]);
+    let cands = time(&[
+        "board",
+        "route",
+        id,
+        "--net",
+        "buck_en",
+        "--connection",
+        conn,
+        "--candidates",
+        "3",
+    ]);
+    let via = time(&[
+        "board",
+        "find-site",
+        id,
+        "--via",
+        "--net",
+        "rail:gnd",
+        "--for",
+        "C4/1",
+    ]);
+    let des = time(&["board", "find-site", id, "--designator", "C4"]);
+    let part = time(&["board", "find-site", id, "--part", "C4", "--near", "U1"]);
+    println!(
+        "buck search {search:?}, candidates {cands:?}, via site {via:?}, designator {des:?}, part {part:?}, worst of five"
+    );
+    assert!(search < bar(Duration::from_millis(250)), "{search:?}");
+    assert!(cands < bar(Duration::from_millis(600)), "{cands:?}");
+    assert!(via < bar(Duration::from_millis(150)), "{via:?}");
+    assert!(des < bar(Duration::from_millis(150)), "{des:?}");
+    assert!(part < bar(Duration::from_millis(1000)), "{part:?}");
+    ryueda(&["daemon", "stop"]);
+}
+
+/// Design 1358's RP2040 search (ryueda 17.B): round 8.D's last route
+/// with a via, its copper deleted, routed again with its steps left out
+/// (the search finds the layers), a dry run through a warm daemon,
+/// worst of five, recorded against 250 ms.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_rp2040s_search_is_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in rp2040_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let script = rp2040_board::script();
+    for args in rp2040::script()
+        .into_iter()
+        .chain(rp2040_parts::script())
+        .chain(script.iter().cloned())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let c = script
+        .iter()
+        .rev()
+        .find(|c| c[1] == "route" && c.iter().any(|a| a == "--via" || a.contains("\"via\"")))
+        .cloned()
+        .expect("the round's route with a via");
+    let i = c.iter().position(|a| a == "--id").expect("a pinned --id");
+    let prefix = c[i + 1].clone();
+    for folder in ["tracks", "vias"] {
+        for e in std::fs::read_dir(board.join(format!("boards/{id}/{folder}")))
+            .unwrap()
+            .flatten()
+        {
+            let n = e
+                .file_name()
+                .to_string_lossy()
+                .trim_end_matches(".json")
+                .to_owned();
+            if n.starts_with(&format!("{prefix}-")) {
+                let what = if folder == "tracks" { "track" } else { "via" };
+                ryueda(&["board", what, "delete", id, &n]);
+            }
+        }
+    }
+    // The call without its steps: --through, --via and --to-layer taken
+    // out (or `steps` from its ops), and no --id.
+    let mut args: Vec<String> = Vec::new();
+    let mut k = 0;
+    while k < c.len() {
+        match c[k].as_str() {
+            "--through" | "--via" | "--to-layer" | "--id" => k += 2,
+            "--ops" => {
+                let mut v: serde_json::Value = serde_json::from_str(&c[k + 1]).unwrap();
+                if let Some(o) = v.as_object_mut() {
+                    o.remove("steps");
+                    o.remove("id");
+                }
+                args.push("--ops".into());
+                args.push(v.to_string());
+                k += 2;
+            }
+            _ => {
+                args.push(c[k].clone());
+                k += 1;
+            }
+        }
+    }
+    args.insert(0, "--dry-run".into());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    ryueda(&["board", "status", id]);
+    let mut worst = Duration::ZERO;
+    let mut searched = serde_json::Value::Null;
+    for _ in 0..5 {
+        let t = Instant::now();
+        let v = ryueda(&args);
+        worst = worst.max(t.elapsed());
+        searched = v["searched"].clone();
+    }
+    println!("rp2040 route without its steps, worst {worst:?}; searched {searched}");
+    recorded(worst, Duration::from_millis(250), "design 1358");
     ryueda(&["daemon", "stop"]);
 }
 

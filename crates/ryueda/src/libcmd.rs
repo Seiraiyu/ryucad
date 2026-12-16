@@ -871,6 +871,7 @@ pub fn footprint_render(
         svg: crate::board::cmd::svg_param(format)?,
         ratsnest: &[],
         findings: &[],
+        comments: &[],
         compare: None,
     };
     let (mut v, mime, bytes) = crate::board::render::render("footprint", &s, &ask)?;

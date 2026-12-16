@@ -396,10 +396,10 @@ pub fn route(
     let file = board_of(b)?;
     let n = super::stackup::copper_count(file);
     let board_s = id.to_string();
-    let net_text = field(ask, "net")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("a route needs --net", "net"))?;
-    let net = net_of(&nets(p, &file.design)?, &file.design, net_text)?;
+    let given = match field(ask, "net").and_then(Value::as_str) {
+        Some(t) => Some(net_of(&nets(p, &file.design)?, &file.design, t)?),
+        None => None,
+    };
     let mode = mode(ask)?;
     // The ends.
     let (from, to) = match field(ask, "connection").and_then(Value::as_str) {
@@ -467,6 +467,38 @@ pub fn route(
                 anchor(need("from")?, unit, &board_s, &check, n)?,
                 anchor(need("to")?, unit, &board_s, &check, n)?,
             )
+        }
+    };
+    // Without --net, the net its ends are on (ryueda 11.F, round
+    // gate-kicad-1: a route between two pads of one net asked for it).
+    let net = match given {
+        Some(n) => n,
+        None => {
+            let on: BTreeSet<&String> = [&from, &to]
+                .into_iter()
+                .filter_map(|a| a.net.as_ref())
+                .collect();
+            match on.into_iter().collect::<Vec<_>>().as_slice() {
+                [one] => (*one).clone(),
+                [] => {
+                    return Err(invalid(
+                        "a route needs --net: neither end is on a net",
+                        "net",
+                    ));
+                }
+                [a, b, ..] => {
+                    return Err(Error::new(
+                        Code::RouteNetMismatch,
+                        format!(
+                            "{} is on {a} and {} on {b}: a route joins one net",
+                            from.text, to.text
+                        ),
+                    )
+                    .with("anchor", to.text.as_str())
+                    .with("net", a.as_str())
+                    .with("anchor_net", b.as_str()));
+                }
+            }
         }
     };
     for a in [&from, &to] {
@@ -544,27 +576,435 @@ pub fn route(
         Some(v) => super::route::positive(v, unit, "radius")?,
         None => 3 * width,
     };
+    let ctx = Ctx {
+        id: id.clone(),
+        net: net.clone(),
+        from: from.at,
+        to: to.at,
+        ends: if to.layers.is_empty() {
+            vec![cur]
+        } else {
+            to.layers.clone()
+        },
+        layer,
+        n,
+        widths,
+        via,
+        corners,
+        posture,
+        radius,
+        mode,
+        prefix: field(ask, "id").and_then(Value::as_str).map(str::to_owned),
+        blind: check.preset.blind_vias,
+    };
+    let _ = spans;
+    let search = search_of(ask, mode)?;
+    let given_steps = !steps.is_empty();
+    drop(check);
+    if let Some(k) = candidates_of(ask)? {
+        return candidates(
+            session,
+            &ctx,
+            ask,
+            steps,
+            k,
+            search && !given_steps,
+            &before,
+        );
+    }
+    // The route as asked.
+    let direct = attempt(session, &ctx, steps, &before);
+    let err = match direct {
+        Ok(made) => return Ok(answer(session, &id, made, before)),
+        Err(e) if search && !given_steps && SEARCHED.contains(&e.code) => e,
+        Err(e) => return Err(e),
+    };
+    // Refused: the guide's routes, cheapest first, each built and certified
+    // as the route as asked is (design 1358). Waypoints the agent gave are
+    // its topology, never searched round.
+    // Each pitch in turn, coarsest first, until a guide's route passes.
+    let (mut tried, mut expanded, mut windows, mut last) = (0usize, 0usize, 0usize, 0i64);
+    for pitch in pitches_of(session, &ctx)? {
+        let (guides, searched) = guides_of(session, &ctx, 1 + SEARCH_ALTERNATIVES, pitch)?;
+        expanded += searched.expanded;
+        windows += searched.windows;
+        last = pitch;
+        for (k, g) in guides.iter().enumerate() {
+            tried += 1;
+            match attempt(session, &ctx, g.steps.clone(), &before) {
+                Ok(mut made) => {
+                    made["searched"] = json!({
+                        "tried": tried,
+                        "expanded": expanded,
+                        "windows": windows,
+                        "pitch_nm": pitch,
+                        "chose": k,
+                        "alternatives": guides.len() - 1,
+                        "steps": steps_json(&g.steps, n),
+                    });
+                    return Ok(answer(session, &id, made, before));
+                }
+                Err(e) if SEARCHED.contains(&e.code) => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Err(err.with(
+        "searched",
+        json!({"tried": tried, "expanded": expanded, "windows": windows, "pitch_nm": last}),
+    ))
+}
+
+/// What `route` resolved of its ask: everything a try with given steps
+/// needs, owned, so the session is free between tries.
+pub(crate) struct Ctx {
+    pub(crate) id: Id,
+    pub(crate) net: String,
+    pub(crate) from: Point,
+    pub(crate) to: Point,
+    /// The layers the route may end on.
+    pub(crate) ends: Vec<usize>,
+    pub(crate) layer: usize,
+    pub(crate) n: usize,
+    pub(crate) widths: Vec<i64>,
+    pub(crate) via: super::rules::ViaRule,
+    pub(crate) corners: Corners,
+    pub(crate) posture: Posture,
+    pub(crate) radius: i64,
+    pub(crate) mode: Mode,
+    pub(crate) prefix: Option<String>,
+    /// The preset drills blind and buried vias.
+    pub(crate) blind: bool,
+}
+
+/// `candidates`: how many routes to answer without writing, 1 to
+/// `ryu_route::search::MAX_CANDIDATES`.
+fn candidates_of(ask: &Value) -> Result<Option<usize>> {
+    match field(ask, "candidates") {
+        None => Ok(None),
+        Some(v) => match v.as_u64() {
+            Some(k) if (1..=ryu_route::search::MAX_CANDIDATES as u64).contains(&k) => {
+                Ok(Some(k as usize))
+            }
+            _ => Err(invalid(
+                format!("--candidates is 1 to {}", ryu_route::search::MAX_CANDIDATES),
+                "candidates",
+            )),
+        },
+    }
+}
+
+/// `f` of the board's check as `w` would leave it, nothing kept (ryueda
+/// 17.B): in the session's dry mode, the check updated in place as a
+/// write's is, then put back; when the session is already dry (the
+/// global `--dry-run`), on the project as it would be, checked whole.
+pub(crate) fn as_if<T>(
+    session: &mut Session,
+    id: &Id,
+    w: Writes,
+    f: impl FnOnce(&super::drc::BoardCheck) -> T,
+) -> Result<T> {
+    if session.is_dry() {
+        let q = crate::write::proposed(session, &w)?;
+        let after = super::drc::check(&q, &q.boards[id])?;
+        return Ok(f(&after));
+    }
+    session.begin_dry();
+    let got = commit(session, "judged", w).and_then(|()| session.board_check(id));
+    let out = got.map(|after| f(&after));
+    session.end_dry();
+    out
+}
+
+/// The errors `w` would add: the certificate's rule, nothing kept.
+pub(crate) fn judged(
+    session: &mut Session,
+    id: &Id,
+    w: Writes,
+    ours: &BTreeSet<String>,
+    before: &Before,
+) -> Result<Vec<super::drc::Finding>> {
+    let old = before.clone().unwrap_or_default();
+    as_if(session, id, w, |after| {
+        added_errors(&old, &after.findings, ours)
+    })
+}
+
+/// `board route --candidates K` (ryueda 17.B): up to K routes DRC passes,
+/// the route as asked first when it passes, then the guide's, each with
+/// the exact `ops` that write it (`search` off). Nothing is written.
+/// The guide runs only when `search` holds: never in strict mode, with
+/// `--search off`, or over waypoints or vias the agent gave; then the
+/// answer is at most the route as asked.
+fn candidates(
+    session: &mut Session,
+    ctx: &Ctx,
+    ask: &Value,
+    steps: Vec<Step>,
+    k: usize,
+    search: bool,
+    before: &Before,
+) -> Result<Value> {
+    let mut out: Vec<(usize, i64, Value)> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let (mut expanded, mut windows, mut last) = (0usize, 0usize, 0i64);
+    // The route as asked, then each pitch's guides, coarsest first, until
+    // K pass.
+    let mut tries: Vec<Vec<Step>> = vec![steps];
+    let pitches = if search {
+        pitches_of(session, ctx)?
+    } else {
+        Vec::new()
+    };
+    let mut next = pitches.iter();
+    loop {
+        if out.len() >= k {
+            break;
+        }
+        let Some(t) = tries.pop() else {
+            let Some(&pitch) = next.next() else {
+                break;
+            };
+            let (guides, searched) = guides_of(session, ctx, k, pitch)?;
+            expanded += searched.expanded;
+            windows += searched.windows;
+            last = pitch;
+            tries = guides.into_iter().rev().map(|g| g.steps).collect();
+            continue;
+        };
+        let key = format!("{t:?}");
+        if !seen.insert(key) {
+            continue;
+        }
+        let Ok((w, ours, made, _)) = build(session, ctx, t.clone()) else {
+            continue;
+        };
+        if !judged(session, &ctx.id, w, &ours, before)?.is_empty() {
+            continue;
+        }
+        let vias = made["vias"].as_array().map_or(0, Vec::len);
+        let length: i64 = made["length_nm"]
+            .as_object()
+            .map_or(0, |m| m.values().filter_map(Value::as_i64).sum());
+        let layers: Vec<Value> = made["length_nm"]
+            .as_object()
+            .map_or(Vec::new(), |m| m.keys().map(|l| json!(l)).collect());
+        let mut ops = ask.clone();
+        if let Some(o) = ops.as_object_mut() {
+            o.remove("candidates");
+            o.insert("steps".into(), json!(steps_json(&t, ctx.n)));
+            o.insert("search".into(), json!("off"));
+        }
+        out.push((
+            vias,
+            length,
+            json!({
+                "length_nm": length,
+                "vias": vias,
+                "layers": layers,
+                "shoved": made.get("shoved").and_then(Value::as_array).map_or(0, Vec::len),
+                "ops": ops,
+            }),
+        ));
+    }
+    out.sort_by_key(|x| (x.0, x.1));
+    let list: Vec<Value> = out
+        .into_iter()
+        .enumerate()
+        .map(|(rank, (_, _, mut v))| {
+            v["rank"] = json!(rank);
+            v
+        })
+        .collect();
+    Ok(json!({
+        "board": format!("board/{}", ctx.id),
+        "revision": session.project().boards[&ctx.id].revision,
+        "dry_run": true,
+        "candidates": list,
+        "searched": {"expanded": expanded, "windows": windows, "pitch_nm": last},
+    }))
+}
+
+impl Ctx {
+    /// A stub's (ryueda 17.B's via finder): from `from` on `layer` to a
+    /// via at `at` reaching `to_layer`, the net's widths and via, 45°
+    /// corners, walkaround.
+    pub(crate) fn stub(
+        check: &super::drc::BoardCheck,
+        id: &Id,
+        net: &str,
+        from: Point,
+        layer: usize,
+        at: Point,
+        to_layer: usize,
+    ) -> Ctx {
+        let n = check.shapes.n();
+        let widths: Vec<i64> = (0..n)
+            .map(|l| check.rules.track_width_on(Some(net), l).value)
+            .collect();
+        let (via, _) = check.rules.via_default(Some(net));
+        Ctx {
+            id: id.clone(),
+            net: net.to_owned(),
+            from,
+            to: at,
+            ends: vec![to_layer],
+            layer,
+            n,
+            radius: 3 * widths[layer],
+            widths,
+            via,
+            corners: Corners::Deg45,
+            posture: Posture::Straight,
+            mode: Mode::Walkaround,
+            prefix: None,
+            blind: check.preset.blind_vias,
+        }
+    }
+}
+
+/// The refusals the guide answers (ryueda 17.B): the router's and the
+/// certificate's.
+const SEARCHED: [Code; 4] = [
+    Code::RouteBlocked,
+    Code::RouteAmbiguous,
+    Code::RouteNoRoom,
+    Code::RouteCrosses,
+];
+
+/// How many guides past the first a search asks for.
+pub(crate) const SEARCH_ALTERNATIVES: usize = 2;
+
+/// `search`: `auto` (the default) or `off`; strict mode never searches.
+fn search_of(ask: &Value, mode: Mode) -> Result<bool> {
+    match field(ask, "search")
+        .and_then(Value::as_str)
+        .unwrap_or("auto")
+    {
+        "auto" => Ok(mode != Mode::Strict),
+        "off" => Ok(false),
+        s => Err(invalid(
+            format!("--search is auto or off, not {s}"),
+            "search",
+        )),
+    }
+}
+
+/// Steps as `--ops` takes them: `{through: [x, y]}` and `{via: [x, y],
+/// to_layer}`.
+pub(crate) fn steps_json(steps: &[Step], n: usize) -> Vec<Value> {
+    steps
+        .iter()
+        .map(|s| match s {
+            Step::Through { at, .. } => json!({"through": [at.x, at.y]}),
+            Step::Via { at, layer, .. } => {
+                json!({"via": [at.x, at.y], "to_layer": CopperLayer::at(*layer, n).short()})
+            }
+        })
+        .collect()
+}
+
+/// The lane pitches a search tries (design 1358), coarsest first: the
+/// net's width plus the world's reach, rounded up to the routing grid,
+/// then halved (rounded up to the grid) down to the grid itself. A fine
+/// pitch finds the way out of a fine-pitch part's pads, which the first
+/// lanes all fall between (found on the RP2040's QFN, ryueda 17.B).
+pub(crate) fn pitches_of(session: &mut Session, ctx: &Ctx) -> Result<Vec<i64>> {
+    let check = session.board_check(&ctx.id)?;
+    let world = RouteWorld::new(&check);
+    let reach = ryu_route::world::Clearances::reach(&world);
+    let up = |v: i64| (v + ROUTING_GRID_NM - 1) / ROUTING_GRID_NM * ROUTING_GRID_NM;
+    let mut p = up(ctx.widths[ctx.layer] + reach).max(ROUTING_GRID_NM);
+    let mut out = vec![p];
+    while p > ROUTING_GRID_NM {
+        p = up(p / 2).max(ROUTING_GRID_NM);
+        out.push(p);
+    }
+    Ok(out)
+}
+
+/// The guide's routes for `ctx` at one lane pitch (design 1358): its
+/// search over the board's kept check.
+pub(crate) fn guides_of(
+    session: &mut Session,
+    ctx: &Ctx,
+    candidates: usize,
+    pitch: i64,
+) -> Result<(Vec<ryu_route::search::Guide>, ryu_route::search::Searched)> {
+    let check = session.board_check(&ctx.id)?;
+    let world = RouteWorld::new(&check).shoving(ctx.mode == Mode::Shove);
+    let _stage = crate::profile::stage("route.search");
+    let bounds = check
+        .shapes
+        .outline
+        .bounds()
+        .unwrap_or(ryu_board::geom::Rect::new(ctx.from, ctx.to));
+    let s = ryu_route::search::Search {
+        net: world.net_or_new(&ctx.net),
+        from: ctx.from,
+        to: ctx.to,
+        layer: ctx.layer,
+        ends: ctx.ends.clone(),
+        allowed: vec![true; ctx.n],
+        width: ctx.widths.clone(),
+        via_diameter: ctx.via.diameter_nm,
+        via_span: (!ctx.blind).then_some((0, ctx.n - 1)),
+        pitch,
+        shove: ctx.mode == Mode::Shove,
+        bounds,
+        candidates,
+    };
+    Ok(ryu_route::search::guides(&s, &world, &world))
+}
+
+/// One try of `ctx` with `steps`: routed over the board's kept check,
+/// its files made, and certified by DRC (kept when it passes); the
+/// router's refusal or the certificate's otherwise.
+pub(crate) fn attempt(
+    session: &mut Session,
+    ctx: &Ctx,
+    steps: Vec<Step>,
+    before: &Before,
+) -> Result<Value> {
+    let (w, ours, made, what) = build(session, ctx, steps)?;
+    certify(session, &ctx.id, &what, w, &ours, before)?;
+    Ok(made)
+}
+
+/// A try's files, its references and its answer's part, without writing.
+pub(crate) fn build(
+    session: &mut Session,
+    ctx: &Ctx,
+    steps: Vec<Step>,
+) -> Result<(Writes, BTreeSet<String>, Value, String)> {
+    let id = &ctx.id;
+    let n = ctx.n;
+    let net = &ctx.net;
+    let check = session.board_check(id)?;
+    let p = session.project();
+    let b = &p.boards[id];
+    let via = ctx.via;
     let world_stage = crate::profile::stage("route.world");
-    let world = RouteWorld::new(&check).shoving(mode == Mode::Shove);
+    let world = RouteWorld::new(&check).shoving(ctx.mode == Mode::Shove);
     drop(world_stage);
     let route_stage = crate::profile::stage("route.route");
-    let rnet = world.net_or_new(&net);
+    let rnet = world.net_or_new(net);
     let routed = ryu_route::route::route(
         &Ask {
             net: rnet,
-            from: from.at,
-            to: to.at,
-            layer,
+            from: ctx.from,
+            to: ctx.to,
+            layer: ctx.layer,
             steps,
-            corners,
-            posture,
-            radius,
-            width: widths,
+            corners: ctx.corners,
+            posture: ctx.posture,
+            radius: ctx.radius,
+            width: ctx.widths.clone(),
             via_diameter: via.diameter_nm,
             grid: ROUTING_GRID_NM,
             via_search: VIA_SEARCH_NM,
             detour_factor: DETOUR_FACTOR,
-            mode,
+            mode: ctx.mode,
             caps: Caps::DEFAULT,
         },
         &world,
@@ -575,7 +1015,7 @@ pub fn route(
     // The files.
     let taken_t: BTreeSet<String> = b.tracks.keys().map(ToString::to_string).collect();
     let taken_v: BTreeSet<String> = b.vias.keys().map(ToString::to_string).collect();
-    let prefix = field(ask, "id").and_then(Value::as_str);
+    let prefix = ctx.prefix.as_deref();
     let mut w = Writes::default();
     let (mut tracks, mut vias, mut ours) = (Vec::new(), Vec::new(), BTreeSet::new());
     let mut lengths = serde_json::Map::new();
@@ -589,11 +1029,11 @@ pub fn route(
         })?;
         made_t.insert(tid.to_string());
         let lname = CopperLayer::at(run.layer, n);
-        let t = track_file(&net, lname, run.width, run.start, &run.ops, false);
+        let t = track_file(net, lname, run.width, run.start, &run.ops, false);
         let len = ryu_route::length::edges(&run.edges);
         let e = lengths.entry(lname.short()).or_insert(json!(0));
         *e = json!(e.as_i64().unwrap_or(0) + len);
-        w.put(route_path(&id, TRACKS, &tid), &t, TRACK_KIND);
+        w.put(route_path(id, TRACKS, &tid), &t, TRACK_KIND);
         ours.insert(format!("{id}:track/{tid}"));
         tracks.push(json!({"id": tid, "reference": format!("{id}:track/{tid}"), "track": super::file::value(&t, TRACK_KIND), "length_nm": len}));
     }
@@ -614,24 +1054,21 @@ pub fn route(
             to: (!through).then(|| CopperLayer::at(*hi, n)),
             locked: false,
         };
-        w.put(route_path(&id, VIAS, &vid), &v, VIA_KIND);
+        w.put(route_path(id, VIAS, &vid), &v, VIA_KIND);
         ours.insert(format!("{id}:via/{vid}"));
         vias.push(json!({"id": vid, "reference": format!("{id}:via/{vid}"), "via": super::file::value(&v, VIA_KIND)}));
     }
-    let _ = spans;
-    let shoved = shoved_writes(b, &id, &routed.shoved, &mut w, &mut ours)?;
+    let shoved = shoved_writes(b, id, &routed.shoved, &mut w, &mut ours)?;
     drop(world);
-    let what = format!("board {id} route {net}");
     // Nothing may hold the board's check when a write updates it: the
     // kept copper is edited in place only when it is the sole holder,
     // and a held one costs a rebuild (every pour refilled).
     drop(check);
-    certify(session, &id, &what, w, &ours, &before)?;
     let mut made = json!({"tracks": tracks, "vias": vias, "length_nm": lengths});
     if !shoved.is_empty() {
         made["shoved"] = json!(shoved);
     }
-    Ok(answer(session, &id, made, before))
+    Ok((w, ours, made, format!("board {id} route {net}")))
 }
 
 /// Findings a route, pair, tune, drag or via move doesn't settle by
@@ -651,6 +1088,47 @@ pub(crate) const NOT_LEGALITY: [Code; 8] = [
 /// Connectivity errors a write causes by joining copper: refused when
 /// new, whatever they name (ryueda 8.D).
 const JOINS: [Code; 2] = [Code::NetShort, Code::NetClaimMismatch];
+
+/// The errors a write adds: errors not there before, naming what it
+/// wrote; or copper joined to another net's, whose finding names the
+/// other net's items, never the via that joined them (ryueda 8.D). A
+/// joining error is new only if it joins nets (and netless pads) no
+/// earlier finding of its code joined: its ID hashes its references,
+/// which grow with any copper the shorted island gains (ryueda 11.F,
+/// round gate-altium-1: an existing net_short refused a route).
+fn added_errors(
+    before: &[super::drc::Finding],
+    after: &[super::drc::Finding],
+    ours: &BTreeSet<String>,
+) -> Vec<super::drc::Finding> {
+    let old: BTreeSet<&str> = before.iter().map(|f| f.id.as_str()).collect();
+    let joined_before: BTreeSet<(String, BTreeSet<String>)> =
+        before.iter().filter_map(joined).collect();
+    after
+        .iter()
+        .filter(|f| f.is_error() && !NOT_LEGALITY.contains(&f.code) && !old.contains(f.id.as_str()))
+        .filter(|f| joined(f).is_none_or(|k| !joined_before.contains(&k)))
+        .filter(|f| f.refs.iter().any(|r| ours.contains(r)) || JOINS.contains(&f.code))
+        .cloned()
+        .collect()
+}
+
+/// A joining error's code and what it joins: its nets' names and its
+/// netless pads.
+fn joined(f: &super::drc::Finding) -> Option<(String, BTreeSet<String>)> {
+    if !JOINS.contains(&f.code) {
+        return None;
+    }
+    let mut what = BTreeSet::new();
+    for key in ["nets", "netless"] {
+        for v in f.details[key].as_array().into_iter().flatten() {
+            if let Some(n) = v.as_str().or_else(|| v["net"].as_str()) {
+                what.insert(n.to_owned());
+            }
+        }
+    }
+    Some((json!(f.code).as_str().unwrap_or_default().to_owned(), what))
+}
 
 /// The certificate (ryueda 8.A, shared in 8.B): the would-be write
 /// judged by DRC in a dry run; refused with `route_blocked` and DRC's
@@ -673,21 +1151,7 @@ pub(crate) fn certify(
     let judged = commit(session, what, w).and_then(|()| session.board_check(id));
     drop(certify);
     let violations: Vec<super::drc::Finding> = match &judged {
-        Ok(after) => {
-            let old: BTreeSet<&str> = before.iter().flatten().map(|f| f.id.as_str()).collect();
-            after
-                .findings
-                .iter()
-                .filter(|f| {
-                    f.is_error() && !NOT_LEGALITY.contains(&f.code) && !old.contains(f.id.as_str())
-                })
-                // An error naming what the route wrote; or copper joined
-                // to another net's, whose finding names the other net's
-                // items, never the via that joined them (ryueda 8.D).
-                .filter(|f| f.refs.iter().any(|r| ours.contains(r)) || JOINS.contains(&f.code))
-                .cloned()
-                .collect()
-        }
+        Ok(after) => added_errors(before.as_deref().unwrap_or(&[]), &after.findings, ours),
         Err(_) => Vec::new(),
     };
     // Refused: the session as it was. Certified: the dry run is the write
@@ -1031,4 +1495,37 @@ pub fn via_move(
         made["shoved"] = json!(shoved);
     }
     Ok(answer(session, &id, made, before))
+}
+
+#[cfg(test)]
+mod added_tests {
+    use super::*;
+    use crate::board::drc::finding;
+    use crate::fault::Severity;
+
+    fn short(refs: &[&str], nets: &[&str]) -> crate::board::drc::Finding {
+        finding(
+            Code::NetShort,
+            Severity::Error,
+            "b",
+            refs.iter().map(|r| (*r).to_owned()).collect(),
+            "nets are joined".into(),
+            json!({"nets": nets.iter().map(|n| json!({"net": n, "pads": []})).collect::<Vec<_>>()}),
+        )
+    }
+
+    #[test]
+    fn a_short_already_there_is_not_added_when_its_island_grows() {
+        // gate-altium-1: GND's short with U2's thermal pads gained the new
+        // track's island neighbours; its ID changed and the route was
+        // refused for it.
+        let ours: BTreeSet<String> = ["b:track/new".to_owned()].into();
+        let before = [short(&["b:U2/1", "b:track/a"], &["gnd", "sys"])];
+        let grown = short(&["b:U2/1", "b:track/a", "b:track/b"], &["gnd", "sys"]);
+        assert_ne!(grown.id, before[0].id);
+        assert!(added_errors(&before, &[grown], &ours).is_empty());
+        // A short of other nets is new.
+        let other = short(&["b:R1/1", "b:track/new"], &["gnd", "vbat"]);
+        assert_eq!(added_errors(&before, &[other], &ours).len(), 1);
+    }
 }
