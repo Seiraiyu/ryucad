@@ -19,7 +19,7 @@ use crate::error::{Code, Error, Result};
 use crate::session::Session;
 use feat::{Feat, Resolved, Shown};
 use ryu_draw::dim::{self, ARROW, ARROW_W, stroke, text_box};
-use ryu_draw::place::{self, unit};
+use ryu_draw::place::{self, Clearance, Placed, unit};
 use ryu_draw::symbol::{self, Run, Symbol};
 use ryu_draw::{Anchor, Colour, Item, LineKind, P, Path};
 use serde_json::{Value, json};
@@ -715,7 +715,6 @@ fn build_one(
                 std::slice::from_ref(&runs),
                 tip,
                 written,
-                None,
                 sz,
             );
             out.text = plain(&runs);
@@ -737,7 +736,7 @@ fn build_one(
                 l.push(Run::Text(format!(" {s}")));
             }
             let tip = tip.unwrap_or_else(|| meet(&r));
-            let mut out = leader_text(ctx, vb, sheet, &lines, tip, written, None, sz);
+            let mut out = leader_text(ctx, vb, sheet, &lines, tip, written, sz);
             out.text = lines.iter().map(|l| plain(l)).collect::<Vec<_>>().join(" ");
             out.report = report;
             out.report["text"] = json!(out.text);
@@ -758,7 +757,7 @@ fn build_one(
             {
                 l.push(Run::Text(format!(" {s}")));
             }
-            let mut out = leader_text(ctx, vb, sheet, &lines, meet(&r), written, None, sz);
+            let mut out = leader_text(ctx, vb, sheet, &lines, meet(&r), written, sz);
             out.text = lines.iter().map(|l| plain(l)).collect::<Vec<_>>().join(" ");
             out.report = report;
             out.report["text"] = json!(out.text);
@@ -1278,44 +1277,29 @@ fn leader_dim(
     r: f64,
     written: Option<P>,
 ) -> Out {
-    let sz = size(ctx.standard);
-    let lines = std::slice::from_ref(&shown.runs);
-    // The leader runs from the centre towards the text, so a written place
-    // decides the tip too: each candidate is laid with the tip it will
-    // have once its place is written back (#662).
-    let tip_for = |t: P| addp(centre, scale(unit(sub(t, centre)), r));
-    let t = match written {
-        Some(w) => addp(vb.at, w),
-        None => {
-            let w = [
-                std::f64::consts::FRAC_1_SQRT_2,
-                std::f64::consts::FRAC_1_SQRT_2,
-            ];
-            let tip = addp(centre, scale(w, r));
-            let first = addp(centre, scale(w, r + 10.0));
-            leader_place(sheet, vb, tip, first, |t| {
-                laid(ctx.style, lines, tip_for(t), t, sz)
-            })
-        }
-    };
-    let mut out = leader_text(
-        ctx,
-        vb,
-        sheet,
-        lines,
-        tip_for(t),
-        Some(sub(t, vb.at)),
-        None,
-        sz,
+    let (d, at) = dim::radial(
+        ctx.style,
+        &|| clearance(sheet),
+        &view_of(vb),
+        &shown.runs,
+        centre,
+        r,
+        written,
     );
-    out.at_placed = written.is_none();
-    out
+    Out {
+        items: d.items,
+        at,
+        at_placed: written.is_none(),
+        lines: d.lines,
+        boxes: d.boxes,
+        ..Out::default()
+    }
 }
 
 /// Lines of text past a shoulder at `written` (relative to the view's
-/// centre); else at `first`, or 12 mm out and up from `tip`, moved clear
-/// of the sheet's lines where that isn't (#662). A leader goes to `tip`,
-/// ending in an arrow.
+/// centre); else 12 mm out and up from `tip`, moved clear of the sheet's
+/// lines where that isn't (#662). A leader goes to `tip`, ending in an
+/// arrow.
 #[allow(clippy::too_many_arguments)]
 fn leader_text(
     ctx: &Context,
@@ -1324,133 +1308,25 @@ fn leader_text(
     lines: &[Vec<Run>],
     tip: P,
     written: Option<P>,
-    first: Option<P>,
     sz: f64,
 ) -> Out {
-    let st = ctx.style;
-    let away = unit(sub(tip, vb.at));
-    let away = if away[0].abs() < 1e-9 && away[1].abs() < 1e-9 {
-        [1.0, 1.0]
-    } else {
-        away
-    };
-    let t = match written {
-        Some(w) => addp(vb.at, w),
-        None => {
-            let first = first.unwrap_or_else(|| {
-                addp(
-                    tip,
-                    [
-                        12.0 * away[0].signum().max(-1.0),
-                        12.0 * if away[1] >= 0.0 { 1.0 } else { -1.0 },
-                    ],
-                )
-            });
-            leader_place(sheet, vb, tip, first, |t| laid(st, lines, tip, t, sz))
-        }
-    };
-    let (items, boxes, segs) = laid(st, lines, tip, t, sz);
+    let (d, at) = dim::leader_at(
+        ctx.style,
+        &|| clearance(sheet),
+        &view_of(vb),
+        lines,
+        tip,
+        written,
+        sz,
+    );
     Out {
-        items,
-        at: sub(t, vb.at),
+        items: d.items,
+        at,
         at_placed: written.is_none(),
-        lines: segs,
-        boxes,
+        lines: d.lines,
+        boxes: d.boxes,
         ..Out::default()
     }
-}
-
-/// A leader from `tip` to a shoulder at `t`, `lines` of text past it: its
-/// items, the text's boxes, and its two segments.
-fn laid(
-    st: ryu_draw::Standard,
-    lines: &[Vec<Run>],
-    tip: P,
-    t: P,
-    sz: f64,
-) -> (Vec<Item>, Vec<[P; 2]>, Vec<[P; 2]>) {
-    let right = t[0] >= tip[0];
-    let shoulder_end = addp(t, [if right { 3.0 } else { -3.0 }, 0.0]);
-    let mut items = vec![stroke(
-        st,
-        LineKind::Dimension,
-        &[tip, t, shoulder_end],
-        Colour::BLACK,
-    )];
-    items.push(symbol::arrow(
-        tip,
-        unit(sub(tip, t)),
-        ARROW,
-        ARROW_W,
-        Colour::BLACK,
-    ));
-    let anchor = if right { Anchor::Start } else { Anchor::End };
-    let x = addp(shoulder_end, [if right { 1.0 } else { -1.0 }, 0.0]);
-    let stroke_d = st.stroke(LineKind::Dimension);
-    let mut boxes = Vec::new();
-    for (i, l) in lines.iter().enumerate() {
-        let at = [x[0], x[1] - sz * 0.36 - 1.6 * sz * i as f64];
-        items.extend(symbol::draw(
-            l,
-            at,
-            sz,
-            0.0,
-            anchor,
-            Colour::BLACK,
-            &stroke_d,
-        ));
-        boxes.push(text_box(l, at, sz, 0.0, anchor));
-    }
-    (items, boxes, vec![[tip, t], [t, shoulder_end]])
-}
-
-/// Where text on a leader from `tip` goes when its annotation says nothing
-/// (#662): `first`, where it always went, when clear; else the nearest
-/// place turned from it by 10° steps to 80° either way and on by 4 mm,
-/// until 20 mm past the view's box, whose text and leader are clear; else
-/// `first`.
-fn leader_place(
-    sheet: &SheetBuilt,
-    vb: &ViewBuilt,
-    tip: P,
-    first: P,
-    lay: impl Fn(P) -> (Vec<Item>, Vec<[P; 2]>, Vec<[P; 2]>),
-) -> P {
-    let room = Clearance::of(sheet);
-    let ok = |t: P| {
-        let (_, boxes, segs) = lay(t);
-        room.clear(&boxes, &segs)
-    };
-    let d0 = sub(first, tip);
-    let start = ryu_math::hypot(d0[0], d0[1]);
-    if start < 1e-9 || ok(first) {
-        return first;
-    }
-    let dir = scale(d0, 1.0 / start);
-    let [lo, hi] = vb.bounds;
-    let reach = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]]
-        .iter()
-        .map(|q| ryu_math::hypot(q[0] - tip[0], q[1] - tip[1]))
-        .fold(0.0, f64::max)
-        + 20.0;
-    let mut d = start;
-    while d <= reach.max(start) {
-        for k in 0..=16 {
-            // 0, +10°, -10°, +20°, … ±80°.
-            let turn =
-                f64::from((k + 1) / 2) * 10.0f64.to_radians() * if k % 2 == 1 { 1.0 } else { -1.0 };
-            let (s, co) = ryu_math::sin_cos(turn);
-            let t = addp(
-                tip,
-                scale([co * dir[0] - s * dir[1], s * dir[0] + co * dir[1]], d),
-            );
-            if ok(t) {
-                return t;
-            }
-        }
-        d += 4.0;
-    }
-    first
 }
 
 /// The part (and its revision) whose solid `prefix` (`<solid>`, or
@@ -1767,7 +1643,6 @@ fn note(
     at: P,
     tip: Option<P>,
 ) -> Result<Out> {
-    let sz = size(ctx.standard);
     let number = 1 + ctx
         .file
         .sheets
@@ -1785,53 +1660,14 @@ fn note(
     let pieces = crate::doc::drawing_template::parse_fields(text)
         .map_err(|e| Error::new(Code::InvalidParam, e))?;
     let filled = crate::doc::drawing_template::fill(&pieces, &|n| values.get(n).cloned());
-    let mut items = Vec::new();
-    let mut boxes = Vec::new();
-    for (i, l) in filled.split('\n').enumerate() {
-        let p = [at[0], at[1] - 1.6 * sz * i as f64];
-        items.push(Item::Text {
-            text: l.to_owned(),
-            at: p,
-            size: sz,
-            angle: 0.0,
-            anchor: Anchor::Start,
-            colour: Colour::BLACK,
-        });
-        boxes.push(text_box(
-            &[Run::Text(l.to_owned())],
-            p,
-            sz,
-            0.0,
-            Anchor::Start,
-        ));
-    }
-    let mut lines = Vec::new();
-    if let Some(tip) = tip {
-        let from = [at[0] - 1.0, at[1] + sz * 0.36];
-        items.push(stroke(
-            ctx.style,
-            LineKind::Dimension,
-            &[from, tip],
-            Colour::BLACK,
-        ));
-        items.push(symbol::arrow(
-            tip,
-            unit(sub(tip, from)),
-            ARROW,
-            ARROW_W,
-            Colour::BLACK,
-        ));
-        lines.push([from, tip]);
-    }
-    let view_at = [0.0, 0.0];
-    let _ = view_at;
+    let d = ryu_draw::note::draw(ctx.style, &filled, at, tip);
     Ok(Out {
-        items,
+        items: d.items,
         report: json!({"text": filled}),
         text: filled.replace('\n', " "),
         at,
-        lines,
-        boxes,
+        lines: d.lines,
+        boxes: d.boxes,
         ..Out::default()
     })
 }
@@ -1898,7 +1734,7 @@ fn balloon(
     let r = 1.6 * sz;
     let away = unit(sub(tip, vb.at));
     let c = written.map_or_else(
-        || balloon_place(sheet, vb, tip, away, r),
+        || place::balloon(&clearance(sheet), &view_of(vb), tip, away, r),
         |w| addp(vb.at, w),
     );
     let (label, colour) = match item {
@@ -1946,117 +1782,27 @@ fn balloon(
     Ok(out)
 }
 
-/// What a default place keeps clear of, as the lint judges it (#645,
-/// #662): every view's stroked curves, the annotations placed before, and
-/// the drawing area clear of its keep-out boxes.
-struct Clearance<'s> {
-    curves: Vec<([P; 2], [P; 2])>,
-    placed: Vec<&'s Built>,
-    area: [P; 2],
-    keep_out: &'s [[P; 2]],
-}
-
-impl<'s> Clearance<'s> {
-    fn of(sheet: &'s SheetBuilt) -> Clearance<'s> {
-        // Every view's stroked curves on the sheet, as segments with their
-        // boxes: the lint's "view's lines".
-        let curves: Vec<([P; 2], [P; 2])> = sheet
+/// What a default place on `sheet` keeps clear of, as the lint judges it
+/// (#645, #662): every view's stroked curves, the annotations placed
+/// before, and the drawing area clear of its keep-out boxes.
+fn clearance(sheet: &SheetBuilt) -> Clearance<'_> {
+    Clearance::new(
+        sheet
             .views
             .iter()
-            .flat_map(|v| sheet.items[v.items.clone()].iter())
-            .filter_map(|it| match it {
-                Item::Path {
-                    path,
-                    stroke: Some(_),
-                    ..
-                } => Some(path.points()),
-                _ => None,
-            })
-            .flat_map(|pts| {
-                pts.windows(2)
-                    .map(|w| {
-                        let lo = [w[0][0].min(w[1][0]), w[0][1].min(w[1][1])];
-                        let hi = [w[0][0].max(w[1][0]), w[0][1].max(w[1][1])];
-                        ([w[0], w[1]], [lo, hi])
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        let placed = sheet
+            .flat_map(|v| sheet.items[v.items.clone()].iter()),
+        sheet
             .annotations
             .iter()
             .filter(|a| a.error.is_none())
-            .collect();
-        Clearance {
-            curves,
-            placed,
-            area: sheet.area,
-            keep_out: &sheet.keep_out,
-        }
-    }
-
-    /// Whether `boxes` lie in the area over no curve and no placed text or
-    /// line, and `leaders` cross no placed text.
-    fn clear(&self, boxes: &[[P; 2]], leaders: &[[P; 2]]) -> bool {
-        use super::lint::{grow, hits, inside, overlap};
-        boxes.iter().all(|b| {
-            if !inside(*b, self.area) || self.keep_out.iter().any(|k| overlap(*b, *k)) {
-                return false;
-            }
-            let tb = grow(*b, -0.2);
-            self.curves
-                .iter()
-                // A segment's box first: most are nowhere near.
-                .all(|(l, lb)| !overlap(*lb, tb) || !hits(*l, tb))
-                && self.placed.iter().all(|a| {
-                    a.boxes.iter().all(|x| !overlap(tb, *x))
-                        && a.lines.iter().all(|l| !hits(*l, tb))
-                })
-        }) && leaders.iter().all(|l| {
-            self.placed
-                .iter()
-                .all(|a| a.boxes.iter().all(|x| !hits(*l, *x)))
-        })
-    }
-}
-
-/// Where a balloon of radius `r` on a leader to `tip` goes when its file
-/// says nothing (#645): the nearest place, out from the view's centre
-/// through the tip and turned from that by up to 80° either way, whose
-/// circle lies over none of the sheet's drawn curves and none of the
-/// annotations placed before it, whose leader crosses none of their
-/// text, and which stays in the drawing area clear of the title block, as
-/// the lint judges them. Where none does, 18 mm out from the tip.
-fn balloon_place(sheet: &SheetBuilt, vb: &ViewBuilt, tip: P, away: P, r: f64) -> P {
-    let first = addp(tip, scale(away, 18.0));
-    let room = Clearance::of(sheet);
-    let clear = |c: P| {
-        let b = [[c[0] - r, c[1] - r], [c[0] + r, c[1] + r]];
-        room.clear(&[b], &[[addp(c, scale(unit(sub(tip, c)), r)), tip]])
-    };
-    // Far enough to leave the view's box by two radii, from the tip.
-    let [lo, hi] = vb.bounds;
-    let reach = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]]
-        .iter()
-        .map(|q| ryu_math::hypot(q[0] - tip[0], q[1] - tip[1]))
-        .fold(0.0, f64::max)
-        + 2.0 * r;
-    let mut t = 18.0;
-    while t <= reach.max(18.0) {
-        for k in 0..=16 {
-            // 0, +5°, -5°, +10°, … ±80°.
-            let turn =
-                f64::from((k + 1) / 2) * 5.0f64.to_radians() * if k % 2 == 1 { 1.0 } else { -1.0 };
-            let (s, co) = ryu_math::sin_cos(turn);
-            let d = [co * away[0] - s * away[1], s * away[0] + co * away[1]];
-            let c = addp(tip, scale(d, t));
-            if clear(c) {
-                return c;
-            }
-        }
-        t += r / 2.0;
-    }
-    first
+            .map(|a| Placed {
+                boxes: &a.boxes,
+                lines: &a.lines,
+            })
+            .collect(),
+        sheet.area,
+        &sheet.keep_out,
+    )
 }
 
 /// The item number `of`'s part has in the assembly that places it (the
