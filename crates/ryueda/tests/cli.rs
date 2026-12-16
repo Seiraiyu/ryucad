@@ -8753,6 +8753,102 @@ fn the_rp2040_is_ready_for_its_board() {
     p.ok(&["board", "delete", "b"]);
 }
 
+/// The TC2030-IDC-FP Tag-Connect (ryueda 17.D's round) as transcribed
+/// from KiCad 9.0.9: six contact pads on the top copper and mask, four
+/// leg holes and three alignment holes unplated, KiCad's keepout of vias
+/// and pours over the pads; the library checks it clean.
+#[test]
+fn the_tag_connect_footprint_is_kicads() {
+    let (path, text) = rp2040_parts::tag_connect_footprint();
+    assert_eq!(path, "library/footprints/tc2030_idc_fp.json");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["name"], "Tag-Connect_TC2030-IDC-FP_2x03_P1.27mm_Vertical");
+    let pads: Vec<&Value> = v["pads"].as_object().unwrap().values().collect();
+    let smd: Vec<&&Value> = pads.iter().filter(|p| p["kind"] == "smd").collect();
+    let npth: Vec<&&Value> = pads.iter().filter(|p| p["kind"] == "npth").collect();
+    assert_eq!((smd.len(), npth.len(), pads.len()), (6, 7, 13), "{v}");
+    for p in &smd {
+        assert_eq!(p["shape"]["type"], "circle", "{p}");
+        assert_eq!(p["size"], json!([787_000, 787_000]), "{p}");
+        assert_eq!(p["layers"], json!(["copper.top", "mask.top"]), "{p}");
+    }
+    let legs = npth
+        .iter()
+        .filter(|p| p["drill"]["diameter_nm"] == 2_375_000)
+        .count();
+    let pins = npth
+        .iter()
+        .filter(|p| p["drill"]["diameter_nm"] == 991_000)
+        .count();
+    assert_eq!((legs, pins), (4, 3), "{v}");
+    let one = smd.iter().find(|p| p["number"] == "1").unwrap();
+    assert_eq!(one["at"], json!([-1_270_000, -635_000]), "{one}");
+    let k = &v["keepouts"]["k1"];
+    assert_eq!(k["keeps"], json!(["vias", "pours"]), "{v}");
+    assert_eq!(k["layers"], json!(["copper.top"]), "{v}");
+    // The library reads it clean.
+    let p = Pair::rp2040();
+    p.write(&format!("board/{path}"), &text);
+    let check = p.ok(&["lib", "check"]);
+    let ours = check["footprints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == path)
+        .unwrap_or_else(|| panic!("{check}"));
+    assert_eq!(ours["findings"], json!([]), "{ours}");
+}
+
+/// J11, the TC2030 (ryueda 17.D), added to the RP2040 after 8.D's
+/// script: a six-pin library component on the TC2030 footprint, wired as
+/// Tag-Connect's Cortex pinout (+3V3, SWDIO, RUN, SWCLK, GND, pin 6 not
+/// connected), the SWD lines shared with J5.
+#[test]
+fn the_tag_connect_is_in_the_design() {
+    let p = Pair::rp2040();
+    let (path, text) = rp2040_parts::tag_connect_footprint();
+    p.write(&format!("board/{path}"), &text);
+    for args in rp2040_parts::tag_connect() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let check = p.ok(&["lib", "check"]).to_string();
+    for code in [
+        "footprint_pad_unmapped",
+        "footprint_pin_unmapped",
+        "libcomp_no_footprint",
+    ] {
+        assert!(!check.contains(code), "{code}: {check}");
+    }
+    let netlist = p.ok(&["netlist", "pico"]);
+    // Each net's ID by the pins on it: `J11/1` …
+    let mut on: std::collections::BTreeMap<String, String> = Default::default();
+    for n in netlist["nets"].as_array().unwrap() {
+        for m in n["members"].as_array().unwrap() {
+            let pin = format!(
+                "{}/{}",
+                m["refdes"].as_str().unwrap(),
+                m["number"].as_str().unwrap()
+            );
+            on.insert(pin, n["id"].as_str().unwrap().to_owned());
+        }
+    }
+    for pin in ["J11/1", "J11/2", "J11/3", "J11/4", "J11/5"] {
+        assert!(on.contains_key(pin), "{pin}: {netlist}");
+    }
+    assert!(!on.contains_key("J11/6"), "{netlist}");
+    assert_eq!(on["J11/2"], on["J5/3"], "SWDIO shared with J5: {netlist}");
+    assert_eq!(on["J11/5"], on["U1/4"], "GND: {netlist}");
+    p.ok(&[
+        "board", "create", "Pico", "--design", "pico", "--rect", "52,22", "--preset", "jlc-4l",
+        "--id", "b",
+    ]);
+    let s = p.ok(&["board", "show", "b"]);
+    let occ = s["occurrences"].as_array().unwrap();
+    assert_eq!(occ.len(), 54, "{s}");
+    p.ok(&["board", "delete", "b"]);
+}
+
 #[test]
 fn the_buck_is_ready_for_its_board() {
     let p = Pair::buck();
@@ -15810,6 +15906,59 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
     );
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["result"]["fanned"].as_array().unwrap().len(), 10, "{v}");
+}
+
+/// `board fanout --id P` (ryueda 17.D): each fanned pad's stub tracks
+/// are `P-<pad>-0`, `-1` … and its via `P-<pad>-v0`, the pad written as
+/// an ID (`U1/4` as `u1-4`), so a round's fixture can pin them; an ID
+/// that isn't one is refused before anything is built.
+#[test]
+fn board_fanout_names_its_copper_by_id() {
+    let p = Pair::rp2040();
+    for args in rp2040_board::placed() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&["board", "fanout", id, "U1", "--id", "f1"]);
+    let fanned = v["fanned"].as_array().unwrap();
+    assert!(!fanned.is_empty(), "{v}");
+    for f in fanned {
+        let slug = f["pad"].as_str().unwrap().to_lowercase().replace('/', "-");
+        assert_eq!(f["via"]["id"], json!(format!("f1-{slug}-v0")), "{f}");
+        for (i, t) in f["stub"]["tracks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            assert_eq!(t, &json!(format!("f1-{slug}-{i}")), "{f}");
+        }
+    }
+    let via = fanned[0]["via"]["id"].as_str().unwrap();
+    for top in [&p.direct, &p.daemon] {
+        let proj = ryueda::project::Project::load(&top.join("board")).unwrap();
+        let bid = ryueda::id::Id::parse(id, "board").unwrap();
+        assert!(
+            proj.boards[&bid].vias.keys().any(|k| k.as_str() == via),
+            "{via} isn't on the board"
+        );
+    }
+    p.fails(
+        &["board", "fanout", id, "U3", "--id", "F 1"],
+        "invalid_id",
+        1,
+    );
+    // Without --id, as 17.C wrote it.
+    let (code, _) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0);
+    let (code, again) = p.run_in(
+        &p.daemon,
+        "board",
+        &["--dry-run", "board", "fanout", id, "U1"],
+    );
+    assert_eq!(code, 0, "{again}");
+    assert!(!again.to_string().contains("\"f1-"), "{again}");
 }
 
 /// `board fanout` on a partly routed board (ryueda 17.C's review): a GND

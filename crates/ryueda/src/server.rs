@@ -2623,12 +2623,13 @@ fn dispatch(
             classes,
             layer,
             via_in_pad,
+            id,
             expected_revision,
         } => crate::board::fanoutcmd::fanout(
             session,
             &board,
             &serde_json::json!({"parts": parts, "nets": nets, "classes": classes,
-                                "layer": layer, "via_in_pad": via_in_pad}),
+                                "layer": layer, "via_in_pad": via_in_pad, "id": id}),
             expected_revision.as_deref(),
         ),
         Request::BoardUnroute {

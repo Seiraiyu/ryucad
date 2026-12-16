@@ -41,6 +41,18 @@ fn invalid(msg: impl Into<String>, param: &str) -> Error {
     Error::new(Code::InvalidParam, msg.into()).with("param", param)
 }
 
+/// A pad's name as part of an ID (`--id`, ryueda 17.D): `U3/57` as
+/// `u3-57`.
+fn pad_slug(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            'a'..='z' | '0'..='9' | '_' | '-' => c,
+            'A'..='Z' => c.to_ascii_lowercase(),
+            _ => '-',
+        })
+        .collect()
+}
+
 /// The strings of `ask[key]`, a list (or absent).
 fn list(ask: &Value, key: &str) -> Vec<String> {
     field(ask, key)
@@ -100,6 +112,10 @@ pub fn fanout(
     expected: Option<&str>,
 ) -> Result<Value> {
     let (id, before) = start(session, board, expected)?;
+    let prefix = field(ask, "id").and_then(Value::as_str).map(str::to_owned);
+    if let Some(p) = &prefix {
+        Id::parse(p, "fanout")?;
+    }
     let chosen = picks(session, &id, ask)?;
     if chosen.picks.is_empty() {
         return Err(Error::new(
@@ -109,7 +125,7 @@ pub fn fanout(
         .with("considered", chosen.considered)
         .with("left", Vec::<Value>::new()));
     }
-    let (done, mut left) = fan_each(session, &id, &chosen.picks)?;
+    let (done, mut left) = fan_each(session, &id, &chosen.picks, prefix.as_deref())?;
     let (done, rounds) = certify_set(session, &id, done, &mut left, &before)?;
     if done.is_empty() {
         return Err(Error::new(
@@ -378,7 +394,12 @@ fn picks(session: &mut Session, id: &Id, ask: &Value) -> Result<Chosen> {
 /// within `stub_max`), the first whose via fits and whose stub the
 /// router builds within `stub_max` taken. A pad none fits is left, with
 /// the last refusal's code.
-fn fan_each(session: &mut Session, id: &Id, picks: &[Pick]) -> Result<(Vec<Done>, Vec<Value>)> {
+fn fan_each(
+    session: &mut Session,
+    id: &Id,
+    picks: &[Pick],
+    prefix: Option<&str>,
+) -> Result<(Vec<Done>, Vec<Value>)> {
     let check = session.board_check(id)?;
     let n = check.shapes.n();
     let blind = check.preset.blind_vias;
@@ -390,6 +411,7 @@ fn fan_each(session: &mut Session, id: &Id, picks: &[Pick]) -> Result<(Vec<Done>
     let mut taken = Taken::default();
     let (mut done, mut left) = (Vec::new(), Vec::new());
     for pk in picks {
+        let named = prefix.map(|p| format!("{p}-{}", pad_slug(&pk.name)));
         let check = session.board_check(id)?;
         let pd = check.shapes.pads[pk.pad].clone();
         let (via, _) = check.rules.via_default(Some(&pk.net));
@@ -449,8 +471,19 @@ fn fan_each(session: &mut Session, id: &Id, picks: &[Pick]) -> Result<(Vec<Done>
         let mut got: Option<Done> = None;
         for (at, how) in cands {
             if how == "in_pad" {
-                let (d, items) =
-                    in_pad_via(session, id, pk, at, via, &span, n, blind, rnet, &mut taken)?;
+                let (d, items) = in_pad_via(
+                    session,
+                    id,
+                    pk,
+                    at,
+                    via,
+                    &span,
+                    n,
+                    blind,
+                    rnet,
+                    &mut taken,
+                    named.as_deref(),
+                )?;
                 if let Some(e) = joins(session, id, pk, &pd, rnet, &added, &items)? {
                     taken
                         .vias
@@ -464,7 +497,8 @@ fn fan_each(session: &mut Session, id: &Id, picks: &[Pick]) -> Result<(Vec<Done>
                 break;
             }
             let check = session.board_check(id)?;
-            let ctx = Ctx::stub(&check, id, &pk.net, pd.at, pk.layer, at, pk.to_layer);
+            let mut ctx = Ctx::stub(&check, id, &pk.net, pd.at, pk.layer, at, pk.to_layer);
+            ctx.prefix = named.clone();
             drop(check);
             let steps = vec![Step::Via {
                 at,
@@ -547,13 +581,17 @@ fn in_pad_via(
     blind: bool,
     rnet: u32,
     taken: &mut Taken,
+    named: Option<&str>,
 ) -> Result<(Done, Vec<Item<RouteKey>>)> {
     let have: BTreeSet<String> = session.project().boards[id]
         .vias
         .keys()
         .map(ToString::to_string)
         .collect();
-    let vid = new_id(None, "via", |s| have.contains(s) || taken.vias.contains(s))?;
+    let asked = named.map(|p| format!("{p}-v0"));
+    let vid = new_id(asked.as_deref(), "via", |s| {
+        have.contains(s) || taken.vias.contains(s)
+    })?;
     let (lo, hi) = (span[0], *span.last().expect("a span"));
     let through = !blind || (lo, hi) == (0, n - 1);
     let v = Via {
@@ -740,4 +778,16 @@ fn certify_set(
         }
     }
     Ok((done, rounds))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pads_name_as_an_id() {
+        assert_eq!(pad_slug("U3/57"), "u3-57");
+        assert_eq!(pad_slug("J2/A6"), "j2-a6");
+        assert_eq!(pad_slug("s1/c4/2"), "s1-c4-2");
+    }
 }
