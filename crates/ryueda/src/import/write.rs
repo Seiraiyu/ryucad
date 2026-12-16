@@ -1423,6 +1423,7 @@ pub(crate) mod tests {
         let first = plan(&s, &id("demo"), &m, &Options::default()).unwrap();
         crate::write::commit_with(&mut s, "t", first.writes.clone(), first.blobs.clone()).unwrap();
         let rec = crate::import::record::Record {
+            findings: None,
             source: crate::import::record::SourceKind::Kicad,
             files: Default::default(),
             options: Options::default(),

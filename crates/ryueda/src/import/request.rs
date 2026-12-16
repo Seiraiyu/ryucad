@@ -348,6 +348,7 @@ pub fn design_with(
         written.insert(p.clone(), hash(b));
     }
     let rec = Record {
+        findings: None,
         source: model.kind,
         files,
         options: opts,
@@ -601,6 +602,7 @@ pub fn update_with(
         w.0.push((attrs.to_owned(), Some(text)));
     }
     let rec = Record {
+        findings: None,
         source: r.source,
         files,
         options: Options {
@@ -993,6 +995,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
         std::fs::write(dir.path().join("src/demo.kicad_pro"), "{}").unwrap();
         let r = Record {
+            findings: None,
             source: SourceKind::Kicad,
             files: [(
                 "../src/demo.kicad_pro".to_owned(),
