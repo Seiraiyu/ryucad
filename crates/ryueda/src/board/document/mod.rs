@@ -11,7 +11,7 @@
 //! through `ryu_draw`.
 
 pub mod build;
-// pub mod cmd;
+pub mod cmd;
 pub mod defaults;
 pub mod dims;
 pub mod layout;
