@@ -108,9 +108,31 @@ impl<'a> Facts<'a> {
 
 /// [`Facts`] of a checked board: its design's parts, its arc tracks and
 /// its open, unwaived findings.
-pub fn facts<'a>(p: &Project, b: &BoardFiles, c: &'a BoardCheck) -> Facts<'a> {
+pub fn facts<'a>(p: &Project, b: &BoardFiles, c: &'a BoardCheck, q: &Query) -> Facts<'a> {
     let mut f = Facts::bare(&c.shapes, &c.conn, &c.rules);
-    f.parts = parts_of(p, b);
+    // Only what the query asks: a part's facts flatten the design, so
+    // the scale board's `kind=via net=…` must not pay for them.
+    let (mut parts, mut kinds, mut found) = (false, false, false);
+    q.walk("", &mut |_, t| match t {
+        Query::Footprint(_)
+        | Query::Value(_)
+        | Query::Tag(_)
+        | Query::Param(_)
+        | Query::Category(_) => parts = true,
+        Query::Kind(_) => kinds = true,
+        Query::Finding(_) => found = true,
+        _ => {}
+    });
+    if parts {
+        f.parts = parts_of(p, b);
+    }
+    if !found && !kinds {
+        return f;
+    }
+    if !kinds {
+        f.findings = open_findings(c);
+        return f;
+    }
     f.arcs = b
         .tracks
         .iter()
@@ -127,14 +149,21 @@ pub fn facts<'a>(p: &Project, b: &BoardFiles, c: &'a BoardCheck) -> Facts<'a> {
         })
         .map(|(id, _)| format!("{}:track/{id}", b.id))
         .collect();
-    f.findings = findings_by_ref(c.findings.iter().filter(|x| x.waived.is_none()).map(|x| {
+    if found {
+        f.findings = open_findings(c);
+    }
+    f
+}
+
+/// The check's open, unwaived findings by the references they name.
+fn open_findings(c: &BoardCheck) -> BTreeMap<String, BTreeSet<String>> {
+    findings_by_ref(c.findings.iter().filter(|x| x.waived.is_none()).map(|x| {
         let code = serde_json::to_value(x.code)
             .ok()
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_default();
         (code, x.refs.clone())
-    }));
-    f
+    }))
 }
 
 /// Each placed part's facts by designator (the label its pads'
@@ -212,6 +241,14 @@ pub fn select(f: &Facts, owners: &[Owner], q: &Query) -> Result<Vec<(String, Kin
             )
         })
         .collect();
+    // Per-owner facts only a term asks for: the scale board has 59,661
+    // owners, and a list of layers each is a bar's worth of allocation.
+    let (mut layered, mut sided) = (false, false);
+    q.walk("", &mut |_, t| match t {
+        Query::Layer(_) => layered = true,
+        Query::Side(_) => sided = true,
+        _ => {}
+    });
     let mut out = Vec::new();
     for o in owners {
         let kind = owner_kind(
@@ -219,17 +256,24 @@ pub fn select(f: &Facts, owners: &[Owner], q: &Query) -> Result<Vec<(String, Kin
             pads.get(o.reference.as_str()).copied(),
             f.arcs.contains(&o.reference),
         );
-        let layers: Vec<String> = o
-            .layers
-            .keys()
-            .filter_map(|l| l.strip_prefix("copper.").map(str::to_owned))
-            .collect();
-        let top = o.layers.keys().any(|l| l.ends_with(".top"));
-        let bottom = o.layers.keys().any(|l| l.ends_with(".bottom"));
-        let side = match (top, bottom) {
-            (true, false) => Some(Side::Top),
-            (false, true) => Some(Side::Bottom),
-            _ => None,
+        let layers: Vec<String> = if layered {
+            o.layers
+                .keys()
+                .filter_map(|l| l.strip_prefix("copper.").map(str::to_owned))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let side = if sided {
+            let top = o.layers.keys().any(|l| l.ends_with(".top"));
+            let bottom = o.layers.keys().any(|l| l.ends_with(".bottom"));
+            match (top, bottom) {
+                (true, false) => Some(Side::Top),
+                (false, true) => Some(Side::Bottom),
+                _ => None,
+            }
+        } else {
+            None
         };
         let local = o.reference.split_once(':').map_or("", |(_, r)| r);
         let part = match kind {
@@ -267,44 +311,41 @@ pub fn select(f: &Facts, owners: &[Owner], q: &Query) -> Result<Vec<(String, Kin
 }
 
 /// The owners within `d` of the copper of every owner `of` matches,
-/// through `near::within` (exact, an uncertain distance counted as
-/// within), never those owners themselves.
+/// never those owners themselves: each matched owner's copper pieces
+/// asked of the copper index (`near_body`: exact, an uncertain distance
+/// counted as within). Owners with no copper (parts' courtyards, holes,
+/// drawings, keepouts) neither reach nor are reached.
 fn reach(f: &Facts, owners: &[Owner], d: i64, of: &Query) -> Result<BTreeSet<String>> {
-    let from: Vec<String> = select(f, owners, of)?.into_iter().map(|(r, _)| r).collect();
+    let from: BTreeSet<String> = select(f, owners, of)?.into_iter().map(|(r, _)| r).collect();
     if from.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let own: BTreeSet<&str> = from.iter().map(String::as_str).collect();
-    let got = super::near::within(
-        f.conn,
-        f.shapes,
-        &super::near::From::Refs(from.iter().map(|r| local(r).to_owned()).collect()),
-        d,
-        &super::near::Filter::default(),
-    )?;
-    let board = f.shapes.id.as_str();
-    Ok(got
-        .into_iter()
-        .map(|n| {
-            // `R1/1#hole` and a part's drawn designator are the owner's.
-            let r = n
-                .reference
-                .split_once('#')
-                .map_or(n.reference.as_str(), |(a, _)| a);
-            if r.contains(':') {
-                r.to_owned()
-            } else {
-                format!("{board}:{r}")
+    let built = &f.conn.built;
+    let index = f.conn.copper.bodies();
+    // `b:R1/1#hole` and a part's graphic (`b:R1#graphic/g`) are their
+    // owner's.
+    let owner_of = |k: &super::layout::Key| -> String {
+        let r = built.reference(k);
+        match r.split_once('#') {
+            Some((a, _)) => a.to_owned(),
+            None => r,
+        }
+    };
+    let mut out = BTreeSet::new();
+    for (k, item) in &built.layout.items {
+        if !from.contains(&owner_of(k)) {
+            continue;
+        }
+        for (_, b) in f.conn.copper.piece_bodies(k) {
+            for hit in index.near_body(item.layer, &b, d) {
+                let r = owner_of(&hit.key);
+                if !from.contains(&r) {
+                    out.insert(r);
+                }
             }
-        })
-        .filter(|r| !own.contains(r.as_str()))
-        .collect())
-}
-
-/// A board reference without its board's prefix, as `board measure`
-/// takes it (`R1/1`, `track/t1`).
-fn local(r: &str) -> &str {
-    r.split_once(':').map_or(r, |(_, x)| x)
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

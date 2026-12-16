@@ -1386,7 +1386,9 @@ fn dispatch(
             ..
         } => {
             let scope = crate::select::scope(board.as_deref(), block.as_deref())?;
+            let stage = crate::profile::stage("query.board");
             let held = kept_board(session, &scope)?;
+            drop(stage);
             crate::select::run(
                 session.project(),
                 &query,
@@ -3912,7 +3914,7 @@ fn kept_board(
     };
     let id = crate::board::cmd::find(session.project(), name)?.id.clone();
     let c = session.board_check(&id)?;
-    let owners = std::sync::Arc::new(session.board_scene_owners(&id)?);
+    let owners = session.board_scene_owners_kept(&id)?;
     Ok(Some((c, owners)))
 }
 

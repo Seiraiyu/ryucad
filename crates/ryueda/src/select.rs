@@ -359,8 +359,13 @@ pub fn run(
         Scope::Board(name) => {
             let b = crate::board::cmd::find(p, name)?;
             let (c, owners) = board(&b.id)?;
-            let f = crate::board::select::facts(p, b, &c);
+            let stage = crate::profile::stage("query.facts");
+            let f = crate::board::select::facts(p, b, &c, &q);
+            drop(stage);
+            let stage = crate::profile::stage("query.select");
             let hits = crate::board::select::select(&f, &owners, &q)?;
+            drop(stage);
+            let _stage = crate::profile::stage("query.answer");
             Ok(answer(&q, json!({"board": b.id}), &hits, limit))
         }
         Scope::Block(k) => {
