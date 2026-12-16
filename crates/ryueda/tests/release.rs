@@ -746,6 +746,10 @@ fn ryucads_release_carries_the_skills() {
             "{installer} installs the skills, and RYUCAD_NO_SKILLS leaves them out"
         );
     }
+    let smoke = std::fs::read_to_string(root().join("scripts/smoke.sh")).unwrap();
+    for want in ["\"$exe\" docs holes", "skills install --dir", ".ryucad-skill"] {
+        assert!(smoke.contains(want), "the smoke run has {want}");
+    }
 }
 
 /// ryuplm's desktop registration (design 938, Shipping): the files the
