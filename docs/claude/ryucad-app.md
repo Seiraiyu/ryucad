@@ -342,7 +342,7 @@ The design is document 1087 in the Coxswain planning project `ryucad-ryukei`; th
 
 ## App performance (decided in ryucad phase 44)
 
-The design is document 1384 in the Coxswain planning project `ryucad-ryukei`; this is its phases 1 to 6, plans 44.A to 44.C.
+The design is document 1384 in the Coxswain planning project `ryucad-ryukei`; this is its phases 1 to 8, plans 44.A to 44.D.
 
 - **The frame clock (#1507).** `core::clock` times each frame (`App::ui`, from `exits::frame_begins` to `frame_ends`) by the phases in `clock::PHASES`: `pump` (`decode` under it), `tick`, `bars`, each tile by its id, `viewport` (`picker`, `framing`, `hover`, `levels`, `uploads`, `render` under it) and `dialogs`. `clock::enter(name)` returns a guard. Time is exclusive: a phase entered inside another stops the outer one's clock, so the picker rebuilt lazily inside the hover is charged to `picker`. Reports add each phase's children to it, by the table. The slots are thread-local, so window tests on parallel threads don't mix. The phase running is in two atomics, which the heartbeat reads; unit tests that start frames take turns (`clock::test_serial`). egui's tessellation and paint run after `App::ui` and are in no frame's total.
 - **The slow-frame line.** A frame over 50 ms (`clock::SLOW_FRAME`; `RYUCAD_APP_SLOW_FRAME_MS`, or `exits::set_slow_frame` in tests) writes `slow frame: 104 ms: viewport 89 (framing 81, uploads 5, picker 2), pump 6 (decode 5), activity 7, tree 1, other 1`. Top-level phases come largest first, nested ones in brackets, in whole milliseconds, with anything under one left out; `other` is what no phase covered. At most one line every 10 s (`clock::SlowLog`); the next says `(+N slow frames since)`. `tests/burst.rs` prints the burst's lines.
@@ -354,6 +354,7 @@ The design is document 1384 in the Coxswain planning project `ryucad-ryukei`; th
   4. The radial engine's hover, at rest and moving.
   5. A dense NIST import seen from afar, the pointer over hidden edges (#1514's shape).
   6. A motion of three turning instances in an assembly with a dense import, alone and with the pointer moving, with the process's CPU.
+  7. #1514's repro: scenario 6's project after three whole-project rebuilds, the motion and the pointer for two minutes.
 
   A frame past 5 s stops its scenario as `stalled`. 44.A asserts no time; 44.B–44.D add design 1384's bars for their scenarios.
 - **Measured before (44.A).** cox-worker-3 (RTX 5060, Vulkan), release, the frame thread's time per frame from the clock, median / worst (ms), the largest phases:
@@ -380,3 +381,9 @@ The design is document 1384 in the Coxswain planning project `ryucad-ryukei`; th
   - pins idle: outside the viewport median 0.73 / worst 1.30 ms (was about 14.6), `tree` 0.17 ms median (was 11.7), `activity` 0.14 (was 2.4); the whole frame 22.11 ms median, almost all the viewport's `render` (20.79).
   - 4,500 expanded, idle: outside the viewport median 0.69 / worst 1.12 ms (was about 34), `tree` 0.15 ms median (was 33.4); the whole frame 58.54 ms median (`render` 56.90).
   - idle after the burst: `activity` worst 0.37 ms (was 11.9 median); while the 4,500 land, `activity` worst 2.84 ms (was 48.5).
+- **The frame bar's adapter (44.D).** egui_kittest's `.wgpu()` prefers a software adapter, so until 44.D the frame bar's window drew on lavapipe while `hardware()` named the RTX 5060 it had checked separately. Its `window()` now builds the render state from `platform::wgpu_options()` (the window's own choice) and refuses a software adapter under `RYUCAD_BARS`. 44.A's `render` of 4–65 ms, 44.C's 21 and 57 ms, and scenario 6's 906% of a core were lavapipe rasterizing. On the RTX 5060 the whole frame is under 1 ms in scenarios 1 and 2, and scenario 6 uses about 8% of a core before 44.D's changes.
+- **Poses apart from content (#1515, 44.D).** `Model::poses` counts changes to where occurrences sit; `Model::explode` (a playing motion, an explode) bumps it and not `generation`. So the tree's rows (`Inputs::model`) and `held_bytes` don't move with a pose. `View::picker` re-poses its picker when only `poses` moved (`Picker::repose`): each body is placed again from its mesh's own box (`Body::local`), the tree over bodies is refitted, datums are laid out again, and the picker takes a new id. Debug builds compare each re-posed picker with a fresh one. A drag's preview still moves `generation`.
+- **Levels on the frame thread (44.D).** `lod::choose` goes parallel only from `PAR_BODIES` (4,096) bodies in view. Waking rayon's pool every frame of a playing motion doubled the process's CPU.
+- **Playing, in the status line (44.D).** The status line says `Playing <motion>` with Stop while the window's motion plays, in a scope of its own (`UiBuilder::scope_id`) so Stop's id holds while the widgets before it come and go. Stop pauses it, still shown. eframe 0.37 runs no `App::ui` while a window is minimized or occluded, so a hidden playing window asks for no frames. `--play` loops until stopped (question 1936).
+- **#1514's repro (44.D).** Scenario 7: three whole-project rebuilds by batch (each round changes the plates' thickness, since the same bytes change nothing), the motion saved again and played, the pointer moving for 7,200 paced frames. No frame over 50 ms.
+- **Measured after (44.D).** MEASURED_44D
