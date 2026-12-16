@@ -9064,6 +9064,227 @@ fn the_rp2040_is_ready_for_its_board() {
     p.ok(&["board", "delete", "b"]);
 }
 
+/// The TC2030-IDC-FP Tag-Connect (ryueda 17.D's round) as transcribed
+/// from KiCad 9.0.9: six contact pads on the top copper and mask, four
+/// leg holes and three alignment holes unplated, KiCad's keepout of vias
+/// and pours over the pads; the library checks it clean.
+#[test]
+fn the_tag_connect_footprint_is_kicads() {
+    let (path, text) = rp2040_parts::tag_connect_footprint();
+    assert_eq!(path, "library/footprints/tc2030_idc_fp.json");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["name"], "Tag-Connect_TC2030-IDC-FP_2x03_P1.27mm_Vertical");
+    let pads: Vec<&Value> = v["pads"].as_object().unwrap().values().collect();
+    let smd: Vec<&&Value> = pads.iter().filter(|p| p["kind"] == "smd").collect();
+    let npth: Vec<&&Value> = pads.iter().filter(|p| p["kind"] == "npth").collect();
+    assert_eq!((smd.len(), npth.len(), pads.len()), (6, 7, 13), "{v}");
+    for p in &smd {
+        assert_eq!(p["shape"]["type"], "circle", "{p}");
+        assert_eq!(p["size"], json!([787_000, 787_000]), "{p}");
+        assert_eq!(p["layers"], json!(["copper.top", "mask.top"]), "{p}");
+    }
+    let legs = npth
+        .iter()
+        .filter(|p| p["drill"]["diameter_nm"] == 2_375_000)
+        .count();
+    let pins = npth
+        .iter()
+        .filter(|p| p["drill"]["diameter_nm"] == 991_000)
+        .count();
+    assert_eq!((legs, pins), (4, 3), "{v}");
+    let one = smd.iter().find(|p| p["number"] == "1").unwrap();
+    assert_eq!(one["at"], json!([-1_270_000, -635_000]), "{one}");
+    let k = &v["keepouts"]["k1"];
+    assert_eq!(k["keeps"], json!(["vias", "pours"]), "{v}");
+    assert_eq!(k["layers"], json!(["copper.top"]), "{v}");
+    // The library reads it clean.
+    let p = Pair::rp2040();
+    p.write(&format!("board/{path}"), &text);
+    let check = p.ok(&["lib", "check"]);
+    let ours = check["footprints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == path)
+        .unwrap_or_else(|| panic!("{check}"));
+    assert_eq!(ours["findings"], json!([]), "{ours}");
+}
+
+/// J11, the TC2030 (ryueda 17.D), added to the RP2040 after 8.D's
+/// script: a six-pin library component on the TC2030 footprint, wired as
+/// Tag-Connect's Cortex pinout (+3V3, SWDIO, RUN, SWCLK, GND, pin 6 not
+/// connected), the SWD lines shared with J5.
+#[test]
+fn the_tag_connect_is_in_the_design() {
+    let p = Pair::rp2040();
+    let (path, text) = rp2040_parts::tag_connect_footprint();
+    p.write(&format!("board/{path}"), &text);
+    for args in rp2040_parts::tag_connect() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let check = p.ok(&["lib", "check"]).to_string();
+    for code in [
+        "footprint_pad_unmapped",
+        "footprint_pin_unmapped",
+        "libcomp_no_footprint",
+    ] {
+        assert!(!check.contains(code), "{code}: {check}");
+    }
+    let netlist = p.ok(&["netlist", "pico"]);
+    // Each net's ID by the pins on it: `J11/1` …
+    let mut on: std::collections::BTreeMap<String, String> = Default::default();
+    for n in netlist["nets"].as_array().unwrap() {
+        for m in n["members"].as_array().unwrap() {
+            let pin = format!(
+                "{}/{}",
+                m["refdes"].as_str().unwrap(),
+                m["number"].as_str().unwrap()
+            );
+            on.insert(pin, n["id"].as_str().unwrap().to_owned());
+        }
+    }
+    for pin in ["J11/1", "J11/2", "J11/3", "J11/4", "J11/5"] {
+        assert!(on.contains_key(pin), "{pin}: {netlist}");
+    }
+    assert!(!on.contains_key("J11/6"), "{netlist}");
+    assert_eq!(on["J11/2"], on["J5/3"], "SWDIO shared with J5: {netlist}");
+    assert_eq!(on["J11/5"], on["U1/4"], "GND: {netlist}");
+    p.ok(&[
+        "board", "create", "Pico", "--design", "pico", "--rect", "52,22", "--preset", "jlc-4l",
+        "--id", "b",
+    ]);
+    let s = p.ok(&["board", "show", "b"]);
+    let occ = s["occurrences"].as_array().unwrap();
+    assert_eq!(occ.len(), 54, "{s}");
+    p.ok(&["board", "delete", "b"]);
+}
+
+/// J11 placed for 17.D's round (`rp2040_parts::tag_connect_placed`): on
+/// the bottom, the board otherwise 8.D's placed one, DRC finding nothing
+/// but the open nets of a board with no copper, and some of J11's holes
+/// within 2.5 mm of a QSPI pad of U1 or U3.
+#[test]
+fn the_tag_connect_crowds_the_qspi_escape() {
+    let p = Pair::rp2040();
+    let (path, text) = rp2040_parts::tag_connect_footprint();
+    p.write(&format!("board/{path}"), &text);
+    for args in rp2040_parts::tag_connect()
+        .into_iter()
+        .chain(rp2040_board::placed())
+        .chain(rp2040_parts::tag_connect_placed())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let s = p.ok(&["board", "status", id]);
+    assert_eq!(s["unplaced"], 0, "{s}");
+    // A board with no copper fails its check on open nets alone.
+    let (_, d) = p.both_in("board", &["board", "drc", id]);
+    let findings = d["error"]["details"]["report"]["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{d}"));
+    assert!(!findings.is_empty(), "{d}");
+    for f in findings {
+        assert_eq!(f["code"], "net_open", "only open nets: {f}");
+    }
+    let show = p.ok(&["board", "show", id]);
+    let j11 = show["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["refdes"] == "J11")
+        .unwrap();
+    assert_eq!(j11["placement"]["side"], "bottom", "{j11}");
+    let mut crowded = Vec::new();
+    for pad in [
+        "U1/1", "U1/2", "U1/3", "U1/5", "U1/6", "U1/7", "U3/51", "U3/52", "U3/53", "U3/54",
+        "U3/55", "U3/56",
+    ] {
+        let n = p.ok(&[
+            "board", "near", id, pad, "--within", "2.5mm", "--kind", "hole",
+        ]);
+        for e in n["items"].as_array().unwrap() {
+            if e["reference"].as_str().unwrap().contains("J11") {
+                crowded.push(format!("{pad}: {}", e["reference"]));
+            }
+        }
+    }
+    assert!(
+        !crowded.is_empty(),
+        "no J11 hole within 2.5 mm of a QSPI pad"
+    );
+}
+
+/// `board find-site --part` judges a site as if the part stood there and
+/// nowhere else (ryueda 17.D, found making room for J11): with J11 placed
+/// badly on the bottom (its holes on U1's pads), every site it answers,
+/// placed from J11 unplaced, adds no error but its own open nets; a site
+/// isn't excused by the part's present faults, nor by naming only its
+/// pads or holes.
+#[test]
+fn find_site_part_answers_only_sites_clean_on_their_own() {
+    let p = Pair::rp2040();
+    let (path, text) = rp2040_parts::tag_connect_footprint();
+    p.write(&format!("board/{path}"), &text);
+    for args in rp2040_parts::tag_connect()
+        .into_iter()
+        .chain(rp2040_board::placed())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&[
+        "board", "place", id, "J11", "--side", "bottom", "--at", "16,7",
+    ]);
+    assert_ne!(v["drc"]["added"], json!([]), "J11 placed badly: {v}");
+    let (code, sites) = p.both_in(
+        "board",
+        &[
+            "board",
+            "find-site",
+            id,
+            "--part",
+            "J11",
+            "--near",
+            "U1",
+            "--count",
+            "8",
+        ],
+    );
+    p.ok(&["board", "unplace", id, "J11"]);
+    if code != 0 {
+        assert_eq!(sites["error"]["code"], "site_none", "{sites}");
+        return;
+    }
+    for s in sites["result"]["sites"].as_array().unwrap() {
+        let at = format!(
+            "{},{}",
+            s["at"][0].as_i64().unwrap() as f64 / 1e6,
+            s["at"][1].as_i64().unwrap() as f64 / 1e6
+        );
+        let rot = (s["rotation_mdeg"].as_i64().unwrap() / 1000).to_string();
+        let v = p.ok(&[
+            "--dry-run",
+            "board",
+            "place",
+            id,
+            "J11",
+            "--side",
+            "bottom",
+            "--at",
+            &at,
+            "--rotation",
+            &rot,
+        ]);
+        for f in v["drc"]["added"].as_array().unwrap() {
+            assert_eq!(f["code"], "net_open", "site {at} {rot}: {f}");
+        }
+    }
+}
+
 #[test]
 fn the_buck_is_ready_for_its_board() {
     let p = Pair::buck();
@@ -16742,6 +16963,59 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
     );
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["result"]["fanned"].as_array().unwrap().len(), 10, "{v}");
+}
+
+/// `board fanout --id P` (ryueda 17.D): each fanned pad's stub tracks
+/// are `P-<pad>-0`, `-1` … and its via `P-<pad>-v0`, the pad written as
+/// an ID (`U1/4` as `u1-4`), so a round's fixture can pin them; an ID
+/// that isn't one is refused before anything is built.
+#[test]
+fn board_fanout_names_its_copper_by_id() {
+    let p = Pair::rp2040();
+    for args in rp2040_board::placed() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&["board", "fanout", id, "U1", "--id", "f1"]);
+    let fanned = v["fanned"].as_array().unwrap();
+    assert!(!fanned.is_empty(), "{v}");
+    for f in fanned {
+        let slug = f["pad"].as_str().unwrap().to_lowercase().replace('/', "-");
+        assert_eq!(f["via"]["id"], json!(format!("f1-{slug}-v0")), "{f}");
+        for (i, t) in f["stub"]["tracks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            assert_eq!(t, &json!(format!("f1-{slug}-{i}")), "{f}");
+        }
+    }
+    let via = fanned[0]["via"]["id"].as_str().unwrap();
+    for top in [&p.direct, &p.daemon] {
+        let proj = ryueda::project::Project::load(&top.join("board")).unwrap();
+        let bid = ryueda::id::Id::parse(id, "board").unwrap();
+        assert!(
+            proj.boards[&bid].vias.keys().any(|k| k.as_str() == via),
+            "{via} isn't on the board"
+        );
+    }
+    p.fails(
+        &["board", "fanout", id, "U3", "--id", "F 1"],
+        "invalid_id",
+        1,
+    );
+    // Without --id, as 17.C wrote it.
+    let (code, _) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0);
+    let (code, again) = p.run_in(
+        &p.daemon,
+        "board",
+        &["--dry-run", "board", "fanout", id, "U1"],
+    );
+    assert_eq!(code, 0, "{again}");
+    assert!(!again.to_string().contains("\"f1-"), "{again}");
 }
 
 /// `board fanout` on a partly routed board (ryueda 17.C's review): a GND

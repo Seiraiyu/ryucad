@@ -1457,6 +1457,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         via_in_pad: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
     #[serde(rename = "board.track.delete")]

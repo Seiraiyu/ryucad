@@ -3013,7 +3013,7 @@ enum BoardCmd {
     /// fanout.direction, .stub_max and .pads apply. --via-in-pad PAD lets
     /// one pad (an exposed pad) take its via in its own copper. What DRC
     /// passes is written as one change; the rest is listed under `left`
-    /// with why.
+    /// with why. --id P names the pad's copper P-<pad>-….
     Fanout {
         board: String,
         #[arg(value_name = "REF")]
@@ -3026,6 +3026,11 @@ enum BoardCmd {
         layer: Option<String>,
         #[arg(long = "via-in-pad", value_name = "PAD")]
         via_in_pad: Vec<String>,
+        /// Name what it writes: each pad's stub tracks <ID>-<pad>-0,
+        /// -1 … and its via <ID>-<pad>-v0, the pad as an ID (U3/57 as
+        /// u3-57), so a script can name them later.
+        #[arg(long)]
+        id: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -7296,6 +7301,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             classes,
             layer,
             via_in_pad,
+            id,
             expect,
         }) => Request::BoardFanout {
             dry_run: false,
@@ -7306,6 +7312,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             classes: classes.clone(),
             layer: layer.clone(),
             via_in_pad: via_in_pad.clone(),
+            id: id.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Unroute {
