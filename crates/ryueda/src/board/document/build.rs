@@ -95,6 +95,7 @@ fn view_failed(key: Key, why: &str) -> Fault {
 
 /// `doc` built from `inp`.
 pub fn build(doc: &Document, inp: &Inputs) -> Built {
+    let doc = &super::layout::place(doc, inp);
     let standard = doc.standard(inp.standard).draw();
     let unit = doc.unit();
     let mut out = Built::default();

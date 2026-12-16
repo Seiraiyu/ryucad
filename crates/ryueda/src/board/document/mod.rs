@@ -13,7 +13,7 @@ pub mod build;
 // pub mod cmd;
 // pub mod defaults;
 pub mod dims;
-// pub mod layout;
+pub mod layout;
 // pub mod notes;
 // pub mod output;
 pub mod refs;
