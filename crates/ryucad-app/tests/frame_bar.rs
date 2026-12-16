@@ -617,15 +617,16 @@ fn motion_project() -> Project {
     p
 }
 
-/// 300 frames paced as a 60 Hz display drives them, and the share of a
+/// `n` frames paced as a 60 Hz display drives them, and the share of a
 /// core the process used meanwhile.
 fn paced(
     h: &mut Harness<'static, App>,
+    n: usize,
     mut each: impl FnMut(&mut Harness<'static, App>, usize),
 ) -> (Run, Option<f64>) {
     let tick = Duration::from_micros(16_667);
     let (c0, t0) = (cpu(), Instant::now());
-    let run = measure(h, 300, |h, i| {
+    let run = measure(h, n, |h, i| {
         each(h, i);
         if let Some(d) = (t0 + tick * i as u32).checked_duration_since(Instant::now()) {
             std::thread::sleep(d);
@@ -648,16 +649,31 @@ fn s6_a_motion_playing() {
     wait_for(&mut h, "the motion playing", |a| {
         a.opened().ws.assembly.motions.playing()
     });
-    let (run, used) = paced(&mut h, |_, _| {});
+    let (run, used) = paced(&mut h, 300, |_, _| {});
     report("6. motion playing", &run);
-    if let Some(u) = used {
-        eprintln!("   process CPU: {:.0}% of a core", u * 100.0);
-    }
+    // 44.D's bars (#1515): the frame, and the process's CPU.
+    frame_bar("motion playing", &run, 3.0, 16.0);
+    processor("motion playing", used, 0.5);
     let r = h.state().opened().view.rect;
-    let (run, used) = paced(&mut h, |h, i| h.hover_at(along(r, i, 60)));
+    let (run, used) = paced(&mut h, 300, |h, i| h.hover_at(along(r, i, 60)));
     report("6. motion playing, pointer moving over it", &run);
-    if let Some(u) = used {
-        eprintln!("   process CPU: {:.0}% of a core", u * 100.0);
-    }
+    frame_bar("motion playing, pointer moving", &run, 3.0, 16.0);
+    processor("motion playing, pointer moving", used, 0.5);
     p.ok(&["motion", "show", "--off"]);
+}
+
+/// Prints the process's CPU over a paced run, a share of one core, and
+/// asserts it is at most `share` (44.D).
+fn processor(what: &str, used: Option<f64>, share: f64) {
+    let Some(u) = used else {
+        eprintln!("   process CPU: not read on this platform");
+        return;
+    };
+    eprintln!("   process CPU: {:.0}% of a core", u * 100.0);
+    assert!(
+        u <= bar(share),
+        "{what}: the process at {:.0}% of a core (bar {:.0}%)",
+        u * 100.0,
+        bar(share) * 100.0
+    );
 }
