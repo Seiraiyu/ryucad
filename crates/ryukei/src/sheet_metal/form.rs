@@ -335,7 +335,16 @@ fn path_outline(s: &FormSpec, reach: f64) -> (Vec<Point3>, Vec<usize>) {
     let Some(outer) = tools::mixed(&lp, -reach, 0.0, &open_at, 40) else {
         return none;
     };
-    let pts = chain::sample(&outer);
+    let mut pts = chain::sample(&outer);
+    if !open_at.is_empty() {
+        // An open stretch kept at offset zero meets its neighbours' offsets
+        // at a point the sampler can give twice, an ulp apart: one side.
+        let near = |a: Point2, b: Point2| crate::math::hypot(a.x - b.x, a.y - b.y) <= 1e-12;
+        pts.dedup_by(|b, a| near(*a, *b));
+        while pts.len() > 1 && near(pts[0], pts[pts.len() - 1]) {
+            pts.pop();
+        }
+    }
     // The sides lying along an open stretch's line.
     let on = |p: Point2, i: usize| {
         let (a, b) = chain::ends(&lp[i]);
