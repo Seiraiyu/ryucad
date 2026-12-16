@@ -35,8 +35,8 @@ ryueda-parts = { path = "../ryueda-parts" }
 # `cad` feature would pull ryucad-doc.
 ryupdm = { path = "../ryupdm", default-features = false }
 # ryucad's file format, for linked ryucad assemblies' lines through
-# ryupdm's structure reader (`cad`). It depends on ryukei and ryusketch
-# itself; `--no-default-features` builds without it.
+# ryupdm's structure reader (`cad`). It reaches no kernel crate (ryucad 48);
+# `--no-default-features` builds without it.
 ryucad-doc = { path = "../ryucad-doc", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

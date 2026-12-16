@@ -233,3 +233,12 @@ The design is document 1022 in the Coxswain planning project `ryucad-ryukei`; th
   - full.yml's macOS race compares `create` against `both`, 30,000 rounds each.
 
   Once the restart fault was fixed, the field didn't separate the two markers. Whether `both`'s extra 12 ms on each watched request is worth closing the race's rate (about 1.5 misses in 10,000 rounds under heavy noise) is the owner's decision. `RYU_SESSION_WATCH_MARKER=create` restores the old behaviour without a build.
+
+## ryucad-doc without the kernel (decided in ryucad 48)
+
+The design is document 1430 in the Coxswain planning project `ryucad-ryukei` (#978).
+
+- **Constants.** `ryu_math::tol` holds the numeric policy's `LINEAR_RESOLUTION`, `ANGULAR_RESOLUTION` and `SIZE_BOX_HALF`. `ryukei::tol` re-exports them, so every path and value is as it was. The rest of `ryukei::tol` is the kernel's tolerance model and stays there.
+- **`ryu-name`.** The stable name's value type (`Name`: `from_u128`, `to_u128`, `parse_hex`, the 32-hex-digit `Display`) is a crate with no dependencies. `ryukei::name::Name` is a re-export of it. Deriving a name stays in the kernel as the trait `ryukei::name::Derive`, so `Name::derive(…)` reads as before with the trait in scope. Its hash input is unchanged.
+- **Sketches.** ryucad-doc validates sketches on its own types, with the solver's rules and errors. The solver bridge is ryucad's (`sketch::Bridge`), and a seeded test holds the two checks to the same answers (see ryucad-sketches.md).
+- **The boundary.** `crates/ryucad-doc/tests/deps.rs` walks its `[dependencies]` by path at every depth and fails on any kernel crate, and CI's `ryupdm-core` job checks `cargo tree -p ryupdm` with `cad`. No golden moved.
