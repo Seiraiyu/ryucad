@@ -975,6 +975,7 @@ fn every_protocol_method_has_a_command() {
         ("board.describe", &["board", "describe"]),
         ("board.find_site", &["board", "find-site"]),
         ("board.unroute", &["board", "unroute"]),
+        ("board.fanout", &["board", "fanout"]),
         ("board.swap", &["board", "swap"]),
         ("board.impedance", &["board", "impedance"]),
         ("board.length", &["board", "length"]),
@@ -15661,4 +15662,285 @@ fn board_find_site_answers_vias_designators_and_parts() {
         "invalid_param",
         1,
     );
+}
+
+/// `board fanout` on the RP2040 placed with its planes and no copper
+/// (ryueda 17.C): U3's QFN recognised as a quad, its ten plane pads each
+/// given a via to its plane (GND to in1, +3V3 to in2) and a stub, most at
+/// the pattern's sites; DRC adds nothing; the exposed pad takes a via in
+/// its own copper only when named; a class fans out its signals; the
+/// write is one change, done once and undone.
+#[test]
+fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
+    let p = Pair::rp2040();
+    for args in rp2040_board::placed() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
+    assert_eq!(v["arrays"], json!({"U3": "quad"}), "{v}");
+    assert_eq!(v["left"], json!([]), "{v}");
+    assert_eq!(v["drc"]["added"], json!([]), "{v}");
+    assert_eq!(v["rounds"], 1, "{v}");
+    let fanned = v["fanned"].as_array().unwrap();
+    assert_eq!(fanned.len(), 10, "{v}");
+    for f in fanned {
+        let want = if f["net"] == "rail:gnd" { "in1" } else { "in2" };
+        assert_eq!(f["via"]["to_layer"], want, "{f}");
+        assert!(f["stub"]["length_nm"].as_i64().unwrap() <= 2_000_000, "{f}");
+    }
+    // U3/49's pattern site would touch U3/48's via (both +3V3): the
+    // guard refuses it and the finder's site is taken.
+    let pattern = fanned.iter().filter(|f| f["site"] == "pattern").count();
+    assert_eq!(pattern, 7, "{v}");
+    assert_eq!(
+        fanned.iter().find(|f| f["pad"] == "U3/49").unwrap()["site"],
+        "finder"
+    );
+    // The exposed pad (U3/57, GND) takes its via in its own copper only
+    // when named.
+    assert_eq!(
+        fanned.iter().find(|f| f["pad"] == "U3/57").unwrap()["site"],
+        "finder"
+    );
+    let v = p.ok(&[
+        "--dry-run",
+        "board",
+        "fanout",
+        id,
+        "U3",
+        "--via-in-pad",
+        "U3/57",
+    ]);
+    let ep = v["fanned"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["pad"] == "U3/57")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (ep["site"].clone(), ep["stub"].clone()),
+        (json!("in_pad"), Value::Null),
+        "{ep}"
+    );
+    // A class's signals (the QSPI bus) on U3 alone.
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3", "--class", "qspi"]);
+    assert_eq!(v["fanned"].as_array().unwrap().len(), 6, "{v}");
+    assert_eq!(v["left"], json!([]), "{v}");
+    // Written: once. Again, nothing is left to fan out; undo puts it back.
+    let v = p.ok(&["board", "fanout", id, "U3"]);
+    assert_eq!(v["drc"]["added"], json!([]), "{v}");
+    let e = p.fails(&["board", "fanout", id, "U3"], "fanout_none", 1);
+    assert_eq!(e["details"]["considered"], 10, "{e}");
+    let (code, _) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0);
+    let (code, v) = p.run_in(
+        &p.daemon,
+        "board",
+        &["--dry-run", "board", "fanout", id, "U3"],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["fanned"].as_array().unwrap().len(), 10, "{v}");
+}
+
+/// `board fanout` on a partly routed board (ryueda 17.C's review): a GND
+/// track already passes over U3/19's pattern site. The pad's via and
+/// stub never touch it (the owner's line: no autorouter): the site is
+/// refused, the pad takes another or is left naming the track under
+/// `joins`, and once written the pad and the track are still apart
+/// (`board measure`'s `same_island`).
+#[test]
+fn board_fanout_never_joins_its_nets_copper() {
+    let p = Pair::rp2040();
+    for args in rp2040_board::placed() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
+    let f19 = v["fanned"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["pad"] == "U3/19")
+        .unwrap()
+        .clone();
+    assert_eq!(f19["site"], "pattern", "{f19}");
+    assert_eq!(f19["via"]["at"], json!([27_788_000, 10_000_000]), "{f19}");
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        id,
+        "--net",
+        "rail:gnd",
+        "--layer",
+        "top",
+        "--path",
+        "27.788,9.5",
+        "27.788,10.5",
+        "--id",
+        "pass",
+    ]);
+    let track = format!("{id}:track/pass");
+    let joined = || {
+        let m = p.ok(&["board", "measure", id, "U3/19", "track/pass"]);
+        m["closest"]["same_island"]
+            .as_bool()
+            .unwrap_or_else(|| panic!("{m}"))
+    };
+    assert!(!joined());
+    let v = p.ok(&["board", "fanout", id, "U3"]);
+    assert_eq!(v["drc"]["added"], json!([]), "{v}");
+    match v["fanned"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["pad"] == "U3/19")
+    {
+        Some(f) => assert_ne!(f["site"], "pattern", "{v}"),
+        None => {
+            let l = v["left"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["pad"] == "U3/19")
+                .unwrap();
+            assert_eq!(l["joins"], track.as_str(), "{v}");
+        }
+    }
+    assert!(!joined(), "the fanout joined U3/19 to {track}: {v}");
+}
+
+/// `board fanout`'s refusals and its rule (ryueda 17.C), on the buck:
+/// nothing named, a part or pad the board doesn't have, a class with no
+/// nets, and the rule's `stub_max` too short for
+/// any site (`fanout_none`, every pad under `left` with `site_none`);
+/// `direction=any` takes the finder's sites, never the pattern's.
+#[test]
+fn board_fanout_refuses_typed_and_keeps_its_rule() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.fails(&["board", "fanout", id], "invalid_param", 1);
+    p.fails(&["board", "fanout", id, "U9"], "not_found", 1);
+    let e = p.fails(
+        &["board", "fanout", id, "C4", "--via-in-pad", "C4/9"],
+        "not_found",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "via_in_pad", "{e}");
+    p.fails(
+        &["board", "fanout", id, "C4", "--class", "nothing"],
+        "invalid_param",
+        1,
+    );
+    p.ok(&["board", "unroute", id, "C4"]);
+    p.ok(&["board", "rules", "set", id, "fanout.stub_max=0.1mm"]);
+    let e = p.fails(&["board", "fanout", id, "C4"], "fanout_none", 1);
+    assert_eq!(e["details"]["left"][0]["pad"], "C4/1", "{e}");
+    assert_eq!(e["details"]["left"][0]["code"], "site_none", "{e}");
+    p.ok(&["board", "rules", "unset", id, "fanout.stub_max"]);
+    p.ok(&["board", "rules", "set", id, "fanout.direction=any"]);
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "C4"]);
+    assert!(v.get("arrays").is_none(), "{v}");
+    assert!(
+        v["fanned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["site"] == "finder"),
+        "{v}"
+    );
+    let shown = p.ok(&["board", "rules", "show", id]);
+    assert_eq!(
+        shown["rules"]["board"]["fanout"],
+        json!({"direction": "any"}),
+        "{shown}"
+    );
+}
+
+/// `board fanout` with its pad's own pour split in two (ryueda 17.C's
+/// second review): a GND pour on the top around U3/19, solid to the pad,
+/// first whole: its stub and via land on the pad's own island and the
+/// pattern's site is taken. Then a cutout splits the pour between the
+/// pad and that site (islands kept): the site's stub and via would join
+/// the far island to the pad, a connection never asked for, so the site
+/// is refused, by island and not by pour.
+#[test]
+fn board_fanout_never_joins_its_pours_other_island() {
+    let p = Pair::rp2040();
+    for args in rp2040_board::placed() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    p.ok(&[
+        "board",
+        "pour",
+        "add",
+        id,
+        "--net",
+        "rail:gnd",
+        "--layer",
+        "top",
+        "--rect",
+        "26,8.5,30,11.5",
+        "--connect",
+        "solid",
+        "--islands",
+        "keep",
+        "--clearance",
+        "0.1mm",
+        "--id",
+        "split",
+    ]);
+    let u19 = |v: &Value| {
+        v["fanned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["pad"] == "U3/19")
+            .cloned()
+    };
+    // Whole: the pour is the pad's own island, so its site is free.
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
+    let f = u19(&v).unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(f["site"], "pattern", "{v}");
+    assert_eq!(f["via"]["at"], json!([27_788_000, 10_000_000]), "{f}");
+    // Split by a cutout between the pad and that site.
+    // `board pour edit` takes no cutouts: the pour's file is given one,
+    // a strip 0.04 mm wide across the pour, outside the session.
+    let rel = format!("board/boards/{id}/pours/split.json");
+    let mut pour: Value =
+        serde_json::from_str(&fs::read_to_string(p.direct.join(&rel)).unwrap()).unwrap();
+    let pt = |x: i64, y: i64| json!([x, y]);
+    let line = |x: i64, y: i64| json!({"type": "line", "to": [x, y]});
+    pour["cutouts"] = json!([{
+        "start": pt(27_620_000, 8_000_000),
+        "edges": [
+            line(27_660_000, 8_000_000),
+            line(27_660_000, 12_000_000),
+            line(27_620_000, 12_000_000),
+            line(27_620_000, 8_000_000),
+        ],
+    }]);
+    p.write(&rel, &serde_json::to_string_pretty(&pour).unwrap());
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
+    match u19(&v) {
+        Some(f) => assert_ne!(
+            f["site"], "pattern",
+            "the fanout joined the pour's islands: {v}"
+        ),
+        None => {
+            let l = v["left"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["pad"] == "U3/19")
+                .unwrap_or_else(|| panic!("{v}"));
+            assert_eq!(l["joins"], format!("{id}:pour/split"), "{v}");
+        }
+    }
 }

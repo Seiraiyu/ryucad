@@ -309,6 +309,10 @@ has '"command":"board route"' "a via site answers its stub's route"
 run board unroute main R3
 run board route main --net rail:vin --connection ratsnest:rail:vin:0 --candidates 2
 has '"candidates":[' "candidates are answered"
+# Fanout (ryueda 17.C): R3's vin pads, unrouted just now, each given a via
+# and its stub, as a dry run.
+run --dry-run board fanout main R3 --net rail:vin
+has '"fanned":[{' "R3's vin pad takes a via"
 run undo
 # Footprints by command (ryueda 7.F): one drawn by ops, rendered, judged
 # by the lint and deleted.

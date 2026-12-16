@@ -2892,6 +2892,32 @@ enum BoardCmd {
         #[command(flatten)]
         expect: Expect,
     },
+    /// Escape pads to vias (no route beyond each pad's own stub): a
+    /// part's pads on plane nets (a pour on an inner layer), or with
+    /// --net / --class those nets' pads (on the parts, when named too).
+    /// Each pad not already on a via or track gets one via, at its
+    /// array's escape pattern's site (two rows, quad, grid) or the
+    /// nearest legal one, reaching --layer (else the net's nearest
+    /// plane, else the far side), with its stub; the board rules'
+    /// fanout.direction, .stub_max and .pads apply. --via-in-pad PAD lets
+    /// one pad (an exposed pad) take its via in its own copper. What DRC
+    /// passes is written as one change; the rest is listed under `left`
+    /// with why.
+    Fanout {
+        board: String,
+        #[arg(value_name = "REF")]
+        parts: Vec<String>,
+        #[arg(long = "net")]
+        nets: Vec<String>,
+        #[arg(long = "class")]
+        classes: Vec<String>,
+        #[arg(long)]
+        layer: Option<String>,
+        #[arg(long = "via-in-pad", value_name = "PAD")]
+        via_in_pad: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
     /// The unrouted connections of the board's open nets: for each, the
     /// nearest link joining two of its islands, with each end's reference,
     /// layer and point. --net for one net, --ref for a part's.
@@ -6839,6 +6865,25 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             reference: reference.clone(),
             of: of.clone(),
             footprint: footprint.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Fanout {
+            board,
+            parts,
+            nets,
+            classes,
+            layer,
+            via_in_pad,
+            expect,
+        }) => Request::BoardFanout {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            parts: parts.clone(),
+            nets: nets.clone(),
+            classes: classes.clone(),
+            layer: layer.clone(),
+            via_in_pad: via_in_pad.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Unroute {

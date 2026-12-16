@@ -2614,6 +2614,23 @@ fn dispatch(
             footprint.as_deref(),
             expected_revision.as_deref(),
         ),
+        Request::BoardFanout {
+            dry_run: _,
+            brief: _,
+            board,
+            parts,
+            nets,
+            classes,
+            layer,
+            via_in_pad,
+            expected_revision,
+        } => crate::board::fanoutcmd::fanout(
+            session,
+            &board,
+            &serde_json::json!({"parts": parts, "nets": nets, "classes": classes,
+                                "layer": layer, "via_in_pad": via_in_pad}),
+            expected_revision.as_deref(),
+        ),
         Request::BoardUnroute {
             dry_run: _,
             brief: _,
