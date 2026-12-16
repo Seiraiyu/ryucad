@@ -442,6 +442,19 @@ sym_pin_inward exit 1 "Sym pin inward"
   side str The side it points to now, back across its body.
   wanted str The side that points it away from its body.
 
+sym_active_low exit 1 "Sym active low"
+  symbol str The symbol, by its library reference.
+  pins arr The pin whose name is written another way, by number.
+  name str The pin's name as written.
+  want str The name in the standards' active-low form.
+  fixes arr The ops that rename the pin so.
+
+title_block_invalid exit 1 "Title block invalid"
+
+title_block_image_unsupported exit 1 "Title block image unsupported"
+  source str The source file, as the import names it.
+  item str The source item left out of the title block.
+
 board_clash exit 1 "Board clash"
   board str The board, by ID.
   finding obj The merged board's DRC finding neither side had.
