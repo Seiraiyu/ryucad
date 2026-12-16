@@ -7228,6 +7228,47 @@ fn a_boards_pads_are_listed_with_their_nets() {
     assert_eq!(s["notices"], json!([]));
 }
 
+/// The breakout with R1's footprint (R_0402) jumpering its two pads
+/// inside the part (ryueda 22.C): its two nets meet in the part, a short
+/// no copper makes, and the second pad's net is the first's.
+#[test]
+fn a_jumper_between_two_nets_is_a_short_inside_the_part() {
+    let p = Pair::projects();
+    for (path, text) in breakout::footprints() {
+        let text = if path.ends_with("/r_0402.json") {
+            let mut v: Value = serde_json::from_str(&text).unwrap();
+            v["jumpers"] = json!([["1", "2"]]);
+            v["format"] = json!(4);
+            serde_json::to_string_pretty(&v).unwrap()
+        } else {
+            text
+        };
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let (_, drc) = p.both_in("board", &["board", "drc", "main"]);
+    let report = &drc["error"]["details"]["report"];
+    let shorts: Vec<&Value> = report["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{drc}"))
+        .iter()
+        .filter(|f| f["code"] == "net_short")
+        .collect();
+    assert_eq!(shorts.len(), 1, "{report}");
+    let refs = shorts[0]["refs"].to_string();
+    assert!(
+        refs.contains("main:R1/1") && refs.contains("main:R1/2"),
+        "{refs}"
+    );
+}
+
 #[test]
 fn boards_render_to_png_and_svg() {
     let p = Pair::breakout();
