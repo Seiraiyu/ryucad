@@ -105,50 +105,68 @@ pub fn choose(
     pr: &Projector,
     height: f64,
 ) -> (Vec<Drawn>, Vec<(BodyKey, Quality)>) {
+    choose_in(model, picker, pr, height, PAR_BODIES)
+}
+
+/// How many bodies in view [`choose`] takes before it goes parallel:
+/// below it the frame thread does it alone, since waking rayon's pool on
+/// every frame of a playing motion kept its workers spinning (#1515).
+pub const PAR_BODIES: usize = 4096;
+
+/// [`choose`], parallel from `par_from` bodies in view.
+fn choose_in(
+    model: &Model,
+    picker: &Picker,
+    pr: &Projector,
+    height: f64,
+    par_from: usize,
+) -> (Vec<Drawn>, Vec<(BodyKey, Quality)>) {
     use rayon::prelude::*;
     let (_, _, forward) = pr.camera.basis();
     let cull = pr.cull();
     let seen = picker.seen(|lo, hi| cull.sight(lo, hi));
     type Want = (f64, BodyKey, Quality);
-    let chosen: Vec<(Drawn, Option<Want>)> = seen
-        .par_iter()
-        .filter_map(|b| {
-            let (lo, hi) = (b.lo, b.hi);
-            let pixels = pr.box_pixels(lo, hi, height);
-            if pixels < DRAWN_FROM {
-                return None;
+    let one = |b: &crate::core::pick::Seen<'_>| -> Option<(Drawn, Option<Want>)> {
+        let (lo, hi) = (b.lo, b.hi);
+        let pixels = pr.box_pixels(lo, hi, height);
+        if pixels < DRAWN_FROM {
+            return None;
+        }
+        let level = level(pixels, model.base);
+        let found = if level_of(b.first, model.base) == level {
+            Some(Arc::clone(b.first))
+        } else if level_of(b.mesh, model.base) == level {
+            Some(Arc::clone(b.mesh))
+        } else {
+            model.mesh_at(b.key, level)
+        };
+        let mut want = None;
+        let (shown, at) = match found {
+            Some(m) => (m, level),
+            None => {
+                let middle = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+                let rel = [0, 1, 2].map(|k| middle[k] - pr.camera.eye[k]);
+                let depth = rel[0] * forward[0] + rel[1] * forward[1] + rel[2] * forward[2];
+                want = Some((depth, (**b.key).clone(), level));
+                (Arc::clone(b.mesh), level_of(b.mesh, model.base))
             }
-            let level = level(pixels, model.base);
-            let found = if level_of(b.first, model.base) == level {
-                Some(Arc::clone(b.first))
-            } else if level_of(b.mesh, model.base) == level {
-                Some(Arc::clone(b.mesh))
-            } else {
-                model.mesh_at(b.key, level)
-            };
-            let mut want = None;
-            let (shown, at) = match found {
-                Some(m) => (m, level),
-                None => {
-                    let middle = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
-                    let rel = [0, 1, 2].map(|k| middle[k] - pr.camera.eye[k]);
-                    let depth = rel[0] * forward[0] + rel[1] * forward[1] + rel[2] * forward[2];
-                    want = Some((depth, (**b.key).clone(), level));
-                    (Arc::clone(b.mesh), level_of(b.mesh, model.base))
-                }
-            };
-            let d = Drawn {
-                key: Arc::clone(b.key),
-                mesh: shown,
-                level: at,
-                base: Arc::clone(b.mesh),
-                pose: b.pose,
-                edges: pixels >= EDGES_FROM,
-                sheet: b.sheet,
-            };
-            Some((d, want))
-        })
-        .collect();
+        };
+        let d = Drawn {
+            key: Arc::clone(b.key),
+            mesh: shown,
+            level: at,
+            base: Arc::clone(b.mesh),
+            pose: b.pose,
+            edges: pixels >= EDGES_FROM,
+            sheet: b.sheet,
+        };
+        Some((d, want))
+    };
+    let chosen: Vec<(Drawn, Option<Want>)> = if seen.len() >= par_from {
+        seen.par_iter().filter_map(one).collect()
+    } else {
+        seen.iter().filter_map(one).collect()
+    };
     let mut drawn = Vec::with_capacity(chosen.len());
     let mut wanted = Vec::new();
     for (d, w) in chosen {
@@ -528,6 +546,45 @@ mod tests {
             hash: "h".into(),
             mesh: Err(serde_json::json!(null)),
         }
+    }
+
+    #[test]
+    fn the_frame_thread_chooses_as_the_pool_does() {
+        // #1515: below `PAR_BODIES` the frame thread chooses alone; the
+        // same bodies, levels, poses and wants as in parallel.
+        let xs: Vec<f64> = (0..300).map(|i| (i as f64 - 150.0) * 0.05).collect();
+        let m = row(&xs);
+        let picker = Picker::new(&m);
+        let camera = ryucad::view::Camera {
+            eye: [0.0, -2.0, 0.5],
+            target: [0.0, 0.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            projection: ryucad::view::Projection::Perspective { fov_deg: 30.0 },
+        };
+        let pr = Projector::new(&camera, 1.5, [0.0; 3], 10.0);
+        let summary = |(drawn, wanted): (Vec<Drawn>, Vec<(BodyKey, Quality)>)| {
+            let d: Vec<_> = drawn
+                .iter()
+                .map(|d| {
+                    (
+                        d.key.clone(),
+                        d.level,
+                        d.pose,
+                        d.edges,
+                        Arc::as_ptr(&d.mesh),
+                    )
+                })
+                .collect();
+            (d, wanted)
+        };
+        let alone = summary(choose_in(&m, &picker, &pr, 400.0, usize::MAX));
+        let pool = summary(choose_in(&m, &picker, &pr, 400.0, 0));
+        assert!(!alone.0.is_empty());
+        assert_eq!(alone, pool);
+        assert!(
+            xs.len() < PAR_BODIES,
+            "this model is chosen on the frame thread"
+        );
     }
 
     #[test]
