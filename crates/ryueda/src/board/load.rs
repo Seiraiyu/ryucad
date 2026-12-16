@@ -241,7 +241,15 @@ fn load_one(
             }
             (VIAS, Kind::Dir) => {
                 any |= routes(
-                    src, &path, VIAS, VIA_KIND, "via", &mut hashes, faults, &mut vias, via_faults,
+                    src,
+                    &path,
+                    VIAS,
+                    VIA_KIND,
+                    "via",
+                    &mut hashes,
+                    faults,
+                    &mut vias,
+                    via_faults,
                 )?;
             }
             (HOLES, Kind::Dir) => {
@@ -511,6 +519,101 @@ fn judge_via(v: &mut Loaded<Via>, n: usize, path: &str) {
         v.faults
             .push(invalid("a via runs from a layer to one below it", "/from").with("path", path));
     }
+}
+
+/// Board `old` carried to `src` after writes to `written` (paths within
+/// its folder, `tracks/t1.json`), reading only those (ryueda 21.B,
+/// #1126). `None` where only a whole read can say: the board file or its
+/// rules written, a board file that doesn't read, or a path that isn't
+/// one route or placement file; the caller reads the board whole.
+pub fn update(src: &dyn Source, old: &BoardFiles, written: &[&str]) -> Result<Option<BoardFiles>> {
+    let Ok(file) = &old.board.item else {
+        return Ok(None);
+    };
+    let n = super::stackup::copper_count(file);
+    let dir = join(BOARDS, old.id.as_str());
+    let mut b = old.clone();
+    for rel in written {
+        let Some((folder, name)) = rel.split_once('/') else {
+            return Ok(None);
+        };
+        if name.contains('/') {
+            return Ok(None);
+        }
+        let at = join(&dir, rel);
+        let bytes = src.read_shared(&at)?;
+        let now = bytes.as_ref().map(|bytes| file_hash(bytes));
+        let was = match now {
+            Some(h) => b.hashes.insert((*rel).to_owned(), h),
+            None => b.hashes.remove(*rel),
+        };
+        for h in was.iter().chain(&now) {
+            xor(&mut b.digest, &entry(rel, h));
+        }
+        let stem = name.strip_suffix(".json");
+        macro_rules! route {
+            ($map:ident, $what:literal, $kind:expr, $check:expr, $judge:expr) => {{
+                let Some(id) = stem.and_then(|s| Id::parse(s, $what).ok()) else {
+                    return Ok(None);
+                };
+                match &bytes {
+                    Some(bytes) => {
+                        let mut l = read_route(bytes, &at, $kind, $check);
+                        let judge: fn(&mut Loaded<_>, usize, &str) = $judge;
+                        judge(&mut l, n, &at);
+                        b.$map.insert(id, l);
+                    }
+                    None => {
+                        b.$map.remove(&id);
+                    }
+                }
+            }};
+        }
+        fn none<T>(_: &mut Loaded<T>, _: usize, _: &str) {}
+        match folder {
+            PLACEMENTS => {
+                let Some(occ) = stem.and_then(occurrence_of) else {
+                    return Ok(None);
+                };
+                match &bytes {
+                    Some(bytes) => {
+                        b.placements.insert(occ, read_placement(bytes, &at));
+                    }
+                    None => {
+                        b.placements.remove(&occ);
+                    }
+                }
+            }
+            TRACKS => route!(tracks, "track", TRACK_KIND, track_faults, judge_track),
+            VIAS => route!(vias, "via", VIA_KIND, via_faults, judge_via),
+            HOLES => route!(holes, "hole", HOLE_KIND, hole_faults, none),
+            DRAWINGS => route!(
+                drawings,
+                "drawing",
+                DRAWING_KIND,
+                super::drawing::judge,
+                none
+            ),
+            KEEPOUTS => route!(
+                keepouts,
+                "keepout",
+                KEEPOUT_KIND,
+                |_| Vec::new(),
+                judge_keepout
+            ),
+            POURS => route!(pours, "pour", POUR_KIND, |_| Vec::new(), judge_pour),
+            crate::si::channel::CHANNELS => route!(
+                channels,
+                "channel",
+                crate::si::channel::KIND,
+                crate::si::channel::Channel::check,
+                none
+            ),
+            _ => return Ok(None),
+        }
+    }
+    b.revision = revision_of(&b.digest, b.hashes.len());
+    Ok(Some(b))
 }
 
 /// One route folder's files, each `<id>.json`, hashed into the board's
@@ -791,6 +894,53 @@ mod tests {
         assert_eq!(parts["b"].len(), 1);
         let all: Vec<Fault> = parts.into_values().flatten().collect();
         assert_eq!(format!("{all:?}"), format!("{:?}", load(&f).unwrap().1));
+    }
+
+    /// A board carried by its written files (ryueda 21.B) is the board
+    /// read whole from the same files; the board file, its rules, a file
+    /// of no kind and a name no object takes are left to a whole read.
+    #[test]
+    fn a_board_carried_by_its_written_files_is_the_board_read_whole() {
+        let id = Id::parse("b", "board").unwrap();
+        let before = files(&[
+            ("boards/b/board.json", BOARD),
+            ("boards/b/placements/s1.u1.json", PLACED),
+            ("boards/b/tracks/t1.json", TRACK),
+        ]);
+        let old = load(&before).unwrap().0.remove(&id).unwrap();
+        let whole = |f: &Files<String, Vec<u8>>| load(f).unwrap().0.remove(&id).unwrap();
+        let mut after = before.clone();
+        // A track on a layer the board lacks: its fault is judged too.
+        let inner = TRACK
+            .replace(r#""format":1"#, r#""format":2"#)
+            .replace(r#""layer":"top""#, r#""layer":"in2""#);
+        after.insert("boards/b/tracks/t2.json".into(), inner.into_bytes());
+        after.insert("boards/b/vias/v1.json".into(), VIA.as_bytes().to_vec());
+        after.insert(
+            "boards/b/placements/s1.u1.json".into(),
+            PLACED.replace("[1,2]", "[3,4]").into_bytes(),
+        );
+        after.remove("boards/b/tracks/t1.json");
+        let written = [
+            "tracks/t2.json",
+            "vias/v1.json",
+            "placements/s1.u1.json",
+            "tracks/t1.json",
+        ];
+        let got = update(&after, &old, &written).unwrap().expect("carried");
+        assert_eq!(format!("{got:?}"), format!("{:?}", whole(&after)));
+        let t2 = &got.tracks[&Id::parse("t2", "track").unwrap()];
+        assert!(!t2.faults.is_empty());
+        for w in [
+            "board.json",
+            "rules.json",
+            "notes.txt",
+            "tracks/Bad.json",
+            "tracks/x/y.json",
+            "other/z.json",
+        ] {
+            assert!(update(&before, &old, &[w]).unwrap().is_none(), "{w}");
+        }
     }
 
     /// A board's revision is a set hash of its files' entries (ryueda
