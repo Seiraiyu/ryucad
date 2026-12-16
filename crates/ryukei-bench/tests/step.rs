@@ -2024,3 +2024,71 @@ fn occt_reads_ryucads_tapped_plate_and_its_aspects_hold_their_forms() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// #1428: KiCad 9.0.9's two bodies whose check found crossings
+/// (`scripts/fetch-kicad.sh`, CC-BY-SA-4.0 with KiCad's exception, never
+/// committed), judged by OCCT's self-interference test on the files as
+/// KiCad ships them and on ryukei's healed bodies written back. The
+/// Murata OKI-78SR's pin cylinder and torus run tangent to two planes of
+/// its slot inside their faces: OCCT finds that too, so ryukei's four
+/// `FacesCross` are KiCad's. The AAVID heatsink's NURBS corner lies within
+/// its edge's tolerance of the plane: OCCT finds nothing, and ryukei's
+/// one crossing was false (ryukei 28.C).
+#[test]
+#[ignore = "needs scripts/fetch-kicad.sh's library; devcontainer only"]
+fn occt_judges_1428s_kicad_bodies() {
+    let lib = std::env::var_os("RYUEDA_KICAD_CORPUS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/kicad"))
+        .join("kicad-packages3D-9.0.9");
+    let dir = std::env::temp_dir().join("ryukei-bench-1428");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, crosses) in [
+        (
+            "Heatsink.3dshapes/Heatsink_AAVID_573300D00010G_TO-263.step",
+            false,
+        ),
+        (
+            "Converter_DCDC.3dshapes/Converter_DCDC_Murata_OKI-78SR_Vertical.step",
+            true,
+        ),
+    ] {
+        let path = lib.join(file);
+        let found = occt::Solid::read_step(&path, false)
+            .unwrap()
+            .self_interference();
+        println!("{file}: OCCT finds {} self-interferences", found.len());
+        for x in &found {
+            println!("  {x:?}");
+        }
+        assert_eq!(!found.is_empty(), crosses, "{file}: {found:#?}");
+        // ryukei's healed bodies, written and read back by OCCT: printed
+        // for the record on #1428, not asserted (healing moves edges
+        // within their tolerances).
+        let model = read(&std::fs::read(&path).unwrap(), &opts()).unwrap();
+        let bodies: Vec<Body> = model
+            .bodies
+            .iter()
+            .filter_map(|b| b.result.as_ref().ok().map(|(body, _, _)| body.clone()))
+            .collect();
+        let bytes = write(
+            &WriteModel {
+                products: vec![part("healed", bodies)],
+            },
+            &write_opts(LengthUnit::Millimeter),
+        )
+        .unwrap();
+        let out = dir.join(file.replace('/', "_"));
+        std::fs::write(&out, &bytes).unwrap();
+        let healed = occt::Solid::read_step(&out, false)
+            .unwrap()
+            .self_interference();
+        println!(
+            "{file} healed by ryukei: OCCT finds {} self-interferences",
+            healed.len()
+        );
+        for x in &healed {
+            println!("  {x:?}");
+        }
+    }
+}

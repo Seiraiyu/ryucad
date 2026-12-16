@@ -155,6 +155,7 @@ fn one_chain(body: &Body, edges: &[EdgeId]) -> bool {
 mod tests {
     use super::*;
     use crate::geom::{Frame, Plane, Point3, Rigid, UnitVector3, Vector3};
+    use crate::name::Derive;
     use crate::name::{FaceRole, Name, OpKey, Role};
     use crate::primitive;
     use crate::work::Meter;

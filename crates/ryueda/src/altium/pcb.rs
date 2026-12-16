@@ -391,6 +391,37 @@ pub(crate) mod tests {
         out
     }
 
+    /// A via as long as LimeSDR's, its stack's bytes at the offsets
+    /// `pcblib` reads (ryueda 22.B).
+    #[allow(clippy::too_many_arguments)]
+    pub fn via_stacked(
+        net: u16,
+        c: [i32; 2],
+        diameter: i32,
+        hole: i32,
+        span: [u8; 2],
+        mode: u8,
+        diameters: [i32; 32],
+        removed: [bool; 32],
+    ) -> Vec<u8> {
+        let mut blk = prefixed(74, net, 0xFFFF, 0xFFFF, 308);
+        blk[13..17].copy_from_slice(&c[0].to_le_bytes());
+        blk[17..21].copy_from_slice(&c[1].to_le_bytes());
+        blk[21..25].copy_from_slice(&diameter.to_le_bytes());
+        blk[25..29].copy_from_slice(&hole.to_le_bytes());
+        blk[29] = span[0];
+        blk[30] = span[1];
+        blk[74] = mode;
+        for k in 0..32 {
+            blk[75 + 4 * k..79 + 4 * k].copy_from_slice(&diameters[k].to_le_bytes());
+            blk[209 + k] = u8::from(removed[k]);
+        }
+        let mut out = vec![3u8];
+        out.extend_from_slice(&(blk.len() as u32).to_le_bytes());
+        out.extend(blk);
+        out
+    }
+
     /// A text primitive (object 5) of component `comp`: a designator
     /// (or a comment) at `at` saying `text`.
     pub fn text(layer: u8, comp: u16, at: [i32; 2], text: &str, designator: bool) -> Vec<u8> {

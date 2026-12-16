@@ -23,6 +23,17 @@ pub struct VersionInfo {
     /// read (0 from a ryueda before it was said).
     #[serde(default)]
     pub schema_outputs: u64,
+    /// The agent skills this build ships (ryueda 15.F): how many, and
+    /// build.rs's hash of their files (empty from a ryueda before them).
+    #[serde(default)]
+    pub skills: SkillsInfo,
+}
+
+/// [`VersionInfo::skills`]: the same shape as ryucad's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillsInfo {
+    pub count: usize,
+    pub hash: String,
 }
 
 impl VersionInfo {
@@ -34,6 +45,17 @@ impl VersionInfo {
             target: env!("RYUEDA_TARGET").to_owned(),
             protocol: PROTOCOL_VERSION,
             schema_outputs: crate::OUTPUT_SCHEMA,
+            skills: {
+                let s = crate::skills::shipped();
+                SkillsInfo {
+                    count: s
+                        .files
+                        .iter()
+                        .filter(|(p, _)| p.ends_with("/SKILL.md"))
+                        .count(),
+                    hash: s.hash.to_owned(),
+                }
+            },
         }
     }
 
@@ -1491,12 +1513,20 @@ pub enum Request {
         to: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// Diameters on given copper layers, `LAYER=SIZE` (ryueda 22.B).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        diameter_on: Vec<String>,
+        /// Its copper where nothing of its net connects: `keep`,
+        /// `remove` or `remove_keep_ends` (ryueda 22.B).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unused: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ops: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
-    /// A via locked against shoves, or unlocked (ryueda 8.A).
+    /// A via locked against shoves, or unlocked (ryueda 8.A); its
+    /// per-layer diameters and unused rule (ryueda 22.B).
     #[serde(rename = "board.via.edit")]
     BoardViaEdit {
         /// Judge and check the write without writing it (ryueda 8.A).
@@ -1509,6 +1539,11 @@ pub enum Request {
         via: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lock: Option<bool>,
+        /// `LAYER=SIZE`; an empty SIZE takes a layer's diameter out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        diameter_on: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unused: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },

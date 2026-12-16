@@ -214,8 +214,9 @@ const KNOWN_ALTIUM: &[(&str, usize, &str)] = &[
     (
         "titan",
         64,
-        "Automatic scope with ports and no sheet entries is Altium's Flat, and its harness ports' \
-         members are in .Harness files the import doesn't read (#1396)",
+        "Automatic, resolved hierarchical (22.B: the top sheet's symbols carry 34 sheet \
+         entries; read as Flat, 284 pins differ), and the rest are pins only harnesses reach: \
+         harness ports' members are in .Harness files (#1396, 18.C)",
     ),
 ];
 
@@ -1816,11 +1817,9 @@ fn kicad_drc(report: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
 /// Copper layers whose Gerber differs from KiCad's for a known reason,
 /// printed rather than asserted: (project, KiCad layer, the issues).
 const KNOWN_GERBER: &[(&str, &str, &str)] = &[
-    // Inner rings KiCad removes (remove_unused_layers).
-    ("osm-l-bmc-som", "In2.Cu", "#1382"),
-    ("osm-l-bmc-som", "In4.Cu", "#1382"),
-    ("osm-l-bmc-som", "In5.Cu", "#1382"),
-    ("osm-l-bmc-som", "In7.Cu", "#1382"),
+    // osm-l-bmc-som's inner rings (#1382) are gone: ryueda 22.B reads
+    // its vias' remove_unused_layers, and In2/In4/In5/In7 differ by 28,
+    // 226, 384 and 2 pixels, under FEW_PX.
     // The plated mounting holes' rings.
     ("lpddr4-test-board", "F.Cu", "#1383"),
     ("lpddr4-test-board", "B.Cu", "#1383"),
@@ -2314,28 +2313,30 @@ const KNOWN_ALTIUM_PNP: &[(&str, &str, &str)] = &[];
 /// Copper layers of the Altium projects whose Gerber differs from ours
 /// where it may not: (set, our layer, the most pixels of ours that may
 /// lack Altium's copper, why). The ceiling sits a little over what the
-/// difference is (LimeSDR's 42,481 to 47,937), so a regression still
-/// fails.
+/// difference is (LimeSDR's 12,867 to 16,763 since 22.B read its vias'
+/// removed pads, 42,481 to 47,937 before), so a regression still fails.
 const KNOWN_ALTIUM_GERBER: &[(&str, &str, usize, &str)] = &[
-    ("limesdr-usb", "in1", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in2", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in3", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in4", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in5", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in6", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in7", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in8", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in9", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in10", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in1", 18_500, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in2", 17_500, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in3", 18_000, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in4", 14_500, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in5", 18_000, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in6", 18_500, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in7", 17_000, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in8", 17_500, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in9", 18_500, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in10", 18_500, OUTPUT_LEFT_OUT),
 ];
 
-/// LimeSDR's Gerbers leave out inner pads that connect to nothing (about
-/// 900 flashes an inner layer against 4,000 on the outer ones, where its
-/// board has 2,041 vias), as Altium's per-layer via and pad sizes say;
-/// ryueda's vias and through pads have one size on every layer they span
-/// (per-layer via diameters wait: #1402).
-const UNUSED_INNER_PADS: &str =
-    "Altium left out unconnected inner pads; ryueda's vias have one size on every layer (#1402)";
+/// What LimeSDR's Gerbers still leave out that its PcbDoc doesn't say
+/// (ryueda 22.B, #1402): on every inner layer, about 14 through pads
+/// (J13–J21, LEDS1 and LEDS2) and vias with no removal flag that connect
+/// to nothing there, which Altium's output removed (its CAM's
+/// unconnected mid-layer pads option; no Pads6 field or other stream
+/// says so). The vias' own flags (1,401 vias) are read, and `flashed`
+/// judges the rest; checked by matching ours' flashes against Altium's.
+const OUTPUT_LEFT_OUT: &str =
+    "Altium's output removed unconnected inner pads its PcbDoc doesn't record (#1402)";
 
 /// The pinned Altium projects against the outputs their repositories
 /// publish (ryueda 11.D): each pick-and-place row (gbpp's and LimeSDR's
@@ -2822,4 +2823,91 @@ fn the_gate_rounds_replay() {
             drc["result"]["warnings"]
         );
     }
+}
+
+/// LimeSDR-USB's vias as its PcbDoc stores them (ryueda 22.B, #1402's
+/// oracle): how many say each stack mode, and how many left some of
+/// their pads out as unused. Its inner Gerbers flash far fewer pads than
+/// its vias span; the flags say which.
+#[test]
+#[ignore]
+fn pinned_limesdr_vias_say_their_stacks() {
+    let pcb =
+        corpus().join("altium-projects/limesdr-usb/hardware/plug/1v4/PCB/LimeSDR-USB_1v4.PcbDoc");
+    if !pcb.exists() {
+        assert!(
+            std::env::var_os("RYUEDA_REQUIRE_ALTIUM").is_none(),
+            "{} isn't fetched: sh scripts/fetch-import-corpus.sh",
+            pcb.display()
+        );
+        return;
+    }
+    let d = ryueda::altium::pcb::read(&std::fs::read(&pcb).unwrap()).unwrap();
+    let mut modes: BTreeMap<u8, usize> = BTreeMap::new();
+    let (mut removed, mut ends) = (0, 0);
+    for (_, _, _, p) in &d.prims {
+        if let ryueda::altium::pcblib::Prim::Via {
+            stack, diameter, ..
+        } = p
+        {
+            *modes.entry(stack.mode).or_default() += 1;
+            removed += usize::from(stack.removed.iter().any(|r| *r));
+            ends += usize::from(stack.removed[0] || stack.removed[31]);
+            if stack.mode == 0 {
+                assert!(stack.diameters[..11].iter().all(|x| x == diameter));
+            }
+        }
+    }
+    println!("limesdr vias by stack mode {modes:?}, {removed} with removed pads");
+    assert_eq!(modes, BTreeMap::from([(0, 2_099)]));
+    assert_eq!((removed, ends), (1_401, 0), "inner pads only");
+}
+
+/// The pinned Altium boards' pads by stack mode (ryueda 22.B): mode 1
+/// (top-middle-bottom) and mode 2 (a full stack, its mid layers' sizes in
+/// the size-and-shape block) become a through pad's stack.
+#[test]
+#[ignore]
+fn pinned_altium_pad_stacks() {
+    let dir = corpus().join("altium-projects");
+    if !dir.exists() {
+        assert!(
+            std::env::var_os("RYUEDA_REQUIRE_ALTIUM").is_none(),
+            "{} isn't fetched: sh scripts/fetch-import-corpus.sh",
+            dir.display()
+        );
+        return;
+    }
+    let mut files = Vec::new();
+    let mut todo = vec![dir];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else if p
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("pcbdoc"))
+            {
+                files.push(p);
+            }
+        }
+    }
+    files.sort();
+    let mut modes: BTreeMap<u8, usize> = BTreeMap::new();
+    for f in &files {
+        let d = ryueda::altium::pcb::read(&std::fs::read(f).unwrap()).unwrap();
+        for (_, _, _, p) in &d.prims {
+            if let ryueda::altium::pcblib::Prim::Pad(pd) = p {
+                *modes.entry(pd.stack).or_default() += 1;
+            }
+        }
+    }
+    println!("{} boards' pads by stack mode {modes:?}", files.len());
+    // titan's two full stacks and one top-middle-bottom (a square top on
+    // a round mid), us-plus-cpm's four top-middle-bottom ones of no mid
+    // or bottom size, and cf2loco's one full stack of no size
+    // (`pcblib::Pad6::pad` reads them all).
+    assert_eq!(modes.get(&1), Some(&5), "{modes:?}");
+    assert_eq!(modes.get(&2), Some(&3), "{modes:?}");
 }

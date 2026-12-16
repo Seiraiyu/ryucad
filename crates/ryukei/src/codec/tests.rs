@@ -1,6 +1,7 @@
 use super::*;
 use crate::geom::pipe::tests::on_plane;
 use crate::geom::{Rigid, Vector2};
+use crate::name::Derive;
 use crate::name::{OpKey, Role};
 use crate::primitive;
 use crate::topo::fixture::{hollow_cube, tetrahedron};

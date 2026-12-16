@@ -21,6 +21,14 @@ use std::path::Path;
 /// Creates a project (or with `library`, a library project) in `root`.
 /// Not a session request: there is no project to open until this has run.
 pub fn init(root: &Path, unit: Option<Unit>, library: bool) -> Result<Value> {
+    init_with(root, unit, library, false)
+}
+
+/// [`init`], and with `agents_md` an AGENTS.md for agents arriving at the
+/// project (ryueda 15.F, as ryucad's init), and a CLAUDE.md naming it,
+/// each only when absent: `agents_md` in the answer is `written`, `kept`
+/// (one was there) or `skipped`.
+pub fn init_with(root: &Path, unit: Option<Unit>, library: bool, agents_md: bool) -> Result<Value> {
     for (file, what) in [
         (MANIFEST, "a ryueda project"),
         ("ryucad.json", "a ryucad project"),
@@ -54,6 +62,21 @@ pub fn init(root: &Path, unit: Option<Unit>, library: bool) -> Result<Value> {
     if ryu_git::drivers::discover(root, false).is_some() {
         out["git"] = crate::drivers::install(root, true)?;
     }
+    let agents = root.join("AGENTS.md");
+    out["agents_md"] = json!(if !agents_md {
+        "skipped"
+    } else if agents.exists() {
+        "kept"
+    } else {
+        let text =
+            ryu_doc::skills::topic(&crate::skills::shipped(), "agents-md")?.unwrap_or_default();
+        write_atomic(&agents, text)?;
+        let claude = root.join("CLAUDE.md");
+        if !claude.exists() {
+            write_atomic(&claude, "@AGENTS.md\n")?;
+        }
+        "written"
+    });
     Ok(out)
 }
 
@@ -2827,10 +2850,12 @@ fn dispatch(
             from,
             to,
             id,
+            diameter_on,
+            unused,
             ops,
             expected_revision,
         } => {
-            let one = json!({"net": net, "at": at, "drill": drill, "diameter": diameter, "from": from, "to": to, "id": id});
+            let one = json!({"net": net, "at": at, "drill": drill, "diameter": diameter, "from": from, "to": to, "id": id, "diameter_on": (!diameter_on.is_empty()).then_some(diameter_on), "unused": unused});
             crate::board::route::via_add(
                 session,
                 &board,
@@ -2845,10 +2870,18 @@ fn dispatch(
             board,
             via,
             lock,
+            diameter_on,
+            unused,
             expected_revision,
-        } => {
-            crate::board::route::via_edit(session, &board, &via, lock, expected_revision.as_deref())
-        }
+        } => crate::board::route::via_edit(
+            session,
+            &board,
+            &via,
+            lock,
+            &diameter_on,
+            unused.as_deref(),
+            expected_revision.as_deref(),
+        ),
         Request::BoardViaDelete {
             dry_run: _,
             brief: _,

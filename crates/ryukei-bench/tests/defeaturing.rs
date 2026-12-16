@@ -12,6 +12,7 @@ use ryukei::blend::{BlendKind, Chamfer, EdgeBlend, blend};
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::geom::{Point3, Rigid, Surface, Vector3};
 use ryukei::mesh::{MeshParams, check_mesh, tessellate};
+use ryukei::name::Derive;
 use ryukei::name::{FaceRole, Name, OpKey, Role};
 use ryukei::primitive;
 use ryukei::topo::Body;

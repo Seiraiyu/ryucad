@@ -558,6 +558,7 @@ pub(crate) fn combine(sides: &[Journal], live: &BTreeSet<Name>) -> Journal {
 mod tests {
     use crate::boolean::{BooleanOp, Tool, boolean};
     use crate::geom::{Rigid, Vector3};
+    use crate::name::Derive;
     use crate::name::record::recording;
     use crate::name::{Name, OpKey, Role, ToolKey};
     use crate::primitive;

@@ -177,8 +177,13 @@ impl Live {
             now: &pieces,
             old_pours: &old_shapes.pours,
         };
+        // A board leaving unused via or pad copper out (ryueda 22.B)
+        // carries its layout from the assembled shapes, not the pieces':
+        // a track's edit can flash another object's copper, and the
+        // pieces hold it before `flash`.
+        let delta = (!flashing(&s) && !flashing(&old_shapes)).then_some(&delta);
         let applied = taken.and_then(|(mut conn, raw)| {
-            conn.apply_delta(&board, &s, Some(&delta))
+            conn.apply_delta(&board, &s, delta)
                 .map(|ch| (conn, raw, ch))
         });
         match applied {
@@ -283,6 +288,25 @@ fn dirty_of(
             }
         }
     }
+    // Vias and pads whose flashed copper moved with no edit of their own
+    // (ryueda 22.B): their rings and minimums are judged again. Only a
+    // board leaving unused copper out has any.
+    if flashing(old) || flashing(new) {
+        let was_v: std::collections::HashMap<_, _> =
+            old.vias.iter().map(|v| (&v.id, &v.layers)).collect();
+        for v in &new.vias {
+            if was_v.get(&v.id).is_none_or(|l| **l != v.layers) {
+                d.refs.insert(format!("{board}:via/{}", v.id));
+            }
+        }
+        let was_p: std::collections::HashMap<_, _> =
+            old.pads.iter().map(|p| (&p.reference, &p.layers)).collect();
+        for p in &new.pads {
+            if was_p.get(&p.reference).is_none_or(|l| **l != p.layers) {
+                d.refs.insert(p.reference.clone());
+            }
+        }
+    }
     for o in &d.objs {
         match o {
             Obj::Track(id) => d.refs.insert(format!("{board}:track/{id}")),
@@ -307,6 +331,11 @@ fn dirty_of(
         .collect();
     d.keys.extend(widen);
     d
+}
+
+/// Whether a board leaves some via's or pad's unused copper out.
+fn flashing(s: &super::shapes::BoardShapes) -> bool {
+    s.vias.iter().any(|v| !v.unused.is_keep()) || s.pads.iter().any(|p| !p.unused.is_keep())
 }
 
 /// What, when it changes, makes the board's state build anew: its rules

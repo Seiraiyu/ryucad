@@ -1443,3 +1443,81 @@ fn a_burst_of_writes_is_told_in_a_few_notifications() {
     assert_eq!(last["features"].as_array().unwrap().len(), 40, "{last}");
     cli(&f, &["daemon", "stop"]);
 }
+
+/// A daemon's render of a parent after a batch that deletes and re-adds a
+/// part's feature inside a sub-assembly draws what a fresh process draws
+/// (#1457's probe: no window attached, so nothing is hidden).
+#[test]
+fn a_daemon_render_after_a_sub_assembly_batch_matches_a_fresh_one() {
+    let f = fixture();
+    cli(&f, &["part", "create", "bolt"]);
+    cli(
+        &f,
+        &[
+            "feature",
+            "add",
+            "bolt",
+            "cylinder",
+            "--id",
+            "shank",
+            "--param",
+            "radius=2",
+            "--param",
+            "height=10",
+        ],
+    );
+    cli(&f, &["part", "create", "sub", "--assembly"]);
+    for (id, x) in [("a", "0"), ("b", "20")] {
+        let origin = format!("{x},0,0");
+        cli(
+            &f,
+            &[
+                "feature", "add", "sub", "instance", "--id", id, "--of", "bolt", "--origin",
+                &origin,
+            ],
+        );
+    }
+    cli(&f, &["part", "create", "top", "--assembly"]);
+    cli(
+        &f,
+        &[
+            "feature", "add", "top", "instance", "--id", "ch", "--of", "sub", "--fixed",
+        ],
+    );
+    let warm = f.run.with_file_name("warm.png");
+    let r = cli(&f, &["render", "top", "--out", warm.to_str().unwrap()]);
+    assert_eq!(r["ok"], true, "{r}");
+    let ops = f.run.with_file_name("ops.json");
+    std::fs::write(
+        &ops,
+        r#"{"ops": [
+        {"method": "feature.delete", "params": {"part": "bolt", "id": "shank"}},
+        {"method": "feature.add", "params": {"part": "bolt", "type": "cylinder", "id": "shank",
+                                             "params": {"radius": 2, "height": 30}}}
+    ]}"#,
+    )
+    .unwrap();
+    let r = cli(&f, &["batch", ops.to_str().unwrap()]);
+    assert_eq!(r["ok"], true, "{r}");
+    cli(&f, &["assembly", "solve", "top"]);
+    let (a, b) = (
+        f.run.with_file_name("daemon.png"),
+        f.run.with_file_name("fresh.png"),
+    );
+    let r = cli(&f, &["render", "top", "--out", a.to_str().unwrap()]);
+    assert_eq!(r["ok"], true, "{r}");
+    let r = cli(
+        &f,
+        &["--no-daemon", "render", "top", "--out", b.to_str().unwrap()],
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(
+        std::fs::read(&a).unwrap() == std::fs::read(&b).unwrap(),
+        "the daemon drew another model than a fresh process"
+    );
+    assert!(
+        std::fs::read(&a).unwrap() != std::fs::read(&warm).unwrap(),
+        "the 30 mm bolts drew as the 10 mm ones"
+    );
+    cli(&f, &["daemon", "stop"]);
+}

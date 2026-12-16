@@ -2602,6 +2602,7 @@ impl FeatureKind for Tweaks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ryukei::name::Derive;
 
     /// The default is the smallest power of two at least four times the
     /// largest edit that builds, and at least `1 << 20` (#1251).

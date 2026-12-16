@@ -49,6 +49,9 @@ enum Q {
     Thermal,
     /// A pad's shape: a type's name (`rect`) or the file's object.
     Shape,
+    /// A through pad's stack (ryueda 22.B): `inner`, `bottom` and
+    /// `layers.<layer>`, each `{shape, size}`.
+    Stack,
 }
 
 /// An op's field: its name in the op, its key in the file, and how it
@@ -72,7 +75,12 @@ const PAD: &[F] = &[
     F("thermal", "thermal", Q::Thermal),
     F("property", "property", Q::Plain),
     F("die_length", "die_length_nm", Q::Len),
+    F("stack", "stack", Q::Stack),
+    F("unused", "unused", Q::Plain),
 ];
+
+/// One layer's pad in a stack.
+const LAYER_PAD: &[F] = &[F("shape", "shape", Q::Shape), F("size", "size", Q::Pair)];
 
 const DRILL: &[F] = &[
     F("shape", "shape", Q::Plain),
@@ -238,6 +246,60 @@ fn conv(v: &Value, q: Q, unit: Unit, ptr: &str) -> Result<Value> {
             Value::String(t) => json!({"type": t}),
             other => other.clone(),
         },
+        Q::Stack => {
+            let o = v.as_object().ok_or_else(|| {
+                Error::new(Code::InvalidParam, "a stack is an object")
+                    .with("pointer", ptr.to_owned())
+            })?;
+            let layer_pad = |v: &Value, ptr: &str| -> Result<Value> {
+                let o = v.as_object().ok_or_else(|| {
+                    Error::new(Code::InvalidParam, "a stack's layer is {shape, size}")
+                        .with("pointer", ptr.to_owned())
+                })?;
+                if let Some(k) = o
+                    .keys()
+                    .find(|k| !names(LAYER_PAD).any(|n| n == k.as_str()))
+                {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        format!("a stack's layer takes no {k} (it takes shape, size)"),
+                    )
+                    .with("pointer", format!("{ptr}/{k}")));
+                }
+                let mut into = Map::new();
+                fields_into(o, LAYER_PAD, unit, ptr, &mut into)?;
+                Ok(Value::Object(into))
+            };
+            let mut into = Map::new();
+            for (k, x) in o {
+                let at = format!("{ptr}/{k}");
+                match k.as_str() {
+                    _ if x.is_null() => {}
+                    "inner" | "bottom" => {
+                        into.insert(k.clone(), layer_pad(x, &at)?);
+                    }
+                    "layers" => {
+                        let ls = x.as_object().ok_or_else(|| {
+                            Error::new(Code::InvalidParam, "a stack's layers are an object")
+                                .with("pointer", at.clone())
+                        })?;
+                        let mut m = Map::new();
+                        for (l, y) in ls {
+                            m.insert(l.clone(), layer_pad(y, &format!("{at}/{l}"))?);
+                        }
+                        into.insert(k.clone(), Value::Object(m));
+                    }
+                    _ => {
+                        return Err(Error::new(
+                            Code::InvalidParam,
+                            format!("a stack takes no {k} (it takes inner, bottom, layers)"),
+                        )
+                        .with("pointer", at));
+                    }
+                }
+            }
+            Value::Object(into)
+        }
     })
 }
 
@@ -654,6 +716,48 @@ pub(crate) mod tests {
             "shape": "rect", "at": [0, 0], "size": ["1", "1"], "layers": ["copper.top"]}]),
         );
         assert_eq!(a.added[0].as_str(), "p2");
+    }
+
+    #[test]
+    fn a_pad_op_sets_a_stack_and_an_unused_rule() {
+        let mut f = empty();
+        ok(
+            &mut f,
+            json!([{"op": "add", "pad": "j", "number": "1", "kind": "through", "shape": "circle",
+                "at": [0, 0], "size": ["1.7", "1.7"], "drill": {"shape": "round", "diameter": "1"},
+                "layers": ["copper.all"]}]),
+        );
+        ok(
+            &mut f,
+            json!([{"op": "set", "pad": "j",
+                "stack": {"inner": {"shape": "circle", "size": ["1.2", "1.2"]},
+                          "layers": {"bottom": {"shape": "rect", "size": ["1.8", "1.8"]}}},
+                "unused": "remove"}]),
+        );
+        let p = &f.pads[&Id::parse("j", "pad").unwrap()];
+        assert_eq!(p.unused, crate::footprint::Unused::Remove);
+        let st = p.stack.as_ref().unwrap();
+        assert_eq!(st.inner.as_ref().unwrap().size, [1_200_000, 1_200_000]);
+        assert_eq!(
+            st.layers[&crate::board::file::CopperLayer::Bottom].shape,
+            PadShape::Rect
+        );
+        assert_eq!(crate::footprint::format_of(&f), 3);
+        // A stray key in a stack says where.
+        let (code, at) = fails(
+            &f,
+            json!([{"op": "set", "pad": "j", "stack": {"middle": {}}}]),
+        );
+        assert_eq!(
+            (code, at.as_str()),
+            (Code::InvalidParam, "/ops/0/stack/middle")
+        );
+        ok(
+            &mut f,
+            json!([{"op": "set", "pad": "j", "stack": null, "unused": null}]),
+        );
+        let p = &f.pads[&Id::parse("j", "pad").unwrap()];
+        assert!(p.stack.is_none() && p.unused.is_keep());
     }
 
     #[test]

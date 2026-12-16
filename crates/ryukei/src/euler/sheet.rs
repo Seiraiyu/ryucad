@@ -324,6 +324,7 @@ mod tests {
     use crate::euler::tests::K;
     use crate::euler::tests::shape;
     use crate::geom::Rigid;
+    use crate::name::Derive;
     use crate::name::{Event, FaceRole, Name, Role};
     use crate::primitive::block;
     use crate::topo::{BodyKind, EntityId, FaceId, Id, Sense};

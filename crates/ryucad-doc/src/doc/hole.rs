@@ -918,17 +918,31 @@ fn refuse(at: &str, reason: &str, msg: String) -> Error {
 }
 
 /// A thread's pitch as the built-in lookup takes it: millimetres for ISO
-/// metric, a whole TPI for unified, tenths for pipe threads.
+/// metric, tenths of a TPI for unified and pipe threads (`4.5` is 45).
 fn pitch_of(standard: Standard, t: &Thread) -> Result<Option<Pitch>> {
+    // A TPI as tenths, when it is a whole number of tenths.
+    let tenths = |n: f64| {
+        let t = n * 10.0;
+        (t > 0.0 && (t - t.round()).abs() < 1e-9).then(|| t.round() as u32)
+    };
     match (standard.inch(), &t.pitch, &t.tpi) {
         (_, None, None) => Ok(None),
         (false, Some(p), None) => Ok(Some(Pitch::Mm((p.meters() * 1e9).round() as i64))),
         (true, None, Some(n)) if standard.is_pipe() => {
             Ok(Some(Pitch::Tpi10((n.number() * 10.0).round() as u32)))
         }
-        (true, None, Some(n)) if n.number().fract() == 0.0 => {
-            Ok(Some(Pitch::Tpi(n.number() as u16)))
-        }
+        (true, None, Some(n)) => match tenths(n.number()) {
+            Some(t) => Ok(Some(Pitch::Tpi10(t))),
+            None => Err(refuse(
+                "/thread/tpi",
+                "pitch_not_standard",
+                format!(
+                    "{} threads take a TPI in whole tenths (20, 4.5), not {}",
+                    standard.key(),
+                    n.number()
+                ),
+            )),
+        },
         (inch, ..) => {
             let (at, what) = if inch {
                 ("/thread/pitch", "a TPI (tpi)")
@@ -1524,7 +1538,7 @@ impl Hole {
             HoleForm::Countersink { diameter, angle } => {
                 let run = (diameter.as_ref()?.meters() - self.diameter.as_ref()?.meters()) / 2.0;
                 let half = angle.as_ref()?.radians() / 2.0;
-                Some((run / ryukei::math::tan(half), "/countersink"))
+                Some((run / ryu_math::tan(half), "/countersink"))
             }
             HoleForm::Counterdrill {
                 diameter,
@@ -1534,7 +1548,7 @@ impl Hole {
                 let half = angle.as_ref().map_or(118f64.to_radians(), |a| a.radians()) / 2.0;
                 let run = (diameter.as_ref()?.meters() - self.diameter.as_ref()?.meters()) / 2.0;
                 Some((
-                    depth.as_ref()?.meters() + run / ryukei::math::tan(half),
+                    depth.as_ref()?.meters() + run / ryu_math::tan(half),
                     "/counterdrill/depth",
                 ))
             }

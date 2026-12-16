@@ -3,10 +3,12 @@
 //! frame timed by its phases (`core::clock`), in the six scenarios behind
 //! #1503-#1506, #1514 and #1515. It prints each phase's median, 95th
 //! percentile and worst per scenario; a frame past `STALL` stops its
-//! scenario as stalled. 44.A asserted no time; 44.B asserts scenarios 2,
-//! 3 (framing), 4 and 5, and 44.C-44.D the rest, design 1384's bars,
-//! under `RYUCAD_BARS=1` (ten times looser without; a software adapter
-//! is refused). Ignored by default: it means something only on hardware.
+//! scenario as stalled. 44.A asserted no time; 44.B asserts scenarios 2
+//! (Zoom to fit), 3 (framing), 4 and 5, 44.C scenarios 1, 2 (idle) and
+//! 3 (Activity), on the frame outside the viewport, and 44.D the rest,
+//! design 1384's bars, under `RYUCAD_BARS=1` (ten times looser without;
+//! a software adapter is refused). Ignored by default: it means something
+//! only on hardware.
 //!
 //! ```text
 //! cargo test -p ryucad-app --release --test frame_bar -- --ignored --nocapture --test-threads=1
@@ -182,6 +184,17 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1e3
 }
 
+/// Each frame's time outside the viewport, in milliseconds: what the
+/// tiles and the rest of the window cost. 44.C's bars are on it: the
+/// viewport's `render` step (the harness waits on wgpu's queue there,
+/// with no present) is 44.D's to look at with #1515.
+fn outside_viewport(run: &Run) -> Vec<f64> {
+    run.frames
+        .iter()
+        .map(|f| ms(f.total.saturating_sub(f.inclusive("viewport"))))
+        .collect()
+}
+
 /// The median, 95th percentile and worst of `v`, in milliseconds.
 fn stats(mut v: Vec<f64>) -> (f64, f64, f64) {
     v.sort_by(f64::total_cmp);
@@ -279,6 +292,15 @@ fn s1_pins_idle_with_the_default_tiles() {
     // Repaints with nothing changed: a notification's, a progress line's.
     let run = measure(&mut h, 300, |_, _| {});
     report("1. pins, idle, default tiles", &run);
+    // 44.C's bar (#1503): the frame outside the viewport.
+    let (median, _, worst) = stats(outside_viewport(&run));
+    eprintln!("   outside the viewport: median {median:.2} ms, worst {worst:.2} ms");
+    assert!(
+        median <= bar(3.0) && worst <= bar(16.0),
+        "pins idle, outside the viewport: median {median:.2} ms (bar {}), worst {worst:.2} ms (bar {})",
+        bar(3.0),
+        bar(16.0)
+    );
 }
 
 #[test]
@@ -292,8 +314,19 @@ fn s2_thousands_expanded_then_zoom_to_fit() {
     let mut h = window(&p);
     until(&mut h, "4,500 occurrences drawn", |a| listed(a, &summary));
     common::expand_all(&mut h);
+    // Expand all's loads settle first: the bar is the idle repaint's.
+    until(&mut h, "Expand all's loads", |a| listed(a, &summary));
     let run = measure(&mut h, 120, |_, _| {});
     report("2. 4,500 occurrences, expanded, idle", &run);
+    // 44.C's bar (#1503): the frame outside the viewport.
+    let (median, _, worst) = stats(outside_viewport(&run));
+    eprintln!("   outside the viewport: median {median:.2} ms, worst {worst:.2} ms");
+    assert!(
+        median <= bar(6.0) && worst <= bar(16.0),
+        "4,500 expanded, idle, outside the viewport: median {median:.2} ms (bar {}), worst {worst:.2} ms (bar {})",
+        bar(6.0),
+        bar(16.0)
+    );
     // Zoom to fit, from a new direction each time, so every body's points
     // are framed again.
     let mut fits = Vec::new();
@@ -371,6 +404,13 @@ fn s3_a_burst_lands_then_activity_idles() {
     h.step();
     let run = measure(&mut h, 120, |_, _| {});
     report("3. idle after the burst, Activity shown", &run);
+    // 44.C's bar (#1504): the Activity tile on every frame.
+    let worst = quantile(phase(&run, "activity"), 1.0);
+    assert!(
+        worst <= bar(0.5),
+        "the Activity tile idle after the burst: worst {worst:.2} ms, over {} ms",
+        bar(0.5)
+    );
 }
 
 /// The pointer along a pass across the viewport's middle third, `i` of

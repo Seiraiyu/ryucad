@@ -86,6 +86,7 @@ pub mod server;
 pub mod session;
 pub mod si;
 pub mod sim;
+pub mod skills;
 pub mod sourcing;
 pub mod standards;
 pub mod style;

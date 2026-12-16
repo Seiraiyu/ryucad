@@ -467,7 +467,7 @@ jobs:
         with:
           path: .devcontainer/debs/*.deb
           key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
-      # The devcontainer's work in four steps, so a runner that dies (out of
+      # The devcontainer's work in six steps, so a runner that dies (out of
       # disk or memory, as v0.9.0-pre.1's did twice, its one step's log
       # lost with it) names its step and keeps the others' logs. Each
       # builds the image from Docker's layer cache after the first, and
@@ -576,6 +576,36 @@ jobs:
             xmllint --version
             RYUEDA_REQUIRE_XMLLINT=1 cargo test -p ryueda --release --test ipc2581 -- --ignored --nocapture
           push: never
+
+  devcontainer-assemblies:
+    # ryucad's pinned assemblies (the Vorons), apart from the devcontainer's
+    # other tests: together they ran 5 h 29 min of the 345 (v0.12.0-pre.2,
+    # run 48989719003), this step 1 h 44 of it (#1540). The pinned step
+    # builds ryucad in release from nothing either way.
+    name: devcontainer assemblies
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v4
+      - name: room on the disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /usr/local/share/chromium /opt/microsoft /opt/google /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go /opt/hostedtoolcache/node /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/Java_* /usr/lib/jvm /usr/local/share/powershell /usr/share/miniconda /usr/lib/google-cloud-sdk /opt/az /usr/local/julia*
+          docker image prune --all --force
+          sudo apt-get clean
+          df -h /
+      - id: debs
+        uses: actions/cache/restore@v4
+        with:
+          path: .devcontainer/debs/*.deb
+          key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
+      - if: steps.debs.outputs.cache-hit != 'true'
+        run: sh .devcontainer/fetch-debs.sh .devcontainer/debs amd64
+      - if: steps.debs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .devcontainer/debs/*.deb
+          key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
       - name: ryucad's pinned assemblies
         uses: devcontainers/ci@v0.3
         with:
@@ -697,7 +727,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           shellcheck install.sh scripts/test-install.sh scripts/smoke.sh scripts/fetch-dfm-corpus.sh scripts/export-pcba.sh scripts/fetch-corpus.sh scripts/fetch-import-corpus.sh
-          shellcheck install-ryueda.sh scripts/test-install-ryueda.sh scripts/smoke-ryueda.sh scripts/stamp-version.sh scripts/fetch-schematic-refs.sh scripts/python-dist.sh scripts/notes-start-tag.sh
+          shellcheck install-ryueda.sh scripts/test-install-ryueda.sh scripts/smoke-ryueda.sh scripts/skills-pitfalls.sh scripts/stamp-version.sh scripts/fetch-schematic-refs.sh scripts/python-dist.sh scripts/notes-start-tag.sh
           shellcheck install-ryudfm.sh scripts/test-install-ryudfm.sh scripts/smoke-ryudfm.sh
           shellcheck install-ryuplm.sh scripts/test-install-ryuplm.sh scripts/smoke-ryuplm.sh
       - if: runner.os == 'Linux'

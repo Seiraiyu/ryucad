@@ -11,10 +11,15 @@
 //!   government work);
 //! - plain facts: nominal sizes and their pitches or threads per inch,
 //!   pipe threads' designations, TPI and taper, drill series;
-//! - ISO 286, as `ryucad::drawing::fit` held it before (see `fit`).
+//! - ISO 286, as `ryucad::drawing::fit` held it before (see `fit`);
+//! - common-practice fastener values (`common_practice`): clearances,
+//!   counterbores and countersinks for the everyday ISO fasteners, what an
+//!   experienced engineer knows by heart, each marked
+//!   [`Source::CommonPractice`] with [`common_practice::NOTE`] (the
+//!   owner's refinement of question 657, on design 1404's question 1963).
 //!
 //! Nothing is copied from a paid ISO, ASME or DIN table. Fastener
-//! clearances, counterbores and countersinks, and pipe threads'
+//! values beyond the common-practice set, and pipe threads'
 //! diameters, gauge lengths and tap drills, are not here: a project's
 //! own table supplies them. Every value says where it came from
 //! ([`Source`]).
@@ -24,6 +29,7 @@
 //! whole. Formulas with fractional powers are decided by exact integer
 //! comparisons (`exact`).
 
+pub mod common_practice;
 pub mod drill;
 pub(crate) mod exact;
 pub mod fit;

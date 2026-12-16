@@ -113,6 +113,7 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::name::Derive;
     use crate::name::{OpKey, Role};
 
     #[test]

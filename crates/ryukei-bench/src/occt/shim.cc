@@ -1,7 +1,14 @@
 #include "ryukei-bench/src/occt/shim.h"
 #include "ryukei-bench/src/occt.rs.h"
 
+#include <BOPAlgo_ArgumentAnalyzer.hxx>
+#include <BOPAlgo_CheckResult.hxx>
 #include <BRepAlgoAPI_BooleanOperation.hxx>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopTools_ListOfShape.hxx>
+#include <cmath>
 #include <BRepLib.hxx>
 #include <GCPnts_AbscissaPoint.hxx>
 #include <GeomAdaptor_Curve.hxx>
@@ -1328,6 +1335,50 @@ rust::Vec<XdeProp> xde_properties(rust::Str path) {
         row(out, label, ascii(i.Key()), 4, "", double(i.Value()));
   }
   app->Close(doc);
+  return out;
+}
+
+// Every solid's self-interferences by BOPAlgo_ArgumentAnalyzer (self-
+// interference mode alone, fuzzy value 0): per result, 14 doubles: the
+// solid's index, the check status, then the boxes (x0 y0 z0 x1 y1 z1) of
+// its first two faulty shapes, NaN where there is no second.
+rust::Vec<double> self_interference(const Shape &s) {
+  rust::Vec<double> out;
+  auto box = [&](const TopoDS_Shape &x) {
+    Bnd_Box b;
+    BRepBndLib::Add(x, b);
+    double c[6];
+    b.Get(c[0], c[1], c[2], c[3], c[4], c[5]);
+    for (double v : c) out.push_back(v);
+  };
+  int k = 0;
+  for (TopExp_Explorer e(s.shape, TopAbs_SOLID); e.More(); e.Next(), k++) {
+    BOPAlgo_ArgumentAnalyzer a;
+    a.SetShape1(e.Current());
+    a.ArgumentTypeMode() = Standard_False;
+    a.SelfInterMode() = Standard_True;
+    a.SmallEdgeMode() = Standard_False;
+    a.RebuildFaceMode() = Standard_False;
+    a.TangentMode() = Standard_False;
+    a.MergeVertexMode() = Standard_False;
+    a.MergeEdgeMode() = Standard_False;
+    a.ContinuityMode() = Standard_False;
+    a.CurveOnSurfaceMode() = Standard_False;
+    a.SetFuzzyValue(0.0);
+    a.Perform();
+    for (BOPAlgo_ListIteratorOfListOfCheckResult it(a.GetCheckResult()); it.More(); it.Next()) {
+      const BOPAlgo_CheckResult &c = it.Value();
+      out.push_back(double(k));
+      out.push_back(double(c.GetCheckStatus()));
+      int n = 0;
+      for (TopTools_ListIteratorOfListOfShape j(c.GetFaultyShapes1()); j.More() && n < 2; j.Next(), n++) {
+        box(j.Value());
+      }
+      for (; n < 2; n++) {
+        for (int i = 0; i < 6; i++) out.push_back(std::nan(""));
+      }
+    }
+  }
   return out;
 }
 

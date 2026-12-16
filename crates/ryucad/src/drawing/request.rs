@@ -115,7 +115,7 @@ pub fn create(
     }
     let standard = session.project().manifest.standard();
     let size = match &ask.size {
-        None => Size::default_for(standard),
+        None => Size::default_for(standard.into()),
         Some(s) => Size::parse(s).ok_or_else(|| {
             Error::new(
                 Code::InvalidParam,

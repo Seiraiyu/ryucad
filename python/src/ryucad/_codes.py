@@ -199,6 +199,7 @@ class Code(str, Enum):
     IMPORT_UNREADABLE = "import_unreadable"
     IMPORT_CODEPAGE_ASSUMED = "import_codepage_assumed"
     IMPORT_CONNECTION_AMBIGUOUS = "import_connection_ambiguous"
+    IMPORT_SCOPE_AMBIGUOUS = "import_scope_ambiguous"
     IMPORT_SHAPE_AS_POUR = "import_shape_as_pour"
     IMPORT_FEATURE_DROPPED = "import_feature_dropped"
     IMPORT_JOIN_MISSING = "import_join_missing"
@@ -462,6 +463,7 @@ class Code(str, Enum):
     BOARD_STACKUP_INVALID = "board_stackup_invalid"
     BOARD_LAYER_NOT_FOUND = "board_layer_not_found"
     DRC_VIA_SPAN = "drc_via_span"
+    DRC_CONNECT_OFF_CENTRE = "drc_connect_off_centre"
     DRC_HOLE_CLEARANCE = "drc_hole_clearance"
     BOARD_CLASS_NOT_FOUND = "board_class_not_found"
     BOARD_PRESET_NOT_FOUND = "board_preset_not_found"
@@ -807,6 +809,7 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_UNREADABLE: 1,
     Code.IMPORT_CODEPAGE_ASSUMED: 1,
     Code.IMPORT_CONNECTION_AMBIGUOUS: 1,
+    Code.IMPORT_SCOPE_AMBIGUOUS: 1,
     Code.IMPORT_SHAPE_AS_POUR: 1,
     Code.IMPORT_FEATURE_DROPPED: 1,
     Code.IMPORT_JOIN_MISSING: 1,
@@ -1070,6 +1073,7 @@ EXIT: dict[Code, int] = {
     Code.BOARD_STACKUP_INVALID: 1,
     Code.BOARD_LAYER_NOT_FOUND: 1,
     Code.DRC_VIA_SPAN: 1,
+    Code.DRC_CONNECT_OFF_CENTRE: 1,
     Code.DRC_HOLE_CLEARANCE: 1,
     Code.BOARD_CLASS_NOT_FOUND: 1,
     Code.BOARD_PRESET_NOT_FOUND: 1,

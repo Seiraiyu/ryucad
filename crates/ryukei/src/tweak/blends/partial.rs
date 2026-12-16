@@ -385,6 +385,7 @@ mod tests {
     use super::*;
     use crate::blend::{BlendKind, EdgeBlend, blend};
     use crate::geom::Rigid;
+    use crate::name::Derive;
     use crate::name::{FaceRole, OpKey, Role};
     use crate::primitive;
     use crate::tweak::{DeleteSpec, Heal, RecogniseOptions};

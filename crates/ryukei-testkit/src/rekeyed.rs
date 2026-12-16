@@ -20,6 +20,7 @@
 //! names' order.
 
 use ryukei::Error;
+use ryukei::name::Derive;
 use ryukei::name::record::Derived;
 use ryukei::name::record::{Derivations, recording};
 use ryukei::name::{Event, Journal, Name, OpKey};

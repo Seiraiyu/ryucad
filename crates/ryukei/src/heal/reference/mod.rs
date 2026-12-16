@@ -28,6 +28,7 @@ use super::pcurves::{self, MaybePcurves};
 use super::{Loop, Shape, Shell, Use, build, orient, pieces, unseam, validate};
 use crate::check::check_topology;
 use crate::geom::Curve;
+use crate::name::Derive;
 use crate::name::{Name, OpKey, Role};
 use crate::tol::{LINEAR_RESOLUTION, TOLERANCE_CAP};
 use crate::topo::Body;

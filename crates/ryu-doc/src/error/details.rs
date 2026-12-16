@@ -256,6 +256,8 @@ details! {
         key("missing", Any, "What is missing."),
         key("entry", Any, "The entry at fault."),
         key("listed", Arr, "The values the standard lists."),
+        key("why", Str, "Why the value isn't built in, as a code (`paid_standard`)."),
+        key("built_in", Arr, "The common-practice fastener standards built in, with their sizes."),
         key("todo", Arr, "What is left to fix before it can be saved."),
         key("constraint", Str, "The sketch constraint at fault."),
         key("allowed", Arr, "The values the parameter takes."),
@@ -326,6 +328,8 @@ details! {
         key("id", Str, "The ID asked for."),
         key("file", Str, "The file it was looked for in."),
         key("size", Any, "The size asked for."),
+        key("why", Str, "Why the value isn't built in, as a code (`paid_standard`)."),
+        key("built_in", Arr, "The common-practice fastener standards built in, with their sizes."),
         key("import", Str, "The mapping asked for."),
         key("imports", Arr, "The mappings there are."),
         key("move", Num, "The index of the schematic move that named it."),
@@ -338,6 +342,8 @@ details! {
         key("reason", Str, "Why, as a word agents branch on (`no_hole`)."),
         key("seed", Any, "The reference's seed."),
         key("axis", Any, "The axis asked for."),
+        key("known", Arr, "The names there are, for one that matched nothing: a guide's topics."),
+        key("candidates", Arr, "The names it could mean, when it named several."),
     ],
     InvalidDocument => [
         key("entity", Str, "The entity at fault."),
@@ -532,6 +538,12 @@ details! {
     DrcViaSpan => [
         key("from", Str, "The copper layer the via starts on."),
         key("to", Str, "The copper layer the via ends on."),
+    ],
+    DrcConnectOffCentre => [
+        key("to", Str, "The via or pad the track touches."),
+        key("layer", Str, "The copper layer they touch on."),
+        key("at", Arr, "The via's or pad's centre, its connect point, in nanometres."),
+        key("off_nm", Num, "The distance from the centre to the track's nearest vertex, in nanometres."),
     ],
     DrcHoleClearance => [
         key("layer", Str, "The copper layer the gap was measured on."),
@@ -1279,6 +1291,12 @@ details! {
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The record or object (`record 412`, `R7`)."),
         key("reason", Str, "Why, as a word agents branch on (`half_grid`, `placed_twice`, `no_top`)."),
+    ],
+    ImportScopeAmbiguous => [
+        key("source", Str, "The project file, as the import names it."),
+        key("item", Str, "`HierarchyMode`."),
+        key("tops", Arr, "The sheets no sheet symbol places, in the project's order."),
+        key("resolved", Str, "The scope the first of them gave: `hierarchical`, `flat` or `global`."),
     ],
     ImportShapeAsPour => [
         key("source", Str, "The source file, as the import names it."),
@@ -2158,6 +2176,7 @@ mod tests {
             Code::DrcKeepoutHeight,
             Code::KeepoutHeightUnknown,
             Code::DrcViaSpan,
+            Code::DrcConnectOffCentre,
             Code::DrcHoleClearance,
             Code::SilkRefOverlap,
             Code::ImportConflict,

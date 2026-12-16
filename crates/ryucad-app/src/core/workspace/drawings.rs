@@ -231,6 +231,7 @@ impl crate::core::drawings::Tile {
                 }
                 if drawn != self.drawing_rows {
                     self.drawing_rows = drawn;
+                    self.rows_rev += 1;
                     fx.redraw();
                 }
             }
