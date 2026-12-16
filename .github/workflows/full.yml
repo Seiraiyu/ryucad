@@ -323,16 +323,16 @@ jobs:
       # measure each other (#1044), as bars.yml runs them.
       - if: matrix.part != 1
         run: cargo test -p ryuplm --release --test bar -- --nocapture --test-threads 1
-      # ryucad 40 (#1389): the cross-process race at length on macOS, shapes
+      # ryucad 47 (#1389): the cross-process race at length on macOS, shapes
       # 0-7 with no pause between noise writes, with a marker made by
-      # creating a file and one made by a rename. Each run prints its
-      # misses, a missed round's trace and what a check took. On macOS it
-      # fails nothing: each marker queued only behind events of its own
-      # kind (ryucad 40.A), so events don't yet come in order there.
+      # creating a file and the marker made twice (created, then renamed).
+      # Each run prints its misses, a missed round's trace and what a check
+      # took. It reports and fails nothing: macos-latest's runners missed
+      # nothing in ryucad 39, so they can't prove a barrier either way.
       - if: runner.os == 'macOS'
         run: |
           RYU_SESSION_RACE_N=30000 RYU_SESSION_RACE_LOAD_US=0 RYU_SESSION_RACE_SHAPES=01234567 RYU_SESSION_RACE_MARK=create cargo test -p ryu-session --release --lib fresh::race::the_race_at_length -- --ignored --nocapture
-          RYU_SESSION_RACE_N=30000 RYU_SESSION_RACE_LOAD_US=0 RYU_SESSION_RACE_SHAPES=01234567 RYU_SESSION_RACE_MARK=rename cargo test -p ryu-session --release --lib fresh::race::the_race_at_length -- --ignored --nocapture
+          RYU_SESSION_RACE_N=30000 RYU_SESSION_RACE_LOAD_US=0 RYU_SESSION_RACE_SHAPES=01234567 RYU_SESSION_RACE_MARK=both cargo test -p ryu-session --release --lib fresh::race::the_race_at_length -- --ignored --nocapture
       - if: matrix.part != 1
         run: cargo test -p ryusch --release --test layout_props
       # Plan 2.G: the schematic fuzz case over 400 seeded inputs (#664, #665).

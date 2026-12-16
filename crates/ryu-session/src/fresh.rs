@@ -325,38 +325,58 @@ pub enum Changes {
 /// gives up and asks for a full check.
 const MARKER_WAIT: Duration = Duration::from_secs(2);
 
-/// Each file a [`Watch`] makes to mark a moment: one round for an event
-/// queue every path shares (inotify, FSEvents); on Windows each folder
-/// has its own, so a second round catches what the first released.
-const ROUNDS: u64 = if cfg!(windows) { 2 } else { 1 };
-
-/// How [`Watch::changes`] makes its marker. FSEvents numbered an event
-/// that comes of a rename, or of a write to a file renamed a moment
-/// before, after a marker made by creating a file, though the write came
-/// first. A marker made by a rename queued behind them (ryucad 40, #1389).
+/// One marker file, as a [`Marker`]'s round makes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Marker {
+enum Make {
     /// A new file, `<n>`.
     Create,
     /// An empty `t`, renamed to `<n>`.
     Rename,
 }
 
-/// Sets every watch's [`Marker`] in a process: `create` or `rename`. The
-/// race and `scripts/watch-field.sh` compare the two (ryucad 40).
+/// How [`Watch::changes`] makes its marker. FSEvents numbers an event that
+/// comes of a rename, or of a write to a file renamed a moment before,
+/// after a marker made by creating a file, though the write came first;
+/// a marker made by a rename queues behind those but not behind in-place
+/// writes (ryucad 40). Each kind orders only behind events of its own, so
+/// a marker made both ways in turn waits for both (ryucad 47, #1389).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marker {
+    /// A new file, `<n>`.
+    Create,
+    /// An empty `t`, renamed to `<n>`.
+    Rename,
+    /// A new file `<n>`, waited for, then an empty `t` renamed to `<n+1>`
+    /// and waited for.
+    Both,
+}
+
+/// Sets every watch's [`Marker`] in a process: `create`, `rename` or
+/// `both`. The race and `scripts/watch-field.sh` compare them.
 pub const MARKER_VAR: &str = "RYU_SESSION_WATCH_MARKER";
 
 impl Marker {
-    /// The platform's marker.
-    pub const DEFAULT: Marker = Marker::Create;
+    /// The platform's marker: made twice on macOS (ryucad 47), created
+    /// elsewhere.
+    pub const DEFAULT: Marker = if cfg!(target_os = "macos") {
+        Marker::Both
+    } else {
+        Marker::Create
+    };
+
+    /// The marker [`Marker::name`] names.
+    pub fn parse(name: &str) -> Option<Marker> {
+        [Marker::Create, Marker::Rename, Marker::Both]
+            .into_iter()
+            .find(|m| m.name() == name)
+    }
 
     /// [`MARKER_VAR`]'s marker, or [`Marker::DEFAULT`].
     fn from_env() -> Marker {
-        match std::env::var(MARKER_VAR).as_deref() {
-            Ok("rename") => Marker::Rename,
-            Ok("create") => Marker::Create,
-            _ => Marker::DEFAULT,
-        }
+        std::env::var(MARKER_VAR)
+            .ok()
+            .and_then(|v| Marker::parse(&v))
+            .unwrap_or(Marker::DEFAULT)
     }
 
     /// Its name, as [`MARKER_VAR`] takes it.
@@ -364,6 +384,20 @@ impl Marker {
         match self {
             Marker::Create => "create",
             Marker::Rename => "rename",
+            Marker::Both => "both",
+        }
+    }
+
+    /// The markers one [`Watch::changes`] makes and waits for, in turn.
+    /// Where every path shares one event queue (inotify, FSEvents) one
+    /// marker is a round; on Windows each folder has its own queue, so a
+    /// second round catches what the first released.
+    fn rounds(self) -> Vec<Make> {
+        let once = if cfg!(windows) { 2 } else { 1 };
+        match self {
+            Marker::Create => vec![Make::Create; once],
+            Marker::Rename => vec![Make::Rename; once],
+            Marker::Both => vec![Make::Create, Make::Rename],
         }
     }
 }
@@ -466,6 +500,10 @@ pub struct Watch {
     flush: bool,
     /// How [`Watch::changes`] makes its marker.
     marker: Marker,
+    /// The markers the last barrier heard, each with its event's ID (0
+    /// where events carry none): the trace's evidence of which queue a
+    /// late event slipped past (ryucad 47).
+    heard: Vec<(u64, u64)>,
     /// Where its events and barriers are traced, if anywhere.
     trace: Arc<Trace>,
     // Dropped last: it stops the event thread.
@@ -489,6 +527,9 @@ struct Seen {
     paths: BTreeSet<String>,
     all: Option<&'static str>,
     marker: u64,
+    /// The highest marker [`Watch::changes`] has made: no event names a
+    /// marker above it, whatever is in the folder (#1435).
+    made: u64,
     /// The newest marker's event ID (0 where events carry none).
     marker_id: u64,
     /// The marker ID of the last barrier [`Watch::changes`] passed: a
@@ -506,16 +547,24 @@ struct Seen {
 
 impl Watch {
     /// Watches `root` and everything under it, keeping the events whose
-    /// paths (relative, with `/`) `keep` accepts, with its markers in
-    /// `markers` (a private folder outside the project, made if needed
-    /// and emptied). An error says why the folder can't be watched (a
-    /// filesystem without events, a watch limit reached).
+    /// paths (relative, with `/`) `keep` accepts, with its markers in a
+    /// folder of its own in `markers` (a private folder outside the
+    /// project, made if needed and emptied). An error says why the folder
+    /// can't be watched (a filesystem without events, a watch limit
+    /// reached).
+    ///
+    /// The folder is this watch's alone (#1435): a daemon started again on
+    /// the same project empties the last one's markers, and FSEvents can
+    /// hand the new watch that removal as an event on the old daemon's
+    /// last marker. Named by number in a shared folder, it passed every
+    /// barrier up to its number at once.
     pub fn start(
         root: &Path,
         markers: &Path,
         keep: fn(&str) -> bool,
     ) -> std::result::Result<Watch, String> {
         let _ = fs::remove_dir_all(markers);
+        let markers = &markers.join(own_folder());
         fs::create_dir_all(markers).map_err(|e| format!("{}: {e}", markers.display()))?;
         let roots = [
             root.to_path_buf(),
@@ -575,6 +624,7 @@ impl Watch {
             next: 0,
             flush: false,
             marker,
+            heard: Vec::new(),
             trace,
             watcher,
         })
@@ -586,13 +636,8 @@ impl Watch {
         let started = Instant::now();
         let got = self.barrier();
         if self.trace.on() {
-            let id = self
-                .seen
-                .0
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .marker_id;
-            let (n, us) = (self.next, started.elapsed().as_micros());
+            let (n, id) = self.heard_names();
+            let us = started.elapsed().as_micros();
             match &got {
                 Changes::All(why) => self.trace.line(
                     format_args!("barrier marker={n} id={id} us={us} full={why}"),
@@ -607,6 +652,29 @@ impl Watch {
         got
     }
 
+    /// The last barrier's markers and their IDs, each comma-separated
+    /// (`3,4` and `81,92`), for the trace; the marker it was making, and
+    /// the newest marker ID heard, if it heard none.
+    fn heard_names(&self) -> (String, String) {
+        if self.heard.is_empty() {
+            let id = self
+                .seen
+                .0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .marker_id;
+            return (self.next.to_string(), id.to_string());
+        }
+        let join = |f: fn(&(u64, u64)) -> u64| {
+            self.heard
+                .iter()
+                .map(|h| f(h).to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        (join(|h| h.0), join(|h| h.1))
+    }
+
     /// Traces this watch's events and barriers to `path` from now on
     /// (appended), as [`TRACE_VAR`] does for a daemon's (ryucad 40).
     pub fn trace_to(&self, path: &Path) {
@@ -615,14 +683,17 @@ impl Watch {
 
     /// [`Watch::changes`]'s work: the marker, its wait, the flush, the paths.
     fn barrier(&mut self) -> Changes {
-        for _ in 0..ROUNDS {
+        self.heard.clear();
+        let seen = Arc::clone(&self.seen);
+        let (lock, ready) = &*seen;
+        for make in self.marker.rounds() {
             self.next += 1;
             let n = self.next;
-            if self.mark(n).is_err() {
+            lock.lock().unwrap_or_else(|p| p.into_inner()).made = n;
+            if self.mark(n, make).is_err() {
                 return self.take(Some("its marker couldn't be written"));
             }
             let _ = fs::remove_file(self.markers.join((n - 1).to_string()));
-            let (lock, ready) = &*self.seen;
             let s = lock.lock().unwrap_or_else(|p| p.into_inner());
             let (s, wait) = ready
                 .wait_timeout_while(s, MARKER_WAIT, |s| s.marker < n)
@@ -631,6 +702,7 @@ impl Watch {
                 drop(s);
                 return self.take(Some("file events came too late"));
             }
+            self.heard.push((n, s.marker_id));
         }
         // The marker came, so fseventsd has read the kernel's queue past
         // it; a flush hands over whatever it still holds for the stream
@@ -655,12 +727,12 @@ impl Watch {
         self.marker = kind;
     }
 
-    /// Makes marker `n` as [`Watch::marker`] says.
-    fn mark(&self, n: u64) -> std::io::Result<()> {
+    /// Makes marker `n` as `make` says.
+    fn mark(&self, n: u64, make: Make) -> std::io::Result<()> {
         let at = self.markers.join(n.to_string());
-        match self.marker {
-            Marker::Create => fs::write(at, b""),
-            Marker::Rename => {
+        match make {
+            Make::Create => fs::write(at, b""),
+            Make::Rename => {
                 let t = self.markers.join("t");
                 fs::write(&t, b"")?;
                 fs::rename(&t, at)
@@ -785,6 +857,20 @@ fn watch_folders(
     Ok(watcher)
 }
 
+/// A watch's own markers' folder name, unique to this process and watch:
+/// its ID, the time, and a count (#1435).
+fn own_folder() -> String {
+    static WATCHES: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        "{:x}-{nanos:x}-{}",
+        std::process::id(),
+        WATCHES.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 /// Asks for a full check, for `why`, unless one is asked for already:
 /// the first reason stands until [`Watch::changes`] takes it. A full
 /// check reads every file whatever its reason, so keeping the first
@@ -809,6 +895,7 @@ fn note(
     if let Some(name) = marks.iter().find_map(|m| path.strip_prefix(m).ok()) {
         if let Some(n) = name.to_str().and_then(|n| n.parse::<u64>().ok())
             && n > s.marker
+            && n <= s.made
         {
             s.marker = n;
             s.marker_id = from.id;
@@ -1237,6 +1324,35 @@ mod tests {
         }
     }
 
+    /// #1435: a watch started again on the same project and markers, after
+    /// the last one made 110 markers, names every write made just before it
+    /// is asked: the field's daemon restart in one process (`--ignored`;
+    /// macOS's proof, where the old markers' removal comes as events).
+    #[test]
+    #[ignore]
+    fn a_restarted_watch_waits_for_its_own_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        fs::create_dir_all(&root).unwrap();
+        let marks = dir.path().join("marks");
+        let mut old = Watch::start(&root, &marks, keep_all).unwrap();
+        for _ in 0..110 {
+            let _ = old.changes();
+        }
+        drop(old);
+        let mut w = Watch::start(&root, &marks, keep_all).unwrap();
+        assert_eq!(w.changes(), Changes::All("the watch started"));
+        let mut missed = Vec::new();
+        for k in 0..200 {
+            let f = format!("f{}.json", k % 7);
+            fs::write(root.join(&f), k.to_string()).unwrap();
+            if !paths(w.changes()).contains(&f) {
+                missed.push(k);
+            }
+        }
+        assert!(missed.is_empty(), "missed rounds {missed:?}");
+    }
+
     /// The same race as `a_watch_names_a_write_made_just_before_it_is_asked`,
     /// with FSEvents flushed after the marker (#1389). Elsewhere the switch
     /// changes nothing.
@@ -1272,13 +1388,41 @@ mod tests {
             let got = paths(w.changes());
             assert!(got.contains(&f), "{k}: {got:?}");
         }
-        assert!(!dir.path().join("marks/t").exists());
+        assert!(!w.markers.join("t").exists());
+    }
+
+    /// #1435: a marker this watch never made (the last daemon's, heard as
+    /// the new watch empties its folder) doesn't pass a barrier.
+    #[test]
+    fn a_stale_marker_doesn_t_pass_a_barrier() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        fs::create_dir_all(&root).unwrap();
+        let marks = dir.path().join("marks");
+        let mut w = Watch::start(&root, &marks, keep_all).unwrap();
+        assert_eq!(w.changes(), Changes::All("the watch started"));
+        // The old daemon's marker 110, beside this watch's folder and in
+        // it: heard before the next barrier's own marker.
+        fs::write(marks.join("110"), b"").unwrap();
+        fs::write(w.markers.join("110"), b"").unwrap();
+        for k in 0..20 {
+            let f = format!("f{k}.json");
+            fs::write(root.join(&f), "1").unwrap();
+            assert!(paths(w.changes()).contains(&f), "{k}");
+            let s = w.seen.0.lock().unwrap();
+            assert!(
+                s.marker <= w.next,
+                "{k}: marker {} next {}",
+                s.marker,
+                w.next
+            );
+        }
     }
 
     /// A marker that can't be made, either way, asks for a full check.
     #[test]
     fn a_marker_that_cant_be_made_asks_for_a_full_check() {
-        for kind in [Marker::Create, Marker::Rename] {
+        for kind in [Marker::Create, Marker::Rename, Marker::Both] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().join("p");
             fs::create_dir_all(&root).unwrap();
@@ -1287,13 +1431,103 @@ mod tests {
             w.marker(kind);
             // Marker 1's name taken by a folder with a file in it: neither
             // a write nor a rename can make it.
-            fs::create_dir_all(marks.join("1/x")).unwrap();
+            fs::create_dir_all(w.markers.join("1/x")).unwrap();
             assert_eq!(
                 w.changes(),
                 Changes::All("its marker couldn't be written"),
                 "{kind:?}"
             );
+            // Its first round failed, so nothing was heard, and the marker
+            // made twice never wrote its second marker's `t`.
+            assert!(w.heard.is_empty(), "{kind:?}");
+            if kind == Marker::Both {
+                assert!(!w.markers.join("t").exists());
+            }
         }
+    }
+
+    /// ryucad 47: a marker made twice whose rename fails, after its
+    /// created marker was heard, asks for a full check.
+    #[test]
+    fn a_marker_made_twice_whose_rename_fails_asks_for_a_full_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        fs::create_dir_all(&root).unwrap();
+        let marks = dir.path().join("marks");
+        let mut w = Watch::start(&root, &marks, keep_all).unwrap();
+        w.marker(Marker::Both);
+        // Marker 1 is created; marker 2's name is a folder with a file in
+        // it, so `t` can't be renamed to it.
+        fs::create_dir_all(w.markers.join("2/x")).unwrap();
+        assert_eq!(w.changes(), Changes::All("its marker couldn't be written"));
+        assert_eq!(w.heard.len(), 1, "{:?}", w.heard);
+        assert_eq!(w.heard[0].0, 1);
+    }
+
+    /// ryucad 47: each kind of marker is the rounds a barrier makes: one
+    /// where every path shares an event queue, two on Windows.
+    #[test]
+    fn each_marker_kind_is_its_rounds() {
+        let once = if cfg!(windows) { 2 } else { 1 };
+        assert_eq!(Marker::Create.rounds(), vec![Make::Create; once]);
+        assert_eq!(Marker::Rename.rounds(), vec![Make::Rename; once]);
+    }
+
+    /// ryucad 47: the marker made twice is a created marker, then a
+    /// renamed one; every kind is named as its variables take it.
+    #[test]
+    fn a_marker_made_twice_is_a_create_then_a_rename() {
+        assert_eq!(Marker::Both.rounds(), [Make::Create, Make::Rename]);
+        for m in [Marker::Create, Marker::Rename, Marker::Both] {
+            assert_eq!(Marker::parse(m.name()), Some(m));
+        }
+        assert_eq!(Marker::Both.name(), "both");
+        assert_eq!(Marker::parse("t"), None);
+    }
+
+    /// ryucad 47: macOS's marker is made twice, proved on an Intel and an
+    /// Apple Silicon Mac; Linux and Windows create theirs.
+    #[test]
+    fn the_platform_s_marker() {
+        let want = if cfg!(target_os = "macos") {
+            Marker::Both
+        } else {
+            Marker::Create
+        };
+        assert_eq!(Marker::DEFAULT, want);
+    }
+
+    /// ryucad 47: a marker made twice names a write made just before it,
+    /// hears both its markers (the created one first), takes the second's
+    /// ID as its barrier, and leaves only that marker behind.
+    #[test]
+    fn a_marker_made_twice_names_a_write_made_just_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        fs::create_dir_all(root.join("parts/a")).unwrap();
+        let marks = dir.path().join("marks");
+        let mut w = Watch::start(&root, &marks, keep_all).unwrap();
+        w.marker(Marker::Both);
+        assert_eq!(w.changes(), Changes::All("the watch started"));
+        for k in 0..200 {
+            let f = format!("parts/a/f{}.json", k % 7);
+            fs::write(root.join(&f), k.to_string()).unwrap();
+            let got = paths(w.changes());
+            assert!(got.contains(&f), "{k}: {got:?}");
+            let [(a, ia), (b, ib)] = w.heard[..] else {
+                panic!("{k}: heard {:?}", w.heard);
+            };
+            assert_eq!(b, a + 1, "{k}");
+            if cfg!(target_os = "macos") {
+                assert!(ib > ia, "{k}: {:?}", w.heard);
+            }
+            assert_eq!(w.seen.0.lock().unwrap().barrier_id, ib, "{k}");
+        }
+        let left: Vec<_> = fs::read_dir(&w.markers)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(left, [w.next.to_string()]);
     }
 
     /// ryucad 40: a traced watch writes a line when it starts, one for each
@@ -1313,7 +1547,8 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines.iter().all(|l| l.starts_with('w')), "{text}");
         assert!(
-            lines[0].contains(" start root=") && lines[0].ends_with(" marker=create"),
+            lines[0].contains(" start root=")
+                && lines[0].ends_with(&format!(" marker={}", Marker::DEFAULT.name())),
             "{text}"
         );
         assert!(
@@ -1332,6 +1567,38 @@ mod tests {
             lines
                 .iter()
                 .any(|l| l.contains(" barrier marker=") && l.contains("\"a.json\"")),
+            "{text}"
+        );
+    }
+
+    /// ryucad 47: a traced marker made twice names both its markers and
+    /// their IDs in each barrier line.
+    #[test]
+    fn a_traced_marker_made_twice_names_both_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        fs::create_dir_all(&root).unwrap();
+        let mut w = Watch::start(&root, &dir.path().join("marks"), keep_all).unwrap();
+        w.marker(Marker::Both);
+        let log = dir.path().join("trace.txt");
+        w.trace_to(&log);
+        assert_eq!(w.changes(), Changes::All("the watch started"));
+        fs::write(root.join("a.json"), "1").unwrap();
+        assert!(paths(w.changes()).contains("a.json"));
+        let text = fs::read_to_string(&log).unwrap();
+        assert!(
+            text.lines().next().unwrap().ends_with(" marker=both"),
+            "{text}"
+        );
+        assert!(
+            text.lines()
+                .any(|l| l.contains(" barrier marker=1,2 id=")
+                    && l.ends_with("full=the watch started")),
+            "{text}"
+        );
+        assert!(
+            text.lines()
+                .any(|l| l.contains(" barrier marker=3,4 id=") && l.contains("\"a.json\"")),
             "{text}"
         );
     }
@@ -1391,6 +1658,7 @@ mod tests {
         let (roots, markers) = (std::slice::from_ref(&root), std::slice::from_ref(&marks));
         let mut s = Seen {
             barrier_id: 10,
+            made: 3,
             ..Seen::default()
         };
         let at = |id| Origin { id, flags: 0 };
@@ -1411,6 +1679,9 @@ mod tests {
         // A marker's event: its number and its ID, the newest only.
         note(&mut s, &marks.join("3"), at(20), roots, markers, keep_all);
         note(&mut s, &marks.join("2"), at(21), roots, markers, keep_all);
+        assert_eq!((s.marker, s.marker_id), (3, 20));
+        // A marker above the last one made isn't this watch's (#1435).
+        note(&mut s, &marks.join("4"), at(22), roots, markers, keep_all);
         assert_eq!((s.marker, s.marker_id), (3, 20));
         assert_eq!(s.late, 2);
     }
