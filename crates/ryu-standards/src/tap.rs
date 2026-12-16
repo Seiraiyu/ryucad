@@ -190,7 +190,8 @@ mod tests {
         }
         // No standard drill falls within these sizes' limits, so the rule
         // gives the computed size: metric above 65 mm (the series' end),
-        // and unified fine pitches whose window is narrower than 1/64 in.
+        // UNC from 2 in (fractional drills stop at 1-3/4 in), and unified
+        // fine pitches whose window is narrower than 1/64 in.
         assert_eq!(
             computed,
             [
@@ -198,6 +199,15 @@ mod tests {
                 "iso_metric M80",
                 "iso_metric M90",
                 "iso_metric M100",
+                "unc 2",
+                "unc 2-1/4",
+                "unc 2-1/2",
+                "unc 2-3/4",
+                "unc 3",
+                "unc 3-1/4",
+                "unc 3-1/2",
+                "unc 3-3/4",
+                "unc 4",
                 "unf 9/16",
                 "unf 5/8",
                 "unef 9/16",

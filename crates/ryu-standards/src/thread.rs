@@ -516,6 +516,23 @@ mod tests {
     }
 
     #[test]
+    fn two_inch_unc_is_four_and_a_half_tpi() {
+        let t = lookup(Standard::Unc, "2", None, None).unwrap();
+        assert_eq!(t.pitch.value, Pitch::Tpi10(45));
+        assert_eq!(t.class.as_deref(), Some("2B"));
+        assert!(lookup(Standard::Unc, "2", Some(Pitch::Tpi10(45)), None).is_ok());
+        let Err(Unknown::Pitch { listed }) =
+            lookup(Standard::Unc, "2", Some(Pitch::Tpi10(40)), None)
+        else {
+            panic!()
+        };
+        assert_eq!(listed, ["4.5"]);
+        assert!(lookup(Standard::Un, "3", Some(Pitch::Tpi10(80)), None).is_ok());
+        assert!(sizes(Standard::Unc).contains(&"4"));
+        assert!(!sizes(Standard::Unf).contains(&"2"));
+    }
+
+    #[test]
     fn every_pipe_name_is_known() {
         for standard in [
             Standard::Npt,

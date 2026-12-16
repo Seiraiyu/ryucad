@@ -13,8 +13,11 @@
 //!   Tables II.A.1 and II.A.2) fix the bounds and the rounding, and every
 //!   one of their 340 rows to 1-3/4 in is checked (`tests/h28_2b.rs`).
 //!   `PRINTED` holds the one value it prints otherwise.
-//! - Sizes above 1-3/4 in are not built in (from 2 in, UNC has 4.5
-//!   threads per inch); a project's table adds them.
+//! - Sizes from 1-13/16 to 4 in (ryucad 46, #790) are ASME B1.1's
+//!   standard sizes as H28/2B tabulates them: UNC at 4.5 threads per inch
+//!   for 2 and 2-1/4 in and 4 from 2-1/2 in, and the constant-pitch UN
+//!   series at every size. H28/2B's printed limits past 1.750 in check
+//!   them as they check the rest (`tests/h28_2b.rs`).
 //!
 //! External classes (1A, 2A, 3A) arrive with ryucad 28.B.
 
@@ -68,7 +71,7 @@ macro_rules! s {
     };
 }
 
-/// Every size to 1-3/4 in, by major diameter, as H28/2B's Tables II.A.1
+/// Every size to 4 in, by major diameter, as H28/2B's Tables II.A.1
 /// and II.A.2 list them (`tests/h28_2b.rs`).
 pub const SIZES: &[Size] = &[
     s!("#0", number(0), None, Some(80), None),
@@ -106,9 +109,32 @@ pub const SIZES: &[Size] = &[
     s!("1-5/8", frac(13, 8), None, None, Some(18)),
     s!("1-11/16", frac(27, 16), None, None, Some(18)),
     s!("1-3/4", frac(7, 4), Some(5), None, None),
-    // Larger sizes are not built in: from 2 in, UNC's 4.5 threads per inch
-    // is not a whole number. A project's table adds them.
+    s!("1-13/16", frac(29, 16), None, None, None),
+    s!("1-7/8", frac(15, 8), None, None, None),
+    s!("1-15/16", frac(31, 16), None, None, None),
+    Size { name: "2", major: frac(2, 1), unc: Some(45), unf: None, unef: None },
+    s!("2-1/8", frac(17, 8), None, None, None),
+    Size { name: "2-1/4", major: frac(9, 4), unc: Some(45), unf: None, unef: None },
+    s!("2-3/8", frac(19, 8), None, None, None),
+    s!("2-1/2", frac(5, 2), Some(4), None, None),
+    s!("2-5/8", frac(21, 8), None, None, None),
+    s!("2-3/4", frac(11, 4), Some(4), None, None),
+    s!("2-7/8", frac(23, 8), None, None, None),
+    s!("3", frac(3, 1), Some(4), None, None),
+    s!("3-1/8", frac(25, 8), None, None, None),
+    s!("3-1/4", frac(13, 4), Some(4), None, None),
+    s!("3-3/8", frac(27, 8), None, None, None),
+    s!("3-1/2", frac(7, 2), Some(4), None, None),
+    s!("3-5/8", frac(29, 8), None, None, None),
+    s!("3-3/4", frac(15, 4), Some(4), None, None),
+    s!("3-7/8", frac(31, 8), None, None, None),
+    s!("4", frac(4, 1), Some(4), None, None),
 ];
+
+/// Sizes above this were built in by ryucad 46 (#790). A project table
+/// written before may define them, so `hole_standards` accepts an exact
+/// restatement of their values (design 1404).
+pub const WIDENED_ABOVE: Nm = frac(7, 4);
 
 /// The constant-pitch series' threads per inch, in tenths.
 pub const UN_TPI10: [u32; 8] = [40, 60, 80, 120, 160, 200, 280, 320];
@@ -333,6 +359,22 @@ mod tests {
         assert_eq!(basic_minor(NM_PER_IN / 4, 200), 4_975_185);
         // 4.5 TPI: 2 - 5√3/8 · (1/4.5) in.
         assert_eq!(basic_minor(2 * NM_PER_IN, 45), 44_689_710);
+    }
+
+    #[test]
+    fn sizes_to_four_inches() {
+        let two = size("2").unwrap();
+        assert_eq!((two.major, two.unc), (2 * NM_PER_IN, Some(45)));
+        assert_eq!(size("2-1/4").unwrap().unc, Some(45));
+        assert_eq!(size("2-1/2").unwrap().unc, Some(40));
+        assert_eq!(size("4").unwrap().unc, Some(40));
+        assert_eq!(size("4").unwrap().major, 4 * NM_PER_IN);
+        // UNF and UNEF stop below 2 in; the UN series covers every size.
+        let wide = || SIZES.iter().filter(|s| s.major > WIDENED_ABOVE);
+        assert!(wide().all(|s| s.unf.is_none() && s.unef.is_none()));
+        assert_eq!(wide().count(), 20);
+        let l = internal_limits(two, 45, Class::B2);
+        assert!(l.minor.0.value < l.minor.1.value);
     }
 
     #[test]
