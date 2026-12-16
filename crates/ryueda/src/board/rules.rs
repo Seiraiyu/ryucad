@@ -415,6 +415,61 @@ fn judge_set(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault
         pf("thermal_gap_nm", r.thermal_gap_nm, p.clearance_nm);
         pf("thermal_spoke_nm", r.thermal_spoke_nm, p.track_width_min_nm);
     }
+    for (k, v) in &s.clearance_by {
+        let ptr = format!("{at}/clearance_by/{k}");
+        match k.split_once('/') {
+            Some((a, b)) if SPACING_KINDS.contains(&a) && SPACING_KINDS.contains(&b) && a <= b => {
+                if *v < p.clearance_nm {
+                    out.push(below(ptr, "a clearance", *v, p.clearance_nm, name));
+                }
+            }
+            Some((a, b)) if SPACING_KINDS.contains(&a) && SPACING_KINDS.contains(&b) => out.push(
+                Fault::error(
+                    Code::InvalidDocument,
+                    format!("write {b}/{a}: kinds in order"),
+                )
+                .with("pointer", ptr),
+            ),
+            _ => out.push(
+                Fault::error(
+                    Code::InvalidDocument,
+                    format!("{k} isn't two kinds of {}", SPACING_KINDS.join(", ")),
+                )
+                .with("pointer", ptr),
+            ),
+        }
+    }
+    for (k, v) in &s.same_net {
+        let ptr = format!("{at}/same_net/{k}");
+        if !SAME_NET_KEYS.contains(&k.as_str()) {
+            out.push(
+                Fault::error(
+                    Code::InvalidDocument,
+                    format!("{k} isn't one of {}", SAME_NET_KEYS.join(", ")),
+                )
+                .with("pointer", ptr),
+            );
+        } else if *v <= 0 {
+            out.push(
+                Fault::error(
+                    Code::InvalidDocument,
+                    "a same-net spacing is positive".to_owned(),
+                )
+                .with("pointer", ptr),
+            );
+        }
+    }
+    if s.via_in_pad == Some(ViaInPad::Filled)
+        && p.via_in_pad != super::preset::ViaInPadOffer::FilledCapped
+    {
+        out.push(
+            Fault::error(
+                Code::RuleBelowPreset,
+                format!("preset {name} fills no vias in pads: forbid them, or allow them open"),
+            )
+            .with("pointer", format!("{at}/via_in_pad")),
+        );
+    }
     judge_8c(s, p, at, class, out);
     if class {
         for (field, set) in [
@@ -1745,6 +1800,85 @@ impl Rules {
         let (x, y) = (side(a), side(b));
         if y.value > x.value { y } else { x }
     }
+
+    /// What two items of one net need of each other (ryueda 16.A): a pair
+    /// rule's, else the larger of each side's, else ryueda's default for a
+    /// via and an SMD pad (the preset's mask expansion and bridge); `None`
+    /// where nothing asks.
+    pub fn same_net_need(
+        &self,
+        a: &crate::query::Subject,
+        b: &crate::query::Subject,
+    ) -> Option<Resolved> {
+        let key = kinds_key(a.kind, b.kind).filter(|k| SAME_NET_KEYS.contains(&k.as_str()))?;
+        let get = |s: &RuleSet| s.same_net.get(&key).copied();
+        if let Some((v, source)) = self.scoped_pair(a, b, &get) {
+            return Some(Resolved { value: v, source });
+        }
+        let side = |s: &crate::query::Subject| {
+            let r = self.pick_for(s, get, 0, 0);
+            (!r.source.starts_with("preset:")).then_some(r)
+        };
+        match (side(a), side(b)) {
+            (Some(x), Some(y)) => Some(if y.value > x.value { y } else { x }),
+            (Some(x), None) | (None, Some(x)) => Some(x),
+            (None, None) if key == "smd_pad/via" => Some(Resolved {
+                value: self.preset.mask_expansion_nm.max(0) + self.preset.mask_bridge_nm,
+                source: format!("preset:{}", self.preset.name),
+            })
+            .filter(|r| r.value > 0),
+            (None, None) => None,
+        }
+    }
+
+    /// Whether a via may sit in the SMD pad `pad`, and what said so
+    /// (ryueda 16.A): a scoped rule, the class, the board, else the
+    /// preset's offering.
+    pub fn via_in_pad_of(&self, pad: &crate::query::Subject) -> (ViaInPad, String) {
+        let get = |s: &RuleSet| s.via_in_pad;
+        if let Some(x) = self.scoped_single(pad, &get) {
+            return x;
+        }
+        if let Some((id, s)) = self.class_set(pad.net)
+            && let Some(v) = s.via_in_pad
+        {
+            return (v, format!("class:{id}"));
+        }
+        if let Some(v) = self.file.defaults.via_in_pad {
+            return (v, "board".into());
+        }
+        use super::preset::ViaInPadOffer as O;
+        (
+            match self.preset.via_in_pad {
+                O::None => ViaInPad::Forbidden,
+                O::FilledCapped => ViaInPad::Filled,
+                O::Plain => ViaInPad::Allowed,
+            },
+            format!("preset:{}", self.preset.name),
+        )
+    }
+
+    /// Whether any set holds a same-net spacing that doesn't start at a
+    /// via (`smd_pad/smd_pad`, `smd_pad/track`): then DRC asks every pair.
+    pub fn same_net_beyond_vias(&self) -> bool {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .any(|s| s.same_net.keys().any(|k| !k.contains("via")))
+    }
+
+    /// The widest same-net spacing any pair can need.
+    pub fn widest_same_net(&self) -> i64 {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .flat_map(|s| s.same_net.values().copied())
+            .chain(std::iter::once(
+                self.preset.mask_expansion_nm.max(0) + self.preset.mask_bridge_nm,
+            ))
+            .max()
+            .unwrap_or(0)
+    }
 }
 
 /// A board's severity overrides applied (ryueda 16.A): a code made an
@@ -1805,6 +1939,7 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
     match code {
         Code::DrcClearance
         | Code::DrcMaskClearance
+        | Code::DrcSameNetSpacing
         | Code::DrcHoleClearance
         | Code::DrcEdgeClearance
         | Code::DrcHoleSpacing => Some((get("distance_nm")?, false)),
@@ -1985,6 +2120,102 @@ impl Rules {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_new_codes_waive_by_their_measurement() {
+        use super::*;
+        use serde_json::json;
+        assert_eq!(
+            measurement(Code::DrcSameNetSpacing, &json!({"distance_nm": 60000})),
+            Some((60_000, false))
+        );
+        // drc_via_in_pad (3p2.A's, 16.A's) has none: its waiver holds while
+        // the finding exists.
+    }
+
+    #[test]
+    fn spacing_keys_are_judged() {
+        use super::*;
+        use serde_json::json;
+        let p = &crate::board::preset::JLC_2L;
+        let f: RulesFile = serde_json::from_value(json!({"defaults": {
+            "clearance_by": {"via/smd_pad": 200000, "smd_pad/via": 50000, "hole/via": 300000},
+            "same_net": {"pour/via": 100000, "smd_pad/via": -1},
+            "via_in_pad": "filled"
+        }}))
+        .unwrap();
+        let faults = judge(&f, p, &BTreeSet::new(), 2);
+        let at: BTreeSet<String> = faults
+            .iter()
+            .map(|x| x.error.details["pointer"].as_str().unwrap().to_owned())
+            .collect();
+        for want in [
+            "/defaults/clearance_by/via/smd_pad", // not in order: smd_pad/via
+            "/defaults/clearance_by/smd_pad/via", // under the preset's clearance
+            "/defaults/clearance_by/hole/via",    // not a spacing kind
+            "/defaults/same_net/pour/via",        // not a same-net key
+            "/defaults/same_net/smd_pad/via",     // negative
+            "/defaults/via_in_pad",               // jlc-2l fills none
+        ] {
+            assert!(at.contains(want), "{want} in {at:?}");
+        }
+    }
+
+    #[test]
+    fn same_net_and_via_in_pad_resolve_with_preset_defaults() {
+        use super::*;
+        use crate::query::{Kind, Subject};
+        use serde_json::json;
+        let f: RulesFile = serde_json::from_value(json!({
+            "scoped": {"ep": {"priority": 1, "scope": {"part": "U1"}, "set": {"via_in_pad": "filled"}}}
+        }))
+        .unwrap();
+        let r = Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_4L),
+            Some(f),
+            BTreeMap::new(),
+        );
+        let via = Subject {
+            kind: Some(Kind::Via),
+            layer: Some("top"),
+            ..r.subject_net(Some("gnd"))
+        };
+        let pad = Subject {
+            kind: Some(Kind::SmdPad),
+            layer: Some("top"),
+            part: Some("C1"),
+            ..r.subject_net(Some("gnd"))
+        };
+        assert_eq!(
+            r.same_net_need(&via, &pad),
+            Some(Resolved {
+                value: 100_000,
+                source: "preset:jlc-4l".into()
+            })
+        );
+        let track = Subject {
+            kind: Some(Kind::Track),
+            ..via
+        };
+        assert_eq!(r.same_net_need(&track, &pad), None, "no default");
+        assert_eq!(
+            r.via_in_pad_of(&pad),
+            (ViaInPad::Filled, "preset:jlc-4l".to_owned())
+        );
+        let r2 = Rules::plain(&crate::board::preset::JLC_2L);
+        assert_eq!(
+            r2.via_in_pad_of(&r2.subject_net(Some("gnd"))).0,
+            ViaInPad::Forbidden
+        );
+        let ep = Subject {
+            part: Some("U1"),
+            ..pad
+        };
+        assert_eq!(
+            r.via_in_pad_of(&ep),
+            (ViaInPad::Filled, "rule:ep".to_owned())
+        );
+    }
+
     #[test]
     fn a_pair_rule_sets_a_pair_exactly_and_sides_only_raise() {
         use crate::query::{Kind, Subject};
