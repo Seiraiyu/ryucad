@@ -350,9 +350,65 @@ fn fill(plan: &Plan, e: EdgeId, fins: [FinId; 2], d: f64) -> Option<Surface> {
                     }
                 })
             };
-            Some(Surface::Pipe(Arc::new(pipe.ok()?)))
+            let pipe = match pipe {
+                Ok(p) => p,
+                // A forward fill whose whole turn folds: over its band.
+                Err(_) if !folds => banded(plan, e, fins, d, &spine, r, &anchor)?,
+                Err(_) => return None,
+            };
+            Some(Surface::Pipe(Arc::new(pipe)))
         }
     }
+}
+
+/// A forward fill about a spline edge whose whole turn folds: the pipe
+/// certified over the band of `θ` its rails span, which is then its
+/// domain (design 1448). The rails' angles are read at 65 parameters of
+/// the edge, the band grown by a twentieth of its width and a
+/// thousandth of a radian each way; a rail that leaves the band
+/// anywhere else fails its pcurve's fit, which refuses the offset.
+fn banded(
+    plan: &Plan,
+    e: EdgeId,
+    fins: [FinId; 2],
+    d: f64,
+    spine: &Curve,
+    r: f64,
+    anchor: &Surface,
+) -> Option<Pipe> {
+    let body = plan.body;
+    let raw = if anchor.frame().is_some() {
+        Pipe::new_folding(spine.clone(), r, anchor.clone())
+    } else {
+        let pc = body.fins[fins[0]].pcurve?;
+        Pipe::on_rail_folding(
+            spine.clone(),
+            r,
+            anchor.clone(),
+            body.curves2[pc.curve].clone(),
+            pc.map,
+        )
+    }
+    .ok()?;
+    let [t0, t1] = body.edges[e].interval;
+    let (mut lo, mut hi, mut prev) = (0.0f64, 0.0f64, 0.0f64);
+    for i in 0..=64 {
+        let t = t0 + (t1 - t0) * f64::from(i) / 64.0;
+        let e1 = raw.normal(t, 0.0)?.get();
+        let e2 = raw.normal(t, core::f64::consts::FRAC_PI_2)?.get();
+        for (k, &fin) in fins.iter().enumerate() {
+            let w = plan.normal(fin, t) * d.signum();
+            let mut th = crate::math::atan2(w.dot(e2), w.dot(e1));
+            if k == 1 {
+                th += core::f64::consts::TAU * ((prev - th) / core::f64::consts::TAU).round();
+                prev = th;
+            }
+            lo = lo.min(th);
+            hi = hi.max(th);
+        }
+    }
+    let m = 0.05 * (hi - lo) + 1e-3;
+    raw.banded([lo - m, hi + m]).ok()
 }
 
 /// An inverted fill about a circle edge of radius `R <= |d|`: the ball
