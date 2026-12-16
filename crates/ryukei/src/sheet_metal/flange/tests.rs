@@ -643,6 +643,7 @@ fn bend_ends_names_the_ends_lying_on_bends() {
         super::bend_ends(&p, &[square(east(&p))], &SheetOptions::default())
             .unwrap()
             .is_empty()
+    );
 }
 
 /// Four flanges round a plate (#1464): set back past R + T but short of
