@@ -42,3 +42,148 @@ pub fn of_planned(
     out.dedup_by(|a, b| a.id == b.id);
     Ok(Some(out))
 }
+
+/// What marking one import's findings found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Tally {
+    /// Carried and still there, no worse.
+    pub count: usize,
+    /// Carried and gone.
+    pub cleared: usize,
+    /// Carried and worse.
+    pub worse: usize,
+}
+
+/// Marks `list` by one record's findings: `from_source: true` where the
+/// record holds a finding's ID and it is no worse than recorded,
+/// `from_source: false` with `was` where it got worse.
+pub fn mark_with(carried: &[Carried], list: &mut [crate::board::drc::Finding]) -> Tally {
+    let by_id: std::collections::BTreeMap<&str, &Carried> =
+        carried.iter().map(|c| (c.id.as_str(), c)).collect();
+    let mut t = Tally::default();
+    let mut seen = std::collections::BTreeSet::new();
+    for f in list.iter_mut() {
+        let Some(c) = by_id.get(f.id.as_str()) else {
+            continue;
+        };
+        seen.insert(f.id.clone());
+        let worse = match (
+            c.measured,
+            crate::board::rules::measurement(f.code, &f.details),
+        ) {
+            (Some(was), Some((now, larger_worse))) => {
+                if larger_worse {
+                    now > was
+                } else {
+                    now < was
+                }
+            }
+            _ => false,
+        };
+        if worse {
+            f.from_source = Some(false);
+            f.was = c.measured;
+            t.worse += 1;
+        } else {
+            f.from_source = Some(true);
+            t.count += 1;
+        }
+    }
+    t.cleared = carried.iter().filter(|c| !seen.contains(&c.id)).count();
+    t
+}
+
+/// Marks board `board`'s findings by every import whose record holds
+/// findings of that board, each import's tally by name.
+pub fn mark(
+    p: &crate::project::Project,
+    board: &Id,
+    list: &mut [crate::board::drc::Finding],
+) -> std::collections::BTreeMap<String, Tally> {
+    let mut out = std::collections::BTreeMap::new();
+    for (name, l) in &p.imports {
+        let Ok(r) = &l.item else {
+            continue;
+        };
+        let Some(all) = &r.findings else {
+            continue;
+        };
+        let mine: Vec<Carried> = all
+            .iter()
+            .filter(|c| crate::board::drc::finding_id(c.code, board.as_str(), &c.refs) == c.id)
+            .cloned()
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        out.insert(name.to_string(), mark_with(&mine, list));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::drc::finding;
+    use crate::fault::Severity;
+    use serde_json::json;
+
+    #[test]
+    fn a_carried_finding_is_marked_and_one_worse_is_not() {
+        let near = finding(
+            Code::DrcEdgeClearance,
+            Severity::Error,
+            "b",
+            vec!["b:P1/1".into()],
+            "x".into(),
+            json!({"distance_nm": 400_000}),
+        );
+        let worse = finding(
+            Code::DrcEdgeClearance,
+            Severity::Error,
+            "b",
+            vec!["b:P2/1".into()],
+            "x".into(),
+            json!({"distance_nm": 300_000}),
+        );
+        let mine = finding(
+            Code::DrcClearance,
+            Severity::Error,
+            "b",
+            vec!["b:R1/1".into(), "b:R2/1".into()],
+            "x".into(),
+            json!({"distance_nm": 1}),
+        );
+        let carried = vec![
+            Carried {
+                id: near.id.clone(),
+                code: near.code,
+                refs: near.refs.clone(),
+                measured: Some(400_000),
+            },
+            Carried {
+                id: worse.id.clone(),
+                code: worse.code,
+                refs: worse.refs.clone(),
+                measured: Some(400_000),
+            },
+            Carried {
+                id: "ffffffffffffffff".into(),
+                code: Code::DrcEdgeClearance,
+                refs: vec!["b:P3/1".into()],
+                measured: Some(1),
+            },
+        ];
+        let mut list = vec![near, worse, mine];
+        let tally = mark_with(&carried, &mut list);
+        assert_eq!(list[0].from_source, Some(true));
+        assert_eq!(
+            (list[1].from_source, list[1].was),
+            (Some(false), Some(400_000))
+        );
+        assert_eq!((list[2].from_source, list[2].was), (None, None));
+        assert_eq!((tally.count, tally.cleared, tally.worse), (1, 1, 1));
+        let text = serde_json::to_string(&list[2]).unwrap();
+        assert!(!text.contains("from_source"), "{text}");
+    }
+}

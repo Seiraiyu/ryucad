@@ -17203,3 +17203,66 @@ fn an_import_records_the_findings_its_source_carried() {
     let rec = record_of(&q, a["name"].as_str().unwrap());
     assert_eq!(rec["findings"], json!([]), "{rec}");
 }
+
+/// A command's report: its result, or the report a `check_failed` carries.
+fn report_of(p: &Pair, args: &[&str]) -> Value {
+    let (code, v) = p.both_in("board", args);
+    match code {
+        0 => v["result"].clone(),
+        _ => {
+            assert_eq!(v["error"]["code"], "check_failed", "{args:?}: {v}");
+            v["error"]["details"]["report"].clone()
+        }
+    }
+}
+
+/// The project's one board's ID.
+fn only_board(p: &Pair) -> String {
+    let l = p.ok(&["board", "list"]);
+    let boards = l["boards"].as_array().unwrap();
+    assert_eq!(boards.len(), 1, "{l}");
+    boards[0]["id"].as_str().unwrap().to_owned()
+}
+
+/// #1552: `board drc`, `check` and the review brief say which findings
+/// the source carried (`from_source`), and `board drc` counts them by
+/// import (ryueda 22.C).
+#[test]
+fn board_drc_says_which_findings_the_source_carried() {
+    let p = with_kicad_carried();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = only_board(&p);
+    let report = report_of(&p, &["board", "drc", &board]);
+    let edge = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "drc_edge_clearance")
+        .unwrap_or_else(|| panic!("{report}"));
+    assert_eq!(edge["from_source"], true, "{edge}");
+    assert!(
+        report["from_source"][&name]["count"].as_u64().unwrap() >= 1,
+        "{report}"
+    );
+    assert_eq!(report["from_source"][&name]["cleared"], 0, "{report}");
+    let check = report_of(&p, &["check"]);
+    assert!(
+        check.to_string().contains("\"from_source\":true"),
+        "{check}"
+    );
+    let brief = p.ok(&["review", "brief", "--board", &board]);
+    assert!(
+        brief["board"]["drc"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["from_source"] == true),
+        "{brief}"
+    );
+    // A board of no import: no field at all.
+    let q = with_kicad_demo();
+    q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let clean = report_of(&q, &["board", "drc", &only_board(&q)]);
+    assert!(clean.get("from_source").is_none(), "{clean}");
+}

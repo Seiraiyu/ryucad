@@ -1235,7 +1235,7 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             }
             let b = crate::board::cmd::find(p, &board)?;
             let c = crate::board::drc::check(p, b)?;
-            crate::board::cmd::drc_of(b, &c, &codes, brief, &[]).map(Answer::json)
+            crate::board::cmd::drc_of(p, b, &c, &codes, brief, &[]).map(Answer::json)
         }
         Request::BoardRender {
             board,
