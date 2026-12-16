@@ -1,5 +1,5 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
-board.rp2040.bottom.svg d5d3bcfa99e401d25f0974b915738eea
+board.rp2040.bottom.svg bee5e1db909fcd17f9e53d7ba195d873
 board.rp2040.drc 0cee885df22a71a9496bfdec1a468c60
 board.rp2040.export.manifest.json 687654cb257149d21d2edf39a3716d3a
 board.rp2040.export.pico-bom-jlc.csv 8e1b15009bb214592862885e05fe1477
@@ -27,4 +27,4 @@ board.rp2040.pairs 0ea29a56b48b2e13fdb22b88d9c4e280
 board.rp2040.pours 5148fed4c1cf1e52fd673c1a3574a2e0
 board.rp2040.rules 0f6b05ed1fc5746dc53e262b097e3205
 board.rp2040.show 4df17e8a07d4ec1fd4294cacf4e55d07
-board.rp2040.top.png af86349ea364a14d7da4b6224e0051ec
+board.rp2040.top.png 15c591913c35c0a1baefb26e86063c47
