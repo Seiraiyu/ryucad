@@ -321,6 +321,7 @@ fn plan_boards(
                 .filter_map(|(c, r)| Some((class_ids.get(c)?.clone(), r.clone())))
                 .collect(),
             waivers: BTreeMap::new(),
+            ..RulesFile::default()
         };
         if rules != RulesFile::default() {
             out.writes.put(

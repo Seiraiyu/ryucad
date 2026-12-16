@@ -2275,7 +2275,7 @@ enum PresetCmd {
 enum RulesCmd {
     /// The rules as written and as resolved, each value with where it came from.
     Show { board: String },
-    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). length.* and layer.* are a class's: give --class. With --class, that net class's.
+    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. length.* and layer.* are a class's: give --class. With --class, that net class's.
     Set {
         board: String,
         #[arg(long)]
@@ -2300,6 +2300,70 @@ enum RulesCmd {
         board: String,
         #[arg(required = true, num_args = 1..=2)]
         refs: Vec<String>,
+    },
+    /// Every rule kind with its unit, scopes, DRC codes and Altium, Allegro and KiCad names; and Altium's and Allegro's rule types, each covered, planned or not applicable.
+    Kinds {
+        #[arg(long, value_parser = ["altium", "allegro", "kicad"])]
+        only: Option<String>,
+    },
+    /// Add a scoped rule: KEY=VALUE as `set` takes them, applying where --scope (a JSON query: {"net":"GND"}, {"class":"power"}, {"kind":"via"}, {"layer":["top"]}, {"part":"U1"}, {"footprint":"*0603*"}, {"all":[…]}, {"any":[…]}, {"not":…}, {"everything":true}) matches; with --scope2, a pair rule between items matching each (clearance, clearance_by.*, same_net.* only). The highest --priority wins, field by field, over classes and the defaults.
+    Add {
+        board: String,
+        id: String,
+        /// Where it applies: a JSON query, @FILE, or - for stdin.
+        #[arg(long)]
+        scope: String,
+        /// For a pair rule, the other item's query: JSON, @FILE, or - for stdin.
+        #[arg(long)]
+        scope2: Option<String>,
+        #[arg(long)]
+        priority: i64,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(required = true, value_name = "KEY=VALUE")]
+        set: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Change a scoped rule: its scope, scope2 (or --no-scope2), priority, label, keys set or --unset.
+    Edit {
+        board: String,
+        id: String,
+        /// A new scope: a JSON query, @FILE, or - for stdin.
+        #[arg(long)]
+        scope: Option<String>,
+        /// A new pair scope: a JSON query, @FILE, or - for stdin.
+        #[arg(long)]
+        scope2: Option<String>,
+        /// Make it a single-scope rule again.
+        #[arg(long)]
+        no_scope2: bool,
+        #[arg(long)]
+        priority: Option<i64>,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(value_name = "KEY=VALUE")]
+        set: Vec<String>,
+        #[arg(long, value_name = "KEY")]
+        unset: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Remove scoped rules by ID.
+    Remove {
+        board: String,
+        #[arg(required = true)]
+        ids: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// A DRC code's severity on this board: CODE=error|warning|off, or CODE=default (net_short, net_open, net_claim_mismatch and board_footprint_unsupported can't change).
+    Severity {
+        board: String,
+        #[arg(required = true, value_name = "CODE=LEVEL")]
+        set: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
     },
 }
 
@@ -7882,6 +7946,73 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             keys: keys.clone(),
             expected_revision: expect.expect.clone(),
         },
+        Command::Board(BoardCmd::Rules(RulesCmd::Add {
+            board,
+            id,
+            scope,
+            scope2,
+            priority,
+            label,
+            set,
+            expect,
+        })) => Request::BoardRulesAdd {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            id: id.clone(),
+            scope: json_arg("--scope", scope)?,
+            scope2: scope2.as_deref().map(|q| json_arg("--scope2", q)).transpose()?,
+            priority: *priority,
+            label: label.clone(),
+            set: set.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Rules(RulesCmd::Edit {
+            board,
+            id,
+            scope,
+            scope2,
+            no_scope2,
+            priority,
+            label,
+            set,
+            unset,
+            expect,
+        })) => Request::BoardRulesEdit {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            id: id.clone(),
+            scope: scope.as_deref().map(|q| json_arg("--scope", q)).transpose()?,
+            scope2: scope2.as_deref().map(|q| json_arg("--scope2", q)).transpose()?,
+            no_scope2: *no_scope2,
+            priority: *priority,
+            label: label.clone(),
+            set: set.clone(),
+            unset: unset.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Rules(RulesCmd::Remove { board, ids, expect })) => {
+            Request::BoardRulesRemove {
+                dry_run: false,
+                brief: false,
+                board: board.clone(),
+                ids: ids.clone(),
+                expected_revision: expect.expect.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Rules(RulesCmd::Kinds { only })) => {
+            Request::BoardRulesKinds { only: only.clone() }
+        }
+        Command::Board(BoardCmd::Rules(RulesCmd::Severity { board, set, expect })) => {
+            Request::BoardRulesSeverity {
+                dry_run: false,
+                brief: false,
+                board: board.clone(),
+                set: set.clone(),
+                expected_revision: expect.expect.clone(),
+            }
+        }
         Command::Board(BoardCmd::Rules(RulesCmd::Explain { board, refs })) => {
             Request::BoardRulesExplain {
                 board: board.clone(),
@@ -9216,7 +9347,9 @@ mod tests {
     /// #1196: every JSON-valued flag's help names `@FILE` and `-`.
     #[test]
     fn every_json_flags_help_names_a_file_and_stdin() {
-        const LONGS: [&str; 8] = [
+        const LONGS: [&str; 10] = [
+            "scope",
+            "scope2",
             "ops",
             "pins",
             "footprints",
@@ -9235,7 +9368,8 @@ mod tests {
                 let json = (a.get_long().is_some_and(|l| LONGS.contains(&l))
                     && !path.ends_with(" import kicad")
                     && !path.ends_with(" libcomp sim set")
-                    && !path.ends_with(" libcomp create"))
+                    && !path.ends_with(" libcomp create")
+                    && !(path.ends_with(" sim create") || path.ends_with(" sim edit")))
                     || (path.ends_with(" pdm configure") && id == "properties")
                     || (path.ends_with(" standards set") && id == "patch")
                     || (path.ends_with(" merge resolve") && id == "value");

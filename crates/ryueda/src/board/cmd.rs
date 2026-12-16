@@ -476,6 +476,10 @@ pub fn drc_of(
     if waived > 0 {
         v["waived"] = json!(waived);
     }
+    // ryueda 16.A: codes the board's severities turned off, when any.
+    if !c.off.is_empty() {
+        v["off"] = json!(c.off);
+    }
     // ryueda 7.A's rules, shown for boards with a stackup of their own:
     // added to `rules` they would move every stage 5 answer.
     if board_of(b).is_ok_and(|f| f.stackup.is_some()) {

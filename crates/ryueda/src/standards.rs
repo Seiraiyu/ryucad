@@ -611,6 +611,17 @@ pub fn set(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_whole_name_pattern_matches_the_whole_name() {
+        assert!(super::matches_whole("GND", "gnd"));
+        assert!(super::matches_whole("U#", "U12"));
+        assert!(!super::matches_whole("U#", "U12A"));
+        assert!(super::matches_whole("*0603*", "C_0603_1608Metric"));
+        // Not token by token, as a pin's pattern is.
+        assert!(!super::matches_whole("0603", "C_0603_1608Metric"));
+        assert!(super::matches_whole("rail:*", "rail:gnd"));
+    }
+
     use super::*;
     use crate::doc;
     use serde_json::json;
