@@ -43,6 +43,10 @@ pub enum Movable<K> {
         diameter: Nm,
         drill: Nm,
         span: (usize, usize),
+        /// Its copper's diameter per layer of `span`, from its first: 0
+        /// where its copper was left out (ryueda 22.B). Empty: `diameter`
+        /// on every layer.
+        diameters: Vec<Nm>,
     },
 }
 
@@ -87,10 +91,18 @@ impl<K> Movable<K> {
                 layer: l, width, ..
             } => (*l == layer).then(|| stroke_body(&self.edges(), *width)),
             Movable::Via {
-                at, diameter, span, ..
-            } => (span.0..=span.1)
-                .contains(&layer)
-                .then(|| Body::stroke(*at, *at, *diameter)),
+                at,
+                diameter,
+                span,
+                diameters,
+                ..
+            } => {
+                if !(span.0..=span.1).contains(&layer) {
+                    return None;
+                }
+                let d = diameters.get(layer - span.0).copied().unwrap_or(*diameter);
+                (d > 0).then(|| Body::stroke(*at, *at, d))
+            }
         }
     }
 }
@@ -219,6 +231,7 @@ mod tests {
             diameter: 600_000,
             drill: 300_000,
             span: (0, 3),
+            diameters: Vec::new(),
         };
         let items = Empty.items_of(&v);
         assert_eq!(
@@ -236,5 +249,25 @@ mod tests {
         };
         assert_eq!(Empty.items_of(&t).len(), 1);
         assert_eq!(t.ends(), [Point::new(0, 0), Point::new(1_000_000, 0)]);
+    }
+
+    #[test]
+    fn a_movable_via_has_no_body_where_its_copper_was_left_out() {
+        let m: Movable<u32> = Movable::Via {
+            key: 1,
+            net: 0,
+            at: Point::new(0, 0),
+            diameter: 600_000,
+            drill: 300_000,
+            span: (0, 3),
+            diameters: vec![600_000, 0, 450_000, 600_000],
+        };
+        assert!(m.body(0).is_some());
+        assert!(m.body(1).is_none(), "left out");
+        assert_eq!(
+            m.body(2),
+            Some(Body::stroke(Point::new(0, 0), Point::new(0, 0), 450_000))
+        );
+        assert!(m.body(4).is_none());
     }
 }
