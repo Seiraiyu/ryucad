@@ -923,7 +923,7 @@ mod tests {
                 "net OUT label"
             ]
         );
-        assert_eq!(c[2][4], "{\"layers\": []}");
+        assert_eq!(c[2][5], "{\"layers\": []}");
         for bad in [
             "ryueda board show <BOARD>",
             "ryueda render --out $(pwd)/x.png",
