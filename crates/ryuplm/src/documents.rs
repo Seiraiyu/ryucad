@@ -778,14 +778,19 @@ pub fn get(session: &mut Session, document: &str, rev: Option<&str>, out: &Path)
             (id, d, b)
         }
     };
-    let bytes = match d.storage {
-        Storage::Git => bytes,
-        Storage::Service => Some(
-            crate::store::Cache::open()?
-                .get(&d.file.blake3, d.file.size)?
-                .ok_or_else(|| not_cached(&id, &d))?,
-        ),
+    let answered = || {
+        json!({"document": id, "number": d.number, "path": out, "size": d.file.size,
+              "blake3": d.file.blake3, "storage": d.storage.as_str(), "rev": rev.unwrap_or("working")})
     };
+    if matches!(d.storage, Storage::Service) {
+        // Copied from the cache in pieces, checked on the way (#1059): a
+        // missing or bad entry is `document_bytes_missing`, which the
+        // CLI's `around` reads to fetch once and ask again.
+        if !crate::store::Cache::open()?.copy_to(&d.file.blake3, d.file.size, out)? {
+            return Err(not_cached(&id, &d));
+        }
+        return Ok(answered());
+    }
     let b = bytes.ok_or_else(|| {
         Error::new(
             Code::DocumentBytesMissing,
@@ -808,10 +813,7 @@ pub fn get(session: &mut Session, document: &str, rev: Option<&str>, out: &Path)
         .with("actual", json!({"size": b.len(), "blake3": h})));
     }
     crate::source::write_atomic(out, &*b)?;
-    Ok(
-        json!({"document": id, "number": d.number, "path": out, "size": d.file.size,
-              "blake3": d.file.blake3, "storage": d.storage.as_str(), "rev": rev.unwrap_or("working")}),
-    )
+    Ok(answered())
 }
 
 /// The reference `s` makes: this catalogue's document (ID or number), or

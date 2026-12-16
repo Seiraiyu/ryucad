@@ -1450,11 +1450,29 @@ fn hole_derive_answers_with_no_model() {
     assert_eq!(d["spec"], "M8x1.25-6H 16 DEEP, DRILL 6.9 20 DEEP 118DEG");
     assert_eq!(d["sizes"]["drill"]["source"], "override");
     let e = p.fails(
-        &["hole", "derive", "--spec", "CBORE ISO4762 M5"],
+        &["hole", "derive", "--spec", "CBORE ISO4762 M30"],
         "invalid_param",
         1,
     );
     assert_eq!(e["details"]["reason"], "needs_project_table", "{e}");
+    assert_eq!(e["details"]["why"], "paid_standard", "{e}");
+    let msg = e["message"].as_str().unwrap();
+    assert!(
+        msg.contains("deliberate") && msg.contains("datasheet"),
+        "{msg}"
+    );
+    // ISO 4762 M5 is common practice: no table needed.
+    let d = p.ok(&["hole", "derive", "--spec", "CBORE ISO4762 M5"]);
+    assert_eq!(
+        d["sizes"]["counterbore"]["diameter"]["source"], "common_practice",
+        "{d}"
+    );
+    let d = p.ok(&["hole", "derive", "--spec", "2-4.5 UNC-2B THRU"]);
+    assert_eq!(d["spec"], "2-4.5 UNC-2B THRU", "{d}");
+    assert_eq!(d["sizes"]["thread"]["designation"], "2-4.5 UNC-2B");
+    assert_eq!(d["sizes"]["drill"]["value"], "1.7835 in");
+    assert_eq!(d["sizes"]["drill"]["source"], "rule");
+    assert_eq!(d["sizes"]["drill_standard"], false);
     let e = p.fails(&["hole", "derive", "--spec", "M6x"], "invalid_param", 1);
     assert_eq!(e["details"]["position"], 3);
 }
@@ -1522,9 +1540,36 @@ fn standards_say_what_they_hold_and_where_it_came_from() {
         "a pipe thread's tap drill is a project's"
     );
     let f = p.ok(&["standards", "fasteners"]);
-    assert_eq!(f["standards"], json!([]), "no fastener is built in");
-    let e = p.fails(&["standards", "fasteners", "iso4762"], "not_found", 1);
+    let row = f["standards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["standard"] == "iso10642")
+        .cloned()
+        .unwrap();
+    assert_eq!(row["source"], "common_practice", "{f}");
+    assert_eq!(row["built_in"], true);
+    let m3 = p.ok(&["standards", "fasteners", "iso4762", "M3"]);
+    let r = &m3["sizes"][0];
+    assert_eq!(r["source"], "common_practice", "{m3}");
+    assert_eq!(r["values"]["clearance"]["normal"], "3.4 mm");
+    assert_eq!(
+        r["values"]["counterbore"],
+        json!({"diameter": "6.5 mm", "depth": "3.4 mm"})
+    );
+    assert!(
+        r["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("common practice value")
+    );
+    let e = p.fails(&["standards", "fasteners", "house_cap"], "not_found", 1);
     assert_eq!(e["details"]["file"], "hole_standards.json");
+    p.fails(
+        &["standards", "fasteners", "iso4762", "M30"],
+        "not_found",
+        1,
+    );
     let d = p.ok(&["standards", "drills", "number"]);
     assert_eq!(
         d["drills"][6],
