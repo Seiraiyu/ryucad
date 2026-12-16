@@ -592,17 +592,28 @@ fn motion_project() -> Project {
             "--origin", &at,
         ]);
     }
-    let mut drives = Vec::new();
     for i in 0..3 {
-        let (id, x) = (format!("s{i}"), 300 + 60 * i);
-        let at = format!("{x},0,0");
+        let (id, at) = (format!("s{i}"), format!("{},0,0", 300 + 60 * i));
         p.ok(&[
             "feature", "add", "rig", "instance", "--id", &id, "--of", "arm", "--origin", &at,
         ]);
-        drives.push(serde_json::json!({"instances": [id],
-            "rotate": {"axis": {"origin": [format!("{x} mm"), "0 mm", "0 mm"], "direction": "z"},
-                       "from": "0 deg", "to": "180 deg"}}));
     }
+    save_servos(&p);
+    p.ok(&["focus", "rig"]);
+    p
+}
+
+/// The rig's motion: the three arms each turned half a turn about its
+/// own z, 21 steps (`motion_project`'s, and again after a rebuild).
+fn save_servos(p: &Project) {
+    let drives: Vec<serde_json::Value> = (0..3)
+        .map(|i| {
+            let x = 300 + 60 * i;
+            serde_json::json!({"instances": [format!("s{i}")],
+                "rotate": {"axis": {"origin": [format!("{x} mm"), "0 mm", "0 mm"], "direction": "z"},
+                           "from": "0 deg", "to": "180 deg"}})
+        })
+        .collect();
     p.ok(&[
         "motion",
         "save",
@@ -613,8 +624,6 @@ fn motion_project() -> Project {
         "--drives",
         &serde_json::Value::Array(drives).to_string(),
     ]);
-    p.ok(&["focus", "rig"]);
-    p
 }
 
 /// `n` frames paced as a 60 Hz display drives them, and the share of a
@@ -676,4 +685,83 @@ fn processor(what: &str, used: Option<f64>, share: f64) {
         u * 100.0,
         bar(share) * 100.0
     );
+}
+
+/// #1514's rebuild: one batch that deletes every part the rig is made of,
+/// and the rig, and makes them again, as the script in that session did
+/// (its motion goes with the rig). Round `k` makes the plates `4 + k` mm
+/// thick, so each round changes the model (the same bytes again would
+/// change nothing).
+fn rebuild_ops(k: u32) -> serde_json::Value {
+    use serde_json::json;
+    let mut ops = vec![
+        json!({"method": "part.delete", "params": {"part": "rig"}}),
+        json!({"method": "part.delete", "params": {"part": "plate"}}),
+        json!({"method": "part.delete", "params": {"part": "arm"}}),
+        json!({"method": "part.create", "params": {"part": "plate"}}),
+        json!({"method": "feature.add", "params": {"part": "plate", "type": "box", "id": "slab",
+            "params": {"x": 40, "y": 40, "z": 4 + k}}}),
+        json!({"method": "part.create", "params": {"part": "arm"}}),
+        json!({"method": "feature.add", "params": {"part": "arm", "type": "box", "id": "bar",
+            "params": {"x": 30, "y": 4, "z": 4}}}),
+        json!({"method": "part.create", "params": {"part": "rig", "kind": "assembly"}}),
+        json!({"method": "feature.add", "params": {"part": "rig", "type": "instance", "id": "psu",
+            "of": "psu", "fixed": true}}),
+    ];
+    for i in 0..30 {
+        let at = [50 * (i % 6), 50 * (i / 6), -50].map(|v| format!("{v} mm"));
+        ops.push(
+            json!({"method": "feature.add", "params": {"part": "rig", "type": "instance",
+            "id": format!("pl{i}"), "of": "plate", "fixed": true, "placement": {"origin": at}}}),
+        );
+    }
+    for i in 0..3 {
+        let at = [format!("{} mm", 300 + 60 * i), "0 mm".into(), "0 mm".into()];
+        ops.push(
+            json!({"method": "feature.add", "params": {"part": "rig", "type": "instance",
+            "id": format!("s{i}"), "of": "arm", "placement": {"origin": at}}}),
+        );
+    }
+    json!({ "ops": ops })
+}
+
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s7_a_motion_and_the_pointer_after_three_rebuilds() {
+    // #1514's repro: a window that has taken three whole-project rebuilds,
+    // then a motion playing with the pointer working over it, two minutes.
+    if !hardware() {
+        return;
+    }
+    let p = motion_project();
+    let mut h = window(&p);
+    until(&mut h, "the rig drawn", |a| drawn(a, 34));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("rebuild.json");
+    for k in 1..=3 {
+        std::fs::write(&file, rebuild_ops(k).to_string()).unwrap();
+        let logged = h.state().opened().ws.activity.entries.len();
+        p.ok(&["batch", file.to_str().unwrap()]);
+        // Its activity entry has come, and the rig is drawn again.
+        until(&mut h, &format!("rebuild {k}"), |a| {
+            a.opened().ws.activity.entries.len() > logged && drawn(a, 34)
+        });
+    }
+    save_servos(&p);
+    p.ok(&["motion", "show", "servos", "--part", "rig", "--play"]);
+    wait_for(&mut h, "the motion playing", |a| {
+        a.opened().ws.assembly.motions.playing()
+    });
+    let r = h.state().opened().view.rect;
+    let (run, used) = paced(&mut h, 7200, |h, i| h.hover_at(along(r, i, 60)));
+    report("7. after three rebuilds, motion and pointer, 2 min", &run);
+    processor("after three rebuilds, motion and pointer", used, 0.5);
+    // Design 1384's bar: no frame over 50 ms in two minutes.
+    let worst = stats(run.frames.iter().map(|f| ms(f.total)).collect()).2;
+    assert!(
+        !run.stalled && worst <= bar(50.0),
+        "after three rebuilds, motion and pointer: worst {worst:.2} ms (bar {})",
+        bar(50.0)
+    );
+    p.ok(&["motion", "show", "--off"]);
 }
