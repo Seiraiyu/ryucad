@@ -318,11 +318,27 @@ fn fill(plan: &Plan, e: EdgeId, fins: [FinId; 2], d: f64) -> Option<Surface> {
             let spine = Curve::Nurbs(Arc::new(spine));
             let face = plan.face_of(fins[0]);
             let anchor = plan.surface[&face].clone();
+            // An inverted fill is dropped untested (design 1448), so past
+            // its edge's curvature it may fold.
+            let folds = plan.inverted.contains(&e);
             let pipe = if anchor.frame().is_some() {
-                Pipe::new(spine, r, anchor)
+                Pipe::new(spine.clone(), r, anchor.clone()).or_else(|err| {
+                    if folds {
+                        Pipe::new_folding(spine.clone(), r, anchor.clone())
+                    } else {
+                        Err(err)
+                    }
+                })
             } else {
                 let pc = body.fins[fins[0]].pcurve?;
-                Pipe::on_rail(spine, r, anchor, body.curves2[pc.curve].clone(), pc.map)
+                let c = body.curves2[pc.curve].clone();
+                Pipe::on_rail(spine.clone(), r, anchor.clone(), c.clone(), pc.map).or_else(|err| {
+                    if folds {
+                        Pipe::on_rail_folding(spine.clone(), r, anchor.clone(), c, pc.map)
+                    } else {
+                        Err(err)
+                    }
+                })
             };
             Some(Surface::Pipe(Arc::new(pipe.ok()?)))
         }
