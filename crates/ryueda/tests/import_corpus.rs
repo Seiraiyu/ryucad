@@ -214,8 +214,9 @@ const KNOWN_ALTIUM: &[(&str, usize, &str)] = &[
     (
         "titan",
         64,
-        "Automatic scope with ports and no sheet entries is Altium's Flat, and its harness ports' \
-         members are in .Harness files the import doesn't read (#1396)",
+        "Automatic, resolved hierarchical (22.B: the top sheet's symbols carry 34 sheet \
+         entries; read as Flat, 284 pins differ), and the rest are pins only harnesses reach: \
+         harness ports' members are in .Harness files (#1396, 18.C)",
     ),
 ];
 

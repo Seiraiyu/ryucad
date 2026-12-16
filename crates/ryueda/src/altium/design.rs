@@ -48,11 +48,27 @@ fn has(s: &SheetFile, kind: i64) -> bool {
     s.doc.recs.iter().any(|r| r.kind == kind)
 }
 
+/// The sheets a sheet's sheet symbols place, by their file names.
+fn placed_by(s: &SheetFile) -> impl Iterator<Item = String> + '_ {
+    s.doc
+        .recs
+        .iter()
+        .filter_map(|r| match r.kind {
+            33 => r.props.get("Text"),
+            15 => r.props.get("FileName"),
+            _ => None,
+        })
+        .map(base)
+}
+
 /// The scope a project's sheets join by, and why. Automatic is resolved
-/// as Altium resolves it: hierarchical when the top sheet's sheet symbols
-/// carry sheet entries, flat when there are ports but no sheet entries,
-/// global when there are neither. The top is the sheet no sheet symbol
-/// names; when several are, the project's first decides, and an
+/// as Altium resolves it: hierarchical when the top sheet's hierarchy
+/// (the top and every sheet it places, down) carries sheet entries, flat
+/// when there are ports but no sheet entries, global when there are
+/// neither. mems-instrumentation's top places its sheet symbols without
+/// entries and the sheet below them carries them, and its board is
+/// hierarchical. The top is the sheet no sheet symbol names; when
+/// several are, the project's first decides, and an
 /// `import_scope_ambiguous` note says so if another would decide
 /// otherwise.
 pub fn join_of(project: &Project, sheets: &[SheetFile], notes: &mut Vec<Note>) -> (Join, NetScope) {
@@ -72,23 +88,30 @@ pub fn join_of(project: &Project, sheets: &[SheetFile], notes: &mut Vec<Note>) -
         Scope::Global => return said(Join::Global),
         Scope::Automatic => {}
     }
-    let placed: BTreeSet<String> = sheets
-        .iter()
-        .flat_map(|s| s.doc.recs.iter())
-        .filter_map(|r| match r.kind {
-            33 => r.props.get("Text"),
-            15 => r.props.get("FileName"),
-            _ => None,
-        })
-        .map(base)
-        .collect();
+    let placed: BTreeSet<String> = sheets.iter().flat_map(placed_by).collect();
     let tops: Vec<&SheetFile> = sheets
         .iter()
         .filter(|s| !placed.contains(&base(&s.key)))
         .collect();
     let ports = sheets.iter().any(|s| has(s, 18));
+    // Whether a sheet or one it places, down, carries sheet entries.
+    let entries_under = |top: &SheetFile| {
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut todo = vec![top];
+        while let Some(s) = todo.pop() {
+            if !seen.insert(s.key.clone()) {
+                continue;
+            }
+            if has(s, 16) {
+                return true;
+            }
+            let kids: BTreeSet<String> = placed_by(s).collect();
+            todo.extend(sheets.iter().filter(|c| kids.contains(&base(&c.key))));
+        }
+        false
+    };
     let decide = |top: &SheetFile| {
-        if has(top, 16) {
+        if entries_under(top) {
             Join::Hierarchical
         } else if ports {
             Join::Flat
@@ -117,7 +140,7 @@ pub fn join_of(project: &Project, sheets: &[SheetFile], notes: &mut Vec<Note>) -
         );
     }
     let because = match join {
-        Join::Hierarchical => "sheet entries on the top sheet",
+        Join::Hierarchical => "sheet entries under the top sheet",
         Join::Flat => "ports, no sheet entries",
         Join::Global => "no ports or sheet entries",
     };
@@ -1085,7 +1108,7 @@ pub(crate) mod tests {
                 true,
                 true,
                 Join::Hierarchical,
-                "sheet entries on the top sheet",
+                "sheet entries under the top sheet",
             ),
             (false, true, Join::Flat, "ports, no sheet entries"),
             (false, false, Join::Global, "no ports or sheet entries"),
@@ -1104,6 +1127,40 @@ pub(crate) mod tests {
                 j.scope.because.as_str()
             ),
             ("hierarchical", "hierarchical", "the project file says so")
+        );
+    }
+
+    /// mems-instrumentation's shape: the top places a sheet without
+    /// sheet entries, and that sheet places the child with them.
+    #[test]
+    fn entries_below_the_top_sheet_make_it_hierarchical() {
+        let top = [
+            "|RECORD=31".to_owned(),
+            "|RECORD=15|Location.X=0|Location.Y=500|XSize=50|YSize=50|UniqueID=S1".into(),
+            "|RECORD=33|OwnerIndex=1|Text=mid.SchDoc".into(),
+        ];
+        let mid = [
+            "|RECORD=31".to_owned(),
+            "|RECORD=15|Location.X=0|Location.Y=500|XSize=50|YSize=50|UniqueID=S2".into(),
+            "|RECORD=16|OwnerIndex=1|Name=A|DistanceFromTop=1".into(),
+            "|RECORD=33|OwnerIndex=1|Text=a.SchDoc".into(),
+        ];
+        let mut a = vec!["|RECORD=31".to_owned()];
+        a.extend(resistor(1, "R1", 0, "A"));
+        a.push("|RECORD=18|Location.X=200|Location.Y=0|Width=50|Name=A|IOType=2".into());
+        let sheets = vec![
+            sheet_file("a.SchDoc", &r(&a)),
+            sheet_file("mid.SchDoc", &r(&mid)),
+            sheet_file("top.SchDoc", &r(&top)),
+        ];
+        let mut notes = Vec::new();
+        let j = join("p", &project(0), &sheets, &mut notes).unwrap();
+        assert_eq!(j.join, Join::Hierarchical);
+        assert_eq!(j.scope.because, "sheet entries under the top sheet");
+        assert!(
+            notes
+                .iter()
+                .all(|n| n.0.error.code != Code::ImportScopeAmbiguous)
         );
     }
 

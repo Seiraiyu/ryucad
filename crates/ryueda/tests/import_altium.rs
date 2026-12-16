@@ -129,7 +129,7 @@ fn each_scope_kind_imports_with_its_scope_recorded() {
             0,
             Shape::Entries,
             "hierarchical",
-            "sheet entries on the top sheet",
+            "sheet entries under the top sheet",
             false,
         ),
         (0, Shape::PortsOnly, "flat", "ports, no sheet entries", true),
