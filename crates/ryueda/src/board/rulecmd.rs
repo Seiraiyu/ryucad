@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 34] = [
+pub const KEYS: [&str; 37] = [
     "clearance",
     "track_width",
     "via",
@@ -53,6 +53,9 @@ pub const KEYS: [&str; 34] = [
     "layer.<L>.track_width",
     "layer.<L>.pair.gap|width",
     "layer.<top|bottom>.fanout.direction|stub_max|pads",
+    "clearance_by.<A>/<B>",
+    "same_net.<A>/<B>",
+    "via_in_pad",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -343,6 +346,39 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
                 s.layers.insert(layer.to_owned(), r);
             }
         }
+        (k, v) if k.starts_with("clearance_by.") || k.starts_with("same_net.") => {
+            let (field, pair) = k.split_once('.').expect("prefixed");
+            let (a, b) = pair.split_once('/').ok_or_else(|| {
+                invalid(format!("{k}: give two kinds, {field}.smd_pad/via"), "set")
+            })?;
+            let key = if a <= b {
+                format!("{a}/{b}")
+            } else {
+                format!("{b}/{a}")
+            };
+            let map = if field == "clearance_by" {
+                &mut s.clearance_by
+            } else {
+                &mut s.same_net
+            };
+            match v {
+                None => {
+                    map.remove(&key);
+                }
+                Some(v) => {
+                    map.insert(key, len(v)?);
+                }
+            }
+        }
+        ("via_in_pad", v) => {
+            s.via_in_pad = v
+                .map(|t| {
+                    serde_json::from_value(json!(t)).map_err(|_| {
+                        invalid("via_in_pad is forbidden, filled or allowed", "via_in_pad")
+                    })
+                })
+                .transpose()?;
+        }
         (k, _) => return Err(unknown(k)),
     }
     Ok(())
@@ -423,6 +459,181 @@ pub fn set(
     Ok(v)
 }
 
+fn query_of(v: &Value, param: &str) -> Result<crate::query::Query> {
+    serde_json::from_value(v.clone())
+        .map_err(|e| invalid(format!("{param} isn't a query: {e}"), param))
+}
+
+fn commit_rules(session: &mut Session, id: &Id, f: &RulesFile, what: &str) -> Result<Value> {
+    let before = super::drc::now(session, id);
+    write(session, id, f, what)?;
+    let mut v = show(session.project(), id.as_str())?;
+    v["drc"] = super::drc::delta(session, id, before);
+    Ok(v)
+}
+
+fn open(
+    session: &mut Session,
+    board: &str,
+    expected: Option<&str>,
+) -> Result<(Id, RulesFile, crate::units::Unit)> {
+    let p = session.project();
+    let unit = p.manifest.default_unit;
+    let b = find(p, board)?;
+    check_revision(&format!("board {}", b.id), &b.revision, expected)?;
+    board_of(b)?;
+    Ok((b.id.clone(), file_of(b)?, unit))
+}
+
+/// `board.rules.add`: a scoped rule (ryueda 16.A).
+#[allow(clippy::too_many_arguments)]
+pub fn add(
+    session: &mut Session,
+    board: &str,
+    rule: &str,
+    scope: &Value,
+    scope2: Option<&Value>,
+    priority: i64,
+    label: Option<&str>,
+    set: &[String],
+    expected: Option<&str>,
+) -> Result<Value> {
+    let (id, mut f, unit) = open(session, board, expected)?;
+    let rid = Id::parse(rule, "rule")?;
+    if f.scoped.contains_key(&rid) {
+        return Err(invalid(
+            format!("board {id} has a rule {rid}: edit it, or take another ID"),
+            "id",
+        ));
+    }
+    if set.is_empty() {
+        return Err(invalid("give key=value pairs", "set"));
+    }
+    let mut s = RuleSet::default();
+    for kv in set {
+        let (k, v) = kv
+            .split_once('=')
+            .ok_or_else(|| invalid(format!("{kv} isn't key=value"), "set"))?;
+        apply(&mut s, k, Some(v), unit)?;
+    }
+    f.scoped.insert(
+        rid.clone(),
+        rules::Scoped {
+            priority,
+            scope: query_of(scope, "scope")?,
+            scope2: scope2.map(|q| query_of(q, "scope2")).transpose()?,
+            set: s,
+            label: label.map(str::to_owned),
+        },
+    );
+    commit_rules(session, &id, &f, &format!("board {id} rule {rid}"))
+}
+
+/// `board.rules.edit`: a scoped rule's scope, priority, label or keys.
+#[allow(clippy::too_many_arguments)]
+pub fn edit(
+    session: &mut Session,
+    board: &str,
+    rule: &str,
+    scope: Option<&Value>,
+    scope2: Option<&Value>,
+    no_scope2: bool,
+    priority: Option<i64>,
+    label: Option<&str>,
+    set: &[String],
+    unset: &[String],
+    expected: Option<&str>,
+) -> Result<Value> {
+    let (id, mut f, unit) = open(session, board, expected)?;
+    let rid = Id::parse(rule, "rule")?;
+    let r = f.scoped.get_mut(&rid).ok_or_else(|| {
+        Error::new(Code::NotFound, format!("board {id} has no rule {rid}")).with("rule", rule)
+    })?;
+    if let Some(q) = scope {
+        r.scope = query_of(q, "scope")?;
+    }
+    if let Some(q) = scope2 {
+        r.scope2 = Some(query_of(q, "scope2")?);
+    }
+    if no_scope2 {
+        r.scope2 = None;
+    }
+    if let Some(p) = priority {
+        r.priority = p;
+    }
+    if let Some(l) = label {
+        r.label = (!l.is_empty()).then(|| l.to_owned());
+    }
+    for kv in set {
+        let (k, v) = kv
+            .split_once('=')
+            .ok_or_else(|| invalid(format!("{kv} isn't key=value"), "set"))?;
+        apply(&mut r.set, k, Some(v), unit)?;
+    }
+    for k in unset {
+        apply(&mut r.set, k, None, unit)?;
+    }
+    if r.set.is_empty() {
+        return Err(invalid(
+            format!("rule {rid} would set nothing: remove it instead"),
+            "unset",
+        ));
+    }
+    commit_rules(session, &id, &f, &format!("board {id} rule {rid}"))
+}
+
+/// `board.rules.remove`: scoped rules by ID.
+pub fn remove(
+    session: &mut Session,
+    board: &str,
+    rules: &[String],
+    expected: Option<&str>,
+) -> Result<Value> {
+    let (id, mut f, _) = open(session, board, expected)?;
+    for r in rules {
+        let rid = Id::parse(r, "rule")?;
+        if f.scoped.remove(&rid).is_none() {
+            return Err(
+                Error::new(Code::NotFound, format!("board {id} has no rule {rid}")).with("rule", r),
+            );
+        }
+    }
+    commit_rules(session, &id, &f, &format!("board {id} rules removed"))
+}
+
+/// `board.rules.severity`: `CODE=error|warning|off`, or `CODE=default`.
+pub fn severity(
+    session: &mut Session,
+    board: &str,
+    pairs: &[String],
+    expected: Option<&str>,
+) -> Result<Value> {
+    let (id, mut f, _) = open(session, board, expected)?;
+    if pairs.is_empty() {
+        return Err(invalid("give CODE=LEVEL pairs", "severity"));
+    }
+    for kv in pairs {
+        let (c, l) = kv
+            .split_once('=')
+            .ok_or_else(|| invalid(format!("{kv} isn't CODE=LEVEL"), "severity"))?;
+        match l {
+            "default" => {
+                f.severity.remove(c);
+            }
+            _ => {
+                let level: rules::Level = serde_json::from_value(json!(l)).map_err(|_| {
+                    invalid(
+                        format!("{l} isn't error, warning, off or default"),
+                        "severity",
+                    )
+                })?;
+                f.severity.insert(c.to_owned(), level);
+            }
+        }
+    }
+    commit_rules(session, &id, &f, &format!("board {id} severities"))
+}
+
 /// The nets a reference's copper claims: a pad's, a track's, a via's, or
 /// `net:<name>`'s own.
 fn nets_of(
@@ -458,6 +669,116 @@ fn nets_of(
     None
 }
 
+/// What a rule's query can know of a reference (ryueda 16.A): its kind,
+/// its layer when it is on one, and its part's occurrence.
+struct Facts {
+    kind: Option<crate::query::Kind>,
+    layer: Option<String>,
+    occ: Option<String>,
+}
+
+fn facts_of(s: &super::shapes::BoardShapes, board: &str, full: &str) -> Facts {
+    use crate::query::Kind;
+    if let Some(pd) = s.pads.iter().find(|p| p.reference == full) {
+        let through = s.holes.iter().any(|h| {
+            h.of == super::shapes::HoleOf::Pad {
+                occ: pd.occurrence.clone(),
+                pad: pd.pad.clone(),
+            }
+        });
+        let layer = match (pd.top, pd.bottom, pd.inner) {
+            (true, false, false) => Some("top".to_owned()),
+            (false, true, false) => Some("bottom".to_owned()),
+            _ => None,
+        };
+        return Facts {
+            kind: Some(if through { Kind::ThPad } else { Kind::SmdPad }),
+            layer,
+            occ: Some(pd.occurrence.clone()),
+        };
+    }
+    if let Some(t) = s
+        .tracks
+        .iter()
+        .find(|t| full == format!("{board}:track/{}", t.id))
+    {
+        return Facts {
+            kind: Some(Kind::Track),
+            layer: Some(t.layer.short()),
+            occ: None,
+        };
+    }
+    if s.vias
+        .iter()
+        .any(|v| full == format!("{board}:via/{}", v.id))
+    {
+        return Facts {
+            kind: Some(Kind::Via),
+            layer: None,
+            occ: None,
+        };
+    }
+    Facts {
+        kind: None,
+        layer: None,
+        occ: None,
+    }
+}
+
+/// A reference's subject, from its net and facts.
+fn subject_of_facts<'a>(
+    r: &'a rules::Rules,
+    net: &'a Option<String>,
+    f: &'a Facts,
+) -> crate::query::Subject<'a> {
+    let mut sub = r.subject_net(net.as_deref());
+    sub.kind = f.kind;
+    sub.layer = f.layer.as_deref();
+    if let Some(pf) = f.occ.as_ref().and_then(|o| r.parts.get(o)) {
+        sub.part = pf.refdes.as_deref();
+        sub.footprint = pf.footprint.as_deref();
+    }
+    sub
+}
+
+/// An explained field: its name, and whether a set holds it.
+type Explained = (&'static str, fn(&RuleSet) -> bool);
+
+/// The scoped rules a subject meets, highest first: whether each applies
+/// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
+/// which of the explained fields each won.
+fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
+    let fields: [Explained; 5] = [
+        ("clearance_nm", |s| s.clearance_nm.is_some()),
+        ("track_width_nm", |s| s.track_width_nm.is_some()),
+        ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
+        ("hole_clearance_nm", |s| s.hole_clearance_nm.is_some()),
+        ("via", |s| s.via.is_some()),
+    ];
+    let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    r.order
+        .iter()
+        .filter(|(_, x)| x.scope2.is_none())
+        .map(|(rid, x)| {
+            let applies = match x.scope.eval(sub) {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "depends",
+            };
+            let won: Vec<&str> = if applies == "yes" {
+                fields
+                    .iter()
+                    .filter(|(f, has)| has(&x.set) && taken.insert(f))
+                    .map(|(f, _)| *f)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            json!({"id": rid, "priority": x.priority, "applies": applies, "won": won})
+        })
+        .collect()
+}
+
 /// `board.rules.explain`: each reference's net and class with the rules
 /// that apply to it and where each came from; for two, the pair's
 /// clearance and the side that set it.
@@ -471,6 +792,7 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
     let r = rules::of(p, &p.boards[&id])?;
     let mut items = Vec::new();
     let mut nets = Vec::new();
+    let mut all_facts = Vec::new();
     for x in refs {
         let (full, net) = nets_of(&shapes, id.as_str(), x).ok_or_else(|| {
             Error::new(
@@ -480,15 +802,22 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
             .with("ref", x)
         })?;
         let class = net.as_ref().and_then(|n| r.class_of.get(n)).cloned();
+        let facts = facts_of(&shapes, id.as_str(), &full);
+        let sub = subject_of_facts(&r, &net, &facts);
         let mut item = json!({
             "reference": full,
             "net": net,
             "class": class,
-            "clearance_nm": r.clearance(net.as_deref()),
-            "track_width_nm": r.track_width_min(net.as_deref()),
-            "edge_clearance_nm": r.edge_clearance(net.as_deref()),
+            "clearance_nm": r.clearance_for(&sub),
+            "track_width_nm": r.track_width_min_for(&sub),
+            "edge_clearance_nm": r.edge_clearance_for(&sub),
             "hole_clearance_nm": r.hole_clearance(net.as_deref()),
         });
+        // ryueda 16.A: the scoped rules, only when the board has some.
+        let scoped = scoped_json(&r, &sub);
+        if !scoped.is_empty() {
+            item["scoped"] = json!(scoped);
+        }
         // 8.C: a controlled or paired net's widths (and gaps) per layer,
         // with their sources; only for such nets, so no answer moves.
         if let Some(n) = net.as_deref()
@@ -514,6 +843,7 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
         }
         items.push(item);
         nets.push(net);
+        all_facts.push(facts);
     }
     let mut v = json!({"board": format!("board/{id}"), "preset": r.preset.name, "items": items});
     if let [a, b] = nets.as_slice() {
@@ -521,6 +851,38 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
             n.iter().map(String::as_str).collect()
         }
         v["pair"] = json!({"clearance_nm": r.pair_clearance(&side(a), &side(b))});
+        // ryueda 16.A: the pair as its items' kinds and rules judge it.
+        if r.by_subject() {
+            let (sa, sb) = (
+                subject_of_facts(&r, a, &all_facts[0]),
+                subject_of_facts(&r, b, &all_facts[1]),
+            );
+            v["pair"]["need"] = json!(r.pair_need(&sa, &sb));
+            let pair_rules: Vec<Value> = r
+                .order
+                .iter()
+                .filter_map(|(rid, x)| {
+                    let s2 = x.scope2.as_ref()?;
+                    let one = |p: &crate::query::Subject, q: &crate::query::Subject| match (
+                        x.scope.eval(p),
+                        s2.eval(q),
+                    ) {
+                        (Some(true), Some(true)) => Some(true),
+                        (Some(false), _) | (_, Some(false)) => Some(false),
+                        _ => None,
+                    };
+                    let applies = match (one(&sa, &sb), one(&sb, &sa)) {
+                        (Some(true), _) | (_, Some(true)) => "yes",
+                        (Some(false), Some(false)) => "no",
+                        _ => "depends",
+                    };
+                    Some(json!({"id": rid, "priority": x.priority, "applies": applies}))
+                })
+                .collect();
+            if !pair_rules.is_empty() {
+                v["pair"]["pair_rules"] = json!(pair_rules);
+            }
+        }
     }
     Ok(v)
 }
@@ -644,6 +1006,143 @@ mod tests {
         }
         apply(&mut s, "layer.bottom.fanout.direction", None, mm).unwrap();
         assert_eq!(s, RuleSet::default());
+    }
+
+    #[test]
+    fn explain_lists_each_scoped_rule_and_which_field_it_won() {
+        use serde_json::json;
+        let (_d, mut s, id) = crate::board::shapes::tests::placed_session();
+        add(
+            &mut s,
+            id.as_str(),
+            "lo",
+            &json!({"everything": true}),
+            None,
+            1,
+            None,
+            &["clearance=0.15mm".into(), "track_width=0.2mm".into()],
+            None,
+        )
+        .unwrap();
+        add(
+            &mut s,
+            id.as_str(),
+            "hi",
+            &json!({"part": "R1"}),
+            None,
+            9,
+            None,
+            &["clearance=0.3mm".into()],
+            None,
+        )
+        .unwrap();
+        add(
+            &mut s,
+            id.as_str(),
+            "lay",
+            &json!({"layer": ["top"]}),
+            None,
+            5,
+            None,
+            &["clearance=0.25mm".into()],
+            None,
+        )
+        .unwrap();
+        let v = explain(&mut s, id.as_str(), &["R1/1".into()]).unwrap();
+        let item = &v["items"][0];
+        let rules = item["scoped"].as_array().unwrap();
+        let ids: Vec<&str> = rules.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["hi", "lay", "lo"], "highest first: {v}");
+        assert_eq!(rules[0]["applies"], "yes");
+        assert_eq!(rules[0]["won"], json!(["clearance_nm"]));
+        assert_eq!(rules[1]["applies"], "yes", "a pad is on its layer");
+        assert_eq!(rules[2]["won"], json!(["track_width_nm"]), "{v}");
+        assert_eq!(item["clearance_nm"]["source"], "rule:hi");
+    }
+
+    #[test]
+    fn scoped_rules_are_added_edited_and_removed() {
+        use serde_json::json;
+        let (_d, mut s, id) = crate::board::shapes::tests::placed_session();
+        let v = add(
+            &mut s,
+            id.as_str(),
+            "fine",
+            &json!({"part": "R1"}),
+            None,
+            10,
+            Some("R1 apart"),
+            &["clearance=0.2mm".into()],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            v["file"]["scoped"]["fine"]["set"]["clearance_nm"], 200_000,
+            "{v}"
+        );
+        assert_eq!(v["file"]["scoped"]["fine"]["label"], "R1 apart");
+        let e = add(
+            &mut s,
+            id.as_str(),
+            "again",
+            &json!({"net": "*"}),
+            None,
+            10,
+            None,
+            &["clearance=0.2mm".into()],
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidDocument, "a repeated priority");
+        let e = add(
+            &mut s,
+            id.as_str(),
+            "fine",
+            &json!({"net": "*"}),
+            None,
+            11,
+            None,
+            &["clearance=0.2mm".into()],
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "an ID taken");
+        let v = edit(
+            &mut s,
+            id.as_str(),
+            "fine",
+            None,
+            None,
+            false,
+            Some(20),
+            None,
+            &["track_width=0.3mm".into()],
+            &["clearance".into()],
+            None,
+        )
+        .unwrap();
+        let r = &v["file"]["scoped"]["fine"];
+        assert_eq!(
+            (
+                r["priority"].as_i64(),
+                r["set"]["track_width_nm"].as_i64(),
+                r["set"].get("clearance_nm")
+            ),
+            (Some(20), Some(300_000), None),
+            "{v}"
+        );
+        let v = severity(&mut s, id.as_str(), &["silk_ref_overlap=off".into()], None).unwrap();
+        assert_eq!(v["file"]["severity"]["silk_ref_overlap"], "off");
+        let v = severity(
+            &mut s,
+            id.as_str(),
+            &["silk_ref_overlap=default".into()],
+            None,
+        )
+        .unwrap();
+        assert!(v["file"].get("severity").is_none(), "{v}");
+        let v = remove(&mut s, id.as_str(), &["fine".into()], None).unwrap();
+        assert!(v["file"].is_null(), "an emptied file goes: {v}");
     }
 
     #[test]
