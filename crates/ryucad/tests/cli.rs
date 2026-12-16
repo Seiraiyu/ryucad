@@ -11860,3 +11860,89 @@ fn an_envelope_from_the_cli() {
         "{e}"
     );
 }
+
+#[test]
+fn coordinate_systems_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "bracket"]);
+    p.ok(&[
+        "feature", "add", "bracket", "box", "--id", "base", "--param", "x=20", "--param", "y=10",
+        "--param", "z=5",
+    ]);
+    // At the origin, z up, x along y: --origin, --z and --x as references.
+    let r = p.ok(&[
+        "feature",
+        "add",
+        "bracket",
+        "coordinate_system",
+        "--id",
+        "cs1",
+        "--by",
+        "axes",
+        "--origin",
+        "origin",
+        "--z",
+        "z",
+        "--x",
+        "y",
+    ]);
+    assert_eq!(r["feature"]["z"], "z", "{r}");
+    // 10 mm up it, turned a quarter about its z then 15° about its x.
+    let r = p.ok(&[
+        "feature",
+        "add",
+        "bracket",
+        "coordinate_system",
+        "--id",
+        "cs2",
+        "--by",
+        "offset",
+        "--from",
+        "bracket/cs1",
+        "--translate",
+        "0,0,10mm",
+        "--rotate",
+        "z=90deg",
+        "--rotate",
+        "x=15deg",
+    ]);
+    assert_eq!(r["feature"]["rotate"][1]["about"], "x", "{r}");
+    assert_eq!(r["feature"]["translate"][2]["value"], "10 mm", "{r}");
+    // Three points: the origin, cs2's origin above it, and a point along x.
+    p.ok(&[
+        "feature",
+        "add",
+        "bracket",
+        "point",
+        "--id",
+        "q1",
+        "--by",
+        "coordinates",
+        "--coordinates",
+        "5,0,0",
+    ]);
+    p.ok(&[
+        "feature",
+        "add",
+        "bracket",
+        "coordinate_system",
+        "--id",
+        "cs3",
+        "--by",
+        "points",
+        "--origin",
+        "origin",
+        "--on-x",
+        "bracket/cs2",
+        "--in-xy",
+        "bracket/q1",
+    ]);
+    // Measured in one: a free point's coordinates.
+    let m = p.ok(&["measure", "--frame", "bracket/cs1", "@3mm,4mm,0"]);
+    assert_eq!(m["coordinates"]["x"]["value"], "4 mm", "{m}");
+    assert_eq!(m["coordinates"]["y"]["value"], "-3 mm", "{m}");
+    // Its turns taken away.
+    let r = p.ok(&["feature", "edit", "bracket", "cs2", "--no-rotate"]);
+    assert!(r["feature"].get("rotate").is_none(), "{r}");
+}
