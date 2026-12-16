@@ -11,6 +11,7 @@ use super::chain;
 use super::section::{bent, cheek};
 use crate::boolean::{BooleanOp, Tool, boolean};
 use crate::geom::{Axis, Frame, Point2, Point3, Rigid, Vector3};
+use crate::name::Derive;
 use crate::name::{Name, OpKey, Role, SheetMetalRole, ToolKey};
 use crate::sweep::{AlongOptions, Path, PathSegment, along};
 use crate::sweep::{Loop, LoopKey, Profile, Segment, ValidProfile, revolve};

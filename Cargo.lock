@@ -5275,6 +5275,7 @@ dependencies = [
  "proptest",
  "rayon",
  "ryu-math",
+ "ryu-name",
  "ryukei-testkit",
 ]
 

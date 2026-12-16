@@ -87,9 +87,18 @@ mod tests {
 
     #[test]
     fn the_policys_constants_are_ryu_maths() {
-        assert_eq!(LINEAR_RESOLUTION.to_bits(), ryu_math::tol::LINEAR_RESOLUTION.to_bits());
-        assert_eq!(ANGULAR_RESOLUTION.to_bits(), ryu_math::tol::ANGULAR_RESOLUTION.to_bits());
-        assert_eq!(SIZE_BOX_HALF.to_bits(), ryu_math::tol::SIZE_BOX_HALF.to_bits());
+        assert_eq!(
+            LINEAR_RESOLUTION.to_bits(),
+            ryu_math::tol::LINEAR_RESOLUTION.to_bits()
+        );
+        assert_eq!(
+            ANGULAR_RESOLUTION.to_bits(),
+            ryu_math::tol::ANGULAR_RESOLUTION.to_bits()
+        );
+        assert_eq!(
+            SIZE_BOX_HALF.to_bits(),
+            ryu_math::tol::SIZE_BOX_HALF.to_bits()
+        );
     }
     use crate::geom::Vector3;
 

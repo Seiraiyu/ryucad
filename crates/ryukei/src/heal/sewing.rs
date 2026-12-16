@@ -28,6 +28,7 @@
 use super::names::Names;
 use super::sew::{self, Sewn};
 use super::{Edge, Face, HealOptions, Loop, Open, Shape, Shell, Solid, Use, Vertex, pieces};
+use crate::name::Derive;
 use crate::name::{Event, Journal, Name, OpKey, Role};
 use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, BodyKind, FaceId};

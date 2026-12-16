@@ -7,6 +7,7 @@ use ryukei::check::{check, check_intersections};
 use ryukei::geom::{Circle2, Curve2, Frame, Frame2, Line2, Point2, Vector2, Vector3};
 use ryukei::measure::{Entity, Properties, properties};
 use ryukei::mesh::{MeshParams, check_mesh, tessellate};
+use ryukei::name::Derive;
 use ryukei::name::{Name, OpKey, Role, SweepRole};
 use ryukei::sweep::{
     Chain, ChainKey, Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude,
