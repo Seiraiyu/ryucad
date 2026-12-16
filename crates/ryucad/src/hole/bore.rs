@@ -21,6 +21,26 @@ pub struct Bore {
     pub span: (f64, f64),
 }
 
+/// How far a tapped hole's bore may stray from its class's range, each
+/// way: `thread_size_mismatch`'s tolerance (0.1 mm).
+pub const WIDEN: f64 = 1e-4;
+
+/// The diameters, least and greatest in metres, of a bore a hole's drill
+/// is on: a tapped hole's class's minor range with its drill, widened
+/// 0.1 mm each way; one whose class gives no minor range (a project
+/// thread with none, a tapered pipe thread), its drill widened so; any
+/// other hole's drill, to the linear resolution.
+pub fn takes(s: &crate::hole::derive::Sizes) -> [f64; 2] {
+    let d = s.drill.si;
+    match &s.thread {
+        Some(t) => match (&t.minor, t.taper) {
+            (Some([lo, hi]), None) => [lo.si.min(d) - WIDEN, hi.si.max(d) + WIDEN],
+            _ => [d - WIDEN, d + WIDEN],
+        },
+        None => [d - LINEAR_RESOLUTION, d + LINEAR_RESOLUTION],
+    }
+}
+
 /// One internal cylindrical face: its name, axis, radius and the
 /// vertices of its loops.
 struct Cylinder {
@@ -103,5 +123,32 @@ impl Cylinders {
             });
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hole::derive::derive;
+    use crate::hole::derive::tests::hole;
+    use serde_json::json;
+
+    fn near(a: [f64; 2], b: [f64; 2]) {
+        assert!(
+            (a[0] - b[0]).abs() < 1e-12 && (a[1] - b[1]).abs() < 1e-12,
+            "{a:?} != {b:?}"
+        );
+    }
+
+    #[test]
+    fn what_a_drill_takes() {
+        // M6x1-6H: its minor range 4.917 to 5.153 mm holds its 5 mm drill,
+        // widened 0.1 mm each way.
+        let h = hole(json!({"thread": {"standard": "iso_metric", "size": "M6"}}));
+        near(takes(&derive(&h, None).unwrap()), [0.004817, 0.005253]);
+        // A plain hole: its drill, to the resolution.
+        let h = hole(json!({"diameter": "6.6 mm"}));
+        let r = LINEAR_RESOLUTION;
+        near(takes(&derive(&h, None).unwrap()), [0.0066 - r, 0.0066 + r]);
     }
 }
