@@ -1281,6 +1281,48 @@ fn covered(pieces: &[Cell], cell: Cell, along: usize, w: f64) -> bool {
     reach >= a1
 }
 
+/// How many times [`in_tube`] halves an edge's range, at most.
+const TUBE_DEPTH: u32 = 40;
+
+/// Whether the ball of radius `r` about `c` lies within `tol` of some
+/// point of `curve` over `range`, by the boxes of halves of the range
+/// ([`crate::geom::Curve::piece_bounds`]): a piece whose box's farthest
+/// corner is within `tol - r` of `c` holds a point of the curve that
+/// close, so every point of the ball is within `tol` of it. Pieces whose
+/// box is nowhere within `tol - r` of `c` are dropped; the rest are
+/// halved, [`TUBE_DEPTH`] times at most.
+fn in_tube(curve: &crate::geom::Curve, range: [f64; 2], c: Point3, r: f64, tol: f64) -> bool {
+    let room = tol - r;
+    if room <= 0.0 {
+        return false;
+    }
+    let mut stack = vec![(range, 0u32)];
+    while let Some((iv, depth)) = stack.pop() {
+        let bx = curve.piece_bounds(iv);
+        let (q, l, h) = (c.to_array(), bx.min().to_array(), bx.max().to_array());
+        let (mut near, mut far) = (0.0f64, 0.0f64);
+        for k in 0..3 {
+            let below = (l[k] - q[k]).max(0.0) + (q[k] - h[k]).max(0.0);
+            let most = (q[k] - l[k]).abs().max((h[k] - q[k]).abs());
+            near += below * below;
+            far += most * most;
+        }
+        if far <= room * room {
+            return true;
+        }
+        if near > room * room || depth >= TUBE_DEPTH {
+            continue;
+        }
+        let mid = (iv[0] + iv[1]) / 2.0;
+        if !(iv[0] < mid && mid < iv[1]) {
+            continue;
+        }
+        stack.push(([iv[0], mid], depth + 1));
+        stack.push(([mid, iv[1]], depth + 1));
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1288,6 +1330,53 @@ mod tests {
     use crate::geom::{Frame, Line2, Plane, Point2, Point3, Vector2, Vector3};
     use core::f64::consts::PI;
     use std::sync::Arc;
+
+    /// A ball lies in a line's tolerance tube only when its centre is
+    /// within the tolerance less its radius of some point of the range,
+    /// and never past the range's ends by more than that.
+    #[test]
+    fn a_ball_is_in_a_tube_only_within_the_tolerance() {
+        use crate::geom::{Curve, Line};
+        let line = Curve::Line(
+            Line::new(Point3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 0.0, 0.0)).unwrap(),
+        );
+        let range = [0.0, 1.0];
+        let tol = 1e-5;
+        // Within: 4e-6 off the line, radius 4e-6.
+        assert!(in_tube(
+            &line,
+            range,
+            Point3::new(0.5, 4e-6, 0.0),
+            4e-6,
+            tol
+        ));
+        // Too far: 7e-6 off, radius 4e-6, so the ball reaches 1.1e-5.
+        assert!(!in_tube(
+            &line,
+            range,
+            Point3::new(0.5, 7e-6, 0.0),
+            4e-6,
+            tol
+        ));
+        // A ball as wide as the tube is never in it.
+        assert!(!in_tube(&line, range, Point3::new(0.5, 0.0, 0.0), tol, tol));
+        // Past the range's end by more than the tolerance less the radius.
+        assert!(!in_tube(
+            &line,
+            range,
+            Point3::new(1.0 + 8e-6, 0.0, 0.0),
+            4e-6,
+            tol
+        ));
+        // At the end, inside.
+        assert!(in_tube(
+            &line,
+            range,
+            Point3::new(1.0 + 2e-6, 0.0, 0.0),
+            4e-6,
+            tol
+        ));
+    }
 
     /// #585: blocks stacked face to face, the upper one's bottom a few
     /// ulps above the lower one's top (Voron's molex body: 4e-17 m), are
