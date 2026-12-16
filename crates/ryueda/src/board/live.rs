@@ -289,25 +289,22 @@ fn dirty_of(
         }
     }
     // Vias and pads whose flashed copper moved with no edit of their own
-    // (ryueda 22.B): their rings and minimums are judged again.
-    for v in &new.vias {
-        if old
-            .vias
-            .iter()
-            .find(|x| x.id == v.id)
-            .is_none_or(|x| x.layers != v.layers)
-        {
-            d.refs.insert(format!("{board}:via/{}", v.id));
+    // (ryueda 22.B): their rings and minimums are judged again. Only a
+    // board leaving unused copper out has any.
+    if flashing(old) || flashing(new) {
+        let was_v: std::collections::HashMap<_, _> =
+            old.vias.iter().map(|v| (&v.id, &v.layers)).collect();
+        for v in &new.vias {
+            if was_v.get(&v.id).is_none_or(|l| **l != v.layers) {
+                d.refs.insert(format!("{board}:via/{}", v.id));
+            }
         }
-    }
-    for p in &new.pads {
-        if old
-            .pads
-            .iter()
-            .find(|x| x.reference == p.reference)
-            .is_none_or(|x| x.layers != p.layers)
-        {
-            d.refs.insert(p.reference.clone());
+        let was_p: std::collections::HashMap<_, _> =
+            old.pads.iter().map(|p| (&p.reference, &p.layers)).collect();
+        for p in &new.pads {
+            if was_p.get(&p.reference).is_none_or(|l| **l != p.layers) {
+                d.refs.insert(p.reference.clone());
+            }
         }
     }
     for o in &d.objs {

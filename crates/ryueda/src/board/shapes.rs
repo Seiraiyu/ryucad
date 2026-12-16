@@ -698,6 +698,9 @@ fn one(
         let (t, b, inner) = pad::copper_sides(p);
         let (top, bottom) = if flipped { (b, t) } else { (t, b) };
         let mut layers: Vec<Option<Shape>> = vec![None; n];
+        // Its copper placed once: a pad with no stack has one shape on
+        // every layer (ryueda 22.B kept this the common, cheap case).
+        let placed = copper.placed(&place, Polarity::Positive);
         for (l, name) in super::stackup::names(n).iter().enumerate() {
             let on = if l == 0 {
                 top
@@ -707,6 +710,11 @@ fn one(
                 inner
             };
             if !on {
+                continue;
+            }
+            if p.stack.is_none() {
+                put(&mut out, name, copper.clone());
+                layers[l] = Some(placed.clone());
                 continue;
             }
             // The footprint's own layer: flipped, its bottom is the
@@ -781,7 +789,7 @@ fn one(
             bottom,
             inner,
             net: p.number.as_ref().and_then(|n| o.nets.get(n)).cloned(),
-            copper: copper.placed(&place, Polarity::Positive),
+            copper: placed,
             mask,
             connect: p.margins.zone_connect,
             thermal: p.thermal.as_ref().map(|t| (t.gap_nm, t.spoke_nm)),
