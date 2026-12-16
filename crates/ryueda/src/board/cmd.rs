@@ -463,6 +463,15 @@ pub fn measure(
     layer: Option<&str>,
 ) -> Result<Value> {
     let id = find(session.project(), board)?.id.clone();
+    let (a, b) = {
+        let p = session.project();
+        let design = board_of(&p.boards[&id])?.design.clone();
+        (
+            super::route::net_ref(p, &design, id.as_str(), a)?,
+            super::route::net_ref(p, &design, id.as_str(), b)?,
+        )
+    };
+    let (a, b) = (a.as_str(), b.as_str());
     let c = session.board_check(&id)?;
     let mut v = super::measure::measure(&c.conn, &c.shapes, &c.rules, a, b, layer)?;
     v["revision"] = json!(session.project().boards[&id].revision);
@@ -490,11 +499,15 @@ pub fn near(
     } else {
         From::Ref(at.as_str().unwrap_or_default().to_owned())
     };
+    let nets = {
+        let p = session.project();
+        super::route::nets_named(p, &board_of(&p.boards[&id])?.design, nets)?
+    };
     let c = session.board_check(&id)?;
     let f = Filter {
         kinds: kinds.iter().cloned().collect(),
         layers: layers.iter().cloned().collect(),
-        nets: nets.iter().cloned().collect(),
+        nets: nets.into_iter().collect(),
     };
     let got = super::near::within(&c.conn, &c.shapes, &from, d, &f)?;
     let total = got.len();
@@ -549,6 +562,11 @@ pub fn describe(
     nets: &[String],
 ) -> Result<Value> {
     let id = find(session.project(), board)?.id.clone();
+    let nets = {
+        let p = session.project();
+        super::route::nets_named(p, &board_of(&p.boards[&id])?.design, nets)?
+    };
+    let nets = nets.as_slice();
     let c = session.board_check(&id)?;
     let mut parts = super::describe::parts(&c.conn, &c.shapes, refs);
     let links = connections(&c);

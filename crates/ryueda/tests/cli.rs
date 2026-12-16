@@ -11583,6 +11583,32 @@ fn text_and_drawings_from_the_cli() {
     p.fails(&["board", "drawing", "delete", id, "rev"], "not_found", 1);
 }
 
+/// Board commands take nets by name (ryueda 18.B): a rail by its bare
+/// name or `rail:<name>`, in `pour add`, `ratsnest` and `describe`.
+#[test]
+fn board_commands_take_nets_by_name() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let a = p.ok(&[
+        "board", "pour", "add", id, "--net", "GND", "--layer", "bottom", "--whole", "--id", "g1",
+    ]);
+    assert_eq!(a["pours"][0]["pour"]["net"], "rail:gnd", "{a}");
+    let r = p.ok(&["board", "ratsnest", id, "--net", "gnd"]);
+    let r2 = p.ok(&["board", "ratsnest", id, "--net", "rail:gnd"]);
+    assert_eq!(r, r2);
+    let d = p.ok(&["board", "describe", id, "--net", "GND"]);
+    assert!(d.to_string().contains("rail:gnd"), "{d}");
+    p.fails(
+        &["board", "describe", id, "--net", "nope"],
+        "board_net_not_found",
+        1,
+    );
+}
+
 /// Pours from the CLI (ryueda 7.D): a ground plane on the round's board,
 /// its fill reaching the ground pads with spokes and clear of every
 /// other net (DRC clean), shown, edited to solid, deleted.

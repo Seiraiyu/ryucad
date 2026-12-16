@@ -417,8 +417,18 @@ fn ran(session: &mut Session, bid: &Id, only: Option<&str>, files: bool) -> Resu
     let st = stackup::of(file);
     let s = &check.shapes;
     let rails = rail_nets(p, &design, &nl);
+    // The rail as every command reads a net (ryueda 18.B): by name, ID or
+    // `rail:<name>`.
+    let named = match only {
+        Some(o) => crate::netref::Index::of(&nl)
+            .find(o)?
+            .map(|n| n.local.clone()),
+        None => None,
+    };
     if let Some(o) = only
-        && !rails.iter().any(|r| r.name == o || r.key == o)
+        && !rails
+            .iter()
+            .any(|r| r.name == o || r.key == o || named.as_deref() == Some(r.key.as_str()))
     {
         return Err(Error::new(
             Code::InvalidParam,
@@ -430,10 +440,12 @@ fn ran(session: &mut Session, bid: &Id, only: Option<&str>, files: bool) -> Resu
     let mut answers = Vec::new();
     let mut findings = Vec::new();
     let mut out_files = Vec::new();
-    for r in rails
-        .iter()
-        .filter(|r| !r.ground && only.is_none_or(|o| o == r.name || o == r.key))
-    {
+    for r in rails.iter().filter(|r| {
+        !r.ground
+            && only.is_none_or(|o| {
+                o == r.name || o == r.key || named.as_deref() == Some(r.key.as_str())
+            })
+    }) {
         let rule = check.rules.pi_of(&r.key);
         let refs = vec![format!("{b}:net:{}", r.key)];
         let rail = match resolve(p, s, &nl, r, &rule.sources, &rule.loads) {

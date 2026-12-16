@@ -466,12 +466,19 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
         return Err(invalid("give one reference or two", "refs"));
     }
     let id = find(session.project(), board)?.id.clone();
+    let refs: Vec<String> = {
+        let p = session.project();
+        let design = crate::board::cmd::board_of(&p.boards[&id])?.design.clone();
+        refs.iter()
+            .map(|r| super::route::net_ref(p, &design, id.as_str(), r))
+            .collect::<Result<_>>()?
+    };
     let shapes = session.board_shapes(&id)?;
     let p = session.project();
     let r = rules::of(p, &p.boards[&id])?;
     let mut items = Vec::new();
     let mut nets = Vec::new();
-    for x in refs {
+    for x in &refs {
         let (full, net) = nets_of(&shapes, id.as_str(), x).ok_or_else(|| {
             Error::new(
                 Code::NotFound,

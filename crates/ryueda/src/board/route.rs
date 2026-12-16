@@ -27,74 +27,51 @@ pub(crate) fn field<'a>(a: &'a Value, k: &str) -> Option<&'a Value> {
     a.get(k).filter(|v| !v.is_null())
 }
 
-/// The design's nets as the board names them, and the names an agent may
-/// give them by: a rail's name (`rail:GND`, `rail:+5V`, any case) and a
-/// net's own name, where no other net has it (ryueda 11.F: an imported
-/// project's rails and nets have derived IDs, and round gate-kicad-1
-/// had to find `rail:i5wsvrhnoy` for `rail:+5V`).
-#[derive(Clone, Debug, Default)]
-pub struct Nets {
-    ids: BTreeSet<String>,
-    /// Lower-cased name to ID; `None` where two nets share the name.
-    names: std::collections::BTreeMap<String, Option<String>>,
-}
-
-impl Nets {
-    /// The nets `(id, name, rail?)` give, IDs as the board names them.
-    pub fn new<'a>(nets: impl IntoIterator<Item = (String, &'a str, bool)>) -> Nets {
-        let mut out = Nets::default();
-        for (id, name, rail) in nets {
-            let key = if rail {
-                format!("rail:{}", name.to_lowercase())
-            } else {
-                name.to_lowercase()
-            };
-            out.names
-                .entry(key)
-                .and_modify(|e| {
-                    if e.as_deref() != Some(id.as_str()) {
-                        *e = None;
-                    }
-                })
-                .or_insert_with(|| Some(id.clone()));
-            out.ids.insert(id);
-        }
-        out
-    }
-
-    pub fn contains(&self, id: &str) -> bool {
-        self.ids.contains(id)
-    }
-}
+/// The design's nets as boards name them: [`crate::netref`]'s index
+/// (ryueda 18.B), its IDs local (less `<design>:`). A rail by its name
+/// (`rail:GND`, `rail:+5V` or `GND`, any case) and a net by its own name
+/// where no other net has it (ryueda 11.F: an imported project's rails
+/// and nets have derived IDs).
+pub type Nets = crate::netref::Index;
 
 /// The design's nets as the board names them.
 pub fn nets(p: &Project, design: &Id) -> Result<Nets> {
-    let n = crate::netlist::flatten(p, design)?;
-    Ok(Nets::new(n.nets.iter().map(|x| {
-        (
-            super::occ::local(design, &x.id),
-            x.name.as_str(),
-            x.rail.is_some(),
-        )
-    })))
+    Ok(crate::netref::Index::of(&crate::netlist::flatten(
+        p, design,
+    )?))
 }
 
-/// The net `text` names, as `net_of` takes it: `None` when it names
-/// none, refused when it names more than one.
-pub fn net_named(nets: &Nets, design: &Id, text: &str) -> Result<Option<String>> {
-    let local = super::occ::local(design, text);
-    if nets.contains(&local) {
-        return Ok(Some(local));
+/// The net `text` names, as boards store it: `None` when it names none,
+/// `net_ambiguous` when it names more than one.
+pub fn net_named(nets: &Nets, _design: &Id, text: &str) -> Result<Option<String>> {
+    Ok(nets.find(text)?.map(|n| n.local.clone()))
+}
+
+/// Each of `texts` read as `net_of` reads it, for commands that take a
+/// list of nets (ryueda 18.B); none given, none read.
+pub fn nets_named(p: &Project, design: &Id, texts: &[String]) -> Result<Vec<String>> {
+    if texts.is_empty() {
+        return Ok(Vec::new());
     }
-    match nets.names.get(&local.to_lowercase()) {
-        Some(Some(id)) => Ok(Some(id.clone())),
-        Some(None) => Err(Error::new(
-            Code::BoardNetNotFound,
-            format!("design {design} has more than one net named {text}: give its ID; `ryueda netlist` lists them"),
-        )
-        .with("net", text)),
-        None => Ok(None),
-    }
+    let n = nets(p, design)?;
+    texts.iter().map(|t| net_of(&n, design, t)).collect()
+}
+
+/// A board reference with its net read as `net_of` reads it (ryueda
+/// 18.B): `net:<text>` and `<board>:net:<text>` name the net by its ID
+/// after; any other reference is itself.
+pub fn net_ref(p: &Project, design: &Id, board: &str, r: &str) -> Result<String> {
+    let (head, text) = if let Some(t) = r.strip_prefix("net:") {
+        ("net:".to_owned(), t)
+    } else if let Some(t) = r.strip_prefix(board).and_then(|x| x.strip_prefix(":net:")) {
+        (format!("{board}:net:"), t)
+    } else {
+        return Ok(r.to_owned());
+    };
+    Ok(format!(
+        "{head}{}",
+        net_of(&nets(p, design)?, design, text)?
+    ))
 }
 
 /// The net `text` names: its ID (with or without the design's prefix),
@@ -105,7 +82,7 @@ pub fn net_of(nets: &Nets, design: &Id, text: &str) -> Result<String> {
     }
     Err(Error::new(
         Code::BoardNetNotFound,
-        format!("design {design} has no net {text}; `ryueda netlist` lists its nets (a rail by `rail:<name>` or `rail:<id>`) and `ryueda board show B --pads` each pad's"),
+        format!("design {design} has no net {text}; `ryueda netlist` lists its nets (a rail by its name, `rail:<name>` or `rail:<id>`) and `ryueda board show B --pads` each pad's"),
     )
     .with("net", text))
 }
@@ -615,13 +592,18 @@ mod net_tests {
     use super::*;
 
     fn nets() -> Nets {
-        Nets::new([
-            ("rail:i5wsvrhnoy".to_owned(), "+5V", true),
-            ("rail:vutgvrxr72".to_owned(), "GND", true),
-            ("j6qwo25f7w".to_owned(), "A0", false),
-            ("s1/k2".to_owned(), "SDA", false),
-            ("s2/k2".to_owned(), "SDA", false),
-        ])
+        let rail = |s: &str| Some(Id::parse(s, "rail").unwrap());
+        crate::netref::Index::from_nets(
+            "ch7buwfeyl",
+            [
+                ("rail:i5wsvrhnoy", "+5V", rail("i5wsvrhnoy")),
+                ("rail:vutgvrxr72", "GND", rail("vutgvrxr72")),
+                ("j6qwo25f7w", "A0", None),
+                ("s1/k2", "SDA", None),
+                ("s2/k2", "SDA", None),
+            ]
+            .map(|(id, name, r)| (format!("ch7buwfeyl:{id}"), name.to_owned(), r)),
+        )
     }
 
     #[test]
@@ -640,8 +622,9 @@ mod net_tests {
             "rail:vutgvrxr72"
         );
         assert_eq!(net_of(&n, &d, "a0").unwrap(), "j6qwo25f7w");
-        // A rail's name isn't a net's, nor a net's a rail's.
-        assert!(net_of(&n, &d, "GND").is_err());
+        // A rail by its bare name too (ryueda 18.B); a net's name isn't
+        // a rail's.
+        assert_eq!(net_of(&n, &d, "GND").unwrap(), "rail:vutgvrxr72");
         assert!(net_of(&n, &d, "rail:A0").is_err());
     }
 
@@ -649,15 +632,15 @@ mod net_tests {
     fn a_name_two_nets_share_is_refused_by_name() {
         let d = Id::parse("ch7buwfeyl", "design").unwrap();
         let e = net_of(&nets(), &d, "SDA").unwrap_err();
-        assert_eq!(e.code, Code::BoardNetNotFound);
-        assert!(e.message.contains("more than one"), "{}", e.message);
+        assert_eq!(e.code, Code::NetAmbiguous);
+        assert_eq!(e.details["nets"].as_array().unwrap().len(), 2);
         assert_eq!(net_of(&nets(), &d, "s1/k2").unwrap(), "s1/k2");
         // As `board render --net` takes it: unknown is None (its own
         // refusal follows), a shared name refused (review of PR #1598).
         assert_eq!(net_named(&nets(), &d, "nope").unwrap(), None);
         assert_eq!(
             net_named(&nets(), &d, "SDA").unwrap_err().code,
-            Code::BoardNetNotFound
+            Code::NetAmbiguous
         );
         assert_eq!(
             net_named(&nets(), &d, "rail:gnd").unwrap().as_deref(),
