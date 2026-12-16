@@ -151,6 +151,7 @@ not_found exit 1 "Not found"
   parameter str An older spelling of `param`, carried beside it.
   sketch str The sketch asked for.
   block str The block asked for.
+  topic str The docs topic asked for (`ryucad docs`).
   sheet str The sheet asked for.
   sheets arr The sheets there are.
   net str The net asked for.

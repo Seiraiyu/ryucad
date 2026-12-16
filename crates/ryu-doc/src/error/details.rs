@@ -277,6 +277,7 @@ details! {
         alias("parameter", "param"),
         key("sketch", Str, "The sketch asked for."),
         key("block", Str, "The block asked for."),
+        key("topic", Str, "The docs topic asked for (`ryucad docs`)."),
         key("sheet", Str, "The sheet asked for."),
         key("sheets", Arr, "The sheets there are."),
         key("net", Str, "The net asked for."),
