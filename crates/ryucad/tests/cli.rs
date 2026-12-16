@@ -11817,3 +11817,49 @@ fn an_envelope_from_the_cli() {
         "{e}"
     );
 }
+
+#[test]
+fn docs_print_markdown_and_name_their_topics() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = |args: &[&str]| {
+        let out = Command::cargo_bin("ryucad")
+            .unwrap()
+            .current_dir(dir.path())
+            .arg("docs")
+            .args(args)
+            .output()
+            .unwrap();
+        (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap())
+    };
+    // The list: every skill with its description, then its references.
+    let (code, list) = docs(&[]);
+    assert_eq!(code, 0);
+    assert!(list.starts_with("# ryucad "), "{list}");
+    assert!(list.contains("## ryucad-start"), "{list}");
+    assert!(list.contains("`ryucad-parts/holes`"), "{list}");
+    assert!(list.contains("ryucad skills install"), "{list}");
+    // A skill by its short name, a reference by its own, rendered.
+    let (code, start) = docs(&["start"]);
+    assert_eq!(code, 0);
+    assert!(start.contains("name: ryucad-start"), "{start}");
+    assert!(!start.contains("{{"), "{start}");
+    let (code, holes) = docs(&["holes"]);
+    assert_eq!(code, 0);
+    assert!(holes.starts_with("# Holes"), "{holes}");
+    let (code, agents) = docs(&["agents-md"]);
+    assert_eq!(code, 0);
+    assert!(agents.contains("ryucad docs"), "{agents}");
+    // `errors` is in two skills: not_found names both.
+    let (code, two) = docs(&["errors"]);
+    assert_eq!(code, 1, "{two}");
+    let v: Value = serde_json::from_str(&two).unwrap();
+    assert_eq!(v["error"]["details"]["candidates"].as_array().unwrap().len(), 2, "{v}");
+    // An unknown topic is the envelope's not_found, naming the topics.
+    let (code, bad) = docs(&["nothing-here"]);
+    assert_eq!(code, 1);
+    let v: Value = serde_json::from_str(&bad).unwrap();
+    assert_eq!(v["error"]["code"], "not_found");
+    assert_eq!(v["error"]["details"]["topic"], "nothing-here");
+    let known = v["error"]["details"]["known"].as_array().unwrap();
+    assert!(known.iter().any(|t| t == "ryucad-start"), "{v}");
+}

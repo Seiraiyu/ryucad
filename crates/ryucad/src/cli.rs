@@ -1117,6 +1117,15 @@ enum Command {
     /// base in. Needs a GitHub token (RYUCAD_REVIEW_TOKEN, GH_TOKEN or gh).
     #[command(subcommand)]
     Review(ReviewCmd),
+    /// Print ryucad's guides for agents as Markdown: the workflow, recipes,
+    /// errors and pitfalls (the skills `ryucad skills install` installs).
+    /// With no TOPIC, the list. Needs no project or daemon.
+    Docs {
+        /// A skill (ryucad-parts, or parts), one of its references
+        /// (parts/holes), or a reference's own name when only one skill has
+        /// it (holes).
+        topic: Option<String>,
+    },
     /// Print the ryucad, ryukei and protocol versions.
     Version,
     /// Every error code with its exit code, title and the detail keys it
@@ -5200,6 +5209,7 @@ fn request(cmd: &Command) -> Option<Request> {
     Some(match cmd {
         Command::Init { .. }
         | Command::Version
+        | Command::Docs { .. }
         | Command::Errors { .. }
         | Command::Daemon(_)
         | Command::Session { .. }
@@ -7027,6 +7037,7 @@ fn sends_none(cmd: &Command) -> bool {
         cmd,
         Command::Init { .. }
             | Command::Version
+            | Command::Docs { .. }
             | Command::Errors { .. }
             | Command::Daemon(_)
             | Command::Session { .. }
@@ -7124,6 +7135,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         Command::Errors { code } => ryucad::error::details::listing(code.as_deref()),
         // `main` serves a session before `run`.
         Command::Session { .. } => Err(Error::new(Code::Internal, "a session isn't a command")),
+        Command::Docs { .. } => Err(Error::new(Code::Internal, "docs print before run")),
         Command::Init { unit } => {
             let mut v = server::init(&here, *unit)?;
             // In a repository, the clone is set up for ryucad too; the
@@ -8100,6 +8112,17 @@ pub fn main() -> ExitCode {
         && let Err(e) = read_in_order(&args, fields)
     {
         return finish(Err(e), Vec::new(), cli.pretty);
+    }
+    // Docs are for the agent to read: Markdown, not the envelope.
+    if let Command::Docs { topic } = &cli.command {
+        return match ryucad::skills::docs(topic.as_deref()) {
+            Ok(md) => {
+                use std::io::Write;
+                let _ = std::io::stdout().lock().write_all(md.as_bytes());
+                ExitCode::SUCCESS
+            }
+            Err(e) => finish(Err(e), Vec::new(), cli.pretty),
+        };
     }
     // Git reads a textconv's output as the file's text, not JSON.
     if let Command::Git(GitCmd::Textconv { file }) = &cli.command {

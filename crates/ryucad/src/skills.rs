@@ -24,6 +24,50 @@ pub fn shipped() -> ryu_doc::skills::Shipped {
     }
 }
 
+use crate::error::{Code, Error, Result};
+use ryu_doc::skills as shared;
+
+/// `ryucad docs`: the list of topics, or one, rendered, as Markdown.
+pub fn docs(topic: Option<&str>) -> Result<String> {
+    let s = shipped();
+    let Some(name) = topic else {
+        return Ok(index());
+    };
+    match shared::topic(&s, name)? {
+        Some(text) => Ok(text),
+        None => {
+            let mut known: Vec<String> = shared::topics(FILES).into_iter().map(|t| t.name).collect();
+            known.push("agents-md".to_owned());
+            Err(Error::new(
+                Code::NotFound,
+                format!("no docs topic {name}; `ryucad docs` lists them"),
+            )
+            .with("topic", name)
+            .with("known", known))
+        }
+    }
+}
+
+/// The list `ryucad docs` prints with no topic.
+fn index() -> String {
+    let all = shared::topics(FILES);
+    let mut out = format!(
+        "# ryucad {} docs\n\nPrint one with `ryucad docs <topic>`: a skill (`ryucad-parts`, or `parts`), \
+         one of its references (`parts/holes`), or a reference's own name (`holes`). \
+         `ryucad skills install` installs them as agent skills, in ~/.claude/skills.\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    for t in all.iter().filter(|t| !t.name.contains('/')) {
+        out.push_str(&format!("\n## {}\n\n{}\n\n", t.name, t.description));
+        let prefix = format!("{}/", t.name);
+        for r in all.iter().filter(|r| r.name.starts_with(&prefix)) {
+            out.push_str(&format!("- `{}`: {}\n", r.name, r.description));
+        }
+    }
+    out.push_str("\n## Other\n\n- `agents-md`: the AGENTS.md `ryucad init` writes\n");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

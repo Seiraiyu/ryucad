@@ -89,7 +89,7 @@ ryucad undo
 | Export STEP/STL/3MF, drawings, releases, Git | `ryucad docs deliver` |
 | The loop worked through, with a hole and a fillet | `references/loop.md` (`ryucad docs loop`) |
 | Units and reading answers | `references/units-and-answers.md` (`ryucad docs units-and-answers`) |
-| An error code and its fix | `references/errors.md` (`ryucad docs errors`) |
+| An error code and its fix | `references/errors.md` (`ryucad docs start/errors`) |
 | Known pitfalls of this version | `references/pitfalls.md` (`ryucad docs pitfalls`) |
 
 Every command's `--help` ends with the guide for it.
