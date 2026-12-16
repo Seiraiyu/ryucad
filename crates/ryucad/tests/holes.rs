@@ -811,3 +811,29 @@ fn a_clearance_hole_over_its_own_size_bore_is_listed() {
     assert_eq!(faces_of(&k, "wall").len(), 1, "{k}");
     assert_eq!(k["type"], "plain");
 }
+
+/// Two tapped M6 holes meeting in one bore, one blind from the bottom and
+/// one through from the top, added in either order: both stay in the
+/// hole list, each with its thread and the shared wall (#1463).
+#[test]
+fn coaxial_tapped_holes_from_both_ends_are_both_listed() {
+    for bottom_first in [true, false] {
+        let (_dir, mut s) = block(194.0);
+        let hb = json!({"part": "p", "type": "hole", "id": "hb", "sketch": "bottom",
+                        "points": ["c"], "spec": "M6x1.0-6H 15 DEEP", "depth": {"blind": 20}});
+        let ht = json!({"part": "p", "type": "hole", "id": "ht", "sketch": "top",
+                        "points": ["c"], "spec": "M6x1.0-6H 15 DEEP", "depth": "through_all"});
+        let order = if bottom_first { [hb, ht] } else { [ht, hb] };
+        for f in order {
+            let v = must(&mut s, "feature.add", f);
+            assert!(v.get("warnings").is_none(), "{v}");
+        }
+        let v = must(&mut s, "holes.list", json!({"part": "p"}));
+        assert_eq!(v["gone"], json!([]), "{v}");
+        let (b, t) = (row(&mut s, "p/hb/c"), row(&mut s, "p/ht/c"));
+        assert_eq!(b["thread"]["designation"], "M6x1.0-6H", "{b}");
+        assert_eq!(t["thread"]["designation"], "M6x1.0-6H", "{t}");
+        let (bw, tw) = (faces_of(&b, "wall"), faces_of(&t, "wall"));
+        assert!(bw.iter().any(|f| tw.contains(f)), "a shared wall: {bw:?} {tw:?}");
+    }
+}
