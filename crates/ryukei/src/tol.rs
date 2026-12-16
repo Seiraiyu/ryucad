@@ -6,14 +6,13 @@
 use crate::Error;
 use crate::geom::{Box3, Point3, UnitVector3};
 
-/// Two points closer than this are the same point (10 nm).
-pub const LINEAR_RESOLUTION: f64 = 1e-8;
-
-/// Two directions closer than this (in radians) are parallel.
-pub const ANGULAR_RESOLUTION: f64 = 1e-11;
-
-/// All model geometry lies in `[-SIZE_BOX_HALF, SIZE_BOX_HALF]` on each axis.
-pub const SIZE_BOX_HALF: f64 = 500.0;
+/// Two points closer than [`LINEAR_RESOLUTION`] (10 nm) are the same
+/// point, two directions closer than [`ANGULAR_RESOLUTION`] (radians) are
+/// parallel, and all model geometry lies in `[-SIZE_BOX_HALF,
+/// SIZE_BOX_HALF]` on each axis. These are the numeric policy's constants.
+/// They live in `ryu-math` so that the file formats read them without the
+/// kernel (ryucad 48).
+pub use ryu_math::tol::{ANGULAR_RESOLUTION, LINEAR_RESOLUTION, SIZE_BOX_HALF};
 
 /// The largest tolerance an entity may have: healing's default cap
 /// (design 55), which no operation goes past (design 299).
@@ -85,6 +84,13 @@ impl Tolerance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_policys_constants_are_ryu_maths() {
+        assert_eq!(LINEAR_RESOLUTION.to_bits(), ryu_math::tol::LINEAR_RESOLUTION.to_bits());
+        assert_eq!(ANGULAR_RESOLUTION.to_bits(), ryu_math::tol::ANGULAR_RESOLUTION.to_bits());
+        assert_eq!(SIZE_BOX_HALF.to_bits(), ryu_math::tol::SIZE_BOX_HALF.to_bits());
+    }
     use crate::geom::Vector3;
 
     #[test]
