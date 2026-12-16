@@ -1382,8 +1382,9 @@ fn flash_with(
         .collect();
     let mut gone: Vec<(String, String, Shape)> = Vec::new();
     for v in out.vias.iter_mut().filter(|v| v.unused != Unused::Keep) {
-        for l in v.from..=v.to {
-            let k = l - v.from;
+        let (from, to) = (v.from, v.to);
+        for (k, name) in names[from..=to].iter().enumerate() {
+            let l = from + k;
             let Some(s) = v.layers[k].clone() else {
                 continue;
             };
@@ -1398,7 +1399,7 @@ fn flash_with(
                 v.at,
             ) {
                 v.layers[k] = None;
-                gone.push((names[l].clone(), format!("{}:via/{}", out.id, v.id), s));
+                gone.push((name.clone(), format!("{}:via/{}", out.id, v.id), s));
             }
         }
     }
@@ -1408,7 +1409,7 @@ fn flash_with(
             .reference
             .rsplit_once('/')
             .map_or(String::new(), |(o, _)| o.to_owned());
-        for l in 0..n {
+        for (l, name) in names.iter().enumerate() {
             let Some(s) = p.layers[l].clone() else {
                 continue;
             };
@@ -1423,7 +1424,7 @@ fn flash_with(
                 p.at,
             ) {
                 p.layers[l] = None;
-                gone.push((names[l].clone(), owner.clone(), s));
+                gone.push((name.clone(), owner.clone(), s));
             }
         }
     }
