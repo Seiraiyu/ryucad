@@ -30,7 +30,7 @@ mod tests {
         assert!(paths.iter().all(|p| !p.contains('\\')), "{paths:?}");
         assert!(paths.contains(&"ryueda-start/SKILL.md"));
         assert_eq!(s.hash.len(), 12);
-        let faults = ryu_doc::skills::check(s.files);
+        let faults = ryu_doc::skills::check(s.files, s.product);
         assert!(faults.is_empty(), "{faults:#?}");
     }
 }

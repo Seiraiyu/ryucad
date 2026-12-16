@@ -27,6 +27,13 @@ pub struct Shipped {
     pub hash: &'static str,
 }
 
+impl Shipped {
+    /// The skills' names: top-level folders holding a SKILL.md, sorted.
+    pub fn skills(&self) -> Vec<String> {
+        names(self.files)
+    }
+}
+
 /// The template variables [`render`] substitutes; any other `{{…}}` is a
 /// fault [`check`] reports.
 pub const VARIABLES: [&str; 3] = ["version", "commit", "pip_version"];
@@ -46,13 +53,16 @@ pub fn pip_version(version: &str) -> Option<String> {
 }
 
 /// `text` with `{{version}}`, `{{commit}}` and `{{pip_version}}` filled in.
+/// A build with no PEP 440 version drops `=={{pip_version}}` whole, so a
+/// checkout's skill says `pip install ryucad`, unpinned.
 pub fn render(text: &str, s: &Shipped) -> String {
-    text.replace("{{version}}", s.version)
-        .replace("{{commit}}", s.commit)
-        .replace(
-            "{{pip_version}}",
-            &pip_version(s.version).unwrap_or_default(),
-        )
+    let text = text
+        .replace("{{version}}", s.version)
+        .replace("{{commit}}", s.commit);
+    match pip_version(s.version) {
+        Some(v) => text.replace("{{pip_version}}", &v),
+        None => text.replace("=={{pip_version}}", "").replace("{{pip_version}}", ""),
+    }
 }
 
 /// Every `{{name}}` in `text` that isn't one of [`VARIABLES`].
@@ -219,15 +229,19 @@ pub fn stamp(skill_md: &str, s: &Shipped) -> String {
     )
 }
 
-/// What the Agent Skills format and these rules refuse in a skills tree,
-/// one line per fault (empty when the tree is good):
+/// The most lines a SKILL.md may have; detail goes to references.
+pub const MAX_SKILL_LINES: usize = 150;
+
+/// What the Agent Skills format and these rules refuse in `product`'s
+/// skills tree, one `path: fault` line each (empty when the tree is good):
 ///
-/// - a SKILL.md whose `name` isn't its folder's, with no `description` or
-///   one over 1024 characters, or over 150 lines;
+/// - a SKILL.md whose `name` isn't its folder's, isn't `[a-z0-9-]{1,64}`
+///   or lacks the `<product>-` prefix; with no `description` or one over
+///   1024 characters; or over [`MAX_SKILL_LINES`] lines;
 /// - a link to a reference that isn't shipped;
-/// - a reference no SKILL.md links;
+/// - a reference no SKILL.md links, or that doesn't start with `# `;
 /// - an unknown `{{variable}}`.
-pub fn check(files: &[(&str, &str)]) -> Vec<String> {
+pub fn check(files: &[(&str, &str)], product: &str) -> Vec<String> {
     let mut out = Vec::new();
     let paths: Vec<&str> = files.iter().map(|(p, _)| *p).collect();
     for (path, text) in files {
@@ -244,6 +258,16 @@ pub fn check(files: &[(&str, &str)]) -> Vec<String> {
                 field(&f, "name").unwrap_or("(none)")
             ));
         }
+        let good = !skill.is_empty()
+            && skill.len() <= 64
+            && skill
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !good || !skill.starts_with(&format!("{product}-")) {
+            out.push(format!(
+                "{path}: a skill's name is {product}-… in [a-z0-9-], 64 characters at most"
+            ));
+        }
         match field(&f, "description") {
             None | Some("") => out.push(format!("{path}: no description")),
             Some(d) if d.chars().count() > 1024 => {
@@ -252,9 +276,9 @@ pub fn check(files: &[(&str, &str)]) -> Vec<String> {
             Some(_) => {}
         }
         let lines = text.lines().count();
-        if lines > 150 {
+        if lines > MAX_SKILL_LINES {
             out.push(format!(
-                "{path}: {lines} lines; keep SKILL.md under 150 and move detail to references"
+                "{path}: {lines} lines; keep SKILL.md under {MAX_SKILL_LINES} and move detail to references"
             ));
         }
         let mut rest = body;
@@ -270,8 +294,11 @@ pub fn check(files: &[(&str, &str)]) -> Vec<String> {
             rest = &rest[i + link.len()..];
         }
     }
-    for (path, _) in files {
+    for (path, text) in files {
         if let Some((skill, r)) = path.split_once("/references/") {
+            if !text.starts_with("# ") {
+                out.push(format!("{path}: a reference starts with its `# ` title"));
+            }
             let linked = files.iter().any(|(p, t)| {
                 *p == format!("{skill}/SKILL.md") && t.contains(&format!("references/{r}"))
             });
@@ -511,6 +538,7 @@ pub mod testing {
             joined.push_str(line);
             let whole = std::mem::take(&mut joined);
             let l = whole.trim();
+            let l = l.strip_prefix("$ ").unwrap_or(l);
             if l.is_empty() || l.starts_with('#') {
                 continue;
             }
@@ -565,6 +593,15 @@ pub mod testing {
         }
         out.extend(word);
         Ok(out)
+    }
+
+    /// The issue numbers `(#NNNN)` in `md`, in order: a pitfall line's.
+    pub fn issues(md: &str) -> Vec<u32> {
+        md.split("(#")
+            .skip(1)
+            .filter_map(|rest| rest.split_once(')'))
+            .filter_map(|(n, _)| n.parse().ok())
+            .collect()
     }
 
     /// The codes in a Markdown table: each row's first cell, when it is
@@ -631,6 +668,14 @@ mod tests {
         assert_eq!(render("{{pip_version}}", &shipped("1.2.0")), "1.2.0");
         assert_eq!(render("[{{pip_version}}]", &shipped("0.0.0")), "[]");
         assert_eq!(render("[{{pip_version}}]", &shipped("0.0.0-dev")), "[]");
+        assert_eq!(
+            render("pip install demo=={{pip_version}}", &shipped("0.0.0")),
+            "pip install demo"
+        );
+        assert_eq!(
+            render("pip install demo=={{pip_version}}", &shipped("2.0.0")),
+            "pip install demo==2.0.0"
+        );
     }
 
     #[test]
@@ -704,20 +749,23 @@ mod tests {
 
     #[test]
     fn check_finds_what_agent_skills_refuse() {
-        assert!(check(FILES).is_empty(), "{:?}", check(FILES));
+        assert!(check(FILES, "demo").is_empty(), "{:?}", check(FILES, "demo"));
         static BAD: &[(&str, &str)] = &[
             (
                 "demo-x/SKILL.md",
                 "---\nname: demo-y\n---\n\n# X\n\nSee references/gone.md. {{oops}}\n",
             ),
-            ("demo-x/references/orphan.md", "# Orphan\n"),
+            ("demo-x/references/orphan.md", "Orphan\n"),
+            ("other_x/SKILL.md", "---\nname: other_x\ndescription: d\n---\n"),
         ];
-        let found = check(BAD).join("\n");
+        let found = check(BAD, "demo").join("\n");
         for want in [
             "name demo-y is not its folder's",
             "no description",
             "links references/gone.md, which isn't shipped",
             "orphan.md is linked from no SKILL.md",
+            "orphan.md: a reference starts with its `# ` title",
+            "other_x/SKILL.md: a skill's name is demo-…",
             "{{oops}}",
         ] {
             assert!(found.contains(want), "{want}: {found}");
@@ -834,6 +882,12 @@ mod tests {
         ] {
             assert!(testing::commands(bad, "ryueda").is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn issues_are_read_from_pitfall_lines() {
+        let md = "- **A** (#1488): x; y.\n- **B** (#1476): x (see #12); y.\n(#nope)\n";
+        assert_eq!(testing::issues(md), [1488, 1476]);
     }
 
     #[test]
