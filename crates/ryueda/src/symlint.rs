@@ -1449,6 +1449,9 @@ mod tests {
                 name: format!("IN{i}"),
                 ty: PinType::Input,
                 unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
             })
             .collect()
     }
@@ -1666,24 +1669,36 @@ mod tests {
                 name: "VDD".into(),
                 ty: PinType::PowerIn,
                 unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
             },
             PinSpec {
                 number: "2".into(),
                 name: "GND".into(),
                 ty: PinType::PowerIn,
                 unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
             },
             PinSpec {
                 number: "3".into(),
                 name: "EN".into(),
                 ty: PinType::Input,
                 unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
             },
             PinSpec {
                 number: "4".into(),
                 name: "OUT".into(),
                 ty: PinType::Output,
                 unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
             },
         ];
         let mut s = template("U", Class::Ic, &pins, &st).unwrap();
@@ -1723,6 +1738,9 @@ mod tests {
             name: format!("GPIO{i}"),
             ty: PinType::Bidirectional,
             unit: None,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
         };
         let pins = vec![gpio("1", 0), gpio("2", 1), gpio("3", 2), gpio("4", 3)];
         let clean = template("U", Class::Ic, &pins, &st).unwrap();
@@ -1820,18 +1838,27 @@ mod tests {
                 name: "RESET_N_LONG_NAME".into(),
                 ty: PinType::Input,
                 unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
             },
             PinSpec {
                 number: "2".into(),
                 name: "IRQ".into(),
                 ty: PinType::Output,
                 unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
             },
             PinSpec {
                 number: "3".into(),
                 name: "VDD".into(),
                 ty: PinType::PowerIn,
                 unit: None,
+                side: None,
+                group: None,
+                alternates: Vec::new(),
             },
         ];
         let clean = template("U", Class::Ic, &wide, &st).unwrap();
@@ -1994,6 +2021,9 @@ mod tests {
             name: name.into(),
             ty: PinType::Bidirectional,
             unit: None,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
         };
         let s = template(
             "U",
@@ -2033,6 +2063,9 @@ mod tests {
             name: (*name).into(),
             ty: *ty,
             unit: None,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
         })
         .collect();
         let mut s = template("A", Class::Opamp, &pins, &st).unwrap();
@@ -2049,6 +2082,58 @@ mod tests {
 
     /// Every template, drawn to either standard, passes the lint it is
     /// drawn for: the templates are the standards' own examples.
+    #[test]
+    fn a_pin_table_lays_out_sides_groups_and_units_and_lints_clean() {
+        let spec = |n: &str, name: &str, ty, unit: Option<u32>| PinSpec {
+            number: n.into(),
+            name: name.into(),
+            ty,
+            unit,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
+        };
+        let mut pins = vec![
+            spec("1", "OUTA", PinType::Output, Some(1)),
+            spec("2", "INA-", PinType::Input, Some(1)),
+            spec("3", "INA+", PinType::Input, Some(1)),
+            spec("5", "INB+", PinType::Input, Some(2)),
+            spec("6", "INB-", PinType::Input, Some(2)),
+            spec("7", "OUTB", PinType::Output, Some(2)),
+            spec("4", "V-", PinType::PowerIn, Some(3)),
+            spec("8", "V+", PinType::PowerIn, Some(3)),
+        ];
+        pins[1].side = Some(crate::symbol::Side::Right);
+        pins[2].alternates = vec![crate::symbol::Alternate {
+            name: "AIN".into(),
+            ty: PinType::Input,
+            shape: Default::default(),
+        }];
+        let st = Standards::default();
+        let s = crate::template::from_pins("T", Class::Ic, &pins, &st).unwrap();
+        assert_eq!(s.units, 3);
+        assert_eq!(s.pins["2"].side, crate::symbol::Side::Right);
+        assert_eq!(s.pins["3"].alternates.len(), 1);
+        assert_eq!(s.pins["8"].unit, Some(3));
+        let prefs = Prefs::default();
+        let cx = Context {
+            standards: &st,
+            prefs: &prefs,
+            from: "self",
+        };
+        // The table's own side is the person's call; the lint still says so.
+        let found: Vec<_> = lint(&s, Some(Class::Ic), &cx)
+            .into_iter()
+            .filter(|f| f.code != "sym_pin_side")
+            .collect();
+        assert!(found.is_empty(), "{found:?}");
+        // Some pins with a unit and some without is refused.
+        pins[0].unit = None;
+        let e = crate::template::from_pins("T", Class::Ic, &pins, &st).unwrap_err();
+        assert_eq!(e.code, crate::error::Code::SymbolPinsInvalid);
+        assert_eq!(e.details["pointer"], "/pins/0/unit");
+    }
+
     #[test]
     fn every_template_lints_clean() {
         let mcu: Vec<PinSpec> = [
@@ -2073,12 +2158,18 @@ mod tests {
             name: (*name).into(),
             ty: *ty,
             unit: None,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
         })
         .chain((0..30).map(|i| PinSpec {
             number: format!("{}", 15 + i),
             name: format!("GPIO{}", 29 - i),
             ty: PinType::Bidirectional,
             unit: None,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
         }))
         .collect();
         // #758: the OPA1622, the worst case: an enable, two V- and GND.
@@ -2101,6 +2192,9 @@ mod tests {
             name: (*name).into(),
             ty: *ty,
             unit: *unit,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
         })
         .collect();
         let prefs = Prefs::default();

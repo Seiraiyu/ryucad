@@ -1110,6 +1110,12 @@ enum SymbolCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = pin_specs, default_value = "[]")]
         pins: PinSpecs,
+        /// Draw it from a pin table (JSON or CSV: number, name, type, and
+        /// optional group, side, unit) as a box laid out by the project's
+        /// symbol standards, a box per unit when the pins name units;
+        /// --class picks ic (the default), regulator or connector.
+        #[arg(long, value_name = "TABLE", conflicts_with = "template")]
+        from_pins: Option<PathBuf>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -1749,8 +1755,33 @@ enum LibcompCmd {
         id: Option<String>,
         #[command(flatten)]
         fields: CompArgs,
+        /// With --from, make these too from KiCad's libraries (an install,
+        /// else `parts sync kicad`): symbol, footprint, model, comma
+        /// separated; all three by default, none for the component alone.
+        /// The answer's needs_review lists what a person must still check.
+        #[arg(
+            long,
+            value_delimiter = ',',
+            value_name = "symbol,footprint,model|none",
+            requires = "from"
+        )]
+        with: Option<Vec<String>>,
+        /// With --from, the part's pins from its datasheet, a JSON or CSV
+        /// table (number, name, type, and optional group, side, unit), for
+        /// a part KiCad has no symbol for.
+        #[arg(long, value_name = "FILE", requires = "from")]
+        pins: Option<PathBuf>,
+        /// Write a part made with --from even with library errors or
+        /// symbol lint findings.
+        #[arg(long, requires = "from")]
+        allow_findings: bool,
+        /// Show what --from would make, writing nothing.
+        #[arg(long)]
+        dry_run: bool,
         #[command(flatten)]
         expect: Expect,
+        #[command(flatten)]
+        long: LongArgs,
     },
     /// Replace the fields given.
     Edit {
@@ -5092,17 +5123,30 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             class,
             template,
             pins,
+            from_pins,
             expect,
-        }) => Request::SymbolCreate {
-            name: name.clone(),
-            id: id.clone(),
-            units: *units,
-            ops: ops.0.clone(),
-            class: class.clone(),
-            template: template.clone(),
-            pins: pins.0.clone(),
-            expected_revision: expect.expect.clone(),
-        },
+        }) => {
+            let pin_table = match from_pins {
+                Some(f) => {
+                    let path = here.join(f);
+                    let text =
+                        std::fs::read_to_string(&path).map_err(|e| Error::io(&path, &e))?;
+                    ryueda::pintable::read(&text)?
+                }
+                None => Vec::new(),
+            };
+            Request::SymbolCreate {
+                name: name.clone(),
+                id: id.clone(),
+                units: *units,
+                ops: ops.0.clone(),
+                class: class.clone(),
+                template: template.clone(),
+                pins: pins.0.clone(),
+                pin_table,
+                expected_revision: expect.expect.clone(),
+            }
+        }
         Command::Symbol(SymbolCmd::Edit {
             symbol,
             name,
@@ -5436,13 +5480,77 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             name,
             id,
             fields,
+            with,
+            pins,
+            allow_findings,
+            dry_run,
             expect,
-        }) => Request::LibcompCreate {
-            name: name.clone(),
-            id: id.clone(),
-            fields: fields.fields()?,
-            expected_revision: expect.expect.clone(),
-        },
+            ..
+        }) => {
+            let mut fields = fields.fields()?;
+            // `--footprint kicad:<lib>:<name>` names a KiCad footprint to
+            // import (#1593).
+            let kicad_fp = fields
+                .footprints
+                .as_ref()
+                .and_then(|l| l.first())
+                .and_then(|f| f.footprint.strip_prefix("kicad:"))
+                .map(str::to_owned);
+            if kicad_fp.is_some() {
+                fields.footprints = None;
+            }
+            let w = with
+                .clone()
+                .unwrap_or_else(|| vec!["symbol".into(), "footprint".into(), "model".into()]);
+            for x in &w {
+                if !["symbol", "footprint", "model", "none"].contains(&x.as_str()) {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        format!("--with takes symbol, footprint, model or none, not {x}"),
+                    )
+                    .with("param", "with"));
+                }
+            }
+            let none = w.iter().all(|x| x == "none");
+            let make = if fields.from.is_some() && !none {
+                let pin_table = match pins {
+                    Some(f) => {
+                        let path = here.join(f);
+                        let text =
+                            std::fs::read_to_string(&path).map_err(|e| Error::io(&path, &e))?;
+                        Some(ryueda::pintable::read(&text)?)
+                    }
+                    None => None,
+                };
+                Some(ryueda::libcmd::Make {
+                    ask: ryueda::partmake::Ask {
+                        symbol: w.iter().any(|x| x == "symbol"),
+                        footprint: w.iter().any(|x| x == "footprint"),
+                        model: w.iter().any(|x| x == "model"),
+                        pins: pin_table,
+                        footprint_name: kicad_fp,
+                    },
+                    allow_findings: *allow_findings,
+                    dry_run: *dry_run,
+                })
+            } else if kicad_fp.is_some() {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    "a kicad: footprint is made with --from",
+                )
+                .with("param", "footprint"));
+            } else {
+                None
+            };
+            Request::LibcompCreate {
+                name: name.clone(),
+                id: id.clone(),
+                fields,
+                make,
+                dry_run: *dry_run,
+                expected_revision: expect.expect.clone(),
+            }
+        }
         Command::Libcomp(LibcompCmd::Edit {
             libcomp,
             fields,
@@ -8078,6 +8186,7 @@ fn long_ask(cmd: &Command) -> Option<ryu_session::job::Ask> {
             args: PackageArgs { long, .. },
         }) => long,
         Command::Sim(SimCmd::Run { long, .. }) => long,
+        Command::Libcomp(LibcompCmd::Create { long, .. }) => long,
         _ => return None,
     };
     Some(ryu_session::job::Ask {
@@ -8793,11 +8902,13 @@ mod tests {
         fn walk(c: &clap::Command, path: &str, bad: &mut Vec<String>, seen: &mut usize) {
             for a in c.get_arguments() {
                 let id = a.get_id().as_str();
-                // `import kicad --footprints` is a folder, and `libcomp
-                // sim set --pins` a comma list of pin numbers, not JSON.
+                // `import kicad --footprints` is a folder, `libcomp sim set
+                // --pins` a comma list of pin numbers and `libcomp create
+                // --pins` a pin table's file (#1593), not JSON.
                 let json = (a.get_long().is_some_and(|l| LONGS.contains(&l))
                     && !path.ends_with(" import kicad")
-                    && !path.ends_with(" libcomp sim set"))
+                    && !path.ends_with(" libcomp sim set")
+                    && !path.ends_with(" libcomp create"))
                     || (path.ends_with(" pdm configure") && id == "properties")
                     || (path.ends_with(" standards set") && id == "patch")
                     || (path.ends_with(" merge resolve") && id == "value");

@@ -101,6 +101,9 @@ fn symbol_lint_64(b: divan::Bencher) {
             name: format!("GPIO{i}"),
             ty: ryueda::symbol::PinType::Bidirectional,
             unit: None,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
         })
         .collect();
     let mut s = template("U", Class::Ic, &pins, &st).unwrap();

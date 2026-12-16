@@ -247,3 +247,42 @@ fn kicads_usb_c_receptacle_passes_lib_check_with_overlap_warnings() {
         .count();
     assert_eq!(overlaps, 4, "the four stacked pairs: {found:?}");
 }
+
+/// #1593: every footprint the package table names exactly is in KiCad
+/// 9.0.9, and its patterns find KiCad's plain variants.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test kicad_corpus"
+)]
+fn the_package_table_names_footprints_kicad_has() {
+    let Some(dir) = corpus() else { return };
+    let libs = ryueda::kicadlib::Libraries {
+        from: ryueda::kicadlib::From::Install,
+        symbols: dir.join("kicad-symbols-9.0.9"),
+        footprints: dir.join("kicad-footprints-9.0.9"),
+        models: Some(dir.join("kicad-packages3D-9.0.9")),
+        cache: None,
+    };
+    let index = libs.footprint_names();
+    let missing: Vec<String> = ryueda_parts::package::every_exact()
+        .into_iter()
+        .filter(|n| index.binary_search(n).is_err())
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "the package table names footprints 9.0.9 doesn't hold: {missing:?}"
+    );
+    use ryueda_parts::category::Category as C;
+    use ryueda_parts::package::{Match, footprints};
+    for (pkg, cat) in [
+        ("QFN-32-EP(5x5)", C::Ic),
+        ("QFN-20-EP(3x3)", C::Ic),
+        ("TQFP-44(10x10)", C::Ic),
+        ("SSOP-20(5.3x7.2)", C::Ic),
+    ] {
+        let m = footprints(pkg, Some(cat), &index);
+        println!("{pkg}: {m:?}");
+        assert!(!matches!(m, Match::None), "{pkg} finds nothing");
+    }
+}

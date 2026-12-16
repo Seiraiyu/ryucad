@@ -126,6 +126,14 @@ pub trait Fetch: Send + Sync {
     /// when the call stops first.
     fn get(&self, url: &str, call: &Call) -> Result<Vec<u8>>;
 
+    /// [`Fetch::get`], the body read only to `limit + 1` bytes: a caller
+    /// refuses a longer one without holding all of it.
+    fn get_at_most(&self, url: &str, call: &Call, limit: usize) -> Result<Vec<u8>> {
+        let mut body = self.get(url, call)?;
+        body.truncate(limit.saturating_add(1));
+        Ok(body)
+    }
+
     /// `req` sent and whatever answered it, any status;
     /// `parts_source_unreachable` only where nothing answered (naming the
     /// URL alone), `cancelled` when the call stops first.

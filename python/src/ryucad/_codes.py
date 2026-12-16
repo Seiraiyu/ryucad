@@ -328,6 +328,10 @@ class Code(str, Enum):
     PART_NO_DATA = "part_no_data"
     PARTS_RATE_LIMITED = "parts_rate_limited"
     PART_LIFECYCLE = "part_lifecycle"
+    PARTS_FOOTPRINT_AMBIGUOUS = "parts_footprint_ambiguous"
+    PARTS_PACKAGE_UNMAPPED = "parts_package_unmapped"
+    SYMBOL_PINS_INVALID = "symbol_pins_invalid"
+    KICAD_LIBRARY_MISSING = "kicad_library_missing"
     SHEET_METAL_FAILED = "sheet_metal_failed"
     FILL_FAILED = "fill_failed"
     EXTRACT_FAILED = "extract_failed"
@@ -930,6 +934,10 @@ EXIT: dict[Code, int] = {
     Code.PART_NO_DATA: 1,
     Code.PARTS_RATE_LIMITED: 4,
     Code.PART_LIFECYCLE: 1,
+    Code.PARTS_FOOTPRINT_AMBIGUOUS: 1,
+    Code.PARTS_PACKAGE_UNMAPPED: 1,
+    Code.SYMBOL_PINS_INVALID: 1,
+    Code.KICAD_LIBRARY_MISSING: 1,
     Code.SHEET_METAL_FAILED: 1,
     Code.FILL_FAILED: 1,
     Code.EXTRACT_FAILED: 1,
