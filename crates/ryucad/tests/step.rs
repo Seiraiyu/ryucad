@@ -339,6 +339,89 @@ fn a_two_inch_unc_hole_is_called_out_with_its_decimal_tpi() {
     }
 }
 
+/// Two tapped holes sharing a wall, one from each side, exported
+/// (ryucad 46.B, #1463): an aspect each, the shared face in both.
+#[test]
+fn holes_sharing_a_wall_export_an_aspect_each() {
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = Session::open(dir.path()).unwrap();
+    let mut must = |m: &str, p: Value| call(&mut s, m, p).unwrap_or_else(|e| panic!("{m}: {e}"));
+    must("part.create", json!({"part": "p"}));
+    must(
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 20, "y": 20, "z": 30}}),
+    );
+    for (id, placement, at) in [
+        ("top", json!({"origin": [0, 0, 30]}), [10, 10]),
+        (
+            "bottom",
+            json!({"origin": [0, 0, 0], "x": [1, 0, 0], "z": [0, 0, -1]}),
+            [10, -10],
+        ),
+    ] {
+        must(
+            "feature.add",
+            json!({"part": "p", "type": "sketch", "id": id, "placement": placement}),
+        );
+        must(
+            "sketch.edit",
+            json!({"part": "p", "sketch": id, "ops": [
+                {"op": "add", "id": "c", "type": "point", "at": at},
+                {"op": "add", "type": "fix", "a": "c"}]}),
+        );
+    }
+    must(
+        "feature.add",
+        json!({"part": "p", "type": "hole", "id": "hb", "sketch": "bottom", "points": ["c"],
+               "spec": "M6x1.0-6H 10 DEEP", "depth": {"blind": 14}}),
+    );
+    must(
+        "feature.add",
+        json!({"part": "p", "type": "hole", "id": "ht", "sketch": "top", "points": ["c"],
+               "spec": "M6x1.0-6H THRU"}),
+    );
+    let listed = must("holes.list", json!({"part": "p"}));
+    let faces = |r: &Value| -> usize {
+        r["faces"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|f| f.as_array().map_or(1, Vec::len))
+            .sum()
+    };
+    let total: usize = listed["holes"].as_array().unwrap().iter().map(faces).sum();
+    let out = dir.path().join("p.stp");
+    must(
+        "export",
+        json!({"part": "p", "out": out, "time_stamp": "2026-12-16T00:00:00"}),
+    );
+    let bytes = std::fs::read(&out).unwrap();
+    let f = ryustep::part21::parse(&bytes).unwrap();
+    let named = |n: &str| -> Vec<Vec<ryustep::part21::Param>> {
+        f.instances
+            .iter()
+            .filter_map(|i| match &i.record {
+                ryustep::part21::Record::Simple(p) if &*p.name == n => Some(p.params.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let aspects: Vec<String> = named("SHAPE_ASPECT")
+        .iter()
+        .map(|p| match &p[0] {
+            ryustep::part21::Param::Str(s) => s.to_string(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(aspects, ["p/hb/c", "p/ht/c"]);
+    // A usage per face of each aspect: the shared wall counts twice.
+    assert!(
+        named("GEOMETRIC_ITEM_SPECIFIC_USAGE").len() >= total,
+        "{total} faces over two aspects"
+    );
+}
+
 /// A plate drilled with a tapped pattern, a fitted bore and a plain hole,
 /// exported (design 533, STEP export): one shape aspect per hole, named by
 /// its reference, over its faces, with its intent as attributes; read
