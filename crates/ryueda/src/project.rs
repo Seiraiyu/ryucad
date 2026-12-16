@@ -638,6 +638,39 @@ impl std::fmt::Debug for Memo {
     }
 }
 
+/// A project's design, held by pointer (ryueda 21.B): what a board's kept
+/// pieces were built against. A project [`DesignToken::holds`] shares
+/// it, as one carried by a board write does.
+#[derive(Clone)]
+pub struct DesignToken {
+    libraries: Arc<BTreeMap<String, Result<Library>>>,
+    pinned: Arc<PinnedMap>,
+    conn: Arc<Connectivity>,
+}
+
+impl DesignToken {
+    pub fn of(p: &Project) -> DesignToken {
+        DesignToken {
+            libraries: Arc::clone(&p.libraries),
+            pinned: Arc::clone(&p.pinned),
+            conn: Arc::clone(&p.conn),
+        }
+    }
+
+    /// Whether `p` holds this very design ([`Project::shares_design`]).
+    pub fn holds(&self, p: &Project) -> bool {
+        Arc::ptr_eq(&self.libraries, &p.libraries)
+            && Arc::ptr_eq(&self.conn, &p.conn)
+            && Arc::ptr_eq(&self.pinned, &p.pinned)
+    }
+}
+
+impl std::fmt::Debug for DesignToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DesignToken")
+    }
+}
+
 /// [`Project::board_faults`] in the order it concatenates them.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct BoardFaultParts {
@@ -1068,6 +1101,144 @@ impl Project {
         };
         p.board_faults = p.board_parts.all();
         Ok(p)
+    }
+
+    /// This project after `written` changed in `src`, which holds them
+    /// (ryueda 21.B, #1126): read again only where they reach. Writes
+    /// only under `boards/` carry every other part of the project, and
+    /// each board they touch is carried by its written files alone
+    /// ([`crate::board::load::update`]); anything else is read whole, as
+    /// [`Project::load_from`] reads it. The same project either way
+    /// (`tests/board_props.rs` holds this).
+    pub fn with_writes(
+        &self,
+        src: &dyn Source,
+        written: &[&str],
+        aliases: &BTreeMap<Id, Result<String>>,
+        pins: &dyn crate::pin::Resolve,
+    ) -> Result<Project> {
+        match self.with_board_writes(src, written)? {
+            Some(p) => Ok(p),
+            None => Project::load_from(&self.root, src, aliases, pins),
+        }
+    }
+
+    /// Whether `other` holds this project's design as this one does,
+    /// shared: true for a project [`Project::with_board_writes`] carried
+    /// from this one (or the other way round), which differ only in
+    /// their boards.
+    pub fn shares_design(&self, other: &Project) -> bool {
+        Arc::ptr_eq(&self.libraries, &other.libraries)
+            && Arc::ptr_eq(&self.conn, &other.conn)
+            && Arc::ptr_eq(&self.pinned, &other.pinned)
+    }
+
+    /// The errors this project has that `before` doesn't, by code, file
+    /// and place ([`crate::write::added_errors`]). Where this project was
+    /// carried from `before` by a board write, only the boards whose
+    /// files differ and the boards' project faults are compared (ryueda
+    /// 21.B): every other fault is the same value in both.
+    pub fn added_errors_since(&self, before: &Project) -> Vec<Fault> {
+        if !self.shares_design(before) {
+            return crate::write::added_errors(&before.faults(), &self.faults());
+        }
+        let ids: std::collections::BTreeSet<&Id> = self
+            .boards
+            .iter()
+            .filter(|(i, b)| {
+                before
+                    .boards
+                    .get(*i)
+                    .is_none_or(|o| o.revision != b.revision)
+            })
+            .map(|(i, _)| i)
+            .chain(
+                before
+                    .boards
+                    .keys()
+                    .filter(|i| !self.boards.contains_key(*i)),
+            )
+            .collect();
+        let part = |p: &Project| -> Vec<Fault> {
+            ids.iter()
+                .filter_map(|i| p.boards.get(*i))
+                .flat_map(|b| b.faults())
+                .chain(p.board_faults.iter().cloned())
+                .collect()
+        };
+        crate::write::added_errors(&part(before), &part(self))
+    }
+
+    /// [`Project::with_writes`] where every written path is under a
+    /// board's folder; `None` otherwise.
+    pub fn with_board_writes(&self, src: &dyn Source, written: &[&str]) -> Result<Option<Project>> {
+        // A library project holds no boards: its own fault follows them.
+        if self.manifest.project_kind == ProjectKind::Library {
+            return Ok(None);
+        }
+        let mut by: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for path in written {
+            let Some((name, rel)) = path
+                .strip_prefix("boards/")
+                .and_then(|r| r.split_once('/'))
+                .filter(|(n, r)| !n.is_empty() && !r.is_empty())
+            else {
+                return Ok(None);
+            };
+            by.entry(name).or_default().push(rel);
+        }
+        if by.is_empty() {
+            return Ok(None);
+        }
+        let _s = crate::profile::stage("proposed.boards");
+        let mut p = self.clone();
+        p.memo = self.memo.share();
+        for (name, rels) in by {
+            let id = Id::parse(name, "board").ok();
+            let carried = match id.as_ref().and_then(|i| self.boards.get(i)) {
+                Some(old) => crate::board::load::update(src, old, &rels)?,
+                None => None,
+            };
+            let kept = carried.is_some();
+            match carried {
+                Some(b) => {
+                    p.boards.insert(b.id.clone(), b);
+                }
+                None => {
+                    // The entry read whole, as `boards/` lists it now.
+                    if let Some(id) = &id {
+                        p.boards.remove(id);
+                    }
+                    p.board_parts.loaded.remove(name);
+                    let kind = src
+                        .list(crate::board::BOARDS)?
+                        .into_iter()
+                        .find(|(n, _)| n == name)
+                        .map(|(_, k)| k);
+                    if let Some(kind) = kind {
+                        let (b, f) = crate::board::load::load_entry(src, name, kind)?;
+                        p.board_parts.loaded.insert(name.to_owned(), f);
+                        if let Some(b) = b {
+                            p.boards.insert(b.id.clone(), b);
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &id {
+                match p.boards.get(id) {
+                    Some(b) => {
+                        let old = self.board_parts.judged.get(id).filter(|_| kept);
+                        let judged = p.judge_board(id, b, old.map(|o| (o, rels.as_slice())));
+                        p.board_parts.judged.insert(id.clone(), judged);
+                    }
+                    None => {
+                        p.board_parts.judged.remove(id);
+                    }
+                }
+            }
+        }
+        p.board_faults = p.board_parts.all();
+        Ok(Some(p))
     }
 
     /// Board `id`'s faults judged against the project: a design or preset

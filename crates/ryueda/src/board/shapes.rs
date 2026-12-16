@@ -1834,6 +1834,40 @@ pub(crate) mod tests {
         );
     }
 
+    /// A write to a board's files carries the project (ryueda 21.B): the
+    /// design shared, the project equal to one read whole; any other
+    /// path is left to a whole read.
+    #[test]
+    fn a_board_write_carries_the_project() {
+        let (_d, p, _) = placed_on_disk(&[]);
+        let net = a_net(&p);
+        let track = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[2000000,1000000]],"width_nm":250000}}"#
+        );
+        let base = crate::session::current(&p.root).unwrap();
+        let path = "boards/b/tracks/t9.json";
+        let over = BTreeMap::from([(path.to_owned(), Some(Arc::from(track.as_bytes())))]);
+        let src = crate::source::Overlay {
+            base: &base,
+            over: &over,
+        };
+        let q = p
+            .with_board_writes(&src, &[path])
+            .unwrap()
+            .expect("a board write is carried");
+        assert!(q.shares_design(&p));
+        let aliases = crate::project::resolve(&p.root, &p.manifest);
+        let fresh = Project::load_from(&p.root, &src, &aliases, &crate::pin::NoPins).unwrap();
+        assert_eq!(format!("{q:#?}"), format!("{fresh:#?}"));
+        assert!(q.added_errors_since(&p).is_empty());
+        for other in ["ryueda.json", "designs/d.json", "boards/x.json", "boards/"] {
+            assert!(
+                p.with_board_writes(&src, &[other]).unwrap().is_none(),
+                "{other}"
+            );
+        }
+    }
+
     #[test]
     fn unchanged_objects_reuse_their_pieces() {
         let (_d, p, id) = placed();
