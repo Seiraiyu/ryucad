@@ -49,12 +49,28 @@ pub struct Pipe {
     /// The frame's enclosures over each of [`Pipe::stretches`], made on
     /// first use.
     frames: Vec<OnceLock<Option<Vec<FrameBox>>>>,
+    /// Built by [`Pipe::new_folding`] or [`Pipe::on_rail_folding`]:
+    /// certified without `r κ < 1`, so it may fold. Only the global
+    /// offset's envelope makes one, for a face it drops untested
+    /// (design 1448).
+    folds: bool,
 }
 
 impl PartialEq for Pipe {
     fn eq(&self, other: &Self) -> bool {
-        (&self.spine, self.radius, &self.anchor, &self.rail)
-            == (&other.spine, other.radius, &other.anchor, &other.rail)
+        (
+            &self.spine,
+            self.radius,
+            &self.anchor,
+            &self.rail,
+            self.folds,
+        ) == (
+            &other.spine,
+            other.radius,
+            &other.anchor,
+            &other.rail,
+            other.folds,
+        )
     }
 }
 
@@ -263,6 +279,17 @@ impl Pipe {
     /// anchor's normal, so the frame is defined; and `r` times its
     /// curvature stays below 1, so the pipe never folds.
     pub fn new(spine: Curve, radius: f64, anchor: Surface) -> Result<Self, Error> {
+        Self::new_in(spine, radius, anchor, false)
+    }
+
+    /// [`Pipe::new`] without `r κ < 1`: a pipe that may fold past its
+    /// spine's curvature, for the envelope's faces that are dropped
+    /// untested (design 1448).
+    pub(crate) fn new_folding(spine: Curve, radius: f64, anchor: Surface) -> Result<Self, Error> {
+        Self::new_in(spine, radius, anchor, true)
+    }
+
+    fn new_in(spine: Curve, radius: f64, anchor: Surface, folds: bool) -> Result<Self, Error> {
         if !radius.is_finite() {
             return Err(Error::NonFinite);
         }
@@ -293,6 +320,7 @@ impl Pipe {
             flat,
             bounds,
             frames: Vec::new(),
+            folds,
         };
         let pipe = Self {
             frames: pipe.stretches().iter().map(|_| OnceLock::new()).collect(),
@@ -322,6 +350,33 @@ impl Pipe {
         pcurve: Curve2,
         map: [f64; 2],
     ) -> Result<Self, Error> {
+        Self::on_rail_in(spine, radius, anchor, pcurve, map, false)
+    }
+
+    /// [`Pipe::on_rail`] without `r κ < 1` (see [`Pipe::new_folding`]).
+    pub(crate) fn on_rail_folding(
+        spine: Curve,
+        radius: f64,
+        anchor: Surface,
+        pcurve: Curve2,
+        map: [f64; 2],
+    ) -> Result<Self, Error> {
+        Self::on_rail_in(spine, radius, anchor, pcurve, map, true)
+    }
+
+    /// Whether the pipe may fold ([`Pipe::new_folding`]).
+    pub(crate) fn folds(&self) -> bool {
+        self.folds
+    }
+
+    fn on_rail_in(
+        spine: Curve,
+        radius: f64,
+        anchor: Surface,
+        pcurve: Curve2,
+        map: [f64; 2],
+        folds: bool,
+    ) -> Result<Self, Error> {
         if !radius.is_finite() || !map.iter().all(|x| x.is_finite()) {
             return Err(Error::NonFinite);
         }
@@ -348,6 +403,7 @@ impl Pipe {
             flat,
             bounds,
             frames: Vec::new(),
+            folds,
         };
         let pipe = Self {
             frames: pipe.stretches().iter().map(|_| OnceLock::new()).collect(),
@@ -431,7 +487,7 @@ impl Pipe {
         let r2 = Interval::point(self.radius).square();
         let lhs = r2 * dot(cross, cross);
         let rhs = speed2 * speed2 * speed2;
-        (speed2.lo() > 0.0 && lhs.hi() < rhs.lo()).then_some(true)
+        (speed2.lo() > 0.0 && (self.folds || lhs.hi() < rhs.lo())).then_some(true)
     }
 
     /// For a pipe anchored on a rail, the direction from the spine to the
@@ -665,6 +721,7 @@ impl Pipe {
             rail,
             side: self.side,
             frames: self.frames.iter().map(|_| OnceLock::new()).collect(),
+            folds: self.folds,
         })
     }
 
@@ -685,6 +742,7 @@ impl Pipe {
             rail: self.rail.clone(),
             side: self.side,
             frames: self.frames.iter().map(|_| OnceLock::new()).collect(),
+            folds: self.folds,
         }
     }
 
@@ -698,13 +756,14 @@ impl Pipe {
     /// frame), of another radius, certified again.
     pub(crate) fn with_radius(&self, radius: f64) -> Result<Self, Error> {
         match &self.rail {
-            None => Self::new(self.spine.clone(), radius, self.anchor.clone()),
-            Some(r) => Self::on_rail(
+            None => Self::new_in(self.spine.clone(), radius, self.anchor.clone(), self.folds),
+            Some(r) => Self::on_rail_in(
                 self.spine.clone(),
                 radius,
                 self.anchor.clone(),
                 r.pcurve.clone(),
                 r.map,
+                self.folds,
             ),
         }
     }

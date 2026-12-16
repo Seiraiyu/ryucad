@@ -573,3 +573,28 @@ fn nurbs_within_a_tolerance() {
         Some(Error::Degenerate)
     );
 }
+
+/// A spline circle of radius 0.5 a unit above the plane `z = 0`: a pipe
+/// of radius 0.6 about it folds past the circle's curvature, so
+/// `Pipe::new` refuses it and `Pipe::new_folding` builds it, with the
+/// same points.
+#[test]
+fn a_folding_pipe_is_built_only_on_request() {
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 1.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let (n, _) = Circle::new(frame, 0.5).unwrap().to_nurbs().unwrap();
+    let spine = Curve::Nurbs(Arc::new(n));
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    assert!(Pipe::new(spine.clone(), 0.6, plane.clone()).is_err());
+    let p = Pipe::new_folding(spine.clone(), 0.6, plane.clone()).unwrap();
+    assert!(p.folds());
+    let regular = Pipe::new(spine.clone(), 0.4, plane.clone()).unwrap();
+    assert!(!regular.folds());
+    // The same parametrization: θ = 0 towards the plane.
+    let q = p.point(0.3, 0.0);
+    assert!((q.z - (1.0 - 0.6)).abs() < 1e-12);
+}
