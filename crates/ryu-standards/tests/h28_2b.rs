@@ -4,7 +4,7 @@
 //! formulas check the reading too: all but one follow them exactly, and a
 //! misread digit fails here.
 
-use ryu_standards::unified::{Class, SIZES, Series, UN_TPI, internal_limits, size, tpi};
+use ryu_standards::unified::{Class, SIZES, Series, UN_TPI10, internal_limits, size, tpi};
 
 const DATA: &str = include_str!("data/h28_2b_internal.txt");
 
@@ -18,6 +18,12 @@ fn nm(inches: &str) -> i64 {
     };
     let frac = format!("{frac:0<4}");
     whole * 25_400_000 + frac.parse::<i64>().unwrap() * 2_540
+}
+
+/// A printed TPI (`20`, `4.5`) in tenths.
+fn tenths(t: &str) -> u32 {
+    let (whole, frac) = t.split_once('.').unwrap_or((t, "0"));
+    whole.parse::<u32>().unwrap() * 10 + frac.parse::<u32>().unwrap()
 }
 
 #[test]
@@ -37,14 +43,14 @@ fn every_printed_internal_limit_matches() {
             wrong.push(format!("{line}: no size of major {major} in"));
             continue;
         };
-        let n: u16 = n.parse().unwrap();
+        let n = tenths(n);
         // The series printed is the one the built-in sizes give, so a
         // misread size or TPI shows here as well as in the limits.
         let series_tpi = match series {
             "UNC" => tpi(Series::Unc, s),
             "UNF" => tpi(Series::Unf, s),
             "UNEF" => tpi(Series::Unef, s),
-            "UN" => UN_TPI.contains(&n).then_some(n),
+            "UN" => UN_TPI10.contains(&n).then_some(n),
             _ => None,
         };
         if series_tpi != Some(n) {
@@ -76,13 +82,13 @@ fn every_printed_internal_limit_matches() {
 #[test]
 fn by_hand() {
     // 1/4-20 2B: 0.1959 + 0.0115 = 0.2074, printed 0.196 to 0.207.
-    let l = internal_limits(size("1/4").unwrap(), 20, Class::B2);
+    let l = internal_limits(size("1/4").unwrap(), 200, Class::B2);
     assert_eq!((l.minor.0.value, l.minor.1.value), (4_978_400, 5_257_800));
     // #8-32 3B: 0.130171 + 0.0087 = 0.1389.
-    let l = internal_limits(size("#8").unwrap(), 32, Class::B3);
+    let l = internal_limits(size("#8").unwrap(), 320, Class::B3);
     assert_eq!((l.minor.0.value, l.minor.1.value), (3_302_000, 3_528_060));
     // 1-1/2-18 2B is printed otherwise, and says so.
-    let l = internal_limits(size("1-1/2").unwrap(), 18, Class::B2);
+    let l = internal_limits(size("1-1/2").unwrap(), 180, Class::B2);
     assert_eq!(l.minor.1.value, 36_880_800);
     assert_eq!(
         l.minor.1.source,

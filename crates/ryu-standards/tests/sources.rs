@@ -8,7 +8,7 @@ fn every_lookup_value_has_a_source() {
     for s in Standard::ALL {
         for size in sizes(s) {
             // The constant-pitch series has no pitch of its own: give one.
-            let pitch = (s == Standard::Un).then_some(Pitch::Tpi(16));
+            let pitch = (s == Standard::Un).then_some(Pitch::Tpi10(160));
             let t = lookup(s, size, pitch, None).unwrap();
             let mut sources = vec![t.pitch.source];
             sources.extend(t.major.map(|v| v.source));
