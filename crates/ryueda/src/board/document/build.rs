@@ -113,6 +113,7 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
         placements: &inp.placements,
         datums,
     };
+    let rows = super::tables::drill_rows(&inp.shapes);
     for (i, (sk, sheet)) in doc.sheets.iter().enumerate() {
         let mut title = inp.title.clone();
         title.title = doc.name.clone();
@@ -143,8 +144,9 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
             };
             match view::Map::of(v, &inp.file) {
                 Some(m) => {
-                    // Task 14 replaces `&|_| 0` with the drill table's marks.
-                    let d = view::fabrication(&inp.file, &inp.shapes, v, &m, standard, &|_| 0);
+                    let d = view::fabrication(&inp.file, &inp.shapes, v, &m, standard, &|h| {
+                        super::tables::mark_of(&rows, &inp.shapes, h)
+                    });
                     built.items.extend(d.items);
                     built.views.push((*vk, d.bounds));
                     maps.insert(*vk, m);
@@ -210,6 +212,33 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
         out.sheets.push(built);
     }
     out
+}
+
+/// What `document` on `board` is built from, read from the session.
+pub fn inputs(
+    session: &mut crate::session::Session,
+    board: &crate::id::Id,
+    document: &crate::id::Id,
+) -> crate::error::Result<Inputs> {
+    let shapes = session.board_shapes(board)?;
+    let p = session.project();
+    let b = crate::board::cmd::find(p, board.as_str())?;
+    let file = b.board.item.as_ref().map_err(Clone::clone)?.clone();
+    let placements = b
+        .placements
+        .iter()
+        .filter_map(|(occ, l)| l.item.as_ref().ok().map(|pl| (occ.clone(), pl.at)))
+        .collect();
+    Ok(Inputs {
+        board: board.to_string(),
+        document: document.to_string(),
+        design: file.design.to_string(),
+        standard: super::project_standard(p),
+        file,
+        shapes,
+        placements,
+        title: Default::default(),
+    })
 }
 
 #[cfg(test)]
