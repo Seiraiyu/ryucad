@@ -41,3 +41,8 @@ board.route.candidates 2ab23f7d1f155b8afc1bee0932f273d5
 board.route.search 6e0fa158dc80dd9c388fa885245a57eb
 board.swap 7dad32312dc1187ccab651e469b99d1c
 board.unroute 0258669b2954e1153f91f7ab8400f7cd
+query.buck.parts_c 897d087dc08c9ad15a3a90b52d122b18
+query.buck.sheet_parts 6aec1176d64ce77f87f3181827afb91b
+query.buck.vias_gnd_in1 72d128926ebfb7a90f58e9a7ca68567f
+query.buck.within_u1 aec7e22fbe100135326d02b2a52b31ae
+query.parsed 15e866585fa5e60f441c9f93b099065c
