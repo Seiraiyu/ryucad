@@ -379,8 +379,8 @@ fn pair(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<Fault> {
         // Else traced outside cubes round the vertices they share, within
         // the touch reach, where a near-tangency stops the trace (#264).
         Err(_) if shared.is_empty() => match outside_vertices(body, a, b, m) {
-            Some(meet) => fault(a, b, &prune(body, a, b, meet)),
-            None => Some(Fault::CannotCheck { a, b }),
+            Some((meet, failed)) if failed.is_empty() => fault(a, b, &prune(body, a, b, meet)),
+            _ => Some(Fault::CannotCheck { a, b }),
         },
         Err(_) => Some(Fault::CannotCheck { a, b }),
     }
@@ -505,9 +505,11 @@ fn apart_by_own_edges(body: &Body, a: FaceId, b: FaceId, cells: usize, m: &Meter
 /// [`TOUCH`] (the rule [`prune`] applies): the region less the cubes,
 /// traced box by box, each under [`WITHIN_LAST`] units, so no cell lies
 /// on a near-tangency at a vertex (#264: planes tangent to fillet tori at
-/// saddles of their tubes, at the vertex each pair shares). `None` where
-/// any box's trace fails or meets coincident faces.
-fn outside_vertices(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<FaceMeet> {
+/// saddles of their tubes, at the vertex each pair shares). What the
+/// boxes that trace share, and the boxes whose traces fail
+/// ([`trace_boxes_keeping`]); `None` where a box meets coincident faces
+/// or the meter halts.
+fn outside_vertices(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<(FaceMeet, Vec<Box3>)> {
     let shared = shared_vertices(body, a, b);
     if shared.is_empty() {
         return None;
@@ -516,11 +518,11 @@ fn outside_vertices(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<Face
     let half = 0.5 * TOUCH * tol;
     let (x, y) = (face_box(body, a).grow(tol), face_box(body, b).grow(tol));
     if !x.intersects(&y) {
-        return Some(FaceMeet::apart());
+        return Some((FaceMeet::apart(), Vec::new()));
     }
     let region = Box3::new(x.min().max(y.min()), x.max().min(y.max()));
     let points: Vec<_> = shared.iter().map(|&v| body.vertices[v].point).collect();
-    trace_boxes(
+    trace_boxes_keeping(
         body,
         a,
         b,
@@ -552,6 +554,44 @@ fn trace_boxes(body: &Body, a: FaceId, b: FaceId, boxes: Vec<Box3>, m: &Meter) -
         stretches,
         contacts,
     })
+}
+
+/// What two faces' surfaces share over the boxes whose traces settle,
+/// each traced under [`WITHIN_LAST`] units, and the boxes whose traces
+/// fail, for [`tangent_vertex_cover`]: `None` where a box meets
+/// coincident faces or the meter halts.
+fn trace_boxes_keeping(
+    body: &Body,
+    a: FaceId,
+    b: FaceId,
+    boxes: Vec<Box3>,
+    m: &Meter,
+) -> Option<(FaceMeet, Vec<Box3>)> {
+    let (mut stretches, mut contacts, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+    for bx in boxes {
+        let traced = m.capped_by(WITHIN_LAST, || {
+            crate::intersect::face_face_over((body, a), (body, b), &bx, m)
+        });
+        match traced {
+            Ok(FaceMeet::Meet {
+                stretches: s,
+                contacts: c,
+            }) => {
+                stretches.extend(s);
+                contacts.extend(c);
+            }
+            Ok(FaceMeet::Coincident { .. }) => return None,
+            Err(_) if m.halted() => return None,
+            Err(_) => failed.push(bx),
+        }
+    }
+    Some((
+        FaceMeet::Meet {
+            stretches,
+            contacts,
+        },
+        failed,
+    ))
 }
 
 /// The fault faces crossing at edges they share make, if any, certified
@@ -2142,6 +2182,37 @@ mod tests {
             assert!(c.tube > 0, "{p:?}: {c:?}");
             assert_eq!(c.reach, 0, "{p:?}: {c:?}");
             assert!(c.parts <= 128, "{p:?}: {c:?}");
+        }
+    }
+    /// #264's pair outside the vertex's touch cube: the boxes that trace
+    /// give their meetings, and the ones whose traces fail come back
+    /// (two at CTC 02's vertex, beside the fillet edges).
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "release only")]
+    fn outside_vertices_returns_the_boxes_it_cannot_trace() {
+        let bytes = include_bytes!("../../tests/data/nist_ctc_02_tangent_vertex.body");
+        let body = crate::codec::decode_body(bytes).unwrap();
+        let named = |x: u128| {
+            body.faces()
+                .find(|&f| body.faces[f].name == crate::name::Name::from_u128(x))
+                .unwrap()
+        };
+        let a = named(0x03fb1a8c5bb71be1bd31f756f6eb7ec3);
+        let b = named(0xa6571fb65f4e1ff5d03edcaaa985a9bd);
+        // unmetered: a test, its fixture small and bounded
+        let m = Meter::free();
+        let (meet, failed) = outside_vertices(&body, a, b, &m).unwrap();
+        assert!(matches!(meet, FaceMeet::Meet { .. }), "{meet:?}");
+        assert_eq!(failed.len(), 2, "{failed:?}");
+        let v = body.vertices[shared_vertices(&body, a, b)[0]].point;
+        // Each failed box lies beside the vertex, within 3.4 mm of it.
+        for bx in &failed {
+            let near = v.distance(Point3::new(
+                v.x.clamp(bx.min().x, bx.max().x),
+                v.y.clamp(bx.min().y, bx.max().y),
+                v.z.clamp(bx.min().z, bx.max().z),
+            ));
+            assert!(near < 3.4e-3, "{bx:?} is {near:e} from the vertex");
         }
     }
 }
