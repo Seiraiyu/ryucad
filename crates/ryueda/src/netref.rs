@@ -125,7 +125,9 @@ impl Index {
     /// The name of the net whose ID (flattened or local) is `id`.
     pub fn name_of(&self, id: &str) -> Option<&str> {
         let local = id.strip_prefix(&format!("{}:", self.design)).unwrap_or(id);
-        self.by_local.get(local).map(|&i| self.nets[i].name.as_str())
+        self.by_local
+            .get(local)
+            .map(|&i| self.nets[i].name.as_str())
     }
 
     /// Each net's name by its local ID.
@@ -152,7 +154,10 @@ impl Index {
 pub fn ambiguous(text: &str, nets: &[&NetRef]) -> Error {
     let mut nets: Vec<&NetRef> = nets.to_vec();
     nets.sort_by(|a, b| a.id.cmp(&b.id));
-    let list: Vec<String> = nets.iter().map(|n| format!("{} ({})", n.name, n.id)).collect();
+    let list: Vec<String> = nets
+        .iter()
+        .map(|n| format!("{} ({})", n.name, n.id))
+        .collect();
     Error::new(
         Code::NetAmbiguous,
         format!(
@@ -222,7 +227,11 @@ mod tests {
     fn a_shared_name_is_ambiguous_listing_each() {
         let e = index().find("SDA").unwrap_err();
         assert_eq!(e.code, Code::NetAmbiguous);
-        assert!(e.message.contains("d:k1") && e.message.contains("d:k2"), "{}", e.message);
+        assert!(
+            e.message.contains("d:k1") && e.message.contains("d:k2"),
+            "{}",
+            e.message
+        );
         let nets = &e.details["nets"];
         assert_eq!(nets.as_array().unwrap().len(), 2);
         assert_eq!(nets[0]["id"], "d:k1");

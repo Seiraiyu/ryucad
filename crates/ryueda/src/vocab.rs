@@ -266,7 +266,7 @@ impl Names<'_> {
         if let Some(port) = text.strip_prefix("port:") {
             return self.part(&format!("port:{port}"));
         }
-        if let Some(id) = self.b.net(text) {
+        if let Some(id) = self.b.net(text)? {
             return Ok(id.to_string());
         }
         if let Some(n) = input.nets.iter().find(|n| n.name == text) {

@@ -472,7 +472,7 @@ fn net<'a>(p: &'a Project, text: &str) -> Result<(&'a BlockFiles, Id, conn::Net)
         );
     };
     let b = write::block(p, block)?;
-    let id = b.net(name).cloned().ok_or_else(|| {
+    let id = b.net(name)?.cloned().ok_or_else(|| {
         Error::new(
             Code::NetNotFound,
             format!("block {block} has no net {name}"),
@@ -572,7 +572,7 @@ pub fn net_edit(
         let old = n.pair.take();
         let with = match pair_with {
             Some("") => None,
-            Some(text) => Some(b.net(text).cloned().ok_or_else(|| {
+            Some(text) => Some(b.net(text)?.cloned().ok_or_else(|| {
                 Error::new(Code::NetNotFound, format!("block {bid} has no net {text}"))
                     .with("param", "pair_with")
             })?),

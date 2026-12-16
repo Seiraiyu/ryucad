@@ -633,7 +633,7 @@ pub fn block_edit(
         }
     }
     let net = |text: &str| {
-        files.net(text).cloned().ok_or_else(|| {
+        files.net(text)?.cloned().ok_or_else(|| {
             Error::new(Code::NetNotFound, format!("block {bid} has no net {text}"))
                 .with("net", text)
         })

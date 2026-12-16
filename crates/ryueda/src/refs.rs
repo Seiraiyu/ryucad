@@ -110,6 +110,16 @@ pub fn resolve(p: &Project, r: &str) -> Result<Resolved> {
         return Err(unresolved(format!("{r}: there is no block {block}")));
     };
     let Some(kind) = kind_in(p, b, rest) else {
+        // A net by its name (ryueda 18.B): its ID's owner.
+        if !rest.contains(['/', ':'])
+            && let Some(id) = b.net(rest)?
+        {
+            return Ok(Resolved {
+                block: block.to_owned(),
+                kind: Kind::Net,
+                owner: format!("{block}/{id}"),
+            });
+        }
         return Err(unresolved(format!("{r}: block {block} has no {rest}")));
     };
     let owner = match kind {
@@ -264,6 +274,32 @@ mod tests {
             objects(&p, &["top/r1/1".into(), "top/gone".into()]),
             vec![serde_json::json!({"ref": "top/r1/1", "kind": "pin", "block": "top"})]
         );
+    }
+
+    /// A net is referenced by its name too (ryueda 18.B), resolving to
+    /// its ID's owner.
+    #[test]
+    fn a_net_is_referenced_by_its_name_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board");
+        manifest(&board, ProjectKind::Design, &[]);
+        library_in(&board);
+        design_in(&board);
+        let p = Project::load(&board).unwrap();
+        let name = p
+            .conn
+            .blocks
+            .values()
+            .find(|b| b.id.as_str() == "top")
+            .unwrap()
+            .nets[&Id::parse("sda", "net").unwrap()]
+            .item
+            .as_ref()
+            .unwrap()
+            .name
+            .clone();
+        let got = resolve(&p, &format!("top/{name}")).unwrap();
+        assert_eq!((got.kind, got.owner.as_str()), (Kind::Net, "top/sda"));
     }
 
     #[test]

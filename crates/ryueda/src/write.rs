@@ -351,7 +351,7 @@ pub fn node(p: &Project, b: &BlockFiles, text: &str) -> Result<Node> {
             .with("port", port)
         });
     }
-    b.net(text).cloned().map(Node::Net).ok_or_else(|| {
+    b.net(text)?.cloned().map(Node::Net).ok_or_else(|| {
         Error::new(
             Code::NetNotFound,
             format!("block {} has no net {text}; give --new to make one", b.id),
