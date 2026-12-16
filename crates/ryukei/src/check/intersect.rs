@@ -23,6 +23,13 @@
 //! allows a tangent wedge, `sqrt(2 × size × reach)` ([`face_beside`]), or
 //! reported as [`Fault::CannotCheck`].
 //!
+//! Faces sharing a vertex but no edge whose trace fails in boxes beside
+//! the vertex (a saddle contact there, its branches beside tolerant
+//! edges: NIST CTC 02, #264) are covered over those boxes
+//! ([`crate::intersect::face_cover`]): every common point is within the
+//! touch reach of the vertex, within an edge's tolerance tube there, or
+//! certified off one face's surface or region.
+//!
 //! [`check_overlaps`] is the part of the check that finds
 //! [`Fault::FacesOverlap`] alone: only pairs on coincident surfaces are
 //! intersected, which is cheap enough to run on every import.
@@ -377,9 +384,15 @@ fn pair(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<Fault> {
         // along the other's surface on edges of its own (#302).
         Err(_) if shared.is_empty() && apart_by_own_edges(body, a, b, BESIDE_CELLS, m) => None,
         // Else traced outside cubes round the vertices they share, within
-        // the touch reach, where a near-tangency stops the trace (#264).
+        // the touch reach, where a near-tangency stops the trace (#264),
+        // and covered where a box's trace fails (design 1454: a saddle
+        // contact at the vertex, its branches beside tolerant edges).
         Err(_) if shared.is_empty() => match outside_vertices(body, a, b, m) {
-            Some((meet, failed)) if failed.is_empty() => fault(a, b, &prune(body, a, b, meet)),
+            Some((meet, failed))
+                if failed.is_empty() || tangent_vertex_cover(body, a, b, &failed, m) =>
+            {
+                fault(a, b, &prune(body, a, b, meet))
+            }
             _ => Some(Fault::CannotCheck { a, b }),
         },
         Err(_) => Some(Fault::CannotCheck { a, b }),
@@ -592,6 +605,33 @@ fn trace_boxes_keeping(
         },
         failed,
     ))
+}
+
+/// Whether faces sharing vertices but no edge are covered over the boxes
+/// whose traces failed ([`crate::intersect::face_cover`], design 1454):
+/// every common point there lies within the touch reach of a shared
+/// vertex or within an edge's tolerance tube at one. Tried with each
+/// face's parameters in turn, the other's implicit form signing the
+/// parts (a face whose other has none, an `Offset` against a cylinder
+/// fill in #1688, is tried the other way), each under [`COVER_UNITS`].
+fn tangent_vertex_cover(body: &Body, a: FaceId, b: FaceId, failed: &[Box3], m: &Meter) -> bool {
+    let vertices = shared_vertices(body, a, b);
+    let reach = TOUCH * slack(body, a).max(slack(body, b));
+    [(a, b), (b, a)].into_iter().any(|(x, y)| {
+        m.capped_by(COVER_UNITS, || {
+            crate::intersect::face_cover(
+                body,
+                x,
+                y,
+                failed,
+                &vertices,
+                reach,
+                crate::intersect::COVER_CELLS,
+                m,
+            )
+        })
+        .is_ok()
+    })
 }
 
 /// The fault faces crossing at edges they share make, if any, certified
@@ -1215,6 +1255,12 @@ const CROSSING_ROUNDS: usize = 6;
 
 /// The most pieces of shared edges [`crossing_pieces`] certifies.
 const CROSSING_PIECES: usize = 1 << 12;
+
+/// The units each face's [`tangent_vertex_cover`] is given. The covers
+/// that settle take 262 (CTC 02, #264) to about 6,000 (#1688's corners);
+/// one that can't settle ran 0.9 M to 2.4 M units uncapped (CTC 02's
+/// cylinder turned 180° to 255°, plan 30.A), now 65,536 a face.
+const COVER_UNITS: u64 = 1 << 16;
 
 /// The most boxes [`crossing_beside`] cuts out of the region it traces.
 const TRACED_PIECES: usize = 64;
@@ -2107,9 +2153,8 @@ mod tests {
     /// contact is a certified saddle at every radius from 1.4 mm down
     /// (ryukei 18.A found it so to 1.4 nm): the surfaces cross along two
     /// curves through the vertex, so design 551's certificate of a definite
-    /// contact can't settle the pair, and it stays `CannotCheck`.
-    /// Ryukei 28.C: outside the touch cube the trace fails beside the
-    /// fillet edges, so no stretch is left for a tube rule to settle.
+    /// contact can't settle the pair. Ryukei 30.A's cover does
+    /// (`the_cover_settles_ctc_02s_pair_under_its_cap`).
     #[test]
     fn ctc_02s_pair_is_a_saddle_tangent_contact() {
         use crate::intersect::{Tangency, tangency};
@@ -2214,5 +2259,27 @@ mod tests {
             ));
             assert!(near < 3.4e-3, "{bx:?} is {near:e} from the vertex");
         }
+    }
+    /// #264's pair is settled by the cover over the boxes the trace
+    /// can't, each face's cover under `COVER_UNITS`.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "release only")]
+    fn the_cover_settles_ctc_02s_pair_under_its_cap() {
+        let bytes = include_bytes!("../../tests/data/nist_ctc_02_tangent_vertex.body");
+        let body = crate::codec::decode_body(bytes).unwrap();
+        let named = |x: u128| {
+            body.faces()
+                .find(|&f| body.faces[f].name == crate::name::Name::from_u128(x))
+                .unwrap()
+        };
+        let a = named(0x03fb1a8c5bb71be1bd31f756f6eb7ec3);
+        let b = named(0xa6571fb65f4e1ff5d03edcaaa985a9bd);
+        // unmetered: a test, its fixture small and bounded
+        let m = Meter::free();
+        let (_, failed) = outside_vertices(&body, a, b, &m).unwrap();
+        let before = m.spent();
+        assert!(tangent_vertex_cover(&body, a, b, &failed, &m));
+        assert!(m.spent() - before < COVER_UNITS, "{}", m.spent() - before);
+        assert_eq!(pair(&body, a, b, &Meter::free()), None);
     }
 }
