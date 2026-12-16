@@ -1404,6 +1404,37 @@ pub(crate) mod tests {
         (dir, p, crate::id::Id::parse("b", "board").unwrap())
     }
 
+    /// [`placed_with`]'s board written into the project's folder, and the
+    /// project read from it as a session reads it (ryueda 21.B's carried
+    /// writes need the files on disk).
+    pub(crate) fn placed_on_disk(
+        extra: &[(String, String)],
+    ) -> (tempfile::TempDir, Project, crate::id::Id) {
+        let (dir, p, id) = placed_with(extra);
+        let b = &p.boards[&id];
+        let mut files: Vec<(String, String)> = vec![(
+            "boards/b/board.json".into(),
+            crate::doc::to_string(b.board.item.as_ref().unwrap(), super::super::BOARD_KIND, 1),
+        )];
+        for (occ, l) in b.placements.iter() {
+            files.push((
+                format!(
+                    "boards/b/placements/{}.json",
+                    super::super::file::placement_name(occ)
+                ),
+                crate::doc::to_string(l.item.as_ref().unwrap(), super::super::PLACEMENT_KIND, 1),
+            ));
+        }
+        files.extend(extra.iter().cloned());
+        for (path, text) in files {
+            let at = p.root.join(&path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        let p = Project::load(&p.root).unwrap();
+        (dir, p, id)
+    }
+
     /// A 10 by 10 mm two-layer board of the netlist fixture's design with
     /// nothing placed: one via at its centre on the design's first net, and a
     /// whole pour of that net on top (#1174). The directory holds the project.
@@ -1780,6 +1811,27 @@ pub(crate) mod tests {
                 format!("{:?}", build(&p, b).unwrap())
             );
         }
+    }
+
+    /// A track naming a net its design lacks is judged per route: its
+    /// fault is kept by its folder and ID, and the board faults are the
+    /// parts concatenated (ryueda 21.B).
+    #[test]
+    fn a_routes_net_fault_is_kept_by_route() {
+        let track = r#"{"format":1,"kind":"ryueda.track","layer":"top","net":"no-such-net","points":[[1000000,1000000],[2000000,1000000]],"width_nm":250000}"#;
+        let (_d, p, id) = placed_on_disk(&[("boards/b/tracks/t9.json".into(), track.into())]);
+        let t9 = crate::id::Id::parse("t9", "track").unwrap();
+        let nets = &p.board_parts.judged[&id].nets;
+        assert_eq!(nets.keys().collect::<Vec<_>>(), [&(0u8, t9)]);
+        assert_eq!(
+            format!("{:?}", p.board_faults),
+            format!("{:?}", p.board_parts.all())
+        );
+        assert!(
+            p.board_faults
+                .iter()
+                .any(|f| f.error.code == Code::BoardNetNotFound)
+        );
     }
 
     #[test]

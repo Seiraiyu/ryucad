@@ -586,6 +586,9 @@ pub struct Project {
     pub comments: BTreeMap<Id, Loaded<crate::comment::Comment>>,
     /// The faults of files in `comments/` that aren't comments.
     pub comment_faults: Vec<Fault>,
+    /// [`Project::board_faults`] in its parts, so a board write re-judges
+    /// only its board (ryueda 21.B).
+    pub(crate) board_parts: BoardFaultParts,
     /// What is derived from the design, kept for this project value
     /// (ryueda 21.B, #1126): see [`Memo`].
     pub(crate) memo: Memo,
@@ -632,6 +635,46 @@ impl Clone for Memo {
 impl std::fmt::Debug for Memo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Memo")
+    }
+}
+
+/// [`Project::board_faults`] in the order it concatenates them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BoardFaultParts {
+    /// Each entry of `boards/`'s own faults, by its name.
+    pub loaded: BTreeMap<String, Vec<Fault>>,
+    /// The project's presets' and imports' faults.
+    pub rest: Vec<Fault>,
+    /// Each board's faults judged against the project.
+    pub judged: BTreeMap<Id, Judged>,
+}
+
+/// A board's faults judged against the project, in the order
+/// [`Project::board_faults`] lists them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Judged {
+    /// Its design and preset, if the project lacks them; its rules and
+    /// pours against its preset.
+    pub head: Vec<Fault>,
+    /// Each route whose net its design doesn't have, by folder (tracks,
+    /// vias, pours) and ID: kept per route, so a write re-judges only the
+    /// routes it wrote (ryueda 21.B).
+    pub nets: BTreeMap<(u8, Id), Fault>,
+}
+
+impl BoardFaultParts {
+    pub(crate) fn all(&self) -> Vec<Fault> {
+        self.loaded
+            .values()
+            .flatten()
+            .chain(&self.rest)
+            .chain(
+                self.judged
+                    .values()
+                    .flat_map(|j| j.head.iter().chain(j.nets.values())),
+            )
+            .cloned()
+            .collect()
     }
 }
 
@@ -706,15 +749,15 @@ impl Project {
         let mut conn = design::load(src)?;
         drop(stage);
         let stage = crate::profile::stage("load.boards");
-        let (boards, mut board_faults) = crate::board::load::load(src)?;
+        let (boards, board_loads) = crate::board::load::load_parts(src)?;
         drop(stage);
         let _stage = crate::profile::stage("load.rest");
         let (presets, preset_faults) = crate::board::preset::load(src)?;
-        board_faults.extend(preset_faults);
+        let mut board_rest = preset_faults;
         // Design imports' records (design 1145): their faults beside the
         // boards' as the presets' are.
         let (imports, import_faults) = crate::import::record::load(src)?;
-        board_faults.extend(import_faults);
+        board_rest.extend(import_faults);
         let (sims, sim_faults) = crate::sim::bench::load(src)?;
         let (checklists, mut review_faults) = crate::dreview::checklist::load(src)?;
         let (reviews, record_faults) = crate::dreview::record::load(src)?;
@@ -953,6 +996,7 @@ impl Project {
             review_faults,
             comments,
             comment_faults,
+            board_parts: BoardFaultParts::default(),
             memo: Memo::default(),
         };
         let builtin = crate::style::builtin();
@@ -1012,104 +1056,174 @@ impl Project {
             }
         }
         p.conn = Arc::new(conn);
-        for (id, b) in &p.boards {
-            if let Ok(board) = &b.board.item
-                && !p.conn.designs.contains_key(&board.design)
-            {
-                board_faults.push(
-                    Fault::error(
-                        Code::BoardDesignNotFound,
-                        format!(
-                            "board {id} names design {}, which the project doesn't have",
-                            board.design
-                        ),
-                    )
-                    .with("path", crate::board::file::board_path(id))
-                    .with("pointer", "/design"),
-                );
+        let judged = p
+            .boards
+            .iter()
+            .map(|(id, b)| (id.clone(), p.judge_board(id, b, None)))
+            .collect();
+        p.board_parts = BoardFaultParts {
+            loaded: board_loads,
+            rest: board_rest,
+            judged,
+        };
+        p.board_faults = p.board_parts.all();
+        Ok(p)
+    }
+
+    /// Board `id`'s faults judged against the project: a design or preset
+    /// it names that isn't there, its rules and pours against its preset,
+    /// and its routes' nets against its design's (ryueda 21.B: apart, so
+    /// a board write re-judges only its board). With `carry`, the board's
+    /// faults before writes to the paths given (within its folder), and
+    /// the design unchanged since: only the written routes' nets are
+    /// judged again.
+    fn judge_board(
+        &self,
+        id: &Id,
+        b: &crate::board::load::BoardFiles,
+        carry: Option<(&Judged, &[&str])>,
+    ) -> Judged {
+        let p = self;
+        let mut out = Vec::new();
+        if let Ok(board) = &b.board.item
+            && !p.conn.designs.contains_key(&board.design)
+        {
+            out.push(
+                Fault::error(
+                    Code::BoardDesignNotFound,
+                    format!(
+                        "board {id} names design {}, which the project doesn't have",
+                        board.design
+                    ),
+                )
+                .with("path", crate::board::file::board_path(id))
+                .with("pointer", "/design"),
+            );
+        }
+        if let Ok(board) = &b.board.item
+            && crate::board::preset::resolve(p, &board.preset).is_none()
+        {
+            out.push(
+                Fault::error(
+                    Code::BoardPresetNotFound,
+                    format!(
+                        "board {id} names preset {}, which is neither built in nor the project's; presets are {}",
+                        board.preset,
+                        crate::board::preset::names_in(p)
+                    ),
+                )
+                .with("path", crate::board::file::board_path(id))
+                .with("pointer", "/preset"),
+            );
+        }
+        if let (Ok(board), Some(rules)) = (&b.board.item, &b.rules)
+            && let Ok(r) = &rules.item
+            && let Some(preset) = crate::board::preset::resolve(p, &board.preset)
+        {
+            let classes: std::collections::BTreeSet<Id> = p.conn.classes.keys().cloned().collect();
+            let path = join(&crate::board::file::board_dir(id), crate::board::RULES_FILE);
+            for f in crate::board::rules::judge(r, &preset, &classes) {
+                out.push(f.with("path", &path));
             }
-            if let Ok(board) = &b.board.item
-                && crate::board::preset::resolve(&p, &board.preset).is_none()
-            {
-                board_faults.push(
-                    Fault::error(
-                        Code::BoardPresetNotFound,
-                        format!(
-                            "board {id} names preset {}, which is neither built in nor the project's; presets are {}",
-                            board.preset,
-                            crate::board::preset::names_in(&p)
-                        ),
-                    )
-                    .with("path", crate::board::file::board_path(id))
-                    .with("pointer", "/preset"),
-                );
-            }
-            if let (Ok(board), Some(rules)) = (&b.board.item, &b.rules)
-                && let Ok(r) = &rules.item
-                && let Some(preset) = crate::board::preset::resolve(&p, &board.preset)
-            {
-                let classes: std::collections::BTreeSet<Id> =
-                    p.conn.classes.keys().cloned().collect();
-                let path = join(&crate::board::file::board_dir(id), crate::board::RULES_FILE);
-                for f in crate::board::rules::judge(r, &preset, &classes) {
-                    board_faults.push(f.with("path", &path));
-                }
-            }
-            if let Ok(board) = &b.board.item
-                && let Some(preset) = crate::board::preset::resolve(&p, &board.preset)
-            {
-                for (pid, pour) in &b.pours {
-                    let Ok(pour) = &pour.item else { continue };
-                    let path = crate::board::file::route_path(id, crate::board::file::POURS, pid);
-                    for f in crate::board::pour::floors(pour, &preset) {
-                        board_faults.push(f.with("path", &path));
-                    }
-                }
-            }
-            // Route nets against the design's flattened nets: only for
-            // boards with routes, and only when the design flattens (its
-            // own faults say why when it doesn't).
-            if let Ok(board) = &b.board.item
-                && p.conn.designs.contains_key(&board.design)
-                && (!b.tracks.is_empty() || !b.vias.is_empty() || !b.pours.is_empty())
-                && let Ok(n) = crate::netlist::flattened(&p, &board.design)
-            {
-                let nets: std::collections::BTreeSet<String> = n
-                    .nets
-                    .iter()
-                    .map(|x| crate::board::occ::local(&board.design, &x.id))
-                    .collect();
-                let routes = b
-                    .tracks
-                    .iter()
-                    .filter_map(|(i, t)| {
-                        Some((crate::board::TRACKS, i, &t.item.as_ref().ok()?.net))
-                    })
-                    .chain(b.vias.iter().filter_map(|(i, v)| {
-                        Some((crate::board::VIAS, i, &v.item.as_ref().ok()?.net))
-                    }))
-                    .chain(b.pours.iter().filter_map(|(i, p)| {
-                        Some((crate::board::file::POURS, i, &p.item.as_ref().ok()?.net))
-                    }));
-                for (folder, rid, net) in routes {
-                    if !nets.contains(net) {
-                        board_faults.push(
-                            Fault::error(
-                                Code::BoardNetNotFound,
-                                format!(
-                                    "board {id}'s {folder} {rid} names net {net}, which design {} doesn't have; `ryueda netlist` lists its nets",
-                                    board.design
-                                ),
-                            )
-                            .with("path", crate::board::file::route_path(id, folder, rid))
-                            .with("pointer", "/net"),
-                        );
-                    }
+        }
+        if let Ok(board) = &b.board.item
+            && let Some(preset) = crate::board::preset::resolve(p, &board.preset)
+        {
+            for (pid, pour) in &b.pours {
+                let Ok(pour) = &pour.item else { continue };
+                let path = crate::board::file::route_path(id, crate::board::file::POURS, pid);
+                for f in crate::board::pour::floors(pour, &preset) {
+                    out.push(f.with("path", &path));
                 }
             }
         }
-        p.board_faults = board_faults;
-        Ok(p)
+        // Route nets against the design's flattened nets: only for
+        // boards with routes, and only when the design flattens (its
+        // own faults say why when it doesn't).
+        if let Ok(board) = &b.board.item
+            && p.conn.designs.contains_key(&board.design)
+            && (!b.tracks.is_empty() || !b.vias.is_empty() || !b.pours.is_empty())
+            && let Ok(n) = crate::netlist::flattened(p, &board.design)
+        {
+            let nets: std::collections::HashSet<String> = n
+                .nets
+                .iter()
+                .map(|x| crate::board::occ::local(&board.design, &x.id))
+                .collect();
+            let net_of = |rank: u8, rid: &Id| -> Option<&String> {
+                match rank {
+                    0 => b.tracks.get(rid)?.item.as_ref().ok().map(|t| &t.net),
+                    1 => b.vias.get(rid)?.item.as_ref().ok().map(|v| &v.net),
+                    _ => b.pours.get(rid)?.item.as_ref().ok().map(|x| &x.net),
+                }
+            };
+            let fault = |rank: u8, rid: &Id, net: &str| {
+                let folder = [
+                    crate::board::TRACKS,
+                    crate::board::VIAS,
+                    crate::board::file::POURS,
+                ][rank as usize];
+                Fault::error(
+                    Code::BoardNetNotFound,
+                    format!(
+                        "board {id}'s {folder} {rid} names net {net}, which design {} doesn't have; `ryueda netlist` lists its nets",
+                        board.design
+                    ),
+                )
+                .with("path", crate::board::file::route_path(id, folder, rid))
+                .with("pointer", "/net")
+            };
+            let mut judged = carry.map(|(o, _)| o.nets.clone()).unwrap_or_default();
+            let mut judge = |rank: u8, rid: &Id| {
+                judged.remove(&(rank, rid.clone()));
+                if let Some(net) = net_of(rank, rid)
+                    && !nets.contains(net)
+                {
+                    judged.insert((rank, rid.clone()), fault(rank, rid, net));
+                }
+            };
+            match carry {
+                Some((_, written)) => {
+                    for rel in written {
+                        let Some((folder, name)) = rel.split_once('/') else {
+                            continue;
+                        };
+                        let rank = match folder {
+                            crate::board::TRACKS => 0,
+                            crate::board::VIAS => 1,
+                            crate::board::file::POURS => 2,
+                            _ => continue,
+                        };
+                        let Some(rid) = name
+                            .strip_suffix(".json")
+                            .and_then(|s| Id::parse(s, "route").ok())
+                        else {
+                            continue;
+                        };
+                        judge(rank, &rid);
+                    }
+                }
+                None => {
+                    for rid in b.tracks.keys() {
+                        judge(0, rid);
+                    }
+                    for rid in b.vias.keys() {
+                        judge(1, rid);
+                    }
+                    for rid in b.pours.keys() {
+                        judge(2, rid);
+                    }
+                }
+            }
+            return Judged {
+                head: out,
+                nets: judged,
+            };
+        }
+        Judged {
+            head: out,
+            nets: BTreeMap::new(),
+        }
     }
 
     /// Loads the project in its folder.
