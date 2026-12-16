@@ -472,14 +472,17 @@ fn a_stackup_edited_away_from_the_plate_warns() {
     let path = file(&dir, "p.envelope.json", &thick_plate(1_600_000));
     apply(&mut s, "b", &path, false, None).unwrap();
     // `even` on the default preset fills its 1.6 mm, so four layers say nothing.
-    let v = crate::board::cmd::edit(&mut s, "b", None, None, None, Some(4), None, None).unwrap();
-    assert!(v.get("warnings").is_none(), "{v}");
+    // (Four copper layers on a two-layer preset are #1487's warning, not this one.)
+    let v =
+        crate::board::cmd::edit(&mut s, "b", None, None, None, Some(4), None, None, None).unwrap();
+    assert_eq!(v["warnings"], serde_json::json!([v["warnings"][0]]), "{v}");
+    assert_eq!(v["warnings"][0]["code"], "preset_layers_mismatch", "{v}");
     let thin = serde_json::json!({"layers": [
         {"kind": "copper", "thickness_nm": 35_000},
         {"kind": "dielectric", "thickness_nm": 1_000_000},
         {"kind": "copper", "thickness_nm": 35_000}]});
-    let v =
-        crate::board::cmd::edit(&mut s, "b", None, None, None, None, Some(&thin), None).unwrap();
+    let v = crate::board::cmd::edit(&mut s, "b", None, None, None, None, Some(&thin), None, None)
+        .unwrap();
     assert_eq!(
         v["warnings"][0]["code"], "envelope_thickness_differs",
         "{v}"
