@@ -5760,7 +5760,13 @@ fn a_cancel_during_the_model_fetch_writes_nothing() {
     running
         .current_dir(p.daemon.join("board"))
         .args([
-            "libcomp", "create", "ldo", "--from", "lcsc:C5446", "--token", "make1",
+            "libcomp",
+            "create",
+            "ldo",
+            "--from",
+            "lcsc:C5446",
+            "--token",
+            "make1",
         ])
         .env("RYUEDA_RUNTIME_DIR", &p.run)
         .env("RYUEDA_IDLE_TIMEOUT", "60")
@@ -5792,7 +5798,11 @@ fn a_cancel_during_the_model_fetch_writes_nothing() {
         "{v}"
     );
     let model = "/kicad-packages3D/-/raw/9.0.9/Package_TO_SOT_SMD.3dshapes/SOT-23-5.step";
-    assert_eq!(kicad.served.lock().unwrap().get(model), Some(&1), "fetching");
+    assert_eq!(
+        kicad.served.lock().unwrap().get(model),
+        Some(&1),
+        "fetching"
+    );
     let (code, _) = p.run_in(&p.daemon, "board", &["libcomp", "show", "ldo"]);
     assert_eq!(code, 1, "no component written");
     let (_, after) = p.run_in(&p.daemon, "board", &["history"]);

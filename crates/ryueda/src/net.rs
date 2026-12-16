@@ -188,10 +188,7 @@ mod tests {
         // At most a limit's bytes and one more are read, so a caller can
         // tell a longer body without holding it.
         let at = serve_once("200 OK", b"0123456789");
-        assert_eq!(
-            f.get_at_most(&at, &Call::default(), 4).unwrap(),
-            b"01234"
-        );
+        assert_eq!(f.get_at_most(&at, &Call::default(), 4).unwrap(), b"01234");
         let at = serve_once("200 OK", b"0123");
         assert_eq!(f.get_at_most(&at, &Call::default(), 4).unwrap(), b"0123");
     }
