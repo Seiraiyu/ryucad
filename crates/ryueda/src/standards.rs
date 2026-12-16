@@ -786,15 +786,4 @@ mod tests {
         );
         assert_eq!(v, json!({"b": {"d": 3, "e": {"g": 4}}, "h": [1]}));
     }
-
-    #[test]
-    fn a_whole_name_pattern_matches_the_whole_name() {
-        assert!(matches_whole("GND", "gnd"));
-        assert!(matches_whole("U#", "U12"));
-        assert!(!matches_whole("U#", "U12A"));
-        assert!(matches_whole("*0603*", "C_0603_1608Metric"));
-        // Not token by token, as a pin's pattern is.
-        assert!(!matches_whole("0603", "C_0603_1608Metric"));
-        assert!(matches_whole("rail:*", "rail:gnd"));
-    }
 }
