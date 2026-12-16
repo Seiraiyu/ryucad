@@ -51,6 +51,9 @@ pub(super) enum Then {
     ExplodeShown,
     FetchGhosts,
     FetchHoles(String),
+    /// A batch of meshes failed: each body asked for again alone, so one
+    /// the daemon can't find never blanks the rest (#1661).
+    FetchAlone(Vec<(BodyKey, String)>),
     FollowDraft,
     FollowFocus,
     FollowFollowing,
@@ -172,6 +175,7 @@ impl Workspace {
                 self.follow_motion();
             }
             Then::FetchGhosts => self.fetch_ghosts(),
+            Then::FetchAlone(asked) => self.fetch_alone(asked),
             Then::FetchHoles(part) => self.fetch_holes(&part),
             Then::FollowDraft => self.follow_draft(),
             Then::FollowFocus => self.follow_focus(),
