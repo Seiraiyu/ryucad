@@ -1817,11 +1817,9 @@ fn kicad_drc(report: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
 /// Copper layers whose Gerber differs from KiCad's for a known reason,
 /// printed rather than asserted: (project, KiCad layer, the issues).
 const KNOWN_GERBER: &[(&str, &str, &str)] = &[
-    // Inner rings KiCad removes (remove_unused_layers).
-    ("osm-l-bmc-som", "In2.Cu", "#1382"),
-    ("osm-l-bmc-som", "In4.Cu", "#1382"),
-    ("osm-l-bmc-som", "In5.Cu", "#1382"),
-    ("osm-l-bmc-som", "In7.Cu", "#1382"),
+    // osm-l-bmc-som's inner rings (#1382) are gone: ryueda 22.B reads
+    // its vias' remove_unused_layers, and In2/In4/In5/In7 differ by 28,
+    // 226, 384 and 2 pixels, under FEW_PX.
     // The plated mounting holes' rings.
     ("lpddr4-test-board", "F.Cu", "#1383"),
     ("lpddr4-test-board", "B.Cu", "#1383"),
