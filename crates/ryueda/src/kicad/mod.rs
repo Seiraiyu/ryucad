@@ -29,10 +29,10 @@ use crate::fault::Fault;
 use sexpr::{Sexpr, unreadable};
 use std::collections::BTreeSet;
 
-/// The newest symbol library format read as KiCad 9 writes it.
-pub const SYMBOL_VERSION: u64 = 20241209;
-/// The newest footprint format read as KiCad 9 writes it.
-pub const FOOTPRINT_VERSION: u64 = 20241229;
+/// The newest symbol library format read, as KiCad 10.0.9 writes it.
+pub const SYMBOL_VERSION: u64 = 20251024;
+/// The newest footprint format read, as KiCad 10.0.9 writes it.
+pub const FOOTPRINT_VERSION: u64 = 20260206;
 
 /// What reading one file found besides its items.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -44,7 +44,7 @@ pub struct Notes {
     pub rounded: BTreeSet<String>,
     /// KiCad layers with no ryueda equivalent, and what was on them.
     pub unmapped: BTreeSet<String>,
-    /// The file's format version, past what KiCad 9 writes.
+    /// The file's format version, past what KiCad 10 writes.
     pub newer: Option<u64>,
     /// `Some` in a project's embedded symbols: pins of one number, unit and
     /// place merged into one (KiCad's stacked pins), each `<symbol>
@@ -96,7 +96,7 @@ impl Notes {
                 Fault::warning(
                     Code::ImportVersionNewer,
                     format!(
-                        "{path} is format {v}, newer than KiCad 9's; read as far as ryueda knows it"
+                        "{path} is format {v}, newer than KiCad 10's; read as far as ryueda knows it"
                     ),
                 )
                 .with("version", v),
@@ -308,5 +308,36 @@ mod tests {
         ] {
             assert_eq!(hidden(&sexpr::parse(text).unwrap()), h, "{text}");
         }
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    #[test]
+    fn kicad_10s_formats_are_read_as_supported() {
+        use super::sexpr::parse;
+        for (text, newest) in [
+            ("(kicad_symbol_lib (version 20251024))", SYMBOL_VERSION),
+            ("(footprint \"x\" (version 20260206))", FOOTPRINT_VERSION),
+            ("(kicad_pcb (version 20260206))", super::pcb::BOARD_VERSION),
+            ("(kicad_sch (version 20260306))", super::sch::SCHEMATIC_VERSION),
+        ] {
+            let top = parse(text).unwrap();
+            let mut notes = Notes::default();
+            version(&top, newest, &mut notes).unwrap();
+            assert_eq!(notes.newer, None, "{text} is KiCad 10's own");
+        }
+        let notes = Notes {
+            newer: Some(20270101),
+            ..Notes::default()
+        };
+        let f = notes.faults("a.kicad_mod");
+        assert!(
+            f[0].error.message.contains("newer than KiCad 10's"),
+            "{}",
+            f[0].error.message
+        );
     }
 }
