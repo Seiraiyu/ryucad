@@ -838,8 +838,9 @@ enum ImportCmd {
         /// <library>.pretty folders, or a .pretty folder (repeatable).
         #[arg(long = "footprints", value_name = "DIR")]
         footprints: Vec<PathBuf>,
-        /// What KiCad's model variables (${KICAD9_3DMODEL_DIR},
-        /// ${KIPRJMOD}, ...) stand for, tried in turn (repeatable).
+        /// Where KiCad's path variables (${KICAD10_3DMODEL_DIR},
+        /// ${KICAD9_3DMODEL_DIR}, ...) point, tried before the environment,
+        /// KiCad's own settings and its default folders (repeatable).
         #[arg(long = "models", value_name = "DIR")]
         models: Vec<PathBuf>,
         /// What Sim.Library paths' variables (${KICAD9_SYMBOL_DIR}, ...)

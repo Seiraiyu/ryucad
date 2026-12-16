@@ -502,6 +502,7 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
         model_files,
         models_added,
         models_reused,
+        models_found: Vec::new(),
         spice: None,
         notices,
         refused,

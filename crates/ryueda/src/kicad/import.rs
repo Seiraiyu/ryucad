@@ -47,8 +47,9 @@ pub struct Options {
     /// Where to look for footprints symbols name: folders holding
     /// `<library>.pretty` folders, or a `.pretty` folder itself.
     pub footprints: Vec<PathBuf>,
-    /// What KiCad's model variables (`${KICAD9_3DMODEL_DIR}`,
-    /// `${KIPRJMOD}`, …) stand for, tried in turn.
+    /// Where KiCad's model variables (`${KICAD10_3DMODEL_DIR}`, …) point,
+    /// tried first; [`import`] then tries the environment, KiCad's
+    /// `kicad_common.json` and its default folders (`kicad::vars`).
     pub models: Vec<PathBuf>,
     /// What `Sim.Library` paths' variables stand for, and where relative
     /// ones are also looked for, after the symbol file's own folder.
@@ -553,46 +554,69 @@ fn bind_from_file(
     Ok(Some(sim))
 }
 
-/// Where a model's file is, by KiCad's path, or why it isn't there:
-/// `Err(true)` when it isn't STEP and has no STEP file beside it.
+/// Where a model was found, or every place tried.
+enum Found {
+    /// The file, where it came from and the variable its path names.
+    At(PathBuf, crate::kicad::vars::From, Option<String>),
+    /// Not STEP, and no STEP file beside it.
+    NotStep,
+    Nowhere {
+        variable: Option<String>,
+        tried: Vec<crate::kicad::vars::Place>,
+    },
+}
+
+/// Where a model's file is, by KiCad's path: a `${NAME}` path under each
+/// place `vars` gives the name (ryueda 22.C), a relative one beside the
+/// `.pretty` folder then each given folder, an absolute one itself; and
+/// `<Lib>.3dshapes/<file>` in a `.3dshapes` folder given itself.
 fn find_model(
     m: &ModelRef,
     pretty_dir: Option<&Path>,
     s: &Sources,
-    dirs: &[PathBuf],
-) -> std::result::Result<PathBuf, bool> {
+    vars: &crate::kicad::vars::Vars,
+) -> Found {
+    use crate::kicad::vars::{From, Place, split};
     let path = m.path.replace('\\', "/");
-    let rest = ["${", "$("].iter().find_map(|open| {
-        let inner = path.strip_prefix(open)?;
-        let close = if *open == "${" { '}' } else { ')' };
-        let (_, rest) = inner.split_once(close)?;
-        Some(rest.trim_start_matches('/').to_owned())
-    });
-    let mut bases: Vec<PathBuf> = Vec::new();
-    let rel = match rest {
-        Some(r) => r,
-        None if Path::new(&path).is_absolute() => {
-            bases.push(PathBuf::new());
-            path.clone()
-        }
+    let (variable, rel, mut places): (Option<String>, String, Vec<Place>) = match split(&path) {
+        Some((name, rest)) => (Some(name.to_owned()), rest.to_owned(), vars.places(name)),
+        None if Path::new(&path).is_absolute() => (
+            None,
+            path.clone(),
+            vec![Place {
+                from: From::Given,
+                dir: PathBuf::new(),
+            }],
+        ),
         None => {
-            if let Some(d) = pretty_dir.and_then(Path::parent) {
-                bases.push(d.to_path_buf());
-            }
-            path.clone()
+            let mut v: Vec<Place> = pretty_dir
+                .and_then(Path::parent)
+                .map(|d| Place {
+                    from: From::Project,
+                    dir: d.to_path_buf(),
+                })
+                .into_iter()
+                .collect();
+            v.extend(vars.given.iter().map(|d| Place {
+                from: From::Given,
+                dir: d.clone(),
+            }));
+            (None, path.clone(), v)
         }
     };
-    bases.extend(dirs.iter().cloned());
-    let mut candidates: Vec<PathBuf> = bases
+    let mut candidates: Vec<(PathBuf, From)> = places
         .iter()
-        .map(|b| rel.split('/').fold(b.clone(), |p, x| p.join(x)))
+        .map(|p| (rel.split('/').fold(p.dir.clone(), |a, x| a.join(x)), p.from))
         .collect();
-    // `<Lib>.3dshapes/<file>` in a `.3dshapes` folder given itself.
     if let Some((folder, file)) = rel.rsplit_once('/') {
         let folder = folder.rsplit('/').next().unwrap_or(folder);
         for sh in &s.shapes {
             if sh.file_name().is_some_and(|n| n == folder) {
-                candidates.push(sh.join(file));
+                candidates.push((sh.join(file), From::Given));
+                places.push(Place {
+                    from: From::Given,
+                    dir: sh.clone(),
+                });
             }
         }
     }
@@ -601,22 +625,28 @@ fn find_model(
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("step") || e.eq_ignore_ascii_case("stp"))
     };
-    let step = is_step(Path::new(&rel));
-    for c in &candidates {
+    for (c, from) in &candidates {
         if is_step(c) {
             if c.is_file() {
-                return Ok(c.clone());
+                return Found::At(c.clone(), *from, variable);
             }
             continue;
         }
         for ext in ["step", "stp", "STEP", "STP"] {
             let sibling = c.with_extension(ext);
             if sibling.is_file() {
-                return Ok(sibling);
+                return Found::At(sibling, *from, variable);
             }
         }
     }
-    Err(!step)
+    if is_step(Path::new(&rel)) {
+        Found::Nowhere {
+            variable,
+            tried: places,
+        }
+    } else {
+        Found::NotStep
+    }
 }
 
 /// Every fault an import found reading, for one file.
@@ -654,16 +684,37 @@ fn notes_for(path: &Path, notes: &Notes, power: &[String], demorgan: &[String]) 
 
 /// `import.kicad`: [`plan`], then the write.
 pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> Result<Value> {
+    let vars = crate::kicad::vars::Vars::of_machine(None, &opts.models);
+    import_with(session, opts, &vars, expected)
+}
+
+/// [`import`], KiCad's path variables as `vars` says (ryueda 22.C).
+pub fn import_with(
+    session: &mut Session,
+    opts: &Options,
+    vars: &crate::kicad::vars::Vars,
+    expected: Option<&str>,
+) -> Result<Value> {
     let alias = opts.into.clone().unwrap_or_else(|| SELF.to_owned());
     let lib = session.project().library(&alias)?;
     check_revision(&format!("library {alias}"), &lib.revision, expected)?;
-    let plan = plan(session, opts)?;
+    let plan = plan_with(session, opts, vars)?;
     crate::libimport::finish(session, plan, opts.dry_run, &crate::libimport::Gate::Write)
 }
 
 /// What an import of `opts` would write, read and checked, writing
 /// nothing (`libcomp create --from` plans one footprint so, #1593).
 pub fn plan(session: &mut Session, opts: &Options) -> Result<crate::libimport::Plan> {
+    let vars = crate::kicad::vars::Vars::of_machine(None, &opts.models);
+    plan_with(session, opts, &vars)
+}
+
+/// [`plan`], KiCad's path variables as `vars` says (ryueda 22.C).
+pub fn plan_with(
+    session: &mut Session,
+    opts: &Options,
+    vars: &crate::kicad::vars::Vars,
+) -> Result<crate::libimport::Plan> {
     let p = session.project();
     let alias = opts.into.clone().unwrap_or_else(|| SELF.to_owned());
     let lib = p.library(&alias)?;
@@ -749,12 +800,15 @@ pub fn plan(session: &mut Session, opts: &Options) -> Result<crate::libimport::P
     let mut model_names: BTreeSet<String> = lib.models.keys().cloned().collect();
     let mut models_added: Vec<String> = Vec::new();
     let mut models_reused = 0usize;
+    let mut models_found: Vec<Value> = Vec::new();
     let mut planned: Vec<Planned> = Vec::new();
     let mut footprint_ok: BTreeSet<Id> = BTreeSet::new();
     for (s, notes, r) in read_fps {
         let id = fp_ids[&(s.lib.clone(), s.name.clone())].clone();
         let mut skipped = Vec::new();
         let mut unresolved = Vec::new();
+        let mut vars_missing: BTreeSet<String> = BTreeSet::new();
+        let mut tried_places: Vec<Value> = Vec::new();
         let read = match r {
             Ok(r) => r,
             Err(e) => {
@@ -774,15 +828,29 @@ pub fn plan(session: &mut Session, opts: &Options) -> Result<crate::libimport::P
             continue;
         }
         for m in &read.models {
-            let found = find_model(m, s.file.parent(), &src, &opts.models);
-            let file = match found {
-                Ok(file) => file,
-                Err(true) => {
+            let file = match find_model(m, s.file.parent(), &src, vars) {
+                Found::At(file, from, variable) => {
+                    models_found.push(serde_json::json!({
+                        "model": m.path,
+                        "from": from,
+                        "variable": variable,
+                        "path": shown(&file),
+                    }));
+                    file
+                }
+                Found::NotStep => {
                     skipped.push(m.path.clone());
                     continue;
                 }
-                Err(false) => {
+                Found::Nowhere { variable, tried } => {
                     unresolved.push(m.path.clone());
+                    vars_missing.extend(variable);
+                    for t in tried {
+                        let place = serde_json::json!({"from": t.from, "dir": shown(&t.dir)});
+                        if !tried_places.contains(&place) {
+                            tried_places.push(place);
+                        }
+                    }
                     continue;
                 }
             };
@@ -831,13 +899,21 @@ pub fn plan(session: &mut Session, opts: &Options) -> Result<crate::libimport::P
                 Fault::warning(
                     Code::ImportUnresolved,
                     format!(
-                        "{p_str}: models {} aren't where the import looked (--models)",
-                        unresolved.join(", ")
+                        "{p_str}: models {} aren't anywhere {} points ({} places tried); give their folder with --models, or set the variable",
+                        unresolved.join(", "),
+                        if vars_missing.is_empty() {
+                            "their paths".to_owned()
+                        } else {
+                            vars_missing.iter().cloned().collect::<Vec<_>>().join(", ")
+                        },
+                        tried_places.len()
                     ),
                 )
                 .with("path", &p_str)
                 .with("kind", "model")
-                .with("models", &unresolved),
+                .with("models", &unresolved)
+                .with("variables", &vars_missing)
+                .with("tried", &tried_places),
             );
         }
         footprint_ok.insert(id.clone());
@@ -1062,6 +1138,7 @@ pub fn plan(session: &mut Session, opts: &Options) -> Result<crate::libimport::P
         model_files,
         models_added,
         models_reused,
+        models_found,
         spice: Some(crate::libimport::SpiceWrites {
             written: spice.written,
             added: spice.added,
