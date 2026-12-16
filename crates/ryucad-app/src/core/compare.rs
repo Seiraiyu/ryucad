@@ -249,6 +249,9 @@ pub struct Compare {
     /// Where an assembly's ghosts were: each occurrence's solid at the
     /// other side's pose. A part's ghosts are where their part is.
     pub ghost_poses: BTreeMap<BodyKey, Pose>,
+    /// Each assembly ghost's occurrence path: its key less its solid,
+    /// which may hold `/` (#1661).
+    pub ghost_paths: BTreeMap<BodyKey, String>,
     /// Ghosts asked for and not yet answered, by hash.
     pub asked: BTreeMap<BodyKey, String>,
     /// Bumped whenever anything here changes, so views know to redraw.
@@ -482,6 +485,7 @@ impl Compare {
         self.gone.clear();
         self.gone_bodies.clear();
         self.ghost_poses.clear();
+        self.ghost_paths.clear();
         let parts = v["parts"].as_object().into_iter().flatten();
         for (part, p) in parts {
             if p["pdm"].is_object() {
@@ -612,7 +616,8 @@ impl Compare {
                         self.gone_bodies.insert(k.clone());
                     }
                     self.wanted.insert(k.clone(), hash.clone());
-                    self.ghost_poses.insert(k, was.pose());
+                    self.ghost_poses.insert(k.clone(), was.pose());
+                    self.ghost_paths.insert(k, path.clone());
                 }
             }
         }
@@ -702,9 +707,9 @@ impl Compare {
     /// occurrence by its path (`<path>/<solid>` less its solid, whose
     /// body comes labelled `<path>/<solid>`), else the feature itself.
     pub fn ghost_request(&self, key: &BodyKey) -> String {
-        match key.1.rsplit_once('/') {
-            Some((path, _)) if self.ghost_poses.contains_key(key) => path.to_owned(),
-            _ => key.1.clone(),
+        match self.ghost_paths.get(key) {
+            Some(path) => path.clone(),
+            None => key.1.clone(),
         }
     }
 

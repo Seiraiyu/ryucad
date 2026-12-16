@@ -7,6 +7,7 @@ use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::check::{check, check_intersections};
 use ryukei::geom::{Frame, Point3, Rigid, Vector3};
 use ryukei::mesh::{MeshParams, check_mesh, tessellate};
+use ryukei::name::Derive;
 use ryukei::name::OpKey;
 use ryukei::primitive;
 use ryukei::topo::Body;

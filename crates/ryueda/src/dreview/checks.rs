@@ -783,6 +783,7 @@ mod tests {
                         .map(|(k, (name, ty, net))| PinOcc {
                             number: (k + 1).to_string(),
                             name: Some((*name).to_owned()),
+                            text: None,
                             ty: Some(*ty),
                             pads: Vec::new(),
                             net: names.iter().position(|x| x == net),

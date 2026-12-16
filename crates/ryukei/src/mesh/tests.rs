@@ -1,5 +1,6 @@
 use super::*;
 use crate::geom::{Cylinder, Frame, Rigid, Surface, Vector3};
+use crate::name::Derive;
 use crate::name::OpKey;
 use crate::primitive;
 use crate::topo::Sense;

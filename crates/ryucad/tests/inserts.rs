@@ -166,6 +166,78 @@ fn issue_41_an_enclosure_is_modelled_against_an_inserted_board() {
     must(&mut s, "check", json!({"part": "enclosure"}));
 }
 
+/// #41's third step, the part `issue_41_…` doesn't cover: an extrude up
+/// to an inserted solid's face. A 6 × 4 mm post sketched on a datum 10 mm
+/// below xy rises to the board's bottom face (z = -1.6 mm), then the
+/// board is deleted: the post still builds, 8.4 mm tall, the part's one
+/// solid.
+#[test]
+fn issue_41_an_extrude_up_to_an_inserted_face_survives_its_delete() {
+    let (_dir, mut s) = board();
+    must(&mut s, "part.create", json!({"part": "enclosure"}));
+    add(
+        &mut s,
+        "enclosure",
+        json!({"type": "insert", "id": "board", "of": "pcb", "rev": "working"}),
+    );
+    let inspect = must(
+        &mut s,
+        "inspect",
+        json!({"part": "enclosure", "feature": "board"}),
+    );
+    let bottom = face_named(&inspect, "enclosure", "board/board", "bottom");
+    add(
+        &mut s,
+        "enclosure",
+        json!({"type": "plane", "id": "low", "by": "offset", "from": "xy",
+               "distance": "-10 mm"}),
+    );
+    add(
+        &mut s,
+        "enclosure",
+        json!({"type": "sketch", "id": "foot", "plane": "enclosure/low"}),
+    );
+    let mut ops = Vec::new();
+    for (i, at) in [[10, 10], [16, 10], [16, 14], [10, 14]]
+        .into_iter()
+        .enumerate()
+    {
+        ops.push(json!({"op": "add", "id": format!("p{}", i + 1), "type": "point", "at": at}));
+        ops.push(json!({"op": "add", "type": "fix", "a": format!("p{}", i + 1)}));
+    }
+    for i in 1..=4 {
+        let j = i % 4 + 1;
+        ops.push(json!({"op": "add", "id": format!("l{i}"), "type": "line",
+                        "start": format!("p{i}"), "end": format!("p{j}")}));
+    }
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "enclosure", "sketch": "foot", "ops": ops}),
+    );
+    add(
+        &mut s,
+        "enclosure",
+        json!({"type": "extrude", "id": "post", "sketch": "foot",
+               "extent": {"type": "up_to", "target": bottom}}),
+    );
+    add(
+        &mut s,
+        "enclosure",
+        json!({"type": "delete_body", "id": "drop-board", "solids": ["board"]}),
+    );
+    let r = must(&mut s, "rebuild", json!({"part": "enclosure"}));
+    assert_eq!(r["parts"][0]["failed"], 0, "{r}");
+    let solids = r["parts"][0]["solids"].as_array().unwrap();
+    assert_eq!(solids.len(), 1, "{solids:?}");
+    assert_eq!(solids[0]["solid"], "post");
+    let m = must(&mut s, "mass", json!({"of": "enclosure"}));
+    let want = 0.006 * 0.004 * 0.0084;
+    let got = m["volume"]["m3"].as_f64().unwrap();
+    assert!((got - want).abs() < 1e-9 * want, "{got} vs {want}");
+    must(&mut s, "check", json!({"part": "enclosure"}));
+}
+
 /// Runs git in `dir` with a fixed identity.
 fn git(dir: &std::path::Path, args: &[&str]) {
     let st = ryupdm::git_env::isolated()

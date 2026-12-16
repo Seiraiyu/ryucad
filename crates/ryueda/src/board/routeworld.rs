@@ -371,6 +371,17 @@ impl Obstacles<RouteKey> for RouteWorld<'_> {
                     diameter: v.diameter_nm,
                     drill: v.drill_nm,
                     span: (v.from, v.to),
+                    // Its copper per layer, 0 where it was left out
+                    // (ryueda 22.B).
+                    diameters: (v.from..=v.to)
+                        .map(|l| {
+                            if v.copper_on(l, 0).is_some() {
+                                v.diameter_on(l)
+                            } else {
+                                0
+                            }
+                        })
+                        .collect(),
                 })
             }
             _ => None,
@@ -412,14 +423,18 @@ impl Obstacles<RouteKey> for RouteWorld<'_> {
                 };
                 let mut out = Vec::new();
                 for l in span.0..=span.1 {
-                    out.push(Item {
-                        key: RouteKey::Copper(Key::Via(id.clone(), l as u8)),
-                        net: Some(*net),
-                        layer: l,
-                        body: m.body(l).expect("a via is on its span"),
-                        fixed: false,
-                        blocks: Blocks::All,
-                    });
+                    // Its copper where it has some (ryueda 22.B); its
+                    // drill on every layer.
+                    if let Some(body) = m.body(l) {
+                        out.push(Item {
+                            key: RouteKey::Copper(Key::Via(id.clone(), l as u8)),
+                            net: Some(*net),
+                            layer: l,
+                            body,
+                            fixed: false,
+                            blocks: Blocks::All,
+                        });
+                    }
                     out.push(Item {
                         key: key.clone(),
                         net: Some(*net),
@@ -599,5 +614,32 @@ mod tests {
             w.reference(m.key()),
             format!("{}:via/v1", check.conn.built.board)
         );
+    }
+
+    /// A via removing unused copper, a track of its net on the top only:
+    /// its copper item on the top, none on the bottom (ryueda 22.B).
+    #[test]
+    fn a_vias_left_out_copper_is_no_item() {
+        let (_d, p0, _) = placed();
+        let net = a_net(&p0);
+        let via = format!(
+            r#"{{"at":[4000000,1000000],"diameter_nm":600000,"drill_nm":300000,"format":3,"kind":"ryueda.via","net":"{net}","unused":"remove"}}"#
+        );
+        let (_d, p, id) = placed_with(&[
+            ("boards/b/vias/v1.json".into(), via),
+            (
+                "boards/b/tracks/t1.json".into(),
+                track(&net, 1_000_000, false),
+            ),
+        ]);
+        let check = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let w = RouteWorld::new(&check).shoving(true);
+        let m = w
+            .movable(&RouteKey::Copper(Key::Via("v1".into(), 0)))
+            .expect("the via moves");
+        let keys: Vec<RouteKey> = w.items_of(&m).into_iter().map(|i| i.key).collect();
+        assert!(keys.contains(&RouteKey::Copper(Key::Via("v1".into(), 0))));
+        assert!(!keys.contains(&RouteKey::Copper(Key::Via("v1".into(), 1))));
+        assert!(keys.contains(&RouteKey::Copper(Key::ViaDrill("v1".into()))));
     }
 }

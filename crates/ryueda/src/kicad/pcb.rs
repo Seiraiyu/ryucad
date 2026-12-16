@@ -59,6 +59,11 @@ pub struct Via {
     pub net: NetId,
     /// `blind` or `micro`, when it is one.
     pub kind: Option<String>,
+    /// `remove_unused_layers` and `keep_end_layers` (ryueda 22.B).
+    pub unused: crate::footprint::Unused,
+    /// `padstack`'s sizes: `Inner` (every inner layer), `B.Cu`, or named
+    /// layers (ryueda 22.B).
+    pub stack: Vec<(String, i64)>,
 }
 
 /// A zone: a copper pour, or a rule area (`keepout`).
@@ -406,7 +411,31 @@ pub fn read(text: &str) -> Result<(Pcb, Notes)> {
                     .filter_map(Sexpr::text)
                     .find(|t| matches!(*t, "blind" | "micro"))
                     .map(str::to_owned);
+                let flag = |h: &str| {
+                    node.child(h)
+                        .and_then(|c| c.items().first())
+                        .and_then(Sexpr::text)
+                        == Some("yes")
+                };
+                let unused = match (flag("remove_unused_layers"), flag("keep_end_layers")) {
+                    (true, true) => crate::footprint::Unused::RemoveKeepEnds,
+                    (true, false) => crate::footprint::Unused::Remove,
+                    _ => crate::footprint::Unused::Keep,
+                };
+                let mut stack = Vec::new();
+                if let Some(ps) = node.child("padstack") {
+                    for l in ps.items().iter().filter(|c| c.head() == Some("layer")) {
+                        if let (Some(name), Some(size)) = (
+                            l.items().first().and_then(Sexpr::text),
+                            mm_of(l, "size", &mut notes)?,
+                        ) {
+                            stack.push((name.to_owned(), size));
+                        }
+                    }
+                }
                 b.vias.push(Via {
+                    unused,
+                    stack,
                     uuid: uuid(node),
                     at: point_of(node, "at", &mut notes)?,
                     size: mm_of(node, "size", &mut notes)?.unwrap_or(0),

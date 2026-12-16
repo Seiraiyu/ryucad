@@ -159,6 +159,7 @@ pub fn merge(base: Option<&Value>, ours: &Value, theirs: &Value) -> Merged {
         crate::doc::files::PROJECT_KIND => json!(crate::doc::files::manifest_format(&value)),
         crate::doc::files::PART_KIND => json!(crate::doc::files::part_format(&value)),
         crate::doc::appearance::KIND => json!(crate::doc::appearance::format_of(&value)),
+        crate::doc::hole_standards::KIND => json!(crate::doc::hole_standards::format_of(&value)),
         _ => {
             let f = |v: &Value| v["format"].as_u64().unwrap_or(1);
             json!(f(ours).max(f(theirs)))
@@ -1768,6 +1769,21 @@ mod tests {
             &mirror(json!({"targets": ["b"]})),
         );
         assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/targets"]);
+        // #1517: one side drops a new copy's source, the other moves its
+        // plane: keep merges per key, clean.
+        let base = json!({"format": 10, "kind": "ryucad.feature", "type": "mirror",
+                          "solid": "half", "plane": "yz", "operation": "new"});
+        let mut ours = base.clone();
+        ours["keep"] = json!(false);
+        ours["format"] = json!(31);
+        let mut theirs = base.clone();
+        theirs["plane"] = json!("zx");
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(m.is_clean(), "{:?}", m.conflicts);
+        assert_eq!(
+            (&m.value["keep"], &m.value["plane"], &m.value["format"]),
+            (&json!(false), &json!("zx"), &json!(31))
+        );
     }
 
     #[test]
@@ -2972,6 +2988,31 @@ mod tests {
         both["threads"]["npt"]["1/8"]["tap_drill"] = json!("8.8 mm");
         assert_eq!(out, canonical(&both));
         assert!(driven("hole_standards.json"));
+    }
+
+    #[test]
+    fn hole_standards_notes_merge_as_values_and_set_the_format() {
+        let base = crate::doc::fixtures::house_standards();
+        let mut ours = base.clone();
+        ours["format"] = json!(2);
+        ours["note"] = json!("house standard HS-12");
+        let mut theirs = base.clone();
+        theirs["threads"]["npt"]["1/8"]["tap_drill"] = json!("8.8 mm");
+        let (out, o) = bytes(&canonical(&base), &canonical(&ours), &canonical(&theirs));
+        assert_eq!(o, Outcome::Clean);
+        let mut both = ours.clone();
+        both["threads"]["npt"]["1/8"]["tap_drill"] = json!("8.8 mm");
+        assert_eq!(out, canonical(&both));
+        // Taking the only note out goes back to format 1.
+        let (out, _) = bytes(&canonical(&ours), &canonical(&base), &canonical(&ours));
+        assert_eq!(out, canonical(&base));
+        // Two different notes on one size are one conflict.
+        let mut a = ours.clone();
+        a["fasteners"]["house_cap"]["M5"]["note"] = json!("HS-12 table 4");
+        let mut b = ours.clone();
+        b["fasteners"]["house_cap"]["M5"]["note"] = json!("HS-12 table 5");
+        let (_, o) = bytes(&canonical(&ours), &canonical(&a), &canonical(&b));
+        assert_eq!(o, Outcome::Conflicts(1));
     }
 
     #[test]

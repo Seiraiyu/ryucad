@@ -153,6 +153,43 @@ fn house_fasteners() -> Value {
     })
 }
 
+/// #1518: an ISO 10642 countersunk hole and an ISO 4762 counterbored one
+/// built from common-practice values, in a project with no
+/// `hole_standards.json`.
+#[test]
+fn common_practice_fastener_holes_against_their_volumes() {
+    let (dir, mut s) = plate(&[[8.0, 8.0], [20.0, 15.0]]);
+    assert!(!dir.path().join("hole_standards.json").exists());
+    let plate = 40.0 * 30.0 * 10.0;
+    let k = must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "sketch": "s", "id": "k", "points": ["p1"],
+               "spec": "CSK ISO10642 M5 THRU"}),
+    );
+    let sizes = &k["feature"]["sizes"];
+    assert_eq!(sizes["drill"]["source"], "common_practice", "{k}");
+    assert!(
+        sizes["drill"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("not from the standard")
+    );
+    // A 5.5 mm bore under an 11.5 mm 90° countersink 3 mm deep.
+    let mut removed =
+        PI * 3.0 / 3.0 * (5.75 * 5.75 + 5.75 * 2.75 + 2.75 * 2.75) + PI * 2.75 * 2.75 * 7.0;
+    near(volume(&mut s), plate - removed);
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "sketch": "s", "id": "c", "points": ["p2"],
+               "spec": "CBORE ISO4762 M5 THRU"}),
+    );
+    // A 5.5 mm bore under a 9.5 × 5.4 mm counterbore.
+    removed += PI * 4.75 * 4.75 * 5.4 + PI * 2.75 * 2.75 * 4.6;
+    near(volume(&mut s), plate - removed);
+}
+
 #[test]
 fn tapped_fastener_and_fitted_holes_against_their_volumes() {
     let (dir, mut s) = plate(&[[8.0, 8.0], [20.0, 15.0], [32.0, 22.0]]);

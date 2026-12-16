@@ -134,6 +134,12 @@ pub enum Item {
         colour: Rgb,
         bold: bool,
     },
+    /// A PNG drawn into `rect`, stretched to it (a title block's logo,
+    /// plan 18.A; its aspect is kept by whoever places it).
+    Image {
+        rect: Rect,
+        png: std::sync::Arc<[u8]>,
+    },
     /// What follows, to the matching [`Item::End`], is in a layer.
     Begin(Layer),
     End,
@@ -699,7 +705,7 @@ fn recolour(it: &Item, c: Rgb) -> Item {
         | Item::Bus { stroke, .. }
         | Item::Frame { stroke, .. } => *stroke = c,
         Item::Text { colour, .. } => *colour = c,
-        Item::Begin(_) | Item::End => {}
+        Item::Image { .. } | Item::Begin(_) | Item::End => {}
     }
     it
 }
@@ -1003,6 +1009,8 @@ pub fn sheet_in(block: &Block, layout: &Layout, sid: &str, look: &Look) -> Paint
         }
     }
     out.owners = owners;
+    // Overlined names (plan 18.A): their plain text and a bar each.
+    crate::markup::overline(&mut out.items, Some(&mut out.owners));
     out
 }
 

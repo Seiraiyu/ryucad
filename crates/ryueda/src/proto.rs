@@ -730,6 +730,12 @@ pub enum Request {
     #[serde(rename = "import.altium")]
     ImportAltium {
         paths: Vec<String>,
+        /// A `.SchDot`'s title-block ID (its stem by default; plan 18.A).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        /// A second `.SchDot` for the continuation sheets (plan 18.A).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        continuation: Option<String>,
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         mechanical: std::collections::BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1470,12 +1476,20 @@ pub enum Request {
         to: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// Diameters on given copper layers, `LAYER=SIZE` (ryueda 22.B).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        diameter_on: Vec<String>,
+        /// Its copper where nothing of its net connects: `keep`,
+        /// `remove` or `remove_keep_ends` (ryueda 22.B).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unused: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ops: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
-    /// A via locked against shoves, or unlocked (ryueda 8.A).
+    /// A via locked against shoves, or unlocked (ryueda 8.A); its
+    /// per-layer diameters and unused rule (ryueda 22.B).
     #[serde(rename = "board.via.edit")]
     BoardViaEdit {
         /// Judge and check the write without writing it (ryueda 8.A).
@@ -1488,6 +1502,11 @@ pub enum Request {
         via: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lock: Option<bool>,
+        /// `LAYER=SIZE`; an empty SIZE takes a layer's diameter out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        diameter_on: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unused: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -2640,6 +2659,57 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
     },
+    /// Write a title-block template into this project's own library
+    /// (plan 18.A): its JSON, and logos (PNG copied beside it; SVG
+    /// converted to shapes) each into a rect of a variant.
+    #[serde(rename = "title_block.put")]
+    TitleBlockPut {
+        id: String,
+        template: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        logos: Vec<crate::title_cmd::Logo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// One title-block template, and whether the style draws it.
+    #[serde(rename = "title_block.show")]
+    TitleBlockShow { id: String },
+    /// Every title-block template the project's libraries hold.
+    #[serde(rename = "title_block.list")]
+    TitleBlockList {},
+    /// Remove a title-block template and its logos.
+    #[serde(rename = "title_block.remove")]
+    TitleBlockRemove {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// The title block's fields and template, each with where it came
+    /// from (plan 18.A).
+    #[serde(rename = "style.title_block")]
+    StyleTitleBlock {},
+    /// Set and unset title-block fields (and the template) in this
+    /// project's style.
+    #[serde(rename = "style.title_block.set")]
+    StyleTitleBlockSet {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        set: Vec<(String, String)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unset: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Locks added to and removed from an organisation's style (a library
+    /// project's own).
+    #[serde(rename = "style.lock")]
+    StyleLock {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        add: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        remove: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// The style: the project's, the organisation's, the built-in one.
     #[serde(rename = "style.get")]
     StyleGet {},
@@ -2808,6 +2878,10 @@ pub enum Request {
         /// default): any Git revision expression.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
+        /// Each sheet on its paper with its title block (plan 18.A): the
+        /// default unless `fit`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paper: Option<bool>,
     },
     /// A design's canvases paged into a PDF, its bytes after the answer:
     /// a page per sheet, a stack's sheets per layer (`all`) or once
@@ -2827,6 +2901,10 @@ pub enum Request {
         /// default): any Git revision expression.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
+        /// The title block's `{output_date}`: `YYYY-MM-DD` or `today`
+        /// (plan 18.A); without it the PDF reads no clock.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        date: Option<String>,
     },
     /// Whether each thread anchor (`<design>:<block>/<object>`, or a
     /// sheet `<design>:<block>/sheet:<id>`) stands at a revision: its

@@ -795,6 +795,8 @@ pub struct Tile {
     /// Every part's drawings, for the tree: ID, name, and whether its
     /// file doesn't read (`drawing.list` of the project).
     pub drawing_rows: BTreeMap<String, Vec<(String, String, bool)>>,
+    /// Bumped whenever `drawing_rows` changes (#1503).
+    pub rows_rev: u64,
     /// A reading of every part's drawings, and one of this tile's list,
     /// on its way; and whether another was wanted meanwhile (#849).
     pub(crate) drawn_waiting: bool,

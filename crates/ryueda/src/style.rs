@@ -330,6 +330,8 @@ pub enum TitleField {
     Revision,
     Date,
     Organisation,
+    /// The template drawn (plan 18.A): `<id>`, `<alias>/<id>` or `ryu`.
+    Template,
 }
 
 impl TitleField {
@@ -339,6 +341,16 @@ impl TitleField {
         TitleField::Revision,
         TitleField::Date,
         TitleField::Organisation,
+    ];
+
+    /// Every key `title_block` may hold: the text fields and the template.
+    pub const KEYS: [TitleField; 6] = [
+        TitleField::Title,
+        TitleField::Number,
+        TitleField::Revision,
+        TitleField::Date,
+        TitleField::Organisation,
+        TitleField::Template,
     ];
 
     /// What it holds where no style says: a property of the same idea.
@@ -351,6 +363,7 @@ impl TitleField {
             TitleField::Revision => "{rev}",
             TitleField::Date => "{date}",
             TitleField::Organisation => "{organisation}",
+            TitleField::Template => crate::title_block::BUILTIN,
         }
     }
 
@@ -362,6 +375,7 @@ impl TitleField {
             TitleField::Revision => "Rev",
             TitleField::Date => "Date",
             TitleField::Organisation => "Organisation",
+            TitleField::Template => "Template",
         }
     }
 
@@ -372,6 +386,7 @@ impl TitleField {
             TitleField::Revision => "revision",
             TitleField::Date => "date",
             TitleField::Organisation => "organisation",
+            TitleField::Template => "template",
         }
     }
 }
@@ -451,13 +466,25 @@ pub fn override_key_ok(key: &str) -> bool {
     }
 }
 
+/// The layer a project's own `style.json` is: a library project's is an
+/// organisation's (its `locks`, `standards` and `lint` are what the
+/// projects naming it in `schematic.style_from` read), any other a
+/// project's.
+pub fn own_layer(p: &crate::project::Project) -> Layer {
+    if p.manifest.project_kind == crate::project::ProjectKind::Library {
+        Layer::Organisation
+    } else {
+        Layer::Project
+    }
+}
+
 /// Whether `lock` is one a style can hold.
 pub fn lock_ok(lock: &str) -> bool {
     PROPERTIES.contains(&lock)
         || lock == "title_block"
         || lock
             .strip_prefix("title_block.")
-            .is_some_and(|f| TitleField::ALL.iter().any(|t| t.as_str() == f))
+            .is_some_and(|f| TitleField::KEYS.iter().any(|t| t.as_str() == f))
         || lock.strip_prefix("palette.").is_some_and(palette_name_ok)
         || ["lint.weights.", "lint.severity."]
             .iter()
@@ -538,9 +565,17 @@ impl Style {
             props(p, &at, &mut out);
         }
         for (field, text) in &self.title_block {
-            if let Err(e) = crate::props::Template::parse(text) {
+            let at = format!("/title_block/{}", field.as_str());
+            if *field == TitleField::Template {
+                if !crate::title_block::ref_ok(text) {
+                    out.push(bad(
+                        at,
+                        format!("{text:?} isn't a template: <id>, <alias>/<id> or ryu"),
+                    ));
+                }
+            } else if let Err(e) = crate::props::Template::parse(text) {
                 out.push(bad(
-                    format!("/title_block/{}", field.as_str()),
+                    at,
                     format!("the {} field doesn't read: {}", field.as_str(), e.message),
                 ));
             }
@@ -677,18 +712,70 @@ pub fn get(p: &crate::project::Project) -> crate::error::Result<serde_json::Valu
             "style": o.style.item.as_ref().map_err(|e| e.clone())?,
         }),
     };
-    let locks = p
-        .org_style
-        .as_ref()
-        .and_then(|o| o.style.item.as_ref().ok())
-        .map(|s| s.locks.clone())
-        .unwrap_or_default();
+    // A library project's own style is the organisation's (plan 18.A).
+    let locks = if own_layer(p) == Layer::Organisation {
+        own.locks.clone()
+    } else {
+        p.org_style
+            .as_ref()
+            .and_then(|o| o.style.item.as_ref().ok())
+            .map(|s| s.locks.clone())
+            .unwrap_or_default()
+    };
+    let lock_details: Vec<_> = locks
+        .iter()
+        .map(|l| json!({"lock": l, "pins": pins(l)}))
+        .collect();
     Ok(json!({
         "project": own,
         "organisation": org,
         "builtin": builtin(),
         "locks": locks,
+        "lock_details": lock_details,
+        "title_block": title_block(p)?["title_block"].clone(),
         "findings": crate::stylelint::findings(p, &crate::lint::prefs(p)),
+        "revision": p.revision,
+    }))
+}
+
+/// What a lock pins, in words.
+fn pins(lock: &str) -> String {
+    match lock {
+        "title_block" => "every title-block field and the template".into(),
+        l if l.starts_with("title_block.") => format!("the title block's {}", &l[12..]),
+        l if l.starts_with("palette.") => format!("palette colour {}", &l[8..]),
+        l if l.starts_with("lint.") => format!("lint preference {}", &l[5..]),
+        l => format!("the style property {l}"),
+    }
+}
+
+/// `style.title_block`: each key (the five fields, then the template),
+/// its value, where it came from and whether the organisation locks it;
+/// and the template's cells and what each reads (plan 18.A).
+pub fn title_block(p: &crate::project::Project) -> crate::error::Result<serde_json::Value> {
+    use serde_json::json;
+    let layers = crate::cascade::Layers::of(p);
+    let fields: Vec<_> = TitleField::KEYS
+        .iter()
+        .map(|f| {
+            let (value, from, locked) = layers.title_field_from(*f);
+            json!({"field": f.as_str(), "value": value, "from": from, "locked": locked})
+        })
+        .collect();
+    let r = crate::title_block::resolve(p);
+    let cells: Vec<_> = r
+        .template
+        .variants
+        .iter()
+        .flat_map(|(v, d)| {
+            d.cells
+                .iter()
+                .map(move |c| json!({"variant": v.as_str(), "label": c.label, "text": c.text}))
+        })
+        .collect();
+    Ok(json!({
+        "title_block": fields,
+        "template": {"name": r.name, "cells": cells, "fault": r.fault.map(|f| f.error)},
         "revision": p.revision,
     }))
 }
@@ -823,6 +910,17 @@ pub enum Edit<'a> {
     RuleRemove { index: usize },
     /// A palette entry, `light/dark`; `default` removes it.
     Palette { name: &'a str, value: &'a str },
+    /// Title-block fields (and the template) set and unset (plan 18.A).
+    TitleBlock {
+        set: &'a [(String, String)],
+        unset: &'a [String],
+    },
+    /// The organisation's locks added and removed (plan 18.A): a library
+    /// project's own style only.
+    Lock {
+        add: &'a [String],
+        remove: &'a [String],
+    },
 }
 
 fn usage(param: &str, msg: String) -> crate::error::Error {
@@ -975,6 +1073,59 @@ pub fn write(
             s.rules.remove(index);
             what = "style rules".into();
         }
+        Edit::TitleBlock { set, unset } => {
+            let field = |name: &str| -> crate::error::Result<TitleField> {
+                TitleField::KEYS
+                    .iter()
+                    .copied()
+                    .find(|f| f.as_str() == name)
+                    .ok_or_else(|| {
+                        usage(
+                            "set",
+                            format!(
+                                "{name} isn't a title-block field: title, number, revision, date, organisation, or template"
+                            ),
+                        )
+                    })
+            };
+            for (name, text) in set {
+                let f = field(name)?;
+                locked("title_block")?;
+                locked(&format!("title_block.{}", f.as_str()))?;
+                s.title_block.insert(f, text.clone());
+            }
+            for name in unset {
+                let f = field(name)?;
+                locked("title_block")?;
+                locked(&format!("title_block.{}", f.as_str()))?;
+                s.title_block.remove(&f);
+            }
+            what = "style title block".into();
+        }
+        Edit::Lock { add, remove } => {
+            if own_layer(p) != Layer::Organisation {
+                return Err(usage(
+                    "locks",
+                    "only an organisation's style holds locks: run this in the library project a project's schematic.style_from names".into(),
+                ));
+            }
+            for l in add {
+                if !lock_ok(l) {
+                    return Err(usage(
+                        "locks",
+                        format!(
+                            "{l:?} isn't a lock: a property, palette.<name>, title_block[.<field>], lint.weights.<code> or lint.severity.<code>"
+                        ),
+                    ));
+                }
+                if !s.locks.contains(l) {
+                    s.locks.push(l.clone());
+                }
+            }
+            s.locks.retain(|l| !remove.contains(l));
+            s.locks.sort();
+            what = "style locks".into();
+        }
         Edit::Palette { name, value } => {
             locked(&format!("palette.{name}"))?;
             if value == "default" {
@@ -1008,7 +1159,7 @@ pub fn write(
             || s.palette.contains_key(n)
     };
     let faults: Vec<_> = s
-        .check(Layer::Project, &known)
+        .check(own_layer(p), &known)
         .into_iter()
         .map(|f| f.with("path", FILE))
         .collect();
@@ -1040,6 +1191,25 @@ mod tests {
 
     fn known(n: &str) -> bool {
         builtin().palette.contains_key(n) || n == "brand"
+    }
+
+    #[test]
+    fn a_style_names_its_title_block_template_and_may_lock_it() {
+        let s = read(
+            json!({"title_block": {"template": "acme_org/acme_a3", "title": "{project_title}"}}),
+        );
+        assert!(
+            s.check(Layer::Project, &known).is_empty(),
+            "{:?}",
+            s.check(Layer::Project, &known)
+        );
+        assert_eq!(s.title_block[&TitleField::Template], "acme_org/acme_a3");
+        assert!(lock_ok("title_block.template"));
+        let bad = read(json!({"title_block": {"template": "Not An Id!"}}));
+        assert_eq!(
+            bad.check(Layer::Project, &known)[0].error.details["pointer"],
+            "/title_block/template"
+        );
     }
 
     #[test]

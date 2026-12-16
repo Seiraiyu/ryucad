@@ -92,6 +92,9 @@ pub struct Block {
     pub components: BTreeMap<Key, Component>,
     pub instances: BTreeMap<Key, Instance>,
     pub drawing: Option<Drawing>,
+    /// Properties the source's sheet sets (its title block's fields,
+    /// plan 18.A): the root block's.
+    pub properties: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -235,6 +238,8 @@ pub struct Import {
     /// writer finds each by name in the project's libraries (EDIF's
     /// `PCB Footprint`, ryueda 11.E), else says it is missing.
     pub footprint_names: BTreeMap<(Key, Key), (String, String)>,
+    /// An Altium design's resolved net scope (ryueda 22.B).
+    pub scope: Option<crate::import::record::NetScope>,
 }
 
 impl Import {
@@ -246,6 +251,7 @@ impl Import {
             boards: BTreeMap::new(),
             notes: Vec::new(),
             footprint_names: BTreeMap::new(),
+            scope: None,
         }
     }
 

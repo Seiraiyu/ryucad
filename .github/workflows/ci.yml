@@ -224,6 +224,8 @@ jobs:
           shared-key: ryupdm-core
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: "! cargo tree -p ryupdm --no-default-features -e normal | grep -E 'ryucad-doc|ryukei'"
+      # With cad too, ryucad's files reach no kernel (ryucad 48, #978).
+      - run: "! cargo tree -p ryupdm -e normal | grep -E 'ryukei|ryusketch|ryumate'"
       - run: cargo test --profile ci -p ryupdm --no-default-features --lib
 
   ryuplm-core:

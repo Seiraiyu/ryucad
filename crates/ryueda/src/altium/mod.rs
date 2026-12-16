@@ -32,6 +32,7 @@ pub mod records;
 pub mod rules;
 pub mod sch;
 pub mod schlib;
+pub mod template;
 pub mod units;
 
 /// Where a fault in an Altium file is: the compound file's stream and the

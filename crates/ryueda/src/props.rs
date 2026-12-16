@@ -21,7 +21,7 @@ pub type Properties = BTreeMap<String, String>;
 
 /// Names the files may not set: what every level knows of itself, and
 /// what a designator format reads of the designator it is given.
-pub const BUILT_IN: [&str; 13] = [
+pub const BUILT_IN: [&str; 18] = [
     "design",
     "block",
     "sheet",
@@ -35,6 +35,11 @@ pub const BUILT_IN: [&str; 13] = [
     "stack_letter",
     "stack_count",
     "stack_path",
+    "paper",
+    "page",
+    "pages",
+    "commit_date",
+    "output_date",
 ];
 
 /// Named formats for the usual schemes, so an agent rarely writes one.
@@ -302,6 +307,18 @@ impl Levels<'_> {
         }
         self.levels.iter().find_map(|l| l.get(name).cloned())
     }
+
+    /// Every name any level sets, each to what [`Levels::get`] reads
+    /// (the built-ins aside).
+    pub fn flatten(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for l in self.levels.iter().rev() {
+            for (k, v) in l.iter() {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        out
+    }
 }
 
 /// The built-ins a designator format reads of the designator it is
@@ -317,6 +334,13 @@ pub fn designator(refdes: &str, into: &mut BTreeMap<&'static str, String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_paper_and_page_names_are_built_in() {
+        for n in ["paper", "page", "pages", "commit_date", "output_date"] {
+            assert!(BUILT_IN.contains(&n), "{n}");
+        }
+    }
 
     fn props(list: &[(&str, &str)]) -> BTreeMap<String, String> {
         list.iter()

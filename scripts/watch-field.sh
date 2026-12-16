@@ -11,7 +11,7 @@
 #
 #   sh scripts/watch-field.sh <ryuplm> [rounds]
 #
-# RYU_SESSION_WATCH_MARKER (create or rename) and RYU_SESSION_WATCH_TRACE
+# RYU_SESSION_WATCH_MARKER (create, rename or both) and RYU_SESSION_WATCH_TRACE
 # (an absolute path) reach the daemon it starts. Needs git and jq.
 set -u
 R=${1:?usage: watch-field.sh <ryuplm> [rounds]}

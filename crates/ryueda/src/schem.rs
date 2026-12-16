@@ -29,9 +29,16 @@ pub const LAYOUT_KIND: &str = "ryueda.layout";
 pub const LAYOUT_FORMAT: u64 = 5;
 /// What the PDF's border takes on every side of the paper.
 pub const BORDER: Nm = 10_000_000;
-/// The band at the foot of every page that holds the title block (plan
-/// 2.E): the drawing area stops above it.
+/// The band at the foot of a page under the built-in title block (plan
+/// 2.E): the drawing area stops above it. A template's band is its
+/// tallest block and `title_block::GAP` ([`band`]).
 pub const TITLE_BAND: Nm = 20_000_000;
+
+/// The band at the foot of every page of `p`: its title block's tallest
+/// variant and `title_block::GAP` (plan 18.A).
+pub fn band(p: &Project) -> Nm {
+    crate::title_block::resolve(p).template.height() + crate::title_block::GAP
+}
 
 /// The path of a block's layout file.
 pub fn layout_path(block: &Id) -> String {
@@ -516,10 +523,24 @@ fn placeholder(
     (g, pins)
 }
 
+/// A sheet's paper as a title block writes it: `A3`, `ANSI B` (plan
+/// 18.A): its own (a `paper` pin or paper fit), else the project's.
+pub fn paper_name(p: &Project, layout: &ryusch::layout::Layout, sheet: &str) -> String {
+    let size = layout
+        .sheets
+        .get(sheet)
+        .and_then(|s| s.size.clone())
+        .unwrap_or_else(|| p.manifest.schematic.sheet.size.as_str().to_owned());
+    match size.strip_prefix("ansi_") {
+        Some(l) => format!("ANSI {}", l.to_ascii_uppercase()),
+        None => size.to_ascii_uppercase(),
+    }
+}
+
 /// The paper series a project's sheets take, smallest first, each paper's
 /// drawing area the paper less the PDF's border and the title band (plans
 /// 2.A and 2.E): none with fit off.
-pub fn papers(sheet: &crate::project::Sheet) -> Vec<input::Paper> {
+pub fn papers(sheet: &crate::project::Sheet, band: Nm) -> Vec<input::Paper> {
     sheet
         .series()
         .into_iter()
@@ -537,7 +558,7 @@ pub fn papers(sheet: &crate::project::Sheet) -> Vec<input::Paper> {
                     }
                     crate::project::Orientation::Portrait => ryusch::layout::Orientation::Portrait,
                 },
-                area: [w - 2 * BORDER, h - 2 * BORDER - TITLE_BAND],
+                area: [w - 2 * BORDER, h - 2 * BORDER - band],
             }
         })
         .collect()
@@ -874,8 +895,8 @@ pub fn build(p: &Project, b: &BlockFiles) -> Result<Built> {
     let mut built = Built {
         input: input::Block {
             name: block.name.clone(),
-            sheet: [w - 2 * BORDER, h - 2 * BORDER - TITLE_BAND],
-            papers: papers(&p.manifest.schematic.sheet),
+            sheet: [w - 2 * BORDER, h - 2 * BORDER - band(p)],
+            papers: papers(&p.manifest.schematic.sheet, band(p)),
             parts,
             nets,
             buses,
@@ -1531,14 +1552,14 @@ mod tests {
     #[test]
     fn a_papers_drawing_area_leaves_the_title_band() {
         let sheet = crate::project::Sheet::default();
-        let a4 = &papers(&sheet)[0];
+        let a4 = &papers(&sheet, TITLE_BAND)[0];
         assert_eq!(a4.size, "a4");
         assert_eq!(
             a4.area,
             [277_000_000, 170_000_000],
             "297 × 210 less 10 mm a side and the 20 mm band"
         );
-        let a3 = &papers(&sheet)[1];
+        let a3 = &papers(&sheet, TITLE_BAND)[1];
         assert_eq!(a3.area, [400_000_000, 257_000_000]);
     }
 

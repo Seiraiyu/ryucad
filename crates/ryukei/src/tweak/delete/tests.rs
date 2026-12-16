@@ -3,6 +3,7 @@
 use super::*;
 use crate::boolean::{BooleanOp, Tool, boolean};
 use crate::geom::{Rigid, Surface, Vector3};
+use crate::name::Derive;
 use crate::name::{OpKey, ToolKey};
 use crate::primitive;
 use crate::topo::Body;

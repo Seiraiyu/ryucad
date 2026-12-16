@@ -633,7 +633,16 @@ fn plan_design(
                         ))
                     })
                     .collect::<Result<_>>()?,
-                properties: Default::default(),
+                // Title fields the source's sheet set (plan 18.A): names
+                // the files may hold, the built-ins aside.
+                properties: b
+                    .properties
+                    .iter()
+                    .filter(|(k, _)| {
+                        crate::props::name_ok(k) && !crate::props::BUILT_IN.contains(&k.as_str())
+                    })
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
             },
             conn::BLOCK_KIND,
         );
@@ -1486,6 +1495,8 @@ pub(crate) mod tests {
             (
                 model::NetRef::Pad(r1, "2".into()),
                 Via {
+                    layers: Default::default(),
+                    unused: Default::default(),
                     net: String::new(),
                     at: [10 * mm, 5 * mm],
                     drill_nm: 300_000,
