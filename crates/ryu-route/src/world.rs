@@ -90,19 +90,27 @@ impl<K> Movable<K> {
             Movable::Track {
                 layer: l, width, ..
             } => (*l == layer).then(|| stroke_body(&self.edges(), *width)),
+            Movable::Via { at, .. } => {
+                let d = self.diameter_on(layer)?;
+                (d > 0).then(|| Body::stroke(*at, *at, d))
+            }
+        }
+    }
+
+    /// A via's diameter on `layer` of its span: its own where no other is
+    /// given, 0 where its copper was left out; `None` off its span or for a
+    /// track.
+    pub fn diameter_on(&self, layer: usize) -> Option<Nm> {
+        match self {
+            Movable::Track { .. } => None,
             Movable::Via {
-                at,
                 diameter,
                 span,
                 diameters,
                 ..
-            } => {
-                if !(span.0..=span.1).contains(&layer) {
-                    return None;
-                }
-                let d = diameters.get(layer - span.0).copied().unwrap_or(*diameter);
-                (d > 0).then(|| Body::stroke(*at, *at, d))
-            }
+            } => (span.0..=span.1)
+                .contains(&layer)
+                .then(|| diameters.get(layer - span.0).copied().unwrap_or(*diameter)),
         }
     }
 }
