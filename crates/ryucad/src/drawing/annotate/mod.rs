@@ -18,18 +18,17 @@ use crate::doc::id::Id;
 use crate::error::{Code, Error, Result};
 use crate::session::Session;
 use feat::{Feat, Resolved, Shown};
+use ryu_draw::dim::{self, ARROW, ARROW_W, stroke, text_box};
+use ryu_draw::place::{self, unit};
 use ryu_draw::symbol::{self, Run, Symbol};
 use ryu_draw::{Anchor, Colour, Item, LineKind, P, Path};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use value::{Map, Round};
 
-/// How far apart stacked dimensions stand, in sheet millimetres (design
-/// 417).
-pub const DIM_GAP: f64 = 8.0;
-
-/// The gap between a feature and its extension line, in millimetres.
-pub const EXT_GAP: f64 = 1.5;
+/// How far apart stacked dimensions stand, and the gap between a feature
+/// and its extension line: `ryu_draw`'s (design 1357).
+pub use ryu_draw::dim::{DIM_GAP, EXT_GAP};
 
 /// What a drawing's annotations are built from.
 pub(super) struct Context<'a> {
@@ -126,22 +125,13 @@ struct Out {
 /// A text's size in the drawing's standard: ISO 3.5 mm, ASME 3 mm (0.12
 /// in).
 fn size(standard: Standard) -> f64 {
-    match standard {
-        Standard::Iso => 3.5,
-        Standard::Asme => 3.0,
-    }
+    dim::text_size(standard.into())
 }
 
 /// How far an extension line runs past its dimension line.
 fn ext_past(standard: Standard) -> f64 {
-    match standard {
-        Standard::Iso => 2.0,
-        Standard::Asme => 3.0,
-    }
+    dim::ext_past(standard.into())
 }
-
-const ARROW: f64 = 3.0;
-const ARROW_W: f64 = 1.0;
 
 fn sub(a: P, b: P) -> P {
     [a[0] - b[0], a[1] - b[1]]
@@ -159,50 +149,8 @@ fn dotp(a: P, b: P) -> f64 {
     a[0] * b[0] + a[1] * b[1]
 }
 
-fn unit(a: P) -> P {
-    let l = ryu_math::hypot(a[0], a[1]);
-    if l > 0.0 {
-        [a[0] / l, a[1] / l]
-    } else {
-        [1.0, 0.0]
-    }
-}
-
 fn mm(q: &crate::units::Quantity) -> f64 {
     q.meters() * 1000.0
-}
-
-/// A line item of `kind`.
-fn stroke(style: ryu_draw::Standard, kind: LineKind, pts: &[P], colour: Colour) -> Item {
-    let mut s = style.stroke(kind);
-    s.colour = colour;
-    Item::Path {
-        path: Path::polyline(pts, false),
-        stroke: Some(s),
-        fill: None,
-    }
-}
-
-/// The text box of `runs` at `at` (on its baseline at `anchor`), at
-/// `angle`.
-fn text_box(runs: &[Run], at: P, size: f64, angle: f64, anchor: Anchor) -> [P; 2] {
-    let w = symbol::width(runs, size);
-    let x0 = match anchor {
-        Anchor::Start => 0.0,
-        Anchor::Middle => -w / 2.0,
-        Anchor::End => -w,
-    };
-    let (asc, desc) = ryu_draw::font::extent(size);
-    let (s, c) = ryu_math::sin_cos(angle);
-    let corners = [[x0, desc], [x0 + w, desc], [x0 + w, asc], [x0, asc]]
-        .map(|q| [at[0] + c * q[0] - s * q[1], at[1] + s * q[0] + c * q[1]]);
-    let mut lo = corners[0];
-    let mut hi = corners[0];
-    for q in corners {
-        lo = [lo[0].min(q[0]), lo[1].min(q[1])];
-        hi = [hi[0].max(q[0]), hi[1].max(q[1])];
-    }
-    [lo, hi]
 }
 
 /// Builds every annotation of `ctx.file` onto `sheets`, adding findings.
@@ -1098,81 +1046,18 @@ fn clip_box(c: P, h: f64, d: P) -> P {
     addp(c, scale(d, t))
 }
 
-/// Draws a dimension's text `shown` with its baseline's middle at `at`
-/// along unit `along` (ISO: along it, reading from below or the right;
-/// ASME: level), the text `lift` above its line. Its items and text box.
-fn dim_text(
-    ctx: &Context,
-    shown: &text::Shown,
-    mid: P,
-    along: P,
-    lift: f64,
-) -> (Vec<Item>, [P; 2]) {
-    let sz = size(ctx.standard);
-    let mut angle = match ctx.standard {
-        Standard::Asme => 0.0,
-        Standard::Iso => ryu_math::atan2(along[1], along[0]),
-    };
-    // Read from below or from the right.
-    if angle > std::f64::consts::FRAC_PI_2 + 1e-9 {
-        angle -= std::f64::consts::PI;
-    } else if angle <= -std::f64::consts::FRAC_PI_2 + 1e-9 {
-        angle += std::f64::consts::PI;
+/// The view's place on its sheet, as `ryu_draw` places by it.
+fn view_of(vb: &ViewBuilt) -> place::View {
+    place::View {
+        at: vb.at,
+        bounds: vb.bounds,
     }
-    let (s, c) = ryu_math::sin_cos(angle);
-    let up = [-s, c];
-    let base = match ctx.standard {
-        Standard::Iso => addp(mid, scale(up, lift)),
-        // ASME: centred on the line, which is broken round it.
-        Standard::Asme => sub(mid, [0.0, sz * 0.36]),
-    };
-    let stroke = ctx.style.stroke(LineKind::Dimension);
-    let mut items = symbol::draw(
-        &shown.runs,
-        base,
-        sz,
-        angle,
-        Anchor::Middle,
-        Colour::BLACK,
-        &stroke,
-    );
-    let mut bx = text_box(&shown.runs, base, sz, angle, Anchor::Middle);
-    let w = symbol::width(&shown.runs, sz);
-    if let Some((u, l)) = &shown.stack {
-        let small = sz * 0.7;
-        let x = addp(base, [c * (w / 2.0 + 0.8), s * (w / 2.0 + 0.8)]);
-        for (t, dy) in [(u, small * 0.55), (l, -small * 0.75)] {
-            let at = addp(x, scale(up, dy));
-            items.push(Item::Text {
-                text: t.clone(),
-                at,
-                size: small,
-                angle,
-                anchor: Anchor::Start,
-                colour: Colour::BLACK,
-            });
-            let b = text_box(&[Run::Text(t.clone())], at, small, angle, Anchor::Start);
-            bx = [
-                [bx[0][0].min(b[0][0]), bx[0][1].min(b[0][1])],
-                [bx[1][0].max(b[1][0]), bx[1][1].max(b[1][1])],
-            ];
-        }
-    }
-    if shown.boxed {
-        let [lo, hi] = bx;
-        let (lo, hi) = ([lo[0] - 1.0, lo[1] - 1.0], [hi[0] + 1.0, hi[1] + 1.0]);
-        items.push(Item::Path {
-            path: Path::polyline(&[lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]], true),
-            stroke: Some(ctx.style.stroke(LineKind::Dimension)),
-            fill: None,
-        });
-        bx = [lo, hi];
-    }
-    (items, bx)
 }
 
 /// A linear dimension between `feet` on the sheet, measured along unit
-/// `dir`, its line standing along `normal` from them by its offset.
+/// `dir`, its line standing along `normal` from them by its offset: the
+/// written one, else past the view and the dimensions stacked before it
+/// on that side.
 #[allow(clippy::too_many_arguments)]
 fn linear_dim(
     ctx: &Context,
@@ -1187,37 +1072,11 @@ fn linear_dim(
     stacked: &mut BTreeMap<(Key, i8, i8), usize>,
     _value: f64,
 ) -> Out {
-    let st = ctx.style;
-    let sz = size(ctx.standard);
-    // Which side: the written offset's sign, else the side of the view's
-    // centre the feet lie on.
-    let reach = |s: f64| -> f64 {
-        // How far along `s * normal` the view's box reaches past the feet.
-        let corners = [
-            vb.bounds[0],
-            [vb.bounds[1][0], vb.bounds[0][1]],
-            vb.bounds[1],
-            [vb.bounds[0][0], vb.bounds[1][1]],
-        ];
-        let box_most = corners
-            .iter()
-            .map(|c| s * dotp(*c, normal))
-            .fold(f64::NEG_INFINITY, f64::max);
-        let feet_most = feet
-            .iter()
-            .map(|f| s * dotp(*f, normal))
-            .fold(f64::NEG_INFINITY, f64::max);
-        (box_most - feet_most).max(0.0)
-    };
+    let view = view_of(vb);
     let (offset, placed) = match &style.offset {
         Some(o) => (mm(o), false),
         None => {
-            let mid = scale(addp(feet[0], feet[1]), 0.5);
-            let side = if dotp(sub(mid, vb.at), normal) >= 0.0 {
-                1.0
-            } else {
-                -1.0
-            };
+            let side = dim::linear_side(&view, feet, normal);
             let slot = stacked
                 .entry((
                     vb.key,
@@ -1225,101 +1084,30 @@ fn linear_dim(
                     (normal[1].round() as i8) * side as i8,
                 ))
                 .or_default();
-            let o = side * (reach(side) + DIM_GAP * (*slot as f64 + 1.0));
+            let o = dim::linear_offset(&view, feet, normal, side, *slot);
             *slot += 1;
-            ((o * 1000.0).round() / 1000.0, true)
+            (o, true)
         }
     };
-    let s = if offset >= 0.0 { 1.0 } else { -1.0 };
-    let line_at = feet
-        .iter()
-        .map(|f| s * dotp(*f, normal))
-        .fold(f64::NEG_INFINITY, f64::max)
-        * s
-        + offset;
-    let d = feet.map(|f| addp(f, scale(normal, line_at - dotp(f, normal))));
-    let mut items = Vec::new();
-    let mut lines = Vec::new();
-    // Extension lines, from a gap off each foot to past the line.
-    for (f, p) in feet.iter().zip(d.iter()) {
-        let run = dotp(sub(*p, *f), normal) * s;
-        if run > EXT_GAP {
-            let a = addp(*f, scale(normal, s * EXT_GAP));
-            let b = addp(*p, scale(normal, s * ext_past(ctx.standard)));
-            items.push(stroke(st, LineKind::Dimension, &[a, b], Colour::BLACK));
-            lines.push([a, b]);
-        }
-    }
-    let span = sub(d[1], d[0]);
-    let len = ryu_math::hypot(span[0], span[1]);
-    let u = if len > 0.0 {
-        scale(span, 1.0 / len)
-    } else {
-        dir
-    };
-    let tw = symbol::width(&shown.runs, sz);
-    // Arrows inside where the text and both fit, else outside.
-    let inside = len >= tw + 2.0 * ARROW + 2.0;
-    let mid = match written {
-        Some(w) => {
-            let p = addp(vb.at, w);
-            let t = dotp(sub(p, d[0]), u);
-            addp(d[0], scale(u, t))
-        }
-        None if inside => scale(addp(d[0], d[1]), 0.5),
-        None => addp(d[1], scale(u, ARROW + 2.0 + tw / 2.0)),
-    };
-    let lift = 1.0;
-    let (text_items, tb) = dim_text(ctx, shown, mid, u, lift);
-    // The dimension line, broken round ASME's level text.
-    let mut segs: Vec<[P; 2]> = Vec::new();
-    let (a0, a1) = if inside {
-        (d[0], d[1])
-    } else {
-        (
-            sub(d[0], scale(u, ARROW + 3.0)),
-            addp(d[1], scale(u, ARROW + 3.0)),
-        )
-    };
-    // Run on to the text when it stands outside.
-    let (lo_t, hi_t) = {
-        let t = dotp(sub(mid, d[0]), u);
-        (t - tw / 2.0 - 1.0, t + tw / 2.0 + 1.0)
-    };
-    let (mut t0, mut t1) = (dotp(sub(a0, d[0]), u), dotp(sub(a1, d[0]), u));
-    t0 = t0.min(lo_t + 1.0).min(0.0);
-    t1 = t1.max(hi_t - 1.0).max(len);
-    if ctx.standard == Standard::Asme {
-        if lo_t > t0 {
-            segs.push([addp(d[0], scale(u, t0)), addp(d[0], scale(u, lo_t))]);
-        }
-        if hi_t < t1 {
-            segs.push([addp(d[0], scale(u, hi_t)), addp(d[0], scale(u, t1))]);
-        }
-    } else {
-        segs.push([addp(d[0], scale(u, t0)), addp(d[0], scale(u, t1))]);
-    }
-    for sgm in &segs {
-        items.push(stroke(st, LineKind::Dimension, sgm, Colour::BLACK));
-        lines.push(*sgm);
-    }
-    let (in0, in1) = if inside {
-        (scale(u, -1.0), u)
-    } else {
-        (u, scale(u, -1.0))
-    };
-    items.push(symbol::arrow(d[0], in0, ARROW, ARROW_W, Colour::BLACK));
-    items.push(symbol::arrow(d[1], in1, ARROW, ARROW_W, Colour::BLACK));
-    items.extend(text_items);
+    let (d, mid) = dim::linear(
+        ctx.style,
+        shown.label(),
+        &view,
+        feet,
+        dir,
+        normal,
+        offset,
+        written,
+    );
     Out {
-        items,
+        items: d.items,
         at: sub(mid, vb.at),
         at_placed: written.is_none(),
         offset: Some(offset),
         offset_placed: placed,
         normal: Some(normal),
-        lines,
-        boxes: vec![tb],
+        lines: d.lines,
+        boxes: d.boxes,
         ..Out::default()
     }
 }
@@ -1338,38 +1126,20 @@ fn ordinate(
     written: Option<P>,
     stacked: &mut BTreeMap<(Key, i8, i8), usize>,
 ) -> Out {
-    let st = ctx.style;
-    // A horizontal ordinate's leader runs up (or down) to above the view;
-    // a vertical one's right (or left).
-    let n: P = if along == Along::Horizontal {
-        [0.0, 1.0]
-    } else {
-        [1.0, 0.0]
-    };
+    let view = view_of(vb);
+    let horizontal = along == Along::Horizontal;
     let (offset, placed) = match &style.offset {
         Some(o) => (mm(o), false),
         None => {
-            let edge = if along == Along::Horizontal {
-                vb.bounds[1][1]
-            } else {
-                vb.bounds[1][0]
-            };
-            let slot = stacked.entry((vb.key, 9, 9)).or_default();
-            let _ = slot;
-            (
-                ((edge - dotp(foot, n) + DIM_GAP) * 1000.0).round() / 1000.0,
-                true,
-            )
+            stacked.entry((vb.key, 9, 9)).or_default();
+            (dim::ordinate_offset(&view, foot, horizontal), true)
         }
     };
     // A written place moves the text along the leader (its part across
-    // the leader isn't the ordinate's to change), and the leader runs on
-    // to it, as a linear dimension's text slides along its line.
+    // the leader isn't the ordinate's to change).
     let (offset, placed) = match written {
         Some(w) => {
-            let t = dotp(sub(addp(vb.at, w), foot), n);
-            let s = if t >= 0.0 { 1.0 } else { -1.0 };
-            let o = t - s * 1.0;
+            let o = dim::ordinate_written(&view, foot, horizontal, w);
             if style.offset.is_some() {
                 (o, false)
             } else {
@@ -1378,51 +1148,15 @@ fn ordinate(
         }
         None => (offset, placed),
     };
-    let s = if offset >= 0.0 { 1.0 } else { -1.0 };
-    let a = addp(foot, scale(n, s * EXT_GAP));
-    let b = addp(foot, scale(n, offset));
-    let mut items = vec![stroke(st, LineKind::Dimension, &[a, b], Colour::BLACK)];
-    let angle = if along == Along::Horizontal {
-        std::f64::consts::FRAC_PI_2
-    } else {
-        0.0
-    };
-    let sz = size(ctx.standard);
-    let at = addp(b, scale(n, s * 1.0));
-    let at = [
-        at[0]
-            + if along == Along::Horizontal {
-                sz * 0.36
-            } else {
-                0.0
-            },
-        at[1]
-            - if along == Along::Horizontal {
-                0.0
-            } else {
-                sz * 0.36
-            },
-    ];
-    let anchor = if s > 0.0 { Anchor::Start } else { Anchor::End };
-    let stroke_d = st.stroke(LineKind::Dimension);
-    items.extend(symbol::draw(
-        &shown.runs,
-        at,
-        sz,
-        angle,
-        anchor,
-        Colour::BLACK,
-        &stroke_d,
-    ));
-    let tb = text_box(&shown.runs, at, sz, angle, anchor);
+    let (d, at) = dim::ordinate(ctx.style, &shown.runs, foot, horizontal, offset);
     Out {
-        items,
+        items: d.items,
         at: sub(at, vb.at),
         at_placed: written.is_none(),
         offset: Some(offset),
         offset_placed: placed,
-        lines: vec![[a, b]],
-        boxes: vec![tb],
+        lines: d.lines,
+        boxes: d.boxes,
         ..Out::default()
     }
 }
@@ -1507,7 +1241,7 @@ fn angular_dim(
         None => [v[0] + (rho + 1.0) * cm, v[1] + (rho + 1.0) * sm],
     };
     let along = [-sm, cm];
-    let (ti, tb) = dim_text(ctx, shown, mid, along, 0.5);
+    let (ti, tb) = dim::text(ctx.style, shown.label(), mid, along, 0.5);
     items.extend(ti);
     // The arc, as chords, for the lint.
     for i in 0..8 {
