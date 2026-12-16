@@ -11515,6 +11515,86 @@ fn groups_move_rigidly_from_the_cli() {
     p.fails(&["board", "group", "move", "main", "g"], "invalid_param", 1);
 }
 
+/// #1231, end to end: a keepout of vias alone is no obstacle to a track,
+/// and one of tracks alone is walked round (8.B made `Blocks`; ryueda
+/// 16.A proves it through the CLI). The box sits on the middle of the
+/// longest leg of the route made with nothing in the way.
+#[test]
+fn keepouts_block_only_what_they_keep() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    // The round's U1/2 to R1/2 track, taken up so a route has it to make.
+    p.ok(&["board", "track", "delete", id, "v33_u1_2"]);
+    let route = || {
+        let v = p.ok(&[
+            "board",
+            "route",
+            id,
+            "--net",
+            "rail:v3v3",
+            "--from",
+            "U1/2",
+            "--to",
+            "R1/2",
+            "--layer",
+            "top",
+            "--mode",
+            "walkaround",
+        ]);
+        let pts: Vec<(i64, i64)> = v["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|t| t["track"]["points"].as_array().unwrap().clone())
+            .map(|q| (q[0].as_i64().unwrap(), q[1].as_i64().unwrap()))
+            .collect();
+        for t in v["tracks"].as_array().unwrap() {
+            p.ok(&["board", "track", "delete", id, t["id"].as_str().unwrap()]);
+        }
+        (pts, v)
+    };
+    let len = |pts: &[(i64, i64)]| -> f64 {
+        pts.windows(2)
+            .map(|w| {
+                (((w[1].0 - w[0].0) as f64).powi(2) + ((w[1].1 - w[0].1) as f64).powi(2)).sqrt()
+            })
+            .sum()
+    };
+    let (free, _) = route();
+    assert!(free.len() >= 2, "{free:?}");
+    let leg = free
+        .windows(2)
+        .max_by_key(|w| (w[1].0 - w[0].0).abs() + (w[1].1 - w[0].1).abs())
+        .unwrap();
+    let (mx, my) = ((leg[0].0 + leg[1].0) / 2, (leg[0].1 + leg[1].1) / 2);
+    let mm = |v: i64| format!("{}", v as f64 / 1e6);
+    let rect = format!(
+        "{},{},{},{}",
+        mm(mx - 100_000),
+        mm(my - 100_000),
+        mm(mx + 100_000),
+        mm(my + 100_000)
+    );
+    p.ok(&[
+        "board", "keepout", "add", id, "--rect", &rect, "--keep", "vias", "--id", "kv",
+    ]);
+    let (past, v) = route();
+    assert_eq!(past, free, "a vias-only keepout makes no detour: {v}");
+    p.ok(&["board", "keepout", "delete", id, "kv"]);
+    p.ok(&[
+        "board", "keepout", "add", id, "--rect", &rect, "--keep", "tracks", "--id", "kt",
+    ]);
+    let (round, v) = route();
+    assert!(
+        len(&round) > len(&free),
+        "a tracks keepout is walked round: {v}"
+    );
+}
+
 /// Keepouts from the CLI (ryueda 7.C): added by rectangle, a via inside
 /// it a finding, the keepout edited off it, refused when it doesn't
 /// close, deleted.
