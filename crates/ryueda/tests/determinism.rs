@@ -1218,6 +1218,59 @@ fn buck_search(golden: &mut Golden, at: &Path) {
     golden.json("board.find-site.part", &v["part"]);
 }
 
+/// ryueda 20.D: the buck's default fabrication document, its show and its
+/// PDF, SVG, DXF and PNG, alike on one thread and eight, as
+/// `board.buck.documents.*`.
+fn buck_documents(golden: &mut Golden, at: &Path) {
+    let id = buck_board::BOARD;
+    let hash = |b: &[u8]| blake3::hash(b).to_hex()[..32].to_owned();
+    let mut first: Option<BTreeMap<String, String>> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("documents{threads}")).join("board");
+        make_buck(&board, 1);
+        let mut got = BTreeMap::new();
+        let mut show = ryueda(
+            &board,
+            threads,
+            &["board", "document", "create", id, "--type", "fabrication"],
+        );
+        show.as_object_mut().unwrap().remove("revision");
+        got.insert(
+            "show".to_owned(),
+            hash(ryueda::canonical::to_string(&show).as_bytes()),
+        );
+        for (name, out) in [("pdf", "fab.pdf"), ("svg", "fab.svg"), ("dxf", "fab.dxf")] {
+            ryueda(
+                &board,
+                threads,
+                &["board", "document", "export", id, "fab", "--out", out],
+            );
+            got.insert(
+                name.to_owned(),
+                hash(&std::fs::read(board.join(out)).unwrap()),
+            );
+        }
+        ryueda(
+            &board,
+            threads,
+            &["board", "document", "render", id, "fab", "--out", "fab.png"],
+        );
+        got.insert(
+            "png".to_owned(),
+            hash(&std::fs::read(board.join("fab.png")).unwrap()),
+        );
+        match &first {
+            None => first = Some(got),
+            Some(f) => assert_eq!(f, &got, "one thread and eight differ"),
+        }
+    }
+    for (name, h) in first.unwrap() {
+        golden
+            .got
+            .insert(format!("board.buck.documents.fab.{name}"), h);
+    }
+}
+
 /// ryucad's PCBA fixture, `crates/ryucad/tests/data/pcba/buck.pcba.json`:
 /// the buck's document as `board mcad` writes it, its version written as
 /// 0.0.0 and its project ID and revisions fixed. Written with `UPDATE_GOLDEN=1`, otherwise held to `text`, so
@@ -3687,6 +3740,7 @@ fn the_buck_board_is_bit_exact() {
     buck_envelope(&mut golden, &dir.path().join("buck"));
     buck_queries(&mut golden, &dir.path().join("buck"));
     buck_search(&mut golden, &dir.path().join("buck"));
+    buck_documents(&mut golden, &dir.path().join("buck"));
     golden.finish();
 }
 
