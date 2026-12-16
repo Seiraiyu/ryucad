@@ -14463,6 +14463,9 @@ fn the_rp2040s_usb_channels_run_clean_and_find_seeded_faults() {
         "13,11.470996",
         "--id",
         "stubv",
+        // A seeded fault: the via sits by the pair's other half and JP6,
+        // errors #1565's guard refuses without this.
+        "--allow-errors",
     ]);
     p.ok(&[
         "board",
@@ -14478,6 +14481,7 @@ fn the_rp2040s_usb_channels_run_clean_and_find_seeded_faults() {
         "13,15.5",
         "--id",
         "stub",
+        "--allow-errors",
     ]);
     let r = p.ok(&["board", "si", "run", id, "--channel", "n_r5_2"]);
     let f = &r["findings"][0];
@@ -15036,7 +15040,9 @@ fn comments_requests_and_assumptions_on_the_buck() {
         "place",
         "buck",
         "--ops",
-        r#"[{"ref": "TP3", "at": ["3mm", "3mm"], "rotation": "0"}]"#,
+        // Up, clear of the ground via at (4, 2.5): on it, TP3's pad would
+        // be drc_via_in_pad (#1475).
+        r#"[{"ref": "TP3", "at": ["2.5mm", "3.5mm"], "rotation": "0"}]"#,
     ]);
     assert!(moved.is_object(), "{moved}");
     let l = p.ok(&["comments", "--ref", "TP3"]);
