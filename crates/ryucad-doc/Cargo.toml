@@ -14,6 +14,8 @@ test-support = []
 # Rust only: no C or assembly to build on any platform.
 blake3 = { version = "1", features = ["pure"] }
 rayon = "1"
+# The numeric policy's constants and portable tan, without the kernel.
+ryu-math = { path = "../ryu-math" }
 ryu-doc = { path = "../ryu-doc" }
 ryu-standards = { path = "../ryu-standards" }
 ryukei = { path = "../ryukei" }
