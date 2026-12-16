@@ -72,7 +72,7 @@ pub(crate) fn collisions<K: Clone>(
         .filter(|i| i.net != Some(net))
         .filter(|i| i.blocks.stops(Placing::Track))
         .filter_map(|i| {
-            let need = clearances.need(net, &i, layer);
+            let need = clearances.need_placing(net, crate::world::Placing::Track, &i, layer);
             (measure::closer(&body, &i.body, need) != Verdict::No).then_some((i, need))
         })
         .collect()
@@ -175,7 +175,7 @@ fn gathered<K: Clone + Ord>(
                 continue;
             }
             let Some(ib) = it.body.bounds() else { continue };
-            let ig = grow(clearances.need(net, &it, layer));
+            let ig = grow(clearances.need_placing(net, crate::world::Placing::Track, &it, layer));
             let ih = hull::hull(ib, ig);
             if inside(&ih, a) || inside(&ih, b) {
                 continue;

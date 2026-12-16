@@ -118,7 +118,8 @@ pub fn via_blocker<K: Clone>(
             .filter(|i| i.net != Some(net))
             .filter(|i| i.blocks.stops(crate::world::Placing::Via))
             .find(|i| {
-                measure::closer(&disc, &i.body, clearances.need(net, i, layer)) != Verdict::No
+                let need = clearances.need_placing(net, crate::world::Placing::Via, i, layer);
+                measure::closer(&disc, &i.body, need) != Verdict::No
             })
             .map(|i| i.key)
     })
@@ -129,6 +130,46 @@ mod tests {
     use super::*;
     use crate::testing::{Flat, Pads, pad};
     use ryu_board::geom::Point as P;
+
+    #[test]
+    fn a_via_takes_its_own_need_of_another_net() {
+        use crate::world::{Clearances, Item, Placing};
+        /// A track needs 150 µm of another net's pad, a via 400 µm.
+        struct ByKind;
+        impl Clearances<u32> for ByKind {
+            fn need(&self, _: u32, _: &Item<u32>, _: usize) -> i64 {
+                150_000
+            }
+            fn need_placing(&self, _: u32, placing: Placing, _: &Item<u32>, _: usize) -> i64 {
+                if placing == Placing::Via {
+                    400_000
+                } else {
+                    150_000
+                }
+            }
+            fn reach(&self) -> i64 {
+                400_000
+            }
+        }
+        let w = Pads(vec![pad(1, 0, 0)]); // net 9; the via is net 1
+        let p = place_via(
+            P::new(0, 0),
+            50_000,
+            3_000_000,
+            600_000,
+            &[0],
+            1,
+            &w,
+            &ByKind,
+        )
+        .unwrap();
+        let disc = Body::stroke(p, p, 600_000);
+        assert_eq!(
+            measure::closer(&disc, &w.0[0].body, 400_000),
+            Verdict::No,
+            "{p:?}"
+        );
+    }
 
     #[test]
     fn a_keepout_of_tracks_alone_lets_a_via_in() {

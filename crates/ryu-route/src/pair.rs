@@ -89,6 +89,17 @@ impl<K, C: Clearances<K>> Clearances<K> for Both<'_, C> {
             .need(self.nets[0], other, layer)
             .max(self.base.need(self.nets[1], other, layer))
     }
+    fn need_placing(
+        &self,
+        _net: u32,
+        placing: crate::world::Placing,
+        other: &Item<K>,
+        layer: usize,
+    ) -> Nm {
+        self.base
+            .need_placing(self.nets[0], placing, other, layer)
+            .max(self.base.need_placing(self.nets[1], placing, other, layer))
+    }
     fn reach(&self) -> Nm {
         self.base.reach()
     }
