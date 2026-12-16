@@ -6899,6 +6899,21 @@ fn batch_request(cmd: &Command, here: &Path) -> Result<Option<Request>> {
 }
 
 /// FILE's JSON, or stdin's for `-`; `usage` when it isn't JSON.
+/// The request a command sends, before paths are made absolute and the
+/// author and marks are added; None for a command that sends none.
+fn built_request(cli: &Cli, cmd: &Command, here: &Path) -> Result<Option<Request>> {
+    Ok(match cmd {
+        Command::Assume { pins, comment } => Some(assume_request(cli, pins, comment)?),
+        _ => match batch_request(cmd, here)? {
+            Some(r) => Some(r),
+            None => match ensure_request(cmd, here)? {
+                Some(r) => Some(r),
+                None => request(cmd),
+            },
+        },
+    })
+}
+
 fn json_input(file: &str, here: &Path, what: &str) -> Result<Value> {
     let text = if file == "-" {
         let mut t = String::new();
@@ -7352,16 +7367,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             }
             // The daemon's folder isn't the caller's: every path the
             // request names is made absolute against `here` (`-C`'s).
-            let req = match cmd {
-                Command::Assume { pins, comment } => assume_request(cli, pins, comment)?,
-                _ => match batch_request(cmd, &here)? {
-                    Some(r) => r,
-                    None => match ensure_request(cmd, &here)? {
-                        Some(r) => r,
-                        None => request(cmd).expect("every other command is a request"),
-                    },
-                },
-            };
+            let req = built_request(cli, cmd, &here)?.expect("every other command is a request");
             let req = client::absolute(req, &here)?;
             let root = find_root(&here)?;
             let me = participant(cli);
