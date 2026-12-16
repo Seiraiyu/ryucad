@@ -625,3 +625,51 @@ fn ftc_07_encloses_each_patch_once() {
         t.elapsed()
     );
 }
+
+/// #1428: KiCad 9.0.9's AAVID 573300 heatsink checks clean (its one
+/// crossing was a stretch placed by its middle in a grazing corner's
+/// sliver), and the Murata OKI-78SR keeps its four crossings, which OCCT
+/// finds too (ryukei-bench's `occt_judges_1428s_kicad_bodies`). Read from
+/// `scripts/fetch-kicad.sh`'s library (`$RYUEDA_KICAD_CORPUS`, else
+/// `target/kicad`), never committed; skipped where it isn't fetched,
+/// unless `RYUSTEP_REQUIRE_KICAD=1`.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only")]
+fn kicads_1428_bodies_check_as_occt_judges_them() {
+    let lib = std::env::var_os("RYUEDA_KICAD_CORPUS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/kicad"))
+        .join("kicad-packages3D-9.0.9");
+    let key = OpKey::from_bytes(b"ryucad.feature\0body\0body");
+    let _serial = serial();
+    for (file, crossings) in [
+        (
+            "Heatsink.3dshapes/Heatsink_AAVID_573300D00010G_TO-263.step",
+            0,
+        ),
+        (
+            "Converter_DCDC.3dshapes/Converter_DCDC_Murata_OKI-78SR_Vertical.step",
+            4,
+        ),
+    ] {
+        let path = lib.join(file);
+        if !path.exists() {
+            assert!(
+                std::env::var_os("RYUSTEP_REQUIRE_KICAD").is_none(),
+                "{} missing: run scripts/fetch-kicad.sh",
+                path.display()
+            );
+            eprintln!("skipped: {} missing", path.display());
+            return;
+        }
+        let faults: Vec<Fault> = bodies_keyed(&path, key)
+            .iter()
+            .flat_map(|(_, b)| check_intersections(b))
+            .collect();
+        assert!(
+            faults.iter().all(|f| matches!(f, Fault::FacesCross { .. })),
+            "{file}: {faults:?}"
+        );
+        assert_eq!(faults.len(), crossings, "{file}: {faults:?}");
+    }
+}
