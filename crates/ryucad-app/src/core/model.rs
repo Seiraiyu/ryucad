@@ -1015,6 +1015,9 @@ pub struct Model {
     pub flat: Option<(BodyKey, Arc<WireBody>)>,
     /// Bumped whenever anything here changes, so views know to redraw.
     pub generation: u64,
+    /// Bumped whenever only where occurrences sit changed (an explode, a
+    /// playing motion): the picker follows it, the tree doesn't (#1515).
+    pub poses: u64,
     /// The body hashes whose mesh at the display quality came since the
     /// generation last moved, in order: picking indexes faces in that
     /// mesh, so a picker takes them in place ([`crate::core::pick::Picker::refresh`])
@@ -2795,10 +2798,19 @@ mod tests {
             }],
             1.0,
         );
+        let picker = crate::core::pick::Picker::of(&m, false);
         let g = m.generation;
         assert!(m.explode(Some(("frame".into(), lift.clone()))));
         assert!(m.generation > g);
         assert!(!m.explode(Some(("frame".into(), lift))), "no change");
+        let mut picker = picker;
+        // Debug builds check it against a fresh picker as it goes.
+        picker.repose(&m, false);
+        assert_eq!(picker.poses, m.poses);
+        assert_eq!(
+            picker.bounds(),
+            crate::core::pick::Picker::of(&m, false).bounds()
+        );
         let after = m.pose(&key);
         assert_eq!(
             after.origin,
