@@ -9,6 +9,7 @@ use ryukei::heal::seamed;
 use ryukei::heal::{HealOptions, Shape, heal};
 use ryukei::intersect::{Inclusion, point_in_body, winding};
 use ryukei::mesh::{MeshParams, tessellate};
+use ryukei::name::Derive;
 use ryukei::name::Event;
 use ryukei::name::OpKey;
 use ryukei::name::{BooleanRole, Name, Role};

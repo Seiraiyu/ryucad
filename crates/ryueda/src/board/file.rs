@@ -8,6 +8,7 @@ use crate::id::Id;
 use crate::source::join;
 use crate::symbol::Point;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const BOARDS: &str = "boards";
 pub const BOARD_FILE: &str = "board.json";
@@ -27,6 +28,9 @@ pub const BOARD_NEWEST: u64 = 5;
 /// The newest hole and keepout format read: 2 when an envelope wrote the
 /// item (`mcad`), or a keepout has a height or side (ryueda 9.C).
 pub const NEWEST_ITEM: u64 = 2;
+/// The newest via format read: 3 when it holds a stack (`layers`) or an
+/// `unused` rule (ryueda 22.B), else as `NEWEST` says.
+pub const VIA_NEWEST: u64 = 3;
 pub const TRACKS: &str = "tracks";
 pub const VIAS: &str = "vias";
 pub const HOLES: &str = "holes";
@@ -249,9 +253,24 @@ pub struct Via {
     /// Never moved by a shove (ryueda 8.A).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
+    /// Diameters other than `diameter_nm` on given copper layers of its
+    /// span (ryueda 22.B, #1402).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layers: BTreeMap<CopperLayer, i64>,
+    /// Its copper on layers where nothing of its net connects.
+    #[serde(default, skip_serializing_if = "crate::footprint::Unused::is_keep")]
+    pub unused: crate::footprint::Unused,
 }
 
 impl Via {
+    /// Its diameter on copper layer `l` of `n`.
+    pub fn diameter_on(&self, l: usize, n: usize) -> i64 {
+        self.layers
+            .get(&CopperLayer::at(l, n))
+            .copied()
+            .unwrap_or(self.diameter_nm)
+    }
+
     /// Its span as layer indices of `n`, if both layers exist and `from`
     /// lies above `to`.
     pub fn span(&self, n: usize) -> Option<(usize, usize)> {
@@ -565,7 +584,39 @@ pub fn route_path(board: &Id, folder: &str, id: &Id) -> String {
 mod tests {
     use super::*;
     use crate::doc;
+    use crate::error::Code;
+    use crate::footprint::Unused;
     use serde_json::json;
+
+    #[test]
+    fn a_via_with_a_stack_is_format_3_and_one_without_keeps_its_bytes() {
+        let plain = Via {
+            net: "a".into(),
+            at: [0, 0],
+            drill_nm: 300_000,
+            diameter_nm: 600_000,
+            from: None,
+            to: None,
+            locked: false,
+            layers: BTreeMap::new(),
+            unused: Unused::Keep,
+        };
+        let v = serde_json::to_value(&plain).unwrap();
+        assert_eq!(crate::conn::format_of(VIA_KIND, &v), 1);
+        assert!(v.get("layers").is_none() && v.get("unused").is_none());
+        let mut s = plain.clone();
+        s.layers.insert(CopperLayer::Inner(1), 450_000);
+        s.unused = Unused::RemoveKeepEnds;
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(crate::conn::format_of(VIA_KIND, &v), 3);
+        assert_eq!(v["layers"], serde_json::json!({"in1": 450_000}));
+        assert_eq!(v["unused"], "remove_keep_ends");
+        let text = doc::to_string(&v, VIA_KIND, 3);
+        let back: Via = doc::read(text.as_bytes(), "v.json", VIA_KIND, VIA_NEWEST).unwrap();
+        assert_eq!(back, s);
+        let e = doc::read::<Via>(text.as_bytes(), "v.json", VIA_KIND, NEWEST).unwrap_err();
+        assert_eq!(e.code, Code::FormatTooNew);
+    }
 
     #[test]
     fn a_board_reads_and_writes_canonically() {

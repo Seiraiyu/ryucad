@@ -35,8 +35,21 @@ pub const POWER: &str = "altium:power";
 pub enum Join {
     /// Net labels local, ports hierarchical.
     Hierarchical,
+    /// Net labels local, ports global by name (Altium's Flat).
+    Flat,
     /// Net labels and ports global.
     Global,
+}
+
+impl Join {
+    /// How files and answers name it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Join::Hierarchical => "hierarchical",
+            Join::Flat => "flat",
+            Join::Global => "global",
+        }
+    }
 }
 
 /// A raw coordinate (1/10,000 mil) snapped to whole DXP, in nm; one
@@ -523,7 +536,7 @@ pub fn sheet(
                 } else {
                     s.labels.push(Label {
                         kind: match join {
-                            Join::Hierarchical => LabelKind::Local,
+                            Join::Hierarchical | Join::Flat => LabelKind::Local,
                             Join::Global => LabelKind::Global,
                         },
                         text,
@@ -568,7 +581,7 @@ pub fn sheet(
                     s.labels.push(Label {
                         kind: match join {
                             Join::Hierarchical => LabelKind::Hierarchical,
-                            Join::Global => LabelKind::Global,
+                            Join::Flat | Join::Global => LabelKind::Global,
                         },
                         text: text.clone(),
                         at: snap_pt(at, i)?,
@@ -846,7 +859,7 @@ fn harnesses(source: &str, doc: &SchDoc, join: Join) -> Result<Harnesses, Error>
         }
     }
     let kind = match join {
-        Join::Hierarchical => LabelKind::Local,
+        Join::Hierarchical | Join::Flat => LabelKind::Local,
         Join::Global => LabelKind::Global,
     };
     let mut synthetic = 0;
@@ -1014,6 +1027,31 @@ mod tests {
         }
         let c = crate::kicad::connect::connect(&t.sheet, &pins);
         (t, c)
+    }
+
+    #[test]
+    fn flat_makes_ports_global_and_net_labels_local() {
+        let recs = [
+            SHEET,
+            "|RECORD=27|LocationCount=2|X1=0|Y1=0|X2=100|Y2=0",
+            "|RECORD=25|Location.X=0|Location.Y=0|Text=LOCAL",
+            "|RECORD=18|Location.X=100|Location.Y=0|Width=50|Name=BUS|IOType=2",
+        ];
+        let (t, _) = joined(&recs, Join::Flat);
+        let kinds: Vec<(&str, LabelKind)> = t
+            .sheet
+            .labels
+            .iter()
+            .map(|l| (l.text.as_str(), l.kind))
+            .collect();
+        assert!(kinds.contains(&("LOCAL", LabelKind::Local)), "{kinds:?}");
+        assert!(
+            kinds
+                .iter()
+                .filter(|k| k.0 == "BUS")
+                .all(|k| k.1 == LabelKind::Global),
+            "{kinds:?}"
+        );
     }
 
     #[test]

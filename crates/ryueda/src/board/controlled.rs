@@ -705,6 +705,9 @@ pub(crate) mod tests {
             diameter_nm: 600_000,
             shape: super::super::shapes::disc(end, 600_000),
             locked: false,
+            layers: vec![Some(super::super::shapes::disc(end, 600_000)); 4],
+            diameters: vec![600_000; 4],
+            unused: Default::default(),
         };
         let judge_with = |hole: i64| {
             let s = BoardShapes {

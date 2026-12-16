@@ -21,6 +21,7 @@ use super::names::Namer;
 use super::{ValidChain, ValidProfile};
 use crate::geom::{Curve, Point3, Surface};
 use crate::layout::{self, Boundary, Built, Layout, Use};
+use crate::name::Derive;
 use crate::name::{Journal, Name, OpKey, Role, SweepRole};
 use crate::sheet;
 use crate::tol::LINEAR_RESOLUTION;

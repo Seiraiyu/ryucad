@@ -425,6 +425,7 @@ fn length_json(m: f64, unit: Unit) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ryukei::name::Derive;
     use ryukei::name::{OpKey, Role};
     use ryukei::tweak::{Corner, Recognised};
 
