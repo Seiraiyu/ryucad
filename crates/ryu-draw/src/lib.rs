@@ -15,6 +15,7 @@ pub mod font;
 pub mod geom;
 pub mod hatch;
 pub mod item;
+pub mod paper;
 pub mod pdf;
 pub mod plot;
 pub mod style;
