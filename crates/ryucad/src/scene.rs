@@ -963,7 +963,7 @@ pub(crate) fn render_scene(
                 if ask.hidden.contains(&key) {
                     continue;
                 }
-                g.add_datum(&key, &d.geom, drawn.0, marks.get(&key).map(|m| m.0));
+                g.add_datum(&key, d, drawn.0, marks.get(&key).map(|m| m.0));
             }
             // Paths and helices too, as polylines.
             let (lo, hi) = drawn.0;
