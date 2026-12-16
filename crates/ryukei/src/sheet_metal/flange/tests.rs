@@ -643,5 +643,45 @@ fn bend_ends_names_the_ends_lying_on_bends() {
         super::bend_ends(&p, &[square(east(&p))], &SheetOptions::default())
             .unwrap()
             .is_empty()
+}
+
+/// Four flanges round a plate (#1464): set back past R + T but short of
+/// the reliefs, every corner meets alike; past R + T + width + depth all
+/// four plan.
+#[test]
+fn four_flanges_round_a_plate_meet_at_every_corner_alike() {
+    let b = plate();
+    let edges = [
+        edge_at(&b, Point3::new(0.5 * LX, 0.0, T)),
+        east(&b),
+        edge_at(&b, Point3::new(0.5 * LX, LY, T)),
+        edge_at(&b, Point3::new(0.0, 0.5 * LY, T)),
+    ];
+    let (w, d) = (0.001, 0.0005);
+    let all = |s: f64| -> Vec<EdgeFlange> {
+        edges
+            .iter()
+            .map(|&e| EdgeFlange {
+                setbacks: [s; 2],
+                reliefs: [Relief::Rectangular { width: w, depth: d }; 2],
+                ..square(e)
+            })
+            .collect()
+    };
+    let short = all(R + T + 0.5 * w);
+    assert!(matches!(
+        planned(&b, &short),
+        Err(SheetMetalError::FlangesMeet { .. })
+    ));
+    for i in 0..4 {
+        let pair = [short[i], short[(i + 1) % 4]];
+        assert!(
+            matches!(planned(&b, &pair), Err(SheetMetalError::FlangesMeet { .. })),
+            "corner {i}"
+        );
+    }
+    assert_eq!(
+        planned(&b, &all(R + T + w + d + SHORTEST)).unwrap().len(),
+        4
     );
 }
