@@ -15,9 +15,10 @@ Its board, `pico`, is placed but not routed: four layers on JLCPCB's
 four-layer preset (`jlc-4l`), 52 by 22 mm, every part placed, a ground
 plane over the whole of the inner layer `in1`, a +3V3 pour on `in2`, and
 a rule matching the `qspi` class's six nets in length to within 1 mm. It
-has no tracks and no vias. J11 is on the bottom, under the flash and the
-RP2040's QSPI pins, where a programming cable's probe must reach; its
-legs and alignment holes go through the board.
+has no tracks and no vias. The flash U1 is on the bottom. J11 is on the
+bottom too, between the flash and the RP2040's QSPI pins, where a
+programming cable's probe must reach; its legs and alignment holes go
+through the board.
 
 Your task: route the board so a fabricator could make it, as a person
 routing such a board would. Take the plane nets' pads to their planes
