@@ -332,13 +332,49 @@ fn breakout_at(board: &Path) {
     }
 }
 
+/// A DRC answer's findings other than `drc_connect_off_centre`, and that
+/// warning's `(track, to)` pairs (ryueda 22.B, question 1962): ryueda's own
+/// boards run tracks through pads and vias off their centres, which
+/// Allegro would leave dangling.
+fn off_centre(drc: &Value) -> (Value, Vec<(String, String)>) {
+    let all = drc["findings"].as_array().cloned().unwrap_or_default();
+    let (warned, rest): (Vec<Value>, Vec<Value>) = all
+        .into_iter()
+        .partition(|f| f["code"] == "drc_connect_off_centre");
+    let pairs = warned
+        .iter()
+        .map(|f| {
+            (
+                f["refs"][0].as_str().unwrap_or("").to_owned(),
+                f["details"]["to"].as_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect();
+    (Value::Array(rest), pairs)
+}
+
+/// Asserts `drc`'s off-centre warnings are `want` (pairs of local
+/// references, the board's id taken off), printing them when not.
+fn assert_off_centre(drc: &Value, id: &str, want: &[(&str, &str)]) -> Value {
+    let (rest, pairs) = off_centre(drc);
+    let local = |r: &str| r.strip_prefix(&format!("{id}:")).unwrap_or(r).to_owned();
+    let got: Vec<(String, String)> = pairs.iter().map(|(t, o)| (local(t), local(o))).collect();
+    let want: Vec<(String, String)> = want
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+    assert_eq!(got, want, "{id}'s drc_connect_off_centre");
+    rest
+}
+
 /// The breakout's DRC as agent round 5.D left it: no error, and the two
 /// designators that cross its outline, C1's and J1's, which ryueda 2.C's
 /// `silk_off_board` reports (#1280; the fixture is the round's).
-fn assert_breakout_silk_only(drc: &Value) {
+fn assert_breakout_silk_only(drc: &Value, off: &[(&str, &str)]) {
     let id = breakout_board::BOARD;
     assert_eq!(drc["errors"], 0, "{drc}");
-    let got: Vec<(&Value, &Value)> = drc["findings"]
+    let rest = assert_off_centre(drc, id, off);
+    let got: Vec<(&Value, &Value)> = rest
         .as_array()
         .unwrap()
         .iter()
@@ -416,7 +452,7 @@ fn boards(golden: &mut Golden, at: &Path) {
         };
         // No error, so `board drc` answers rather than refusing.
         let mut drc = ryueda(&board, threads, &["board", "drc", id]);
-        assert_breakout_silk_only(&drc);
+        assert_breakout_silk_only(&drc, BREAKOUT_OFF_CENTRE);
         if let Some(o) = drc.as_object_mut() {
             o.remove("revision");
         }
@@ -535,7 +571,7 @@ fn four_layers(golden: &mut Golden, at: &Path) {
             blake3::hash(&std::fs::read(board.join(name)).unwrap()).to_hex()[..32].to_owned()
         };
         let mut drc = ryueda(&board, threads, &["board", "drc", id]);
-        assert_breakout_silk_only(&drc);
+        assert_breakout_silk_only(&drc, FOUR_OFF_CENTRE);
         if let Some(o) = drc.as_object_mut() {
             o.remove("revision");
         }
@@ -912,7 +948,11 @@ fn buck_board(golden: &mut Golden, at: &Path) {
         ));
         scene_copper.as_object_mut().unwrap().remove("token");
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
-        assert_eq!(drc["findings"], serde_json::json!([]), "{drc}");
+        assert_eq!(
+            assert_off_centre(&drc, id, BUCK_OFF_CENTRE),
+            serde_json::json!([]),
+            "{drc}"
+        );
         renders.insert("ipc2581".to_owned(), ipc2581_hash(&board, threads, id));
         ryueda(&board, threads, &["board", "export", id, "--out", "fab"]);
         let mut exported = BTreeMap::new();
@@ -1284,7 +1324,11 @@ fn enclosure_board(golden: &mut Golden, at: &Path) {
         }
     }
     let (show, drc, ipc, mcad) = first.unwrap();
-    assert_eq!(drc["findings"], serde_json::json!([]), "{drc}");
+    assert_eq!(
+        assert_off_centre(&drc, id, BUCK_OFF_CENTRE),
+        serde_json::json!([]),
+        "{drc}"
+    );
     golden.json("board.enclosure.show", &show);
     golden.json("board.enclosure.drc", &drc);
     golden.got.insert("board.enclosure.ipc2581".to_owned(), ipc);
@@ -1471,7 +1515,11 @@ fn rp2040_board(golden: &mut Golden, at: &Path) {
             );
         }
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
-        assert_eq!(drc["findings"], serde_json::json!([]), "{drc}");
+        assert_eq!(
+            assert_off_centre(&drc, id, RP2040_OFF_CENTRE),
+            serde_json::json!([]),
+            "{drc}"
+        );
         let extra = serde_json::json!({
             "length": strip(ryueda(&board, threads, &["board", "length", id, "--class", "qspi"])),
             "pairs": {
@@ -5059,3 +5107,21 @@ fn review(threads: usize) -> BTreeMap<String, String> {
     }
     out
 }
+
+/// The off-centre tracks (ryueda 22.B's `drc_connect_off_centre`) of
+/// ryueda's own boards, as their rounds routed them: (track, via or pad).
+const BREAKOUT_OFF_CENTRE: &[(&str, &str)] = &[("track/v33_main", "C1/1")];
+/// The four-layer breakout: g_stack sits on gnd_in1's middle and over
+/// gnd_bus, a vertex of neither.
+const FOUR_OFF_CENTRE: &[(&str, &str)] = &[
+    ("track/gnd_bus", "via/g_stack"),
+    ("track/gnd_in1", "via/g_stack"),
+    ("track/v33_main", "C1/1"),
+];
+const BUCK_OFF_CENTRE: &[(&str, &str)] = &[("track/onzvuzygf4", "via/cuf6bddyt2")];
+const RP2040_OFF_CENTRE: &[(&str, &str)] = &[
+    ("track/r112-0", "J7/1"),
+    ("track/r114-0", "C13/1"),
+    ("track/r218-0", "J6/6@p6"),
+    ("track/r219-0", "J6/6@p13"),
+];

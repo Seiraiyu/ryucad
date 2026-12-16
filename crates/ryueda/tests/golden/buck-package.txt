@@ -1,3 +1,3 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
-pdm.buck.package.board 1b8be66cda99abee81d9c44a9563b02e
+pdm.buck.package.board 3c5505903dfc35bd4c7fd30ec0b640e8
 pdm.buck.package.design c64dc25baac408f737835b4e77ede0b1

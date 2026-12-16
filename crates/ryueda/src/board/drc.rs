@@ -1564,6 +1564,7 @@ const SCOPED: &[Code] = &[
     Code::DrcKeepout,
     Code::SilkRefOverlap,
     Code::SilkOffBoard,
+    Code::DrcConnectOffCentre,
 ];
 
 impl BoardCheck {
@@ -1921,7 +1922,7 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 22] = [
+const RULES: [Rule; 23] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
@@ -1944,6 +1945,7 @@ const RULES: [Rule; 22] = [
     |c| super::pairs::judge(c.shapes, c.board, c.rules),
     |c| super::controlled::judge(c.shapes, &c.conn.built.layout, c.board, c.rules),
     |c| super::length::judge(c.shapes, &c.stackup, c.board, c.rules),
+    |c| connect_off_centre(c.conn, c.shapes, c.board, c.scope),
 ];
 
 /// `board_layer_empty` (ryueda 8.A, a warning): each copper layer with
