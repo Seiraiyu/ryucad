@@ -840,3 +840,46 @@ fn coaxial_tapped_holes_from_both_ends_are_both_listed() {
         assert_eq!(t["shared"], json!(["p/hb/c"]), "{t}");
     }
 }
+
+#[test]
+fn a_shared_wall_names_both_holes() {
+    let (_dir, mut s) = block(30.0);
+    for f in [
+        json!({"part": "p", "type": "hole", "id": "hb", "sketch": "bottom",
+               "points": ["c"], "spec": "M6x1.0-6H 10 DEEP", "depth": {"blind": 14}}),
+        json!({"part": "p", "type": "hole", "id": "ht", "sketch": "top",
+               "points": ["c"], "spec": "M6x1.0-6H THRU"}),
+    ] {
+        must(&mut s, "feature.add", f);
+    }
+    let b = row(&mut s, "p/hb/c");
+    let t = row(&mut s, "p/ht/c");
+    let wall = faces_of(&b, "wall")
+        .into_iter()
+        .find(|f| faces_of(&t, "wall").contains(f))
+        .expect("a shared wall");
+    let m = must(&mut s, "measure", json!({"entities": [wall]}));
+    assert_eq!(m["hole"]["ref"], "p/hb/c", "the first, as before: {m}");
+    let refs: Vec<&str> = m["holes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["ref"].as_str().unwrap())
+        .collect();
+    assert_eq!(refs, ["p/hb/c", "p/ht/c"], "{m}");
+    let i = must(&mut s, "inspect", json!({"part": "p", "entity": wall}));
+    assert_eq!(i["entity"]["holes"].as_array().unwrap().len(), 2, "{i}");
+    // A face of one hole only gives no `holes` (one in no segment of
+    // the other's: `hb`'s drill_wall may be `ht`'s wall too).
+    let hbs: Vec<String> = ["wall", "drill_wall", "tip"]
+        .iter()
+        .flat_map(|g| faces_of(&b, g))
+        .collect();
+    let alone = faces_of(&t, "wall")
+        .into_iter()
+        .find(|f| !hbs.contains(f));
+    if let Some(alone) = alone {
+        let m = must(&mut s, "measure", json!({"entities": [alone]}));
+        assert!(m.get("holes").is_none(), "{m}");
+    }
+}

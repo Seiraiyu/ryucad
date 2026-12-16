@@ -577,17 +577,20 @@ impl Row {
 }
 
 impl Holes {
-    /// The hole a face (by name, in `solid`) belongs to, and its segment.
-    pub fn of_face(&self, solid: &str, name: &str) -> Option<(&Row, &str)> {
+    /// Every hole a face (by name, in `solid`) belongs to, with its
+    /// segment, in list order: more than one where holes share a wall
+    /// (#1463).
+    pub fn of_face(&self, solid: &str, name: &str) -> Vec<(&Row, &str)> {
         self.rows
             .iter()
             .filter(|r| r.solid.as_str() == solid)
-            .find_map(|r| {
+            .filter_map(|r| {
                 r.faces
                     .iter()
                     .find(|(_, n)| n.iter().any(|x| x == name))
                     .map(|(s, _)| (r, s.as_str()))
             })
+            .collect()
     }
 
     pub fn by_ref(&self, reference: &str) -> Option<&Row> {
@@ -634,18 +637,29 @@ pub fn face_refs(session: &mut Session, text: &str) -> Result<Option<Vec<String>
     ))
 }
 
-/// What `inspect` and `measure` add for a face of a hole: `hole` (its
-/// ref, segment and spec) and, on its wall, `thread`. Nothing when the
+/// What `inspect` and `measure` add for a face of a hole: `hole` (the
+/// first holding it: its ref, segment and spec), `holes` (all, when more
+/// than one) and, on its wall, `thread`. Nothing when the
 /// part's holes can't be listed.
 pub fn face_note(session: &mut Session, part: &Id, solid: &str, name: &str) -> Option<Value> {
     let holes = list(session, part, None).ok()?;
-    let Some((row, segment)) = holes.of_face(solid, name) else {
+    let found = holes.of_face(solid, name);
+    let Some(&(row, segment)) = found.first() else {
         // A cosmetic thread's face.
         let face = format!("{part}/{solid}/{name}");
         let t = holes.threads.iter().find(|t| t.faces.contains(&face))?;
         return Some(json!({"thread": t.to_json()}));
     };
     let mut v = json!({"hole": {"ref": row.reference, "segment": segment, "spec": row.spec}});
+    // A shared wall: every hole holding it (#1463).
+    if found.len() > 1 {
+        v["holes"] = json!(
+            found
+                .iter()
+                .map(|(r, s)| json!({"ref": r.reference, "segment": s, "spec": r.spec}))
+                .collect::<Vec<_>>()
+        );
+    }
     if segment == "wall"
         && let Some(t) = crate::thread::of_row(row)
     {

@@ -1196,6 +1196,9 @@ fn legacy(s: &mut Session, entities: &[String], unit: Unit, preview: bool) -> Re
         && let Some(note) = crate::holes::face_note(s, &r.part, r.feature.as_str(), &r.name)
     {
         v["hole"] = note["hole"].clone();
+        if let Some(all) = note.get("holes") {
+            v["holes"] = all.clone();
+        }
     }
     Ok(v)
 }

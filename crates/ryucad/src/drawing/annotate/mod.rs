@@ -1874,7 +1874,7 @@ fn hole_callout(
         .to_owned();
     let (pid, rev) = part_of(session, plan, src, body)?;
     let holes = crate::holes::at(session, &pid, &rev)?;
-    let row = holes.of_face(&solid, &name).ok_or_else(not)?.0;
+    let row = holes.of_face(&solid, &name).first().ok_or_else(not)?.0;
     let hid = row.feature.clone();
     let (part, _, _) = session.node(&pid, &rev)?;
     let Some(Ok(crate::doc::files::Feature::Hole(h))) = part.features.get(&hid) else {
