@@ -27,6 +27,7 @@ pub struct Inputs {
     /// The title block's revision and date; `build` fills the rest.
     pub title: crate::pdf::TitleBlock,
     pub stackup: crate::board::stackup::Stackup,
+    pub impedance: Vec<super::tables::ImpRow>,
 }
 
 /// One sheet as built.
@@ -221,6 +222,15 @@ pub fn inputs(
     board: &crate::id::Id,
     document: &crate::id::Id,
 ) -> crate::error::Result<Inputs> {
+    let impedance = match session.board_check(board) {
+        Ok(c) => super::tables::impedance_rows(
+            &c.rules.target_of,
+            &c.rules.pair_of,
+            &c.rules.solved,
+            &crate::board::stackup::names(c.shapes.n()),
+        ),
+        Err(_) => Vec::new(),
+    };
     let shapes = session.board_shapes(board)?;
     let p = session.project();
     let b = crate::board::cmd::find(p, board.as_str())?;
@@ -236,6 +246,7 @@ pub fn inputs(
         design: file.design.to_string(),
         standard: super::project_standard(p),
         stackup: crate::board::stackup::of(&file),
+        impedance,
         file,
         shapes,
         placements,
@@ -254,6 +265,7 @@ pub(crate) mod tests {
         let stackup = crate::board::stackup::of(&file);
         Inputs {
             stackup,
+            impedance: Vec::new(),
             board: "b".into(),
             document: "fab".into(),
             design: "d".into(),

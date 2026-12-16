@@ -226,6 +226,97 @@ pub fn stackup_cells(
     Table::new(header, rows)
 }
 
+/// One controlled-impedance row: a net or pair on one copper layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImpRow {
+    pub name: String,
+    pub target_mohm: i64,
+    pub layer: String,
+    pub width: Option<i64>,
+    pub gap: Option<i64>,
+}
+
+/// Each target's rows from 8.C's solve: a pair once, as `P / N` by its
+/// halves' nets, each layer the solve covered, the width (and gap) it
+/// gave, or none.
+pub fn impedance_rows(
+    target_of: &std::collections::BTreeMap<String, i64>,
+    pair_of: &std::collections::BTreeMap<String, (String, crate::conn::Polarity)>,
+    solved: &std::collections::BTreeMap<(String, usize), crate::board::rules::Solved>,
+    layers: &[String],
+) -> Vec<ImpRow> {
+    use crate::board::rules::Solved;
+    let mut by: std::collections::BTreeMap<(String, usize), ImpRow> =
+        std::collections::BTreeMap::new();
+    for ((net, l), s) in solved {
+        let Some(&target) = target_of.get(net) else {
+            continue;
+        };
+        let name = match pair_of.get(net) {
+            Some((other, crate::conn::Polarity::P)) => format!("{net} / {other}"),
+            Some((other, crate::conn::Polarity::N)) => format!("{other} / {net}"),
+            None => net.clone(),
+        };
+        let (width, gap) = match s {
+            Solved::Single { width, .. } => (Some(*width), None),
+            Solved::Pair { width, gap, .. } => (Some(width.value), Some(gap.value)),
+            _ => (None, None),
+        };
+        by.entry((name.clone(), *l)).or_insert(ImpRow {
+            name,
+            target_mohm: target,
+            layer: layers
+                .get(*l)
+                .cloned()
+                .unwrap_or_else(|| format!("copper {l}")),
+            width,
+            gap,
+        });
+    }
+    by.into_values().collect()
+}
+
+/// Milliohms as ohms, to a tenth where one is held.
+fn ohms(mohm: i64) -> String {
+    if mohm % 1000 == 0 {
+        format!("{} Ω", mohm / 1000)
+    } else {
+        format!(
+            "{} Ω",
+            ryu_draw::dim::decimal(mohm as f64 / 1000.0, 1, false)
+        )
+    }
+}
+
+pub fn impedance_cells(
+    rows: &[ImpRow],
+    unit: DocUnit,
+    precision: u32,
+    standard: Standard,
+) -> Table {
+    let t = |s: &str| Cell::Text(s.to_owned());
+    let header = ["NET", "TARGET", "LAYER", "WIDTH", "GAP"].map(t).to_vec();
+    let or_dash = |v: Option<i64>| {
+        Cell::Text(v.map_or_else(|| "—".into(), |v| value(v, unit, precision, standard)))
+    };
+    let body = rows
+        .iter()
+        .map(|r| {
+            vec![
+                Cell::Text(r.name.clone()),
+                Cell::Text(ohms(r.target_mohm)),
+                Cell::Text(r.layer.clone()),
+                or_dash(r.width),
+                Cell::Text(
+                    r.gap
+                        .map_or_else(String::new, |g| value(g, unit, precision, standard)),
+                ),
+            ]
+        })
+        .collect();
+    Table::new(header, body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,5 +395,89 @@ mod tests {
         assert_eq!(text(3, 2), "1.582");
         assert_eq!(weight(70_000), "2 oz");
         assert_eq!(weight(52_500), "1.5 oz");
+    }
+    #[test]
+    fn a_pair_is_one_row_a_layer_with_its_width_and_gap() {
+        use crate::board::rules::{Resolved, Solved};
+        use std::collections::BTreeMap;
+        let mut target = BTreeMap::new();
+        target.insert("usb_p".to_owned(), 90_000);
+        target.insert("usb_n".to_owned(), 90_000);
+        target.insert("rf".to_owned(), 50_000);
+        let mut pair = BTreeMap::new();
+        // Each half names its partner and its own polarity.
+        pair.insert(
+            "usb_p".to_owned(),
+            ("usb_n".to_owned(), crate::conn::Polarity::P),
+        );
+        pair.insert(
+            "usb_n".to_owned(),
+            ("usb_p".to_owned(), crate::conn::Polarity::N),
+        );
+        let mut solved = BTreeMap::new();
+        let r = |v: i64| Resolved {
+            value: v,
+            source: "solved".into(),
+        };
+        solved.insert(
+            ("usb_p".to_owned(), 0),
+            Solved::Pair {
+                width: r(150_000),
+                gap: r(160_000),
+                model: "edge",
+            },
+        );
+        solved.insert(
+            ("usb_n".to_owned(), 0),
+            Solved::Pair {
+                width: r(150_000),
+                gap: r(160_000),
+                model: "edge",
+            },
+        );
+        solved.insert(
+            ("rf".to_owned(), 0),
+            Solved::Single {
+                width: 300_000,
+                model: "micro",
+            },
+        );
+        solved.insert(("rf".to_owned(), 1), Solved::NoData { entry: 1 });
+        let names = crate::board::stackup::names(2);
+        let rows = impedance_rows(&target, &pair, &solved, &names);
+        assert_eq!(
+            rows,
+            [
+                ImpRow {
+                    name: "rf".into(),
+                    target_mohm: 50_000,
+                    layer: "copper.top".into(),
+                    width: Some(300_000),
+                    gap: None
+                },
+                ImpRow {
+                    name: "rf".into(),
+                    target_mohm: 50_000,
+                    layer: "copper.bottom".into(),
+                    width: None,
+                    gap: None
+                },
+                ImpRow {
+                    name: "usb_p / usb_n".into(),
+                    target_mohm: 90_000,
+                    layer: "copper.top".into(),
+                    width: Some(150_000),
+                    gap: Some(160_000)
+                },
+            ]
+        );
+        let t = impedance_cells(
+            &rows,
+            crate::board::document::DocUnit::Mm,
+            2,
+            ryu_draw::Standard::Asme,
+        );
+        assert_eq!(t.rows[0][1], Cell::Text("50 Ω".into()));
+        assert_eq!(t.rows[1][3], Cell::Text("—".into()));
     }
 }
