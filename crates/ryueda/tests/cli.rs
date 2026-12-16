@@ -8605,6 +8605,12 @@ fn assert_breakout_silk_only(findings: &Value) {
     assert_eq!(
         got,
         [
+            // v33_main runs through C1/1 500 µm off its centre (ryueda
+            // 22.B's interchange warning).
+            (
+                &json!("drc_connect_off_centre"),
+                &json!(format!("{id}:track/v33_main"))
+            ),
             (&json!("silk_off_board"), &json!(format!("{id}:C1"))),
             (&json!("silk_off_board"), &json!(format!("{id}:J1")))
         ],
@@ -8628,9 +8634,10 @@ fn the_breakout_board_is_clean_and_exports() {
     let s = p.ok(&["board", "status", id]);
     assert_eq!(s["unplaced"], 0, "{s}");
     assert_eq!(s["nets"]["open"], 0, "{s}");
+    // C1's and J1's silk, and v33_main off C1/1's centre (ryueda 22.B).
     assert_eq!(
         (&s["errors"], &s["warnings"]),
-        (&json!(0), &json!(2)),
+        (&json!(0), &json!(3)),
         "{s}"
     );
     // ryueda 8.A: no copper layer is empty (in2 holds the through vias'
@@ -9426,7 +9433,9 @@ fn a_route_that_shorts_two_nets_is_refused() {
     }
     assert_eq!(
         s["error"]["details"]["report"]["by_code"],
-        json!({"copper_dangling": 1}),
+        // The stub runs through a pad off its centre (ryueda 22.B's
+        // warning): Allegro would leave it dangling as well.
+        json!({"copper_dangling": 1, "drc_connect_off_centre": 1}),
         "{s}"
     );
 }
@@ -10224,13 +10233,14 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
     let s = p.ok(&["board", "status", id]);
     assert_eq!(s["unplaced"], 0, "{s}");
     assert_eq!(s["nets"]["open"], 0, "{s}");
+    // One track on a via 1 mm off its centre (ryueda 22.B's warning).
     assert_eq!(
         (&s["errors"], &s["warnings"]),
-        (&json!(0), &json!(0)),
+        (&json!(0), &json!(1)),
         "{s}"
     );
     let d = p.ok(&["board", "drc", id]);
-    assert_eq!(d["findings"], json!([]), "{d}");
+    assert_eq!(d["by_code"], json!({"drc_connect_off_centre": 1}), "{d}");
     assert_eq!(d["incomplete"], false, "{d}");
     for top in [&p.direct, &p.daemon] {
         let proj = ryueda::project::Project::load(&top.join("board")).unwrap();
@@ -10328,6 +10338,109 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
             .collect();
         assert!(empty.is_empty(), "{m}");
     }
+}
+
+/// A via's per-layer diameters and unused rule from the CLI (ryueda
+/// 22.B, #1402): added, edited, a layer the board lacks refused, undone.
+#[test]
+fn a_via_takes_per_layer_diameters_and_an_unused_rule() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Four", "--design", "board", "--rect", "30,20", "--layers", "4", "--id",
+        "four",
+    ]);
+    let net = "rail:gnd";
+    let v = p.ok(&[
+        "board",
+        "via",
+        "add",
+        "four",
+        "--net",
+        net,
+        "--at",
+        "5,5",
+        "--id",
+        "v1",
+        "--diameter-on",
+        "in1=0.45",
+        "--diameter-on",
+        "in2=0.5",
+        "--unused",
+        "remove_keep_ends",
+    ]);
+    let made = &v["vias"][0]["via"];
+    assert_eq!(
+        made["layers"],
+        json!({"in1": 450_000, "in2": 500_000}),
+        "{v}"
+    );
+    assert_eq!(made["unused"], "remove_keep_ends");
+    assert_eq!(made["format"], 3);
+    let e = p.ok(&[
+        "board",
+        "via",
+        "edit",
+        "four",
+        "v1",
+        "--diameter-on",
+        "in1=",
+        "--unused",
+        "keep",
+    ]);
+    assert_eq!(
+        e["vias"][0]["via"]["layers"],
+        json!({"in2": 500_000}),
+        "{e}"
+    );
+    assert!(e["vias"][0]["via"].get("unused").is_none(), "{e}");
+    let bad = p.fails(
+        &[
+            "board",
+            "via",
+            "add",
+            "four",
+            "--net",
+            net,
+            "--at",
+            "6,5",
+            "--diameter-on",
+            "in7=0.4",
+        ],
+        "board_layer_not_found",
+        1,
+    );
+    assert_eq!(bad["details"]["layer"], "in7", "{bad}");
+    // A layer the board has but the via's span doesn't.
+    let off = p.fails(
+        &[
+            "board",
+            "via",
+            "add",
+            "four",
+            "--net",
+            net,
+            "--at",
+            "6,5",
+            "--to",
+            "in1",
+            "--diameter-on",
+            "in2=0.4",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(off["details"]["param"], "diameter-on", "{off}");
+    let nothing = p.fails(&["board", "via", "edit", "four", "v1"], "invalid_param", 1);
+    assert_eq!(nothing["details"]["param"], "lock", "{nothing}");
+    // Undo (the daemon's) takes the edit back: in1's diameter returns.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let back: Value = serde_json::from_str(
+        &fs::read_to_string(p.daemon.join("board/boards/four/vias/v1.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(back["layers"]["in1"], 450_000, "{back}");
+    assert_eq!(back["unused"], "remove_keep_ends", "{back}");
 }
 
 /// Boards of four copper layers from the CLI (ryueda 7.A): a stackup
@@ -12436,7 +12549,16 @@ fn an_ipc2581_board_imports_as_a_board_only_design() {
     assert_eq!(c["ok"], true, "{c}");
     let board = a["boards"][0].as_str().unwrap();
     let d = p.ok(&["board", "drc", board]);
-    assert!(d["findings"].as_array().unwrap().is_empty(), "{d}");
+    // Clean but for a track the fixture runs through a via off its centre
+    // (ryueda 22.B's interchange warning).
+    assert!(
+        d["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["code"] == "drc_connect_off_centre"),
+        "{d}"
+    );
     let u = p.ok(&["import", "update", name]);
     assert!(u["changed"].as_array().unwrap().is_empty(), "{u}");
 }
@@ -13982,7 +14104,12 @@ fn the_bucks_bodies_keep_it_clean_and_model_it() {
     let p = Pair::buck_bodies();
     let id = buck_board::BOARD;
     let drc = p.ok(&["board", "drc", id]);
-    assert_eq!(drc["findings"], json!([]), "{drc}");
+    // Clean but for its one track off a via's centre (ryueda 22.B).
+    assert_eq!(
+        drc["by_code"],
+        json!({"drc_connect_off_centre": 1}),
+        "{drc}"
+    );
     let m = p.ok(&["board", "mcad", id, "--out", "m"]);
     assert_eq!(m["counts"]["parts"], 20, "{m}");
     let dir = p.direct.join("board/m");
@@ -14020,7 +14147,12 @@ fn the_buck_fits_its_enclosure() {
     }
     let id = enclosure_board::BOARD;
     let drc = p.ok(&["board", "drc", id]);
-    assert_eq!(drc["findings"], json!([]), "{drc}");
+    // Clean but for the buck's one track off a via's centre (ryueda 22.B).
+    assert_eq!(
+        drc["by_code"],
+        json!({"drc_connect_off_centre": 1}),
+        "{drc}"
+    );
     let check = p.ok(&["board", "envelope", "apply", id, &envelope, "--check"]);
     assert_eq!(check["applied"], true, "{check}");
     p.ok(&["board", "mcad", id, "--out", "m"]);
