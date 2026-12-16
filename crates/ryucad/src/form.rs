@@ -301,6 +301,7 @@ pub(crate) fn shape(x: &Form) -> FormShape {
             } else {
                 ryukei::sheet_metal::BeadProfile::Round
             },
+            ends: [ryukei::sheet_metal::BeadEnd::Round; 2],
         },
         Shape::Offset { height, ramp } => {
             let h = height.meters();
@@ -481,6 +482,7 @@ pub(crate) fn home_spec(
         shape: shape(x),
         radius: radius(part, x, t),
         chain,
+        open: Vec::new(),
     })
 }
 
@@ -567,6 +569,7 @@ fn path_mark(
             width,
             depth,
             profile,
+            ..
         } => {
             let path: Vec<Point2> = sample_chain(&home.chain)
                 .into_iter()
@@ -720,6 +723,7 @@ pub(crate) fn build(
             shape,
             radius,
             chain: chain.clone(),
+            open: Vec::new(),
         })
         .collect();
     for spec in &specs {
@@ -854,7 +858,14 @@ pub fn site_refs(b: &Built) -> Vec<(String, ryukei::sheet_metal::Form)> {
         .map(|(k, mut faces)| {
             faces.sort();
             let name = Name::from_u128(OpKey::from_bytes(format!("ryucad.form\0{k}").as_bytes()).0);
-            (k, ryukei::sheet_metal::Form { name, faces })
+            (
+                k,
+                ryukei::sheet_metal::Form {
+                    name,
+                    faces,
+                    open: Vec::new(),
+                },
+            )
         })
         .collect()
 }
@@ -977,6 +988,7 @@ pub(crate) fn build_pattern(
                         shape,
                         radius,
                         chain: chain.clone(),
+                        open: Vec::new(),
                     },
                     label,
                 ));
@@ -1804,6 +1816,7 @@ mod tests {
             shape,
             radius: 0.0005,
             chain: Vec::new(),
+            open: Vec::new(),
         };
         let (body, j) =
             ryukei::sheet_metal::form(OpKey(2), &plate, &[spec], &SheetOptions::default(), &[])
@@ -2026,6 +2039,7 @@ mod tests {
             width: 0.005,
             depth: 0.0015,
             profile: ryukei::sheet_metal::BeadProfile::Round,
+            ends: [ryukei::sheet_metal::BeadEnd::Round; 2],
         };
         let offset = FormShape::Offset {
             height: 0.002,
@@ -2044,6 +2058,7 @@ mod tests {
                 shape,
                 radius: 0.0005,
                 chain,
+                open: Vec::new(),
             };
             let (body, j) = ryukei::sheet_metal::form(
                 OpKey(2),

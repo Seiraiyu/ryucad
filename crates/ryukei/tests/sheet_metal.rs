@@ -901,6 +901,7 @@ fn form_at(key: u128, x: f64, y: f64, up: bool, shape: FormShape) -> FormSpec {
         shape,
         radius: 0.0005,
         chain: Vec::new(),
+        open: Vec::new(),
     }
 }
 
@@ -921,7 +922,11 @@ fn forms_of(j: &ryukei::name::Journal, specs: &[FormSpec]) -> Vec<Form> {
                 .collect();
             faces.sort();
             faces.dedup();
-            Form { name: s.key, faces }
+            Form {
+                name: s.key,
+                faces,
+                open: Vec::new(),
+            }
         })
         .collect()
 }
@@ -1194,6 +1199,7 @@ fn path_forms() -> Vec<FormSpec> {
                 width: 0.005,
                 depth: 0.0015,
                 profile: Round,
+                ends: [ryukei::sheet_metal::BeadEnd::Round; 2],
             },
         ),
         with(
@@ -1204,6 +1210,7 @@ fn path_forms() -> Vec<FormSpec> {
                 width: 0.010,
                 depth: 0.0015,
                 profile: Flat,
+                ends: [ryukei::sheet_metal::BeadEnd::Round; 2],
             },
         ),
         with(
@@ -1325,6 +1332,7 @@ fn path_forms_volumes_are_the_plate_less_their_footprints_and_sizes_rename_nothi
             width: 0.005,
             depth: 0.002,
             profile: Round,
+            ends: [ryukei::sheet_metal::BeadEnd::Round; 2],
         },
         FormShape::Offset {
             height: 0.0025,

@@ -117,6 +117,7 @@ fn boss_form(b: &Body) -> Form {
     Form {
         name: Name::from_u128(77),
         faces: boss_faces(b),
+        open: Vec::new(),
     }
 }
 
@@ -179,6 +180,7 @@ fn at(x: f64, y: f64, up: bool, shape: FormShape) -> FormSpec {
         shape,
         radius: 0.0005,
         chain: Vec::new(),
+        open: Vec::new(),
     }
 }
 
@@ -654,6 +656,7 @@ fn a_path_form_without_its_path_is_refused_as_its_length() {
             width: 0.006,
             depth: 0.0015,
             profile: super::super::BeadProfile::Round,
+            ends: [super::super::BeadEnd::Round; 2],
         },
     );
     assert!(matches!(
@@ -690,6 +693,7 @@ fn bead_at(up: bool, width: f64, profile: super::super::BeadProfile) -> FormSpec
                 width,
                 depth: 0.0015,
                 profile,
+                ends: [super::super::BeadEnd::Round; 2],
             },
         )
     }

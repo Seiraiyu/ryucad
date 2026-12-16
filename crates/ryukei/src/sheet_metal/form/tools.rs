@@ -377,6 +377,107 @@ fn path_of(s: &FormSpec) -> Result<(Path, [(Point3, Vector3); 2]), Error> {
     ))
 }
 
+/// Where a form runs out through a wall (ryucad 45.A).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OpenEnd {
+    /// A point the wall must hold.
+    pub(crate) at: Point3,
+    /// The wall's outward normal there.
+    pub(crate) out: Vector3,
+    /// Whether the path meets the wall square (within the angular
+    /// resolution): a bead's end is by construction; an offset's open
+    /// stretch's neighbours must leave it so.
+    pub(crate) square: bool,
+}
+
+/// Each open bead
+/// end's point and outward direction (`-` the path's start tangent, `+`
+/// its end tangent), and each open stretch of an offset's loop, its
+/// middle and outward normal (right of the loop run counterclockwise),
+/// in the world. `Err` (the form's length) where the chain can't be read.
+pub(crate) fn open_ends(s: &FormSpec) -> Result<Vec<OpenEnd>, Error> {
+    let s = &FormSpec {
+        chain: chain::forward(&s.chain).ok_or_else(|| bad(FormSize::Length, s))?,
+        ..s.clone()
+    };
+    let f = s.frame;
+    let dir = |v: crate::geom::Vector2| f.x().get() * v.x + f.y().get() * v.y;
+    match s.shape {
+        FormShape::Bead { ends, .. } if !s.chain.is_empty() => {
+            let (_, [(p0, t0), (p1, t1)]) = path_of(s)?;
+            let mut out = Vec::new();
+            let end = |at, out| OpenEnd {
+                at,
+                out,
+                square: true,
+            };
+            if ends[0] == super::super::BeadEnd::Open {
+                out.push(end(p0, t0 * -1.0));
+            }
+            if ends[1] == super::super::BeadEnd::Open {
+                out.push(end(p1, t1));
+            }
+            Ok(out)
+        }
+        FormShape::Offset { .. } if !s.open.is_empty() => {
+            let lp =
+                chain::counterclockwise(&s.chain, 10).ok_or_else(|| bad(FormSize::Width, s))?;
+            let k = open_in_loop(s, &lp)?;
+            k.into_iter()
+                .map(|i| {
+                    let g = &lp[i];
+                    let (a, b) = chain::ends(g);
+                    let m = a + (b - a) * 0.5;
+                    let u = chain::tangent(g, g.t0).ok_or(Error::Degenerate)?;
+                    let right = crate::geom::Vector2::new(u.y, -u.x);
+                    let n = lp.len();
+                    let (before, after) = (&lp[(i + n - 1) % n], &lp[(i + 1) % n]);
+                    let across = |v: Option<crate::geom::Vector2>| {
+                        v.is_some_and(|v| {
+                            (v.x * u.x + v.y * u.y).abs() <= crate::tol::ANGULAR_RESOLUTION
+                        })
+                    };
+                    Ok(OpenEnd {
+                        at: f.to_world(m.x, m.y, 0.0),
+                        out: dir(right),
+                        square: across(chain::tangent(before, before.t1))
+                            && across(chain::tangent(after, after.t0)),
+                    })
+                })
+                .collect()
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// The spec's open stretches as indices into `lp` (its loop run
+/// counterclockwise by `chain::counterclockwise`, which reverses the
+/// order of a clockwise one), sorted; each a line whose neighbours are
+/// not open. `Err` (the form's width) otherwise.
+fn open_in_loop(s: &FormSpec, lp: &[Segment]) -> Result<Vec<usize>, Error> {
+    let n = s.chain.len();
+    let same = lp.len() == n
+        && lp
+            .iter()
+            .zip(&s.chain)
+            .all(|(a, b)| chain::ends(a).0 == chain::ends(b).0);
+    let mut out: Vec<usize> = s
+        .open
+        .iter()
+        .map(|&i| if same { i } else { n - 1 - i })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    for &i in &out {
+        let line = i < n && matches!(lp[i].curve, crate::geom::Curve2::Line2(_));
+        let lonely = !out.contains(&((i + 1) % n)) && !out.contains(&((i + n - 1) % n));
+        if !(line && lonely) || out.len() == n {
+            return Err(bad(FormSize::Width, s));
+        }
+    }
+    Ok(out)
+}
+
 /// The profile of `segments` in the plane through `o` spanned by `u`
 /// (its first coordinate) and `z` (its second).
 fn across(
@@ -388,10 +489,12 @@ fn across(
     profile(Frame::new(o, u.cross(z), u)?, segments)
 }
 
-/// `full` swept along `path`, closed at each end by `half` (from the
-/// centre line out) turned half a turn about `z` there: the sweep keyed
-/// `key`, the caps `part(key, 1)` and `part(key, 2)`, made one body by
-/// `part(key, 3)`.
+/// `full` swept along `path`, closed at each end `closed` marks by `half`
+/// (from the centre line out) turned half a turn about `z` there: the
+/// sweep keyed `key`, the caps `part(key, 1)` and `part(key, 2)`, made one
+/// body by `part(key, 3)`. An end left open ends in the sweep's own
+/// planar end face, square to the path (ryucad 45.A); with neither end
+/// closed the sweep is the body, unjoined.
 fn capped(
     key: OpKey,
     path: &Path,
@@ -399,6 +502,7 @@ fn capped(
     z: Vector3,
     full: Vec<Segment>,
     half: Vec<Segment>,
+    closed: [bool; 2],
 ) -> Result<Body, Error> {
     let u0 = z.cross(t0);
     let (body, _) = along(
@@ -407,22 +511,32 @@ fn capped(
         path,
         &AlongOptions::default(),
     )?;
-    let (start, _) = revolve(
-        part(key, 1),
-        &across(p0, u0, z, half.clone())?,
-        Axis::new(p0, z)?,
-        0.0,
-        PI,
-    )?;
-    let u1 = z.cross(t1);
-    let (end, _) = revolve(
-        part(key, 2),
-        &across(p1, u1, z, half)?,
-        Axis::new(p1, z * -1.0)?,
-        0.0,
-        PI,
-    )?;
-    joined(key, &body, &[(1, start), (2, end)])
+    let mut caps = Vec::new();
+    if closed[0] {
+        let (start, _) = revolve(
+            part(key, 1),
+            &across(p0, u0, z, half.clone())?,
+            Axis::new(p0, z)?,
+            0.0,
+            PI,
+        )?;
+        caps.push((1, start));
+    }
+    if closed[1] {
+        let u1 = z.cross(t1);
+        let (end, _) = revolve(
+            part(key, 2),
+            &across(p1, u1, z, half)?,
+            Axis::new(p1, z * -1.0)?,
+            0.0,
+            PI,
+        )?;
+        caps.push((2, end));
+    }
+    if caps.is_empty() {
+        return Ok(body);
+    }
+    joined(key, &body, &caps)
 }
 
 /// The rectangle `[a0, a1] × [b0, b1]` as a loop.
@@ -449,6 +563,7 @@ fn bead(
         width,
         depth,
         profile: kind,
+        ends: bead_ends,
     } = s.shape
     else {
         unreachable!("a bead");
@@ -506,19 +621,46 @@ fn bead(
         }
         _ => false,
     });
-    if spindle {
+    if spindle && bead_ends.contains(&super::super::BeadEnd::Round) {
         return Err(bad(FormSize::Width, s));
     }
     let (path, ends) = path_of(s)?;
     let z = s.frame.z().get();
-    let body = capped(piece, &path, ends, z, full, half_sec)?;
+    let closed = bead_ends.map(|e| e != super::super::BeadEnd::Open);
+    let body = capped(piece, &path, ends, z, full, half_sec, closed)?;
+    // An open end's cut runs `2t` on past its wall, so the plate's wall
+    // is cut back round the bead's mouth with no face left in the
+    // wall's plane.
+    let longer;
+    let (cut_path, cut_ends) = if closed == [true, true] {
+        (&path, ends)
+    } else {
+        let mut c = s.chain.clone();
+        let (first, last) = (&c[0], &c[c.len() - 1]);
+        let (a, ta) = (chain::ends(first).0, chain::tangent(first, first.t0));
+        let (b, tb) = (chain::ends(last).1, chain::tangent(last, last.t1));
+        let (ta, tb) = (ta.ok_or(Error::Degenerate)?, tb.ok_or(Error::Degenerate)?);
+        if !closed[0] {
+            let l = super::section::line(91, a - ta * (2.0 * t), a).ok_or(Error::Degenerate)?;
+            c.insert(0, l);
+        }
+        if !closed[1] {
+            c.push(super::section::line(92, b, b + tb * (2.0 * t)).ok_or(Error::Degenerate)?);
+        }
+        longer = path_of(&FormSpec {
+            chain: c,
+            ..s.clone()
+        })?;
+        (&longer.0, longer.1)
+    };
     let cut_body = capped(
         cut,
-        &path,
-        ends,
+        cut_path,
+        cut_ends,
         z,
         rect(-half, half, -2.0 * t, t),
         rect(0.0, half, -2.0 * t, t),
+        closed,
     )?;
     Ok((body, cut_body, half))
 }
@@ -559,6 +701,61 @@ fn loop_path(s: &FormSpec, lp: &[Segment]) -> Result<Path, Error> {
     Ok(Path { segments })
 }
 
+/// `lp` (counterclockwise) moved `d` to its left, as `chain::offset`
+/// moves it, but each `open` stretch (a line) moved `d_open` instead:
+/// shortened (or lengthened) by `d` at each end where its neighbours,
+/// square to it, now meet its line, and joined to them across the step
+/// `d_open - 0` by a short line where `d_open` isn't zero. Keyed from
+/// `base`.
+fn mixed(lp: &[Segment], d: f64, d_open: f64, open: &[usize], base: u128) -> Option<Vec<Segment>> {
+    if open.is_empty() {
+        return chain::offset(lp, d, base);
+    }
+    let moved = chain::offset(lp, d, base)?;
+    let mut out = Vec::with_capacity(moved.len() + 2 * open.len());
+    for (i, m) in moved.into_iter().enumerate() {
+        if !open.contains(&i) {
+            out.push(m);
+            continue;
+        }
+        let g = &lp[i];
+        let (a, b) = chain::ends(g);
+        let u = chain::tangent(g, g.t0)?;
+        let left = crate::geom::Vector2::new(-u.y, u.x);
+        let (a1, b1) = (a + u * d, b - u * d);
+        let (a2, b2) = (a1 + left * d_open, b1 + left * d_open);
+        let k = base + 100 + 3 * i as u128;
+        if d_open != 0.0 {
+            out.push(super::section::line(k, a1, a2)?);
+        }
+        out.push(super::section::line(base + i as u128, a2, b2)?);
+        if d_open != 0.0 {
+            out.push(super::section::line(k + 1, b2, b1)?);
+        }
+    }
+    Some(out)
+}
+
+/// The runs of `lp` between its open stretches, each from the stretch
+/// after one open stretch to the one before the next.
+fn runs(lp: &[Segment], open: &[usize]) -> Vec<Vec<Segment>> {
+    let n = lp.len();
+    open.iter()
+        .enumerate()
+        .map(|(j, &o)| {
+            let next = open[(j + 1) % open.len()];
+            let mut run = Vec::new();
+            let mut i = (o + 1) % n;
+            while i != next {
+                run.push(lp[i].clone());
+                i = (i + 1) % n;
+            }
+            run
+        })
+        .filter(|r| !r.is_empty())
+        .collect()
+}
+
 fn offset(
     piece: OpKey,
     cut: OpKey,
@@ -588,6 +785,41 @@ fn offset(
     ];
     let sec = bent(&pts, t, s.radius, false).ok_or_else(|| bad(FormSize::Ramp, s))?;
     let z = s.frame.z().get();
+    let open = open_in_loop(s, &lp)?;
+    if !open.is_empty() {
+        // Each run of ramped stretches swept as an open path, its ends
+        // square in the walls; the plate kept on the walls along the
+        // open stretches, the cut `2t` past them.
+        let mut tools: Vec<(u128, Body)> = Vec::new();
+        let mut first = None;
+        for (r, run) in runs(&lp, &open).iter().enumerate() {
+            let (p0, t0) = start_of(s, run)?;
+            let key = if r == 0 {
+                piece
+            } else {
+                part(piece, 10 + r as u128)
+            };
+            let (b, _) = along(
+                key,
+                &across(p0, z.cross(t0), z, sec.clone())?,
+                &loop_path(s, run)?,
+                &AlongOptions::default(),
+            )?;
+            if r == 0 {
+                first = Some(b);
+            } else {
+                tools.push((10 + r as u128, b));
+            }
+        }
+        let ring = first.ok_or_else(|| bad(FormSize::Width, s))?;
+        let inner = mixed(&lp, lead, 0.0, &open, 30).ok_or_else(|| bad(FormSize::Width, s))?;
+        tools.push((1, slab(part(piece, 1), s, inner, sign * height - t, t)?));
+        let body = joined(piece, &ring, &tools)?;
+        let outer = mixed(&lp, -(run + lead), -2.0 * t, &open, 40)
+            .ok_or_else(|| bad(FormSize::Width, s))?;
+        let cut_body = slab(cut, s, outer, -2.0 * t, 3.0 * t)?;
+        return Ok((body, cut_body, run + lead));
+    }
     let (p0, t0) = start_of(s, &lp)?;
     let (ring, _) = along(
         piece,

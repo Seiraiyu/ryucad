@@ -4657,6 +4657,7 @@ fn forms_section(golden: &mut Golden) {
         shape,
         radius: 0.0005,
         chain: Vec::new(),
+        open: Vec::new(),
     };
     let specs = [
         at(
@@ -4705,6 +4706,7 @@ fn forms_section(golden: &mut Golden) {
             Form {
                 name: sp.key,
                 faces,
+                open: Vec::new(),
             }
         })
         .collect();
@@ -4743,6 +4745,7 @@ fn louvres_and_collars_section(golden: &mut Golden) {
         shape,
         radius: 0.0005,
         chain: Vec::new(),
+        open: Vec::new(),
     };
     let specs = [
         at(
@@ -4801,6 +4804,7 @@ fn louvres_and_collars_section(golden: &mut Golden) {
             Form {
                 name: sp.key,
                 faces,
+                open: Vec::new(),
             }
         })
         .collect();
@@ -4821,8 +4825,8 @@ fn beads_and_offsets_section(golden: &mut Golden) {
     use core::f64::consts::{FRAC_PI_2, PI};
     use ryukei::geom::{Circle2, Curve2, Frame2, Line2, Point2, Vector2};
     use ryukei::sheet_metal::{
-        Allowance, BeadProfile, Form, FormShape, FormSpec, RefoldSpec, SheetOptions, UnfoldSpec,
-        form, recognize_with, refold, unfold,
+        Allowance, BeadEnd, BeadProfile, Form, FormShape, FormSpec, RefoldSpec, SheetOptions,
+        UnfoldSpec, form, recognize_with, refold, unfold,
     };
     use ryukei::sweep::{Segment, SegmentKey};
     let mut s = golden.section("beads_and_offsets");
@@ -4875,6 +4879,7 @@ fn beads_and_offsets_section(golden: &mut Golden) {
         shape,
         radius: 0.0005,
         chain,
+        open: Vec::new(),
     };
     let specs = [
         at(
@@ -4886,6 +4891,7 @@ fn beads_and_offsets_section(golden: &mut Golden) {
                 width: 0.005,
                 depth: 0.0015,
                 profile: BeadProfile::Round,
+                ends: [BeadEnd::Round; 2],
             },
             vec![
                 line(1, (0.0, 0.0), (0.03, 0.0)),
@@ -4934,6 +4940,7 @@ fn beads_and_offsets_section(golden: &mut Golden) {
             Form {
                 name: sp.key,
                 faces,
+                open: Vec::new(),
             }
         })
         .collect();

@@ -67,29 +67,86 @@ fn placed(tools: &[(ToolKey, Body)]) -> Vec<Tool<'_>> {
 /// `x` with its faces' names carried through `journal`: a split face's
 /// children, a merge's child; a deleted face dropped.
 pub fn form_renamed(x: &Form, journal: &Journal) -> Form {
-    let mut faces: BTreeSet<Name> = x.faces.iter().copied().collect();
-    for e in journal.events() {
-        match e {
-            Event::Split { parent, children } => {
-                if faces.remove(parent) {
-                    faces.extend(children.iter().copied());
+    let carry = |names: &[Name]| -> Vec<Name> {
+        let mut set: BTreeSet<Name> = names.iter().copied().collect();
+        for e in journal.events() {
+            match e {
+                Event::Split { parent, children } => {
+                    if set.remove(parent) {
+                        set.extend(children.iter().copied());
+                    }
                 }
-            }
-            Event::Merged { parents, child } => {
-                if parents.iter().any(|p| faces.remove(p)) {
-                    faces.insert(*child);
+                Event::Merged { parents, child } => {
+                    if parents.iter().any(|p| set.remove(p)) {
+                        set.insert(*child);
+                    }
                 }
+                Event::Deleted(n) => {
+                    set.remove(n);
+                }
+                _ => {}
             }
-            Event::Deleted(n) => {
-                faces.remove(n);
-            }
-            _ => {}
         }
-    }
+        set.into_iter().collect()
+    };
     Form {
         name: x.name,
-        faces: faces.into_iter().collect(),
+        faces: carry(&x.faces),
+        open: carry(&x.open),
     }
+}
+
+/// The forms `specs` made in `out`, read from `journal` (the union's,
+/// or [`form`]'s whole one), in `specs`' order: each one's faces those
+/// its piece placed; its open faces (ryucad 45.A) the faces a merge of
+/// one of those made that lie square to its side (an end merged into the
+/// plate's thickness wall). A face merged into a side (a lead into the
+/// plate's top) is the plate's.
+pub fn forms_made<'a>(
+    out: &Body,
+    journal: &Journal,
+    specs: impl IntoIterator<Item = &'a FormSpec>,
+) -> Vec<Form> {
+    let mut owner: BTreeMap<Name, u128> = BTreeMap::new();
+    for e in journal.events() {
+        if let Event::Placed { tool, to, .. } = e {
+            owner.insert(*to, tool.0);
+        }
+    }
+    specs
+        .into_iter()
+        .map(|s| {
+            let k = s.key.to_u128();
+            let faces: BTreeSet<Name> = owner
+                .iter()
+                .filter(|(_, o)| **o == k)
+                .map(|(n, _)| *n)
+                .collect();
+            let z = s.frame.z().get();
+            let mut open = BTreeSet::new();
+            for e in journal.events() {
+                let Event::Merged { parents, child } = e else {
+                    continue;
+                };
+                if !parents.iter().any(|p| faces.contains(p)) {
+                    continue;
+                }
+                let wall = match out.by_name(*child) {
+                    Some(crate::topo::EntityId::Face(f)) => super::shape::flat(out, f)
+                        .is_some_and(|fl| fl.normal.get().dot(z).abs() <= 1e-9),
+                    _ => false,
+                };
+                if wall {
+                    open.insert(*child);
+                }
+            }
+            Form {
+                name: s.key,
+                faces: faces.into_iter().collect(),
+                open: open.into_iter().collect(),
+            }
+        })
+        .collect()
 }
 
 /// Presses `specs` into `body`, a sheet-metal part with `forms` already
@@ -107,6 +164,13 @@ pub fn form(
     let t = model.thickness;
     let mut specs: Vec<&FormSpec> = specs.iter().collect();
     specs.sort_by_key(|s| s.key);
+    // Each form's open walls, found before any tool is built, so an open
+    // end off its wall is refused at once (ryucad 45.A).
+    let sides = side_faces(&model);
+    let open_walls = specs
+        .iter()
+        .map(|s| walls(body, &sides, s, model.tolerance))
+        .collect::<Result<Vec<_>, Error>>()?;
     let mut cuts = Vec::with_capacity(specs.len());
     let mut pieces = Vec::with_capacity(specs.len());
     let mut reach = Vec::with_capacity(specs.len());
@@ -118,27 +182,16 @@ pub fn form(
         pieces.push((ToolKey(k), piece));
     }
     meets(&specs, &reach, t)?;
-    inside(key, body, &model, &specs, &cuts)?;
+    inside(key, body, &sides, &open_walls, &specs, &cuts)?;
     let mut journal = Journal::new();
     let cut_op = OpKey(Name::derive(key, Role::SheetMetal(SheetMetalRole::FormCut), &[]).to_u128());
     let (base, j) = boolean(cut_op, BooleanOp::Subtract, body, &placed(&cuts))?;
     journal.append(j);
     let (out, j) = boolean(key, BooleanOp::Unite, &base, &placed(&pieces))?;
-    let mut made: BTreeMap<u128, BTreeSet<Name>> = BTreeMap::new();
-    for e in j.events() {
-        if let Event::Placed { tool, to, .. } = e {
-            made.entry(tool.0).or_default().insert(*to);
-        }
-    }
+    let made = forms_made(&out, &j, specs.iter().copied());
     journal.append(j);
     let mut after: Vec<Form> = forms.iter().map(|x| form_renamed(x, &journal)).collect();
-    for s in &specs {
-        let faces = made.remove(&s.key.to_u128()).unwrap_or_default();
-        after.push(Form {
-            name: s.key,
-            faces: faces.into_iter().collect(),
-        });
-    }
+    after.extend(made);
     if let Err(fault) = read(&out, options, &after) {
         return Err(SheetMetalError::NotSheetAfter {
             fault: Box::new(fault),
@@ -290,6 +343,7 @@ pub fn form_outline(s: &FormSpec, t: f64) -> Result<Vec<Point3>, Error> {
             width,
             depth,
             profile,
+            ..
         } => match profile {
             super::BeadProfile::Round => {
                 chain::round_drawn(width, depth, t, s.radius, s.up, false)
@@ -431,22 +485,28 @@ fn apart(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool {
     })
 }
 
-/// Refuses a footprint that reaches anything of `body` but its flanges'
-/// sides: each cut intersected with the body may keep, of the body's own
-/// faces, only those sides (or pieces split from them).
-fn inside(
-    key: OpKey,
-    body: &Body,
-    model: &SheetModel,
-    specs: &[&FormSpec],
-    cuts: &[(ToolKey, Body)],
-) -> Result<(), Error> {
-    let sides: BTreeSet<Name> = model
+/// Every flange side's faces.
+fn side_faces(model: &SheetModel) -> BTreeSet<Name> {
+    model
         .flanges
         .iter()
         .flat_map(|f| f.sides.iter().flat_map(|s| s.faces.iter().copied()))
-        .collect();
-    for (s, (k, cut)) in specs.iter().zip(cuts) {
+        .collect()
+}
+
+/// Refuses a footprint that reaches anything of `body` but its flanges'
+/// sides and the walls it runs out through (`open_walls`, ryucad 45.A):
+/// each cut intersected with the body may keep, of the body's own faces,
+/// only those (or pieces split from them).
+fn inside(
+    key: OpKey,
+    body: &Body,
+    sides: &BTreeSet<Name>,
+    open_walls: &[BTreeSet<Name>],
+    specs: &[&FormSpec],
+    cuts: &[(ToolKey, Body)],
+) -> Result<(), Error> {
+    for ((s, (k, cut)), walls) in specs.iter().zip(cuts).zip(open_walls) {
         let tool = [Tool {
             key: *k,
             body: cut,
@@ -480,7 +540,7 @@ fn inside(
             while let Some(&p) = parent.get(&root) {
                 root = p;
             }
-            if !sides.contains(&root) {
+            if !sides.contains(&root) && !walls.contains(&root) {
                 return Err(SheetMetalError::FormOffFlange {
                     form: s.key,
                     face: root,
@@ -490,4 +550,62 @@ fn inside(
         }
     }
     Ok(())
+}
+
+/// The thickness walls `s` runs out through (ryucad 45.A): for each open
+/// end, the planar face of `body` (not a side) whose plane holds its
+/// point within `tol` and whose outward normal is its outward direction
+/// within the angular resolution, the path meeting it square. None such:
+/// `FormOffFlange`, naming the planar face square to the sides nearest
+/// the end (the least name among equals).
+fn walls(
+    body: &Body,
+    sides: &BTreeSet<Name>,
+    s: &FormSpec,
+    tol: f64,
+) -> Result<BTreeSet<Name>, Error> {
+    let ends = tools::open_ends(s)?;
+    let mut out = BTreeSet::new();
+    let z = s.frame.z().get();
+    for end in ends {
+        let mut found = None;
+        let mut nearest: Option<(f64, Name)> = None;
+        for f in body.faces() {
+            let n = body.faces[f].name;
+            if sides.contains(&n) {
+                continue;
+            }
+            let Some(fl) = super::shape::flat(body, f) else {
+                continue;
+            };
+            let normal = fl.normal.get();
+            if normal.dot(z).abs() > 1e-9 {
+                continue;
+            }
+            let h = fl.height(end.at).abs();
+            if nearest.is_none_or(|(d, m)| (h, n) < (d, m)) {
+                nearest = Some((h, n));
+            }
+            let eps = tol + super::shape::face_tolerance(body, f);
+            let parallel = normal.cross(end.out).length() <= crate::tol::ANGULAR_RESOLUTION
+                && normal.dot(end.out) > 0.0;
+            if h <= eps && parallel && end.square {
+                found = Some(n);
+                break;
+            }
+        }
+        match found {
+            Some(n) => {
+                out.insert(n);
+            }
+            None => {
+                return Err(SheetMetalError::FormOffFlange {
+                    form: s.key,
+                    face: nearest.map_or(s.key, |(_, n)| n),
+                }
+                .into());
+            }
+        }
+    }
+    Ok(out)
 }
