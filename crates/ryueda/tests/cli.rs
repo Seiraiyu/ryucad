@@ -8289,6 +8289,12 @@ fn assert_breakout_silk_only(findings: &Value) {
     assert_eq!(
         got,
         [
+            // v33_main runs through C1/1 500 µm off its centre (ryueda
+            // 22.B's interchange warning).
+            (
+                &json!("drc_connect_off_centre"),
+                &json!(format!("{id}:track/v33_main"))
+            ),
             (&json!("silk_off_board"), &json!(format!("{id}:C1"))),
             (&json!("silk_off_board"), &json!(format!("{id}:J1")))
         ],
@@ -8312,9 +8318,10 @@ fn the_breakout_board_is_clean_and_exports() {
     let s = p.ok(&["board", "status", id]);
     assert_eq!(s["unplaced"], 0, "{s}");
     assert_eq!(s["nets"]["open"], 0, "{s}");
+    // C1's and J1's silk, and v33_main off C1/1's centre (ryueda 22.B).
     assert_eq!(
         (&s["errors"], &s["warnings"]),
-        (&json!(0), &json!(2)),
+        (&json!(0), &json!(3)),
         "{s}"
     );
     // ryueda 8.A: no copper layer is empty (in2 holds the through vias'
@@ -9110,7 +9117,9 @@ fn a_route_that_shorts_two_nets_is_refused() {
     }
     assert_eq!(
         s["error"]["details"]["report"]["by_code"],
-        json!({"copper_dangling": 1}),
+        // The stub runs through a pad off its centre (ryueda 22.B's
+        // warning): Allegro would leave it dangling as well.
+        json!({"copper_dangling": 1, "drc_connect_off_centre": 1}),
         "{s}"
     );
 }
@@ -9908,13 +9917,14 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
     let s = p.ok(&["board", "status", id]);
     assert_eq!(s["unplaced"], 0, "{s}");
     assert_eq!(s["nets"]["open"], 0, "{s}");
+    // One track on a via 1 mm off its centre (ryueda 22.B's warning).
     assert_eq!(
         (&s["errors"], &s["warnings"]),
-        (&json!(0), &json!(0)),
+        (&json!(0), &json!(1)),
         "{s}"
     );
     let d = p.ok(&["board", "drc", id]);
-    assert_eq!(d["findings"], json!([]), "{d}");
+    assert_eq!(d["by_code"], json!({"drc_connect_off_centre": 1}), "{d}");
     assert_eq!(d["incomplete"], false, "{d}");
     for top in [&p.direct, &p.daemon] {
         let proj = ryueda::project::Project::load(&top.join("board")).unwrap();
@@ -12223,7 +12233,16 @@ fn an_ipc2581_board_imports_as_a_board_only_design() {
     assert_eq!(c["ok"], true, "{c}");
     let board = a["boards"][0].as_str().unwrap();
     let d = p.ok(&["board", "drc", board]);
-    assert!(d["findings"].as_array().unwrap().is_empty(), "{d}");
+    // Clean but for a track the fixture runs through a via off its centre
+    // (ryueda 22.B's interchange warning).
+    assert!(
+        d["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["code"] == "drc_connect_off_centre"),
+        "{d}"
+    );
     let u = p.ok(&["import", "update", name]);
     assert!(u["changed"].as_array().unwrap().is_empty(), "{u}");
 }
@@ -13769,7 +13788,12 @@ fn the_bucks_bodies_keep_it_clean_and_model_it() {
     let p = Pair::buck_bodies();
     let id = buck_board::BOARD;
     let drc = p.ok(&["board", "drc", id]);
-    assert_eq!(drc["findings"], json!([]), "{drc}");
+    // Clean but for its one track off a via's centre (ryueda 22.B).
+    assert_eq!(
+        drc["by_code"],
+        json!({"drc_connect_off_centre": 1}),
+        "{drc}"
+    );
     let m = p.ok(&["board", "mcad", id, "--out", "m"]);
     assert_eq!(m["counts"]["parts"], 20, "{m}");
     let dir = p.direct.join("board/m");
@@ -13807,7 +13831,12 @@ fn the_buck_fits_its_enclosure() {
     }
     let id = enclosure_board::BOARD;
     let drc = p.ok(&["board", "drc", id]);
-    assert_eq!(drc["findings"], json!([]), "{drc}");
+    // Clean but for the buck's one track off a via's centre (ryueda 22.B).
+    assert_eq!(
+        drc["by_code"],
+        json!({"drc_connect_off_centre": 1}),
+        "{drc}"
+    );
     let check = p.ok(&["board", "envelope", "apply", id, &envelope, "--check"]);
     assert_eq!(check["applied"], true, "{check}");
     p.ok(&["board", "mcad", id, "--out", "m"]);

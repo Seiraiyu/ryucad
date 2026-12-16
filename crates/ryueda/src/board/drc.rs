@@ -1564,7 +1564,6 @@ const SCOPED: &[Code] = &[
     Code::DrcKeepout,
     Code::SilkRefOverlap,
     Code::SilkOffBoard,
-    Code::DrcConnectOffCentre,
 ];
 
 impl BoardCheck {
@@ -1945,7 +1944,9 @@ const RULES: [Rule; 23] = [
     |c| super::pairs::judge(c.shapes, c.board, c.rules),
     |c| super::controlled::judge(c.shapes, &c.conn.built.layout, c.board, c.rules),
     |c| super::length::judge(c.shapes, &c.stackup, c.board, c.rules),
-    |c| connect_off_centre(c.conn, c.shapes, c.board, c.scope),
+    // Every track each time: a finding turns on the via or pad a track
+    // touches as much as on the track, so no dirty set scopes it.
+    |c| connect_off_centre(c.conn, c.shapes, c.board, Scope::All),
 ];
 
 /// `board_layer_empty` (ryueda 8.A, a warning): each copper layer with

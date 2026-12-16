@@ -39,5 +39,5 @@ board.near a47c48ac7894737a57becfa7f5d1d79a
 board.overlaps 9041e6619475a63d11b8dd91605d64dc
 board.route.candidates 2ab23f7d1f155b8afc1bee0932f273d5
 board.route.search 636da65c7bf6fedcd887b9e174e209b8
-board.swap 30b5368a596cc57a77a205c4be8f4cce
+board.swap 4f7bdae29837e0f2307105f097a7e3a0
 board.unroute 8bba94bd3017ff14aafcb68beff341e3
