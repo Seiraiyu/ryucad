@@ -126,6 +126,64 @@ impl Cylinders {
     }
 }
 
+/// A hole's warnings after its tools were applied, sorted (#1463): a
+/// place whose tool removed nothing (`feature_no_effect` naming its
+/// `point` and `target`) while its drill is on a bore of that target it
+/// takes threads the bore. Its warning goes and its key is returned
+/// (claimed). One whose drill is only in bores wider than it takes keeps
+/// its warning with `reason: bore_too_large`, the narrowest such bore's
+/// `diameter_m` and the `range_m` it takes. `lines` are the places'
+/// keys, mouths and unit drilling directions; `depth` how deep the drill
+/// reaches (its tip, or infinity for through and up-to holes).
+pub fn claim(
+    warnings: Vec<serde_json::Value>,
+    targets: &[(&crate::doc::id::Id, &Built)],
+    lines: &[(crate::doc::id::Id, Point3, Vector3)],
+    depth: f64,
+    s: &crate::hole::derive::Sizes,
+) -> (Vec<serde_json::Value>, Vec<crate::doc::id::Id>) {
+    use serde_json::json;
+    let [lo, hi] = takes(s);
+    let mut kept = Vec::with_capacity(warnings.len());
+    let mut claimed = Vec::new();
+    for mut w in warnings {
+        let place = (w["code"] == "feature_no_effect")
+            .then(|| Some((w["point"].as_str()?, w["target"].as_str()?)))
+            .flatten();
+        let line = place.and_then(|(p, _)| lines.iter().find(|(k, ..)| k.as_str() == p));
+        let body = place.and_then(|(_, t)| targets.iter().find(|(id, _)| id.as_str() == t));
+        let (Some((key, at, down)), Some((_, b))) = (line, body) else {
+            kept.push(w);
+            continue;
+        };
+        let bores = Cylinders::of(b).coaxial(*at, *down, depth);
+        if bores.iter().any(|x| (lo..=hi).contains(&x.diameter)) {
+            claimed.push(key.clone());
+            continue;
+        }
+        if let Some(x) = bores
+            .iter()
+            .filter(|x| x.diameter > hi)
+            .min_by(|a, b| a.diameter.total_cmp(&b.diameter))
+        {
+            let mm = |v: f64| crate::measure::number(v * 1e3);
+            let message = format!(
+                "{} (its drill is in a bore {} mm across, wider than the {} to {} mm it takes)",
+                w["message"].as_str().unwrap_or_default(),
+                mm(x.diameter),
+                mm(lo),
+                mm(hi)
+            );
+            w["reason"] = json!("bore_too_large");
+            w["diameter_m"] = json!(x.diameter);
+            w["range_m"] = json!([lo, hi]);
+            w["message"] = json!(message);
+        }
+        kept.push(w);
+    }
+    (kept, claimed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

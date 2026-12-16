@@ -687,3 +687,64 @@ fn a_bodys_bores_coaxial_with_a_drill() {
     let above = ryukei::geom::Point3::new(0.01, 0.01, 0.03);
     assert!(cyl.coaxial(above, down, 0.005).is_empty());
 }
+
+/// The block's volume less a bore of radius `r` mm right through it.
+fn bored(z: f64, r: f64) -> f64 {
+    20.0 * 20.0 * z - PI * r * r * z
+}
+
+/// Solid `b`'s volume in mm³ after the part's last feature, checked.
+fn volume_b(s: &mut Session) -> f64 {
+    let b = solid_b(s);
+    assert!(ryukei::check::check(&b.body).is_empty());
+    let m = ryukei::mesh::tessellate(&b.body, &ryukei::mesh::MeshParams::new(2e-6, 0.1)).unwrap();
+    ryukei_testkit::mesh::volume_and_area(&m).0 * 1e9
+}
+
+#[test]
+fn a_tapped_hole_threads_a_bore_already_there() {
+    // An extrusion's 5 mm bore, and one 5.1 mm across (inside M6's
+    // range): tapping either from the top drills nothing and warns of
+    // nothing (#1463).
+    for r in [2.5, 2.55] {
+        let (_dir, mut s) = block(20.0);
+        bore(&mut s, "bore", r, 20.0);
+        let v = must(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "hole", "id": "t", "sketch": "top",
+                   "points": ["c"], "spec": "M6x1.0-6H THRU"}),
+        );
+        assert!(v.get("warnings").is_none(), "{v}");
+        let part = Id::parse("p", "part").unwrap();
+        assert_eq!(s.rebuilt(&part).unwrap().warnings(&part), Vec::<Value>::new());
+        near(volume_b(&mut s), bored(20.0, r));
+    }
+}
+
+#[test]
+fn a_bore_too_large_for_the_thread_is_still_no_effect() {
+    let (_dir, mut s) = block(20.0);
+    bore(&mut s, "bore", 3.0, 20.0);
+    let v = must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "id": "t", "sketch": "top",
+               "points": ["c"], "spec": "M6x1.0-6H THRU"}),
+    );
+    let w = &v["warnings"][0];
+    assert_eq!(
+        (&w["code"], &w["point"], &w["reason"]),
+        (&json!("feature_no_effect"), &json!("c"), &json!("bore_too_large")),
+        "{v}"
+    );
+    assert!((w["diameter_m"].as_f64().unwrap() - 0.006).abs() < 1e-12, "{w}");
+    let range: Vec<f64> = w["range_m"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_f64().unwrap())
+        .collect();
+    assert!((range[0] - 0.004817).abs() < 1e-12 && (range[1] - 0.005253).abs() < 1e-12);
+    assert!(w["message"].as_str().unwrap().contains("6 mm across"), "{w}");
+}

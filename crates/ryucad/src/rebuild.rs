@@ -1392,9 +1392,23 @@ fn build_body(
         &tools,
         run,
     );
+    // A hole's place whose tool removed nothing because its drill is on
+    // a bore already there threads that bore: claimed, its warning gone
+    // (#1463); one in a bore too large says so.
+    let (made, claimed) = match (&holes, made) {
+        (Some((h, (spots, sizes))), Ok((solids, warnings))) => {
+            let tip = crate::hole::depths(h, sizes).1;
+            let depth = if tip.is_finite() { tip } else { f64::INFINITY };
+            let (warnings, claimed) =
+                crate::hole::bore::claim(warnings, &targets, &spots.lines(), depth, sizes);
+            (Ok((solids, warnings)), claimed)
+        }
+        (_, made) => (made, Vec::new()),
+    };
     // A tool that changed nothing still applied its body: a pattern of
     // it may reach what it missed (#816).
     let applied = Arc::new(Applied::new(Arc::clone(&own), operation, places, others));
+    let _ = claimed; // recorded in Applied by Task 5
     let made = made.map(|(solids, warnings)| Made {
         applied: Some(applied),
         warnings: missed
@@ -1414,6 +1428,22 @@ fn build_body(
 enum Spots<'s> {
     Sketch(&'s crate::sketch::Solved, Vec<(Id, Point3)>),
     Places(Vec<(Id, crate::hole::place::Mouth)>),
+}
+
+impl Spots<'_> {
+    /// Each place's key, mouth and unit drilling direction.
+    fn lines(&self) -> Vec<(Id, Point3, Vector3)> {
+        match self {
+            Spots::Sketch(solved, points) => {
+                let down = -solved.frame.apply_vector(Vector3::new(0.0, 0.0, 1.0));
+                points.iter().map(|(p, at)| (p.clone(), *at, down)).collect()
+            }
+            Spots::Places(mouths) => mouths
+                .iter()
+                .map(|(k, m)| (k.clone(), m.at, m.down))
+                .collect(),
+        }
+    }
 }
 
 /// The rebuild step of a feature that makes a body of its own (its
