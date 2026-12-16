@@ -393,3 +393,53 @@ fn a_download_streams_into_a_writer_up_to_its_limit() {
     let e = c.download_to("/api/v1/links/x", 5, &mut Full).unwrap_err();
     assert_eq!(e.code, Code::Io);
 }
+
+#[test]
+fn the_spool_keeps_bytes_as_files_and_links_them() {
+    use ryu_doc::error::Code;
+    use ryu_review::testing::Spool;
+    let d = tempfile::tempdir().unwrap();
+    let s = Spool::start("acme/w", d.path());
+    let c = Client::new(&s.url, "t");
+    let h = blake3_hex(b"pdf");
+    let has = |c: &Client| {
+        c.post(
+            "/repos/acme/w/documents/has",
+            &j!({"schema": 1, "blake3": [&h]}),
+        )
+        .unwrap()["held"]
+            .clone()
+    };
+    assert_eq!(has(&c), j!([]));
+    let file = d.path().join("src.pdf");
+    std::fs::write(&file, b"pdf").unwrap();
+    let v = c
+        .put_file(&format!("/repos/acme/w/documents/{h}"), &file)
+        .unwrap();
+    assert_eq!(
+        (v["size"].as_u64(), v["held"].as_bool()),
+        (Some(3), Some(false))
+    );
+    assert_eq!(std::fs::read(d.path().join(&h)).unwrap(), b"pdf");
+    assert_eq!(has(&c), j!([&h]));
+    // The wrong bytes under a key are refused and nothing is kept.
+    let e = c
+        .put_bytes(
+            &format!("/repos/acme/w/documents/{}", blake3_hex(b"x")),
+            b"y",
+        )
+        .unwrap_err();
+    assert_eq!(e.code, Code::ReviewInvalidRequest);
+    assert!(!d.path().join(blake3_hex(b"x")).exists());
+    let v = c.get(&format!("/repos/acme/w/documents/{h}")).unwrap();
+    let mut got = Vec::new();
+    c.download_to(v["url"].as_str().unwrap(), 4, &mut got)
+        .unwrap();
+    assert_eq!(got, b"pdf");
+    let e = c.get("/repos/acme/w/documents/nope").unwrap_err();
+    assert_eq!(e.code, Code::ReviewNotFound);
+}
+
+fn blake3_hex(b: &[u8]) -> String {
+    ryu_review::testing::blake3_hex(b)
+}
