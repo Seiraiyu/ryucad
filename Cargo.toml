@@ -18,6 +18,13 @@ opt-level = 3
 [profile.dev.package.num-rational]
 opt-level = 3
 
+# BLAKE3 hashes documents' bytes (ryuplm's cache, the store stand-ins);
+# unoptimised, `pure` hashes at a fraction of its speed, and ryuplm's
+# memory test (tests/document_memory.rs) hashes 64 MiB several times.
+# The hashes are the same at every level.
+[profile.dev.package.blake3]
+opt-level = 3
+
 # PR CI's tests (.github/workflows/ci.yml): the dev profile, a little
 # optimized and without debug info, so the workspace builds and tests in
 # minutes rather than the hour a debug build takes. The golden hashes hold
