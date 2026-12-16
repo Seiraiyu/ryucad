@@ -482,7 +482,15 @@ fn boards(golden: &mut Golden, at: &Path) {
 /// between two of its through vias; its pads, DRC, copper, an `in1`
 /// render and package, alike on one thread and eight.
 fn four_layers(golden: &mut Golden, at: &Path) {
-    type Got = (Value, String, Value, Value, Value, BTreeMap<String, String>);
+    type Got = (
+        Value,
+        String,
+        Value,
+        Value,
+        Value,
+        BTreeMap<String, String>,
+        (String, String),
+    );
     let id = breakout_board::BOARD;
     let mut first: Option<Got> = None;
     for threads in [1, 8] {
@@ -497,6 +505,10 @@ fn four_layers(golden: &mut Golden, at: &Path) {
         for args in FOUR {
             ryueda(&board, threads, args);
         }
+        let stack_files = (
+            std::fs::read_to_string(board.join(format!("boards/{id}/vias/g_stack.json"))).unwrap(),
+            std::fs::read_to_string(board.join("library/footprints/pinheader_1x04.json")).unwrap(),
+        );
         let mut show = ryueda(&board, threads, &["board", "show", id, "--pads"]);
         if let Some(o) = show.as_object_mut() {
             o.remove("revision");
@@ -569,13 +581,19 @@ fn four_layers(golden: &mut Golden, at: &Path) {
             layout,
             serde_json::json!(islands),
             exported,
+            stack_files,
         );
         match &first {
             None => first = Some(got),
             Some(one) => assert_eq!(&got, one, "one thread and eight"),
         }
     }
-    let (show, svg, drc, layout, islands, exported) = first.unwrap();
+    let (show, svg, drc, layout, islands, exported, (via, footprint)) = first.unwrap();
+    let h = |t: &str| blake3::hash(t.as_bytes()).to_hex()[..32].to_owned();
+    golden.got.insert("board.four.padstack.via".into(), h(&via));
+    golden
+        .got
+        .insert("board.four.padstack.footprint".into(), h(&footprint));
     golden.json("board.four.show", &show);
     golden.got.insert("board.four.in1.svg".into(), svg);
     golden.json("board.four.drc", &drc);
@@ -2372,6 +2390,32 @@ const FOUR: &[&[&str]] = &[
         "via/g_c3",
         "--id",
         "gnd_in1",
+    ],
+    // A padstack (ryueda 22.B, #1402): a via on gnd_in1's middle, 400 µm
+    // on in1 and its unused copper left out, and J1's pin 1 with a
+    // smaller inner pad, keeping only its span's ends where unused.
+    &[
+        "board",
+        "via",
+        "add",
+        breakout_board::BOARD,
+        "--net",
+        "rail:gnd",
+        "--at",
+        "7.275,1.575",
+        "--id",
+        "g_stack",
+        "--diameter-on",
+        "in1=0.4",
+        "--unused",
+        "remove",
+    ],
+    &[
+        "footprint",
+        "edit",
+        "pinheader_1x04",
+        "--ops",
+        r#"[{"op":"set","pad":"p1","stack":{"inner":{"shape":"circle","size":["1.2","1.2"]}},"unused":"remove_keep_ends"}]"#,
     ],
 ];
 
