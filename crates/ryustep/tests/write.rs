@@ -1126,8 +1126,8 @@ fn a_report_counts_what_was_written() {
 /// pipe fills are written as NURBS over their whole turn, trimmed to
 /// their band. The seamed body a writer writes heals back checked, with
 /// the same volume, and the file is written. (Reading such a file back
-/// is refused as `OutsideSizeBox` for regular spline pipe fills too, a
-/// fault of its own.)
+/// is refused as `OutsideSizeBox` for regular spline pipe fills too,
+/// #1689.)
 #[test]
 #[cfg_attr(
     debug_assertions,
