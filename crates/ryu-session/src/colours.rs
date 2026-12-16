@@ -14,14 +14,18 @@ pub const NOTE: Rgb = [0.30, 0.58, 1.0];
 
 /// Participants' colours, in turn: apart from each other for colour-blind
 /// eyes too. A participant's marks and pins are drawn in theirs, in the
-/// window and in renders alike.
+/// window and in renders alike. Picked with ryusch's diff roles (#921,
+/// ryueda-app's `core::palette_search`): CIEDE2000 at least 10 under
+/// normal, protan, deutan and tritan vision against each other, ryueda's
+/// selection, hover and diff marks on either paper, and ryucad-app's
+/// selection, viewports and model.
 pub const PARTICIPANTS: [Rgb; 6] = [
-    [0.79, 0.34, 0.73],
-    [0.97, 0.59, 0.34],
-    [0.35, 0.57, 0.07],
-    [0.54, 0.47, 0.99],
-    [0.90, 0.35, 0.40],
-    [0.28, 0.63, 0.61],
+    [0.80, 0.00, 0.57],
+    [0.92, 0.64, 0.00],
+    [0.33, 0.45, 0.16],
+    [0.39, 0.17, 0.99],
+    [0.89, 0.16, 0.32],
+    [0.05, 0.66, 0.47],
 ];
 
 /// A participant's colour: the same everywhere, from their ID or name.

@@ -315,3 +315,46 @@ fn smoke_draws_a_project_with_two_designs() {
     assert!(v["sheet"].is_string(), "{v}");
     assert!(v["frame"]["drawn_pixels"].as_u64().unwrap() > 0, "{v}");
 }
+
+/// Help › About ryueda names the build, the project and the adapter, and
+/// the status line names the daemon's version (#1578).
+#[test]
+fn help_about_names_the_build() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = breakout("about");
+    let mut h = window(&root);
+    frames(&mut h, |a| shown(a).is_some());
+    h.get_by_label("Help").click();
+    h.run_steps(3);
+    h.get_by_label_contains("About ryueda").click();
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(h.state().help.about);
+    let v = ryueda::proto::VersionInfo::current();
+    for want in ["Commit", "Protocol", "Project", "Adapter", "Copy"] {
+        h.get_by_label(want);
+    }
+    h.get_by_label(v.commit.as_str());
+    h.get_by_label(&format!("Release notes for {}", v.ryueda));
+    // The menu's other two windows.
+    h.get_by_label("Help").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Keyboard shortcuts").click();
+    h.run_steps(3);
+    assert!(h.state().help.shortcuts);
+    h.get_by_label("Help").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Driving ryueda from an agent")
+        .click();
+    h.run_steps(3);
+    assert!(h.state().help.agents);
+    assert!(
+        h.get_all_by_label_contains("ryueda comments --open")
+            .count()
+            >= 2
+    );
+}

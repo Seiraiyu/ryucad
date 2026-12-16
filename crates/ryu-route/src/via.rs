@@ -83,27 +83,7 @@ pub fn via_sites<K: Clone>(
     let mut out = Vec::new();
     for (n, (_, x, y)) in cands.into_iter().enumerate() {
         let p = Point::new(x, y);
-        let disc = Body::stroke(p, p, diameter);
-        let blocker = span.iter().find_map(|&layer| {
-            obstacles
-                .near(layer, &disc, clearances.reach())
-                .into_iter()
-                .filter(|i| i.blocks.stops(crate::world::Placing::Via))
-                .find(|i| {
-                    let floor = clearances.via_floor(net, i, layer);
-                    let need = if i.net == Some(net) {
-                        match floor {
-                            Some(f) => f,
-                            None => return false,
-                        }
-                    } else {
-                        clearances.need(net, i, layer).max(floor.unwrap_or(0))
-                    };
-                    measure::closer(&disc, &i.body, need) != Verdict::No
-                })
-                .map(|i| i.key)
-        });
-        match blocker {
+        match via_blocker(p, diameter, span, net, obstacles, clearances) {
             None if also(p) => {
                 out.push(p);
                 if out.len() >= count {
@@ -116,6 +96,42 @@ pub fn via_sites<K: Clone>(
         }
     }
     (out, nearest_blocked_by)
+}
+
+/// What keeps a via of `diameter` for `net` off `at` on some layer of
+/// `span` (another net's copper or drill, or a keepout of vias, within
+/// its clearance; uncertain counts as blocked), or `None` when it fits:
+/// the legaliser's own test, for a site proposed elsewhere (ryueda
+/// 17.C's escape patterns).
+pub fn via_blocker<K: Clone>(
+    at: Point,
+    diameter: Nm,
+    span: &[usize],
+    net: u32,
+    obstacles: &impl Obstacles<K>,
+    clearances: &impl Clearances<K>,
+) -> Option<K> {
+    let disc = Body::stroke(at, at, diameter);
+    span.iter().find_map(|&layer| {
+        obstacles
+            .near(layer, &disc, clearances.reach())
+            .into_iter()
+            .filter(|i| i.blocks.stops(crate::world::Placing::Via))
+            .find(|i| {
+                // Its own net's copper blocks it only by a floor (#1475).
+                let floor = clearances.via_floor(net, i, layer);
+                let need = if i.net == Some(net) {
+                    match floor {
+                        Some(f) => f,
+                        None => return false,
+                    }
+                } else {
+                    clearances.need(net, i, layer).max(floor.unwrap_or(0))
+                };
+                measure::closer(&disc, &i.body, need) != Verdict::No
+            })
+            .map(|i| i.key)
+    })
 }
 
 #[cfg(test)]
@@ -288,6 +304,42 @@ mod tests {
             )
             .unwrap(),
             sites[0]
+        );
+    }
+
+    #[test]
+    fn via_blocker_is_the_legalisers_own_test() {
+        let w = Pads(vec![pad(1, 0, 0)]);
+        // On the pad: blocked by it; far off: clear.
+        assert_eq!(
+            via_blocker(P::new(0, 0), 600_000, &[0], 2, &w, &Flat(150_000)),
+            Some(1)
+        );
+        assert_eq!(
+            via_blocker(P::new(3_000_000, 0), 600_000, &[0], 2, &w, &Flat(150_000)),
+            None
+        );
+        // Its own net's copper never blocks it.
+        assert_eq!(
+            via_blocker(P::new(0, 0), 600_000, &[0], 9, &w, &Flat(150_000)),
+            None
+        );
+        // The finder's first site passes it.
+        let (sites, _) = via_sites(
+            P::new(0, 0),
+            50_000,
+            2_000_000,
+            600_000,
+            &[0],
+            2,
+            &w,
+            &Flat(150_000),
+            1,
+            &|_| true,
+        );
+        assert_eq!(
+            via_blocker(sites[0], 600_000, &[0], 2, &w, &Flat(150_000)),
+            None
         );
     }
 }

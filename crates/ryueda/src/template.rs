@@ -38,6 +38,16 @@ pub struct PinSpec {
     /// op-amp's amplifiers); `None` for a pin every unit has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<u32>,
+    /// The side a pin table puts it on, over its role's (#1593).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
+    /// The function group a pin table puts it with, over the standards'
+    /// patterns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Other names and types it can take, as MCUs list them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternates: Vec<crate::symbol::Alternate>,
 }
 
 fn pin(name: &str, at: Point, side: Side, length_nm: i64, ty: PinType) -> Pin {
@@ -294,12 +304,12 @@ fn checked(pins: &[PinSpec]) -> Result<()> {
     let mut seen = std::collections::BTreeSet::new();
     for (i, p) in pins.iter().enumerate() {
         if !crate::symbol::pin_number_ok(&p.number) {
-            return Err(Error::new(Code::InvalidParam, format!("pin number {:?} has white space, a control character or /, or is longer than 32", p.number))
+            return Err(Error::new(Code::SymbolPinsInvalid, format!("pin number {:?} has white space, a control character or /, or is longer than 32", p.number))
                 .with("pointer", format!("/pins/{i}/number")));
         }
         if !seen.insert(p.number.as_str()) {
             return Err(Error::new(
-                Code::DuplicateId,
+                Code::SymbolPinsInvalid,
                 format!("pin {} is given twice", p.number),
             )
             .with("pointer", format!("/pins/{i}/number")));
@@ -315,6 +325,17 @@ fn checked(pins: &[PinSpec]) -> Result<()> {
 /// middle, the body grown until every name fits with the margin. A
 /// connector is one column on the left, in the order given.
 fn boxed(class: Class, pins: &[PinSpec], st: &Standards) -> Result<Symbol> {
+    let mut s = boxed_bare(class, pins, st)?;
+    for spec in pins.iter().filter(|p| !p.alternates.is_empty()) {
+        if let Some(p) = s.pins.get_mut(&spec.number) {
+            p.alternates = spec.alternates.clone();
+        }
+    }
+    Ok(s)
+}
+
+/// [`boxed`] without the pins' alternates.
+fn boxed_bare(class: Class, pins: &[PinSpec], st: &Standards) -> Result<Symbol> {
     checked(pins)?;
     let g = st.grid_nm;
     let p = 2 * g;
@@ -376,10 +397,11 @@ fn boxed(class: Class, pins: &[PinSpec], st: &Standards) -> Result<Symbol> {
     ) = Default::default();
     let mut free = Vec::new();
     for s in pins {
-        match st
-            .role(&s.name, s.ty)
-            .and_then(|r| rule.sides.get(&r).copied())
-        {
+        let side = s.side.or_else(|| {
+            st.role(&s.name, s.ty)
+                .and_then(|r| rule.sides.get(&r).copied())
+        });
+        match side {
             Some(Side::Left) => left.push(s),
             Some(Side::Right) => right.push(s),
             Some(Side::Up) => top.push(s),
@@ -392,7 +414,11 @@ fn boxed(class: Class, pins: &[PinSpec], st: &Standards) -> Result<Symbol> {
     let mut runs: Vec<Vec<&PinSpec>> = Vec::new();
     let mut run_of: BTreeMap<String, usize> = BTreeMap::new();
     for s in free {
-        match rule.groups.then(|| st.group_of(&s.name)).flatten() {
+        let group = match &s.group {
+            Some(g) => Some((g.as_str(), None)),
+            None => rule.groups.then(|| st.group_of(&s.name)).flatten(),
+        };
+        match group {
             Some((group, _)) => match run_of.get(group) {
                 Some(&i) => runs[i].push(s),
                 None => {
@@ -483,6 +509,86 @@ fn boxed(class: Class, pins: &[PinSpec], st: &Standards) -> Result<Symbol> {
             unit: None,
         }]),
     })
+}
+
+/// A symbol drawn from a pin table (`symbol create --from-pins`,
+/// `libcomp create --from`, #1593): a box of `class` (ic, regulator or
+/// connector) for one unit, or one box per unit when the pins name units,
+/// every pin naming one. Each unit's box is laid out alone; its pins and
+/// body carry its unit, units numbered 1 to n in the table's order of
+/// unit numbers.
+pub fn from_pins(name: &str, class: Class, pins: &[PinSpec], st: &Standards) -> Result<Symbol> {
+    if !matches!(class, Class::Ic | Class::Regulator | Class::Connector) {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!(
+                "a pin table draws a box: ic, regulator or connector, not {}",
+                class.as_str()
+            ),
+        )
+        .with("param", "class"));
+    }
+    if pins.iter().all(|p| p.unit.is_none()) {
+        let mut s = boxed(class, pins, st)?;
+        s.name = name.to_owned();
+        return finished(s);
+    }
+    if let Some(i) = pins.iter().position(|p| p.unit.is_none()) {
+        return Err(Error::new(
+            Code::SymbolPinsInvalid,
+            "pins name their unit, or none does",
+        )
+        .with("pointer", format!("/pins/{i}/unit")));
+    }
+    checked(pins)?;
+    let units: std::collections::BTreeSet<u32> = pins.iter().filter_map(|p| p.unit).collect();
+    let mut out = Symbol {
+        name: name.to_owned(),
+        units: units.len() as u32,
+        class: Some(class),
+        pins: BTreeMap::new(),
+        graphics: BTreeMap::new(),
+    };
+    let mut graphics = Vec::new();
+    for (k, u) in units.iter().enumerate() {
+        let n = k as u32 + 1;
+        let own: Vec<PinSpec> = pins
+            .iter()
+            .filter(|p| p.unit == Some(*u))
+            .map(|p| PinSpec {
+                unit: None,
+                ..p.clone()
+            })
+            .collect();
+        let b = boxed(class, &own, st)?;
+        for (num, mut p) in b.pins {
+            p.unit = Some(n);
+            out.pins.insert(num, p);
+        }
+        for g in b.graphics.into_values() {
+            graphics.push(match g {
+                Graphic::Rect {
+                    start, end, fill, ..
+                } => Graphic::Rect {
+                    start,
+                    end,
+                    fill,
+                    unit: Some(n),
+                },
+                other => other,
+            });
+        }
+    }
+    out.graphics = numbered(graphics);
+    finished(out)
+}
+
+/// A drawn symbol refused with its own first error, as templates are.
+fn finished(s: Symbol) -> Result<Symbol> {
+    if let Some(f) = s.check().into_iter().find(|f| f.is_error()) {
+        return Err(f.error);
+    }
+    Ok(s)
 }
 
 /// Whether an op-amp's input is its inverting one (as `ryusch::topology`
@@ -735,6 +841,9 @@ mod tests {
             name: "A".into(),
             ty: PinType::Passive,
             unit: None,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
         };
         assert_eq!(
             template("R", Class::Resistor, &[pin], &st(Shapes::Ansi))
@@ -781,6 +890,9 @@ mod tests {
             name: name.into(),
             ty,
             unit: None,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
         }
     }
 
@@ -893,7 +1005,10 @@ mod tests {
         let e = template("U", Class::Ic, &twice, &st).unwrap_err();
         assert_eq!(
             (e.code, &e.details["pointer"]),
-            (Code::DuplicateId, &serde_json::json!("/pins/1/number"))
+            (
+                Code::SymbolPinsInvalid,
+                &serde_json::json!("/pins/1/number")
+            )
         );
     }
 
@@ -909,6 +1024,9 @@ mod tests {
             name: (*name).into(),
             ty: *ty,
             unit,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
         })
         .collect()
     }
@@ -919,6 +1037,9 @@ mod tests {
             name: name.into(),
             ty: PinType::PowerIn,
             unit: None,
+            side: None,
+            group: None,
+            alternates: Vec::new(),
         }
     }
 
@@ -980,6 +1101,9 @@ mod tests {
             name: "EN".into(),
             ty: PinType::Input,
             unit: Some(1),
+            side: None,
+            group: None,
+            alternates: Vec::new(),
         });
         pins.extend(amp(Some(2), "6", "5", "7"));
         pins.extend([

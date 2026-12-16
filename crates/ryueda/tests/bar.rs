@@ -405,6 +405,11 @@ fn ten_thousand_occurrences_flatten_and_check_within_the_bars() {
         for v in ryueda_parts::distributor::env_vars() {
             cmd.env_remove(v);
         }
+        // No KiCad of this machine's: a scenario sets its own.
+        for v in ryueda_parts::kicad::env_vars() {
+            cmd.env_remove(v);
+        }
+        cmd.env(ryueda_parts::kicad::INSTALLS_VAR, "");
         let out = cmd.args(args).output().unwrap();
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(v["ok"], true, "{args:?}: {v}");
@@ -711,6 +716,11 @@ fn an_edited_sheet_is_drawn_again_within_its_bar() {
         for v in ryueda_parts::distributor::env_vars() {
             cmd.env_remove(v);
         }
+        // No KiCad of this machine's: a scenario sets its own.
+        for v in ryueda_parts::kicad::env_vars() {
+            cmd.env_remove(v);
+        }
+        cmd.env(ryueda_parts::kicad::INSTALLS_VAR, "");
         let out = cmd.args(args).output().unwrap();
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(v["ok"], true, "{args:?}: {v}");
@@ -836,6 +846,11 @@ fn warm_envelope(
     for v in ryueda_parts::distributor::env_vars() {
         cmd.env_remove(v);
     }
+    // No KiCad of this machine's: a scenario sets its own.
+    for v in ryueda_parts::kicad::env_vars() {
+        cmd.env_remove(v);
+    }
+    cmd.env(ryueda_parts::kicad::INSTALLS_VAR, "");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -862,6 +877,11 @@ fn warm_with<'a>(
         for v in ryueda_parts::distributor::env_vars() {
             cmd.env_remove(v);
         }
+        // No KiCad of this machine's: a scenario sets its own.
+        for v in ryueda_parts::kicad::env_vars() {
+            cmd.env_remove(v);
+        }
+        cmd.env(ryueda_parts::kicad::INSTALLS_VAR, "");
         for (k, v) in &env {
             cmd.env(k, v);
         }
@@ -1188,6 +1208,11 @@ fn boms_releases_and_where_used_are_within_their_bars() {
         for v in ryueda_parts::distributor::env_vars() {
             cmd.env_remove(v);
         }
+        // No KiCad of this machine's: a scenario sets its own.
+        for v in ryueda_parts::kicad::env_vars() {
+            cmd.env_remove(v);
+        }
+        cmd.env(ryueda_parts::kicad::INSTALLS_VAR, "");
         let out = cmd.args(args).output().unwrap();
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(v["ok"], true, "{args:?}: {v}");
@@ -2692,6 +2717,52 @@ fn the_rp2040s_describe_is_recorded() {
     ryueda(&["daemon", "stop"]);
 }
 
+/// Design 1358's fanout bar (ryueda 17.C): `board fanout` of the
+/// RP2040's QFN-56 (U3's ten plane pads, each to its plane) through a
+/// warm daemon on the board placed with its planes and no copper, worst
+/// of five dry runs: 1 s.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_rp2040s_fanout_is_within_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["init"]);
+    for (path, text) in rp2040_parts::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for args in rp2040::script()
+        .into_iter()
+        .chain(rp2040_parts::script())
+        .chain(rp2040_board::placed())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    let id = rp2040_board::BOARD;
+    ryueda(&["board", "status", id]);
+    let mut worst = Duration::ZERO;
+    for _ in 0..5 {
+        let t = Instant::now();
+        let v = ryueda(&["--dry-run", "board", "fanout", id, "U3"]);
+        let e = t.elapsed();
+        println!("  fanout: {e:?}");
+        worst = worst.max(e);
+        assert_eq!(v["fanned"].as_array().map(Vec::len), Some(10), "{v}");
+    }
+    println!("rp2040 fanout of U3 through a warm daemon, worst {worst:?}");
+    assert!(worst < bar(Duration::from_millis(1000)), "{worst:?}");
+    ryueda(&["daemon", "stop"]);
+}
+
 /// Design 1358's search and site bars (ryueda 17.B, question 1934) on
 /// the buck through a warm daemon, worst of five, nothing written:
 /// buck_en's opened connection routed by the search (a dry run) 250 ms,
@@ -4177,4 +4248,89 @@ fn the_rp2040s_review_brief_within_its_bar() {
         judged(&rounds, strict()) < bar(Duration::from_millis(ms)),
         "{rounds:?}"
     );
+}
+
+/// #1593's bar: `libcomp create --from` through a warm daemon, the
+/// regulator's family symbol found among every library KiCad 9.0.9 has
+/// (the pinned corpus laid out as an install, after
+/// `scripts/fetch-kicad.sh`; the fixture KiCad without it), as a dry run
+/// so each call makes the same part: under 1 s.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_part_is_made_from_lcsc_under_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let corpus = std::env::var_os("RYUEDA_KICAD_CORPUS")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/kicad"));
+    let install = dir.path().join("kicad");
+    let full = cfg!(unix) && corpus.join("kicad-symbols-9.0.9").is_dir();
+    let kicad = if full {
+        std::fs::create_dir_all(&install).unwrap();
+        #[cfg(unix)]
+        for (from, to) in [
+            ("kicad-symbols-9.0.9", "symbols"),
+            ("kicad-footprints-9.0.9", "footprints"),
+            ("kicad-packages3D-9.0.9", "3dmodels"),
+        ] {
+            std::os::unix::fs::symlink(corpus.join(from), install.join(to)).unwrap();
+        }
+        install
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad-lib")
+    };
+    let cache = dir.path().join("cache");
+    ryueda_parts::jlc::sync::sync(
+        &ryueda_parts::jlc::testing::fake("2026-11-06T11:33:30+00:00"),
+        ryueda_parts::jlc::testing::BASE,
+        &cache.join("parts").join("jlc"),
+        1_793_964_810,
+        &Default::default(),
+        &mut |_, _, _| Ok(()),
+    )
+    .unwrap();
+    let board = dir.path().join("p");
+    std::fs::create_dir_all(&board).unwrap();
+    let run = dir.path().join("run");
+    let env = vec![
+        ("RYUEDA_CACHE_DIR".to_owned(), cache.display().to_string()),
+        ("RYUEDA_NOW".to_owned(), "1793964810".to_owned()),
+        (
+            ryueda_parts::kicad::INSTALLS_VAR.to_owned(),
+            kicad.display().to_string(),
+        ),
+    ];
+    let ryueda = warm_with(&board, &run, dir.path(), env);
+    ryueda(&["init"]);
+    // KiCad 9.0.9 has no TPS7A20; its AP2112K-3.3 is a family match in
+    // the same SOT-23-5 for a part number of KiCad's whole set.
+    let mut args = vec![
+        "libcomp",
+        "create",
+        "ldo",
+        "--from",
+        "lcsc:C5446",
+        "--dry-run",
+    ];
+    if full {
+        args.extend(["--mpn", "AP2112K-3.3TRG1"]);
+    }
+    // The daemon warmed by a first call.
+    let first = ryueda(&args);
+    assert_eq!(first["made"]["symbol"]["from"], "kicad", "{first}");
+    let worst = (0..5)
+        .map(|_| {
+            let t = Instant::now();
+            ryueda(&args);
+            t.elapsed()
+        })
+        .max()
+        .unwrap();
+    eprintln!(
+        "libcomp create --from (KiCad {}), warm, worst of five: {worst:?}",
+        if full { "9.0.9" } else { "fixture" }
+    );
+    assert!(worst < bar(Duration::from_secs(1)), "{worst:?}");
 }

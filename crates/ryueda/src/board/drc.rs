@@ -788,14 +788,16 @@ fn under(d: &ryu_copper::measure::Distance, rule: Nm) -> Verdict {
     }
 }
 
+/// The islands an item's pieces are on.
+pub fn islands_of(c: &Connectivity, k: &Key) -> BTreeSet<IslandId<Key>> {
+    (0..c.copper.pieces(k).max(1))
+        .filter_map(|i| c.copper.island_of(&Node::Piece(k.clone(), i)))
+        .collect()
+}
+
 /// Whether a track's copper and a pad's copper share an island.
 fn same_island(c: &Connectivity, a: &Key, b: &Key) -> bool {
-    let ids = |k: &Key| -> BTreeSet<IslandId<Key>> {
-        (0..c.copper.pieces(k).max(1))
-            .filter_map(|i| c.copper.island_of(&Node::Piece(k.clone(), i)))
-            .collect()
-    };
-    !ids(a).is_disjoint(&ids(b))
+    !islands_of(c, a).is_disjoint(&islands_of(c, b))
 }
 
 /// Whether an item's copper lies wholly inside other items' (#1475: a

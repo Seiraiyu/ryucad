@@ -55,6 +55,10 @@ pub struct PinOcc {
     /// From the symbol, when it resolves and has the pin.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The name without its overline markup (plan 18.A), only when it
+    /// has some: what a BOM or a message reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub ty: Option<PinType>,
     /// The pads it connects to on the component's footprint.
@@ -677,6 +681,9 @@ fn component(
         pins.push(PinOcc {
             number: n.clone(),
             name: sp.map(|x| x.name.clone()),
+            text: sp
+                .filter(|x| ryusch::markup::has(&x.name))
+                .map(|x| ryusch::markup::plain(&x.name).into_owned()),
             ty: sp.map(|x| x.ty),
             pads: chosen
                 .map(|u| u.pads_of(n).into_iter().map(str::to_owned).collect())

@@ -140,6 +140,11 @@ fn ryueda_out(dir: &Path, threads: usize, args: &[&str], env: &[(&str, &str)]) -
     for v in ryueda_parts::distributor::env_vars() {
         cmd.env_remove(v);
     }
+    // No KiCad of this machine's: a scenario sets its own.
+    for v in ryueda_parts::kicad::env_vars() {
+        cmd.env_remove(v);
+    }
+    cmd.env(ryueda_parts::kicad::INSTALLS_VAR, "");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -2501,6 +2506,74 @@ fn the_rp2040_board_is_bit_exact() {
     golden.finish();
 }
 
+/// `board fanout` on the RP2040 (ryueda 17.C), in a golden file of its
+/// own and in release builds only: the board placed (76 writes) at one
+/// thread and eight, without the 450 of its routed replay.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test determinism"
+)]
+fn the_rp2040_fanout_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/rp2040-fanout.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    rp2040_fanout(&mut golden, &dir.path().join("fanout"));
+    golden.finish();
+}
+
+/// ryueda 17.C on the RP2040 placed with its planes and no copper
+/// (`rp2040_board::placed`): `board fanout` of U3's QFN-56 to in1 and in2
+/// and of U1's SOIC-8, each a dry run, alike on one thread and eight.
+fn rp2040_fanout(golden: &mut Golden, at: &Path) {
+    let id = rp2040_board::BOARD;
+    let mut first: Option<Value> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("t{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init"]);
+        for (path, text) in rp2040_parts::footprints() {
+            let at = board.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        for args in rp2040::script()
+            .into_iter()
+            .chain(rp2040_parts::script())
+            .chain(rp2040_board::placed())
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, 1, &args);
+        }
+        let strip = |mut v: Value| {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("revision");
+            }
+            v
+        };
+        let qfn = strip(ryueda(
+            &board,
+            threads,
+            &["--dry-run", "board", "fanout", id, "U3"],
+        ));
+        let soic = strip(ryueda(
+            &board,
+            threads,
+            &["--dry-run", "board", "fanout", id, "U1"],
+        ));
+        let got = serde_json::json!({"qfn": qfn, "soic": soic});
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    let v = first.unwrap();
+    golden.json("board.fanout.qfn", &v["qfn"]);
+    golden.json("board.fanout.soic", &v["soic"]);
+}
+
 /// The buck's board as a part (plan 14.D): its content, its design's
 /// content, the design's readiness problems (a dry run, PDM initialised),
 /// the BOM and the board's and the design's results, alike on one thread
@@ -2866,6 +2939,50 @@ fn netlists_and_erc_are_bit_exact() {
         }
         golden.json(name, &one);
     }
+    // #1593: a part made in one call (a dry run) from the jlc fixture
+    // catalogue and the fixture KiCad as an install, one thread and eight;
+    // nothing is fetched.
+    let made_cache = dir.path().join("made-cache");
+    ryueda_parts::jlc::sync::sync(
+        &ryueda_parts::jlc::testing::fake("2026-11-06T11:33:30+00:00"),
+        ryueda_parts::jlc::testing::BASE,
+        &made_cache.join("parts").join("jlc"),
+        1_793_964_810,
+        &Default::default(),
+        &mut |_, _, _| Ok(()),
+    )
+    .unwrap();
+    let kicad_lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad-lib");
+    let made_env = [
+        ("RYUEDA_CACHE_DIR", made_cache.to_str().unwrap()),
+        ("RYUEDA_NOW", "1793964810"),
+        (
+            ryueda_parts::kicad::INSTALLS_VAR,
+            kicad_lib.to_str().unwrap(),
+        ),
+    ];
+    let args = [
+        "libcomp",
+        "create",
+        "ldo",
+        "--from",
+        "lcsc:C5446",
+        "--dry-run",
+    ];
+    let one = ryueda_env(&lib, 1, &args, &made_env);
+    assert_eq!(
+        ryueda_env(&lib, 8, &args, &made_env),
+        one,
+        "parts.libcomp.from_lcsc"
+    );
+    assert_eq!(one["made"]["symbol"]["from"], "kicad", "{one}");
+    assert_eq!(one["dry_run"], true);
+    // No path of this machine's is in it.
+    assert!(
+        !one.to_string().contains(kicad_lib.to_str().unwrap()),
+        "{one}"
+    );
+    golden.json("parts.libcomp.from_lcsc", &one);
     // DigiKey (6.C): our fixtures' products as records, at a fixed time.
     let records: Vec<Value> = [
         ryueda_parts::digikey::testing::CAP,

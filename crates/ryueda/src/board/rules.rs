@@ -10,9 +10,10 @@ use crate::id::Id;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The newest format read: 2 holds `pi` (ryueda 12.E), written only by
-/// files that have it (`conn::format_of`).
-pub const FORMAT: u64 = 2;
+/// The newest format read: 2 holds `pi` (ryueda 12.E), 3 `fanout`
+/// (ryueda 17.C), each written only by files that have it
+/// (`conn::format_of`).
+pub const FORMAT: u64 = 3;
 
 /// A via's size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +103,55 @@ pub struct TuneRule {
     pub spacing_nm: Option<i64>,
 }
 
+/// Which way `board fanout` takes a pad's via (ryueda 17.C).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FanoutDirection {
+    /// Straight out from the part's centre.
+    Out,
+    /// Straight in towards it.
+    In,
+    /// The nearest legal site, whichever way.
+    Any,
+    /// The pad array's escape pattern (the default).
+    Pattern,
+}
+
+/// Which pads `board fanout` takes (ryueda 17.C).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FanoutPads {
+    /// Pads on one copper layer (the default).
+    Smd,
+    /// Every pad, through-hole ones too.
+    All,
+}
+
+/// Fanout control (ryueda 17.C, #1572's Fanout row): the board's, a
+/// class's, or a class's on one outer layer; each field the nearest set's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FanoutRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<FanoutDirection>,
+    /// The longest stub from a pad to its via.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stub_max_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pads: Option<FanoutPads>,
+}
+
+/// A net's fanout rule on one layer, resolved ([`Rules::fanout_on`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FanoutResolved {
+    pub direction: FanoutDirection,
+    pub stub_max_nm: i64,
+    pub pads: FanoutPads,
+}
+
+/// A stub's longest when no rule sets one: 2 mm, the via finder's reach.
+pub const FANOUT_STUB_NM: i64 = 2_000_000;
+
 /// A pair's width and gap on one layer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -121,6 +171,9 @@ pub struct LayerRule {
     pub track_width_nm: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pair: Option<LayerPair>,
+    /// Fanout on this layer: the pads on it (ryueda 17.C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fanout: Option<FanoutRule>,
 }
 
 /// One layer of rules: the board's defaults, or a class's.
@@ -165,6 +218,9 @@ pub struct RuleSet {
     /// Power integrity's (ryueda 12.E, format 2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pi: Option<PiRule>,
+    /// `board fanout`'s (ryueda 17.C, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fanout: Option<FanoutRule>,
 }
 
 impl RuleSet {
@@ -440,6 +496,19 @@ fn judge_8c(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault>
             }
         }
     }
+    let stub = |r: &FanoutRule, at: String, out: &mut Vec<Fault>| {
+        if r.stub_max_nm.is_some_and(|v| v <= 0) {
+            out.push(invalid(at, "a fanout's stub_max is positive"));
+        }
+    };
+    if let Some(r) = &s.fanout {
+        stub(r, format!("{at}/fanout/stub_max_nm"), out);
+    }
+    for (layer, r) in &s.layers {
+        if let Some(f) = &r.fanout {
+            stub(f, format!("{at}/layers/{layer}/fanout/stub_max_nm"), out);
+        }
+    }
     if let Some(t) = s.impedance_tolerance_ppm
         && !(1..=1_000_000).contains(&t)
     {
@@ -448,6 +517,21 @@ fn judge_8c(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault>
             "a tolerance is 1 to 1,000,000 ppm",
         ));
     }
+}
+
+/// Whether a rules file's JSON holds a fanout rule anywhere (format 3,
+/// ryueda 17.C): the defaults', a class's, or a class's layer's.
+pub fn has_fanout(v: &serde_json::Value) -> bool {
+    let set = |s: &serde_json::Value| {
+        s.get("fanout").is_some()
+            || s["layers"]
+                .as_object()
+                .is_some_and(|l| l.values().any(|x| x.get("fanout").is_some()))
+    };
+    set(&v["defaults"])
+        || v["classes"]
+            .as_object()
+            .is_some_and(|c| c.values().any(set))
 }
 
 /// Whether `l` names a copper layer by position: `top`, `inN` (N ≥ 1)
@@ -923,6 +1007,29 @@ impl Rules {
         }
     }
 
+    /// A net's fanout rule for its pads on layer `l` (ryueda 17.C): each
+    /// field the class's layer rule's, else the class's, else the
+    /// board's, else its default (the pattern, [`FANOUT_STUB_NM`], SMD
+    /// pads).
+    pub fn fanout_on(&self, net: Option<&str>, l: usize) -> FanoutResolved {
+        let layer = self.layer_rule(net, l).and_then(|(_, r)| r.fanout);
+        let class = self.class_set(net).and_then(|(_, s)| s.fanout);
+        let board = self.file.defaults.fanout;
+        let sets = [layer, class, board];
+        let first = |f: &dyn Fn(&FanoutRule) -> bool| sets.iter().flatten().find(|r| f(r)).copied();
+        FanoutResolved {
+            direction: first(&|r| r.direction.is_some())
+                .and_then(|r| r.direction)
+                .unwrap_or(FanoutDirection::Pattern),
+            stub_max_nm: first(&|r| r.stub_max_nm.is_some())
+                .and_then(|r| r.stub_max_nm)
+                .unwrap_or(FANOUT_STUB_NM),
+            pads: first(&|r| r.pads.is_some())
+                .and_then(|r| r.pads)
+                .unwrap_or(FanoutPads::Smd),
+        }
+    }
+
     /// How far off its target a controlled track may be, millionths
     /// (default 10 %).
     pub fn impedance_tolerance(&self, net: Option<&str>) -> Resolved {
@@ -1163,6 +1270,9 @@ impl Rules {
             }
             if let Some(x) = s.impedance_tolerance_ppm {
                 v["impedance_tolerance_ppm"] = serde_json::json!(x);
+            }
+            if let Some(x) = s.fanout {
+                v["fanout"] = serde_json::json!(x);
             }
         }
         v
@@ -1512,6 +1622,88 @@ mod tests {
     }
 
     #[test]
+    fn a_fanout_rule_takes_the_layer_then_the_class_then_the_board_field_by_field() {
+        let fine = Id::parse("fine", "class").unwrap();
+        let mut file = RulesFile::default();
+        file.defaults.fanout = Some(FanoutRule {
+            direction: Some(FanoutDirection::Out),
+            stub_max_nm: Some(1_000_000),
+            ..FanoutRule::default()
+        });
+        file.classes.insert(
+            fine.clone(),
+            RuleSet {
+                fanout: Some(FanoutRule {
+                    stub_max_nm: Some(500_000),
+                    ..FanoutRule::default()
+                }),
+                layers: BTreeMap::from([(
+                    "bottom".to_owned(),
+                    LayerRule {
+                        fanout: Some(FanoutRule {
+                            pads: Some(FanoutPads::All),
+                            ..FanoutRule::default()
+                        }),
+                        ..LayerRule::default()
+                    },
+                )]),
+                ..RuleSet::default()
+            },
+        );
+        let class_of = BTreeMap::from([("qspi_sd0".to_owned(), fine)]);
+        let mut r = Rules::from_parts(
+            std::sync::Arc::new(JLC_2L.clone()),
+            Some(file.clone()),
+            class_of,
+        );
+        r.copper = 4;
+        let top = r.fanout_on(Some("qspi_sd0"), 0);
+        assert_eq!(
+            (top.direction, top.stub_max_nm, top.pads),
+            (FanoutDirection::Out, 500_000, FanoutPads::Smd)
+        );
+        let bottom = r.fanout_on(Some("qspi_sd0"), 3);
+        assert_eq!(bottom.pads, FanoutPads::All);
+        assert_eq!(bottom.stub_max_nm, 500_000);
+        // A net without a class: the board's, then the defaults.
+        let other = r.fanout_on(Some("other"), 0);
+        assert_eq!(
+            (other.direction, other.stub_max_nm, other.pads),
+            (FanoutDirection::Out, 1_000_000, FanoutPads::Smd)
+        );
+        let plain = Rules::plain(&JLC_2L).fanout_on(None, 0);
+        assert_eq!(
+            (plain.direction, plain.stub_max_nm, plain.pads),
+            (FanoutDirection::Pattern, FANOUT_STUB_NM, FanoutPads::Smd)
+        );
+        // A file with `fanout` is format 3, a class layer's too.
+        let v = serde_json::to_value(&file).unwrap();
+        assert_eq!(crate::conn::format_of(crate::board::RULES_KIND, &v), 3);
+        file.defaults.fanout = None;
+        file.classes.values_mut().for_each(|c| c.fanout = None);
+        let v = serde_json::to_value(&file).unwrap();
+        assert_eq!(crate::conn::format_of(crate::board::RULES_KIND, &v), 3);
+        file.classes.clear();
+        let v = serde_json::to_value(&file).unwrap();
+        assert_eq!(crate::conn::format_of(crate::board::RULES_KIND, &v), 1);
+    }
+
+    #[test]
+    fn a_fanouts_stub_max_is_positive() {
+        let mut file = RulesFile::default();
+        file.defaults.fanout = Some(FanoutRule {
+            stub_max_nm: Some(0),
+            ..FanoutRule::default()
+        });
+        let f = judge(&file, &JLC_2L, &BTreeSet::new());
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(
+            f[0].error.details["pointer"],
+            "/defaults/fanout/stub_max_nm"
+        );
+    }
+
+    #[test]
     fn a_controlled_nets_width_is_solved_per_layer() {
         let r = controlled().with_stackup(&stack());
         let top = r.track_width_on(Some("sig"), 0);
@@ -1622,7 +1814,7 @@ mod tests {
             "top".into(),
             LayerRule {
                 track_width_nm: Some(400_000),
-                pair: None,
+                ..LayerRule::default()
             },
         );
         r.file.classes.insert(rf, set);

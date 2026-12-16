@@ -858,7 +858,7 @@ fn mirrored() -> (tempfile::TempDir, Session) {
 
 /// One random edit of [`mirrored`]'s part.
 fn mirror_edit(g: &mut Lcg, s: &mut Session) {
-    let (method, params) = match g.next_u64() % 6 {
+    let (method, params) = match g.next_u64() % 7 {
         0 => ("param.set", json!({"parameters": {"w": mm(g, 15, 30)}})),
         1 => ("param.set", json!({"parameters": {"lvl": mm(g, 1, 4)}})),
         2 => (
@@ -875,6 +875,11 @@ fn mirror_edit(g: &mut Lcg, s: &mut Session) {
             json!({"id": "c",
               "operation": if g.next_u64().is_multiple_of(2) { "new" } else { "cut" },
               "targets": ["half"]}),
+        ),
+        // #1517: the new copy drops its source, or keeps it again.
+        5 => (
+            "feature.edit",
+            json!({"id": "c", "operation": "new", "keep": g.next_u64().is_multiple_of(2)}),
         ),
         _ => ("feature.edit", json!({"id": "c", "operation": "new"})),
     };

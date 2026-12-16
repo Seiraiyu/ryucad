@@ -5287,3 +5287,13 @@ pub fn script() -> Vec<Vec<String>> {
         .map(|c| c.iter().map(|s| (*s).to_owned()).collect())
         .collect()
 }
+
+/// The board placed, poured and ruled, with none of its copper (ryueda
+/// 17.C's fanout and 17.D's round start here): [`script`] without its
+/// routes, pairs, tunes, tracks and vias.
+pub fn placed() -> Vec<Vec<String>> {
+    script()
+        .into_iter()
+        .filter(|c| !matches!(c[1].as_str(), "route" | "pair" | "tune" | "track" | "via"))
+        .collect()
+}

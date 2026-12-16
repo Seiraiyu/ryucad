@@ -977,6 +977,40 @@ pub(crate) fn build(
     ctx: &Ctx,
     steps: Vec<Step>,
 ) -> Result<(Writes, BTreeSet<String>, Value, String)> {
+    let b = build_over(session, ctx, steps, &[], &Taken::default())?;
+    Ok((b.w, b.ours, b.made, b.what))
+}
+
+/// IDs a try may not take besides the board's own: those earlier tries
+/// of one request will write (ryueda 17.C's fanout).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Taken {
+    pub(crate) tracks: BTreeSet<String>,
+    pub(crate) vias: BTreeSet<String>,
+}
+
+/// A try built (ryueda 17.C): its files, references and answer's part,
+/// and its copper as the router sees copper, so a later try of the same
+/// request routes round it.
+pub(crate) struct Built {
+    pub(crate) w: Writes,
+    pub(crate) ours: BTreeSet<String>,
+    pub(crate) made: Value,
+    pub(crate) what: String,
+    /// Each track on its layer, each via's disc and drill on its span.
+    pub(crate) items: Vec<ryu_route::world::Item<RouteKey>>,
+    pub(crate) taken: Taken,
+}
+
+/// [`build`] over the board's kept check with `added` (earlier tries'
+/// copper) seen as fixed obstacles, never taking an ID in `taken`.
+pub(crate) fn build_over(
+    session: &mut Session,
+    ctx: &Ctx,
+    steps: Vec<Step>,
+    added: &[ryu_route::world::Item<RouteKey>],
+    taken: &Taken,
+) -> Result<Built> {
     let id = &ctx.id;
     let n = ctx.n;
     let net = &ctx.net;
@@ -985,10 +1019,11 @@ pub(crate) fn build(
     let b = &p.boards[id];
     let via = ctx.via;
     let world_stage = crate::profile::stage("route.world");
-    let world = RouteWorld::new(&check).shoving(ctx.mode == Mode::Shove);
+    let base = RouteWorld::new(&check).shoving(ctx.mode == Mode::Shove);
+    let world = ryu_route::world::Overlay { base: &base, added };
     drop(world_stage);
     let route_stage = crate::profile::stage("route.route");
-    let rnet = world.net_or_new(net);
+    let rnet = base.net_or_new(net);
     let routed = ryu_route::route::route(
         &Ask {
             net: rnet,
@@ -1008,9 +1043,9 @@ pub(crate) fn build(
             caps: Caps::DEFAULT,
         },
         &world,
-        &world,
+        &base,
     )
-    .map_err(|r| refusal(&world, r))?;
+    .map_err(|r| refusal(&base, r))?;
     drop(route_stage);
     // The files.
     let taken_t: BTreeSet<String> = b.tracks.keys().map(ToString::to_string).collect();
@@ -1018,6 +1053,7 @@ pub(crate) fn build(
     let prefix = ctx.prefix.as_deref();
     let mut w = Writes::default();
     let (mut tracks, mut vias, mut ours) = (Vec::new(), Vec::new(), BTreeSet::new());
+    let mut items = Vec::new();
     let mut lengths = serde_json::Map::new();
     let mut made_t: BTreeSet<String> = BTreeSet::new();
     // Written runs numbered without gaps (ryueda 8.D): `<id>-0`, `-1` … in
@@ -1025,7 +1061,7 @@ pub(crate) fn build(
     for (k, run) in routed.runs.iter().filter(|r| !r.ops.is_empty()).enumerate() {
         let asked = prefix.map(|p| format!("{p}-{k}"));
         let tid = new_id(asked.as_deref(), "track", |s| {
-            taken_t.contains(s) || made_t.contains(s)
+            taken_t.contains(s) || made_t.contains(s) || taken.tracks.contains(s)
         })?;
         made_t.insert(tid.to_string());
         let lname = CopperLayer::at(run.layer, n);
@@ -1035,13 +1071,19 @@ pub(crate) fn build(
         *e = json!(e.as_i64().unwrap_or(0) + len);
         w.put(route_path(id, TRACKS, &tid), &t, TRACK_KIND);
         ours.insert(format!("{id}:track/{tid}"));
+        items.push(fixed(
+            Key::Track(tid.to_string()),
+            rnet,
+            run.layer,
+            ryu_route::world::stroke_body(&run.edges, run.width),
+        ));
         tracks.push(json!({"id": tid, "reference": format!("{id}:track/{tid}"), "track": super::file::value(&t, TRACK_KIND), "length_nm": len}));
     }
     let mut made_v: BTreeSet<String> = BTreeSet::new();
     for (k, (at, lo, hi)) in routed.vias.iter().enumerate() {
         let asked = prefix.map(|p| format!("{p}-v{k}"));
         let vid = new_id(asked.as_deref(), "via", |s| {
-            taken_v.contains(s) || made_v.contains(s)
+            taken_v.contains(s) || made_v.contains(s) || taken.vias.contains(s)
         })?;
         made_v.insert(vid.to_string());
         let through = (*lo, *hi) == (0, n - 1);
@@ -1056,10 +1098,16 @@ pub(crate) fn build(
         };
         w.put(route_path(id, VIAS, &vid), &v, VIA_KIND);
         ours.insert(format!("{id}:via/{vid}"));
+        for l in *lo..=*hi {
+            let disc = ryu_copper::measure::Body::stroke(*at, *at, via.diameter_nm);
+            let drill = ryu_copper::measure::Body::stroke(*at, *at, via.drill_nm);
+            items.push(fixed(Key::Via(vid.to_string(), l as u8), rnet, l, disc));
+            items.push(fixed(Key::ViaDrill(vid.to_string()), rnet, l, drill));
+        }
         vias.push(json!({"id": vid, "reference": format!("{id}:via/{vid}"), "via": super::file::value(&v, VIA_KIND)}));
     }
     let shoved = shoved_writes(b, id, &routed.shoved, &mut w, &mut ours)?;
-    drop(world);
+    drop(base);
     // Nothing may hold the board's check when a write updates it: the
     // kept copper is edited in place only when it is the sole holder,
     // and a held one costs a rebuild (every pour refilled).
@@ -1068,7 +1116,34 @@ pub(crate) fn build(
     if !shoved.is_empty() {
         made["shoved"] = json!(shoved);
     }
-    Ok((w, ours, made, format!("board {id} route {net}")))
+    Ok(Built {
+        w,
+        ours,
+        made,
+        what: format!("board {id} route {net}"),
+        items,
+        taken: Taken {
+            tracks: made_t,
+            vias: made_v,
+        },
+    })
+}
+
+/// A fixed obstacle of the router's: copper another try wrote.
+fn fixed(
+    key: Key,
+    net: u32,
+    layer: usize,
+    body: ryu_copper::measure::Body,
+) -> ryu_route::world::Item<RouteKey> {
+    ryu_route::world::Item {
+        key: RouteKey::Copper(key),
+        net: Some(net),
+        layer,
+        body,
+        fixed: true,
+        blocks: ryu_route::world::Blocks::All,
+    }
 }
 
 /// Findings a route, pair, tune, drag or via move doesn't settle by

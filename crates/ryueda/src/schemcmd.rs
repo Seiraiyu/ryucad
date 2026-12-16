@@ -980,10 +980,20 @@ fn picture(
     {
         svg.insert_str(end, overlay);
     }
-    Ok(match ask.format {
+    encoded(svg, ask.format, ask.scale)
+}
+
+/// An SVG as `format`: itself, or a PNG at `scale` pixels a millimetre
+/// (4 by default).
+fn encoded(
+    svg: String,
+    format: Format,
+    scale: Option<f32>,
+) -> Result<(&'static str, Vec<u8>, Option<f32>)> {
+    Ok(match format {
         Format::Svg => ("image/svg+xml", svg.into_bytes(), None),
         Format::Png => {
-            let px = ask.scale.unwrap_or(4.0);
+            let px = scale.unwrap_or(4.0);
             if !(0.5..=40.0).contains(&px) {
                 return Err(Error::new(
                     Code::InvalidParam,
@@ -1029,9 +1039,71 @@ pub fn png(svg: &str, px_per_mm: f32) -> Result<Vec<u8>> {
         tiny_skia::Transform::from_scale(k, k),
         &mut pixmap.as_mut(),
     );
+    // resvg draws no raster image (built without `raster-images`): each
+    // logo is drawn here (plan 18.A).
+    let [vx, vy] = view_origin(svg);
+    for ([x, y, w, h], bytes) in svg_images(svg) {
+        let Ok(img) = tiny_skia::Pixmap::decode_png(&bytes) else {
+            continue;
+        };
+        let (sx, sy) = (
+            w * px_per_mm / img.width() as f32,
+            h * px_per_mm / img.height() as f32,
+        );
+        pixmap.draw_pixmap(
+            0,
+            0,
+            img.as_ref(),
+            &tiny_skia::PixmapPaint {
+                quality: tiny_skia::FilterQuality::Bilinear,
+                ..tiny_skia::PixmapPaint::default()
+            },
+            tiny_skia::Transform::from_row(
+                sx,
+                0.0,
+                0.0,
+                sy,
+                (x - vx) * px_per_mm,
+                (y - vy) * px_per_mm,
+            ),
+            None,
+        );
+    }
     pixmap
         .encode_png()
         .map_err(|e| Error::new(Code::Internal, format!("PNG: {e}")))
+}
+
+/// The `<image>`s ryusch writes (one a line, its attributes in one
+/// order): each box in the SVG's user units (millimetres) and its PNG.
+fn svg_images(svg: &str) -> Vec<([f32; 4], Vec<u8>)> {
+    let attr = |line: &str, name: &str| -> Option<String> {
+        let key = format!(" {name}=\"");
+        let start = line.find(&key)? + key.len();
+        let end = line[start..].find('"')? + start;
+        Some(line[start..end].to_owned())
+    };
+    svg.lines()
+        .filter(|l| l.starts_with("<image "))
+        .filter_map(|l| {
+            let n = |k: &str| attr(l, k)?.parse::<f32>().ok();
+            let data = attr(l, "href")?;
+            let png =
+                crate::title_block::base64_decode(data.strip_prefix("data:image/png;base64,")?)?;
+            Some(([n("x")?, n("y")?, n("width")?, n("height")?], png))
+        })
+        .collect()
+}
+
+/// The SVG's view box's origin, in its user units.
+fn view_origin(svg: &str) -> [f32; 2] {
+    svg.split_once("viewBox=\"")
+        .and_then(|(_, r)| r.split_once('"'))
+        .map(|(v, _)| {
+            let mut it = v.split(' ').filter_map(|x| x.parse::<f32>().ok());
+            [it.next().unwrap_or(0.0), it.next().unwrap_or(0.0)]
+        })
+        .unwrap_or([0.0, 0.0])
 }
 
 /// The layers of block `b` and the one `layer` names (its instance path
@@ -1092,8 +1164,27 @@ pub fn render(
     theme: ryusch::style::Theme,
     frames: &[&Project],
     comments: bool,
+    paper: Option<bool>,
+    dates: &crate::title_block::Dates,
 ) -> Result<Answer> {
     frame_needs_fit(frames, fit)?;
+    // Each sheet on its paper (plan 18.A): the default without --fit;
+    // --frame crops, so draws none.
+    // Comment pins are placed on the frameless canvas (ryueda 19.A).
+    let paper = paper.unwrap_or(!fit && !comments);
+    if paper && comments {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "--comments marks the frameless canvas; it draws no paper",
+        )
+        .with("param", "paper"));
+    }
+    if paper && !frames.is_empty() {
+        return Err(
+            Error::new(Code::InvalidParam, "--frame crops; it draws no paper")
+                .with("param", "paper"),
+        );
+    }
     let b = blocks(p, design, block)?[0];
     let mut laid = schem::lay(p, b, None, &[], Relayout::None)?;
     let (layers, shown) = show_layer(p, b, &mut laid, layer)?;
@@ -1145,19 +1236,44 @@ pub fn render(
     } else {
         String::new()
     };
-    let (mime, bytes, px) = picture(
-        &laid,
-        &refs,
-        &RenderAsk {
-            format,
-            scale,
-            fit,
-            sheet: None,
-        },
-        &looks,
-        view,
-        &overlay,
-    )?;
+    v["paper"] = json!(paper);
+    let (mime, bytes, px) = if paper {
+        let look_of = |sid: &str| looks.get(sid).cloned().unwrap_or_default();
+        let svg = ryusch::svg::draw_on_paper(
+            &laid.built.input,
+            &laid.outcome.layout,
+            &refs,
+            &look_of,
+            &|sid, look| {
+                ryusch::paint::sheet_in(&laid.built.input, &laid.outcome.layout, sid, look)
+            },
+            &|sid| {
+                let look = look_of(sid);
+                let (size, origin, items) =
+                    crate::scene::sheet_paper(p, b, &laid, shown.as_ref(), sid, &look, dates);
+                ryusch::svg::SheetPaper {
+                    size,
+                    origin,
+                    items,
+                }
+            },
+        );
+        encoded(svg, format, scale)?
+    } else {
+        picture(
+            &laid,
+            &refs,
+            &RenderAsk {
+                format,
+                scale,
+                fit,
+                sheet: None,
+            },
+            &looks,
+            view,
+            &overlay,
+        )?
+    };
     if let Some(px) = px {
         v["scale"] = json!(px);
     }
@@ -1325,6 +1441,28 @@ pub fn keep_current(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_png_draws_the_svgs_images() {
+        let mut red = resvg::tiny_skia::Pixmap::new(2, 2).unwrap();
+        red.fill(resvg::tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+        let logo = ryusch::svg::base64(&red.encode_png().unwrap());
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\" width=\"10mm\" height=\"10mm\">\n<rect x=\"0\" y=\"0\" width=\"10\" height=\"10\" fill=\"#ffffff\"/>\n<image x=\"5\" y=\"0\" width=\"5\" height=\"5\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,{logo}\"/>\n</svg>\n"
+        );
+        let out = resvg::tiny_skia::Pixmap::decode_png(&png(&svg, 4.0).unwrap()).unwrap();
+        let at = |x: u32, y: u32| out.pixel(x, y).unwrap().demultiply();
+        assert_eq!(
+            (at(30, 10).red(), at(30, 10).green()),
+            (255, 0),
+            "inside the logo"
+        );
+        assert_eq!(
+            (at(10, 30).red(), at(10, 30).green()),
+            (255, 255),
+            "outside it"
+        );
+    }
     use crate::project::ProjectKind;
     use crate::project::tests::{design_in, library_in, manifest};
 
@@ -1443,6 +1581,9 @@ mod tests {
                 Default::default(),
                 &[],
                 false,
+                // The canvas alone: paper's title block names the layer.
+                Some(false),
+                &Default::default(),
             )
             .unwrap();
             (String::from_utf8(a.binary.unwrap()).unwrap(), a.result)
@@ -1480,6 +1621,8 @@ mod tests {
             Default::default(),
             &[],
             false,
+            None,
+            &Default::default(),
         )
         .unwrap_err();
         assert_eq!(e.code, Code::NotFound);
@@ -1498,6 +1641,8 @@ mod tests {
                 Default::default(),
                 &[],
                 false,
+                None,
+                &Default::default(),
             )
             .unwrap();
             (String::from_utf8(a.binary.unwrap()).unwrap(), a.result)

@@ -6142,6 +6142,103 @@ fn unfold_and_refold_from_the_cli() {
     assert_eq!(v["result"]["state"], "flat", "{v}");
 }
 
+/// #1517 as the bake-off wrote it: a part inserted from a left-hand one,
+/// mirrored about yz as a new copy with --no-keep, is the copy alone; a
+/// combining mirror is refused --no-keep; --keep true puts the source
+/// back. Both ways.
+#[test]
+fn issue_1517_a_right_hand_part_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "side_skin"]);
+    p.ok(&[
+        "feature",
+        "add",
+        "side_skin",
+        "box",
+        "--id",
+        "plate",
+        "--param",
+        "x=20",
+        "--param",
+        "y=10",
+        "--param",
+        "z=2",
+    ]);
+    p.ok(&["part", "create", "right_skin"]);
+    p.ok(&[
+        "feature",
+        "add",
+        "right_skin",
+        "insert",
+        "--id",
+        "b",
+        "--of",
+        "side_skin",
+        "--rev",
+        "working",
+    ]);
+    let v = p.ok(&[
+        "feature",
+        "add",
+        "right_skin",
+        "mirror",
+        "--id",
+        "m",
+        "--solid",
+        "b/plate",
+        "--plane",
+        "yz",
+        "--operation",
+        "new",
+        "--no-keep",
+    ]);
+    assert_eq!(v["feature"]["keep"], false, "{v}");
+    // The copy alone, its source's box reflected in yz.
+    let model = p.ok(&["inspect", "right_skin"]);
+    let bodies = model["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 1, "{model}");
+    assert_eq!(
+        bodies[0]["bounds"]["min"],
+        json!([-0.02, 0.0, 0.0]),
+        "{model}"
+    );
+    // No material: mass warns, and still gives the volume.
+    let (_, m) = p.both_from("", &["mass", "right_skin"]);
+    let got = m["result"]["volume"]["m3"].as_f64().unwrap();
+    assert!((got - 4e-7).abs() < 1e-15, "{got}");
+    // The file says so, at format 31.
+    let file = fs::read_to_string(p.direct.join("parts/right_skin/features/m.json")).unwrap();
+    assert!(
+        file.contains("\"keep\": false") && file.contains("\"format\": 31"),
+        "{file}"
+    );
+    p.fails(
+        &[
+            "feature",
+            "add",
+            "right_skin",
+            "mirror",
+            "--solid",
+            "b/plate",
+            "--plane",
+            "zx",
+            "--operation",
+            "join",
+            "--target",
+            "m",
+            "--no-keep",
+        ],
+        "invalid_param",
+        1,
+    );
+    // --keep true puts the source back: twice the volume.
+    p.ok(&["feature", "edit", "right_skin", "m", "--keep", "true"]);
+    let (_, m) = p.both_from("", &["mass", "right_skin"]);
+    let got = m["result"]["volume"]["m3"].as_f64().unwrap();
+    assert!((got - 8e-7).abs() < 1e-15, "{got}");
+}
+
 #[test]
 fn mirrors_and_splits_from_the_cli() {
     let p = Pair::new();

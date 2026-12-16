@@ -326,14 +326,58 @@ fn axes(back: [f64; 3], up: [f64; 3]) -> ([f64; 3], [f64; 3], [f64; 3]) {
 /// see them (their convex hulls there). A body's mesh of thousands of
 /// points comes down to a few hundred, which can be kept per body.
 pub fn framing_points(points: &[[f64; 3]], back: [f64; 3], up: [f64; 3]) -> Vec<[f64; 3]> {
+    framing_points_in(
+        points,
+        back,
+        up,
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    )
+}
+
+/// `framing_points` of points in a frame of their own, turned from the
+/// model's: `back`, `up` and `world` (the model's x, y and z) as that
+/// frame sees them. The box a frame measures is the model's, so the
+/// extremes kept are those along `world`, not along the frame's own axes,
+/// which a turn that keeps no model axis would leave out (and the target
+/// would slide along the line of sight).
+pub fn framing_points_in(
+    points: &[[f64; 3]],
+    back: [f64; 3],
+    up: [f64; 3],
+    world: [[f64; 3]; 3],
+) -> Vec<[f64; 3]> {
     let (back, right, up_) = axes(back, up);
     let mut keep = vec![false; points.len()];
-    for k in 0..3 {
-        let along = |a: &usize, b: &usize| points[*a][k].total_cmp(&points[*b][k]);
-        if let (Some(lo), Some(hi)) = (
-            (0..points.len()).min_by(along),
-            (0..points.len()).max_by(along),
-        ) {
+    for w in world {
+        // One pass, each point's reach along `w` worked out once: the
+        // first lowest and the last highest, as `min_by` and `max_by`
+        // would pick. Along a model axis, the coordinate itself.
+        let axis = (0..3).find(|k| w == [0, 1, 2].map(|j| if j == *k { 1.0 } else { 0.0 }));
+        let along = |p: &[f64; 3]| match axis {
+            Some(k) => p[k],
+            None => dot(*p, w),
+        };
+        let mut ends: Option<(usize, f64, usize, f64)> = None;
+        for (i, p) in points.iter().enumerate() {
+            let v = along(p);
+            ends = Some(match ends {
+                None => (i, v, i, v),
+                Some((lo, lv, hi, hv)) => {
+                    let (lo, lv) = if v.total_cmp(&lv).is_lt() {
+                        (i, v)
+                    } else {
+                        (lo, lv)
+                    };
+                    let (hi, hv) = if v.total_cmp(&hv).is_ge() {
+                        (i, v)
+                    } else {
+                        (hi, hv)
+                    };
+                    (lo, lv, hi, hv)
+                }
+            });
+        }
+        if let Some((lo, _, hi, _)) = ends {
             keep[lo] = true;
             keep[hi] = true;
         }
@@ -357,7 +401,11 @@ pub fn framing_points(points: &[[f64; 3]], back: [f64; 3], up: [f64; 3]) -> Vec<
 /// The indices of the corners of the convex hull of `points` (Andrew's
 /// monotone chain); points along its sides are left out.
 fn hull2(points: &[[f64; 2]]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..points.len()).collect();
+    hull_among(points, outside_octagon(points))
+}
+
+/// The corners of the convex hull of `points` among those of `order`.
+fn hull_among(points: &[[f64; 2]], mut order: Vec<usize>) -> Vec<usize> {
     order.sort_unstable_by(|a, b| {
         let (p, q) = (points[*a], points[*b]);
         p[0].total_cmp(&q[0]).then(p[1].total_cmp(&q[1]))
@@ -390,6 +438,67 @@ fn hull2(points: &[[f64; 2]]) -> Vec<usize> {
     // The last is the first again.
     hull.pop();
     hull
+}
+
+/// The indices of `points` that may be corners of their convex hull
+/// (Akl and Toussaint's throw-away): all but those well inside the
+/// octagon of their extremes along x, y, x + y and x - y, which no hull
+/// has as a corner. A point within rounding of the octagon's sides is
+/// kept, so the hull is the one all the points make; most of a mesh's
+/// points are inside, so the sort that finds the hull sorts few.
+fn outside_octagon(points: &[[f64; 2]]) -> Vec<usize> {
+    let all = || (0..points.len()).collect();
+    if points.len() < 16 {
+        return all();
+    }
+    // Counterclockwise: east, north-east, north, north-west, west,
+    // south-west, south, south-east.
+    let reach: [fn([f64; 2]) -> f64; 8] = [
+        |p| p[0],
+        |p| p[0] + p[1],
+        |p| p[1],
+        |p| p[1] - p[0],
+        |p| -p[0],
+        |p| -p[0] - p[1],
+        |p| -p[1],
+        |p| p[0] - p[1],
+    ];
+    let mut best = [(0usize, f64::NEG_INFINITY); 8];
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for (i, p) in points.iter().enumerate() {
+        if !(p[0].is_finite() && p[1].is_finite()) {
+            return all();
+        }
+        for (b, f) in best.iter_mut().zip(reach) {
+            let v = f(*p);
+            if v > b.1 {
+                *b = (i, v);
+            }
+        }
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let mut corners: Vec<[f64; 2]> = best.iter().map(|(i, _)| points[*i]).collect();
+    corners.dedup();
+    if corners.first() == corners.last() {
+        corners.pop();
+    }
+    if corners.len() < 3 {
+        return all();
+    }
+    // Far more than a cross product's rounding at this size.
+    let span = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    let margin = 1e-12 * span * span;
+    let n = corners.len();
+    let inside = |q: [f64; 2]| {
+        (0..n).all(|j| {
+            let (a, b) = (corners[j], corners[(j + 1) % n]);
+            (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]) > margin
+        })
+    };
+    (0..points.len()).filter(|i| !inside(points[*i])).collect()
 }
 
 /// A camera looking along `-back` at `points` (not empty), centred on
@@ -1047,6 +1156,57 @@ mod tests {
         assert_eq!(corners, [1, 3, 4, 5]);
         assert_eq!(hull2(&[[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]]).len(), 2);
         assert_eq!(hull2(&[[3.0, 1.0]]), [0]);
+    }
+
+    #[test]
+    fn the_octagon_throws_away_no_corner() {
+        // Seeded clouds: a disc, points on a circle, a thin sliver, a
+        // grid with repeats, far from the origin and at a micrometre.
+        let mut state = 7u64;
+        let mut r = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for case in 0..400 {
+            let n = 16 + case % 300;
+            let (scale, at) = match case % 3 {
+                0 => (1.0, 0.0),
+                1 => (1e-6, 3.0),
+                _ => (0.05, -120.0),
+            };
+            let pts: Vec<[f64; 2]> = (0..n)
+                .map(|_| {
+                    // A point on the unit circle, rationally: (1 - t², 2t) / (1 + t²).
+                    let (t, d, flip) = (2.0 * r() - 1.0, r(), r() < 0.5);
+                    let w = 1.0 + t * t;
+                    let (c, si) = ((1.0 - t * t) / w, 2.0 * t / w);
+                    let (c, si) = if flip { (-c, -si) } else { (c, si) };
+                    let p = match case % 4 {
+                        0 => [d * c, d * si],
+                        1 => [c, si],
+                        2 => [r(), 1e-7 * r()],
+                        _ => [(r() * 5.0).floor(), (r() * 5.0).floor()],
+                    };
+                    [at + scale * p[0], at + scale * p[1]]
+                })
+                .collect();
+            let corners = |mut c: Vec<usize>| {
+                let mut c: Vec<[u64; 2]> = c.drain(..).map(|i| pts[i].map(f64::to_bits)).collect();
+                c.sort_unstable();
+                c
+            };
+            assert_eq!(
+                corners(hull2(&pts)),
+                corners(hull_among(&pts, (0..pts.len()).collect())),
+                "case {case}"
+            );
+            if case % 4 == 0 && n > 200 {
+                let kept = outside_octagon(&pts).len();
+                assert!(kept * 2 < n, "case {case}: {kept} of {n} kept");
+            }
+        }
     }
 
     #[test]

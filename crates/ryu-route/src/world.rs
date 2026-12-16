@@ -200,6 +200,45 @@ pub trait Obstacles<K> {
     }
 }
 
+/// A world with items added over another (ryueda 17.C's fanout): each
+/// pad's via and stub, seen by the pads fanned after it, before any of
+/// them is written. Movables and attachments are the base world's.
+pub struct Overlay<'a, K, O> {
+    pub base: &'a O,
+    pub added: &'a [Item<K>],
+}
+
+impl<K: Clone + Ord, O: Obstacles<K>> Obstacles<K> for Overlay<'_, K, O> {
+    fn near(&self, layer: usize, body: &Body, d: Nm) -> Vec<Item<K>> {
+        let mut out = self.base.near(layer, body, d);
+        if self.added.is_empty() {
+            return out;
+        }
+        out.extend(
+            self.added
+                .iter()
+                .filter(|i| {
+                    i.layer == layer
+                        && ryu_copper::measure::within(body, &i.body, d)
+                            != ryu_copper::measure::Verdict::No
+                })
+                .cloned(),
+        );
+        // Sorted by key, as the trait promises; stable, so the base's
+        // order holds among equal keys.
+        out.sort_by(|a, b| a.key.cmp(&b.key));
+        out
+    }
+
+    fn movable(&self, key: &K) -> Option<Movable<K>> {
+        self.base.movable(key)
+    }
+
+    fn attached(&self, net: u32, at: Point, span: (usize, usize)) -> Vec<Movable<K>> {
+        self.base.attached(net, at, span)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,5 +275,30 @@ mod tests {
         };
         assert_eq!(Empty.items_of(&t).len(), 1);
         assert_eq!(t.ends(), [Point::new(0, 0), Point::new(1_000_000, 0)]);
+    }
+
+    #[test]
+    fn an_overlay_adds_its_items_by_layer_and_distance() {
+        use crate::testing::{Pads, pad};
+        let base = Pads(vec![pad(1, 0, 0)]);
+        let mut far = pad(3, 10_000_000, 0);
+        far.layer = 0;
+        let mut other_layer = pad(2, 0, 0);
+        other_layer.layer = 1;
+        let added = [far, other_layer, pad(0, 1_500_000, 0)];
+        let o = Overlay {
+            base: &base,
+            added: &added,
+        };
+        let probe = Body::stroke(Point::new(0, 0), Point::new(0, 0), 100_000);
+        let keys: Vec<u32> = o
+            .near(0, &probe, 1_000_000)
+            .into_iter()
+            .map(|i| i.key)
+            .collect();
+        // The base's pad and the added one within reach, by key; not the
+        // far one, nor the one on layer 1.
+        assert_eq!(keys, [0, 1]);
+        assert_eq!(o.near(1, &probe, 0).len(), 1);
     }
 }

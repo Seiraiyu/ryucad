@@ -201,6 +201,63 @@ impl From<bool> for Flip {
     }
 }
 
+/// A request's `keep`: which sides a split keeps (`both` or `behind`), or
+/// whether a mirror whose copy is new keeps its source (`true` or
+/// `false`, the strings too, as the CLI's `--keep` sends them).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Keep {
+    Source(bool),
+    Sides(String),
+}
+
+impl Keep {
+    /// A split's sides: `invalid_param` at `keep` for true or false.
+    pub fn sides(&self) -> crate::error::Result<&str> {
+        match self {
+            Keep::Sides(s) => Ok(s),
+            Keep::Source(_) => Err(crate::error::Error::new(
+                crate::error::Code::InvalidParam,
+                "a split keeps both or behind; true or false is a mirror's",
+            )
+            .with("param", "keep")),
+        }
+    }
+
+    /// Whether a mirror keeps its source: `invalid_param` at `keep` for
+    /// anything but true or false.
+    pub fn source(&self) -> crate::error::Result<bool> {
+        match self {
+            Keep::Source(b) => Ok(*b),
+            Keep::Sides(s) if s == "true" => Ok(true),
+            Keep::Sides(s) if s == "false" => Ok(false),
+            Keep::Sides(s) => Err(crate::error::Error::new(
+                crate::error::Code::InvalidParam,
+                format!("a mirror keeps its source or not: true or false, not {s}"),
+            )
+            .with("param", "keep")),
+        }
+    }
+}
+
+impl From<bool> for Keep {
+    fn from(b: bool) -> Keep {
+        Keep::Source(b)
+    }
+}
+
+impl From<String> for Keep {
+    fn from(s: String) -> Keep {
+        Keep::Sides(s)
+    }
+}
+
+impl From<&str> for Keep {
+    fn from(s: &str) -> Keep {
+        Keep::Sides(s.to_owned())
+    }
+}
+
 /// The fields of a feature that only some types take: a sketch's plane,
 /// what an extrude or revolve sweeps and how far. Each is left out unless
 /// given.
@@ -711,9 +768,11 @@ pub struct FeatureFields {
     /// solid it founded), replacing them all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solids: Option<Vec<String>>,
-    /// Which sides a split keeps: `both` (the default) or `behind`.
+    /// Which sides a split keeps: `both` (the default) or `behind`. Whether
+    /// a mirror whose copy is new keeps its source: `true` (the default)
+    /// or `false` (#1517).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub keep: Option<String>,
+    pub keep: Option<Keep>,
     /// A base flange's or unfold's bend allowance: `{"k_factor": n}`,
     /// `{"deduction": length}` or (an unfold's) `{"allowance": length}`;
     /// `""` drops an unfold's own.
@@ -3205,6 +3264,35 @@ pub fn parse_rpc_request(line: &str) -> (Value, Result<Request>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A request's keep: a split's sides as a string, a mirror's source as
+    /// a bool (or the CLI's "true"/"false"); each refuses the other's.
+    #[test]
+    fn keep_is_a_splits_sides_or_a_mirrors_source() {
+        let read = |v: Value| -> FeatureFields { serde_json::from_value(v).unwrap() };
+        let k = read(json!({"keep": false})).keep.unwrap();
+        assert_eq!(
+            (k.clone(), k.source().unwrap()),
+            (Keep::Source(false), false)
+        );
+        assert_eq!(k.sides().unwrap_err().code, Code::InvalidParam);
+        let k = read(json!({"keep": "behind"})).keep.unwrap();
+        assert_eq!(k.sides().unwrap(), "behind");
+        assert_eq!(k.source().unwrap_err().details["param"], "keep");
+        assert!(
+            !read(json!({"keep": "false"}))
+                .keep
+                .unwrap()
+                .source()
+                .unwrap()
+        );
+        // On the wire as given.
+        let f = FeatureFields {
+            keep: Some(true.into()),
+            ..Default::default()
+        };
+        assert_eq!(serde_json::to_value(&f).unwrap(), json!({"keep": true}));
+    }
 
     #[test]
     fn assume_rides_on_a_request_and_goes_back_on_the_wire() {

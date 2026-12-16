@@ -1,0 +1,170 @@
+(kicad_symbol_lib
+	(version 20241209)
+	(generator "ryueda_tests")
+	(generator_version "9.0")
+	(symbol "TPS7A20xxPDBV"
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(property "Reference" "U"
+			(at 0 0 0)
+		)
+		(property "Value" "TPS7A20xxPDBV"
+			(at 0 0 0)
+		)
+		(property "Footprint" "Package_TO_SOT_SMD:SOT-23-5"
+			(at 0 0 0)
+			(hide yes)
+		)
+		(property "Datasheet" "~"
+			(at 0 0 0)
+		)
+		(property "Description" "A 300 mA LDO, written for ryueda's tests"
+			(at 0 0 0)
+		)
+		(symbol "TPS7A20xxPDBV_0_1"
+			(rectangle
+				(start -5.08 3.81)
+				(end 5.08 -5.08)
+				(stroke
+					(width 0.254)
+					(type default)
+				)
+				(fill
+					(type background)
+				)
+			)
+		)
+		(symbol "TPS7A20xxPDBV_1_1"
+			(pin power_in line
+				(at -7.62 2.54 0)
+				(length 2.54)
+				(name "IN")
+				(number "1")
+			)
+			(pin power_in line
+				(at 0 -7.62 90)
+				(length 2.54)
+				(name "GND")
+				(number "2")
+			)
+			(pin input line
+				(at -7.62 0 0)
+				(length 2.54)
+				(name "EN")
+				(number "3")
+			)
+			(pin no_connect line
+				(at -7.62 -2.54 0)
+				(length 2.54)
+				(name "NC")
+				(number "4")
+			)
+			(pin power_out line
+				(at 7.62 2.54 180)
+				(length 2.54)
+				(name "OUT")
+				(number "5")
+			)
+		)
+		(embedded_fonts no)
+	)
+	(symbol "LMV358"
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(property "Reference" "U"
+			(at 0 0 0)
+		)
+		(property "Value" "LMV358"
+			(at 0 0 0)
+		)
+		(property "Footprint" "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm"
+			(at 0 0 0)
+			(hide yes)
+		)
+		(property "Datasheet" "~"
+			(at 0 0 0)
+		)
+		(property "Description" "A dual op-amp, written for ryueda's tests"
+			(at 0 0 0)
+		)
+		(symbol "LMV358_0_1"
+			(pin power_in line
+				(at -2.54 7.62 270)
+				(length 2.54)
+				(name "V+")
+				(number "8")
+			)
+			(pin power_in line
+				(at -2.54 -7.62 90)
+				(length 2.54)
+				(name "V-")
+				(number "4")
+			)
+		)
+		(symbol "LMV358_1_1"
+			(rectangle
+				(start -5.08 5.08)
+				(end 5.08 -5.08)
+				(stroke
+					(width 0.254)
+					(type default)
+				)
+				(fill
+					(type background)
+				)
+			)
+			(pin output line
+				(at 7.62 0 180)
+				(length 2.54)
+				(name "OUT")
+				(number "1")
+			)
+			(pin input line
+				(at -7.62 -2.54 0)
+				(length 2.54)
+				(name "-")
+				(number "2")
+			)
+			(pin input line
+				(at -7.62 2.54 0)
+				(length 2.54)
+				(name "+")
+				(number "3")
+			)
+		)
+		(symbol "LMV358_2_1"
+			(rectangle
+				(start -5.08 5.08)
+				(end 5.08 -5.08)
+				(stroke
+					(width 0.254)
+					(type default)
+				)
+				(fill
+					(type background)
+				)
+			)
+			(pin output line
+				(at 7.62 0 180)
+				(length 2.54)
+				(name "OUT")
+				(number "7")
+			)
+			(pin input line
+				(at -7.62 -2.54 0)
+				(length 2.54)
+				(name "-")
+				(number "6")
+			)
+			(pin input line
+				(at -7.62 2.54 0)
+				(length 2.54)
+				(name "+")
+				(number "5")
+			)
+		)
+		(embedded_fonts no)
+	)
+)

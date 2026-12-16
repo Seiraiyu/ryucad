@@ -802,4 +802,25 @@ pub(crate) mod tests {
         assert!(sym.graphics.is_empty());
         assert!(project.ignored.contains("symbol.text (empty)"));
     }
+
+    #[test]
+    fn the_parts_fixture_reads() {
+        let text = include_str!("../../tests/data/kicad-lib/symbols/Ryu_Parts.kicad_sym");
+        let l = read(text).unwrap();
+        let names: Vec<&str> = l.items.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["TPS7A20xxPDBV", "LMV358"]);
+        let tps = l.items[0].1.as_ref().unwrap().symbol.as_ref().unwrap();
+        assert_eq!(tps.pins.len(), 5);
+        assert_eq!(tps.pins["4"].ty, PinType::NoConnect);
+        let lmv = l.items[1].1.as_ref().unwrap().symbol.as_ref().unwrap();
+        assert_eq!(
+            (
+                lmv.units,
+                lmv.pins["8"].unit,
+                lmv.pins["1"].unit,
+                lmv.pins["7"].unit
+            ),
+            (2, None, Some(1), Some(2))
+        );
+    }
 }

@@ -353,11 +353,13 @@ pub(crate) fn body_offset(ui: &mut egui::Ui, o: &mut crate::core::edit::BodyOffs
 }
 
 /// A mirror's solid and plane (changing them is an agent's work); its
-/// operation and targets are the form's own fields.
+/// operation and targets are the form's own fields; whether a new copy
+/// keeps its source, a checkbox (#1517).
 pub(crate) fn mirror(ui: &mut egui::Ui, m: &mut crate::core::edit::MirrorForm) -> Keys {
     form::grid(ui, "mirror", |rows| {
         rows.read_only("solid", &m.solid, true, None);
         rows.read_only("plane", &m.plane, true, Some(&m.plane.clone()));
+        rows.flag("Keep source", &mut m.keep);
     })
 }
 
