@@ -183,7 +183,6 @@ pub struct Drawn {
 pub fn fabrication(
     file: &crate::board::file::Board,
     shapes: &BoardShapes,
-    view: &View,
     m: &Map,
     standard: Standard,
     mark: &dyn Fn(&HoleInfo) -> usize,
@@ -218,7 +217,17 @@ pub fn fabrication(
         let at = [c[0] - 0.45 * MARK, c[1] - CAP / 2.0 * MARK];
         items.extend(Symbol::Drill(n).items(at, MARK, 0.0, &thin));
     }
-    let bounds = m.bounds();
+    Drawn {
+        items,
+        bounds: m.bounds(),
+    }
+}
+
+/// A view's caption, centred under its outline's box `bounds`, its first
+/// line [`CAPTION`] below `low` (the lowest of the box and what its
+/// dimensions drew under it): what it shows, the side when from below,
+/// and the scale.
+pub fn caption(view: &View, bounds: [P; 2], low: f64, standard: Standard) -> Vec<Item> {
     let sz = ryu_draw::dim::text_size(standard);
     let mid = (bounds[0][0] + bounds[1][0]) / 2.0;
     let mut lines = vec!["FABRICATION VIEW".to_owned()];
@@ -228,17 +237,18 @@ pub fn fabrication(
     if let Some(s) = view.scale {
         lines.push(format!("SCALE {s}"));
     }
-    for (i, t) in lines.into_iter().enumerate() {
-        items.push(Item::Text {
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| Item::Text {
             text: t,
-            at: [mid, bounds[0][1] - CAPTION - 1.6 * sz * i as f64],
+            at: [mid, low.min(bounds[0][1]) - CAPTION - 1.6 * sz * i as f64],
             size: sz,
             angle: 0.0,
             anchor: Anchor::Middle,
             colour: Colour::BLACK,
-        });
-    }
-    Drawn { items, bounds }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -267,31 +277,41 @@ mod tests {
         // The board's middle at the view's centre, 2:1.
         assert_eq!(m.p([20_000_000, 15_000_000]), [200.0, 150.0]);
         assert_eq!(m.p([40_000_000, 15_000_000]), [240.0, 150.0]);
-        let d = fabrication(&file, &shapes, &v, &m, Standard::Asme, &|_| 0);
+        let d = fabrication(&file, &shapes, &m, Standard::Asme, &|_| 0);
         assert_eq!(d.bounds, [[160.0, 120.0], [240.0, 180.0]]);
-        // Outline, cutout, slot outline, 10 marks of two plus strokes, and a caption.
+        // Outline, cutout, slot outline, 10 marks of two plus strokes.
         let paths = d
             .items
             .iter()
             .filter(|i| matches!(i, Item::Path { .. }))
             .count();
         assert_eq!(paths, 1 + 1 + 1 + 10 * 2);
-        let caption: Vec<&str> = d
-            .items
-            .iter()
-            .filter_map(|i| match i {
-                Item::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(caption, ["FABRICATION VIEW", "SCALE 2:1"]);
+        assert!(!d.items.iter().any(|i| matches!(i, Item::Text { .. })));
+        let texts = |items: &[Item]| -> Vec<(String, f64)> {
+            items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Text { text, at, .. } => Some((text.clone(), at[1])),
+                    _ => None,
+                })
+                .collect()
+        };
+        let c = texts(&caption(&v, d.bounds, 100.0, Standard::Asme));
+        let words: Vec<&str> = c.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(words, ["FABRICATION VIEW", "SCALE 2:1"]);
+        // Below what stands under the view, else below the view.
+        assert_eq!(c[0].1, 100.0 - CAPTION);
+        assert_eq!(
+            texts(&caption(&v, d.bounds, 500.0, Standard::Asme))[0].1,
+            120.0 - CAPTION
+        );
         // From the bottom: mirrored, and it says so.
         let v = view(Side::Bottom);
         let m = Map::of(&v, &file).unwrap();
         assert_eq!(m.p([40_000_000, 15_000_000]), [160.0, 150.0]);
-        let d = fabrication(&file, &shapes, &v, &m, Standard::Asme, &|_| 0);
+        let d = fabrication(&file, &shapes, &m, Standard::Asme, &|_| 0);
         assert!(
-            d.items
+            caption(&v, d.bounds, d.bounds[0][1], Standard::Asme)
                 .iter()
                 .any(|i| matches!(i, Item::Text { text, .. } if text == "VIEW FROM BOTTOM"))
         );

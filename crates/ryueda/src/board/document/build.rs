@@ -140,6 +140,11 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
             boxes: Vec::new(),
         };
         let mut maps = BTreeMap::new();
+        // Each drawn view as drawn (its scale its sheet's when it has
+        // none), and the lowest its dimensions reach: its caption goes
+        // under them.
+        let mut shown: BTreeMap<Key, (super::View, [P; 2])> = BTreeMap::new();
+        let mut low: BTreeMap<Key, f64> = BTreeMap::new();
         for (vk, v) in doc.views.iter().filter(|(_, v)| v.sheet == *sk) {
             // A view with no scale of its own takes its sheet's.
             let v = &super::View {
@@ -148,11 +153,12 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
             };
             match view::Map::of(v, &inp.file) {
                 Some(m) => {
-                    let d = view::fabrication(&inp.file, &inp.shapes, v, &m, standard, &|h| {
+                    let d = view::fabrication(&inp.file, &inp.shapes, &m, standard, &|h| {
                         super::tables::mark_of(&rows, &inp.shapes, h)
                     });
                     built.items.extend(d.items);
                     built.views.push((*vk, d.bounds));
+                    shown.insert(*vk, (v.clone(), d.bounds));
                     maps.insert(*vk, m);
                 }
                 None => {
@@ -191,6 +197,7 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
                         Ok(g) => {
                             let p = a.precision.unwrap_or(doc.precision());
                             let d = super::dims::draw(a, &g, m, unit, p, standard, &room);
+                            lowest(&mut low, a.view, &d);
                             built.boxes.extend(d.boxes.iter().map(|b| (*ak, *b)));
                             built.items.extend(d.items);
                         }
@@ -206,6 +213,7 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
                         &ak.to_string(),
                         standard,
                     );
+                    lowest(&mut low, a.view, &d);
                     built.boxes.extend(d.boxes.iter().map(|b| (*ak, *b)));
                     built.items.extend(d.items);
                 }
@@ -269,9 +277,28 @@ pub fn build(doc: &Document, inp: &Inputs) -> Built {
                 }
             }
         }
+        for (vk, (v, bounds)) in &shown {
+            let under = low.get(vk).copied().unwrap_or(bounds[0][1]);
+            built
+                .items
+                .extend(view::caption(v, *bounds, under, standard));
+        }
         out.sheets.push(built);
     }
     out
+}
+
+/// `low[view]` lowered to the lowest of what `d` drew.
+fn lowest(low: &mut BTreeMap<Key, f64>, view: Option<Key>, d: &ryu_draw::dim::Drawn) {
+    let Some(v) = view else { return };
+    let y = d
+        .boxes
+        .iter()
+        .map(|b| b[0][1])
+        .chain(d.lines.iter().flat_map(|l| [l[0][1], l[1][1]]))
+        .fold(f64::INFINITY, f64::min);
+    let e = low.entry(v).or_insert(f64::INFINITY);
+    *e = e.min(y);
 }
 
 /// What `document` on `board` is built from, read from the session.
@@ -379,6 +406,22 @@ pub(crate) mod tests {
         assert_eq!(b.findings.len(), 1);
         assert_eq!(b.findings[0].error.code, Code::DrawingReferenceUnresolved);
         assert_eq!(b.findings[0].error.details["annotation"], "d2");
+        // The caption stands below the dimension under the view.
+        let low = s
+            .boxes
+            .iter()
+            .filter(|(k, _)| k.to_string() == "d1")
+            .map(|(_, b)| b[0][1])
+            .fold(f64::INFINITY, f64::min);
+        let caption = s
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Text { text, at, .. } if text == "FABRICATION VIEW" => Some(at[1]),
+                _ => None,
+            })
+            .unwrap();
+        assert!(caption < low, "caption {caption} over d1 {low}");
         // The same document builds the same items twice.
         assert_eq!(build(&doc(PLACED), &inputs()).sheets[0].items, s.items);
     }

@@ -192,7 +192,67 @@ pub fn place(doc: &Document, inp: &Inputs) -> Document {
         placements: &inp.placements,
         datums,
     };
-    let mut slots: BTreeMap<(Key, i64, i64), usize> = BTreeMap::new();
+    // Each view's linear dimensions stack a slot apart on each side (by
+    // the side's outward normal). The slots placed ones hold are taken
+    // first, so one added later stands past them, not on them.
+    type Side = (Key, i64, i64);
+    let mut slots: BTreeMap<Side, std::collections::BTreeSet<usize>> = BTreeMap::new();
+    let side_key = |vk: Key, n: P| -> Side { (vk, n[0].round() as i64, n[1].round() as i64) };
+    // A dimension standing left or right reads horizontally, so its slots
+    // are as far apart as the view's widest value is wide, at least.
+    let std = doc.standard(inp.standard).draw();
+    let sz = ryu_draw::dim::text_size(std);
+    let mut widest: BTreeMap<Key, f64> = BTreeMap::new();
+    for a in d.annotations.values() {
+        let (AnnType::Linear, Some(vk)) = (a.kind, a.view) else {
+            continue;
+        };
+        let Some(m) = map(&d, vk, inp) else { continue };
+        if let Ok(super::dims::Geom::Linear { value, .. }) = super::dims::geometry(a, &board, &m) {
+            let p = a.precision.unwrap_or(d.precision());
+            let t = super::dims::text(value, d.unit(), p, std);
+            let w = widest.entry(vk).or_default();
+            *w = w.max(ryu_draw::font::width(&t, sz));
+        }
+    }
+    // The offset of the `slot`th linear dimension on a side: the first
+    // as `ryu_draw::dim` stands it, then a step a slot.
+    let offset =
+        |vk: Key, pv: &ryu_draw::place::View, feet: [P; 2], normal: P, side: f64, slot: usize| {
+            let first = ryu_draw::dim::linear_offset(pv, feet, normal, side, 0).abs();
+            let gap = ryu_draw::dim::linear_offset(pv, feet, normal, side, 1).abs() - first;
+            let across = if normal[0].abs() > 0.5 {
+                widest.get(&vk).copied().unwrap_or(0.0) + 2.0
+            } else {
+                0.0
+            };
+            (
+                first,
+                gap.max(across),
+                side * (first + gap.max(across) * slot as f64),
+            )
+        };
+    for a in d.annotations.values() {
+        let (AnnType::Linear, Some(vk), Some(o)) = (a.kind, a.view, a.offset) else {
+            continue;
+        };
+        let Some(m) = map(&d, vk, inp) else { continue };
+        let Ok(super::dims::Geom::Linear { feet, normal, .. }) =
+            super::dims::geometry(a, &board, &m)
+        else {
+            continue;
+        };
+        let pv = m.place();
+        let side = if o < 0 { -1.0 } else { 1.0 };
+        let (first, step, _) = offset(vk, &pv, feet, normal, side, 0);
+        let at = ((o.abs() as f64 / 1e6 - first) / step).round();
+        if at >= 0.0 {
+            slots
+                .entry(side_key(vk, [normal[0] * side, normal[1] * side]))
+                .or_default()
+                .insert(at as usize);
+        }
+    }
     let keys: Vec<Key> = d.annotations.keys().copied().collect();
     for ak in keys {
         let a = d.annotations[&ak].clone();
@@ -207,19 +267,18 @@ pub fn place(doc: &Document, inp: &Inputs) -> Document {
         }) else {
             continue;
         };
-        let slot_of = |slots: &mut BTreeMap<(Key, i64, i64), usize>, n: P| {
-            let e = slots
-                .entry((vk, n[0].round() as i64, n[1].round() as i64))
-                .or_insert(0);
-            *e += 1;
-            *e - 1
+        let slot_of = |slots: &mut BTreeMap<Side, std::collections::BTreeSet<usize>>, n: P| {
+            let taken = slots.entry(side_key(vk, n)).or_default();
+            let free = (0..).find(|s| !taken.contains(s)).expect("a free slot");
+            taken.insert(free);
+            free
         };
         let w = d.annotations.get_mut(&ak).expect("listed");
         match g {
             super::dims::Geom::Linear { feet, normal, .. } if a.offset.is_none() => {
                 let side = ryu_draw::dim::linear_side(&pv, feet, normal);
                 let s = slot_of(&mut slots, [normal[0] * side, normal[1] * side]);
-                w.offset = Some(nm(ryu_draw::dim::linear_offset(&pv, feet, normal, side, s)));
+                w.offset = Some(nm(offset(vk, &pv, feet, normal, side, s).2));
             }
             super::dims::Geom::Ordinate {
                 foot, horizontal, ..
@@ -340,5 +399,34 @@ mod tests {
             );
         }
         assert_eq!(place(&placed, &inputs()), placed);
+    }
+
+    #[test]
+    fn a_dimension_added_later_takes_a_free_slot() {
+        let k = |s: &str| crate::board::document::Key::parse(s, "svd").unwrap();
+        let mut placed = place(&doc(BARE), &inputs());
+        // Between the outline's bottom and top edges: vertical, its feet
+        // on the view's middle, standing right as the y extent does.
+        let mut a = crate::board::document::Annotation::of(AnnType::Linear);
+        a.view = Some(k("v1"));
+        a.a = Some("outline/e1".into());
+        a.b = Some("outline/e3".into());
+        placed.annotations.insert(k("d5"), a);
+        let again = place(&placed, &inputs());
+        let b = crate::board::document::build::build(&again, &inputs());
+        let boxes = |key: &str| -> Vec<[ryu_draw::P; 2]> {
+            b.sheets[0]
+                .boxes
+                .iter()
+                .filter(|(x, _)| *x == k(key))
+                .map(|(_, b)| *b)
+                .collect()
+        };
+        for x in boxes("d5") {
+            for y in boxes("d2") {
+                assert!(!ryu_draw::place::overlap(x, y), "d5 {x:?} on d2 {y:?}");
+            }
+        }
+        assert_eq!(place(&again, &inputs()), again);
     }
 }
