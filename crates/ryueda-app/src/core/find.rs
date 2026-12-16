@@ -23,11 +23,19 @@ pub struct Find {
     asked: Option<String>,
     /// The answer (or refusal) for `text`.
     got: Option<Result<Answer, Error>>,
+    /// Just opened: the box takes the keyboard once.
+    focus: bool,
 }
 
 impl Find {
     pub fn open(&mut self) {
         self.open = true;
+        self.focus = true;
+    }
+
+    /// Whether the box should take the keyboard now (once per opening).
+    pub fn take_focus(&mut self) -> bool {
+        std::mem::take(&mut self.focus)
     }
 
     pub fn close(&mut self) {

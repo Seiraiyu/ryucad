@@ -27,9 +27,12 @@ pub fn show(ctx: &egui::Context, w: &mut Window, over: egui::Rect) {
                     r.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Find")
                     });
-                    r.request_focus();
+                    // Enter surrenders a single line's focus: read it before
+                    // any focus is asked for again.
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         enter = true;
+                    } else if w.find.take_focus() {
+                        r.request_focus();
                     }
                     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                         close = true;
