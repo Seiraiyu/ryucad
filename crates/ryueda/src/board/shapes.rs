@@ -3,7 +3,7 @@
 //! pads (copper per side, mask, paste, drills), graphics and text on
 //! their layers, and the outline as a region and its boundary.
 
-use super::file::Board;
+use super::file::{Board, CopperLayer};
 use super::load::BoardFiles;
 use super::occ::{self, Occ};
 use super::{graphic, opening, pad, preset, text};
@@ -44,6 +44,10 @@ pub struct PadInfo {
     pub connect: Option<crate::footprint::ZoneConnect>,
     /// The footprint pad's own thermal: (gap, spoke).
     pub thermal: Option<(i64, i64)>,
+    /// Its copper per copper layer, by index: `None` where it has none
+    /// (not on that side, or unused copper left out), placed.
+    pub layers: Vec<Option<Shape>>,
+    pub unused: crate::footprint::Unused,
 }
 
 /// A drilled hole and what owns it.
@@ -138,6 +142,33 @@ pub struct TrackInfo {
     pub locked: bool,
 }
 
+impl ViaInfo {
+    /// Its copper on layer `l` of `n`, if it has copper there.
+    pub fn copper_on(&self, l: usize, _n: usize) -> Option<&Shape> {
+        (self.from <= l && l <= self.to)
+            .then(|| self.layers.get(l - self.from))
+            .flatten()
+            .and_then(Option::as_ref)
+    }
+
+    /// Its diameter on layer `l` of its span (its own off the span).
+    pub fn diameter_on(&self, l: usize) -> i64 {
+        l.checked_sub(self.from)
+            .and_then(|k| self.diameters.get(k))
+            .copied()
+            .unwrap_or(self.diameter_nm)
+    }
+
+    /// Its smallest diameter on a layer with copper (DRC's ring and
+    /// minimum judge this one).
+    pub fn smallest_flashed(&self) -> Option<i64> {
+        (self.from..=self.to)
+            .filter(|l| self.copper_on(*l, 0).is_some())
+            .map(|l| self.diameter_on(l))
+            .min()
+    }
+}
+
 /// A via as drawn: a disc on every copper layer of its span and a plated
 /// drill.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,6 +184,12 @@ pub struct ViaInfo {
     pub shape: Shape,
     /// Never moved by a shove (ryueda 8.B reads it).
     pub locked: bool,
+    /// Its copper per layer of its span, by index from `from`: `None`
+    /// where unused copper was left out (`flashed`), else its disc there.
+    pub layers: Vec<Option<Shape>>,
+    /// Its diameter per layer of its span, by index from `from`.
+    pub diameters: Vec<i64>,
+    pub unused: crate::footprint::Unused,
 }
 
 /// A track's copper: its edges (a polyline's, repeated points skipped, or
@@ -276,15 +313,15 @@ impl BoardShapes {
 }
 
 impl PadInfo {
-    /// Whether the pad has copper on layer `l` of `n`.
-    pub fn on(&self, l: usize, n: usize) -> bool {
-        if l == 0 {
-            self.top
-        } else if l + 1 >= n {
-            self.bottom
-        } else {
-            self.inner
-        }
+    /// Whether the pad has copper on layer `l` of `n` (after unused
+    /// copper was left out).
+    pub fn on(&self, l: usize, _n: usize) -> bool {
+        self.layers.get(l).is_some_and(Option::is_some)
+    }
+
+    /// Its copper on layer `l` of `n`, placed, if it has copper there.
+    pub fn copper_on(&self, l: usize, _n: usize) -> Option<&Shape> {
+        self.layers.get(l).and_then(Option::as_ref)
     }
 }
 
@@ -660,6 +697,7 @@ fn one(
         };
         let (t, b, inner) = pad::copper_sides(p);
         let (top, bottom) = if flipped { (b, t) } else { (t, b) };
+        let mut layers: Vec<Option<Shape>> = vec![None; n];
         for (l, name) in super::stackup::names(n).iter().enumerate() {
             let on = if l == 0 {
                 top
@@ -668,9 +706,15 @@ fn one(
             } else {
                 inner
             };
-            if on {
-                put(&mut out, name, copper.clone());
+            if !on {
+                continue;
             }
+            // The footprint's own layer: flipped, its bottom is the
+            // board's top.
+            let own = if flipped { n - 1 - l } else { l };
+            let s = pad::copper_of(p, CopperLayer::at(own, n)).unwrap_or_else(|_| copper.clone());
+            put(&mut out, name, s.clone());
+            layers[l] = Some(s.placed(&place, Polarity::Positive));
         }
         let mut mask: [Option<Shape>; 2] = [None, None];
         for (i, side) in ["top", "bottom"].into_iter().enumerate() {
@@ -741,6 +785,8 @@ fn one(
             mask,
             connect: p.margins.zone_connect,
             thermal: p.thermal.as_ref().map(|t| (t.gap_nm, t.spoke_nm)),
+            layers,
+            unused: p.unused,
         });
     }
     let refdes = o.label().to_owned();
@@ -1143,11 +1189,15 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
         }
         let at = Point::new(via.at[0], via.at[1]);
         let shape = disc(at, via.diameter_nm);
+        let diameters: Vec<i64> = (from..=to).map(|l| via.diameter_on(l, n)).collect();
+        let layers: Vec<Option<Shape>> = diameters.iter().map(|d| Some(disc(at, *d))).collect();
         let mut piece = ObjShapes::default();
-        for layer in &super::stackup::names(n)[from..=to] {
-            piece
-                .layers
-                .push((layer.clone(), format!("{board}:via/{vid}"), shape.clone()));
+        for (k, layer) in super::stackup::names(n)[from..=to].iter().enumerate() {
+            if let Some(s) = &layers[k] {
+                piece
+                    .layers
+                    .push((layer.clone(), format!("{board}:via/{vid}"), s.clone()));
+            }
         }
         piece.holes.push(HoleInfo {
             owner: format!("{board}:via/{vid}"),
@@ -1169,6 +1219,9 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
             diameter_nm: via.diameter_nm,
             shape,
             locked: via.locked,
+            layers,
+            diameters,
+            unused: via.unused,
         });
         put(
             &mut out,
@@ -1278,6 +1331,111 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
 /// The board's shapes from its pieces, in their order, its pours filled
 /// around them (`prev_pours`, the last fills, for Task 17's reuse) and put
 /// first on their layers, and its outline.
+/// Unused copper left out (`flashed`): each via and pad whose rule
+/// isn't `keep` loses its copper on the layers nothing of its net meets,
+/// in `layers` and in the board's layer lists, before the pours fill.
+/// It runs on the assembled shapes, not on cached pieces, so a track
+/// edit judges its net's vias and pads again with no cache key of its
+/// own.
+fn flash(out: &mut BoardShapes, b: &BoardFiles, n: usize) {
+    use crate::footprint::Unused;
+    if out.vias.iter().all(|v| v.unused == Unused::Keep)
+        && out.pads.iter().all(|p| p.unused == Unused::Keep)
+    {
+        return;
+    }
+    let outline = super::pour::flat(&out.outline);
+    let pours: Vec<(usize, String, ryu_copper::poly::Polygons)> = b
+        .pours
+        .values()
+        .filter(|l| fine(&l.faults))
+        .filter_map(|l| l.item.as_ref().ok())
+        .filter_map(|p| {
+            Some((
+                p.layer.index(n)?,
+                p.net.clone(),
+                super::pour::boundary(p, &outline),
+            ))
+        })
+        .collect();
+    flash_with(out, &pours, n);
+}
+
+/// [`flash`] over the pours' outlines given, by layer and net.
+fn flash_with(
+    out: &mut BoardShapes,
+    pours: &[(usize, String, ryu_copper::poly::Polygons)],
+    n: usize,
+) {
+    use crate::footprint::Unused;
+    let names = super::stackup::names(n);
+    let reach: Vec<Reach> = out
+        .tracks
+        .iter()
+        .filter_map(|t| {
+            Some(Reach {
+                layer: t.layer.index(n)?,
+                net: t.net.clone(),
+                shape: t.shape.clone(),
+            })
+        })
+        .collect();
+    let mut gone: Vec<(String, String, Shape)> = Vec::new();
+    for v in out.vias.iter_mut().filter(|v| v.unused != Unused::Keep) {
+        for l in v.from..=v.to {
+            let k = l - v.from;
+            let Some(s) = v.layers[k].clone() else {
+                continue;
+            };
+            if !flashed(
+                v.unused,
+                l,
+                (v.from, v.to),
+                &s,
+                Some(&v.net),
+                &reach,
+                pours,
+                v.at,
+            ) {
+                v.layers[k] = None;
+                gone.push((names[l].clone(), format!("{}:via/{}", out.id, v.id), s));
+            }
+        }
+    }
+    for p in out.pads.iter_mut().filter(|p| p.unused != Unused::Keep) {
+        // Its copper sits in the layer lists under its occurrence.
+        let owner = p
+            .reference
+            .rsplit_once('/')
+            .map_or(String::new(), |(o, _)| o.to_owned());
+        for l in 0..n {
+            let Some(s) = p.layers[l].clone() else {
+                continue;
+            };
+            if !flashed(
+                p.unused,
+                l,
+                (0, n - 1),
+                &s,
+                p.net.as_deref(),
+                &reach,
+                pours,
+                p.at,
+            ) {
+                p.layers[l] = None;
+                gone.push((names[l].clone(), owner.clone(), s));
+            }
+        }
+    }
+    for (layer, owner, s) in gone {
+        if let Some(list) = out.layers.get_mut(&layer)
+            && let Some(i) = list.iter().position(|(o, x)| *o == owner && *x == s)
+        {
+            list.remove(i);
+        }
+    }
+}
+
 pub fn assemble(
     p: &Project,
     b: &BoardFiles,
@@ -1324,6 +1482,7 @@ pub fn assemble(
     out.outline = eff.region;
     out.edges = eff.edges;
     notices.extend(eff.notices);
+    flash(&mut out, b, n);
     if !b.pours.is_empty() {
         let pours: Vec<(crate::id::Id, super::pour::Pour)> = b
             .pours
@@ -1663,6 +1822,78 @@ pub(crate) mod tests {
                 .unwrap()
                 .locked
         );
+    }
+
+    #[test]
+    fn a_stacked_via_and_an_unused_through_pad_have_their_copper_per_layer() {
+        // Four layers; v1 is 600 µm with 450 µm on in1 and unused removed;
+        // a track of its net on in2 meets it.
+        let (_d, p0, _) = placed();
+        let net = a_net(&p0);
+        let via = format!(
+            r#"{{"at":[4000000,1000000],"diameter_nm":600000,"drill_nm":300000,"format":3,"kind":"ryueda.via","layers":{{"in1":450000}},"net":"{net}","unused":"remove"}}"#
+        );
+        let track = format!(
+            r#"{{"format":2,"kind":"ryueda.track","layer":"in2","net":"{net}","points":[[4000000,1000000],[6000000,1000000]],"width_nm":200000}}"#
+        );
+        let (_d, p, id) = placed_on(
+            4,
+            &[
+                ("boards/b/vias/v1.json".into(), via),
+                ("boards/b/tracks/t1.json".into(), track),
+            ],
+        );
+        let s = build(&p, &p.boards[&id]).unwrap();
+        let v = &s.vias[0];
+        assert_eq!(v.copper_on(0, 4), None, "top: nothing of its net there");
+        assert_eq!(v.copper_on(1, 4), None, "in1: nothing there either");
+        assert_eq!(
+            v.copper_on(2, 4),
+            Some(&disc(v.at, 600_000)),
+            "in2: the track"
+        );
+        assert_eq!(v.copper_on(3, 4), None, "bottom");
+        assert_eq!(v.diameter_on(2), 600_000);
+        assert_eq!(v.diameter_on(1), 450_000);
+        let on = |l: &str| s.layers[l].iter().any(|(o, _)| o.ends_with("via/v1"));
+        assert!(!on("copper.top") && !on("copper.in1") && on("copper.in2"));
+        assert_eq!(v.smallest_flashed(), Some(600_000));
+    }
+
+    /// A through pad removing unused layers, with a track of its net
+    /// only on the top: copper on the top alone; keeping its ends, on the
+    /// bottom too.
+    #[test]
+    fn an_unused_through_pad_keeps_copper_where_its_net_meets_it() {
+        use crate::footprint::Unused;
+        let mut s = crate::board::testing::board(20_000_000, 10_000_000);
+        s.layers(4)
+            .through(
+                "u1",
+                "1",
+                (5_000_000, 5_000_000),
+                1_000_000,
+                300_000,
+                Some("a"),
+            )
+            .track(
+                "t1",
+                "a",
+                CopperLayer::Top,
+                200_000,
+                &[(5_000_000, 5_000_000), (9_000_000, 5_000_000)],
+            );
+        for (unused, want) in [
+            (Unused::Remove, [true, false, false, false]),
+            (Unused::RemoveKeepEnds, [true, false, false, true]),
+            (Unused::Keep, [true, true, true, true]),
+        ] {
+            let mut t = s.clone();
+            t.pads[0].unused = unused;
+            flash_with(&mut t, &[], 4);
+            let got: Vec<bool> = (0..4).map(|l| t.pads[0].on(l, 4)).collect();
+            assert_eq!(got, want, "{unused:?}");
+        }
     }
 
     #[test]
