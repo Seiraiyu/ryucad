@@ -15,9 +15,20 @@ pub const MAX_COPPER: usize = 32;
 pub enum StackLayer {
     Copper {
         thickness_nm: i64,
+        /// What the layer carries (ryueda 19.D, board format 6): signal
+        /// by default.
+        #[serde(default, skip_serializing_if = "Role::is_signal")]
+        role: Role,
+        /// A plane's nets, by board net name (`rail:gnd`), for a `plane`
+        /// or `mixed` layer.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
     },
     Dielectric {
         thickness_nm: i64,
+        /// A core or a prepreg (ryueda 19.D, board format 6).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        form: Option<Form>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         material: Option<String>,
         /// Relative permittivity and loss tangent in millionths: stage
@@ -35,6 +46,90 @@ pub enum StackLayer {
     },
 }
 
+/// What a copper layer carries (ryueda 19.D).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    #[default]
+    Signal,
+    Plane,
+    Mixed,
+}
+
+impl Role {
+    pub fn is_signal(&self) -> bool {
+        *self == Role::Signal
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Role::Signal => "signal",
+            Role::Plane => "plane",
+            Role::Mixed => "mixed",
+        }
+    }
+}
+
+/// A dielectric's form (ryueda 19.D).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Form {
+    Core,
+    Prepreg,
+}
+
+/// What kind of via a span makes (ryueda 19.D).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpanKind {
+    Through,
+    Blind,
+    Buried,
+    Micro,
+}
+
+/// A via span the board may make (ryueda 19.D): from one copper layer
+/// down to another, with the drill and diameter the fab makes it at.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Span {
+    pub id: String,
+    pub from: super::file::CopperLayer,
+    pub to: super::file::CopperLayer,
+    pub kind: SpanKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drill_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diameter_nm: Option<i64>,
+}
+
+/// A surface finish (ryueda 19.D).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Finish {
+    Hasl,
+    LfHasl,
+    Enig,
+    Osp,
+    ImmersionSilver,
+    ImmersionTin,
+    Enepig,
+    HardGold,
+}
+
+/// A solder mask's or silkscreen's colour (ryueda 19.D).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Colour {
+    Green,
+    Red,
+    Yellow,
+    Blue,
+    White,
+    Black,
+    Purple,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stackup {
@@ -44,9 +139,72 @@ pub struct Stackup {
     /// roughness factor from it; smooth without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roughness_nm: Option<i64>,
+    /// The via spans the board may make (ryueda 19.D, board format 6):
+    /// when present, every via's span is one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spans: Option<Vec<Span>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<Finish>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_colour: Option<Colour>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silk_colour: Option<Colour>,
+    /// The finished board's thickness tolerance, millionths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness_tolerance_ppm: Option<i64>,
+}
+
+impl StackLayer {
+    /// A signal copper layer `thickness_nm` thick.
+    pub fn copper(thickness_nm: i64) -> StackLayer {
+        StackLayer::Copper {
+            thickness_nm,
+            role: Role::Signal,
+            nets: Vec::new(),
+        }
+    }
+
+    /// A dielectric `thickness_nm` thick of `material` (εr in millionths),
+    /// its form, loss and frequency unknown.
+    pub fn dielectric(
+        thickness_nm: i64,
+        material: Option<&str>,
+        er_ppm: Option<i64>,
+    ) -> StackLayer {
+        StackLayer::Dielectric {
+            thickness_nm,
+            form: None,
+            material: material.map(str::to_owned),
+            er_ppm,
+            loss_ppm: None,
+            er_at_hz: None,
+        }
+    }
+
+    pub fn thickness_nm(&self) -> i64 {
+        match self {
+            StackLayer::Copper { thickness_nm, .. }
+            | StackLayer::Dielectric { thickness_nm, .. } => *thickness_nm,
+        }
+    }
 }
 
 impl Stackup {
+    /// Whether it holds what board format 6 adds (ryueda 19.D): a
+    /// copper layer's role or nets, a dielectric's form, spans, a finish,
+    /// colours or a thickness tolerance.
+    pub fn has_build_data(&self) -> bool {
+        self.spans.is_some()
+            || self.finish.is_some()
+            || self.mask_colour.is_some()
+            || self.silk_colour.is_some()
+            || self.thickness_tolerance_ppm.is_some()
+            || self.layers.iter().any(|l| match l {
+                StackLayer::Copper { role, nets, .. } => !role.is_signal() || !nets.is_empty(),
+                StackLayer::Dielectric { form, .. } => form.is_some(),
+            })
+    }
+
     /// Whether it holds what board format 4 adds: a roughness or a
     /// dielectric's measurement frequency.
     pub fn has_loss_data(&self) -> bool {
@@ -77,11 +235,29 @@ impl Stackup {
         self.layers
             .iter()
             .map(|l| match l {
-                StackLayer::Copper { thickness_nm }
+                StackLayer::Copper { thickness_nm, .. }
                 | StackLayer::Dielectric { thickness_nm, .. } => *thickness_nm,
             })
             .sum()
     }
+}
+
+/// Whether a board file's `stackup`, as JSON, holds what board format 6
+/// adds (`Stackup::has_build_data`): what `conn::format_of` asks.
+pub fn has_build_data(v: &serde_json::Value) -> bool {
+    [
+        "spans",
+        "finish",
+        "mask_colour",
+        "silk_colour",
+        "thickness_tolerance_ppm",
+    ]
+    .iter()
+    .any(|k| v.get(*k).is_some())
+        || v["layers"].as_array().is_some_and(|l| {
+            l.iter()
+                .any(|x| ["role", "nets", "form"].iter().any(|k| x.get(*k).is_some()))
+        })
 }
 
 /// What is wrong with a stackup: at most one fault, at `/stackup`.
@@ -96,7 +272,7 @@ pub fn judge(s: &Stackup) -> Vec<Fault> {
     } else if !(2..=MAX_COPPER).contains(&s.copper()) {
         Some("has 2 to 32 copper layers")
     } else if s.layers.iter().any(|l| match l {
-        StackLayer::Copper { thickness_nm } | StackLayer::Dielectric { thickness_nm, .. } => {
+        StackLayer::Copper { thickness_nm, .. } | StackLayer::Dielectric { thickness_nm, .. } => {
             *thickness_nm <= 0
         }
     }) {
@@ -110,8 +286,16 @@ pub fn judge(s: &Stackup) -> Vec<Fault> {
         Some(
             "has a roughness of at least 0, loss tangents of at least 0 and measurement frequencies above 0",
         )
+    } else if s.layers.iter().any(
+        |l| matches!(l, StackLayer::Copper { role: Role::Signal, nets, .. } if !nets.is_empty()),
+    ) {
+        Some("gives nets only to plane and mixed copper layers")
+    } else if s.thickness_tolerance_ppm.is_some_and(|t| t < 0) {
+        Some("has a thickness tolerance of at least 0")
     } else {
-        None
+        s.spans
+            .as_deref()
+            .and_then(|spans| span_fault(spans, s.copper()))
     };
     why.map(|w| {
         Fault::error(Code::BoardStackupInvalid, format!("a stackup {w}"))
@@ -119,6 +303,39 @@ pub fn judge(s: &Stackup) -> Vec<Fault> {
     })
     .into_iter()
     .collect()
+}
+
+/// What is wrong with a stackup's spans over `n` copper layers, as the
+/// end of "a stackup …".
+fn span_fault(spans: &[Span], n: usize) -> Option<&'static str> {
+    let mut ids = std::collections::BTreeSet::new();
+    for sp in spans {
+        if sp.id.is_empty() || !ids.insert(sp.id.as_str()) {
+            return Some("names each span once");
+        }
+        let (Some(f), Some(t)) = (sp.from.index(n), sp.to.index(n)) else {
+            return Some("spans only copper layers it has");
+        };
+        if f >= t {
+            return Some("spans from a layer down to one below it");
+        }
+        let outer = |i: usize| i == 0 || i + 1 == n;
+        let fits = match sp.kind {
+            SpanKind::Through => f == 0 && t + 1 == n,
+            SpanKind::Blind => outer(f) != outer(t),
+            SpanKind::Buried => !outer(f) && !outer(t),
+            SpanKind::Micro => t == f + 1,
+        };
+        if !fits {
+            return Some(
+                "has through spans top to bottom, blind spans from an outer layer to an inner one, buried spans between inner layers and micro spans between neighbouring layers",
+            );
+        }
+        if sp.drill_nm.is_some_and(|d| d <= 0) || sp.diameter_nm.is_some_and(|d| d <= 0) {
+            return Some("has positive span drills and diameters");
+        }
+    }
+    None
 }
 
 /// The shapes' names of `n` copper layers, in stack order.
@@ -159,15 +376,14 @@ pub fn even(p: &Preset, n: usize) -> Result<Stackup> {
         if i > 0 {
             layers.push(StackLayer::Dielectric {
                 thickness_nm: each,
+                form: None,
                 material: Some("FR-4".into()),
                 er_ppm: None,
                 loss_ppm: None,
                 er_at_hz: None,
             });
         }
-        layers.push(StackLayer::Copper {
-            thickness_nm: p.copper_thickness_nm,
-        });
+        layers.push(StackLayer::copper(p.copper_thickness_nm));
     }
     Ok(Stackup {
         layers,
@@ -184,7 +400,7 @@ pub fn fitted(s: &Stackup, target_nm: i64) -> Option<Stackup> {
         .layers
         .iter()
         .filter_map(|l| match l {
-            StackLayer::Copper { thickness_nm } => Some(*thickness_nm),
+            StackLayer::Copper { thickness_nm, .. } => Some(*thickness_nm),
             _ => None,
         })
         .sum();
@@ -269,7 +485,7 @@ pub fn line(
         .collect();
     let at = copper[layer];
     let t = match s.layers[at] {
-        StackLayer::Copper { thickness_nm } => thickness_nm as f64,
+        StackLayer::Copper { thickness_nm, .. } => thickness_nm as f64,
         StackLayer::Dielectric { .. } => unreachable!("a copper entry"),
     };
     let di = |i: usize| -> std::result::Result<(f64, f64), NoData> {
@@ -347,6 +563,77 @@ pub fn loss(s: &Stackup, layer: usize) -> ryu_board::impedance::Loss {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn roles_spans_and_finish_read_back_and_are_judged() {
+        let text = r#"{"layers":[
+            {"kind":"copper","thickness_nm":35000},
+            {"kind":"dielectric","thickness_nm":210400,"form":"prepreg","material":"7628","er_ppm":4400000},
+            {"kind":"copper","thickness_nm":15200,"role":"plane","nets":["rail:gnd"]},
+            {"kind":"dielectric","thickness_nm":1065000,"form":"core"},
+            {"kind":"copper","thickness_nm":15200,"role":"mixed","nets":["rail:vin","rail:v3v3"]},
+            {"kind":"dielectric","thickness_nm":210400,"form":"prepreg"},
+            {"kind":"copper","thickness_nm":35000}],
+            "spans":[{"id":"th","from":"top","to":"bottom","kind":"through"},
+                     {"id":"b1","from":"top","to":"in1","kind":"micro","drill_nm":100000}],
+            "finish":"enig","mask_colour":"green","silk_colour":"white",
+            "thickness_tolerance_ppm":100000}"#;
+        let s: Stackup = serde_json::from_str(text).unwrap();
+        assert!(judge(&s).is_empty(), "{:?}", judge(&s));
+        assert!(s.has_build_data());
+        assert!(!jlc4().has_build_data());
+        let back: Stackup = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+        let bad = |edit: &dyn Fn(&mut Stackup), why: &str| {
+            let mut t = s.clone();
+            edit(&mut t);
+            let f = judge(&t);
+            assert_eq!(f.len(), 1, "{why}");
+            assert!(
+                f[0].error.message.contains(why),
+                "{} has {why}",
+                f[0].error.message
+            );
+        };
+        bad(
+            &|t| {
+                t.layers[0] = StackLayer::Copper {
+                    thickness_nm: 35_000,
+                    role: Role::Signal,
+                    nets: vec!["gnd".into()],
+                }
+            },
+            "gives nets only to plane and mixed",
+        );
+        bad(
+            &|t| t.thickness_tolerance_ppm = Some(-1),
+            "thickness tolerance",
+        );
+        bad(
+            &|t| t.spans.as_mut().unwrap()[1].id = "th".into(),
+            "names each span once",
+        );
+        bad(
+            &|t| t.spans.as_mut().unwrap()[1].to = super::super::file::CopperLayer::Inner(5),
+            "only copper layers it has",
+        );
+        bad(
+            &|t| t.spans.as_mut().unwrap()[1].kind = SpanKind::Buried,
+            "buried spans between inner layers",
+        );
+        bad(
+            &|t| t.spans.as_mut().unwrap()[0].to = super::super::file::CopperLayer::Inner(2),
+            "through spans top to bottom",
+        );
+        bad(
+            &|t| t.spans.as_mut().unwrap()[1].drill_nm = Some(0),
+            "positive span drills",
+        );
+    }
+
+    fn jlc4() -> Stackup {
+        crate::board::preset::by_name("jlc-4l").unwrap().stackup()
+    }
+
     use super::*;
     use crate::board::preset::JLC_2L;
     use crate::error::Code;
@@ -360,8 +647,12 @@ mod tests {
             assert_eq!(f.copper(), four.copper());
             for (a, b) in four.layers.iter().zip(&f.layers) {
                 if let (
-                    StackLayer::Copper { thickness_nm: x },
-                    StackLayer::Copper { thickness_nm: y },
+                    StackLayer::Copper {
+                        thickness_nm: x, ..
+                    },
+                    StackLayer::Copper {
+                        thickness_nm: y, ..
+                    },
                 ) = (a, b)
                 {
                     assert_eq!(x, y, "copper is kept");
@@ -373,13 +664,12 @@ mod tests {
     }
 
     fn cu() -> StackLayer {
-        StackLayer::Copper {
-            thickness_nm: 35_000,
-        }
+        StackLayer::copper(35_000)
     }
     fn fr4(t: i64) -> StackLayer {
         StackLayer::Dielectric {
             thickness_nm: t,
+            form: None,
             material: Some("FR-4".into()),
             er_ppm: None,
             loss_ppm: None,
@@ -470,7 +760,7 @@ mod tests {
             vec![fr4(1), cu(), fr4(1), cu()],
             vec![cu(), fr4(1), fr4(1), cu()],
             vec![cu(), fr4(0), cu()],
-            vec![StackLayer::Copper { thickness_nm: -1 }, fr4(1), cu()],
+            vec![StackLayer::copper(-1), fr4(1), cu()],
         ] {
             let f = judge(&Stackup {
                 layers,

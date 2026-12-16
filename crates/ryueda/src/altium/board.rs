@@ -58,6 +58,7 @@ fn dielectric(subs: &[Sub]) -> StackLayer {
     };
     StackLayer::Dielectric {
         thickness_nm: t,
+        form: None,
         material: subs.iter().find_map(|s| s.1.clone()),
         er_ppm: weighted(|s| s.2),
         loss_ppm: weighted(|s| s.3),
@@ -179,9 +180,12 @@ pub fn layers(
     let mut layers: Vec<StackLayer> = Vec::new();
     if v9.is_empty() {
         for (i, &id) in order.iter().enumerate() {
-            layers.push(StackLayer::Copper {
-                thickness_nm: thick(board, &format!("LAYER{id}COPTHICK"), 35_000, r),
-            });
+            layers.push(StackLayer::copper(thick(
+                board,
+                &format!("LAYER{id}COPTHICK"),
+                35_000,
+                r,
+            )));
             if i < last {
                 let t = thick(board, &format!("LAYER{id}DIELHEIGHT"), 0, r);
                 layers.push(dielectric(&[(
@@ -218,9 +222,12 @@ pub fn layers(
                     subs.clear();
                 }
                 let _ = id;
-                layers.push(StackLayer::Copper {
-                    thickness_nm: thick(board, &key("COPTHICK"), 35_000, r),
-                });
+                layers.push(StackLayer::copper(thick(
+                    board,
+                    &key("COPTHICK"),
+                    35_000,
+                    r,
+                )));
             } else if matches!(board.int(&key("DIELTYPE")), 1 | 2) {
                 subs.push((
                     thick(board, &key("DIELHEIGHT"), 0, r),

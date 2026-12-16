@@ -257,14 +257,13 @@ impl Preset {
         if let Some(s) = self.stackup.clone().or_else(|| self.builtin_stackup()) {
             return s;
         }
-        let cu = StackLayer::Copper {
-            thickness_nm: self.copper_thickness_nm,
-        };
+        let cu = StackLayer::copper(self.copper_thickness_nm);
         Stackup {
             layers: vec![
                 cu.clone(),
                 StackLayer::Dielectric {
                     thickness_nm: self.board_thickness_nm - 2 * self.copper_thickness_nm,
+                    form: None,
                     material: Some("FR-4".into()),
                     er_ppm: None,
                     loss_ppm: None,
@@ -484,9 +483,10 @@ pub const JLC_4L: Preset = Preset {
 /// mm). 7628's εr is 4.4 by the page's prepreg table; the core's 4.6.
 pub fn jlc_4l_stackup() -> super::stackup::Stackup {
     use super::stackup::{StackLayer, Stackup};
-    let cu = |t: i64| StackLayer::Copper { thickness_nm: t };
+    let cu = |t: i64| StackLayer::copper(t);
     let di = |t: i64, m: &str, er: i64| StackLayer::Dielectric {
         thickness_nm: t,
+        form: None,
         material: Some(m.to_owned()),
         er_ppm: Some(er),
         loss_ppm: None,

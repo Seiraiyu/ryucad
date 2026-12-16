@@ -296,7 +296,7 @@ fn depths(s: &Stackup) -> Vec<f64> {
     let (mut c, mut d) = (Vec::new(), Vec::new());
     for l in &s.layers {
         match l {
-            crate::board::stackup::StackLayer::Copper { thickness_nm } => c.push(*thickness_nm),
+            crate::board::stackup::StackLayer::Copper { thickness_nm, .. } => c.push(*thickness_nm),
             crate::board::stackup::StackLayer::Dielectric { thickness_nm, .. } => {
                 d.push(*thickness_nm)
             }

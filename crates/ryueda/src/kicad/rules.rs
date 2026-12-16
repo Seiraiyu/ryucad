@@ -32,6 +32,7 @@ fn dielectric(items: &[&StackItem]) -> StackLayer {
     };
     StackLayer::Dielectric {
         thickness_nm: thickness,
+        form: None,
         material: items.first().and_then(|i| i.material.clone()),
         er_ppm: weighted(|i| i.epsilon_r),
         loss_ppm: weighted(|i| i.loss_tangent),
@@ -53,9 +54,7 @@ pub fn stackup(b: &Pcb, notes: &mut Vec<Note>, source: &str) -> Option<Stackup> 
                     layers.push(dielectric(&refs));
                     run.clear();
                 }
-                layers.push(StackLayer::Copper {
-                    thickness_nm: it.thickness.unwrap_or(35_000),
-                });
+                layers.push(StackLayer::copper(it.thickness.unwrap_or(35_000)));
             } else if matches!(it.kind.as_str(), "core" | "prepreg")
                 || it.name.starts_with("dielectric")
             {
@@ -82,15 +81,14 @@ pub fn stackup(b: &Pcb, notes: &mut Vec<Note>, source: &str) -> Option<Stackup> 
         if i > 0 {
             layers.push(StackLayer::Dielectric {
                 thickness_nm: d,
+                form: None,
                 material: None,
                 er_ppm: None,
                 loss_ppm: None,
                 er_at_hz: None,
             });
         }
-        layers.push(StackLayer::Copper {
-            thickness_nm: 35_000,
-        });
+        layers.push(StackLayer::copper(35_000));
     }
     notes.push(
         Note::warning(
@@ -306,7 +304,7 @@ pub fn preset(b: &Pcb, pf: Option<&ProjectFile>, stackup: Option<&Stackup>, w: &
     if let Some(t) = b.thickness {
         p.board_thickness_nm = t;
     }
-    if let Some(StackLayer::Copper { thickness_nm }) = stackup.and_then(|s| s.layers.first()) {
+    if let Some(StackLayer::Copper { thickness_nm, .. }) = stackup.and_then(|s| s.layers.first()) {
         p.copper_thickness_nm = *thickness_nm;
     }
     p.blind_vias = p.blind_vias

@@ -100,7 +100,7 @@ fn thicknesses(st: &Stackup) -> Vec<i64> {
     st.layers
         .iter()
         .filter_map(|l| match l {
-            StackLayer::Copper { thickness_nm } => Some(*thickness_nm),
+            StackLayer::Copper { thickness_nm, .. } => Some(*thickness_nm),
             _ => None,
         })
         .collect()
@@ -110,7 +110,7 @@ fn depths(st: &Stackup) -> Vec<f64> {
     let (mut c, mut d) = (Vec::new(), Vec::new());
     for l in &st.layers {
         match l {
-            StackLayer::Copper { thickness_nm } => c.push(*thickness_nm),
+            StackLayer::Copper { thickness_nm, .. } => c.push(*thickness_nm),
             StackLayer::Dielectric { thickness_nm, .. } => d.push(*thickness_nm),
         }
     }
