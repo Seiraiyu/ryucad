@@ -135,11 +135,12 @@ impl Live {
             let old = std::mem::replace(self, Live::build_over(p, b, &pours)?);
             return Ok((Update::Rebuilt, Some(old)));
         }
-        let same = pieces.order == self.pieces.order
+        let same = pieces.by.len() == self.pieces.by.len()
             && pieces
                 .by
                 .iter()
-                .all(|(k, (h, _))| self.pieces.by.get(k).is_some_and(|(g, _)| g == h))
+                .zip(self.pieces.by.iter())
+                .all(|((k, (h, _)), (j, (g, _)))| k == j && h == g)
             && s.pours == self.check().shapes.pours;
         if same {
             // The copper and the shapes held, but the whole-board rules
@@ -196,7 +197,7 @@ impl Live {
                 );
                 // An edit that dirties most of the board is judged whole:
                 // no slower, and the edit path stays for small edits.
-                let most = 2 * dirty.objs.len() > pieces.order.len().max(1);
+                let most = 2 * dirty.objs.len() > pieces.by.len().max(1);
                 let prev = (!most).then_some((raw.as_slice(), &dirty));
                 drop(stage);
                 let _stage = crate::profile::stage("live.check");

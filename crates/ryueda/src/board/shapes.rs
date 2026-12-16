@@ -10,6 +10,7 @@ use super::{graphic, opening, pad, preset, text};
 use crate::error::{Code, Error, Result};
 use crate::fault::Fault;
 use crate::footprint::{Field, Footprint, Shape as Drawn};
+use crate::pmap::PMap;
 use crate::project::Project;
 use rayon::prelude::*;
 use ryu_board::geom::{Mdeg, Place, Point, Region};
@@ -521,14 +522,16 @@ pub struct ObjShapes {
 type One = ObjShapes;
 
 /// A board's objects' shapes (ryueda 7.E): each with the hash of what it
-/// was built from, and the objects in [`build`]'s order.
+/// was built from.
 #[derive(Clone, Debug, Default)]
 pub struct Pieces {
     /// What every piece depends on: the board file, its preset and its
     /// copper count. A different `base` reuses nothing.
     pub base: [u8; 32],
-    pub order: Vec<Obj>,
-    pub by: BTreeMap<Obj, ([u8; 32], std::sync::Arc<ObjShapes>)>,
+    /// Every object's hash and shapes, in [`build`]'s order: an [`Obj`]'s
+    /// own (placements by occurrence, then tracks, vias, holes, keepouts
+    /// and drawings, each by ID).
+    pub by: PMap<Obj, ([u8; 32], std::sync::Arc<ObjShapes>)>,
 }
 
 fn unsupported(o: &Occ, why: &str) -> Fault {
@@ -983,7 +986,6 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
     };
     // Each object: its key, its hash, and its piece (kept or built).
     let put = |out: &mut Pieces, k: Obj, h: [u8; 32], piece: std::sync::Arc<ObjShapes>| {
-        out.order.push(k.clone());
         out.by.insert(k, (h, piece));
     };
     let mut footprints: BTreeMap<String, [u8; 32]> = BTreeMap::new();
@@ -1242,8 +1244,7 @@ pub fn assemble(
     };
     let mut notices = Vec::new();
     let concat = crate::profile::stage("assemble.concat");
-    for k in &ps.order {
-        let piece = &ps.by[k].1;
+    for (_, piece) in ps.by.values() {
         for (layer, owner, s) in &piece.layers {
             out.layers
                 .entry(layer.clone())
@@ -1264,9 +1265,9 @@ pub fn assemble(
     drop(concat);
     // The effective outline (ryueda 9.A), before the pours that fill it.
     let cuts: Vec<(String, Region)> = ps
-        .order
-        .iter()
-        .flat_map(|k| ps.by[k].1.cuts.iter().cloned())
+        .by
+        .values()
+        .flat_map(|(_, piece)| piece.cuts.iter().cloned())
         .collect();
     let eff = effective(file, &cuts);
     out.outline = eff.region;
@@ -1804,8 +1805,7 @@ pub(crate) mod tests {
         for (_d, p, id) in [placed(), placed_on(4, &[])] {
             let b = &p.boards[&id];
             let ps = pieces(&p, b, None).unwrap();
-            assert!(ps.order.iter().any(|k| matches!(k, Obj::Placement(_))));
-            assert_eq!(ps.order.len(), ps.by.len());
+            assert!(ps.by.keys().any(|k| matches!(k, Obj::Placement(_))));
             assert_eq!(
                 format!("{:?}", assemble(&p, b, &ps, &[]).unwrap()),
                 format!("{:?}", build(&p, b).unwrap())
@@ -1880,8 +1880,8 @@ pub(crate) mod tests {
         }
         // One placement moved: only its piece is new.
         let o = first
-            .order
-            .iter()
+            .by
+            .keys()
             .find_map(|k| match k {
                 Obj::Placement(r) => Some(r.clone()),
                 _ => None,
