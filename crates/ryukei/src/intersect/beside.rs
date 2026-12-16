@@ -839,12 +839,14 @@ fn plane_rect(body: &Body, face: FaceId) -> Option<Cell> {
 /// Faces on planes one within the resolution are apart where their
 /// parameter rectangles are: the second's carried into the first's plane
 /// by its four corners (planes parallel within the resolution map a
-/// rectangle onto a parallelogram, so the corners' box holds it), each
-/// grown by `slack`, the faces' widest tolerance, missing the first's.
+/// rectangle onto a parallelogram, so the corners' box holds it), and
+/// the two each grown by `slack`, the faces' widest tolerance, missing:
+/// so they must lie more than twice `slack` apart (PR #1674's review).
 /// Each face lies over its rectangle, so faces whose rectangles miss
 /// share no point of the plane (Voron's molex body: two slivers of one
 /// plane 7 mm apart, whose tolerant arcs' boxes overlap, #585).
 fn rects_apart(sa: &Surface, ra: Cell, sb: &Surface, rb: Cell, slack: f64) -> bool {
+    let gap = 2.0 * slack;
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for (u, v) in [
         (rb[0][0], rb[1][0]),
@@ -856,10 +858,10 @@ fn rects_apart(sa: &Surface, ra: Cell, sb: &Surface, rb: Cell, slack: f64) -> bo
         lo = [lo[0].min(x), lo[1].min(y)];
         hi = [hi[0].max(x), hi[1].max(y)];
     }
-    lo[0] - slack > ra[0][1]
-        || hi[0] + slack < ra[0][0]
-        || lo[1] - slack > ra[1][1]
-        || hi[1] + slack < ra[1][0]
+    lo[0] - gap > ra[0][1]
+        || hi[0] + gap < ra[0][0]
+        || lo[1] - gap > ra[1][1]
+        || hi[1] + gap < ra[1][0]
 }
 
 /// A face's box in its surface's parameter plane: its pcurves', or the
@@ -1312,12 +1314,17 @@ mod tests {
         let top = named(&lower, 2.55e-3);
         // unmetered: a test, its blocks small and bounded
         let m = Meter::free();
-        // Overlapping, then lifted, then on the plane but 5 mm along it.
+        // Overlapping, then lifted, then on the plane but 5 mm along it,
+        // then side by side within two tolerances.
         for (lift, along, apart) in [
             (4e-17, 1e-3, false),
             (0.0, 1e-3, false),
             (1e-6, 1e-3, true),
             (4e-17, 5e-3, true),
+            // Side by side 1.5e-8 apart, between one and two of the
+            // blocks' 1e-8 tolerances: both rectangles grow by it, so
+            // they meet, and the faces are left to the trace.
+            (4e-17, 2e-3 + 1.5e-8, false),
         ] {
             let shift = Rigid::translation(Vector3::new(along, 1e-3, 2.55e-3 + lift));
             let upper = block(OpKey(2), 2e-3, 2e-3, 1e-3, &shift).unwrap().0;
