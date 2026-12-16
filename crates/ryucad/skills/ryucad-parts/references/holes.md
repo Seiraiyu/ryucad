@@ -57,6 +57,18 @@ ryucad rebuild housing
 ryucad check housing
 ```
 
+**A bearing seat.** A stepped bore (a seat for the bearing's outer ring, a
+smaller hole through the rest) is one coaxial counterbore hole: the
+counterbore is the seat, its diameter and depth the bearing's, and the hole
+the through bore. Here the plain bore becomes one:
+
+```sh run=bore
+ryucad feature delete housing bore
+ryucad feature add housing hole --id seat --coaxial housing/flange/9567bf784a42365748cb14eb3559d858 --form counterbore --diameter 30 --counterbore-diameter 40 --counterbore-depth 12 --depth through_all --reverse
+ryucad rebuild housing
+ryucad check housing
+```
+
 ## Read the holes back
 
 ```sh run=bore
