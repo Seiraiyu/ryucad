@@ -1,7 +1,7 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
 board.rp2040.bottom.svg d5d3bcfa99e401d25f0974b915738eea
 board.rp2040.drc 7bc140e3ff5b95de15f7c5b21a6bf80f
-board.rp2040.export.manifest.json f2c3842347cf6b0d04c4f24fcc7af05d
+board.rp2040.export.manifest.json 957768f3abe35e1096749e9ff5351510
 board.rp2040.export.pico-bom-jlc.csv 8e1b15009bb214592862885e05fe1477
 board.rp2040.export.pico-bom.csv 4146673914ed9bb532b1f8b7f097f4c8
 board.rp2040.export.pico-copper-bottom.gbl 2ec5046bb9d7849ee287b7f8a52b5bcf
@@ -13,7 +13,7 @@ board.rp2040.export.pico-mask-top.gts 70cded29f5225afa2559473a6d1c75d7
 board.rp2040.export.pico-npth.drl 6d52275f1c08b00f69d81c97afb4c7fe
 board.rp2040.export.pico-paste-bottom.gbp 57c8fae875600b46aed938c697aab3b4
 board.rp2040.export.pico-paste-top.gtp 5ae4d82bb50c2c7c23a07e18b0ff0abc
-board.rp2040.export.pico-pos-jlc.csv 8cd482b0fd47b62e662239f60e3e946c
+board.rp2040.export.pico-pos-jlc.csv 43f5cbeb06766da054281fc90d8fac59
 board.rp2040.export.pico-pos.csv bce1889d9aa4741b55c8f64d99a94c67
 board.rp2040.export.pico-profile.gm1 704c389a09c0106a9a38a51c3ef7f05a
 board.rp2040.export.pico-pth.drl ff9507a064f86d80dfef9085d891f0d1
