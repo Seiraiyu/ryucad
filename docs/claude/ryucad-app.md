@@ -386,4 +386,9 @@ The design is document 1384 in the Coxswain planning project `ryucad-ryukei`; th
 - **Levels on the frame thread (44.D).** `lod::choose` goes parallel only from `PAR_BODIES` (4,096) bodies in view. Waking rayon's pool every frame of a playing motion doubled the process's CPU.
 - **Playing, in the status line (44.D).** The status line says `Playing <motion>` with Stop while the window's motion plays, in a scope of its own (`UiBuilder::scope_id`) so Stop's id holds while the widgets before it come and go. Stop pauses it, still shown. eframe 0.37 runs no `App::ui` while a window is minimized or occluded, so a hidden playing window asks for no frames. `--play` loops until stopped (question 1936).
 - **#1514's repro (44.D).** Scenario 7: three whole-project rebuilds by batch (each round changes the plates' thickness, since the same bytes change nothing), the motion saved again and played, the pointer moving for 7,200 paced frames. No frame over 50 ms.
-- **Measured after (44.D).** MEASURED_44D
+- **Measured after (44.D).** cox-worker-3 (RTX 5060, Vulkan), release, strict (`RYUCAD_BARS=1`, the box held quiet), the frame bar on the window's adapter:
+  - pins idle: the whole frame median 0.71 / worst 2.58 ms; 4,500 expanded, idle: 1.02 / 1.57 ms (44.A recorded 22.1 and 55.8 on lavapipe).
+  - one occurrence moving every frame at 4,500: 1.29 / 1.68 ms, `picker` 0.46, `tree` 0.08, no tree build (main before 44.D: 33.4 ms, `tree` 27.2).
+  - motion playing: 0.58 / 2.40 ms at 5% of a core; with the pointer moving 0.72 / 1.38 ms at 6%.
+  - #1514's repro, after three rebuilds, 2 minutes: 0.71 / 2.82 ms at 6% of a core.
+  - The real window on cox-worker-3's desktop (60 frames a second while playing scenario 6's motion): main 9% of a core, 44.D 5%; #1515 measured 246% on Windows on 0.12.0-pre.1, before 44.B and 44.C.
