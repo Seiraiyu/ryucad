@@ -203,14 +203,25 @@ fn ms(d: Duration) -> f64 {
 }
 
 /// Each frame's time outside the viewport, in milliseconds: what the
-/// tiles and the rest of the window cost. 44.C's bars are on it: the
-/// viewport's `render` step (the harness waits on wgpu's queue there,
-/// with no present) is 44.D's to look at with #1515.
+/// tiles and the rest of the window cost. 44.C's bars are on it; 44.D's
+/// are on the whole frame ([`frame_bar`]).
 fn outside_viewport(run: &Run) -> Vec<f64> {
     run.frames
         .iter()
         .map(|f| ms(f.total.saturating_sub(f.inclusive("viewport"))))
         .collect()
+}
+
+/// Asserts a bar of design 1384's on `run`'s whole frames: their median
+/// and worst, in milliseconds (44.D).
+fn frame_bar(what: &str, run: &Run, median: f64, worst: f64) {
+    let (m, _, w) = stats(run.frames.iter().map(|f| ms(f.total)).collect());
+    assert!(
+        !run.stalled && m <= bar(median) && w <= bar(worst),
+        "{what}: the frame's median {m:.2} ms (bar {}), worst {w:.2} ms (bar {})",
+        bar(median),
+        bar(worst)
+    );
 }
 
 /// The median, 95th percentile and worst of `v`, in milliseconds.
@@ -319,6 +330,8 @@ fn s1_pins_idle_with_the_default_tiles() {
         bar(3.0),
         bar(16.0)
     );
+    // 44.D's (#1515): the whole frame.
+    frame_bar("pins idle", &run, 3.0, 16.0);
 }
 
 #[test]
@@ -345,6 +358,8 @@ fn s2_thousands_expanded_then_zoom_to_fit() {
         bar(6.0),
         bar(16.0)
     );
+    // 44.D's (#1515): the whole frame.
+    frame_bar("4,500 expanded, idle", &run, 6.0, 16.0);
     // Zoom to fit, from a new direction each time, so every body's points
     // are framed again.
     let mut fits = Vec::new();
