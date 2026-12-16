@@ -121,7 +121,7 @@ pub fn join_of(project: &Project, sheets: &[SheetFile], notes: &mut Vec<Note>) -
     };
     let first = tops.first().copied().or(sheets.first());
     let join = first.map_or(Join::Global, decide);
-    if tops.iter().any(|t| decide(*t) != join) {
+    if tops.iter().any(|t| decide(t) != join) {
         let names: Vec<&str> = tops.iter().map(|t| t.key.as_str()).collect();
         notes.push(
             Note::warning(
