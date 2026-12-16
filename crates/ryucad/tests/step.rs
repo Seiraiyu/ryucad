@@ -273,10 +273,9 @@ fn occt_files_import_and_check_clean() {
     exports_import_again(&mut s, &[]);
 }
 
-/// A plate drilled with a tapped pattern, a fitted bore and a plain hole,
-/// exported (design 533, STEP export): one shape aspect per hole, named by
-/// its reference, over its faces, with its intent as attributes; read
-/// back, every one retained; `properties: false` writes none and says so.
+/// A hole tapped 2-4.5 UNC-2B, exported (ryucad 46.A): its callout and
+/// designation carry the decimal TPI as H28/2B prints it, and its class
+/// is 2B.
 #[test]
 fn a_two_inch_unc_hole_is_called_out_with_its_decimal_tpi() {
     let dir = tempfile::tempdir().unwrap();
@@ -340,6 +339,10 @@ fn a_two_inch_unc_hole_is_called_out_with_its_decimal_tpi() {
     }
 }
 
+/// A plate drilled with a tapped pattern, a fitted bore and a plain hole,
+/// exported (design 533, STEP export): one shape aspect per hole, named by
+/// its reference, over its faces, with its intent as attributes; read
+/// back, every one retained; `properties: false` writes none and says so.
 #[test]
 fn a_plates_holes_are_attributes_on_their_faces() {
     let dir = tempfile::tempdir().unwrap();
