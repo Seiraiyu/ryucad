@@ -717,7 +717,10 @@ fn a_tapped_hole_threads_a_bore_already_there() {
         );
         assert!(v.get("warnings").is_none(), "{v}");
         let part = Id::parse("p", "part").unwrap();
-        assert_eq!(s.rebuilt(&part).unwrap().warnings(&part), Vec::<Value>::new());
+        assert_eq!(
+            s.rebuilt(&part).unwrap().warnings(&part),
+            Vec::<Value>::new()
+        );
         near(volume_b(&mut s), bored(20.0, r));
         let r = s.rebuilt(&part).unwrap().clone();
         let a = r
@@ -742,10 +745,17 @@ fn a_bore_too_large_for_the_thread_is_still_no_effect() {
     let w = &v["warnings"][0];
     assert_eq!(
         (&w["code"], &w["point"], &w["reason"]),
-        (&json!("feature_no_effect"), &json!("c"), &json!("bore_too_large")),
+        (
+            &json!("feature_no_effect"),
+            &json!("c"),
+            &json!("bore_too_large")
+        ),
         "{v}"
     );
-    assert!((w["diameter_m"].as_f64().unwrap() - 0.006).abs() < 1e-12, "{w}");
+    assert!(
+        (w["diameter_m"].as_f64().unwrap() - 0.006).abs() < 1e-12,
+        "{w}"
+    );
     let range: Vec<f64> = w["range_m"]
         .as_array()
         .unwrap()
@@ -753,7 +763,10 @@ fn a_bore_too_large_for_the_thread_is_still_no_effect() {
         .map(|x| x.as_f64().unwrap())
         .collect();
     assert!((range[0] - 0.004817).abs() < 1e-12 && (range[1] - 0.005253).abs() < 1e-12);
-    assert!(w["message"].as_str().unwrap().contains("6 mm across"), "{w}");
+    assert!(
+        w["message"].as_str().unwrap().contains("6 mm across"),
+        "{w}"
+    );
 }
 
 /// `holes.list`'s row `reference`.
@@ -791,10 +804,16 @@ fn a_bore_tapped_where_it_was_is_listed_with_its_thread() {
     assert_eq!(v["gone"], json!([]), "{v}");
     let t = row(&mut s, "p/t/c");
     assert_eq!(faces_of(&t, "wall").len(), 1, "{t}");
-    assert!(t.get("shared").is_none(), "a hole alone writes no shared: {t}");
+    assert!(
+        t.get("shared").is_none(),
+        "a hole alone writes no shared: {t}"
+    );
     assert_eq!(t["thread"]["designation"], "M6x1.0-6H", "{t}");
     // Through: its depths measured from the bore it threads.
-    assert!((t["depth"]["drill"].as_f64().unwrap() - 0.02).abs() < 1e-9, "{t}");
+    assert!(
+        (t["depth"]["drill"].as_f64().unwrap() - 0.02).abs() < 1e-9,
+        "{t}"
+    );
 }
 
 #[test]
@@ -835,7 +854,10 @@ fn coaxial_tapped_holes_from_both_ends_are_both_listed() {
         assert_eq!(b["thread"]["designation"], "M6x1.0-6H", "{b}");
         assert_eq!(t["thread"]["designation"], "M6x1.0-6H", "{t}");
         let (bw, tw) = (faces_of(&b, "wall"), faces_of(&t, "wall"));
-        assert!(bw.iter().any(|f| tw.contains(f)), "a shared wall: {bw:?} {tw:?}");
+        assert!(
+            bw.iter().any(|f| tw.contains(f)),
+            "a shared wall: {bw:?} {tw:?}"
+        );
         assert_eq!(b["shared"], json!(["p/ht/c"]), "{b}");
         assert_eq!(t["shared"], json!(["p/hb/c"]), "{t}");
     }
@@ -875,9 +897,7 @@ fn a_shared_wall_names_both_holes() {
         .iter()
         .flat_map(|g| faces_of(&b, g))
         .collect();
-    let alone = faces_of(&t, "wall")
-        .into_iter()
-        .find(|f| !hbs.contains(f));
+    let alone = faces_of(&t, "wall").into_iter().find(|f| !hbs.contains(f));
     if let Some(alone) = alone {
         let m = must(&mut s, "measure", json!({"entities": [alone]}));
         assert!(m.get("holes").is_none(), "{m}");

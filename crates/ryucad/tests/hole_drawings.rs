@@ -590,5 +590,8 @@ fn a_shared_walls_callout_gives_both_holes_and_the_table_lists_both() {
         .map(|r| r["ref"].as_str().unwrap())
         .collect();
     assert_eq!(refs.len(), 2, "{t}");
-    assert!(refs.contains(&"p/hb/p1") && refs.contains(&"p/ht/p1"), "{t}");
+    assert!(
+        refs.contains(&"p/hb/p1") && refs.contains(&"p/ht/p1"),
+        "{t}"
+    );
 }

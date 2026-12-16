@@ -146,7 +146,11 @@ impl HoleTable {
             .map(|r| r.feature.as_str())
             .collect();
         let mut out: Vec<String> = Vec::new();
-        for r in self.rows.iter().filter(|r| features.contains(&r.feature.as_str())) {
+        for r in self
+            .rows
+            .iter()
+            .filter(|r| features.contains(&r.feature.as_str()))
+        {
             for f in &r.faces {
                 if !out.contains(f) {
                     out.push(f.clone());
@@ -310,8 +314,15 @@ mod tests {
              "faces": {"wall": ["p/b/00bb", "p/b/00cc"]}, "shared": ["p/hb/c"]}
         ], "gone": []}));
         // Select hole takes the first; every hole is named.
-        assert_eq!(t.by_face("p/b/00bb").map(|r| r.reference.as_str()), Some("p/hb/c"));
-        let all: Vec<&str> = t.all_by_face("p/b/00bb").iter().map(|r| r.reference.as_str()).collect();
+        assert_eq!(
+            t.by_face("p/b/00bb").map(|r| r.reference.as_str()),
+            Some("p/hb/c")
+        );
+        let all: Vec<&str> = t
+            .all_by_face("p/b/00bb")
+            .iter()
+            .map(|r| r.reference.as_str())
+            .collect();
         assert_eq!(all, ["p/hb/c", "p/ht/c"]);
         // Select siblings: every hole's, each face once.
         assert_eq!(t.siblings("p/b/00bb"), ["p/b/00aa", "p/b/00bb", "p/b/00cc"]);
@@ -321,7 +332,10 @@ mod tests {
             line(&m, "p/b/00bb").as_deref(),
             Some("M6x1.0-6H 10 DEEP · p/hb/c\nM6x1.0-6H THRU · p/ht/c")
         );
-        assert_eq!(line(&m, "p/b/00aa").as_deref(), Some("M6x1.0-6H 10 DEEP · p/hb/c"));
+        assert_eq!(
+            line(&m, "p/b/00aa").as_deref(),
+            Some("M6x1.0-6H 10 DEEP · p/hb/c")
+        );
     }
 
     #[test]

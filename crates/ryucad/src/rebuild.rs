@@ -1464,7 +1464,10 @@ impl Spots<'_> {
         match self {
             Spots::Sketch(solved, points) => {
                 let down = -solved.frame.apply_vector(Vector3::new(0.0, 0.0, 1.0));
-                points.iter().map(|(p, at)| (p.clone(), *at, down)).collect()
+                points
+                    .iter()
+                    .map(|(p, at)| (p.clone(), *at, down))
+                    .collect()
             }
             Spots::Places(mouths) => mouths
                 .iter()

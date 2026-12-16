@@ -354,7 +354,11 @@ fn holes_sharing_a_wall_export_an_aspect_each() {
     );
     for (id, placement, at) in [
         ("top", json!({"origin": [0, 0, 30]}), [10, 10]),
-        ("bottom", json!({"origin": [0, 0, 0], "x": [1, 0, 0], "z": [0, 0, -1]}), [10, -10]),
+        (
+            "bottom",
+            json!({"origin": [0, 0, 0], "x": [1, 0, 0], "z": [0, 0, -1]}),
+            [10, -10],
+        ),
     ] {
         must(
             "feature.add",
