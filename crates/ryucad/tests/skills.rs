@@ -97,3 +97,153 @@ fn the_recipes_have_blocks_that_run() {
         );
     }
 }
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The interpreter, as tests/python.rs finds it: python3, else python,
+/// 3.10 or newer.
+fn python() -> Option<&'static str> {
+    ["python3", "python"].into_iter().find(|p| {
+        Command::new(p)
+            .args(["-c", "import sys; assert sys.version_info >= (3, 10)"])
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
+/// A recipe's folder: empty at first, with its own daemon, runtime,
+/// config, cache and Claude folders, stopped when the file is done.
+struct Fixture {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    run: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        std::fs::create_dir(&root).unwrap();
+        Fixture {
+            root: root.canonicalize().unwrap(),
+            run: dir.path().join("run"),
+            _dir: dir,
+        }
+    }
+
+    fn env(&self, c: &mut Command) {
+        c.current_dir(&self.root)
+            // No repository above the test's folder is found (#1004).
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .env("RYUCAD_RUNTIME_DIR", &self.run)
+            .env("RYUCAD_IDLE_TIMEOUT", "60")
+            .env("RYUCAD_CONFIG_DIR", self.run.with_file_name("config"))
+            .env("RYUCAD_CACHE_DIR", self.run.with_file_name("cache"))
+            .env("CLAUDE_CONFIG_DIR", self.run.with_file_name("claude"))
+            // Through the daemon, as an agent runs it: `undo` needs one.
+            .env_remove("RYUCAD_NO_DAEMON");
+    }
+
+    fn ryucad(&self, args: &[String]) -> (i32, serde_json::Value) {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ryucad"));
+        self.env(&mut c);
+        let out = c.args(&args[1..]).output().unwrap();
+        let v = serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
+        (out.status.code().unwrap_or(-1), v)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ryucad"));
+        self.env(&mut c);
+        let _ = c.args(["daemon", "stop", "--all"]).output();
+    }
+}
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Every example runs as an agent would paste it: each file's
+/// ```` ```sh run=<fixture> ```` blocks in order in that fixture's folder
+/// (the last command failing with `expect-error`'s code where one is
+/// given), its ```` ```python run=<fixture> ```` blocks in the same folder
+/// against `python/src`, and every ```` ```json op=<method> ```` block
+/// read as that request's params.
+#[test]
+fn skills_run() {
+    let py = python();
+    if py.is_none() {
+        assert!(
+            std::env::var_os("RYUCAD_REQUIRE_PYTHON").is_none(),
+            "no python3 (3.10 or newer)"
+        );
+        eprintln!("python blocks skipped: no python3 (3.10 or newer)");
+    }
+    let s = shipped();
+    let mut ran = 0;
+    for (path, raw) in FILES {
+        let text = skills::render(raw, &s);
+        let mut fixtures: BTreeMap<String, Fixture> = BTreeMap::new();
+        for b in testing::blocks(&text) {
+            let at = format!("{path}:{}", b.line);
+            if b.lang == "json"
+                && let Some(method) = b.attrs.get("op")
+            {
+                let params: serde_json::Value =
+                    serde_json::from_str(&b.body).unwrap_or_else(|e| panic!("{at}: {e}"));
+                if let Err(e) = ryucad::proto::Request::from_rpc(method, Some(params)) {
+                    panic!("{at}: {method}: {}", e.message);
+                }
+                continue;
+            }
+            let Some(name) = b.attrs.get("run") else {
+                continue;
+            };
+            let f = fixtures.entry(name.clone()).or_insert_with(Fixture::new);
+            match b.lang.as_str() {
+                "sh" => {
+                    let cmds = testing::commands(&b.body, "ryucad")
+                        .unwrap_or_else(|e| panic!("{at}: {e}"));
+                    let want = b.attrs.get("expect-error");
+                    for (i, args) in cmds.iter().enumerate() {
+                        let (code, v) = f.ryucad(args);
+                        ran += 1;
+                        match want {
+                            Some(c) if i + 1 == cmds.len() => {
+                                assert_eq!(v["error"]["code"], c.as_str(), "{at}: {args:?}: {v}")
+                            }
+                            _ => assert_eq!(code, 0, "{at}: {args:?}: {v}"),
+                        }
+                    }
+                }
+                "python" => {
+                    let Some(py) = py else { continue };
+                    let script = f.root.join("_block.py");
+                    std::fs::write(&script, &b.body).unwrap();
+                    let mut c = Command::new(py);
+                    f.env(&mut c);
+                    let out = c
+                        .arg(&script)
+                        .env("PYTHONPATH", repo().join("python/src"))
+                        .env("RYUCAD_EXE", env!("CARGO_BIN_EXE_ryucad"))
+                        .output()
+                        .unwrap();
+                    ran += 1;
+                    assert!(
+                        out.status.success(),
+                        "{at}: {}\n{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                    std::fs::remove_file(&script).unwrap();
+                }
+                other => panic!("{at}: run= on a {other} block"),
+            }
+        }
+    }
+    assert!(ran > 40, "only {ran} commands ran");
+}
