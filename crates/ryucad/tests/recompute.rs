@@ -1278,6 +1278,17 @@ fn a_table_edit_recomputes_the_holes_that_read_it() {
         kept,
         "nothing rebuilt"
     );
+    // A note on the entry `c` reads moves no revision: nothing rebuilds.
+    t["format"] = json!(2);
+    t["fasteners"]["house_cap"]["M5"]["note"] = json!("HS-12 table 4");
+    ryucad::doc::project::write_json(&path, &t).unwrap();
+    s.refresh().unwrap();
+    assert_eq!(s.project().part(&part).unwrap().revision, revision);
+    assert_eq!(
+        s.rebuilt(&part).unwrap() as *const ryucad::rebuild::PartResult,
+        kept,
+        "a note rebuilds nothing"
+    );
 }
 
 #[test]

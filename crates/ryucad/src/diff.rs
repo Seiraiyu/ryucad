@@ -638,7 +638,8 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
                 }
             }
         }
-        // One line per size: its fields, flattened, in key order.
+        // One line per size: its fields, flattened, in key order, a noted
+        // value as `5.6 mm (note: …)`; a standard's note on a line of its own.
         Some(crate::doc::hole_standards::KIND) => {
             for table in ["fasteners", "threads"] {
                 let Some(Value::Object(standards)) = rest.remove(table) else {
@@ -649,8 +650,12 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
                         continue;
                     };
                     for (size, entry) in sizes {
+                        if size == "note" {
+                            lines.push(format!("{table}.{std}.note = {}", scalar(entry)));
+                            continue;
+                        }
                         let mut flat = Vec::new();
-                        flatten("", entry, &mut flat);
+                        flatten("", &unnoted(entry), &mut flat);
                         let fields: Vec<String> =
                             flat.iter().map(|l| l.replacen(" = ", " ", 1)).collect();
                         lines.push(format!("{table}.{std}.{size} = {}", fields.join(", ")));
@@ -1311,6 +1316,23 @@ fn resize_head(g: &Value) -> String {
         ));
     }
     head
+}
+
+/// A hole-standards entry with each `{"value", "note"}` as one text,
+/// `5.6 mm (note: ISO 273 medium)`, so a noted value is one field.
+fn unnoted(v: &Value) -> Value {
+    match v {
+        Value::Object(o) if o.len() == 2 && o.contains_key("value") && o.contains_key("note") => {
+            json!(format!(
+                "{} (note: {})",
+                scalar(&o["value"]),
+                scalar(&o["note"])
+            ))
+        }
+        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), unnoted(x))).collect()),
+        Value::Array(a) => Value::Array(a.iter().map(unnoted).collect()),
+        x => x.clone(),
+    }
 }
 
 fn scalar(v: &Value) -> String {
@@ -4277,6 +4299,21 @@ mod tests {
             "{t}"
         );
         assert!(t.contains("threads.npt.1/8 = tap_drill 8.7 mm\n"), "{t}");
+    }
+
+    #[test]
+    fn hole_standards_notes_are_on_their_lines() {
+        let t = text(crate::doc::fixtures::noted_standards());
+        assert!(t.contains("fasteners.house_cap.note = HS-12 table 4\n"), "{t}");
+        assert!(
+            t.contains(
+                "fasteners.house_cap.M5 = clearance.close 5.4 mm, clearance.loose 6.1 mm, \
+                 clearance.normal 5.6 mm (note: ISO 273 medium), counterbore.depth 5.3 mm, \
+                 counterbore.diameter 9.7 mm, note HS-12 table 4, the M5 row\n"
+            ),
+            "{t}"
+        );
+        assert!(t.contains("note = house standard HS-12, rev C\n"), "{t}");
     }
 
     #[test]
