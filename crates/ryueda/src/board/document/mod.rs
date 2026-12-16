@@ -15,7 +15,7 @@ pub mod build;
 pub mod dims;
 pub mod layout;
 // pub mod notes;
-// pub mod output;
+pub mod output;
 pub mod refs;
 pub mod resolve;
 pub mod sheet;
