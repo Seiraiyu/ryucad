@@ -364,6 +364,14 @@ impl Pipe {
         Self::on_rail_in(spine, radius, anchor, pcurve, map, true)
     }
 
+    /// Whether a folding pipe is regular after all: certified again as
+    /// [`Pipe::new`] would.
+    fn regular_as_built(&self) -> bool {
+        let mut p = self.clone();
+        p.folds = false;
+        p.certify().is_ok()
+    }
+
     /// Whether the pipe may fold ([`Pipe::new_folding`]).
     pub(crate) fn folds(&self) -> bool {
         self.folds
@@ -878,6 +886,11 @@ impl Pipe {
         [s0, s1]: [f64; 2],
         tolerance: f64,
     ) -> Result<(NurbsSurface, [Reparam; 2], f64), Error> {
+        // A folding pipe is the envelope's alone; where it folds it has
+        // no form to write (design 1448).
+        if self.folds && !self.regular_as_built() {
+            return Err(Error::Degenerate);
+        }
         let tolerance = tolerance.max(crate::tol::LINEAR_RESOLUTION);
         let [d0, d1] = self.spine.domain();
         let ok = match self.spine.period() {

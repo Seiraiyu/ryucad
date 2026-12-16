@@ -598,3 +598,27 @@ fn a_folding_pipe_is_built_only_on_request() {
     let q = p.point(0.3, 0.0);
     assert!((q.z - (1.0 - 0.6)).abs() < 1e-12);
 }
+
+/// A folding pipe never leaves the envelope, so nothing writes it: where
+/// it folds it has no NURBS form. One made folding that doesn't fold
+/// keeps its form.
+#[test]
+fn a_folding_pipe_has_no_nurbs_form() {
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 1.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let (n, _) = Circle::new(frame, 0.5).unwrap().to_nurbs().unwrap();
+    let spine = Curve::Nurbs(Arc::new(n));
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let p = Pipe::new_folding(spine.clone(), 0.6, plane.clone()).unwrap();
+    let range = spine.domain();
+    assert_eq!(
+        p.to_nurbs_within(range, 1e-6).err(),
+        Some(Error::Degenerate)
+    );
+    let q = Pipe::new_folding(spine, 0.4, plane).unwrap();
+    assert!(q.to_nurbs_within(range, 1e-6).is_ok());
+}

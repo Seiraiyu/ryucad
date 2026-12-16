@@ -352,6 +352,7 @@ impl Writer {
             // A pipe on a rail is a kind of its own, so the bytes of a
             // pipe on an analytic anchor are as they were.
             Surface::Pipe(p) => {
+                debug_assert!(!p.folds(), "a folding pipe is the envelope's alone");
                 self.u8(if p.rail().is_some() { 11 } else { 8 });
                 self.shared(
                     p,
