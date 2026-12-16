@@ -111,11 +111,27 @@ pub fn via_blocker<K: Clone>(
     obstacles: &impl Obstacles<K>,
     clearances: &impl Clearances<K>,
 ) -> Option<K> {
+    via_blocker_except(at, diameter, span, net, obstacles, clearances, &|_| false)
+}
+
+/// [`via_blocker`] with the items `skip` names left out: the pad a via is
+/// asked to sit in (fanout's `--via-in-pad`), whose own floor (#1475)
+/// would otherwise refuse it.
+pub fn via_blocker_except<K: Clone>(
+    at: Point,
+    diameter: Nm,
+    span: &[usize],
+    net: u32,
+    obstacles: &impl Obstacles<K>,
+    clearances: &impl Clearances<K>,
+    skip: &dyn Fn(&K) -> bool,
+) -> Option<K> {
     let disc = Body::stroke(at, at, diameter);
     span.iter().find_map(|&layer| {
         obstacles
             .near(layer, &disc, clearances.reach())
             .into_iter()
+            .filter(|i| !skip(&i.key))
             .filter(|i| i.blocks.stops(crate::world::Placing::Via))
             .find(|i| {
                 // Its own net's copper blocks it only by a floor (#1475).
@@ -205,6 +221,16 @@ mod tests {
             &Flat(150_000),
         );
         assert_eq!(free.unwrap(), P::new(0, 0));
+        // On its own pad the floor blocks it, unless that pad is skipped
+        // (fanout's --via-in-pad).
+        assert_eq!(
+            via_blocker(P::new(0, 0), 600_000, &[0], 9, &w, &Floor),
+            Some(1)
+        );
+        assert_eq!(
+            via_blocker_except(P::new(0, 0), 600_000, &[0], 9, &w, &Floor, &|k| *k == 1),
+            None
+        );
     }
 
     #[test]

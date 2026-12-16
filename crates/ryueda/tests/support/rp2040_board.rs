@@ -5290,10 +5290,16 @@ pub fn script() -> Vec<Vec<String>> {
 
 /// The board placed, poured and ruled, with none of its copper (ryueda
 /// 17.C's fanout and 17.D's round start here): [`script`] without its
-/// routes, pairs, tunes, tracks and vias.
+/// routes, pairs, tunes, tracks and vias, and the waivers of its thermal
+/// vias' findings (#1475), which waive nothing without them.
 pub fn placed() -> Vec<Vec<String>> {
     script()
         .into_iter()
-        .filter(|c| !matches!(c[1].as_str(), "route" | "pair" | "tune" | "track" | "via"))
+        .filter(|c| {
+            !matches!(
+                c[1].as_str(),
+                "route" | "pair" | "tune" | "track" | "via" | "waive"
+            )
+        })
         .collect()
 }

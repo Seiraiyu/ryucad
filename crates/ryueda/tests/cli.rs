@@ -16924,7 +16924,7 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
         fanned.iter().find(|f| f["pad"] == "U3/57").unwrap()["site"],
         "finder"
     );
-    let v = p.ok(&[
+    let in_pad = [
         "--dry-run",
         "board",
         "fanout",
@@ -16932,19 +16932,35 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
         "U3",
         "--via-in-pad",
         "U3/57",
-    ]);
+    ];
+    // On jlc-4l, which doesn't fill vias in pads, the via would be
+    // drc_via_in_pad (#1475): refused, the pad left.
+    let v = p.ok(&in_pad);
+    let left = v["left"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["pad"] == "U3/57")
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(left["code"], "route_blocked", "{v}");
+    // On a preset that fills them, it sits in its own pad.
+    p.ok(&["preset", "create", "jlc-4l-vip", "--from", "jlc-4l"]);
+    p.ok(&["preset", "edit", "jlc-4l-vip", "via_in_pad=true"]);
+    p.ok(&["board", "edit", id, "--preset", "jlc-4l-vip"]);
+    let v = p.ok(&in_pad);
     let ep = v["fanned"]
         .as_array()
         .unwrap()
         .iter()
         .find(|f| f["pad"] == "U3/57")
-        .unwrap()
+        .unwrap_or_else(|| panic!("{v}"))
         .clone();
     assert_eq!(
         (ep["site"].clone(), ep["stub"].clone()),
         (json!("in_pad"), Value::Null),
         "{ep}"
     );
+    p.ok(&["board", "edit", id, "--preset", "jlc-4l"]);
     // A class's signals (the QSPI bus) on U3 alone.
     let v = p.ok(&["--dry-run", "board", "fanout", id, "U3", "--class", "qspi"]);
     assert_eq!(v["fanned"].as_array().unwrap().len(), 6, "{v}");
