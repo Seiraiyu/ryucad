@@ -2083,19 +2083,47 @@ pub fn connect_off_centre(
     out
 }
 
-/// Blind and buried vias where the preset makes only through vias.
-pub fn via_spans(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) -> Vec<Finding> {
-    if preset.blind_vias {
+/// Vias whose span the board may not make: with the stackup's spans
+/// (ryueda 19.D), any span but those; without them, any but through
+/// where the preset makes only through vias.
+pub fn via_spans(
+    s: &BoardShapes,
+    board: &str,
+    preset: &Preset,
+    spans: Option<&[super::stackup::Span]>,
+    scope: Scope,
+) -> Vec<Finding> {
+    if spans.is_none() && preset.blind_vias {
         return Vec::new();
     }
     let n = s.n();
     let name = |l: usize| super::file::CopperLayer::at(l, n).short();
+    let declared: Option<Vec<(usize, usize)>> = spans.map(|sp| {
+        sp.iter()
+            .filter_map(|x| Some((x.from.index(n)?, x.to.index(n)?)))
+            .collect()
+    });
+    let allowed = |v: &super::shapes::ViaInfo| match &declared {
+        Some(d) => d.contains(&(v.from, v.to)),
+        None => (v.from, v.to) == (0, n - 1),
+    };
+    let why = match spans {
+        Some(sp) if sp.is_empty() => "the stackup declares no spans".to_owned(),
+        Some(sp) => format!(
+            "the stackup's spans are {}",
+            sp.iter()
+                .map(|x| format!("{} ({}–{})", x.id, x.from.short(), x.to.short()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        None => format!("preset {} makes only through vias", preset.name),
+    };
     s.vias
         .iter()
         .filter(|v| scope.reference(&format!("{board}:via/{}", v.id)))
         .filter(|v| {
             scope.judging();
-            (v.from, v.to) != (0, n - 1)
+            !allowed(v)
         })
         .map(|v| {
             finding(
@@ -2104,16 +2132,75 @@ pub fn via_spans(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) ->
                 board,
                 vec![format!("{board}:via/{}", v.id)],
                 format!(
-                    "via {} runs from {} to {}; preset {} makes only through vias",
+                    "via {} runs from {} to {}; {why}",
                     v.id,
                     name(v.from),
-                    name(v.to),
-                    preset.name
+                    name(v.to)
                 ),
                 json!({"from": name(v.from), "to": name(v.to)}),
             )
         })
         .collect()
+}
+
+/// Plane layers against their roles (ryueda 19.D): a `plane` layer's
+/// tracks of a net not among its nets (`stackup_role`, one finding per
+/// net), and a plane or mixed layer's net with no pour of it on that
+/// layer (`stackup_plane_empty`). Both warnings, whole-board.
+pub fn planes(s: &BoardShapes, board: &str, stackup: &super::stackup::Stackup) -> Vec<Finding> {
+    use super::stackup::{Role, StackLayer};
+    let n = s.n();
+    let mut out = Vec::new();
+    let copper = stackup.layers.iter().filter_map(|l| match l {
+        StackLayer::Copper { role, nets, .. } => Some((*role, nets)),
+        StackLayer::Dielectric { .. } => None,
+    });
+    for (l, (role, nets)) in copper.enumerate().take(n) {
+        if role.is_signal() {
+            continue;
+        }
+        let layer = super::file::CopperLayer::at(l, n);
+        let name = layer.short();
+        if role == Role::Plane {
+            let mut foreign: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
+            for t in s.tracks.iter().filter(|t| t.layer == layer) {
+                if !nets.iter().any(|x| *x == t.net) {
+                    foreign
+                        .entry(t.net.as_str())
+                        .or_default()
+                        .push(format!("{board}:track/{}", t.id));
+                }
+            }
+            for (net, refs) in foreign {
+                let tracks = refs.len();
+                out.push(finding(
+                    Code::StackupRole,
+                    Severity::Warning,
+                    board,
+                    refs,
+                    format!(
+                        "plane layer {name} carries {tracks} track{} of {net}, which isn't its plane's ({})",
+                        if tracks == 1 { "" } else { "s" },
+                        nets.join(", ")
+                    ),
+                    json!({"layer": name, "nets": nets, "net": net, "tracks": tracks}),
+                ));
+            }
+        }
+        for net in nets {
+            if !s.pours.iter().any(|p| p.layer == l && p.net == *net) {
+                out.push(finding(
+                    Code::StackupPlaneEmpty,
+                    Severity::Warning,
+                    board,
+                    vec![format!("{board}:layer/{name}")],
+                    format!("plane net {net} has no pour on layer {name}"),
+                    json!({"layer": name, "net": net}),
+                ));
+            }
+        }
+    }
+    out
 }
 
 /// What every rule reads.
@@ -2134,7 +2221,7 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 24] = [
+const RULES: [Rule; 25] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
@@ -2142,7 +2229,16 @@ const RULES: [Rule; 24] = [
     |c| via_in_pad(c.conn, c.shapes, c.preset, c.scope),
     |c| widths(c.shapes, c.board, c.rules, c.scope),
     |c| drills(c.shapes, c.board, c.preset, c.scope),
-    |c| via_spans(c.shapes, c.board, c.preset, c.scope),
+    |c| {
+        via_spans(
+            c.shapes,
+            c.board,
+            c.preset,
+            c.stackup.spans.as_deref(),
+            c.scope,
+        )
+    },
+    |c| planes(c.shapes, c.board, &c.stackup),
     |c| rings(c.conn, c.shapes, c.preset, c.scope),
     |c| hole_spacing(c.shapes, c.board, c.preset, c.scope),
     |c| hole_clearance(c.conn, c.shapes, c.rules, c.scope),
@@ -2872,7 +2968,7 @@ mod tests {
         s.vias[2].from = 1;
         s.vias[2].to = 2;
         s.holes[2].span = (1, 2);
-        let f = via_spans(&s, "b", &preset::JLC_2L, super::Scope::All);
+        let f = via_spans(&s, "b", &preset::JLC_2L, None, super::Scope::All);
         let refs: Vec<&str> = f.iter().map(|x| x.refs[0].as_str()).collect();
         assert_eq!(refs, ["b:via/v1", "b:via/v2"]);
         assert!(f.iter().all(|x| x.code == Code::DrcViaSpan && x.is_error()));
@@ -2882,7 +2978,92 @@ mod tests {
             blind_vias: true,
             ..preset::JLC_2L
         };
-        assert!(via_spans(&s, "b", &open, super::Scope::All).is_empty());
+        assert!(via_spans(&s, "b", &open, None, super::Scope::All).is_empty());
+        // Declared spans (ryueda 19.D) replace the preset's rule, either way.
+        use crate::board::file::CopperLayer::{Bottom, Inner, Top};
+        use crate::board::stackup::{Span, SpanKind};
+        let span = |id: &str, from, to, kind| Span {
+            id: id.into(),
+            from,
+            to,
+            kind,
+            drill_nm: None,
+            diameter_nm: None,
+        };
+        let spans = [
+            span("th", Top, Bottom, SpanKind::Through),
+            span("b1", Top, Inner(1), SpanKind::Micro),
+        ];
+        for p in [&preset::JLC_2L, &open] {
+            let f = via_spans(&s, "b", p, Some(&spans), super::Scope::All);
+            let refs: Vec<&str> = f.iter().map(|x| x.refs[0].as_str()).collect();
+            assert_eq!(refs, ["b:via/v2"], "only in1–in2 isn't declared");
+            assert!(
+                f[0].message
+                    .ends_with("the stackup's spans are th (top–bottom), b1 (top–in1)")
+            );
+        }
+    }
+
+    #[test]
+    fn a_plane_layer_warns_of_foreign_tracks_and_of_nets_with_no_pour() {
+        use crate::board::file::CopperLayer::Inner;
+        use crate::board::stackup::{Role, StackLayer};
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .track("t1", "sig", Inner(1), 200 * UM, &[(MM, MM), (5 * MM, MM)])
+            .track(
+                "t2",
+                "sig",
+                Inner(1),
+                200 * UM,
+                &[(MM, 2 * MM), (5 * MM, 2 * MM)],
+            )
+            .track(
+                "t3",
+                "gnd",
+                Inner(1),
+                200 * UM,
+                &[(MM, 3 * MM), (5 * MM, 3 * MM)],
+            )
+            .track(
+                "t4",
+                "sig",
+                Inner(2),
+                200 * UM,
+                &[(MM, 4 * MM), (5 * MM, 4 * MM)],
+            );
+        let mut st = preset::JLC_4L.stackup();
+        let mut copper = st
+            .layers
+            .iter_mut()
+            .filter(|l| matches!(l, StackLayer::Copper { .. }))
+            .skip(1);
+        for (role_of, nets_of) in [(Role::Plane, "gnd"), (Role::Mixed, "vcc")] {
+            if let Some(StackLayer::Copper { role, nets, .. }) = copper.next() {
+                *role = role_of;
+                *nets = vec![nets_of.into()];
+            }
+        }
+        let f = planes(&s, "b", &st);
+        let got: Vec<(Code, &[String])> = f.iter().map(|x| (x.code, x.refs.as_slice())).collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    Code::StackupRole,
+                    &["b:track/t1".to_owned(), "b:track/t2".to_owned()][..]
+                ),
+                (Code::StackupPlaneEmpty, &["b:layer/in1".to_owned()][..]),
+                (Code::StackupPlaneEmpty, &["b:layer/in2".to_owned()][..]),
+            ]
+        );
+        assert!(f.iter().all(|x| x.severity == Severity::Warning));
+        assert_eq!(f[0].details["tracks"], 2);
+        assert_eq!(f[0].details["net"], "sig");
+        assert_eq!(f[2].details["net"], "vcc");
+        // A signal stackup says nothing.
+        assert!(planes(&s, "b", &preset::JLC_4L.stackup()).is_empty());
     }
 
     #[test]
