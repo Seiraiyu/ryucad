@@ -84,6 +84,53 @@ fn seeded_boards_are_clean_and_each_fault_is_exactly_its_finding() {
     }
 }
 
+/// Spacing faults give exactly their findings (ryueda 16.A): a via 60 µm
+/// from its own pad is one `drc_same_net_spacing`, on one thread and
+/// eight, with and without inert scoped rules; the clean board under
+/// those rules is still clean.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards checked")]
+fn spacing_faults_give_exactly_their_findings() {
+    let on = |spec: &Spec, threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| check(spec))
+    };
+    for seed in 0..16u64 {
+        for scoped in [false, true] {
+            let spec = Spec {
+                scoped,
+                ..board_gen::seeded(seed)
+            };
+            if scoped {
+                let clean = check(&spec);
+                assert!(clean.is_empty(), "seed {seed} scoped: {clean:?}");
+            }
+            let Some(n) = (0..spec.count() - 1).find(|&n| spec.by_vias(n)) else {
+                continue;
+            };
+            for (fault, code) in [(Fault::ViaAtPad(n), Code::DrcSameNetSpacing)] {
+                let spec = Spec {
+                    fault: Some(fault),
+                    ..spec.clone()
+                };
+                for threads in [1, 8] {
+                    let f = on(&spec, threads);
+                    assert_eq!(
+                        codes(&f),
+                        [code],
+                        "seed {seed}, scoped {scoped}, {threads} threads: {f:?}"
+                    );
+                    let e = f.iter().find(|x| x.code == code).unwrap();
+                    assert_eq!(e.details["distance_nm"], 60_000, "{f:?}");
+                }
+            }
+        }
+    }
+}
+
 fn spec_same_row(s: &Spec, n: usize) -> bool {
     n / s.cols == (n + 1) / s.cols
 }
@@ -938,7 +985,12 @@ fn live_equals_a_rebuild_after_every_edit() {
     let mut how = std::collections::BTreeMap::new();
     let id = ryueda::id::Id::parse("main", "board").unwrap();
     for seed in 0..16u64 {
-        let spec = board_gen::seeded_multilayer(seed);
+        // Half the seeds under inert scoped rules (ryueda 16.A), so live
+        // edits are judged through scoped resolution and the matrix.
+        let spec = board_gen::Spec {
+            scoped: seed % 2 == 1,
+            ..board_gen::seeded_multilayer(seed)
+        };
         let d = tempfile::tempdir().unwrap();
         board_gen::write(d.path(), &spec);
         let mut files = board_gen::files(d.path());
@@ -1095,7 +1147,12 @@ fn scale_boards_are_clean_at_a_tenth() {
     assert!(
         c.findings
             .iter()
-            .all(|f| matches!(f.code, Code::PourThermalStarved | Code::PourEmpty)),
+            // drc_connect_off_centre (ryueda 22.B): the generator's
+            // tracks in pieces meet vias and pads off their centres.
+            .all(|f| matches!(
+                f.code,
+                Code::PourThermalStarved | Code::PourEmpty | Code::DrcConnectOffCentre
+            )),
         "{:?}",
         &c.findings[..c.findings.len().min(5)]
     );

@@ -47,7 +47,17 @@ pub enum Fault {
     /// Connection `n`'s top-layer legs moved a nanometre towards the row
     /// above, still on their pads (ryueda 7.B: a waiver's limit exceeded).
     Nudge(usize),
+    /// Connection `n`'s first via (by the bottom) moved to 60 µm from its
+    /// pad's copper (ryueda 16.A: drc_same_net_spacing).
+    ViaAtPad(usize),
+    /// Connection `n`'s first via moved onto its pad's centre (ryueda
+    /// 16.A: drc_via_in_pad on jlc-2l).
+    ViaInPad(usize),
 }
+
+/// The generated parts' pads' width along a row (`generated::write`'s
+/// footprint: 560 × 620 µm).
+pub const PAD_W: i64 = 560 * UM;
 
 #[derive(Clone, Debug)]
 pub struct Spec {
@@ -81,6 +91,14 @@ pub struct Spec {
     /// 7.E): `in2` and `in1` planes (needing four layers), a `bottom`
     /// plane and a `top` pour round the first row.
     pub planes: bool,
+    /// Scoped rules at the preset's floors (ryueda 16.A), merged into
+    /// `rules`: inert, so a clean board stays clean, while every lookup
+    /// goes through scoped resolution and a pair through the matrix.
+    pub scoped: bool,
+    /// 64 scoped rules (ryueda 16.A's bar): 16 by part, 16 by layer and
+    /// kind, 16 by net and 16 pair rules by kind, each at or over the
+    /// preset's floors and under the board's gaps, so it stays clean.
+    pub scoped_many: bool,
 }
 
 impl Spec {
@@ -104,6 +122,8 @@ impl Spec {
             planes: false,
             constraints: Vec::new(),
             drawings: Vec::new(),
+            scoped: false,
+            scoped_many: false,
         }
     }
 
@@ -240,6 +260,43 @@ fn put(dir: &Path, rel: &str, kind: &str, mut v: Value) {
     std::fs::write(path, ryueda::canonical::to_string(&v)).unwrap();
 }
 
+/// The board's rules: `rules`, with [`Spec::scoped`]'s merged in.
+fn rules_of(s: &Spec) -> Option<Value> {
+    if s.scoped_many {
+        let p = ryueda::board::preset::JLC_2L;
+        let floor = p.clearance_nm;
+        let mut r = s.rules.clone().unwrap_or_else(|| json!({}));
+        for k in 0..16i64 {
+            let c = floor + k * UM;
+            r["scoped"][format!("part{k}")] = json!({"priority": k,
+                "scope": {"part": format!("R{}", k + 1)}, "set": {"clearance_nm": c}});
+            r["scoped"][format!("layer{k}")] = json!({"priority": 16 + k,
+                "scope": {"all": [{"layer": ["top"]}, {"kind": "track"}]},
+                "set": {"track_width_nm": p.track_width_min_nm + k * UM}});
+            r["scoped"][format!("net{k}")] = json!({"priority": 32 + k,
+                "scope": {"net": format!("c{k}/n*")}, "set": {"clearance_nm": c}});
+            r["scoped"][format!("pair{k}")] = json!({"priority": 48 + k,
+                "scope": {"kind": "via"}, "scope2": {"kind": "smd_pad"},
+                "set": {"clearance_by": {"smd_pad/via": c}}});
+        }
+        return Some(r);
+    }
+    if !s.scoped {
+        return s.rules.clone();
+    }
+    let p = ryueda::board::preset::JLC_2L;
+    let floor = p.clearance_nm;
+    let mut r = s.rules.clone().unwrap_or_else(|| json!({}));
+    r["scoped"] = json!({
+        "parts": {"priority": 1, "scope": {"part": "R*"}, "set": {"clearance_nm": floor}},
+        "tracks": {"priority": 2, "scope": {"all": [{"kind": "track"}, {"layer": ["top", "bottom"]}]},
+                   "set": {"clearance_nm": floor, "track_width_nm": p.track_width_min_nm}},
+        "vias": {"priority": 3, "scope": {"kind": "via"}, "scope2": {"kind": "smd_pad"},
+                 "set": {"clearance_by": {"smd_pad/via": floor}}}
+    });
+    Some(r)
+}
+
 /// `a` to `b` in `k` collinear pieces.
 fn split(a: (i64, i64), b: (i64, i64), k: usize) -> Vec<((i64, i64), (i64, i64))> {
     let k = k.max(1) as i64;
@@ -295,13 +352,8 @@ pub fn write(dir: &Path, s: &Spec) {
             d.clone(),
         );
     }
-    if let Some(r) = &s.rules {
-        put(
-            dir,
-            "boards/main/rules.json",
-            "ryueda.board-rules",
-            r.clone(),
-        );
+    if let Some(r) = rules_of(s) {
+        put(dir, "boards/main/rules.json", "ryueda.board-rules", r);
     }
     for n in 0..s.count() {
         put(
@@ -350,7 +402,14 @@ pub fn write(dir: &Path, s: &Spec) {
             );
         } else if s.by_vias(n) || s.inner(n) {
             let dir_x = if b.0 > a.0 { 1 } else { -1 };
-            let va = (a.0 + dir_x * VIA_OFFSET, a.1);
+            let va = match s.fault {
+                // Its legs follow it, so its net stays whole.
+                Some(Fault::ViaAtPad(f)) if f == n => {
+                    (a.0 + dir_x * (PAD_W / 2 + 60 * UM + s.via.1 / 2), a.1)
+                }
+                Some(Fault::ViaInPad(f)) if f == n => a,
+                _ => (a.0 + dir_x * VIA_OFFSET, a.1),
+            };
             let vb = (s.pad(n + 1, 1).0 - dir_x * VIA_OFFSET, a.1);
             let blind =
                 matches!(s.fault, Some(Fault::InnerBlind(f) | Fault::InnerMove(f)) if f == n);
@@ -474,6 +533,8 @@ pub fn seeded(seed: u64) -> Spec {
         planes: false,
         constraints: Vec::new(),
         drawings: Vec::new(),
+        scoped: false,
+        scoped_many: false,
     }
 }
 
