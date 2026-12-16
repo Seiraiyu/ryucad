@@ -70,6 +70,7 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
                 || v["refdes"].as_str().is_some_and(refdes_placeholder)
         }
         NET_KIND | RAIL_KIND => v.get("tags").is_some(),
+        crate::import::record::KIND => v["options"].get("scope").is_some(),
         crate::board::BOARD_KIND if v["mcad"].get("thickness_nm").is_some() => return 5,
         crate::board::BOARD_KIND
             if v["stackup"].get("roughness_nm").is_some()
@@ -99,6 +100,9 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
             v["layer"].as_str().is_some_and(|l| l.starts_with("in"))
                 || v.get("path").is_some()
                 || v.get("locked").is_some()
+        }
+        crate::board::VIA_KIND if v.get("layers").is_some() || v.get("unused").is_some() => {
+            return 3;
         }
         crate::board::VIA_KIND => {
             v.get("from").is_some() || v.get("to").is_some() || v.get("locked").is_some()

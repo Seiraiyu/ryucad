@@ -13,6 +13,10 @@ pub enum Source {
     Public(&'static str),
     /// Common knowledge: a size's name and pitch, a drill of a series.
     Fact,
+    /// What an experienced engineer quotes from memory for a common
+    /// fastener, written for ryucad: never a paid standard's table
+    /// (design 1404, the owner's refinement of question 657).
+    CommonPractice,
 }
 
 impl Source {
@@ -23,16 +27,18 @@ impl Source {
             Source::Formula(f) => format!("formula: {f}"),
             Source::Public(d) => d.to_owned(),
             Source::Fact => "fact".to_owned(),
+            Source::CommonPractice => "common practice".to_owned(),
         }
     }
 
     /// The source's kind, as a derived size's `source`: `formula`,
-    /// `public` or `fact`.
+    /// `public`, `fact` or `common_practice`.
     pub fn kind(self) -> &'static str {
         match self {
             Source::Formula(_) => "formula",
             Source::Public(_) => "public",
             Source::Fact => "fact",
+            Source::CommonPractice => "common_practice",
         }
     }
 }

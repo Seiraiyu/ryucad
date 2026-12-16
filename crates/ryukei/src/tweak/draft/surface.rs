@@ -280,6 +280,7 @@ mod tests {
     use super::super::hinge::neutral;
     use super::*;
     use crate::geom::Rigid;
+    use crate::name::Derive;
     use crate::name::{FaceRole, Name, OpKey, Role};
     use crate::primitive;
 

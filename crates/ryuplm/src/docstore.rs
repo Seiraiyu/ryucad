@@ -144,8 +144,8 @@ impl DocStore {
     }
 
     /// Fetches `blake3` (`size` bytes) into `cache` through the signed
-    /// link, checked: `document_bytes_changed` when the bytes aren't those,
-    /// which are never cached.
+    /// link, streamed and checked on the way: `document_bytes_changed`
+    /// when the bytes aren't those, which are never cached.
     pub fn fetch(&self, cache: &Cache, blake3: &str, size: u64) -> Result<()> {
         let v = schema1(
             self.client
@@ -162,20 +162,18 @@ impl DocStore {
             .with("expected", json!({"size": size, "blake3": blake3}))
             .with("actual", got)
         };
-        // ureq's limit is exclusive: `size + 1` reads exactly `size` bytes,
-        // and a longer body is refused as longer.
-        let bytes = match self.client.download_up_to(url, size + 1) {
+        // Streamed into the cache, hashed on the way, and kept only when
+        // they are the bytes (#1059). ureq's limit is exclusive: `size + 1`
+        // reads exactly `size` bytes, and a longer body is refused as
+        // longer.
+        match cache.receive(blake3, size, |w| self.client.download_to(url, size + 1, w)) {
             Err(e) if e.details.get("limit").is_some() => {
-                return Err(changed(json!({"size": format!("over {size}")})));
+                Err(changed(json!({"size": format!("over {size}")})))
             }
-            r => r?,
-        };
-        let got = blake3::hash(&bytes).to_hex().to_string();
-        if bytes.len() as u64 != size || got != blake3 {
-            return Err(changed(json!({"size": bytes.len(), "blake3": got})));
+            Err(e) => Err(e),
+            Ok(Err(m)) => Err(changed(json!({"size": m.size, "blake3": m.blake3}))),
+            Ok(Ok(())) => Ok(()),
         }
-        cache.put_bytes(&bytes)?;
-        Ok(())
     }
 
     /// Pins Drive file `drive_id`'s head revision into the store.

@@ -114,6 +114,8 @@ invalid_param exit 1 "Invalid param"
   missing any What is missing.
   entry any The entry at fault.
   listed arr The values the standard lists.
+  why str Why the value isn't built in, as a code (`paid_standard`).
+  built_in arr The common-practice fastener standards built in, with their sizes.
   todo arr What is left to fix before it can be saved.
   constraint str The sketch constraint at fault.
   allowed arr The values the parameter takes.
@@ -200,6 +202,8 @@ not_found exit 1 "Not found"
   id str The ID asked for.
   file str The file it was looked for in.
   size any The size asked for.
+  why str Why the value isn't built in, as a code (`paid_standard`).
+  built_in arr The common-practice fastener standards built in, with their sizes.
   import str The mapping asked for.
   imports arr The mappings there are.
   move num The index of the schematic move that named it.
@@ -403,6 +407,12 @@ import_connection_ambiguous exit 1 "Import connection ambiguous"
   source str The source file, as the import names it.
   item str The record or object (`record 412`, `R7`).
   reason str Why, as a word agents branch on (`half_grid`, `placed_twice`, `no_top`).
+
+import_scope_ambiguous exit 1 "Import scope ambiguous"
+  source str The project file, as the import names it.
+  item str `HierarchyMode`.
+  tops arr The sheets no sheet symbol places, in the project's order.
+  resolved str The scope the first of them gave: `hierarchical`, `flat` or `global`.
 
 import_shape_as_pour exit 1 "Import shape as pour"
   source str The source file, as the import names it.
@@ -628,6 +638,12 @@ board_layer_not_found exit 1 "Board layer not found"
 drc_via_span exit 1 "DRC via span"
   from str The copper layer the via starts on.
   to str The copper layer the via ends on.
+
+drc_connect_off_centre exit 1 "DRC connect off centre"
+  to str The via or pad the track touches.
+  layer str The copper layer they touch on.
+  at arr The via's or pad's centre, its connect point, in nanometres.
+  off_nm num The distance from the centre to the track's nearest vertex, in nanometres.
 
 drc_hole_clearance exit 1 "DRC hole clearance"
   layer str The copper layer the gap was measured on.

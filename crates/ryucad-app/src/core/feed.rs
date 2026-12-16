@@ -100,6 +100,52 @@ pub fn runs(entries: &[Value], only: Option<&str>) -> Vec<Run> {
     out
 }
 
+/// How many chips an entry shows; the rest are behind `+ N more`
+/// (#1504).
+pub const CHIPS: usize = 8;
+
+impl Row {
+    /// The chips the entry shows, and how many more it has.
+    pub fn shown_chips(&self) -> (&[String], usize) {
+        let n = self.chips.len().min(CHIPS);
+        (&self.chips[..n], self.chips.len() - n)
+    }
+}
+
+/// One line of the feed as drawn: a run's header, or one of its entries
+/// (run, row). Every line is one fixed height, so the tile draws only
+/// those in view (#1504).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Line {
+    Who(usize),
+    Entry(usize, usize),
+}
+
+/// The feed's lines, in order: each run's header, then its entries.
+pub fn lines(runs: &[Run]) -> Vec<Line> {
+    let mut out = Vec::new();
+    for (i, r) in runs.iter().enumerate() {
+        out.push(Line::Who(i));
+        out.extend((0..r.rows.len()).map(|j| Line::Entry(i, j)));
+    }
+    out
+}
+
+/// The feed worked out: its runs and lines.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Feed {
+    pub runs: Vec<Run>,
+    pub lines: Vec<Line>,
+}
+
+impl Feed {
+    pub fn of(entries: &[Value], only: Option<&str>) -> Feed {
+        let runs = runs(entries, only);
+        let lines = lines(&runs);
+        Feed { runs, lines }
+    }
+}
+
 fn row(e: &Value) -> Row {
     let features: Vec<String> = features_of(e)
         .into_iter()
@@ -207,6 +253,54 @@ mod tests {
         let params = &runs[1].rows[2];
         assert_eq!(params.chips, ["parts/bracket/parameters.json"]);
         assert!(!params.features);
+    }
+
+    #[test]
+    fn an_entry_shows_eight_chips_and_counts_the_rest() {
+        let files: Vec<String> = (0..20)
+            .map(|i| format!("parts/p/features/f{i}.json"))
+            .collect();
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let log = [
+            e(1, ("p-1", "agent", "agent"), "batch", "change", &files),
+            e(
+                2,
+                ("p-1", "agent", "agent"),
+                "feature.edit",
+                "change",
+                &files[..3],
+            ),
+        ];
+        let feed = Feed::of(&log, None);
+        let (many, few) = (&feed.runs[0].rows[1], &feed.runs[0].rows[0]);
+        assert_eq!(many.chips.len(), 20);
+        let (chips, more) = many.shown_chips();
+        assert_eq!((chips.len(), more), (CHIPS, 12));
+        assert_eq!(chips, &many.chips[..8]);
+        assert_eq!(few.shown_chips(), (&few.chips[..], 0));
+    }
+
+    #[test]
+    fn the_feeds_lines_are_each_runs_header_then_its_entries() {
+        let a = ("p-1", "agent", "agent");
+        let b = ("p-2", "human", "reviewer");
+        let log = [
+            e(1, a, "feature.edit", "change", &[]),
+            e(2, b, "feature.edit", "change", &[]),
+            e(3, b, "feature.add", "change", &[]),
+        ];
+        let feed = Feed::of(&log, None);
+        assert_eq!(
+            feed.lines,
+            [
+                Line::Who(0),
+                Line::Entry(0, 0),
+                Line::Entry(0, 1),
+                Line::Who(1),
+                Line::Entry(1, 0),
+            ]
+        );
+        assert!(Feed::of(&[], None).lines.is_empty());
     }
 
     #[test]

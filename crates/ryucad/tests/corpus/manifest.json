@@ -98,7 +98,7 @@
           "findings": {
             "dwg_hole_uncalled": 3
           },
-          "pdf": "9f6eb7f6ae2f09cbd5ea70e0027dbdc12e8d5b435fcd54ea48e0565d8f41e16b",
+          "pdf": "46e9145746529a3114736880ad4ec1f258dafade0135fffbe5bb0004451d331c",
           "scores": {
             "s1": 91
           },
@@ -626,7 +626,7 @@
             "dwg_hole_uncalled": 2,
             "dwg_outside": 1
           },
-          "pdf": "226864cd7d6436519e1526171166d1b72e3cddc1328585fbb3bc5eb5a64646b3",
+          "pdf": "ab9c6d2d72d3d51ac7035348c429962fbd12854a8ead16212e3a6bdb013ebaab",
           "scores": {
             "s1": 89
           },

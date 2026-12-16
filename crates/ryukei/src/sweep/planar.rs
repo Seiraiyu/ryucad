@@ -2,6 +2,7 @@
 
 use super::{ValidProfile, extrude};
 use crate::error::{Error, SheetError};
+use crate::name::Derive;
 use crate::name::{Event, Journal, Name, OpKey, Role, SweepRole};
 use crate::topo::Body;
 
