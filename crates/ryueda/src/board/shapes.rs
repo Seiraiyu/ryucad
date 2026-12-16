@@ -179,6 +179,58 @@ pub fn disc(at: Point, d: i64) -> Shape {
         .unwrap_or_default()
 }
 
+/// Copper of a net on a layer that a via's or pad's copper may meet: a
+/// track or arc (ryueda 22.B).
+pub struct Reach {
+    pub layer: usize,
+    pub net: String,
+    pub shape: Shape,
+}
+
+/// Whether a via's or through pad's copper is on layer `l` (design 1380,
+/// #1402): always with `keep`; else when a track or arc of its net on `l`
+/// touches `copper` (its copper there at full size), or a pour of its net
+/// on `l` covers `at` by its outline before its fill (so flashing and
+/// filling never wait on each other), or, with `remove_keep_ends`, `l` is
+/// its span's first or last layer. An uncertain verdict keeps the copper:
+/// copper left on is never an open. Shapes, DRC, the router, renders and
+/// every writer read its answer through [`BoardShapes`]; nothing judges it
+/// again.
+#[allow(clippy::too_many_arguments)]
+pub fn flashed(
+    unused: crate::footprint::Unused,
+    l: usize,
+    span: (usize, usize),
+    copper: &Shape,
+    net: Option<&str>,
+    reach: &[Reach],
+    pours: &[(usize, String, ryu_copper::poly::Polygons)],
+    at: Point,
+) -> bool {
+    use crate::footprint::Unused;
+    use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
+    match unused {
+        Unused::Keep => return true,
+        Unused::RemoveKeepEnds if l == span.0 || l == span.1 => return true,
+        _ => {}
+    }
+    let Some(net) = net else {
+        return false;
+    };
+    if pours
+        .iter()
+        .any(|(pl, pn, poly)| *pl == l && pn == net && poly.contains(at) != Verdict::No)
+    {
+        return true;
+    }
+    let opts = BodyOptions::default();
+    let own = Body::of_shape(copper, &opts);
+    reach
+        .iter()
+        .filter(|r| r.layer == l && r.net == net)
+        .any(|r| measure::touches(&own, &Body::of_shape(&r.shape, &opts)) != Verdict::No)
+}
+
 /// Everything a board draws.
 #[derive(Clone, Debug, Default)]
 pub struct BoardShapes {
@@ -1323,6 +1375,61 @@ pub fn pads_json(s: &BoardShapes) -> Value {
 pub(crate) mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn flashed_keeps_copper_where_its_net_meets_it_and_ends_when_asked() {
+        use crate::footprint::Unused;
+        use ryu_copper::poly::Polygons;
+        let at = Point::new(5_000_000, 5_000_000);
+        let copper = disc(at, 600_000);
+        let track = |layer: usize, net: &str, x: i64| Reach {
+            layer,
+            net: net.to_owned(),
+            shape: crate::board::testing::rect(Point::new(x, 5_000_000), 2_000_000, 200_000),
+        };
+        let tracks = vec![
+            track(1, "a", 4_000_000),
+            track(2, "b", 5_000_000),
+            track(3, "a", 9_000_000),
+        ];
+        let pours: Vec<(usize, String, Polygons)> = Vec::new();
+        let on =
+            |u: Unused, l: usize| flashed(u, l, (0, 3), &copper, Some("a"), &tracks, &pours, at);
+        // keep: everywhere.
+        assert!((0..4).all(|l| on(Unused::Keep, l)));
+        // remove: in1 holds a track of a ending inside; in2's is b's; in3's is far.
+        assert!(!on(Unused::Remove, 0));
+        assert!(on(Unused::Remove, 1));
+        assert!(!on(Unused::Remove, 2));
+        assert!(!on(Unused::Remove, 3));
+        // remove_keep_ends: the span's ends stay.
+        assert!(on(Unused::RemoveKeepEnds, 0) && on(Unused::RemoveKeepEnds, 3));
+        assert!(!on(Unused::RemoveKeepEnds, 2));
+        // A pour of a covering the centre by its outline keeps in2.
+        let pour = crate::board::pour::flat(&crate::board::testing::rect(at, 4_000_000, 4_000_000));
+        let pours = vec![(2, "a".to_owned(), pour)];
+        assert!(flashed(
+            Unused::Remove,
+            2,
+            (0, 3),
+            &copper,
+            Some("a"),
+            &tracks,
+            &pours,
+            at
+        ));
+        // No net: nothing connects, so only the ends.
+        assert!(!flashed(
+            Unused::Remove,
+            1,
+            (0, 3),
+            &copper,
+            None,
+            &tracks,
+            &pours,
+            at
+        ));
+    }
 
     /// The netlist fixture with a board placing every occurrence on a
     /// 5 mm grid.

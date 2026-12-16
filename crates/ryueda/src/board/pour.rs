@@ -298,7 +298,7 @@ impl PartialEq for Grown {
 impl Eq for Grown {}
 
 /// A shape flattened at the fill's bound.
-fn flat(shape: &Shape) -> Polygons {
+pub(crate) fn flat(shape: &Shape) -> Polygons {
     poly::merge_layer(&poly::flatten_shape(shape, &fill::opts()), &[])
 }
 
@@ -330,6 +330,22 @@ fn contour_polys(c: &super::file::Contour) -> Option<Polygons> {
 pub(crate) fn reach(rule: i64) -> i64 {
     // The tiles' seams snap the fill's outline by a nanometre more.
     rule + BOUND + 1 + fill::TILE_SNAP
+}
+
+/// A pour's outline before its fill: the board's outline for a plane,
+/// else its contour less its cutouts.
+pub(crate) fn boundary(p: &Pour, outline: &Polygons) -> Polygons {
+    if p.whole {
+        outline.clone()
+    } else {
+        let c = p
+            .contour
+            .as_ref()
+            .and_then(contour_polys)
+            .unwrap_or_default();
+        let cuts: Vec<Polygons> = p.cutouts.iter().filter_map(contour_polys).collect();
+        poly::difference(&c, &fill::union_all(&cuts))
+    }
 }
 
 /// One pour filled on its layer, after `done` (the layer's higher pours).
@@ -403,17 +419,7 @@ fn fill_one(
     let r = rules.pour(p);
     let inner = l != 0 && l + 1 != n;
     // The area.
-    let boundary = if p.whole {
-        outline.clone()
-    } else {
-        let c = p
-            .contour
-            .as_ref()
-            .and_then(contour_polys)
-            .unwrap_or_default();
-        let cuts: Vec<Polygons> = p.cutouts.iter().filter_map(contour_polys).collect();
-        poly::difference(&c, &fill::union_all(&cuts))
-    };
+    let boundary = boundary(p, outline);
     let limit = poly::shrink(outline, reach(rules.edge_clearance(Some(net)).value), &opts);
     let mut area = poly::intersection(&boundary, &limit);
     let mut cut: Vec<Polygons> = Vec::new();
