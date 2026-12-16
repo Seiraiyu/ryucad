@@ -1050,8 +1050,8 @@ fn edge_chains(s: &mut Session) {
         ("g4", [72.0, 25.0], false),
         ("g5", [48.0, 25.0], true),
         ("g6", [40.0, 17.0], false),
-        ("c1", [72.0, 17.0], true),
-        ("c2", [48.0, 17.0], true),
+        ("k1", [72.0, 17.0], true),
+        ("k2", [48.0, 17.0], true),
     ] {
         pt(&mut ops, id, at, fix);
     }
@@ -1063,7 +1063,7 @@ fn edge_chains(s: &mut Session) {
     ] {
         ops.push(json!({"op": "add", "id": id, "type": "line", "start": a, "end": b}));
     }
-    for (id, c, a, b) in [("s3", "c1", "g3", "g4"), ("s5", "c2", "g5", "g6")] {
+    for (id, c, a, b) in [("s3", "k1", "g3", "g4"), ("s5", "k2", "g5", "g6")] {
         ops.push(json!({"op": "add", "id": id, "type": "arc", "center": c, "start": a, "end": b}));
     }
     must(
@@ -1111,12 +1111,12 @@ fn plate_built(s: &mut Session) -> ryucad::rebuild::Built {
     let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
     let r = s.rebuilt(&part).unwrap();
     assert_eq!(r.failed(), 0, "{:?}", r.features);
-    let (_, last) = r.features.last().unwrap();
-    last.as_ref()
+    let plate = ryucad::doc::id::Id::parse("plate", "feature").unwrap();
+    r.features
+        .iter()
+        .rev()
+        .find_map(|(_, b)| b.as_ref().ok()?.solid(&plate).cloned())
         .unwrap()
-        .solid(&ryucad::doc::id::Id::parse("plate", "feature").unwrap())
-        .unwrap()
-        .clone()
 }
 
 #[test]
@@ -1244,7 +1244,11 @@ fn a_strip_with_a_ramp_off_the_edge_is_refused_with_open_along() {
     let r = s.rebuilt(&part).unwrap();
     let (_, out) = r.features.iter().find(|(i, _)| i.as_str() == "o").unwrap();
     let e = out.as_ref().unwrap_err();
-    assert_eq!(e.details["reason"], "form_off_flange", "{e:?}");
+    // Its square corners on the edge stop the ramp before the edge does.
+    assert!(
+        ["form_off_flange", "path_not_g1"].contains(&e.details["reason"].as_str().unwrap()),
+        "{e:?}"
+    );
     assert!(
         e.details["hint"]
             .as_str()
@@ -1318,7 +1322,9 @@ fn an_open_bead_patterned_along_the_edge_and_mirrored() {
     plate_with_points(&mut s, &[]);
     edge_chains(&mut s);
     // The across bead l9 (y = 45), open at both ends, patterned three
-    // times 10 mm apart down y: each instance open on both walls.
+    // times 18 mm apart down y (each footprint 7.6 mm either side of its
+    // path): each instance open on both walls, the walls' faces shared
+    // by all three.
     add(
         &mut s,
         json!({"type": "form", "id": "b", "sketch": "t", "path": "l9", "shape": "bead",
@@ -1327,7 +1333,7 @@ fn an_open_bead_patterned_along_the_edge_and_mirrored() {
     add(
         &mut s,
         json!({"type": "pattern", "id": "pb", "form": "linear", "features": ["b"],
-               "direction": "y", "spacing": "-10 mm", "count": 3}),
+               "direction": "y", "spacing": "18 mm", "count": 3, "reverse": true}),
     );
     let sites = ryucad::form::site_refs(&plate_built(&mut s));
     assert_eq!(sites.len(), 3, "{sites:?}");

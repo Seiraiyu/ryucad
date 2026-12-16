@@ -698,9 +698,10 @@ pub struct FeatureFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// An offset's loop entities that run along a flange's edge, no ramp
-    /// there (ryucad 45.A), comma-separated; `""` for none.
+    /// there (ryucad 45.A): a list, or text comma-separated; `""` or `[]`
+    /// for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub open_along: Option<String>,
+    pub open_along: Option<Value>,
     /// A helix's hand: `right` (the default) or `left`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hand: Option<String>,

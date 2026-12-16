@@ -214,12 +214,32 @@ pub(crate) fn from_given(
         }
         None => {}
     }
-    match f.open_along.as_deref() {
-        Some("") => {
+    let along: Option<Vec<String>> = match &f.open_along {
+        None => None,
+        Some(Value::String(l)) if l.trim().is_empty() => Some(Vec::new()),
+        Some(Value::String(l)) => Some(l.split(',').map(|e| e.trim().to_owned()).collect()),
+        Some(Value::Array(a)) => Some(
+            a.iter()
+                .map(|e| e.as_str().map(str::to_owned))
+                .collect::<Option<_>>()
+                .ok_or_else(|| {
+                    Error::new(Code::InvalidParam, "open_along names sketch entities")
+                        .with("param", "open_along")
+                })?,
+        ),
+        Some(_) => {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "open_along is a list of sketch entities",
+            )
+            .with("param", "open_along"));
+        }
+    };
+    match along {
+        Some(ids) if ids.is_empty() => {
             o.remove("open_along");
         }
-        Some(l) => {
-            let ids: Vec<&str> = l.split(',').map(str::trim).collect();
+        Some(ids) => {
             o.insert("open_along".into(), json!(ids));
         }
         None => {}
@@ -867,7 +887,10 @@ pub(crate) fn build(
 /// For a `form_off_flange` refusal of one of `specs`: the flag that opens
 /// what lies on a wall (ryucad 45.A), `--ends open,round` for a bead's
 /// closed end on a wall square to its path, `--open-along s1` for an
-/// offset's line along one.
+/// offset's line along one. An offset's loop with a sharp corner beside a
+/// line on a wall (`path_not_g1`) gets the `--open-along` hint too: a
+/// strip drawn along the edge has square corners there, which the
+/// ramp couldn't turn but an open stretch doesn't need to.
 fn open_hint(
     part: &Part,
     x: &Form,
@@ -876,11 +899,17 @@ fn open_hint(
     in_force: &[ryukei::sheet_metal::Form],
     e: &ryukei::Error,
 ) -> Option<String> {
-    let ryukei::Error::InvalidSheetMetal(ryukei::SheetMetalError::FormOffFlange { form, .. }) = e
-    else {
-        return None;
+    let s = match e {
+        ryukei::Error::InvalidSheetMetal(ryukei::SheetMetalError::FormOffFlange {
+            form, ..
+        }) => specs.iter().find(|s| s.key == *form)?,
+        ryukei::Error::InvalidSweep(ryukei::SweepError::PathNotG1 { .. })
+            if matches!(x.shape, crate::doc::form::Shape::Offset { .. }) && specs.len() == 1 =>
+        {
+            &specs[0]
+        }
+        _ => return None,
     };
-    let s = specs.iter().find(|s| s.key == *form)?;
     let could =
         ryukei::sheet_metal::could_open(body, s, &SheetOptions::default(), in_force).ok()?;
     if let crate::doc::form::Shape::Bead { ends, .. } = &x.shape {
@@ -941,7 +970,7 @@ pub(crate) fn origins(
     id: &Id,
     target: &Built,
     labels: &BTreeMap<Name, Value>,
-    open: &BTreeMap<Name, Value>,
+    open: &BTreeMap<Name, Vec<Value>>,
     made: &(ryukei::topo::Body, ryukei::name::Journal),
 ) -> Origins {
     let mut tools: BTreeMap<u128, (Value, &'static str)> = BTreeMap::new();
@@ -971,10 +1000,86 @@ pub(crate) fn origins(
     }
     // A form's open face (ryucad 45.A): its place's label with `part:
     // open_end`, not the bare `{feature}` a face of mixed parents gets.
-    for (n, label) in open {
-        let mut o = label.clone();
-        o["part"] = json!("open_end");
-        from.insert(*n, o);
+    // Forms open on one wall share its face: the first place's label,
+    // the others' keys in `also`, with those of the target's open faces
+    // the operation split or merged into it.
+    let mut carried: BTreeMap<Name, Vec<Value>> = BTreeMap::new();
+    for f in target.body.faces() {
+        let n = target.body.face(f).expect("a face").name;
+        if let Some(o) = target.origins.get(&n.to_string()) {
+            if o["part"] == "open_end" && form_origin(o).is_some() {
+                carried.insert(n, vec![(*o).clone()]);
+            }
+        }
+    }
+    for e in made.1.events() {
+        match e {
+            Event::Split { parent, children } => {
+                if let Some(v) = carried.get(parent).cloned() {
+                    for c in children {
+                        carried.entry(*c).or_default().extend(v.iter().cloned());
+                    }
+                }
+            }
+            Event::Merged { parents, child } => {
+                let v: Vec<Value> = parents
+                    .iter()
+                    .filter_map(|p| carried.get(p))
+                    .flatten()
+                    .cloned()
+                    .collect();
+                if !v.is_empty() {
+                    carried.entry(*child).or_default().extend(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    let keys = |o: &Value| -> Vec<String> {
+        let mut k: Vec<String> = form_origin(o).map(|(k, _)| k).into_iter().collect();
+        if let Some(Value::Array(more)) = o.get("also") {
+            k.extend(more.iter().filter_map(|x| x.as_str().map(str::to_owned)));
+        }
+        k
+    };
+    let shared: std::collections::BTreeSet<Name> = open.keys().chain(carried.keys()).copied().collect();
+    for n in shared {
+        let mine = open.get(&n).map(Vec::as_slice).unwrap_or_default();
+        let before = carried.get(&n).map(Vec::as_slice).unwrap_or_default();
+        let mut o = match (mine.first(), before) {
+            (Some(label), _) => {
+                let mut o = label.clone();
+                o["part"] = json!("open_end");
+                o
+            }
+            // Only an earlier feature's: its origin as it was, unless
+            // the operation merged several into it.
+            (None, [one]) => {
+                from.insert(n, one.clone());
+                continue;
+            }
+            (None, [first, ..]) => {
+                let mut o = first.clone();
+                if let Some(m) = o.as_object_mut() {
+                    m.remove("also");
+                }
+                o
+            }
+            (None, []) => continue,
+        };
+        let own = form_origin(&o).map(|(k, _)| k).unwrap_or_default();
+        let mut also: Vec<String> = mine
+            .iter()
+            .map(form_ref_key)
+            .chain(before.iter().flat_map(keys))
+            .filter(|k| *k != own)
+            .collect();
+        also.sort();
+        also.dedup();
+        if !also.is_empty() {
+            o["also"] = json!(also);
+        }
+        from.insert(n, o);
     }
     crate::rebuild::names(&made.0)
         .into_iter()
@@ -989,21 +1094,23 @@ pub(crate) fn origins(
         .collect()
 }
 
-/// Each open face `made` holds, with its form's label (ryucad 45.A).
+/// Each open face `made` holds, with the labels of the forms open on it
+/// (ryucad 45.A), in `specs`' order: forms open on one wall share it.
 fn open_labels(
     made: &(ryukei::topo::Body, ryukei::name::Journal),
     specs: &[FormSpec],
     labels: &BTreeMap<Name, Value>,
-) -> BTreeMap<Name, Value> {
-    ryukei::sheet_metal::forms_made(&made.0, &made.1, specs)
-        .into_iter()
-        .flat_map(|f| {
-            let label = labels.get(&f.name).cloned();
-            f.open
-                .into_iter()
-                .filter_map(move |n| label.clone().map(|l| (n, l)))
-        })
-        .collect()
+) -> BTreeMap<Name, Vec<Value>> {
+    let mut out: BTreeMap<Name, Vec<Value>> = BTreeMap::new();
+    for f in ryukei::sheet_metal::forms_made(&made.0, &made.1, specs) {
+        let Some(label) = labels.get(&f.name) else {
+            continue;
+        };
+        for n in f.open {
+            out.entry(n).or_default().push(label.clone());
+        }
+    }
+    out
 }
 
 /// A form place's reference key from an origin: `<feature>/<point>`, or
@@ -1048,7 +1155,8 @@ pub(crate) fn form_origin(o: &Value) -> Option<(String, &Value)> {
 /// [`form_ref_key`], under a mirror for a mirror's copy): its piece's
 /// faces grouped by the place their origins name, as the kernel's
 /// `Form`, named by a hash of the key; its open faces (origin part
-/// open_end, ryucad 45.A) as the Form's open.
+/// open_end, ryucad 45.A) as the Form's open, a face shared by forms
+/// open on one wall in each of theirs (its origin's `also`).
 pub fn site_refs(b: &Built) -> Vec<(String, ryukei::sheet_metal::Form)> {
     let mut by: BTreeMap<String, (Vec<Name>, Vec<Name>)> = BTreeMap::new();
     for f in b.body.faces() {
@@ -1059,11 +1167,18 @@ pub fn site_refs(b: &Built) -> Vec<(String, ryukei::sheet_metal::Form)> {
         let Some((key, at)) = form_origin(o) else {
             continue;
         };
-        let e = by.entry(key).or_default();
         if at["part"] == "open_end" {
-            e.1.push(n);
+            // The other forms open on this face, under the same mirrors.
+            let own = form_ref_key(at);
+            let under = &key[..key.len() - own.len()];
+            if let Some(Value::Array(also)) = at.get("also") {
+                for k in also.iter().filter_map(Value::as_str) {
+                    by.entry(format!("{under}{k}")).or_default().1.push(n);
+                }
+            }
+            by.entry(key).or_default().1.push(n);
         } else {
-            e.0.push(n);
+            by.entry(key).or_default().0.push(n);
         }
     }
     by.into_iter()
@@ -2520,7 +2635,7 @@ mod tests {
             loops: Some(vec!["r1".into()]),
             height: Some(json!("3 mm")),
             ramp: Some(json!({"angle": "45 deg"})),
-            open_along: Some("r1, r5".into()),
+            open_along: Some(json!("r1, r5")),
             ..FeatureFields::default()
         };
         let Feature::Form(x) = from_given(None, &g, crate::units::Unit::Mm, &env).unwrap() else {

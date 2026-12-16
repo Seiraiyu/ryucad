@@ -4593,7 +4593,7 @@ impl FieldArgs {
             hole_diameter: self.hole_diameter.clone().map(Value::String),
             open_side: self.open_side.clone(),
             profile: self.profile.clone(),
-            open_along: self.open_along.clone(),
+            open_along: self.open_along.clone().map(Value::String),
             // A helix's --hand, or a tapped hole's --left-hand/--right-hand.
             hand: if self.left_hand {
                 Some("left".into())
