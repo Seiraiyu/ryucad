@@ -214,6 +214,9 @@ pub struct BoardShapes {
     /// The board's id, as references start (`<id>:outline`); empty in
     /// shapes made by hand.
     pub id: String,
+    /// Each net's flattened name by its local ID, for messages (ryueda
+    /// 18.B); read fresh with every build, in no hash.
+    pub net_names: std::sync::Arc<BTreeMap<String, String>>,
 }
 
 impl BoardShapes {
@@ -529,6 +532,9 @@ pub struct Pieces {
     pub base: [u8; 32],
     pub order: Vec<Obj>,
     pub by: BTreeMap<Obj, ([u8; 32], std::sync::Arc<ObjShapes>)>,
+    /// Each net's flattened name by its local ID (ryueda 18.B): read with
+    /// the occurrences, never hashed (names draw nothing).
+    pub net_names: std::sync::Arc<BTreeMap<String, String>>,
 }
 
 fn unsupported(o: &Occ, why: &str) -> Fault {
@@ -939,7 +945,8 @@ fn fine(faults: &[Fault]) -> bool {
 /// as they did in `prev` keep `prev`'s pieces (Task 4 of ryueda 7.E).
 pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Pieces> {
     let (file, preset, n) = base_of(p, b)?;
-    let (_, occs) = occ::occurrences(p, &file.design)?;
+    let (nl, occs) = occ::occurrences(p, &file.design)?;
+    let net_names = std::sync::Arc::new(crate::netref::Index::of(&nl).names());
     let board = b.id.to_string();
     let json = |v: &dyn erased::Json| v.json();
     let base = hash_of(&[
@@ -979,6 +986,7 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
         .collect();
     let mut out = Pieces {
         base,
+        net_names,
         ..Pieces::default()
     };
     // Each object: its key, its hash, and its piece (kept or built).
@@ -1238,6 +1246,7 @@ pub fn assemble(
         copper_layers: n,
         name: file.name.clone(),
         id: board.clone(),
+        net_names: ps.net_names.clone(),
         ..BoardShapes::default()
     };
     let mut notices = Vec::new();

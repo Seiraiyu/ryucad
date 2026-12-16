@@ -217,9 +217,14 @@ fn copper_in(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -
             Severity::Error,
             board,
             refs,
-            format!("net {} is open: its pads lie on {} islands", o.net, o.islands.len()),
+            format!(
+                "net {} is open: its pads lie on {} islands",
+                c.built.net_name(&o.net),
+                o.islands.len()
+            ),
             json!({
                 "net": o.net,
+                "net_name": c.built.net_name(&o.net),
                 "islands": o.islands.iter().map(|(_, ks)| json!({"pads": point_refs(c, ks)})).collect::<Vec<_>>(),
                 "connections": next,
                 "incomplete": incomplete,
@@ -248,10 +253,14 @@ fn copper_in(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -
             refs,
             format!(
                 "nets {} are joined",
-                s.nets.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")
+                s.nets
+                    .iter()
+                    .map(|(n, _)| c.built.net_name(n))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
             json!({
-                "nets": s.nets.iter().map(|(n, ks)| json!({"net": n, "pads": point_refs(c, ks)})).collect::<Vec<_>>(),
+                "nets": s.nets.iter().map(|(n, ks)| json!({"net": n, "net_name": c.built.net_name(n), "pads": point_refs(c, ks)})).collect::<Vec<_>>(),
                 "contacts": contacts,
                 "holes": point_refs(c, &s.holes),
                 "incomplete": incomplete,
@@ -265,9 +274,13 @@ fn copper_in(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -
             Severity::Error,
             board,
             refs,
-            format!("copper on net {}'s pads claims another net; change its --net", m.net),
+            format!(
+                "copper on net {}'s pads claims another net; change its --net",
+                c.built.net_name(&m.net)
+            ),
             json!({
                 "net": m.net,
+                "net_name": c.built.net_name(&m.net),
                 "items": m.items.iter().map(|(k, n)| json!({"item": c.built.reference(k), "claims": n})).collect::<Vec<_>>(),
             }),
         ));
@@ -280,14 +293,14 @@ fn copper_in(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -
             vec![c.built.reference(&o.key)],
             format!(
                 "a pad of net {} lies on {}",
-                o.net,
+                c.built.net_name(&o.net),
                 if o.uncertain {
                     "copper the bounds can't place"
                 } else {
                     "no copper"
                 }
             ),
-            json!({"net": o.net, "at": [o.at.x, o.at.y], "uncertain": o.uncertain}),
+            json!({"net": o.net, "net_name": c.built.net_name(&o.net), "at": [o.at.x, o.at.y], "uncertain": o.uncertain}),
         ));
     }
     // Uncertain contacts, with whether their copper is one island anyway.
@@ -415,9 +428,17 @@ fn netless(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
                     pads.join(", "),
                     if pads.len() == 1 { "has" } else { "have" },
                     if pads.len() == 1 { "it" } else { "them" },
-                    on.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ")
+                    on.iter()
+                        .map(|n| c.built.net_name(n))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
-                json!({"nets": on, "netless": pads, "incomplete": incomplete}),
+                json!({
+                    "nets": on,
+                    "net_names": on.iter().map(|n| c.built.net_name(n)).collect::<Vec<_>>(),
+                    "netless": pads,
+                    "incomplete": incomplete,
+                }),
             )
         })
         .collect()
@@ -459,12 +480,13 @@ fn pad_free_shorts(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
             format!(
                 "nets {} are joined by copper on no pad",
                 nets.iter()
-                    .map(|n| n.as_str())
+                    .map(|n| c.built.net_name(n))
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
             json!({
                 "nets": nets,
+                "net_names": nets.iter().map(|n| c.built.net_name(n)).collect::<Vec<_>>(),
                 "contacts": contacts,
                 "holes": island.holes.iter().map(|k| c.built.reference(k)).collect::<Vec<_>>(),
                 "incomplete": incomplete,
@@ -580,11 +602,13 @@ fn padless(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -> 
                 board,
                 refs.clone(),
                 format!(
-                    "net {net} is open: {} {verb} none of its pads (an untied pour)",
+                    "net {} is open: {} {verb} none of its pads (an untied pour)",
+                    c.built.net_name(&net),
                     refs.join(", ")
                 ),
                 json!({
                     "net": net,
+                    "net_name": c.built.net_name(&net),
                     "islands": parts,
                     "connections": next,
                     "at": at,
@@ -599,10 +623,11 @@ fn padless(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -> 
                 board,
                 refs.clone(),
                 format!(
-                    "{} of net {net} {verb} none of its pads: route it to the net or delete it",
-                    refs.join(", ")
+                    "{} of net {} {verb} none of its pads: route it to the net or delete it",
+                    refs.join(", "),
+                    c.built.net_name(&net)
                 ),
-                json!({"net": net, "at": at, "layers": layers, "connections": next}),
+                json!({"net": net, "net_name": c.built.net_name(&net), "at": at, "layers": layers, "connections": next}),
             ));
         }
     }
@@ -1804,10 +1829,86 @@ const RULES: [Rule; 22] = [
     |c| super::keepout::check_heights(c.shapes, c.occs, c.board),
     |c| super::pour::findings(c.shapes, c.board),
     |c| empty_layers(c.conn, c.board, c.incomplete),
-    |c| super::pairs::judge(c.shapes, c.board, c.rules),
-    |c| super::controlled::judge(c.shapes, &c.conn.built.layout, c.board, c.rules),
-    |c| super::length::judge(c.shapes, &c.stackup, c.board, c.rules),
+    |c| named(super::pairs::judge(c.shapes, c.board, c.rules), c.shapes),
+    |c| {
+        named(
+            super::controlled::judge(c.shapes, &c.conn.built.layout, c.board, c.rules),
+            c.shapes,
+        )
+    },
+    |c| {
+        named(
+            super::length::judge(c.shapes, &c.stackup, c.board, c.rules),
+            c.shapes,
+        )
+    },
 ];
+
+/// Findings that name nets by their local IDs, named by their flattened
+/// names (ryueda 18.B): `details.net` keeps the ID and gains `net_name`,
+/// a `nets` list of IDs gains `net_names`, and the message's `net <id>`
+/// reads `net <name>`. Refs, and so finding IDs, are untouched.
+pub(crate) fn named(mut found: Vec<Finding>, s: &super::shapes::BoardShapes) -> Vec<Finding> {
+    if s.net_names.is_empty() {
+        return found;
+    }
+    let name = |id: &str| s.net_names.get(id).cloned();
+    for f in &mut found {
+        let mut ids: Vec<String> = Vec::new();
+        if let Some(id) = f
+            .details
+            .get("net")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            && let Some(n) = name(&id)
+        {
+            f.details["net_name"] = json!(n);
+            ids.push(id);
+        }
+        if let Some(list) = f.details.get("nets").and_then(Value::as_array).cloned() {
+            let strs: Option<Vec<String>> =
+                list.iter().map(|v| v.as_str().map(str::to_owned)).collect();
+            if let Some(strs) = strs {
+                f.details["net_names"] = json!(
+                    strs.iter()
+                        .map(|i| name(i).unwrap_or_else(|| i.clone()))
+                        .collect::<Vec<_>>()
+                );
+                ids.extend(strs);
+            }
+        }
+        for id in ids {
+            if let Some(n) = name(&id) {
+                f.message = renamed(&f.message, &id, &n);
+            }
+        }
+    }
+    found
+}
+
+/// `message` with each whole `net <id>` read `net <name>`.
+fn renamed(message: &str, id: &str, name: &str) -> String {
+    let want = format!("net {id}");
+    let mut out = String::new();
+    let mut rest = message;
+    while let Some(i) = rest.find(&want) {
+        let after = &rest[i + want.len()..];
+        let whole = !after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/' | ':'));
+        out.push_str(&rest[..i]);
+        if whole {
+            out.push_str("net ");
+            out.push_str(name);
+        } else {
+            out.push_str(&want);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
 
 /// `board_layer_empty` (ryueda 8.A, a warning): each copper layer with
 /// no item of the layout on it: no pad copper, track, via disc or pour
@@ -2765,6 +2866,74 @@ mod tests {
         );
         assert_eq!(f[1].refs, ["b:zz9"]);
         assert!(f.iter().all(|x| x.severity == Severity::Error));
+    }
+
+    /// Findings name nets by their flattened names, keep the ID in
+    /// `details.net` and add `net_name`; finding IDs don't move (ryueda
+    /// 18.B, question 1979).
+    #[test]
+    fn findings_name_nets_by_name_and_keep_their_ids() {
+        let names = |n: &str| -> String {
+            match n {
+                "a" => "SDA",
+                "b" => "SCL",
+                other => other,
+            }
+            .to_owned()
+        };
+        let mut s = two_and_one();
+        s.net_names = Arc::new(
+            [("a", "SDA"), ("b", "SCL")]
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .into(),
+        );
+        let f = copper(&connect::connect("b", &s), false);
+        let open = f.iter().find(|x| x.code == Code::NetOpen).unwrap();
+        let id = open.details["net"].as_str().unwrap();
+        assert_eq!(open.details["net_name"], names(id));
+        assert!(
+            open.message
+                .starts_with(&format!("net {} is open", names(id))),
+            "{}",
+            open.message
+        );
+        assert_eq!(open.id, finding_id(Code::NetOpen, &open.board, &open.refs));
+        // A short's nets by name too.
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            250 * UM,
+            &[(2 * MM, 5 * MM), (10 * MM, 5 * MM)],
+        )
+        .track(
+            "t2",
+            "a",
+            CopperLayer::Top,
+            250 * UM,
+            &[(6 * MM, 5 * MM), (6 * MM, 8 * MM)],
+        );
+        let f = copper(&connect::connect("b", &s), true);
+        let short = f.iter().find(|x| x.code == Code::NetShort).unwrap();
+        for n in short.details["nets"].as_array().unwrap() {
+            assert_eq!(n["net_name"], names(n["net"].as_str().unwrap()), "{n}");
+        }
+        assert!(
+            short.message.contains("SDA") && short.message.contains("SCL"),
+            "{}",
+            short.message
+        );
+    }
+
+    #[test]
+    fn a_messages_nets_are_renamed_whole() {
+        assert_eq!(
+            renamed("net a is 5 nm long", "a", "SDA"),
+            "net SDA is 5 nm long"
+        );
+        assert_eq!(renamed("net a's track", "a", "SDA"), "net SDA's track");
+        assert_eq!(renamed("net ab is long", "a", "SDA"), "net ab is long");
+        assert_eq!(renamed("net a/b", "a", "SDA"), "net a/b");
     }
 
     #[test]

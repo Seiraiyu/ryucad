@@ -58,6 +58,8 @@ pub struct Built {
     /// The copper layers' names, by index (`copper.top`, `copper.in1`,
     /// …, `copper.bottom`).
     pub layers: Vec<String>,
+    /// Each net's flattened name by its local ID (ryueda 18.B).
+    pub net_names: std::sync::Arc<BTreeMap<String, String>>,
 }
 
 impl Built {
@@ -77,6 +79,11 @@ impl Built {
             Key::Pour { id, .. } => format!("{b}:pour/{id}"),
             Key::Graphic { label, graphic, .. } => format!("{b}:{label}#graphic/{graphic}"),
         }
+    }
+
+    /// A net's name, by its local ID (the ID itself where it has none).
+    pub fn net_name<'a>(&'a self, id: &'a str) -> &'a str {
+        self.net_names.get(id).map_or(id, String::as_str)
     }
 
     pub fn layer_name(&self, l: usize) -> &str {
@@ -317,6 +324,7 @@ pub fn build(board: &str, s: &BoardShapes) -> Built {
         layout,
         pads,
         layers: names,
+        net_names: s.net_names.clone(),
     }
 }
 

@@ -6,6 +6,8 @@ common
   op num In a batch, the index of the op that failed.
   method str In a batch, the method of the op that failed.
   faults arr The faults found; a write refused for the faults it would leave has them under the first one's code.
+  net_name str The flattened name of the net `net` names by its ID (ryueda 18.B).
+  net_names arr The flattened names of the nets `nets` names by ID, in its order (ryueda 18.B).
 
 invalid_document exit 1 "Invalid document"
   entity str The entity at fault.

@@ -121,6 +121,16 @@ pub const COMMON: &[Key] = &[
         Arr,
         "The faults found; a write refused for the faults it would leave has them under the first one's code.",
     ),
+    key(
+        "net_name",
+        Kind::Str,
+        "The flattened name of the net `net` names by its ID (ryueda 18.B).",
+    ),
+    key(
+        "net_names",
+        Arr,
+        "The flattened names of the nets `nets` names by ID, in its order (ryueda 18.B).",
+    ),
 ];
 
 use Kind::{Any, Arr, Bool, Num, Obj, Str};
