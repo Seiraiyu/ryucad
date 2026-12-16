@@ -136,6 +136,10 @@ pub struct Preset {
     pub edge_clearance_nm: i64,
     /// The least distance from a track to another island's mask opening.
     pub mask_trace_clearance_nm: i64,
+    /// The least solder mask between two openings, or between an opening
+    /// and copper the mask covers (ryueda 16.A; 16.B's sliver rule).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub mask_bridge_nm: i64,
     /// The least distance from copper to a via's hole wall, a through
     /// pad's and an unplated hole's, where the hole doesn't join it.
     pub via_hole_clearance_nm: i64,
@@ -143,6 +147,15 @@ pub struct Preset {
     pub npth_hole_clearance_nm: i64,
     /// Whether the process makes blind and buried vias.
     pub blind_vias: bool,
+    /// What the process makes of a via in a surface pad (#1475's bool,
+    /// ryueda 16.A's offering; `true` in a preset document reads as
+    /// `filled_capped`, `false` as `none`).
+    #[serde(
+        default,
+        skip_serializing_if = "ViaInPadOffer::is_none",
+        deserialize_with = "offer_of"
+    )]
+    pub via_in_pad: ViaInPadOffer,
     /// Inner layers' least distance from copper to a via's and a through
     /// pad's hole wall, where it differs from the outer layers'.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,6 +173,44 @@ pub struct Preset {
     /// The assembly service's file form, if the fabricator has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assembly: Option<AssemblyForm>,
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
+}
+
+/// What a fabricator makes of a via in a pad.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViaInPadOffer {
+    /// Not offered: a via in a pad is drilled open and wicks solder.
+    #[default]
+    None,
+    /// Filled with epoxy or copper paste and plated over.
+    FilledCapped,
+    /// Drilled in the pad, left open: the designer's own choice.
+    Plain,
+}
+
+impl ViaInPadOffer {
+    pub fn is_none(&self) -> bool {
+        *self == ViaInPadOffer::None
+    }
+}
+
+/// The offering, or 3p2.A's bool.
+fn offer_of<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ViaInPadOffer, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Either {
+        Bool(bool),
+        Offer(ViaInPadOffer),
+    }
+    Ok(match Either::deserialize(d)? {
+        Either::Bool(true) => ViaInPadOffer::FilledCapped,
+        Either::Bool(false) => ViaInPadOffer::None,
+        Either::Offer(o) => o,
+    })
 }
 
 /// A drilled hole's kind, as the hole clearances tell them apart.
@@ -366,6 +417,15 @@ pub const JLC_ASSEMBLY: AssemblyForm = AssemblyForm {
 /// count as "4–24 layers", and the capabilities page lists blind (laser)
 /// and buried vias under HDI, so this 1-2 layer process makes none.
 ///
+/// The mask bridge and vias in pads were read by ryueda 16.A from the same
+/// page on 2026-12-15: "Soldermask bridge": "0.10mm", "Min. pad spacing:
+/// 0.10 mm (green, red, yellow, blue, purple)", 0.13 mm for black and
+/// white; the preset takes 0.10 mm, JLC's default green. Via-in-pad is
+/// "JLCPCB Via-in-Pad Process (Epoxy Filled & Capped / Copper paste
+/// Filled&Capped)": "Vias are filled with epoxy resin or copper paste and
+/// then plated over", "This process is the default for 6-layer and above
+/// multilayer boards". This two-layer process offers none (#1475).
+///
 /// ryueda's defaults (a 0.25 mm track, a 0.30 mm drill in a 0.60 mm via)
 /// are its own choices and meet every rule above.
 pub const JLC_2L: Preset = Preset {
@@ -389,10 +449,12 @@ pub const JLC_2L: Preset = Preset {
     via_hole_spacing_nm: 200_000,
     edge_clearance_nm: 200_000,
     mask_trace_clearance_nm: 90_000,
+    mask_bridge_nm: 100_000,
     via_hole_clearance_nm: 200_000,
     pth_hole_clearance_nm: 280_000,
     npth_hole_clearance_nm: 200_000,
     blind_vias: false,
+    via_in_pad: ViaInPadOffer::None,
     inner_via_hole_clearance_nm: None,
     inner_pth_hole_clearance_nm: None,
     stackup: None,
@@ -433,6 +495,16 @@ pub const JLC_2L: Preset = Preset {
 /// `W2_CoatedMicrostrip1B` with "C1" 1 mil over the dielectric, "C2" 0.6
 /// mil over the trace and "CEr" 3.8. The model takes C1.
 ///
+/// - Mask bridge and vias in pads, read by ryueda 16.A on 2026-12-15:
+///   "Soldermask bridge": "0.10mm" (green; 0.13 mm black and white). The
+///   via-in-pad process ("Epoxy Filled & Capped / Copper paste
+///   Filled&Capped": "Vias are filled with epoxy resin or copper paste and
+///   then plated over", "Compatible with via diameters from 0.15 to 0.55
+///   mm") is "the default for 6-layer and above"; the page doesn't say
+///   whether four-layer boards may order it. The preset takes
+///   `filled_capped`, per the owner's #1564 ("JLC 4L+: filled and capped
+///   only") and question 1915.
+///
 /// The stackup is [`jlc_4l_stackup`]. ryueda's defaults (a 0.2 mm track, a
 /// 0.30 mm drill in a 0.60 mm via) are its own and meet every rule above.
 pub const JLC_4L: Preset = Preset {
@@ -456,10 +528,12 @@ pub const JLC_4L: Preset = Preset {
     via_hole_spacing_nm: 200_000,
     edge_clearance_nm: 200_000,
     mask_trace_clearance_nm: 90_000,
+    mask_bridge_nm: 100_000,
     via_hole_clearance_nm: 200_000,
     pth_hole_clearance_nm: 280_000,
     npth_hole_clearance_nm: 200_000,
     blind_vias: false,
+    via_in_pad: ViaInPadOffer::FilledCapped,
     inner_via_hole_clearance_nm: Some(200_000),
     inner_pth_hole_clearance_nm: Some(300_000),
     stackup: None,
@@ -631,6 +705,33 @@ pub fn load(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn presets_say_their_mask_bridge_and_vias_in_pads() {
+        use super::*;
+        assert_eq!(JLC_2L.mask_bridge_nm, 100_000);
+        assert_eq!(JLC_4L.mask_bridge_nm, 100_000);
+        assert_eq!(JLC_2L.via_in_pad, ViaInPadOffer::None);
+        assert_eq!(JLC_4L.via_in_pad, ViaInPadOffer::FilledCapped);
+        // 3p2.A's documents read: its bool, and its absence.
+        let mut v = serde_json::to_value(&JLC_2L).unwrap();
+        let o = v.as_object_mut().unwrap();
+        o.remove("mask_bridge_nm");
+        o.insert("via_in_pad".into(), serde_json::json!(true));
+        let p: Preset = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(
+            (p.mask_bridge_nm, p.via_in_pad),
+            (0, ViaInPadOffer::FilledCapped)
+        );
+        v.as_object_mut().unwrap().remove("via_in_pad");
+        let p: Preset = serde_json::from_value(v).unwrap();
+        assert_eq!(p.via_in_pad, ViaInPadOffer::None);
+        // Written as the offering's name.
+        assert_eq!(
+            serde_json::to_value(&JLC_4L).unwrap()["via_in_pad"],
+            "filled_capped"
+        );
+    }
+
     use super::*;
 
     /// JLC's calculator's mask (#1246): 1 mil over the dielectric at εr

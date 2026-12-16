@@ -99,7 +99,9 @@ pub fn create(
 }
 
 /// `preset.edit`: `key=value` pairs set on a project preset's document;
-/// `*_nm` values are lengths (`coord`), `blind_vias` a boolean, the rest
+/// `*_nm` values are lengths (`coord`, `mask_bridge_nm` among them),
+/// `blind_vias` a boolean, `via_in_pad` the offering
+/// (`none|filled_capped|plain`, or 3p2.A's `true` and `false`), the rest
 /// JSON. The edited document must read.
 pub fn edit(
     session: &mut Session,
@@ -138,6 +140,18 @@ pub fn edit(
                 v.parse::<bool>()
                     .map_err(|_| invalid(format!("{k} is true or false"), "set"))?
             )
+        } else if k == "via_in_pad" {
+            json!(match v {
+                "true" | "filled_capped" => "filled_capped",
+                "false" | "none" => "none",
+                "plain" => "plain",
+                _ => {
+                    return Err(invalid(
+                        format!("{k} is none, filled_capped or plain"),
+                        "set",
+                    ));
+                }
+            })
         } else {
             serde_json::from_str(v)
                 .map_err(|e| invalid(format!("{k}'s value isn't JSON: {e}"), "set"))?

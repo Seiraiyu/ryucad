@@ -2229,7 +2229,7 @@ enum PresetCmd {
         #[command(flatten)]
         expect: Expect,
     },
-    /// Set fields of a project preset: KEY=VALUE, *_nm values lengths, blind_vias true or false, the rest JSON (stackup, assembly).
+    /// Set fields of a project preset: KEY=VALUE, *_nm values lengths (mask_bridge_nm among them), blind_vias true or false, via_in_pad none, filled_capped or plain (what the fab makes of a via in a pad), the rest JSON (stackup, assembly).
     Edit {
         name: String,
         #[arg(required = true, value_name = "KEY=VALUE")]
