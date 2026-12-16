@@ -401,6 +401,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "title_block"
+path = "fuzz_targets/title_block.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "hole_spec"
 path = "fuzz_targets/hole_spec.rs"
 test = false
@@ -469,6 +476,13 @@ bench = false
 [[bin]]
 name = "edif"
 path = "fuzz_targets/edif.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fanout"
+path = "fuzz_targets/fanout.rs"
 test = false
 doc = false
 bench = false

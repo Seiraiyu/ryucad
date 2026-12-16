@@ -1385,3 +1385,162 @@ fn tabs_on_an_ls_web_ends_notch_its_bend() {
     let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "bl"}));
     assert_eq!(f["bend_lines"].as_array().unwrap().len(), 3, "{f}");
 }
+
+/// A sketch edit of a base flange's open profile re-solves it and the
+/// flange rebuilds (#1492): the edit reached an `unreachable!` that named
+/// sweeps, planar faces and holes, not base flanges.
+#[test]
+fn a_base_flanges_open_profile_edits() {
+    let (_dir, mut s) = project();
+    let (t, r, d) = (1.5, 1.0, 20.0);
+    chain(
+        &mut s,
+        "u",
+        "xy",
+        &[[0.0, 30.0], [0.0, 0.0], [40.0, 0.0], [40.0, 30.0]],
+        false,
+    );
+    base(&mut s, "bu", "u", json!({"depth": "20 mm"}));
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "u", "ops": [
+            {"op": "add", "id": "o", "type": "point", "at": [-10.0, -10.0]},
+            {"op": "add", "type": "fix", "a": "o"}]}),
+    );
+    let lose = r + t;
+    let straight = (30.0 - lose) + (40.0 - 2.0 * lose) + (30.0 - lose);
+    holds(
+        certified(&mut s, "bu", "bu"),
+        d * section(t, straight, &[(Q, r), (Q, r)]),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "bu"}));
+    assert_eq!(v["bends"].as_array().unwrap().len(), 2, "{v}");
+}
+
+/// Countersinks and counterbores in a 3 mm plate leave it sheet metal (#1516).
+#[test]
+fn countersinks_and_counterbores_stay_in_the_slab() {
+    let (_dir, mut s) = project();
+    chain(
+        &mut s,
+        "s",
+        "xy",
+        &[[0.0, 0.0], [60.0, 0.0], [60.0, 40.0], [0.0, 40.0]],
+        true,
+    );
+    // reverse: the plate lies in z ∈ [-3, 0], under holes drilled from xy.
+    base(
+        &mut s,
+        "plate",
+        "s",
+        json!({"thickness": "3 mm", "reverse": true}),
+    );
+    add(&mut s, json!({"type": "sketch", "id": "h", "plane": "xy"}));
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "h", "ops": [
+            {"op": "add", "id": "k", "type": "point", "at": [15.0, 20.0]},
+            {"op": "add", "type": "fix", "a": "k"},
+            {"op": "add", "id": "c", "type": "point", "at": [45.0, 20.0]},
+            {"op": "add", "type": "fix", "a": "c"}]}),
+    );
+    add(
+        &mut s,
+        json!({"type": "hole", "id": "cb", "sketch": "h", "points": ["c"],
+        "form": "counterbore", "diameter": "3.4 mm",
+        "counterbore": {"diameter": "6.5 mm", "depth": "1.5 mm"},
+        "depth": "through_all", "targets": ["plate"]}),
+    );
+    add(
+        &mut s,
+        json!({"type": "hole", "id": "csk", "sketch": "h", "points": ["k"],
+        "form": "countersink", "diameter": "3.4 mm",
+        "countersink": {"diameter": "7 mm", "angle": "90 deg"},
+        "depth": "through_all", "targets": ["plate"]}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["bends"], json!([]), "{v}");
+    assert!(
+        (v["thickness_m"].as_f64().unwrap() - 3e-3).abs() < 1e-12,
+        "{v}"
+    );
+}
+
+/// Flanges that meet at a corner with reliefs: the hint gives the setback
+/// that clears them, past radius and thickness and the reliefs (#1464):
+/// set back 3 mm, past R + t (2.5 mm) but short of R + t + 1 mm + 0.5 mm,
+/// they still meet.
+#[test]
+fn flanges_meet_hint_counts_the_reliefs() {
+    let (_dir, mut s) = project();
+    chain(
+        &mut s,
+        "s",
+        "xy",
+        &[[0.0, 0.0], [60.0, 0.0], [60.0, 40.0], [0.0, 40.0]],
+        true,
+    );
+    base(
+        &mut s,
+        "plate",
+        "s",
+        json!({"relief": {"kind": "rectangular", "width": "1 mm", "depth": "0.5 mm"}}),
+    );
+    let b = body(&mut s, "plate");
+    let east = edge(&b, "plate", [60.0, 0.0, 1.5], [60.0, 40.0, 1.5]);
+    let north = edge(&b, "plate", [60.0, 40.0, 1.5], [0.0, 40.0, 1.5]);
+    add(
+        &mut s,
+        json!({"type": "flange", "id": "f", "edges": [east, north], "angle": "90 deg",
+               "length": "10 mm", "setback": "3 mm"}),
+    );
+    let part = Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap();
+    let (_, out) = r.features.iter().find(|(i, _)| i.as_str() == "f").unwrap();
+    let e = out.as_ref().unwrap_err();
+    assert_eq!(e.details["reason"], "flanges_meet", "{e:?}");
+    let hint = e.details["hint"].as_str().unwrap();
+    assert!(hint.contains("relief"), "{hint}");
+}
+
+/// #1464's split: front and back flanged first, then left and right with a
+/// setback and `relief` of their own: the second feature takes the relief
+/// at every end, so it never asks for one (`relief_needed`).
+#[test]
+fn a_second_flange_feature_takes_its_relief_at_every_end() {
+    let (_dir, mut s) = project();
+    chain(
+        &mut s,
+        "s",
+        "xy",
+        &[[0.0, 0.0], [60.0, 0.0], [60.0, 40.0], [0.0, 40.0]],
+        true,
+    );
+    base(&mut s, "plate", "s", json!({}));
+    let b = body(&mut s, "plate");
+    let z = 1.5;
+    let south = edge(&b, "plate", [0.0, 0.0, z], [60.0, 0.0, z]);
+    let north = edge(&b, "plate", [60.0, 40.0, z], [0.0, 40.0, z]);
+    let east = edge(&b, "plate", [60.0, 0.0, z], [60.0, 40.0, z]);
+    let west = edge(&b, "plate", [0.0, 40.0, z], [0.0, 0.0, z]);
+    add(
+        &mut s,
+        json!({"type": "flange", "id": "fb", "edges": [south, north], "angle": "90 deg",
+               "length": "10 mm"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "flange", "id": "lr", "edges": [east, west], "angle": "90 deg",
+               "length": "10 mm", "setback": "4 mm",
+               "relief": {"kind": "rectangular", "width": "1 mm", "depth": "0.5 mm"}}),
+    );
+    let part = Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap();
+    for (id, out) in &r.features {
+        if let Err(e) = out {
+            assert_ne!(e.details["reason"], "relief_needed", "{id}: {e:?}");
+        }
+    }
+}

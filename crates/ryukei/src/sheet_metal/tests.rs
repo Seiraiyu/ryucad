@@ -1228,3 +1228,21 @@ fn redraw_refuses_a_tolerance_that_isnt_finite() {
         crate::Error::InvalidSheetMetal(SheetMetalError::BadTolerance)
     );
 }
+
+/// A countersink whose cone's apex lies past the far side stays in the
+/// slab (#1516): the face ends inside the plate; only its apex, not on it,
+/// is out.
+#[test]
+fn a_countersink_stays_in_its_slab() {
+    let plate = block(21, [0.0, 0.0, 0.0], [0.03, 0.02, T]);
+    let place = crate::geom::Rigid::translation(Vector3::new(0.015, 0.01, 0.0003));
+    // 45°, r 0.5 mm at z 0.3 mm widening upwards past the top: apex at z = -0.2 mm.
+    let sink = crate::primitive::frustum(OpKey(22), 0.0005, 0.0025, 0.002, &place)
+        .unwrap()
+        .0;
+    let b = combined(&plate, &sink, crate::boolean::BooleanOp::Subtract);
+    let m = model(&b);
+    assert!(close(m.thickness, T));
+    assert_eq!(m.flanges.len(), 1);
+    assert!(m.bends.is_empty());
+}

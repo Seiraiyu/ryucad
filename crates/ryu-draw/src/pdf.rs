@@ -43,6 +43,19 @@ pub struct Extras {
     /// Optional content groups' names, in order, every one on: a
     /// canvas's `begin_layer(i)` marks content as the `i`-th.
     pub layers: Vec<String>,
+    /// Images, each one XObject (`Im1`, `Im2`, …) a canvas draws by
+    /// index with [`Canvas::image`] (plan 18.A).
+    pub images: Vec<Image>,
+}
+
+/// An image the pages draw (plan 18.A): 8-bit RGB rows top to bottom,
+/// and its alpha (`None`: opaque).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+    pub alpha: Option<Vec<u8>>,
 }
 
 /// A link: a box on its page going to a page.
@@ -184,6 +197,22 @@ impl Canvas<'_> {
             .properties_named(Name(name.as_bytes()));
     }
 
+    /// Image `i` of the document's [`Extras::images`] stretched into the
+    /// box at `at` (its lower left) of `size`, in the drawing's unit.
+    pub fn image(&mut self, i: usize, at: P, size: P) {
+        let (x, y, w, h) = (
+            self.p(at[0]),
+            self.p(at[1]),
+            self.p(size[0]),
+            self.p(size[1]),
+        );
+        self.content.save_state();
+        self.content.transform([w, 0.0, 0.0, h, x, y]);
+        self.content
+            .x_object(Name(format!("Im{}", i + 1).as_bytes()));
+        self.content.restore_state();
+    }
+
     pub fn end_layer(&mut self) {
         self.content.end_marked_content();
     }
@@ -311,6 +340,12 @@ pub fn write_with(
     // Type 0, CID font, descriptor, file, ToUnicode.
     let bold_refs: Option<[Ref; 5]> = bold.as_ref().map(|_| [id(), id(), id(), id(), id()]);
     let ocgs: Vec<Ref> = extras.layers.iter().map(|_| id()).collect();
+    // Each image and its soft mask (plan 18.A): none, no references.
+    let image_refs: Vec<(Ref, Option<Ref>)> = extras
+        .images
+        .iter()
+        .map(|im| (id(), im.alpha.as_ref().map(|_| id())))
+        .collect();
     let mut cat = pdf.catalog(catalog);
     cat.pages(tree);
     if !marks.is_empty() {
@@ -351,6 +386,13 @@ pub fn write_with(
             fonts.pair(Name(b"F2"), r[0]);
         }
         fonts.finish();
+        if !image_refs.is_empty() {
+            let mut x = res.x_objects();
+            for (i, (r, _)) in image_refs.iter().enumerate() {
+                x.pair(Name(format!("Im{}", i + 1).as_bytes()), *r);
+            }
+            x.finish();
+        }
         if !ocgs.is_empty() {
             let mut props = res.insert(Name(b"Properties")).dict();
             for (i, r) in ocgs.iter().enumerate() {
@@ -445,6 +487,29 @@ pub fn write_with(
         g.pair(Name(b"Name"), TextStr(name));
         g.finish();
     }
+    for (im, (r, mask)) in extras.images.iter().zip(&image_refs) {
+        let data = miniz_oxide::deflate::compress_to_vec_zlib(&im.rgb, 10);
+        let mut x = pdf.image_xobject(*r, &data);
+        x.filter(Filter::FlateDecode);
+        x.width(im.width as i32);
+        x.height(im.height as i32);
+        x.color_space().device_rgb();
+        x.bits_per_component(8);
+        if let Some(m) = mask {
+            x.s_mask(*m);
+        }
+        x.finish();
+        if let (Some(m), Some(a)) = (mask, &im.alpha) {
+            let data = miniz_oxide::deflate::compress_to_vec_zlib(a, 10);
+            let mut s = pdf.image_xobject(*m, &data);
+            s.filter(Filter::FlateDecode);
+            s.width(im.width as i32);
+            s.height(im.height as i32);
+            s.color_space().device_gray();
+            s.bits_per_component(8);
+            s.finish();
+        }
+    }
     embed(&mut pdf, &font, [type0, cid, descriptor, file, unicode]);
     if let (Some(b), Some(r)) = (&bold, bold_refs) {
         embed(&mut pdf, b, r);
@@ -523,6 +588,54 @@ fn embed(pdf: &mut Pdf, subset: &Subset, refs: [Ref; 5]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_is_an_xobject_with_its_alpha_as_a_soft_mask() {
+        let doc = Doc {
+            title: "t",
+            creator: "ryu",
+            pt: 1.0,
+            chars: BTreeSet::new(),
+        };
+        let extras = Extras {
+            images: vec![Image {
+                width: 2,
+                height: 1,
+                rgb: vec![255, 0, 0, 0, 0, 255],
+                alpha: Some(vec![255, 0]),
+            }],
+            ..Extras::default()
+        };
+        let pages = [Page {
+            size: [100.0, 100.0],
+            links: vec![],
+        }];
+        let draw = |_: usize, c: &mut Canvas| c.image(0, [10.0, 10.0], [20.0, 10.0]);
+        let bytes = write_with(&doc, &extras, &pages, &[], &mut { draw });
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("/Subtype /Image"), "{text}");
+        assert!(text.contains("/SMask"));
+        assert!(text.contains("/Im1 Do"));
+        let again = write_with(&doc, &extras, &pages, &[], &mut { draw });
+        assert_eq!(bytes, again);
+    }
+
+    #[test]
+    fn no_images_write_the_bytes_they_did() {
+        let doc = Doc {
+            title: "t",
+            creator: "ryu",
+            pt: 1.0,
+            chars: BTreeSet::new(),
+        };
+        let pages = [Page {
+            size: [100.0, 100.0],
+            links: vec![],
+        }];
+        let a = write(&doc, &pages, &[], &mut |_, _| {});
+        let b = write_with(&doc, &Extras::default(), &pages, &[], &mut |_, _| {});
+        assert_eq!(a, b);
+    }
     use crate::geom::Path;
     use crate::style::{LineKind, Standard};
 
@@ -594,6 +707,7 @@ mod tests {
         let extras = Extras {
             bold_chars: "U1".chars().collect(),
             layers: vec!["Region frames".into(), "Notes".into()],
+            ..Extras::default()
         };
         let a = write_with(&doc, &extras, &pages, &[], &mut |_, c| {
             c.begin_layer(1);

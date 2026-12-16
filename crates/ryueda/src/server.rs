@@ -100,6 +100,44 @@ fn with_schema(mut a: Answer) -> Answer {
     a
 }
 
+/// The dates a title block reads (plan 18.A): the last commit's, only
+/// when something reads `{commit_date}`, and `output --date`'s.
+fn title_dates(session: &Session, output: Option<&str>) -> Result<crate::title_block::Dates> {
+    let p = session.project();
+    Ok(crate::title_block::Dates {
+        commit: if crate::title_block::wants(p, "commit_date") {
+            crate::git::commit_date(session.root(), &session.files())
+        } else {
+            String::new()
+        },
+        output: match output {
+            Some(t) => crate::title_block::output_date(t)?,
+            None => String::new(),
+        },
+    })
+}
+
+/// [`title_dates`] at revision `commit` (plan 18.A): that commit's date,
+/// and `output --date`'s as given.
+fn title_dates_at(
+    session: &Session,
+    p: &Project,
+    commit: &str,
+    output: Option<&str>,
+) -> Result<crate::title_block::Dates> {
+    Ok(crate::title_block::Dates {
+        commit: if crate::title_block::wants(p, "commit_date") {
+            crate::git::commit_date_at(session.root(), commit)
+        } else {
+            String::new()
+        },
+        output: match output {
+            Some(t) => crate::title_block::output_date(t)?,
+            None => String::new(),
+        },
+    })
+}
+
 /// [`handle_safely`] with a long request's job.
 pub fn handle_job(
     slot: &mut Option<Session>,
@@ -570,8 +608,16 @@ fn working(
             theme,
             compare: Some(rev),
             frame,
+            paper,
             ..
         } => {
+            if paper == Some(true) {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    "--compare draws the sheets without paper",
+                )
+                .with("param", "paper"));
+            }
             let (commit, then) = session.at(&rev)?;
             let at = frame_projects(session, &frame)?;
             let frames: Vec<&Project> = at
@@ -605,6 +651,7 @@ fn working(
             theme,
             frame,
             comments,
+            paper,
             ..
         } => {
             let at = frame_projects(session, &frame)?;
@@ -612,6 +659,7 @@ fn working(
                 .iter()
                 .map(|p| p.as_deref().unwrap_or(session.project()))
                 .collect();
+            let dates = title_dates(session, None)?;
             crate::schemcmd::render(
                 session.project(),
                 design.as_deref(),
@@ -624,6 +672,8 @@ fn working(
                 theme.unwrap_or_default(),
                 &frames,
                 comments,
+                paper,
+                &dates,
             )
         }
         Request::LayoutPlace {
@@ -692,10 +742,16 @@ fn working(
                 None => Answer::json(v),
             })
         }
-        Request::Output { design, layers, .. } => crate::output::output(
+        Request::Output {
+            design,
+            layers,
+            date,
+            ..
+        } => crate::output::output(
             session.project(),
             design.as_deref(),
             layers.unwrap_or_default(),
+            &title_dates(session, date.as_deref())?,
         )
         .map(|(v, bytes)| Answer::bytes(v, "application/pdf", bytes)),
         Request::Scene {
@@ -714,6 +770,7 @@ fn working(
                 sheet,
                 layer,
                 theme: theme.unwrap_or_default(),
+                dates: title_dates(session, None)?,
             },
             &rev,
         ),
@@ -732,6 +789,7 @@ fn working(
                 sheet,
                 layer,
                 theme: theme.unwrap_or_default(),
+                dates: title_dates(session, None)?,
             },
         ),
         Request::ReleasePackage {
@@ -1079,6 +1137,7 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             theme,
             frame,
             comments,
+            paper,
             ..
         } => {
             let at = frame_projects(session, &frame)?;
@@ -1098,12 +1157,22 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
                 theme.unwrap_or_default(),
                 &frames,
                 comments,
+                paper,
+                &title_dates_at(session, p, commit, None)?,
             )
         }
-        Request::Output { design, layers, .. } => {
-            crate::output::output(p, design.as_deref(), layers.unwrap_or_default())
-                .map(|(v, bytes)| Answer::bytes(v, "application/pdf", bytes))
-        }
+        Request::Output {
+            design,
+            layers,
+            date,
+            ..
+        } => crate::output::output(
+            p,
+            design.as_deref(),
+            layers.unwrap_or_default(),
+            &title_dates_at(session, p, commit, date.as_deref())?,
+        )
+        .map(|(v, bytes)| Answer::bytes(v, "application/pdf", bytes)),
         Request::BlockShow { block, .. } => topcmd::block_show(p, &block).map(Answer::json),
         Request::ComponentShow { component, .. } => {
             partcmd::component_show(p, &component).map(Answer::json)
@@ -1261,6 +1330,7 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
                 sheet,
                 layer,
                 theme: theme.unwrap_or_default(),
+                dates: title_dates_at(session, p, commit, None)?,
             },
         ),
         other => Err(Error::new(
@@ -1485,6 +1555,7 @@ fn dispatch(
             class,
             template,
             pins,
+            pin_table,
             expected_revision,
         } => libcmd::symbol_create(
             session,
@@ -1494,6 +1565,7 @@ fn dispatch(
             class.as_deref(),
             template.as_deref(),
             &pins,
+            &pin_table,
             &ops,
             expected_revision.as_deref(),
         ),
@@ -1640,10 +1712,33 @@ fn dispatch(
         }
         Request::ImportAltium {
             paths,
+            continuation,
+            id,
+            ..
+        } if paths.len() == 1 && paths[0].to_ascii_lowercase().ends_with(".schdot") => {
+            let abs = |p: &str| -> Result<std::path::PathBuf> {
+                let path = std::path::PathBuf::from(p);
+                if path.is_absolute() {
+                    Ok(path)
+                } else {
+                    Err(Error::new(
+                        Code::InvalidParam,
+                        format!("{p} isn't an absolute path; the daemon has no folder of yours"),
+                    )
+                    .with("path", p))
+                }
+            };
+            let path = abs(&paths[0])?;
+            let cont = continuation.as_deref().map(abs).transpose()?;
+            crate::title_cmd::import_schdot(session, &path, cont.as_deref(), id.as_deref(), None)
+        }
+        Request::ImportAltium {
+            paths,
             mechanical,
             into,
             dry_run,
             expected_revision,
+            ..
         } => {
             let paths = paths
                 .into_iter()
@@ -1744,17 +1839,74 @@ fn dispatch(
             name,
             id,
             fields,
+            make,
+            dry_run,
             expected_revision,
         } => {
             let cats = session.catalogues()?;
-            libcmd::libcomp_create(
-                session,
-                &name,
-                id.as_deref(),
-                &fields,
-                expected_revision.as_deref(),
-                &cats,
-            )
+            match make {
+                None if dry_run => Err(Error::new(
+                    Code::InvalidParam,
+                    "--dry-run is for a part made with --from",
+                )
+                .with("flag", "--dry-run")),
+                None => libcmd::libcomp_create(
+                    session,
+                    &name,
+                    id.as_deref(),
+                    &fields,
+                    expected_revision.as_deref(),
+                    &cats,
+                ),
+                Some(mut m) => {
+                    m.dry_run = m.dry_run || dry_run;
+                    // A model fetched without the lock (or here, in
+                    // process); a failure only leaves the model out.
+                    let fetched = match session.prepared.take() {
+                        Some(made) => Some(made),
+                        None => crate::parts::fetch_model_for(
+                            session.project(),
+                            &fields,
+                            &m,
+                            &cats,
+                            job,
+                        ),
+                    };
+                    // A cancelled fetch is the request cancelled, not an
+                    // unreachable model: nothing is written.
+                    if let Some(Err(e)) = &fetched
+                        && e.code == Code::Cancelled
+                    {
+                        return Err(e.clone());
+                    }
+                    job.check()?;
+                    let libs = crate::kicadlib::Libraries::here(cats.root.as_deref())?;
+                    if !m.dry_run {
+                        job.writing();
+                    }
+                    let mut v = libcmd::libcomp_create_made(
+                        session,
+                        &name,
+                        id.as_deref(),
+                        &fields,
+                        expected_revision.as_deref(),
+                        &cats,
+                        &m,
+                        &libs,
+                    )?;
+                    if let Some(Err(e)) = fetched
+                        && let Some(list) = v["needs_review"].as_array_mut()
+                    {
+                        list.push(json!({
+                            "item": "model",
+                            "reason": "model_unreachable",
+                            "message": e.message,
+                            "error": e,
+                        }));
+                    }
+                    Ok(v)
+                }
+            }
         }
         Request::LibcompEdit {
             libcomp,
@@ -2614,6 +2766,23 @@ fn dispatch(
             footprint.as_deref(),
             expected_revision.as_deref(),
         ),
+        Request::BoardFanout {
+            dry_run: _,
+            brief: _,
+            board,
+            parts,
+            nets,
+            classes,
+            layer,
+            via_in_pad,
+            expected_revision,
+        } => crate::board::fanoutcmd::fanout(
+            session,
+            &board,
+            &serde_json::json!({"parts": parts, "nets": nets, "classes": classes,
+                                "layer": layer, "via_in_pad": via_in_pad}),
+            expected_revision.as_deref(),
+        ),
         Request::BoardUnroute {
             dry_run: _,
             brief: _,
@@ -3354,7 +3523,47 @@ fn dispatch(
             expected_revision.as_deref(),
             dry_run,
         ),
+        Request::TitleBlockPut {
+            id,
+            template,
+            logos,
+            expected_revision,
+        } => crate::title_cmd::put(session, &id, template, &logos, expected_revision.as_deref()),
+        Request::TitleBlockShow { id } => crate::title_cmd::show(session.project(), &id),
+        Request::TitleBlockList {} => Ok(crate::title_cmd::list(session.project())),
+        Request::TitleBlockRemove {
+            id,
+            expected_revision,
+        } => crate::title_cmd::remove(session, &id, expected_revision.as_deref()),
         Request::StyleGet {} => crate::style::get(session.project()),
+        Request::StyleTitleBlock {} => crate::style::title_block(session.project()),
+        Request::StyleTitleBlockSet {
+            set,
+            unset,
+            expected_revision,
+        } => {
+            crate::style::write(
+                session,
+                crate::style::Edit::TitleBlock {
+                    set: &set,
+                    unset: &unset,
+                },
+                expected_revision.as_deref(),
+            )?;
+            crate::style::title_block(session.project())
+        }
+        Request::StyleLock {
+            add,
+            remove,
+            expected_revision,
+        } => crate::style::write(
+            session,
+            crate::style::Edit::Lock {
+                add: &add,
+                remove: &remove,
+            },
+            expected_revision.as_deref(),
+        ),
         Request::StyleSet {
             target,
             block,
@@ -3829,6 +4038,7 @@ fn show_on_board(
         id: board.to_string(),
         side: at.side.to_owned(),
         layers: Vec::new(),
+        layer: None,
         camera: Some(camera),
     };
     for id in who {

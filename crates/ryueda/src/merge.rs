@@ -74,14 +74,15 @@ fn board_atom(at: &str) -> bool {
 }
 
 /// A waiver is one value; a via rule is one value; so are a pair's,
-/// length and meander rules and each layer of a class's `layers` (8.C).
+/// length and meander rules and each layer of a class's `layers` (8.C),
+/// and a fanout rule (17.C).
 fn rules_atom(at: &str) -> bool {
     matches!(
         segs(at).as_slice(),
         ["waivers", _]
             | [_, "via"]
-            | ["defaults", "pair" | "length" | "tune"]
-            | ["classes", _, "via" | "pair" | "length" | "tune"]
+            | ["defaults", "pair" | "length" | "tune" | "fanout"]
+            | ["classes", _, "via" | "pair" | "length" | "tune" | "fanout"]
             | ["classes", _, "layers", _]
     )
 }

@@ -3,9 +3,12 @@
 //! frame timed by its phases (`core::clock`), in the six scenarios behind
 //! #1503-#1506, #1514 and #1515. It prints each phase's median, 95th
 //! percentile and worst per scenario; a frame past `STALL` stops its
-//! scenario as stalled. 44.A asserts no time; 44.B-44.D assert design
-//! 1384's bars here under `RYUCAD_BARS=1` (and refuse a software
-//! adapter). Ignored by default: it means something only on hardware.
+//! scenario as stalled. 44.A asserted no time; 44.B asserts scenarios 2
+//! (Zoom to fit), 3 (framing), 4 and 5, 44.C scenarios 1, 2 (idle) and
+//! 3 (Activity), on the frame outside the viewport, and 44.D the rest,
+//! design 1384's bars, under `RYUCAD_BARS=1` (ten times looser without;
+//! a software adapter is refused). Ignored by default: it means something
+//! only on hardware.
 //!
 //! ```text
 //! cargo test -p ryucad-app --release --test frame_bar -- --ignored --nocapture --test-threads=1
@@ -30,6 +33,25 @@ const LOAD: Duration = Duration::from_secs(1800);
 
 fn strict() -> bool {
     std::env::var_os("RYUCAD_BARS").is_some()
+}
+
+/// A bar of design 1384's, in milliseconds: as written under
+/// `RYUCAD_BARS`, ten times looser otherwise.
+fn bar(ms: f64) -> f64 {
+    if strict() { ms } else { ms * 10.0 }
+}
+
+/// The `q` quantile of `v` (0.99: the 99th percentile), in its units.
+fn quantile(mut v: Vec<f64>, q: f64) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v.get(((v.len().max(1) - 1) as f64 * q).round() as usize)
+        .copied()
+        .unwrap_or(0.0)
+}
+
+/// One phase's own time in every frame of `run`, in milliseconds.
+fn phase(run: &Run, name: &str) -> Vec<f64> {
+    run.frames.iter().map(|f| ms(f.own(name))).collect()
 }
 
 /// A hardware adapter, else false (and a failure under `RYUCAD_BARS`).
@@ -162,6 +184,17 @@ fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1e3
 }
 
+/// Each frame's time outside the viewport, in milliseconds: what the
+/// tiles and the rest of the window cost. 44.C's bars are on it: the
+/// viewport's `render` step (the harness waits on wgpu's queue there,
+/// with no present) is 44.D's to look at with #1515.
+fn outside_viewport(run: &Run) -> Vec<f64> {
+    run.frames
+        .iter()
+        .map(|f| ms(f.total.saturating_sub(f.inclusive("viewport"))))
+        .collect()
+}
+
 /// The median, 95th percentile and worst of `v`, in milliseconds.
 fn stats(mut v: Vec<f64>) -> (f64, f64, f64) {
     v.sort_by(f64::total_cmp);
@@ -259,6 +292,15 @@ fn s1_pins_idle_with_the_default_tiles() {
     // Repaints with nothing changed: a notification's, a progress line's.
     let run = measure(&mut h, 300, |_, _| {});
     report("1. pins, idle, default tiles", &run);
+    // 44.C's bar (#1503): the frame outside the viewport.
+    let (median, _, worst) = stats(outside_viewport(&run));
+    eprintln!("   outside the viewport: median {median:.2} ms, worst {worst:.2} ms");
+    assert!(
+        median <= bar(3.0) && worst <= bar(16.0),
+        "pins idle, outside the viewport: median {median:.2} ms (bar {}), worst {worst:.2} ms (bar {})",
+        bar(3.0),
+        bar(16.0)
+    );
 }
 
 #[test]
@@ -272,8 +314,19 @@ fn s2_thousands_expanded_then_zoom_to_fit() {
     let mut h = window(&p);
     until(&mut h, "4,500 occurrences drawn", |a| listed(a, &summary));
     common::expand_all(&mut h);
+    // Expand all's loads settle first: the bar is the idle repaint's.
+    until(&mut h, "Expand all's loads", |a| listed(a, &summary));
     let run = measure(&mut h, 120, |_, _| {});
     report("2. 4,500 occurrences, expanded, idle", &run);
+    // 44.C's bar (#1503): the frame outside the viewport.
+    let (median, _, worst) = stats(outside_viewport(&run));
+    eprintln!("   outside the viewport: median {median:.2} ms, worst {worst:.2} ms");
+    assert!(
+        median <= bar(6.0) && worst <= bar(16.0),
+        "4,500 expanded, idle, outside the viewport: median {median:.2} ms (bar {}), worst {worst:.2} ms (bar {})",
+        bar(6.0),
+        bar(16.0)
+    );
     // Zoom to fit, from a new direction each time, so every body's points
     // are framed again.
     let mut fits = Vec::new();
@@ -287,6 +340,16 @@ fn s2_thousands_expanded_then_zoom_to_fit() {
     }
     let s = stats(fits);
     eprintln!("   zoom to fit: median {:.2} ms, worst {:.2} ms", s.0, s.2);
+    // 44.B's bar (#1505): the median, and no fit past one frame at
+    // 60 Hz (the first fit after idle wakes the pool).
+    assert!(
+        s.0 <= bar(5.0) && s.2 <= bar(16.0),
+        "zoom to fit at 4,500: median {:.2} ms (bar {}), worst {:.2} ms (bar {})",
+        s.0,
+        bar(5.0),
+        s.2,
+        bar(16.0)
+    );
 }
 
 #[test]
@@ -329,11 +392,25 @@ fn s3_a_burst_lands_then_activity_idles() {
     }
     eprintln!("landed in {:.1} s", t.elapsed().as_secs_f64());
     report("3. 4,500 occurrences landing in an open window", &landing);
+    // 44.B's bar (#1505): framing on every frame.
+    let worst = quantile(phase(&landing, "framing"), 1.0);
+    assert!(
+        worst <= bar(5.0),
+        "framing while 4,500 land: worst {worst:.2} ms, over {} ms",
+        bar(5.0)
+    );
     // The Activity tab shown, nothing changing.
     h.get_by_label("Activity").click();
     h.step();
     let run = measure(&mut h, 120, |_, _| {});
     report("3. idle after the burst, Activity shown", &run);
+    // 44.C's bar (#1504): the Activity tile on every frame.
+    let worst = quantile(phase(&run, "activity"), 1.0);
+    assert!(
+        worst <= bar(0.5),
+        "the Activity tile idle after the burst: worst {worst:.2} ms, over {} ms",
+        bar(0.5)
+    );
 }
 
 /// The pointer along a pass across the viewport's middle third, `i` of
@@ -348,14 +425,31 @@ fn along(r: egui::Rect, i: usize, n: usize) -> egui::Pos2 {
 }
 
 /// The hover's scenarios on a loaded window: at rest over the model's
-/// middle, then moving.
-fn hovers(h: &mut Harness<'static, App>, name: &str) {
+/// middle, then moving. The pointer's first frame over the model (its
+/// meshes' trees built) is printed apart. Returns the runs, at rest and
+/// moving, having asserted that the one at rest picked nothing (44.B).
+fn hovers(h: &mut Harness<'static, App>, name: &str) -> (Run, Run) {
+    use ryucad_app::core::pick;
     let r = h.state().opened().view.rect;
     h.hover_at(r.center());
-    let run = measure(h, 300, |_, _| {});
-    report(&format!("{name}: pointer at rest"), &run);
-    let run = measure(h, 300, |h, i| h.hover_at(along(r, i, 150)));
-    report(&format!("{name}: pointer moving"), &run);
+    h.step();
+    eprintln!(
+        "\n== {name}: the first hover: {:.2} ms",
+        ms(clock::last().own("hover"))
+    );
+    let picks = pick::picks();
+    let rest = measure(h, 300, |_, _| {});
+    report(&format!("{name}: pointer at rest"), &rest);
+    let picked = pick::picks() - picks;
+    assert_eq!(
+        picked, 0,
+        "{name}: the pointer at rest picked {picked} times"
+    );
+    let moving = measure(h, 300, |h, i| h.hover_at(along(r, i, 150)));
+    report(&format!("{name}: pointer moving"), &moving);
+    let p99 = quantile(phase(&moving, "hover"), 0.99);
+    eprintln!("   hover p99: {p99:.2} ms");
+    (rest, moving)
 }
 
 #[test]
@@ -368,7 +462,14 @@ fn s4_the_radial_engines_hover() {
     p.ok(&["focus", "engine"]);
     let mut h = window(&p);
     until(&mut h, "the engine drawn", |a| drawn(a, 1));
-    hovers(&mut h, "4. radial engine");
+    let (_, moving) = hovers(&mut h, "4. radial engine");
+    // 44.B's bar (#1506).
+    let p99 = quantile(phase(&moving, "hover"), 0.99);
+    assert!(
+        p99 <= bar(3.0),
+        "the radial engine's hover, moving: p99 {p99:.2} ms, over {} ms",
+        bar(3.0)
+    );
 }
 
 #[test]
@@ -390,8 +491,15 @@ fn s5_a_dense_import_seen_from_afar() {
         o.view.nav.camera = ryucad::view::zoom(&c, 4.0, None);
     }
     h.step();
-    hovers(&mut h, "5. dense import from afar");
+    let (rest, moving) = hovers(&mut h, "5. dense import from afar");
     p.ok(&["config", "set", "display.quality", "normal"]);
+    // 44.B's bar (#1506, #1514's cause).
+    let worst = quantile(phase(&rest, "hover"), 1.0).max(quantile(phase(&moving, "hover"), 1.0));
+    assert!(
+        worst <= bar(8.0),
+        "the dense import's hover: worst {worst:.2} ms, over {} ms",
+        bar(8.0)
+    );
 }
 
 /// #1515's shape: an assembly with a dense import, 30 fixed plates and

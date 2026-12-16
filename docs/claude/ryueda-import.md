@@ -170,3 +170,22 @@ Design 1145's phase 8, plan 11.F (plan document 1346).
   - preset floor values' sources in `board rules show`;
   - `board place` saying a no-op;
   - ryueda's stroke font wider than KiCad's and Altium's (silk overlaps and off-board silk: fonts are out of design 1145's scope).
+
+## Sheet templates and title fields (decided in ryueda 18.A)
+
+The design is document 1362 in the Coxswain planning project `ryucad-ryukei`; plan 18.A, plan document 1371.
+
+- **`.SchDot`.** `import altium <file.SchDot> [--id ID] [--continuation FILE]` reads an Altium sheet template into a title block (`altium::template::read`; the container through `sch::read_cfb`).
+  - **Records.** The sheet's own records give the block:
+    - 13 lines (`LineWidth` 0 thin, 1 normal, 2 and up heavy);
+    - 14 rectangles (an outline, and with `IsSolid` a shape filled with `AreaColor`, BGR);
+    - 6 polylines;
+    - 4 labels and 28 text frames (the first line), as cells with their font's size (points to nm, 1 to 10 mm) and boldness, and their justification. A turned label is left out with a note.
+    - 30 images, from the `Storage` stream (a header record, then per image a binary record of `0xD0`, a Pascal file name, a u32 length and zlib). A PNG is kept; a 24- or 32-bit uncompressed BMP becomes PNG; anything else, or a linked image, is left out with `title_block_image_unsupported`.
+  - **The block** is the box of every point, its lower left the origin.
+  - **Text.** Each `=Name` word reads a field or property (`altium::template::field`): `=Title` `{title}`, `=DocumentNumber` `{number}`, `=Revision` `{revision}`, `=Date` `{date}`, `=CurrentDate` `{output_date}`, `=SheetSize` `{paper}`, `=SheetNumber` `{page}`, `=SheetTotal` `{pages}`, `=CompanyName` `{organisation}`, any other `{snake_case}`. Braces in text are doubled.
+  - **The write.** It goes through `title_cmd::write_template`, one logged change, again byte for byte. `--id` defaults to the file's stem.
+- **Title fields from designs.**
+  - **KiCad.** A KiCad sheet's `title_block` (`title`, `date`, `rev`, `company` as `organisation`, `comment N` as `comment<N>`) is read into `Sheet::title`.
+  - **Altium.** An Altium sheet's parameter records (41) under the sheet give the same through `altium::template::sheet_property` (`DocumentNumber` as `doc_number`, `Revision` as `rev`, `CompanyName` as `organisation`).
+  - **The root block.** The root sheet's become its block's `properties` (`import::model::Block::properties`; names a file may hold, the built-ins aside), which the built-in title block's fields read.

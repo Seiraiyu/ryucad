@@ -2,7 +2,9 @@
 //! made it and the files it touched, kept up to date from
 //! `activity.appended`. Entries stay as the daemon reports them.
 
+use crate::core::feed::Feed;
 use serde_json::Value;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// How many entries the window asks for when it opens.
@@ -24,6 +26,11 @@ pub struct Activity {
     /// The activity feed's filter: one participant's ID, `external`, or
     /// everyone.
     pub feed_only: Option<String>,
+    /// The feed as last worked out, with the generation and filter it
+    /// was worked out at (#1504).
+    feed: Option<(u64, Option<String>, Arc<Feed>)>,
+    /// How many times the feed was worked out (tests read it).
+    pub feed_builds: u64,
 }
 
 /// Whether `undo` applies to an entry: a change or a redo not undone yet.
@@ -59,6 +66,30 @@ impl Activity {
             .saturating_sub(ryucad::activity::MAX_ENTRIES);
         self.entries.drain(..over);
         self.generation += 1;
+    }
+
+    /// The feed of the entries under the filter, worked out again only
+    /// when an entry arrived or changed or the filter moved (#1504).
+    /// Debug builds work it out again on a hit and check it.
+    pub fn feed(&mut self) -> Arc<Feed> {
+        let only = self.feed_only.as_deref();
+        if let Some((g, o, feed)) = &self.feed
+            && *g == self.generation
+            && o.as_deref() == only
+        {
+            if cfg!(debug_assertions) {
+                assert_eq!(
+                    **feed,
+                    Feed::of(&self.entries, only),
+                    "the activity feed kept is stale at generation {g}"
+                );
+            }
+            return feed.clone();
+        }
+        let feed = Arc::new(Feed::of(&self.entries, only));
+        self.feed_builds += 1;
+        self.feed = Some((self.generation, self.feed_only.clone(), feed.clone()));
+        feed
     }
 
     pub fn get(&self, seq: u64) -> Option<&Value> {
@@ -135,6 +166,26 @@ fn touched(e: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_feed_is_kept_until_an_entry_arrives_or_the_filter_moves() {
+        let entry = |seq: u64, id: &str| {
+            json!({"seq": seq, "time_ms": seq, "kind": "change", "method": "feature.edit",
+                   "undone_by": null, "files": [],
+                   "participant": {"id": id, "kind": "agent", "name": id}})
+        };
+        let mut a = Activity::default();
+        a.reset(&json!([entry(1, "p-1")]));
+        let kept = a.feed();
+        assert!(Arc::ptr_eq(&kept, &a.feed()));
+        assert_eq!(a.feed_builds, 1);
+        a.appended(&entry(2, "p-2"));
+        assert_eq!(a.feed().runs.len(), 2);
+        a.feed_only = Some("p-2".into());
+        assert_eq!(a.feed().runs.len(), 1);
+        a.feed();
+        assert_eq!(a.feed_builds, 3);
+    }
 
     #[test]
     fn a_switch_says_from_where_to_where_and_is_never_undone() {

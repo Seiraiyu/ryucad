@@ -1,5 +1,5 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
-board.buck.bottom.svg 6414ce66ec13b0c4379e98c7c5e50b98
+board.buck.bottom.svg 683755e4559d764755004a0c9e104937
 board.buck.drc 438642c610619d079bdaba815f728d6b
 board.buck.envelope 1b48c92429a312873252a3c84d28e918
 board.buck.export.buck-bom-jlc.csv ddf4917beb5b611ec94b800266452f8b
@@ -19,7 +19,7 @@ board.buck.export.buck-pth.drl 7522d13fe96c9094b727ac4fb3845be2
 board.buck.export.buck-silk-bottom.gbo d15c4fe753100d3975f2b2d43049bbe1
 board.buck.export.buck-silk-top.gto 2b2fba53c42251e7334e69d876d4b2f5
 board.buck.export.manifest.json 14e90b3469960779db7b135a4277df28
-board.buck.in1.svg eee0dd0b250da5a72d2978664e954f4f
+board.buck.in1.svg d364b6c89a282678dc8ce0e9fff94308
 board.buck.ipc2581 8862e3ad22f93d37327a0730f0c9a875
 board.buck.islands 7942396de91e5cf72683bd6f8d94da07
 board.buck.layout f3fdad51f23fadd06a5a96cc9dd5e984
@@ -30,7 +30,7 @@ board.buck.scene 0be7939eb83b4986f039965588109cd9
 board.buck.scene.copper f5dff4807295c7b489584327fbb8de96
 board.buck.scene.token 038dda1be4314621fb229222c08fc497
 board.buck.show f44815a04ede5d6b02f559bf6bcbec91
-board.buck.top.png 774db4aaabefa06171995b4acf61c43b
+board.buck.top.png 83eb71b5acdfacaaa7ea0540156a717d
 board.describe.buck 57de78e5adb34f346332a5a78953c6e0
 board.find-site.designator f05ad991d6f2fa609cc24fd64264a397
 board.find-site.part 8b1854097e6dd77921414cd6f509615f

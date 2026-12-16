@@ -114,9 +114,13 @@ invalid_param exit 1 "Invalid param"
   missing any What is missing.
   entry any The entry at fault.
   listed arr The values the standard lists.
+  why str Why the value isn't built in, as a code (`paid_standard`).
+  built_in arr The common-practice fastener standards built in, with their sizes.
   todo arr What is left to fix before it can be saved.
   constraint str The sketch constraint at fault.
   allowed arr The values the parameter takes.
+  findings arr The symbol lint findings a part made in one call would add (`libcomp create --from`, #1593).
+  needs_review arr What a part made in one call leaves for a person to check, each with its `reason`.
 
 duplicate_id exit 1 "Duplicate ID"
   id str The ID already taken.
@@ -198,6 +202,8 @@ not_found exit 1 "Not found"
   id str The ID asked for.
   file str The file it was looked for in.
   size any The size asked for.
+  why str Why the value isn't built in, as a code (`paid_standard`).
+  built_in arr The common-practice fastener standards built in, with their sizes.
   import str The mapping asked for.
   imports arr The mappings there are.
   move num The index of the schematic move that named it.
@@ -434,6 +440,22 @@ dependency_project_mismatch exit 1 "Dependency project mismatch"
   url str The dependency's URL.
   alias str The dependency's alias.
 
+parts_footprint_ambiguous exit 1 "Parts footprint ambiguous"
+  package str The record's package, as it gives it.
+  candidates arr The KiCad footprints it maps to, `kicad:<lib>:<name>`, sorted.
+  fix str The `--footprint kicad:…` to give, naming the first candidate.
+
+parts_package_unmapped exit 1 "Parts package unmapped"
+  package str The record's package, as it gives it.
+  category str The record's category.
+
+symbol_pins_invalid exit 1 "Symbol pins invalid"
+  line num A CSV table's line, from 1, when it is one (`pointer` is `/pins/<i>/<field>`, a CSV row's index counting from the first row after the header).
+
+kicad_library_missing exit 1 "KiCad library missing"
+  command str `ryueda parts sync kicad`.
+  looked arr The folders looked in, install and cache.
+
 measure_not_found exit 1 "Measure not found"
   measure str The saved measurement's ID asked for.
 
@@ -447,6 +469,19 @@ sym_pin_inward exit 1 "Sym pin inward"
   at arr The pin's connection point, [x, y] nm in the symbol's frame.
   side str The side it points to now, back across its body.
   wanted str The side that points it away from its body.
+
+sym_active_low exit 1 "Sym active low"
+  symbol str The symbol, by its library reference.
+  pins arr The pin whose name is written another way, by number.
+  name str The pin's name as written.
+  want str The name in the standards' active-low form.
+  fixes arr The ops that rename the pin so.
+
+title_block_invalid exit 1 "Title block invalid"
+
+title_block_image_unsupported exit 1 "Title block image unsupported"
+  source str The source file, as the import names it.
+  item str The source item left out of the title block.
 
 board_clash exit 1 "Board clash"
   board str The board, by ID.
@@ -491,6 +526,10 @@ site_none exit 1 "Site none"
   searched_nm num How far round its target the search went.
   tried num How many candidate places it judged.
   blocked_by arr What blocked the nearest candidate, by board reference, when known.
+
+fanout_none exit 1 "Fanout none"
+  considered num How many pads the request named, before those already on a via or track were set aside.
+  left arr Each pad that could take no via: {pad, code, blocked_by}.
 
 board_edge_cut_outside exit 1 "Board edge cut outside"
   occurrence str The part whose edge cut lies outside, as `<board>:<designator>`.

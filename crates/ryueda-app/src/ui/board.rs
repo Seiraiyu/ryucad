@@ -44,9 +44,7 @@ struct Uniforms {
     colour: [f32; 4],
 }
 
-/// A layer as drawn: its name, colour (sRGB), alpha and whether it cuts
-/// (a drill, covered in the background at alpha 255).
-pub type Shown = (String, [u8; 3], u8, bool);
+pub use crate::core::board::Shown;
 
 /// One frame of the Board tile.
 pub struct Frame<'a> {
@@ -73,6 +71,12 @@ pub struct Frame<'a> {
     /// drawn after the marks and before the overlays (plan 14.B); empty
     /// without a compare.
     pub compare: Vec<(&'static str, [u8; 3])>,
+    /// Strokes among `layers` that aren't the cut's (`<layer>:edge`,
+    /// `<layer>:pours`), with their fans (ryueda 19.B).
+    pub extra: Vec<(String, Arc<Fans>)>,
+    /// Layers drawn over these vertex ranges only, their other owners
+    /// left out (pours drawn as outlines, holes off the current layer).
+    pub only: BTreeMap<String, Vec<std::ops::Range<usize>>>,
 }
 
 /// A board's compare groups and their colours: its ghosts in the removed
@@ -105,20 +109,17 @@ impl<'a> Frame<'a> {
             marks: Vec::new(),
             tints: Vec::new(),
             compare: compare_groups(board),
+            extra: Vec::new(),
+            only: BTreeMap::new(),
         }
     }
 
-    /// Every layer of `board` as [`Layers`]'s All preset composites
-    /// them: by kind in `board render`'s order, the far side's first.
+    /// Every layer of `board` in `board render`'s order by kind, the far
+    /// side's first, as the All preset shows them before a current layer
+    /// is drawn last.
     pub fn ordered(board: &Board, from_below: bool) -> Vec<Shown> {
         let side = if from_below { Side::Bottom } else { Side::Top };
-        Frame::shown(&Layers::default(), board, side)
-    }
-
-    /// The layers `layers` shows of `board` from `side`, first drawn
-    /// first.
-    pub fn shown(layers: &Layers, board: &Board, side: Side) -> Vec<Shown> {
-        layers
+        Layers::default()
             .visible(board, side)
             .into_iter()
             .map(|l| (l.name.clone(), l.colour, l.alpha, l.cut))
@@ -374,13 +375,21 @@ impl Gpu {
         self.samples
     }
 
-    /// Uploads `cut`'s fans not yet uploaded, dropping any others (one
-    /// board at a time).
-    fn upload(&mut self, device: &wgpu::Device, cut: &Cut) {
-        self.buffers.retain(|layer, (fans, _, _)| {
-            cut.layers.get(layer).is_some_and(|f| Arc::ptr_eq(f, fans))
-        });
-        for (layer, fans) in &cut.layers {
+    /// Uploads `cut`'s fans and the frame's `extra` strokes not yet
+    /// uploaded, dropping any others (one board at a time).
+    fn upload(&mut self, device: &wgpu::Device, cut: &Cut, extra: &[(String, Arc<Fans>)]) {
+        let held = |layer: &str| {
+            cut.layers
+                .get(layer)
+                .or_else(|| extra.iter().find(|(name, _)| name == layer).map(|(_, f)| f))
+        };
+        self.buffers
+            .retain(|layer, (fans, _, _)| held(layer).is_some_and(|f| Arc::ptr_eq(f, fans)));
+        for (layer, fans) in cut
+            .layers
+            .iter()
+            .chain(extra.iter().map(|(name, f)| (name, f)))
+        {
             if fans.is_empty() || self.buffers.contains_key(layer) {
                 continue;
             }
@@ -499,7 +508,7 @@ impl Gpu {
         frame: &Frame,
     ) -> &wgpu::TextureView {
         let size = fit_texture(size, device.limits().max_texture_dimension_2d);
-        self.upload(device, frame.cut);
+        self.upload(device, frame.cut, &frame.extra);
         self.upload_overlays(device, queue, frame.cut);
         self.target(device, size);
         let (scale, offset) = frame.transform();
@@ -526,7 +535,15 @@ impl Gpu {
             } else {
                 linear(*colour, *alpha)
             };
-            draws.push((Draw::Mark(name.clone(), 0..*n), at([0.0; 4])));
+            match frame.only.get(name) {
+                Some(runs) => {
+                    for r in runs.iter().filter(|r| !r.is_empty()) {
+                        let r = r.start as u32..r.end as u32;
+                        draws.push((Draw::Mark(name.clone(), r), at([0.0; 4])));
+                    }
+                }
+                None => draws.push((Draw::Mark(name.clone(), 0..*n), at([0.0; 4]))),
+            }
             draws.push((Draw::Cover, full(ink)));
         }
         // A compare's tints, then the marks over them: a cover per layer,
@@ -731,6 +748,44 @@ mod tests {
     fn at(px: &[u8], x: usize, y: usize) -> [u8; 3] {
         let i = (y * N + x) * 4;
         [px[i], px[i + 1], px[i + 2]]
+    }
+
+    #[test]
+    fn an_outlined_pour_draws_its_boundary_not_its_fill() {
+        let _one = crate::ui::smoke::one_at_a_time();
+        let Some((adapter, device, queue)) = gpu() else {
+            return;
+        };
+        let board = square_with_hole_on_two_layers();
+        let cut = Cut::of(&board);
+        let mut g = Gpu::new(&device, &adapter);
+        let size = [N as u32; 2];
+        let looks = crate::core::board::Looks::from_json(
+            &serde_json::json!({"copper.top": {"outlined": true}}),
+        );
+        let d = Layers::default().frame(
+            &board,
+            Side::Top,
+            &looks,
+            &cut,
+            &mut crate::core::board::Strokes::default(),
+        );
+        let mut f = Frame::fitted(&cut, &board, size);
+        (f.layers, f.extra, f.only) = (d.layers, d.extra, d.only);
+        let px = g.render_and_read(&device, &queue, size, &f);
+        // Inside the ring the bottom's blue shows through: the top's pour
+        // isn't filled.
+        let inside = at(&px, 20, 50);
+        assert!(inside[2] > inside[0], "{inside:?}");
+        // Its boundary is: an orange pixel near the board's left edge.
+        assert!(
+            (0..12).any(|x| {
+                let p = at(&px, x, 50);
+                p[0] > p[2]
+            }),
+            "the outline"
+        );
+        assert_eq!(at(&px, 50, 50), board.background, "the hole");
     }
 
     #[test]

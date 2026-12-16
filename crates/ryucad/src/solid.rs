@@ -512,6 +512,34 @@ pub(crate) mod tests {
         assert_eq!(tips, ["a"]);
     }
 
+    /// #1517: a new mirror that doesn't keep its source founds its copy
+    /// and ends the source's chain as a delete would: the mirror reads
+    /// it, what follows can't, and the model shows the copy alone.
+    #[test]
+    fn a_mirror_that_drops_its_source_ends_its_chain() {
+        use Operation::*;
+        let m = Feature::from_json(
+            &serde_json::json!({"format": 31, "kind": "ryucad.feature", "type": "mirror",
+                                "solid": "a", "plane": "yz", "operation": "new",
+                                "keep": false}),
+            Unit::Mm,
+            &crate::expr::Env::empty(),
+        )
+        .unwrap();
+        let p = part(vec![
+            ("a", boxed("0", New, &[])),
+            ("m", m),
+            ("j", boxed("0", Join, &["a"])),
+        ]);
+        let s = Solids::of(&p);
+        assert_eq!(s.deleted_by(&id("a"), &id("m")), None);
+        assert_eq!(s.view(&id("a"), &id("m")), Some(&id("a")));
+        assert_eq!(s.deleted_by(&id("a"), &id("j")), Some(&id("m")));
+        assert_eq!(s.chain(&id("a")), Some(&[id("a")][..]));
+        let tips: Vec<&str> = s.tips().map(|(a, _)| a.as_str()).collect();
+        assert_eq!(tips, ["m"]);
+    }
+
     #[test]
     fn a_sew_and_a_thicken_from_a_sheet_consume_what_they_take() {
         let f = |v: serde_json::Value| {

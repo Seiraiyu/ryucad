@@ -300,6 +300,13 @@ enum Command {
         #[command(flatten)]
         expect: Expect,
     },
+    /// Title-block templates (a company's block: its cells, rules and
+    /// logos, a first sheet's and the rest's): put, show, list, remove.
+    /// The style names the one drawn (style title-block set --template).
+    TitleBlock {
+        #[command(subcommand)]
+        cmd: TitleBlockCmd,
+    },
     /// The style (the project's, the organisation's, the built-in one),
     /// or a subcommand.
     Style {
@@ -471,7 +478,9 @@ enum Command {
         rev: Rev,
     },
     /// Draw a block's canvas (a design's root by default) or one sheet,
-    /// as SVG or PNG, into --out.
+    /// as SVG or PNG, into --out. Without --fit each sheet is drawn on its
+    /// paper with the title block, as output pages it; --no-paper draws
+    /// the frameless canvas.
     Render {
         #[arg(long)]
         design: Option<String>,
@@ -496,6 +505,15 @@ enum Command {
         /// `ryueda comments` numbers them.
         #[arg(long)]
         comments: bool,
+        /// Draw each sheet on its paper (border, zones and title block),
+        /// as output pages it: the default unless --fit or --comments.
+        /// Refused with --comments, --frame and --compare, which draw
+        /// the frameless canvas.
+        #[arg(long, conflicts_with = "no_paper")]
+        paper: bool,
+        /// Draw the frameless canvas, without paper or title block.
+        #[arg(long)]
+        no_paper: bool,
         /// light (the default) or dark.
         #[arg(long, value_parser = ["light", "dark"])]
         theme: Option<String>,
@@ -526,6 +544,10 @@ enum Command {
         /// each marked (new, changed, moved, gone).
         #[arg(long, value_name = "REV")]
         compare: Option<String>,
+        /// Fill the title block's {output_date}: YYYY-MM-DD, or today
+        /// (UTC). Without it the PDF reads no clock.
+        #[arg(long, value_name = "DATE")]
+        date: Option<String>,
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
         #[command(flatten)]
@@ -841,8 +863,16 @@ enum ImportCmd {
     /// library project it names). Importing again updates what changed
     /// and deletes nothing.
     Altium {
+        /// .SchLib, .PcbLib and .IntLib files, or one .SchDot sheet
+        /// template (read into a title block: title-block show).
         #[arg(required = true)]
         paths: Vec<PathBuf>,
+        /// A .SchDot's title-block ID (its file's stem by default).
+        #[arg(long)]
+        id: Option<String>,
+        /// A second .SchDot drawn on the continuation sheets.
+        #[arg(long, value_name = "FILE")]
+        continuation: Option<PathBuf>,
         /// Name an Altium mechanical layer: N=courtyard, N=fab or N=edge
         /// (N 1 to 16; repeatable). Each other mechanical layer becomes
         /// user.N.
@@ -1080,6 +1110,12 @@ enum SymbolCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_parser = pin_specs, default_value = "[]")]
         pins: PinSpecs,
+        /// Draw it from a pin table (JSON or CSV: number, name, type, and
+        /// optional group, side, unit) as a box laid out by the project's
+        /// symbol standards, a box per unit when the pins name units;
+        /// --class picks ic (the default), regulator or connector.
+        #[arg(long, value_name = "TABLE", conflicts_with = "template")]
+        from_pins: Option<PathBuf>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -1722,8 +1758,33 @@ enum LibcompCmd {
         id: Option<String>,
         #[command(flatten)]
         fields: CompArgs,
+        /// With --from, make these too from KiCad's libraries (an install,
+        /// else `parts sync kicad`): symbol, footprint, model, comma
+        /// separated; all three by default, none for the component alone.
+        /// The answer's needs_review lists what a person must still check.
+        #[arg(
+            long,
+            value_delimiter = ',',
+            value_name = "symbol,footprint,model|none",
+            requires = "from"
+        )]
+        with: Option<Vec<String>>,
+        /// With --from, the part's pins from its datasheet, a JSON or CSV
+        /// table (number, name, type, and optional group, side, unit), for
+        /// a part KiCad has no symbol for.
+        #[arg(long, value_name = "FILE", requires = "from")]
+        pins: Option<PathBuf>,
+        /// Write a part made with --from even with library errors or
+        /// symbol lint findings.
+        #[arg(long, requires = "from")]
+        allow_findings: bool,
+        /// Show what --from would make, writing nothing.
+        #[arg(long)]
+        dry_run: bool,
         #[command(flatten)]
         expect: Expect,
+        #[command(flatten)]
+        long: LongArgs,
     },
     /// Replace the fields given.
     Edit {
@@ -2359,9 +2420,13 @@ enum BoardCmd {
         #[arg(long)]
         out: PathBuf,
         /// Layers bottom first: copper.top, mask.top, paste.top, silk.top, fab.top,
-        /// courtyard.top, their .bottom, keepout, drill, outline; copper.in1 … on a
-        /// board with inner layers; and any layer a drawing is on (drawings,
-        /// comments, eco.1, eco.2, user.N).
+        /// courtyard.top, their .bottom, keepout, drill (every hole, cut through
+        /// what is drawn before it), outline; copper.in1 … on a board with inner
+        /// layers; and any layer a drawing is on (drawings, comments, eco.1,
+        /// eco.2, user.N). Each copper layer draws over itself, unasked: with
+        /// --net the net's copper (<layer>:net), then the holes that span it
+        /// (<layer>:holes), then its pads' and vias' edges (<layer>:edge), so a
+        /// via in its own net's pour shows as its ring and its hole.
         #[arg(long = "layer")]
         layers: Vec<String>,
         /// top (the default) or bottom, seen from below.
@@ -2892,6 +2957,32 @@ enum BoardCmd {
         what: Vec<String>,
         #[arg(long = "net")]
         nets: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Escape pads to vias (no route beyond each pad's own stub): a
+    /// part's pads on plane nets (a pour on an inner layer), or with
+    /// --net / --class those nets' pads (on the parts, when named too).
+    /// Each pad not already on a via or track gets one via, at its
+    /// array's escape pattern's site (two rows, quad, grid) or the
+    /// nearest legal one, reaching --layer (else the net's nearest
+    /// plane, else the far side), with its stub; the board rules'
+    /// fanout.direction, .stub_max and .pads apply. --via-in-pad PAD lets
+    /// one pad (an exposed pad) take its via in its own copper. What DRC
+    /// passes is written as one change; the rest is listed under `left`
+    /// with why.
+    Fanout {
+        board: String,
+        #[arg(value_name = "REF")]
+        parts: Vec<String>,
+        #[arg(long = "net")]
+        nets: Vec<String>,
+        #[arg(long = "class")]
+        classes: Vec<String>,
+        #[arg(long)]
+        layer: Option<String>,
+        #[arg(long = "via-in-pad", value_name = "PAD")]
+        via_in_pad: Vec<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3980,6 +4071,42 @@ enum ErcCmd {
 }
 
 #[derive(Subcommand)]
+enum TitleBlockCmd {
+    /// Write template ID into this project's library from --json (a file
+    /// as @FILE, - for stdin, or the text). Cells read properties as
+    /// {name}, the style's fields as {title} {number} {revision} {date}
+    /// {organisation}, and {page} {pages} {paper} {sheet} {sheets}
+    /// {design_block} {sheet_of} {commit_date} {output_date}. Lengths
+    /// are nanometres from the block's lower left. Each --logo (PNG
+    /// copied beside it; SVG converted to shapes) goes into the
+    /// --logo-rect after it, on --variant (first by default).
+    Put {
+        id: String,
+        #[arg(long)]
+        json: String,
+        #[arg(long = "logo", value_name = "FILE")]
+        logo: Vec<PathBuf>,
+        #[arg(long = "logo-rect", value_name = "X0,Y0,X1,Y1")]
+        logo_rect: Vec<String>,
+        #[arg(long, value_parser = ["first", "continuation"])]
+        variant: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// A template (<id>, <alias>/<id> or ryu), with whether the style
+    /// draws it.
+    Show { id: String },
+    /// Every template this project's libraries hold, and the built-in one.
+    List,
+    /// Remove a template and its logos from this project's library.
+    Remove {
+        id: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+#[derive(Subcommand)]
 enum StyleCmd {
     /// An object's properties (by designator, net name, rail:NAME,
     /// port:NAME or a region's title) and where each came from.
@@ -4023,6 +4150,56 @@ enum StyleCmd {
     Palette {
         #[command(subcommand)]
         cmd: StylePaletteCmd,
+    },
+    /// The title block: each field (title, number, revision, date,
+    /// organisation, and the template drawn), its value and where it came
+    /// from (builtin, organisation, project). Fields are text read as
+    /// {name} properties: {project_title}, {doc_number}; `number` alone is
+    /// a designator's built-in, so a document number is {doc_number}.
+    #[command(name = "title-block")]
+    TitleBlock {
+        #[command(subcommand)]
+        cmd: Option<StyleTitleCmd>,
+    },
+    /// In an organisation's library project: lock what projects may not
+    /// set (a property, palette.<name>, title_block[.<field>],
+    /// lint.weights.<code>, lint.severity.<code>).
+    Lock {
+        #[arg(required = true)]
+        locks: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Unlock them again.
+    Unlock {
+        #[arg(required = true)]
+        locks: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// The organisation's locks, each with what it pins (in `style`'s
+    /// answer: locks and lock_details).
+    Locks,
+}
+
+#[derive(Subcommand)]
+enum StyleTitleCmd {
+    /// FIELD=TEXT... (title, number, revision, date, organisation), and
+    /// --template ID (<id>, <alias>/<id>, or ryu) for the block drawn.
+    Set {
+        #[arg(value_parser = pair, value_name = "FIELD=TEXT")]
+        set: Vec<(String, String)>,
+        #[arg(long)]
+        template: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Fields (or template) back to the organisation's or the built-in.
+    Unset {
+        #[arg(required = true)]
+        fields: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
     },
 }
 
@@ -4776,12 +4953,16 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         },
         Command::Import(ImportCmd::Altium {
             paths,
+            id,
+            continuation,
             mechanical,
             into,
             dry_run,
             expect,
         }) => Request::ImportAltium {
             paths: all(paths),
+            id: id.clone(),
+            continuation: continuation.as_ref().map(|c| all(std::slice::from_ref(c)).remove(0)),
             mechanical: mechanical
                 .iter()
                 .map(|m| match m.split_once('=') {
@@ -4958,17 +5139,30 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             class,
             template,
             pins,
+            from_pins,
             expect,
-        }) => Request::SymbolCreate {
-            name: name.clone(),
-            id: id.clone(),
-            units: *units,
-            ops: ops.0.clone(),
-            class: class.clone(),
-            template: template.clone(),
-            pins: pins.0.clone(),
-            expected_revision: expect.expect.clone(),
-        },
+        }) => {
+            let pin_table = match from_pins {
+                Some(f) => {
+                    let path = here.join(f);
+                    let text =
+                        std::fs::read_to_string(&path).map_err(|e| Error::io(&path, &e))?;
+                    ryueda::pintable::read(&text)?
+                }
+                None => Vec::new(),
+            };
+            Request::SymbolCreate {
+                name: name.clone(),
+                id: id.clone(),
+                units: *units,
+                ops: ops.0.clone(),
+                class: class.clone(),
+                template: template.clone(),
+                pins: pins.0.clone(),
+                pin_table,
+                expected_revision: expect.expect.clone(),
+            }
+        }
         Command::Symbol(SymbolCmd::Edit {
             symbol,
             name,
@@ -5302,13 +5496,77 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             name,
             id,
             fields,
+            with,
+            pins,
+            allow_findings,
+            dry_run,
             expect,
-        }) => Request::LibcompCreate {
-            name: name.clone(),
-            id: id.clone(),
-            fields: fields.fields()?,
-            expected_revision: expect.expect.clone(),
-        },
+            ..
+        }) => {
+            let mut fields = fields.fields()?;
+            // `--footprint kicad:<lib>:<name>` names a KiCad footprint to
+            // import (#1593).
+            let kicad_fp = fields
+                .footprints
+                .as_ref()
+                .and_then(|l| l.first())
+                .and_then(|f| f.footprint.strip_prefix("kicad:"))
+                .map(str::to_owned);
+            if kicad_fp.is_some() {
+                fields.footprints = None;
+            }
+            let w = with
+                .clone()
+                .unwrap_or_else(|| vec!["symbol".into(), "footprint".into(), "model".into()]);
+            for x in &w {
+                if !["symbol", "footprint", "model", "none"].contains(&x.as_str()) {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        format!("--with takes symbol, footprint, model or none, not {x}"),
+                    )
+                    .with("param", "with"));
+                }
+            }
+            let none = w.iter().all(|x| x == "none");
+            let make = if fields.from.is_some() && !none {
+                let pin_table = match pins {
+                    Some(f) => {
+                        let path = here.join(f);
+                        let text =
+                            std::fs::read_to_string(&path).map_err(|e| Error::io(&path, &e))?;
+                        Some(ryueda::pintable::read(&text)?)
+                    }
+                    None => None,
+                };
+                Some(ryueda::libcmd::Make {
+                    ask: ryueda::partmake::Ask {
+                        symbol: w.iter().any(|x| x == "symbol"),
+                        footprint: w.iter().any(|x| x == "footprint"),
+                        model: w.iter().any(|x| x == "model"),
+                        pins: pin_table,
+                        footprint_name: kicad_fp,
+                    },
+                    allow_findings: *allow_findings,
+                    dry_run: *dry_run,
+                })
+            } else if kicad_fp.is_some() {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    "a kicad: footprint is made with --from",
+                )
+                .with("param", "footprint"));
+            } else {
+                None
+            };
+            Request::LibcompCreate {
+                name: name.clone(),
+                id: id.clone(),
+                fields,
+                make,
+                dry_run: *dry_run,
+                expected_revision: expect.expect.clone(),
+            }
+        }
         Command::Libcomp(LibcompCmd::Edit {
             libcomp,
             fields,
@@ -5941,7 +6199,125 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 dry_run: *dry_run,
             }
         }
+        Command::TitleBlock {
+            cmd:
+                TitleBlockCmd::Put {
+                    id,
+                    json,
+                    logo,
+                    logo_rect,
+                    variant,
+                    expect,
+                },
+        } => {
+            if logo.len() != logo_rect.len() {
+                return Err(Error::new(
+                    Code::Usage,
+                    "give each --logo a --logo-rect X0,Y0,X1,Y1 after it",
+                ));
+            }
+            let mut logos = Vec::new();
+            for (path, rect) in logo.iter().zip(logo_rect) {
+                let r: Vec<i64> = rect
+                    .split(',')
+                    .map(|x| x.trim().parse::<i64>())
+                    .collect::<std::result::Result<_, _>>()
+                    .map_err(|_| {
+                        Error::new(
+                            Code::InvalidParam,
+                            format!("--logo-rect {rect:?} is X0,Y0,X1,Y1 in nanometres"),
+                        )
+                        .with("flag", "--logo-rect")
+                    })?;
+                let [x0, y0, x1, y1] = r[..] else {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        format!("--logo-rect {rect:?} is four numbers"),
+                    )
+                    .with("flag", "--logo-rect"));
+                };
+                let abs = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+                logos.push(ryueda::title_cmd::Logo {
+                    path: abs.to_string_lossy().into_owned(),
+                    rect: [x0, y0, x1, y1],
+                    variant: match variant.as_deref() {
+                        Some("continuation") => Some(ryueda::title_block::Variant::Continuation),
+                        Some(_) => Some(ryueda::title_block::Variant::First),
+                        None => None,
+                    },
+                });
+            }
+            Request::TitleBlockPut {
+                id: id.clone(),
+                template: json_arg("--json", json)?,
+                logos,
+                expected_revision: expect.expect.clone(),
+            }
+        }
+        Command::TitleBlock {
+            cmd: TitleBlockCmd::Show { id },
+        } => Request::TitleBlockShow { id: id.clone() },
+        Command::TitleBlock {
+            cmd: TitleBlockCmd::List,
+        } => Request::TitleBlockList {},
+        Command::TitleBlock {
+            cmd: TitleBlockCmd::Remove { id, expect },
+        } => Request::TitleBlockRemove {
+            id: id.clone(),
+            expected_revision: expect.expect.clone(),
+        },
         Command::Style { cmd: None } => Request::StyleGet {},
+        Command::Style {
+            cmd: Some(StyleCmd::Locks),
+        } => Request::StyleGet {},
+        Command::Style {
+            cmd: Some(StyleCmd::TitleBlock { cmd: None }),
+        } => Request::StyleTitleBlock {},
+        Command::Style {
+            cmd:
+                Some(StyleCmd::TitleBlock {
+                    cmd:
+                        Some(StyleTitleCmd::Set {
+                            set,
+                            template,
+                            expect,
+                        }),
+                }),
+        } => {
+            let mut set = set.clone();
+            if let Some(t) = template {
+                set.push(("template".into(), t.clone()));
+            }
+            Request::StyleTitleBlockSet {
+                set,
+                unset: Vec::new(),
+                expected_revision: expect.expect.clone(),
+            }
+        }
+        Command::Style {
+            cmd:
+                Some(StyleCmd::TitleBlock {
+                    cmd: Some(StyleTitleCmd::Unset { fields, expect }),
+                }),
+        } => Request::StyleTitleBlockSet {
+            set: Vec::new(),
+            unset: fields.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Style {
+            cmd: Some(StyleCmd::Lock { locks, expect }),
+        } => Request::StyleLock {
+            add: locks.clone(),
+            remove: Vec::new(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Style {
+            cmd: Some(StyleCmd::Unlock { locks, expect }),
+        } => Request::StyleLock {
+            add: Vec::new(),
+            remove: locks.clone(),
+            expected_revision: expect.expect.clone(),
+        },
         Command::Style {
             cmd:
                 Some(StyleCmd::Set {
@@ -6190,6 +6566,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             scale,
             fit,
             comments,
+            paper,
+            no_paper,
             theme,
             compare,
             frame,
@@ -6199,6 +6577,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             let format = picture_format(format.as_deref(), out)?;
             Request::Render {
                 comments: *comments,
+                paper: match (*paper, *no_paper) {
+                    (true, _) => Some(true),
+                    (_, true) => Some(false),
+                    _ => None,
+                },
                 compare: compare.clone(),
                 frame: frame.clone(),
                 design: design.clone(),
@@ -6219,9 +6602,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             design,
             layers,
             compare,
+            date,
             out: _,
             rev,
         } => Request::Output {
+            date: date.clone(),
             design: design.clone(),
             compare: compare.clone(),
             rev: rev.rev.clone(),
@@ -6859,6 +7244,25 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             reference: reference.clone(),
             of: of.clone(),
             footprint: footprint.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Fanout {
+            board,
+            parts,
+            nets,
+            classes,
+            layer,
+            via_in_pad,
+            expect,
+        }) => Request::BoardFanout {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            parts: parts.clone(),
+            nets: nets.clone(),
+            classes: classes.clone(),
+            layer: layer.clone(),
+            via_in_pad: via_in_pad.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Unroute {
@@ -7802,6 +8206,7 @@ fn long_ask(cmd: &Command) -> Option<ryu_session::job::Ask> {
             args: PackageArgs { long, .. },
         }) => long,
         Command::Sim(SimCmd::Run { long, .. }) => long,
+        Command::Libcomp(LibcompCmd::Create { long, .. }) => long,
         _ => return None,
     };
     Some(ryu_session::job::Ask {
@@ -8517,11 +8922,13 @@ mod tests {
         fn walk(c: &clap::Command, path: &str, bad: &mut Vec<String>, seen: &mut usize) {
             for a in c.get_arguments() {
                 let id = a.get_id().as_str();
-                // `import kicad --footprints` is a folder, and `libcomp
-                // sim set --pins` a comma list of pin numbers, not JSON.
+                // `import kicad --footprints` is a folder, `libcomp sim set
+                // --pins` a comma list of pin numbers and `libcomp create
+                // --pins` a pin table's file (#1593), not JSON.
                 let json = (a.get_long().is_some_and(|l| LONGS.contains(&l))
                     && !path.ends_with(" import kicad")
-                    && !path.ends_with(" libcomp sim set"))
+                    && !path.ends_with(" libcomp sim set")
+                    && !path.ends_with(" libcomp create"))
                     || (path.ends_with(" pdm configure") && id == "properties")
                     || (path.ends_with(" standards set") && id == "patch")
                     || (path.ends_with(" merge resolve") && id == "value");

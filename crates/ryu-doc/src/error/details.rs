@@ -256,9 +256,13 @@ details! {
         key("missing", Any, "What is missing."),
         key("entry", Any, "The entry at fault."),
         key("listed", Arr, "The values the standard lists."),
+        key("why", Str, "Why the value isn't built in, as a code (`paid_standard`)."),
+        key("built_in", Arr, "The common-practice fastener standards built in, with their sizes."),
         key("todo", Arr, "What is left to fix before it can be saved."),
         key("constraint", Str, "The sketch constraint at fault."),
         key("allowed", Arr, "The values the parameter takes."),
+        key("findings", Arr, "The symbol lint findings a part made in one call would add (`libcomp create --from`, #1593)."),
+        key("needs_review", Arr, "What a part made in one call leaves for a person to check, each with its `reason`."),
     ],
     NotFound => [
         key("part", Str, "The part asked for."),
@@ -324,6 +328,8 @@ details! {
         key("id", Str, "The ID asked for."),
         key("file", Str, "The file it was looked for in."),
         key("size", Any, "The size asked for."),
+        key("why", Str, "Why the value isn't built in, as a code (`paid_standard`)."),
+        key("built_in", Arr, "The common-practice fastener standards built in, with their sizes."),
         key("import", Str, "The mapping asked for."),
         key("imports", Arr, "The mappings there are."),
         key("move", Num, "The index of the schematic move that named it."),
@@ -743,6 +749,22 @@ details! {
         key("difference_nm", Num, "The board's less the envelope's: positive presses, negative floats."),
         key("fix", Str, "The `ryueda board edit` that fits the stackup to the plate."),
     ],
+    PartsFootprintAmbiguous => [
+        key("package", Str, "The record's package, as it gives it."),
+        key("candidates", Arr, "The KiCad footprints it maps to, `kicad:<lib>:<name>`, sorted."),
+        key("fix", Str, "The `--footprint kicad:…` to give, naming the first candidate."),
+    ],
+    PartsPackageUnmapped => [
+        key("package", Str, "The record's package, as it gives it."),
+        key("category", Str, "The record's category."),
+    ],
+    SymbolPinsInvalid => [
+        key("line", Num, "A CSV table's line, from 1, when it is one (`pointer` is `/pins/<i>/<field>`, a CSV row's index counting from the first row after the header)."),
+    ],
+    KicadLibraryMissing => [
+        key("command", Str, "`ryueda parts sync kicad`."),
+        key("looked", Arr, "The folders looked in, install and cache."),
+    ],
     DrcKeepoutHeight => [
         key("keepout", Str, "The keepout's reference."),
         key("occurrence", Str, "The part, as `<board>:<designator>`."),
@@ -766,6 +788,10 @@ details! {
         key("tried", Num, "How many candidate places it judged."),
         key("blocked_by", Arr, "What blocked the nearest candidate, by board reference, when known."),
     ],
+    FanoutNone => [
+        key("considered", Num, "How many pads the request named, before those already on a via or track were set aside."),
+        key("left", Arr, "Each pad that could take no via: {pad, code, blocked_by}."),
+    ],
     PourEmpty => [
         key("net", Str, "The pour's net."),
         key("islands_removed", Num, "How many islands its net's copper doesn't reach were dropped."),
@@ -774,6 +800,20 @@ details! {
         key("at", Arr, "The pin's connection point, [x, y] nm in the symbol's frame."),
         key("side", Str, "The side it points to now, back across its body."),
         key("wanted", Str, "The side that points it away from its body."),
+    ],
+    SymActiveLow => [
+        key("symbol", Str, "The symbol, by its library reference."),
+        key("pins", Arr, "The pin whose name is written another way, by number."),
+        key("name", Str, "The pin's name as written."),
+        key("want", Str, "The name in the standards' active-low form."),
+        key("fixes", Arr, "The ops that rename the pin so."),
+    ],
+    // `pointer` and `path` (common keys) name the value at fault in the
+    // template file: a variant's image whose file is missing or not a PNG.
+    TitleBlockInvalid => [],
+    TitleBlockImageUnsupported => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The source item left out of the title block."),
     ],
     RouteBlocked => [
         key("by", Str, "What blocked the route, by its board reference."),
@@ -2095,6 +2135,7 @@ mod tests {
             Code::BoardReferenceNotFound,
             Code::SwapNotPlaced,
             Code::SiteNone,
+            Code::FanoutNone,
             Code::BoardEdgeCutOutside,
             Code::McadStale,
             Code::ModelProjectMissing,
@@ -2116,6 +2157,10 @@ mod tests {
             Code::EnvelopeUnapplied,
             Code::EnvelopeThicknessUnknown,
             Code::EnvelopeThicknessDiffers,
+            Code::PartsFootprintAmbiguous,
+            Code::PartsPackageUnmapped,
+            Code::SymbolPinsInvalid,
+            Code::KicadLibraryMissing,
             Code::DrcKeepoutHeight,
             Code::KeepoutHeightUnknown,
             Code::DrcViaSpan,

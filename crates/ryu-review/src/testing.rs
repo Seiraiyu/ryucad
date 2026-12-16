@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug)]
@@ -515,6 +515,144 @@ impl Store {
             }
             _ => (404, error("not_found", "no such API route")),
         }
+    }
+}
+
+/// BLAKE3 of `b` in hex, as the stores key bytes.
+pub fn blake3_hex(b: &[u8]) -> String {
+    blake3::hash(b).to_hex().to_string()
+}
+
+/// [`Store`]'s document routes with the bytes kept as files in a folder
+/// and every body moved in pieces, never held whole, for tests that
+/// bound a client's memory (ryuplm 9): `POST documents/has`, `PUT
+/// documents/{blake3}`, `GET documents/{blake3}` and its `/links/`. No
+/// Drive and no switches; one request per connection.
+pub struct Spool {
+    pub url: String,
+}
+
+impl Spool {
+    /// Serves `slug`'s documents from `dir`, a file per BLAKE3.
+    pub fn start(slug: &str, dir: &std::path::Path) -> Spool {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let base = format!("/api/v1/repos/{slug}/documents/");
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let _ = spool_one(&dir, &base, stream);
+            }
+        });
+        Spool { url }
+    }
+}
+
+fn spool_json(w: &mut TcpStream, status: u16, v: &Value) -> std::io::Result<()> {
+    let b = v.to_string();
+    write!(
+        w,
+        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+        b.len()
+    )
+}
+
+fn spool_one(dir: &std::path::Path, base: &str, stream: TcpStream) -> std::io::Result<()> {
+    let mut r = BufReader::new(stream.try_clone()?);
+    let mut w = stream;
+    let mut line = String::new();
+    r.read_line(&mut line)?;
+    let mut words = line.split_whitespace();
+    let method = words.next().unwrap_or("").to_owned();
+    let path = words.next().unwrap_or("").to_owned();
+    let mut len = 0u64;
+    loop {
+        let mut h = String::new();
+        if r.read_line(&mut h)? == 0 {
+            break;
+        }
+        let h = h.trim_end();
+        if h.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = h.split_once(':')
+            && k.eq_ignore_ascii_case("content-length")
+        {
+            len = v.trim().parse().unwrap_or(0);
+        }
+    }
+    let mut body = (&mut r).take(len);
+    if let Some(h) = path.strip_prefix("/links/") {
+        let Ok(mut f) = std::fs::File::open(dir.join(h)) else {
+            return spool_json(&mut w, 404, &error("not_found", "no such document bytes"));
+        };
+        let size = f.metadata()?.len();
+        write!(
+            w,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+        )?;
+        std::io::copy(&mut f, &mut w)?;
+        return Ok(());
+    }
+    let Some(rest) = path.strip_prefix(base) else {
+        return spool_json(&mut w, 404, &error("not_found", "no such route"));
+    };
+    match (method.as_str(), rest) {
+        ("POST", "has") => {
+            let mut b = Vec::new();
+            body.read_to_end(&mut b)?;
+            let asked: Value = serde_json::from_slice(&b).unwrap_or(Value::Null);
+            let held: Vec<&str> = asked["blake3"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|h| dir.join(h).is_file())
+                .collect();
+            spool_json(&mut w, 200, &json!({"schema": 1, "held": held}))
+        }
+        ("PUT", h) => {
+            let part = dir.join(format!(".{h}.part"));
+            let mut f = std::fs::File::create(&part)?;
+            let mut hash = blake3::Hasher::new();
+            let mut piece = vec![0u8; 64 << 10];
+            let mut size = 0u64;
+            loop {
+                let n = body.read(&mut piece)?;
+                if n == 0 {
+                    break;
+                }
+                hash.update(&piece[..n]);
+                f.write_all(&piece[..n])?;
+                size += n as u64;
+            }
+            drop(f);
+            if hash.finalize().to_hex().as_str() != h {
+                std::fs::remove_file(&part)?;
+                return spool_json(
+                    &mut w,
+                    400,
+                    &error("invalid_request", "the body's BLAKE3 isn't the key"),
+                );
+            }
+            let held = dir.join(h).is_file();
+            std::fs::rename(&part, dir.join(h))?;
+            spool_json(
+                &mut w,
+                if held { 200 } else { 201 },
+                &json!({"schema": 1, "blake3": h, "size": size, "held": held}),
+            )
+        }
+        ("GET", h) => match std::fs::metadata(dir.join(h)) {
+            Ok(m) if m.is_file() => spool_json(
+                &mut w,
+                200,
+                &json!({"schema": 1, "blake3": h, "size": m.len(),
+                    "url": format!("/links/{h}"), "expires_at": EXPIRES}),
+            ),
+            _ => spool_json(&mut w, 404, &error("not_found", "no such document bytes")),
+        },
+        _ => spool_json(&mut w, 404, &error("not_found", "no such route")),
     }
 }
 

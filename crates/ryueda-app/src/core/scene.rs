@@ -75,6 +75,11 @@ pub enum Shape {
         bold: bool,
         width: f64,
     },
+    /// A PNG drawn into `rect` (a title block's logo, plan 18.A).
+    Image {
+        rect: [P; 2],
+        png: std::sync::Arc<Vec<u8>>,
+    },
 }
 
 /// An item with its owner's index and the PDF layer it is in, if any.
@@ -337,8 +342,44 @@ fn shape(v: &Value) -> Option<Shape> {
             bold: v["bold"].as_bool().unwrap_or(false),
             width: mm(&v["width"])?,
         },
+        "image" => Shape::Image {
+            rect: rect(&v["rect"])?,
+            png: std::sync::Arc::new(base64_decode(v["png"].as_str()?)?),
+        },
         _ => return None,
     })
+}
+
+/// Standard Base64, padded: an image's bytes in a scene.
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(u32::from(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        }))
+    };
+    let b = s.as_bytes();
+    if !b.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(b.len() / 4 * 3);
+    for c in b.chunks(4) {
+        let pad = c.iter().rev().take_while(|x| **x == b'=').count();
+        if pad > 2 {
+            return None;
+        }
+        let mut n = 0u32;
+        for (i, x) in c.iter().enumerate() {
+            n |= if *x == b'=' { 0 } else { val(*x)? } << (18 - 6 * i);
+        }
+        let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        out.extend_from_slice(&bytes[..3 - pad]);
+    }
+    Some(out)
 }
 
 impl Scene {
@@ -350,12 +391,17 @@ impl Scene {
             match it["type"].as_str()? {
                 "begin" => layer = text(&it["layer"]),
                 "end" => layer = None,
-                _ => items.push(Item {
-                    owner: it["owner"].as_u64().map(|n| n as usize),
-                    layer: layer.clone(),
-                    ghost: None,
-                    shape: shape(it)?,
-                }),
+                _ => {
+                    // An item a newer ryueda draws that this window
+                    // doesn't know is left out, not the scene (plan 18.A).
+                    let Some(shape) = shape(it) else { continue };
+                    items.push(Item {
+                        owner: it["owner"].as_u64().map(|n| n as usize),
+                        layer: layer.clone(),
+                        ghost: None,
+                        shape,
+                    });
+                }
             }
         }
         let owners: Vec<Owner> = v["owners"]
@@ -626,6 +672,26 @@ pub(crate) mod tests {
                 {"ref": "top/region:power", "kind": "region", "net": null, "box": [[-20100000, -10100000], [20100000, 13100000]], "hash": "h-reg"}
             ]
         })
+    }
+
+    /// Plan 18.A: an image item reads; an item this window doesn't know
+    /// is left out, not the whole scene.
+    #[test]
+    fn an_image_item_reads_and_an_unknown_item_is_skipped() {
+        let mut v = small();
+        let n = v["items"].as_array().unwrap().len();
+        let items = v["items"].as_array_mut().unwrap();
+        items.push(json!({"owner": null, "type": "image", "rect": [[0, 0], [1000000, 1000000]], "png": "iVBORw=="}));
+        items.push(json!({"owner": 0, "type": "hologram"}));
+        let sc = Scene::from_json(&v).expect("a scene");
+        assert_eq!(
+            sc.items.len(),
+            n - 2 + 1,
+            "begin and end aren't items; the hologram is skipped"
+        );
+        assert!(
+            matches!(&sc.items.last().unwrap().shape, Shape::Image { png, .. } if png.as_slice() == b"\x89PNG")
+        );
     }
 
     /// #1218: an owner's name is read, and the hover's tooltip says it,

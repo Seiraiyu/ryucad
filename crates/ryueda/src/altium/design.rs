@@ -416,7 +416,28 @@ pub fn join(
     // Pins repeated on a part are one pin: their nets one.
     stack(&mut built);
     apply_directives(&mut built, &translated, notes);
+    let mut templates: BTreeSet<String> = BTreeSet::new();
     for s in sheets {
+        // A sheet template (plan 18.A): imported apart, as a title block,
+        // noted once a file.
+        if let Some(t) = s.doc.recs[0]
+            .props
+            .get("TemplateFileName")
+            .filter(|t| !t.trim().is_empty() && templates.insert(t.to_ascii_lowercase()))
+        {
+            let file = t.rsplit(['\\', '/']).next().unwrap_or(t);
+            notes.push(
+                Note::warning(
+                    Code::TemplateNotFound,
+                    &s.key,
+                    "template",
+                    &format!(
+                        "the sheet's template {file} isn't imported with the design: ryueda import altium {file} makes it a title block, and style title-block set --template draws it"
+                    ),
+                )
+                .with("template", file),
+            );
+        }
         let unannotated: Vec<&str> = s
             .parts
             .iter()

@@ -23,6 +23,8 @@ pub const SYMBOLS: &str = "symbols";
 pub const FOOTPRINTS: &str = "footprints";
 pub const COMPONENTS: &str = "components";
 pub const MODELS: &str = "models";
+/// Title-block templates and their PNG logos (plan 18.A).
+pub const TITLE_BLOCKS: &str = crate::title_block::FOLDER;
 /// SPICE model files (ryueda 12.A), flat, named as their authors name them.
 pub const SPICE: &str = "spice";
 
@@ -211,6 +213,11 @@ pub struct Library {
     pub touchstone: BTreeMap<String, TouchstoneFile>,
     /// `library/standards.json` as read, if the library has one.
     pub standards: Option<Loaded<Standards>>,
+    /// Title-block templates (plan 18.A), with their faults (an image
+    /// named but missing or unreadable is one).
+    pub title_blocks: BTreeMap<Id, Loaded<crate::title_block::Template>>,
+    /// The PNG logos beside them, by file name.
+    pub title_images: BTreeMap<String, Arc<[u8]>>,
     /// Files in the library that are none of these: a bad name, or a
     /// folder or file ryueda doesn't know.
     pub faults: Vec<Fault>,
@@ -266,9 +273,17 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
             standards_bytes = Some(bytes);
             continue;
         }
-        let known = [SYMBOLS, FOOTPRINTS, COMPONENTS, MODELS, SPICE, TOUCHSTONE]
-            .into_iter()
-            .find(|f| *f == name);
+        let known = [
+            SYMBOLS,
+            FOOTPRINTS,
+            COMPONENTS,
+            MODELS,
+            SPICE,
+            TOUCHSTONE,
+            TITLE_BLOCKS,
+        ]
+        .into_iter()
+        .find(|f| *f == name);
         let (Some(folder), Kind::Dir) = (known, kind) else {
             faults.push(unknown(&at));
             continue;
@@ -403,6 +418,46 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
         let c: LibComp = doc::read(b, p, libcomp::KIND, libcomp::FORMAT)?;
         Ok((c, Vec::new()))
     });
+    let mut title_images: BTreeMap<String, Arc<[u8]>> = BTreeMap::new();
+    let mut title_json: Vec<Named> = Vec::new();
+    for (file, bytes) in take(TITLE_BLOCKS) {
+        if crate::title_block::image_name_ok(&file) {
+            title_images.insert(file, bytes);
+        } else if file.ends_with(".json") {
+            title_json.push((file, bytes));
+        } else {
+            faults.push(unknown(&join(&join(&dir, TITLE_BLOCKS), &file)));
+        }
+    }
+    let mut title_blocks = read_all(&title_json, &dir, TITLE_BLOCKS, &mut faults, |b, p| {
+        let t: crate::title_block::Template =
+            doc::read(b, p, crate::title_block::KIND, crate::title_block::FORMAT)?;
+        let faults = t.check();
+        Ok((t, faults))
+    });
+    // A logo named but not there, or not a PNG within the limits.
+    for (id, l) in title_blocks.iter_mut() {
+        let Ok(t) = &l.item else { continue };
+        let path = join(&join(&dir, TITLE_BLOCKS), &format!("{id}.json"));
+        for (v, d) in &t.variants {
+            for (i, im) in d.images.iter().enumerate() {
+                let why = match title_images.get(&im.file) {
+                    None => Some(format!("{} isn't beside the template", im.file)),
+                    Some(b) => crate::title_block::png_fault(b),
+                };
+                if let Some(why) = why {
+                    l.faults.push(
+                        Fault::error(Code::TitleBlockInvalid, why)
+                            .with(
+                                "pointer",
+                                format!("/variants/{}/images/{i}/file", v.as_str()),
+                            )
+                            .with("path", &path),
+                    );
+                }
+            }
+        }
+    }
     Ok(Library {
         alias: alias.to_owned(),
         base: base.to_owned(),
@@ -414,6 +469,8 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
         spice,
         touchstone,
         standards,
+        title_blocks,
+        title_images,
         faults,
     })
 }
@@ -653,6 +710,52 @@ pub(crate) mod tests {
             "{:?}",
             lib.faults
         );
+    }
+
+    #[test]
+    fn a_library_loads_its_title_blocks_and_their_logos() {
+        let tpl = crate::doc::to_string(
+            &serde_json::json!({"name": "Acme", "variants": {"first": {
+                "size": [100_000_000, 20_000_000],
+                "images": [{"rect": [0, 0, 10_000_000, 10_000_000], "file": "acme.png"}]
+            }}}),
+            crate::title_block::KIND,
+            crate::title_block::FORMAT,
+        );
+        let missing = crate::doc::to_string(
+            &serde_json::json!({"name": "M", "variants": {"first": {
+                "size": [10_000_000, 10_000_000],
+                "images": [{"rect": [0, 0, 1_000_000, 1_000_000], "file": "gone.png"}]}}}),
+            crate::title_block::KIND,
+            crate::title_block::FORMAT,
+        );
+        let png = tiny_png();
+        let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        files.insert("library/title_blocks/acme.json".into(), tpl.into_bytes());
+        files.insert("library/title_blocks/acme.png".into(), png.clone());
+        files.insert(
+            "library/title_blocks/missing.json".into(),
+            missing.into_bytes(),
+        );
+        let lib = load(&files, "acme_org", "").unwrap();
+        let t = lib.title_blocks[&Id::parse("acme", "title_block").unwrap()]
+            .item
+            .as_ref()
+            .unwrap();
+        assert_eq!(t.name, "Acme");
+        assert_eq!(&*lib.title_images["acme.png"], &png[..]);
+        let m = &lib.title_blocks[&Id::parse("missing", "title_block").unwrap()];
+        assert_eq!(
+            m.faults[0].error.details["pointer"],
+            "/variants/first/images/0/file"
+        );
+    }
+
+    /// A 1 × 1 PNG, red.
+    pub(crate) fn tiny_png() -> Vec<u8> {
+        let mut px = resvg::tiny_skia::Pixmap::new(1, 1).unwrap();
+        px.fill(resvg::tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+        px.encode_png().unwrap()
     }
 
     /// A library's files, as a project holds them.

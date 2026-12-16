@@ -329,6 +329,10 @@ class Code(str, Enum):
     PART_NO_DATA = "part_no_data"
     PARTS_RATE_LIMITED = "parts_rate_limited"
     PART_LIFECYCLE = "part_lifecycle"
+    PARTS_FOOTPRINT_AMBIGUOUS = "parts_footprint_ambiguous"
+    PARTS_PACKAGE_UNMAPPED = "parts_package_unmapped"
+    SYMBOL_PINS_INVALID = "symbol_pins_invalid"
+    KICAD_LIBRARY_MISSING = "kicad_library_missing"
     SHEET_METAL_FAILED = "sheet_metal_failed"
     FILL_FAILED = "fill_failed"
     EXTRACT_FAILED = "extract_failed"
@@ -373,8 +377,11 @@ class Code(str, Enum):
     SYM_SHAPE = "sym_shape"
     SYM_BODY_MARGIN = "sym_body_margin"
     SYM_UNITS = "sym_units"
+    SYM_ACTIVE_LOW = "sym_active_low"
     STYLE_INVALID = "style_invalid"
     STYLE_LOCKED = "style_locked"
+    TITLE_BLOCK_INVALID = "title_block_invalid"
+    TITLE_BLOCK_IMAGE_UNSUPPORTED = "title_block_image_unsupported"
     SCH_CONTRAST = "sch_contrast"
     SCH_OVERRIDE_UNUSED = "sch_override_unused"
     ANNOTATE_CONFLICT = "annotate_conflict"
@@ -413,6 +420,7 @@ class Code(str, Enum):
     BOARD_REFERENCE_NOT_FOUND = "board_reference_not_found"
     SWAP_NOT_PLACED = "swap_not_placed"
     SITE_NONE = "site_none"
+    FANOUT_NONE = "fanout_none"
     BOARD_FOOTPRINT_UNSUPPORTED = "board_footprint_unsupported"
     BOARD_EDGE_CUT_OUTSIDE = "board_edge_cut_outside"
     MCAD_STALE = "mcad_stale"
@@ -929,6 +937,10 @@ EXIT: dict[Code, int] = {
     Code.PART_NO_DATA: 1,
     Code.PARTS_RATE_LIMITED: 4,
     Code.PART_LIFECYCLE: 1,
+    Code.PARTS_FOOTPRINT_AMBIGUOUS: 1,
+    Code.PARTS_PACKAGE_UNMAPPED: 1,
+    Code.SYMBOL_PINS_INVALID: 1,
+    Code.KICAD_LIBRARY_MISSING: 1,
     Code.SHEET_METAL_FAILED: 1,
     Code.FILL_FAILED: 1,
     Code.EXTRACT_FAILED: 1,
@@ -973,8 +985,11 @@ EXIT: dict[Code, int] = {
     Code.SYM_SHAPE: 1,
     Code.SYM_BODY_MARGIN: 1,
     Code.SYM_UNITS: 1,
+    Code.SYM_ACTIVE_LOW: 1,
     Code.STYLE_INVALID: 1,
     Code.STYLE_LOCKED: 1,
+    Code.TITLE_BLOCK_INVALID: 1,
+    Code.TITLE_BLOCK_IMAGE_UNSUPPORTED: 1,
     Code.SCH_CONTRAST: 1,
     Code.SCH_OVERRIDE_UNUSED: 1,
     Code.ANNOTATE_CONFLICT: 1,
@@ -1013,6 +1028,7 @@ EXIT: dict[Code, int] = {
     Code.BOARD_REFERENCE_NOT_FOUND: 1,
     Code.SWAP_NOT_PLACED: 1,
     Code.SITE_NONE: 1,
+    Code.FANOUT_NONE: 1,
     Code.BOARD_FOOTPRINT_UNSUPPORTED: 1,
     Code.BOARD_EDGE_CUT_OUTSIDE: 1,
     Code.MCAD_STALE: 1,

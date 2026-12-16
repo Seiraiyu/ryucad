@@ -92,6 +92,9 @@ pub struct Block {
     pub components: BTreeMap<Key, Component>,
     pub instances: BTreeMap<Key, Instance>,
     pub drawing: Option<Drawing>,
+    /// Properties the source's sheet sets (its title block's fields,
+    /// plan 18.A): the root block's.
+    pub properties: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

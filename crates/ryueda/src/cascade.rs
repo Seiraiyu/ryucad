@@ -306,15 +306,25 @@ impl<'a> Layers<'a> {
         }
     }
 
+    /// The title block's key `f`: its value, the layer that gave it
+    /// (`project`, `organisation`, `builtin`), and whether the
+    /// organisation locks it.
+    pub fn title_field_from(&self, f: crate::style::TitleField) -> (String, &'static str, bool) {
+        let locked =
+            self.locked("title_block") || self.locked(&format!("title_block.{}", f.as_str()));
+        if !locked && let Some(v) = self.own.title_block.get(&f) {
+            return (v.clone(), "project", false);
+        }
+        if let Some(v) = self.org.as_ref().and_then(|(_, s)| s.title_block.get(&f)) {
+            return (v.clone(), "organisation", locked);
+        }
+        (f.default_template().to_owned(), "builtin", locked)
+    }
+
     /// The title block's field `f`'s template: the project's (unless
     /// locked), else the organisation's, else the default.
     pub fn title_field(&self, f: crate::style::TitleField) -> String {
-        let locked =
-            self.locked("title_block") || self.locked(&format!("title_block.{}", f.as_str()));
-        let own = (!locked).then(|| self.own.title_block.get(&f)).flatten();
-        own.or_else(|| self.org.as_ref().and_then(|(_, s)| s.title_block.get(&f)))
-            .cloned()
-            .unwrap_or_else(|| f.default_template().to_owned())
+        self.title_field_from(f).0
     }
 }
 
@@ -516,6 +526,41 @@ pub fn look(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_field_says_where_it_came_from() {
+        use crate::style::{Style, TitleField};
+        let own: Style = serde_json::from_value(
+            serde_json::json!({"title_block": {"title": "{t}", "date": "{d}"}}),
+        )
+        .unwrap();
+        let org: Style = serde_json::from_value(serde_json::json!({
+            "title_block": {"title": "{org_t}", "number": "{n}"},
+            "locks": ["title_block.title"]
+        }))
+        .unwrap();
+        let l = Layers::new(Some(("lib/style.json".into(), &org)), &own);
+        assert_eq!(
+            l.title_field_from(TitleField::Title),
+            ("{org_t}".to_owned(), "organisation", true)
+        );
+        assert_eq!(
+            l.title_field_from(TitleField::Date),
+            ("{d}".to_owned(), "project", false)
+        );
+        assert_eq!(
+            l.title_field_from(TitleField::Number),
+            ("{n}".to_owned(), "organisation", false)
+        );
+        assert_eq!(
+            l.title_field_from(TitleField::Revision),
+            ("{rev}".to_owned(), "builtin", false)
+        );
+        assert_eq!(
+            l.title_field_from(TitleField::Template),
+            ("ryu".to_owned(), "builtin", false)
+        );
+    }
     use crate::style::{Colour, Kind, Props, Rule, Select, Style};
     use ryusch::style::{Rgb, Theme, Weight};
 

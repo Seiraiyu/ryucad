@@ -964,6 +964,11 @@ pub fn build(f: &Files) -> Result<Built> {
                     .min()
                     .unwrap_or_else(|| file.clone())
             },
+            properties: if *file == f.root {
+                s.title.clone()
+            } else {
+                BTreeMap::new()
+            },
             ..Default::default()
         };
         let aliases = &all_aliases;

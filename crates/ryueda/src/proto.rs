@@ -243,6 +243,10 @@ pub enum Request {
         /// The pins a box template places (`number`, `name`, `type`).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pins: Vec<crate::template::PinSpec>,
+        /// A pin table drawn as a box (`--from-pins`, #1593); not with a
+        /// template or its pins.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pin_table: Vec<crate::template::PinSpec>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -364,6 +368,13 @@ pub enum Request {
         id: Option<String>,
         #[serde(default, flatten)]
         fields: crate::libcmd::CompFields,
+        /// With `from`, make the symbol, footprint and model too, from
+        /// this machine's KiCad (#1593).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        make: Option<crate::libcmd::Make>,
+        /// Show what would be made, writing nothing.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -719,6 +730,12 @@ pub enum Request {
     #[serde(rename = "import.altium")]
     ImportAltium {
         paths: Vec<String>,
+        /// A `.SchDot`'s title-block ID (its stem by default; plan 18.A).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        /// A second `.SchDot` for the continuation sheets (plan 18.A).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        continuation: Option<String>,
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         mechanical: std::collections::BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1391,6 +1408,32 @@ pub enum Request {
         what: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         nets: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Pads escaped to vias under the fanout rule (ryueda 17.C): the
+    /// parts' pads on plane nets, or the nets' and classes' pads; one
+    /// via and stub each; what DRC passes written as one change, the
+    /// rest answered under `left`.
+    #[serde(rename = "board.fanout")]
+    BoardFanout {
+        /// Judge and check the write without writing it (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings (ryueda 8.A).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parts: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        classes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        via_in_pad: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -2616,6 +2659,57 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
     },
+    /// Write a title-block template into this project's own library
+    /// (plan 18.A): its JSON, and logos (PNG copied beside it; SVG
+    /// converted to shapes) each into a rect of a variant.
+    #[serde(rename = "title_block.put")]
+    TitleBlockPut {
+        id: String,
+        template: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        logos: Vec<crate::title_cmd::Logo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// One title-block template, and whether the style draws it.
+    #[serde(rename = "title_block.show")]
+    TitleBlockShow { id: String },
+    /// Every title-block template the project's libraries hold.
+    #[serde(rename = "title_block.list")]
+    TitleBlockList {},
+    /// Remove a title-block template and its logos.
+    #[serde(rename = "title_block.remove")]
+    TitleBlockRemove {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// The title block's fields and template, each with where it came
+    /// from (plan 18.A).
+    #[serde(rename = "style.title_block")]
+    StyleTitleBlock {},
+    /// Set and unset title-block fields (and the template) in this
+    /// project's style.
+    #[serde(rename = "style.title_block.set")]
+    StyleTitleBlockSet {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        set: Vec<(String, String)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unset: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Locks added to and removed from an organisation's style (a library
+    /// project's own).
+    #[serde(rename = "style.lock")]
+    StyleLock {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        add: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        remove: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// The style: the project's, the organisation's, the built-in one.
     #[serde(rename = "style.get")]
     StyleGet {},
@@ -2784,6 +2878,10 @@ pub enum Request {
         /// default): any Git revision expression.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
+        /// Each sheet on its paper with its title block (plan 18.A): the
+        /// default unless `fit`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paper: Option<bool>,
     },
     /// A design's canvases paged into a PDF, its bytes after the answer:
     /// a page per sheet, a stack's sheets per layer (`all`) or once
@@ -2803,6 +2901,10 @@ pub enum Request {
         /// default): any Git revision expression.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
+        /// The title block's `{output_date}`: `YYYY-MM-DD` or `today`
+        /// (plan 18.A); without it the PDF reads no clock.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        date: Option<String>,
     },
     /// Whether each thread anchor (`<design>:<block>/<object>`, or a
     /// sheet `<design>:<block>/sheet:<id>`) stands at a revision: its
@@ -3219,6 +3321,7 @@ impl Request {
             | Request::BoardViaMove { dry_run, brief, .. }
             | Request::BoardTrackDelete { dry_run, brief, .. }
             | Request::BoardUnroute { dry_run, brief, .. }
+            | Request::BoardFanout { dry_run, brief, .. }
             | Request::BoardSwap { dry_run, brief, .. }
             | Request::BoardTrackEdit { dry_run, brief, .. }
             | Request::BoardUnplace { dry_run, brief, .. }
@@ -3288,6 +3391,7 @@ impl Request {
             | Request::BoardViaMove { dry_run, brief, .. }
             | Request::BoardTrackDelete { dry_run, brief, .. }
             | Request::BoardUnroute { dry_run, brief, .. }
+            | Request::BoardFanout { dry_run, brief, .. }
             | Request::BoardSwap { dry_run, brief, .. }
             | Request::BoardTrackEdit { dry_run, brief, .. }
             | Request::BoardUnplace { dry_run, brief, .. }
@@ -3322,6 +3426,7 @@ impl Request {
             // Requests with a --dry-run of their own: the global flag is
             // the same clap argument, so theirs is set already.
             Request::LibUpdate { .. }
+            | Request::LibcompCreate { .. }
             | Request::ReleasePropose { .. }
             | Request::ImportKicad { .. }
             | Request::ImportAltium { .. }
@@ -3362,7 +3467,7 @@ impl Request {
                 | Request::FootprintCreate { .. }
                 | Request::FootprintEdit { .. }
                 | Request::FootprintDelete { .. }
-                | Request::LibcompCreate { .. }
+                | Request::LibcompCreate { dry_run: false, .. }
                 | Request::LibcompEdit { .. }
                 | Request::LibcompSimSet { .. }
                 | Request::LibcompSimClear { .. }
@@ -3444,6 +3549,7 @@ impl Request {
                 | Request::BoardTrackEdit { .. }
                 | Request::BoardTrackDelete { .. }
                 | Request::BoardUnroute { .. }
+                | Request::BoardFanout { .. }
                 | Request::BoardSwap { .. }
                 | Request::BoardViaAdd { .. }
                 | Request::BoardViaEdit { .. }
@@ -3501,6 +3607,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn libcomp_create_carries_its_making() {
+        let r = Request::from_rpc(
+            "libcomp.create",
+            Some(
+                json!({"name": "ldo", "from": "lcsc:C5446", "make": {"symbol": true,
+                "footprint": true, "model": false, "footprint_name": "Package_TO_SOT_SMD:SOT-23-5",
+                "allow_findings": true}, "dry_run": true}),
+            ),
+        )
+        .unwrap();
+        let Request::LibcompCreate {
+            make: Some(m),
+            dry_run,
+            fields,
+            ..
+        } = &r
+        else {
+            panic!("{r:?}")
+        };
+        assert!(m.allow_findings && !m.ask.model && *dry_run);
+        assert_eq!(fields.from.as_deref(), Some("lcsc:C5446"));
+        assert!(!r.mutates());
+        // A plain create still mutates and takes no making.
+        let r =
+            Request::from_rpc("libcomp.create", Some(json!({"name": "c", "symbol": "r"}))).unwrap();
+        assert!(r.mutates());
+    }
+
+    #[test]
     fn long_requests_are_named_and_cancelled_by_token() {
         use ryu_session::Serve;
         assert_eq!(
@@ -3510,6 +3645,7 @@ mod tests {
                 "parts.refresh",
                 "parts.search",
                 "parts.show",
+                "libcomp.create",
                 "lib.add",
                 "lib.fetch",
                 "lib.update",
