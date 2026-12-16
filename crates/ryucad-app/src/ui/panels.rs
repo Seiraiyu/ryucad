@@ -214,6 +214,26 @@ pub fn status(ui: &mut egui::Ui, ws: &mut Workspace, view: &crate::ui::view::Vie
             if let Some(m) = &ws.branches.merge {
                 ui.colored_label(ui.visuals().warn_fg_color, m.summary());
             }
+            // A motion playing, whoever started it, with a way to end it
+            // (#1515): an agent's `--play` loops until stopped. Its own
+            // scope, so Stop's id holds while the widgets before it come
+            // and go (the waiting spinner).
+            if ws.assembly.motions.playing() {
+                let scope =
+                    egui::UiBuilder::new().scope_id(egui::Id::unique("status: motion playing"));
+                ui.scope_builder(scope, |ui| {
+                    if ui
+                        .small_button("Stop")
+                        .on_hover_text("Stop playing: the motion stays shown where it is")
+                        .clicked()
+                    {
+                        ws.play_motion(false);
+                    }
+                    let name = (ws.assembly.motions.shown.as_ref())
+                        .map_or("a motion", |s| s.motion.as_str());
+                    ui.weak(format!("Playing {name}"));
+                });
+            }
             if let Some(a) = ws.orbit_about() {
                 ui.weak(crate::core::nav::about_text(a));
             }
