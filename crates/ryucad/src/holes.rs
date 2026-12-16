@@ -341,6 +341,9 @@ fn rows_at(
     } = *at;
     let sources = sources_of(at, chain, depth);
     let faces = faces_by_key(b, &sources);
+    // Faces on a row's drill are its too, whatever origin they carry: a
+    // bore it threads, a wall another hole re-cut (#1463).
+    let bores = crate::hole::bore::Cylinders::of(b);
     let mut rows: Vec<Row> = Vec::new();
     let mut gone = Vec::new();
     for (k, fid) in chain.iter().enumerate() {
@@ -364,20 +367,37 @@ fn rows_at(
                 });
             }
             let key = row_key(&row);
-            match faces.get(&key) {
-                Some(segments) => {
-                    row.faces = segments.clone();
-                    if row.mirror.is_none() {
-                        measure(b, &mut row);
-                    }
-                    rows.push(row);
+            let mut segments = faces.get(&key).cloned().unwrap_or_default();
+            let tip = if row.depth.1.is_finite() {
+                row.depth.1
+            } else {
+                f64::INFINITY
+            };
+            let [lo, hi] = crate::hole::bore::takes(&row.sizes);
+            for x in bores.coaxial(row.position, row.axis, tip) {
+                if !(lo..=hi).contains(&x.diameter)
+                    || segments.values().flatten().any(|n| *n == x.name)
+                {
+                    continue;
                 }
-                None => gone.push(Gone {
+                segments
+                    .entry(drill_segment(&row, x.span.0).to_owned())
+                    .or_default()
+                    .push(x.name);
+            }
+            if segments.is_empty() {
+                gone.push(Gone {
                     removed_by: removed_by(result, &chain[k + 1..], solid, &key, &sources),
                     reference: row.reference,
                     feature: row.feature,
                     solid: solid.clone(),
-                }),
+                });
+            } else {
+                row.faces = segments;
+                if row.mirror.is_none() {
+                    measure(b, &mut row);
+                }
+                rows.push(row);
             }
         }
     }
@@ -732,6 +752,24 @@ fn removed_by(
                 .is_some_and(|b| !faces_by_key(b, sources).contains_key(key))
         })
         .cloned()
+}
+
+/// The segment a face on a row's drill is (#1463): `drill_wall` when the
+/// hole is blind, its thread stops short of its drill and the face starts
+/// at or below the thread's end, as the hole's own tool names them; else
+/// `wall`.
+fn drill_segment(row: &Row, from: f64) -> &'static str {
+    match row.depth.2 {
+        Some(t)
+            if t.is_finite()
+                && row.depth.0.is_finite()
+                && t < row.depth.0
+                && from >= t - ryukei::tol::LINEAR_RESOLUTION =>
+        {
+            "drill_wall"
+        }
+        _ => "wall",
+    }
 }
 
 fn reflect_point(plane: &Plane, p: Point3) -> Point3 {

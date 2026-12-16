@@ -755,3 +755,59 @@ fn a_bore_too_large_for_the_thread_is_still_no_effect() {
     assert!((range[0] - 0.004817).abs() < 1e-12 && (range[1] - 0.005253).abs() < 1e-12);
     assert!(w["message"].as_str().unwrap().contains("6 mm across"), "{w}");
 }
+
+/// `holes.list`'s row `reference`.
+fn row(s: &mut Session, reference: &str) -> Value {
+    let v = must(s, "holes.list", json!({"part": "p"}));
+    v["holes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["ref"] == reference)
+        .cloned()
+        .unwrap_or_else(|| panic!("no {reference} in {v}"))
+}
+
+/// A row's faces of `segment`, as a list.
+fn faces_of(r: &Value, segment: &str) -> Vec<String> {
+    match &r["faces"][segment] {
+        Value::String(x) => vec![x.clone()],
+        Value::Array(a) => a.iter().map(|x| x.as_str().unwrap().to_owned()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_bore_tapped_where_it_was_is_listed_with_its_thread() {
+    let (_dir, mut s) = block(20.0);
+    bore(&mut s, "bore", 2.5, 20.0);
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "id": "t", "sketch": "top",
+               "points": ["c"], "spec": "M6x1.0-6H THRU"}),
+    );
+    let v = must(&mut s, "holes.list", json!({"part": "p"}));
+    assert_eq!(v["gone"], json!([]), "{v}");
+    let t = row(&mut s, "p/t/c");
+    assert_eq!(faces_of(&t, "wall").len(), 1, "{t}");
+    assert_eq!(t["thread"]["designation"], "M6x1.0-6H", "{t}");
+    // Through: its depths measured from the bore it threads.
+    assert!((t["depth"]["drill"].as_f64().unwrap() - 0.02).abs() < 1e-9, "{t}");
+}
+
+#[test]
+fn a_clearance_hole_over_its_own_size_bore_is_listed() {
+    let (_dir, mut s) = block(20.0);
+    bore(&mut s, "bore", 3.3, 20.0);
+    let v = must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "id": "k", "sketch": "top",
+               "points": ["c"], "spec": "DIA 6.6 THRU"}),
+    );
+    assert!(v.get("warnings").is_none(), "{v}");
+    let k = row(&mut s, "p/k/c");
+    assert_eq!(faces_of(&k, "wall").len(), 1, "{k}");
+    assert_eq!(k["type"], "plain");
+}
