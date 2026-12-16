@@ -3011,7 +3011,9 @@ enum BoardCmd {
         #[arg(long, conflicts_with = "reason")]
         remove: bool,
         /// Waive what this import's source carried (`import list` names
-        /// them): `board drc` marks those findings `from_source`.
+        /// them): `board drc` marks those findings `from_source`. Each
+        /// waiver's reason is written for you (`carried from <source>`), so
+        /// give no --reason.
         #[arg(
             long = "from-import",
             value_name = "IMPORT",

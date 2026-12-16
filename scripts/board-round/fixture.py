@@ -90,6 +90,9 @@ WRITES = [
     # one circuit change the briefs ask for, a part's footprint.
     ("import", "design"), ("import", "update"),
     ("libcomp", "create"), ("libcomp", "edit"), ("component", "edit"),
+    # ryueda 22.C's gate round (gate-altium-3): the footprint swapped on
+    # the board, and a part's connections taken off.
+    ("board", "swap"), ("board", "unroute"),
 ]
 # What stands for the round's source folder in an `import design` (ryueda
 # 11.F): the replay names the fetched corpus's copy.

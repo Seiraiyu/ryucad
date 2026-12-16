@@ -29,6 +29,12 @@ class Command(unittest.TestCase):
         self.assertEqual(fx.command(["-C", "p", "board", "place", "b", "R1", "--at", "1,2"]),
                          ("board", "place"))
         self.assertEqual(fx.command(["undo"]), ("undo",))
+        # ryueda 22.C's round gate-altium-3: a footprint swapped on the
+        # board, and the connections taken off a part.
+        self.assertEqual(
+            fx.command(["--brief", "board", "swap", "b", "C8", "--footprint", "f"]),
+            ("board", "swap"))
+        self.assertEqual(fx.command(["board", "unroute", "b", "C8"]), ("board", "unroute"))
 
     def test_reads_are_not_writes(self):
         for args in (["board", "show", "b", "--pads"], ["board", "drc", "b"],
