@@ -1,0 +1,376 @@
+//! An ordered map shared in chunks (ryueda 21.B, #1126): a clone copies
+//! a pointer per chunk, and a write copies only the chunk it lands in.
+//! A project carried by a write ([`crate::project::Project::with_writes`])
+//! shares every unchanged board file this way, where a `BTreeMap` of the
+//! scale board's 39,724 tracks was copied whole.
+//!
+//! The chunks are disjoint and ascending, so iteration is in key order
+//! and two maps with the same entries are equal (and print the same)
+//! however their chunks fell.
+
+use std::borrow::Borrow;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// Entries a chunk holds before it splits in two.
+const CHUNK: usize = 512;
+
+#[derive(Clone)]
+pub struct PMap<K, V> {
+    /// Non-empty, each key below every key of the next.
+    chunks: Vec<Arc<BTreeMap<K, V>>>,
+    len: usize,
+}
+
+impl<K, V> Default for PMap<K, V> {
+    fn default() -> Self {
+        PMap {
+            chunks: Vec::new(),
+            len: 0,
+        }
+    }
+}
+
+impl<K: Ord + Clone, V: Clone> PMap<K, V> {
+    pub fn new() -> Self {
+        PMap::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The chunk `k` belongs in: the last whose first key is at most `k`,
+    /// else the first.
+    fn chunk_for<Q>(&self, k: &Q) -> usize
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        let after = self.chunks.partition_point(|c| {
+            c.first_key_value()
+                .is_some_and(|(first, _)| first.borrow() <= k)
+        });
+        after.saturating_sub(1)
+    }
+
+    pub fn get<Q>(&self, k: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        self.chunks.get(self.chunk_for(k))?.get(k)
+    }
+
+    pub fn contains_key<Q>(&self, k: &Q) -> bool
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        self.get(k).is_some()
+    }
+
+    /// Puts `v` at `k`, giving back what was there: one chunk copied when
+    /// another map shares it.
+    pub fn insert(&mut self, k: K, v: V) -> Option<V> {
+        if self.chunks.is_empty() {
+            self.chunks.push(Arc::new(BTreeMap::from([(k, v)])));
+            self.len = 1;
+            return None;
+        }
+        let i = self.chunk_for(&k);
+        let c = Arc::make_mut(&mut self.chunks[i]);
+        let old = c.insert(k, v);
+        if old.is_none() {
+            self.len += 1;
+        }
+        if c.len() > 2 * CHUNK {
+            let mid = c.keys().nth(CHUNK).cloned().expect("a full chunk");
+            let right = c.split_off(&mid);
+            self.chunks.insert(i + 1, Arc::new(right));
+        }
+        old
+    }
+
+    /// Takes `k` out: its chunk copied only when it holds `k`.
+    pub fn remove<Q>(&mut self, k: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        let i = self.chunk_for(k);
+        if !self.chunks.get(i)?.contains_key(k) {
+            return None;
+        }
+        let c = Arc::make_mut(&mut self.chunks[i]);
+        let old = c.remove(k);
+        if c.is_empty() {
+            self.chunks.remove(i);
+        }
+        self.len -= 1;
+        old
+    }
+
+    /// The entry at `k`, to change in place: its chunk copied when shared.
+    pub fn get_mut<Q>(&mut self, k: &Q) -> Option<&mut V>
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        let i = self.chunk_for(k);
+        if !self.chunks.get(i)?.contains_key(k) {
+            return None;
+        }
+        Arc::make_mut(&mut self.chunks[i]).get_mut(k)
+    }
+
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&K, &V)> + Clone + '_ {
+        self.chunks.iter().flat_map(|c| c.iter())
+    }
+
+    pub fn keys(&self) -> impl DoubleEndedIterator<Item = &K> + Clone + '_ {
+        self.iter().map(|(k, _)| k)
+    }
+
+    pub fn values(&self) -> impl DoubleEndedIterator<Item = &V> + Clone + '_ {
+        self.iter().map(|(_, v)| v)
+    }
+
+    /// Every entry to change in place: every shared chunk copied.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&K, &mut V)> + '_ {
+        self.chunks
+            .iter_mut()
+            .flat_map(|c| Arc::make_mut(c).iter_mut())
+    }
+
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut V> + '_ {
+        self.iter_mut().map(|(_, v)| v)
+    }
+
+    pub fn first_key_value(&self) -> Option<(&K, &V)> {
+        self.chunks.first()?.first_key_value()
+    }
+
+    pub fn last_key_value(&self) -> Option<(&K, &V)> {
+        self.chunks.last()?.last_key_value()
+    }
+
+    /// The entries from `from` on, in key order.
+    pub fn range_from<'a, Q>(&'a self, from: &'a Q) -> impl Iterator<Item = (&'a K, &'a V)> + 'a
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        let i = self.chunk_for(from);
+        self.chunks[i..]
+            .iter()
+            .flat_map(|c| c.iter())
+            .skip_while(move |(k, _)| (*k).borrow() < from)
+    }
+
+    /// The keys whose entries differ between this map and `other`: in
+    /// one only, or with different values; in key order.
+    pub fn changed(&self, other: &PMap<K, V>) -> Vec<K>
+    where
+        V: PartialEq,
+    {
+        if self.ptr_eq(other) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let (mut a, mut b) = (self.iter().peekable(), other.iter().peekable());
+        loop {
+            match (a.peek(), b.peek()) {
+                (None, None) => break,
+                (Some((ka, va)), Some((kb, vb))) if ka == kb => {
+                    if va != vb {
+                        out.push((*ka).clone());
+                    }
+                    a.next();
+                    b.next();
+                }
+                (Some((ka, _)), Some((kb, _))) if ka < kb => {
+                    out.push((*ka).clone());
+                    a.next();
+                }
+                (Some((ka, _)), None) => {
+                    out.push((*ka).clone());
+                    a.next();
+                }
+                (_, Some((kb, _))) => {
+                    out.push((*kb).clone());
+                    b.next();
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether `other` shares every chunk with this map: true only for a
+    /// clone neither has written to since (a cheap test, never needed for
+    /// equality).
+    pub fn ptr_eq(&self, other: &PMap<K, V>) -> bool {
+        self.chunks.len() == other.chunks.len()
+            && self
+                .chunks
+                .iter()
+                .zip(&other.chunks)
+                .all(|(a, b)| Arc::ptr_eq(a, b))
+    }
+}
+
+impl<K: Ord + Clone, V: Clone> From<BTreeMap<K, V>> for PMap<K, V> {
+    fn from(m: BTreeMap<K, V>) -> Self {
+        let len = m.len();
+        let mut chunks = Vec::with_capacity(len / CHUNK + 1);
+        let mut now = BTreeMap::new();
+        for (k, v) in m {
+            now.insert(k, v);
+            if now.len() == CHUNK {
+                chunks.push(Arc::new(std::mem::take(&mut now)));
+            }
+        }
+        if !now.is_empty() {
+            chunks.push(Arc::new(now));
+        }
+        PMap { chunks, len }
+    }
+}
+
+impl<K: Ord + Clone, V: Clone> FromIterator<(K, V)> for PMap<K, V> {
+    fn from_iter<I: IntoIterator<Item = (K, V)>>(it: I) -> Self {
+        PMap::from(it.into_iter().collect::<BTreeMap<K, V>>())
+    }
+}
+
+impl<'a, K: Ord + Clone, V: Clone> IntoIterator for &'a PMap<K, V> {
+    type Item = (&'a K, &'a V);
+    type IntoIter = Box<dyn DoubleEndedIterator<Item = (&'a K, &'a V)> + 'a>;
+    fn into_iter(self) -> Self::IntoIter {
+        Box::new(self.iter())
+    }
+}
+
+impl<K: Ord + Clone, V: Clone> IntoIterator for PMap<K, V> {
+    type Item = (K, V);
+    type IntoIter = std::iter::FlatMap<
+        std::vec::IntoIter<Arc<BTreeMap<K, V>>>,
+        std::collections::btree_map::IntoIter<K, V>,
+        fn(Arc<BTreeMap<K, V>>) -> std::collections::btree_map::IntoIter<K, V>,
+    >;
+    fn into_iter(self) -> Self::IntoIter {
+        fn open<K: Clone, V: Clone>(
+            c: Arc<BTreeMap<K, V>>,
+        ) -> std::collections::btree_map::IntoIter<K, V> {
+            Arc::try_unwrap(c)
+                .unwrap_or_else(|c| (*c).clone())
+                .into_iter()
+        }
+        self.chunks.into_iter().flat_map(open as fn(_) -> _)
+    }
+}
+
+impl<K, Q, V> std::ops::Index<&Q> for PMap<K, V>
+where
+    K: Ord + Clone + Borrow<Q>,
+    Q: Ord + ?Sized,
+    V: Clone,
+{
+    type Output = V;
+    fn index(&self, k: &Q) -> &V {
+        self.get(k).expect("no entry for the key")
+    }
+}
+
+impl<K: Ord + Clone, V: Clone + PartialEq> PartialEq for PMap<K, V> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len && (self.ptr_eq(other) || self.iter().eq(other.iter()))
+    }
+}
+
+impl<K: Ord + Clone, V: Clone + Eq> Eq for PMap<K, V> {}
+
+impl<K: Ord + Clone + std::fmt::Debug, V: Clone + std::fmt::Debug> std::fmt::Debug for PMap<K, V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A seeded walk of inserts and removes against a `BTreeMap`.
+    #[test]
+    fn a_pmap_holds_what_a_btreemap_holds() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut m: PMap<u32, u64> = PMap::new();
+        let mut want: BTreeMap<u32, u64> = BTreeMap::new();
+        let mut kept: Vec<(PMap<u32, u64>, BTreeMap<u32, u64>)> = Vec::new();
+        for step in 0..20_000 {
+            let k = (next() % 3_000) as u32;
+            if next() % 3 == 0 {
+                assert_eq!(m.remove(&k), want.remove(&k));
+            } else {
+                let v = next();
+                assert_eq!(m.insert(k, v), want.insert(k, v));
+            }
+            if step % 2_000 == 0 {
+                kept.push((m.clone(), want.clone()));
+            }
+            assert_eq!(m.len(), want.len());
+        }
+        assert!(m.iter().eq(want.iter()));
+        assert!(m.iter().rev().eq(want.iter().rev()));
+        for k in 0..3_000 {
+            assert_eq!(m.get(&k), want.get(&k));
+        }
+        assert_eq!(m.first_key_value(), want.first_key_value());
+        assert_eq!(m.last_key_value(), want.last_key_value());
+        assert!(m.range_from(&1_500).eq(want.range(1_500..)));
+        // Clones taken along the way are untouched by later writes.
+        for (k, w) in &kept {
+            assert!(k.iter().eq(w.iter()));
+        }
+        assert_eq!(PMap::from(want.clone()), m);
+        assert_eq!(format!("{m:?}"), format!("{want:?}"));
+        assert!(m.clone().into_iter().eq(want.clone().into_iter()));
+        // What changed between two maps, both ways.
+        let (old, w_old) = &kept[3];
+        let mut moved: Vec<u32> = (0..3_000u32)
+            .filter(|k| w_old.get(k) != want.get(k))
+            .collect();
+        moved.sort();
+        assert_eq!(old.changed(&m), moved);
+        assert_eq!(m.changed(old), moved);
+        assert!(m.changed(&m.clone()).is_empty());
+    }
+
+    #[test]
+    fn a_write_copies_one_chunk() {
+        let m: PMap<u32, u32> = (0..10_000).map(|i| (i, i)).collect();
+        let mut n = m.clone();
+        assert!(n.ptr_eq(&m));
+        n.insert(5_000, 0);
+        let shared = n
+            .chunks
+            .iter()
+            .zip(&m.chunks)
+            .filter(|(a, b)| Arc::ptr_eq(a, b))
+            .count();
+        assert_eq!(shared, m.chunks.len() - 1);
+        assert_eq!(m[&5_000], 5_000);
+        assert_eq!(n[&5_000], 0);
+        assert_ne!(m, n);
+    }
+}
