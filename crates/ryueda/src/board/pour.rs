@@ -486,19 +486,22 @@ fn fill_one(
     let pads_stage = crate::profile::stage("pour.pads");
     // Other nets' copper, grown in parallel below, in this order.
     let mut others: Vec<(&Shape, Option<&str>)> = Vec::new();
-    for pd in s.pads.iter().filter(|pd| pd.on(l, n)) {
+    for pd in s.pads.iter() {
+        let Some(pc) = pd.copper_on(l, n) else {
+            continue;
+        };
         if pd.net.as_deref() != Some(net) {
-            others.push((&pd.copper, pd.net.as_deref()));
+            others.push((pc, pd.net.as_deref()));
             continue;
         }
-        own.push(Body::of_shape(&pd.copper, &body_opts));
+        own.push(Body::of_shape(pc, &body_opts));
         let through = pd.top && pd.bottom;
         let connect = match pd.connect {
             Some(ZoneConnect::Solid) => Connect::Solid,
             Some(ZoneConnect::ThermalThrough) if !through => Connect::Solid,
             Some(ZoneConnect::None) => {
                 let gap = pd.thermal.map_or(r.gap.value, |t| t.0);
-                obstacles.push(grow(GrowRef::Shape(&pd.copper, reach(gap))));
+                obstacles.push(grow(GrowRef::Shape(pc, reach(gap))));
                 continue;
             }
             Some(_) => Connect::Thermal,
@@ -506,11 +509,11 @@ fn fill_one(
         };
         if connect == Connect::Thermal {
             let (gap, spoke) = pd.thermal.unwrap_or((r.gap.value, r.spoke.value));
-            obstacles.push(grow(GrowRef::Shape(&pd.copper, reach(gap))));
+            obstacles.push(grow(GrowRef::Shape(pc, reach(gap))));
             // Only a pad the area reaches within its spokes' length has
             // thermals: another's are no starved connection.
             let spokes_reach = grow(GrowRef::Shape(
-                &pd.copper,
+                pc,
                 reach(gap) + spoke.max(r.min_width.value),
             ));
             if poly::intersection(&spokes_reach, &area).is_empty() {
@@ -533,11 +536,14 @@ fn fill_one(
             others.push((&t.shape, Some(&t.net)));
         }
     }
-    for v in s.vias.iter().filter(|v| v.from <= l && l <= v.to) {
+    for v in s.vias.iter() {
+        let Some(vc) = v.copper_on(l, n) else {
+            continue;
+        };
         if v.net == net {
-            own.push(Body::of_shape(&v.shape, &body_opts));
+            own.push(Body::of_shape(vc, &body_opts));
         } else {
-            others.push((&v.shape, Some(&v.net)));
+            others.push((vc, Some(&v.net)));
         }
     }
     // Footprints' copper graphics (#1381) claim no net: another's copper.
@@ -832,9 +838,12 @@ fn warm(
     // As in `fill_one`: what the net's own pads' spokes can reach, a box
     // round every one of them (a superset of the thermals it admits).
     let mut spokes: Option<Rect> = None;
-    for pd in s.pads.iter().filter(|pd| pd.on(l, n)) {
+    for pd in s.pads.iter() {
+        let Some(pc) = pd.copper_on(l, n) else {
+            continue;
+        };
         if pd.net.as_deref() != Some(net) {
-            others.push((&pd.copper, pd.net.as_deref()));
+            others.push((pc, pd.net.as_deref()));
             continue;
         }
         let (gap, spoke) = pd.thermal.unwrap_or((r.gap.value, r.spoke.value));
@@ -856,9 +865,12 @@ fn warm(
             others.push((&t.shape, Some(&t.net)));
         }
     }
-    for v in s.vias.iter().filter(|v| v.from <= l && l <= v.to) {
+    for v in s.vias.iter() {
+        let Some(vc) = v.copper_on(l, n) else {
+            continue;
+        };
         if v.net != net {
-            others.push((&v.shape, Some(&v.net)));
+            others.push((vc, Some(&v.net)));
         }
     }
     // Footprints' copper graphics (#1381) claim no net: another's copper.

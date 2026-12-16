@@ -962,10 +962,13 @@ pub fn drills(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) -> Ve
                 v.drill_nm
             ));
         }
-        if v.diameter_nm < preset.via_diameter_min_nm {
+        // Its smallest copper (ryueda 22.B): a stack judged where it is
+        // thinnest.
+        let d = v.smallest_flashed().unwrap_or(v.diameter_nm);
+        if d < preset.via_diameter_min_nm {
             wrong.push(format!(
-                "its diameter is {} nm, under the {} nm minimum",
-                v.diameter_nm, preset.via_diameter_min_nm
+                "its diameter is {d} nm, under the {} nm minimum",
+                preset.via_diameter_min_nm
             ));
         }
         if wrong.is_empty() {
@@ -982,7 +985,7 @@ pub fn drills(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) -> Ve
                 "plated": true,
                 "min_nm": min,
                 "max_nm": max,
-                "diameter_nm": v.diameter_nm,
+                "diameter_nm": d,
                 "diameter_min_nm": preset.via_diameter_min_nm,
             }),
         ));
@@ -1065,13 +1068,15 @@ pub fn rings(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope: Scope) -
         .filter(|v| scope.reference(&format!("{board}:via/{}", v.id)))
     {
         scope.judging();
-        // (diameter - drill) / 2 < min, without halving.
-        if v.diameter_nm - v.drill_nm < 2 * via_min {
+        // Its smallest copper (ryueda 22.B); (diameter - drill) / 2 <
+        // min, without halving.
+        let d = v.smallest_flashed().unwrap_or(v.diameter_nm);
+        if d - v.drill_nm < 2 * via_min {
             out.push(ring_finding(
                 board,
                 format!("{board}:via/{}", v.id),
-                Some((v.diameter_nm - v.drill_nm).div_euclid(2)),
-                v.diameter_nm > v.drill_nm,
+                Some((d - v.drill_nm).div_euclid(2)),
+                d > v.drill_nm,
                 false,
                 via_min,
             ));
@@ -1096,28 +1101,48 @@ pub fn rings(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope: Scope) -
             }
             scope.judging();
             let hole = h.shape.body();
-            let copper = Body::of_shape(&pd.copper, &opts);
-            let (outline, flat) = outline_of(&pd.copper);
-            let edge = Body::of_shape(&outline, &opts);
             let probe = match h.shape {
                 HoleShape::Round { at, .. } => at,
                 HoleShape::Slot { a, .. } => a,
             };
-            let inside = measure::contains(&copper, probe).is_yes()
-                && measure::closer(&hole, &edge, 1) == Verdict::No;
-            let v = measure::closer(&hole, &edge, min + flat);
-            if inside && v == Verdict::No {
-                return None;
+            // Every layer with its copper (ryueda 22.B), each shape once,
+            // the worst kept: not inside first, then the smallest ring,
+            // then an uncertain one.
+            let n = s.n();
+            let mut worst: Option<(bool, Option<Nm>, bool)> = None;
+            let mut last: Option<&Shape> = None;
+            for pc in (0..n).filter_map(|l| pd.copper_on(l, n)) {
+                if last == Some(pc) {
+                    continue;
+                }
+                last = Some(pc);
+                let copper = Body::of_shape(pc, &opts);
+                let (outline, flat) = outline_of(pc);
+                let edge = Body::of_shape(&outline, &opts);
+                let inside = measure::contains(&copper, probe).is_yes()
+                    && measure::closer(&hole, &edge, 1) == Verdict::No;
+                let v = measure::closer(&hole, &edge, min + flat);
+                if inside && v == Verdict::No {
+                    continue;
+                }
+                let ring = inside
+                    .then(|| measure::distance(&hole, &edge).map(|d| d.nm))
+                    .flatten();
+                let this = (inside, ring, v == Verdict::Uncertain || flat > 0);
+                let worse = |a: &(bool, Option<Nm>, bool), b: &(bool, Option<Nm>, bool)| {
+                    (a.0, a.1.unwrap_or(Nm::MAX), !a.2) < (b.0, b.1.unwrap_or(Nm::MAX), !b.2)
+                };
+                if worst.as_ref().is_none_or(|w| worse(&this, w)) {
+                    worst = Some(this);
+                }
             }
-            let ring = inside
-                .then(|| measure::distance(&hole, &edge).map(|d| d.nm))
-                .flatten();
+            let (inside, ring, uncertain) = worst?;
             Some(ring_finding(
                 board,
                 pd.reference.clone(),
                 ring,
                 inside,
-                v == Verdict::Uncertain || flat > 0,
+                uncertain,
                 min,
             ))
         })
@@ -3520,6 +3545,57 @@ mod tests {
             json!(["copper.top", "copper.bottom"])
         );
         assert_eq!(f[0].details["distance_nm"], json!(P.clearance_nm - UM));
+    }
+
+    #[test]
+    fn a_stacked_via_is_judged_on_its_smallest_flashed_layer_and_cleared_per_layer() {
+        let at = (5 * MM, 5 * MM);
+        let thin = 300 * UM + 2 * P.via_annular_ring_min_nm - 2;
+        let stacked = |in2: bool| {
+            let mut s = board(20 * MM, 10 * MM);
+            s.layers(4).via("v0", "a", at, 300 * UM, 600 * UM);
+            // in1 thinner: a ring a nanometre under the via rule.
+            let p = s.vias[0].at;
+            s.vias[0].diameters[1] = thin;
+            s.vias[0].layers[1] = Some(crate::board::shapes::disc(p, thin));
+            if !in2 {
+                s.vias[0].layers[2] = None;
+            }
+            // A track of b on in2 50 µm from v0's disc there.
+            s.track(
+                "t",
+                "b",
+                CopperLayer::Inner(2),
+                100 * UM,
+                &[(at.0 + 400 * UM, 2 * MM), (at.0 + 400 * UM, 8 * MM)],
+            );
+            s
+        };
+        let s = stacked(false);
+        let c = connect::connect("b", &s);
+        let f = rings(&c, &s, P, super::Scope::All);
+        assert_eq!(codes(&f), [Code::DrcAnnularRing], "{f:?}");
+        assert_eq!(
+            f[0].details["ring_nm"],
+            json!(P.via_annular_ring_min_nm - 1)
+        );
+        let d = drills(&s, "b", P, super::Scope::All);
+        assert!(
+            d.iter()
+                .all(|x| x.details["diameter_nm"] != json!(600 * UM)),
+            "{d:?}"
+        );
+        let on_v0 = |s: &BoardShapes| {
+            let c = connect::connect("b", s);
+            clearance(&c, &Rules::plain(P), super::Scope::All)
+                .iter()
+                .any(|x| x.refs.iter().any(|r| r.contains("via/v0")))
+        };
+        assert!(!on_v0(&s), "in2 has no copper of v0");
+        assert!(
+            on_v0(&stacked(true)),
+            "with its copper on in2, the track is too close"
+        );
     }
 
     #[test]
