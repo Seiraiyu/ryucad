@@ -1769,6 +1769,21 @@ mod tests {
             &mirror(json!({"targets": ["b"]})),
         );
         assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/targets"]);
+        // #1517: one side drops a new copy's source, the other moves its
+        // plane: keep merges per key, clean.
+        let base = json!({"format": 10, "kind": "ryucad.feature", "type": "mirror",
+                          "solid": "half", "plane": "yz", "operation": "new"});
+        let mut ours = base.clone();
+        ours["keep"] = json!(false);
+        ours["format"] = json!(31);
+        let mut theirs = base.clone();
+        theirs["plane"] = json!("zx");
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(m.is_clean(), "{:?}", m.conflicts);
+        assert_eq!(
+            (&m.value["keep"], &m.value["plane"], &m.value["format"]),
+            (&json!(false), &json!("zx"), &json!(31))
+        );
     }
 
     #[test]

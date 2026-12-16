@@ -795,6 +795,20 @@ details! {
         key("side", Str, "The side it points to now, back across its body."),
         key("wanted", Str, "The side that points it away from its body."),
     ],
+    SymActiveLow => [
+        key("symbol", Str, "The symbol, by its library reference."),
+        key("pins", Arr, "The pin whose name is written another way, by number."),
+        key("name", Str, "The pin's name as written."),
+        key("want", Str, "The name in the standards' active-low form."),
+        key("fixes", Arr, "The ops that rename the pin so."),
+    ],
+    // `pointer` and `path` (common keys) name the value at fault in the
+    // template file: a variant's image whose file is missing or not a PNG.
+    TitleBlockInvalid => [],
+    TitleBlockImageUnsupported => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The source item left out of the title block."),
+    ],
     RouteBlocked => [
         key("by", Str, "What blocked the route, by its board reference."),
         key("findings", Arr, "DRC's findings against the would-be route, when DRC refused it."),

@@ -6,4 +6,4 @@ altium.project.board.drc 55385543d640d83494ed1f400f6639b8
 altium.project.board.top.png 6db5094983fed4057c38f219f22806c1
 altium.project.files 5b2ea95f85437932c706e307adde431c
 altium.project.netlist 1e960be3ac02673e5eedd36494f9902c
-altium.project.root.png 646289c0e9c3d18ad222f25afa39f3e2
+altium.project.root.png 1a842008e2c3e170964aad71461fecd9

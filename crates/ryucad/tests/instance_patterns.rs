@@ -381,6 +381,57 @@ fn the_bom_counts_copies_from_files() {
     assert_eq!(count(&mut s), 10);
 }
 
+/// #547's "BOM, interference and export treat the result like today's
+/// instance patterns", the two halves `the_bom_counts_copies_from_files`
+/// doesn't hold: bolts following the lid's row hole and pins at the
+/// layout's p1 (the seed's) and p2 share p2's place, so interference
+/// names the two copies there, and STEP export writes one occurrence per
+/// seed and per copy.
+#[test]
+fn interference_and_export_see_every_copy() {
+    let (dir, mut s) = tray();
+    pattern(
+        &mut s,
+        "bolts",
+        "bolt-0",
+        "feature",
+        "pack/lid/row",
+        json!({}),
+    );
+    pattern(
+        &mut s,
+        "pins",
+        "pin-0",
+        "points",
+        "pack/lid/layout",
+        json!({"points": ["p1", "p2"]}),
+    );
+    let v = must(&mut s, "interference", json!({"part": "pack"}));
+    let pairs: Vec<(String, String)> = v["interferences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            let first = |k: &str| {
+                let p = i[k].as_str().unwrap();
+                // `pack/<instance or copy>/<seed>/<solid>`: the occurrence.
+                p.split('/').skip(1).take(2).collect::<Vec<_>>().join("/")
+            };
+            let (a, b) = (first("a"), first("b"));
+            if a < b { (a, b) } else { (b, a) }
+        })
+        .collect();
+    // lid, screw-0, bolt-0, pin-0, bolts:p2, bolts:p5, pins:p2.
+    assert_eq!(v["occurrences"], 7, "{v}");
+    let copies = ("bolts:p2/bolt-0".to_owned(), "pins:p2/pin-0".to_owned());
+    assert!(pairs.contains(&copies), "{v}");
+    let step = dir.path().join("pack.step");
+    must(&mut s, "export", json!({"part": "pack", "out": step}));
+    let text = std::fs::read_to_string(&step).unwrap();
+    // The same seven, one NAUO each.
+    assert_eq!(text.matches("NEXT_ASSEMBLY_USAGE_OCCURRENCE(").count(), 7);
+}
+
 #[test]
 fn refusals() {
     let (_dir, mut s) = tray();

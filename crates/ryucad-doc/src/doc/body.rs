@@ -28,6 +28,10 @@ pub const MIRROR_FORMAT: u64 = 10;
 /// plane stays [`MIRROR_FORMAT`]).
 pub const TOOL_FORMAT: u64 = 19;
 
+/// The feature format a mirror that doesn't keep its source is new in
+/// (ryucad 43.C, #1517); every other mirror stays [`MIRROR_FORMAT`].
+pub const KEEP_FORMAT: u64 = 31;
+
 /// Which sides of its plane a split keeps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Keep {
@@ -58,12 +62,16 @@ impl Keep {
 
 /// A mirror: `solid`, as the mirror sees it, reflected in `plane`, its
 /// copy founding a solid (`new`) or joined to, cut from or intersected
-/// with `combine`'s targets.
+/// with `combine`'s targets. A new copy that doesn't `keep` its source
+/// ends the source's chain, as a `delete_body` would (#1517).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mirror {
     pub solid: Id,
     pub plane: GeomRef,
     pub combine: Combine,
+    /// Whether the source stays in the model: always, unless the copy is
+    /// new and `keep: false` is written.
+    pub keep: bool,
 }
 
 /// What a split cuts with: a plane (behind is against its normal), a
@@ -96,7 +104,28 @@ impl Mirror {
         if !self.combine.is_new() {
             v["targets"] = json!(self.combine.targets);
         }
+        if !self.keep {
+            v["keep"] = json!(false);
+        }
         v
+    }
+
+    /// The lowest format that holds it.
+    pub fn format(&self) -> u64 {
+        if self.keep {
+            MIRROR_FORMAT
+        } else {
+            KEEP_FORMAT
+        }
+    }
+
+    /// The source it ends, if it doesn't keep it.
+    pub fn ends(&self) -> &[Id] {
+        if self.keep {
+            &[]
+        } else {
+            std::slice::from_ref(&self.solid)
+        }
     }
 
     #[doc(hidden)]
@@ -136,10 +165,25 @@ impl Mirror {
             }
             (_, false) => Combine { operation, targets },
         };
+        let keep = match o.take_opt("keep") {
+            None => true,
+            Some(Value::Bool(b)) => b,
+            Some(_) => return Err(invalid("/keep", "keep is true or false")),
+        };
+        if !keep && !combine.is_new() {
+            return Err(invalid(
+                "/keep",
+                &format!(
+                    "a mirror whose copy {}s already combines its source: keep: false is only for operation new",
+                    combine.operation.as_str()
+                ),
+            ));
+        }
         Ok(Mirror {
             solid,
             plane,
             combine,
+            keep,
         })
     }
 }
@@ -319,7 +363,7 @@ pub struct Offset {
 /// The fields a request may give a shell, an offset, a mirror or a split.
 pub fn request_fields(ty: &str) -> &'static [&'static str] {
     match ty {
-        "mirror" => &["solid", "plane", "operation", "targets"],
+        "mirror" => &["solid", "plane", "operation", "targets", "keep"],
         "split" => &[
             "target",
             "targets",
@@ -833,6 +877,39 @@ mod tests {
                               "targets": ["base"]}))
         .unwrap();
         assert_eq!(mirror(m.fields()).unwrap(), m);
+    }
+
+    /// #1517: a new copy may drop its source (`keep: false`, written only
+    /// when false); a combining one may not.
+    #[test]
+    fn a_new_mirror_may_drop_its_source() {
+        let v = json!({"solid": "b/plate", "plane": "yz", "operation": "new", "keep": false});
+        let m = mirror(v.clone()).unwrap();
+        assert!(!m.keep);
+        assert_eq!(m.fields(), v);
+        assert_eq!(m.format(), KEEP_FORMAT);
+        assert_eq!(m.ends(), [Id::solid_key("b/plate", "feature").unwrap()]);
+        // Kept, it is written as nothing and stays format 10.
+        let m = mirror(json!({"solid": "half", "plane": "yz", "operation": "new", "keep": true}))
+            .unwrap();
+        assert!(m.keep && m.ends().is_empty());
+        assert_eq!(
+            m.fields(),
+            json!({"solid": "half", "plane": "yz", "operation": "new"})
+        );
+        assert_eq!(m.format(), MIRROR_FORMAT);
+        for v in [
+            json!({"solid": "half", "plane": "yz", "operation": "join", "targets": ["half"],
+                   "keep": false}),
+            json!({"solid": "half", "plane": "yz", "operation": "new", "keep": "no"}),
+        ] {
+            let e = mirror(v.clone()).unwrap_err();
+            assert_eq!(
+                (e.code, e.details["pointer"].as_str()),
+                (Code::InvalidDocument, Some("/keep")),
+                "{v}"
+            );
+        }
     }
 
     #[test]

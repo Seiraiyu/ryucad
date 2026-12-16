@@ -1116,6 +1116,11 @@ pub enum Code {
     /// ryueda symbol lint: a unit with more pins than its class draws in
     /// one unit.
     SymUnits,
+    /// ryueda symbol lint: a pin's name marks active low another way
+    /// than the standards' `active_low` says (`PB#`, `nPB` or `PB_N`
+    /// where the standard is the overline `~{PB}`, or the reverse;
+    /// plan 18.A).
+    SymActiveLow,
     /// ryueda: a style file (`style.json`, a project's or an
     /// organisation's) whose values its checks refuse; its `path` and a
     /// JSON `pointer` are in the details (plan 2.E).
@@ -1124,6 +1129,14 @@ pub enum Code {
     /// the organisation's style locks; the `lock` and the organisation's
     /// `path` are in the details.
     StyleLocked,
+    /// ryueda: a title-block template (`library/title_blocks/<id>.json`)
+    /// whose values its checks refuse, or an image it names that
+    /// doesn't read; its `path` and a JSON `pointer` are in the details
+    /// (plan 18.A).
+    TitleBlockInvalid,
+    /// ryueda import: an image in an Altium sheet template that isn't
+    /// PNG or BMP, left out of the template (plan 18.A).
+    TitleBlockImageUnsupported,
     /// ryueda style lint: a colour under 3:1 against the paper, a body or
     /// a port's flag it is drawn on, in either theme.
     SchContrast,
@@ -2220,8 +2233,11 @@ impl Code {
         Code::SymShape,
         Code::SymBodyMargin,
         Code::SymUnits,
+        Code::SymActiveLow,
         Code::StyleInvalid,
         Code::StyleLocked,
+        Code::TitleBlockInvalid,
+        Code::TitleBlockImageUnsupported,
         Code::SchContrast,
         Code::SchOverrideUnused,
         Code::AnnotateConflict,
@@ -3562,6 +3578,23 @@ mod tests {
         assert_eq!(Code::SweepFailed.exit_code(), 1);
         assert_eq!(json!(Code::LoftFailed), json!("loft_failed"));
         assert_eq!(Code::LoftFailed.exit_code(), 1);
+    }
+
+    #[test]
+    fn ryuedas_paper_and_name_codes_read_as_snake_case() {
+        assert_eq!(json!(Code::TitleBlockInvalid), json!("title_block_invalid"));
+        assert_eq!(
+            json!(Code::TitleBlockImageUnsupported),
+            json!("title_block_image_unsupported")
+        );
+        assert_eq!(json!(Code::SymActiveLow), json!("sym_active_low"));
+        for c in [
+            Code::TitleBlockInvalid,
+            Code::TitleBlockImageUnsupported,
+            Code::SymActiveLow,
+        ] {
+            assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");
+        }
     }
 
     #[test]

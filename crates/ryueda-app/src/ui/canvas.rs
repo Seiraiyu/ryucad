@@ -21,6 +21,33 @@ pub const LAYERS: [&str; 4] = ["frames", "notes", "intent", "pin_numbers"];
 pub struct Kept {
     key: Option<(String, i32)>,
     cut: Option<Cut>,
+    /// Logos' textures by their bytes' hash (plan 18.A).
+    textures: std::collections::HashMap<u64, egui::TextureHandle>,
+}
+
+/// A PNG as 8-bit RGBA rows, whatever its colour type (plan 18.A).
+fn rgba_of(bytes: &[u8]) -> Option<([usize; 2], Vec<u8>)> {
+    let mut d = png::Decoder::new(std::io::Cursor::new(bytes));
+    d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut r = d.read_info().ok()?;
+    let mut buf = vec![0; r.output_buffer_size()?];
+    let info = r.next_frame(&mut buf).ok()?;
+    buf.truncate(info.buffer_size());
+    let n = (info.width as usize) * (info.height as usize);
+    let rgba: Vec<u8> = match info.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::Rgb => buf
+            .chunks(3)
+            .flat_map(|c| [c[0], c[1], c[2], 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => buf
+            .chunks(2)
+            .flat_map(|c| [c[0], c[0], c[0], c[1]])
+            .collect(),
+        png::ColorType::Grayscale => buf.iter().flat_map(|g| [*g, *g, *g, 255]).collect(),
+        png::ColorType::Indexed => return None,
+    };
+    (rgba.len() == n * 4).then_some(([info.width as usize, info.height as usize], rgba))
 }
 
 fn layer_on(w: &Window, layer: Option<&str>) -> bool {
@@ -229,11 +256,17 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
                 if let Some(f) = fill
                     && pts.len() >= 3
                 {
-                    painter.add(egui::Shape::convex_polygon(
-                        pts.clone(),
-                        over.map_or(*f, |c| tint(*f, c)),
-                        Stroke::NONE,
-                    ));
+                    // A concave fill (a logo's letter, plan 18.A) as
+                    // triangles: egui fills convex polygons only.
+                    let colour = over.map_or(*f, |c| tint(*f, c));
+                    let mut mesh = egui::Mesh::default();
+                    for p in &pts {
+                        mesh.colored_vertex(*p, colour);
+                    }
+                    for [a, b, c] in crate::core::geom::triangulate(&cut.lines[i]) {
+                        mesh.add_triangle(a as u32, b as u32, c as u32);
+                    }
+                    painter.add(egui::Shape::mesh(mesh));
                 }
                 if *dash {
                     painter.extend(egui::Shape::dashed_line(
@@ -289,6 +322,29 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
                     painter.rect_filled(tab, 0.0, *paper);
                     painter.rect_stroke(tab, 0.0, pen(*stroke, *width), egui::StrokeKind::Inside);
                 }
+            }
+            Shape::Image { rect: r, png } => {
+                let key = {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    png.hash(&mut h);
+                    h.finish()
+                };
+                let ctx = ui.ctx().clone();
+                let tex = kept.textures.entry(key).or_insert_with(|| {
+                    let (size, rgba) = rgba_of(png).unwrap_or(([1, 1], vec![0, 0, 0, 0]));
+                    ctx.load_texture(
+                        format!("logo-{key:x}"),
+                        egui::ColorImage::from_rgba_unmultiplied(size, &rgba),
+                        egui::TextureOptions::LINEAR,
+                    )
+                });
+                painter.image(
+                    tex.id(),
+                    Rect::from_two_pos(screen(r[0]), screen(r[1])),
+                    Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
             }
             Shape::Text {
                 text,

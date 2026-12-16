@@ -244,6 +244,38 @@ pub fn revision(root: &Path, rev: &str) -> Result<Revision> {
     })
 }
 
+/// The date of the last commit that touched the project at `root`, as
+/// an ISO date in UTC; empty outside Git, before the first commit, or
+/// when `files` (the session's) differ from `HEAD` (plan 18.A).
+pub fn commit_date(root: &Path, files: &Files) -> String {
+    let Ok(repo) = ryu_git::repo::repo(root) else {
+        return String::new();
+    };
+    let repo: Repo = repo;
+    if repo.uncommitted(files).map_or(true, |u| !u.is_empty()) {
+        return String::new();
+    }
+    let Ok(log) = repo.log(None, 1) else {
+        return String::new();
+    };
+    log.first()
+        .and_then(|c| c["time"].as_i64())
+        .map(|t| crate::title_block::civil(t.div_euclid(86_400)))
+        .unwrap_or_default()
+}
+
+/// The date of `commit` (`YYYY-MM-DD`, UTC), for `{commit_date}` at a
+/// revision; empty when it can't be read.
+pub fn commit_date_at(root: &Path, commit: &str) -> String {
+    let Ok(repo) = ryu_git::repo::repo(root) else {
+        return String::new();
+    };
+    let repo: Repo = repo;
+    repo.commit_time(commit)
+        .map(|t| crate::title_block::civil(t.div_euclid(86_400)))
+        .unwrap_or_default()
+}
+
 /// `history.log` (plan 13.A): up to `limit` commits that changed the
 /// project at `root`, newest first (`id`, `author`, `time`, `subject`,
 /// `files`), and `uncommitted`, what `files` (the session's) holds that

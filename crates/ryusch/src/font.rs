@@ -62,6 +62,8 @@ fn advance(c: char, weight: Weight) -> i64 {
 
 /// `text`'s width in `font`, rounded half up.
 pub fn width_in(text: &str, font: Font) -> Nm {
+    // A name's overline markup (`~{PB}`) measures as its plain text.
+    let text = crate::markup::plain(text);
     let units: i64 = text.chars().map(|c| advance(c, font.weight)).sum();
     (units * font.size + UNITS_PER_EM / 2) / UNITS_PER_EM
 }

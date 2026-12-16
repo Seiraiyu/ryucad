@@ -95,6 +95,8 @@ pub mod symbol;
 pub mod symlint;
 pub mod template;
 pub mod textconv;
+pub mod title_block;
+pub mod title_cmd;
 pub mod topcmd;
 pub mod validate;
 pub mod view;
