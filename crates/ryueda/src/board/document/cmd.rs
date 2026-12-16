@@ -306,6 +306,316 @@ pub fn describe(session: &mut Session, board: &str, document: &str) -> Result<Va
     Ok(answer(session, &bid, &did, json!({"text": text})))
 }
 
+fn at_op(i: usize, field: &str) -> impl Fn(Error) -> Error + '_ {
+    move |e: Error| {
+        e.with("pointer", format!("/ops/{i}/{field}"))
+            .with("param", "ops")
+    }
+}
+
+/// A value's lengths as the file holds them: sheet places (`at`,
+/// `offset`) in sheet nanometres from millimetres, a datum's `origin` in
+/// the project's unit on the board.
+fn lengths(v: &mut Value, i: usize, unit: crate::units::Unit) -> Result<()> {
+    let Some(o) = v.as_object_mut() else {
+        return Ok(());
+    };
+    if let Some(p) = o.get("at").cloned().filter(|p| !p.is_null()) {
+        o.insert(
+            "at".into(),
+            json!(crate::coord::point(&p, crate::units::Unit::Mm).map_err(at_op(i, "at"))?),
+        );
+    }
+    if let Some(x) = o.get("offset").cloned().filter(|x| !x.is_null()) {
+        o.insert(
+            "offset".into(),
+            json!(crate::coord::nm(&x, crate::units::Unit::Mm).map_err(at_op(i, "offset"))?),
+        );
+    }
+    if let Some(p) = o.get("origin").cloned().filter(|p| !p.is_null()) {
+        o.insert(
+            "origin".into(),
+            json!(crate::coord::point(&p, unit).map_err(at_op(i, "origin"))?),
+        );
+    }
+    Ok(())
+}
+
+/// The group a key's letter is in.
+fn group(k: &super::Key) -> &'static str {
+    match k.kind {
+        's' => "sheets",
+        'v' => "views",
+        _ => "annotations",
+    }
+}
+
+fn bad_op(i: usize, field: &str, message: impl Into<String>) -> Error {
+    invalid(message, "ops").with("pointer", format!("/ops/{i}/{field}"))
+}
+
+/// One op on the document's JSON (ryucad's shapes): `add` a sheet, view
+/// or annotation; `remove` one; `set` fields of one or of the root
+/// (`null` clears); `move` a view or annotation (`at`, or `offset`).
+fn apply(v: &mut Value, op: &Value, i: usize, unit: crate::units::Unit) -> Result<()> {
+    let key = |field: &str| -> Result<super::Key> {
+        let t = op[field]
+            .as_str()
+            .ok_or_else(|| bad_op(i, field, format!("{field} is a key such as v1")))?;
+        super::Key::parse(t, super::LETTERS)
+            .ok_or_else(|| bad_op(i, field, format!("{t:?} isn't a key such as v1")))
+    };
+    let member = |v: &mut Value, k: &super::Key| -> Result<()> {
+        if v[group(k)].get(k.to_string()).is_none() {
+            return Err(bad_op(i, "id", format!("the document has no {k}")));
+        }
+        Ok(())
+    };
+    match op["op"].as_str() {
+        Some("add") => {
+            let mut value = op["value"].clone();
+            if !value.is_object() {
+                return Err(bad_op(i, "value", "add takes a value object"));
+            }
+            lengths(&mut value, i, unit)?;
+            let letter = match op["kind"].as_str() {
+                Some("sheet") => 's',
+                Some("view") => 'v',
+                Some("annotation") => {
+                    let t: super::AnnType =
+                        serde_json::from_value(value["type"].clone()).map_err(|e| {
+                            bad_op(i, "value/type", format!("an annotation's type: {e}"))
+                        })?;
+                    t.letter()
+                }
+                _ => return Err(bad_op(i, "kind", "kind is sheet, view or annotation")),
+            };
+            let g = match letter {
+                's' => "sheets",
+                'v' => "views",
+                _ => "annotations",
+            };
+            if !v[g].is_object() {
+                v[g] = json!({});
+            }
+            let taken: Vec<super::Key> = v[g]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, _)| super::Key::parse(k, super::LETTERS))
+                .collect();
+            let k = if op.get("id").is_some() {
+                let k = key("id")?;
+                if k.kind != letter {
+                    return Err(bad_op(i, "id", format!("this one's key is {letter}<n>")));
+                }
+                if taken.contains(&k) {
+                    return Err(Error::new(
+                        Code::DuplicateId,
+                        format!("the document already has {k}"),
+                    )
+                    .with("id", k.to_string())
+                    .with("pointer", format!("/ops/{i}/id")));
+                }
+                k
+            } else {
+                super::Key::next(letter, taken)
+            };
+            v[g][k.to_string()] = value;
+        }
+        Some("remove") => {
+            let k = key("id")?;
+            member(v, &k)?;
+            v[group(&k)]
+                .as_object_mut()
+                .expect("checked")
+                .remove(&k.to_string());
+        }
+        Some("set") => {
+            let mut fields = op["fields"].clone();
+            if !fields.is_object() {
+                return Err(bad_op(i, "fields", "set takes a fields object"));
+            }
+            lengths(&mut fields, i, unit)?;
+            let target = if op.get("id").is_some() {
+                let k = key("id")?;
+                member(v, &k)?;
+                &mut v[group(&k)][k.to_string()]
+            } else {
+                for f in ["sheets", "views", "annotations", "kind", "format"] {
+                    if fields.get(f).is_some() {
+                        return Err(bad_op(
+                            i,
+                            &format!("fields/{f}"),
+                            format!("{f} is changed by add, remove and set on its members"),
+                        ));
+                    }
+                }
+                v
+            };
+            for (f, x) in fields.as_object().expect("checked") {
+                if x.is_null() {
+                    target.as_object_mut().map(|o| o.remove(f));
+                } else {
+                    target[f] = x.clone();
+                }
+            }
+        }
+        Some("move") => {
+            let k = key("id")?;
+            if k.kind == 's' {
+                return Err(bad_op(
+                    i,
+                    "id",
+                    "sheets don't move: views and annotations do",
+                ));
+            }
+            member(v, &k)?;
+            let mut m = json!({});
+            for f in ["at", "offset"] {
+                if let Some(x) = op.get(f) {
+                    m[f] = x.clone();
+                }
+            }
+            if m.as_object().is_some_and(|o| o.is_empty()) {
+                return Err(bad_op(i, "at", "move takes at or offset"));
+            }
+            lengths(&mut m, i, unit)?;
+            for (f, x) in m.as_object().expect("object") {
+                v[group(&k)][k.to_string()][f] = x.clone();
+            }
+        }
+        _ => return Err(bad_op(i, "op", "op is add, remove, set or move")),
+    }
+    Ok(())
+}
+
+/// `board.document.edit`: `ops` applied in order to the document, read
+/// back, judged, laid out and built, then written; any refusal refuses
+/// the batch. A reference that doesn't resolve in what the batch adds or
+/// changes refuses it too, with its finding's code.
+pub fn edit(
+    session: &mut Session,
+    board: &str,
+    document: &str,
+    ops: &[Value],
+    expected: Option<&str>,
+) -> Result<Value> {
+    let bid = begin(session, board, expected)?;
+    let unit = session.project().manifest.default_unit;
+    let (did, doc) = find(&session.project().boards[&bid], document)?;
+    let before = doc.clone();
+    if ops.is_empty() {
+        return Err(invalid("--ops is a JSON list of one or more ops", "ops"));
+    }
+    let mut v = serde_json::to_value(&before).expect("serialises");
+    for (i, op) in ops.iter().enumerate() {
+        apply(&mut v, op, i, unit)?;
+    }
+    let doc: Document = serde_json::from_value(v)
+        .map_err(|e| invalid(format!("the edited document doesn't read: {e}"), "ops"))?;
+    if let Some(f) = super::judge(&doc)
+        .into_iter()
+        .find(|f| f.severity == crate::fault::Severity::Error)
+    {
+        return Err(f.error.with("param", "ops"));
+    }
+    let inp = inputs(session, &bid, &did)?;
+    let doc = layout::place(&doc, &inp);
+    let built = build(&doc, &inp);
+    let old = build(&before, &inp);
+    let new_finding = built
+        .findings
+        .iter()
+        .find(|f| !old.findings.iter().any(|o| o.error == f.error));
+    if let Some(f) = new_finding {
+        return Err(f.error.clone());
+    }
+    put(
+        session,
+        &bid,
+        &did,
+        &doc,
+        &format!("board {bid} document {did}"),
+    )?;
+    Ok(answer(session, &bid, &did, summary(&doc, &inp, &built)))
+}
+
+/// `board.document.layout`: every place and chosen scale chosen again;
+/// `dry_run` answers them without writing.
+pub fn layout_cmd(
+    session: &mut Session,
+    board: &str,
+    document: &str,
+    dry_run: bool,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let bid = begin(session, board, expected)?;
+    let (did, doc) = find(&session.project().boards[&bid], document)?;
+    let doc = doc.clone();
+    let inp = inputs(session, &bid, &did)?;
+    let doc = layout::place(&layout::strip(&doc), &inp);
+    let built = build(&doc, &inp);
+    if !dry_run {
+        put(
+            session,
+            &bid,
+            &did,
+            &doc,
+            &format!("board {bid} document {did} layout"),
+        )?;
+    }
+    let mut a = answer(session, &bid, &did, summary(&doc, &inp, &built));
+    a["dry_run"] = json!(dry_run);
+    Ok(a)
+}
+
+pub fn delete(
+    session: &mut Session,
+    board: &str,
+    ids: &[String],
+    expected: Option<&str>,
+) -> Result<Value> {
+    let bid = begin(session, board, expected)?;
+    if ids.is_empty() {
+        return Err(invalid("name the documents to delete", "documents"));
+    }
+    let b = &session.project().boards[&bid];
+    let mut w = Writes::default();
+    for text in ids {
+        let (did, _) = find(b, text)?;
+        w.delete(route_path(&bid, DOCUMENTS, &did));
+    }
+    commit(session, &format!("board {bid} documents"), w)?;
+    Ok(json!({"board": format!("board/{bid}"), "deleted": ids}))
+}
+
+pub fn rename(
+    session: &mut Session,
+    board: &str,
+    document: &str,
+    to: &str,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let bid = begin(session, board, expected)?;
+    let b = &session.project().boards[&bid];
+    let (did, doc) = find(b, document)?;
+    let doc = doc.clone();
+    let new = Id::parse(to, "document")?;
+    if b.documents.contains_key(&new) {
+        return Err(Error::new(
+            Code::DuplicateId,
+            format!("board {bid} already has a document {to}"),
+        )
+        .with("id", to));
+    }
+    let mut w = Writes::default();
+    w.delete(route_path(&bid, DOCUMENTS, &did));
+    w.put(route_path(&bid, DOCUMENTS, &new), &doc, DOCUMENT_KIND);
+    commit(session, &format!("board {bid} document {did} to {new}"), w)?;
+    Ok(answer(session, &bid, &new, json!({"was": did})))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,5 +693,69 @@ mod tests {
         let e = show(&mut s, "b", "nope").unwrap_err();
         assert_eq!(e.code, Code::BoardDocumentNotFound);
         assert_eq!(e.details["documents"], serde_json::json!(["fab", "fab2"]));
+    }
+    #[test]
+    fn edits_are_all_or_nothing_and_layout_and_renames_hold() {
+        let (_dir, mut s) = session_with_board();
+        create(
+            &mut s,
+            "b",
+            &CreateAsk {
+                kind: "fabrication",
+                ..CreateAsk::default()
+            },
+            None,
+        )
+        .unwrap();
+        let ops = serde_json::json!([
+            {"op": "set", "fields": {"fields": {"finish": "ENIG", "class": "2"}}},
+            {"op": "add", "kind": "annotation", "value": {"type": "diameter", "view": "v1", "of": "hole/nope"}},
+        ]);
+        // The second op's reference doesn't resolve: the batch is refused
+        // and nothing is written.
+        let before = s.project().boards[&crate::id::Id::parse("b", "board").unwrap()]
+            .revision
+            .clone();
+        let e = edit(&mut s, "b", "fab", ops.as_array().unwrap(), None).unwrap_err();
+        assert_eq!(e.code, Code::DrawingReferenceUnresolved);
+        assert_eq!(
+            s.project().boards[&crate::id::Id::parse("b", "board").unwrap()].revision,
+            before
+        );
+        let ops = serde_json::json!([
+            {"op": "set", "fields": {"fields": {"finish": "ENIG"}}},
+            {"op": "move", "id": "v1", "at": ["150mm", "140mm"]},
+            {"op": "add", "kind": "annotation", "id": "n9", "value": {"type": "note", "sheet": "s1", "text": "SEE {finish}"}},
+        ]);
+        let made = edit(&mut s, "b", "fab", ops.as_array().unwrap(), None).unwrap();
+        assert_eq!(
+            made["file"]["views"]["v1"]["at"],
+            serde_json::json!([150_000_000, 140_000_000])
+        );
+        assert!(
+            made["file"]["annotations"]["n9"]["at"].is_array(),
+            "layout placed the new note"
+        );
+        let bad = serde_json::json!([{"op": "remove", "id": "d99"}]);
+        let e = edit(&mut s, "b", "fab", bad.as_array().unwrap(), None).unwrap_err();
+        assert_eq!(
+            (e.code, e.details["pointer"].as_str()),
+            (Code::InvalidParam, Some("/ops/0/id"))
+        );
+        // A dry layout writes nothing; a real one moves v1 back to its slot.
+        let dry = layout_cmd(&mut s, "b", "fab", true, None).unwrap();
+        assert_ne!(
+            dry["file"]["views"]["v1"]["at"],
+            serde_json::json!([150_000_000, 140_000_000])
+        );
+        rename(&mut s, "b", "fab", "fab-main", None).unwrap();
+        assert!(show(&mut s, "b", "fab").is_err());
+        delete(&mut s, "b", &["fab-main".into()], None).unwrap();
+        assert!(
+            list(&mut s, "b").unwrap()["documents"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
     }
 }
