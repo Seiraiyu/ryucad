@@ -9258,7 +9258,10 @@ mod tests {
                             Ok(lines) => {
                                 for argv in lines {
                                     seen += 1;
-                                    if let Err(e) = cmd.clone().try_get_matches_from(&argv) {
+                                    // `--help` in a skill is help asked for, not a fault.
+                                    if let Err(e) = cmd.clone().try_get_matches_from(&argv)
+                                        && e.kind() != clap::error::ErrorKind::DisplayHelp
+                                    {
                                         let first = e.render().to_string();
                                         bad.push(format!(
                                             "{path}:{}: {}: {}",

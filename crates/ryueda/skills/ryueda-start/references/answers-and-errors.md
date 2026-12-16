@@ -26,7 +26,9 @@
 | Code | It means | Do this |
 |---|---|---|
 | `usage` | the command line doesn't parse | run the command with `--help`; `details.hint` names its guide |
-| `not_found` | no object by that name or ID | list them: `ryueda libcomp list`, `ryueda board list`, `ryueda board show main --pads`, `ryueda net list top` |
+| `not_found` | no object by that name or ID; many kinds have their own code ending `_not_found`: `board_not_found`, `net_not_found`, `pin_not_found`, `board_reference_not_found`, `board_net_not_found`… | list what there is: `ryueda libcomp list`, `ryueda board list`, `ryueda board show main --pads`, `ryueda block show top`; the message usually names the command |
+| `board_not_found` | no board by that ID | `ryueda board list` |
+| `net_not_found` | no net by that ID or name in that block | `ryueda block show top`; `connect … --new` makes one |
 | `invalid_param` | a value the command can't take | `details.param` names it, and `details.known` or `details.wanted` what it takes |
 | `invalid_quantity` | a value without its unit, or a unit it can't read | write the unit: `"5 V"`, `100nF`, `0.2mm`, `"4.7 kOhm"` or `4.7kΩ` (not `4k7` or `1k`); bare lengths are in the project's unit (mm by default) |
 | `invalid_json` | a JSON flag that doesn't parse | quote it in single quotes in the shell, or put it in a file and pass `@file.json` |
@@ -48,12 +50,12 @@ Any other code: `ryueda errors <code>` gives its title and the keys of its detai
 
 ## Try it
 
-```sh expect-error=not_found run=kicad-files
+```sh expect-error=board_not_found run=kicad-files
 ryueda init
 ryueda board show nosuchboard
 ```
 
 ```sh
-ryueda errors not_found
+ryueda errors board_not_found
 ryueda errors route_blocked
 ```

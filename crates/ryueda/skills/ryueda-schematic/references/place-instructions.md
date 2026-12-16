@@ -54,7 +54,7 @@ Then look at the PNG. `describe` lists each instruction with `holds` (true when 
 |---|---|---|
 | `instruction_conflict` | two instructions can't both hold, such as two places for one part, or two styles for one net; `details.instructions` names them and `details.fixes` lists the ways out | send one of the `fixes` (often `release i3` and then your new instruction) |
 | `invalid_param` | the text isn't an instruction (`details.form` gives the forms), or a `shift` given without `--move` | fix the words; steps are 1 to 40; quote the whole instruction; `--move "shift R1 down 2"` |
-| `not_found` | a part, pin, net or region it names doesn't exist | `ryueda component show top/r1`, or `describe` for the names on the sheet |
+| `not_found`, `net_not_found`, `pin_not_found` | a part, pin, net or region it names doesn't exist | `ryueda component show top/r1`, or `describe` for the names on the sheet |
 
 An instruction can be accepted but not held (`holds: false` in `describe`), when the layout can't honour it with the others. Release something, or give a looser instruction (`near` instead of `beside`).
 

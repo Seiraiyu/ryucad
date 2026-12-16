@@ -604,20 +604,31 @@ pub mod testing {
             .collect()
     }
 
-    /// The codes in a Markdown table: each row's first cell, when it is
-    /// one backticked snake_case word.
+    /// The codes in Markdown tables: every backticked snake_case word in a
+    /// row's first cell, when that cell starts with one (`| \`a\`, \`b\` |`).
     pub fn codes(md: &str) -> Vec<String> {
-        md.lines()
-            .filter_map(|l| l.trim().strip_prefix("| `"))
-            .filter_map(|l| l.split_once('`'))
-            .map(|(c, _)| c)
-            .filter(|c| {
-                !c.is_empty()
-                    && c.chars()
-                        .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
-            })
-            .map(str::to_owned)
-            .collect()
+        let code = |c: &str| {
+            !c.is_empty()
+                && c.contains('_')
+                && c.chars()
+                    .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+        };
+        let mut out = Vec::new();
+        for l in md.lines() {
+            let Some(rest) = l.trim().strip_prefix("| `") else {
+                continue;
+            };
+            let cell = rest.split('|').next().unwrap_or_default();
+            out.extend(
+                format!("`{cell}")
+                    .split('`')
+                    .skip(1)
+                    .step_by(2)
+                    .filter(|c| code(c))
+                    .map(str::to_owned),
+            );
+        }
+        out
     }
 }
 
@@ -892,7 +903,10 @@ mod tests {
 
     #[test]
     fn codes_are_read_from_tables() {
-        let md = "| Code | Fix |\n|---|---|\n| `not_found` | Look it up |\n| `route_blocked` | Move it |\n| `ryueda docs` | not a code |\n\nprose `dry_run`\n";
-        assert_eq!(testing::codes(md), ["not_found", "route_blocked"]);
+        let md = "| Code | Fix |\n|---|---|\n| `not_found` | Look it up |\n| `route_blocked`, `route_crosses` | Move it `x_y` |\n| `ryueda docs` | not a code |\n\nprose `dry_run`\n";
+        assert_eq!(
+            testing::codes(md),
+            ["not_found", "route_blocked", "route_crosses"]
+        );
     }
 }

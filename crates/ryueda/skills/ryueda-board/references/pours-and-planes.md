@@ -33,6 +33,6 @@ ryueda board keepout delete main k1
 | Code | It means | Do this |
 |---|---|---|
 | `pour_thermal_starved` | a pad joins its pour by fewer spokes than wanted | narrow `pour.thermal_gap` or `pour.thermal_spoke` (`board rules set`), clear the copper or keepout beside the pad, or `--connect solid` |
-| `pour_island` | a piece of pour its net doesn't reach | `--islands remove`, or stitch it with a via to the net |
+| `pour_empty` | the pour fills nothing its net reaches (every island removed) | check its net, layer and area; on a plane layer, give its net pads or vias there to join |
 
 `ryueda errors <code>` gives each finding's details.

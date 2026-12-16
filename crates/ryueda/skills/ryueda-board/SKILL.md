@@ -78,4 +78,4 @@ ryueda board export main --out ipc --format ipc2581
 | `route_blocked` | the route would add a DRC error; `details.findings` names it, `details.fix` what to try | move the blocker, give `--through X,Y`, change layer with `--via X,Y --to-layer bottom`, or route another way |
 | `route_crosses` | the path crosses another net on that layer | `--via X,Y --to-layer bottom`, or go round with `--through` |
 | `route_ambiguous` | walkaround could pass either side | a `--through X,Y` waypoint on the side you want |
-| `not_found` | no such board, part, pad or connection | `ryueda board list`, `ryueda board show main --pads`, `ryueda board ratsnest main` |
+| `board_not_found`, `board_reference_not_found`, `not_found` | no such board, part, pad or connection | `ryueda board list`, `ryueda board show main --pads`, `ryueda board ratsnest main` |
