@@ -290,6 +290,7 @@ pub fn inputs(
         Err(_) => Vec::new(),
     };
     let shapes = session.board_shapes(board)?;
+    let (revision, date) = super::title::of(session, board);
     let p = session.project();
     let b = crate::board::cmd::find(p, board.as_str())?;
     let file = b.board.item.as_ref().map_err(Clone::clone)?.clone();
@@ -320,7 +321,11 @@ pub fn inputs(
         file,
         shapes,
         placements,
-        title: Default::default(),
+        title: crate::pdf::TitleBlock {
+            revision,
+            date,
+            ..Default::default()
+        },
     })
 }
 

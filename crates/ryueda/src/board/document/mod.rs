@@ -21,7 +21,7 @@ pub mod refs;
 pub mod resolve;
 pub mod sheet;
 pub mod tables;
-// pub mod title;
+pub mod title;
 pub mod view;
 
 use crate::error::Code;
