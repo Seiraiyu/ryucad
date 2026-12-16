@@ -221,6 +221,8 @@ fn version_reports_every_component() {
     assert_eq!(r["protocol"], 5);
     assert!(r["target"].as_str().unwrap().contains('-'));
     assert!(!r["commit"].as_str().unwrap().is_empty());
+    assert_eq!(r["skills"]["count"], ryucad::skills::shipped().skills().len());
+    assert_eq!(r["skills"]["hash"], ryucad::skills::HASH);
 }
 
 #[test]
