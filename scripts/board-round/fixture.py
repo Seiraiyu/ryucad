@@ -109,7 +109,8 @@ GATE_HEADER = """//! The gate's {project} migration (design 1145, plan 11.F): th
 //! `--id` gives, the import's source as `{{{{source}}}}`). Replayed into an
 //! empty project with `{{{{source}}}}` the fetched {source}
 //! (`tests/import/pinned.txt`), the import checks clean, {part} is 0805,
-//! `board drc` finds no error and the fabrication package exports
+//! `board drc` finds no error (waivers only the import's own, `board waive
+//! --from-import`, ryueda 22.C) and the fabrication package exports
 //! (`import_corpus.rs`, `the_gate_rounds_replay`). Change it by running a
 //! round again, not by hand.
 
