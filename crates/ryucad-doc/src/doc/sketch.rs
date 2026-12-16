@@ -357,6 +357,39 @@ pub fn clean(x: f64) -> f64 {
     if x == 0.0 { 0.0 } else { x }
 }
 
+/// The fault of an ID a sketch names that isn't one of its entities, at
+/// the field `at` that names it.
+pub fn no_entity(id: &Id, at: String) -> Error {
+    Error::new(
+        Code::InvalidDocument,
+        format!("no entity {id} in the sketch"),
+    )
+    .with("entity", id)
+    .with("pointer", at)
+}
+
+/// The fault of entity `id`, `why` being one of the sketch rules' reasons.
+pub fn entity_fault(id: &Id, why: &str) -> Error {
+    Error::new(Code::InvalidDocument, format!("entity {id}: {why}"))
+        .with("entity", id)
+        .with("pointer", format!("/entities/{id}"))
+}
+
+/// The fault of constraint `id`. It is about its value (`invalid_param` at
+/// `/value`) when the reason speaks of a value or of a negative number, and
+/// about the constraint otherwise.
+pub fn constraint_fault(id: &Id, why: &str) -> Error {
+    let value = why.contains("value") || why.contains("negative");
+    let (code, at) = if value {
+        (Code::InvalidParam, format!("/constraints/{id}/value"))
+    } else {
+        (Code::InvalidDocument, format!("/constraints/{id}"))
+    };
+    Error::new(code, format!("constraint {id}: {why}"))
+        .with("constraint", id)
+        .with("pointer", at)
+}
+
 impl Sketch {
     /// An empty sketch on `plane`.
     pub fn new(plane: Plane) -> Sketch {
@@ -539,16 +572,7 @@ impl Sketch {
     ) -> Result<(ryusketch::Sketch, Index)> {
         let index = Index::of(self);
         let mut out = ryusketch::Sketch::default();
-        let find = |id: &Id, at: String| {
-            index.entity(id).ok_or_else(|| {
-                Error::new(
-                    Code::InvalidDocument,
-                    format!("no entity {id} in the sketch"),
-                )
-                .with("entity", id)
-                .with("pointer", at)
-            })
-        };
+        let find = |id: &Id, at: String| index.entity(id).ok_or_else(|| no_entity(id, at));
         for (i, (id, e)) in self.entities.iter().enumerate() {
             let at = |f: &str| format!("/entities/{id}/{f}");
             let construction = e.construction;
@@ -618,22 +642,10 @@ impl Sketch {
     fn fault(&self, index: &Index, e: ryusketch::SketchError) -> Error {
         match e {
             ryusketch::SketchError::BadEntity { entity, why } => {
-                let id = &index.entities[entity as usize];
-                Error::new(Code::InvalidDocument, format!("entity {id}: {why}"))
-                    .with("entity", id)
-                    .with("pointer", format!("/entities/{id}"))
+                entity_fault(&index.entities[entity as usize], why)
             }
             ryusketch::SketchError::BadConstraint { constraint, why } => {
-                let id = &index.constraints[constraint as usize];
-                let value = why.contains("value") || why.contains("negative");
-                let (code, at) = if value {
-                    (Code::InvalidParam, format!("/constraints/{id}/value"))
-                } else {
-                    (Code::InvalidDocument, format!("/constraints/{id}"))
-                };
-                Error::new(code, format!("constraint {id}: {why}"))
-                    .with("constraint", id)
-                    .with("pointer", at)
+                constraint_fault(&index.constraints[constraint as usize], why)
             }
         }
     }
