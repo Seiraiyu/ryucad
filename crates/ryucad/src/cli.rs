@@ -8438,6 +8438,7 @@ const HELP_TOPICS: &[(&str, &str)] = &[
     ("insert", "assemblies"),
     ("motion", "assemblies"),
     ("explode", "assemblies"),
+    ("components", "assemblies/components"),
     ("bom", "assemblies"),
     ("where-used", "assemblies"),
     ("interference", "assemblies/checks"),
