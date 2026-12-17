@@ -111,6 +111,29 @@ fn pads_on(
     Ok((at, a, b))
 }
 
+/// How many quarter-vias a pair's default via pitch is widened by at
+/// most, looking for one whose vias void no reference (ryueda 17.D).
+const VIA_PITCH_STEPS: i64 = 8;
+
+/// A pair laid at one via pitch: its files, references and answer's part.
+struct Laid {
+    w: Writes,
+    ours: BTreeSet<String>,
+    made: Value,
+}
+
+/// Whether `laid`'s vias would void a reference: the certificate's
+/// errors, judged without keeping anything, include a void they made.
+fn voids(
+    session: &mut Session,
+    id: &crate::id::Id,
+    laid: &Laid,
+    before: &super::route::Before,
+) -> Result<bool> {
+    let errors = super::routecmd::judged(session, id, laid.w.clone(), &laid.ours, before)?;
+    Ok(errors.iter().any(|f| f.code == Code::DrcReferenceVoid))
+}
+
 /// `board pair`: both halves of a pair, legal or refused.
 pub fn pair(
     session: &mut Session,
@@ -209,106 +232,137 @@ pub fn pair(
             "radius",
         ));
     }
-    let world_stage = crate::profile::stage("pair.world");
-    let world = RouteWorld::new(&check).shoving(mode == ryu_route::route::Mode::Shove);
-    drop(world_stage);
-    let rnets = [world.net_or_new(&halves[0]), world.net_or_new(&halves[1])];
-    let route_stage = crate::profile::stage("pair.route");
-    let routed = route_pair(
-        &PairAsk {
-            nets: rnets,
-            from,
-            to,
-            layer,
-            steps,
-            corners,
-            posture,
-            radius,
-            width,
-            gap,
-            via_diameter: via.diameter_nm,
-            via_pitch: per[layer].via_pitch.value,
-            detour_factor: DETOUR_FACTOR,
-            mode,
-            caps: Caps::DEFAULT,
-        },
-        &world,
-        &world,
-    )
-    .map_err(|r| {
-        let e = refusal(&world, r);
-        if e.code == Code::PairCrossed {
-            e.with("nets", [&halves[0], &halves[1]])
-        } else {
-            e
-        }
-    })?;
-    drop(route_stage);
-    // The files: one track per half and layer run, two vias per via step.
-    let taken_t: BTreeSet<String> = b.tracks.keys().map(ToString::to_string).collect();
-    let taken_v: BTreeSet<String> = b.vias.keys().map(ToString::to_string).collect();
-    let prefix = field(ask, "id").and_then(Value::as_str);
-    let (mut made_t, mut made_v) = (BTreeSet::new(), BTreeSet::new());
-    let mut w = Writes::default();
-    let (mut tracks, mut vias, mut ours) = (Vec::new(), Vec::new(), BTreeSet::new());
-    let mut lengths = serde_json::Map::new();
-    for (h, runs) in routed.halves.iter().enumerate() {
-        let tag = if h == 0 { "p" } else { "n" };
-        let mut per_layer = serde_json::Map::new();
-        // Written runs numbered without gaps (ryueda 8.D).
-        for (k, run) in runs.iter().filter(|r| !r.ops.is_empty()).enumerate() {
-            let asked = prefix.map(|x| format!("{x}-{tag}{k}"));
-            let tid = new_id(asked.as_deref(), "track", |s| {
-                taken_t.contains(s) || made_t.contains(s)
-            })?;
-            made_t.insert(tid.to_string());
-            let lname = CopperLayer::at(run.layer, n);
-            let t = track_file(&halves[h], lname, run.width, run.start, &run.ops, false);
-            let len = ryu_route::length::edges(&run.edges);
-            let e = per_layer.entry(lname.short()).or_insert(json!(0));
-            *e = json!(e.as_i64().unwrap_or(0) + len);
-            w.put(route_path(&id, TRACKS, &tid), &t, TRACK_KIND);
-            ours.insert(format!("{id}:track/{tid}"));
-            tracks.push(json!({"id": tid, "reference": format!("{id}:track/{tid}"), "track": super::file::value(&t, TRACK_KIND), "length_nm": len}));
-        }
-        lengths.insert(halves[h].clone(), Value::Object(per_layer));
-        for (k, (at, lo, hi)) in routed.vias[h].iter().enumerate() {
-            let asked = prefix.map(|x| format!("{x}-{tag}v{k}"));
-            let vid = new_id(asked.as_deref(), "via", |s| {
-                taken_v.contains(s) || made_v.contains(s)
-            })?;
-            made_v.insert(vid.to_string());
-            let through = (*lo, *hi) == (0, n - 1);
-            let v = Via {
-                layers: Default::default(),
-                unused: Default::default(),
-                net: halves[h].clone(),
-                at: [at.x, at.y],
-                drill_nm: via.drill_nm,
-                diameter_nm: via.diameter_nm,
-                from: (!through).then(|| CopperLayer::at(*lo, n)),
-                to: (!through).then(|| CopperLayer::at(*hi, n)),
-                locked: false,
-            };
-            w.put(route_path(&id, VIAS, &vid), &v, VIA_KIND);
-            ours.insert(format!("{id}:via/{vid}"));
-            vias.push(json!({"id": vid, "reference": format!("{id}:via/{vid}"), "via": super::file::value(&v, VIA_KIND)}));
-        }
-    }
-    let shoved = shoved_writes(b, &id, &routed.shoved, &mut w, &mut ours)?;
-    drop(world);
-    let what = format!("board {id} pair {} {}", halves[0], halves[1]);
+    let has_vias = steps
+        .iter()
+        .any(|x| matches!(x, ryu_route::route::Step::Via { .. }));
+    let asked_pitch = per[layer].via_pitch.clone();
+    let prefix = field(ask, "id").and_then(Value::as_str).map(str::to_owned);
     drop(check);
-    certify(session, &id, &what, w, &ours, &before)?;
-    let mut made = json!({
-        "pair": halves,
-        "tracks": tracks,
-        "vias": vias,
-        "length_nm": lengths,
-        "uncoupled_nm": {halves[0].clone(): routed.uncoupled[0], halves[1].clone(): routed.uncoupled[1]},
-    });
-    if !shoved.is_empty() {
-        made["shoved"] = json!(shoved);
+    let lay = |session: &mut Session, via_pitch: i64| -> Result<Laid> {
+        let check = session.board_check(&id)?;
+        let p = session.project();
+        let b = &p.boards[&id];
+        let world_stage = crate::profile::stage("pair.world");
+        let world = RouteWorld::new(&check).shoving(mode == ryu_route::route::Mode::Shove);
+        drop(world_stage);
+        let rnets = [world.net_or_new(&halves[0]), world.net_or_new(&halves[1])];
+        let route_stage = crate::profile::stage("pair.route");
+        let routed = route_pair(
+            &PairAsk {
+                nets: rnets,
+                from,
+                to,
+                layer,
+                steps: steps.clone(),
+                corners,
+                posture,
+                radius,
+                width: width.clone(),
+                gap: gap.clone(),
+                via_diameter: via.diameter_nm,
+                via_pitch,
+                detour_factor: DETOUR_FACTOR,
+                mode,
+                caps: Caps::DEFAULT,
+            },
+            &world,
+            &world,
+        )
+        .map_err(|r| {
+            let e = refusal(&world, r);
+            if e.code == Code::PairCrossed {
+                e.with("nets", [&halves[0], &halves[1]])
+            } else {
+                e
+            }
+        })?;
+        drop(route_stage);
+        // The files: one track per half and layer run, two vias per via step.
+        let taken_t: BTreeSet<String> = b.tracks.keys().map(ToString::to_string).collect();
+        let taken_v: BTreeSet<String> = b.vias.keys().map(ToString::to_string).collect();
+        let prefix = prefix.as_deref();
+        let (mut made_t, mut made_v) = (BTreeSet::new(), BTreeSet::new());
+        let mut w = Writes::default();
+        let (mut tracks, mut vias, mut ours) = (Vec::new(), Vec::new(), BTreeSet::new());
+        let mut lengths = serde_json::Map::new();
+        for (h, runs) in routed.halves.iter().enumerate() {
+            let tag = if h == 0 { "p" } else { "n" };
+            let mut per_layer = serde_json::Map::new();
+            // Written runs numbered without gaps (ryueda 8.D).
+            for (k, run) in runs.iter().filter(|r| !r.ops.is_empty()).enumerate() {
+                let asked = prefix.map(|x| format!("{x}-{tag}{k}"));
+                let tid = new_id(asked.as_deref(), "track", |s| {
+                    taken_t.contains(s) || made_t.contains(s)
+                })?;
+                made_t.insert(tid.to_string());
+                let lname = CopperLayer::at(run.layer, n);
+                let t = track_file(&halves[h], lname, run.width, run.start, &run.ops, false);
+                let len = ryu_route::length::edges(&run.edges);
+                let e = per_layer.entry(lname.short()).or_insert(json!(0));
+                *e = json!(e.as_i64().unwrap_or(0) + len);
+                w.put(route_path(&id, TRACKS, &tid), &t, TRACK_KIND);
+                ours.insert(format!("{id}:track/{tid}"));
+                tracks.push(json!({"id": tid, "reference": format!("{id}:track/{tid}"), "track": super::file::value(&t, TRACK_KIND), "length_nm": len}));
+            }
+            lengths.insert(halves[h].clone(), Value::Object(per_layer));
+            for (k, (at, lo, hi)) in routed.vias[h].iter().enumerate() {
+                let asked = prefix.map(|x| format!("{x}-{tag}v{k}"));
+                let vid = new_id(asked.as_deref(), "via", |s| {
+                    taken_v.contains(s) || made_v.contains(s)
+                })?;
+                made_v.insert(vid.to_string());
+                let through = (*lo, *hi) == (0, n - 1);
+                let v = Via {
+                    layers: Default::default(),
+                    unused: Default::default(),
+                    net: halves[h].clone(),
+                    at: [at.x, at.y],
+                    drill_nm: via.drill_nm,
+                    diameter_nm: via.diameter_nm,
+                    from: (!through).then(|| CopperLayer::at(*lo, n)),
+                    to: (!through).then(|| CopperLayer::at(*hi, n)),
+                    locked: false,
+                };
+                w.put(route_path(&id, VIAS, &vid), &v, VIA_KIND);
+                ours.insert(format!("{id}:via/{vid}"));
+                vias.push(json!({"id": vid, "reference": format!("{id}:via/{vid}"), "via": super::file::value(&v, VIA_KIND)}));
+            }
+        }
+        let shoved = shoved_writes(b, &id, &routed.shoved, &mut w, &mut ours)?;
+        let mut made = json!({
+            "pair": halves,
+            "tracks": tracks,
+            "vias": vias,
+            "length_nm": lengths,
+            "uncoupled_nm": {halves[0].clone(): routed.uncoupled[0], halves[1].clone(): routed.uncoupled[1]},
+        });
+        if !shoved.is_empty() {
+            made["shoved"] = json!(shoved);
+        }
+        Ok(Laid { w, ours, made })
+    };
+    let mut laid = lay(session, asked_pitch.value)?;
+    // ryueda 17.D's round 2: vias at ryueda's default pitch can cut the
+    // plane under the other half. Widened a quarter via at a time until
+    // they void nothing; a pitch the rules set is kept, and refused by
+    // the certificate if it voids.
+    if has_vias && asked_pitch.source == "ryueda" && voids(session, &id, &laid, &before)? {
+        let step = (via.diameter_nm / 4).max(1);
+        for k in 1..=VIA_PITCH_STEPS {
+            let pitch = asked_pitch.value + k * step;
+            let Ok(wider) = lay(session, pitch) else {
+                continue;
+            };
+            if !voids(session, &id, &wider, &before)? {
+                laid = wider;
+                laid.made["via_pitch_nm"] =
+                    json!({"value": pitch, "widened_from": asked_pitch.value});
+                break;
+            }
+        }
     }
+    let what = format!("board {id} pair {} {}", halves[0], halves[1]);
+    certify(session, &id, &what, laid.w, &laid.ours, &before)?;
+    let made = laid.made;
     Ok(answer(session, &id, made, before))
 }

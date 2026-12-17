@@ -560,15 +560,30 @@ pub fn route(
     }
     // The steps.
     let (steps, spans, cur) = steps_of(ask, unit, &board_s, &check, n, layer)?;
-    if !to.layers.is_empty() && !to.layers.contains(&cur) {
-        return Err(invalid(
+    let search = search_of(ask, mode)?;
+    let given_steps = !steps.is_empty();
+    // An end on another layer: searched to by vias when search may run
+    // (design 1358; ryueda 17.D's round), else refused as before. The
+    // route as asked, on one layer, can't reach it, so isn't tried.
+    let off_layer = (!to.layers.is_empty() && !to.layers.contains(&cur)).then(|| {
+        invalid(
             format!(
-                "the route ends on {} but {} isn't on it; add a via step",
+                "the route ends on {} but {} isn't on it; add a via step{}",
                 CopperLayer::at(cur, n).short(),
-                to.text
+                to.text,
+                if search && !given_steps {
+                    ""
+                } else {
+                    ", or drop the waypoints, --search off and --mode strict to let it search for one"
+                }
             ),
             "to",
-        ));
+        )
+    });
+    if let Some(e) = &off_layer
+        && !(search && !given_steps)
+    {
+        return Err(e.clone());
     }
     let rules = &check.rules;
     // Each layer's width: the one given, else the net's resolved width on
@@ -610,26 +625,29 @@ pub fn route(
         blind: check.preset.blind_vias,
     };
     let _ = spans;
-    let search = search_of(ask, mode)?;
-    let given_steps = !steps.is_empty();
     drop(check);
     if let Some(k) = candidates_of(ask)? {
         return candidates(
             session,
             &ctx,
             ask,
-            steps,
+            match &off_layer {
+                None => Ok(steps),
+                Some(e) => Err(e.clone()),
+            },
             k,
             search && !given_steps,
             &before,
         );
     }
-    // The route as asked.
-    let direct = attempt(session, &ctx, steps, &before);
-    let err = match direct {
-        Ok(made) => return Ok(answer(session, &id, made, before)),
-        Err(e) if search && !given_steps && SEARCHED.contains(&e.code) => e,
-        Err(e) => return Err(e),
+    // The route as asked, unless its end is on another layer.
+    let err = match off_layer {
+        Some(e) => e,
+        None => match attempt(session, &ctx, steps, &before) {
+            Ok(made) => return Ok(answer(session, &id, made, before)),
+            Err(e) if search && !given_steps && SEARCHED.contains(&e.code) => e,
+            Err(e) => return Err(e),
+        },
     };
     // Refused: the guide's routes, cheapest first, each built and certified
     // as the route as asked is (design 1358). Waypoints the agent gave are
@@ -752,7 +770,7 @@ fn candidates(
     session: &mut Session,
     ctx: &Ctx,
     ask: &Value,
-    steps: Vec<Step>,
+    steps: std::result::Result<Vec<Step>, Error>,
     k: usize,
     search: bool,
     before: &Before,
@@ -760,18 +778,22 @@ fn candidates(
     let mut out: Vec<(usize, i64, Value)> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let (mut expanded, mut windows, mut last) = (0usize, 0usize, 0i64);
+    // Why the route as asked failed, for an empty answer (ryueda 17.D's
+    // round, finding 2): its refusal, or the first error DRC found. An
+    // end on another layer is its refusal, the route as asked not tried.
+    let mut why: Option<Value> = steps
+        .as_ref()
+        .err()
+        .map(|e| json!({"code": e.code, "message": e.message, "by": Value::Null}));
     // The route as asked, then each pitch's guides, coarsest first, until
     // K pass.
-    let mut tries: Vec<Vec<Step>> = vec![steps];
+    let mut tries: Vec<Vec<Step>> = steps.into_iter().collect();
     let pitches = if search {
         pitches_of(session, ctx)?
     } else {
         Vec::new()
     };
     let mut next = pitches.iter();
-    // Why the route as asked failed, for an empty answer (ryueda 17.D's
-    // round, finding 2): its refusal, or the first error DRC found.
-    let mut why: Option<Value> = None;
     loop {
         if out.len() >= k {
             break;
@@ -1256,13 +1278,24 @@ pub(crate) fn added_errors(
         before.iter().filter_map(joined).collect();
     after
         .iter()
-        .filter(|f| f.is_error() && !NOT_LEGALITY.contains(&f.code) && !old.contains(f.id.as_str()))
+        .filter(|f| {
+            f.is_error()
+                && (!NOT_LEGALITY.contains(&f.code) || voided_by(f, ours))
+                && !old.contains(f.id.as_str())
+        })
         .filter(|f| joined(f).is_none_or(|k| !joined_before.contains(&k)))
         .filter(|f| {
             f.refs.iter().chain(&caused_by(f)).any(|r| ours.contains(r)) || JOINS.contains(&f.code)
         })
         .cloned()
         .collect()
+}
+
+/// A reference void the write's own vias made (ryueda 17.D's round 2):
+/// legality, though a void under a track the write merely lays over a
+/// hole already there is not (ryueda 8.C).
+fn voided_by(f: &super::drc::Finding, ours: &BTreeSet<String>) -> bool {
+    f.code == Code::DrcReferenceVoid && caused_by(f).iter().any(|r| ours.contains(r))
 }
 
 /// What a finding says made it besides its references (ryueda 17.D's

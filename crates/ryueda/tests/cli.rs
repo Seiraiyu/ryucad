@@ -9411,6 +9411,89 @@ fn the_rounds_usage_is_taken_or_explained() {
     );
 }
 
+/// ryueda 17.D's round 2 (its central finding): a route whose end is on
+/// another layer is searched across layers by vias, as design 1358 says,
+/// rather than refused up front with "add a via step"; candidates too.
+/// The round's agent was refused nine times so (J2/A5 to R3/1, U3/45 to
+/// C3/1 …). With --search off or --mode strict it is refused as before.
+#[test]
+fn board_route_searches_to_an_end_on_another_layer() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let ask = [
+        "board", "route", id, "--from", "J2/A5", "--to", "R3/1", "--layer", "top",
+    ];
+    let mut cand = ask.to_vec();
+    cand.extend(["--candidates", "3"]);
+    let v = p.ok(&cand);
+    let c = v["candidates"].as_array().unwrap();
+    assert!(!c.is_empty(), "{v}");
+    assert!(c.iter().all(|x| x["vias"].as_u64() >= Some(1)), "{v}");
+    let mut dry = vec!["--dry-run"];
+    dry.extend(ask);
+    let r = p.ok(&dry);
+    assert!(r["searched"].is_object(), "{r}");
+    let mut off = dry.clone();
+    off.extend(["--search", "off"]);
+    let (code, e) = p.both_in("board", &off);
+    assert_ne!(code, 0, "{e}");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("add a via step"),
+        "{e}"
+    );
+}
+
+/// ryueda 17.D's round 2: a pair's vias at the default pitch (via plus
+/// gap) cut the plane under the other half, so the pair wrote with four
+/// `drc_reference_void`s its own vias made and the agent moved them by
+/// hand. The certificate refuses a void a write's vias make; the pair
+/// widens its default via pitch until its vias void nothing, and keeps
+/// a pitch the rules set, refused if it voids.
+#[test]
+fn a_pairs_vias_never_void_its_reference() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    p.ok(&[
+        "board", "place", id, "J8", "--at", "3.8,11.6", "--side", "bottom",
+    ]);
+    p.ok(&[
+        "board", "place", id, "J9", "--at", "3.8,10.0", "--side", "bottom",
+    ]);
+    let ops = r#"{"from":"J8/1,J9/1","to":"J6","layer":"bottom","mode":"strict","id":"up","steps":[{"through":[2900000,10800000]},{"through":[2900000,16979000]},{"through":[31500000,16979000]},{"through":[32480000,17959000]},{"through":[43330000,17959000]},{"through":[43330000,10600000]},{"via":[45150000,10600000],"to_layer":"top"}]}"#;
+    let ask = ["board", "pair", id, "usb_dp", "--ops", ops, "--dry-run"];
+    let v = p.ok(&ask);
+    let added = v["drc"]["added"].as_array().unwrap();
+    assert!(
+        !added.iter().any(|f| f["code"] == "drc_reference_void"),
+        "{v}"
+    );
+    let at: Vec<&Value> = v["vias"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| &x["via"]["at"])
+        .collect();
+    assert_eq!(at.len(), 2, "{v}");
+    let pitch = (at[0][1].as_i64().unwrap() - at[1][1].as_i64().unwrap()).abs();
+    assert!(pitch > 758_000, "{v}");
+    assert_eq!(v["via_pitch_nm"]["widened_from"], 758_000, "{v}");
+    assert_eq!(v["via_pitch_nm"]["value"], pitch, "{v}");
+    // A pitch the rules set is kept: refused, naming the void.
+    p.ok(&["board", "rules", "set", id, "pair.via_pitch=0.758mm"]);
+    let (code, e) = p.both_in("board", &ask);
+    assert_ne!(code, 0, "{e}");
+    assert_eq!(e["error"]["code"], "route_blocked", "{e}");
+    let findings = e["error"]["details"]["findings"].as_array().unwrap();
+    assert!(
+        findings.iter().any(|f| f["code"] == "drc_reference_void"
+            && f["details"]["by"].as_array().is_some_and(|b| !b.is_empty())),
+        "{e}"
+    );
+}
+
 /// `board find-site --part` judges a site as if the part stood there and
 /// nowhere else (ryueda 17.D, found making room for J11): with J11 placed
 /// badly on the bottom (its holes on U1's pads), every site it answers,
