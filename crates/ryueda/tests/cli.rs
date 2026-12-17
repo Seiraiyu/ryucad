@@ -11738,3 +11738,103 @@ fn thousands_of_overlapping_holes_are_one_drc_finding() {
     let size = e.to_string().len();
     assert!(size < 200_000, "{size} bytes");
 }
+
+/// #1383: a plated hole of no part: its ring on every layer, its net,
+/// its drill in the plated file, refused without a ring.
+#[test]
+fn a_plated_hole_has_a_ring_a_net_and_a_plated_drill() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let net = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reference"] == "main:R1/2")
+        .unwrap()["net"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let h = p.ok(&[
+        "board",
+        "hole",
+        "add",
+        "main",
+        "--at",
+        "25,15",
+        "--drill",
+        "3.2",
+        "--plated",
+        "--pad",
+        "6",
+        "--net",
+        &net,
+        "--id",
+        "m1",
+        "--allow-errors",
+    ]);
+    let hole = &h["holes"][0]["hole"];
+    assert_eq!(hole["plated"], true);
+    assert_eq!(hole["pad_nm"], 6_000_000);
+    assert_eq!(hole["net"], json!(net));
+    assert_eq!(hole["format"], 3);
+    p.ok(&[
+        "board", "hole", "add", "main", "--at", "5,15", "--drill", "3.2", "--plated", "--pad", "6",
+        "--id", "m2",
+    ]);
+    for (ops, param) in [
+        (r#"[{"at":["5","5"],"drill":"3.2","plated":true}]"#, "pad"),
+        (
+            r#"[{"at":["5","5"],"drill":"3.2","plated":true,"pad":"3"}]"#,
+            "pad",
+        ),
+        (r#"[{"at":["5","5"],"drill":"3.2","pad":"6"}]"#, "pad"),
+    ] {
+        let e = p.fails(
+            &["board", "hole", "add", "main", "--ops", ops],
+            "invalid_param",
+            1,
+        );
+        assert_eq!(e["details"]["param"], param, "{e}");
+    }
+    // The rings are pads of no part, on every layer.
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let ring = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reference"] == "main:hole/m1")
+        .unwrap_or_else(|| panic!("{pads}"));
+    assert_eq!(ring["net"], json!(net));
+    // m1 is the net's, unrouted to R1/2: an open naming it; m2, of no
+    // net, alone, is nothing.
+    let e = p.fails(&["board", "drc", "main"], "check_failed", 1);
+    let findings = e["details"]["report"]["findings"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["code"] == "net_open" && f.to_string().contains("main:hole/m1")),
+        "{findings:?}"
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.to_string().contains("main:hole/m2")),
+        "{findings:?}"
+    );
+    p.ok(&["board", "export", "main", "--out", "fab", "--allow-errors"]);
+    for top in [&p.direct, &p.daemon] {
+        let pth = fs::read_to_string(top.join("board/fab/main-pth.drl")).unwrap();
+        assert!(pth.contains("Plated,PTH,MechanicalDrill"), "{pth}");
+        let npth = fs::read_to_string(top.join("board/fab/main-npth.drl")).unwrap_or_default();
+        assert!(!npth.contains("MechanicalDrill"), "{npth}");
+        let gtl = fs::read_to_string(top.join("board/fab/main-copper-top.gtl")).unwrap();
+        assert!(gtl.contains("WasherPad"), "{gtl}");
+    }
+}

@@ -2715,18 +2715,30 @@ enum ViaCmd {
 
 #[derive(Subcommand)]
 enum HoleCmd {
-    /// An unplated hole: --at and --drill, or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
+    /// A hole of no part: --at and --drill, unplated, or --plated with --pad (its ring) and an optional --net (a stitched mounting hole); or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
     Add {
         board: String,
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         at: Option<String>,
         #[arg(long)]
         drill: Option<String>,
+        /// Plated through, with a ring of --pad on every copper layer.
+        #[arg(long, requires = "pad")]
+        plated: bool,
+        /// The ring's diameter: a plated hole's copper (with --plated).
+        #[arg(long, requires = "plated")]
+        pad: Option<String>,
+        /// The plated hole's net (with --plated); none for copper of no net.
+        #[arg(long, requires = "plated")]
+        net: Option<String>,
+        /// Its ring where nothing of its net connects (with --plated): keep (default), remove, remove_keep_ends.
+        #[arg(long, requires = "plated")]
+        unused: Option<String>,
         #[arg(long)]
         id: Option<String>,
-        /// JSON: [{at, drill, id?}]; integers are nanometres, strings lengths.
+        /// JSON: [{at, drill, plated?, pad?, net?, unused?, id?}]; integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["at", "drill", "id"])]
+        #[arg(long, value_name = "OPS", conflicts_with_all = ["at", "drill", "plated", "pad", "net", "unused", "id"])]
         ops: Option<String>,
         /// Write even if the write adds DRC errors; without it, such a
         /// write is refused with route_blocked and the findings, as route's.
@@ -5591,10 +5603,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             vias: vias.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, id, ops, allow_errors, expect })) => Request::BoardHoleAdd { dry_run: false, brief: false, allow_errors: *allow_errors,
+        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, plated, pad, net, unused, id, ops, allow_errors, expect })) => Request::BoardHoleAdd { dry_run: false, brief: false, allow_errors: *allow_errors,
             board: board.clone(),
             at: at.as_deref().map(|a| point_arg("--at", a)).transpose()?,
             drill: drill.clone(),
+            plated: *plated,
+            pad: pad.clone(),
+            net: net.clone(),
+            unused: unused.clone(),
             id: id.clone(),
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),

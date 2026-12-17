@@ -1922,11 +1922,15 @@ fn dispatch(
             board,
             at,
             drill,
+            plated,
+            pad,
+            net,
+            unused,
             id,
             ops,
             expected_revision,
         } => {
-            let one = json!({"at": at, "drill": drill, "id": id});
+            let one = json!({"at": at, "drill": drill, "plated": plated, "pad": pad, "net": net, "unused": unused, "id": id});
             crate::board::route::hole_add(
                 session,
                 &board,
