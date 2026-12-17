@@ -13,21 +13,18 @@
 //! documents, sessions or agents: that is ryucad's.
 
 pub mod error;
-
-pub use error::FieldError;
-pub mod node;
-
-pub use node::{Aabb, BlendOp, Node, Tpms};
 pub mod eval;
+pub mod mesh;
+pub mod node;
 pub mod octree;
+pub mod simplify;
 pub mod tape;
 mod tpms;
 
-pub use octree::{Classified, Field, Volume};
-
-pub mod mesh;
 #[cfg(feature = "testing")]
 pub mod testing;
 
+pub use error::FieldError;
 pub use mesh::FieldMesh;
-pub mod simplify;
+pub use node::{Aabb, BlendOp, Node, Tpms};
+pub use octree::{Classified, Field, Volume};
