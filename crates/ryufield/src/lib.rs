@@ -18,4 +18,5 @@ pub use error::FieldError;
 pub mod node;
 
 pub use node::{Aabb, BlendOp, Node, Tpms};
+pub mod tape;
 mod tpms;
