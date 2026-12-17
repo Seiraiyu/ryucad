@@ -1134,7 +1134,7 @@ fn a_rule_edits_dry_run_is_within_its_bar() {
     }
     let id = rp2040_board::BOARD;
     ryueda(&["board", "rules", "show", id]);
-    ryueda(&["board", "check", id]);
+    ryueda(&["board", "drc", id]);
     let mut rounds = Vec::new();
     for w in ["0.1mm", "0.11mm", "0.12mm", "0.1mm", "0.13mm"] {
         let t = Instant::now();
