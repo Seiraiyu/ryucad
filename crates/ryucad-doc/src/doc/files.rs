@@ -1335,6 +1335,11 @@ impl Feature {
         if matches!(self, Feature::Component(_)) {
             return super::component::FORMAT;
         }
+        if let Feature::Hole(h) = self
+            && h.fastener.as_ref().is_some_and(|f| f.part.is_some())
+        {
+            return super::hole::PART_FORMAT;
+        }
         if let Feature::Datum(d) = self
             && matches!(**d, super::datum::Datum::System(_))
         {

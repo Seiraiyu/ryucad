@@ -116,7 +116,28 @@ pub struct Fastener {
     pub standard: String,
     pub size: String,
     pub fit: FastenerFit,
+    /// The component part whose head sizes the mouth (ryucad 46.D), its
+    /// head's sizes pinned when it was given.
+    pub part: Option<FastenerPart>,
 }
+
+/// A fastener's component part and its head, as pinned.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FastenerPart {
+    pub part: String,
+    pub head: Head,
+}
+
+/// A head's sizes: a counterbored screw's height, a countersunk one's
+/// diameter and angle.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Head {
+    Height(Quantity),
+    Sink { diameter: Quantity, angle: Quantity },
+}
+
+/// The feature format that holds a fastener part.
+pub const PART_FORMAT: u64 = 34;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FastenerFit {
@@ -307,10 +328,17 @@ impl Fastener {
         if self.fit != FastenerFit::Normal {
             v["fit"] = json!(self.fit.key());
         }
+        if let Some(p) = &self.part {
+            v["part"] = json!({"part": p.part, "head": match &p.head {
+                Head::Height(h) => json!({"height": h.text()}),
+                Head::Sink { diameter, angle } =>
+                    json!({"sink": {"diameter": diameter.text(), "angle": angle.text()}}),
+            }});
+        }
         v
     }
 
-    fn from_json(v: &Value) -> Result<Fastener> {
+    fn from_json(v: &Value, default: Unit, env: &Env) -> Result<Fastener> {
         let at = "/fastener";
         let mut o = Obj::new(v, at)?;
         let standard = name(&mut o, "standard", at)?;
@@ -324,11 +352,49 @@ impl Fastener {
                 )
             })?,
         };
+        let part = match o.take_opt("part") {
+            None => None,
+            Some(p) => {
+                let at = "/fastener/part";
+                let mut po = Obj::new(&p, at)?;
+                let part = name(&mut po, "part", at)?;
+                let hv = po.take("head")?;
+                let mut ho = Obj::new(&hv, "/fastener/part/head")?;
+                let len = Field::Length(default);
+                let head = if let Some(h) = ho.take_opt("height") {
+                    let at = "/fastener/part/head/height";
+                    Head::Height(self::size(&h, len, env, at, "a head's height")?)
+                } else {
+                    let s = ho.take("sink")?;
+                    let at = "/fastener/part/head/sink";
+                    let mut so = Obj::new(&s, at)?;
+                    let diameter = self::size(
+                        &so.take("diameter")?,
+                        len,
+                        env,
+                        "/fastener/part/head/sink/diameter",
+                        "a head's diameter",
+                    )?;
+                    let angle = angle(
+                        &so.take("angle")?,
+                        env,
+                        "/fastener/part/head/sink/angle",
+                        "a head",
+                    )?;
+                    so.finish()?;
+                    Head::Sink { diameter, angle }
+                };
+                ho.finish()?;
+                po.finish()?;
+                Some(FastenerPart { part, head })
+            }
+        };
         o.finish()?;
         Ok(Fastener {
             standard,
             size,
             fit,
+            part,
         })
     }
 }
@@ -1224,7 +1290,7 @@ impl Hole {
             .transpose()?;
         let fastener = o
             .take_opt("fastener")
-            .map(|f| Fastener::from_json(&f))
+            .map(|f| Fastener::from_json(&f, default, env))
             .transpose()?;
         let bore =
             BoreTolerance::from_json(o.take_opt("fit"), o.take_opt("tolerance"), default, env)?;
@@ -1446,6 +1512,20 @@ impl Hole {
                 "thread_and_fastener",
                 "a hole is tapped (thread) or a clearance hole (fastener), not both".into(),
             ));
+        }
+        if let Some(Fastener { part: Some(p), .. }) = &hole.fastener {
+            let fits = matches!(
+                (&hole.form, &p.head),
+                (HoleForm::Counterbore { .. }, Head::Height(_))
+                    | (HoleForm::Countersink { .. }, Head::Sink { .. })
+            );
+            if !fits {
+                return Err(refuse(
+                    "/fastener/part/head",
+                    "fastener_part_head",
+                    "a fastener part's head sizes a counterbore (its height) or a countersink (its diameter and angle), as the hole's form is".into(),
+                ));
+            }
         }
         match &hole.bore {
             Some(_) if hole.thread.is_some() => {
@@ -1915,6 +1995,52 @@ mod tests {
                 &json!("bore"),
                 &json!("bore / 1 mm * 20 deg")
             )
+        );
+    }
+
+    #[test]
+    fn a_fastener_part_round_trips_at_format_34_and_its_head_matches_the_form() {
+        let mut v = tapped();
+        let o = v.as_object_mut().unwrap();
+        o.remove("thread");
+        o.insert("form".into(), json!("counterbore"));
+        o.insert("counterbore".into(), json!({}));
+        o.insert(
+            "fastener".into(),
+            json!({"standard": "iso4762", "size": "M3",
+                   "part": {"part": "edla-s1-m3-l8", "head": {"height": "3 mm"}}}),
+        );
+        o.insert("format".into(), json!(34));
+        let f = read(&v).unwrap();
+        let Feature::Hole(h) = &f else { panic!() };
+        let p = h.fastener.as_ref().unwrap().part.as_ref().unwrap();
+        assert_eq!(p.part, "edla-s1-m3-l8");
+        assert_eq!(f.to_json()["fastener"]["part"]["head"]["height"], "3 mm");
+        assert_eq!(f.format(), 34);
+        assert_eq!(super::super::files::feature_format(&v), 34);
+        assert_eq!(read(&f.to_json()).unwrap(), f);
+        // A countersink's head.
+        let mut sunk = v.clone();
+        sunk["form"] = json!("countersink");
+        sunk.as_object_mut().unwrap().remove("counterbore");
+        sunk["countersink"] = json!({});
+        sunk["fastener"]["part"]["head"] =
+            json!({"sink": {"diameter": "8.2 mm", "angle": "90 deg"}});
+        let f = read(&sunk).unwrap();
+        assert_eq!(read(&f.to_json()).unwrap(), f);
+        // A head that doesn't size the form.
+        let mut bad = v.clone();
+        bad["form"] = json!("countersink");
+        bad.as_object_mut().unwrap().remove("counterbore");
+        bad["countersink"] = json!({});
+        let e = read(&bad).unwrap_err();
+        assert_eq!(e.details["reason"], "fastener_part_head");
+        let mut bad = v.clone();
+        bad["form"] = json!("simple");
+        bad.as_object_mut().unwrap().remove("counterbore");
+        assert_eq!(
+            read(&bad).unwrap_err().details["reason"],
+            "fastener_part_head"
         );
     }
 

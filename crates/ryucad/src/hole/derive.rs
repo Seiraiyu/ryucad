@@ -8,7 +8,7 @@
 //! metres by one division each.
 
 use crate::doc::hole::{
-    BoreTolerance, Far, Fastener, Hole, HoleForm, TapDrill, Thread, ThreadDepth,
+    BoreTolerance, Far, Fastener, Head, Hole, HoleForm, TapDrill, Thread, ThreadDepth,
 };
 use crate::doc::hole_standards::{Diameters, HOLE_STANDARDS, HoleStandards, Kind, ThreadEntry};
 use crate::error::{Code, Error, Result};
@@ -31,6 +31,8 @@ pub enum Source {
     Fit,
     /// What the hole takes when it writes none and no table gives one.
     Default,
+    /// The head of the component part its fastener names (ryucad 46.D).
+    Component,
 }
 
 impl Source {
@@ -42,6 +44,7 @@ impl Source {
             Source::Override => "override",
             Source::Fit => "fit",
             Source::Default => "default",
+            Source::Component => "component",
         }
     }
 }
@@ -900,6 +903,20 @@ fn fastener_sizes(h: &Hole, f: &Fastener, tables: Tables) -> Result<FastenerSize
             .noted(project.and_then(|p| p.note(Kind::Fastener, &f.standard, &f.size, at)))
     };
     let over = |q: &Quantity| Size::quantity(q, Source::Override);
+    // The fastener part's head, pinned in the hole's file: between what
+    // the hole writes and the tables.
+    let head_note = f
+        .part
+        .as_ref()
+        .map(|p| format!("head of component part {}", p.part));
+    let head = |q: &Quantity| Size::quantity(q, Source::Component).noted(head_note.as_deref());
+    let (bore_head, sink_head) = match f.part.as_ref().map(|p| &p.head) {
+        Some(Head::Height(x)) => ((None, Some(head(x))), (None, None)),
+        Some(Head::Sink { diameter, angle }) => {
+            ((None, None), (Some(head(diameter)), Some(head(angle))))
+        }
+        None => ((None, None), (None, None)),
+    };
     let clearance = match &h.diameter {
         Some(_) => None,
         None => {
@@ -916,9 +933,10 @@ fn fastener_sizes(h: &Hole, f: &Fastener, tables: Tables) -> Result<FastenerSize
             }
         }
     };
-    // Each of the two values from the hole, else the project's pair,
-    // else the built-in pair.
+    // Each of the two values from the hole, else the fastener part's
+    // head, else the project's pair, else the built-in pair.
     let mut pair = |written: (&Option<Quantity>, &Option<Quantity>),
+                    head: (Option<Size>, Option<Size>),
                     from: Option<&(Quantity, Quantity)>,
                     built: Option<(Size, Size)>,
                     key: &str,
@@ -928,12 +946,14 @@ fn fastener_sizes(h: &Hole, f: &Fastener, tables: Tables) -> Result<FastenerSize
             .0
             .as_ref()
             .map(over)
+            .or(head.0)
             .or_else(|| from.map(|p| proj(&p.0, &format!("/{key}/diameter"))))
             .or(b0);
         let b = written
             .1
             .as_ref()
             .map(over)
+            .or(head.1)
             .or_else(|| from.map(|p| proj(&p.1, &format!("/{key}/{second}"))))
             .or(b1);
         if a.is_none() || b.is_none() {
@@ -950,6 +970,7 @@ fn fastener_sizes(h: &Hole, f: &Fastener, tables: Tables) -> Result<FastenerSize
         HoleForm::Counterbore { diameter, depth } => {
             out.counterbore = pair(
                 (diameter, depth),
+                bore_head.clone(),
                 e.and_then(|e| e.counterbore.as_ref()),
                 cp_bore.clone(),
                 "counterbore",
@@ -959,6 +980,7 @@ fn fastener_sizes(h: &Hole, f: &Fastener, tables: Tables) -> Result<FastenerSize
         HoleForm::Countersink { diameter, angle } => {
             out.countersink = pair(
                 (diameter, angle),
+                sink_head.clone(),
                 e.and_then(|e| e.countersink.as_ref()),
                 cp_sink.clone(),
                 "countersink",
@@ -970,6 +992,7 @@ fn fastener_sizes(h: &Hole, f: &Fastener, tables: Tables) -> Result<FastenerSize
         } => {
             out.counterdrill = pair(
                 (diameter, depth),
+                (None, None),
                 e.and_then(|e| e.counterbore.as_ref()),
                 cp_bore.clone(),
                 "counterbore",
@@ -1298,6 +1321,42 @@ pub(crate) mod tests {
         assert!(t.left);
         assert_eq!((t.starts, t.lead.text.as_str()), (2, "2.5 mm"));
         assert_eq!(t.designation, "M8x1.25-6H-LH");
+    }
+
+    #[test]
+    fn a_fastener_parts_head_sizes_the_mouth_between_the_hole_and_the_table() {
+        let h = hole(json!({"form": "countersink", "countersink": {},
+            "fastener": {"standard": "iso10642", "size": "M4",
+                         "part": {"part": "csk-m4", "head": {"sink": {"diameter": "8.2 mm", "angle": "90 deg"}}}}}));
+        let s = derive(&h, None).unwrap();
+        let (d, a) = s.countersink.clone().unwrap();
+        assert_eq!(d.text, "8.2 mm");
+        assert_eq!(d.source, Source::Component);
+        assert_eq!(d.source.kind(), "component");
+        assert_eq!(d.note.as_deref(), Some("head of component part csk-m4"));
+        assert_eq!(a.text, "90 deg");
+        // The clearance stays the table's.
+        assert_ne!(s.drill.source, Source::Component);
+        // A value written on the hole wins.
+        let h = hole(
+            json!({"form": "countersink", "countersink": {"diameter": "9 mm"},
+            "fastener": {"standard": "iso10642", "size": "M4",
+                         "part": {"part": "csk-m4", "head": {"sink": {"diameter": "8.2 mm", "angle": "90 deg"}}}}}),
+        );
+        let s = derive(&h, None).unwrap();
+        assert_eq!(s.countersink.unwrap().0.source, Source::Override);
+    }
+
+    #[test]
+    fn a_counterbores_depth_is_the_heads_height_and_its_diameter_the_tables() {
+        let h = hole(json!({"form": "counterbore", "counterbore": {},
+            "fastener": {"standard": "iso4762", "size": "M3",
+                         "part": {"part": "edla-s1-m3-l8", "head": {"height": "3 mm"}}}}));
+        let s = derive(&h, None).unwrap();
+        let (d, depth) = s.counterbore.unwrap();
+        assert_eq!(depth.text, "3 mm");
+        assert_eq!(depth.source, Source::Component);
+        assert_ne!(d.source, Source::Component);
     }
 
     #[test]
