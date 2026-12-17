@@ -109,6 +109,34 @@ pub struct DesignatorInfo {
     pub layer: String,
     /// Its strokes, placed.
     pub shape: Shape,
+    /// The occurrence it belongs to (`s1/u1`).
+    pub occurrence: String,
+    /// Its angle as read from its own side, millidegrees in [0, 360°).
+    pub reading_mdeg: i64,
+    /// Its field's rotation in the part's frame (`--ref-rotation`).
+    pub field_mdeg: i64,
+    /// Its character width and height, and stroke.
+    pub width_nm: i64,
+    pub height_nm: i64,
+    pub stroke_nm: i64,
+    /// On the bottom side.
+    pub bottom: bool,
+    /// Its part's place: where `--ref-at` is measured from (#1488's
+    /// frame), so a site can be drawn again from the part's frame.
+    pub part_at: [i64; 2],
+    pub part_mdeg: i64,
+}
+
+/// A designator's angle as read from its own side (ryueda 16.B): `Place`
+/// mirrors before it turns, and the bottom is read from below, so a
+/// bottom part's turn counts against its field's.
+pub fn reading(field_mdeg: i64, part_mdeg: i64, bottom: bool) -> i64 {
+    let t = if bottom {
+        field_mdeg - part_mdeg
+    } else {
+        field_mdeg + part_mdeg
+    };
+    t.rem_euclid(360_000)
 }
 
 /// A keepout as placed: the board's own, or a part's.
@@ -1007,9 +1035,18 @@ fn one(
             if designator && layer.starts_with("silk.") && !s.parts.is_empty() {
                 out.designators.push(DesignatorInfo {
                     owner: owner.clone(),
+                    occurrence: o.reference.clone(),
                     refdes: refdes.clone(),
                     layer: layer.clone(),
                     shape: s.placed(&place, Polarity::Positive),
+                    reading_mdeg: reading(fl.rotation_mdeg, i64::from(place.rot.get()), flipped),
+                    field_mdeg: fl.rotation_mdeg,
+                    width_nm: fl.size_nm[0],
+                    height_nm: fl.size_nm[1],
+                    stroke_nm: fl.thickness_nm,
+                    bottom: flipped,
+                    part_at: [place.at.x, place.at.y],
+                    part_mdeg: i64::from(place.rot.get()),
                 });
             }
             put(&mut out, &layer, s);
@@ -1943,6 +1980,36 @@ pub fn pads_json(s: &BoardShapes) -> Value {
 pub(crate) mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn a_designator_knows_how_it_reads_from_its_side() {
+        assert_eq!(reading(0, 0, false), 0);
+        assert_eq!(reading(90_000, 90_000, false), 180_000);
+        // A bottom part is read from below: its turn counts the other way.
+        assert_eq!(reading(0, 90_000, true), 270_000);
+        assert_eq!(reading(90_000, 90_000, true), 0);
+        assert_eq!(reading(-90_000, 0, false), 270_000);
+        // The fixture's second part stands at 90°: its designator, unturned
+        // in the footprint, reads bottom to top.
+        let (_d, p, id) = placed();
+        let s = crate::board::drc::check(&p, &p.boards[&id]).unwrap().shapes;
+        let d = s
+            .designators
+            .iter()
+            .find(|d| d.part_mdeg == 90_000)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{:?}",
+                    s.designators
+                        .iter()
+                        .map(|d| (&d.occurrence, d.part_mdeg))
+                        .collect::<Vec<_>>()
+                )
+            });
+        assert_eq!(d.reading_mdeg, 90_000);
+        assert!(!d.bottom);
+        assert!(d.height_nm > 0 && d.stroke_nm > 0);
+    }
 
     #[test]
     fn flashed_keeps_copper_where_its_net_meets_it_and_ends_when_asked() {
