@@ -1281,6 +1281,220 @@ fn covered(pieces: &[Cell], cell: Cell, along: usize, w: f64) -> bool {
     reach >= a1
 }
 
+/// How many times [`in_tube`] halves an edge's range, at most.
+const TUBE_DEPTH: u32 = 40;
+
+/// Whether the ball of radius `r` about `c` lies within `tol` of some
+/// point of `curve` over `range`, by the boxes of halves of the range
+/// ([`crate::geom::Curve::piece_bounds`]): a piece whose box's farthest
+/// corner is within `tol - r` of `c` holds a point of the curve that
+/// close, so every point of the ball is within `tol` of it. Pieces whose
+/// box is nowhere within `tol - r` of `c` are dropped; the rest are
+/// halved, [`TUBE_DEPTH`] times at most.
+fn in_tube(curve: &crate::geom::Curve, range: [f64; 2], c: Point3, r: f64, tol: f64) -> bool {
+    let room = tol - r;
+    if room <= 0.0 {
+        return false;
+    }
+    let mut stack = vec![(range, 0u32)];
+    while let Some((iv, depth)) = stack.pop() {
+        let bx = curve.piece_bounds(iv);
+        let (q, l, h) = (c.to_array(), bx.min().to_array(), bx.max().to_array());
+        let (mut near, mut far) = (0.0f64, 0.0f64);
+        for k in 0..3 {
+            let below = (l[k] - q[k]).max(0.0) + (q[k] - h[k]).max(0.0);
+            let most = (q[k] - l[k]).abs().max((h[k] - q[k]).abs());
+            near += below * below;
+            far += most * most;
+        }
+        if far <= room * room {
+            return true;
+        }
+        if near > room * room || depth >= TUBE_DEPTH {
+            continue;
+        }
+        let mid = (iv[0] + iv[1]) / 2.0;
+        if !(iv[0] < mid && mid < iv[1]) {
+            continue;
+        }
+        stack.push(([iv[0], mid], depth + 1));
+        stack.push(([mid, iv[1]], depth + 1));
+    }
+    false
+}
+
+/// The most parts [`face_cover`] examines, in all.
+pub(crate) const COVER_CELLS: usize = 1 << 12;
+
+/// The deepest [`face_cover`] halves a part, one parameter at a time.
+const COVER_DEPTH: u32 = 48;
+
+/// What settled the parts of a [`face_cover`], by rule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Cover {
+    /// Parts examined.
+    pub(crate) parts: usize,
+    /// Parts whose patch misses every box of the region.
+    pub(crate) away: usize,
+    /// Parts whose ball lies within the reach of a shared vertex.
+    pub(crate) reach: usize,
+    /// Rule 1: the other surface's implicit form signed over the part.
+    pub(crate) apart: usize,
+    /// Rule 2: the part certified outside its own face.
+    pub(crate) outside_a: usize,
+    /// Rule 3: the other face certified off the part's ball.
+    pub(crate) outside_b: usize,
+    /// Rule 4: the part's ball within an edge's tolerance tube.
+    pub(crate) tube: usize,
+}
+
+/// The tangent-vertex cover (design 1454): that faces `a` and `b`,
+/// sharing `vertices`, have no common point in `region` (boxes in model
+/// space) but within `reach` of a shared vertex or within the tolerance
+/// tube of an edge of either face at one.
+///
+/// Face `a`'s parameter box is halved breadth first, along whichever
+/// parameter adds more to the enclosure. A part's patch is its certified
+/// box (`Sheet::jet_box_in`), its ball the box's middle and half
+/// diagonal. A part whose patch misses every box of `region`, or whose
+/// ball lies within `reach` of a shared vertex (a touch, by the rule
+/// `prune` applies), is left out; any other is settled by:
+/// 1. `b`'s implicit form signed over the part: `a` keeps off `b`'s
+///    surface there;
+/// 2. the part certified outside face `a` ([`outside`]);
+/// 3. the ball within the tolerance tube of an edge of `a` or `b` at a
+///    shared vertex ([`in_tube`]): a contact there is on that face's
+///    boundary, a touch;
+/// 4. face `b` certified off the ball ([`face_off_ball`]), tried last as
+///    it costs the most.
+///
+/// (The design numbers the tube 4 and `b`'s region 3; the order here is
+/// by cost.) A part none settles is halved, to [`COVER_DEPTH`]. Every
+/// rule is a certified exclusion or a tube the kernel counts as
+/// boundary, so a common point inside both faces, clear of every tube
+/// and reach, settles in no part. `Ok` with the counts where every part
+/// settled; `Err(Uncertain)` where `b`'s surface has no implicit form, a
+/// fin of either face has no pcurve, a patch can't be enclosed, a part
+/// is past [`COVER_DEPTH`] or past `cells` parts, or the meter halts.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn face_cover(
+    body: &Body,
+    a: FaceId,
+    b: FaceId,
+    region: &[Box3],
+    vertices: &[VertexId],
+    reach: f64,
+    cells: usize,
+    m: &Meter,
+) -> Result<Cover, Failure> {
+    let surface = &body.surfaces[body.faces[a].surface];
+    let other = &body.surfaces[body.faces[b].surface];
+    let imp = Implicit::of(other).ok_or(Failure::Uncertain)?;
+    let sheet = Sheet::of(surface);
+    let field = Field {
+        sheet,
+        form: Form::Implicit(&imp),
+        table: m.enclosures(),
+    };
+    let boundary = boundary_of(body, a).ok_or(Failure::Uncertain)?;
+    if boundary_of(body, b).is_none() {
+        return Err(Failure::Uncertain);
+    }
+    let periods = surface.periods();
+    let points: Vec<Point3> = vertices.iter().map(|&v| body.vertices[v].point).collect();
+    // The edges of either face at a shared vertex: their tubes.
+    let mut tubes: Vec<EdgeId> = [a, b]
+        .iter()
+        .flat_map(|&f| {
+            body.face_loops(f)
+                .flat_map(|l| {
+                    body.loop_fins(l)
+                        .map(|fin| body.fins[fin].edge)
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|&e| {
+            let x = &body.edges[e];
+            vertices.contains(&x.start) || vertices.contains(&x.end)
+        })
+        .collect();
+    tubes.sort();
+    tubes.dedup();
+    let mut cover = Cover::default();
+    let mut queue = VecDeque::from([(parameter_box(body, a), 0u32)]);
+    while let Some((c, depth)) = queue.pop_front() {
+        cover.parts += 1;
+        if cover.parts > cells {
+            return Err(Failure::Uncertain);
+        }
+        m.charge(sheet.cost())?;
+        let j = sheet
+            .jet_box_in(c, m.enclosures())
+            .ok_or(Failure::Uncertain)?;
+        let bx = image_box(&j);
+        if !region.iter().any(|r| r.intersects(&bx)) {
+            cover.away += 1;
+            continue;
+        }
+        let centre = bx.min() + (bx.max() - bx.min()) * 0.5;
+        let radius = (bx.max() - bx.min()).length() / 2.0;
+        if points.iter().any(|p| p.distance(centre) + radius <= reach) {
+            cover.reach += 1;
+            continue;
+        }
+        let e = field.enclose(c);
+        if e.is_some_and(|e| signed(e.v)) {
+            cover.apart += 1;
+            continue;
+        }
+        if outside(body, a, &boundary, periods, c) {
+            cover.outside_a += 1;
+            continue;
+        }
+        let tube = tubes.iter().any(|&t| {
+            let x = &body.edges[t];
+            in_tube(
+                &body.curves[x.curve],
+                x.interval,
+                centre,
+                radius,
+                x.tolerance.get(),
+            )
+        });
+        if tube {
+            cover.tube += 1;
+            continue;
+        }
+        match face_off_ball(body, b, centre, radius, m) {
+            Ok(true) => {
+                cover.outside_b += 1;
+                continue;
+            }
+            Err(_) if m.halted() => return Err(Failure::Uncertain),
+            _ => {}
+        }
+        if depth >= COVER_DEPTH {
+            return Err(Failure::Uncertain);
+        }
+        let [[u0, u1], [v0, v1]] = c;
+        let along_u = match e {
+            Some(e) => e.d[0].mag() * (u1 - u0) >= e.d[1].mag() * (v1 - v0),
+            None => u1 - u0 >= v1 - v0,
+        };
+        if along_u {
+            let mid = (u0 + u1) / 2.0;
+            queue.push_back(([[u0, mid], [v0, v1]], depth + 1));
+            queue.push_back(([[mid, u1], [v0, v1]], depth + 1));
+        } else {
+            let mid = (v0 + v1) / 2.0;
+            queue.push_back(([[u0, u1], [v0, mid]], depth + 1));
+            queue.push_back(([[u0, u1], [mid, v1]], depth + 1));
+        }
+    }
+    Ok(cover)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1288,6 +1502,53 @@ mod tests {
     use crate::geom::{Frame, Line2, Plane, Point2, Point3, Vector2, Vector3};
     use core::f64::consts::PI;
     use std::sync::Arc;
+
+    /// A ball lies in a line's tolerance tube only when its centre is
+    /// within the tolerance less its radius of some point of the range,
+    /// and never past the range's ends by more than that.
+    #[test]
+    fn a_ball_is_in_a_tube_only_within_the_tolerance() {
+        use crate::geom::{Curve, Line};
+        let line = Curve::Line(
+            Line::new(Point3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 0.0, 0.0)).unwrap(),
+        );
+        let range = [0.0, 1.0];
+        let tol = 1e-5;
+        // Within: 4e-6 off the line, radius 4e-6.
+        assert!(in_tube(
+            &line,
+            range,
+            Point3::new(0.5, 4e-6, 0.0),
+            4e-6,
+            tol
+        ));
+        // Too far: 7e-6 off, radius 4e-6, so the ball reaches 1.1e-5.
+        assert!(!in_tube(
+            &line,
+            range,
+            Point3::new(0.5, 7e-6, 0.0),
+            4e-6,
+            tol
+        ));
+        // A ball as wide as the tube is never in it.
+        assert!(!in_tube(&line, range, Point3::new(0.5, 0.0, 0.0), tol, tol));
+        // Past the range's end by more than the tolerance less the radius.
+        assert!(!in_tube(
+            &line,
+            range,
+            Point3::new(1.0 + 8e-6, 0.0, 0.0),
+            4e-6,
+            tol
+        ));
+        // At the end, inside.
+        assert!(in_tube(
+            &line,
+            range,
+            Point3::new(1.0 + 2e-6, 0.0, 0.0),
+            4e-6,
+            tol
+        ));
+    }
 
     /// #585: blocks stacked face to face, the upper one's bottom a few
     /// ulps above the lower one's top (Voron's molex body: 4e-17 m), are
