@@ -644,7 +644,7 @@ pub fn describe(
 pub fn ratsnest(
     session: &mut Session,
     board: &str,
-    net: Option<&str>,
+    asked: &[String],
     reference: Option<&str>,
 ) -> Result<Value> {
     let id = find(session.project(), board)?.id.clone();
@@ -652,14 +652,14 @@ pub fn ratsnest(
     let p = session.project();
     let b = &p.boards[&id];
     let file = board_of(b)?;
-    let net = match net {
-        Some(n) => Some(super::route::net_of(
-            &super::route::nets(p, &file.design)?,
-            &file.design,
-            n,
-        )?),
-        None => None,
-    };
+    // The nets asked, any of them (repeatable since ryueda 17.D's round).
+    let mut wanted: Vec<String> = Vec::new();
+    if !asked.is_empty() {
+        let all = super::route::nets(p, &file.design)?;
+        for n in asked {
+            wanted.push(super::route::net_of(&all, &file.design, n)?);
+        }
+    }
     let (_, occs) = occ::occurrences(p, &file.design)?;
     // A part by its label (`R1`) or its occurrence path (`c0/r1`): its
     // pads' references are by label either way.
@@ -679,8 +679,7 @@ pub fn ratsnest(
     let out: Vec<Value> = connections(&c)
         .into_iter()
         .filter(|v| {
-            net.as_ref()
-                .is_none_or(|n| v["net"].as_str() == Some(n.as_str()))
+            wanted.is_empty() || wanted.iter().any(|n| v["net"].as_str() == Some(n.as_str()))
         })
         .filter(|v| {
             prefix.as_ref().is_none_or(|pre| {
@@ -988,9 +987,11 @@ pub fn place(
         if let Some(r) = given(a, "rotation") {
             pl.rotation_mdeg = rotation(Some(r))?;
         }
-        // A move (`at`) is to the top unless it says otherwise, as stage 5
-        // placed parts; a request without `at` keeps the part's side.
-        if given(a, "side").is_some() || given(a, "at").is_some() {
+        // A part placed for the first time is on the top unless it says
+        // otherwise, as stage 5 placed parts; a placed part keeps its side
+        // when moved (ryueda 17.D's round: a move without `side` put the
+        // bottom C10 on the top).
+        if given(a, "side").is_some() || (had.is_none() && given(a, "at").is_some()) {
             pl.side = side_of(a.get("side").and_then(Value::as_str))?;
         }
         // Constraints: any given replace the list.
