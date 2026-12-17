@@ -1385,3 +1385,55 @@ fn a_bead_open_at_the_edge_and_round_inside_lists_and_marks() {
     assert_eq!(outer_loops(&f), 1, "{f}");
     assert_eq!(f["forms"][0]["ends"], json!(["open", "round"]), "{f}");
 }
+
+/// A fixed line `m1` from (30, 30) to (70, 30) mm in sketch `t`, inside
+/// the plate (ryucad 45.B).
+fn inner_path(s: &mut Session) {
+    let mut ops = Vec::new();
+    for (id, at) in [("k5", [30.0, 30.0]), ("k6", [70.0, 30.0])] {
+        ops.push(json!({"op": "add", "id": id, "type": "point", "at": at}));
+        ops.push(json!({"op": "add", "type": "fix", "a": id}));
+    }
+    ops.push(json!({"op": "add", "id": "m1", "type": "line", "start": "k5", "end": "k6"}));
+    must(
+        s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "t", "ops": ops}),
+    );
+}
+
+#[test]
+fn a_square_and_ramp_ended_bead_lists_marks_and_flattens_square() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    inner_path(&mut s);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "m1", "shape": "bead",
+               "profile": "flat", "width": "10 mm", "depth": "3 mm",
+               "ends": ["square", "ramp"], "ramp": {"angle": "45 deg"}}),
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(outer_loops(&f), 1, "{f}");
+    let b = &f["forms"][0];
+    assert_eq!(b["ends"], json!(["square", "ramp"]), "{b}");
+    // Its outline is square across both ends: two corners at its far x,
+    // two at its near.
+    let fp = b["outline_mm"].as_array().unwrap();
+    let xs: Vec<f64> = fp.iter().map(|p| p[0].as_f64().unwrap()).collect();
+    let (lo, hi) = xs
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+    assert_eq!(
+        xs.iter().filter(|x| (*x - hi).abs() < 1e-6).count(),
+        2,
+        "{b}"
+    );
+    assert_eq!(
+        xs.iter().filter(|x| (*x - lo).abs() < 1e-6).count(),
+        2,
+        "{b}"
+    );
+    let v = must(&mut s, "forms.list", json!({"part": "p"}));
+    assert_eq!(v["forms"][0]["ends"], json!(["square", "ramp"]), "{v}");
+}
