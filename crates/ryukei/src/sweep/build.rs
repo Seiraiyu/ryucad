@@ -19,6 +19,7 @@
 use crate::Error;
 use crate::euler::{Corner, kfmrh, kvr, mef, mekr, mev, mvfs, mvr, mvs, set_surface};
 use crate::geom::Point3;
+use crate::name::Derive;
 use crate::name::{Name, OpKey, Role, SweepRole};
 use crate::topo::{
     Body, CurveId, EdgeId, FaceId, FinId, LoopId, RegionId, Sense, SurfaceId, VertexId,

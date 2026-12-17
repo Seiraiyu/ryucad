@@ -237,8 +237,9 @@ fn thin_in(
                     break;
                 }
                 let got = m.par_map(is, |m, &i| {
-                    // A face that doesn't mesh at this chord leaves its
-                    // pairs unchecked.
+                    // A face that doesn't mesh at this chord has no
+                    // `Prep`: its pairs are judged by their last round's
+                    // bound, and are unchecked only where there is none.
                     let mesh = tessellate_faces_in(body, &[faces[i]], &params, m);
                     let mesh = mesh.ok()?;
                     if !mesh.faults.is_empty() {

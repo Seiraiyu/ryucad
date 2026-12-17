@@ -17,6 +17,7 @@ use core::f64::consts::TAU;
 use ryukei::ProfileError;
 use ryukei::geom::{Circle2, Curve2, Frame, Frame2, Line2, Point2, Vector2};
 use ryukei::math;
+use ryukei::name::Derive;
 use ryukei::name::OpKey;
 use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile};
 use serde_json::{Value, json};

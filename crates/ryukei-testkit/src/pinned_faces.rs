@@ -14,6 +14,7 @@ use core::f64::consts::FRAC_PI_4;
 use ryukei::blend::{BlendKind, EdgeBlend, blend};
 use ryukei::boolean::{BooleanOp, Tool, boolean};
 use ryukei::geom::{Rigid, Surface, Vector3};
+use ryukei::name::Derive;
 use ryukei::name::{FaceRole, Name, OpKey, Role, ToolKey};
 use ryukei::primitive;
 use ryukei::topo::{Body, EntityId, FaceId};

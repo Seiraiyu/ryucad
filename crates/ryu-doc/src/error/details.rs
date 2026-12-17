@@ -256,6 +256,8 @@ details! {
         key("missing", Any, "What is missing."),
         key("entry", Any, "The entry at fault."),
         key("listed", Arr, "The values the standard lists."),
+        key("why", Str, "Why the value isn't built in, as a code (`paid_standard`)."),
+        key("built_in", Arr, "The common-practice fastener standards built in, with their sizes."),
         key("todo", Arr, "What is left to fix before it can be saved."),
         key("constraint", Str, "The sketch constraint at fault."),
         key("allowed", Arr, "The values the parameter takes."),
@@ -275,6 +277,7 @@ details! {
         alias("parameter", "param"),
         key("sketch", Str, "The sketch asked for."),
         key("block", Str, "The block asked for."),
+        key("topic", Str, "The docs topic asked for (`ryucad docs`)."),
         key("sheet", Str, "The sheet asked for."),
         key("sheets", Arr, "The sheets there are."),
         key("net", Str, "The net asked for."),
@@ -326,6 +329,8 @@ details! {
         key("id", Str, "The ID asked for."),
         key("file", Str, "The file it was looked for in."),
         key("size", Any, "The size asked for."),
+        key("why", Str, "Why the value isn't built in, as a code (`paid_standard`)."),
+        key("built_in", Arr, "The common-practice fastener standards built in, with their sizes."),
         key("import", Str, "The mapping asked for."),
         key("imports", Arr, "The mappings there are."),
         key("move", Num, "The index of the schematic move that named it."),
@@ -338,6 +343,8 @@ details! {
         key("reason", Str, "Why, as a word agents branch on (`no_hole`)."),
         key("seed", Any, "The reference's seed."),
         key("axis", Any, "The axis asked for."),
+        key("known", Arr, "The names there are, for one that matched nothing: a guide's topics."),
+        key("candidates", Arr, "The names it could mean, when it named several."),
     ],
     InvalidDocument => [
         key("entity", Str, "The entity at fault."),
@@ -533,6 +540,12 @@ details! {
         key("from", Str, "The copper layer the via starts on."),
         key("to", Str, "The copper layer the via ends on."),
     ],
+    DrcConnectOffCentre => [
+        key("to", Str, "The via or pad the track touches."),
+        key("layer", Str, "The copper layer they touch on."),
+        key("at", Arr, "The via's or pad's centre, its connect point, in nanometres."),
+        key("off_nm", Num, "The distance from the centre to the track's nearest vertex, in nanometres."),
+    ],
     DrcHoleClearance => [
         key("layer", Str, "The copper layer the gap was measured on."),
         key("layers", Arr, "The copper layers the item is on."),
@@ -542,6 +555,10 @@ details! {
         key("uncertain", Bool, "Whether the verdict is uncertain."),
         key("plated", Bool, "Whether the hole is plated."),
         key("rule_nm", Num, "The hole clearance asked for, in nanometres."),
+    ],
+    DrcViaInPad => [
+        key("layer", Str, "The outer copper layer the via meets the pad on."),
+        key("uncertain", Bool, "Whether the verdict is uncertain."),
     ],
     ImportConflict => [
         key("item", Str, "The item whose field changed on both sides."),
@@ -606,6 +623,12 @@ details! {
     ],
     BoardPresetNotFound => [
         key("preset", Str, "The preset asked for."),
+    ],
+    PresetLayersMismatch => [
+        key("preset", Str, "The board's preset."),
+        key("preset_layers", Num, "Its copper layers."),
+        key("layers", Num, "The board's copper layers."),
+        key("presets", Arr, "The presets with the board's count: `board edit --preset` takes one."),
     ],
     RuleBelowPreset => [
         key("floor_nm", Num, "The preset's floor, in nanometres."),
@@ -1270,6 +1293,12 @@ details! {
         key("item", Str, "The record or object (`record 412`, `R7`)."),
         key("reason", Str, "Why, as a word agents branch on (`half_grid`, `placed_twice`, `no_top`)."),
     ],
+    ImportScopeAmbiguous => [
+        key("source", Str, "The project file, as the import names it."),
+        key("item", Str, "`HierarchyMode`."),
+        key("tops", Arr, "The sheets no sheet symbol places, in the project's order."),
+        key("resolved", Str, "The scope the first of them gave: `hierarchical`, `flat` or `global`."),
+    ],
     ImportShapeAsPour => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The shape (`Fills6 3`, `Regions6 12`)."),
@@ -1635,6 +1664,12 @@ details! {
         key("comment", Str, "The assumption."),
         key("pins", Arr, "What it marks."),
         key("confirm", Str, "What would confirm it."),
+    ],
+    QueryInvalid => [
+        key("term", Str, "The term that doesn't read, as written."),
+        key("at", Num, "Its byte offset in the text form, when it was text."),
+        key("keys", Arr, "The keys a query takes, when the key was unknown."),
+        key("kinds", Arr, "The kinds `kind` takes, when the kind was unknown."),
     ],
 }
 
@@ -2148,6 +2183,7 @@ mod tests {
             Code::DrcKeepoutHeight,
             Code::KeepoutHeightUnknown,
             Code::DrcViaSpan,
+            Code::DrcConnectOffCentre,
             Code::DrcHoleClearance,
             Code::SilkRefOverlap,
             Code::ImportConflict,

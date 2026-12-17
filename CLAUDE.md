@@ -88,7 +88,7 @@ ryucad export <part> --out <file.stl|file.3mf> [--chord 0.01mm] [--angle 15deg] 
 ryucad export <part> --out <file.usda> [--no-brep|--no-mesh] [--pipe-tolerance 0.0001mm]  # as USD: omniSolid BrepArrays and meshes, instanced
 cargo test -p ryukei-bench --features occt,formats --release --test formats -- --nocapture   # STL read by OCCT, 3MF by lib3mf; devcontainer only
 cargo test -p ryukei-bench --features usd --release --test usd -- --nocapture   # USD opened by OpenUSD, validated and imported into SMLib by usd-brep; devcontainer only
-cd fuzz && cargo +nightly fuzz run predicates               # needs nightly + cargo-fuzz (targets also: interval, euler, nurbs, mesh, feature, sweep, intersect, general, boolean, blend, expr, sketch, mate, merge, pdm, step, heal, tolerant, self_union, codec, eda, eda_pdm, footprint, ipc2581, kicad, kicad_project, import_write, cfb, altium, odb, shapes, hole_spec, batch, copper, plm, ipc2581_read, edif, sim, touchstone, title_block; run offset with ASAN_OPTIONS=quarantine_size_mb=64, #746)
+cd fuzz && cargo +nightly fuzz run predicates               # needs nightly + cargo-fuzz (targets also: interval, euler, nurbs, mesh, feature, sweep, intersect, general, boolean, blend, expr, sketch, mate, merge, pdm, step, heal, tolerant, self_union, codec, eda, eda_pdm, footprint, ipc2581, kicad, kicad_project, import_write, cfb, altium, odb, shapes, hole_spec, batch, copper, plm, ipc2581_read, edif, sim, touchstone, title_block, query; run offset with ASAN_OPTIONS=quarantine_size_mb=64, #746)
 sh scripts/test-install.sh target/release/ryucad          # install.sh against a fake release
 sh scripts/smoke.sh target/release/ryucad target/release/ryucad-app   # an agent session, then the app's offscreen frame
 cargo run -p ryueda -- <command>                          # the ryueda CLI (`ryueda --help`); run in a ryueda project folder, or with -C <dir>
@@ -147,7 +147,8 @@ The product targets Windows, macOS, and Linux natively, not just WSL. CI (`.gith
 
 ## Layout
 
-- `crates/ryu-math`: deterministic scalar math (library): `libm` and `sqrt`, the same bits everywhere. `ryukei` re-exports it as `ryukei::math`, which kernel code uses.
+- `crates/ryu-math`: deterministic scalar math (library): `libm` and `sqrt`, the same bits everywhere. `ryukei` re-exports it as `ryukei::math`, which kernel code uses. Its `tol` holds the numeric policy's constants (`LINEAR_RESOLUTION`, `ANGULAR_RESOLUTION`, `SIZE_BOX_HALF`), which `ryukei::tol` re-exports.
+- `crates/ryu-name`: the stable name's value type (library): `Name`, its text and nothing else; `ryukei::name` re-exports it and derives names through its `Derive` trait. It depends on nothing.
 - `crates/ryukei`: the B-rep geometry kernel (library).
 - `crates/ryusketch`: the 2D constraint solver for sketches (library), and `ryusketch::core`, the solver apart from sketches. It depends on `ryukei` only for `math`.
 - `crates/ryumate`: the rigid-body mate solver for assemblies (library), over `ryusketch::core`. It depends on `ryukei` only for `math`, and never reads files, documents or sessions.
@@ -241,6 +242,7 @@ What each phase decided is recorded per area under `docs/claude/`. Read the guid
 - `docs/claude/ryucad-drawings.md` — drawings: ryu-draw, drawing and template files, views through ryukei's projection, layout, PDF, SVG and PNG
 - `docs/claude/ryucad-scripting.md` — scripting: `ryucad session --stdio`, paths made absolute, the in-process fallback, cancel
 - `docs/claude/ryucad-python.md` — the Python client: finding ryucad, the session, errors, tests and publishing
+- `docs/claude/ryucad-agents.md` — ryucad for agents: the skills in the binary, `ryucad docs`, `skills install`, the help pointer, AGENTS.md, `--print-request`, the drift tests
 - `docs/claude/ryupdm.md` — the PDM data model and local PDM
 - `docs/claude/ryupdm-review.md` — hosted review
 - `docs/claude/shared-crates.md` — ryu-math, ryu-doc, ryu-session
@@ -256,6 +258,7 @@ What each phase decided is recorded per area under `docs/claude/`. Read the guid
 - `docs/claude/ryueda-board.md` — ryueda boards: board files, placements, shapes, the stroke font, renders, routes and DRC, fabrication outputs, the breakout, the buck, routing, pairs and impedance, the RP2040
 - `docs/claude/ryueda-sim.md` — ryueda simulation: models on library components, SPICE files, testbenches, SI and PI, design review
 - `docs/claude/ryueda-import.md` — ryueda design import: the import model and writer, KiCad projects, updates and checks, Altium, Cadence, the gate
+- `docs/claude/ryueda-agents.md` — ryueda for agents: skills, `ryueda docs`, `skills install`, the help pointer, the drift tests
 
 When a plan records what it decided, it edits or adds only its area's file under `docs/claude/`. It doesn't touch CLAUDE.md, except to add one import line here for a new area, and it never writes project status anywhere in the repo.
 

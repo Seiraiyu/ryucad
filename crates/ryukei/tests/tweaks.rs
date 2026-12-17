@@ -9,6 +9,7 @@ use ryukei::geom::{
     Curve2, Frame, KnotVector, Line2, NurbsSurface, Plane, Point2, Point3, Rigid, Surface, Vector3,
 };
 use ryukei::mesh::{MeshParams, check_mesh, tessellate};
+use ryukei::name::Derive;
 use ryukei::name::{FaceRole, Name, OpKey, Role, ToolKey};
 use ryukei::primitive;
 use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude};

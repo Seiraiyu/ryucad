@@ -17,6 +17,15 @@
 //! number. A part's revision hashes the entries its holes read (tag
 //! `ryucad.hole_standards`).
 //!
+//! A `note` (text, 1 to 500 characters, no control characters) may cite
+//! where values came from, at four levels, the most specific winning: the
+//! file, a standard (a key beside its sizes), a size (a key in its entry)
+//! and one value (`{"value": "3.4 mm", "note": "ISO 273 medium"}` where a
+//! length, angle or number stands). A file with any note is format 2, so
+//! older builds refuse it as too new; one with none is format 1, its
+//! bytes unchanged (design 1404). Notes aren't sizes: no revision hashes
+//! them.
+//!
 //! ```json
 //! {
 //!   "fasteners": {"house_cap": {"M5": {"clearance": {"normal": "5.6 mm"}}}},
@@ -38,7 +47,9 @@ use std::collections::BTreeMap;
 
 pub const HOLE_STANDARDS: &str = "hole_standards.json";
 pub const KIND: &str = "ryucad.hole_standards";
-pub const FORMAT: u64 = 1;
+pub const FORMAT: u64 = 2;
+/// The format of a table with no note, which every build reads.
+pub const PLAIN_FORMAT: u64 = 1;
 /// The tag of the piece of a part's revision holding the entries its
 /// holes read.
 pub const TAG: &str = "ryucad.hole_standards";
@@ -92,10 +103,134 @@ impl Kind {
     }
 }
 
+/// Where a note stands.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NoteAt {
+    File,
+    Standard(Kind, String),
+    Size(Kind, String, String),
+    /// One value: a JSON pointer within the size's entry (`/clearance/normal`).
+    Value(Kind, String, String, String),
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HoleStandards {
     pub threads: BTreeMap<String, BTreeMap<String, ThreadEntry>>,
     pub fasteners: BTreeMap<String, BTreeMap<String, FastenerEntry>>,
+    pub notes: BTreeMap<NoteAt, String>,
+}
+
+fn check_note(v: &Value, at: &str) -> Result<String> {
+    v.as_str()
+        .filter(|s| (1..=500).contains(&s.chars().count()) && !s.chars().any(char::is_control))
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            invalid(
+                at,
+                "a note is text of 1 to 500 characters, with no control characters",
+            )
+        })
+}
+
+/// `{"value": x, "note": n}` anywhere under `x`, replaced by `x`; each
+/// found with its pointer within the entry.
+fn noted_values(
+    x: &mut Value,
+    inner: &str,
+    at: &str,
+    found: &mut Vec<(String, String)>,
+) -> Result<()> {
+    match x {
+        Value::Object(o) if o.len() == 2 && o.contains_key("value") && o.contains_key("note") => {
+            let n = check_note(&o["note"], &format!("{at}{inner}/note"))?;
+            let value = o["value"].clone();
+            if !(value.is_string() || value.is_number()) {
+                return Err(invalid(
+                    &format!("{at}{inner}/value"),
+                    "a noted value is a length, an angle or a number",
+                ));
+            }
+            found.push((inner.to_owned(), n));
+            *x = value;
+        }
+        Value::Object(o) => {
+            for (k, y) in o.iter_mut() {
+                noted_values(y, &format!("{inner}/{}", esc(k)), at, found)?;
+            }
+        }
+        Value::Array(a) => {
+            for (i, y) in a.iter_mut().enumerate() {
+                noted_values(y, &format!("{inner}/{i}"), at, found)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The table without its notes, the notes by where they stand, and the
+/// pointer of the first (for a format 1 file's refusal).
+type Stripped = (Value, BTreeMap<NoteAt, String>, Option<String>);
+
+fn strip_notes(v: &Value) -> Result<Stripped> {
+    let mut v = v.clone();
+    let mut notes = BTreeMap::new();
+    let mut first: Option<String> = None;
+    let Some(root) = v.as_object_mut() else {
+        return Ok((v, notes, None));
+    };
+    if let Some(n) = root.remove("note") {
+        notes.insert(NoteAt::File, check_note(&n, "/note")?);
+        first.get_or_insert_with(|| "/note".to_owned());
+    }
+    for kind in [Kind::Thread, Kind::Fastener] {
+        let Some(Value::Object(standards)) = root.get_mut(kind.key()) else {
+            continue;
+        };
+        for (std, sizes) in standards.iter_mut() {
+            let at = format!("/{}/{}", kind.key(), esc(std));
+            let Value::Object(sizes) = sizes else {
+                continue;
+            };
+            if let Some(n) = sizes.remove("note") {
+                let p = format!("{at}/note");
+                notes.insert(NoteAt::Standard(kind, std.clone()), check_note(&n, &p)?);
+                first.get_or_insert(p);
+            }
+            for (size, entry) in sizes.iter_mut() {
+                let at = format!("{at}/{}", esc(size));
+                let Value::Object(e) = entry else {
+                    continue;
+                };
+                if let Some(n) = e.remove("note") {
+                    let p = format!("{at}/note");
+                    notes.insert(
+                        NoteAt::Size(kind, std.clone(), size.clone()),
+                        check_note(&n, &p)?,
+                    );
+                    first.get_or_insert(p);
+                }
+                let mut found = Vec::new();
+                for (field, x) in e.iter_mut() {
+                    noted_values(x, &format!("/{}", esc(field)), &at, &mut found)?;
+                }
+                for (inner, n) in found {
+                    first.get_or_insert_with(|| format!("{at}{inner}/note"));
+                    notes.insert(NoteAt::Value(kind, std.clone(), size.clone(), inner), n);
+                }
+            }
+        }
+    }
+    Ok((v, notes, first))
+}
+
+/// The lowest format that holds `v`: format 2 when a note stands
+/// anywhere in it, else 1 (the merge driver writes merged tables so).
+pub fn format_of(v: &Value) -> u64 {
+    match strip_notes(v) {
+        Ok((_, notes, _)) if notes.is_empty() => PLAIN_FORMAT,
+        _ => FORMAT,
+    }
 }
 
 /// A JSON pointer's escaping of one key (`1/8` is `1~18`).
@@ -366,20 +501,44 @@ fn check_gap(standard: Standard, size: &str, e: &ThreadEntry, at: &str) -> Resul
         }
         return Ok(());
     };
-    for (k, given) in [("pitch", e.pitch.is_some()), ("tpi", e.tpi.is_some())] {
-        if given {
-            return Err(shadows(key, size, k, &format!("{at}/{k}")));
-        }
+    // A unified size built in since ryucad 46 may have been the
+    // project's: an exact restatement of it reads, and the built-in is
+    // used (design 1404, "no existing file moves").
+    let widened = !standard.is_pipe()
+        && standard != Standard::IsoMetric
+        && t.major
+            .is_some_and(|m| m.value > ryu_standards::unified::WIDENED_ABOVE);
+    let nm = |q: &Quantity| (q.meters() * 1e9).round() as i64;
+    let same_tpi = e.tpi.as_ref().is_some_and(|n| {
+        ryu_standards::thread::Pitch::Tpi10((n.number() * 10.0).round() as u32) == t.pitch.value
+    });
+    if e.pitch.is_some() {
+        return Err(shadows(key, size, "pitch", &format!("{at}/pitch")));
+    }
+    if e.tpi.is_some() && !(widened && same_tpi) {
+        return Err(shadows(key, size, "tpi", &format!("{at}/tpi")));
     }
     for (k, d) in [("major", &e.major), ("minor", &e.minor)] {
         let p = format!("{at}/{k}");
         match d {
-            Some(Diameters::Basic(_)) if t.major.is_some() => {
-                return Err(shadows(key, size, k, &p));
+            Some(Diameters::Basic(q)) if t.major.is_some() => {
+                let same = k == "major" && t.major.is_some_and(|m| m.value == nm(q));
+                if !(widened && same) {
+                    return Err(shadows(key, size, k, &p));
+                }
             }
             Some(Diameters::Classes(m)) => {
-                for class in m.keys() {
-                    if lookup(standard, size, None, Some(class)).is_ok() {
+                for (class, [lo, hi]) in m {
+                    let Ok(b) = lookup(standard, size, None, Some(class)) else {
+                        continue;
+                    };
+                    let same = match k {
+                        "minor" => b
+                            .minor
+                            .is_some_and(|(a, c)| (a.value, c.value) == (nm(lo), nm(hi))),
+                        _ => b.major_min.is_some_and(|a| a.value == nm(lo)),
+                    };
+                    if !(widened && same) {
                         return Err(shadows(key, size, &format!("{k} in {class}"), &p));
                     }
                 }
@@ -392,7 +551,14 @@ fn check_gap(standard: Standard, size: &str, e: &ThreadEntry, at: &str) -> Resul
 
 impl HoleStandards {
     pub fn from_json(v: &Value) -> Result<HoleStandards> {
-        let mut o = header(v, KIND, FORMAT)?;
+        let (plain, notes, first) = strip_notes(v)?;
+        let mut o = header(&plain, KIND, FORMAT)?;
+        if let Some(at) = first
+            && plain["format"].as_u64() == Some(PLAIN_FORMAT)
+        {
+            return Err(invalid(&at, "a note needs format 2: write \"format\": 2")
+                .with("reason", "note_needs_format_2"));
+        }
         let mut out = HoleStandards::default();
         if let Some(t) = o.take_opt("threads") {
             let t = t
@@ -439,11 +605,17 @@ impl HoleStandards {
             }
         }
         o.finish()?;
+        out.notes = notes;
         Ok(out)
     }
 
     pub fn to_json(&self) -> Value {
-        let mut v = json!({"format": FORMAT, "kind": KIND});
+        let format = if self.notes.is_empty() {
+            PLAIN_FORMAT
+        } else {
+            FORMAT
+        };
+        let mut v = json!({"format": format, "kind": KIND});
         if !self.threads.is_empty() {
             v["threads"] = json!(
                 self.threads
@@ -474,7 +646,71 @@ impl HoleStandards {
                     .collect::<Map<String, Value>>()
             );
         }
+        self.dress(&mut v);
         v
+    }
+
+    /// Puts each note back where it stands in `v`, this table's JSON.
+    fn dress(&self, v: &mut Value) {
+        for (at, n) in &self.notes {
+            match at {
+                NoteAt::File => v["note"] = json!(n),
+                NoteAt::Standard(k, s) => v[k.key()][s]["note"] = json!(n),
+                NoteAt::Size(k, s, z) => v[k.key()][s][z]["note"] = json!(n),
+                NoteAt::Value(k, s, z, p) => {
+                    if let Some(x) = v[k.key()][s][z].pointer_mut(p) {
+                        let value = x.take();
+                        *x = json!({"value": value, "note": n});
+                    }
+                }
+            }
+        }
+    }
+
+    /// The note that applies to one value of an entry, the most specific
+    /// first: the value's, the size's, the standard's, the file's.
+    pub fn note(&self, kind: Kind, standard: &str, size: &str, at: &str) -> Option<&str> {
+        let (s, z) = (standard.to_owned(), size.to_owned());
+        [
+            NoteAt::Value(kind, s.clone(), z.clone(), at.to_owned()),
+            NoteAt::Size(kind, s.clone(), z),
+            NoteAt::Standard(kind, s),
+            NoteAt::File,
+        ]
+        .iter()
+        .find_map(|k| self.notes.get(k))
+        .map(String::as_str)
+    }
+
+    /// The note of a standard as a whole: its own, else the file's.
+    pub fn standard_note(&self, kind: Kind, standard: &str) -> Option<&str> {
+        self.notes
+            .get(&NoteAt::Standard(kind, standard.to_owned()))
+            .or(self.notes.get(&NoteAt::File))
+            .map(String::as_str)
+    }
+
+    /// One entry with the notes on it (the size's and its values'), as
+    /// `standards` shows it; `entry_json` is what a revision hashes.
+    pub fn entry_json_noted(&self, kind: Kind, standard: &str, size: &str) -> Option<Value> {
+        let mut e = self.entry_json(kind, standard, size)?;
+        for (at, n) in &self.notes {
+            match at {
+                NoteAt::Size(k, s, z) if (*k, s.as_str(), z.as_str()) == (kind, standard, size) => {
+                    e["note"] = json!(n);
+                }
+                NoteAt::Value(k, s, z, p)
+                    if (*k, s.as_str(), z.as_str()) == (kind, standard, size) =>
+                {
+                    if let Some(x) = e.pointer_mut(p) {
+                        let value = x.take();
+                        *x = json!({"value": value, "note": n});
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some(e)
     }
 
     pub fn thread(&self, standard: &str, size: &str) -> Option<&ThreadEntry> {
@@ -600,6 +836,108 @@ mod tests {
     }
 
     #[test]
+    fn a_size_built_in_since_46_may_be_restated_exactly() {
+        // #790's workaround: 2-4.5 UNC defined by the project before
+        // ryucad built it in. The same values still read.
+        let mut v = house();
+        v["threads"]["unc"] = json!({"2": {"tpi": 4.5, "major": "2 in", "tap_drill": "1.75 in"}});
+        assert!(HoleStandards::from_json(&v).is_ok());
+        // A differing value is the project's numbers against H28/2B's.
+        v["threads"]["unc"]["2"]["tpi"] = json!(4);
+        let e = HoleStandards::from_json(&v).unwrap_err();
+        assert_eq!(e.details["reason"], "shadows_builtin", "{e}");
+        assert_eq!(e.details["pointer"], "/threads/unc/2/tpi");
+        // At 1-3/4 in and below, restating is refused as before.
+        let mut v = house();
+        v["threads"]["unc"] = json!({"1-3/4": {"tpi": 5}});
+        assert_eq!(
+            HoleStandards::from_json(&v).unwrap_err().details["reason"],
+            "shadows_builtin"
+        );
+    }
+
+    #[test]
+    fn notes_read_at_every_level_and_write_back() {
+        let v = crate::doc::fixtures::noted_standards();
+        let t = HoleStandards::from_json(&v).unwrap();
+        assert_eq!(t.to_json(), v);
+        let note = |k, s, z, at| t.note(k, s, z, at);
+        assert_eq!(
+            note(Kind::Fastener, "house_cap", "M5", "/clearance/normal"),
+            Some("ISO 273 medium")
+        );
+        assert_eq!(
+            note(Kind::Fastener, "house_cap", "M5", "/clearance/close"),
+            Some("HS-12 table 4, the M5 row")
+        );
+        assert_eq!(
+            note(Kind::Fastener, "house_cap", "M6", "/clearance/close"),
+            Some("HS-12 table 4")
+        );
+        assert_eq!(
+            note(Kind::Fastener, "house_flat", "M5", "/clearance/normal"),
+            Some("house standard HS-12, rev C")
+        );
+        assert_eq!(
+            note(Kind::Thread, "iso_metric", "M6.5", "/minor/6H/0"),
+            Some("HS-12 table 2")
+        );
+        // The values read as they did without notes.
+        let plain = HoleStandards::from_json(&house()).unwrap();
+        assert_eq!(t.fasteners, plain.fasteners);
+        assert_eq!(t.threads, plain.threads);
+        // A table with no note writes format 1, its bytes unchanged.
+        assert_eq!(plain.to_json()["format"], 1);
+        assert_eq!(format_of(&v), 2);
+        assert_eq!(format_of(&house()), 1);
+    }
+
+    #[test]
+    fn a_note_needs_format_2_and_is_text() {
+        let mut v = crate::doc::fixtures::noted_standards();
+        v["format"] = json!(1);
+        let e = HoleStandards::from_json(&v).unwrap_err();
+        assert_eq!(e.code, Code::InvalidDocument);
+        assert_eq!(e.details["reason"], "note_needs_format_2");
+        assert_eq!(e.details["pointer"], "/note");
+        for bad in [
+            json!(""),
+            json!("a\u{7}b"),
+            json!(5),
+            json!("x".repeat(501)),
+        ] {
+            let mut v = crate::doc::fixtures::noted_standards();
+            v["fasteners"]["house_cap"]["note"] = bad;
+            let e = HoleStandards::from_json(&v).unwrap_err();
+            assert_eq!(e.details["pointer"], "/fasteners/house_cap/note", "{e}");
+        }
+        let mut v = crate::doc::fixtures::noted_standards();
+        v["format"] = json!(3);
+        assert_eq!(
+            HoleStandards::from_json(&v).unwrap_err().code,
+            Code::FormatTooNew
+        );
+    }
+
+    #[test]
+    fn an_entry_hashes_without_notes_and_shows_with_them() {
+        let t = HoleStandards::from_json(&crate::doc::fixtures::noted_standards()).unwrap();
+        let plain = HoleStandards::from_json(&house()).unwrap();
+        assert_eq!(
+            t.entry_json(Kind::Fastener, "house_cap", "M5"),
+            plain.entry_json(Kind::Fastener, "house_cap", "M5")
+        );
+        let shown = t
+            .entry_json_noted(Kind::Fastener, "house_cap", "M5")
+            .unwrap();
+        assert_eq!(shown["note"], "HS-12 table 4, the M5 row");
+        assert_eq!(
+            shown["clearance"]["normal"],
+            json!({"value": "5.6 mm", "note": "ISO 273 medium"})
+        );
+    }
+
+    #[test]
     fn bad_tables_say_where() {
         type Edit<'a> = &'a dyn Fn(&mut Value);
         let cases: [(Edit, &str); 4] = [
@@ -627,7 +965,7 @@ mod tests {
             assert_eq!(e.details["pointer"], pointer, "{pointer}: {e}");
         }
         let mut v = house();
-        v["format"] = json!(2);
+        v["format"] = json!(3);
         assert_eq!(
             HoleStandards::from_json(&v).unwrap_err().code,
             Code::FormatTooNew

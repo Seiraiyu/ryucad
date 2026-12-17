@@ -40,6 +40,7 @@ use crate::geom::{Point2, Point3};
 use crate::intersect::{
     Inclusion, Place, face_box, face_off_ball, point_in_body_in, point_in_face,
 };
+use crate::name::Derive;
 use crate::name::{Journal, Name, OpKey};
 use crate::split::Piece;
 use crate::tol::LINEAR_RESOLUTION;
@@ -183,6 +184,15 @@ pub(crate) fn global_in(
             .iter()
             .any(crate::check::inside_out),
         "a resolved offset is inside out"
+    );
+    // Folding pipes are the envelope's inverted faces, every piece of
+    // which is dropped (design 1448).
+    debug_assert!(
+        out.faces().all(|f| !matches!(
+            &out.surfaces[out.faces[f].surface],
+            crate::geom::Surface::Pipe(p) if p.folds()
+        )),
+        "a folding pipe survived the global offset"
     );
     if let Some((at, needed)) = past_cap(&out) {
         return Err(OffsetError::ToleranceTooLarge { at, needed }.into());

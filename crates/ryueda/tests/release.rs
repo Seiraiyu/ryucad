@@ -707,6 +707,23 @@ fn ryuedas_release_carries_the_app() {
     }
 }
 
+/// ryueda 15.F: every archive carries the agent skills, written and
+/// stamped by the built binary itself, and its smoke run installs them.
+#[test]
+fn ryuedas_release_carries_the_skills() {
+    let text =
+        std::fs::read_to_string(root().join(".github/workflows/ryueda-release.yml")).unwrap();
+    assert!(
+        text.contains("\"dist/$NAME/ryueda$x\" skills install --dir \"dist/$NAME/share/skills\""),
+        "the stage step writes share/skills with the built binary"
+    );
+    let smoke = std::fs::read_to_string(root().join("scripts/smoke-ryueda.sh")).unwrap();
+    assert!(
+        smoke.contains("skills install --dir"),
+        "the smoke run installs the skills"
+    );
+}
+
 /// ryuplm's desktop registration (design 938, Shipping): the files the
 /// installers register, each checked by full.yml's installers job.
 #[test]

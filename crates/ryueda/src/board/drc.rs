@@ -800,8 +800,16 @@ fn same_island(c: &Connectivity, a: &Key, b: &Key) -> bool {
     !islands_of(c, a).is_disjoint(&islands_of(c, b))
 }
 
-/// Tracks closer than the preset's mask rule to a mask opening on their
-/// side whose pad is on another island.
+/// Whether an item's copper lies wholly inside other items' (#1475: a
+/// stub from a via to its pad's centre, inside both): the copper boolean
+/// leaves it no piece of its own, so it has no island and adds no copper
+/// to judge; what covers it is judged.
+fn covered(c: &Connectivity, k: &Key) -> bool {
+    c.copper.is_resolved(k) && c.copper.pieces(k) == 0
+}
+
+/// Tracks and vias closer than the preset's mask rule to a mask opening
+/// on their side whose pad is on another island.
 pub fn mask_clearance(
     c: &Connectivity,
     s: &BoardShapes,
@@ -834,9 +842,12 @@ pub fn mask_clearance(
             .par_iter()
             .filter(|t| t.layer.index(n) == Some(layer))
             .flat_map_iter(|t| {
-                let body = Body::of_shape(&t.shape, &opts);
                 let tk = Key::Track(t.id.to_string());
                 let mut f = Vec::new();
+                if covered(c, &tk) {
+                    return f;
+                }
+                let body = Body::of_shape(&t.shape, &opts);
                 for n in index.near_body(0, &body, rule) {
                     let pd = &s.pads[n.key];
                     if !scope.reference(&c.built.reference(&tk)) && !scope.reference(&pd.reference)
@@ -879,6 +890,130 @@ pub fn mask_clearance(
             })
             .collect();
         out.extend(found);
+        // Vias, as tracks are (#1475): an untented via by another island's
+        // opening takes its solder.
+        let vias: Vec<Finding> = s
+            .vias
+            .par_iter()
+            .filter(|v| (v.from..=v.to).contains(&layer))
+            .flat_map_iter(|v| {
+                let vk = Key::Via(v.id.to_string(), layer as u8);
+                let vref = format!("{board}:via/{}", v.id);
+                let mut f = Vec::new();
+                if covered(c, &vk) {
+                    return f;
+                }
+                let body = Body::of_shape(&v.shape, &opts);
+                for n in index.near_body(0, &body, rule) {
+                    let pd = &s.pads[n.key];
+                    if !scope.reference(&vref) && !scope.reference(&pd.reference) {
+                        continue;
+                    }
+                    scope.judging();
+                    let pk = Key::Pad {
+                        occ: pd.occurrence.clone(),
+                        pad: pd.pad.clone(),
+                        layer: layer as u8,
+                    };
+                    if same_island(c, &vk, &pk) {
+                        continue;
+                    }
+                    let mbody = &masks.iter().find(|(i, _)| *i == n.key).unwrap().1;
+                    let verdict = measure::closer(&body, mbody, rule);
+                    if verdict == Verdict::No {
+                        continue;
+                    }
+                    let d = measure::distance(&body, mbody);
+                    f.push(finding(
+                        Code::DrcMaskClearance,
+                        Severity::Error,
+                        board,
+                        vec![vref.clone(), pd.reference.clone()],
+                        format!(
+                            "via {} is under {rule} nm from {}'s mask opening",
+                            v.id, pd.reference
+                        ),
+                        json!({
+                            "layer": c.built.layer_name(layer),
+                            "distance_nm": d.map(|d| d.nm),
+                            "uncertain": verdict == Verdict::Uncertain,
+                            "rule_nm": rule,
+                        }),
+                    ));
+                }
+                f
+            })
+            .collect();
+        out.extend(vias);
+    }
+    out
+}
+
+/// Vias in a surface pad of their own net, on a preset that doesn't fill
+/// and cap them (#1475): solder wicks down an open via at reflow, and a
+/// fabricator charges for filling. Another net's pad is `clearance`'s.
+pub fn via_in_pad(
+    c: &Connectivity,
+    s: &BoardShapes,
+    preset: &Preset,
+    scope: Scope,
+) -> Vec<Finding> {
+    if preset.via_in_pad {
+        return Vec::new();
+    }
+    let board = c.built.board.as_str();
+    let opts = BodyOptions::default();
+    let n = s.n();
+    let mut out = Vec::new();
+    for (top, layer) in [(true, 0usize), (false, n - 1)] {
+        let pads: Vec<(usize, Body)> = s
+            .pads
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.inner && p.top != p.bottom && p.top == top)
+            .map(|(i, p)| (i, Body::of_shape(&p.copper, &opts)))
+            .collect();
+        if pads.is_empty() {
+            continue;
+        }
+        let index = ryu_copper::index::Index::from_bodies(
+            1,
+            pads.iter().map(|(i, b)| (*i, 0, b.clone())).collect(),
+            opts,
+        );
+        for v in s.vias.iter().filter(|v| (v.from..=v.to).contains(&layer)) {
+            let vref = format!("{board}:via/{}", v.id);
+            let body = Body::of_shape(&v.shape, &opts);
+            for hit in index.near_body(0, &body, 0) {
+                let pd = &s.pads[hit.key];
+                if pd.net.as_deref() != Some(v.net.as_str()) {
+                    continue;
+                }
+                if !scope.reference(&vref) && !scope.reference(&pd.reference) {
+                    continue;
+                }
+                scope.judging();
+                let pb = &pads.iter().find(|(i, _)| *i == hit.key).unwrap().1;
+                let verdict = measure::closer(&body, pb, 1);
+                if verdict == Verdict::No {
+                    continue;
+                }
+                out.push(finding(
+                    Code::DrcViaInPad,
+                    Severity::Error,
+                    board,
+                    vec![vref.clone(), pd.reference.clone()],
+                    format!(
+                        "via {} lies in {}, a surface pad of its net; preset {} doesn't fill vias in pads",
+                        v.id, pd.reference, preset.name
+                    ),
+                    json!({
+                        "layer": c.built.layer_name(layer),
+                        "uncertain": verdict == Verdict::Uncertain,
+                    }),
+                ));
+            }
+        }
     }
     out
 }
@@ -964,10 +1099,13 @@ pub fn drills(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) -> Ve
                 v.drill_nm
             ));
         }
-        if v.diameter_nm < preset.via_diameter_min_nm {
+        // Its smallest copper (ryueda 22.B): a stack judged where it is
+        // thinnest.
+        let d = v.smallest_flashed().unwrap_or(v.diameter_nm);
+        if d < preset.via_diameter_min_nm {
             wrong.push(format!(
-                "its diameter is {} nm, under the {} nm minimum",
-                v.diameter_nm, preset.via_diameter_min_nm
+                "its diameter is {d} nm, under the {} nm minimum",
+                preset.via_diameter_min_nm
             ));
         }
         if wrong.is_empty() {
@@ -984,7 +1122,7 @@ pub fn drills(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) -> Ve
                 "plated": true,
                 "min_nm": min,
                 "max_nm": max,
-                "diameter_nm": v.diameter_nm,
+                "diameter_nm": d,
                 "diameter_min_nm": preset.via_diameter_min_nm,
             }),
         ));
@@ -1067,13 +1205,15 @@ pub fn rings(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope: Scope) -
         .filter(|v| scope.reference(&format!("{board}:via/{}", v.id)))
     {
         scope.judging();
-        // (diameter - drill) / 2 < min, without halving.
-        if v.diameter_nm - v.drill_nm < 2 * via_min {
+        // Its smallest copper (ryueda 22.B); (diameter - drill) / 2 <
+        // min, without halving.
+        let d = v.smallest_flashed().unwrap_or(v.diameter_nm);
+        if d - v.drill_nm < 2 * via_min {
             out.push(ring_finding(
                 board,
                 format!("{board}:via/{}", v.id),
-                Some((v.diameter_nm - v.drill_nm).div_euclid(2)),
-                v.diameter_nm > v.drill_nm,
+                Some((d - v.drill_nm).div_euclid(2)),
+                d > v.drill_nm,
                 false,
                 via_min,
             ));
@@ -1098,28 +1238,48 @@ pub fn rings(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope: Scope) -
             }
             scope.judging();
             let hole = h.shape.body();
-            let copper = Body::of_shape(&pd.copper, &opts);
-            let (outline, flat) = outline_of(&pd.copper);
-            let edge = Body::of_shape(&outline, &opts);
             let probe = match h.shape {
                 HoleShape::Round { at, .. } => at,
                 HoleShape::Slot { a, .. } => a,
             };
-            let inside = measure::contains(&copper, probe).is_yes()
-                && measure::closer(&hole, &edge, 1) == Verdict::No;
-            let v = measure::closer(&hole, &edge, min + flat);
-            if inside && v == Verdict::No {
-                return None;
+            // Every layer with its copper (ryueda 22.B), each shape once,
+            // the worst kept: not inside first, then the smallest ring,
+            // then an uncertain one.
+            let n = s.n();
+            let mut worst: Option<(bool, Option<Nm>, bool)> = None;
+            let mut last: Option<&Shape> = None;
+            for pc in (0..n).filter_map(|l| pd.copper_on(l, n)) {
+                if last == Some(pc) {
+                    continue;
+                }
+                last = Some(pc);
+                let copper = Body::of_shape(pc, &opts);
+                let (outline, flat) = outline_of(pc);
+                let edge = Body::of_shape(&outline, &opts);
+                let inside = measure::contains(&copper, probe).is_yes()
+                    && measure::closer(&hole, &edge, 1) == Verdict::No;
+                let v = measure::closer(&hole, &edge, min + flat);
+                if inside && v == Verdict::No {
+                    continue;
+                }
+                let ring = inside
+                    .then(|| measure::distance(&hole, &edge).map(|d| d.nm))
+                    .flatten();
+                let this = (inside, ring, v == Verdict::Uncertain || flat > 0);
+                let worse = |a: &(bool, Option<Nm>, bool), b: &(bool, Option<Nm>, bool)| {
+                    (a.0, a.1.unwrap_or(Nm::MAX), !a.2) < (b.0, b.1.unwrap_or(Nm::MAX), !b.2)
+                };
+                if worst.as_ref().is_none_or(|w| worse(&this, w)) {
+                    worst = Some(this);
+                }
             }
-            let ring = inside
-                .then(|| measure::distance(&hole, &edge).map(|d| d.nm))
-                .flatten();
+            let (inside, ring, uncertain) = worst?;
             Some(ring_finding(
                 board,
                 pd.reference.clone(),
                 ring,
                 inside,
-                v == Verdict::Uncertain || flat > 0,
+                uncertain,
                 min,
             ))
         })
@@ -1534,6 +1694,7 @@ const SCOPED: &[Code] = &[
     Code::DrcEdgeClearance,
     Code::DrcClearance,
     Code::DrcMaskClearance,
+    Code::DrcViaInPad,
     Code::DrcHoleSpacing,
     Code::DrcHoleClearance,
     Code::DrcCourtyardOpen,
@@ -1733,6 +1894,120 @@ pub fn hole_clearance(
         .collect()
 }
 
+/// A track's centre-line vertices: its stroke's start and each edge's end.
+fn vertices(s: &Shape) -> Vec<ryu_board::geom::Point> {
+    let mut out = Vec::new();
+    for p in &s.parts {
+        if let Piece::Stroke(st) = &p.piece {
+            if let Some(first) = st.path.first() {
+                out.push(first.start());
+            }
+            out.extend(st.path.iter().map(|e| e.end()));
+        }
+    }
+    out
+}
+
+/// How close a vertex must be to count as at the centre: a micrometre,
+/// which forgives mil and 0.1 µin rounding from imports.
+const CENTRE_NM: i64 = 1_000;
+
+/// `drc_connect_off_centre` (a warning, ryueda 22.B, question 1962): each
+/// track whose copper touches a via or pad of its net on a layer, by the
+/// connectivity's own contacts, with no vertex within `CENTRE_NM` of that
+/// via's or pad's centre. One finding per track and via or pad. ryueda,
+/// like Altium, counts the touch connected; Allegro connects only at the
+/// origin, so this is what a hand-off to it would leave dangling. An
+/// uncertain contact isn't a contact here (`copper_contact_uncertain`
+/// says it), so doubt never warns.
+pub fn connect_off_centre(
+    c: &Connectivity,
+    s: &BoardShapes,
+    board: &str,
+    scope: Scope,
+) -> Vec<Finding> {
+    let n = s.n();
+    let vias: BTreeMap<String, &super::shapes::ViaInfo> =
+        s.vias.iter().map(|v| (v.id.to_string(), v)).collect();
+    let pads: BTreeMap<(&str, &str), &super::shapes::PadInfo> = s
+        .pads
+        .iter()
+        .map(|p| ((p.occurrence.as_str(), p.pad.as_str()), p))
+        .collect();
+    let mut out = Vec::new();
+    for t in &s.tracks {
+        let track = format!("{board}:track/{}", t.id);
+        if !scope.reference(&track) {
+            continue;
+        }
+        scope.judging();
+        let key = Key::Track(t.id.to_string());
+        let ends = vertices(&t.shape);
+        // (target's reference, layer, centre), each once.
+        let mut met: BTreeSet<(String, usize, (i64, i64))> = BTreeSet::new();
+        for i in 0..c.copper.pieces(&key) {
+            for node in c.copper.contacts(&Node::Piece(key.clone(), i)) {
+                let Node::Piece(k, _) = node else {
+                    continue;
+                };
+                let (to, layer, at) = match &k {
+                    Key::Via(v, l) => {
+                        let Some(v) = vias.get(v.as_str()) else {
+                            continue;
+                        };
+                        if v.net != t.net {
+                            continue;
+                        }
+                        (format!("{board}:via/{}", v.id), usize::from(*l), v.at)
+                    }
+                    Key::Pad { occ, pad, layer } => {
+                        let Some(p) = pads.get(&(occ.as_str(), pad.as_str())) else {
+                            continue;
+                        };
+                        if p.net.as_deref() != Some(t.net.as_str()) {
+                            continue;
+                        }
+                        (p.reference.clone(), usize::from(*layer), p.at)
+                    }
+                    _ => continue,
+                };
+                met.insert((to, layer, (at.x, at.y)));
+            }
+        }
+        for (to, layer, (x, y)) in met {
+            // Squared, exactly: no float decides it.
+            let Some(off2) = ends
+                .iter()
+                .map(|e| {
+                    let (dx, dy) = (i128::from(e.x - x), i128::from(e.y - y));
+                    dx * dx + dy * dy
+                })
+                .min()
+            else {
+                continue;
+            };
+            if off2 <= i128::from(CENTRE_NM) * i128::from(CENTRE_NM) {
+                continue;
+            }
+            let off_nm = (off2 as u128).isqrt() as i64;
+            let name = super::file::CopperLayer::at(layer, n).short();
+            out.push(finding(
+                Code::DrcConnectOffCentre,
+                Severity::Warning,
+                board,
+                vec![track.clone()],
+                format!(
+                    "track {} touches {to} on {name} {} µm from its centre; Allegro connects only at the centre",
+                    t.id,
+                    off_nm / 1_000
+                ),
+                json!({"to": to, "layer": name, "at": [x, y], "off_nm": off_nm}),
+            ));
+        }
+    }
+    out
+}
+
 /// Blind and buried vias where the preset makes only through vias.
 pub fn via_spans(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) -> Vec<Finding> {
     if preset.blind_vias {
@@ -1784,11 +2059,12 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 22] = [
+const RULES: [Rule; 24] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
     |c| mask_clearance(c.conn, c.shapes, c.preset, c.scope),
+    |c| via_in_pad(c.conn, c.shapes, c.preset, c.scope),
     |c| widths(c.shapes, c.board, c.rules, c.scope),
     |c| drills(c.shapes, c.board, c.preset, c.scope),
     |c| via_spans(c.shapes, c.board, c.preset, c.scope),
@@ -1807,6 +2083,9 @@ const RULES: [Rule; 22] = [
     |c| super::pairs::judge(c.shapes, c.board, c.rules),
     |c| super::controlled::judge(c.shapes, &c.conn.built.layout, c.board, c.rules),
     |c| super::length::judge(c.shapes, &c.stackup, c.board, c.rules),
+    // Every track each time: a finding turns on the via or pad a track
+    // touches as much as on the track, so no dirty set scopes it.
+    |c| connect_off_centre(c.conn, c.shapes, c.board, Scope::All),
 ];
 
 /// `board_layer_empty` (ryueda 8.A, a warning): each copper layer with
@@ -2080,6 +2359,71 @@ mod tests {
     use crate::board::file::CopperLayer;
     use crate::board::preset;
     use crate::board::testing::{MM, UM, board};
+
+    /// #1475: a via and its stub lying inside their own pad touch it,
+    /// proved, never "within 77 nm of touching".
+    #[test]
+    fn a_via_and_its_stub_inside_their_pad_join_it() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (560 * UM, 620 * UM), Some("a"))
+            .via("v1", "a", (5 * MM, 5 * MM - 20 * UM), 300 * UM, 600 * UM)
+            .track(
+                "t1",
+                "a",
+                CopperLayer::Top,
+                250 * UM,
+                &[(5 * MM, 5 * MM - 20 * UM), (5 * MM, 5 * MM)],
+            );
+        let c = connect::connect("b", &s);
+        let found = copper(&c, false);
+        assert!(
+            found.iter().all(|f| f.code != Code::CopperContactUncertain),
+            "{found:?}"
+        );
+        // The stub shares the pad's island, so the pad's own mask opening
+        // isn't another island's (the route refused by it, #1475).
+        let mask = mask_clearance(&c, &s, &preset::JLC_2L, Scope::All);
+        assert!(mask.is_empty(), "{mask:?}");
+    }
+
+    /// #1475: a via in a surface pad of its own net is an error unless the
+    /// preset fills vias; another net's pad is clearance's.
+    #[test]
+    fn a_via_in_a_surface_pad_of_its_net_is_an_error_without_via_in_pad() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (800 * UM, 950 * UM), Some("a"))
+            .via("v1", "a", (5 * MM, 5 * MM), 300 * UM, 600 * UM)
+            .via("v2", "a", (12 * MM, 5 * MM), 300 * UM, 600 * UM);
+        let c = connect::connect("b", &s);
+        let f = via_in_pad(&c, &s, &preset::JLC_2L, Scope::All);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].code, Code::DrcViaInPad);
+        assert_eq!(
+            f[0].refs,
+            vec!["b:r1/1".to_string(), "b:via/v1".to_string()]
+        );
+        assert!(matches!(f[0].severity, Severity::Error));
+        let mut fills = preset::JLC_2L.clone();
+        fills.via_in_pad = true;
+        assert!(via_in_pad(&c, &s, &fills, Scope::All).is_empty());
+    }
+
+    /// #1475: a via near another island's mask opening is judged as a
+    /// track is.
+    #[test]
+    fn a_via_by_another_islands_mask_opening_is_a_mask_clearance_error() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (800 * UM, 950 * UM), Some("a"))
+            .via("v1", "b", (5 * MM + 750 * UM, 5 * MM), 300 * UM, 600 * UM);
+        let c = connect::connect("b", &s);
+        let f = mask_clearance(&c, &s, &preset::JLC_2L, Scope::All);
+        assert!(
+            f.iter()
+                .any(|x| x.code == Code::DrcMaskClearance
+                    && x.refs.contains(&"b:via/v1".to_string())),
+            "{f:?}"
+        );
+    }
 
     /// ryueda 8.A: an empty copper layer is a warning; a used one isn't.
     #[test]
@@ -3522,6 +3866,134 @@ mod tests {
             json!(["copper.top", "copper.bottom"])
         );
         assert_eq!(f[0].details["distance_nm"], json!(P.clearance_nm - UM));
+    }
+
+    #[test]
+    fn a_stacked_via_is_judged_on_its_smallest_flashed_layer_and_cleared_per_layer() {
+        let at = (5 * MM, 5 * MM);
+        let thin = 300 * UM + 2 * P.via_annular_ring_min_nm - 2;
+        let stacked = |in2: bool| {
+            let mut s = board(20 * MM, 10 * MM);
+            s.layers(4).via("v0", "a", at, 300 * UM, 600 * UM);
+            // in1 thinner: a ring a nanometre under the via rule.
+            let p = s.vias[0].at;
+            s.vias[0].diameters[1] = thin;
+            s.vias[0].layers[1] = Some(crate::board::shapes::disc(p, thin));
+            if !in2 {
+                s.vias[0].layers[2] = None;
+            }
+            // A track of b on in2 50 µm from v0's disc there.
+            s.track(
+                "t",
+                "b",
+                CopperLayer::Inner(2),
+                100 * UM,
+                &[(at.0 + 400 * UM, 2 * MM), (at.0 + 400 * UM, 8 * MM)],
+            );
+            s
+        };
+        let s = stacked(false);
+        let c = connect::connect("b", &s);
+        let f = rings(&c, &s, P, super::Scope::All);
+        assert_eq!(codes(&f), [Code::DrcAnnularRing], "{f:?}");
+        assert_eq!(
+            f[0].details["ring_nm"],
+            json!(P.via_annular_ring_min_nm - 1)
+        );
+        let d = drills(&s, "b", P, super::Scope::All);
+        assert!(
+            d.iter()
+                .all(|x| x.details["diameter_nm"] != json!(600 * UM)),
+            "{d:?}"
+        );
+        let on_v0 = |s: &BoardShapes| {
+            let c = connect::connect("b", s);
+            clearance(&c, &Rules::plain(P), super::Scope::All)
+                .iter()
+                .any(|x| x.refs.iter().any(|r| r.contains("via/v0")))
+        };
+        assert!(!on_v0(&s), "in2 has no copper of v0");
+        assert!(
+            on_v0(&stacked(true)),
+            "with its copper on in2, the track is too close"
+        );
+    }
+
+    #[test]
+    fn a_track_touching_a_via_or_pad_off_its_centre_is_warned() {
+        let warned = |s: &BoardShapes| {
+            let c = connect::connect("b", s);
+            connect_off_centre(&c, s, "b", super::Scope::All)
+        };
+        // Ends at the via's centre: nothing.
+        let mut s = board(20 * MM, 10 * MM);
+        s.via("v1", "a", (10 * MM, 5 * MM), 300 * UM, 600 * UM);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM), (10 * MM, 5 * MM)],
+        );
+        assert!(warned(&s).is_empty());
+        // Ends inside the via, 100 µm short of its centre: warned.
+        let mut s = board(20 * MM, 10 * MM);
+        s.via("v1", "a", (10 * MM, 5 * MM), 300 * UM, 600 * UM);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM), (10 * MM - 100 * UM, 5 * MM)],
+        );
+        let f = warned(&s);
+        assert_eq!(codes(&f), [Code::DrcConnectOffCentre], "{f:?}");
+        assert_eq!(f[0].severity, Severity::Warning);
+        assert_eq!(f[0].details["at"], json!([10 * MM, 5 * MM]));
+        assert_eq!(f[0].details["to"], json!("b:via/v1"));
+        assert_eq!(f[0].details["off_nm"], json!(100 * UM));
+        // Passes over the via without a vertex at its centre: warned.
+        let mut s = board(20 * MM, 10 * MM);
+        s.via("v1", "a", (10 * MM, 5 * MM), 300 * UM, 600 * UM);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM + 200 * UM), (18 * MM, 5 * MM + 200 * UM)],
+        );
+        assert_eq!(codes(&warned(&s)), [Code::DrcConnectOffCentre]);
+        // A pad: ending at its centre passes, ending at its edge is warned.
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("u1", "1", (10 * MM, 5 * MM), (MM, MM), Some("a"));
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM), (10 * MM, 5 * MM)],
+        );
+        s.track(
+            "t2",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(10 * MM, 9 * MM), (10 * MM, 5 * MM + 450 * UM)],
+        );
+        let f = warned(&s);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].refs, ["b:track/t2"]);
+        // Another net's via: a short, not this warning.
+        let mut s = board(20 * MM, 10 * MM);
+        s.via("v1", "b", (10 * MM, 5 * MM), 300 * UM, 600 * UM);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM), (10 * MM - 100 * UM, 5 * MM)],
+        );
+        assert!(warned(&s).is_empty());
     }
 
     #[test]

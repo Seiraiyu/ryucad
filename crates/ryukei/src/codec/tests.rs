@@ -1,6 +1,7 @@
 use super::*;
 use crate::geom::pipe::tests::on_plane;
 use crate::geom::{Rigid, Vector2};
+use crate::name::Derive;
 use crate::name::{OpKey, Role};
 use crate::primitive;
 use crate::topo::fixture::{hollow_cube, tetrahedron};
@@ -484,4 +485,32 @@ fn projections_round_trip_and_damage_is_refused() {
     bad[PROJECTION_MAGIC.len() + 4] = 7;
     assert!(decode_projection(&bad).is_err());
     assert!(decode_projection(&encode_body(&block)).is_err());
+}
+
+/// Banded pipes (design 1448), on an analytic anchor (one whose whole
+/// turn folds) and on a rail, round-trip as tag 14 with their bands.
+#[test]
+fn banded_pipes_round_trip() {
+    use crate::geom::pipe::tests::{folding_ring, on_spline_plane};
+    let (raw, away) = folding_ring();
+    let ring = raw.banded([away.min(0.0), away.max(0.0)]).unwrap();
+    let rail = on_spline_plane().banded([-0.5, 0.5]).unwrap();
+    let mut b = tetrahedron();
+    for p in [&ring, &rail] {
+        b.add_surface(Surface::Pipe(Arc::new(p.clone())));
+    }
+    let d = round_trip(&b);
+    let bands: Vec<_> = d
+        .surfaces
+        .live()
+        .filter_map(|(_, s)| match s {
+            Surface::Pipe(p) => Some((p.band(), p.rail().is_some())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        bands,
+        [(ring.band(), false), (rail.band(), true)],
+        "each band kept, on its anchor"
+    );
 }

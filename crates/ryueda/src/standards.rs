@@ -376,6 +376,12 @@ pub fn matches(pattern: &str, name: &str) -> bool {
     tokens(name).any(|t| glob(pattern.as_bytes(), t.as_bytes()))
 }
 
+/// Whether `pattern` matches all of `name` (ryueda 16.A's queries), not
+/// one of its tokens: `#` one or more digits, `*` any run, ASCII case aside.
+pub fn matches_whole(pattern: &str, name: &str) -> bool {
+    glob(pattern.as_bytes(), name.as_bytes())
+}
+
 /// The first run of digits in `token`, what a `#` group orders by.
 pub fn number(token: &str) -> Option<u64> {
     let digits: String = token
@@ -768,5 +774,16 @@ mod tests {
             &json!({"a": null, "b": {"c": null, "e": {"f": null, "g": 4}}, "h": [1]}),
         );
         assert_eq!(v, json!({"b": {"d": 3, "e": {"g": 4}}, "h": [1]}));
+    }
+
+    #[test]
+    fn a_whole_name_pattern_matches_the_whole_name() {
+        assert!(matches_whole("GND", "gnd"));
+        assert!(matches_whole("U#", "U12"));
+        assert!(!matches_whole("U#", "U12A"));
+        assert!(matches_whole("*0603*", "C_0603_1608Metric"));
+        // Not token by token, as a pin's pattern is.
+        assert!(!matches_whole("0603", "C_0603_1608Metric"));
+        assert!(matches_whole("rail:*", "rail:gnd"));
     }
 }

@@ -13,6 +13,7 @@ use crate::core::pdm::States;
 use crate::ui::style::{self, Rgb};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 /// What colours an icon, a badge or a row's text: the look's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -595,6 +596,7 @@ pub const SHEET: &[(&str, &[SheetEntry])] = &[
             ("Datum plane", "datum-plane", Tint::Plain),
             ("Datum axis", "datum-axis", Tint::Plain),
             ("Datum point", "datum-point", Tint::Plain),
+            ("Coordinate system", "crosshair", Tint::Plain),
             ("Path or helix", "path", Tint::Plain),
         ],
     ),
@@ -678,6 +680,82 @@ pub struct Source<'a> {
     /// (`<part>/<feature>`), as `Annotations::assumed` gives them: a "?"
     /// badge on each.
     pub assumed: &'a BTreeMap<String, Vec<String>>,
+}
+
+/// What the rows were built from, by revision (#1503): each input of
+/// [`Source`] has a counter bumped wherever its value is set, and the
+/// rows are built again only when one moves.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Inputs {
+    /// `Model::generation`: the parts, listings, meshes, hidden set,
+    /// focus and marks.
+    pub model: u64,
+    /// `Compare::generation`, while comparing.
+    pub compare: Option<u64>,
+    /// `States::generation`.
+    pub states: u64,
+    /// `Session::doctor_rev`.
+    pub doctor: u64,
+    /// `Branches::merge_rev`.
+    pub merge: u64,
+    /// `BomTab::rev`: the parts' PDM numbers and names.
+    pub bom: u64,
+    /// `Tile::rows_rev`: each part's drawings.
+    pub drawings: u64,
+    /// `Annotations::generation`: the open uncertainty marks.
+    pub annotations: u64,
+    /// The parts the window shows.
+    pub shown: Vec<String>,
+}
+
+/// The rows last built, and what from (`ui::tiles::tree::rows`).
+#[derive(Debug, Default)]
+pub struct Cached {
+    at: Option<(Inputs, Arc<Vec<Row>>)>,
+    /// How many times the rows were built (tests read it).
+    pub builds: u64,
+}
+
+impl Cached {
+    /// The rows for `inputs`: those kept, when they were built from the
+    /// same, else `build`'s. Debug builds also build fresh rows on a hit
+    /// and check them against the kept ones, so a counter bumped in too
+    /// few places fails the tests rather than showing a stale tree.
+    pub fn rows(&mut self, inputs: Inputs, build: impl FnOnce() -> Vec<Row>) -> Arc<Vec<Row>> {
+        if let Some((at, rows)) = &self.at
+            && *at == inputs
+        {
+            if cfg!(debug_assertions) {
+                same_rows(rows, &build(), &inputs);
+            }
+            return rows.clone();
+        }
+        let rows = Arc::new(build());
+        self.builds += 1;
+        self.at = Some((inputs, rows.clone()));
+        rows
+    }
+}
+
+/// Panics, naming the first row that differs, when `kept` isn't `fresh`:
+/// a cache's input changed without its counter (#1503).
+pub fn same_rows(kept: &[Row], fresh: &[Row], inputs: &Inputs) {
+    if kept == fresh {
+        return;
+    }
+    let at = kept
+        .iter()
+        .zip(fresh)
+        .position(|(a, b)| a != b)
+        .unwrap_or(kept.len().min(fresh.len()));
+    panic!(
+        "the tree's kept rows are stale at {inputs:?}: {} rows kept, {} fresh; \
+         the first that differs, {at}: kept {:?}, fresh {:?}",
+        kept.len(),
+        fresh.len(),
+        kept.get(at),
+        fresh.get(at)
+    );
 }
 
 /// The parts and features a merge's conflicts concern: `(part, None)`
@@ -1590,6 +1668,66 @@ pub struct Tree {
     /// Rows were opened or closed by hand since the window last saved
     /// them (`ui.tree`, #1271).
     dirty: bool,
+    /// Bumped whenever a row is opened or closed: what is shown is kept
+    /// under it ([`ShownCached`], #1503).
+    rev: u64,
+}
+
+/// What [`Tree::shown`] reads of the tile's state, besides the rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ShownKey {
+    query: String,
+    filters: [bool; 3],
+    open: u64,
+}
+
+/// Shown rows kept: the rows (held, so the `Arc` is never another's)
+/// and the tile's state they were worked out from.
+type KeptShown = (Arc<Vec<Row>>, ShownKey, Arc<Vec<Shown>>);
+
+/// The rows [`Tree::shown`] kept, for the rows and the tile's state they
+/// were kept from (#1503).
+#[derive(Debug, Default)]
+pub struct ShownCached {
+    at: Option<KeptShown>,
+    /// How many times they were worked out (tests read it).
+    pub builds: u64,
+}
+
+impl ShownCached {
+    /// `tree.shown(rows, names)`, kept while the rows (the same `Arc`)
+    /// and the query, filters and open rows are unchanged. `names` reads
+    /// meshes, which only change with the model, and so with the rows.
+    /// Debug builds work it out again on a hit and check it.
+    pub fn shown(
+        &mut self,
+        tree: &Tree,
+        rows: &Arc<Vec<Row>>,
+        names: &dyn Fn(&BodyKey, &str) -> bool,
+    ) -> Arc<Vec<Shown>> {
+        let key = ShownKey {
+            query: tree.query.clone(),
+            filters: [tree.failing, tree.changed, tree.hidden],
+            open: tree.rev,
+        };
+        if let Some((r, k, shown)) = &self.at
+            && Arc::ptr_eq(r, rows)
+            && *k == key
+        {
+            if cfg!(debug_assertions) {
+                assert_eq!(
+                    **shown,
+                    tree.shown(rows, names),
+                    "the tree's kept shown rows are stale at {key:?}"
+                );
+            }
+            return shown.clone();
+        }
+        let shown = Arc::new(tree.shown(rows, names));
+        self.builds += 1;
+        self.at = Some((rows.clone(), key, shown.clone()));
+        shown
+    }
 }
 
 impl Tree {
@@ -1609,6 +1747,7 @@ impl Tree {
     pub fn set_open(&mut self, id: &str, open: bool) {
         if self.open.insert(id.to_owned(), open) != Some(open) {
             self.dirty = true;
+            self.rev += 1;
         }
     }
 
@@ -1666,6 +1805,7 @@ impl Tree {
                 self.open.insert(id.clone(), o);
             }
         }
+        self.rev += 1;
     }
 
     /// Opens every row above the row `id` names, so it is drawn (#782):
@@ -3005,6 +3145,7 @@ mod tests {
             "plane",
             "axis",
             "point",
+            "coordinate_system",
             "path",
             "helix",
             "sweep",
@@ -3419,5 +3560,77 @@ mod tests {
         // In a small project it opens it, which loads it.
         assert_eq!(tree.expand(&rows, None, true), 0);
         assert_eq!(tree.loads(&rows[0]), Some("big"));
+    }
+
+    #[test]
+    fn rows_are_kept_until_an_input_moves() {
+        let (states, pdm) = (States::default(), BTreeMap::new());
+        let m = model();
+        let build = || rows(&source(&m, &states, &pdm));
+        let mut c = Cached::default();
+        let at = Inputs {
+            model: 1,
+            ..Inputs::default()
+        };
+        let kept = c.rows(at.clone(), build);
+        assert!(Arc::ptr_eq(&kept, &c.rows(at.clone(), build)));
+        assert_eq!(c.builds, 1);
+        for moved in [
+            Inputs {
+                model: 2,
+                ..at.clone()
+            },
+            Inputs {
+                doctor: 1,
+                ..at.clone()
+            },
+            Inputs {
+                shown: vec!["frame".into()],
+                ..at.clone()
+            },
+        ] {
+            assert!(!Arc::ptr_eq(&kept, &c.rows(moved, build)));
+        }
+        assert_eq!(c.builds, 4);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the tree's kept rows are stale")]
+    fn kept_rows_that_differ_from_fresh_ones_fail_in_debug_builds() {
+        let mut c = Cached::default();
+        let row = |t: &str| Row::new("part:p".into(), 0, "cube", t.into());
+        c.rows(Inputs::default(), || vec![row("p")]);
+        // An input changed without its counter.
+        c.rows(Inputs::default(), || vec![row("p (1 failed)")]);
+    }
+
+    #[test]
+    fn shown_rows_are_kept_until_the_rows_or_the_tiles_state_move() {
+        let (states, pdm) = (States::default(), BTreeMap::new());
+        let m = model();
+        let rows = Arc::new(rows(&source(&m, &states, &pdm)));
+        let names = |_: &BodyKey, _: &str| false;
+        let mut t = Tree::default();
+        let mut c = ShownCached::default();
+        let closed = c.shown(&t, &rows, &names);
+        assert!(Arc::ptr_eq(&closed, &c.shown(&t, &rows, &names)));
+        assert_eq!(c.builds, 1);
+        // A row opened: worked out again.
+        t.set_open("part:frame", true);
+        let open = c.shown(&t, &rows, &names);
+        assert_eq!(*open, t.shown(&rows, &names));
+        assert!(open.len() > closed.len());
+        // The same state again is no change.
+        t.set_open("part:frame", true);
+        c.shown(&t, &rows, &names);
+        assert_eq!(c.builds, 2);
+        // A query, a filter, and rows built again each are.
+        t.query = "pin".into();
+        c.shown(&t, &rows, &names);
+        t.failing = true;
+        c.shown(&t, &rows, &names);
+        c.shown(&t, &Arc::new((*rows).clone()), &names);
+        assert_eq!(c.builds, 5);
     }
 }

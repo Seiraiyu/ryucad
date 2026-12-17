@@ -46,14 +46,16 @@ impl Source {
     }
 }
 
-/// One size: in metres (or radians for an angle), its exact text, and
-/// its source.
+/// One size: in metres (or radians for an angle), its exact text, its
+/// source, and the note that applies to it (a project table's, or the
+/// common-practice note).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Size {
     pub si: f64,
     pub text: String,
     pub angle: bool,
     pub source: Source,
+    pub note: Option<String>,
 }
 
 impl Size {
@@ -69,6 +71,7 @@ impl Size {
             text,
             angle: false,
             source,
+            note: None,
         }
     }
 
@@ -80,6 +83,7 @@ impl Size {
             text: q.text(),
             angle,
             source,
+            note: None,
         }
     }
 
@@ -89,12 +93,23 @@ impl Size {
         (self.si * 1e9).round() as i64
     }
 
+    /// The size with a note on it.
+    pub fn noted(self, note: Option<&str>) -> Size {
+        Size {
+            note: note.map(str::to_owned),
+            ..self
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         let key = if self.angle { "rad" } else { "m" };
         let mut v = json!({"value": self.text, "source": self.source.kind()});
         v[key] = json!(self.si);
         if let Source::Standard(s) = self.source {
             v["from"] = json!(s.text());
+        }
+        if let Some(n) = &self.note {
+            v["note"] = json!(n);
         }
         v
     }
@@ -152,6 +167,7 @@ fn default_angle(deg: u32) -> Size {
         text: format!("{deg} deg"),
         angle: true,
         source: Source::Default,
+        note: None,
     }
 }
 
@@ -396,6 +412,7 @@ pub fn derive(h: &Hole, tables: Tables) -> Result<Sizes> {
                     text: "0 mm".into(),
                     angle: false,
                     source: Source::Default,
+                    note: None,
                 },
                 |q| Size::quantity(q, Source::Override),
             ),
@@ -516,7 +533,10 @@ fn wider_than_what_they_cut(s: &Sizes) -> Result<()> {
 }
 
 /// `needs_project_table`: the values a hole needs that no built-in and
-/// no project entry gives, with the entry to add, each missing value null.
+/// no project entry gives, with the entry to add, each missing value
+/// null, and a message that says the omission is deliberate, why, and
+/// where the numbers come from (#1518: the old "ryucad doesn't ship it"
+/// read like a missing feature).
 pub fn needs_table(kind: Kind, standard: &str, size: &str, missing: Vec<String>) -> Error {
     let mut entry = Map::new();
     for m in &missing {
@@ -531,19 +551,45 @@ pub fn needs_table(kind: Kind, standard: &str, size: &str, missing: Vec<String>)
         }
     }
     let skeleton = json!({kind.key(): {standard: {size: entry}}});
-    Error::new(
-        Code::InvalidParam,
-        format!(
-            "{standard} {size} needs {} from {HOLE_STANDARDS}: ryucad doesn't ship it; add the entry given",
-            missing.join(", ")
+    let from = match kind {
+        Kind::Fastener => "the fastener's datasheet or the supplier's catalogue page",
+        Kind::Thread => "the tap or gauge maker's table, or the fitting's datasheet",
+    };
+    // A standard in the set at a size outside it: name the sizes it has.
+    let range = match (kind, ryu_standards::common_practice::fastener(standard)) {
+        (Kind::Fastener, Some(f)) => format!(
+            " ryucad's common-practice {standard} covers {} only.",
+            f.size_names().join(", ")
         ),
-    )
-    .with("reason", "needs_project_table")
-    .with("standard", standard)
-    .with("size", size)
-    .with("missing", missing)
-    .with("file", HOLE_STANDARDS)
-    .with("entry", skeleton)
+        _ => String::new(),
+    };
+    let message = format!(
+        "{standard} {size} needs {} from {HOLE_STANDARDS}.{range} This is deliberate: values \
+         like this come from a paid standard (ISO, ASME or DIN) or a house standard, so ryucad \
+         doesn't build them in; it ships common-practice values only for the fasteners \
+         `ryucad standards fasteners` lists. Take the value from {from}, cite it in a \"note\" \
+         on the entry, and add the entry given. Every ISO, ASME and DIN fastener outside the \
+         built-in set works this way.",
+        missing.join(", ")
+    );
+    let hint = format!(
+        "add `entry` to {HOLE_STANDARDS} with values from {from}, and a \"note\" naming where \
+         they came from (a noted file is \"format\": 2)"
+    );
+    let built_in: Vec<Value> = ryu_standards::common_practice::FASTENERS
+        .iter()
+        .map(|f| json!({"standard": f.key, "name": f.name, "sizes": f.size_names()}))
+        .collect();
+    Error::new(Code::InvalidParam, message)
+        .with("reason", "needs_project_table")
+        .with("why", "paid_standard")
+        .with("standard", standard)
+        .with("size", size)
+        .with("missing", missing)
+        .with("file", HOLE_STANDARDS)
+        .with("entry", skeleton)
+        .with("built_in", built_in)
+        .with("hint", hint)
 }
 
 /// The project's table when a value is wanted from it: none when the
@@ -564,13 +610,14 @@ fn nm(q: &Quantity) -> i64 {
 pub(crate) fn pitch_size(p: Pitch, source: Source) -> Size {
     match p {
         Pitch::Mm(n) => Size::nm(n, false, source),
-        Pitch::Tpi(_) | Pitch::Tpi10(_) => {
+        Pitch::Tpi10(_) => {
             let (num, den) = p.nm();
             Size {
                 si: num as f64 / den as f64 / 1e9,
                 text: format!("1/{} in", p.text()),
                 angle: false,
                 source,
+                note: None,
             }
         }
     }
@@ -626,6 +673,11 @@ fn thread_sizes(
     let built = crate::doc::hole::resolve(t)?;
     let project = table(tables)?;
     let entry: Option<&ThreadEntry> = project.and_then(|p| p.thread(&t.standard, &t.size));
+    // A project value with the note that applies to it.
+    let pv = |q: &Quantity, at: &str| {
+        Size::quantity(q, Source::Project)
+            .noted(project.and_then(|p| p.note(Kind::Thread, &t.standard, &t.size, at)))
+    };
     let inch = match Standard::parse(&t.standard) {
         Some(s) => s.inch(),
         None => entry.is_some_and(|e| e.tpi.is_some()),
@@ -662,24 +714,27 @@ fn thread_sizes(
                 (None, None) => unreachable!("a project size has a pitch or tpi"),
             };
             let limits = |d: &Option<Diameters>| match d {
-                Some(Diameters::Classes(m)) => t.class.as_ref().and_then(|c| m.get(c)).cloned(),
+                Some(Diameters::Classes(m)) => t
+                    .class
+                    .as_ref()
+                    .and_then(|c| m.get(c).cloned().map(|l| (c.clone(), l))),
                 _ => None,
             };
             let basic = |d: &Option<Diameters>| match d {
-                Some(Diameters::Basic(q)) => Some(Size::quantity(q, Source::Project)),
+                Some(Diameters::Basic(q)) => Some(pv(q, "/major")),
                 _ => None,
             };
             (
                 basic(&e.major),
                 pitch,
                 t.class.clone(),
-                limits(&e.minor).map(|[a, b]| {
+                limits(&e.minor).map(|(c, [a, b])| {
                     [
-                        Size::quantity(&a, Source::Project),
-                        Size::quantity(&b, Source::Project),
+                        pv(&a, &format!("/minor/{c}/0")),
+                        pv(&b, &format!("/minor/{c}/1")),
                     ]
                 }),
-                limits(&e.major).map(|[a, _]| Size::quantity(&a, Source::Project)),
+                limits(&e.major).map(|(c, [a, _])| pv(&a, &format!("/major/{c}/0"))),
                 None,
             )
         }
@@ -712,7 +767,7 @@ fn thread_sizes(
         |d: ryu_standards::tap::TapDrill, src: Source| (Size::nm(d.nm, inch, src), d.standard);
     let drill = match t.drill {
         TapDrill::Rule => match entry.and_then(|e| e.tap_drill.as_ref()) {
-            Some(q) => Some((Size::quantity(q, Source::Project), is_standard(q, inch))),
+            Some(q) => Some((pv(q, "/tap_drill"), is_standard(q, inch))),
             None if Standard::parse(&t.standard).is_some_and(Standard::is_pipe) => None,
             None => major_nm
                 .and_then(|m| ryu_standards::tap::rule_for(m, pitch, minor_nm, inch))
@@ -726,7 +781,7 @@ fn thread_sizes(
         }),
         TapDrill::RollForm => entry
             .and_then(|e| e.roll_form_drill.as_ref())
-            .map(|q| (Size::quantity(q, Source::Project), is_standard(q, inch))),
+            .map(|q| (pv(q, "/roll_form_drill"), is_standard(q, inch))),
     };
     if drill.is_none() && h.diameter.is_none() {
         let missing = match t.drill {
@@ -743,10 +798,7 @@ fn thread_sizes(
     let gauge = if t.taper_wall {
         let e = entry.and_then(|e| e.gauge_diameter.as_ref().zip(e.gauge_length.as_ref()));
         match e {
-            Some((d, l)) => Some((
-                Size::quantity(d, Source::Project),
-                Size::quantity(l, Source::Project),
-            )),
+            Some((d, l)) => Some((pv(d, "/gauge_diameter"), pv(l, "/gauge_length"))),
             None => {
                 return Err(needs_table(
                     Kind::Thread,
@@ -771,7 +823,13 @@ fn thread_sizes(
             t.left,
         ),
         major,
-        pitch: pitch_size(pitch, pitch_src),
+        pitch: match &built {
+            Some(_) => pitch_size(pitch, pitch_src),
+            None => pitch_size(pitch, pitch_src).noted(project.and_then(|p| {
+                let at = if inch { "/tpi" } else { "/pitch" };
+                p.note(Kind::Thread, &t.standard, &t.size, at)
+            })),
+        },
         tpi: (!matches!(pitch, Pitch::Mm(_))).then(|| pitch.text()),
         lead,
         class,
@@ -797,42 +855,87 @@ struct FastenerSizes {
     spotface: Option<Size>,
 }
 
+/// A common-practice length, with its note.
+fn common(nm: i64) -> Size {
+    Size::nm(
+        nm,
+        false,
+        Source::Standard(ryu_standards::Source::CommonPractice),
+    )
+    .noted(Some(ryu_standards::common_practice::NOTE))
+}
+
+/// A common-practice angle in degrees, with its note.
+fn common_degrees(deg: u32) -> Size {
+    Size {
+        si: f64::from(deg) * core::f64::consts::PI / 180.0,
+        text: format!("{deg} deg"),
+        angle: true,
+        source: Source::Standard(ryu_standards::Source::CommonPractice),
+        note: Some(ryu_standards::common_practice::NOTE.to_owned()),
+    }
+}
+
 /// A fastener's clearance and mouth: what the hole writes, else the
-/// project's entry; every value neither gives is named in one refusal.
+/// project's entry, else the common-practice value; every value none
+/// gives is named in one refusal.
 fn fastener_sizes(h: &Hole, f: &Fastener, tables: Tables) -> Result<FastenerSizes> {
     let project = table(tables)?;
     let e = project.and_then(|p| p.fastener(&f.standard, &f.size));
+    let cp = ryu_standards::common_practice::fastener(&f.standard).filter(|c| c.has(&f.size));
+    let cp_bore = cp
+        .and_then(|c| c.counterbore(&f.size))
+        .map(|(d, h)| (common(d.value), common(h.value)));
+    let cp_sink = cp
+        .and_then(|c| c.countersink(&f.size))
+        .map(|(d, a)| (common(d.value), common_degrees(a.value)));
     let mut missing: Vec<String> = Vec::new();
     let mut need = |m: &str| {
         if !missing.iter().any(|x| x == m) {
             missing.push(m.to_owned());
         }
     };
-    let proj = |q: &Quantity| Size::quantity(q, Source::Project);
+    let proj = |q: &Quantity, at: &str| {
+        Size::quantity(q, Source::Project)
+            .noted(project.and_then(|p| p.note(Kind::Fastener, &f.standard, &f.size, at)))
+    };
     let over = |q: &Quantity| Size::quantity(q, Source::Override);
     let clearance = match &h.diameter {
         Some(_) => None,
-        None => match e.and_then(|e| e.clearance.get(f.fit.key())) {
-            Some(q) => Some(proj(q)),
-            None => {
-                need(&format!("clearance.{}", f.fit.key()));
-                None
+        None => {
+            let fit = f.fit.key();
+            match e.and_then(|e| e.clearance.get(fit)) {
+                Some(q) => Some(proj(q, &format!("/clearance/{fit}"))),
+                None => match cp.and_then(|c| c.clearance(&f.size, fit)) {
+                    Some(v) => Some(common(v.value)),
+                    None => {
+                        need(&format!("clearance.{fit}"));
+                        None
+                    }
+                },
             }
-        },
+        }
     };
+    // Each of the two values from the hole, else the project's pair,
+    // else the built-in pair.
     let mut pair = |written: (&Option<Quantity>, &Option<Quantity>),
                     from: Option<&(Quantity, Quantity)>,
-                    key: &str| {
+                    built: Option<(Size, Size)>,
+                    key: &str,
+                    second: &str| {
+        let (b0, b1) = built.unzip();
         let a = written
             .0
             .as_ref()
             .map(over)
-            .or_else(|| from.map(|p| proj(&p.0)));
+            .or_else(|| from.map(|p| proj(&p.0, &format!("/{key}/diameter"))))
+            .or(b0);
         let b = written
             .1
             .as_ref()
             .map(over)
-            .or_else(|| from.map(|p| proj(&p.1)));
+            .or_else(|| from.map(|p| proj(&p.1, &format!("/{key}/{second}"))))
+            .or(b1);
         if a.is_none() || b.is_none() {
             need(key);
         }
@@ -848,14 +951,18 @@ fn fastener_sizes(h: &Hole, f: &Fastener, tables: Tables) -> Result<FastenerSize
             out.counterbore = pair(
                 (diameter, depth),
                 e.and_then(|e| e.counterbore.as_ref()),
+                cp_bore.clone(),
                 "counterbore",
+                "depth",
             );
         }
         HoleForm::Countersink { diameter, angle } => {
             out.countersink = pair(
                 (diameter, angle),
                 e.and_then(|e| e.countersink.as_ref()),
+                cp_sink.clone(),
                 "countersink",
+                "angle",
             );
         }
         HoleForm::Counterdrill {
@@ -864,13 +971,15 @@ fn fastener_sizes(h: &Hole, f: &Fastener, tables: Tables) -> Result<FastenerSize
             out.counterdrill = pair(
                 (diameter, depth),
                 e.and_then(|e| e.counterbore.as_ref()),
+                cp_bore.clone(),
                 "counterbore",
+                "depth",
             );
         }
         HoleForm::Spotface { diameter, .. } => {
             out.spotface = match (diameter, e.and_then(|e| e.spotface.as_ref())) {
                 (Some(q), _) => Some(over(q)),
-                (None, Some(q)) => Some(proj(q)),
+                (None, Some(q)) => Some(proj(q, "/spotface/diameter")),
                 (None, None) => {
                     need("spotface");
                     None
@@ -1142,6 +1251,45 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_decimal_tpi_reads_and_a_bad_one_is_refused() {
+        // 1/4-20 written with its own TPI as a decimal: the same thread.
+        let h = hole(json!({"thread": {"standard": "unc", "size": "1/4", "tpi": 20.0}}));
+        let t = derive(&h, None).unwrap().thread.unwrap();
+        assert_eq!(t.tpi.as_deref(), Some("20"));
+        assert_eq!(t.designation, "1/4-20 UNC-2B");
+        // A TPI that isn't a whole number of tenths is no unified pitch.
+        let mut v = json!({"format": 23, "kind": "ryucad.feature", "type": "hole",
+                           "sketch": "s", "form": "simple", "depth": "through_all",
+                           "targets": ["b"],
+                           "thread": {"standard": "un", "size": "1/2", "tpi": 12.25}});
+        let read = |v: &Value| {
+            Feature::from_json(v, Unit::Mm, &Env::empty()).and_then(|f| match f {
+                Feature::Hole(h) => derive(&h, None).map(|_| ()),
+                _ => unreachable!(),
+            })
+        };
+        let e = read(&v).unwrap_err();
+        assert_eq!(e.details["reason"], "pitch_not_standard", "{e}");
+        assert_eq!(e.details["pointer"], "/thread/tpi");
+        v["thread"]["tpi"] = json!(12);
+        assert!(read(&v).is_ok());
+    }
+
+    #[test]
+    fn a_two_inch_unc_tap_drill_is_the_rules_computed_size() {
+        let h = hole(json!({"thread": {"standard": "unc", "size": "2"}}));
+        let s = derive(&h, None).unwrap();
+        assert_eq!(s.drill.text, "1.7835 in");
+        assert_eq!(s.drill.source, Source::Rule);
+        assert!(!s.drill_standard);
+        assert_eq!(s.to_json()["drill_standard"], json!(false));
+        let t = s.thread.unwrap();
+        assert_eq!(t.designation, "2-4.5 UNC-2B");
+        assert_eq!(t.tpi.as_deref(), Some("4.5"));
+        assert_eq!(t.pitch.text, "1/4.5 in");
+    }
+
+    #[test]
     fn a_left_hand_two_start_thread() {
         let h = hole(
             json!({"thread": {"standard": "iso_metric", "size": "M8", "hand": "left", "starts": 2}}),
@@ -1186,12 +1334,150 @@ pub(crate) mod tests {
             e.details["entry"],
             json!({"fasteners": {"house_flat": {"M5": {"clearance": {"loose": null}, "counterbore": null}}}})
         );
-        // No table at all: the same refusal.
-        let h = hole(json!({"fastener": {"standard": "iso4762", "size": "M5"}}));
+        // No table at all, outside the common-practice set: the refusal.
+        let h = hole(json!({"fastener": {"standard": "iso4762", "size": "M30"}}));
         assert_eq!(
             derive(&h, None).unwrap_err().details["reason"],
             "needs_project_table"
         );
+    }
+
+    #[test]
+    fn a_project_size_carries_its_note() {
+        let t = HoleStandards::from_json(&crate::doc::fixtures::noted_standards());
+        let h = hole(json!({"fastener": {"standard": "house_cap", "size": "M5"},
+                            "form": "counterbore", "counterbore": {}}));
+        let s = derive(&h, Some(&t)).unwrap();
+        assert_eq!(s.drill.note.as_deref(), Some("ISO 273 medium"));
+        let (d, _) = s.counterbore.as_ref().unwrap();
+        assert_eq!(d.note.as_deref(), Some("HS-12 table 4, the M5 row"));
+        let j = s.to_json();
+        assert_eq!(j["drill"]["note"], "ISO 273 medium");
+        assert_eq!(j["drill"]["source"], "project");
+        // The file's note where nothing nearer has one.
+        let h = hole(json!({"fastener": {"standard": "house_flat", "size": "M5"}}));
+        assert_eq!(
+            derive(&h, Some(&t)).unwrap().drill.note.as_deref(),
+            Some("house standard HS-12, rev C")
+        );
+        // A thread's project tap drill.
+        let h = hole(json!({"thread": {"standard": "npt", "size": "1/8"}}));
+        assert_eq!(
+            derive(&h, Some(&t)).unwrap().drill.note.as_deref(),
+            Some("the tap maker's chart")
+        );
+        // A written size has no note.
+        let h = hole(json!({"diameter": "6 mm"}));
+        let s = derive(&h, Some(&t)).unwrap();
+        assert_eq!(s.drill.note, None);
+        assert_eq!(s.to_json()["drill"].get("note"), None);
+    }
+
+    #[test]
+    fn common_practice_values_with_no_table() {
+        let cp = Source::Standard(ryu_standards::Source::CommonPractice);
+        let note = Some(ryu_standards::common_practice::NOTE);
+        // #1518: ISO 10642 M5, countersunk, with no hole_standards.json.
+        let h = hole(json!({"fastener": {"standard": "iso10642", "size": "M5"},
+                            "form": "countersink", "countersink": {}}));
+        let s = derive(&h, None).unwrap();
+        assert_eq!((s.drill.text.as_str(), s.drill.source), ("5.5 mm", cp));
+        assert_eq!(s.drill.note.as_deref(), note);
+        let (d, a) = s.countersink.as_ref().unwrap();
+        assert_eq!((d.text.as_str(), a.text.as_str()), ("11.5 mm", "90 deg"));
+        assert!(a.angle && (a.si - core::f64::consts::FRAC_PI_2).abs() < 1e-15);
+        let j = s.to_json();
+        assert_eq!(j["drill"]["source"], "common_practice");
+        assert_eq!(j["drill"]["from"], "common practice");
+        assert_eq!(j["drill"]["note"], ryu_standards::common_practice::NOTE);
+        // ISO 4762 M5 counterbored, close fit.
+        let h = hole(
+            json!({"fastener": {"standard": "iso4762", "size": "M5", "fit": "close"},
+                            "form": "counterbore", "counterbore": {}}),
+        );
+        let s = derive(&h, None).unwrap();
+        assert_eq!(s.drill.text, "5.3 mm");
+        let (d, depth) = s.counterbore.unwrap();
+        assert_eq!((d.text.as_str(), depth.text.as_str()), ("9.5 mm", "5.4 mm"));
+        // A hex bolt has a clearance and no mouth: a counterbore is refused.
+        let h = hole(json!({"fastener": {"standard": "iso4017", "size": "M8"},
+                            "form": "counterbore", "counterbore": {}}));
+        let e = derive(&h, None).unwrap_err();
+        assert_eq!(e.details["missing"], json!(["counterbore"]));
+        let h = hole(json!({"fastener": {"standard": "iso4017", "size": "M8"}}));
+        assert_eq!(derive(&h, None).unwrap().drill.text, "9 mm");
+    }
+
+    #[test]
+    fn a_project_entry_wins_value_by_value() {
+        let t = HoleStandards::from_json(&json!({
+            "format": 1, "kind": "ryucad.hole_standards",
+            "fasteners": {"iso4762": {"M5": {
+                "counterbore": {"diameter": "10 mm", "depth": "5.5 mm"}}}}
+        }));
+        let h = hole(json!({"fastener": {"standard": "iso4762", "size": "M5"},
+                            "form": "counterbore", "counterbore": {}}));
+        let s = derive(&h, Some(&t)).unwrap();
+        let (d, _) = s.counterbore.as_ref().unwrap();
+        assert_eq!((d.text.as_str(), d.source), ("10 mm", Source::Project));
+        assert_eq!(d.note, None);
+        // Its clearance isn't in the entry: the common-practice value.
+        assert_eq!(
+            s.drill.source,
+            Source::Standard(ryu_standards::Source::CommonPractice)
+        );
+        // A written size beats both.
+        let h = hole(json!({"fastener": {"standard": "iso4762", "size": "M5"},
+                            "form": "counterbore", "counterbore": {"depth": "6 mm"}}));
+        let (_, depth) = derive(&h, Some(&t)).unwrap().counterbore.unwrap();
+        assert_eq!(depth.source, Source::Override);
+    }
+
+    #[test]
+    fn the_refusal_says_it_is_deliberate_and_where_values_come_from() {
+        let h = hole(json!({"fastener": {"standard": "iso4014", "size": "M30"}}));
+        let e = derive(&h, None).unwrap_err();
+        let m = e.message.to_lowercase();
+        for word in [
+            "deliberate",
+            "paid standard",
+            "datasheet",
+            "catalogue",
+            "note",
+            "hole_standards.json",
+            "iso, asme and din",
+        ] {
+            assert!(m.contains(word), "{word:?} in {}", e.message);
+        }
+        assert!(!m.contains("doesn't ship it"), "{}", e.message);
+        assert!(
+            m.contains("m2, m2.5, m3"),
+            "the set's sizes for its standard: {}",
+            e.message
+        );
+        assert_eq!(e.details["reason"], "needs_project_table");
+        assert_eq!(e.details["why"], "paid_standard");
+        assert_eq!(e.details["file"], "hole_standards.json");
+        assert_eq!(
+            e.details["entry"],
+            json!({"fasteners": {"iso4014": {"M30": {"clearance": {"normal": null}}}}})
+        );
+        let built = e.details["built_in"].as_array().unwrap();
+        assert!(built.iter().any(|b| b["standard"] == "iso10642"));
+        let hint = e.details["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("note") && hint.contains("\"format\": 2"),
+            "{hint}"
+        );
+        // A thread reads the same way, with its own source.
+        let h = hole(json!({"thread": {"standard": "npt", "size": "1/8"}}));
+        let e = derive(&h, None).unwrap_err();
+        assert!(
+            e.message.contains("tap or gauge maker's table"),
+            "{}",
+            e.message
+        );
+        assert_eq!(e.details["why"], "paid_standard");
     }
 
     #[test]

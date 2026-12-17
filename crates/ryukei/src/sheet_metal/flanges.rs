@@ -182,6 +182,7 @@ pub(super) fn layout(
     tol: f64,
     scale: f64,
     aside: &BTreeSet<FaceId>,
+    open: &BTreeSet<FaceId>,
 ) -> Result<Layout, SheetMetalError> {
     let name = |f: FaceId| b.faces[f].name;
     let mut cylinders = BTreeSet::new();
@@ -320,6 +321,28 @@ pub(super) fn layout(
         let slab = part.slab(thickness);
         for &f in faces {
             if part.sides.iter().any(|(_, s)| s.contains(&f)) {
+                continue;
+            }
+            if open.contains(&f) {
+                // A form's open face (ryucad 45.A): its flange's thickness
+                // wall where the form runs out through it. A plane square
+                // to the sides, each edge in the slab or bordering a form.
+                let square = flat(b, f).is_some_and(|x| {
+                    x.normal.get().dot(part.sides[0].0.normal.get()).abs() <= 1e-9
+                });
+                if !square {
+                    return Err(SheetMetalError::OutOfSlab { face: name(f) });
+                }
+                for e in shape::edges_of(b, f) {
+                    if shape::across(b, e, f).is_some_and(|g| aside.contains(&g)) {
+                        continue;
+                    }
+                    match slab::edge_within(b, e, &slab, tol) {
+                        Verdict::Yes => {}
+                        Verdict::No => return Err(SheetMetalError::OutOfSlab { face: name(f) }),
+                        Verdict::Unsure => return Err(SheetMetalError::Uncertain { at: name(f) }),
+                    }
+                }
                 continue;
             }
             match slab::face_within(b, f, &slab, tol) {

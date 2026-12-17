@@ -23,6 +23,13 @@
 //! allows a tangent wedge, `sqrt(2 × size × reach)` ([`face_beside`]), or
 //! reported as [`Fault::CannotCheck`].
 //!
+//! Faces sharing a vertex but no edge whose trace fails in boxes beside
+//! the vertex (a saddle contact there, its branches beside tolerant
+//! edges: NIST CTC 02, #264) are covered over those boxes
+//! ([`crate::intersect::face_cover`]): every common point is within the
+//! touch reach of the vertex, within an edge's tolerance tube there, or
+//! certified off one face's surface or region.
+//!
 //! [`check_overlaps`] is the part of the check that finds
 //! [`Fault::FacesOverlap`] alone: only pairs on coincident surfaces are
 //! intersected, which is cheap enough to run on every import.
@@ -377,10 +384,16 @@ fn pair(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<Fault> {
         // along the other's surface on edges of its own (#302).
         Err(_) if shared.is_empty() && apart_by_own_edges(body, a, b, BESIDE_CELLS, m) => None,
         // Else traced outside cubes round the vertices they share, within
-        // the touch reach, where a near-tangency stops the trace (#264).
+        // the touch reach, where a near-tangency stops the trace (#264),
+        // and covered where a box's trace fails (design 1454: a saddle
+        // contact at the vertex, its branches beside tolerant edges).
         Err(_) if shared.is_empty() => match outside_vertices(body, a, b, m) {
-            Some(meet) => fault(a, b, &prune(body, a, b, meet)),
-            None => Some(Fault::CannotCheck { a, b }),
+            Some((meet, failed))
+                if failed.is_empty() || tangent_vertex_cover(body, a, b, &failed, m) =>
+            {
+                fault(a, b, &prune(body, a, b, meet))
+            }
+            _ => Some(Fault::CannotCheck { a, b }),
         },
         Err(_) => Some(Fault::CannotCheck { a, b }),
     }
@@ -505,9 +518,11 @@ fn apart_by_own_edges(body: &Body, a: FaceId, b: FaceId, cells: usize, m: &Meter
 /// [`TOUCH`] (the rule [`prune`] applies): the region less the cubes,
 /// traced box by box, each under [`WITHIN_LAST`] units, so no cell lies
 /// on a near-tangency at a vertex (#264: planes tangent to fillet tori at
-/// saddles of their tubes, at the vertex each pair shares). `None` where
-/// any box's trace fails or meets coincident faces.
-fn outside_vertices(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<FaceMeet> {
+/// saddles of their tubes, at the vertex each pair shares). What the
+/// boxes that trace share, and the boxes whose traces fail
+/// ([`trace_boxes_keeping`]); `None` where a box meets coincident faces
+/// or the meter halts.
+fn outside_vertices(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<(FaceMeet, Vec<Box3>)> {
     let shared = shared_vertices(body, a, b);
     if shared.is_empty() {
         return None;
@@ -516,11 +531,11 @@ fn outside_vertices(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<Face
     let half = 0.5 * TOUCH * tol;
     let (x, y) = (face_box(body, a).grow(tol), face_box(body, b).grow(tol));
     if !x.intersects(&y) {
-        return Some(FaceMeet::apart());
+        return Some((FaceMeet::apart(), Vec::new()));
     }
     let region = Box3::new(x.min().max(y.min()), x.max().min(y.max()));
     let points: Vec<_> = shared.iter().map(|&v| body.vertices[v].point).collect();
-    trace_boxes(
+    trace_boxes_keeping(
         body,
         a,
         b,
@@ -551,6 +566,71 @@ fn trace_boxes(body: &Body, a: FaceId, b: FaceId, boxes: Vec<Box3>, m: &Meter) -
     Some(FaceMeet::Meet {
         stretches,
         contacts,
+    })
+}
+
+/// What two faces' surfaces share over the boxes whose traces settle,
+/// each traced under [`WITHIN_LAST`] units, and the boxes whose traces
+/// fail, for [`tangent_vertex_cover`]: `None` where a box meets
+/// coincident faces or the meter halts.
+fn trace_boxes_keeping(
+    body: &Body,
+    a: FaceId,
+    b: FaceId,
+    boxes: Vec<Box3>,
+    m: &Meter,
+) -> Option<(FaceMeet, Vec<Box3>)> {
+    let (mut stretches, mut contacts, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+    for bx in boxes {
+        let traced = m.capped_by(WITHIN_LAST, || {
+            crate::intersect::face_face_over((body, a), (body, b), &bx, m)
+        });
+        match traced {
+            Ok(FaceMeet::Meet {
+                stretches: s,
+                contacts: c,
+            }) => {
+                stretches.extend(s);
+                contacts.extend(c);
+            }
+            Ok(FaceMeet::Coincident { .. }) => return None,
+            Err(_) if m.halted() => return None,
+            Err(_) => failed.push(bx),
+        }
+    }
+    Some((
+        FaceMeet::Meet {
+            stretches,
+            contacts,
+        },
+        failed,
+    ))
+}
+
+/// Whether faces sharing vertices but no edge are covered over the boxes
+/// whose traces failed ([`crate::intersect::face_cover`], design 1454):
+/// every common point there lies within the touch reach of a shared
+/// vertex or within an edge's tolerance tube at one. Tried with each
+/// face's parameters in turn, the other's implicit form signing the
+/// parts (a face whose other has none, an `Offset` against a cylinder
+/// fill in #1688, is tried the other way), each under [`COVER_UNITS`].
+fn tangent_vertex_cover(body: &Body, a: FaceId, b: FaceId, failed: &[Box3], m: &Meter) -> bool {
+    let vertices = shared_vertices(body, a, b);
+    let reach = TOUCH * slack(body, a).max(slack(body, b));
+    [(a, b), (b, a)].into_iter().any(|(x, y)| {
+        m.capped_by(COVER_UNITS, || {
+            crate::intersect::face_cover(
+                body,
+                x,
+                y,
+                failed,
+                &vertices,
+                reach,
+                crate::intersect::COVER_CELLS,
+                m,
+            )
+        })
+        .is_ok()
     })
 }
 
@@ -1176,6 +1256,12 @@ const CROSSING_ROUNDS: usize = 6;
 /// The most pieces of shared edges [`crossing_pieces`] certifies.
 const CROSSING_PIECES: usize = 1 << 12;
 
+/// The units each face's [`tangent_vertex_cover`] is given. The covers
+/// that settle take 262 (CTC 02, #264) to about 6,000 (#1688's corners);
+/// one that can't settle ran 0.9 M to 2.4 M units uncapped (CTC 02's
+/// cylinder turned 180° to 255°, plan 30.A), now 65,536 a face.
+const COVER_UNITS: u64 = 1 << 16;
+
 /// The most boxes [`crossing_beside`] cuts out of the region it traces.
 const TRACED_PIECES: usize = 64;
 
@@ -1254,6 +1340,7 @@ fn prune(body: &Body, a: FaceId, b: FaceId, meet: FaceMeet) -> FaceMeet {
     };
     let stretches = stretches
         .into_iter()
+        .flat_map(|s| left_where_it_leaves(body, [a, b], s))
         .filter(|s| {
             let reach = TOUCH * s.tolerance.max(tol);
             let pts: Vec<_> = (0..=8)
@@ -1283,6 +1370,100 @@ fn prune(body: &Body, a: FaceId, b: FaceId, meet: FaceMeet) -> FaceMeet {
         stretches,
         contacts,
     }
+}
+
+/// How many places along a stretch [`left_where_it_leaves`] samples.
+const LEAVE_SAMPLES: u32 = 16;
+
+/// A stretch cut where its pcurve leaves either face, and its parts
+/// placed again, those outside a face dropped. A traced stretch is cut
+/// only where an edge's hit on the other surface lies within reach of
+/// it, and placed by its middle: where an edge grazes the other surface
+/// (AAVID 573300's fillet corner, tangent to a plane at a vertex, #1428)
+/// its hit lies microns from where the branch leaves the face, no cut
+/// is made, and a middle in the face's sliver at that corner places the
+/// whole stretch inside. Sampled at [`LEAVE_SAMPLES`] places; where two
+/// neighbours lie on either side of a face's boundary, the crossing is
+/// found by halving and the stretch cut there. Only cuts: a stretch with
+/// no such pair, or any sample that can't be placed, is returned as it
+/// was, bit for bit. Each part is placed as [`crate::intersect`] places
+/// a piece, by its middle within its tolerance.
+fn left_where_it_leaves(
+    body: &Body,
+    faces: [FaceId; 2],
+    s: crate::intersect::Stretch,
+) -> Vec<crate::intersect::Stretch> {
+    let [r0, r1] = s.range;
+    let out = |t: f64| -> Option<bool> {
+        let mut outside = false;
+        for (&face, (c2, map)) in faces.iter().zip(&s.pcurves) {
+            let uv = c2.point(map[0] + map[1] * t);
+            outside |= point_in_face(body, face, uv).ok()? == Place::Outside;
+        }
+        Some(outside)
+    };
+    let at = |k: u32| r0 + (r1 - r0) * f64::from(k) / f64::from(LEAVE_SAMPLES);
+    let Some(sides) = (0..=LEAVE_SAMPLES)
+        .map(|k| out(at(k)))
+        .collect::<Option<Vec<bool>>>()
+    else {
+        return vec![s];
+    };
+    let mut cuts = Vec::new();
+    for k in 0..LEAVE_SAMPLES as usize {
+        if sides[k] == sides[k + 1] {
+            continue;
+        }
+        let (mut lo, mut hi) = (at(k as u32), at(k as u32 + 1));
+        for _ in 0..48 {
+            let mid = 0.5 * (lo + hi);
+            if mid <= lo || mid >= hi {
+                break;
+            }
+            match out(mid) {
+                Some(o) if o == sides[k] => lo = mid,
+                Some(_) => hi = mid,
+                None => return vec![s],
+            }
+        }
+        cuts.push(0.5 * (lo + hi));
+    }
+    if cuts.is_empty() {
+        return vec![s];
+    }
+    let mut ends = vec![r0];
+    ends.extend(cuts);
+    ends.push(r1);
+    let n = ends.len() - 1;
+    let mut parts = Vec::new();
+    for (i, w) in ends.windows(2).enumerate() {
+        let mid = 0.5 * (w[0] + w[1]);
+        let mut places = [Place::Outside; 2];
+        for ((place, &face), (c2, map)) in places.iter_mut().zip(&faces).zip(&s.pcurves) {
+            let uv = c2.point(map[0] + map[1] * mid);
+            match crate::intersect::point_in_face_near(
+                body,
+                face,
+                uv,
+                s.tolerance + crate::intersect::SLACK,
+            ) {
+                Ok(p) => *place = p,
+                Err(_) => return vec![s],
+            }
+        }
+        if places.contains(&Place::Outside) {
+            continue;
+        }
+        let mut part = s.clone();
+        part.range = [w[0], w[1]];
+        part.places = places;
+        part.ends = [
+            if i == 0 { s.ends[0] } else { 0.0 },
+            if i + 1 == n { s.ends[1] } else { 0.0 },
+        ];
+        parts.push(part);
+    }
+    parts
 }
 
 /// The fault two faces' meeting makes, if any.
@@ -1552,6 +1733,52 @@ mod tests {
                 &[3, 0, 4, 7],
             ],
         )
+    }
+
+    /// #1428: a stretch placed by its middle inside a face but running out
+    /// of it uncut (AAVID 573300's grazing corner) is cut where it leaves,
+    /// and only its part inside is kept; a stretch inside throughout comes
+    /// back as it was.
+    #[test]
+    fn a_stretch_leaving_a_face_is_cut_where_it_leaves() {
+        use crate::geom::{Curve, Curve2, Line, Line2, Point2};
+        use crate::intersect::Stretch;
+        let body = unit_cube();
+        let top = body.faces().nth(1).unwrap();
+        let surface = &body.surfaces[body.faces[top].surface];
+        let uv = |p: Point3| {
+            let (u, v) = surface.project(p).param;
+            Point2::new(u, v)
+        };
+        let stretch = |x0: f64, x1: f64| {
+            let o = Point3::new(0.0, 0.5, 1.0);
+            let line = Line::new(o, Vector3::new(1.0, 0.0, 0.0)).unwrap();
+            let pc =
+                Curve2::Line2(Line2::new(uv(o), uv(Point3::new(1.0, 0.5, 1.0)) - uv(o)).unwrap());
+            Stretch {
+                curve: Curve::Line(line),
+                range: [x0, x1],
+                tangent: false,
+                tolerance: 1e-9,
+                pcurves: [(pc.clone(), [0.0, 1.0]), (pc, [0.0, 1.0])],
+                places: [Place::Inside; 2],
+                ends: [0.0; 2],
+            }
+        };
+        let inside = stretch(0.2, 0.8);
+        assert_eq!(
+            left_where_it_leaves(&body, [top, top], inside.clone()),
+            vec![inside]
+        );
+        let parts = left_where_it_leaves(&body, [top, top], stretch(0.2, 1.1));
+        assert_eq!(parts.len(), 1, "{parts:?}");
+        // Within the edge's tolerance (1e-8) a point is on the edge, not outside.
+        assert!(
+            (parts[0].range[1] - 1.0).abs() <= 2e-8,
+            "{:?}",
+            parts[0].range
+        );
+        assert_eq!(parts[0].places, [Place::Inside; 2]);
     }
 
     /// Faces that share no vertex are never apart by their own edges: the
@@ -1926,7 +2153,8 @@ mod tests {
     /// contact is a certified saddle at every radius from 1.4 mm down
     /// (ryukei 18.A found it so to 1.4 nm): the surfaces cross along two
     /// curves through the vertex, so design 551's certificate of a definite
-    /// contact can't settle the pair, and it stays `CannotCheck`.
+    /// contact can't settle the pair. Ryukei 30.A's cover does
+    /// (`the_cover_settles_ctc_02s_pair_under_its_cap`).
     #[test]
     fn ctc_02s_pair_is_a_saddle_tangent_contact() {
         use crate::intersect::{Tangency, tangency};
@@ -1956,6 +2184,255 @@ mod tests {
             let found =
                 [(a, b), (b, a)].map(|(x, y)| tangency(surface(x), surface(y), p, radius, &m));
             assert_eq!(found, [Tangency::Saddle; 2], "radius {radius:e}");
+        }
+    }
+
+    /// CTC 02's cylinder and cone (#264) with their parameters both ways,
+    /// over the whole box they share and with no reach: every part
+    /// settles, and each of the cover's four rules settles some, so a
+    /// rule that never fires shows here (plan 30.A's mutations).
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "release only")]
+    fn every_rule_of_the_cover_settles_parts_at_ctc_02s_vertex() {
+        let bytes = include_bytes!("../../tests/data/nist_ctc_02_tangent_vertex.body");
+        let body = crate::codec::decode_body(bytes).unwrap();
+        let named = |x: u128| {
+            body.faces()
+                .find(|&f| body.faces[f].name == crate::name::Name::from_u128(x))
+                .unwrap()
+        };
+        let a = named(0x03fb1a8c5bb71be1bd31f756f6eb7ec3);
+        let b = named(0xa6571fb65f4e1ff5d03edcaaa985a9bd);
+        let vertices = shared_vertices(&body, a, b);
+        let tol = slack(&body, a).max(slack(&body, b));
+        let (x, y) = (face_box(&body, a).grow(tol), face_box(&body, b).grow(tol));
+        let region = Box3::new(x.min().max(y.min()), x.max().min(y.max()));
+        for (p, q) in [(a, b), (b, a)] {
+            // unmetered: a test, its fixture small and bounded
+            let m = Meter::free();
+            let c = crate::intersect::face_cover(
+                &body,
+                p,
+                q,
+                &[region],
+                &vertices,
+                0.0,
+                crate::intersect::COVER_CELLS,
+                &m,
+            )
+            .unwrap();
+            assert!(c.apart > 0, "{p:?}: {c:?}");
+            assert!(c.outside_a > 0, "{p:?}: {c:?}");
+            assert!(c.outside_b > 0, "{p:?}: {c:?}");
+            assert!(c.tube > 0, "{p:?}: {c:?}");
+            assert_eq!(c.reach, 0, "{p:?}: {c:?}");
+            assert!(c.parts <= 128, "{p:?}: {c:?}");
+        }
+    }
+    /// #264's pair outside the vertex's touch cube: the boxes that trace
+    /// give their meetings, and the ones whose traces fail come back
+    /// (two at CTC 02's vertex, beside the fillet edges).
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "release only")]
+    fn outside_vertices_returns_the_boxes_it_cannot_trace() {
+        let bytes = include_bytes!("../../tests/data/nist_ctc_02_tangent_vertex.body");
+        let body = crate::codec::decode_body(bytes).unwrap();
+        let named = |x: u128| {
+            body.faces()
+                .find(|&f| body.faces[f].name == crate::name::Name::from_u128(x))
+                .unwrap()
+        };
+        let a = named(0x03fb1a8c5bb71be1bd31f756f6eb7ec3);
+        let b = named(0xa6571fb65f4e1ff5d03edcaaa985a9bd);
+        // unmetered: a test, its fixture small and bounded
+        let m = Meter::free();
+        let (meet, failed) = outside_vertices(&body, a, b, &m).unwrap();
+        assert!(matches!(meet, FaceMeet::Meet { .. }), "{meet:?}");
+        assert_eq!(failed.len(), 2, "{failed:?}");
+        let v = body.vertices[shared_vertices(&body, a, b)[0]].point;
+        // Each failed box lies beside the vertex, within 3.4 mm of it.
+        for bx in &failed {
+            let near = v.distance(Point3::new(
+                v.x.clamp(bx.min().x, bx.max().x),
+                v.y.clamp(bx.min().y, bx.max().y),
+                v.z.clamp(bx.min().z, bx.max().z),
+            ));
+            assert!(near < 3.4e-3, "{bx:?} is {near:e} from the vertex");
+        }
+    }
+    /// #264's pair is settled by the cover over the boxes the trace
+    /// can't, each face's cover under `COVER_UNITS`.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "release only")]
+    fn the_cover_settles_ctc_02s_pair_under_its_cap() {
+        let bytes = include_bytes!("../../tests/data/nist_ctc_02_tangent_vertex.body");
+        let body = crate::codec::decode_body(bytes).unwrap();
+        let named = |x: u128| {
+            body.faces()
+                .find(|&f| body.faces[f].name == crate::name::Name::from_u128(x))
+                .unwrap()
+        };
+        let a = named(0x03fb1a8c5bb71be1bd31f756f6eb7ec3);
+        let b = named(0xa6571fb65f4e1ff5d03edcaaa985a9bd);
+        // unmetered: a test, its fixture small and bounded
+        let m = Meter::free();
+        let (_, failed) = outside_vertices(&body, a, b, &m).unwrap();
+        let before = m.spent();
+        assert!(tangent_vertex_cover(&body, a, b, &failed, &m));
+        assert!(m.spent() - before < COVER_UNITS, "{}", m.spent() - before);
+        // unmetered: a test, its fixture small and bounded
+        assert_eq!(pair(&body, a, b, &Meter::free()), None);
+    }
+    /// CTC 02's body with its cylinder face (`b`) turned by `deg` about
+    /// the line through the shared vertex along the cone's (`a`'s) normal
+    /// there: the cylinder's surface, every curve of its edges and every
+    /// vertex of them, so the pair stays consistent (no edge but the vertex is
+    /// shared, and the turn keeps the vertex) and tangent at the vertex.
+    fn ctc_02_turned(deg: f64) -> (Body, FaceId, FaceId, crate::geom::Point3) {
+        let bytes = include_bytes!("../../tests/data/nist_ctc_02_tangent_vertex.body");
+        let mut body = crate::codec::decode_body(bytes).unwrap();
+        let named = |b: &Body, x: u128| {
+            b.faces()
+                .find(|&f| b.faces[f].name == crate::name::Name::from_u128(x))
+                .unwrap()
+        };
+        let a = named(&body, 0x03fb1a8c5bb71be1bd31f756f6eb7ec3);
+        let b = named(&body, 0xa6571fb65f4e1ff5d03edcaaa985a9bd);
+        let p = body.vertices[shared_vertices(&body, a, b)[0]].point;
+        let sa = &body.surfaces[body.faces[a].surface];
+        let (u, w) = sa.project(p).param;
+        let n = sa.normal(u, w).unwrap();
+        let turn = crate::geom::Rigid::translation(p.to_vector())
+            .then_after(&crate::geom::Rigid::rotation(
+                n,
+                deg * core::f64::consts::PI / 180.0,
+            ))
+            .then_after(&crate::geom::Rigid::translation(-p.to_vector()));
+        let sid = body.faces[b].surface;
+        body.surfaces[sid] = body.surfaces[sid].transformed(&turn);
+        let (mut curves, mut points) = (Vec::new(), Vec::new());
+        for l in body.face_loops(b).collect::<Vec<_>>() {
+            for fin in body.loop_fins(l).collect::<Vec<_>>() {
+                let e = body.fins[fin].edge;
+                curves.push(body.edges[e].curve);
+                points.extend([body.edges[e].start, body.edges[e].end]);
+            }
+        }
+        curves.sort();
+        curves.dedup();
+        points.sort();
+        points.dedup();
+        for c in curves {
+            body.curves[c] = body.curves[c].transformed(&turn);
+        }
+        for x in points {
+            body.vertices[x].point = turn.apply_point(body.vertices[x].point);
+        }
+        (body, a, b, p)
+    }
+
+    /// A point where `a`'s surface crosses `b`'s inside both faces and
+    /// past the touch reach of `v`, independent of the check: circles on
+    /// `a` round `v` from the reach to 8 mm, a quarter octave apart, 720
+    /// samples each; where the offset from `b` along `b`'s normal changes
+    /// sign it is bisected, and the crossing placed in both faces.
+    fn crossing_witness(
+        body: &Body,
+        a: FaceId,
+        b: FaceId,
+        v: crate::geom::Point3,
+    ) -> Option<crate::geom::Point3> {
+        use crate::intersect::point_in_face;
+        let sa = &body.surfaces[body.faces[a].surface];
+        let sb = &body.surfaces[body.faces[b].surface];
+        let reach = TOUCH * slack(body, a).max(slack(body, b));
+        let side = |q: crate::geom::Point3| {
+            let pr = sb.project(q);
+            let (u, w) = pr.param;
+            sb.normal(u, w)
+                .map_or(f64::NAN, |n| (q - pr.point).dot(n.get()))
+        };
+        let (u0, v0) = sa.project(v).param;
+        let ev = sa.eval(u0, v0);
+        let (lu, lv) = (ev.du.length(), ev.dv.length());
+        let tau = 2.0 * core::f64::consts::PI;
+        let mut s = reach;
+        while s <= 8e-3 {
+            let at = |t: f64| {
+                (
+                    u0 + s * crate::math::cos(t) / lu,
+                    v0 + s * crate::math::sin(t) / lv,
+                )
+            };
+            let g = |t: f64| {
+                let (u, w) = at(t);
+                side(sa.point(u, w))
+            };
+            for k in 0..720u32 {
+                let (mut t0, mut t1) = (tau * f64::from(k) / 720.0, tau * f64::from(k + 1) / 720.0);
+                let mut g0 = g(t0);
+                if (g0 * g(t1)).partial_cmp(&0.0) != Some(core::cmp::Ordering::Less) {
+                    continue;
+                }
+                for _ in 0..60 {
+                    let tm = (t0 + t1) / 2.0;
+                    let gm = g(tm);
+                    if gm * g0 <= 0.0 {
+                        t1 = tm;
+                    } else {
+                        (t0, g0) = (tm, gm);
+                    }
+                }
+                let (u, w) = at((t0 + t1) / 2.0);
+                let q = sa.point(u, w);
+                let (ub, wb) = sb.project(q).param;
+                let inside = |f: FaceId, u: f64, w: f64| {
+                    matches!(
+                        point_in_face(body, f, crate::geom::Point2::new(u, w)),
+                        Ok(Place::Inside)
+                    )
+                };
+                if inside(a, u, w) && inside(b, ub, wb) && q.distance(v) > reach {
+                    return Some(q);
+                }
+            }
+            s *= crate::math::sqrt(core::f64::consts::SQRT_2);
+        }
+        None
+    }
+
+    /// Design 1454's twins (plan 30.A's departure 1): CTC 02's cylinder
+    /// turned about the shared normal. Where the walk finds no crossing
+    /// past the reach, the cover settles the pair (0°, 30°: `CannotCheck`
+    /// on main). Where it finds one, the pair crosses: at 210° and 225°
+    /// main's trace says so and still does; at 180° and 240° the trace
+    /// fails and the cover refuses, so they stay `CannotCheck`. (120° to
+    /// 165° are clean by `apart_at_vertices`' tangent-wedge ball before
+    /// the cover runs, #1697.)
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "release only")]
+    fn turned_twins_keep_their_crossings() {
+        for (deg, crossing, want) in [
+            (0.0, false, None),
+            (30.0, false, None),
+            (180.0, true, Some("CannotCheck")),
+            (210.0, true, Some("FacesCross")),
+            (225.0, true, Some("FacesCross")),
+            (240.0, true, Some("CannotCheck")),
+        ] {
+            let (body, a, b, v) = ctc_02_turned(deg);
+            assert_eq!(
+                crossing_witness(&body, a, b, v).is_some(),
+                crossing,
+                "{deg}°: the walk"
+            );
+            // unmetered: a test, its fixture small and bounded
+            let got = pair(&body, a, b, &Meter::free()).map(|f| match f {
+                Fault::CannotCheck { .. } => "CannotCheck",
+                Fault::FacesCross { .. } => "FacesCross",
+                _ => "other",
+            });
+            assert_eq!(got, want, "{deg}°");
         }
     }
 }

@@ -233,9 +233,15 @@ pub fn encode_made(m: &Made) -> Vec<u8> {
             w.count(a.places.len());
             for (i, (point, r)) in a.places.iter().enumerate() {
                 // Bit 1: a point follows; bit 2: the place has a tool of
-                // its own, after the places (never set before 28.B).
+                // its own, after the places (never set before 28.B); bit
+                // 4: the place is claimed (never set before 46.B).
                 let other = a.others.iter().any(|(j, _)| *j == i);
-                w.0.push(u8::from(point.is_some()) | if other { 2 } else { 0 });
+                let claimed = a.claimed.contains(&i);
+                w.0.push(
+                    u8::from(point.is_some())
+                        | if other { 2 } else { 0 }
+                        | if claimed { 4 } else { 0 },
+                );
                 if let Some(p) = point {
                     w.str(p.as_str());
                 }
@@ -341,14 +347,18 @@ fn decode(bytes: &[u8]) -> Option<(Made, Vec<Source>)> {
         let n = r.count()?;
         let mut places = Vec::with_capacity(n);
         let mut marked = Vec::new();
+        let mut claimed = Vec::new();
         for i in 0..n {
             let byte = r.byte()?;
-            if byte > 3 {
+            if byte > 7 {
                 return None;
             }
             let point = if byte & 1 == 1 { Some(r.id()?) } else { None };
             if byte & 2 == 2 {
                 marked.push(i);
+            }
+            if byte & 4 == 4 {
+                claimed.push(i);
             }
             let rigid = ryukei::codec::decode_rigid(r.bytes()?).ok()?;
             places.push((point, rigid));
@@ -363,6 +373,7 @@ fn decode(bytes: &[u8]) -> Option<(Made, Vec<Source>)> {
             operation,
             places,
             others,
+            claimed,
             hash,
         }))
     } else {
@@ -527,6 +538,7 @@ mod tests {
                 assert_eq!(x.body.body.dump(), y.body.body.dump());
                 assert_eq!(x.operation, y.operation);
                 assert_eq!(x.places, y.places);
+                assert_eq!(x.claimed, y.claimed);
                 assert_eq!(x.hash, y.hash);
                 assert_eq!(x.others.len(), y.others.len());
                 for ((i, a), (j, b)) in x.others.iter().zip(&y.others) {
@@ -571,6 +583,24 @@ mod tests {
         let back = decode_made(&bytes).unwrap();
         same(&m, &back);
         assert_eq!(back.applied.as_ref().unwrap().others.len(), 1);
+        assert_eq!(encode_made(&back), bytes);
+    }
+
+    #[test]
+    fn claimed_places_come_back() {
+        // A hole whose place threads a bore already there (ryucad 46.B):
+        // bit 4 of its place's byte, and its hash moved.
+        let made = made();
+        let mut m = made[1].clone();
+        let a = m.applied.clone().unwrap();
+        m.applied = Some(Arc::new((*a).clone().claiming(vec![0])));
+        let bytes = encode_made(&m);
+        let back = decode_made(&bytes).unwrap();
+        same(&m, &back);
+        let b = back.applied.as_ref().unwrap();
+        assert_eq!(b.claimed, [0]);
+        assert_eq!(b.hash, m.applied.as_ref().unwrap().hash);
+        assert_ne!(b.hash, a.hash, "claiming moves the hash");
         assert_eq!(encode_made(&back), bytes);
     }
 

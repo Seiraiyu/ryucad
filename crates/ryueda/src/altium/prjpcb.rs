@@ -3,7 +3,7 @@
 //! `PrjPcbReader.cs`, `AltiumProject.cs`, `ProjectDocument.cs` and
 //! `DocumentPaths.cs` (MIT) and Altium's *Project Options* page, and
 //! checked against the eight pinned projects (observed: `HierarchyMode`
-//! 0, 2 and 3 against the boards' own netlists).
+//! 0, 1, 2 and 3 against the boards' own netlists).
 
 use super::records::cp1252;
 use crate::error::{Code, Error};
@@ -13,9 +13,14 @@ use std::path::{Component, Path, PathBuf};
 /// The net identifier scope `[Design] HierarchyMode` names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
-    /// 0 (or absent): hierarchical when the design has a sheet symbol or
-    /// a port, else global, as Altium's documentation says.
+    /// 0 (or absent): resolved from the sheets as Altium resolves it
+    /// (`design::join_of`): hierarchical when the top sheet's sheet
+    /// symbols carry sheet entries, flat when there are ports but no
+    /// sheet entries, else global.
     Automatic,
+    /// 1: ports global by name, net labels local to their sheet (titan
+    /// shows it; ryueda 22.B, #1396).
+    Flat,
     /// 2: net labels local to their sheet, ports joined to sheet entries.
     Hierarchical,
     /// 3: net labels and ports global by name.
@@ -114,13 +119,14 @@ pub fn read(path: &Path, bytes: &[u8]) -> Result<Project, Error> {
     };
     let scope = match get(design, "HierarchyMode").map(str::trim) {
         None | Some("" | "0") => Scope::Automatic,
+        Some("1") => Scope::Flat,
         Some("2") => Scope::Hierarchical,
         Some("3") => Scope::Global,
         Some(v) => {
             return Err(Error::new(
                 Code::ImportUnsupported,
                 format!(
-                    "{}: HierarchyMode={v} names a net identifier scope ryueda hasn't seen in a file (it reads 0 automatic, 2 hierarchical and 3 global)",
+                    "{}: HierarchyMode={v} names a net identifier scope ryueda hasn't seen in a file (it reads 0 automatic, 1 flat, 2 hierarchical and 3 global)",
                     path.display()
                 ),
             )
@@ -255,8 +261,12 @@ mod tests {
     }
 
     #[test]
-    fn scopes_never_seen_are_refused_and_automatic_is_the_default() {
-        for (v, want) in [("0", Scope::Automatic), ("3", Scope::Global)] {
+    fn flat_is_read_strict_is_refused_and_automatic_is_the_default() {
+        for (v, want) in [
+            ("0", Scope::Automatic),
+            ("1", Scope::Flat),
+            ("3", Scope::Global),
+        ] {
             let t = TEXT.replace("HierarchyMode=2", &format!("HierarchyMode={v}"));
             assert_eq!(read(Path::new("x"), t.as_bytes()).unwrap().scope, want);
         }
@@ -265,7 +275,7 @@ mod tests {
             read(Path::new("x"), t.as_bytes()).unwrap().scope,
             Scope::Automatic
         );
-        for v in ["1", "4"] {
+        for v in ["4", "9"] {
             let t = TEXT.replace("HierarchyMode=2", &format!("HierarchyMode={v}"));
             let e = read(Path::new("x"), t.as_bytes()).unwrap_err();
             assert_eq!(e.code, Code::ImportUnsupported);

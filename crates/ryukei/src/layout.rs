@@ -36,6 +36,7 @@
 
 use crate::euler::{self, Corner};
 use crate::geom::{Curve, Curve2, Point3, Surface};
+use crate::name::Derive;
 use crate::name::{Name, OpKey, Role};
 use crate::tol::{LINEAR_RESOLUTION, Tolerance};
 use crate::topo::{

@@ -573,3 +573,119 @@ fn nurbs_within_a_tolerance() {
         Some(Error::Degenerate)
     );
 }
+
+/// A spline circle of radius 0.5 a unit above the plane `z = 0`: a pipe
+/// of radius 0.6 about it folds past the circle's curvature, so
+/// `Pipe::new` refuses it and `Pipe::new_folding` builds it, with the
+/// same points.
+#[test]
+fn a_folding_pipe_is_built_only_on_request() {
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 1.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let (n, _) = Circle::new(frame, 0.5).unwrap().to_nurbs().unwrap();
+    let spine = Curve::Nurbs(Arc::new(n));
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    assert!(Pipe::new(spine.clone(), 0.6, plane.clone()).is_err());
+    let p = Pipe::new_folding(spine.clone(), 0.6, plane.clone()).unwrap();
+    assert!(p.folds());
+    let regular = Pipe::new(spine.clone(), 0.4, plane.clone()).unwrap();
+    assert!(!regular.folds());
+    // The same parametrization: θ = 0 towards the plane.
+    let q = p.point(0.3, 0.0);
+    assert!((q.z - (1.0 - 0.6)).abs() < 1e-12);
+}
+
+/// A folding pipe never leaves the envelope, so nothing writes it: where
+/// it folds it has no NURBS form. One made folding that doesn't fold
+/// keeps its form.
+#[test]
+fn a_folding_pipe_has_no_nurbs_form() {
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 1.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let (n, _) = Circle::new(frame, 0.5).unwrap().to_nurbs().unwrap();
+    let spine = Curve::Nurbs(Arc::new(n));
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let p = Pipe::new_folding(spine.clone(), 0.6, plane.clone()).unwrap();
+    let range = spine.domain();
+    assert_eq!(
+        p.to_nurbs_within(range, 1e-6).err(),
+        Some(Error::Degenerate)
+    );
+    let q = Pipe::new_folding(spine, 0.4, plane).unwrap();
+    assert!(q.to_nurbs_within(range, 1e-6).is_ok());
+}
+
+/// The pipe of radius 0.6 about the spline circle of radius 0.5 a unit
+/// above the plane `z = 0`, built folding, and the angle `±π/2` at which
+/// it points away from the circle's centre (`e₂ = e₁ × t`, so which sign
+/// depends on the circle's direction).
+pub(crate) fn folding_ring() -> (Pipe, f64) {
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 1.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let (n, _) = Circle::new(frame, 0.5).unwrap().to_nurbs().unwrap();
+    let raw = Pipe::new_folding(
+        Curve::Nurbs(Arc::new(n)),
+        0.6,
+        Surface::Plane(Plane::new(Frame::WORLD)),
+    )
+    .unwrap();
+    let s = 0.2;
+    let out = (raw.spine().point(s) - Point3::new(0.0, 0.0, 1.0))
+        .normalize()
+        .unwrap()
+        .get();
+    let away = if raw.normal(s, FRAC_PI_2).unwrap().get().dot(out) > 0.0 {
+        FRAC_PI_2
+    } else {
+        -FRAC_PI_2
+    };
+    (raw, away)
+}
+
+/// That pipe folds on the side towards the circle's centre. Over the
+/// quarter turn from the plane to the outside it is regular: banded
+/// there it is certified, and its domain in `θ` is the band, not
+/// periodic. A band about the inward direction is refused.
+#[test]
+fn a_band_is_certified_alone() {
+    let (raw, away) = folding_ring();
+    let band = [away.min(0.0), away.max(0.0)];
+    let b = raw.banded(band).unwrap();
+    assert!(!b.folds());
+    assert_eq!(b.domain()[1], band);
+    assert_eq!(b.periods().1, None);
+    let inward = -away;
+    assert!(raw.banded([inward - 0.2, inward + 0.2]).is_err());
+    // Another radius keeps the band, certified over it again.
+    assert_eq!(b.with_radius(0.55).unwrap().band(), Some(band));
+}
+
+/// A banded pipe projects within its band: a point off the band's side
+/// has its foot on the band's nearer edge.
+#[test]
+fn a_banded_pipe_projects_within_its_band() {
+    let (raw, away) = folding_ring();
+    let band = [away.min(0.0), away.max(0.0)];
+    let b = raw.banded(band).unwrap();
+    let s = 0.2;
+    // On the band: its own parameters back.
+    let mid = 0.5 * (band[0] + band[1]);
+    let q = b.project(b.point(s, mid));
+    assert!((q.param.0 - s).abs() < 1e-9 && (q.param.1 - mid).abs() < 1e-9);
+    // Straight off the side opposite the band: clamped to an edge.
+    let p = b.spine().point(s) + (b.spine().point(s) - b.point(s, mid)) * 0.5;
+    let q = b.project(p);
+    assert!(q.param.1 >= band[0] && q.param.1 <= band[1]);
+}
