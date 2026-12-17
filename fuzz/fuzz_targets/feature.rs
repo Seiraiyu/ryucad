@@ -38,7 +38,8 @@
 //! A mate may carry limits: what settles is within them unless driven.
 //! Features read the project's parameters `wall` (3 mm) and `gap`
 //! (`wall / 2`), as a part reads its project's. A datum built must be
-//! finite; seeds build datums on `s`, `t` and `b`'s edges, and a sketch
+//! finite; seeds build datums on `s`, `t` and `b`'s edges, coordinate
+//! systems by each construction on `t`'s point, `s`'s lines and `b`, and a sketch
 //! on `s`'s plane projecting a point of `t`. A path or helix built must be
 //! finite and pass ryukei's path checks as it was built (closed or not
 //! alike); seeds build helices about z and `b`'s edge, and paths of
@@ -821,7 +822,7 @@ fn one(data: &[u8], case: &FuzzCase, job: &Job) {
         // A datum is finite.
         Some(Output::Datum(d)) => {
             let r = d.report();
-            for k in ["origin_m", "normal", "direction", "x"] {
+            for k in ["origin_m", "normal", "direction", "x", "y", "z"] {
                 if let Some(a) = r[k].as_array() {
                     assert!(
                         a.iter().all(|x| x.as_f64().is_some_and(f64::is_finite)),

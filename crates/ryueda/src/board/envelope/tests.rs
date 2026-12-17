@@ -120,6 +120,8 @@ fn applying_again_replaces_what_the_envelope_wrote_and_nothing_else() {
         "b",
         vec![json!({"at": [20_000_000, 2_000_000], "drill": 1_000_000})],
         None,
+        // The envelope's test, not DRC's: written as it was before #1565.
+        true,
     )
     .unwrap();
     let ours: Vec<Hole> = holes(&s).into_iter().filter(|h| h.mcad.is_none()).collect();
@@ -219,11 +221,22 @@ fn what_an_envelope_wrote_is_mcads_until_detached() {
     let path = file(&dir, "plate.envelope.json", &plate());
     apply(&mut s, "b", &path, false, None).unwrap();
     let rect = json!({"start": [0, 0], "edges": [{"type": "line", "to": [1, 0]}]});
-    let e = cmd::edit(&mut s, "b", None, Some(&rect), None, None, None, None).unwrap_err();
+    let e = cmd::edit(&mut s, "b", None, Some(&rect), None, None, None, None, None).unwrap_err();
     assert_eq!(e.code, Code::McadOwned, "{e:?}");
     assert_eq!(e.details["item"], "outline");
     assert_eq!(e.details["envelope"], "plate.envelope.json");
-    let e = cmd::edit(&mut s, "b", None, None, Some(&json!([])), None, None, None).unwrap_err();
+    let e = cmd::edit(
+        &mut s,
+        "b",
+        None,
+        None,
+        Some(&json!([])),
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap_err();
     assert_eq!(e.details["item"], "cutouts");
     let (h, k) = marked(&s);
     let e = route::hole_delete(&mut s, "b", std::slice::from_ref(&h), None).unwrap_err();
@@ -234,7 +247,18 @@ fn what_an_envelope_wrote_is_mcads_until_detached() {
     let e = keepcmd::edit(&mut s, "b", &k, &json!({"layer": ["bottom"]}), None).unwrap_err();
     assert_eq!(e.code, Code::McadOwned);
     // The name is still ryueda's.
-    cmd::edit(&mut s, "b", Some("Renamed"), None, None, None, None, None).unwrap();
+    cmd::edit(
+        &mut s,
+        "b",
+        Some("Renamed"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
     // Detached: the shapes stay, the marks go, and the edits work.
     let v = detach(&mut s, "b", None).unwrap();
     assert_eq!(v["detached"], "plate.envelope.json");
@@ -448,14 +472,17 @@ fn a_stackup_edited_away_from_the_plate_warns() {
     let path = file(&dir, "p.envelope.json", &thick_plate(1_600_000));
     apply(&mut s, "b", &path, false, None).unwrap();
     // `even` on the default preset fills its 1.6 mm, so four layers say nothing.
-    let v = crate::board::cmd::edit(&mut s, "b", None, None, None, Some(4), None, None).unwrap();
-    assert!(v.get("warnings").is_none(), "{v}");
+    // (Four copper layers on a two-layer preset are #1487's warning, not this one.)
+    let v =
+        crate::board::cmd::edit(&mut s, "b", None, None, None, Some(4), None, None, None).unwrap();
+    assert_eq!(v["warnings"], serde_json::json!([v["warnings"][0]]), "{v}");
+    assert_eq!(v["warnings"][0]["code"], "preset_layers_mismatch", "{v}");
     let thin = serde_json::json!({"layers": [
         {"kind": "copper", "thickness_nm": 35_000},
         {"kind": "dielectric", "thickness_nm": 1_000_000},
         {"kind": "copper", "thickness_nm": 35_000}]});
-    let v =
-        crate::board::cmd::edit(&mut s, "b", None, None, None, None, Some(&thin), None).unwrap();
+    let v = crate::board::cmd::edit(&mut s, "b", None, None, None, None, Some(&thin), None, None)
+        .unwrap();
     assert_eq!(
         v["warnings"][0]["code"], "envelope_thickness_differs",
         "{v}"

@@ -114,6 +114,16 @@ impl<'a> RouteWorld<'a> {
         })
     }
 
+    /// Whether a pad is a surface pad: on one outer side only (#1475).
+    pub fn surface(&self, occ: &str, pad: &str) -> bool {
+        self.check
+            .shapes
+            .pads
+            .iter()
+            .find(|x| x.occurrence == occ && x.pad == pad)
+            .is_some_and(|x| !x.inner && x.top != x.bottom)
+    }
+
     fn track_info(&self, id: &str) -> Option<&super::shapes::TrackInfo> {
         self.ids().0.get(id).map(|&i| &self.check.shapes.tracks[i])
     }
@@ -485,10 +495,31 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
         }
     }
 
+    fn via_floor(&self, net: u32, other: &Item<RouteKey>, _layer: usize) -> Option<Nm> {
+        let p = &self.check.preset;
+        match &other.key {
+            // Hole to hole, measured from the via's copper, which never lies
+            // inside its drill: a disc this far off is a drill at least this
+            // far off (#1475's J1/1).
+            RouteKey::Copper(Key::ViaDrill(_)) => Some(p.via_hole_spacing_nm),
+            RouteKey::Copper(Key::PadDrill { .. } | Key::Hole(_)) => Some(p.hole_spacing_nm),
+            // A surface pad's mask opening and the gap a via keeps from it;
+            // from its own net's only where the process can't fill vias.
+            RouteKey::Copper(Key::Pad { occ, pad, .. }) if self.surface(occ, pad) => {
+                (other.net != Some(net) || !p.via_in_pad)
+                    .then_some(p.mask_expansion_nm + p.mask_trace_clearance_nm)
+            }
+            _ => None,
+        }
+    }
+
     fn reach(&self) -> Nm {
         let p = &self.check.preset;
         [
             self.check.rules.widest_clearance(),
+            p.hole_spacing_nm,
+            p.via_hole_spacing_nm,
+            p.mask_expansion_nm + p.mask_trace_clearance_nm,
             p.via_hole_clearance_nm,
             p.pth_hole_clearance_nm,
             p.npth_hole_clearance_nm,

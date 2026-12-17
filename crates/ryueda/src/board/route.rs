@@ -303,12 +303,32 @@ pub(crate) fn answer(session: &mut Session, id: &Id, made: Value, before: Before
     v
 }
 
+/// A board write that may add no DRC error unless `allow_errors` (#1565):
+/// certified as `route` is (refused with `route_blocked` and the findings
+/// when it adds an error naming what it wrote), else written as it is.
+fn guarded(
+    session: &mut Session,
+    id: &Id,
+    what: &str,
+    w: Writes,
+    ours: BTreeSet<String>,
+    before: &Before,
+    allow_errors: bool,
+) -> Result<()> {
+    if allow_errors {
+        commit(session, what, w)
+    } else {
+        super::routecmd::certify(session, id, what, w, &ours, before)
+    }
+}
+
 /// `board track add`: one track or several (all or nothing).
 pub fn track_add(
     session: &mut Session,
     board: &str,
     asks: Vec<Value>,
     expected: Option<&str>,
+    allow_errors: bool,
 ) -> Result<Value> {
     let (id, before) = start(session, board, expected)?;
     if asks.is_empty() {
@@ -328,6 +348,7 @@ pub fn track_add(
     let mut taken: BTreeSet<String> = b.tracks.keys().map(ToString::to_string).collect();
     let mut w = Writes::default();
     let mut made = Vec::new();
+    let mut ours = BTreeSet::new();
     for (i, a) in asks.iter().enumerate() {
         let net = field(a, "net")
             .and_then(Value::as_str)
@@ -361,12 +382,22 @@ pub fn track_add(
             taken.contains(s)
         })?;
         taken.insert(tid.to_string());
+        ours.insert(format!("{id}:track/{tid}"));
         let mut t = Track::straight(net, layer, width, points);
         t.path = contour;
         w.put(route_path(&id, TRACKS, &tid), &t, TRACK_KIND);
         made.push(json!({"id": tid, "reference": format!("{id}:track/{tid}"), "track": super::file::value(&t, TRACK_KIND)}));
     }
-    commit(session, &format!("board {id} track"), w)?;
+    drop(shapes);
+    guarded(
+        session,
+        &id,
+        &format!("board {id} track"),
+        w,
+        ours,
+        &before,
+        allow_errors,
+    )?;
     Ok(answer(session, &id, json!({"tracks": made}), before))
 }
 
@@ -382,6 +413,7 @@ pub fn track_edit(
     path: Option<&Value>,
     lock: Option<bool>,
     expected: Option<&str>,
+    allow_errors: bool,
 ) -> Result<Value> {
     let (id, before) = start(session, board, expected)?;
     let refs = path
@@ -440,7 +472,16 @@ pub fn track_edit(
     }
     let mut w = Writes::default();
     w.put(route_path(&id, TRACKS, &tid), &t, TRACK_KIND);
-    commit(session, &format!("board {id} track {tid}"), w)?;
+    let ours = BTreeSet::from([format!("{id}:track/{tid}")]);
+    guarded(
+        session,
+        &id,
+        &format!("board {id} track {tid}"),
+        w,
+        ours,
+        &before,
+        allow_errors,
+    )?;
     let made = json!({"tracks": [{"id": tid, "reference": format!("{id}:track/{tid}"), "track": super::file::value(&t, TRACK_KIND)}]});
     Ok(answer(session, &id, made, before))
 }
@@ -587,6 +628,7 @@ pub fn via_add(
     board: &str,
     asks: Vec<Value>,
     expected: Option<&str>,
+    allow_errors: bool,
 ) -> Result<Value> {
     let (id, before) = start(session, board, expected)?;
     if asks.is_empty() {
@@ -606,6 +648,7 @@ pub fn via_add(
     let mut taken: BTreeSet<String> = b.vias.keys().map(ToString::to_string).collect();
     let mut w = Writes::default();
     let mut made = Vec::new();
+    let mut ours = BTreeSet::new();
     for (i, a) in asks.iter().enumerate() {
         let net = field(a, "net")
             .and_then(Value::as_str)
@@ -630,6 +673,7 @@ pub fn via_add(
             taken.contains(s)
         })?;
         taken.insert(vid.to_string());
+        ours.insert(format!("{id}:via/{vid}"));
         let n = super::stackup::copper_count(file);
         let end = |param: &str| -> Result<Option<CopperLayer>> {
             field(a, param)
@@ -664,7 +708,16 @@ pub fn via_add(
         w.put(route_path(&id, VIAS, &vid), &v, VIA_KIND);
         made.push(json!({"id": vid, "reference": format!("{id}:via/{vid}"), "via": super::file::value(&v, VIA_KIND)}));
     }
-    commit(session, &format!("board {id} via"), w)?;
+    drop(shapes);
+    guarded(
+        session,
+        &id,
+        &format!("board {id} via"),
+        w,
+        ours,
+        &before,
+        allow_errors,
+    )?;
     Ok(answer(session, &id, json!({"vias": made}), before))
 }
 
@@ -674,6 +727,7 @@ pub fn hole_add(
     board: &str,
     asks: Vec<Value>,
     expected: Option<&str>,
+    allow_errors: bool,
 ) -> Result<Value> {
     let (id, before) = start(session, board, expected)?;
     if asks.is_empty() {
@@ -685,6 +739,7 @@ pub fn hole_add(
     let mut taken: BTreeSet<String> = b.holes.keys().map(ToString::to_string).collect();
     let mut w = Writes::default();
     let mut made = Vec::new();
+    let mut ours = BTreeSet::new();
     for (i, a) in asks.iter().enumerate() {
         let at = coord::point(
             field(a, "at").ok_or_else(|| invalid(format!("hole {i} needs --at"), "at"))?,
@@ -699,6 +754,7 @@ pub fn hole_add(
             taken.contains(s)
         })?;
         taken.insert(hid.to_string());
+        ours.insert(format!("{id}:hole/{hid}"));
         let h = Hole {
             mcad: None,
             at,
@@ -707,7 +763,15 @@ pub fn hole_add(
         w.put(route_path(&id, HOLES, &hid), &h, HOLE_KIND);
         made.push(json!({"id": hid, "reference": format!("{id}:hole/{hid}"), "hole": super::file::value(&h, HOLE_KIND)}));
     }
-    commit(session, &format!("board {id} hole"), w)?;
+    guarded(
+        session,
+        &id,
+        &format!("board {id} hole"),
+        w,
+        ours,
+        &before,
+        allow_errors,
+    )?;
     Ok(answer(session, &id, json!({"holes": made}), before))
 }
 

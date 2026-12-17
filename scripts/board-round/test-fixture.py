@@ -491,5 +491,80 @@ class Gate(unittest.TestCase):
             self.assertIn(f"{part} is 0805", text)
 
 
+
+class Stage17(unittest.TestCase):
+    def test_stage_17_writes_are_found(self):
+        for args, cmd in (
+            (["board", "fanout", "b", "U3"], ("board", "fanout")),
+            (["board", "fanout", "b", "--net", "rail:gnd", "--via-in-pad", "U3/57"],
+             ("board", "fanout")),
+            (["board", "unroute", "b", "C4", "track/k3"], ("board", "unroute")),
+            (["board", "swap", "b", "C4", "--footprint", "c_0805"], ("board", "swap")),
+        ):
+            self.assertEqual(fx.command(args), cmd, args)
+
+    def test_stage_17_reads_are_not_writes(self):
+        for args in (
+            ["board", "route", "b", "--net", "sda", "--from", "U1/1", "--to", "R1/1",
+             "--candidates", "3"],
+            ["board", "route", "b", "--ops",
+             '{"net":"sda","from":"U1/1","to":"R1/1","candidates":2}'],
+            ["board", "find-site", "b", "--via", "--net", "gnd", "--for", "U3/57"],
+            ["board", "find-site", "b", "--part", "J11", "--near", "16,7", "--count", "8"],
+            ["board", "near", "b", "U3/53", "--within", "1mm", "--kind", "hole"],
+            ["board", "overlaps", "b", "--kind", "via-pad"],
+            ["board", "describe", "b", "--ref", "U3"],
+        ):
+            self.assertIsNone(fx.command(args), args)
+
+    def test_a_searched_route_is_still_a_write(self):
+        args = ["board", "route", "b", "--net", "sda", "--from", "U1/1", "--to", "R1/1",
+                "--search", "auto"]
+        self.assertEqual(fx.command(args), ("board", "route"))
+
+    def test_a_fanout_is_pinned_and_its_ids_renamed(self):
+        fan = ["board", "fanout", "b", "U3"]
+        answer = {"result": {"fanned": [
+            {"pad": "U3/57", "via": {"id": "q7"}, "stub": None},
+            {"pad": "U3/1", "via": {"id": "z2"}, "stub": {"tracks": ["x9", "y4"]}},
+        ], "left": []}}
+        route = ["board", "route", "b", "--net", "gnd", "--from", "via/z2", "--to", "track/y4"]
+        calls = [json.dumps({"args": fan, "exit": 0, "answer": answer}),
+                 json.dumps({"args": route, "exit": 0, "answer": {"result": {"tracks": []}}}),
+                 json.dumps({"args": ["board", "unroute", "b", "track/x9"], "exit": 0,
+                             "answer": {"result": {}}})]
+        applied, _ = fx.fixture(calls)
+        self.assertEqual(applied[0][1], fan + ["--id", "f1"])
+        self.assertEqual(applied[1][1][:8], ["board", "route", "b", "--net", "gnd", "--from",
+                                             "via/f1-u3-1-v0", "--to"])
+        self.assertEqual(applied[1][1][8], "track/f1-u3-1-1")
+        self.assertEqual(applied[2][1], ["board", "unroute", "b", "track/f1-u3-1-0"])
+
+    def test_a_fanouts_own_id_is_kept(self):
+        fan = ["board", "fanout", "b", "U1", "--id", "mine"]
+        answer = {"result": {"fanned": [{"pad": "U1/4", "via": {"id": "a"},
+                                         "stub": {"tracks": ["b"]}}]}}
+        calls = [json.dumps({"args": fan, "exit": 0, "answer": answer}),
+                 json.dumps({"args": ["board", "via", "move", "b", "a", "--to", "1,1"],
+                             "exit": 0, "answer": {"result": {}}})]
+        applied, _ = fx.fixture(calls)
+        self.assertEqual(applied[0][1], fan)
+        self.assertEqual(applied[1][1], ["board", "via", "move", "b", "mine-u1-4-v0", "--to",
+                                         "1,1"])
+
+    def test_a_brief_fanout_is_refused(self):
+        calls = [json.dumps({"args": ["board", "fanout", "b", "U1"], "exit": 0,
+                             "answer": {"result": {"fanned": 2}}})]
+        with self.assertRaises(SystemExit):
+            fx.fixture(calls)
+
+    def test_the_searched_header_takes_the_rp2040s_board(self):
+        applied = [(("board", "fanout"), ["board", "fanout", "pico", "U3", "--id", "f1"])]
+        text = fx.render(applied, "rp2040-searched-1", "rp2040-searched")
+        self.assertIn("pub use super::rp2040_board::BOARD;", text)
+        self.assertNotIn("pub const BOARD", text)
+        self.assertIn("agent round `rp2040-searched-1`", text)
+        self.assertIn("tag_connect_placed", text)
+
 if __name__ == "__main__":
     unittest.main()

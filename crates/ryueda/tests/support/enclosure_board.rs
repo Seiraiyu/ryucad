@@ -71,6 +71,8 @@ pub fn script() -> Vec<Vec<String>> {
             "10.05mm,8.2mm",
             "9.35mm,7.5mm",
             "J5/2",
+            // A write that adds a DRC error a later one settles (#1565).
+            "--allow-errors",
         ],
         &[
             "board",
