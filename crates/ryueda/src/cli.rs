@@ -2981,6 +2981,8 @@ enum BoardCmd {
     /// that stackup in the board's place, written nowhere.
     Stackup {
         board: String,
+        /// A stackup to show in the board's place, or template:ID for one
+        /// of the preset's builds. @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON|template:ID")]
         stackup: Option<String>,
     },
