@@ -12231,6 +12231,17 @@ fn components_are_placed_from_the_cli() {
         "10mm,0,0",
     ]);
     assert_eq!(v["part"], "edla-s1-m3-l8");
+    let b = p.ok(&["bom", "frame", "--flat"]);
+    let row = b["flat"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["part"] == "edla-s1-m3-l8")
+        .unwrap()
+        .clone();
+    assert_eq!(row["supplier"], "JLCMC");
+    assert_eq!(row["mpn"], "EDLA-S1-M3-L8");
+    assert_eq!(b["columns"].as_array().unwrap().last().unwrap(), "mpn");
     let u = p.ok(&[
         "components",
         "update",
