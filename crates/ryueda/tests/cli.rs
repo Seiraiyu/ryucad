@@ -14092,6 +14092,63 @@ fn placement_of(p: &Pair, board: &str, refdes: &str) -> Value {
         .clone()
 }
 
+/// #1175's comment: `--ops` with `fields.reference.size` alone keeps the
+/// designator's place and turn (ryueda 16.B), and an unknown key is
+/// refused, naming the four.
+#[test]
+fn ops_merge_a_field_key_by_key() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "20,10",
+        "--allow-errors",
+    ]);
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--ref-at",
+        "1,2",
+        "--ref-rotation",
+        "90",
+        "--allow-errors",
+    ]);
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "--ops",
+        r#"[{"ref":"R2","fields":{"reference":{"size":["1.2 mm","1.2 mm"]}}}]"#,
+        "--allow-errors",
+    ]);
+    let pl = placement_of(&p, "main", "R2");
+    let r = &pl["fields"]["reference"];
+    assert_eq!(r["at"], serde_json::json!([1_000_000, 2_000_000]), "{pl}");
+    assert_eq!(r["rotation_mdeg"], 90_000);
+    assert_eq!(r["size_nm"], serde_json::json!([1_200_000, 1_200_000]));
+    let e = p.fails(
+        &[
+            "board",
+            "place",
+            "main",
+            "--ops",
+            r#"[{"ref":"R2","fields":{"reference":{"height":1}}}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    let msg = e["message"].as_str().unwrap();
+    assert!(msg.contains("at, rotation, size, hidden"), "{e}");
+}
+
 /// Placement by constraint from the CLI (ryueda 7.C): a part put near a
 /// pin by the legaliser, the constraint kept and judged; a part moved off
 /// it is a finding; re-placing keeps the constraint and the group; the

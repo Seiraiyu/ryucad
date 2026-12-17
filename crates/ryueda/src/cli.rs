@@ -2534,8 +2534,9 @@ enum BoardCmd {
         #[arg(long, conflicts_with = "group")]
         ungroup: bool,
         /// The designator's place relative to the part: DX,DY, in the part's
-        /// own frame, turned and mirrored with it (as the footprint's field
-        /// is); --ref-rotation likewise.
+        /// frame: its origin, unturned and unmirrored (#1488), turned and
+        /// mirrored with it (as the footprint's field is); --ref-rotation
+        /// likewise.
         #[arg(long, value_name = "DX,DY", allow_hyphen_values = true)]
         ref_at: Option<String>,
         /// The designator's rotation relative to the part, degrees.
@@ -2551,6 +2552,8 @@ enum BoardCmd {
         /// constraints?: [{near, within} | {edge, within} | {side}], group?,
         /// fields?: {reference?: {at?, rotation?, hidden?, size?}, value?: …}}],
         /// a field's at and rotation in the part's frame, turned and mirrored with it;
+        /// fields.reference and fields.value merge key by key (at, rotation, size,
+        /// hidden) over the placement's;
         /// integers are nanometres (a rotation millidegrees), strings lengths
         /// (a rotation degrees): "90", not 90.
         /// @FILE reads it from FILE, - from stdin.

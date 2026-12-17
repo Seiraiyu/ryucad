@@ -857,18 +857,34 @@ fn constraint_of(v: &Value, unit: Unit) -> Result<Constraint> {
     }
 }
 
-/// A field's place from a request: `{at?, rotation?, hidden?, size?}`.
-fn field_of(v: &Value, unit: Unit) -> Result<FieldPlace> {
-    Ok(FieldPlace {
-        at: given(v, "at").map(|x| coord::point(x, unit)).transpose()?,
-        rotation_mdeg: given(v, "rotation")
-            .map(|x| rotation(Some(x)))
-            .transpose()?,
-        hidden: v.get("hidden").and_then(Value::as_bool),
-        size_nm: given(v, "size")
-            .map(|x| coord::point(x, unit))
-            .transpose()?,
-    })
+/// A field's place from a request, merged key by key over `was` (ryueda
+/// 16.B, #1175): `{at?, rotation?, hidden?, size?}`, and nothing else.
+fn field_of(v: &Value, was: Option<&FieldPlace>, unit: Unit) -> Result<FieldPlace> {
+    const KNOWN: [&str; 4] = ["at", "rotation", "size", "hidden"];
+    if let Some(k) = v
+        .as_object()
+        .and_then(|o| o.keys().find(|k| !KNOWN.contains(&k.as_str())))
+    {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("a field takes at, rotation, size, hidden; not {k}"),
+        )
+        .with("param", "fields"));
+    }
+    let mut out = was.cloned().unwrap_or_default();
+    if let Some(x) = given(v, "at") {
+        out.at = Some(coord::point(x, unit)?);
+    }
+    if let Some(x) = given(v, "rotation") {
+        out.rotation_mdeg = Some(rotation(Some(x))?);
+    }
+    if let Some(h) = v.get("hidden").and_then(Value::as_bool) {
+        out.hidden = Some(h);
+    }
+    if let Some(x) = given(v, "size") {
+        out.size_nm = Some(coord::point(x, unit)?);
+    }
+    Ok(out)
 }
 
 /// What a constraint asks, for a message: `near U3/56`, `the left edge`.
@@ -1030,10 +1046,10 @@ pub fn place(
         }
         if let Some(f) = given(a, "fields") {
             if let Some(v) = given(f, "reference") {
-                pl.fields.reference = Some(field_of(v, unit)?);
+                pl.fields.reference = Some(field_of(v, pl.fields.reference.as_ref(), unit)?);
             }
             if let Some(v) = given(f, "value") {
-                pl.fields.value = Some(field_of(v, unit)?);
+                pl.fields.value = Some(field_of(v, pl.fields.value.as_ref(), unit)?);
             }
         }
         {
