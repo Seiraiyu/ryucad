@@ -25,7 +25,10 @@
 
 use super::Cell;
 use crate::geom::jet::{JVec, Jet, Num};
-use crate::geom::{Direction, KnotVector, NurbsSurface, Point3, Surface, Vector3};
+use crate::geom::{
+    Curve, Direction, Frame, KnotVector, NurbsCurve, NurbsSurface, Point3, Revolution, Surface,
+    Vector3,
+};
 use crate::interval::Interval;
 use crate::tol::LINEAR_RESOLUTION;
 use std::sync::Arc;
@@ -127,6 +130,7 @@ pub(crate) fn poles(base: &Surface) -> Vec<Pole> {
             }
             let p = match (base, k) {
                 (Surface::Nurbs(n), 1) => divided_nurbs(n, end, false),
+                (Surface::Revolution(r), 1) => divided_revolution(r, end),
                 (Surface::Nurbs(n), _) => transposed(n).and_then(|t| divided_nurbs(&t, end, true)),
                 _ => None,
             };
@@ -240,10 +244,54 @@ fn divided_nurbs(n: &NurbsSurface, end: usize, swap: bool) -> Option<Pole> {
     })
 }
 
+/// `H` at a revolution's pole at `end` of its NURBS profile: the profile's
+/// first span divided as [`divided_line`] divides a line, turned about
+/// the same axis through the origin. `S − p₀ = R(u) (c(v) − p₀)` for
+/// `p₀` on the axis, so `H = R(u) ((c(v) − p₀) / t)`. Smooth where the
+/// profile leaves the axis square to it: its next control point within
+/// `LINEAR_RESOLUTION` of the plane through `p₀` across the axis.
+fn divided_revolution(rev: &Revolution, end: usize) -> Option<Pole> {
+    let Curve::Nurbs(c) = rev.curve() else {
+        return None;
+    };
+    let ks = c.knots().knots();
+    let span = if end == 0 {
+        [ks[0], ks[1]]
+    } else {
+        [ks[ks.len() - 2], ks[ks.len() - 1]]
+    };
+    let part = c.part(span).ok()?;
+    let q = part.degree();
+    let pts: Vec<Point3> = part.control_points().collect();
+    if q == 0 || pts.len() != q + 1 {
+        return None;
+    }
+    let f = rev.frame();
+    let z = f.z().get();
+    let tip = pts[if end == 0 { 0 } else { q }];
+    let p0 = f.origin() + z * (tip - f.origin()).dot(z);
+    let next = pts[if end == 0 { 1 } else { q - 1 }];
+    if (next - p0).dot(z).abs() > LINEAR_RESOLUTION {
+        return None;
+    }
+    let line = divided_line(&pts, part.weights(), p0, span[1] - span[0], end);
+    let curve = NurbsCurve::new(part.knots().clone(), line, Some(part.weights().to_vec())).ok()?;
+    let frame = Frame::new(Point3::ORIGIN, z, f.x().get()).ok()?;
+    let h = Revolution::new(frame, Curve::Nurbs(Arc::new(curve))).ok()?;
+    Some(Pole {
+        swap: false,
+        at: span[end],
+        sign: if end == 0 { 1.0 } else { -1.0 },
+        span,
+        p0,
+        h: Surface::Revolution(Arc::new(h)),
+    })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::geom::{Frame, Sphere};
+    use crate::geom::Sphere;
 
     pub(crate) fn tilted() -> Frame {
         Frame::new(
@@ -349,6 +397,37 @@ pub(crate) mod tests {
             let want = (t.point(u, v) - p.p0) * (1.0 / p.t_at(u, v));
             let [s, r] = [v, u];
             assert!((p.h.point(s, r).to_vector() - want).length() < 1e-9);
+        }
+    }
+
+    /// A revolution of a NURBS quarter circle from the axis (+z) to the
+    /// equator (+x): a dome as a swept surface, one pole at the profile's
+    /// start. `H` is the revolution of the divided profile.
+    #[test]
+    fn a_revolutions_pole() {
+        let r = 0.8;
+        let knots = KnotVector::clamped(2, &[0.0, 1.0], &[3, 3]).unwrap();
+        let pts = vec![
+            Point3::new(0.0, 0.0, r),
+            Point3::new(r, 0.0, r),
+            Point3::new(r, 0.0, 0.0),
+        ];
+        let w = vec![1.0, core::f64::consts::FRAC_1_SQRT_2, 1.0];
+        let quarter = NurbsCurve::new(knots, pts, Some(w)).unwrap();
+        let rev = Revolution::new(Frame::WORLD, Curve::Nurbs(Arc::new(quarter))).unwrap();
+        assert_eq!(rev.poles(), [true, false]);
+        let s = Surface::Revolution(Arc::new(rev));
+        let ps = poles(&s);
+        assert_eq!(ps.len(), 1);
+        let p = &ps[0];
+        assert!((p.p0 - Point3::new(0.0, 0.0, r)).length() < 1e-12);
+        for (u, frac) in [(0.4, 0.5), (3.0, 0.01), (5.0, 1e-5)] {
+            let v = p.span[0] + frac * (p.span[1] - p.span[0]);
+            let want = (s.point(u, v) - p.p0) * (1.0 / p.t_at(u, v));
+            assert!(
+                (p.h.point(u, v).to_vector() - want).length() < 1e-9,
+                "{u} {v}"
+            );
         }
     }
 }
