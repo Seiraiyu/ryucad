@@ -20,7 +20,7 @@
 //! t` is bounded (decided, question 2037). A cone's apex isn't smooth,
 //! and gives no pole.
 
-use super::{Cell, Over, decide, icross, idot};
+use super::{Cell, Over, Turn, decide, icross, idot};
 use crate::geom::bound2::IVec3;
 use crate::geom::jet::{self, JVec, Jet, Num};
 use crate::geom::{
@@ -383,11 +383,110 @@ pub(crate) fn pole_jets<T: Num>(
     Some(jet::add(s, n.map(|j| j.scale(distance))))
 }
 
+/// A vector's jet over a box from the base's enclosures: its value
+/// `b[i]` and its derivatives `b[du]`, `b[dv]` (the Hessian unused).
+fn vec_jet(b: &[IVec3; 10], i: usize, du: usize, dv: usize) -> JVec<Interval> {
+    let z = Interval::point(0.0);
+    core::array::from_fn(|k| Jet {
+        v: b[i][k],
+        d: [b[du][k], b[dv][k]],
+        h: [z; 3],
+    })
+}
+
+/// `M`'s entries, `√a E − d L'`, `√a F − d M'`, `√a G − d N'`, as jets
+/// whose gradients the centred form reads.
+#[allow(clippy::too_many_arguments)]
+fn m_jets(
+    su: JVec<Interval>,
+    sv: JVec<Interval>,
+    suu: JVec<Interval>,
+    suv: JVec<Interval>,
+    svv: JVec<Interval>,
+    l_over_t: Option<Jet<Interval>>,
+    w: JVec<Interval>,
+    distance: f64,
+) -> Option<[Jet<Interval>; 3]> {
+    let a = jet::dot(w, w);
+    let root = a.sqrt()?;
+    let (e, f, g) = (jet::dot(su, su), jet::dot(su, sv), jet::dot(sv, sv));
+    let l = l_over_t.unwrap_or_else(|| jet::dot(suu, w));
+    let (m, n) = (jet::dot(suv, w), jet::dot(svv, w));
+    Some([
+        root * e - l.scale(distance),
+        root * f - m.scale(distance),
+        root * g - n.scale(distance),
+    ])
+}
+
+/// `M`'s entries over a cell by the centred form: at the middle `c`
+/// plus the gradient over the cell times `cell − c`.
+fn centred_entries(
+    at: [Jet<Interval>; 3],
+    over: [Jet<Interval>; 3],
+    cell: Cell,
+    mid: [f64; 2],
+) -> [Interval; 3] {
+    let reach = [
+        Interval::new(cell[0][0] - mid[0], cell[0][1] - mid[0]).expect("ordered"),
+        Interval::new(cell[1][0] - mid[1], cell[1][1] - mid[1]).expect("ordered"),
+    ];
+    core::array::from_fn(|k| at[k].v + over[k].d[0] * reach[0] + over[k].d[1] * reach[1])
+}
+
+/// The way `M`'s entries give, regular included: `det M < 0` turned;
+/// `det M > 0` with `M₁₁ < 0` inverted, `> 0` regular; each beyond the
+/// margins [`decide`] uses.
+fn m_way([m11, m12, m22]: [Interval; 3]) -> Over {
+    let size = |x: Interval| x.lo().abs().max(x.hi().abs());
+    let det = m11 * m22 - m12 * m12;
+    let det_margin = 1e-9 * (size(m11) * size(m22) + size(m12) * size(m12));
+    let m11_margin = 1e-9 * size(m11);
+    if det.hi() < -det_margin {
+        Over::Is(Turn::Turned)
+    } else if det.lo() > det_margin && m11.hi() < -m11_margin {
+        Over::Is(Turn::Inverted)
+    } else if det.lo() > det_margin && m11.lo() > m11_margin {
+        Over::Is(Turn::Regular)
+    } else {
+        Over::Unsure
+    }
+}
+
+/// The centred form (design 1448) from the base's enclosures over a cell
+/// and its derivatives at the cell's middle.
+pub(crate) fn centred(
+    boxed: &[IVec3; 10],
+    at: &[[f64; 3]; 10],
+    cell: Cell,
+    mid: [f64; 2],
+    distance: f64,
+) -> Over {
+    let point: [IVec3; 10] = at.map(|v| v.map(Interval::point));
+    let forms = |b: &[IVec3; 10]| {
+        let (su, sv) = (vec_jet(b, 1, 3, 4), vec_jet(b, 2, 4, 5));
+        let w = jet::cross(su, sv);
+        m_jets(
+            su,
+            sv,
+            vec_jet(b, 3, 6, 7),
+            vec_jet(b, 4, 7, 8),
+            vec_jet(b, 5, 8, 9),
+            None,
+            w,
+            distance,
+        )
+    };
+    match (forms(&point), forms(boxed)) {
+        (Some(c), Some(g)) => m_way(centred_entries(c, g, cell, mid)),
+        _ => Over::Unsure,
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::geom::Sphere;
-    use crate::geom::offset::Turn;
     use crate::geom::sheet::Sheet;
 
     pub(crate) fn tilted() -> Frame {

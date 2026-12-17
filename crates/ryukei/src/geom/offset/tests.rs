@@ -233,7 +233,7 @@ fn spheres_offset_through_their_poles() {
     use super::pole::tests::{nurbs_cone, nurbs_sphere, tilted};
     for f in [Frame::WORLD, tilted()] {
         let n = nurbs_sphere(f);
-        for d in [0.1, 0.5] {
+        for d in [0.1, 0.5, -0.4] {
             let o = Offset::new(n.clone(), d, n.domain()).unwrap_or_else(|e| panic!("{d}: {e:?}"));
             assert_eq!(o.turn(), Turn::Regular);
         }
@@ -618,5 +618,23 @@ fn an_offset_sphere_evaluates_at_its_poles() {
     let p = o.point(0.6, rv[0] + 0.01);
     for (k, x) in [p.x, p.y, p.z].into_iter().enumerate() {
         assert!(q[k].v.contains(x));
+    }
+}
+
+/// A NURBS tube, a whole turn (`Cylinder::to_nurbs` over the whole
+/// domain): 7 % short of its axis (factor 0.07) and 7 % past it (`−0.07`),
+/// which 17.A's certificate can't settle over the whole domain. The
+/// second pass's centred form settles both.
+#[test]
+fn a_whole_tube_near_its_axis() {
+    let c = Surface::Cylinder(Cylinder::new(tilted(), 0.7).unwrap());
+    let (n, _) = c.to_nurbs([[0.0, TAU], [-0.5, 0.5]]).unwrap();
+    let n = Surface::Nurbs(Arc::new(n));
+    let o = Offset::new(n.clone(), -0.65, n.domain()).unwrap();
+    assert_eq!(o.turn(), Turn::Regular);
+    for d in [-0.72, -0.75, -0.8, -1.0] {
+        let o =
+            Offset::inverted_new(n.clone(), d, n.domain()).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        assert_eq!(o.turn(), Turn::Turned, "{d}");
     }
 }
