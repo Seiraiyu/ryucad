@@ -1,5 +1,5 @@
 //! Icons (design 199, Fonts and icons): Phosphor Regular's glyphs by code
-//! point, and ryucad's 42 CAD glyphs (ryu-app's first table; ryueda's
+//! point, and ryucad's 43 CAD glyphs (ryu-app's first table; ryueda's
 //! join it in 3.D) as stroke tables
 //! ([`glyphs`], ported stroke for stroke from `design/app/glyphs.js`),
 //! drawn alike at any size and tinted by state. An icon never stands
@@ -64,6 +64,7 @@ phosphor! {
     PUSH_PIN = "push-pin" '\u{e3e2}',
     WARNING_CIRCLE = "warning-circle" '\u{e4e2}',
     GIT_MERGE = "git-merge" '\u{e280}',
+    GIT_BRANCH = "git-branch" '\u{e278}',
     SEAL_CHECK = "seal-check" '\u{e606}',
     SEAL_WARNING = "seal-warning" '\u{e60c}',
     SEAL_QUESTION = "seal-question" '\u{e608}',
@@ -237,7 +238,7 @@ pub fn button(
 }
 
 pub mod glyphs {
-    //! ryucad's 42 CAD glyphs on Phosphor's 256-unit grid with its
+    //! ryucad's 43 CAD glyphs on Phosphor's 256-unit grid with its
     //! 16-unit stroke, round caps and joins: `design/app/glyphs.js`'s
     //! table, stroke for stroke.
 
@@ -277,6 +278,7 @@ pub mod glyphs {
         EdgeFlange,
         Unfold,
         Refold,
+        Form,
         Sheet,
         Planar,
         Fill,
@@ -293,7 +295,7 @@ pub mod glyphs {
     }
 
     impl Glyph {
-        pub const ALL: [Glyph; 42] = [
+        pub const ALL: [Glyph; 43] = [
             Glyph::Cone,
             Glyph::Torus,
             Glyph::Extrude,
@@ -323,6 +325,7 @@ pub mod glyphs {
             Glyph::EdgeFlange,
             Glyph::Unfold,
             Glyph::Refold,
+            Glyph::Form,
             Glyph::Sheet,
             Glyph::Planar,
             Glyph::Fill,
@@ -370,6 +373,7 @@ pub mod glyphs {
                 Glyph::EdgeFlange => "edge-flange",
                 Glyph::Unfold => "unfold",
                 Glyph::Refold => "refold",
+                Glyph::Form => "form",
                 Glyph::Sheet => "sheet",
                 Glyph::Planar => "planar-face",
                 Glyph::Fill => "fill",
@@ -719,6 +723,19 @@ pub mod glyphs {
                 } else {
                     &[[156.0, 64.0], [136.0, 80.0], [156.0, 96.0]]
                 }));
+            }
+            // A plate pressed up into a dimple's bump (#1510).
+            Glyph::Form => {
+                s.push(line(&[[24.0, 160.0], [72.0, 160.0]]));
+                s.push(arc([128.0, 160.0, 56.0, 64.0], 180.0, 360.0));
+                s.push(line(&[
+                    [184.0, 160.0],
+                    [232.0, 160.0],
+                    [232.0, 200.0],
+                    [176.0, 200.0],
+                ]));
+                s.push(arc([128.0, 200.0, 48.0, 56.0], 180.0, 360.0));
+                s.push(line(&[[80.0, 200.0], [24.0, 200.0], [24.0, 160.0]]));
             }
             Glyph::Sheet => {
                 s.push(line(&[

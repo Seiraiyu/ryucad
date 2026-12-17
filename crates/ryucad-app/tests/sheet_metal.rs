@@ -10,6 +10,7 @@ use common::{Project, ryucad};
 use ryucad_app::core::edit::{Form, SheetMetalForm};
 use ryucad_app::core::sheet::Shown;
 use ryucad_app::core::workspace::Workspace;
+use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -189,4 +190,69 @@ fn a_flanges_angle_and_a_base_flanges_k_factor_are_edited_from_their_forms() {
     }));
     let shown = p.ok(&["feature", "show", "p", "plate"]);
     assert_eq!(shown["allowance"]["k_factor"]["value"], "0.5", "{shown}");
+}
+
+/// Saves the window's form and waits until it is written and read again.
+fn save(ws: &mut Workspace, f: Form) {
+    ws.forms.form = Some(f);
+    ws.save_form();
+    assert!(ws.wait_until(WAIT, |ws| {
+        ws.idle()
+            && ws
+                .forms
+                .form
+                .as_ref()
+                .is_some_and(|f| !f.saving && !f.dirty())
+    }));
+}
+
+#[test]
+fn a_formed_plates_forms_are_edited_and_their_places_painted() {
+    let p = Project::new().with_formed_plate();
+    let mut ws = open(&p);
+    // A dimple: the founder's radius said so, its depth edited and its
+    // second place taken out.
+    let mut f = form(&mut ws, "d");
+    let Some(SheetMetalForm::Form(x)) = &mut f.sheet else {
+        panic!("a form's panel")
+    };
+    assert_eq!(x.shape, "dimple");
+    assert!(x.inherited, "the founder's radius");
+    assert_eq!(x.radius.read, "1 mm");
+    assert_eq!(x.places.options, ["p1", "p5"]);
+    x.sizes
+        .iter_mut()
+        .find(|(k, _)| k == "depth")
+        .unwrap()
+        .1
+        .text = "3 mm".into();
+    x.toggle_place("p5");
+    save(&mut ws, f);
+    let shown = p.ok(&["feature", "show", "p", "d"]);
+    assert_eq!(
+        (shown["depth"].clone(), shown["points"].clone()),
+        (json!("3 mm"), json!(["p1"])),
+        "{shown}"
+    );
+    // A louvre lanced on its other side.
+    let mut f = form(&mut ws, "l");
+    let Some(SheetMetalForm::Form(x)) = &mut f.sheet else {
+        panic!("a form's panel")
+    };
+    x.open_side.as_mut().unwrap().chosen = "right".into();
+    save(&mut ws, f);
+    assert_eq!(p.ok(&["feature", "show", "p", "l"])["open_side"], "right");
+    // Choosing the dimple reads its faces by place: p1's, and none of p5.
+    ws.choose(Some(key("d")));
+    assert!(ws.wait_until(WAIT, |ws| {
+        ws.model
+            .made
+            .as_ref()
+            .is_some_and(|m| m.feature == key("d") && !m.places.is_empty())
+    }));
+    let m = ws.model.made.clone().unwrap();
+    let faces = m.place_faces("p1");
+    assert!(!faces.is_empty());
+    assert!(faces.iter().all(|r| r.starts_with("p/plate/")), "{faces:?}");
+    assert!(m.place_faces("p5").is_empty(), "p5 was taken out");
 }

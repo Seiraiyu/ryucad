@@ -5261,6 +5261,47 @@ fn a_branch_is_checked_out_from_its_row_and_the_dialog_names_who_is_attached() {
 }
 
 #[test]
+fn a_branch_double_clicked_is_checked_out_and_the_status_line_follows() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part().committed();
+    p.git(&["switch", "-q", "-c", "arm"]);
+    p.ok(&["feature", "edit", "p", "base", "--param", "x=15"]);
+    p.git(&["commit", "-q", "-am", "longer"]);
+    p.git(&["switch", "-q", "main"]);
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    // The branch shows in the status line, with no tab open for it.
+    frames(&mut h, |a| {
+        a.opened().ws.branches.status_text().as_deref() == Some("main")
+    });
+    h.step();
+    h.get_by_label("main");
+    let before = h.state().opened().ws.part("p").map(|p| p.revision.clone());
+    show_tab(&mut h, "branches");
+    shown(&mut h, "main (checked out)");
+    // A double-click on arm's row: the Check out dialog.
+    let at = h.get_by_label("arm").rect().center();
+    click(&h, at);
+    click(&h, at);
+    h.step();
+    shown(&mut h, "Switch to arm");
+    h.get_by_label("Switch to arm").click();
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle()
+            && ws.branches.checkout.is_none()
+            && ws.branches.status_text().as_deref() == Some("arm")
+            && ws.part("p").map(|p| p.revision.clone()) != before
+    });
+    shown(&mut h, "arm (checked out)");
+    // The status line's branch lists the others in the palette.
+    h.get_by_label("arm").click();
+    shown(&mut h, "Search commands");
+}
+#[test]
 fn view_show_scrolls_to_every_part() {
     let _one = one_at_a_time();
     if !gpu() {
@@ -7767,6 +7808,53 @@ fn a_flanges_angle_and_a_base_flanges_k_factor_are_edited_and_the_part_laid_flat
     assert!(h.state().opened().ws.model.flat.is_none());
 }
 
+#[test]
+fn a_beads_width_is_edited_from_its_form() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_formed_plate();
+    let mut h = window(&p);
+    // One solid, the plate, so one mesh.
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle()
+            && ws.model.meshes.len() == 1
+            && ["plate", "d", "l", "b"].iter().all(|f| {
+                ws.model.parts["p"]
+                    .feature(f)
+                    .is_some_and(|f| f.hash.is_some())
+            })
+    });
+    h.step();
+    common::expand_all(&mut h);
+    h.get_by_label("b (form)").click();
+    frames(&mut h, |a| {
+        a.opened().ws.forms.form.as_ref().is_some_and(|f| {
+            matches!(
+                f.sheet,
+                Some(ryucad_app::core::edit::SheetMetalForm::Form(_))
+            )
+        })
+    });
+    h.step();
+    h.get_by_label("the base flange's radius: change it to give the form its own");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "width")
+        .set_text_value_accesskit("7 mm");
+    h.step();
+    h.get_by_label("Apply").click();
+    frames(&mut h, |a| {
+        a.opened()
+            .ws
+            .forms
+            .form
+            .as_ref()
+            .is_some_and(|f| !f.saving && !f.dirty())
+    });
+    let shown = p.ok(&["feature", "show", "p", "b"]);
+    assert_eq!(shown["width"], "7 mm", "{shown}");
+}
 #[test]
 fn a_drafts_angle_and_a_moves_distance_are_edited_from_their_forms() {
     let _one = one_at_a_time();

@@ -1167,6 +1167,7 @@ impl View {
         for (refs, c) in [
             (sheet.0, style::CHOSEN),
             (ws.model.sheet_hover.clone(), style::HOVER),
+            (ws.model.form_hover.clone(), style::HOVER),
         ] {
             for r in refs {
                 if let Some(Place::Face(k, i)) = picker.place(&r) {
