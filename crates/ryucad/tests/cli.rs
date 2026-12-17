@@ -1642,6 +1642,9 @@ fn every_protocol_method_has_a_command() {
         ("measure.edit", &["measures", "edit"]),
         ("measure.delete", &["measures", "delete"]),
         ("hole.derive", &["hole", "derive"]),
+        ("components.place", &["components", "place"]),
+        ("components.update", &["components", "update"]),
+        ("components.families", &["components", "families"]),
         ("standards.list", &["standards"]),
         ("holes.list", &["holes"]),
         ("forms.list", &["forms"]),
@@ -12172,4 +12175,70 @@ fn init_writes_agents_md_and_keeps_what_is_there() {
     );
     assert!(!s.direct.join("AGENTS.md").exists());
     assert!(!s.direct.join("CLAUDE.md").exists());
+}
+
+/// ryucad 46.D: bought parts placed, updated and listed from the CLI.
+#[test]
+fn components_are_placed_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.write(
+        "components.json",
+        r#"{"format":1,"kind":"ryucad.components","series":{"EDLA":{"family":"socket_head_screw","sizes":{"M3":{"head_diameter":"5.5 mm","head_height":"3 mm","socket_across_flats":"2.5 mm","socket_depth":"1.3 mm"}},"supplier":"JLCMC"}}}"#,
+    );
+    // A component part's properties give the project an ID: one for
+    // both, so the two ways answer alike.
+    p.write(
+        "ryucad.json",
+        "{\n  \"default_unit\": \"mm\",\n  \"format\": 2,\n  \"kind\": \"ryucad.project\",\n  \"project\": \"0123456789abcdef0123456789abcdef\"\n}\n",
+    );
+    p.ok(&["part", "create", "frame", "--assembly"]);
+    // Missing data: the entry to add.
+    let e = p.fails(
+        &[
+            "components",
+            "place",
+            "EDLA:M4",
+            "--into",
+            "frame",
+            "--part",
+            "m4",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["reason"], "needs_component_data");
+    assert_eq!(e["details"]["file"], "components.json");
+    // A bare part number: both ways named.
+    p.fails(
+        &["components", "place", "EDLA-S1-M3-L8", "--into", "frame"],
+        "component_series_unsupported",
+        1,
+    );
+    let v = p.ok(&[
+        "components",
+        "place",
+        "EDLA-S1-M3-L8",
+        "--into",
+        "frame",
+        "--series",
+        "EDLA",
+        "--size",
+        "M3",
+        "--dimension",
+        "length=8mm",
+        "--origin",
+        "10mm,0,0",
+    ]);
+    assert_eq!(v["part"], "edla-s1-m3-l8");
+    let u = p.ok(&[
+        "components",
+        "update",
+        "edla-s1-m3-l8",
+        "--dimension",
+        "length=10mm",
+    ]);
+    assert_eq!(u["changed"], serde_json::json!(["length"]));
+    let f = p.ok(&["components", "families"]);
+    assert_eq!(f["families"].as_array().unwrap().len(), 6);
 }
