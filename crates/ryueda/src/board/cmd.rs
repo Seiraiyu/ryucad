@@ -458,7 +458,9 @@ pub fn drc_of(
     }
     // ryueda 7.B: waived findings counted only when there are any, so
     // boards without waivers answer as before.
-    let waived = owned.iter().filter(|f| f.waived.is_some()).count();
+    // Those past the cap too (#1358).
+    let waived = owned.iter().filter(|f| f.waived.is_some()).count()
+        + cut.values().map(|t| t.waived).sum::<usize>();
     if waived > 0 {
         v["waived"] = json!(waived);
     }

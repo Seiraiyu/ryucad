@@ -352,21 +352,39 @@ fn rules_raise_exactly_the_findings_they_should() {
         assert_eq!(wide.findings.len(), tracks_of(&spec), "seed {seed}");
 
         // Every gap waived at its own distance: no errors, none unused.
-        let waivers: serde_json::Map<String, serde_json::Value> = c
-            .findings
-            .iter()
-            .map(|f| {
-                (
+        // Past the cap (#1358) a code lists its first thousand, unwaived
+        // ones first, so the waivers are written in rounds, as an agent
+        // would: each round waives what the check lists, and the next
+        // lists the gaps still unwaived.
+        let total = c.findings.len() + c.truncated.values().map(|t| t.count).sum::<usize>();
+        let mut waivers = serde_json::Map::new();
+        let mut rules = serde_json::json!({"defaults": {"clearance_nm": gap + 1}});
+        let mut last: Option<drc::BoardCheck> = None;
+        for round in 0.. {
+            assert!(round < 10, "seed {seed}: waivers don't converge");
+            let before = waivers.len();
+            let listed = last.as_ref().unwrap_or(&c);
+            for f in listed.findings.iter().filter(|f| f.waived.is_none()) {
+                waivers.insert(
                     f.id.clone(),
                     serde_json::json!({"code": f.code, "refs": f.refs, "reason": "seeded",
                         "by": "agent", "limit": f.details["distance_nm"]}),
-                )
-            })
-            .collect();
-        let rules = serde_json::json!({"defaults": {"clearance_nm": gap + 1}, "waivers": waivers});
-        let waived = check_all(&ruled(rules.clone()));
-        assert_eq!(waived.errors(), 0, "seed {seed}");
-        assert_eq!(waived.waived(), c.findings.len(), "seed {seed}");
+                );
+            }
+            rules = serde_json::json!({"defaults": {"clearance_nm": gap + 1}, "waivers": waivers});
+            assert!(
+                waivers.len() > before,
+                "seed {seed}: round {round} waived nothing"
+            );
+            let now = check_all(&ruled(rules.clone()));
+            let done = now.errors() == 0;
+            last = Some(now);
+            if done {
+                break;
+            }
+        }
+        let waived = last.unwrap();
+        assert_eq!(waived.waived(), total, "seed {seed}");
         assert!(
             waived.findings.iter().all(|f| f.code != Code::WaiverUnused),
             "seed {seed}"

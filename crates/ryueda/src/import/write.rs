@@ -382,7 +382,7 @@ fn plan_boards(
         for (k, (r, h)) in &b.holes {
             // A plated hole's net (#1383): one no pad or rail is on leaves
             // its ring of no net.
-            let net = r.as_ref().and_then(&net_of);
+            let net = r.as_ref().and_then(net_of);
             if r.is_some() && net.is_none() {
                 out.notes.push(
                     Note::warning(

@@ -1789,34 +1789,56 @@ pub struct BoardCheck {
 pub const CAP: usize = 1_000;
 
 /// A code's findings past [`CAP`]: how many, and how many of them are
-/// errors and warnings (not waived), which the check's totals still count.
+/// errors, warnings (not waived) and waived, which the check's totals
+/// still count.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Truncated {
     pub count: usize,
     pub errors: usize,
     pub warnings: usize,
+    pub waived: usize,
 }
 
-/// `findings`, sorted, cut to the first [`CAP`] of each code; what was
-/// cut, by code.
+/// `findings`, sorted, cut to [`CAP`] of each code; what was cut, by code.
+/// A code's unwaived findings are kept before its waived ones, each in
+/// sorted order, so no waived finding hides one still to fix: a board
+/// with thousands of waived gaps still lists its new error. What is kept
+/// stays in sorted order.
 pub fn cap(findings: &mut Vec<Finding>) -> BTreeMap<String, Truncated> {
-    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let codes: Vec<String> = findings
+        .iter()
+        .map(|f| json!(f.code).as_str().unwrap_or_default().to_owned())
+        .collect();
+    let mut by_code: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, c) in codes.iter().enumerate() {
+        by_code.entry(c.as_str()).or_default().push(i);
+    }
+    let mut keep = vec![true; findings.len()];
     let mut out: BTreeMap<String, Truncated> = BTreeMap::new();
-    findings.retain(|f| {
-        let code = json!(f.code).as_str().unwrap_or_default().to_owned();
-        let k = seen.entry(code.clone()).or_default();
-        *k += 1;
-        if *k <= CAP {
-            return true;
+    for (code, mut at) in by_code {
+        if at.len() <= CAP {
+            continue;
         }
-        let t = out.entry(code).or_default();
-        t.count += 1;
-        if f.is_error() {
-            t.errors += 1;
-        } else if f.severity == Severity::Warning && f.waived.is_none() {
-            t.warnings += 1;
+        // Stable: unwaived first, each part in its sorted order.
+        at.sort_by_key(|&i| findings[i].waived.is_some());
+        for &i in &at[CAP..] {
+            keep[i] = false;
+            let f = &findings[i];
+            let t = out.entry(code.to_owned()).or_default();
+            t.count += 1;
+            if f.is_error() {
+                t.errors += 1;
+            } else if f.waived.is_some() {
+                t.waived += 1;
+            } else if f.severity == Severity::Warning {
+                t.warnings += 1;
+            }
         }
-        false
+    }
+    let mut i = 0;
+    findings.retain(|_| {
+        i += 1;
+        keep[i - 1]
     });
     out
 }
@@ -1859,8 +1881,10 @@ impl BoardCheck {
     }
 
     /// Errors a waiver holds.
+    /// Its waived findings, those past the cap too (#1358).
     pub fn waived(&self) -> usize {
         self.findings.iter().filter(|f| f.waived.is_some()).count()
+            + self.truncated.values().map(|t| t.waived).sum::<usize>()
     }
 }
 
@@ -4049,11 +4073,50 @@ mod tests {
             Some(&Truncated {
                 count: 7,
                 errors: 7,
-                warnings: 0
+                warnings: 0,
+                waived: 0
             })
         );
         assert!(!cut.contains_key("drc_drill"));
         assert_eq!(f.last().unwrap().refs, ["b:x/00999"]);
+    }
+
+    /// #1358: the cap never hides an error behind waived findings: a
+    /// code's unwaived findings are listed first, the waived ones past the
+    /// cap counted, and what is listed stays in sorted order.
+    #[test]
+    fn the_cap_lists_unwaived_findings_before_waived_ones() {
+        let one = |i: usize| {
+            let mut f = finding(
+                Code::DrcClearance,
+                Severity::Error,
+                "b",
+                vec![format!("b:x/{i:05}")],
+                "x".into(),
+                Value::Null,
+            );
+            // The first thousand and ten waived, the last five not.
+            if i < CAP + 10 {
+                f.waived = Some(json!({"reason": "seeded"}));
+            }
+            f
+        };
+        let mut f: Vec<Finding> = (0..CAP + 15).map(one).collect();
+        sort(&mut f);
+        let cut = cap(&mut f);
+        assert_eq!(f.len(), CAP);
+        assert_eq!(f.iter().filter(|f| f.is_error()).count(), 5);
+        assert_eq!(
+            cut.get("drc_clearance"),
+            Some(&Truncated {
+                count: 15,
+                errors: 0,
+                warnings: 0,
+                waived: 15
+            })
+        );
+        assert!(f.windows(2).all(|w| w[0].refs < w[1].refs));
+        assert_eq!(f.last().unwrap().refs, [format!("b:x/{:05}", CAP + 14)]);
     }
 
     /// #1383: a plated hole's ring is judged as a through pad's, its
