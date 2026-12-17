@@ -14,7 +14,7 @@ use crate::load::Catalogue;
 use crate::reps::{self, Index};
 use crate::session::Session;
 use crate::write::{Writes, commit};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -199,13 +199,46 @@ pub fn link(
         part: part.clone(),
     });
     it.links.sort_by(|a, b| a.product.cmp(&b.product));
+    // A component part's supplier and part number into the AML (ryucad
+    // 46.D): the first entry when it has none, else beside them.
+    let mut aml_component = None;
+    let tops = reps::tops(session.root(), &crate::check::elsewhere(&[]));
+    if let Some(dir) = Index::scan(&tops).dir(product, &project)
+        && let Some((maker, mpn)) = reps::component_of(&crate::source::Folder(dir), product, &part)
+    {
+        let has = it
+            .aml
+            .iter()
+            .any(|e| e["manufacturer"] == maker.as_str() && e["mpn"] == mpn.as_str());
+        let state = if has {
+            "present"
+        } else {
+            let state = if it.aml.is_empty() { "filled" } else { "added" };
+            it.aml.push(
+                crate::aml::Entry {
+                    manufacturer: maker.clone(),
+                    mpn: mpn.clone(),
+                    status: crate::aml::Status::Unknown,
+                    preferred: false,
+                    compliance: Default::default(),
+                }
+                .to_json(),
+            );
+            state
+        };
+        aml_component = Some(json!({"state": state, "manufacturer": maker, "mpn": mpn}));
+    }
     let text = crate::items::text_of(&id, &it)?;
     commit(
         session,
         &format!("linking item {id} to {product} {project}:{part}"),
         Writes(vec![(item_path(&id), Some(text))]),
     )?;
-    Ok(crate::items::shown(session, &id))
+    let mut v = crate::items::shown(session, &id);
+    if let Some(a) = aml_component {
+        v["aml_component"] = a;
+    }
+    Ok(v)
 }
 
 /// `item.unlink`: the item's link of `product` removed.
@@ -408,6 +441,71 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(again.code, crate::error::Code::InvalidParam);
+    }
+
+    /// A catalogue beside a ryucad project (pid 3) whose parts `screw`
+    /// and `bolt` are component parts, and item A-1.
+    fn with_components() -> (tempfile::TempDir, std::path::PathBuf) {
+        use crate::proto::Request;
+        use crate::server::tests::{ask, catalogue};
+        let (d, root) = catalogue();
+        let cad = root.join("mech");
+        crate::reps::tests::cad_project(&cad, &pid(3), &["screw", "bolt"], &[]);
+        for (part, mpn) in [("screw", "EDLA-S1-M3-L8"), ("bolt", "EDLA-S1-M3-L10")] {
+            std::fs::write(
+                cad.join(format!("parts/{part}/features/component.json")),
+                serde_json::json!({"format": 34, "kind": "ryucad.feature",
+                    "type": "component", "family": "socket_head_screw",
+                    "supplier": {"name": "JLCMC", "mpn": mpn}})
+                .to_string(),
+            )
+            .unwrap();
+        }
+        ask(
+            &root,
+            Request::ItemCreate {
+                fields: Default::default(),
+                number: Some("A-1".into()),
+                next: None,
+                expected_revision: None,
+            },
+        )
+        .unwrap();
+        (d, root)
+    }
+
+    fn link_to(part: &str) -> crate::proto::Request {
+        crate::proto::Request::ItemLink {
+            item: "A-1".into(),
+            product: "ryucad".into(),
+            project: pid(3).to_string(),
+            part: part.into(),
+            expected_revision: None,
+        }
+    }
+
+    #[test]
+    fn linking_a_component_part_fills_the_items_aml() {
+        use crate::server::tests::ask;
+        let (_d, root) = with_components();
+        let v = ask(&root, link_to("screw")).unwrap();
+        assert_eq!(v["aml_component"]["state"], "filled", "{v}");
+        assert_eq!(v["item"]["aml"][0]["manufacturer"], "JLCMC");
+        assert_eq!(v["item"]["aml"][0]["mpn"], "EDLA-S1-M3-L8");
+        assert_eq!(v["item"]["aml"][0]["status"], "unknown");
+        // Linked again: the entry is there already.
+        let v = ask(&root, link_to("screw")).unwrap();
+        assert_eq!(v["aml_component"]["state"], "present");
+        assert_eq!(v["item"]["aml"].as_array().unwrap().len(), 1);
+        // Another component: added beside, not preferred.
+        let v = ask(&root, link_to("bolt")).unwrap();
+        assert_eq!(v["aml_component"]["state"], "added");
+        assert_eq!(v["item"]["aml"].as_array().unwrap().len(), 2);
+        assert!(v["item"]["aml"][1].get("preferred").is_none());
+        // A part that isn't a component: no AML change, nothing said.
+        crate::reps::tests::cad_project(&root.join("mech"), &pid(3), &["plate"], &[]);
+        let v = ask(&root, link_to("plate")).unwrap();
+        assert!(v.get("aml_component").is_none(), "{v}");
     }
 
     #[test]
