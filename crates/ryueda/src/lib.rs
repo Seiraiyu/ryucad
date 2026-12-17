@@ -50,6 +50,7 @@ pub mod footprint;
 pub mod fpedit;
 pub mod fplint;
 pub mod git;
+pub mod guard;
 pub mod import;
 pub mod ipc2581;
 pub mod kicad;

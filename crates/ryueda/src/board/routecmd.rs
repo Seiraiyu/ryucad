@@ -1178,6 +1178,22 @@ fn added_errors(
     after: &[super::drc::Finding],
     ours: &BTreeSet<String>,
 ) -> Vec<super::drc::Finding> {
+    new_errors(before, after)
+        .into_iter()
+        .filter(|f| f.refs.iter().any(|r| ours.contains(r)) || JOINS.contains(&f.code))
+        .cloned()
+        .collect()
+}
+
+/// The legality errors in `after` that `before` didn't have, whatever
+/// they name: errors outside [`NOT_LEGALITY`] with new IDs, a joining
+/// error only when it joins nets no earlier one of its code joined
+/// (the request guard's, ryueda 15.A, and the certificate's before it
+/// narrows them to what was written).
+pub(crate) fn new_errors<'a>(
+    before: &[super::drc::Finding],
+    after: &'a [super::drc::Finding],
+) -> Vec<&'a super::drc::Finding> {
     let old: BTreeSet<&str> = before.iter().map(|f| f.id.as_str()).collect();
     let joined_before: BTreeSet<(String, BTreeSet<String>)> =
         before.iter().filter_map(joined).collect();
@@ -1185,8 +1201,6 @@ fn added_errors(
         .iter()
         .filter(|f| f.is_error() && !NOT_LEGALITY.contains(&f.code) && !old.contains(f.id.as_str()))
         .filter(|f| joined(f).is_none_or(|k| !joined_before.contains(&k)))
-        .filter(|f| f.refs.iter().any(|r| ours.contains(r)) || JOINS.contains(&f.code))
-        .cloned()
         .collect()
 }
 

@@ -364,7 +364,10 @@ pub fn answer(
     }
     // A daemon keeps what its writes change, for the log and for undo;
     // undo and redo log themselves.
-    let (method, params) = (req.method(), req.params());
+    let (method, mut params) = (req.method(), req.params());
+    // Whether --allow-errors let an error through (ryueda 15.A): the
+    // activity entry's params then say so.
+    let mut allowed = false;
     // A dry run (ryueda 8.A) writes nothing, so it logs nothing and is
     // never undone: it is judged and answered like the write, then the
     // session is put back as it was before the answer is published.
@@ -413,10 +416,11 @@ pub fn answer(
             session.brief = brief;
             session.allow_errors = preview.allow_errors;
             let r = working(session, live.as_deref_mut(), me, req, job);
+            let mut boards = Vec::new();
             let r = r.map(|mut a| {
                 // A dry undo previews its files as a write does (Task 9).
                 if staged && (dry || !logs_itself) {
-                    let boards = crate::checks::boards(session);
+                    boards = crate::checks::boards(session);
                     let mut checks =
                         json!({"boards": boards.iter().map(|b| &b.json).collect::<Vec<_>>()});
                     // ERC only on a dry run: a real write keeps its bar.
@@ -445,6 +449,29 @@ pub fn answer(
                     a
                 })
             } else if staged {
+                // The request guard (ryueda 15.A): a write that adds a DRC
+                // error is refused, nothing kept, unless --allow-errors;
+                // with it, the answer lists what was let through.
+                let found = if crate::guard::judges(&method) {
+                    crate::guard::violations(&boards)
+                } else {
+                    Vec::new()
+                };
+                let r = r.and_then(|mut a| {
+                    if found.is_empty() {
+                        Ok(a)
+                    } else if preview.allow_errors {
+                        let let_through: Vec<&crate::board::drc::Finding> =
+                            found.iter().map(|(_, f)| *f).collect();
+                        if let Some(o) = a.result.as_object_mut() {
+                            o.insert("allowed".into(), json!(let_through));
+                        }
+                        allowed = true;
+                        Ok(a)
+                    } else {
+                        Err(crate::guard::refusal(&method, &found))
+                    }
+                });
                 match r {
                     Ok(a) => crate::write::keep(session).map(|()| a),
                     Err(e) => {
@@ -489,6 +516,9 @@ pub fn answer(
             .collect();
         if !files.is_empty() {
             let who = l.caller(me);
+            if allowed && let Some(o) = params.as_object_mut() {
+                o.insert("allow_errors".into(), json!(true));
+            }
             ryu_session::activity::record(l, EntryKind::Change, &who, &method, params, None, files);
         }
     }
@@ -1529,8 +1559,6 @@ fn dispatch(
     req: Request,
     job: &ryu_session::job::Job,
 ) -> Result<Value> {
-    // `--allow-errors` (ryueda 15.A), from the call's preview.
-    let allow_errors = session.allow_errors;
     match req {
         Request::Resolve { refs, .. } => crate::anchor::stand_all(session.project(), &refs),
         Request::Query {
@@ -2838,7 +2866,6 @@ fn dispatch(
                 &board,
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
-                allow_errors,
             )
         }
         Request::BoardTrackEdit {
@@ -2860,7 +2887,6 @@ fn dispatch(
             path.as_ref(),
             lock,
             expected_revision.as_deref(),
-            allow_errors,
         ),
         Request::BoardSwap {
             board,
@@ -2933,7 +2959,6 @@ fn dispatch(
                 &board,
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
-                allow_errors,
             )
         }
         Request::BoardViaEdit {
@@ -2971,7 +2996,6 @@ fn dispatch(
                 &board,
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
-                allow_errors,
             )
         }
         Request::BoardHoleDelete {
@@ -3272,16 +3296,19 @@ fn dispatch(
             board,
             formats,
             time_stamp,
-        } => crate::board::export::package(
-            session,
-            &board,
-            &crate::board::export::Ask {
-                allow_errors,
-                formats: &formats,
-                time_stamp: time_stamp.as_deref(),
-            },
-            env!("CARGO_PKG_VERSION"),
-        ),
+        } => {
+            let export_allows = session.allow_errors;
+            crate::board::export::package(
+                session,
+                &board,
+                &crate::board::export::Ask {
+                    allow_errors: export_allows,
+                    formats: &formats,
+                    time_stamp: time_stamp.as_deref(),
+                },
+                env!("CARGO_PKG_VERSION"),
+            )
+        }
         Request::BoardList { .. } => Ok(crate::board::cmd::list(session.project())),
         Request::BoardShow {
             board,

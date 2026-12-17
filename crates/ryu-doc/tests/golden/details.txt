@@ -719,6 +719,7 @@ pour_thermal_starved exit 1 "Pour thermal starved"
 
 route_blocked exit 1 "Route blocked"
   by str What blocked the route, by its board reference.
+  board str The board a write is refused on, when the request guard refused it (ryueda 15.A).
   findings arr DRC's findings against the would-be route, when DRC refused it.
   chain arr The shoves that led to the blocker, from the first item pushed, by board reference.
   at arr Where the route can't be made, [x, y] nm.

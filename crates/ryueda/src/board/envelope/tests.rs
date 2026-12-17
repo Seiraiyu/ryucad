@@ -120,8 +120,6 @@ fn applying_again_replaces_what_the_envelope_wrote_and_nothing_else() {
         "b",
         vec![json!({"at": [20_000_000, 2_000_000], "drill": 1_000_000})],
         None,
-        // The envelope's test, not DRC's: written as it was before #1565.
-        true,
     )
     .unwrap();
     let ours: Vec<Hole> = holes(&s).into_iter().filter(|h| h.mcad.is_none()).collect();

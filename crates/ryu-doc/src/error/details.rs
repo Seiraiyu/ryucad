@@ -830,6 +830,7 @@ details! {
     ],
     RouteBlocked => [
         key("by", Str, "What blocked the route, by its board reference."),
+        key("board", Str, "The board a write is refused on, when the request guard refused it (ryueda 15.A)."),
         key("findings", Arr, "DRC's findings against the would-be route, when DRC refused it."),
         key("chain", Arr, "The shoves that led to the blocker, from the first item pushed, by board reference."),
         key("at", Arr, "Where the route can't be made, [x, y] nm."),

@@ -9957,6 +9957,58 @@ fn allow_errors_is_global() {
     assert_eq!(c, 0, "{v}");
 }
 
+/// ryueda 15.A: a placement that adds a DRC error is refused like a
+/// route; --allow-errors writes it and lists what it let through.
+#[test]
+fn a_placement_that_adds_an_error_is_refused() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let e = p.fails(
+        &["board", "place", "main", "R2", "--at", "10,10"],
+        "route_blocked",
+        1,
+    );
+    assert_eq!(e["details"]["board"], json!("board/main"), "{e}");
+    assert!(
+        e["details"]["fix"]
+            .as_str()
+            .unwrap()
+            .contains("--allow-errors"),
+        "{e}"
+    );
+    let codes: Vec<&str> = e["details"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    for top in [&p.direct, &p.daemon] {
+        let placed = fs::read_dir(top.join("board/boards/main/placements"))
+            .unwrap()
+            .count();
+        assert_eq!(placed, 1, "refused, nothing written");
+    }
+    let v = p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "10,10",
+        "--allow-errors",
+    ]);
+    let allowed: Vec<&str> = v["allowed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(allowed, codes, "{v}");
+}
+
 /// #1565: board writes refuse a write that adds a DRC error, as `route`
 /// does, unless --allow-errors; nothing is written when refused.
 #[test]

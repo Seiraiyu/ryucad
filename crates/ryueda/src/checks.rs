@@ -10,10 +10,12 @@ use crate::session::Session;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-/// One board's delta: the board, the findings the write added, and the
-/// answer's entry (`{board, revision, drc}`).
+/// One board's delta: the board, its findings before the write, the
+/// findings the write added, and the answer's entry (`{board, revision,
+/// drc}`).
 pub struct BoardDelta {
     pub board: crate::id::Id,
+    pub before: Vec<Finding>,
     pub added: Vec<Finding>,
     pub json: Value,
 }
@@ -46,10 +48,11 @@ pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
             .boards
             .get(&id)
             .map(|b| b.revision.clone());
-        let delta = drc::delta(session, &id, Some(before));
+        let delta = drc::delta(session, &id, Some(before.clone()));
         out.push(BoardDelta {
             json: json!({"board": format!("board/{id}"), "revision": revision, "drc": delta}),
             board: id,
+            before,
             added,
         });
     }
