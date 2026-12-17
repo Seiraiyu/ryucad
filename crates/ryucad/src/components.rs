@@ -284,6 +284,44 @@ pub fn title(fields: &Value) -> String {
     s
 }
 
+/// A hole's `fastener` from component part `part`: its family's hole
+/// standard, its thread's size, and its head pinned for the hole's form
+/// (`counterbore`: its height; else its diameter and angle).
+pub fn fastener_of(
+    project: &crate::doc::project::Project,
+    part: &str,
+    counterbore: bool,
+) -> Result<Value> {
+    let pid = crate::part::part_id(part)?;
+    let refuse = |why: &str| {
+        Error::new(
+            Code::InvalidParam,
+            format!("{pid} {why}: a fastener part is a placed screw"),
+        )
+        .with("reason", "not_a_fastener_part")
+        .with("param", "fastener_part")
+        .with("part", &pid)
+    };
+    let p = project.part(&pid)?;
+    let (_, c) = component_of(p).ok_or_else(|| refuse("isn't a component part"))?;
+    let standard = c.family().fastener.ok_or_else(|| refuse("isn't a screw"))?;
+    let size = c
+        .thread
+        .as_ref()
+        .map(|t| t.size.clone())
+        .ok_or_else(|| refuse("has no thread"))?;
+    let d = c.fields()["dimensions"].clone();
+    let head = match counterbore {
+        true if !d["head_height"].is_null() => json!({"height": d["head_height"]}),
+        false if !d["head_angle"].is_null() => {
+            json!({"sink": {"diameter": d["head_diameter"], "angle": d["head_angle"]}})
+        }
+        true => return Err(refuse("has no head height to counterbore by")),
+        false => return Err(refuse("has no head angle to countersink by")),
+    };
+    Ok(json!({"standard": standard, "size": size, "part": {"part": pid, "head": head}}))
+}
+
 /// `components.families`.
 pub fn families() -> Value {
     use crate::doc::component::{FAMILIES, Threaded};

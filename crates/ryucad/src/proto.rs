@@ -461,6 +461,10 @@ pub struct FeatureFields {
     /// `"STANDARD:SIZE"`, or `""`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fastener: Option<Value>,
+    /// A hole's fastener from a component part (ryucad 46.D): its family's
+    /// standard, its thread's size and its head, pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fastener_part: Option<String>,
     /// A component's family (`socket_head_screw`, …).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub family: Option<String>,

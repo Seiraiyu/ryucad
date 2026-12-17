@@ -3666,6 +3666,10 @@ struct FieldArgs {
     /// "" takes it away.
     #[arg(long, value_name = "STANDARD:SIZE")]
     fastener: Option<String>,
+    /// A placed component part whose head sizes the mouth (a screw: its height counterbores,
+    /// its diameter and angle countersink); the clearance stays the table's.
+    #[arg(long, value_name = "PART", conflicts_with = "fastener")]
+    fastener_part: Option<String>,
     /// The clearance's fit: close, normal or loose.
     #[arg(long, value_name = "FIT")]
     fastener_fit: Option<String>,
@@ -4461,6 +4465,7 @@ impl FieldArgs {
             spec: self.spec.clone(),
             thread: self.thread.clone().map(Value::String),
             fastener: self.fastener.clone().map(Value::String),
+            fastener_part: self.fastener_part.clone(),
             fastener_fit: self.fastener_fit.clone(),
             // A component's fields come over the wire, or from `components place` (ryucad 46.D).
             family: None,
