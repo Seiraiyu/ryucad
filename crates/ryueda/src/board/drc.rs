@@ -1302,6 +1302,15 @@ pub fn mask_clearance(
                     {
                         continue;
                     }
+                    // A pour's tiles are one copper: a tile piece of the
+                    // opening's own island is its pour's (its thermal gap is
+                    // the pour rules'), not copper beside it.
+                    if matches!(k, Key::Pour { .. })
+                        && o.net.as_ref() == net.as_ref()
+                        && !islands_of(c, k).is_disjoint(&islands_of(c, &o.key))
+                    {
+                        continue;
+                    }
                     // Its own connection: it touches the opening's copper.
                     if bodies
                         .body(&o.key)
