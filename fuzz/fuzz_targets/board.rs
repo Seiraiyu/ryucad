@@ -275,6 +275,29 @@ fuzz_target!(|data: &[u8]| {
             if b.next() % 3 == 0 {
                 set["via_in_pad"] = json!(VIP[b.next() % 3]);
             }
+            // ryueda 16.B: openings and silk.
+            if b.next() % 3 == 0 {
+                set["mask"] = json!({"expansion_nm": around(&mut b) - 50_000, "none": b.next() % 5 == 0});
+            }
+            if b.next() % 3 == 0 {
+                set["paste"] = json!({"margin_nm": around(&mut b) - 50_000, "ratio_ppm": (b.next() as i64 - 128) * 4_000, "none": b.next() % 5 == 0});
+            }
+            if b.next() % 3 == 0 {
+                set["via_mask"] = json!(["tented", "untented", "plugged", "filled", "open"][b.next() % 5]);
+            }
+            if b.next() % 3 == 0 {
+                set["mask_sliver_min_nm"] = json!(around(&mut b));
+            }
+            if b.next() % 3 == 0 {
+                let k = ["silk_to_mask_nm", "silk_to_via_nm", "silk_to_silk_nm", "silk_to_edge_nm"][b.next() % 4];
+                set[k] = json!(around(&mut b) - 100_000);
+            }
+            if b.next() % 4 == 0 {
+                set["silk_text"] = json!({"height_min_nm": around(&mut b), "stroke_min_nm": around(&mut b)});
+            }
+            if b.next() % 4 == 0 {
+                set["designator_orientation"] = json!(["two", "four", "any", "eight"][b.next() % 4]);
+            }
             let (priority, scope) = (b.next() as i64 - 8, query(&mut b));
             let mut r = json!({"priority": priority, "scope": scope, "set": set});
             if b.next() % 4 == 0 {
@@ -294,7 +317,15 @@ fuzz_target!(|data: &[u8]| {
             }
         }
         const VIP: [&str; 3] = ["forbidden", "filled", "allowed"];
-        const SEVERE: [&str; 5] = ["silk_overlap", "silk_ref_overlap", "net_short", "drc_keepout", "drc_same_net_spacing"];
+        const SEVERE: [&str; 7] = [
+            "silk_overlap",
+            "silk_ref_overlap",
+            "silk_over_pad",
+            "designator_unreadable",
+            "net_short",
+            "drc_keepout",
+            "drc_same_net_spacing",
+        ];
         for _ in 0..b.next() % 3 {
             let code = SEVERE[b.next() % SEVERE.len()];
             rules["severity"][code] = json!(["error", "warning", "off", "loud"][b.next() % 4]);
