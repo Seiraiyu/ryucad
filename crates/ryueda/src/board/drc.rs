@@ -1166,6 +1166,70 @@ pub fn mask_slivers(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
     out
 }
 
+/// Each pad's openings judged alone (ryueda 16.B): a mask opening smaller
+/// than the pad (`drc_mask_on_pad`, a warning), paste on a pad its
+/// footprint forbids (`drc_paste_forbidden`, an error), or paste past
+/// the pad (`drc_paste_off_pad`, a warning). Exact: a change of 0 or
+/// more covers a pad's copper on every pad shape.
+pub fn pad_openings(s: &BoardShapes, board: &str, scope: Scope) -> Vec<Finding> {
+    s.pads
+        .par_iter()
+        .filter(|pd| scope.reference(&pd.reference))
+        .flat_map_iter(|pd| {
+            scope.judging();
+            let mut f = Vec::new();
+            let label = pd.reference.split(':').nth(1).and_then(|x| x.split('/').next()).unwrap_or("…");
+            for side in 0..2 {
+                let (mask, paste) = (["mask.top", "mask.bottom"][side], ["paste.top", "paste.bottom"][side]);
+                if let Some(c) = &pd.openings.mask[side]
+                    && c.change_nm < 0
+                {
+                    f.push(finding(
+                        Code::DrcMaskOnPad,
+                        Severity::Warning,
+                        board,
+                        vec![pd.reference.clone()],
+                        format!(
+                            "{}'s mask opening on {mask} is {} nm a side smaller than the pad ({}): mask lies on its copper",
+                            pd.reference, -c.change_nm, c.source
+                        ),
+                        json!({"layer": mask, "change_nm": c.change_nm, "rule": c.source, "rule_kind": "mask.expansion"}),
+                    ));
+                }
+                let Some(c) = &pd.openings.paste[side] else { continue };
+                if pd.openings.paste_forbidden {
+                    f.push(finding(
+                        Code::DrcPasteForbidden,
+                        Severity::Error,
+                        board,
+                        vec![pd.reference.clone()],
+                        format!("{} has paste on {paste}, but its footprint says it must never take paste", pd.reference),
+                        json!({
+                            "layer": paste,
+                            "fix": format!(
+                                "take the paste away: `board rules add {board} <id> --scope '{{\"part\":\"{label}\"}}' --priority N paste.none=true`, or leave paste.* out of the footprint pad's layers"
+                            ),
+                        }),
+                    ));
+                } else if c.change_nm > 0 {
+                    f.push(finding(
+                        Code::DrcPasteOffPad,
+                        Severity::Warning,
+                        board,
+                        vec![pd.reference.clone()],
+                        format!(
+                            "{}'s paste on {paste} is {} nm a side past the pad ({}): paste off the copper",
+                            pd.reference, c.change_nm, c.source
+                        ),
+                        json!({"layer": paste, "change_nm": c.change_nm, "rule": c.source, "rule_kind": "paste.margin"}),
+                    ));
+                }
+            }
+            f
+        })
+        .collect()
+}
+
 /// Tracks and vias closer than the preset's mask rule to a mask opening
 /// on their side whose pad is on another island.
 pub fn mask_clearance(
@@ -2166,6 +2230,9 @@ const SCOPED: &[Code] = &[
     Code::DrcClearance,
     Code::DrcMaskClearance,
     Code::DrcMaskSliver,
+    Code::DrcMaskOnPad,
+    Code::DrcPasteForbidden,
+    Code::DrcPasteOffPad,
     Code::DrcSameNetSpacing,
     Code::DrcViaInPad,
     Code::DrcHoleSpacing,
@@ -2532,12 +2599,13 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 26] = [
+const RULES: [Rule; 27] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
     |c| mask_clearance(c.conn, c.shapes, c.preset, c.scope),
     |c| mask_slivers(c.shapes, c.board, c.rules, c.scope),
+    |c| pad_openings(c.shapes, c.board, c.scope),
     |c| same_net(c.conn, c.rules, c.scope),
     |c| via_in_pad(c.conn, c.shapes, c.rules, c.scope),
     |c| widths(c.shapes, c.board, c.rules, c.scope),
@@ -3041,6 +3109,38 @@ mod tests {
     use crate::board::file::CopperLayer;
     use crate::board::preset;
     use crate::board::testing::{MM, UM, board};
+    /// ryueda 16.B: each pad's openings judged alone, from their changes.
+    #[test]
+    fn openings_smaller_than_the_pad_or_paste_past_it_or_forbidden_are_found() {
+        use crate::board::opening::Change;
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (2 * MM, 5 * MM), (500 * UM, 500 * UM), Some("a"))
+            .smd("r2", "1", (6 * MM, 5 * MM), (500 * UM, 500 * UM), Some("a"))
+            .smd("j9", "1", (10 * MM, 5 * MM), (500 * UM, 500 * UM), Some("a"))
+            .smd("r3", "1", (14 * MM, 5 * MM), (500 * UM, 500 * UM), Some("a"));
+        let ch = |nm: i64, src: &str| Some(Change { change_nm: nm, source: src.into() });
+        s.pads[0].openings.mask[0] = ch(-10_000, "rule:tight");
+        s.pads[1].openings.paste[0] = ch(30_000, "footprint");
+        s.pads[2].openings.paste[0] = ch(0, "preset:jlc-2l");
+        s.pads[2].openings.paste_forbidden = true;
+        s.pads[3].openings.paste[0] = ch(-20_000, "preset:jlc-2l");
+        let f = pad_openings(&s, "b", Scope::All);
+        let got: Vec<(Code, &str)> = f.iter().map(|x| (x.code, x.refs[0].as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                (Code::DrcMaskOnPad, "b:r1/1"),
+                (Code::DrcPasteOffPad, "b:r2/1"),
+                (Code::DrcPasteForbidden, "b:j9/1"),
+            ],
+            "{f:#?}"
+        );
+        assert_eq!(f[0].severity, Severity::Warning);
+        assert_eq!(f[0].details["change_nm"], -10_000);
+        assert_eq!(f[0].details["rule"], "rule:tight");
+        assert_eq!(f[2].severity, Severity::Error);
+        assert!(f[2].details["fix"].as_str().unwrap().contains("paste.none=true"));
+    }
 
     /// ryueda 16.B: mask between two openings narrower than the sliver,
     /// and wider than nothing, is an error; touching openings are one.
