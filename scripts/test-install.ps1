@@ -21,12 +21,12 @@ New-Item -ItemType Directory $work | Out-Null
 $failures = 0
 $target = 'x86_64-pc-windows-msvc'
 
-function Build-FakeRelease($dir) {
+function Build-FakeRelease($dir, $bin = $Binary) {
     foreach ($v in @('0.0.9', '0.1.0')) {
         $d = Join-Path $dir "download\v$v"
         $stage = Join-Path $work "stage\ryucad-$v-$target"
         New-Item -ItemType Directory -Force $d, $stage | Out-Null
-        Copy-Item $Binary (Join-Path $stage 'ryucad.exe')
+        Copy-Item $bin (Join-Path $stage 'ryucad.exe')
         # A stand-in for the desktop app: the installer only copies it.
         Copy-Item $Binary (Join-Path $stage 'ryucad-app.exe')
         $zip = Join-Path $d "ryucad-$v-$target.zip"
@@ -43,7 +43,7 @@ function Invoke-Installer($name, $base, $vars) {
     New-Item -ItemType Directory -Force $profileDir | Out-Null
     $saved = @{}
     # HOME too: Git reads its global config from there when it is set.
-    $all = @{ USERPROFILE = $profileDir; HOME = $profileDir; RYUCAD_DOWNLOAD_BASE = $base; RYUCAD_NO_MODIFY_PATH = '1' }
+    $all = @{ USERPROFILE = $profileDir; HOME = $profileDir; RYUCAD_DOWNLOAD_BASE = $base; RYUCAD_NO_MODIFY_PATH = '1'; CLAUDE_CONFIG_DIR = ''; RYUCAD_NO_SKILLS = '' }
     if ($vars) { foreach ($k in $vars.Keys) { $all[$k] = $vars[$k] } }
     foreach ($k in $all.Keys) {
         $saved[$k] = [Environment]::GetEnvironmentVariable($k)
@@ -101,9 +101,23 @@ try {
     $command = (Get-Item -Path "$($menuKeys[0])\command").GetValue('')
     Test-Case '"Open in ryucad" runs the installed app on the folder' ($command -eq "`"$app`" `"%V`"") $r
     Test-Case '"Open in ryucad" on a folder''s background too' (Test-Path "$($menuKeys[1])\command") $r
+    # Agent skills (ryucad 49): installed by default, stamped and marked.
+    $skills = Join-Path $r.Home '.claude\skills'
+    Test-Case 'agent skills installed by default' ((Test-Path (Join-Path $skills 'ryucad-start\SKILL.md')) -and (Test-Path (Join-Path $skills 'ryucad-start\.ryucad-skill'))) $r
+    Test-Case 'the installed SKILL.md is stamped with ryucad''s version' ((Test-Path (Join-Path $skills 'ryucad-start\SKILL.md')) -and (Get-Content -Raw (Join-Path $skills 'ryucad-start\SKILL.md')) -match '(?m)^  ryucad-version: "') $r
+    Test-Case 'says where the skills went, and which' ($r.Out -match 'installed the ryucad skills in .*\.claude\\skills \(.*ryucad-start.*\); ryucad docs prints them too') $r
+    # Before the reinstall: a user's own skill, and a stray file in ours.
+    $mine = Join-Path $skills 'mine'
+    New-Item -ItemType Directory -Force $mine, (Join-Path $skills 'ryucad-start') | Out-Null
+    Set-Content -NoNewline -Path (Join-Path $mine 'SKILL.md') -Value 'mine'
+    Set-Content -Path (Join-Path $skills 'ryucad-start\stray.md') -Value 'stray'
     $r = Invoke-Installer 'fresh' $good @{ RYUCAD_NO_MODIFY_PATH = '' }
     $count = @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ -eq (Split-Path $exe) }).Count
     Test-Case 'reinstall adds no second PATH entry' ($r.Ok -and $count -eq 1) $r
+    Test-Case 'a reinstall replaces ryucad''s skills whole' ((Test-Path (Join-Path $skills 'ryucad-start\SKILL.md')) -and -not (Test-Path (Join-Path $skills 'ryucad-start\stray.md'))) $r
+    Test-Case 'a reinstall leaves the user''s own skill byte for byte' ((Get-Content -Raw (Join-Path $mine 'SKILL.md')) -ceq 'mine') $r
+    $half = @(Get-ChildItem -Force $skills | Where-Object { $_.Name -like '.ryucad-*' }).Count
+    Test-Case 'a reinstall leaves no half-written folder' ($half -eq 0) $r
 
     # Replacing running binaries: long-running stand-ins hold ryucad.exe and
     # the app, as an agent's `watch` and a window left open do.
@@ -163,6 +177,84 @@ try {
     Test-Case 'RYUCAD_NO_MODIFY_PATH leaves "Open in ryucad" alone' (-not (Test-Path $menuKeys[0])) $r
     Test-Case 'RYUCAD_NO_MODIFY_PATH says the registration was left' ($r.Out -match 'the desktop registration is left as it was') $r
     Test-Case 'RYUCAD_NO_MODIFY_PATH still installs the app' (Test-Path (Join-Path $elsewhere 'bin\ryucad-app.exe')) $r
+    Test-Case 'RYUCAD_NO_MODIFY_PATH leaves the skills out' ((-not (Test-Path (Join-Path $r.Home '.claude'))) -and $r.Out -match 'agent skills left out') $r
+
+    $r = Invoke-Installer 'noskills' $good @{ RYUCAD_NO_MODIFY_PATH = ''; RYUCAD_NO_APP = '1'; RYUCAD_NO_SKILLS = '1' }
+    Test-Case 'RYUCAD_NO_SKILLS leaves the skills out' ($r.Ok -and -not (Test-Path (Join-Path $r.Home '.claude'))) $r
+    Test-Case 'RYUCAD_NO_SKILLS says how to install them later' ($r.Out -match 'agent skills left out \(RYUCAD_NO_SKILLS=1 or RYUCAD_NO_MODIFY_PATH=1\); install them later with: .*ryucad\.exe skills install') $r
+
+    $foreign = Join-Path $work 'home-foreign\.claude\skills\ryucad-start'
+    New-Item -ItemType Directory -Force $foreign | Out-Null
+    Set-Content -NoNewline -Path (Join-Path $foreign 'SKILL.md') -Value 'theirs'
+    $r = Invoke-Installer 'foreign' $good @{ RYUCAD_NO_MODIFY_PATH = ''; RYUCAD_NO_APP = '1' }
+    Test-Case 'a skill folder that isn''t ryucad''s is left alone' ($r.Ok -and (Get-Content -Raw (Join-Path $foreign 'SKILL.md')) -ceq 'theirs' -and -not (Test-Path (Join-Path $foreign '.ryucad-skill'))) $r
+    Test-Case 'the install says a skill was left out' ($r.Out -match 'warning: some ryucad skills were not installed') $r
+    Test-Case 'the other skills still go in beside it' (Test-Path (Join-Path $work 'home-foreign\.claude\skills\ryucad-parts\.ryucad-skill')) $r
+
+    $cfg = Join-Path $work 'claude-cfg'
+    $r = Invoke-Installer 'claudecfg' $good @{ RYUCAD_NO_MODIFY_PATH = ''; RYUCAD_NO_APP = '1'; CLAUDE_CONFIG_DIR = $cfg }
+    Test-Case 'CLAUDE_CONFIG_DIR moves the skills' ((Test-Path (Join-Path $cfg 'skills\ryucad-start\SKILL.md')) -and -not (Test-Path (Join-Path $r.Home '.claude'))) $r
+
+    # A ryucad from before 49: no `skills` command, answered as such a
+    # ryucad answers it (exit 2, a usage error). A stand-in compiled here
+    # with .NET Framework's csc.exe, which every Windows has; everything
+    # else it answers with an empty success.
+    $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    $src = Join-Path $work 'older-ryucad.cs'
+    $stub = Join-Path $work 'older-ryucad.exe'
+    Set-Content -Path $src -Value @'
+class OlderRyucad {
+    static int Main(string[] args) {
+        if (args.Length > 0 && args[0] == "skills") {
+            System.Console.WriteLine("{\"error\":{\"code\":\"usage\",\"message\":\"error: unrecognized subcommand 'skills'\"},\"ok\":false,\"warnings\":[]}");
+            return 2;
+        }
+        if (args.Length > 0 && args[0] == "version") {
+            System.Console.WriteLine("{\"ok\":true,\"result\":{\"ryucad\":\"0.1.0\"},\"warnings\":[]}");
+            return 0;
+        }
+        System.Console.WriteLine("{\"ok\":true,\"result\":{},\"warnings\":[]}");
+        return 0;
+    }
+}
+'@
+    & $csc /nologo "/out:$stub" $src | Out-Null
+    Test-Case 'csc.exe builds the older stand-in' (Test-Path $stub) @{ Out = "csc: $csc" }
+    $older = Join-Path $work 'older'
+    Build-FakeRelease $older $stub
+    $r = Invoke-Installer 'older' $older @{ RYUCAD_NO_MODIFY_PATH = ''; RYUCAD_NO_APP = '1' }
+    Test-Case 'a ryucad without skills still installs' ($r.Ok -and $r.Out -match '"ryucad":"0\.1\.0"') $r
+    Test-Case 'and says it ships none' ($r.Out -match 'ryucad 0\.1\.0 ships no agent skills' -and -not (Test-Path (Join-Path $r.Home '.claude'))) $r
+
+    # A ryucad whose `skills` goes wrong in a way no ryucad means to: a line
+    # on stderr (an error record under 'Stop' in Windows PowerShell 5.1)
+    # and an answer that isn't JSON, with a zero exit.
+    $src = Join-Path $work 'broken-ryucad.cs'
+    $stub = Join-Path $work 'broken-ryucad.exe'
+    Set-Content -Path $src -Value @'
+class BrokenRyucad {
+    static int Main(string[] args) {
+        if (args.Length > 0 && args[0] == "skills") {
+            System.Console.Error.WriteLine("ryucad: something went wrong");
+            System.Console.WriteLine("not json");
+            return 0;
+        }
+        if (args.Length > 0 && args[0] == "version") {
+            System.Console.WriteLine("{\"ok\":true,\"result\":{\"ryucad\":\"0.1.0\"},\"warnings\":[]}");
+            return 0;
+        }
+        System.Console.WriteLine("{\"ok\":true,\"result\":{},\"warnings\":[]}");
+        return 0;
+    }
+}
+'@
+    & $csc /nologo "/out:$stub" $src | Out-Null
+    Test-Case 'csc.exe builds the broken stand-in' (Test-Path $stub) @{ Out = "csc: $csc" }
+    $broken = Join-Path $work 'broken'
+    Build-FakeRelease $broken $stub
+    $r = Invoke-Installer 'broken' $broken @{ RYUCAD_NO_MODIFY_PATH = ''; RYUCAD_NO_APP = '1' }
+    Test-Case 'a skills step that fails still installs' ($r.Ok -and $r.Out -match '"ryucad":"0\.1\.0"') $r
+    Test-Case 'and warns to run ryucad skills install' ($r.Out -match 'warning: couldn''t install the agent skills; run: ryucad skills install' -and $r.Out -notmatch 'installed the ryucad skills') $r
 
     $r = Invoke-Installer 'arm' $good @{ PROCESSOR_ARCHITECTURE = 'ARM64' }
     Test-Case 'unsupported platform fails' ((-not $r.Ok) -and $r.Out -match 'no ryucad build for Windows ARM64') $r

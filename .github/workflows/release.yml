@@ -153,6 +153,11 @@ jobs:
             Linux) mkdir -p "dist/$NAME/share" && cp packaging/linux/ryucad.desktop packaging/linux/ryucad.xml "dist/$NAME/share/" ;;
             macOS) mkdir -p "dist/$NAME/share" && cp packaging/macos/Info.plist "dist/$NAME/share/" ;;
           esac
+          # Agent skills (ryucad 49), stamped with this version by the
+          # built binary itself, for agents that take them from the archive
+          # (another agent's folder, an offline install).
+          mkdir -p "dist/$NAME/share"
+          "dist/$NAME/ryucad$x" skills install --dir "dist/$NAME/share/skills" >/dev/null
       - name: smoke test
         shell: bash
         run: |
@@ -163,6 +168,7 @@ jobs:
           echo "$out"
           echo "$out" | grep -q "\"target\":\"$TARGET\""
           echo "$out" | grep -q "\"ryucad\":\"${{ needs.version.outputs.version }}\""
+          grep -q "ryucad-version: \"${{ needs.version.outputs.version }}\"" "dist/$NAME/share/skills/ryucad-start/SKILL.md"
           app=$("dist/$NAME/ryucad-app$x" --version)
           echo "$app"
           echo "$app" | grep -q "\"commit\":\"${GITHUB_SHA::12}\""
