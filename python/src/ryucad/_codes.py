@@ -453,6 +453,7 @@ class Code(str, Enum):
     BOARD_PLACEMENT_ORPHAN = "board_placement_orphan"
     DRC_CLEARANCE = "drc_clearance"
     DRC_MASK_CLEARANCE = "drc_mask_clearance"
+    DRC_VIA_IN_PAD = "drc_via_in_pad"
     DRC_TRACK_WIDTH = "drc_track_width"
     DRC_DRILL = "drc_drill"
     DRC_ANNULAR_RING = "drc_annular_ring"
@@ -468,6 +469,7 @@ class Code(str, Enum):
     DRC_HOLE_CLEARANCE = "drc_hole_clearance"
     BOARD_CLASS_NOT_FOUND = "board_class_not_found"
     BOARD_PRESET_NOT_FOUND = "board_preset_not_found"
+    PRESET_LAYERS_MISMATCH = "preset_layers_mismatch"
     RULE_BELOW_PRESET = "rule_below_preset"
     WAIVER_EXCEEDED = "waiver_exceeded"
     FINDING_NOT_FOUND = "finding_not_found"
@@ -617,6 +619,7 @@ class Code(str, Enum):
     COMMENT_STALE = "comment_stale"
     COMMENT_OUTDATED = "comment_outdated"
     ASSUMPTION_OPEN = "assumption_open"
+    QUERY_INVALID = "query_invalid"
 
 
 #: Each code's exit class.
@@ -1063,6 +1066,7 @@ EXIT: dict[Code, int] = {
     Code.BOARD_PLACEMENT_ORPHAN: 1,
     Code.DRC_CLEARANCE: 1,
     Code.DRC_MASK_CLEARANCE: 1,
+    Code.DRC_VIA_IN_PAD: 1,
     Code.DRC_TRACK_WIDTH: 1,
     Code.DRC_DRILL: 1,
     Code.DRC_ANNULAR_RING: 1,
@@ -1078,6 +1082,7 @@ EXIT: dict[Code, int] = {
     Code.DRC_HOLE_CLEARANCE: 1,
     Code.BOARD_CLASS_NOT_FOUND: 1,
     Code.BOARD_PRESET_NOT_FOUND: 1,
+    Code.PRESET_LAYERS_MISMATCH: 1,
     Code.RULE_BELOW_PRESET: 1,
     Code.WAIVER_EXCEEDED: 1,
     Code.FINDING_NOT_FOUND: 1,
@@ -1227,4 +1232,5 @@ EXIT: dict[Code, int] = {
     Code.COMMENT_STALE: 1,
     Code.COMMENT_OUTDATED: 1,
     Code.ASSUMPTION_OPEN: 1,
+    Code.QUERY_INVALID: 1,
 }

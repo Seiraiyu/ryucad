@@ -1606,6 +1606,20 @@ pub fn pick_on(
     p: [i64; 2],
     reach: i64,
 ) -> Option<String> {
+    pick_kept(board, visible, current, p, reach, &|_| true)
+}
+
+/// [`pick_on`], owners of kinds `keep` refuses passed over: the
+/// selection filter (ryueda 19.C). `keep` takes an owner's kind as the
+/// scene writes it (`pad`, `track`, `via`, …).
+pub fn pick_kept(
+    board: &Board,
+    visible: &[String],
+    current: Option<&str>,
+    p: [i64; 2],
+    reach: i64,
+    keep: &dyn Fn(&str) -> bool,
+) -> Option<String> {
     let reach2 = (i128::from(reach) * i128::from(reach)) as f64;
     let near = |b: [i64; 4]| {
         p[0] >= b[0].saturating_sub(reach)
@@ -1620,7 +1634,7 @@ pub fn pick_on(
     let mut near_owners: Vec<(usize, &Owner)> = board
         .owners
         .values()
-        .filter(|o| o.bbox == [0; 4] || near(o.bbox))
+        .filter(|o| keep(&o.kind) && (o.bbox == [0; 4] || near(o.bbox)))
         .map(|o| (pick_rank(&o.kind), o))
         .collect();
     near_owners.sort_by_key(|(rank, _)| *rank);
@@ -1656,6 +1670,100 @@ pub fn pick_on(
         }
     }
     best.map(|(_, _, _, r)| r.to_string())
+}
+
+/// What a box `b` (`[x0, y0, x1, y1]`, nm) holds on the `visible` layers
+/// (ryueda 19.C, Altium's rule): with `touching`, every owner whose
+/// polygons meet it; else those wholly inside it. Owners of kinds `keep`
+/// refuses are left out. By reference.
+pub fn in_box(
+    board: &Board,
+    visible: &[String],
+    keep: &dyn Fn(&str) -> bool,
+    b: [i64; 4],
+    touching: bool,
+) -> Vec<String> {
+    let meets = |r: [i64; 4]| r[0] <= b[2] && r[2] >= b[0] && r[1] <= b[3] && r[3] >= b[1];
+    let mut out = Vec::new();
+    for o in board.owners.values() {
+        if !keep(&o.kind) || !meets(o.bbox) {
+            continue;
+        }
+        let polys: Vec<&Vec<Ring>> = o
+            .layers
+            .iter()
+            .filter(|(l, _)| visible.iter().any(|v| v == *l))
+            .flat_map(|(_, ps)| ps.iter())
+            .collect();
+        if polys.is_empty() {
+            continue;
+        }
+        let hit = if touching {
+            polys.iter().any(|p| poly_meets_box(p, b))
+        } else {
+            polys.iter().all(|p| {
+                p.iter()
+                    .flatten()
+                    .all(|q| q[0] >= b[0] && q[0] <= b[2] && q[1] >= b[1] && q[1] <= b[3])
+            })
+        };
+        if hit {
+            out.push(o.reference.clone());
+        }
+    }
+    out
+}
+
+/// Whether a polygon (outer ring, then holes) meets a box: a point of
+/// its inside the box, a corner of the box inside it, or an edge across
+/// the box's. Exact (`i128`).
+fn poly_meets_box(rings: &[Ring], b: [i64; 4]) -> bool {
+    let inside_box = |q: &[i64; 2]| q[0] >= b[0] && q[0] <= b[2] && q[1] >= b[1] && q[1] <= b[3];
+    if rings.iter().flatten().any(inside_box) {
+        return true;
+    }
+    let corners = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
+    if corners.iter().any(|c| contains(rings, *c)) {
+        return true;
+    }
+    let sides = [
+        (corners[0], corners[1]),
+        (corners[1], corners[2]),
+        (corners[2], corners[3]),
+        (corners[3], corners[0]),
+    ];
+    rings.iter().any(|ring| {
+        (0..ring.len()).any(|i| {
+            let (p, q) = (ring[i], ring[(i + 1) % ring.len()]);
+            sides.iter().any(|(a, c)| crosses(p, q, *a, *c))
+        })
+    })
+}
+
+/// Whether segments `p`–`q` and `a`–`c` meet (touching counts).
+fn crosses(p: [i64; 2], q: [i64; 2], a: [i64; 2], c: [i64; 2]) -> bool {
+    let orient = |o: [i64; 2], x: [i64; 2], y: [i64; 2]| -> i128 {
+        let v = i128::from(x[0] - o[0]) * i128::from(y[1] - o[1])
+            - i128::from(x[1] - o[1]) * i128::from(y[0] - o[0]);
+        v.signum()
+    };
+    let on = |o: [i64; 2], x: [i64; 2], y: [i64; 2]| {
+        y[0] >= o[0].min(x[0])
+            && y[0] <= o[0].max(x[0])
+            && y[1] >= o[1].min(x[1])
+            && y[1] <= o[1].max(x[1])
+    };
+    let (d1, d2, d3, d4) = (
+        orient(a, c, p),
+        orient(a, c, q),
+        orient(p, q, a),
+        orient(p, q, c),
+    );
+    (d1 * d2 < 0 && d3 * d4 < 0)
+        || (d1 == 0 && on(a, c, p))
+        || (d2 == 0 && on(a, c, q))
+        || (d3 == 0 && on(p, q, a))
+        || (d4 == 0 && on(p, q, c))
 }
 
 /// A ring's box, `[x0, y0, x1, y1]`.
@@ -2582,6 +2690,79 @@ pub(crate) mod tests {
             pick_on(&b, &all, Some("copper.top"), at, 10_000).as_deref(),
             Some("b:track/a")
         );
+    }
+
+    #[test]
+    fn the_filter_passes_over_kinds_it_leaves_out() {
+        let b = pad_in_pour_fixture();
+        let all = b.layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+        let at = [2_000_000, 2_000_000];
+        assert_eq!(
+            pick_kept(&b, &all, None, at, 10_000, &|_| true).as_deref(),
+            Some("b:R1/1")
+        );
+        assert_eq!(
+            pick_kept(&b, &all, None, at, 10_000, &|k| k != "pad").as_deref(),
+            Some("b:pour/p"),
+            "pads left out: the pour around it"
+        );
+        assert_eq!(
+            pick_kept(&b, &all, None, at, 10_000, &|k| k != "pad" && k != "pour"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_box_holds_what_is_inside_it_or_touches_it() {
+        let square = |x: i64| vec![[x, 0], [x + 1000, 0], [x + 1000, 1000], [x, 1000]];
+        let owner = |r: &str, kind: &str, x: i64| Owner {
+            reference: r.into(),
+            kind: kind.into(),
+            net: Some("n".into()),
+            bbox: [x, 0, x + 1000, 1000],
+            hash: r.into(),
+            layers: Arc::new([("copper.top".to_string(), vec![vec![square(x)]])].into()),
+        };
+        let mut b = Board {
+            id: "b".into(),
+            ..Default::default()
+        };
+        for o in [
+            owner("b:track/a", "track", 0),
+            owner("b:via/v", "via", 2000),
+        ] {
+            b.owners.insert(o.reference.clone(), o);
+        }
+        let vis = vec!["copper.top".to_owned()];
+        let all = |_: &str| true;
+        // Wholly inside: only a.
+        assert_eq!(
+            in_box(&b, &vis, &all, [-10, -10, 2500, 1010], false),
+            ["b:track/a"]
+        );
+        // Touching: both.
+        assert_eq!(
+            in_box(&b, &vis, &all, [-10, -10, 2500, 1010], true),
+            ["b:track/a", "b:via/v"]
+        );
+        // A box across v's middle with no corner of v inside it.
+        assert_eq!(
+            in_box(&b, &vis, &all, [2500, -10, 2600, 1010], true),
+            ["b:via/v"]
+        );
+        // A box wholly inside v: touching takes v, inside doesn't.
+        assert_eq!(
+            in_box(&b, &vis, &all, [2400, 400, 2600, 600], true),
+            ["b:via/v"]
+        );
+        assert!(in_box(&b, &vis, &all, [2400, 400, 2600, 600], false).is_empty());
+        // Through the filter.
+        assert_eq!(
+            in_box(&b, &vis, &|k| k != "via", [-10, -10, 3010, 1010], true),
+            ["b:track/a"]
+        );
+        // Off the visible layers: nothing.
+        assert!(in_box(&b, &[], &all, [-10, -10, 3010, 1010], true).is_empty());
     }
 
     #[test]

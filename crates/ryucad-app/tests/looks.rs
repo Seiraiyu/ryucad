@@ -149,6 +149,9 @@ fn the_window_and_the_icon_sheet_look_as_they_did() {
     let p = Project::named("sample");
     std::fs::remove_file(p.root.join("ryucad.json")).unwrap();
     std::fs::remove_file(p.root.join(".gitattributes")).unwrap();
+    // And the agents' guide `init` writes beside it (ryucad 49.A).
+    std::fs::remove_file(p.root.join("AGENTS.md")).unwrap();
+    std::fs::remove_file(p.root.join("CLAUDE.md")).unwrap();
     ryucad_app::core::start::open_sample(ryucad(), &p.root).unwrap();
     for (look, theme, contrast, name) in VARIANTS {
         for (key, value) in [

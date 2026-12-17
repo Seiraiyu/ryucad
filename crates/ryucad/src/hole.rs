@@ -15,6 +15,7 @@
 //! nothing and switching its form renames only what its new segments
 //! touch. A point's tool key is `ryucad.tool\0<part>\0<feature>\0<point>`.
 
+pub mod bore;
 pub mod check;
 pub mod derive;
 pub mod exits;
@@ -815,6 +816,25 @@ pub fn mouth_radius(s: &Sizes) -> f64 {
 /// targets: a far side, or through_next.
 pub fn needs_exits(h: &Hole) -> bool {
     h.far.is_some() || h.depth == Depth::ThroughNext
+}
+
+/// How deep a hole drills from its mouth, in metres: to its shoulder (a
+/// blind depth, or a tip depth less its point) and to its tip. Not a
+/// number for through, through_next and up-to holes, whose depths come
+/// from their faces.
+pub fn depths(h: &Hole, s: &Sizes) -> (f64, f64) {
+    let r = s.drill.si / 2.0;
+    let shoulder = match (&h.depth, &h.bottom) {
+        (Depth::Blind(q), _) => q.meters(),
+        (Depth::Tip(q), Bottom::Drill(a)) => q.meters() - r / ryukei::math::tan(a.radians() / 2.0),
+        _ => f64::NAN,
+    };
+    let tip = match (&h.bottom, shoulder.is_finite()) {
+        (Bottom::Drill(a), true) => shoulder + r / ryukei::math::tan(a.radians() / 2.0),
+        (Bottom::Ball, true) => shoulder + r,
+        _ => shoulder,
+    };
+    (shoulder, tip)
 }
 
 /// The tools of a hole whose shape depends on each place's exit, built

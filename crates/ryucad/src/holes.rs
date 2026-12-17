@@ -8,7 +8,7 @@
 //! Imported bodies list no holes: recognising them is a later stage's.
 
 use crate::doc::files::Feature;
-use crate::doc::hole::{Bottom, Depth, Hole};
+use crate::doc::hole::Hole;
 use crate::doc::id::Id;
 use crate::doc::project::Part;
 use crate::error::{Code, Error, Result};
@@ -58,6 +58,9 @@ pub struct Row {
     /// feature that placed it saw it, and its place. A mirror's copy
     /// keeps its source's.
     pub material: Option<Material>,
+    /// The other rows' references holding any of its faces, in list
+    /// order: holes sharing a wall (#1463). Empty for most.
+    pub shared: Vec<String>,
 }
 
 /// A hole's solid as the feature that placed it saw it, and the place,
@@ -284,6 +287,31 @@ fn build(p: &Part, result: &PartResult, unit: crate::units::Unit) -> Result<Hole
         rows.extend(r);
         gone.extend(g);
     }
+    // Rows holding a face in common share it (#1463).
+    let mut holding: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
+    for (i, r) in rows.iter().enumerate() {
+        for n in r.faces.values().flatten() {
+            let at = holding.entry((r.solid.as_str(), n.as_str())).or_default();
+            if !at.contains(&i) {
+                at.push(i);
+            }
+        }
+    }
+    let mut shared: Vec<Vec<usize>> = vec![Vec::new(); rows.len()];
+    for at in holding.values().filter(|at| at.len() > 1) {
+        for &i in at {
+            for &j in at {
+                if i != j && !shared[i].contains(&j) {
+                    shared[i].push(j);
+                }
+            }
+        }
+    }
+    let refs: Vec<String> = rows.iter().map(|r| r.reference.clone()).collect();
+    for (r, mut with) in rows.iter_mut().zip(shared) {
+        with.sort_unstable();
+        r.shared = with.into_iter().map(|j| refs[j].clone()).collect();
+    }
     // Cosmetic threads, as data beside the holes.
     let mut threads = Vec::new();
     for fid in p.order() {
@@ -341,6 +369,9 @@ fn rows_at(
     } = *at;
     let sources = sources_of(at, chain, depth);
     let faces = faces_by_key(b, &sources);
+    // Faces on a row's drill are its too, whatever origin they carry: a
+    // bore it threads, a wall another hole re-cut (#1463).
+    let bores = crate::hole::bore::Cylinders::of(b);
     let mut rows: Vec<Row> = Vec::new();
     let mut gone = Vec::new();
     for (k, fid) in chain.iter().enumerate() {
@@ -364,20 +395,37 @@ fn rows_at(
                 });
             }
             let key = row_key(&row);
-            match faces.get(&key) {
-                Some(segments) => {
-                    row.faces = segments.clone();
-                    if row.mirror.is_none() {
-                        measure(b, &mut row);
-                    }
-                    rows.push(row);
+            let mut segments = faces.get(&key).cloned().unwrap_or_default();
+            let tip = if row.depth.1.is_finite() {
+                row.depth.1
+            } else {
+                f64::INFINITY
+            };
+            let [lo, hi] = crate::hole::bore::takes(&row.sizes);
+            for x in bores.coaxial(row.position, row.axis, tip) {
+                if !(lo..=hi).contains(&x.diameter)
+                    || segments.values().flatten().any(|n| *n == x.name)
+                {
+                    continue;
                 }
-                None => gone.push(Gone {
+                segments
+                    .entry(drill_segment(&row, x.span.0).to_owned())
+                    .or_default()
+                    .push(x.name);
+            }
+            if segments.is_empty() {
+                gone.push(Gone {
                     removed_by: removed_by(result, &chain[k + 1..], solid, &key, &sources),
                     reference: row.reference,
                     feature: row.feature,
                     solid: solid.clone(),
-                }),
+                });
+            } else {
+                row.faces = segments;
+                if row.mirror.is_none() {
+                    measure(b, &mut row);
+                }
+                rows.push(row);
             }
         }
     }
@@ -479,6 +527,10 @@ impl Row {
         if let Some(t) = crate::thread::of_row(self) {
             v["thread"] = t.to_json();
         }
+        // Only where holes share a face: every other row keeps its bytes.
+        if !self.shared.is_empty() {
+            v["shared"] = json!(self.shared);
+        }
         v
     }
 
@@ -525,17 +577,20 @@ impl Row {
 }
 
 impl Holes {
-    /// The hole a face (by name, in `solid`) belongs to, and its segment.
-    pub fn of_face(&self, solid: &str, name: &str) -> Option<(&Row, &str)> {
+    /// Every hole a face (by name, in `solid`) belongs to, with its
+    /// segment, in list order: more than one where holes share a wall
+    /// (#1463).
+    pub fn of_face(&self, solid: &str, name: &str) -> Vec<(&Row, &str)> {
         self.rows
             .iter()
             .filter(|r| r.solid.as_str() == solid)
-            .find_map(|r| {
+            .filter_map(|r| {
                 r.faces
                     .iter()
                     .find(|(_, n)| n.iter().any(|x| x == name))
                     .map(|(s, _)| (r, s.as_str()))
             })
+            .collect()
     }
 
     pub fn by_ref(&self, reference: &str) -> Option<&Row> {
@@ -582,18 +637,29 @@ pub fn face_refs(session: &mut Session, text: &str) -> Result<Option<Vec<String>
     ))
 }
 
-/// What `inspect` and `measure` add for a face of a hole: `hole` (its
-/// ref, segment and spec) and, on its wall, `thread`. Nothing when the
+/// What `inspect` and `measure` add for a face of a hole: `hole` (the
+/// first holding it: its ref, segment and spec), `holes` (all, when more
+/// than one) and, on its wall, `thread`. Nothing when the
 /// part's holes can't be listed.
 pub fn face_note(session: &mut Session, part: &Id, solid: &str, name: &str) -> Option<Value> {
     let holes = list(session, part, None).ok()?;
-    let Some((row, segment)) = holes.of_face(solid, name) else {
+    let found = holes.of_face(solid, name);
+    let Some(&(row, segment)) = found.first() else {
         // A cosmetic thread's face.
         let face = format!("{part}/{solid}/{name}");
         let t = holes.threads.iter().find(|t| t.faces.contains(&face))?;
         return Some(json!({"thread": t.to_json()}));
     };
     let mut v = json!({"hole": {"ref": row.reference, "segment": segment, "spec": row.spec}});
+    // A shared wall: every hole holding it (#1463).
+    if found.len() > 1 {
+        v["holes"] = json!(
+            found
+                .iter()
+                .map(|(r, s)| json!({"ref": r.reference, "segment": s, "spec": r.spec}))
+                .collect::<Vec<_>>()
+        );
+    }
     if segment == "wall"
         && let Some(t) = crate::thread::of_row(row)
     {
@@ -732,6 +798,24 @@ fn removed_by(
                 .is_some_and(|b| !faces_by_key(b, sources).contains_key(key))
         })
         .cloned()
+}
+
+/// The segment a face on a row's drill is (#1463): `drill_wall` when the
+/// hole is blind, its thread stops short of its drill and the face starts
+/// at or below the thread's end, as the hole's own tool names them; else
+/// `wall`.
+fn drill_segment(row: &Row, from: f64) -> &'static str {
+    match row.depth.2 {
+        Some(t)
+            if t.is_finite()
+                && row.depth.0.is_finite()
+                && t < row.depth.0
+                && from >= t - ryukei::tol::LINEAR_RESOLUTION =>
+        {
+            "drill_wall"
+        }
+        _ => "wall",
+    }
 }
 
 fn reflect_point(plane: &Plane, p: Point3) -> Point3 {
@@ -881,18 +965,7 @@ fn own(
     );
     let places = crate::hole::mouths(p, fid, h, result)?;
     let spec = crate::hole::spec::canonical(h, unit);
-    let r = sizes.drill.si / 2.0;
-    let shoulder = match (&h.depth, &h.bottom) {
-        (Depth::Blind(q), _) => q.meters(),
-        (Depth::Tip(q), Bottom::Drill(a)) => q.meters() - r / ryukei::math::tan(a.radians() / 2.0),
-        // Through, through_next and up-to: measured from the faces.
-        _ => f64::NAN,
-    };
-    let tip = match (&h.bottom, shoulder.is_finite()) {
-        (Bottom::Drill(a), true) => shoulder + r / ryukei::math::tan(a.radians() / 2.0),
-        (Bottom::Ball, true) => shoulder + r,
-        _ => shoulder,
-    };
+    let (shoulder, tip) = crate::hole::depths(h, &sizes);
     let thread = sizes
         .thread
         .as_ref()
@@ -916,6 +989,7 @@ fn own(
             left: h.thread.as_ref().is_some_and(|t| t.left),
             by: fid.to_string(),
             material: None,
+            shared: Vec::new(),
         })
         .collect())
 }

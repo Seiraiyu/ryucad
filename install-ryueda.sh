@@ -18,6 +18,10 @@
 #                           `ryueda git install --global`: try-outs, CI caches)
 #   RYUEDA_NO_APP           set to 1 to install the ryueda command only, not
 #                           the desktop app (servers, CI)
+#   RYUEDA_NO_SKILLS        set to 1 to leave the agent skills out; by default
+#                           they go in ~/.claude/skills (CLAUDE_CONFIG_DIR's
+#                           skills when that is set). RYUEDA_NO_MODIFY_PATH=1
+#                           leaves them out too
 #   GH_TOKEN, GITHUB_TOKEN  a token for a private repository (else `gh auth token`)
 #   RYUEDA_DOWNLOAD_BASE    a mirror laid out as <base>/releases (the API's
 #                           list of releases) and <base>/download/<tag>/<asset>;
@@ -250,6 +254,21 @@ main() {
         else
             say "warning: couldn't register ryueda with Git; run: ryueda git install --global"
         fi
+    fi
+
+    # Agent skills (ryueda 15.F): the guides agents load, written by the
+    # binary itself; `ryueda docs` prints the same text.
+    if [ "${RYUEDA_NO_SKILLS:-0}" = 1 ] || [ "${RYUEDA_NO_MODIFY_PATH:-0}" = 1 ]; then
+        say "agent skills left out (RYUEDA_NO_SKILLS=1 or RYUEDA_NO_MODIFY_PATH=1); install them with: $bin/ryueda skills install"
+    elif skills=$("$bin/ryueda" skills install 2>/dev/null); then
+        where=$(printf '%s' "$skills" | sed -n 's/.*"dir":"\([^"]*\)".*/\1/p')
+        say "installed the ryueda skills in ${where:-~/.claude/skills} (ryueda docs prints them too)"
+        case "$skills" in
+            *'"skipped":[]'*) ;;
+            *) say "warning: some skills were not installed: a folder of the same name isn't ryueda's: $skills" ;;
+        esac
+    else
+        say "warning: couldn't install the agent skills; run: ryueda skills install"
     fi
 
     # The desktop app, unless only the command is wanted.

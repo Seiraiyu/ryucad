@@ -22,7 +22,7 @@ pub struct HoleRow {
 pub struct HoleTable {
     pub revision: String,
     pub rows: Vec<HoleRow>,
-    by_face: BTreeMap<String, usize>,
+    by_face: BTreeMap<String, Vec<usize>>,
     /// Each cosmetic thread's feature (`p/t`) and rings: at an internal
     /// thread's major diameter, an external one's minor.
     pub threads: Vec<(String, RingAxis)>,
@@ -63,7 +63,10 @@ impl HoleTable {
             })();
             let i = t.rows.len();
             for f in &faces {
-                t.by_face.insert(f.clone(), i);
+                let at = t.by_face.entry(f.clone()).or_default();
+                if !at.contains(&i) {
+                    at.push(i);
+                }
             }
             t.rows.push(HoleRow {
                 reference: r["ref"].as_str().unwrap_or_default().to_owned(),
@@ -109,8 +112,23 @@ impl HoleTable {
         self.labelled().into_iter().map(|(_, r)| r).collect()
     }
 
+    /// The first hole a face belongs to: what Select hole selects.
     pub fn by_face(&self, face: &str) -> Option<&HoleRow> {
-        self.by_face.get(face).map(|&i| &self.rows[i])
+        self.by_face
+            .get(face)
+            .and_then(|at| at.first())
+            .map(|&i| &self.rows[i])
+    }
+
+    /// Every hole a face belongs to, in list order: more than one where
+    /// holes share a wall (#1463).
+    pub fn all_by_face(&self, face: &str) -> Vec<&HoleRow> {
+        self.by_face
+            .get(face)
+            .into_iter()
+            .flatten()
+            .map(|&i| &self.rows[i])
+            .collect()
     }
 
     /// How many holes a hole feature makes, its patterns' and mirrors'
@@ -119,16 +137,27 @@ impl HoleTable {
         self.rows.iter().filter(|r| r.feature == feature).count()
     }
 
-    /// Every face of every hole of the feature a face's hole belongs to.
+    /// Every face, once, of every hole of the features a face's holes
+    /// belong to.
     pub fn siblings(&self, face: &str) -> Vec<String> {
-        let Some(h) = self.by_face(face) else {
-            return Vec::new();
-        };
-        self.rows
+        let features: Vec<&str> = self
+            .all_by_face(face)
             .iter()
-            .filter(|r| r.feature == h.feature)
-            .flat_map(|r| r.faces.clone())
-            .collect()
+            .map(|r| r.feature.as_str())
+            .collect();
+        let mut out: Vec<String> = Vec::new();
+        for r in self
+            .rows
+            .iter()
+            .filter(|r| features.contains(&r.feature.as_str()))
+        {
+            for f in &r.faces {
+                if !out.contains(f) {
+                    out.push(f.clone());
+                }
+            }
+        }
+        out
     }
 }
 
@@ -152,9 +181,17 @@ pub fn siblings(model: &crate::core::model::Model, face: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// What hover says of a hole's face: its spec and its reference.
+/// What hover says of a hole's face: each hole's spec and reference, a
+/// line each.
 pub fn line(model: &crate::core::model::Model, face: &str) -> Option<String> {
-    hole(model, face).map(|h| format!("{} · {}", h.spec, h.reference))
+    let part = face.split('/').next()?;
+    let rows = model.holes.get(part)?.all_by_face(face);
+    (!rows.is_empty()).then(|| {
+        rows.iter()
+            .map(|h| format!("{} · {}", h.spec, h.reference))
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
 }
 
 /// One ring: a closed polyline, dashed.
@@ -266,6 +303,39 @@ mod tests {
         assert_eq!(t.count("h"), 2);
         assert_eq!(t.siblings("p/b/00aa"), ["p/b/00aa", "p/b/00bb", "p/b/00cc"]);
         assert!(t.by_face("p/b/00ee").is_none());
+    }
+
+    #[test]
+    fn a_shared_wall_names_every_hole_on_it() {
+        let t = HoleTable::from_list(&json!({"holes": [
+            {"ref": "p/hb/c", "spec": "M6x1.0-6H 10 DEEP", "feature": "hb", "solid": "b",
+             "faces": {"wall": ["p/b/00aa", "p/b/00bb"]}, "shared": ["p/ht/c"]},
+            {"ref": "p/ht/c", "spec": "M6x1.0-6H THRU", "feature": "ht", "solid": "b",
+             "faces": {"wall": ["p/b/00bb", "p/b/00cc"]}, "shared": ["p/hb/c"]}
+        ], "gone": []}));
+        // Select hole takes the first; every hole is named.
+        assert_eq!(
+            t.by_face("p/b/00bb").map(|r| r.reference.as_str()),
+            Some("p/hb/c")
+        );
+        let all: Vec<&str> = t
+            .all_by_face("p/b/00bb")
+            .iter()
+            .map(|r| r.reference.as_str())
+            .collect();
+        assert_eq!(all, ["p/hb/c", "p/ht/c"]);
+        // Select siblings: every hole's, each face once.
+        assert_eq!(t.siblings("p/b/00bb"), ["p/b/00aa", "p/b/00bb", "p/b/00cc"]);
+        let mut m = crate::core::model::Model::default();
+        m.holes.insert("p".into(), std::sync::Arc::new(t));
+        assert_eq!(
+            line(&m, "p/b/00bb").as_deref(),
+            Some("M6x1.0-6H 10 DEEP · p/hb/c\nM6x1.0-6H THRU · p/ht/c")
+        );
+        assert_eq!(
+            line(&m, "p/b/00aa").as_deref(),
+            Some("M6x1.0-6H 10 DEEP · p/hb/c")
+        );
     }
 
     #[test]

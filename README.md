@@ -67,6 +67,8 @@ ryucad check && git add -A && git commit -m plate
 
 Every command prints one JSON document, `{"ok", "result" | "error", "warnings"}`, and its errors have stable codes. `--help` on any command lists its flags, and `ryucad daemon --help` explains the JSON-RPC session.
 
+**For agents.** `ryucad docs` prints the workflow, recipes, errors and pitfalls, and `ryucad skills install` installs them as agent skills (the installers do it for you). For a build of more than a few features, use the Python client (`pip install ryucad`, then `ryucad docs python`).
+
 ## What it does
 
 - **Parts:** sketches with a constraint solver, then extrudes, revolves, sweeps, lofts, holes, patterns, fillets, chamfers, shells, offsets, sheet metal, surfaces, and direct edits. Parameters and equations carry units.

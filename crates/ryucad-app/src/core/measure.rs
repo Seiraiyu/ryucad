@@ -804,6 +804,24 @@ pub fn weighed(entity: &str, assembly: bool) -> String {
     }
 }
 
+/// What the Measure frame picker offers: `world`, then each datum plane
+/// and coordinate system of the parts shown that built, by reference
+/// (`<part>/<id>`), in the order their parts and features are listed.
+pub fn frame_choices(model: &crate::core::model::Model) -> Vec<String> {
+    let mut out = vec!["world".to_owned()];
+    for part in model.shown() {
+        let Some(p) = model.parts.get(part) else {
+            continue;
+        };
+        for f in &p.features {
+            if f.error.is_none() && matches!(f.ty.as_deref(), Some("plane" | "coordinate_system")) {
+                out.push(format!("{}/{}", p.id, f.id));
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1177,5 +1195,22 @@ mod tests {
         assert_eq!(t.kept_drawn().count(), 0, "the current reading draws it");
         t.pick(json!("p/b/1"));
         assert_eq!(t.kept_drawn().count(), 1);
+    }
+
+    #[test]
+    fn the_frame_picker_lists_datum_planes_and_coordinate_systems() {
+        let mut model = crate::core::model::Model::default();
+        model.apply_part(&json!({"part": "p", "revision": "r1", "features": [
+            {"id": "d1", "type": "plane", "ok": true, "hash": "1",
+             "datum": {"kind": "plane", "origin_m": [0.0, 0.0, 0.0],
+                       "normal": [0.0, 0.0, 1.0], "x": [1.0, 0.0, 0.0]}},
+            {"id": "a1", "type": "axis", "ok": true, "hash": "2",
+             "datum": {"kind": "axis", "origin_m": [0.0, 0.0, 0.0], "direction": [0.0, 1.0, 0.0]}},
+            {"id": "cs", "type": "coordinate_system", "ok": true, "hash": "3",
+             "datum": {"kind": "coordinate_system", "origin_m": [0.0, 0.0, 0.0],
+                       "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}},
+            {"id": "bad", "type": "coordinate_system", "ok": false,
+             "error": {"code": "datum_degenerate", "message": "no"}}]}));
+        assert_eq!(frame_choices(&model), ["world", "p/d1", "p/cs"]);
     }
 }

@@ -312,6 +312,44 @@ impl Curve2 {
         }
     }
 
+    /// [`Self::bounds`] tight for an arc of a circle or an ellipse
+    /// shorter than a turn: its ends and each axis's extremes inside the
+    /// range, grown by a rounding margin, where `bounds` takes the whole
+    /// ring. Lines and NURBS as `bounds`. (#585: faces on one plane are
+    /// told apart by their regions' boxes, and a fillet's arc's ring is
+    /// as wide as its circle.)
+    pub(crate) fn arc_bounds(&self, [t0, t1]: [f64; 2]) -> Box2 {
+        let (f, a, b) = match self {
+            Self::Circle2(c) => (&c.frame, c.radius, c.radius),
+            Self::Ellipse2(e) => (&e.frame, e.major, e.minor),
+            _ => return self.bounds([t0, t1]),
+        };
+        if (t1 - t0).partial_cmp(&TAU) != Some(core::cmp::Ordering::Less) {
+            return self.bounds([t0, t1]);
+        }
+        let mut out = Box2::new(self.point(t0), self.point(t1));
+        // Where x or y is stationary: `a cos t f.x + b sin t f.y` has
+        // d/dt zero at `atan2(b f.y_k, a f.x_k)` and half a turn on.
+        for (xk, yk) in [(f.x.x, f.y.x), (f.x.y, f.y.y)] {
+            let first = math::atan2(b * yk, a * xk);
+            for half in [0.0, core::f64::consts::PI] {
+                let c = first + half;
+                // Moved by whole turns to the first at or past t0.
+                let k = ((t0 - c) / TAU).floor() + 1.0;
+                for t in [c + (k - 1.0) * TAU, c + k * TAU] {
+                    if t0 <= t && t <= t1 {
+                        out = out.union(&Box2::from_point(self.point(t)));
+                    }
+                }
+            }
+        }
+        // The ends' and extremes' rounding, and an extreme's parameter
+        // an ulp off (the curve flat there: a second-order error).
+        let m = 1e-14 * (f.origin.x.abs() + f.origin.y.abs() + a);
+        let d = Vector2::new(m, m);
+        Box2::new(out.min() - d, out.max() + d)
+    }
+
     /// The curve with its parameter plane mapped by `flip`, as a mirrored
     /// surface maps it ([`super::Surface::mirrored`]). Its own parameter
     /// is unchanged: a circle or an ellipse whose plane is reflected runs
@@ -379,6 +417,47 @@ mod tests {
 
     fn close(a: Vector2, b: Vector2) -> bool {
         (a - b).length() <= 1e-14
+    }
+
+    /// #585: an arc's box holds every point of the arc and is no wider
+    /// than the arc: a quarter of a unit circle's is the unit square, not
+    /// the ring's; a turned, tilted ellipse's arcs across its seam too.
+    #[test]
+    fn an_arcs_bounds_hold_it_and_no_more() {
+        let f = Frame2::new(Point2::new(0.0, 0.0), Vector2::new(1.0, 0.0), true).unwrap();
+        let quarter = Curve2::Circle2(Circle2::new(f, 1.0).unwrap());
+        let b = quarter.arc_bounds([0.0, FRAC_PI_2]);
+        // Within its rounding margin (1e-14 a side) of the unit square.
+        assert!(
+            b.min().distance(Point2::new(0.0, 0.0)) <= 1e-13
+                && b.max().distance(Point2::new(1.0, 1.0)) <= 1e-13,
+            "{b:?}"
+        );
+        let g = Frame2::new(Point2::new(3.0, -2.0), Vector2::new(1.0, 0.7), false).unwrap();
+        let ellipse = Curve2::Ellipse2(Ellipse2::new(g, 2.0, 0.5).unwrap());
+        for range in [[0.3, 1.9], [-2.0, 2.5], [5.0, 7.5], [1.0, 1.0 + TAU - 0.01]] {
+            let b = ellipse.arc_bounds(range);
+            assert!(
+                b.max().x - b.min().x
+                    <= ellipse.bounds(range).max().x - ellipse.bounds(range).min().x + 1e-12
+            );
+            let mut seen = Box2::from_point(ellipse.point(range[0]));
+            for k in 0..=1000 {
+                let p = ellipse.point(range[0] + (range[1] - range[0]) * f64::from(k) / 1000.0);
+                seen = seen.union(&Box2::from_point(p));
+                assert!(
+                    b.min().x <= p.x && p.x <= b.max().x && b.min().y <= p.y && p.y <= b.max().y,
+                    "{range:?}: {p:?} outside {b:?}"
+                );
+            }
+            // Tight: within a sample's spacing of the sampled box.
+            assert!(
+                (b.min() - seen.min()).length() < 1e-4 && (b.max() - seen.max()).length() < 1e-4,
+                "{range:?}"
+            );
+        }
+        // A whole turn or more is the ring.
+        assert_eq!(quarter.arc_bounds([0.0, TAU]), quarter.bounds([0.0, TAU]));
     }
 
     #[test]

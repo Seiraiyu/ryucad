@@ -23,6 +23,17 @@ pub struct VersionInfo {
     /// read (0 from a ryueda before it was said).
     #[serde(default)]
     pub schema_outputs: u64,
+    /// The agent skills this build ships (ryueda 15.F): how many, and
+    /// build.rs's hash of their files (empty from a ryueda before them).
+    #[serde(default)]
+    pub skills: SkillsInfo,
+}
+
+/// [`VersionInfo::skills`]: the same shape as ryucad's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillsInfo {
+    pub count: usize,
+    pub hash: String,
 }
 
 impl VersionInfo {
@@ -34,6 +45,17 @@ impl VersionInfo {
             target: env!("RYUEDA_TARGET").to_owned(),
             protocol: PROTOCOL_VERSION,
             schema_outputs: crate::OUTPUT_SCHEMA,
+            skills: {
+                let s = crate::skills::shipped();
+                SkillsInfo {
+                    count: s
+                        .files
+                        .iter()
+                        .filter(|(p, _)| p.ends_with("/SKILL.md"))
+                        .count(),
+                    hash: s.hash.to_owned(),
+                }
+            },
         }
     }
 
@@ -1054,6 +1076,9 @@ pub enum Request {
         /// A stackup as `board::stackup::Stackup`, its thicknesses lengths.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stackup: Option<Value>,
+        /// A preset's name: the board's rules re-judged under it (#1487).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preset: Option<String>,
         /// The board's revision.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -1332,6 +1357,10 @@ pub enum Request {
         /// Answer with counts and the first findings (ryueda 8.A).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         brief: bool,
+        /// Write even when the write adds DRC errors (#1565); refused
+        /// with `route_blocked` otherwise.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_errors: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
@@ -1357,6 +1386,10 @@ pub enum Request {
         /// Answer with counts and the first findings (ryueda 8.A).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         brief: bool,
+        /// Write even when the write adds DRC errors (#1565); refused
+        /// with `route_blocked` otherwise.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_errors: bool,
         board: String,
         track: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1459,6 +1492,10 @@ pub enum Request {
         /// Answer with counts and the first findings (ryueda 8.A).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         brief: bool,
+        /// Write even when the write adds DRC errors (#1565); refused
+        /// with `route_blocked` otherwise.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_errors: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
@@ -1532,6 +1569,10 @@ pub enum Request {
         /// Answer with counts and the first findings (ryueda 8.A).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         brief: bool,
+        /// Write even when the write adds DRC errors (#1565); refused
+        /// with `route_blocked` otherwise.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_errors: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<Value>,
@@ -2915,6 +2956,22 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
+    /// What a query selects (ryueda 19.C, #1584): `query` the text form
+    /// or the JSON form; over `board`'s owners or `block`'s sheet items
+    /// (exactly one), or with `parse_only` neither, parsed and answered
+    /// in both forms only. Read only.
+    #[serde(rename = "query")]
+    Query {
+        query: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        parse_only: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
     /// One sheet as a window draws it (design 519): its items with their
     /// owners' reference paths, boxes and hashes, the paper, pins and the
     /// sheet's findings; a design's root block and its first sheet unless
@@ -3128,6 +3185,14 @@ pub enum Request {
         refs: Vec<String>,
         #[serde(default)]
         mode: ryu_session::live::SelectMode,
+        /// A query (ryueda 19.C): its matches on `board`, or in `block`'s
+        /// sheets, join `refs` under `mode`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block: Option<String>,
     },
     /// Paints references in every window, in the caller's colour and
     /// `style` (`pending`, `changed`, `note`), replacing its highlight of
@@ -3260,6 +3325,7 @@ impl Request {
             | Request::Describe { rev, .. }
             | Request::Render { rev, .. }
             | Request::Resolve { rev, .. }
+            | Request::Query { rev, .. }
             | Request::Output { rev, .. }
             | Request::BlockShow { rev, .. }
             | Request::ComponentShow { rev, .. }
@@ -3737,6 +3803,7 @@ mod tests {
                 expected_revision: None,
                 dry_run: false,
                 brief: true,
+                allow_errors: false,
             },
             Request::LibAdd {
                 alias: "passives".into(),

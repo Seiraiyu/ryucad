@@ -251,6 +251,41 @@ fn board_compare_looks_as_it_did_light() {
     looks_as_it_did(&img, "board-compare-light");
 }
 
+/// Find over the buck's board (ryueda 19.C): the query, its parsed text
+/// and count by kind, its controls named, and the selection filter's
+/// menu in the tab bar.
+#[test]
+fn board_find_looks_as_it_did_light() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("snapshot-board-find");
+    let mut h = board_loaded(&root, false);
+    {
+        let w = h.state_mut().opened_mut().unwrap();
+        w.find.open();
+        w.find.typed("kind=via net=rail:gnd");
+    }
+    let end = Instant::now() + Duration::from_secs(30);
+    while h.state().opened().unwrap().find.shown().is_none() {
+        assert!(Instant::now() < end, "Find never answered");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for _ in 0..4 {
+        h.step();
+    }
+    for label in ["Find", "Recent", "Select", "Close", "Select: all"] {
+        assert!(
+            h.query_all_by_label(label).next().is_some(),
+            "nothing named {label}"
+        );
+    }
+    let img = h.render().unwrap();
+    looks_as_it_did(&img, "board-find-light");
+}
+
 /// The Board tile's controls are named too (plan 14.A).
 #[test]
 fn every_board_control_is_named() {
@@ -276,6 +311,8 @@ fn every_board_control_is_named() {
         "All layers",
         "More",
         "copper.in1 colour",
+        // The selection filter (ryueda 19.C).
+        "Select: all",
     ] {
         assert!(
             h.query_all_by_label(label).next().is_some(),
@@ -314,6 +351,7 @@ fn every_control_is_named() {
         "Breakout (breakout)",
         "Changes",
         "History",
+        "Select: all",
     ] {
         assert!(h.query_by_label(label).is_some(), "nothing named {label}");
     }
