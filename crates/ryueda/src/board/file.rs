@@ -29,6 +29,9 @@ pub const NEWEST_ITEM: u64 = 2;
 /// The newest via format read: 3 when it holds a stack (`layers`) or an
 /// `unused` rule (ryueda 22.B), else as `NEWEST` says.
 pub const VIA_NEWEST: u64 = 3;
+/// The newest hole format read: 3 when the hole is plated (#1383), else
+/// as `NEWEST_ITEM` says.
+pub const HOLE_NEWEST: u64 = 3;
 pub const TRACKS: &str = "tracks";
 pub const VIAS: &str = "vias";
 pub const HOLES: &str = "holes";
@@ -278,12 +281,27 @@ impl Via {
     }
 }
 
-/// An unplated drilled hole.
+/// A drilled hole of no part: unplated, or plated with a ring of copper
+/// on every copper layer and, if given, a net (#1383: a stitched mounting
+/// hole).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hole {
     pub at: Point,
     pub drill_nm: i64,
+    /// Plated through, with a ring of `pad_nm` (#1383).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plated: bool,
+    /// A plated hole's ring diameter: its copper on every layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad_nm: Option<i64>,
+    /// A plated hole's net, by ID; none for copper of no net.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<String>,
+    /// A plated hole's ring where nothing of its net connects, as a via's
+    /// (#1382).
+    #[serde(default, skip_serializing_if = "crate::footprint::Unused::is_keep")]
+    pub unused: crate::footprint::Unused,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcad: Option<McadItem>,
 }
@@ -742,7 +760,7 @@ mod tests {
             1
         );
         assert_eq!(crate::merge::newest(BOARD_KIND), Some(3));
-        assert_eq!(crate::merge::newest(HOLE_KIND), Some(2));
+        assert_eq!(crate::merge::newest(HOLE_KIND), Some(HOLE_NEWEST));
         assert_eq!(crate::merge::newest(KEEPOUT_KIND), Some(2));
     }
 

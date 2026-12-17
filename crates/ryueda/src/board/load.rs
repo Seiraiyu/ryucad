@@ -426,7 +426,9 @@ fn routes<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
         // envelope wrote do (ryueda 9.C).
         let newest = if [DRAWING_KIND, POUR_KIND].contains(&kind) {
             FORMAT
-        } else if [HOLE_KIND, KEEPOUT_KIND].contains(&kind) {
+        } else if kind == HOLE_KIND {
+            super::file::HOLE_NEWEST
+        } else if kind == KEEPOUT_KIND {
             super::file::NEWEST_ITEM
         } else if kind == VIA_KIND {
             super::file::VIA_NEWEST
@@ -521,6 +523,23 @@ fn hole_faults(h: &Hole) -> Vec<Fault> {
     let mut out = Vec::new();
     if h.drill_nm <= 0 {
         out.push(invalid("a hole's drill is positive", "/drill_nm"));
+    }
+    // #1383: a ring and a net are a plated hole's; its ring is wider than
+    // its drill.
+    match (h.plated, h.pad_nm) {
+        (true, None) => out.push(invalid(
+            "a plated hole has a pad (its ring's diameter)",
+            "/pad_nm",
+        )),
+        (false, Some(_)) => out.push(invalid("only a plated hole has a pad", "/pad_nm")),
+        (true, Some(d)) if d <= h.drill_nm => out.push(invalid(
+            "a plated hole's pad is wider than its drill",
+            "/pad_nm",
+        )),
+        _ => {}
+    }
+    if h.net.is_some() && !h.plated {
+        out.push(invalid("only a plated hole has a net", "/net"));
     }
     if out_of_range(&h.at) {
         out.push(range("/at"));

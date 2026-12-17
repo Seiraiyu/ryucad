@@ -208,6 +208,10 @@ pub(crate) fn plan(
         let h = Hole {
             at: c.at,
             drill_nm: c.diameter_nm,
+            plated: false,
+            pad_nm: None,
+            net: None,
+            unused: Default::default(),
             mcad: Some(McadItem { item: c.id.clone() }),
         };
         match holes.remove(&c.id) {

@@ -697,6 +697,10 @@ pub fn hole_add(
             mcad: None,
             at,
             drill_nm: drill,
+            plated: false,
+            pad_nm: None,
+            net: None,
+            unused: Default::default(),
         };
         w.put(route_path(&id, HOLES, &hid), &h, HOLE_KIND);
         made.push(json!({"id": hid, "reference": format!("{id}:hole/{hid}"), "hole": super::file::value(&h, HOLE_KIND)}));

@@ -343,6 +343,10 @@ pub fn map(
                             mcad: None,
                             at: [at.x, at.y],
                             drill_nm: d,
+                            plated: false,
+                            pad_nm: None,
+                            net: None,
+                            unused: Default::default(),
                         },
                     );
                 }
