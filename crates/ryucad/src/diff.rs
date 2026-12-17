@@ -3388,6 +3388,26 @@ mod tests {
     }
 
     #[test]
+    fn a_beads_ends_and_an_offsets_open_along_textconv() {
+        let v = json!({"format": 32, "kind": "ryucad.feature", "type": "form", "target": "plate",
+                       "sketch": "t", "path": ["l1"], "shape": "bead", "width": "6 mm",
+                       "depth": "2 mm", "ends": ["round", "open"]});
+        let t = text(v);
+        assert!(
+            t.contains("ends = round, open") || t.contains("ends = [round, open]"),
+            "{t}"
+        );
+        let v = json!({"format": 32, "kind": "ryucad.feature", "type": "form", "target": "plate",
+                       "sketch": "t", "loops": ["r1"], "shape": "offset", "height": "3 mm",
+                       "ramp": {"angle": "45 deg"}, "open_along": ["r5"]});
+        let t = text(v);
+        assert!(
+            t.contains("open_along = r5") || t.contains("open_along = [r5]"),
+            "{t}"
+        );
+    }
+
+    #[test]
     fn a_louvre_textconvs_its_open_side() {
         let v = json!({"format": 29, "kind": "ryucad.feature", "type": "form", "target": "plate",
                        "sketch": "t", "points": ["p1"], "shape": "louvre", "length": "20 mm",

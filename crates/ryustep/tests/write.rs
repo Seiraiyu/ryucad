@@ -1121,3 +1121,47 @@ fn a_report_counts_what_was_written() {
     assert_eq!(total, file.instances.len() as u64);
     assert!(w.approximated.is_empty(), "primitives are exact");
 }
+
+/// A spline cylinder grown past its radius (design 1448): its banded
+/// pipe fills are written as NURBS over their whole turn, trimmed to
+/// their band. The seamed body a writer writes heals back checked, with
+/// the same volume, and the file is written. (Reading such a file back
+/// is refused as `OutsideSizeBox` for regular spline pipe fills too,
+/// #1689.)
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn banded_pipes_are_written() {
+    use ryukei::offset::{OffsetSpec, offset_body};
+    let s = ryukei_testkit::prisms::spline_cylinder(OpKey(1), 0.04, 0.5).unwrap();
+    let (o, _) = offset_body(
+        OpKey(2),
+        &s,
+        &OffsetSpec {
+            distance: 0.05,
+            faces: Vec::new(),
+        },
+    )
+    .unwrap();
+    let shape = ryukei::heal::seamed(&o, 1e-7).unwrap();
+    let (b, ..) = ryukei::heal::heal(OpKey(5), &shape, &Default::default()).unwrap();
+    assert_eq!(check(&b), []);
+    assert_eq!(ryukei::check::check_intersections(&b), []);
+    // Steiner's volume, each within its mesh's error.
+    let r = 0.04;
+    let steiner = ryukei_testkit::prisms::grown_volume(
+        core::f64::consts::PI * r * r,
+        2.0 * core::f64::consts::PI * r,
+        0.5,
+        0.05,
+    );
+    for v in [volume(&o), volume(&b)] {
+        assert!(
+            (v - steiner).abs() <= 3e-3 * steiner,
+            "{v} against {steiner}"
+        );
+    }
+    assert!(!one(&o, &opts(LengthUnit::Meter)).is_empty());
+}

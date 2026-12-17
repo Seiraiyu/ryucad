@@ -23,7 +23,12 @@
 //! misses. The one exception is a mesh's faces drawn as strips, a list
 //! after its faults written only when it isn't empty: a mesh without
 //! strips has the bytes it always had, and a kernel that drew none
-//! refuses one with them (bytes after the end). Decoding checks lengths, tags, the geometry's own constructors
+//! refuses one with them (bytes after the end). A new kind of geometry
+//! takes a new tag rather than a new version, as a turned offset (tag
+//! 13) and a banded pipe (tag 14, design 1448) did: bytes without it
+//! read as they always did, and a kernel that knows no such tag refuses
+//! it, so its cache misses and rebuilds. These bytes are derived data,
+//! never committed, and no file format of their own. Decoding checks lengths, tags, the geometry's own constructors
 //! and [`crate::check::check_topology`], and fails with
 //! [`Error::InvalidEncoding`], never a panic, whatever the bytes.
 
@@ -350,9 +355,17 @@ impl Writer {
                 );
             }
             // A pipe on a rail is a kind of its own, so the bytes of a
-            // pipe on an analytic anchor are as they were.
+            // pipe on an analytic anchor are as they were. A banded pipe
+            // (a forward fill past its edge's curvature, design 1448) is
+            // tag 14, rebuilt over its band, on either anchor.
             Surface::Pipe(p) => {
-                self.u8(if p.rail().is_some() { 11 } else { 8 });
+                debug_assert!(!p.folds(), "a folding pipe is the envelope's alone");
+                let tag = match (p.band(), p.rail()) {
+                    (Some(_), _) => 14,
+                    (None, Some(_)) => 11,
+                    (None, None) => 8,
+                };
+                self.u8(tag);
                 self.shared(
                     p,
                     |w| &mut w.pipes,
@@ -360,9 +373,15 @@ impl Writer {
                         w.f64(p.radius());
                         w.curve(p.spine());
                         w.surface(p.anchor());
+                        if p.band().is_some() {
+                            w.u8(u8::from(p.rail().is_some()));
+                        }
                         if let Some((c, map)) = p.rail() {
                             w.curve2(c);
                             w.floats(&map);
+                        }
+                        if let Some(band) = p.band() {
+                            w.floats(&band);
                         }
                     },
                 );
@@ -918,6 +937,26 @@ impl<'a> Reader<'a> {
                     let pcurve = r.curve2()?;
                     let map = [r.finite()?, r.finite()?];
                     Pipe::on_rail(spine, radius, anchor, pcurve, map).map_err(bad)
+                },
+            )?),
+            14 => Surface::Pipe(self.shared(
+                |r| &mut r.pipes,
+                |r| {
+                    let radius = r.f64()?;
+                    let spine = r.curve()?;
+                    let anchor = r.surface()?;
+                    let raw = match r.u8()? {
+                        0 => Pipe::new_folding(spine, radius, anchor),
+                        1 => {
+                            let pcurve = r.curve2()?;
+                            let map = [r.finite()?, r.finite()?];
+                            Pipe::on_rail_folding(spine, radius, anchor, pcurve, map)
+                        }
+                        _ => return Err(invalid("a banded pipe's anchor kind")),
+                    }
+                    .map_err(bad)?;
+                    let band = [r.finite()?, r.finite()?];
+                    raw.banded(band).map_err(bad)
                 },
             )?),
             9 => Surface::Sweep(self.shared(

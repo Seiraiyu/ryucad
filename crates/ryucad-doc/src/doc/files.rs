@@ -93,7 +93,8 @@ pub const THIN_WALL: f64 = 1e-5;
 /// `delete_blend` (ryukei 23.D), 28 a board blank and an instance's
 /// `pcba` usage (ryueda 9.B), 29 a form (ryucad 42.B), 30 a mate's axis or a
 /// connector's list of turns (ryucad 43.A), 31 a mirror that doesn't keep
-/// its source (ryucad 43.C), 33 a coordinate system (ryucad 46.C). A
+/// its source (ryucad 43.C), 32 a bead's ends or an offset's open_along
+/// (ryucad 45.A), 33 a coordinate system (ryucad 46.C). A
 /// feature is written at the lowest format that holds it, so one with
 /// only literals stays 1.
 pub const FEATURE_FORMAT: u64 = {
@@ -119,6 +120,7 @@ pub const FEATURE_FORMAT: u64 = {
         super::mate::DRIVEN_FORMAT,
         super::mate::TURNS_FORMAT,
         super::body::KEEP_FORMAT,
+        super::form::ENDS_FORMAT,
         super::datum::SYSTEM_FORMAT,
     ];
     let (mut max, mut i) = (0, 0);
@@ -848,6 +850,10 @@ pub fn feature_format(v: &Value) -> u64 {
     if ty == Some("coordinate_system") {
         return super::datum::SYSTEM_FORMAT;
     }
+    // Then a bead's ends or an offset's open_along are 32 (ryucad 45.A).
+    if super::form::json_needs_ends(v) {
+        return super::form::ENDS_FORMAT;
+    }
     // Then a mirror that doesn't keep its source is 31 (ryucad 43.C).
     if ty == Some("mirror") && v.get("keep") == Some(&Value::Bool(false)) {
         return super::body::KEEP_FORMAT;
@@ -1318,6 +1324,13 @@ impl Feature {
             && matches!(**d, super::datum::Datum::System(_))
         {
             return super::datum::SYSTEM_FORMAT;
+        }
+        if let Feature::Form(x) = self
+            && (!x.open_along.is_empty()
+                || matches!(&x.shape, super::form::Shape::Bead { ends, .. }
+                            if *ends != [super::form::End::Round; 2]))
+        {
+            return super::form::ENDS_FORMAT;
         }
         if let Feature::Mirror(m) = self
             && !m.keep
@@ -2219,6 +2232,26 @@ mod tests {
             panic!("an older reader read a form");
         };
         assert_eq!(e.code, Code::FormatTooNew, "{e:?}");
+    }
+
+    /// A form with open ends is format 32 (ryucad 45.A); one without stays 29.
+    #[test]
+    fn a_form_with_open_ends_is_its_own_format() {
+        let bead = json!({"format": 32, "kind": FEATURE_KIND, "type": "form", "target": "plate",
+                          "sketch": "t", "path": ["l1"], "shape": "bead", "width": "6 mm",
+                          "depth": "2 mm", "ends": ["open", "round"]});
+        let f = Feature::from_json(&bead, Unit::Mm, &Env::empty()).unwrap();
+        assert_eq!((f.format(), feature_format(&bead)), (32, 32));
+        assert_eq!(super::super::form::ENDS_FORMAT, 32);
+        let mut closed = bead.clone();
+        closed.as_object_mut().unwrap().remove("ends");
+        closed["format"] = json!(29);
+        let f = Feature::from_json(&closed, Unit::Mm, &Env::empty()).unwrap();
+        assert_eq!((f.format(), feature_format(&closed)), (29, 29));
+        let Err(e) = header(&bead, FEATURE_KIND, 31) else {
+            panic!("a reader at 31 read an open bead");
+        };
+        assert_eq!(e.code, Code::FormatTooNew);
     }
 
     #[test]
