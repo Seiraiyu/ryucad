@@ -12,6 +12,7 @@
 //! ([`ryupdm::deps::read::Through`]); what can't be read there (not
 //! fetched, not locked) is the row's problem, never the BOM's failure.
 
+use crate::components::prices::{Prices, plus};
 use crate::doc::assembly::Rev;
 use crate::doc::files::PartKind;
 use crate::doc::id::{Id, ProjectId};
@@ -19,6 +20,7 @@ use crate::doc::project::Project;
 use crate::error::{Code, Error, Result};
 use crate::part::part_id;
 use crate::session::Session;
+use ryueda_parts::dec::Dec;
 use ryupdm::bom::{self, Row};
 use ryupdm::config::Config;
 use ryupdm::structure::{Reader, Repo};
@@ -136,6 +138,82 @@ pub struct Ask<'a> {
     pub depth: Option<usize>,
     /// `json` (the default) or `csv`.
     pub format: Option<&'a str>,
+    /// Price component lines from the catalogue cache.
+    pub prices: bool,
+}
+
+/// The CSV's price columns, after `supplier,mpn` (ryucad 46.E).
+pub const PRICE_COLUMNS: [&str; 5] = [
+    "unit_price",
+    "currency",
+    "price_break",
+    "extended",
+    "price_fetched_at",
+];
+
+/// A priced line's fields: its price at `n`, or why there is none.
+fn price_fields(p: &Prices, supplier: &str, mpn: &str, n: u64) -> serde_json::Map<String, Value> {
+    let mut m = serde_json::Map::new();
+    match p.price(supplier, mpn, n) {
+        Ok(x) => {
+            m.insert("unit_price".into(), json!(x.unit.to_string()));
+            m.insert("currency".into(), json!(x.currency));
+            m.insert("price_break".into(), json!(x.at));
+            m.insert("extended".into(), json!(x.extended.to_string()));
+            m.insert(
+                "price_fetched_at".into(),
+                json!(ryueda_parts::time::rfc3339(x.fetched_at)),
+            );
+        }
+        Err(why) => {
+            m.insert("price_missing".into(), json!(why));
+        }
+    }
+    m
+}
+
+/// Every component row of an answer's rows priced at its own count.
+fn price_rows(v: &mut Value, p: &Prices) {
+    let found = (
+        v["supplier"].as_str().map(str::to_owned),
+        v["mpn"].as_str().map(str::to_owned),
+    );
+    if let (Some(s), Some(m)) = found {
+        let n = v["quantity"]["count"].as_u64().unwrap_or(0);
+        for (k, x) in price_fields(p, &s, &m, n) {
+            v[k] = x;
+        }
+    }
+    if let Some(kids) = v.get_mut("children").and_then(Value::as_array_mut) {
+        for k in kids {
+            price_rows(k, p);
+        }
+    }
+}
+
+/// The total by currency over the flat BOM, and how many lines are and
+/// aren't priced.
+fn price_total(rows: &[bom::Flat], p: &Prices) -> Value {
+    let mut total: std::collections::BTreeMap<String, Dec> = Default::default();
+    let (mut priced, mut missing) = (0u64, 0u64);
+    for f in rows {
+        let Some((s, m)) = bom::sourced(&f.row) else {
+            continue;
+        };
+        match p.price(&s, &m, f.total) {
+            Ok(x) => {
+                priced += 1;
+                let t = total.entry(x.currency).or_insert(Dec::ZERO);
+                *t = plus(*t, x.extended).unwrap_or(*t);
+            }
+            Err(_) => missing += 1,
+        }
+    }
+    let total: serde_json::Map<String, Value> = total
+        .into_iter()
+        .map(|(c, d)| (c, json!(d.to_string())))
+        .collect();
+    json!({"total": total, "priced": priced, "missing": missing})
 }
 
 /// `bom.get`: `{schema, root, rev, commit?, tree | flat, csv?, columns,
@@ -155,27 +233,69 @@ pub fn get(session: &mut Session, ask: &Ask) -> Result<Value> {
     };
     let label = label_of(ask.rev);
     let files_rev = if label.is_some() { None } else { ask.rev };
+    let prices = if ask.prices {
+        Some(Prices::new(session.components_root()?))
+    } else {
+        None
+    };
     let (_, v) = reading(session, files_rev, |reader, g| {
         let part = root(reader.project, ask.part)?;
         let rev = label.clone().unwrap_or(Rev::Working);
         let whole = bom::tree(reader, &part, &rev, None)?;
+        let src = bom::has_components(&whole);
+        let price_columns: Vec<String> = match (&prices, src) {
+            (Some(_), true) => PRICE_COLUMNS.iter().map(|c| (*c).to_owned()).collect(),
+            _ => Vec::new(),
+        };
+        let cells = |r: &Row, n: u64| -> Vec<String> {
+            let p = prices.as_ref().expect("cells only with prices");
+            match bom::sourced(r).map(|(s, m)| price_fields(p, &s, &m, n)) {
+                Some(f) if !f.contains_key("price_missing") => PRICE_COLUMNS
+                    .iter()
+                    .map(|c| match &f[*c] {
+                        Value::String(t) => t.clone(),
+                        x => x.to_string(),
+                    })
+                    .collect(),
+                _ => vec![String::new(); PRICE_COLUMNS.len()],
+            }
+        };
+        let extra = (!price_columns.is_empty()).then(|| bom::Extra {
+            columns: price_columns.clone(),
+            cells: &cells,
+        });
         let mut v = json!({
             "schema": bom::SCHEMA,
             "root": part,
             "rev": ask.rev.unwrap_or("working"),
             "problems": bom::problems(&whole),
             "findings": bom::findings(&whole),
-            "columns": bom::columns(
+            "columns": bom::columns_with(
                 &g.config,
                 bom::has_foreign(&whole),
-                bom::has_components(&whole),
+                src,
+                &price_columns,
             ),
         });
+        // The flat rows: the flat BOM's, and the priced total's whichever
+        // form was asked.
+        let flat_rows = if ask.flat || prices.is_some() {
+            bom::flat(&whole, &g.config)
+        } else {
+            Vec::new()
+        };
         if ask.flat {
-            let rows = bom::flat(&whole, &g.config);
-            v["flat"] = rows.iter().map(|f| bom::flat_json(f, &g.states)).collect();
+            v["flat"] = flat_rows
+                .iter()
+                .map(|f| bom::flat_json(f, &g.states))
+                .collect();
+            if let Some(p) = &prices {
+                for r in v["flat"].as_array_mut().into_iter().flatten() {
+                    price_rows(r, p);
+                }
+            }
             if csv {
-                v["csv"] = json!(bom::csv_flat(&rows, &g.config));
+                v["csv"] = json!(bom::csv_flat_with(&flat_rows, &g.config, extra.as_ref()));
             }
         } else {
             let shown = match ask.depth {
@@ -183,9 +303,15 @@ pub fn get(session: &mut Session, ask: &Ask) -> Result<Value> {
                 Some(d) => bom::tree(reader, &part, &rev, Some(d))?,
             };
             v["tree"] = bom::row_json(&shown, &g.states);
-            if csv {
-                v["csv"] = json!(bom::csv_tree(&shown, &g.config));
+            if let Some(p) = &prices {
+                price_rows(&mut v["tree"], p);
             }
+            if csv {
+                v["csv"] = json!(bom::csv_tree_with(&shown, &g.config, extra.as_ref()));
+            }
+        }
+        if let Some(p) = &prices {
+            v["prices"] = price_total(&flat_rows, p);
         }
         if let Some(c) = &g.commit {
             v["commit"] = json!(c);

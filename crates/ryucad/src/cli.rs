@@ -3415,6 +3415,10 @@ struct BomShow {
     /// Write the CSV to this file (implies --format csv).
     #[arg(long, value_name = "FILE")]
     out: Option<PathBuf>,
+    /// Price component lines from this machine's catalogue cache (ryucad components
+    /// sync); never fetches. Each line at its count, a total by currency.
+    #[arg(long)]
+    prices: bool,
 }
 
 #[derive(Subcommand)]
@@ -6478,6 +6482,7 @@ fn request(cmd: &Command) -> Option<Request> {
                 .format
                 .clone()
                 .or_else(|| show.out.as_ref().map(|_| "csv".to_owned())),
+            prices: show.prices,
         },
         Command::WhereUsed { org: true, .. } => return None,
         Command::WhereUsed {

@@ -1272,6 +1272,10 @@ pub enum Request {
         /// `json` (the default) or `csv`, which adds the CSV as `csv`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         format: Option<String>,
+        /// Price component lines from this machine's catalogue cache
+        /// (ryucad 46.E); never fetches.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        prices: bool,
     },
     /// What changed in a BOM between two revisions (`HEAD` and `working`
     /// by default).

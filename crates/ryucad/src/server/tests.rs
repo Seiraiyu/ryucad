@@ -6110,6 +6110,141 @@ fn a_decoded_part_number_is_placed_and_records_its_catalogue() {
     assert_eq!(f["ends"], json!(["stud", "bore"]));
 }
 
+/// ryucad 46.E: bom --prices prices component lines from the machine's
+/// cache: each line at its count, the total from the flat BOM, the CSV's
+/// five columns after supplier and mpn; a line with no price says why.
+#[test]
+fn bom_prices_come_from_the_cache_exactly() {
+    let (_d, mut s) = fresh();
+    let cache = tempfile::tempdir().unwrap();
+    s.set_components_root(cache.path().join("components"));
+    std::fs::write(
+        s.root().join("components.json"),
+        r#"{"format":1,"kind":"ryucad.components","series":{
+            "EDLA":{"family":"socket_head_screw","sizes":{"M3":{"head_diameter":"5.5 mm","head_height":"3 mm","socket_across_flats":"2.5 mm","socket_depth":"1.3 mm"}}},
+            "HGYG":{"family":"rubber_mount","sizes":{"2015-M6":{"bore_depth":"6 mm"}}}}}"#,
+    )
+    .unwrap();
+    s.reload().unwrap();
+    call(
+        &mut s,
+        "part.create",
+        json!({"part": "frame", "kind": "assembly"}),
+    )
+    .unwrap();
+    let base = crate::testing::serve_site(crate::components::jlcmc::fixture_site());
+    call(&mut s, "components.sync", json!({"from": base})).unwrap();
+    for (mpn, id) in [
+        ("HGYG-Z-2015-M6-L18", "m1"),
+        ("HGYG-Z-2015-M6-L18", "m2"),
+        ("EDLA-S1-M3-L8", "s1"),
+    ] {
+        call(
+            &mut s,
+            "components.place",
+            json!({"source": mpn, "into": "frame", "id": id}),
+        )
+        .unwrap();
+    }
+    let plain = call(
+        &mut s,
+        "bom.get",
+        json!({"part": "frame", "flat": true, "format": "csv"}),
+    )
+    .unwrap();
+    assert!(plain.get("prices").is_none());
+    let v = call(
+        &mut s,
+        "bom.get",
+        json!({"part": "frame", "flat": true, "format": "csv", "prices": true}),
+    )
+    .unwrap();
+    let row = |mpn: &str| {
+        v["flat"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["mpn"] == mpn)
+            .unwrap()
+            .clone()
+    };
+    let m = row("HGYG-Z-2015-M6-L18");
+    assert_eq!(
+        (m["unit_price"].as_str(), m["extended"].as_str()),
+        (Some("0.3122"), Some("0.6244"))
+    );
+    assert_eq!(
+        (m["currency"].as_str(), m["price_break"].as_u64()),
+        (Some("USD"), Some(1))
+    );
+    assert!(m["price_fetched_at"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(v["prices"]["total"], json!({"USD": "0.6349"}));
+    assert_eq!(
+        (
+            v["prices"]["priced"].as_u64(),
+            v["prices"]["missing"].as_u64()
+        ),
+        (Some(2), Some(0))
+    );
+    let csv = v["csv"].as_str().unwrap();
+    assert!(
+        csv.lines()
+            .next()
+            .unwrap()
+            .ends_with(",supplier,mpn,unit_price,currency,price_break,extended,price_fetched_at"),
+        "{csv}"
+    );
+    assert!(
+        csv.contains(",JLCMC,HGYG-Z-2015-M6-L18,0.3122,USD,1,0.6244,"),
+        "{csv}"
+    );
+    assert_eq!(
+        v["columns"].as_array().unwrap().last().unwrap(),
+        "price_fetched_at"
+    );
+    // The tree prices each line at its own count; the total is the flat one.
+    let t = call(&mut s, "bom.get", json!({"part": "frame", "prices": true})).unwrap();
+    let kids = t["tree"]["children"].as_array().unwrap();
+    let mount = kids
+        .iter()
+        .find(|r| r["mpn"] == "HGYG-Z-2015-M6-L18")
+        .unwrap();
+    let want = if mount["quantity"]["count"] == 2 {
+        "0.6244"
+    } else {
+        "0.3122"
+    };
+    assert_eq!(mount["extended"], want, "{mount}");
+    assert_eq!(t["prices"]["total"], json!({"USD": "0.6349"}));
+    // A series gone from the cache: no price, and why; the rest still priced.
+    std::fs::remove_file(cache.path().join("components/jlcmc/EDLA.json")).unwrap();
+    let v = call(
+        &mut s,
+        "bom.get",
+        json!({"part": "frame", "flat": true, "prices": true}),
+    )
+    .unwrap();
+    let e = v["flat"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["mpn"] == "EDLA-S1-M3-L8")
+        .unwrap();
+    assert_eq!(e["price_missing"], "not_synced");
+    assert_eq!(v["prices"]["total"], json!({"USD": "0.6244"}));
+    assert_eq!(v["prices"]["missing"], 1);
+    // Prices never move the project.
+    assert_eq!(
+        call(
+            &mut s,
+            "bom.get",
+            json!({"part": "frame", "flat": true, "format": "csv"})
+        )
+        .unwrap()["csv"],
+        plain["csv"]
+    );
+}
+
 /// ryucad 46.D: components.update and components.families.
 #[test]
 fn a_component_updates_from_components_json_and_families_list_their_dimensions() {

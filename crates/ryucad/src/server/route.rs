@@ -146,6 +146,7 @@ pub(crate) fn dispatch(
             flat,
             depth,
             format,
+            prices,
         } => crate::bom::get(
             session,
             &crate::bom::Ask {
@@ -154,6 +155,7 @@ pub(crate) fn dispatch(
                 flat,
                 depth,
                 format: format.as_deref(),
+                prices,
             },
         ),
         Request::BomDiff { part, from, to } => {
