@@ -446,16 +446,22 @@ mod tests {
 
     /// A library file deleted is noted for the watch, as a file written
     /// is (#263, #1221's review): since ryueda 15.A through the one write
-    /// path, whose deletes `activity::remove_file` notes.
+    /// path, whose deletes `activity::remove_file` notes. A write is
+    /// noted under the session's root as it was opened, which a watch
+    /// takes beside its canonical form (`fresh::Watch::start`): on macOS
+    /// a temporary folder is `/var/…` opened and `/private/var/…`
+    /// canonical, on Windows `C:\…` and `\\?\C:\…`, so the test takes
+    /// both, as the watch does, and finds the path the session wrote.
     #[test]
     fn a_deleted_library_file_is_noted_for_the_watch() {
-        let (dir, mut s) = super::part_data_tests::session_with_capacitor();
-        let root = dir.path().join("board").canonicalize().unwrap();
+        let (_dir, mut s) = super::part_data_tests::session_with_capacitor();
+        let root = s.root().to_path_buf();
+        let roots = [root.clone(), root.canonicalize().unwrap()];
         let c = root.join("library/components/c_1u.json");
         crate::source::note_writes();
         libcomp_delete(&mut s, "c_1u", None).unwrap();
         assert!(!c.exists());
-        let noted = crate::source::take_written(std::slice::from_ref(&root));
+        let noted = crate::source::take_written(&roots);
         assert!(noted.contains(&c), "{noted:?}");
     }
 

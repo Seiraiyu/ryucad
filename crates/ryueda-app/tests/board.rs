@@ -243,11 +243,13 @@ fn a_finding_s_show_frames_it() {
     let root = buck_board("board-finding");
     let mut h = opened(&root);
     frames(&mut h, |a| a.opened().is_some_and(|w| w.idle()));
-    // C7 onto R8: their courtyards overlap.
+    // C7 onto R8: their courtyards overlap, an error the request guard
+    // refuses unless allowed (ryueda 15.A).
     agent(
         &root,
         "board.place",
-        json!({"board": "buck", "ref": "C7", "at": ["19.4mm", "4.8mm"], "unconstrain": true}),
+        json!({"board": "buck", "ref": "C7", "at": ["19.4mm", "4.8mm"], "unconstrain": true,
+               "allow_errors": true}),
     );
     let both = |refs: &[String]| {
         refs.iter().any(|r| r.ends_with(":C7")) && refs.iter().any(|r| r.ends_with(":R8"))
