@@ -430,7 +430,17 @@ pub fn context_menu(r: &egui::Response, w: &mut Window) {
             w.asking = Some(crate::core::act::Asking::Class(String::new()));
             ui.close();
         }
-        // The rules between two board items (ryueda 19.D).
+        // The board's rules and stackup, and the rules between two board
+        // items (ryueda 19.D).
+        ui.separator();
+        if ui.button("Rules…").clicked() {
+            w.open_rules();
+            ui.close();
+        }
+        if ui.button("Stackup…").clicked() {
+            w.open_stackup();
+            ui.close();
+        }
         let two = w.board.as_ref().is_some_and(|b| {
             sel.len() == 2 && sel.iter().all(|r| r.starts_with(&format!("{}:", b.id)))
         });

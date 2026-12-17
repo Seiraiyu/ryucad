@@ -166,6 +166,8 @@ impl App {
             "edit.set_width" => w.asking = Some(crate::core::act::Asking::Width("0.25mm".into())),
             "edit.set_class" => w.asking = Some(crate::core::act::Asking::Class(String::new())),
             "view.comments" => w.open_comments(),
+            "view.rules" => w.open_rules(),
+            "view.stackup" => w.open_stackup(),
             _ => {}
         }
     }
@@ -489,6 +491,16 @@ impl App {
         }
     }
 
+    /// The Rules and Stackup tiles open when asked for (ryueda 19.D).
+    fn follow_rules_and_stackup(&mut self) {
+        if self.opened_mut().is_some_and(|w| w.take_open_rules()) {
+            shell::open(&SPEC, &mut self.tree, "rules");
+        }
+        if self.opened_mut().is_some_and(|w| w.take_open_stackup()) {
+            shell::open(&SPEC, &mut self.tree, "stackup");
+        }
+    }
+
     /// One frame: what eframe's `ui` and the tests' harness call. `gpu`
     /// is the window's wgpu state, which the Board tile draws with
     /// (`None` with none: `--smoke`).
@@ -519,6 +531,7 @@ impl App {
         self.follow_merge();
         self.follow_board();
         self.follow_comments();
+        self.follow_rules_and_stackup();
         let title = self.title();
         if self.titled.as_ref() != Some(&title) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

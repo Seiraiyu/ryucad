@@ -10,7 +10,7 @@ use ryu_app::layout::{Dir, Home, Node, Spec, tabs};
 use ryu_app::shell::Pane;
 use std::time::Instant;
 
-const TILES: [(&str, &str); 11] = [
+const TILES: [(&str, &str); 13] = [
     ("navigator", "Navigator"),
     ("canvas", "Sheet"),
     ("board", "Board"),
@@ -22,13 +22,15 @@ const TILES: [(&str, &str); 11] = [
     ("history", "History"),
     ("conflicts", "Conflicts"),
     ("comments", "Comments"),
+    ("rules", "Rules"),
+    ("stackup", "Stackup"),
 ];
 
 fn home(id: &str) -> Home {
     match id {
         "navigator" => Home::Left,
         "canvas" | "board" => Home::Centre,
-        "properties" | "conflicts" | "comments" => Home::Right,
+        "properties" | "conflicts" | "comments" | "rules" | "stackup" => Home::Right,
         _ => Home::Bottom,
     }
 }
@@ -102,6 +104,8 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
                 "history" => history(ui, self.w, self.copy),
                 "conflicts" => conflicts(ui, self.w, self.local, self.copy),
                 "comments" => crate::ui::comments::show(ui, self.w),
+                "rules" => crate::ui::rules::show(ui, self.w),
+                "stackup" => crate::ui::stackup::show(ui, self.w),
                 _ => {}
             });
         egui_tiles::UiResponse::None
