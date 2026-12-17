@@ -667,8 +667,14 @@ mod tests {
             .shapes
             .pads
             .iter()
-            .find(|x| x.net.is_some() && !x.inner && x.top != x.bottom
-                && x.openings.mask[0].as_ref().is_some_and(|c| c.source.starts_with("preset:")))
+            .find(|x| {
+                x.net.is_some()
+                    && !x.inner
+                    && x.top != x.bottom
+                    && x.openings.mask[0]
+                        .as_ref()
+                        .is_some_and(|c| c.source.starts_with("preset:"))
+            })
             .expect("a surface pad opened by the preset")
             .clone();
         let other = check
@@ -682,8 +688,18 @@ mod tests {
         let w = RouteWorld::new(&check);
         let them = w.net(&other).unwrap();
         // jlc-2l: 1:1 openings and 0.09 mm.
-        assert_eq!(w.via_floor(them, &pad_item(&w, pad.at.x, pad.at.y), 0), Some(90_000));
-        let part = pad.reference.split(':').nth(1).unwrap().split('/').next().unwrap();
+        assert_eq!(
+            w.via_floor(them, &pad_item(&w, pad.at.x, pad.at.y), 0),
+            Some(90_000)
+        );
+        let part = pad
+            .reference
+            .split(':')
+            .nth(1)
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
         let rules = format!(
             r#"{{"format":3,"kind":"ryueda.board-rules","scoped":{{"grow":{{"priority":1,"scope":{{"part":"{part}"}},"set":{{"mask":{{"expansion_nm":100000}}}}}}}}}}"#
         );
@@ -691,7 +707,10 @@ mod tests {
         let check2 = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
         let w2 = RouteWorld::new(&check2);
         let them2 = w2.net(&other).unwrap();
-        assert_eq!(w2.via_floor(them2, &pad_item(&w2, pad.at.x, pad.at.y), 0), Some(190_000));
+        assert_eq!(
+            w2.via_floor(them2, &pad_item(&w2, pad.at.x, pad.at.y), 0),
+            Some(190_000)
+        );
     }
 
     /// ryueda 16.A: a via's floor from a surface pad of its own net comes

@@ -783,7 +783,11 @@ mod tests {
     #[test]
     fn a_capped_via_is_written_via_capped() {
         let mut b = two_layer();
-        let d = b.drills.iter_mut().find(|d| d.holes.iter().any(|h| h.via)).expect("a via drill layer");
+        let d = b
+            .drills
+            .iter_mut()
+            .find(|d| d.holes.iter().any(|h| h.via))
+            .expect("a via drill layer");
         let h = d.holes.iter_mut().find(|h| h.via).unwrap();
         h.capped = true;
         let text = write(&b, &sw()).unwrap();

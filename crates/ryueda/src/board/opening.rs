@@ -95,7 +95,11 @@ pub fn paste_change(
     };
     let side = p.size[0].min(p.size[1]);
     let change_nm = m + div_round(i128::from(side) * i128::from(r), 1_000_000) as Nm;
-    let source = if r != 0 && rank(&rs) < rank(&ms) { rs } else { ms };
+    let source = if r != 0 && rank(&rs) < rank(&ms) {
+        rs
+    } else {
+        ms
+    };
     Change { change_nm, source }
 }
 

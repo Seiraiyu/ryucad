@@ -3,8 +3,8 @@
 
 use super::cmd::{board_of, find};
 use super::rules::{
-    self, FanoutDirection, FanoutPads, FanoutRule, LayerPair, LayerRule, LengthRule, PairRule,
-    MaskRule, PasteRule, PiRule, PourRule, RuleSet, RulesFile, TuneRule, ViaRule,
+    self, FanoutDirection, FanoutPads, FanoutRule, LayerPair, LayerRule, LengthRule, MaskRule,
+    PairRule, PasteRule, PiRule, PourRule, RuleSet, RulesFile, SilkTextRule, TuneRule, ViaRule,
 };
 use super::{RULES_FILE, RULES_KIND};
 use crate::coord;
@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 44] = [
+pub const KEYS: [&str; 51] = [
     "clearance",
     "track_width",
     "via",
@@ -63,6 +63,13 @@ pub const KEYS: [&str; 44] = [
     "paste.ratio",
     "paste.none",
     "mask_sliver_min",
+    "silk_to_mask",
+    "silk_to_via",
+    "silk_to_silk",
+    "silk_to_edge",
+    "silk_text.height_min",
+    "silk_text.stroke_min",
+    "designator_orientation",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -409,12 +416,40 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
             s.via_mask = v
                 .map(|t| {
                     serde_json::from_value(json!(t)).map_err(|_| {
-                        invalid("via_mask is tented, untented, plugged or filled", "via_mask")
+                        invalid(
+                            "via_mask is tented, untented, plugged or filled",
+                            "via_mask",
+                        )
                     })
                 })
                 .transpose()?;
         }
         ("mask_sliver_min", v) => s.mask_sliver_min_nm = v.map(len).transpose()?,
+        ("silk_to_mask", v) => s.silk_to_mask_nm = v.map(len).transpose()?,
+        ("silk_to_via", v) => s.silk_to_via_nm = v.map(len).transpose()?,
+        ("silk_to_silk", v) => s.silk_to_silk_nm = v.map(len).transpose()?,
+        ("silk_to_edge", v) => s.silk_to_edge_nm = v.map(len).transpose()?,
+        (k, v) if k.starts_with("silk_text.") => {
+            let mut t = s.silk_text.unwrap_or_default();
+            match &k[10..] {
+                "height_min" => t.height_min_nm = v.map(len).transpose()?,
+                "stroke_min" => t.stroke_min_nm = v.map(len).transpose()?,
+                _ => return Err(unknown(k)),
+            }
+            s.silk_text = (t != SilkTextRule::default()).then_some(t);
+        }
+        ("designator_orientation", v) => {
+            s.designator_orientation = v
+                .map(|t| {
+                    serde_json::from_value(json!(t)).map_err(|_| {
+                        invalid(
+                            "designator_orientation is two, four or any",
+                            "designator_orientation",
+                        )
+                    })
+                })
+                .transpose()?;
+        }
         (k, _) => return Err(unknown(k)),
     }
     Ok(())
@@ -456,7 +491,10 @@ fn ratio(t: &str) -> Result<i64> {
     let (whole, frac) = digits.split_once('.').unwrap_or((digits, ""));
     if (whole.is_empty() && frac.is_empty())
         || frac.len() > 4
-        || !whole.chars().chain(frac.chars()).all(|c| c.is_ascii_digit())
+        || !whole
+            .chars()
+            .chain(frac.chars())
+            .all(|c| c.is_ascii_digit())
     {
         return Err(bad());
     }
@@ -1166,6 +1204,55 @@ pub fn waive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn silk_keys_read_their_values() {
+        use crate::board::rules::{Orientation, SilkTextRule};
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        for (k, v) in [
+            ("silk_to_mask", "0.2"),
+            ("silk_to_via", "0.1"),
+            ("silk_to_silk", "0.05"),
+            ("silk_to_edge", "0.3"),
+            ("silk_text.height_min", "0.8"),
+            ("silk_text.stroke_min", "0.12"),
+            ("designator_orientation", "four"),
+        ] {
+            apply(&mut s, k, Some(v), mm).unwrap();
+        }
+        assert_eq!(s.silk_to_mask_nm, Some(200_000));
+        assert_eq!(s.silk_to_via_nm, Some(100_000));
+        assert_eq!(s.silk_to_silk_nm, Some(50_000));
+        assert_eq!(s.silk_to_edge_nm, Some(300_000));
+        assert_eq!(
+            s.silk_text,
+            Some(SilkTextRule {
+                height_min_nm: Some(800_000),
+                stroke_min_nm: Some(120_000)
+            })
+        );
+        assert_eq!(s.designator_orientation, Some(Orientation::Four));
+        for (k, v) in [("designator_orientation", "three"), ("silk_text.size", "1")] {
+            assert_eq!(
+                apply(&mut s, k, Some(v), mm).unwrap_err().code,
+                Code::InvalidParam,
+                "{k}"
+            );
+        }
+        for k in [
+            "silk_to_mask",
+            "silk_to_via",
+            "silk_to_silk",
+            "silk_to_edge",
+            "silk_text.height_min",
+            "silk_text.stroke_min",
+            "designator_orientation",
+        ] {
+            apply(&mut s, k, None, mm).unwrap();
+        }
+        assert_eq!(s, RuleSet::default());
+    }
 
     #[test]
     fn mask_and_paste_keys_read_their_values() {

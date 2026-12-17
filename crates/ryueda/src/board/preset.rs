@@ -738,7 +738,11 @@ mod tests {
         }
         // A preset document without them reads as none: not judged.
         let mut doc = JLC_2L.document();
-        for k in ["silk_to_mask_nm", "silk_text_height_min_nm", "silk_stroke_min_nm"] {
+        for k in [
+            "silk_to_mask_nm",
+            "silk_text_height_min_nm",
+            "silk_stroke_min_nm",
+        ] {
             doc.as_object_mut().unwrap().remove(k);
         }
         let back = Preset::from_document(&doc, "presets/x.json").unwrap();

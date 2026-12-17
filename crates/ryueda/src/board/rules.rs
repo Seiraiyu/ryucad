@@ -243,6 +243,65 @@ pub struct RuleSet {
     /// The least mask web between two openings (ryueda 16.B, format 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask_sliver_min_nm: Option<i64>,
+    /// Silk's least distance to a mask opening, a tented via's disc, other
+    /// owners' silk and the board edge (ryueda 16.B, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silk_to_mask_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silk_to_via_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silk_to_silk_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silk_to_edge_nm: Option<i64>,
+    /// A designator's least height and stroke (ryueda 16.B, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silk_text: Option<SilkTextRule>,
+    /// The rotations a designator may read at (ryueda 16.B, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub designator_orientation: Option<Orientation>,
+}
+
+/// A designator's least height and stroke (ryueda 16.B).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SilkTextRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_min_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_min_nm: Option<i64>,
+}
+
+/// Which way a designator may read, seen from its own side (ryueda 16.B).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    /// Left to right or bottom to top: (−90°, 90°].
+    #[default]
+    Two,
+    /// Those, and exactly 180° and 270°.
+    Four,
+    Any,
+}
+
+impl Orientation {
+    pub fn name(self) -> &'static str {
+        match self {
+            Orientation::Two => "two",
+            Orientation::Four => "four",
+            Orientation::Any => "any",
+        }
+    }
+
+    /// Whether a reading angle `theta` (millidegrees, any range) passes.
+    pub fn reads(self, theta: i64) -> bool {
+        let t = theta.rem_euclid(360_000);
+        let two = t <= 90_000 || t > 270_000;
+        match self {
+            Orientation::Two => two,
+            Orientation::Four => two || t == 180_000 || t == 270_000,
+            Orientation::Any => true,
+        }
+    }
 }
 
 /// A mask rule (ryueda 16.B): each field resolves on its own.
@@ -270,7 +329,9 @@ pub struct PasteRule {
 }
 
 /// How a via is covered (ryueda 16.B).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ViaMask {
     /// Mask over the via on both sides: as before 16.B.
@@ -526,6 +587,7 @@ fn judge_set(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault
         }
     }
     judge_openings(s, at, out);
+    judge_silk(s, at, out);
     if s.via_in_pad == Some(ViaInPad::Filled)
         && p.via_in_pad != super::preset::ViaInPadOffer::FilledCapped
     {
@@ -740,6 +802,27 @@ pub fn layer_name_ok(l: &str) -> bool {
 /// design's classes; each fault without its `path` (the caller adds it).
 /// A rule set's mask and paste fields (ryueda 16.B): changes within 10 mm
 /// either way, ratios within ±100 %.
+fn judge_silk(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
+    let mut non_negative = |field: String, v: Option<i64>| {
+        if let Some(v) = v
+            && v < 0
+        {
+            out.push(
+                Fault::error(Code::InvalidDocument, format!("{v} nm is negative"))
+                    .with("pointer", field),
+            );
+        }
+    };
+    non_negative(format!("{at}/silk_to_mask_nm"), s.silk_to_mask_nm);
+    non_negative(format!("{at}/silk_to_via_nm"), s.silk_to_via_nm);
+    non_negative(format!("{at}/silk_to_silk_nm"), s.silk_to_silk_nm);
+    non_negative(format!("{at}/silk_to_edge_nm"), s.silk_to_edge_nm);
+    if let Some(t) = s.silk_text {
+        non_negative(format!("{at}/silk_text/height_min_nm"), t.height_min_nm);
+        non_negative(format!("{at}/silk_text/stroke_min_nm"), t.stroke_min_nm);
+    }
+}
+
 fn judge_openings(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
     let mut change = |field: String, v: Option<i64>| {
         if let Some(v) = v
@@ -1957,6 +2040,74 @@ impl Rules {
             .or_else(|| get(&self.file.defaults).map(|v| (v, "board".to_owned())))
     }
 
+    /// Silk's least distance to an opening: the rules', else the preset's
+    /// (none: 0, touching only) (ryueda 16.B).
+    pub fn silk_to_mask_of(&self, owner: &crate::query::Subject) -> Resolved {
+        let p = self.preset.silk_to_mask_nm.unwrap_or(0);
+        self.pick_for(owner, |s| s.silk_to_mask_nm, p, 0)
+    }
+
+    pub fn silk_to_via_of(&self, owner: &crate::query::Subject) -> Resolved {
+        self.pick_for(owner, |s| s.silk_to_via_nm, 0, 0)
+    }
+
+    pub fn silk_to_silk_of(&self, owner: &crate::query::Subject) -> Resolved {
+        self.pick_for(owner, |s| s.silk_to_silk_nm, 0, 0)
+    }
+
+    pub fn silk_to_edge_of(&self, owner: &crate::query::Subject) -> Resolved {
+        self.pick_for(owner, |s| s.silk_to_edge_nm, 0, 0)
+    }
+
+    /// A designator's least height and stroke, each from the highest
+    /// level that sets it, else the preset's (none: not judged).
+    pub fn silk_text_of(
+        &self,
+        owner: &crate::query::Subject,
+    ) -> (Option<Resolved>, Option<Resolved>) {
+        let p = &self.preset;
+        let preset = |v: Option<i64>| {
+            v.map(|value| Resolved {
+                value,
+                source: format!("preset:{}", p.name),
+            })
+        };
+        let h = self
+            .level_of(owner, |s| s.silk_text.and_then(|t| t.height_min_nm))
+            .map(|(value, source)| Resolved { value, source })
+            .or_else(|| preset(p.silk_text_height_min_nm));
+        let w = self
+            .level_of(owner, |s| s.silk_text.and_then(|t| t.stroke_min_nm))
+            .map(|(value, source)| Resolved { value, source })
+            .or_else(|| preset(p.silk_stroke_min_nm));
+        (h, w)
+    }
+
+    /// The rotations a designator may read at, and what said so.
+    pub fn orientation_of(&self, owner: &crate::query::Subject) -> (Orientation, String) {
+        self.level_of(owner, |s| s.designator_orientation)
+            .unwrap_or((Orientation::Two, "ryueda".to_owned()))
+    }
+
+    /// The widest silk distance any rule asks: the index's reach.
+    pub fn widest_silk(&self) -> i64 {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .flat_map(|s| {
+                [
+                    s.silk_to_mask_nm,
+                    s.silk_to_via_nm,
+                    s.silk_to_silk_nm,
+                    s.silk_to_edge_nm,
+                ]
+            })
+            .flatten()
+            .chain(self.preset.silk_to_mask_nm)
+            .max()
+            .unwrap_or(0)
+    }
+
     /// A pad's mask expansion from the rules alone; `None` when no level
     /// sets one (then the pad's, its footprint's or the preset's rules).
     pub fn mask_expansion_of(&self, pad: &crate::query::Subject) -> Option<Resolved> {
@@ -2006,7 +2157,12 @@ impl Rules {
     /// preset's bridge (0: not judged).
     pub fn mask_sliver_of(&self, owner: &crate::query::Subject) -> Resolved {
         let p = &self.preset;
-        self.pick_for(owner, |s| s.mask_sliver_min_nm, p.mask_bridge_nm, p.mask_bridge_nm)
+        self.pick_for(
+            owner,
+            |s| s.mask_sliver_min_nm,
+            p.mask_bridge_nm,
+            p.mask_bridge_nm,
+        )
     }
 
     /// Whether a via may sit in the SMD pad `pad`, and what said so
@@ -2299,6 +2455,59 @@ impl Rules {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn silk_rules_resolve_by_scope_and_from_the_preset() {
+        use super::*;
+        use crate::board::preset;
+        use crate::query::{Kind, Subject};
+        let file: RulesFile = serde_json::from_str(r#"{"defaults":{"silk_to_silk_nm":100000,"designator_orientation":"four"},"scoped":{"j9":{"priority":3,"scope":{"part":"J9"},"set":{"silk_to_mask_nm":200000,"silk_text":{"height_min_nm":800000}}}}}"#).unwrap();
+        let rules = Rules::from_parts(
+            std::sync::Arc::new(preset::JLC_2L),
+            Some(file),
+            Default::default(),
+        );
+        let part = |p: &'static str| Subject {
+            part: Some(p),
+            kind: Some(Kind::Silk),
+            ..rules.subject_net(None)
+        };
+        let r = rules.silk_to_mask_of(&part("J9"));
+        assert_eq!((r.value, r.source.as_str()), (200_000, "rule:j9"));
+        let r = rules.silk_to_mask_of(&part("R1"));
+        assert_eq!((r.value, r.source.as_str()), (150_000, "preset:jlc-2l"));
+        assert_eq!(rules.silk_to_silk_of(&part("R1")).value, 100_000);
+        assert_eq!(rules.silk_to_via_of(&part("R1")).value, 0);
+        assert_eq!(rules.silk_to_edge_of(&part("R1")).value, 0);
+        // Text: each field resolves on its own.
+        let t = rules.silk_text_of(&part("J9"));
+        assert_eq!(
+            (t.0.map(|r| r.value), t.1.map(|r| r.value)),
+            (Some(800_000), Some(150_000))
+        );
+        assert_eq!(rules.orientation_of(&part("R1")).0, Orientation::Four);
+        assert_eq!(
+            Rules::plain(&preset::JLC_2L).orientation_of(&part("R1")),
+            (Orientation::Two, "ryueda".to_owned())
+        );
+        assert_eq!(rules.widest_silk(), 200_000);
+        // Negative distances are faults at their pointers.
+        let bad: RulesFile = serde_json::from_str(
+            r#"{"defaults":{"silk_to_via_nm":-1,"silk_text":{"stroke_min_nm":-5}}}"#,
+        )
+        .unwrap();
+        let ptrs: Vec<String> = judge(&bad, &preset::JLC_2L, &BTreeSet::new(), 2)
+            .iter()
+            .map(|f| f.error.details["pointer"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            ptrs,
+            [
+                "/defaults/silk_to_via_nm",
+                "/defaults/silk_text/stroke_min_nm"
+            ]
+        );
+    }
+
+    #[test]
     fn openings_resolve_by_scope_then_class_then_board_then_preset() {
         use super::*;
         use crate::query::{Kind, Subject};
@@ -2336,7 +2545,10 @@ mod tests {
             ..rules.subject_net(Some(net))
         };
         assert_eq!(rules.via_mask_of(&via("gnd")).0, ViaMask::Filled);
-        assert_eq!(rules.via_mask_of(&via("sig")), (ViaMask::Untented, "board".to_owned()));
+        assert_eq!(
+            rules.via_mask_of(&via("sig")),
+            (ViaMask::Untented, "board".to_owned())
+        );
         assert_eq!(
             plain.via_mask_of(&plain.subject_net(Some("sig"))),
             (ViaMask::Tented, "ryueda".to_owned())
@@ -2367,7 +2579,8 @@ mod tests {
         let back = serde_json::to_value(&f).unwrap();
         assert_eq!(back["defaults"]["via_mask"], "untented");
         // Format 3: a 2 reader can't hold them, defaults alone included.
-        let only = serde_json::json!({"kind": "ryueda.board-rules", "defaults": {"via_mask": "plugged"}});
+        let only =
+            serde_json::json!({"kind": "ryueda.board-rules", "defaults": {"via_mask": "plugged"}});
         assert_eq!(crate::conn::format_of("ryueda.board-rules", &only), 3);
         // Under the preset's bridge, an expansion past 10 mm, a ratio past
         // a whole pad: faults at their pointers.
@@ -2379,7 +2592,11 @@ mod tests {
             .collect();
         assert_eq!(
             ptrs,
-            ["/defaults/mask_sliver_min_nm", "/defaults/mask/expansion_nm", "/defaults/paste/ratio_ppm"],
+            [
+                "/defaults/mask_sliver_min_nm",
+                "/defaults/mask/expansion_nm",
+                "/defaults/paste/ratio_ppm"
+            ],
             "{faults:?}"
         );
     }

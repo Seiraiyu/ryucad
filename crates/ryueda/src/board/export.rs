@@ -516,7 +516,9 @@ mod tests {
         s.vias[2].mask = ViaMask::Untented;
         assert_eq!(
             via_masks(&s, "b"),
-            Some(json!([{"via": "b:via/v1", "mask": "plugged"}, {"via": "b:via/v2", "mask": "filled"}]))
+            Some(
+                json!([{"via": "b:via/v1", "mask": "plugged"}, {"via": "b:via/v2", "mask": "filled"}])
+            )
         );
     }
 

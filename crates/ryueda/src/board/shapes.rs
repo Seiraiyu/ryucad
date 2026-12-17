@@ -3007,7 +3007,11 @@ pub(crate) mod tests {
             .collect();
         assert!(!others.is_empty());
         for x in others {
-            assert!(x.mask[0].is_none() && x.mask[1].is_none(), "{}", x.reference);
+            assert!(
+                x.mask[0].is_none() && x.mask[1].is_none(),
+                "{}",
+                x.reference
+            );
             for c in x.openings.paste.iter().flatten() {
                 if c.source.starts_with("rule:") {
                     assert_eq!((c.change_nm, c.source.as_str()), (-20_000, "rule:bare"));
@@ -3020,7 +3024,10 @@ pub(crate) mod tests {
             r#"{"defaults":{"clearance_nm":120000},"format":1,"kind":"ryueda.board-rules"}"#.into(),
         )]);
         let plain = build(&p2, &p2.boards[&id]).unwrap();
-        assert_eq!(format!("{:?}", plain.layers), format!("{:?}", before.layers));
+        assert_eq!(
+            format!("{:?}", plain.layers),
+            format!("{:?}", before.layers)
+        );
     }
 
     /// Every footprint in `p` given the edge graphic `g` (ryueda 9.A).

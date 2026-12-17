@@ -1230,7 +1230,12 @@ pub fn pad_openings(s: &BoardShapes, board: &str, scope: Scope) -> Vec<Finding> 
 /// copper graphics and pads without an opening there, against pads' and
 /// untented vias' openings, of either net. An item touching the
 /// opening's owner's copper is its own connection and isn't judged.
-pub fn mask_clearance(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope: Scope) -> Vec<Finding> {
+pub fn mask_clearance(
+    c: &Connectivity,
+    s: &BoardShapes,
+    preset: &Preset,
+    scope: Scope,
+) -> Vec<Finding> {
     let board = c.built.board.as_str();
     let rule = preset.mask_trace_clearance_nm;
     let opts = BodyOptions::default();
@@ -1242,10 +1247,17 @@ pub fn mask_clearance(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope:
         if ops.is_empty() {
             continue;
         }
-        let obodies: Vec<Body> = ops.iter().map(|o| Body::of_shape(&o.shape, &opts)).collect();
+        let obodies: Vec<Body> = ops
+            .iter()
+            .map(|o| Body::of_shape(&o.shape, &opts))
+            .collect();
         let index = ryu_copper::index::Index::from_bodies(
             1,
-            obodies.iter().enumerate().map(|(i, b)| (i, 0, b.clone())).collect(),
+            obodies
+                .iter()
+                .enumerate()
+                .map(|(i, b)| (i, 0, b.clone()))
+                .collect(),
             opts,
         );
         let opened: BTreeSet<&Key> = ops.iter().map(|o| &o.key).collect();
@@ -1255,7 +1267,14 @@ pub fn mask_clearance(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope:
             .filter(|(k, it)| {
                 it.layer == layer
                     && !opened.contains(k)
-                    && matches!(k, Key::Track(_) | Key::Via(..) | Key::Pour { .. } | Key::Graphic { .. } | Key::Pad { .. })
+                    && matches!(
+                        k,
+                        Key::Track(_)
+                            | Key::Via(..)
+                            | Key::Pour { .. }
+                            | Key::Graphic { .. }
+                            | Key::Pad { .. }
+                    )
             })
             .map(|(k, it)| (k.clone(), it.net.clone()))
             .collect();
@@ -1284,7 +1303,10 @@ pub fn mask_clearance(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope:
                         continue;
                     }
                     // Its own connection: it touches the opening's copper.
-                    if bodies.body(&o.key).is_some_and(|ob| measure::touches(body, ob) != Verdict::No) {
+                    if bodies
+                        .body(&o.key)
+                        .is_some_and(|ob| measure::touches(body, ob) != Verdict::No)
+                    {
                         continue;
                     }
                     let v = measure::closer(body, &obodies[hit.key], rule);
@@ -1302,7 +1324,10 @@ pub fn mask_clearance(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope:
                         Severity::Error,
                         board,
                         vec![kref.clone(), o.reference.clone()],
-                        format!("{what} is under {rule} nm from {}'s mask opening", o.reference),
+                        format!(
+                            "{what} is under {rule} nm from {}'s mask opening",
+                            o.reference
+                        ),
                         json!({
                             "layer": c.built.layer_name(layer),
                             "distance_nm": d.map(|d| d.nm),
@@ -3033,19 +3058,49 @@ mod tests {
     #[test]
     fn mask_clearance_judges_every_item_against_every_opening_of_either_net() {
         let mut s = board(20 * MM, 10 * MM);
-        s.smd("c1", "1", (3 * MM, 5 * MM), (600 * UM, 600 * UM), Some("gnd"))
-            // 50 µm off c1/1's opening, same net, not touching it.
-            .via("near", "gnd", (3 * MM + 300 * UM + 50 * UM + 300 * UM, 5 * MM), 300 * UM, 600 * UM)
-            // Into c1/1: its own connection.
-            .track("into", "gnd", CopperLayer::Top, 200 * UM, &[(3 * MM, 5 * MM), (3 * MM, 8 * MM)])
-            .via("open", "sig", (12 * MM, 5 * MM), 300 * UM, 600 * UM)
-            // 50 µm off the untented via's opening.
-            .track("by", "other", CopperLayer::Top, 200 * UM, &[(12 * MM + 300 * UM + 150 * UM, 3 * MM), (12 * MM + 300 * UM + 150 * UM, 7 * MM)]);
+        s.smd(
+            "c1",
+            "1",
+            (3 * MM, 5 * MM),
+            (600 * UM, 600 * UM),
+            Some("gnd"),
+        )
+        // 50 µm off c1/1's opening, same net, not touching it.
+        .via(
+            "near",
+            "gnd",
+            (3 * MM + 300 * UM + 50 * UM + 300 * UM, 5 * MM),
+            300 * UM,
+            600 * UM,
+        )
+        // Into c1/1: its own connection.
+        .track(
+            "into",
+            "gnd",
+            CopperLayer::Top,
+            200 * UM,
+            &[(3 * MM, 5 * MM), (3 * MM, 8 * MM)],
+        )
+        .via("open", "sig", (12 * MM, 5 * MM), 300 * UM, 600 * UM)
+        // 50 µm off the untented via's opening.
+        .track(
+            "by",
+            "other",
+            CopperLayer::Top,
+            200 * UM,
+            &[
+                (12 * MM + 300 * UM + 150 * UM, 3 * MM),
+                (12 * MM + 300 * UM + 150 * UM, 7 * MM),
+            ],
+        );
         // The via `open` untented: its opening on both sides, as shapes draws it.
         let v = s.vias.iter().position(|v| v.id.as_str() == "open").unwrap();
         s.vias[v].mask = crate::board::rules::ViaMask::Untented;
         for layer in ["mask.top", "mask.bottom"] {
-            s.layers.entry(layer.into()).or_default().push(("b:via/open".into(), crate::board::shapes::disc(ryu_board::geom::Point::new(12 * MM, 5 * MM), 600 * UM)));
+            s.layers.entry(layer.into()).or_default().push((
+                "b:via/open".into(),
+                crate::board::shapes::disc(ryu_board::geom::Point::new(12 * MM, 5 * MM), 600 * UM),
+            ));
         }
         let c = connect::connect("b", &s);
         let f = mask_clearance(&c, &s, &preset::JLC_2L, Scope::All);
@@ -3060,7 +3115,6 @@ mod tests {
             "{f:#?}"
         );
     }
-
 
     #[test]
     fn a_track_added_dirties_it_its_island_and_nothing_else() {
@@ -3099,9 +3153,26 @@ mod tests {
         let mut s = board(20 * MM, 10 * MM);
         s.smd("r1", "1", (2 * MM, 5 * MM), (500 * UM, 500 * UM), Some("a"))
             .smd("r2", "1", (6 * MM, 5 * MM), (500 * UM, 500 * UM), Some("a"))
-            .smd("j9", "1", (10 * MM, 5 * MM), (500 * UM, 500 * UM), Some("a"))
-            .smd("r3", "1", (14 * MM, 5 * MM), (500 * UM, 500 * UM), Some("a"));
-        let ch = |nm: i64, src: &str| Some(Change { change_nm: nm, source: src.into() });
+            .smd(
+                "j9",
+                "1",
+                (10 * MM, 5 * MM),
+                (500 * UM, 500 * UM),
+                Some("a"),
+            )
+            .smd(
+                "r3",
+                "1",
+                (14 * MM, 5 * MM),
+                (500 * UM, 500 * UM),
+                Some("a"),
+            );
+        let ch = |nm: i64, src: &str| {
+            Some(Change {
+                change_nm: nm,
+                source: src.into(),
+            })
+        };
         s.pads[0].openings.mask[0] = ch(-10_000, "rule:tight");
         s.pads[1].openings.paste[0] = ch(30_000, "footprint");
         s.pads[2].openings.paste[0] = ch(0, "preset:jlc-2l");
@@ -3122,7 +3193,12 @@ mod tests {
         assert_eq!(f[0].details["change_nm"], -10_000);
         assert_eq!(f[0].details["rule"], "rule:tight");
         assert_eq!(f[2].severity, Severity::Error);
-        assert!(f[2].details["fix"].as_str().unwrap().contains("paste.none=true"));
+        assert!(
+            f[2].details["fix"]
+                .as_str()
+                .unwrap()
+                .contains("paste.none=true")
+        );
     }
 
     /// ryueda 16.B: mask between two openings narrower than the sliver,
@@ -3132,11 +3208,35 @@ mod tests {
         let mut s = board(20 * MM, 10 * MM);
         // u1's pads 80 µm apart edge to edge; u2's 150 µm; u3's touching.
         s.smd("u1", "1", (2 * MM, 5 * MM), (500 * UM, 800 * UM), Some("a"))
-            .smd("u1", "2", (2 * MM + 580 * UM, 5 * MM), (500 * UM, 800 * UM), Some("b"))
+            .smd(
+                "u1",
+                "2",
+                (2 * MM + 580 * UM, 5 * MM),
+                (500 * UM, 800 * UM),
+                Some("b"),
+            )
             .smd("u2", "1", (8 * MM, 5 * MM), (500 * UM, 800 * UM), Some("a"))
-            .smd("u2", "2", (8 * MM + 650 * UM, 5 * MM), (500 * UM, 800 * UM), Some("b"))
-            .smd("u3", "1", (14 * MM, 5 * MM), (500 * UM, 800 * UM), Some("a"))
-            .smd("u3", "2", (14 * MM + 500 * UM, 5 * MM), (500 * UM, 800 * UM), Some("a"));
+            .smd(
+                "u2",
+                "2",
+                (8 * MM + 650 * UM, 5 * MM),
+                (500 * UM, 800 * UM),
+                Some("b"),
+            )
+            .smd(
+                "u3",
+                "1",
+                (14 * MM, 5 * MM),
+                (500 * UM, 800 * UM),
+                Some("a"),
+            )
+            .smd(
+                "u3",
+                "2",
+                (14 * MM + 500 * UM, 5 * MM),
+                (500 * UM, 800 * UM),
+                Some("a"),
+            );
         let rules = Rules::plain(&preset::JLC_2L);
         let f = mask_slivers(&s, "b", &rules, Scope::All);
         assert_eq!(f.len(), 1, "{f:#?}");

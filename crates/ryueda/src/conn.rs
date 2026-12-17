@@ -109,7 +109,7 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
                             "designator_orientation",
                         ]
                         .iter()
-                            .any(|k| s.get(*k).is_some())
+                        .any(|k| s.get(*k).is_some())
                     }) =>
         {
             return 3;

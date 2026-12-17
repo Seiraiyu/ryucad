@@ -109,7 +109,13 @@ impl BoardShapes {
             net: net.map(Into::into),
             mask: [Some(copper.clone()), None],
             openings: super::shapes::PadOpenings {
-                mask: [Some(super::opening::Change { change_nm: 0, source: "preset:jlc-2l".into() }), None],
+                mask: [
+                    Some(super::opening::Change {
+                        change_nm: 0,
+                        source: "preset:jlc-2l".into(),
+                    }),
+                    None,
+                ],
                 ..Default::default()
             },
             connect: None,
@@ -148,7 +154,16 @@ impl BoardShapes {
             net: net.map(Into::into),
             mask: [Some(copper.clone()), Some(copper.clone())],
             openings: super::shapes::PadOpenings {
-                mask: [Some(super::opening::Change { change_nm: 0, source: "preset:jlc-2l".into() }), Some(super::opening::Change { change_nm: 0, source: "preset:jlc-2l".into() })],
+                mask: [
+                    Some(super::opening::Change {
+                        change_nm: 0,
+                        source: "preset:jlc-2l".into(),
+                    }),
+                    Some(super::opening::Change {
+                        change_nm: 0,
+                        source: "preset:jlc-2l".into(),
+                    }),
+                ],
                 ..Default::default()
             },
             connect: None,
@@ -224,7 +239,13 @@ impl BoardShapes {
             net: net.map(Into::into),
             mask: [Some(copper.clone()), None],
             openings: super::shapes::PadOpenings {
-                mask: [Some(super::opening::Change { change_nm: 0, source: "preset:jlc-2l".into() }), None],
+                mask: [
+                    Some(super::opening::Change {
+                        change_nm: 0,
+                        source: "preset:jlc-2l".into(),
+                    }),
+                    None,
+                ],
                 ..Default::default()
             },
             connect: None,
