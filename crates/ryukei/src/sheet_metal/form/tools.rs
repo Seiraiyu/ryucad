@@ -6,7 +6,7 @@
 //! face, as a flange's bend meets its trim.
 
 use super::super::flange::plan::SHORTEST;
-use super::super::{FormShape, FormSpec, OpenSide};
+use super::super::{BeadEnd, FormShape, FormSpec, OpenSide};
 use super::chain;
 use super::section::{bent, cheek};
 use crate::boolean::{BooleanOp, Tool, boolean};
@@ -614,6 +614,22 @@ fn capped(
         path,
         &AlongOptions::default(),
     )?;
+    closed_ends(key, body, [(p0, t0), (p1, t1)], z, full, half, close)
+}
+
+/// `body` (a sweep along a path ending at `p0` and `p1`, tangents `t0`
+/// and `t1`) closed at each end as `close` says, keyed as [`capped`]
+/// keys it.
+fn closed_ends(
+    key: OpKey,
+    body: Body,
+    [(p0, t0), (p1, t1)]: [(Point3, Vector3); 2],
+    z: Vector3,
+    full: Vec<Segment>,
+    half: Vec<Segment>,
+    close: [Close; 2],
+) -> Result<Body, Error> {
+    let u0 = z.cross(t0);
     let mut caps = Vec::new();
     match close[0] {
         Close::Open => {}
@@ -816,6 +832,68 @@ fn ramp_end(
     Ok(boolean(k(9), BooleanOp::Intersect, &m, &tool(&bx))?.0)
 }
 
+/// The bend edges of a sharp bead (ryucad 45.B): every edge between two
+/// faces that aren't vertical (square to the sheet: section ends, the
+/// leads' sides), running level (a line square to `z` or a circle about
+/// it), and bent: a concave one rounded at `r`, a convex one at `r + t`,
+/// so both sides of a bend share an axis. The creases (wall to ramp)
+/// aren't level and stay sharp.
+fn bend_edges(body: &Body, z: Vector3, r: f64, t: f64) -> Vec<crate::blend::EdgeBlend> {
+    use crate::blend::convex::{Bend, bend};
+    use crate::geom::{Curve, Surface};
+    let level = |v: Vector3| v.dot(z).abs() <= 1e-9;
+    let square = |v: Vector3| (1.0 - v.dot(z).abs()) <= 1e-9;
+    let vertical = |f: crate::topo::FaceId| {
+        let face = body.face(f).expect("a face");
+        match body.surface(face.surface) {
+            Some(Surface::Plane(pl)) => level(pl.frame().z().get()),
+            Some(s @ Surface::Cylinder(_)) => s.frame().is_some_and(|f| square(f.z().get())),
+            _ => false,
+        }
+    };
+    let mut out = Vec::new();
+    for e in body.edges() {
+        let edge = body.edge(e).expect("an edge");
+        let flat = match body.curve(edge.curve) {
+            Some(Curve::Line(l)) => level(l.dir().get()),
+            Some(Curve::Circle(c)) => square(c.frame().z().get()),
+            _ => false,
+        };
+        if !flat {
+            continue;
+        }
+        let faces: Vec<_> = body
+            .edge_fins(e)
+            .map(|f| {
+                body.loop_(body.fin(f).expect("a fin").loop_)
+                    .expect("a loop")
+                    .face
+            })
+            .collect();
+        if faces.len() != 2 || faces.iter().any(|&f| vertical(f)) {
+            continue;
+        }
+        let radius = match bend(body, e) {
+            Ok(Bend::Concave) => r,
+            Ok(Bend::Convex) => r + t,
+            _ => continue,
+        };
+        out.push(crate::blend::EdgeBlend {
+            edge: edge.name,
+            kind: crate::blend::BlendKind::Fillet { radius },
+        });
+    }
+    out
+}
+
+/// A ramp bead's blend refused (ryucad 45.B): the form's ramp, named.
+fn ramp_refusal(e: Error, s: &FormSpec) -> Error {
+    match e {
+        Error::InvalidBlend(_) => bad(FormSize::Ramp, s),
+        e => e,
+    }
+}
+
 /// The sharp ramp end at a bead's path's end, `run` long, for tests.
 #[cfg(test)]
 pub(crate) fn sharp_ramp_for_test(s: &FormSpec, t: f64, run: f64) -> Result<Body, Error> {
@@ -897,7 +975,10 @@ fn bead(
     sign: f64,
 ) -> Result<(Body, Body, f64), Error> {
     let FormShape::Bead {
-        ends: bead_ends, ..
+        width,
+        depth,
+        ends: bead_ends,
+        ..
     } = s.shape
     else {
         unreachable!("a bead");
@@ -919,16 +1000,74 @@ fn bead(
     let (path, ends) = path_of(s)?;
     let z = s.frame.z().get();
     let closed = bead_ends.map(|e| e != super::super::BeadEnd::Open);
+    let up = sign > 0.0;
+    let lead = (s.radius + t) + t;
+    let ramp_reach = |run: f64| ramp_kink(depth, run, t, up) + run + lead;
     let close = |boxed: bool| {
         bead_ends.map(|e| match e {
-            super::super::BeadEnd::Open => Close::Open,
-            super::super::BeadEnd::Round => Close::Round,
-            super::super::BeadEnd::Square | super::super::BeadEnd::Ramp { .. } => {
-                Close::Square { reach: half, boxed }
-            }
+            BeadEnd::Open => Close::Open,
+            BeadEnd::Round => Close::Round,
+            BeadEnd::Square => Close::Square { reach: half, boxed },
+            BeadEnd::Ramp { run } => Close::Square {
+                reach: ramp_reach(run),
+                boxed,
+            },
         })
     };
-    let body = capped(piece, &path, ends, z, full, half_sec, close(false))?;
+    let ramps = bead_ends.map(|e| match e {
+        BeadEnd::Ramp { run } => Some(run),
+        _ => None,
+    });
+    let body = if ramps == [None, None] {
+        capped(piece, &path, ends, z, full, half_sec, close(false))?
+    } else {
+        // Built sharp and blended (ryucad 45.B): the sharp section swept
+        // along the path, each ramp end's sharp piece united to it face
+        // to face, every bend edge rounded by one blend; the other ends
+        // closed on the blended body.
+        let drawn = flat_drawn(width, depth, half, sign, false);
+        let sharp =
+            super::section::sharp(&drawn, t, false).ok_or_else(|| bad(FormSize::Width, s))?;
+        let (p0, t0) = ends[0];
+        let (swept, _) = along(
+            piece,
+            &across(p0, z.cross(t0), z, sharp)?,
+            &path,
+            &AlongOptions::default(),
+        )?;
+        let mut pieces = Vec::new();
+        for (k, run) in ramps.iter().enumerate() {
+            if let Some(run) = *run {
+                let (p, tv) = ends[k];
+                let out = if k == 0 { tv * -1.0 } else { tv };
+                let base = 30 + 10 * k as u128;
+                let e = ramp_end(piece, base, p, out, z, &drawn, run, ramp_reach(run), t, up)?;
+                pieces.push((base, e));
+            }
+        }
+        let tools: Vec<Tool<'_>> = pieces
+            .iter()
+            .map(|(k, b)| Tool {
+                key: ToolKey(part(piece, *k).0),
+                body: b,
+                place: Rigid::IDENTITY,
+            })
+            .collect();
+        let sharp_body = boolean(part(piece, 50), BooleanOp::Unite, &swept, &tools)?.0;
+        let edges = bend_edges(&sharp_body, z, s.radius, t);
+        let blended = crate::blend::blend(part(piece, 51), &sharp_body, &edges)
+            .map_err(|e| ramp_refusal(e, s))?
+            .0;
+        let all = close(false);
+        let rest = [0, 1].map(|k| {
+            if ramps[k].is_some() {
+                Close::Open
+            } else {
+                all[k]
+            }
+        });
+        closed_ends(piece, blended, ends, z, full, half_sec, rest)?
+    };
     // An open end's cut runs `2t` on past its wall, so the plate's wall
     // is cut back round the bead's mouth with no face left in the
     // wall's plane.

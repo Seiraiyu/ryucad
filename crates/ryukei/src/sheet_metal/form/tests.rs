@@ -1257,3 +1257,47 @@ fn a_sharp_ramp_end_is_planes_from_the_end_to_its_reach() {
         assert!((hi - 0.03 - reach).abs() < 1e-12, "{up} {hi}");
     }
 }
+
+/// Ramp ends on a straight flat bead, up and down, at 35 and 45 deg: one
+/// sound body reaching the kink, the run and the lead past the end, the
+/// other (open) end where it was.
+#[test]
+fn a_ramp_ended_flat_bead_is_built_sharp_and_blended() {
+    use super::super::BeadEnd::{Open, Ramp};
+    use super::super::BeadProfile::Flat;
+    let vol = |b: &Body| {
+        crate::measure::mass(b, 1.0, &crate::measure::MassOptions::default())
+            .unwrap()
+            .volume
+            .value()
+    };
+    let xs = |b: &Body| {
+        b.vertices()
+            .map(|v| b.vertex(v).unwrap().point.x)
+            .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], x| {
+                [lo.min(x), hi.max(x)]
+            })
+    };
+    for deg in [35.0_f64, 45.0] {
+        let run = 0.0015 / crate::math::tan(deg.to_radians());
+        for up in [true, false] {
+            let s = open_bead_at(up, Flat, [Open, Ramp { run }]);
+            let (piece, cut, _) = super::tools::tools(OpKey(3), OpKey(4), &s, T)
+                .unwrap_or_else(|e| panic!("{deg} {up}: {e:?}"));
+            assert!(crate::check::check(&piece).is_empty(), "{deg} {up}");
+            assert!(crate::check::check(&cut).is_empty(), "{deg} {up}");
+            let reach = super::tools::ramp_kink(0.0015, run, T, up) + run + (0.0005 + T) + T;
+            let [lo, hi] = xs(&piece);
+            assert!(lo.abs() < 1e-12, "{deg} {up} {lo}");
+            assert!((hi - (0.03 + reach)).abs() < 1e-9, "{deg} {up} {hi}");
+            let o = open_bead_at(up, Flat, [Open, Open]);
+            let (open, _, _) = super::tools::tools(OpKey(3), OpKey(4), &o, T).unwrap();
+            assert!(vol(&piece) > vol(&open), "{deg} {up}");
+        }
+    }
+    // Ramps at both ends of a bead standing up (down: Task 12).
+    let run = 0.0015 / crate::math::tan(35f64.to_radians());
+    let s = open_bead_at(true, Flat, [Ramp { run }, Ramp { run }]);
+    let (piece, _, _) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+    assert!(crate::check::check(&piece).is_empty());
+}
