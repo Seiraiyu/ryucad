@@ -26,7 +26,7 @@ const MAX_CELLS: usize = 1 << 14;
 /// [`pole::centred_pole`]), which decide regular too, with up to
 /// [`CENTRED_CELLS`] cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pass {
+pub(crate) enum Pass {
     Plain,
     Centred,
 }
@@ -220,7 +220,7 @@ fn icross(a: IVec3, b: IVec3) -> IVec3 {
 /// eigenvalues: `det M < 0` is one negative (turned), `det M > 0` with
 /// `M₁₁ < 0` both (inverted). Each entry of `M` is one difference, so it
 /// certifies where the expanded form can't.
-fn turn_over(d: &[IVec3; 10], distance: f64) -> Over {
+fn turn_over(d: &[IVec3; 10], distance: f64, pass: Pass) -> Over {
     let (su, sv) = (d[1], d[2]);
     let w = icross(su, sv);
     let a = idot(w, w);
@@ -232,13 +232,16 @@ fn turn_over(d: &[IVec3; 10], distance: f64) -> Over {
     };
     let (e, f, g) = (idot(su, su), idot(su, sv), idot(sv, sv));
     let (l, m, n) = (idot(d[3], w), idot(d[4], w), idot(d[5], w));
-    decide(a, root, e, f, g, l, m, n, distance)
+    decide(a, root, e, f, g, l, m, n, distance, pass)
 }
 
 /// [`turn_over`]'s decision from the forms: `I = (e, f, g)` with `a =
 /// det I`, `II'` = `(l, m, n)` against a normal of length `√a`. The pole
 /// form ([`pole::turn_over_pole`]) gives it the same forms read from
-/// `(T, S_v)`, which are congruent.
+/// `(T, S_v)`, which are congruent. The second pass ([`Pass::Centred`])
+/// also takes `M`'s own regular verdict, `det M > 0` with `M₁₁ > 0`
+/// beyond its margins: near the focal surface the expanded product
+/// cancels where `M`'s entries, each one difference, don't.
 #[allow(clippy::too_many_arguments)]
 fn decide(
     a: Interval,
@@ -250,6 +253,7 @@ fn decide(
     m: Interval,
     n: Interval,
     distance: f64,
+    pass: Pass,
 ) -> Over {
     let k = Interval::point(distance);
     let t = e * n - Interval::point(2.0) * f * m + g * l;
@@ -269,6 +273,8 @@ fn decide(
         Over::Is(Turn::Turned)
     } else if det.lo() > det_margin && m11.hi() < -m11_margin {
         Over::Is(Turn::Inverted)
+    } else if pass == Pass::Centred && det.lo() > det_margin && m11.lo() > m11_margin {
+        Over::Is(Turn::Regular)
     } else {
         Over::Unsure
     }
@@ -480,18 +486,26 @@ impl Offset {
                 Some(p) => self.pole_box(p, cell),
                 None => sheet.jet3_box(cell),
             };
+            // The pole whose terms give the cell's jets: the one it
+            // touches, or the one whose centred form certified it.
+            let mut by = pole;
             let read = match pole {
                 Some(p) => d.as_ref().map(|h| {
-                    pole::turn_over_pole(h, p.t_over(cell), p.sign, p.along(self.distance))
+                    pole::turn_over_pole(h, p.t_over(cell), p.sign, p.along(self.distance), pass)
                 }),
                 None => {
-                    let plain = self.local_box(cell).map(|d| turn_over(&d, self.distance));
+                    let plain = self
+                        .local_box(cell)
+                        .map(|d| turn_over(&d, self.distance, pass));
                     match plain {
                         Some(Over::Is(t)) => Some(Over::Is(t)),
-                        _ if pass == Pass::Centred => self
-                            .centred_pole(cell)
-                            .or_else(|| self.centred(cell))
-                            .or(plain),
+                        _ if pass == Pass::Centred => match self.centred_pole(cell) {
+                            Some((o, p)) => {
+                                by = Some(p);
+                                Some(o)
+                            }
+                            None => self.centred(cell).or(plain),
+                        },
                         _ => plain,
                     }
                 }
@@ -501,7 +515,7 @@ impl Offset {
                 if way.is_some_and(|w| w != t) || (!any && t != Turn::Regular) {
                     return Err(Stop::Fold);
                 }
-                let q = match pole {
+                let q = match by {
                     Some(p) => self.pole_jets_over(p, cell),
                     None => d.and_then(|d| offset_jets(d, self.distance)),
                 };
@@ -608,10 +622,36 @@ impl Offset {
         matches!(o, Over::Is(_)).then_some(o)
     }
 
-    /// The centred pole form's verdict over a cell beside a pole (plan
-    /// 29.B, Task 12). `None` until then.
-    fn centred_pole(&self, _: Cell) -> Option<Over> {
-        None
+    /// The centred pole form's verdict on a cell of a pole's span that
+    /// doesn't touch the row, `H` in the tangent frame at its middle,
+    /// with the pole: the cell's jets are then the pole's.
+    fn centred_pole(&self, cell: Cell) -> Option<(Over, &pole::Pole)> {
+        let p = self
+            .poles
+            .iter()
+            .find(|p| p.holds(cell) && !p.touches(cell))?;
+        let (u, v) = (
+            (cell[0][0] + cell[0][1]) / 2.0,
+            (cell[1][0] + cell[1][1]) / 2.0,
+        );
+        let [s, r] = p.local([[u, u], [v, v]]).map(|x| x[0]);
+        let e = p.h.eval(s, r);
+        let n = self.base.normal(u, v)?;
+        let f = Frame::new(Point3::ORIGIN, n.get(), e.du).ok()?;
+        let h = p.h.transformed(&Rigid::from_frame(&f).inverse());
+        let sheet = Sheet::of(&h);
+        let local = p.local(cell);
+        let o = pole::centred_pole(
+            &sheet.jet3_box(local)?,
+            &sheet.jets3_at(s, r)?,
+            local,
+            [s, r],
+            p.t_at(u, v),
+            p.t_over(cell),
+            p.sign,
+            p.along(self.distance),
+        );
+        matches!(o, Over::Is(_)).then_some((o, p))
     }
 
     /// The direction along which the base's fundamental forms don't

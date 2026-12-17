@@ -20,7 +20,7 @@
 //! t` is bounded (decided, question 2037). A cone's apex isn't smooth,
 //! and gives no pole.
 
-use super::{Cell, Over, Turn, decide, icross, idot};
+use super::{Cell, Over, Pass, Turn, decide, icross, idot};
 use crate::geom::bound2::IVec3;
 use crate::geom::jet::{self, JVec, Jet, Num};
 use crate::geom::{
@@ -324,7 +324,13 @@ fn add3(a: IVec3, b: IVec3) -> IVec3 {
 /// smooth pole, so `σ φ / t = φ_r` at a point between, by the mean value
 /// theorem: `L° = det(H_ssr, H_s, H) + det(H_ss, H_sr, H) + 2 det(H_ss,
 /// H_s, H_r)`, enclosed over the cell.
-pub(crate) fn turn_over_pole(h: &[IVec3; 10], t: Interval, sign: f64, distance: f64) -> Over {
+pub(crate) fn turn_over_pole(
+    h: &[IVec3; 10],
+    t: Interval,
+    sign: f64,
+    distance: f64,
+    pass: Pass,
+) -> Over {
     let s = Interval::point(sign);
     let two = Interval::point(2.0);
     let [hh, hu, hv, huu, huv, hvv, _, huuv, _, _] = *h;
@@ -341,7 +347,7 @@ pub(crate) fn turn_over_pole(h: &[IVec3; 10], t: Interval, sign: f64, distance: 
     let l = det(huuv, hu, hh) + det(huu, huv, hh) + two * det(huu, hu, hv);
     let m = idot(huv, w);
     let n = idot(add3(scale3(two * s, hv), scale3(t, hvv)), w);
-    decide(a, root, e, f, g, l, m, n, distance)
+    decide(a, root, e, f, g, l, m, n, distance, pass)
 }
 
 /// The offset's point as jets by `H`'s parameters `(s, r)`, from `H`'s
@@ -478,6 +484,48 @@ pub(crate) fn centred(
         )
     };
     match (forms(&point), forms(boxed)) {
+        (Some(c), Some(g)) => m_way(centred_entries(c, g, cell, mid)),
+        _ => Over::Unsure,
+    }
+}
+
+/// The centred form in the pole's terms on a cell of the pole's span
+/// clear of the row (`t > 0` over it): `L° = H_ss · W' / t` divided
+/// outright, so that `M°`'s gradients need only `H`'s third derivatives
+/// (the pole form's mean value would need its fourth).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn centred_pole(
+    boxed: &[IVec3; 10],
+    at: &[[f64; 3]; 10],
+    cell: Cell,
+    mid: [f64; 2],
+    t_mid: f64,
+    t: Interval,
+    sign: f64,
+    distance: f64,
+) -> Over {
+    let z = Interval::point(0.0);
+    let forms = |b: &[IVec3; 10], t: Interval| {
+        let h = vec_jet(b, 0, 1, 2);
+        let hu = vec_jet(b, 1, 3, 4);
+        let hv = vec_jet(b, 2, 4, 5);
+        let tj = Jet {
+            v: t,
+            d: [z, Interval::point(sign)],
+            h: [z; 3],
+        };
+        let vv = jet::add(h.map(|j| j.scale(sign)), jet::times(hv, tj));
+        let w = jet::cross(hu, vv);
+        let huu = vec_jet(b, 3, 6, 7);
+        let l = jet::dot(huu, w) * tj.recip()?;
+        let svv = jet::add(
+            hv.map(|j| j.scale(2.0 * sign)),
+            jet::times(vec_jet(b, 5, 8, 9), tj),
+        );
+        m_jets(hu, vv, huu, vec_jet(b, 4, 7, 8), svv, Some(l), w, distance)
+    };
+    let point: [IVec3; 10] = at.map(|v| v.map(Interval::point));
+    match (forms(&point, Interval::point(t_mid)), forms(boxed, t)) {
         (Some(c), Some(g)) => m_way(centred_entries(c, g, cell, mid)),
         _ => Over::Unsure,
     }
@@ -647,7 +695,7 @@ pub(crate) mod tests {
             (-2.0, Turn::Inverted),
         ] {
             assert_eq!(
-                turn_over_pole(&h, t, p.sign, p.along(d)),
+                turn_over_pole(&h, t, p.sign, p.along(d), Pass::Plain),
                 Over::Is(way),
                 "{d}"
             );
@@ -656,7 +704,7 @@ pub(crate) mod tests {
         let whole = [[0.0, 1.5], p.span];
         let h = Sheet::of(&p.h).jet3_box(whole).unwrap();
         assert_eq!(
-            turn_over_pole(&h, p.t_over(whole), p.sign, 0.1),
+            turn_over_pole(&h, p.t_over(whole), p.sign, 0.1, Pass::Plain),
             Over::Unsure
         );
     }

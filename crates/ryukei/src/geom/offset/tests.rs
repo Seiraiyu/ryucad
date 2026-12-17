@@ -387,15 +387,15 @@ fn turn_over_reads_the_three_ways() {
     let cell = [[0.4, 0.41], [0.1, 0.11]];
     let o = Offset::new(tube(), 0.1, [[0.0, 1.0], [-0.5, 0.5]]).unwrap();
     let d = o.local_box(cell).unwrap();
-    assert_eq!(turn_over(&d, 0.3), Over::Is(Turn::Regular));
-    assert_eq!(turn_over(&d, -0.75), Over::Is(Turn::Turned));
+    assert_eq!(turn_over(&d, 0.3, Pass::Plain), Over::Is(Turn::Regular));
+    assert_eq!(turn_over(&d, -0.75, Pass::Plain), Over::Is(Turn::Turned));
     let (b, band) = ball();
     let o = Offset::new(b, 0.1, band).unwrap();
     let d = o.local_box([[1.0, 1.0001], [0.0, 0.0001]]).unwrap();
-    assert_eq!(turn_over(&d, 0.1), Over::Is(Turn::Regular));
-    assert_eq!(turn_over(&d, -0.5), Over::Is(Turn::Regular));
-    assert_eq!(turn_over(&d, -1.4), Over::Is(Turn::Inverted));
-    assert_eq!(turn_over(&d, -2.0), Over::Is(Turn::Inverted));
+    assert_eq!(turn_over(&d, 0.1, Pass::Plain), Over::Is(Turn::Regular));
+    assert_eq!(turn_over(&d, -0.5, Pass::Plain), Over::Is(Turn::Regular));
+    assert_eq!(turn_over(&d, -1.4, Pass::Plain), Over::Is(Turn::Inverted));
+    assert_eq!(turn_over(&d, -2.0, Pass::Plain), Over::Is(Turn::Inverted));
 }
 
 /// Offsets past their focal surfaces, each with its way: the tube and
@@ -636,5 +636,27 @@ fn a_whole_tube_near_its_axis() {
         let o =
             Offset::inverted_new(n.clone(), d, n.domain()).unwrap_or_else(|e| panic!("{d}: {e:?}"));
         assert_eq!(o.turn(), Turn::Turned, "{d}");
+    }
+}
+
+/// A NURBS sphere 10 % short of its centre: beside the pole the
+/// base's own forms vanish with `S_u`, and only the pole's terms settle
+/// the cells there.
+#[test]
+fn a_sphere_near_its_centre() {
+    use super::pole::tests::{nurbs_sphere, tilted};
+    for f in [Frame::WORLD, tilted()] {
+        let n = nurbs_sphere(f);
+        for d in [-0.8, -0.9] {
+            let o = Offset::new(n.clone(), d, n.domain()).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+            assert_eq!(o.turn(), Turn::Regular);
+        }
+        let o = Offset::inverted_new(n.clone(), -1.4, n.domain()).unwrap();
+        assert_eq!(o.turn(), Turn::Inverted);
+        // Within a twentieth of the centre it still refuses (a limit).
+        assert_eq!(
+            Offset::new(n.clone(), -0.95, n.domain()),
+            Err(Error::Degenerate)
+        );
     }
 }
