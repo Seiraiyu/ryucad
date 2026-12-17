@@ -1,0 +1,74 @@
+(kicad_symbol_lib
+	(version 20251024)
+	(generator "ryueda_tests")
+	(generator_version "10.0")
+	(symbol "R"
+		(pin_numbers
+			(hide yes)
+		)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(property "Reference" "R"
+			(at 2.032 0 90)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "R"
+			(at 0 0 90)
+		)
+		(property "Footprint" "Ryu_Test:R_0402"
+			(at 0 0 0)
+			(hide yes)
+		)
+		(property "Datasheet" "~"
+			(at 0 0 0)
+		)
+		(property "Description" "Resistor"
+			(at 0 0 0)
+		)
+		(property "ki_keywords" "R res resistor"
+			(at 0 0 0)
+		)
+		(property "Manufacturer" "Yageo"
+			(at 0 0 0)
+		)
+		(property "MPN" "RC0402FR-0710KL"
+			(at 0 0 0)
+		)
+		(property "LCSC" "C25744"
+			(at 0 0 0)
+		)
+		(symbol "R_0_1"
+			(rectangle
+				(start -1.016 -2.54)
+				(end 1.016 2.54)
+				(stroke
+					(width 0.254)
+					(type default)
+				)
+				(fill
+					(type none)
+				)
+			)
+		)
+		(symbol "R_1_1"
+			(pin passive line
+				(at 0 3.81 270)
+				(length 1.27)
+				(name "~")
+				(number "1")
+			)
+			(pin passive line
+				(at 0 -3.81 90)
+				(length 1.27)
+				(name "~")
+				(number "2")
+			)
+		)
+		(embedded_fonts no)
+	)
+)

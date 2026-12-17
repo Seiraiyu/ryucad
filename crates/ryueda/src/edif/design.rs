@@ -4,7 +4,9 @@
 //! as instances of blocks of their own pages, and its pages as sheets.
 
 use super::symbol::{Cell, has_pages, property, symbol, view_type};
-use super::tree::{Name, bad, children, first, first_string, is, name, own_name, pt};
+use super::tree::{
+    Name, array_members, bad, children, first, first_string, int, is, name, own_name, pt,
+};
 use crate::error::{Code, Result};
 use crate::import::model::{
     Block, Bus, Component, Design, Drawing, Drawn, Instance, Key, LibCompSpec, Net, Note, To,
@@ -228,6 +230,22 @@ impl Cx<'_, '_> {
         self.notes.push(n);
     }
 
+    /// [`Cx::note`] with details beside its reason.
+    fn note_with(
+        &mut self,
+        code: Code,
+        item: &str,
+        message: &str,
+        reason: &str,
+        details: &[(&str, serde_json::Value)],
+    ) {
+        let mut n = Note::warning(code, self.source, item, message).with("reason", reason);
+        for (k, v) in details {
+            n = n.with(k, v);
+        }
+        self.notes.push(n);
+    }
+
     /// The symbol and library component of a part cell, made once.
     fn part_symbol(&mut self, cell: &Cell) -> Result<String> {
         let key = cell.key();
@@ -291,42 +309,49 @@ impl Cx<'_, '_> {
         let mut supply: BTreeMap<String, String> = BTreeMap::new();
         if let Some(i) = first(view, "interface") {
             for p in children(i, "port") {
-                let n = own_name(p)?;
+                // An array port is a port per member (ryueda 22.C).
+                let names: Vec<Name> =
+                    match p.items().first().map(array_members).transpose()?.flatten() {
+                        Some(m) => m,
+                        None => vec![own_name(p)?],
+                    };
                 let props: Vec<(String, String)> = children(p, "property")
                     .map(property)
                     .collect::<Result<_>>()?;
-                let is_supply = props.iter().any(|(k, v)| {
-                    k.eq_ignore_ascii_case("PORTTYPE") && v.eq_ignore_ascii_case("supply")
-                });
-                if is_supply || self.supplies.contains(&n.text.to_uppercase()) {
-                    supply.insert(n.id.clone(), n.text.to_uppercase());
-                    self.supplies.insert(n.text.to_uppercase());
-                    self.rail_ports
-                        .entry(key.clone())
-                        .or_default()
-                        .insert(n.id.clone());
-                } else if !self.building[..self.building.len() - 1].is_empty() {
-                    let dir = match first(p, "direction")
-                        .and_then(|d| d.items().first())
-                        .and_then(Sexpr::text)
-                        .map(str::to_ascii_uppercase)
-                        .as_deref()
-                    {
-                        Some("INPUT") => crate::conn::Direction::In,
-                        Some("OUTPUT") => crate::conn::Direction::Out,
-                        _ => crate::conn::Direction::Bidirectional,
-                    };
-                    self.port_ids
-                        .entry(key.clone())
-                        .or_default()
-                        .insert(n.id.clone(), n.text.clone());
-                    b.ports.insert(
-                        Key::new("port", n.text.clone()),
-                        crate::import::model::Port {
-                            name: n.text.clone(),
-                            direction: dir,
-                        },
-                    );
+                for n in names {
+                    let is_supply = props.iter().any(|(k, v)| {
+                        k.eq_ignore_ascii_case("PORTTYPE") && v.eq_ignore_ascii_case("supply")
+                    });
+                    if is_supply || self.supplies.contains(&n.text.to_uppercase()) {
+                        supply.insert(n.id.clone(), n.text.to_uppercase());
+                        self.supplies.insert(n.text.to_uppercase());
+                        self.rail_ports
+                            .entry(key.clone())
+                            .or_default()
+                            .insert(n.id.clone());
+                    } else if !self.building[..self.building.len() - 1].is_empty() {
+                        let dir = match first(p, "direction")
+                            .and_then(|d| d.items().first())
+                            .and_then(Sexpr::text)
+                            .map(str::to_ascii_uppercase)
+                            .as_deref()
+                        {
+                            Some("INPUT") => crate::conn::Direction::In,
+                            Some("OUTPUT") => crate::conn::Direction::Out,
+                            _ => crate::conn::Direction::Bidirectional,
+                        };
+                        self.port_ids
+                            .entry(key.clone())
+                            .or_default()
+                            .insert(n.id.clone(), n.text.clone());
+                        b.ports.insert(
+                            Key::new("port", n.text.clone()),
+                            crate::import::model::Port {
+                                name: n.text.clone(),
+                                direction: dir,
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -572,29 +597,74 @@ impl Cx<'_, '_> {
                     if !(is(r, "portRef") || is(r, "globalPortRef")) {
                         continue;
                     }
-                    // A bus port's member, `(portRef (member D 3) …)`:
-                    // array ports aren't expanded, so it is said and the
-                    // rest of the net read.
-                    if r.items().first().is_some_and(|m| is(m, "member")) {
-                        let net_name = nm.text.clone();
-                        self.note(
-                            Code::ImportDropped,
-                            &net_name,
-                            "a bus port's member (an array port's): left out of the net",
-                            Some("bus"),
-                        );
-                        continue;
-                    }
-                    let port = own_name(r)?;
+                    // An array port's member, `(portRef (member D 3) …)`
+                    // (ryueda 22.C, #1535): the member port `D[3]` the
+                    // cell's array was expanded into.
+                    let member = match r.items().first().filter(|m| is(m, "member")) {
+                        Some(m) => {
+                            let base = own_name(m)?;
+                            let i = m
+                                .items()
+                                .get(1)
+                                .map(int)
+                                .transpose()?
+                                .ok_or_else(|| bad(m.pos(), "a member with no index"))?;
+                            Some((base, i))
+                        }
+                        None => None,
+                    };
+                    let port = match &member {
+                        Some((base, i)) => Name {
+                            id: format!("{}[{i}]", base.id),
+                            text: format!("{}[{i}]", base.text),
+                        },
+                        None => own_name(r)?,
+                    };
                     match first(r, "instanceRef").map(own_name).transpose()? {
                         Some(i) => {
                             if let Some((ckey, u)) = of_inst.get(&(pi, i.id.clone())) {
-                                let number = parts[ckey]
+                                let found = parts[ckey]
                                     .units
                                     .get(u)
                                     .and_then(|m| m.get(&port.id))
-                                    .cloned()
-                                    .unwrap_or_else(|| port.text.clone());
+                                    .cloned();
+                                let number = match (found, &member) {
+                                    (Some(n), _) => n,
+                                    (None, None) => port.text.clone(),
+                                    (None, Some((base, at))) => {
+                                        // The array's size: its members the
+                                        // cell has.
+                                        let prefix = format!("{}[", base.id);
+                                        let size = parts[ckey].units.get(u).map_or(0, |m| {
+                                            m.keys().filter(|k| k.starts_with(&prefix)).count()
+                                        });
+                                        let net_name = nm.text.clone();
+                                        if size == 0 {
+                                            self.note(
+                                                Code::ImportDropped,
+                                                &net_name,
+                                                "a bus port's member, of a port that isn't an array: left out of the net",
+                                                Some("bus"),
+                                            );
+                                        } else {
+                                            self.note_with(
+                                                Code::ImportDropped,
+                                                &net_name,
+                                                &format!(
+                                                    "member {at} of {}'s array port {}, which has {size}: left out of the net",
+                                                    i.text, base.text
+                                                ),
+                                                "bus_member_out_of_range",
+                                                &[
+                                                    ("member", serde_json::json!(at)),
+                                                    ("size", serde_json::json!(size)),
+                                                    ("port", serde_json::json!(base.text)),
+                                                ],
+                                            );
+                                        }
+                                        continue;
+                                    }
+                                };
                                 ends.insert(End::Pin(ckey.clone(), number));
                             } else if let Some(ik) = blocks_of.get(&(pi, i.id.clone())) {
                                 ends.insert(End::Inst(ik.clone(), port.id.clone()));
@@ -1064,6 +1134,52 @@ mod tests {
         assert!(
             notes.iter().any(|n| n.0.error.details["reason"] == "bus"),
             "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn a_member_reference_joins_its_members_pin_and_one_past_the_array_is_said() {
+        // ryueda 22.C, #1535: `(portRef (member D 3) …)` is U1's pin D[3];
+        // a block's array port's member joins its page and its parent.
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/data/edif/capture-array.edf"),
+        )
+        .unwrap();
+        let e = parse_with(&text, Dialect::Edif).unwrap();
+        let cells = super::super::symbol::cells(&e).unwrap();
+        let mut notes = Vec::new();
+        let d = build(&e, &cells, "x.edf", &mut notes)
+            .unwrap()
+            .design
+            .unwrap();
+        let c = by_refdes(&d);
+        assert_eq!(c["U1"].pins["D[0]"], c["R1"].pins["1"], "{notes:?}");
+        assert_eq!(c["U1"].pins["D[3]"], c["R2"].pins["1"]);
+        assert_eq!(c["U1"].pins["Q[0]"], c["R3"].pins["1"]);
+        assert_eq!(c["U1"].pins["Q[1]"], c["R4"].pins["1"]);
+        assert_ne!(c["U1"].pins["D[0]"], c["U1"].pins["D[3]"]);
+        let out: Vec<_> = notes
+            .iter()
+            .filter(|n| n.0.error.details["reason"] == "bus_member_out_of_range")
+            .collect();
+        assert_eq!(out.len(), 1, "{notes:?}");
+        assert_eq!(out[0].0.error.details["member"], 9);
+        assert_eq!(out[0].0.error.details["size"], 8);
+        assert!(
+            !notes.iter().any(|n| n.0.error.details["reason"] == "bus"),
+            "{notes:?}"
+        );
+        // The block: its port B[1] joins R5 inside and Q1 outside.
+        let sub = d
+            .blocks
+            .values()
+            .find(|b| b.components.values().any(|x| x.refdes == "R5"))
+            .unwrap();
+        assert!(
+            sub.ports.keys().any(|k| k.key == "B[1]"),
+            "{:?}",
+            sub.ports.keys().collect::<Vec<_>>()
         );
     }
 

@@ -463,6 +463,7 @@ pub(crate) mod tests {
 
     pub(crate) fn pad_on(r: &str, net: &str, at: [i64; 2], top: bool, bottom: bool) -> PadInfo {
         PadInfo {
+            joined: None,
             reference: r.into(),
             occurrence: String::new(),
             number: None,

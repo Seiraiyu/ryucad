@@ -399,6 +399,7 @@ pub fn drc(session: &mut Session, board: &str, codes: &[String], si: bool) -> Re
         Vec::new()
     };
     drc_of(
+        session.project(),
         &session.project().boards[&id],
         &c,
         codes,
@@ -411,6 +412,7 @@ pub fn drc(session: &mut Session, board: &str, codes: &[String], si: bool) -> Re
 /// project), from its check `c`; counts and the first five when `brief`
 /// (ryueda 8.A, #1170).
 pub fn drc_of(
+    p: &crate::project::Project,
     b: &BoardFiles,
     c: &super::drc::BoardCheck,
     codes: &[String],
@@ -434,7 +436,9 @@ pub fn drc_of(
         .filter(|f| wanted.is_empty() || wanted.contains(&f.code))
         .collect();
     let errors = findings.iter().filter(|f| f.is_error()).count();
-    let owned: Vec<super::drc::Finding> = findings.iter().map(|f| (*f).clone()).collect();
+    let mut owned: Vec<super::drc::Finding> = findings.iter().map(|f| (*f).clone()).collect();
+    // ryueda 22.C (#1552): what each import's source carried, marked.
+    let carried = crate::import::carried::mark(p, id, &mut owned);
     // #1363: `by_code` in every report, brief or not, failed or not; the
     // same counts as `counts`.
     let by_code = counts(&owned);
@@ -474,6 +478,11 @@ pub fn drc_of(
         v = super::drc::brief(&v);
         v["counts"] = counts;
         v["incomplete"] = incomplete;
+    }
+    // Each import's carried findings counted, only where a record holds
+    // some of this board's.
+    if !carried.is_empty() {
+        v["from_source"] = json!(carried);
     }
     if errors > 0 {
         return Err(Error::new(

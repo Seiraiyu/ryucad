@@ -49,6 +49,9 @@ pub struct PadInfo {
     /// (not on that side, or unused copper left out), placed.
     pub layers: Vec<Option<Shape>>,
     pub unused: crate::footprint::Unused,
+    /// `<occurrence>#<group>` for a pad in its footprint's jumper group
+    /// (ryueda 22.C): joined inside the part.
+    pub joined: Option<String>,
 }
 
 /// A drilled hole and what owns it.
@@ -809,6 +812,26 @@ fn one(
             });
         }
         let at = place.point(Point::new(p.at[0], p.at[1]));
+        // A jumpered pad (ryueda 22.C) takes its group's net: its own pin's,
+        // else the first a pad of the group has by number, so a pin on
+        // such pads is one pin.
+        let jumper = p.number.as_deref().and_then(|n| f.jumper_of(n));
+        let net = p
+            .number
+            .as_ref()
+            .and_then(|n| o.nets.get(n))
+            .cloned()
+            .or_else(|| {
+                let g = &f.jumpers[jumper?];
+                let mut nums: Vec<&String> = f
+                    .pads
+                    .values()
+                    .filter_map(|q| q.number.as_ref())
+                    .filter(|n| g.contains(n))
+                    .collect();
+                nums.sort();
+                nums.into_iter().find_map(|n| o.nets.get(n).cloned())
+            });
         out.pads.push(PadInfo {
             reference: format!("{owner}/{}", names[&id.to_string()]),
             occurrence: o.reference.clone(),
@@ -833,7 +856,8 @@ fn one(
             top,
             bottom,
             inner,
-            net: p.number.as_ref().and_then(|n| o.nets.get(n)).cloned(),
+            net,
+            joined: jumper.map(|g| format!("{}#{g}", o.reference)),
             copper: placed,
             mask,
             connect: p.margins.zone_connect,

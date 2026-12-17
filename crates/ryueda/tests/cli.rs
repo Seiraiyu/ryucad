@@ -803,6 +803,13 @@ const WRITES: &[(&str, Dry)] = &[
         Dry::Run(&["board", "waive", "main", "{board_finding}", "--reason", "r"]),
     ),
     (
+        "board.waive_import",
+        Dry::Covered(
+            "the_sources_carried_findings_are_waived_from_the_import",
+            &["board", "waive", "--from-import"],
+        ),
+    ),
+    (
         "board.group.move",
         Dry::Run(&["board", "group", "move", "main", "sense", "--by", "1,0"]),
     ),
@@ -2274,6 +2281,7 @@ fn every_protocol_method_has_a_command() {
         ("board.rules.unset", &["board", "rules", "unset"]),
         ("board.rules.explain", &["board", "rules", "explain"]),
         ("board.waive", &["board", "waive"]),
+        ("board.waive_import", &["board", "waive"]),
         ("board.measure", &["board", "measure"]),
         ("board.near", &["board", "near"]),
         ("board.overlaps", &["board", "overlaps"]),
@@ -8541,6 +8549,126 @@ fn a_boards_pads_are_listed_with_their_nets() {
     assert_eq!(s["notices"], json!([]));
 }
 
+/// The breakout with R1's footprint (R_0402) jumpering its two pads
+/// inside the part (ryueda 22.C): its two nets meet in the part, a short
+/// no copper makes, and the second pad's net is the first's.
+#[test]
+fn a_jumper_between_two_nets_is_a_short_inside_the_part() {
+    let p = Pair::projects();
+    for (path, text) in breakout::footprints() {
+        let text = if path.ends_with("/r_0402.json") {
+            let mut v: Value = serde_json::from_str(&text).unwrap();
+            v["jumpers"] = json!([["1", "2"]]);
+            v["format"] = json!(4);
+            serde_json::to_string_pretty(&v).unwrap()
+        } else {
+            text
+        };
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let (_, drc) = p.both_in("board", &["board", "drc", "main"]);
+    let report = &drc["error"]["details"]["report"];
+    let shorts: Vec<&Value> = report["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{drc}"))
+        .iter()
+        .filter(|f| f["code"] == "net_short")
+        .collect();
+    assert_eq!(shorts.len(), 1, "{report}");
+    let refs = shorts[0]["refs"].to_string();
+    assert!(
+        refs.contains("main:R1/1") && refs.contains("main:R1/2"),
+        "{refs}"
+    );
+}
+
+/// The plan's Task 9 (ryueda 22.C): a jumpered pad with no pin of its
+/// own takes its group's net, and copper reaching it reaches the rest of
+/// the group, with no `net_open`. The breakout's R_0402 gains pad 3, no
+/// symbol pin, jumpered to pad 2; R2/2 is routed to R1/3 only, so R1/2
+/// meets the route through the jumper alone.
+#[test]
+fn jumpered_pads_need_no_copper_between_them() {
+    let p = Pair::projects();
+    for (path, text) in breakout::footprints() {
+        let text = if path.ends_with("/r_0402.json") {
+            let mut v: Value = serde_json::from_str(&text).unwrap();
+            let mut pad = v["pads"]["p2"].clone();
+            pad["number"] = json!("3");
+            pad["at"] = json!([0, -1_200_000]);
+            pad["size"] = json!([400_000, 400_000]);
+            v["pads"]["p3"] = pad;
+            v["jumpers"] = json!([["2", "3"]]);
+            v["format"] = json!(4);
+            serde_json::to_string_pretty(&v).unwrap()
+        } else {
+            text
+        };
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    p.ok(&["board", "place", "main", "R2", "--at", "16,10"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let net_of = |r: &str| {
+        pads.as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == r)
+            .unwrap_or_else(|| panic!("{r}: {pads}"))["net"]
+            .clone()
+    };
+    let v33 = net_of("main:R1/2");
+    assert!(v33.is_string(), "{pads}");
+    assert_eq!(net_of("main:R1/3"), v33, "{pads}");
+    assert_eq!(net_of("main:R2/2"), v33, "{pads}");
+    p.ok(&[
+        "board",
+        "route",
+        "main",
+        "--net",
+        v33.as_str().unwrap(),
+        "--from",
+        "R2/2",
+        "--to",
+        "R1/3",
+        "--layer",
+        "top",
+    ]);
+    let (_, drc) = p.both_in("board", &["board", "drc", "main"]);
+    let report = if drc["error"].is_null() {
+        drc.clone()
+    } else {
+        drc["error"]["details"]["report"].clone()
+    };
+    let findings = report["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{drc}"));
+    let on_v33: Vec<&Value> = findings
+        .iter()
+        .filter(|f| {
+            let refs = f["refs"].to_string();
+            (f["code"] == "net_open" || f["code"] == "net_short")
+                && (refs.contains("R1/2") || refs.contains("R1/3") || refs.contains("R2/2"))
+        })
+        .collect();
+    assert_eq!(on_v33, Vec::<&Value>::new(), "{report}");
+}
+
 #[test]
 fn boards_render_to_png_and_svg() {
     let p = Pair::breakout();
@@ -10762,10 +10890,10 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
 /// The four warnings 8.D's routed RP2040 carries since ryueda 22.B added
 /// `drc_connect_off_centre` (#1664): each by its message, sorted.
 const RP2040_OFF_CENTRE: [&str; 4] = [
-    "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom 762 µm from its centre; Allegro connects only at the centre",
-    "drc_connect_off_centre track r114-0 touches vdosv2vn6l:C13/1 on top 3257 µm from its centre; Allegro connects only at the centre",
-    "drc_connect_off_centre track r218-0 touches vdosv2vn6l:J6/6@p6 on top 600 µm from its centre; Allegro connects only at the centre",
-    "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top 600 µm from its centre; Allegro connects only at the centre",
+    "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom 762 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r114-0 touches vdosv2vn6l:C13/1 on top 3257 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r218-0 touches vdosv2vn6l:J6/6@p6 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
 ];
 
 /// The RP2040 with its Tag-Connect as agent round 17.D routed it
@@ -15004,6 +15132,184 @@ fn with_kicad_demo() -> Pair {
     p
 }
 
+/// #1495: a KiCad design's `Sim.*` fields bind as the library import
+/// binds them (ryueda 22.C): the demo's R made a diode from a model file
+/// in the project's folder (`${KIPRJMOD}`), stored in `library/spice/`
+/// with its `.gitattributes` line, and an update and a check judge it
+/// unchanged.
+#[test]
+fn a_kicad_design_import_stores_its_spice_files_and_binds_them() {
+    let p = with_kicad_demo();
+    let sch = fs::read_to_string(p.direct.join("src/ryu_demo.kicad_sch")).unwrap();
+    let sch = sch.replacen(
+        r#"(property "Description" "Resistor" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        r#"(property "Description" "Resistor" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Device" "D" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Library" "${KIPRJMOD}/models/diodes.lib" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Name" "D1N4148" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        1,
+    );
+    p.write("src/ryu_demo.kicad_sch", &sch);
+    p.write(
+        "src/models/diodes.lib",
+        ".model D1N4148 D(Is=2.52n N=1.752)\n",
+    );
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let written: Vec<&str> = a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .collect();
+    assert!(written.contains(&"library/spice/diodes.lib"), "{written:?}");
+    let attrs = fs::read_to_string(p.direct.join("board/.gitattributes")).unwrap();
+    assert!(
+        attrs.lines().any(|l| l == "library/spice/** -text"),
+        "{attrs}"
+    );
+    // The R's library component names the stored file.
+    let comps: Vec<Value> = written
+        .iter()
+        .filter(|w| w.starts_with("library/components/"))
+        .map(|w| {
+            serde_json::from_str(&fs::read_to_string(p.direct.join("board").join(w)).unwrap())
+                .unwrap()
+        })
+        .collect();
+    let bound: Vec<&Value> = comps.iter().filter(|c| !c["sim"].is_null()).collect();
+    assert!(
+        bound
+            .iter()
+            .any(|c| c["sim"]["model"]["file"] == "diodes.lib"),
+        "{comps:?}"
+    );
+    let dropped: Vec<&Value> = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| {
+            n["code"] == "import_sim_model_dropped" && n["details"]["field"] != "Sim.Device"
+        })
+        .collect();
+    assert!(dropped.is_empty(), "{dropped:?}");
+    let name = a["name"].as_str().unwrap();
+    assert_eq!(p.ok(&["import", "check", name])["ok"], true);
+    assert_eq!(p.ok(&["import", "update", name])["changed"], json!([]));
+}
+
+/// The KiCad demo with its R made a diode bound to
+/// `${KIPRJMOD}/models/diodes.lib` (ryueda 22.C), that file holding
+/// `diodes`.
+fn with_kicad_sim_demo(diodes: &str) -> Pair {
+    let p = with_kicad_demo();
+    let sch = fs::read_to_string(p.direct.join("src/ryu_demo.kicad_sch")).unwrap();
+    let sch = sch.replacen(
+        r#"(property "Description" "Resistor" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        r#"(property "Description" "Resistor" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Device" "D" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Library" "${KIPRJMOD}/models/diodes.lib" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Name" "D1N4148" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        1,
+    );
+    p.write("src/ryu_demo.kicad_sch", &sch);
+    p.write("src/models/diodes.lib", diodes);
+    p
+}
+
+/// The library components an import answer wrote, read.
+fn written_components(p: &Pair, a: &Value) -> Vec<Value> {
+    a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .filter(|w| w.starts_with("library/components/"))
+        .map(|w| {
+            serde_json::from_str(&fs::read_to_string(p.direct.join("board").join(w)).unwrap())
+                .unwrap()
+        })
+        .collect()
+}
+
+/// #1690's review: a file the bound model includes keeps its name, as the
+/// library import keeps it. Where the project's library holds that name
+/// with other bytes, the binding is dropped with `name_taken` and nothing
+/// of it is written: renamed, the `.include` would name the project's
+/// other file.
+#[test]
+fn a_kicad_design_imports_colliding_include_drops_the_binding() {
+    let p = with_kicad_sim_demo(".include common.lib\n.model D1N4148 D(Is=2.52n N=1.752)\n");
+    p.write(
+        "src/models/common.lib",
+        "* the import's\n.model DY D(Is=2n)\n",
+    );
+    let held = "* the project's own\n.model DX D(Is=1n)\n";
+    p.write("board/library/spice/common.lib", held);
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let spice: Vec<&str> = a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .filter(|w| w.starts_with("library/spice/"))
+        .collect();
+    assert_eq!(spice, Vec::<&str>::new(), "{a}");
+    assert_eq!(
+        fs::read_to_string(p.direct.join("board/library/spice/common.lib")).unwrap(),
+        held
+    );
+    let bound: Vec<Value> = written_components(&p, &a)
+        .into_iter()
+        .filter(|c| !c["sim"].is_null())
+        .collect();
+    assert_eq!(bound, Vec::<Value>::new());
+    let taken: Vec<&Value> = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| {
+            n["code"] == "import_sim_model_dropped" && n["details"]["reason"] == "name_taken"
+        })
+        .collect();
+    // Each of the demo's R values bound the model; each is dropped.
+    assert!(!taken.is_empty(), "{a}");
+    for n in &taken {
+        assert!(n["message"].as_str().unwrap().contains("common.lib"), "{n}");
+    }
+    let name = a["name"].as_str().unwrap();
+    assert_eq!(p.ok(&["import", "check", name])["ok"], true);
+    assert_eq!(p.ok(&["import", "update", name])["changed"], json!([]));
+}
+
+/// The model's own file, where the project's library holds its name with
+/// other bytes, is stored as the next `-n` and bound by that name; an
+/// update finds it there and changes nothing.
+#[test]
+fn a_kicad_design_imports_colliding_model_file_is_renamed_once() {
+    let p = with_kicad_sim_demo(".model D1N4148 D(Is=2.52n N=1.752)\n");
+    p.write("board/library/spice/diodes.lib", "* the project's own\n");
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let written: Vec<&str> = a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .collect();
+    assert!(
+        written.contains(&"library/spice/diodes-2.lib"),
+        "{written:?}"
+    );
+    assert!(
+        written_components(&p, &a)
+            .iter()
+            .any(|c| c["sim"]["model"]["file"] == "diodes-2.lib"),
+        "{a}"
+    );
+    let name = a["name"].as_str().unwrap();
+    assert_eq!(p.ok(&["import", "check", name])["ok"], true);
+    assert_eq!(p.ok(&["import", "update", name])["changed"], json!([]));
+}
+
 /// A pair of projects at `board`, the Altium fixture project copied into
 /// each's `src/` (ryueda 11.D).
 fn with_altium_fixture() -> Pair {
@@ -15193,6 +15499,96 @@ fn a_capture_edif_design_imports() {
     assert!(u["changed"].as_array().unwrap().is_empty(), "{u}");
 }
 
+/// The component file an import wrote for `refdes`.
+fn component_written(p: &Pair, a: &Value, refdes: &str) -> Value {
+    a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .filter(|w| w.contains("/components/"))
+        .map(|w| {
+            serde_json::from_str::<Value>(
+                &fs::read_to_string(p.direct.join("board").join(w)).unwrap(),
+            )
+            .unwrap()
+        })
+        .find(|c| c["refdes"] == refdes)
+        .unwrap()
+}
+
+/// A library project `name` beside the project holding one footprint
+/// `footprint`, the same bytes in both of the pair's folders.
+fn library_beside(p: &Pair, name: &str, footprint: &str) {
+    fs::create_dir_all(p.direct.join(name)).unwrap();
+    let (code, v) = p.run_in(&p.direct, name, &["init", "--library"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = p.run_in(&p.direct, name, &["footprint", "create", footprint]);
+    assert_eq!(code, 0, "{v}");
+    let _ = fs::remove_dir_all(p.daemon.join(name));
+    copy_tree(&p.direct.join(name), &p.daemon.join(name));
+    // Added in each folder apart: the daemon's `lib add` answers another
+    // revision for the library than the library itself says.
+    for top in [&p.direct, &p.daemon] {
+        let (code, v) = p.run_in(top, "board", &["lib", "add", name, &format!("../{name}")]);
+        assert_eq!(code, 0, "{v}");
+    }
+}
+
+/// The import's parts whose footprints are missing, by designator.
+fn footprints_missing(a: &Value) -> Vec<String> {
+    a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["code"] == "import_footprint_missing")
+        .map(|n| n["details"]["item"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// #1426: a part's PCB Footprint found in a library the project aliases,
+/// kept by `import update` when a second footprint of that name appears
+/// in another library (ryueda 22.C).
+#[test]
+fn an_edif_parts_footprint_resolves_in_an_aliased_library_and_stays_on_update() {
+    let p = with_edif_fixture("capture-small.edf");
+    library_beside(&p, "parts", "SOIC8");
+    let a = p.ok(&["import", "design", "../src/capture-small.edf"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    assert!(!footprints_missing(&a).contains(&"U1".to_owned()), "{a}");
+    let u1 = component_written(&p, &a, "U1");
+    assert_eq!(
+        u1["footprint"],
+        json!({"library": "parts", "id": "soic8"}),
+        "{u1}"
+    );
+    assert_eq!(p.ok(&["import", "check", &name])["ok"], true);
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([]), "{u}");
+
+    // A second SOIC8 in the project's own library: U1 keeps the one it
+    // resolved to, and an update changes nothing.
+    p.ok(&["footprint", "create", "SOIC8"]);
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([]), "{u}");
+    assert_eq!(
+        component_written(&p, &a, "U1")["footprint"],
+        json!({"library": "parts", "id": "soic8"})
+    );
+    assert_eq!(p.ok(&["import", "check", &name])["ok"], true);
+}
+
+/// #1426: two footprints of one name, in two libraries, leave the part
+/// missing at a first import.
+#[test]
+fn two_footprints_of_one_name_leave_an_edif_part_missing() {
+    let p = with_edif_fixture("capture-small.edf");
+    library_beside(&p, "parts", "SOIC8");
+    p.ok(&["footprint", "create", "SOIC8"]);
+    let a = p.ok(&["import", "design", "../src/capture-small.edf"]);
+    assert!(footprints_missing(&a).contains(&"U1".to_owned()), "{a}");
+}
+
 #[test]
 fn an_edif_parts_footprint_is_found_by_name_in_the_projects_library() {
     // U1's PCB Footprint is SOIC8: one footprint of that name in the
@@ -15228,6 +15624,27 @@ fn an_edif_parts_footprint_is_found_by_name_in_the_projects_library() {
     assert_eq!(u1["footprint"], json!({"id": "soic8"}), "{u1}");
     let c = p.ok(&["import", "check", a["name"].as_str().unwrap()]);
     assert_eq!(c["ok"], true, "{c}");
+}
+
+/// #1535: an EDIF part's array ports, their members on nets and in a
+/// bus, and a block's array port, import, check and update clean; a
+/// member past the array is said, never the old `bus` drop (ryueda 22.C).
+#[test]
+fn an_edif_array_ports_members_import_and_check_clean() {
+    let p = with_edif_fixture("capture-array.edf");
+    let a = p.ok(&["import", "design", "../src/capture-array.edf"]);
+    let reasons: Vec<&str> = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n["details"]["reason"].as_str())
+        .collect();
+    assert!(reasons.contains(&"bus_member_out_of_range"), "{reasons:?}");
+    assert!(!reasons.contains(&"bus"), "{reasons:?}");
+    let name = a["name"].as_str().unwrap();
+    let c = p.ok(&["import", "check", name]);
+    assert_eq!(c["ok"], true, "{c}");
+    assert_eq!(p.ok(&["import", "update", name])["changed"], json!([]));
 }
 
 #[test]
@@ -19700,6 +20117,235 @@ fn board_fanout_never_joins_its_pours_other_island() {
             assert_eq!(l["joins"], format!("{id}:pour/split"), "{v}");
         }
     }
+}
+
+/// The KiCad demo with R3 moved to 0.45 mm under the board's top edge:
+/// its pads break the edge clearance in the source itself (ryueda 22.C,
+/// #1552).
+fn with_kicad_carried() -> Pair {
+    let p = with_kicad_demo();
+    let pcb = fs::read_to_string(p.direct.join("src/ryu_demo.kicad_pcb")).unwrap();
+    let moved = pcb.replacen(
+        r#"(uuid "090863d6-de4b-54c9-bea5-29d12207ce3d") (at 133 110 0)"#,
+        r#"(uuid "090863d6-de4b-54c9-bea5-29d12207ce3d") (at 133 100.45 0)"#,
+        1,
+    );
+    assert_ne!(moved, pcb, "R3's place in the demo board moved");
+    p.write("src/ryu_demo.kicad_pcb", &moved);
+    p
+}
+
+/// An import's record, read from the direct project.
+fn record_of(p: &Pair, name: &str) -> Value {
+    serde_json::from_str(
+        &fs::read_to_string(p.direct.join(format!("board/imports/{name}.json"))).unwrap(),
+    )
+    .unwrap()
+}
+
+/// #1552: an import records the DRC findings its source's board carries
+/// (ryueda 22.C): format 3, sorted by ID, each its code, references and
+/// measurement; a clean board's record says so with an empty list.
+#[test]
+fn an_import_records_the_findings_its_source_carried() {
+    let p = with_kicad_carried();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let rec = record_of(&p, &name);
+    assert_eq!(rec["format"], 3, "{rec}");
+    let f = rec["findings"].as_array().unwrap();
+    assert!(
+        f.iter()
+            .any(|x| x["code"] == "drc_edge_clearance" && x["measured"].is_i64()),
+        "{rec}"
+    );
+    let ids: Vec<&str> = f.iter().map(|x| x["id"].as_str().unwrap()).collect();
+    let mut sorted = ids.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(ids, sorted, "sorted, each once");
+    // An unchanged update writes nothing, the record included.
+    assert_eq!(p.ok(&["import", "update", &name])["changed"], json!([]));
+    // The demo as drawn: clean, an empty list.
+    let q = with_kicad_demo();
+    let a = q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let rec = record_of(&q, a["name"].as_str().unwrap());
+    assert_eq!(rec["findings"], json!([]), "{rec}");
+}
+
+/// A command's report: its result, or the report a `check_failed` carries.
+fn report_of(p: &Pair, args: &[&str]) -> Value {
+    let (code, v) = p.both_in("board", args);
+    match code {
+        0 => v["result"].clone(),
+        _ => {
+            assert_eq!(v["error"]["code"], "check_failed", "{args:?}: {v}");
+            v["error"]["details"]["report"].clone()
+        }
+    }
+}
+
+/// The project's one board's ID.
+fn only_board(p: &Pair) -> String {
+    let l = p.ok(&["board", "list"]);
+    let boards = l["boards"].as_array().unwrap();
+    assert_eq!(boards.len(), 1, "{l}");
+    boards[0]["id"].as_str().unwrap().to_owned()
+}
+
+/// #1552: `board drc`, `check` and the review brief say which findings
+/// the source carried (`from_source`), and `board drc` counts them by
+/// import (ryueda 22.C).
+#[test]
+fn board_drc_says_which_findings_the_source_carried() {
+    let p = with_kicad_carried();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = only_board(&p);
+    let report = report_of(&p, &["board", "drc", &board]);
+    let edge = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "drc_edge_clearance")
+        .unwrap_or_else(|| panic!("{report}"));
+    assert_eq!(edge["from_source"], true, "{edge}");
+    assert!(
+        report["from_source"][&name]["count"].as_u64().unwrap() >= 1,
+        "{report}"
+    );
+    assert_eq!(report["from_source"][&name]["cleared"], 0, "{report}");
+    let check = report_of(&p, &["check"]);
+    assert!(
+        check.to_string().contains("\"from_source\":true"),
+        "{check}"
+    );
+    let brief = p.ok(&["review", "brief", "--board", &board]);
+    assert!(
+        brief["board"]["drc"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["from_source"] == true),
+        "{brief}"
+    );
+    // A board of no import: no field at all.
+    let q = with_kicad_demo();
+    q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let clean = report_of(&q, &["board", "drc", &only_board(&q)]);
+    assert!(clean.get("from_source").is_none(), "{clean}");
+}
+
+/// #1552: `import check` says the findings the source carried that the
+/// board still has, those cleared, and those new since the import
+/// (ryueda 22.C); `ok` judges only the netlist and the copper, as before.
+#[test]
+fn import_check_says_what_the_source_carried_and_what_is_new() {
+    let p = with_kicad_carried();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let c = report_of(&p, &["import", "check", &name]);
+    let carried = c["findings"]["carried"].as_array().unwrap().len();
+    assert!(carried >= 1, "{c}");
+    assert_eq!(c["findings"]["cleared"], json!([]), "{c}");
+    assert_eq!(c["findings"]["new"], json!([]), "{c}");
+    // R3 moved back where the demo draws it (KiCad's 133, 110; y up
+    // here): its edge, silk and open findings are cleared.
+    let board = only_board(&p);
+    p.ok(&["board", "place", &board, "R3", "--at", "133,-110"]);
+    let c = report_of(&p, &["import", "check", &name]);
+    assert!(
+        !c["findings"]["cleared"].as_array().unwrap().is_empty(),
+        "{c}"
+    );
+    // A board of a clean source: nothing carried, the lists empty.
+    let q = with_kicad_demo();
+    let a = q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let c = report_of(&q, &["import", "check", a["name"].as_str().unwrap()]);
+    assert_eq!(c["findings"]["carried"], json!([]), "{c}");
+}
+
+/// #1552, question 1928: `board waive --from-import` waives what the
+/// source carried, each limited by its recorded measurement and its
+/// reason naming the record; again it waives nothing more and says so;
+/// it is undone as any write; a finding beside --from-import is refused
+/// (ryueda 22.C).
+#[test]
+fn the_sources_carried_findings_are_waived_from_the_import() {
+    let p = with_kicad_carried();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = only_board(&p);
+    let before = report_of(&p, &["board", "drc", &board]);
+    // A dry run first writes nothing (ryueda 15.A).
+    let files = ryueda_files(&p.direct.join("board"));
+    let d = p.ok(&[
+        "board",
+        "waive",
+        &board,
+        "--from-import",
+        &name,
+        "--dry-run",
+    ]);
+    assert_eq!(d["dry_run"], json!(true), "{d}");
+    assert_eq!(ryueda_files(&p.direct.join("board")), files);
+    let w = p.ok(&["board", "waive", &board, "--from-import", &name]);
+    assert!(!w["waived"].as_array().unwrap().is_empty(), "{w}");
+    let drc = report_of(&p, &["board", "drc", &board]);
+    let edge = drc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "drc_edge_clearance")
+        .unwrap();
+    assert_eq!(
+        edge["waived"]["reason"],
+        format!("carried from ../src/ryu_demo.kicad_pro (imports/{name}.json)"),
+        "{edge}"
+    );
+    assert_eq!(
+        edge["waived"]["limit"], edge["details"]["distance_nm"],
+        "{edge}"
+    );
+    // Only codes asked for, and again nothing more: said, not refused.
+    let again = p.ok(&[
+        "board",
+        "waive",
+        &board,
+        "--from-import",
+        &name,
+        "--code",
+        "drc_edge_clearance",
+    ]);
+    assert_eq!(again["waived"], json!([]), "{again}");
+    assert_eq!(again["skipped"][0]["reason"], "waived", "{again}");
+    // A finding and --from-import together: a usage error.
+    let (code, _) = p.both_in(
+        "board",
+        &[
+            "board",
+            "waive",
+            &board,
+            "abcdef0123456789",
+            "--from-import",
+            &name,
+        ],
+    );
+    assert_eq!(code, 2);
+    // An import that isn't there: not_found.
+    p.fails(
+        &["board", "waive", &board, "--from-import", "nope"],
+        "not_found",
+        1,
+    );
+    // Undone with the activity log, as every write (the daemon's).
+    let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, drc) = p.run_in(&p.daemon, "board", &["board", "drc", &board]);
+    assert_eq!(
+        drc["error"]["details"]["report"]["errors"], before["errors"],
+        "{drc}"
+    );
 }
 
 /// `ryueda` alone, with the test's own settings, in `dir`.

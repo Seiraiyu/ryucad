@@ -165,14 +165,18 @@ impl Libraries {
         out
     }
 
-    /// Every symbol library file, sorted.
+    /// Every symbol library, sorted: `.kicad_sym` files, and KiCad 10's
+    /// `.kicad_symdir` folders.
     pub fn symbol_files(&self) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = std::fs::read_dir(&self.symbols)
             .into_iter()
             .flatten()
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "kicad_sym"))
+            .filter(|p| {
+                p.extension().is_some_and(|e| e == "kicad_sym")
+                    || crate::kicad::symbol::is_symdir(p)
+            })
             .collect();
         out.sort();
         out

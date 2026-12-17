@@ -25,6 +25,7 @@ pub const SKIPS: &[&str] = &[
     "board.rules.set",
     "board.rules.unset",
     "board.waive",
+    "board.waive_import",
     "preset.create",
     "preset.edit",
     "preset.delete",

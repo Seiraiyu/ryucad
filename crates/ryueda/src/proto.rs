@@ -2038,6 +2038,17 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// Every finding an import's source carried that the board has no
+    /// worse, waived (ryueda 22.C, #1552).
+    #[serde(rename = "board.waive_import")]
+    BoardWaiveImport {
+        board: String,
+        import: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        codes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// A board's counts: parts placed, nets routed and open, findings.
     #[serde(rename = "board.status")]
     BoardStatus { board: String },
@@ -3051,6 +3062,7 @@ impl Request {
                 | Request::BoardRulesSet { .. }
                 | Request::BoardRulesUnset { .. }
                 | Request::BoardWaive { .. }
+                | Request::BoardWaiveImport { .. }
                 | Request::BoardGroupMove { .. }
                 | Request::BoardKeepoutAdd { .. }
                 | Request::BoardSiChannelAdd { .. }
