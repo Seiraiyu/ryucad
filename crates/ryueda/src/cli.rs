@@ -610,6 +610,23 @@ enum Command {
         #[command(flatten)]
         rev: Rev,
     },
+    /// What a query selects (ryueda 19.C): references on --board's board
+    /// or in --block's sheets. QUERY is the text form (`kind=via
+    /// net=GND layer=in1`, `within=0.25mm:(kind=smd_pad)`, `!tag=dnp`,
+    /// `a | b`, `capacitance>=100nF`) or JSON; --json parses it and
+    /// prints both forms, needing no board, so a selection's query can be
+    /// pasted into a rule's scope.
+    Query {
+        query: String,
+        #[arg(long, conflicts_with = "block")]
+        board: Option<String>,
+        #[arg(long)]
+        block: Option<String>,
+        #[arg(long, conflicts_with_all = ["board", "block"])]
+        json: bool,
+        #[command(flatten)]
+        rev: Rev,
+    },
     /// Add, edit, delete or list rails: project-wide nets (GND, 3V3).
     #[command(subcommand)]
     Rail(RailCmd),
@@ -705,6 +722,15 @@ enum Command {
         remove: bool,
         #[arg(long)]
         clear: bool,
+        /// Select what a query matches (`ryueda query`'s text form), on
+        /// --board's board or in --block's sheets; with --add or --remove
+        /// it changes the selection.
+        #[arg(long, conflicts_with = "clear")]
+        query: Option<String>,
+        #[arg(long, requires = "query", conflicts_with = "block")]
+        board: Option<String>,
+        #[arg(long, requires = "query")]
+        block: Option<String>,
     },
     /// What a participant has selected (the one person attached by
     /// default), each reference with what it names. Through the daemon.
@@ -5391,8 +5417,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             add,
             remove,
             clear,
+            query,
+            board,
+            block,
         } => {
-            if refs.is_empty() != *clear {
+            if (refs.is_empty() && query.is_none()) != *clear {
                 return Err(Error::new(
                     Code::Usage,
                     "name references to select, or --clear, not both",
@@ -5400,6 +5429,9 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             }
             Request::SelectionSet {
                 refs: refs.clone(),
+                query: query.clone().map(serde_json::Value::String),
+                board: board.clone(),
+                block: block.clone(),
                 mode: if *add {
                     SelectMode::Add
                 } else if *remove {
@@ -6687,6 +6719,20 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         },
         Command::Resolve { refs, rev } => Request::Resolve {
             refs: refs.clone(),
+            rev: rev.rev.clone(),
+        },
+        Command::Query { query, board, block, json, rev } => Request::Query {
+            query: if query.trim_start().starts_with('{') {
+                serde_json::from_str(query).map_err(|e| {
+                    Error::new(Code::QueryInvalid, format!("the JSON query doesn't read: {e}"))
+                        .with("term", query.as_str())
+                })?
+            } else {
+                serde_json::Value::String(query.clone())
+            },
+            board: board.clone(),
+            block: block.clone(),
+            parse_only: *json,
             rev: rev.rev.clone(),
         },
         Command::Rail(RailCmd::Add {
@@ -8642,7 +8688,7 @@ const ROOT_GUIDE: &str = "Agents: start with `ryueda docs` (guides from this bui
 /// The skill whose guide covers a top-level command (ryueda 15.F).
 fn guide_for(command: &str) -> &'static str {
     match command {
-        "board" | "preset" | "class" => "ryueda-board",
+        "board" | "preset" | "class" | "query" => "ryueda-board",
         "block" | "component" | "connect" | "disconnect" | "nc" | "net" | "instance" | "rail"
         | "design" | "netlist" | "erc" | "lint" | "annotate" | "tag" | "title-block" | "style"
         | "place" | "layout" | "describe" | "render" | "output" | "scene" => "ryueda-schematic",

@@ -87,6 +87,17 @@ pub struct VersionInfo {
     pub commit: String,
     pub target: String,
     pub protocol: u32,
+    /// The agent skills this build ships (design 1436): how many, and
+    /// build.rs's hash of their files (empty from a ryucad before them).
+    #[serde(default)]
+    pub skills: SkillsInfo,
+}
+
+/// [`VersionInfo::skills`]: the same shape as ryueda's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillsInfo {
+    pub count: usize,
+    pub hash: String,
 }
 
 impl VersionInfo {
@@ -98,6 +109,10 @@ impl VersionInfo {
             commit: env!("RYUCAD_COMMIT").to_owned(),
             target: env!("RYUCAD_TARGET").to_owned(),
             protocol: PROTOCOL_VERSION,
+            skills: SkillsInfo {
+                count: crate::skills::shipped().skills().len(),
+                hash: crate::skills::HASH.to_owned(),
+            },
         }
     }
 }
