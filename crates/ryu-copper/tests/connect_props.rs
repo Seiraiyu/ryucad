@@ -824,3 +824,135 @@ fn the_carried_view_is_the_islands() {
         "{redone_total} islands redone of {all_total}"
     );
 }
+
+/// The carried compare (ryueda 21.C, #1129) is the compare built afresh:
+/// seeded layouts with negatives and holes, items claiming one of four
+/// nets, a grid of points of four nets landed on them, edited at random
+/// and compared after each edit by `Compare::apply` with the islands the
+/// view redid, against `compare_placed` of the same copper and points;
+/// each step also renames, moves or reorders a point.
+/// Most islands must be kept, or the property says nothing of the carry.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: booleans of seeded shapes take minutes in a debug build"
+)]
+fn the_carried_compare_is_the_compare() {
+    use ryu_copper::layout::{NetPoint, PointSide};
+    use ryu_copper::netlist::{Compare, compare_placed, placements};
+    let nets = ["A", "B", "C", "D"];
+    let mut kept_total = 0usize;
+    let mut redone_total = 0usize;
+    for case in 0..CASES {
+        let mut full = seeded(0x636d_7072 + case, 100, false);
+        add_holes(&mut full, case + 11, 24);
+        for (k, it) in full.items.iter_mut() {
+            it.net = (k % 5 != 0).then(|| nets[(*k as usize) % 4].to_owned());
+        }
+        let mut g = Lcg::new(case ^ 0x6361_7272);
+        let mut points: Vec<NetPoint<u32>> = (0..20)
+            .flat_map(|i| (0..20).map(move |j| (i, j)))
+            .enumerate()
+            .map(|(n, (i, j))| NetPoint {
+                net: nets[(n * 7 + i as usize) % 4].to_owned(),
+                at: Point::new(-5_000_000 + i * 526_316, -5_000_000 + j * 526_316),
+                side: [Some(PointSide::Top), Some(PointSide::Bottom), None][n % 3],
+                key: 100_000 + n as u32,
+                joined: None,
+            })
+            .collect();
+        let mut l = Layout {
+            layers: full.layers.clone(),
+            ..Layout::default()
+        };
+        for (k, it) in &full.items {
+            if g.coin() {
+                l.items.insert(*k, it.clone());
+            }
+        }
+        for (k, h) in &full.holes {
+            if g.coin() {
+                l.holes.insert(*k, h.clone());
+            }
+        }
+        let mut c = Copper::new(&l, BodyOptions::default());
+        let mut view = ryu_copper::connect::IslandView::new(&c);
+        let mut carried = Compare::default();
+        let placed = placements(&c, &points);
+        assert_eq!(
+            carried.apply(&view, &c, &points, &placed, &Default::default()),
+            compare_placed(&c, &points, &placed),
+            "case {case}: built"
+        );
+        let items: Vec<u32> = full.items.keys().copied().collect();
+        let holes: Vec<u32> = full.holes.keys().copied().collect();
+        for step in 0..24 {
+            c.mark_changes();
+            for _ in 0..1 + g.range(0, 2) {
+                if g.range(0, 3) < 2 {
+                    let k = items[g.range(0, items.len() as i64 - 1) as usize];
+                    if l.items.remove(&k).is_some() {
+                        c.remove_item(&k);
+                    } else {
+                        l.items.insert(k, full.items[&k].clone());
+                        c.insert_item(k, full.items[&k].clone());
+                    }
+                } else {
+                    let k = holes[g.range(0, holes.len() as i64 - 1) as usize];
+                    if l.holes.remove(&k).is_some() {
+                        c.remove_hole(&k);
+                    } else {
+                        l.holes.insert(k, full.holes[&k].clone());
+                        c.insert_hole(k, full.holes[&k].clone());
+                    }
+                }
+            }
+            c.take_marks();
+            let changed = c.take_changed();
+            let redone = view.apply(&c, &changed);
+            // Points renamed, moved, dropped and added back, as a design
+            // edit or a moved part changes them.
+            let i = g.range(0, points.len() as i64 - 1) as usize;
+            match g.range(0, 3) {
+                0 => points[i].net = nets[g.range(0, 3) as usize].to_owned(),
+                1 => {
+                    points[i].at = Point::new(
+                        points[i].at.x + g.range(-400_000, 400_000),
+                        points[i].at.y + g.range(-400_000, 400_000),
+                    )
+                }
+                2 => {
+                    let p = points.remove(i);
+                    points.push(p);
+                }
+                _ => {}
+            }
+            let placed = placements(&c, &points);
+            let islands = placed
+                .iter()
+                .filter_map(|p| match p {
+                    ryu_copper::connect::Placement::On(id) => Some(id.clone()),
+                    _ => None,
+                })
+                .collect::<std::collections::BTreeSet<_>>();
+            let touched = islands
+                .iter()
+                .filter(|id| {
+                    c.island(&Node::Piece(id.0, id.1))
+                        .is_some_and(|i| i.items.iter().chain(&i.holes).any(|k| changed.contains(k)))
+                })
+                .count();
+            redone_total += touched;
+            kept_total += islands.len() - touched;
+            assert_eq!(
+                carried.apply(&view, &c, &points, &placed, &redone),
+                compare_placed(&c, &points, &placed),
+                "case {case}, step {step}"
+            );
+        }
+    }
+    assert!(
+        kept_total > redone_total,
+        "{kept_total} islands kept, {redone_total} redone"
+    );
+}

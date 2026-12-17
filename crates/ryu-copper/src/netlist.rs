@@ -9,13 +9,13 @@
 //! point no island holds, or that the bounds can't place, is off copper.
 //! Findings are typed; the products give them codes and severities.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::Hash;
 
 use rayon::prelude::*;
 use ryu_board::geom::Point;
 
-use crate::connect::{Copper, IslandId, Node, Placement};
+use crate::connect::{Copper, IslandId, IslandView, Node, Placement};
 use crate::layout::NetPoint;
 
 /// A net on two islands or more.
@@ -100,46 +100,13 @@ pub fn compare<K: Ord + Hash + Clone + Send + Sync>(
 }
 
 /// [`compare`], the points already placed (`placed[i]` is `points[i]`'s).
+/// Built whole: [`Compare`] is held equal to it.
 pub fn compare_placed<K: Ord + Hash + Clone + Send + Sync>(
     copper: &Copper<K>,
     points: &[NetPoint<K>],
     placed: &[Placement<K>],
 ) -> Report<K> {
-    let mut r = Report {
-        judged: !points.is_empty(),
-        opens: Vec::new(),
-        shorts: Vec::new(),
-        off_copper: Vec::new(),
-        mismatches: Vec::new(),
-    };
-    let mut nets: BTreeMap<&str, BTreeMap<IslandId<K>, Vec<K>>> = BTreeMap::new();
-    let mut islands: BTreeMap<IslandId<K>, BTreeMap<&str, Vec<K>>> = BTreeMap::new();
-    for (p, at) in points.iter().zip(placed.iter().cloned()) {
-        let uncertain = match at {
-            Placement::On(id) => {
-                nets.entry(p.net.as_str())
-                    .or_default()
-                    .entry(id.clone())
-                    .or_default()
-                    .push(p.key.clone());
-                islands
-                    .entry(id)
-                    .or_default()
-                    .entry(p.net.as_str())
-                    .or_default()
-                    .push(p.key.clone());
-                continue;
-            }
-            Placement::Off => false,
-            Placement::Uncertain => true,
-        };
-        r.off_copper.push(OffCopper {
-            key: p.key.clone(),
-            net: p.net.clone(),
-            at: p.at,
-            uncertain,
-        });
-    }
+    let (mut r, nets, islands) = group(points, placed);
     // Islands joined inside parts (points sharing a `joined` key and a
     // net, ryueda 22.C): one for opens, the least island standing for them.
     let mut parent: BTreeMap<IslandId<K>, IslandId<K>> = BTreeMap::new();
@@ -184,34 +151,14 @@ pub fn compare_placed<K: Ord + Hash + Clone + Send + Sync>(
         }
     }
     for (id, by) in &islands {
+        let by: BTreeMap<String, Vec<K>> =
+            by.iter().map(|(n, k)| (n.to_string(), sorted(k))).collect();
         let Some(island) = copper.island(&Node::Piece(id.0.clone(), id.1)) else {
             continue;
         };
-        if by.len() >= 2 {
-            let (contacts, holes) = conflicts(copper, &island.pieces, &island.holes);
-            r.shorts.push(Short {
-                island: id.clone(),
-                nets: by.iter().map(|(n, k)| (n.to_string(), sorted(k))).collect(),
-                contacts,
-                holes,
-            });
-        } else if let Some((net, _)) = by.iter().next() {
-            let items: Vec<(K, String)> = island
-                .items
-                .iter()
-                .filter_map(|k| {
-                    let claim = copper.item(k)?.net.as_ref()?;
-                    (claim.as_str() != *net).then(|| (k.clone(), claim.clone()))
-                })
-                .collect();
-            if !items.is_empty() {
-                r.mismatches.push(Mismatch {
-                    island: id.clone(),
-                    net: net.to_string(),
-                    items,
-                });
-            }
-        }
+        let k = judge(copper, id, &by, &island);
+        r.shorts.extend(k.short);
+        r.mismatches.extend(k.mismatch);
     }
     // Two nets on one jumper group: a short inside the part.
     for (j, by) in &group_nets {
@@ -224,7 +171,6 @@ pub fn compare_placed<K: Ord + Hash + Clone + Send + Sync>(
             });
         }
     }
-    r.off_copper.sort_by(|a, b| a.key.cmp(&b.key));
     r
 }
 
@@ -241,6 +187,336 @@ fn root<K: Ord + Clone>(
         parent.insert(x.clone(), r.clone());
     }
     r
+}
+
+/// What the compare found of one island holding points (ryueda 21.C).
+#[derive(Clone, Debug)]
+struct Kept<K> {
+    short: Option<Short<K>>,
+    mismatch: Option<Mismatch<K>>,
+}
+
+/// A point as the compare last saw it.
+#[derive(Clone, Debug)]
+struct Seen<K> {
+    net: String,
+    at: Point,
+    placed: Placement<K>,
+    /// The apply that last saw it.
+    round: u64,
+}
+
+/// The netlist compare kept between edits (ryueda 21.C, #1129): the
+/// points grouped by island and by net, each island's findings and each
+/// net's open. An apply regroups only the points whose net, place or
+/// landing changed, and judges again only the islands those touch and
+/// those the edit redid ([`IslandView::apply`]'s). [`Compare::apply`]
+/// equals [`compare_placed`] of the same copper and points
+/// (`tests/connect_props.rs`).
+#[derive(Clone, Debug)]
+pub struct Compare<K: Ord> {
+    points: HashMap<K, Seen<K>>,
+    round: u64,
+    by_island: BTreeMap<IslandId<K>, BTreeMap<String, Vec<K>>>,
+    by_net: BTreeMap<String, BTreeMap<IslandId<K>, Vec<K>>>,
+    off: BTreeMap<K, OffCopper<K>>,
+    kept: BTreeMap<IslandId<K>, Kept<K>>,
+    opens: BTreeMap<String, Open<K>>,
+}
+
+impl<K: Ord> Default for Compare<K> {
+    fn default() -> Compare<K> {
+        Compare {
+            points: HashMap::new(),
+            round: 0,
+            by_island: BTreeMap::new(),
+            by_net: BTreeMap::new(),
+            off: BTreeMap::new(),
+            kept: BTreeMap::new(),
+            opens: BTreeMap::new(),
+        }
+    }
+}
+
+fn insert_sorted<K: Ord + Clone>(v: &mut Vec<K>, k: &K) {
+    let i = v.partition_point(|x| x < k);
+    v.insert(i, k.clone());
+}
+
+fn remove_one<K: Ord>(v: &mut Vec<K>, k: &K) {
+    if let Ok(i) = v.binary_search(k) {
+        v.remove(i);
+    }
+}
+
+impl<K: Ord + Hash + Clone + Send + Sync> Compare<K> {
+    /// The compare of the copper `view` shows and `points` (`placed[i]`
+    /// is `points[i]`'s), `redone` holding every island the edit since
+    /// the last apply changed (a fresh `Compare` judges every island).
+    pub fn apply(
+        &mut self,
+        view: &IslandView<K>,
+        copper: &Copper<K>,
+        points: &[NetPoint<K>],
+        placed: &[Placement<K>],
+        redone: &BTreeSet<IslandId<K>>,
+    ) -> Report<K> {
+        self.round += 1;
+        let round = self.round;
+        let mut islands: BTreeSet<IslandId<K>> = redone.clone();
+        let mut nets: BTreeSet<String> = BTreeSet::new();
+        // Points joined inside a part (ryueda 22.C) join islands across
+        // the board for opens: such a board is compared whole.
+        if points.iter().any(|p| p.joined.is_some()) {
+            *self = Compare::default();
+            return compare_placed(copper, points, placed);
+        }
+        for (p, at) in points.iter().zip(placed) {
+            match self.points.get_mut(&p.key) {
+                // A key twice: what is kept by key can't hold it.
+                Some(e) if e.round == round => {
+                    *self = Compare::default();
+                    return compare_placed(copper, points, placed);
+                }
+                Some(e) if e.net == p.net && e.at == p.at && e.placed == *at => {
+                    e.round = round;
+                }
+                _ => {
+                    if let Some(old) = self.points.remove(&p.key) {
+                        self.unplace(&p.key, &old, &mut islands, &mut nets);
+                    }
+                    let e = Seen {
+                        net: p.net.clone(),
+                        at: p.at,
+                        placed: at.clone(),
+                        round,
+                    };
+                    self.place(&p.key, &e, &mut islands, &mut nets);
+                    self.points.insert(p.key.clone(), e);
+                }
+            }
+        }
+        let gone: Vec<K> = self
+            .points
+            .iter()
+            .filter(|(_, e)| e.round != round)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in gone {
+            if let Some(old) = self.points.remove(&k) {
+                self.unplace(&k, &old, &mut islands, &mut nets);
+            }
+        }
+        for id in islands {
+            let judged = self.by_island.get(&id).and_then(|by| {
+                let island = view.get(&id)?;
+                Some(judge(copper, &id, by, island))
+            });
+            match judged {
+                Some(k) => self.kept.insert(id, k),
+                None => self.kept.remove(&id),
+            };
+        }
+        for net in nets {
+            match self.by_net.get(&net) {
+                Some(on) if on.len() >= 2 => {
+                    let o = Open {
+                        net: net.clone(),
+                        islands: on.iter().map(|(id, k)| (id.clone(), k.clone())).collect(),
+                    };
+                    self.opens.insert(net, o);
+                }
+                _ => {
+                    self.opens.remove(&net);
+                }
+            }
+        }
+        Report {
+            judged: !points.is_empty(),
+            opens: self.opens.values().cloned().collect(),
+            shorts: self.kept.values().filter_map(|k| k.short.clone()).collect(),
+            off_copper: self.off.values().cloned().collect(),
+            mismatches: self
+                .kept
+                .values()
+                .filter_map(|k| k.mismatch.clone())
+                .collect(),
+        }
+    }
+
+    fn place(
+        &mut self,
+        key: &K,
+        e: &Seen<K>,
+        islands: &mut BTreeSet<IslandId<K>>,
+        nets: &mut BTreeSet<String>,
+    ) {
+        let uncertain = match &e.placed {
+            Placement::On(id) => {
+                insert_sorted(
+                    self.by_island
+                        .entry(id.clone())
+                        .or_default()
+                        .entry(e.net.clone())
+                        .or_default(),
+                    key,
+                );
+                insert_sorted(
+                    self.by_net
+                        .entry(e.net.clone())
+                        .or_default()
+                        .entry(id.clone())
+                        .or_default(),
+                    key,
+                );
+                islands.insert(id.clone());
+                nets.insert(e.net.clone());
+                return;
+            }
+            Placement::Off => false,
+            Placement::Uncertain => true,
+        };
+        self.off.insert(
+            key.clone(),
+            OffCopper {
+                key: key.clone(),
+                net: e.net.clone(),
+                at: e.at,
+                uncertain,
+            },
+        );
+    }
+
+    fn unplace(
+        &mut self,
+        key: &K,
+        e: &Seen<K>,
+        islands: &mut BTreeSet<IslandId<K>>,
+        nets: &mut BTreeSet<String>,
+    ) {
+        let Placement::On(id) = &e.placed else {
+            self.off.remove(key);
+            return;
+        };
+        if let Some(by) = self.by_island.get_mut(id) {
+            if let Some(v) = by.get_mut(&e.net) {
+                remove_one(v, key);
+                if v.is_empty() {
+                    by.remove(&e.net);
+                }
+            }
+            if by.is_empty() {
+                self.by_island.remove(id);
+            }
+        }
+        if let Some(on) = self.by_net.get_mut(&e.net) {
+            if let Some(v) = on.get_mut(id) {
+                remove_one(v, key);
+                if v.is_empty() {
+                    on.remove(id);
+                }
+            }
+            if on.is_empty() {
+                self.by_net.remove(&e.net);
+            }
+        }
+        islands.insert(id.clone());
+        nets.insert(e.net.clone());
+    }
+
+    /// The nets of the points on an island, as the last apply grouped
+    /// them; `None` for an island no point landed on.
+    pub fn nets(&self, id: &IslandId<K>) -> Option<impl Iterator<Item = &String>> {
+        self.by_island.get(id).map(|by| by.keys())
+    }
+}
+
+/// The points grouped: the report with its off-copper points, each net's
+/// islands with its points, and each island's nets with theirs.
+#[allow(clippy::type_complexity)]
+fn group<'a, K: Ord + Hash + Clone + Send + Sync>(
+    points: &'a [NetPoint<K>],
+    placed: &[Placement<K>],
+) -> (
+    Report<K>,
+    BTreeMap<&'a str, BTreeMap<IslandId<K>, Vec<K>>>,
+    BTreeMap<IslandId<K>, BTreeMap<&'a str, Vec<K>>>,
+) {
+    let mut r = Report {
+        judged: !points.is_empty(),
+        opens: Vec::new(),
+        shorts: Vec::new(),
+        off_copper: Vec::new(),
+        mismatches: Vec::new(),
+    };
+    let mut nets: BTreeMap<&str, BTreeMap<IslandId<K>, Vec<K>>> = BTreeMap::new();
+    let mut islands: BTreeMap<IslandId<K>, BTreeMap<&str, Vec<K>>> = BTreeMap::new();
+    for (p, at) in points.iter().zip(placed.iter().cloned()) {
+        let uncertain = match at {
+            Placement::On(id) => {
+                nets.entry(p.net.as_str())
+                    .or_default()
+                    .entry(id.clone())
+                    .or_default()
+                    .push(p.key.clone());
+                islands
+                    .entry(id)
+                    .or_default()
+                    .entry(p.net.as_str())
+                    .or_default()
+                    .push(p.key.clone());
+                continue;
+            }
+            Placement::Off => false,
+            Placement::Uncertain => true,
+        };
+        r.off_copper.push(OffCopper {
+            key: p.key.clone(),
+            net: p.net.clone(),
+            at: p.at,
+            uncertain,
+        });
+    }
+    r.off_copper.sort_by(|a, b| a.key.cmp(&b.key));
+    (r, nets, islands)
+}
+
+/// One island with points judged: a short with two nets or more, else a
+/// mismatch where its items claim another net than its points carry.
+fn judge<K: Ord + Hash + Clone + Send + Sync>(
+    copper: &Copper<K>,
+    id: &IslandId<K>,
+    by: &BTreeMap<String, Vec<K>>,
+    island: &crate::connect::Island<K>,
+) -> Kept<K> {
+    let mut short = None;
+    let mut mismatch = None;
+    if by.len() >= 2 {
+        let (contacts, holes) = conflicts(copper, &island.pieces, &island.holes);
+        short = Some(Short {
+            island: id.clone(),
+            nets: by.iter().map(|(n, k)| (n.clone(), k.clone())).collect(),
+            contacts,
+            holes,
+        });
+    } else if let Some((net, _)) = by.iter().next() {
+        let items: Vec<(K, String)> = island
+            .items
+            .iter()
+            .filter_map(|k| {
+                let claim = copper.item(k)?.net.as_ref()?;
+                (claim != net).then(|| (k.clone(), claim.clone()))
+            })
+            .collect();
+        if !items.is_empty() {
+            mismatch = Some(Mismatch {
+                island: id.clone(),
+                net: net.clone(),
+                items,
+            });
+        }
+    }
+    Kept { short, mismatch }
 }
 
 /// Where a short is: touching items whose claimed nets differ, and plated
@@ -338,6 +614,34 @@ mod tests {
         let nets: Vec<&str> = r.shorts[0].nets.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(nets, ["A", "B"]);
         assert!(r.shorts[0].contacts.is_empty());
+    }
+
+    /// The carried compare (ryueda 21.C) of points joined inside a part is
+    /// the whole one, and so is the next apply after they part.
+    #[test]
+    fn the_carried_compare_of_joined_points_is_the_whole_one() {
+        let (mut l, c) = two_apart("A", "A");
+        let view = IslandView::new(&c);
+        let mut carried = Compare::default();
+        let placed = placements(&c, &l.points);
+        let all: BTreeSet<IslandId<&str>> = view.iter().map(|i| i.id.clone()).collect();
+        assert_eq!(
+            carried.apply(&view, &c, &l.points, &placed, &all),
+            compare_placed(&c, &l.points, &placed)
+        );
+        for pt in &mut l.points {
+            pt.joined = Some("U1#0".into());
+        }
+        let none = BTreeSet::new();
+        let r = carried.apply(&view, &c, &l.points, &placed, &none);
+        assert_eq!(r, compare_placed(&c, &l.points, &placed));
+        assert!(r.opens.is_empty(), "{:?}", r.opens);
+        for pt in &mut l.points {
+            pt.joined = None;
+        }
+        let r = carried.apply(&view, &c, &l.points, &placed, &none);
+        assert_eq!(r, compare_placed(&c, &l.points, &placed));
+        assert_eq!(r.opens.len(), 1, "{:?}", r.opens);
     }
 
     /// a and b touch end to end, claiming different nets; c and d too,
