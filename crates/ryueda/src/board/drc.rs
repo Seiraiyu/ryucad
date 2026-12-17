@@ -2364,6 +2364,66 @@ pub fn via_spans(
         .collect()
 }
 
+/// Plane layers against their roles (ryueda 19.D): a `plane` layer's
+/// tracks of a net not among its nets (`stackup_role`, one finding per
+/// net), and a plane or mixed layer's net with no pour of it on that
+/// layer (`stackup_plane_empty`). Both warnings, whole-board.
+pub fn planes(s: &BoardShapes, board: &str, stackup: &super::stackup::Stackup) -> Vec<Finding> {
+    use super::stackup::{Role, StackLayer};
+    let n = s.n();
+    let mut out = Vec::new();
+    let copper = stackup.layers.iter().filter_map(|l| match l {
+        StackLayer::Copper { role, nets, .. } => Some((*role, nets)),
+        StackLayer::Dielectric { .. } => None,
+    });
+    for (l, (role, nets)) in copper.enumerate().take(n) {
+        if role.is_signal() {
+            continue;
+        }
+        let layer = super::file::CopperLayer::at(l, n);
+        let name = layer.short();
+        if role == Role::Plane {
+            let mut foreign: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
+            for t in s.tracks.iter().filter(|t| t.layer == layer) {
+                if !nets.iter().any(|x| *x == t.net) {
+                    foreign
+                        .entry(t.net.as_str())
+                        .or_default()
+                        .push(format!("{board}:track/{}", t.id));
+                }
+            }
+            for (net, refs) in foreign {
+                let tracks = refs.len();
+                out.push(finding(
+                    Code::StackupRole,
+                    Severity::Warning,
+                    board,
+                    refs,
+                    format!(
+                        "plane layer {name} carries {tracks} track{} of {net}, which isn't its plane's ({})",
+                        if tracks == 1 { "" } else { "s" },
+                        nets.join(", ")
+                    ),
+                    json!({"layer": name, "nets": nets, "net": net, "tracks": tracks}),
+                ));
+            }
+        }
+        for net in nets {
+            if !s.pours.iter().any(|p| p.layer == l && p.net == *net) {
+                out.push(finding(
+                    Code::StackupPlaneEmpty,
+                    Severity::Warning,
+                    board,
+                    vec![format!("{board}:layer/{name}")],
+                    format!("plane net {net} has no pour on layer {name}"),
+                    json!({"layer": name, "net": net}),
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// What every rule reads.
 struct Ctx<'a> {
     board: &'a str,
@@ -2382,7 +2442,7 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 25] = [
+const RULES: [Rule; 26] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
@@ -2400,6 +2460,7 @@ const RULES: [Rule; 25] = [
             c.scope,
         )
     },
+    |c| planes(c.shapes, c.board, &c.stackup),
     |c| rings(c.conn, c.shapes, c.preset, c.scope),
     |c| hole_spacing(c.shapes, c.board, c.preset, c.scope),
     |c| hole_clearance(c.conn, c.shapes, c.rules, c.scope),
@@ -3285,6 +3346,67 @@ mod tests {
                     .ends_with("the stackup's spans are th (top–bottom), b1 (top–in1)")
             );
         }
+    }
+
+    #[test]
+    fn a_plane_layer_warns_of_foreign_tracks_and_of_nets_with_no_pour() {
+        use crate::board::file::CopperLayer::Inner;
+        use crate::board::stackup::{Role, StackLayer};
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .track("t1", "sig", Inner(1), 200 * UM, &[(MM, MM), (5 * MM, MM)])
+            .track(
+                "t2",
+                "sig",
+                Inner(1),
+                200 * UM,
+                &[(MM, 2 * MM), (5 * MM, 2 * MM)],
+            )
+            .track(
+                "t3",
+                "gnd",
+                Inner(1),
+                200 * UM,
+                &[(MM, 3 * MM), (5 * MM, 3 * MM)],
+            )
+            .track(
+                "t4",
+                "sig",
+                Inner(2),
+                200 * UM,
+                &[(MM, 4 * MM), (5 * MM, 4 * MM)],
+            );
+        let mut st = preset::JLC_4L.stackup();
+        let mut copper = st
+            .layers
+            .iter_mut()
+            .filter(|l| matches!(l, StackLayer::Copper { .. }))
+            .skip(1);
+        for (role_of, nets_of) in [(Role::Plane, "gnd"), (Role::Mixed, "vcc")] {
+            if let Some(StackLayer::Copper { role, nets, .. }) = copper.next() {
+                *role = role_of;
+                *nets = vec![nets_of.into()];
+            }
+        }
+        let f = planes(&s, "b", &st);
+        let got: Vec<(Code, &[String])> = f.iter().map(|x| (x.code, x.refs.as_slice())).collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    Code::StackupRole,
+                    &["b:track/t1".to_owned(), "b:track/t2".to_owned()][..]
+                ),
+                (Code::StackupPlaneEmpty, &["b:layer/in1".to_owned()][..]),
+                (Code::StackupPlaneEmpty, &["b:layer/in2".to_owned()][..]),
+            ]
+        );
+        assert!(f.iter().all(|x| x.severity == Severity::Warning));
+        assert_eq!(f[0].details["tracks"], 2);
+        assert_eq!(f[0].details["net"], "sig");
+        assert_eq!(f[2].details["net"], "vcc");
+        // A signal stackup says nothing.
+        assert!(planes(&s, "b", &preset::JLC_4L.stackup()).is_empty());
     }
 
     #[test]
