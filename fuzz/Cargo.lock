@@ -2524,6 +2524,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryu-name"
+version = "0.0.0"
+
+[[package]]
 name = "ryu-part21"
 version = "0.0.0"
 dependencies = [
@@ -2605,6 +2609,7 @@ dependencies = [
  "png",
  "rayon",
  "resvg",
+ "ryu-doc",
  "ryu-draw",
  "ryu-git",
  "ryu-math",
@@ -2621,6 +2626,7 @@ dependencies = [
  "ryustep",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "ureq",
  "widestring",
  "windows-sys 0.61.2",
@@ -2633,9 +2639,10 @@ dependencies = [
  "blake3",
  "rayon",
  "ryu-doc",
+ "ryu-draw",
+ "ryu-math",
+ "ryu-name",
  "ryu-standards",
- "ryukei",
- "ryusketch",
  "serde",
  "serde_json",
 ]
@@ -2694,6 +2701,7 @@ dependencies = [
  "ryusch",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "ureq",
 ]
@@ -2729,6 +2737,7 @@ dependencies = [
  "num-bigint",
  "rayon",
  "ryu-math",
+ "ryu-name",
 ]
 
 [[package]]

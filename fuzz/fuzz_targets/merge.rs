@@ -1551,9 +1551,25 @@ fn edit_form(v: &mut Value, op: u8, arg: u8) {
             );
             o.insert("width".into(), mm(arg));
             o.insert("depth".into(), mm(arg / 2));
+            // Its ends, each of the four kinds (ryucad 45.A, 45.B), and a
+            // ramp where one is a ramp.
+            let kinds = ["round", "open", "square", "ramp"];
+            let ends = [kinds[usize::from(arg % 4)], kinds[usize::from(arg / 4 % 4)]];
+            o.remove("ramp");
+            if ends == ["round", "round"] {
+                o.remove("ends");
+            } else {
+                o.insert("ends".into(), json!(ends));
+            }
+            if ends.contains(&"ramp") {
+                o.insert("profile".into(), json!("flat"));
+                o.insert("ramp".into(), json!({"angle": format!("{} deg", 20 + arg % 50)}));
+            }
         }
         5 => {
-            for k in ["points", "path", "rotation", "diameter", "depth", "width"] {
+            for k in [
+                "points", "path", "rotation", "diameter", "depth", "width", "ends",
+            ] {
                 o.remove(k);
             }
             let shape = ["offset", "flanged_cutout"][usize::from(arg % 2)];
@@ -1571,7 +1587,7 @@ fn edit_form(v: &mut Value, op: u8, arg: u8) {
         }
         _ => {
             for k in [
-                "path", "loops", "width", "depth", "ramp", "height", "profile",
+                "path", "loops", "width", "depth", "ramp", "height", "profile", "ends",
             ] {
                 o.remove(k);
             }
