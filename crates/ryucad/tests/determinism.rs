@@ -3804,6 +3804,36 @@ fn open_flat_section(golden: &mut Golden) {
     );
 }
 
+/// Square and ramp ends (ryucad 45.B): a flat bead ramped at 30 deg at
+/// its start and square at its end, and a round one standing down square
+/// at both, flattened.
+fn bead_ends_flat_section(golden: &mut Golden) {
+    use serde_json::json;
+    flat_of_forms(
+        golden,
+        "bead_ends_flat",
+        "bf",
+        &[
+            ("k5", [30, 40]),
+            ("k6", [70, 40]),
+            ("k7", [30, 15]),
+            ("k8", [70, 15]),
+        ],
+        &[
+            json!({"op": "add", "id": "m1", "type": "line", "start": "k5", "end": "k6"}),
+            json!({"op": "add", "id": "m2", "type": "line", "start": "k7", "end": "k8"}),
+        ],
+        &[
+            json!({"type": "form", "id": "b", "sketch": "t", "path": "m1", "shape": "bead",
+                   "profile": "flat", "width": "10 mm", "depth": "3 mm",
+                   "ends": ["ramp", "square"], "ramp": {"angle": "30 deg"}}),
+            json!({"type": "form", "id": "c", "sketch": "t", "path": "m2", "shape": "bead",
+                   "width": "6 mm", "depth": "2 mm", "ends": ["square", "square"],
+                   "direction": "down"}),
+        ],
+    );
+}
+
 /// How the swept part's sketch is drawn: `sketch.get` at each quality,
 /// and renders with its dimensions labelled and an entity highlighted.
 fn sketch_drawing_section(golden: &mut Golden) {
@@ -8144,6 +8174,7 @@ sections! {
     louvred_flat => louvred_flat_section(&mut golden),
     beaded_flat => beaded_flat_section(&mut golden),
     open_flat => open_flat_section(&mut golden),
+    bead_ends_flat => bead_ends_flat_section(&mut golden),
     holes => drilled_section(&mut golden, "holes", true),
     patterns => drilled_section(&mut golden, "patterns", false),
     hole_specs => hole_specs_section(&mut golden),
