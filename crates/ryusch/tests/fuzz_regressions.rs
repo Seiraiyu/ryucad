@@ -158,3 +158,18 @@ fn layouts_laid_out_over_themselves_are_the_same() {
         ryusch::testing::check_fixpoint(&sweep_input(seed));
     }
 }
+
+/// Plan 18.B: two instructions from the bytes past the 128th, GND
+/// grouped and a label asked in the first region.
+#[test]
+fn labels_and_a_grouped_net_from_bytes() {
+    let mut data = vec![0u8; 140];
+    data[128..134].copy_from_slice(&[2, 0, 2, 5, 1, 0]);
+    let block = ryusch::testing::block_of(&data);
+    assert!(
+        block.instructions.keys().any(|k| k.starts_with('l')),
+        "no label instructions drawn"
+    );
+    check_bytes(&data);
+    ryusch::testing::check_fixpoint(&data);
+}

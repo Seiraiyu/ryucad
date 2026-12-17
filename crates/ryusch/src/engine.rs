@@ -3840,7 +3840,27 @@ fn draw(
                             && !matches!(block.parts[x.0].kind, PartKind::Port { .. })
                     })
                     .collect();
-                for group in groups_of(&st, &sid, &free) {
+                // The pins the previous layout wired together stay one
+                // group while its wire still holds them, whatever the
+                // regions became since (they merge once drawn); the rest
+                // are grouped anew.
+                let end = |(p, k): (usize, usize)| st.shape(p).expect("placed").pins[k].end;
+                let mut groups: Vec<Vec<(usize, usize)>> = Vec::new();
+                let mut left = free.clone();
+                for comp in runs_before
+                    .get(n)
+                    .map(|r| components(r))
+                    .unwrap_or_default()
+                {
+                    let (g, rest): (Vec<_>, Vec<_>) =
+                        left.iter().partition(|x| comp.contains(&end(**x)));
+                    if g.len() >= 2 {
+                        groups.push(g);
+                        left = rest;
+                    }
+                }
+                groups.extend(groups_of(&st, &sid, &left));
+                for group in groups {
                     if group.len() < 2 {
                         continue;
                     }
@@ -3857,19 +3877,37 @@ fn draw(
                         .get(n)
                         .map(|runs| component_at(runs, &endset))
                         .unwrap_or_default();
+                    // As bypass wires do, new wires and labels go round
+                    // every other net's label the previous layout drew
+                    // here, so grouping one net pushes no other's.
+                    let others = |f: &Field| -> Field {
+                        let mut g = f.clone();
+                        if let Some(prev) = prev {
+                            for (key, list) in &prev.labels {
+                                if block.net(key).is_none_or(|m| m == *n) {
+                                    continue;
+                                }
+                                for l in list.iter().filter(|l| l.sheet == sid) {
+                                    g.block_label(label::boxed(block, key, l));
+                                }
+                            }
+                        }
+                        g
+                    };
                     let runs = if !kept.is_empty()
                         && holds(&kept, &endset)
                         && mark_all(&mut tried, *n, &kept)
                     {
                         kept
                     } else {
-                        match route_net(&field, *n, &ends, long) {
-                            Some((f, runs)) => {
-                                tried = f;
-                                runs
-                            }
-                            None => continue,
+                        let Some((_, runs)) = route_net(&others(&field), *n, &ends, long) else {
+                            continue;
+                        };
+                        tried = field.clone();
+                        if !mark_all(&mut tried, *n, &runs) {
+                            continue;
                         }
+                        runs
                     };
                     let mut order: Vec<Point> = Vec::new();
                     for r in &runs {
@@ -3885,8 +3923,25 @@ fn draw(
                         .filter(|l| l.on_wire() && all.contains(&l.at))
                         .map(|l| l.at)
                         .collect();
+                    // Where it stood, if that is still on the wire: it
+                    // stood there beside the others' labels before. Else
+                    // somewhere new, clear of theirs.
+                    let kept_at: Vec<Point> =
+                        order.iter().copied().filter(|p| had.contains(p)).collect();
                     let Some((at, side)) =
-                        label_on_run(&tried, &order, &all, kind, &name, &intent, None, &had)
+                        label_on_run(&tried, &kept_at, &all, kind, &name, &intent, None, &[])
+                            .or_else(|| {
+                                label_on_run(
+                                    &others(&tried),
+                                    &order,
+                                    &all,
+                                    kind,
+                                    &name,
+                                    &intent,
+                                    None,
+                                    &had,
+                                )
+                            })
                     else {
                         continue;
                     };
@@ -4484,6 +4539,23 @@ fn groups_of(st: &State, sid: &str, pins: &[(usize, usize)]) -> Vec<Vec<(usize, 
             j += 1;
         }
         out.push(g);
+    }
+    out
+}
+
+/// The nodes of each joined set of `runs` (runs sharing a node join), in
+/// an order fixed by `runs`.
+fn components(runs: &[Vec<Point>]) -> Vec<BTreeSet<Point>> {
+    let mut out: Vec<BTreeSet<Point>> = Vec::new();
+    for r in runs {
+        let s: BTreeSet<Point> = run_nodes(r).into_iter().collect();
+        let (join, keep): (Vec<_>, Vec<_>) = out.into_iter().partition(|c| !c.is_disjoint(&s));
+        let mut merged = s;
+        for c in join {
+            merged.extend(c);
+        }
+        out = keep;
+        out.push(merged);
     }
     out
 }

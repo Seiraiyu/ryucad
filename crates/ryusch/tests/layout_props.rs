@@ -100,8 +100,14 @@ fn unchanged(b: &Block, before: &Layout, after: &Layout, a: &Allowed, what: &str
         }
     }
     let labelled: BTreeSet<&String> = before.labels.keys().chain(after.labels.keys()).collect();
+    // A net an edit newly restyles (`net GND grouped`, plan 18.B) is
+    // drawn anew, every label of it.
+    let restyled = |k: &str| {
+        let net = |i: &Instruction| matches!(i, Instruction::Net { net, .. } if net == k);
+        b.instructions.values().any(net) && !before.instructions.values().any(net)
+    };
     for k in labelled {
-        if a.nets.contains(k) && !is_rail(b, k) {
+        if a.nets.contains(k) && (!is_rail(b, k) || restyled(k)) {
             continue;
         }
         if is_rail(b, k) {
@@ -278,6 +284,50 @@ fn every_edit_on(b: Block, name: &str) {
                     nets: BTreeSet::new(),
                 },
                 &what("a note added"),
+            );
+        }
+    }
+    // Plan 18.B: GND asked grouped changes only GND's labels and wires;
+    // over it, a label asked on the first sheet changes only its net's.
+    {
+        let mut e = b.clone();
+        e.instructions.insert(
+            "g1".into(),
+            Instruction::Net {
+                net: "rail:gnd".into(),
+                style: ryusch::layout::NetStyle::Grouped,
+            },
+        );
+        check(
+            &b,
+            &mut e,
+            Allowed {
+                parts: BTreeSet::new(),
+                nets: ["rail:gnd".to_owned()].into(),
+            },
+            &what("GND grouped"),
+        );
+        if let Some((n, _)) = signal(&b, 2) {
+            let mut base = e.clone();
+            base.previous = None;
+            let mut asked = base.clone();
+            asked.instructions.insert(
+                "l1".into(),
+                Instruction::Label {
+                    net: b.nets[n].key.clone(),
+                    at: None,
+                    side: None,
+                    within: Some("s1".into()),
+                },
+            );
+            check(
+                &base,
+                &mut asked,
+                Allowed {
+                    parts: BTreeSet::new(),
+                    nets: [b.nets[n].key.clone()].into(),
+                },
+                &what("a label asked on a sheet"),
             );
         }
     }
