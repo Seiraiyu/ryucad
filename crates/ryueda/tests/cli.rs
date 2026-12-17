@@ -8951,13 +8951,26 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
     let s = p.ok(&["board", "status", id]);
     assert_eq!(s["unplaced"], 0, "{s}");
     assert_eq!(s["nets"]["open"], 0, "{s}");
-    assert_eq!(
-        (&s["errors"], &s["warnings"]),
-        (&json!(0), &json!(0)),
-        "{s}"
-    );
+    // No error. The only warnings are 22.B's drc_connect_off_centre (#1664,
+    // added after the round), each named: Allegro connects a track only at
+    // a pad's or via's centre, and round 8.D's tracks touch these off it.
+    assert_eq!(s["errors"], 0, "{s}");
     let d = p.ok(&["board", "drc", id]);
-    assert_eq!(d["findings"], json!([]), "{d}");
+    let mut found: Vec<String> = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            format!(
+                "{} {}",
+                f["code"].as_str().unwrap(),
+                f["message"].as_str().unwrap()
+            )
+        })
+        .collect();
+    found.sort();
+    assert_eq!(found, RP2040_OFF_CENTRE, "{d}");
+    assert_eq!(s["warnings"], RP2040_OFF_CENTRE.len(), "{s}");
     // The pairs' numbers, from the board's own reads.
     for net in ["usb_dp", "n_r5_2"] {
         let z = p.ok(&["board", "impedance", id, "--net", net, "--layer", "top"]);
@@ -9017,6 +9030,15 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
         }
     }
 }
+
+/// The four warnings 8.D's routed RP2040 carries since ryueda 22.B added
+/// `drc_connect_off_centre` (#1664): each by its message, sorted.
+const RP2040_OFF_CENTRE: [&str; 4] = [
+    "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom 762 µm from its centre; Allegro connects only at the centre",
+    "drc_connect_off_centre track r114-0 touches vdosv2vn6l:C13/1 on top 3257 µm from its centre; Allegro connects only at the centre",
+    "drc_connect_off_centre track r218-0 touches vdosv2vn6l:J6/6@p6 on top 600 µm from its centre; Allegro connects only at the centre",
+    "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top 600 µm from its centre; Allegro connects only at the centre",
+];
 
 /// The RP2040 with its Tag-Connect as agent round 17.D routed it
 /// (`support/rp2040_searched.rs`, round `rp2040-searched-2`, design

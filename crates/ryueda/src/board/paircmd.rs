@@ -122,16 +122,15 @@ struct Laid {
     made: Value,
 }
 
-/// Whether `laid`'s vias would void a reference: the certificate's
-/// errors, judged without keeping anything, include a void they made.
+/// The reference voids `laid`'s own vias would make, judged without
+/// keeping anything (ryueda 17.D's round 2).
 fn voids(
     session: &mut Session,
     id: &crate::id::Id,
     laid: &Laid,
     before: &super::route::Before,
-) -> Result<bool> {
-    let errors = super::routecmd::judged(session, id, laid.w.clone(), &laid.ours, before)?;
-    Ok(errors.iter().any(|f| f.code == Code::DrcReferenceVoid))
+) -> Result<Vec<super::drc::Finding>> {
+    super::routecmd::self_voids(session, id, laid.w.clone(), &laid.ours, before)
 }
 
 /// `board pair`: both halves of a pair, legal or refused.
@@ -346,20 +345,41 @@ pub fn pair(
     // plane under the other half. Widened a quarter via at a time until
     // they void nothing; a pitch the rules set is kept, and refused by
     // the certificate if it voids.
-    if has_vias && asked_pitch.source == "ryueda" && voids(session, &id, &laid, &before)? {
+    let mut voided = if has_vias {
+        voids(session, &id, &laid, &before)?
+    } else {
+        Vec::new()
+    };
+    if !voided.is_empty() && asked_pitch.source == "ryueda" {
         let step = (via.diameter_nm / 4).max(1);
         for k in 1..=VIA_PITCH_STEPS {
             let pitch = asked_pitch.value + k * step;
             let Ok(wider) = lay(session, pitch) else {
                 continue;
             };
-            if !voids(session, &id, &wider, &before)? {
+            if voids(session, &id, &wider, &before)?.is_empty() {
                 laid = wider;
                 laid.made["via_pitch_nm"] =
                     json!({"value": pitch, "widened_from": asked_pitch.value});
+                voided.clear();
                 break;
             }
         }
+    }
+    // A pair whose vias still void a reference is refused, as the
+    // certificate refuses an error it adds.
+    if let Some(first) = voided.first() {
+        let by = first.refs.first().cloned().unwrap_or_default();
+        return Err(Error::new(
+            Code::RouteBlocked,
+            format!("DRC refuses the pair: {}", first.message),
+        )
+        .with("by", by)
+        .with("findings", &voided)
+        .with(
+            "fix",
+            "move the via step, or widen pair.via_pitch (board rules set B pair.via_pitch=…)",
+        ));
     }
     let what = format!("board {id} pair {} {}", halves[0], halves[1]);
     certify(session, &id, &what, laid.w, &laid.ours, &before)?;

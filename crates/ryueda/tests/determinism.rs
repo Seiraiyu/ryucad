@@ -1545,7 +1545,7 @@ fn rp2040_routed(golden: &mut Golden, at: &Path, key: &str, searched: bool) {
         }
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
         assert_eq!(
-            assert_off_centre(&drc, id, RP2040_OFF_CENTRE),
+            assert_off_centre(&drc, id, if searched { &[] } else { RP2040_OFF_CENTRE }),
             serde_json::json!([]),
             "{drc}"
         );

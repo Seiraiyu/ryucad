@@ -751,8 +751,8 @@ The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; th
   - **Search keeps off planes.** Search and `--candidates` stay off an inner layer another net's pour holds, unless the route starts there or can end nowhere else (`routecmd::search_layers`).
   - **An empty `--candidates` answer says why**: the route as asked's refusal, or its first DRC error, with a next step. `route_blocked`'s fix points at `board near`, which reads unplated pads by the router's name (`J11/@p5`).
   - **`drc_reference_void` names the vias** whose holes made it (`details.by`, `controlled::voiding_vias`).
-  - **The certificate refuses a reference void the write's own vias make** (`routecmd::voided_by`). A void under a track the write merely lays over is still not legality (8.C's rule).
-  - **`board pair` widens its via pitch.** When the pitch is ryueda's default (via plus gap), pair widens it a quarter via at a time, up to `VIA_PITCH_STEPS` (8), until its vias void no reference; the answer gives `via_pitch_nm: {value, widened_from}`. Round 2's USB pair went from 758 to 1058 µm. A pitch the rules set (`pair.via_pitch`) is kept, and refused if it voids.
+  - **`board pair` refuses a reference void its own vias make** (`routecmd::self_voids`, judged before the certificate), and widens its via pitch first. When the pitch is ryueda's default (via plus gap), pair widens it a quarter via at a time, up to `VIA_PITCH_STEPS` (8), until its vias void no reference; the answer gives `via_pitch_nm: {value, widened_from}`. Round 2's USB pair went from 758 to 1058 µm. A pitch the rules set (`pair.via_pitch`) is kept, and refused if it voids.
+  - **The certificate itself still excuses every reference void** (8.C's rule, `NOT_LEGALITY`), so a route's or fanout's via that voids another net's reference is written and answered by DRC with `details.by`, not refused. Refusing it in every certificate replayed round 2 refused at its call 750 (swclk's via under the n_r5_2 pair, which the round cleared later), so the coxswain narrowed it to pair; the rest waits for a round that can absorb it (#1710).
   - **Route and `--candidates` search to an end on another layer** by vias, rather than refusing "add a via step" up front. With `--search off`, `--mode strict` or given steps, it's refused as before.
   - **Unplated holes are seen in renders**: each hole's edge is drawn over its cut in the drill layer (`drill:edge`, `HOLE_EDGE`).
   - **`board place` keeps a moved part's side** unless `--side` is given.
@@ -767,6 +767,7 @@ The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; th
   - #1706: `fanout --net` as a comma list.
   - #1707: `--through` after `--via` kept in order.
   - #1708: a lane or bus mode and board-scale search (design work).
+  - #1710: route and fanout refusing a reference void their own vias make.
   - Declined: autorouting (question 1886).
 
 ## The plate's thickness (decided in ryueda 20.A)

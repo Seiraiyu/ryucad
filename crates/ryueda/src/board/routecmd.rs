@@ -1278,11 +1278,7 @@ pub(crate) fn added_errors(
         before.iter().filter_map(joined).collect();
     after
         .iter()
-        .filter(|f| {
-            f.is_error()
-                && (!NOT_LEGALITY.contains(&f.code) || voided_by(f, ours))
-                && !old.contains(f.id.as_str())
-        })
+        .filter(|f| f.is_error() && !NOT_LEGALITY.contains(&f.code) && !old.contains(f.id.as_str()))
         .filter(|f| joined(f).is_none_or(|k| !joined_before.contains(&k)))
         .filter(|f| {
             f.refs.iter().chain(&caused_by(f)).any(|r| ours.contains(r)) || JOINS.contains(&f.code)
@@ -1291,11 +1287,31 @@ pub(crate) fn added_errors(
         .collect()
 }
 
-/// A reference void the write's own vias made (ryueda 17.D's round 2):
-/// legality, though a void under a track the write merely lays over a
-/// hole already there is not (ryueda 8.C).
-fn voided_by(f: &super::drc::Finding, ours: &BTreeSet<String>) -> bool {
-    f.code == Code::DrcReferenceVoid && caused_by(f).iter().any(|r| ours.contains(r))
+/// The reference voids `w`'s own vias would make (ryueda 17.D's round 2),
+/// nothing kept: new `drc_reference_void`s whose `details.by` names one
+/// of `ours`. `board pair` refuses them; the certificate itself still
+/// excuses every reference void (ryueda 8.C), so a route's or fanout's
+/// are answered by DRC but not refused.
+pub(crate) fn self_voids(
+    session: &mut Session,
+    id: &Id,
+    w: Writes,
+    ours: &BTreeSet<String>,
+    before: &Before,
+) -> Result<Vec<super::drc::Finding>> {
+    let old: BTreeSet<String> = before.iter().flatten().map(|f| f.id.clone()).collect();
+    as_if(session, id, w, |after| {
+        after
+            .findings
+            .iter()
+            .filter(|f| {
+                f.code == Code::DrcReferenceVoid
+                    && !old.contains(&f.id)
+                    && caused_by(f).iter().any(|r| ours.contains(r))
+            })
+            .cloned()
+            .collect()
+    })
 }
 
 /// What a finding says made it besides its references (ryueda 17.D's
