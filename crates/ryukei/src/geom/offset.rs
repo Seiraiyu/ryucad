@@ -10,6 +10,7 @@ use super::{
 };
 use crate::Error;
 use crate::interval::Interval;
+use std::sync::Arc;
 
 /// The deepest a cell is halved while certifying an offset regular.
 const MAX_DEPTH: u32 = 16;
@@ -52,6 +53,9 @@ pub struct Offset {
     /// The base's own cells cut to the box: certifying, bounds and
     /// searches start from them.
     cells: Vec<Cell>,
+    /// The base's smooth poles on rows the box reaches (design 1448):
+    /// their cells are read by the pole form.
+    poles: Arc<[pole::Pole]>,
     bounds: Box3,
 }
 
@@ -73,6 +77,14 @@ pub(crate) enum Turn {
     Inverted,
     /// One negative: like a cylinder past its axis; its normal turned.
     Turned,
+}
+
+/// The base's smooth poles on rows the box `domain` reaches.
+fn poles_within(base: &Surface, domain: Cell) -> Arc<[pole::Pole]> {
+    pole::poles(base)
+        .into_iter()
+        .filter(|p| p.local(domain)[1].contains(&p.at))
+        .collect()
 }
 
 /// What [`turn_over`] finds over a cell.
@@ -344,12 +356,14 @@ impl Offset {
         if cells.is_empty() {
             return Err(Error::Degenerate);
         }
+        let poles = poles_within(&base, domain);
         let mut s = Self {
             base,
             distance,
             domain,
             turn: Turn::Regular,
             cells,
+            poles,
             bounds: crate::tol::size_box(),
         };
         let (bounds, turn) = s.certify(any)?;
@@ -419,13 +433,28 @@ impl Offset {
             if seen > MAX_CELLS {
                 return Err(Error::Degenerate);
             }
-            let d = sheet.jet3_box(cell);
-            if let Some(Over::Is(t)) = self.local_box(cell).map(|d| turn_over(&d, self.distance)) {
+            let pole = self.poles.iter().find(|p| p.touches(cell));
+            let d = match pole {
+                // Halving reads `H`'s derivatives here: `S_u` vanishes.
+                Some(p) => self.pole_box(p, cell),
+                None => sheet.jet3_box(cell),
+            };
+            let read = match pole {
+                Some(p) => d.as_ref().map(|h| {
+                    pole::turn_over_pole(h, p.t_over(cell), p.sign, p.along(self.distance))
+                }),
+                None => self.local_box(cell).map(|d| turn_over(&d, self.distance)),
+            };
+            if let Some(Over::Is(t)) = read {
                 // A fold, or (for [`Offset::new`]) not regular.
                 if way.is_some_and(|w| w != t) || (!any && t != Turn::Regular) {
                     return Err(Error::Degenerate);
                 }
-                if let Some(q) = d.and_then(|d| offset_jets(d, self.distance)) {
+                let q = match pole {
+                    Some(p) => self.pole_jets_over(p, cell),
+                    None => d.and_then(|d| offset_jets(d, self.distance)),
+                };
+                if let Some(q) = q {
                     way = Some(t);
                     let b = point_box(&q);
                     bounds = Some(bounds.map_or(b, |o| o.union(&b)));
@@ -437,13 +466,17 @@ impl Offset {
             }
             // Halve across the longer side in model space; never along a
             // direction the curvatures don't depend on.
+            let speed = |k: usize| match pole {
+                Some(p) if p.swap => 1 - k,
+                _ => k,
+            };
             let len = |k: usize| {
                 if self.invariant() == Some(k) {
                     return 0.0;
                 }
                 let w = cell[k][1] - cell[k][0];
                 d.as_ref().map_or(w, |d| {
-                    let v = d[1 + k];
+                    let v = d[1 + speed(k)];
                     w * crate::math::sqrt(idot(v, v).hi())
                 })
             };
@@ -458,6 +491,36 @@ impl Offset {
         let b = bounds.ok_or(Error::Degenerate)?;
         let way = way.ok_or(Error::Degenerate)?;
         Ok((b.grow(1e-12 * (1.0 + b.max().to_vector().length())), way))
+    }
+
+    /// `H`'s derivative enclosures over a cell of a pole, in the frame of
+    /// the base's tangent plane at the cell's middle (a rotation only:
+    /// `H` is a difference of points), cut to a line across the direction
+    /// the curvatures don't depend on, as [`Offset::local_box`] does.
+    fn pole_box(&self, p: &pole::Pole, cell: Cell) -> Option<[IVec3; 10]> {
+        let (u, v) = (
+            (cell[0][0] + cell[0][1]) / 2.0,
+            (cell[1][0] + cell[1][1]) / 2.0,
+        );
+        let cell = match self.invariant() {
+            Some(0) => [[u, u], cell[1]],
+            Some(_) => [cell[0], [v, v]],
+            None => cell,
+        };
+        let [s, r] = p.local([[u, u], [v, v]]).map(|x| x[0]);
+        let e = p.h.eval(s, r);
+        let n = self.base.normal(u, v)?;
+        let f = Frame::new(Point3::ORIGIN, n.get(), e.du).ok()?;
+        let turn = Rigid::from_frame(&f).inverse();
+        Sheet::of(&p.h.transformed(&turn)).jet3_box(p.local(cell))
+    }
+
+    /// The point's jets over a cell of a pole, by the base's parameters,
+    /// from `H`'s enclosures in world axes.
+    fn pole_jets_over(&self, p: &pole::Pole, cell: Cell) -> Option<JVec<Interval>> {
+        let h = Sheet::of(&p.h).jet3_box(p.local(cell))?;
+        let q = pole::pole_jets(h, p.t_over(cell), p, p.along(self.distance))?;
+        Some(p.back(q))
     }
 
     /// The direction along which the base's fundamental forms don't
@@ -655,6 +718,7 @@ impl Offset {
             domain: self.domain,
             turn: self.turn,
             cells: self.cells.clone(),
+            poles: poles_within(&self.base.transformed(r), self.domain),
             bounds: moved_box(&self.bounds, |p| r.apply_point(p)),
         }
     }
@@ -678,13 +742,16 @@ impl Offset {
         };
         let mut cells: Vec<Cell> = self.cells.iter().map(|&c| map(c)).collect();
         cells.reverse();
+        let domain = map(self.domain);
+        let poles = poles_within(&base, domain);
         Ok((
             Self {
                 base,
                 distance,
-                domain: map(self.domain),
+                domain,
                 turn: self.turn,
                 cells,
+                poles,
                 bounds: moved_box(&self.bounds, |p| m.apply_point(p)),
             },
             flip,

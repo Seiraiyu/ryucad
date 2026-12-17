@@ -225,6 +225,29 @@ fn projection_finds_points_on_it_and_off_it() {
     }
 }
 
+/// Design 1448: a NURBS sphere offset over its whole domain, poles and
+/// all, regular either way short of its centre and inverted past it, in
+/// two frames; a cone's apex still refuses.
+#[test]
+fn spheres_offset_through_their_poles() {
+    use super::pole::tests::{nurbs_cone, nurbs_sphere, tilted};
+    for f in [Frame::WORLD, tilted()] {
+        let n = nurbs_sphere(f);
+        for d in [0.1, 0.5] {
+            let o = Offset::new(n.clone(), d, n.domain()).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+            assert_eq!(o.turn(), Turn::Regular);
+        }
+        let o = Offset::inverted_new(n.clone(), -2.0, n.domain()).unwrap();
+        assert_eq!(o.turn(), Turn::Inverted);
+    }
+    // The cone of pole.rs' a_cones_apex_is_no_smooth_pole.
+    let n = nurbs_cone();
+    assert_eq!(
+        Offset::new(n.clone(), 0.1, n.domain()),
+        Err(Error::Degenerate)
+    );
+}
+
 #[test]
 fn folds_and_poles_are_refused() {
     // The tube's radius is 0.7: inward past it folds.
@@ -244,14 +267,7 @@ fn folds_and_poles_are_refused() {
         Err(Error::Degenerate)
     );
     assert!(Offset::new(rev, 0.45 * inward, [[0.0, TAU], [0.0, TAU]]).is_ok());
-    // A spline sphere's poles have no certified normal.
     let sphere = Surface::Sphere(Sphere::new(Frame::WORLD, 1.0).unwrap());
-    let (n, _) = sphere.to_nurbs([[0.0; 2]; 2]).unwrap();
-    let n = Surface::Nurbs(Arc::new(n));
-    assert_eq!(n.offset(0.1), Some(Err(Error::Degenerate)));
-    let band = n.domain();
-    let band = [band[0], [band[1][0] + 0.3, band[1][1] - 0.3]];
-    assert!(Offset::new(n, 0.1, band).is_ok());
     // Analytic surfaces offset to their own kinds; NaN and empty boxes.
     assert_eq!(
         Offset::new(sphere, 0.1, [[0.0, 1.0], [0.0, 1.0]]),

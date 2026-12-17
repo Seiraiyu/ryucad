@@ -20,9 +20,6 @@
 //! t` is bounded (decided, question 2037). A cone's apex isn't smooth,
 //! and gives no pole.
 
-// Until `Offset` reads its poles (plan 29.B, Task 7).
-#![allow(dead_code)]
-
 use super::{Cell, Over, decide, icross, idot};
 use crate::geom::bound2::IVec3;
 use crate::geom::jet::{self, JVec, Jet, Num};
