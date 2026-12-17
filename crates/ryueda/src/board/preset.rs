@@ -626,13 +626,54 @@ pub fn jlc_4l_templates() -> Vec<Template> {
             c => c,
         })
         .collect();
-    vec![Template {
-        id: "jlc04161h-7628".into(),
-        name: "JLC04161H-7628".into(),
-        layers,
-        source: "https://jlcpcb.com/impedance".into(),
-        read: "2026-11-19".into(),
-    }]
+    vec![
+        Template {
+            id: "jlc04161h-7628".into(),
+            name: "JLC04161H-7628".into(),
+            layers,
+            source: "https://jlcpcb.com/impedance".into(),
+            read: "2026-11-19".into(),
+        },
+        // Read from https://jlcpcb.com/impedance on 2026-12-16 (ryueda 19.D,
+        // the owner's one read): prepreg 2116*1 0.11640mm εr 4.16, core
+        // 1.265mm εr 4.6, outer copper 0.035mm, inner 0.0152mm.
+        Template {
+            id: "jlc04161h-2116".into(),
+            name: "JLC04161H-2116".into(),
+            layers: vec![
+                StackLayer::copper(35_000),
+                StackLayer::Dielectric {
+                    thickness_nm: 116_400,
+                    form: Some(Form::Prepreg),
+                    material: Some("2116".into()),
+                    er_ppm: Some(4_160_000),
+                    loss_ppm: None,
+                    er_at_hz: None,
+                },
+                StackLayer::copper(15_200),
+                StackLayer::Dielectric {
+                    thickness_nm: 1_265_000,
+                    form: Some(Form::Core),
+                    material: Some("core".into()),
+                    er_ppm: Some(4_600_000),
+                    loss_ppm: None,
+                    er_at_hz: None,
+                },
+                StackLayer::copper(15_200),
+                StackLayer::Dielectric {
+                    thickness_nm: 116_400,
+                    form: Some(Form::Prepreg),
+                    material: Some("2116".into()),
+                    er_ppm: Some(4_160_000),
+                    loss_ppm: None,
+                    er_at_hz: None,
+                },
+                StackLayer::copper(35_000),
+            ],
+            source: "https://jlcpcb.com/impedance".into(),
+            read: "2026-12-16".into(),
+        },
+    ]
 }
 
 /// The preset a new board takes.
@@ -787,8 +828,12 @@ mod tests {
     #[test]
     fn jlc_4l_offers_its_published_build_and_jlc_2l_none() {
         let t = JLC_4L.templates();
-        assert_eq!(t.len(), 1);
+        assert_eq!(t.len(), 2);
         assert_eq!(t[0].id, "jlc04161h-7628");
+        assert_eq!(t[1].id, "jlc04161h-2116");
+        assert_eq!(t[1].stackup().thickness(), 1_598_200);
+        assert!(super::super::stackup::judge(&t[1].stackup()).is_empty());
+        assert!(!t[1].offers(&JLC_4L.stackup()));
         assert!(
             t[0].offers(&JLC_4L.stackup()),
             "a board on jlc-4l's own stackup is offered"

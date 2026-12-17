@@ -17684,7 +17684,7 @@ fn the_bucks_stackup_as_a_table() {
     );
     assert_eq!(
         bad["details"]["templates"],
-        json!(["jlc04161h-7628"]),
+        json!(["jlc04161h-7628", "jlc04161h-2116"]),
         "{bad:#}"
     );
     p.ok(&["board", "edit", &id, "--stackup", "template:jlc04161h-7628"]);

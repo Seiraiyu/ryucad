@@ -3108,7 +3108,7 @@ mod tests {
         assert_eq!(f[0].severity, Severity::Warning);
         assert_eq!(
             f[0].details,
-            json!({"preset": "jlc-4l", "offered": ["jlc04161h-7628"]})
+            json!({"preset": "jlc-4l", "offered": ["jlc04161h-7628", "jlc04161h-2116"]})
         );
     }
 
