@@ -91,6 +91,56 @@ pub fn part_from_mpn(mpn: &str) -> Option<Id> {
     Id::parse(s.trim_end_matches('-'), "part").ok()
 }
 
+/// What a decoder reads from a part number: its series and size (the
+/// `components.json` key), its family, and the dimensions, thread and
+/// ends the number itself says. Everything else comes from
+/// components.json.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decoded {
+    pub series: String,
+    pub size: String,
+    pub family: &'static str,
+    pub dimensions: Map<String, Value>,
+    pub thread: Option<String>,
+    pub ends: Option<[&'static str; 2]>,
+}
+
+/// A catalogue source. Each is one module, and this is all the rest of
+/// ryucad knows of it.
+pub struct Connector {
+    /// Its name in the cache and in a component's `catalogue.source`.
+    pub name: &'static str,
+    /// The supplier name a placed part records.
+    pub supplier: &'static str,
+    /// Its site.
+    pub site: &'static str,
+    /// The series its decoders read, which a plain sync fetches.
+    pub decoded: &'static [&'static str],
+    pub decode: fn(&str) -> Option<Decoded>,
+    /// A series' catalogue PDF.
+    pub datasheet: fn(&str) -> String,
+}
+
+/// Every catalogue source.
+pub static CONNECTORS: [Connector; 1] = [jlcmc::CONNECTOR];
+
+/// The source named `name`.
+pub fn connector(name: &str) -> Option<&'static Connector> {
+    CONNECTORS.iter().find(|c| c.name == name)
+}
+
+/// The source of a supplier's name, as a placed part records it (case aside).
+pub fn by_supplier(supplier: &str) -> Option<&'static Connector> {
+    CONNECTORS.iter().find(|c| {
+        c.supplier.eq_ignore_ascii_case(supplier) || c.name.eq_ignore_ascii_case(supplier)
+    })
+}
+
+/// The source whose decoder reads `mpn`, and what it reads.
+pub fn decode(mpn: &str) -> Option<(&'static Connector, Decoded)> {
+    CONNECTORS.iter().find_map(|c| Some((c, (c.decode)(mpn)?)))
+}
+
 /// The component `ask` describes, from `table` and what it gives.
 pub fn resolve(table: Option<&Components>, ask: &Ask) -> Result<Resolved> {
     let (mpn, series, size) = match ask.source.split_once(':') {
@@ -466,5 +516,30 @@ mod tests {
             "hgyg-z-2015-m6"
         );
         assert!(part_from_mpn("--").is_none());
+    }
+
+    #[test]
+    fn a_part_number_finds_its_connector_and_decoder() {
+        let (c, d) = decode("HGYG-Z-2015-M6-L18").unwrap();
+        assert_eq!((c.name, c.supplier), ("jlcmc", "JLCMC"));
+        assert_eq!(d.family, "rubber_mount");
+        assert!(decode("DSBA-12-50").is_none());
+        assert_eq!(
+            connector("jlcmc").unwrap().decoded,
+            ["EDLA", "EDLG", "EDLJ", "TPAA", "EMJM", "HGYG"]
+        );
+        assert!(connector("misumi").is_none());
+        assert_eq!(by_supplier("jlcmc").unwrap().name, "jlcmc");
+        assert_eq!(by_supplier("JLCMC").unwrap().name, "jlcmc");
+        assert!(by_supplier("Acme").is_none());
+        // Every decoded series has its family, and every family is ryucad's.
+        let jl = connector("jlcmc").unwrap();
+        assert_eq!(jl.decoded.len(), jlcmc::SERIES.len());
+        for s in jl.decoded {
+            assert!(jlcmc::SERIES.iter().any(|(x, _)| x == s), "{s}");
+        }
+        for (_, f) in jlcmc::SERIES {
+            assert!(crate::doc::component::family(f).is_some(), "{f}");
+        }
     }
 }

@@ -10,7 +10,7 @@
 
 use super::cache::{Break, Listed, Model};
 use crate::error::{Code, Error, Result};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 /// The site.
@@ -222,6 +222,105 @@ pub fn datasheet(series: &str) -> String {
         "{SITE}/api/overseasFaPlatform/product/downloadPDF?serialCode={series}&productCode=&modelNumber="
     )
 }
+/// JLCMC as a catalogue source.
+pub const CONNECTOR: super::Connector = super::Connector {
+    name: "jlcmc",
+    supplier: "JLCMC",
+    site: SITE,
+    decoded: &["EDLA", "EDLG", "EDLJ", "TPAA", "EMJM", "HGYG"],
+    decode,
+    datasheet,
+};
+
+/// The decoded series and their families: ryucad's generators for each,
+/// with dimensions from components.json (question 1966).
+pub const SERIES: [(&str, &str); 6] = [
+    ("EDLA", "socket_head_screw"),
+    ("EDLG", "button_head_screw"),
+    ("EDLJ", "countersunk_screw"),
+    ("TPAA", "slot_t_nut"),
+    ("EMJM", "press_in_nut"),
+    ("HGYG", "rubber_mount"),
+];
+
+/// A decimal as JLCMC writes its numbers: digits, with at most one point
+/// between digits, and no leading zero before more digits.
+fn decimal(t: &str) -> Option<&str> {
+    let (w, f) = t.split_once('.').unwrap_or((t, "0"));
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (digits(w) && digits(f) && !(w.len() > 1 && w.starts_with('0'))).then_some(t)
+}
+
+/// `M3` is `3`.
+fn metric(t: &str) -> Option<&str> {
+    decimal(t.strip_prefix('M')?)
+}
+
+fn mm(t: &str) -> Value {
+    Value::String(format!("{t} mm"))
+}
+
+/// A JLCMC part number of a decoded series, read:
+/// - `EDLA-S1-M3-L8`, a screw series: product code, thread, `L` length;
+/// - `TPAA-N-6-M3`: product code, groove width, thread;
+/// - `EMJM-S1W-M2.5-0.8`: product code, thread, plate thickness;
+/// - `HGYG-Z-2015-M6-L18`: product code, diameter and height as two
+///   digits each, thread, `L` stud length.
+pub fn decode(mpn: &str) -> Option<super::Decoded> {
+    let p: Vec<&str> = mpn.split('-').collect();
+    let (series, family) = SERIES.iter().copied().find(|(s, _)| p.first() == Some(s))?;
+    let code_ok = |c: &str| {
+        !c.is_empty()
+            && c.bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    };
+    let mut dimensions = Map::new();
+    let (size, ends) = match (series, &p[1..]) {
+        ("EDLA" | "EDLG" | "EDLJ", [code, m, l]) if code_ok(code) => {
+            let d = metric(m)?;
+            dimensions.insert("length".into(), mm(decimal(l.strip_prefix('L')?)?));
+            (format!("M{d}"), None)
+        }
+        ("TPAA", [code, groove, m]) if code_ok(code) => {
+            let d = metric(m)?;
+            decimal(groove)?;
+            (format!("{code}-{groove}-M{d}"), None)
+        }
+        ("EMJM", [code, m, plate]) if code_ok(code) => {
+            let d = metric(m)?;
+            decimal(plate)?;
+            (format!("M{d}-{plate}"), None)
+        }
+        ("HGYG", [code, spec, _, l]) if code_ok(code) => {
+            if spec.len() != 4 || !spec.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let (dia, h) = spec.split_at(2);
+            let n = |t: &str| t.trim_start_matches('0').to_owned();
+            if n(dia).is_empty() || n(h).is_empty() {
+                return None;
+            }
+            dimensions.insert("diameter".into(), mm(&n(dia)));
+            dimensions.insert("height".into(), mm(&n(h)));
+            dimensions.insert("stud_length".into(), mm(decimal(l.strip_prefix('L')?)?));
+            (format!("{spec}-M{}", metric(p[3])?), Some(["stud", "bore"]))
+        }
+        _ => return None,
+    };
+    let thread = p
+        .iter()
+        .find_map(|t| metric(t))
+        .map(|d| format!("iso_metric:M{d}"));
+    Some(super::Decoded {
+        series: series.to_owned(),
+        size,
+        family,
+        dimensions,
+        thread,
+        ends,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,5 +449,65 @@ mod tests {
             datasheet("EDLA"),
             "https://jlcmc.com/api/overseasFaPlatform/product/downloadPDF?serialCode=EDLA&productCode=&modelNumber="
         );
+    }
+
+    #[test]
+    fn every_decoded_series_reads_its_part_numbers() {
+        let d = decode("EDLA-S1-M3-L8").unwrap();
+        assert_eq!(
+            (d.series.as_str(), d.size.as_str(), d.family),
+            ("EDLA", "M3", "socket_head_screw")
+        );
+        assert_eq!(d.dimensions["length"], "8 mm");
+        assert_eq!(d.thread.as_deref(), Some("iso_metric:M3"));
+        assert_eq!(d.ends, None);
+        let d = decode("EDLJ-S1-M2.5-L5").unwrap();
+        assert_eq!((d.size.as_str(), d.family), ("M2.5", "countersunk_screw"));
+        assert_eq!(d.dimensions["length"], "5 mm");
+        assert_eq!(decode("EDLG-S1-M6-L8").unwrap().family, "button_head_screw");
+        let d = decode("TPAA-N-6-M3").unwrap();
+        assert_eq!((d.size.as_str(), d.family), ("N-6-M3", "slot_t_nut"));
+        assert!(d.dimensions.is_empty());
+        let d = decode("EMJM-S1W-M2.5-0.8").unwrap();
+        assert_eq!((d.size.as_str(), d.family), ("M2.5-0.8", "press_in_nut"));
+        let d = decode("HGYG-Z-2015-M6-L18").unwrap();
+        assert_eq!((d.size.as_str(), d.family), ("2015-M6", "rubber_mount"));
+        assert_eq!(d.dimensions["diameter"], "20 mm");
+        assert_eq!(d.dimensions["height"], "15 mm");
+        assert_eq!(d.dimensions["stud_length"], "18 mm");
+        assert_eq!(d.ends, Some(["stud", "bore"]));
+        assert_eq!(d.thread.as_deref(), Some("iso_metric:M6"));
+        // What doesn't read is no decode: never a guess.
+        for not in [
+            "EDLA-S1-M3",
+            "EDLA-S1-3-L8",
+            "EDLA-s1-M3-L8",
+            "EDLA-S1-M3-L8-X",
+            "EDLA-S1-M03-L8",
+            "EDLA-S1-M3.-L8",
+            "HGYG-Z-201-M6-L18",
+            "HGYG-Z-0015-M6-L18",
+            "TPAA-N-x-M3",
+            "DSBA-12",
+            "EDLAX-S1-M3-L8",
+            "",
+        ] {
+            assert!(decode(not).is_none(), "{not}");
+        }
+        // Every model of the committed pages decodes, and to its own params.
+        for (html, series) in [(EDLA, "EDLA"), (HGYG, "HGYG"), (TPAA, "TPAA")] {
+            for m in page(html, series, "u").unwrap().models {
+                let d = decode(&m.mpn).unwrap_or_else(|| panic!("{}", m.mpn));
+                assert_eq!(d.series, series);
+                if let Some(l) = m.params.get("Length(L)").or(m.params.get("Length")) {
+                    let k = if series == "HGYG" {
+                        "stud_length"
+                    } else {
+                        "length"
+                    };
+                    assert_eq!(d.dimensions[k], format!("{l} mm"), "{}", m.mpn);
+                }
+            }
+        }
     }
 }
