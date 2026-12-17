@@ -1089,8 +1089,9 @@ fn the_scene_equals_a_rebuild_after_every_edit() {
 }
 
 /// Design 924's scale board (ryueda 7.E) at a tenth of its parts: its
-/// planes and pours fill, and nothing is found but starved thermals and
-/// empty fills.
+/// planes and pours fill, and nothing is found but starved thermals,
+/// empty fills, and tracks that meet a pad or via off its centre (22.B's
+/// interchange warning: the generator ends its tracks at pad edges).
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -1103,9 +1104,10 @@ fn scale_boards_are_clean_at_a_tenth() {
     };
     let c = check_all(&spec);
     assert!(
-        c.findings
-            .iter()
-            .all(|f| matches!(f.code, Code::PourThermalStarved | Code::PourEmpty)),
+        c.findings.iter().all(|f| matches!(
+            f.code,
+            Code::PourThermalStarved | Code::PourEmpty | Code::DrcConnectOffCentre
+        )),
         "{:?}",
         &c.findings[..c.findings.len().min(5)]
     );
