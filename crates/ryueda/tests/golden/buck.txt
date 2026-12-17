@@ -25,7 +25,7 @@ board.buck.islands 7942396de91e5cf72683bd6f8d94da07
 board.buck.layout f3fdad51f23fadd06a5a96cc9dd5e984
 board.buck.mcad da29378a478e7982b057818982dfab9c
 board.buck.pours a78dc697b9fe8477f028c065674f3b76
-board.buck.rules fe7a56bda482307276b853507fad2c5b
+board.buck.rules 4db1edaf3a269706aa44c5a00da3c728
 board.buck.scene 11c2be82a011f7df400cc3093885c63a
 board.buck.scene.copper 8583e075c567e21e6000f3fedd0856cd
 board.buck.scene.token 038dda1be4314621fb229222c08fc497
@@ -46,3 +46,6 @@ query.buck.sheet_parts 6aec1176d64ce77f87f3181827afb91b
 query.buck.vias_gnd_in1 72d128926ebfb7a90f58e9a7ca68567f
 query.buck.within_u1 aec7e22fbe100135326d02b2a52b31ae
 query.parsed 15e866585fa5e60f441c9f93b099065c
+stackup.buck.proposed a90b3895fee2e11c86663a3ce98cb40d
+stackup.buck.table d24132776e510ad8fce1821e33c3dd51
+stackup.jlc-4l.templates cfb3cd61325f847bf14f6073ab73c86e
