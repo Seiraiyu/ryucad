@@ -5283,11 +5283,12 @@ fn a_branch_double_clicked_is_checked_out_and_the_status_line_follows() {
     show_tab(&mut h, "branches");
     shown(&mut h, "main (checked out)");
     // A double-click on arm's row: the Check out dialog.
-    // Two clicks a frame apart: a frame is 0.25 s here, inside egui's
-    // double-click delay.
+    // The harness's clock runs 0.75 s between the two clicks, past egui's
+    // 0.3 s double-click delay: give the test a longer one.
+    h.ctx
+        .options_mut(|o| o.input_options.max_double_click_delay = 2.0);
     let at = h.get_by_label("arm").rect().center();
     click(&h, at);
-    h.step();
     click(&h, at);
     h.step();
     shown(&mut h, "Switch to arm");

@@ -245,7 +245,11 @@ fn a_formed_plates_forms_are_edited_and_their_places_painted() {
     // Every form still builds (a dimple 8 across refuses 2 mm or 3 mm deep).
     let listed = p.ok(&["feature", "list", "p"]);
     assert!(
-        listed["features"].as_array().unwrap().iter().all(|f| f["ok"] == true),
+        listed["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["ok"] == true),
         "{listed}"
     );
     // Choosing the dimple reads its faces by place: p1's, and none of p5.
