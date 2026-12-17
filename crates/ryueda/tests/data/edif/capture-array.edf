@@ -1,0 +1,156 @@
+(edif CAPTURE_ARRAY
+  (edifVersion 2 0 0)
+  (edifLevel 0)
+  (keywordMap
+    (keywordLevel 0))
+  (status
+    (written
+      (timeStamp 2026 12 16 12 0 0)
+      (program "cap2edif"
+        (version "hand-written for ryueda's tests from the EDIF 2 0 0 grammar"))
+      (dataOrigin "OrCAD Capture"
+        (version "SPB 16.60"))))
+  (comment "Not written by Capture: ryueda 22.C's fixture of array ports and their members (#1535).")
+  (library MYLIB
+    (edifLevel 0)
+    (technology
+      (numberDefinition
+        (scale 1
+          (e 254 -6)
+          (unit DISTANCE))))
+    (cell BUF8
+      (cellType GENERIC)
+      (view BUF8_NORMAL
+        (viewType SCHEMATIC)
+        (interface
+          (port (array (rename D "D[0:7]") 8)
+            (direction INPUT))
+          (port (array (rename Q "Q[0:7]") 8)
+            (direction OUTPUT))
+          (designator "U?"))))
+    (cell RES
+      (cellType GENERIC)
+      (view RES_NORMAL
+        (viewType SCHEMATIC)
+        (interface
+          (port &1
+            (designator "1"))
+          (port &2
+            (designator "2"))
+          (designator "R?")))))
+  (library DES
+    (edifLevel 0)
+    (technology
+      (numberDefinition
+        (scale 1
+          (e 254 -6)
+          (unit DISTANCE))))
+    (cell SUB
+      (cellType GENERIC)
+      (view SUB_SCH
+        (viewType SCHEMATIC)
+        (interface
+          (port (array (rename B "B[0:1]") 2)
+            (direction INPUT)))
+        (contents
+          (page PAGE1
+            (instance INS20
+              (viewRef RES_NORMAL
+                (cellRef RES
+                  (libraryRef MYLIB)))
+              (designator
+                (stringDisplay "R5")))
+            (net B1
+              (joined
+                (portRef (member B 1))
+                (portRef &1
+                  (instanceRef INS20))))
+            (pageSize
+              (rectangle
+                (pt 0 -1100)
+                (pt 1700 0)))))))
+    (cell TOP
+      (cellType GENERIC)
+      (view TOP_SCH
+        (viewType SCHEMATIC)
+        (interface)
+        (contents
+          (page PAGE1
+            (instance INS1
+              (viewRef BUF8_NORMAL
+                (cellRef BUF8
+                  (libraryRef MYLIB)))
+              (designator
+                (stringDisplay "U1")))
+            (instance INS11
+              (viewRef RES_NORMAL
+                (cellRef RES
+                  (libraryRef MYLIB)))
+              (designator
+                (stringDisplay "R1")))
+            (instance INS12
+              (viewRef RES_NORMAL
+                (cellRef RES
+                  (libraryRef MYLIB)))
+              (designator
+                (stringDisplay "R2")))
+            (instance INS13
+              (viewRef RES_NORMAL
+                (cellRef RES
+                  (libraryRef MYLIB)))
+              (designator
+                (stringDisplay "R3")))
+            (instance INS14
+              (viewRef RES_NORMAL
+                (cellRef RES
+                  (libraryRef MYLIB)))
+              (designator
+                (stringDisplay "R4")))
+            (instance SUB1
+              (viewRef SUB_SCH
+                (cellRef SUB))
+              (designator
+                (stringDisplay "SUB"))
+              (property HIERARCHICALBLOCK
+                (string "YES")))
+            (net A0
+              (joined
+                (portRef (member D 0)
+                  (instanceRef INS1))
+                (portRef &1
+                  (instanceRef INS11))))
+            (net A3
+              (joined
+                (portRef (member D 3)
+                  (instanceRef INS1))
+                (portRef &1
+                  (instanceRef INS12))))
+            (netBundle QB
+              (listOfNets
+                (net Q0
+                  (joined
+                    (portRef (member Q 0)
+                      (instanceRef INS1))
+                    (portRef &1
+                      (instanceRef INS13))))
+                (net Q1
+                  (joined
+                    (portRef (member Q 1)
+                      (instanceRef INS1))
+                    (portRef &1
+                      (instanceRef INS14))
+                    (portRef (member B 1)
+                      (instanceRef SUB1))))))
+            (net BAD
+              (joined
+                (portRef (member D 9)
+                  (instanceRef INS1))
+                (portRef &2
+                  (instanceRef INS11))))
+            (pageSize
+              (rectangle
+                (pt 0 -1100)
+                (pt 1700 0))))))))
+  (design TOP
+    (cellRef TOP
+      (libraryRef DES))))

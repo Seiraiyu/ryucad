@@ -41,12 +41,13 @@ impl PathDrawing {
 }
 
 /// A feature type that draws as a datum, path or helix: `plane`, `axis`,
-/// `point`, `path` or `helix`.
+/// `point`, `coordinate_system`, `path` or `helix`.
 pub fn kind_of(ty: &str) -> Option<&'static str> {
     Some(match ty {
         "plane" => "plane",
         "axis" => "axis",
         "point" => "point",
+        "coordinate_system" => "coordinate_system",
         "path" => "path",
         "helix" => "helix",
         _ => return None,
@@ -62,13 +63,16 @@ pub struct Mark {
     pub reference: String,
     pub part: String,
     pub feature: String,
-    /// `plane`, `axis`, `point`, `path` or `helix`.
+    /// `plane`, `axis`, `point`, `coordinate_system`, `path` or `helix`.
     pub kind: &'static str,
     pub lines: Vec<(Vec<[f64; 3]>, bool)>,
     pub square: Option<[[f64; 3]; 4]>,
     /// A point datum's place: picked as a vertex is.
     pub dot: Option<[f64; 3]>,
     pub label: [f64; 3],
+    /// Whether its lines are a coordinate system's x, y and z, each in its
+    /// axis's colour unless painted.
+    pub axes: bool,
 }
 
 impl Mark {
@@ -109,21 +113,27 @@ pub fn marks(model: &Model, bounds: Option<([f64; 3], [f64; 3])>) -> Vec<Mark> {
             if f.error.is_some() || model.hidden.contains(&reference) {
                 continue;
             }
-            let (lines, square, dot, label) = match (&f.datum, kind) {
+            let (lines, square, dot, label, axes) = match (&f.datum, kind) {
                 (Some(shape), _) => {
                     let d = ryucad::render::datum_lines(shape, bounds);
                     let dot = match shape {
                         DatumShape::Point(q) => Some(*q),
                         _ => None,
                     };
-                    (d.lines, d.square, dot, d.label)
+                    (d.lines, d.square, dot, d.label, d.axes)
                 }
                 (None, "path" | "helix") => {
                     let key = (p.id.clone(), f.id.clone());
                     let Some(d) = model.paths.get(&key).filter(|d| d.points.len() > 1) else {
                         continue;
                     };
-                    (vec![(d.points.clone(), false)], None, None, d.points[0])
+                    (
+                        vec![(d.points.clone(), false)],
+                        None,
+                        None,
+                        d.points[0],
+                        false,
+                    )
                 }
                 _ => continue,
             };
@@ -136,6 +146,7 @@ pub fn marks(model: &Model, bounds: Option<([f64; 3], [f64; 3])>) -> Vec<Mark> {
                 square,
                 dot,
                 label,
+                axes,
             });
         }
     }
@@ -165,9 +176,17 @@ pub fn overlay(
             CURVE_WIDTH
         };
         bands(
-            m.lines
-                .iter()
-                .map(|(ps, dash)| (ps.as_slice(), color, *dash)),
+            m.lines.iter().enumerate().map(|(i, (ps, dash))| {
+                let c = match (painted, m.axes) {
+                    (None, true) => [
+                        ryucad::render::AXIS_X,
+                        ryucad::render::AXIS_Y,
+                        ryucad::render::AXIS_Z,
+                    ][i],
+                    _ => color,
+                };
+                (ps.as_slice(), c, *dash)
+            }),
             pr,
             size,
             scale,
@@ -279,5 +298,35 @@ mod tests {
                 .fold(0.0f64, f64::max)
         };
         assert!(spread(&painted) > 1.5 * spread(&plain));
+    }
+
+    #[test]
+    fn a_coordinate_system_is_a_triad_in_the_axes_colours() {
+        use ryucad::render::{AXIS_X, AXIS_Y, AXIS_Z};
+        let mut model = Model::default();
+        model.apply_part(&json!({"part": "p", "revision": "r1", "features": [
+            {"id": "cs", "type": "coordinate_system", "ok": true, "hash": "5",
+             "datum": {"kind": "coordinate_system", "origin_m": [0.0, 0.0, 0.0],
+                       "x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}}]}));
+        let ms = marks(&model, Some(([0.0; 3], [0.1, 0.0, 0.0])));
+        assert_eq!(ms.len(), 1);
+        assert_eq!(ms[0].kind, "coordinate_system");
+        assert!(ms[0].axes && ms[0].square.is_none() && ms[0].dot.is_none());
+        assert_eq!(ms[0].lines.len(), 3);
+        let camera = ryucad::view::frame(
+            [0.0; 3],
+            [0.02, 0.02, 0.02],
+            ryucad::view::StandardView::Iso,
+            ryucad::view::DEFAULT_PROJECTION,
+        );
+        let pr = Projector::new(&camera, 1.0, [0.005, 0.005, 0.005], 0.02);
+        let size = [400.0, 400.0];
+        let (lines, _) = overlay(&ms, |_| None, &pr, size, 1.0);
+        let has = |c: Rgb| lines.iter().any(|(_, k)| *k == c);
+        assert!(has(AXIS_X) && has(AXIS_Y) && has(AXIS_Z));
+        // Painted, all three take the paint.
+        let red = [1.0, 0.0, 0.0];
+        let (lines, _) = overlay(&ms, |_| Some(red), &pr, size, 1.0);
+        assert!(lines.iter().all(|(_, c)| *c == red));
     }
 }

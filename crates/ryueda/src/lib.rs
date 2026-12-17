@@ -73,19 +73,24 @@ pub mod pdf;
 pub mod pdm;
 pub mod pin;
 pub mod pintable;
+pub mod pmap;
 pub mod profile;
 pub mod project;
 pub mod props;
 pub mod proto;
+pub mod query;
+pub mod querytext;
 pub mod refs;
 pub mod review;
 pub mod scene;
 pub mod schem;
 pub mod schemcmd;
+pub mod select;
 pub mod server;
 pub mod session;
 pub mod si;
 pub mod sim;
+pub mod skills;
 pub mod sourcing;
 pub mod standards;
 pub mod style;
@@ -148,7 +153,20 @@ pub const PREFERENCE_KEYS: &[&str] = &[
     "ui.flash_changes",
     "ui.follow_shows",
     "ui.board_layers",
+    "ui.select_filter",
+    "ui.recent_queries",
 ];
+
+/// The kinds the window's selection filter names (ryueda 19.C): a
+/// board's pickable owners, and a sheet's in the query's words.
+pub const FILTER_BOARD: &[&str] = &[
+    "part", "pad", "track", "via", "pour", "hole", "drawing", "keepout", "outline",
+];
+pub const FILTER_SHEET: &[&str] = &[
+    "part", "pin", "wire", "label", "port", "rail", "bus", "sheet", "region", "note",
+];
+/// How many recent queries the window keeps.
+pub const RECENT_QUERIES: usize = 20;
 
 impl ryu_session::prefs::Schema for Eda {
     const CONFIG_DIR_VAR: &'static str = "RYUEDA_CONFIG_DIR";
@@ -197,6 +215,26 @@ impl ryu_session::prefs::Schema for Eda {
                     })
                 })
             }),
+            // The kinds a click, hover or box picks, per canvas; a canvas
+            // left out picks every kind (ryueda 19.C).
+            "ui.select_filter" => value.as_object().is_some_and(|m| {
+                m.iter().all(|(k, v)| {
+                    let words = match k.as_str() {
+                        "board" => FILTER_BOARD,
+                        "sheet" => FILTER_SHEET,
+                        _ => return false,
+                    };
+                    v.as_array().is_some_and(|a| {
+                        a.iter()
+                            .all(|w| w.as_str().is_some_and(|w| words.contains(&w)))
+                    })
+                })
+            }),
+            "ui.recent_queries" => value.as_array().is_some_and(|a| {
+                a.len() <= RECENT_QUERIES
+                    && a.iter()
+                        .all(|q| q.as_str().is_some_and(|q| !q.is_empty() && q.len() <= 1000))
+            }),
             _ => false,
         }
     }
@@ -213,6 +251,8 @@ impl ryu_session::prefs::Schema for Eda {
             "ui.layout" | "ui.keys" => Some(json!({})),
             "ui.flash_changes" | "ui.follow_shows" => Some(json!(true)),
             "ui.board_layers" => Some(json!({})),
+            "ui.select_filter" => Some(json!({})),
+            "ui.recent_queries" => Some(json!([])),
             "pdm.dependents" => Some(json!([])),
             "review.url" => Some(json!(ryu_review::DEFAULT_URL)),
             _ => None,
@@ -259,6 +299,11 @@ mod prefs_tests {
             ("ui.follow_shows", json!(false)),
             ("app.window", json!({"size": [1280, 800]})),
             (
+                "ui.select_filter",
+                json!({"board": ["track", "via"], "sheet": ["part", "pin"]}),
+            ),
+            ("ui.recent_queries", json!(["kind=via net=GND", "tag=dnp"])),
+            (
                 "ui.board_layers",
                 json!({"copper.in1": {"colour": "#5ab45a", "alpha": 128, "outlined": true},
                        "silk": {"alpha": 0}}),
@@ -279,6 +324,22 @@ mod prefs_tests {
             assert!(!super::Eda::accepts("ui.board_layers", &bad), "{bad}");
         }
         assert_eq!(super::Eda::default_of("ui.board_layers"), Some(json!({})));
+        // The filter names kinds the window picks, nothing else (ryueda 19.C).
+        for bad in [
+            json!({"board": ["teapot"]}),
+            json!({"sheet": ["via"]}),
+            json!({"board": "track"}),
+            json!({"layers": []}),
+        ] {
+            assert!(!super::Eda::accepts("ui.select_filter", &bad), "{bad}");
+        }
+        assert!(!super::Eda::accepts("ui.recent_queries", &json!([1])));
+        assert!(!super::Eda::accepts(
+            "ui.recent_queries",
+            &json!(vec!["q"; 21])
+        ));
+        assert_eq!(super::Eda::default_of("ui.select_filter"), Some(json!({})));
+        assert_eq!(super::Eda::default_of("ui.recent_queries"), Some(json!([])));
         assert!(!super::Eda::accepts("ui.theme", &json!("blue")));
         assert!(!super::Eda::accepts("ui.flash_changes", &json!("yes")));
         assert_eq!(super::Eda::default_of("ui.theme"), Some(json!("system")));

@@ -1,6 +1,6 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
-board.breakout.bottom.svg a86687413818d71e0c2b9ff34c78b7ed
-board.breakout.drc 582b19e01ce3bfef08fb4303965cef16
+board.breakout.bottom.svg da4b138610814f07e9fffd12038734a9
+board.breakout.drc a62e13985bcb973d0b85508b06ce7fe3
 board.breakout.export.breakout-bom-jlc.csv 95a34369b6d5ee1764a169c8406eed50
 board.breakout.export.breakout-bom.csv 4945c2859f6f0d99ddb29a40404b044c
 board.breakout.export.breakout-copper-bottom.gbl 398b74f60aeb1f2753816928642ea964
@@ -19,8 +19,8 @@ board.breakout.export.manifest.json 568dc1298990bae3011e28d781e33470
 board.breakout.islands 86841a7d6c106e2a7574b1bb22d7764f
 board.breakout.layout b753237f8cb1d9b51844a8e9f0001dc1
 board.breakout.show 3924d3783a9887679db19a8eff823431
-board.breakout.top.png ce984cd3b03ee04d7aff8206a6409517
-board.four.drc 8f3d7851e56c527b08790dc7e61cae81
+board.breakout.top.png e7f2eaddcc35a6605c15e37cf10632d7
+board.four.drc c25460f1d4e36f4c893294908d4c3ff4
 board.four.export.breakout-bom-jlc.csv 95a34369b6d5ee1764a169c8406eed50
 board.four.export.breakout-bom.csv 4945c2859f6f0d99ddb29a40404b044c
 board.four.export.breakout-copper-bottom.gbl 3f8861561ccfe6049eca4312a5f560f4
@@ -38,13 +38,13 @@ board.four.export.breakout-pth.drl 70b2bcfa0817e909d41d44dd6fbccff7
 board.four.export.breakout-silk-bottom.gbo d15c4fe753100d3975f2b2d43049bbe1
 board.four.export.breakout-silk-top.gto 7cbf88cf44fed05d71adb4eea5d9f4a4
 board.four.export.manifest.json 327634da8ebe5133999a3c3fb2a23847
-board.four.in1.svg acc90a04133a0aaaf16c81232a0fe2b2
+board.four.in1.svg 858048ca79a2a915b980d7739e1f8bf9
 board.four.islands 9d6ed93c3ad1b1d1f4f32fa061ca7e78
 board.four.layout 41edf8ab72fe8b5b7f801de4e8d08f08
 board.four.padstack.footprint ab9b07319454a374a6efd94de7604bdd
 board.four.padstack.via 526fdcb835b5f050b64b4897d919eb38
 board.four.show 5e2c3aaf8a9794357eb763d670f8ded2
-board.notch.drc 582b19e01ce3bfef08fb4303965cef16
+board.notch.drc a62e13985bcb973d0b85508b06ce7fe3
 board.notch.export.breakout-bom-jlc.csv 95a34369b6d5ee1764a169c8406eed50
 board.notch.export.breakout-bom.csv 4945c2859f6f0d99ddb29a40404b044c
 board.notch.export.breakout-copper-bottom.gbl 398b74f60aeb1f2753816928642ea964
@@ -62,8 +62,8 @@ board.notch.export.breakout-silk-top.gto 7cbf88cf44fed05d71adb4eea5d9f4a4
 board.notch.export.manifest.json 568dc1298990bae3011e28d781e33470
 board.notch.ipc2581 cee7e037da27b9807d6a2a518b1a7c39
 board.notch.show 3924d3783a9887679db19a8eff823431
-board.notch.top.png 41923722b8fd3adcca534c85f2ce0307
-board.place.drc d4984290fd7aa88347fe205beb2f3283
+board.notch.top.png 47b7053888ab2049d38970d84391ece2
+board.place.drc 89c3e76730959b0b0867d31c65978986
 board.place.export.breakout-bom-jlc.csv 95a34369b6d5ee1764a169c8406eed50
 board.place.export.breakout-bom.csv 4945c2859f6f0d99ddb29a40404b044c
 board.place.export.breakout-copper-bottom.gbl 398b74f60aeb1f2753816928642ea964
@@ -83,7 +83,7 @@ board.place.legalised 238c5ab0f113039dbad552deeb4c6b6c
 board.place.show 860a1d1a26cafe4cfeb52b4e6b794c8c
 board.place.silk.bottom.svg 77f57657c588e11bf0e68853ca46b9c8
 board.pour.bottom.svg e3ad803f1a59c4fda0459fdaeed511f4
-board.pour.drc 74d7ca5d677f9ca3755a41bef8be1c37
+board.pour.drc e01407217b8a73aee3e4cfc7a2c01797
 board.pour.export.breakout-bom-jlc.csv 95a34369b6d5ee1764a169c8406eed50
 board.pour.export.breakout-bom.csv 4945c2859f6f0d99ddb29a40404b044c
 board.pour.export.breakout-copper-bottom.gbl 543ca0713c461790ca717c02848bca67
@@ -109,14 +109,14 @@ board.route.impedance.calc 328835f1212080067b783659114e4a44
 board.route.length 9b9c47649864c3cc44dbab8915408d24
 board.route.pair 148309f3c5b2374a6a915476317d45aa
 board.route.pair.copper-top.gbr 247d07588c8df63e5b797fe922fb5d9a
-board.route.pair.drc 1db503966cd462c809b6911a3a6e5856
+board.route.pair.drc 288f46213b27a7f0c7ac2aa57cc23bcb
 board.route.shove e2a99c67f4416e9d275cdcc46da572fe
 board.route.tune 682f7727ccaafea171eddc6c663718cb
 board.route.tune.skew 76099dd01fce74b37e98a230ef343981
 board.route.via-move 1ca27c84213b6d6eb6ff4015e80a983b
 board.route.vias 2e639cf69a85f233afa18a4df98bdb65
 board.route.walkaround 09c9b426340ace463e39f3224ae40057
-board.rules.drc 5f1d3497c455dd970ea6e6e040a51008
+board.rules.drc 946a23ce10459e2a9489163b138f33a6
 board.rules.export.manifest.json 6ffafa1e523b08d1cff970216b2c6863
 board.rules.measure f8f2bcedabf75b780119da4eb9871a19
 board.rules.show 1608e7d7260f7f6f4cd298496e48672b

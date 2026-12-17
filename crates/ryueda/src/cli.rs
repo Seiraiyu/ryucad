@@ -104,6 +104,19 @@ enum Command {
         /// One code, such as not_found.
         code: Option<String>,
     },
+    /// Guides for agents, as Markdown: this build's skills and their
+    /// references (`ryueda docs ryueda-board`, `ryueda docs board/routing`),
+    /// or the list of them. The same text `ryueda skills install` installs.
+    Docs {
+        /// A skill (ryueda-board, or board), a reference (board/routing, or
+        /// routing), or agents-md; the list when left out.
+        topic: Option<String>,
+    },
+    /// Agent skills: list them and what is installed, or install them for
+    /// agents (into ~/.claude/skills, or --dir). The installers run `skills
+    /// install` for you.
+    #[command(subcommand)]
+    Skills(SkillsCmd),
     /// Open a project (this folder by default) in the desktop app,
     /// ryueda-app; RYUEDA_APP names another.
     Open {
@@ -119,6 +132,10 @@ enum Command {
         unit: Option<Unit>,
         #[arg(long)]
         library: bool,
+        /// Write no AGENTS.md (nor CLAUDE.md naming it); by default each is
+        /// written when the folder has none, pointing agents at `ryueda docs`.
+        #[arg(long)]
+        no_agents_md: bool,
     },
     /// The project, its libraries and their revisions.
     Info,
@@ -593,6 +610,23 @@ enum Command {
         #[command(flatten)]
         rev: Rev,
     },
+    /// What a query selects (ryueda 19.C): references on --board's board
+    /// or in --block's sheets. QUERY is the text form (`kind=via
+    /// net=GND layer=in1`, `within=0.25mm:(kind=smd_pad)`, `!tag=dnp`,
+    /// `a | b`, `capacitance>=100nF`) or JSON; --json parses it and
+    /// prints both forms, needing no board, so a selection's query can be
+    /// pasted into a rule's scope.
+    Query {
+        query: String,
+        #[arg(long, conflicts_with = "block")]
+        board: Option<String>,
+        #[arg(long)]
+        block: Option<String>,
+        #[arg(long, conflicts_with_all = ["board", "block"])]
+        json: bool,
+        #[command(flatten)]
+        rev: Rev,
+    },
     /// Add, edit, delete or list rails: project-wide nets (GND, 3V3).
     #[command(subcommand)]
     Rail(RailCmd),
@@ -688,6 +722,15 @@ enum Command {
         remove: bool,
         #[arg(long)]
         clear: bool,
+        /// Select what a query matches (`ryueda query`'s text form), on
+        /// --board's board or in --block's sheets; with --add or --remove
+        /// it changes the selection.
+        #[arg(long, conflicts_with = "clear")]
+        query: Option<String>,
+        #[arg(long, requires = "query", conflicts_with = "block")]
+        board: Option<String>,
+        #[arg(long, requires = "query")]
+        block: Option<String>,
     },
     /// What a participant has selected (the one person attached by
     /// default), each reference with what it names. Through the daemon.
@@ -775,6 +818,32 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum SkillsCmd {
+    /// This build's skills, each with its description and references, and
+    /// its state in the folder: installed (this build's), stale (another
+    /// build's), missing, or foreign (a folder of that name ryueda didn't
+    /// write).
+    List {
+        /// The skills folder (CLAUDE_CONFIG_DIR's skills, else
+        /// ~/.claude/skills).
+        // Its own id: `dir` is the global -C's, and would take this value too.
+        #[arg(long = "dir", id = "skills_dir", value_name = "DIR")]
+        dir: Option<PathBuf>,
+    },
+    /// Write this build's skills into the folder, each stamped with this
+    /// version and marked as ryueda's. Only ryueda's own skill folders are
+    /// replaced, or removed when no longer shipped; any other folder is left
+    /// alone, with a warning.
+    Install {
+        /// The skills folder (CLAUDE_CONFIG_DIR's skills, else
+        /// ~/.claude/skills).
+        // Its own id: `dir` is the global -C's, and would take this value too.
+        #[arg(long = "dir", id = "skills_dir", value_name = "DIR")]
+        dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
 enum ConfigCmd {
     /// A preference's value, or every one's.
     Get { key: Option<String> },
@@ -838,8 +907,9 @@ enum ImportCmd {
         /// <library>.pretty folders, or a .pretty folder (repeatable).
         #[arg(long = "footprints", value_name = "DIR")]
         footprints: Vec<PathBuf>,
-        /// What KiCad's model variables (${KICAD9_3DMODEL_DIR},
-        /// ${KIPRJMOD}, ...) stand for, tried in turn (repeatable).
+        /// Where KiCad's path variables (${KICAD10_3DMODEL_DIR},
+        /// ${KICAD9_3DMODEL_DIR}, ...) point, tried before the environment,
+        /// KiCad's own settings and its default folders (repeatable).
         #[arg(long = "models", value_name = "DIR")]
         models: Vec<PathBuf>,
         /// What Sim.Library paths' variables (${KICAD9_SYMBOL_DIR}, ...)
@@ -2328,6 +2398,11 @@ enum BoardCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         stackup: Option<String>,
+        /// The board's preset (jlc-2l, jlc-4l or the project's own): its
+        /// rules, capabilities and default stackup apply from now on; a
+        /// board with its own stackup keeps it.
+        #[arg(long)]
+        preset: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2349,8 +2424,9 @@ enum BoardCmd {
         r#ref: Option<String>,
         /// X,Y (lengths; bare numbers in the project's unit). Re-placing a
         /// part keeps its constraints, group and designator place unless the
-        /// request changes them; --at puts it on the top unless --side says
-        /// bottom; without --at a placed part stays where it is, on its
+        /// request changes them, and its side unless --side is given (a part
+        /// placed for the first time is on the top unless --side says
+        /// bottom); without --at a placed part stays where it is, on its
         /// side, unless a constraint given doesn't hold there: then the
         /// legaliser moves it, its entry says moved_from and the answer's
         /// moved says from where to where. Parts placed by one request don't
@@ -2360,7 +2436,8 @@ enum BoardCmd {
         /// Degrees counterclockwise.
         #[arg(long, allow_hyphen_values = true)]
         rotation: Option<String>,
-        /// The side: top (the default) or bottom. A bottom part is its
+        /// The side: top or bottom; a placed part keeps its own, a new one
+        /// is on the top. A bottom part is its
         /// footprint mirrored about its own y axis, then turned by --rotation
         /// counterclockwise as seen from the top.
         #[arg(long)]
@@ -2609,7 +2686,9 @@ enum BoardCmd {
         /// --through or --via was given, search for one round the obstacle
         /// or through other layers by vias, each certified by DRC; the
         /// answer's `searched` says what it tried and chose. off: refuse as
-        /// asked. --mode strict never searches.
+        /// asked. --mode strict never searches. A search (and
+        /// --candidates) never uses an inner layer another net's pour
+        /// holds, a plane, unless the route starts or ends on it.
         #[arg(long)]
         search: Option<String>,
         /// Answer up to K routes DRC passes without writing (1 to 8),
@@ -2915,9 +2994,13 @@ enum BoardCmd {
     /// reads, over pads?) and open connections; each net's tracks, vias,
     /// layers and pours; the board's open connections, findings by code,
     /// copper density per 5 mm cell and free squares. --ref and --net
-    /// narrow it, each repeatable.
+    /// narrow it, each repeatable; a REF may also follow the board
+    /// (`board describe B U2`).
     Describe {
         board: String,
+        /// Parts or pads, as --ref names them.
+        #[arg(value_name = "REF")]
+        items: Vec<String>,
         #[arg(long = "ref")]
         refs: Vec<String>,
         #[arg(long = "net")]
@@ -2970,7 +3053,7 @@ enum BoardCmd {
     /// fanout.direction, .stub_max and .pads apply. --via-in-pad PAD lets
     /// one pad (an exposed pad) take its via in its own copper. What DRC
     /// passes is written as one change; the rest is listed under `left`
-    /// with why.
+    /// with why. --id P names the pad's copper P-<pad>-….
     Fanout {
         board: String,
         #[arg(value_name = "REF")]
@@ -2983,6 +3066,11 @@ enum BoardCmd {
         layer: Option<String>,
         #[arg(long = "via-in-pad", value_name = "PAD")]
         via_in_pad: Vec<String>,
+        /// Name what it writes: each pad's stub tracks <ID>-<pad>-0,
+        /// -1 … and its via <ID>-<pad>-v0, the pad as an ID (U3/57 as
+        /// u3-57), so a script can name them later.
+        #[arg(long)]
+        id: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2991,21 +3079,38 @@ enum BoardCmd {
     /// layer and point. --net for one net, --ref for a part's.
     Ratsnest {
         board: String,
+        /// Only these nets' connections; repeatable.
         #[arg(long)]
-        net: Option<String>,
+        net: Vec<String>,
         #[arg(long = "ref")]
         reference: Option<String>,
     },
     /// Waive a finding by ID with --reason (kept with its measurement as a
     /// limit: a finding that gets worse counts again), or --remove its
-    /// waiver. Shorts can't be waived.
+    /// waiver; or with --from-import every finding that import's source
+    /// carried, each limited by its recorded measurement. Shorts can't be
+    /// waived.
     Waive {
         board: String,
-        finding: String,
+        #[arg(required_unless_present = "from_import")]
+        finding: Option<String>,
         #[arg(long)]
         reason: Option<String>,
         #[arg(long, conflicts_with = "reason")]
         remove: bool,
+        /// Waive what this import's source carried (`import list` names
+        /// them): `board drc` marks those findings `from_source`. Each
+        /// waiver's reason is written for you (`carried from <source>`), so
+        /// give no --reason.
+        #[arg(
+            long = "from-import",
+            value_name = "IMPORT",
+            conflicts_with_all = ["finding", "reason", "remove"]
+        )]
+        from_import: Option<String>,
+        /// Only findings of these codes, with --from-import (repeatable).
+        #[arg(long = "code", requires = "from_import")]
+        codes: Vec<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3061,7 +3166,7 @@ enum BoardCmd {
 
 #[derive(Subcommand)]
 enum TrackCmd {
-    /// A track: --net, --layer and --path, or --ops for several (all or nothing).
+    /// A track: --net, --layer and --path, or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
     Add {
         board: String,
         /// The net: sda, s1/<net>, rail:gnd (`board show --pads` gives each pad's).
@@ -3086,10 +3191,14 @@ enum TrackCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "width", "path", "id"])]
         ops: Option<String>,
+        /// Write even if the write adds DRC errors; without it, such a
+        /// write is refused with route_blocked and the findings, as route's.
+        #[arg(long)]
+        allow_errors: bool,
         #[command(flatten)]
         expect: Expect,
     },
-    /// Change a track's net, layer, width or path.
+    /// Change a track's net, layer, width or path; refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
     Edit {
         board: String,
         track: String,
@@ -3113,6 +3222,10 @@ enum TrackCmd {
         /// Unlock it.
         #[arg(long)]
         unlock: bool,
+        /// Write even if the write adds DRC errors; without it, such a
+        /// write is refused with route_blocked and the findings, as route's.
+        #[arg(long)]
+        allow_errors: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3161,7 +3274,7 @@ enum TrackCmd {
 
 #[derive(Subcommand)]
 enum ViaCmd {
-    /// A via: --net and --at (through the board unless --from or --to), or --ops for several (all or nothing).
+    /// A via: --net and --at (through the board unless --from or --to), or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
     Add {
         board: String,
         #[arg(long)]
@@ -3192,6 +3305,10 @@ enum ViaCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id", "diameter_on", "unused"])]
         ops: Option<String>,
+        /// Write even if the write adds DRC errors; without it, such a
+        /// write is refused with route_blocked and the findings, as route's.
+        #[arg(long)]
+        allow_errors: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3247,7 +3364,7 @@ enum ViaCmd {
 
 #[derive(Subcommand)]
 enum HoleCmd {
-    /// An unplated hole: --at and --drill, or --ops for several (all or nothing).
+    /// An unplated hole: --at and --drill, or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
     Add {
         board: String,
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
@@ -3260,6 +3377,10 @@ enum HoleCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["at", "drill", "id"])]
         ops: Option<String>,
+        /// Write even if the write adds DRC errors; without it, such a
+        /// write is refused with route_blocked and the findings, as route's.
+        #[arg(long)]
+        allow_errors: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -5348,8 +5469,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             add,
             remove,
             clear,
+            query,
+            board,
+            block,
         } => {
-            if refs.is_empty() != *clear {
+            if (refs.is_empty() && query.is_none()) != *clear {
                 return Err(Error::new(
                     Code::Usage,
                     "name references to select, or --clear, not both",
@@ -5357,6 +5481,9 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             }
             Request::SelectionSet {
                 refs: refs.clone(),
+                query: query.clone().map(serde_json::Value::String),
+                board: board.clone(),
+                block: block.clone(),
                 mode: if *add {
                     SelectMode::Add
                 } else if *remove {
@@ -6646,6 +6773,20 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             refs: refs.clone(),
             rev: rev.rev.clone(),
         },
+        Command::Query { query, board, block, json, rev } => Request::Query {
+            query: if query.trim_start().starts_with('{') {
+                serde_json::from_str(query).map_err(|e| {
+                    Error::new(Code::QueryInvalid, format!("the JSON query doesn't read: {e}"))
+                        .with("term", query.as_str())
+                })?
+            } else {
+                serde_json::Value::String(query.clone())
+            },
+            board: board.clone(),
+            block: block.clone(),
+            parse_only: *json,
+            rev: rev.rev.clone(),
+        },
         Command::Rail(RailCmd::Add {
             name,
             id,
@@ -6847,8 +6988,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             cutouts,
             layers,
             stackup,
+            preset,
             expect,
         }) => Request::BoardEdit { dry_run: false, brief: false,
+            preset: preset.clone(),
             board: board.clone(),
             name: name.clone(),
             outline: outline
@@ -7062,7 +7205,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ask["net"] = serde_json::json!(net);
             Request::BoardPair { dry_run: false, brief: false, board: board.clone(), ask, expected_revision: expect.expect.clone() }
         }
-        Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, expect })) => Request::BoardTrackAdd { dry_run: false, brief: false,
+        Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, allow_errors, expect })) => Request::BoardTrackAdd { dry_run: false, brief: false, allow_errors: *allow_errors,
             board: board.clone(),
             net: net.clone(),
             layer: layer.clone(),
@@ -7072,10 +7215,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Track(TrackCmd::Edit { board, track, net, layer, width, path, ops, lock, unlock, expect })) => match ops {
+        Command::Board(BoardCmd::Track(TrackCmd::Edit { board, track, net, layer, width, path, ops, lock, unlock, allow_errors, expect })) => match ops {
             Some(o) => {
                 let (net, layer, width, path) = track_edit_ops(&json_arg("--ops", o)?)?;
-                Request::BoardTrackEdit { dry_run: false, brief: false,
+                Request::BoardTrackEdit { dry_run: false, brief: false, allow_errors: *allow_errors,
                     board: board.clone(),
                     track: track.clone(),
                     net,
@@ -7086,7 +7229,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                     expected_revision: expect.expect.clone(),
                 }
             }
-            None => Request::BoardTrackEdit { dry_run: false, brief: false,
+            None => Request::BoardTrackEdit { dry_run: false, brief: false, allow_errors: *allow_errors,
                 board: board.clone(),
                 track: track.clone(),
                 net: net.clone(),
@@ -7118,7 +7261,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             tracks: tracks.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, diameter_on, unused, ops, expect })) => Request::BoardViaAdd { dry_run: false, brief: false,
+        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, diameter_on, unused, ops, allow_errors, expect })) => Request::BoardViaAdd { dry_run: false, brief: false, allow_errors: *allow_errors,
             diameter_on: diameter_on.clone(),
             unused: unused.clone(),
             board: board.clone(),
@@ -7145,7 +7288,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             vias: vias.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, id, ops, expect })) => Request::BoardHoleAdd { dry_run: false, brief: false,
+        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, id, ops, allow_errors, expect })) => Request::BoardHoleAdd { dry_run: false, brief: false, allow_errors: *allow_errors,
             board: board.clone(),
             at: at.as_deref().map(|a| point_arg("--at", a)).transpose()?,
             drill: drill.clone(),
@@ -7213,7 +7356,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             reference,
         }) => Request::BoardRatsnest {
             board: board.clone(),
-            net: net.clone(),
+            net: None,
+            nets: net.clone(),
             reference: reference.clone(),
         },
         Command::Board(BoardCmd::Length { board, net, class }) => Request::BoardLength {
@@ -7253,6 +7397,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             classes,
             layer,
             via_in_pad,
+            id,
             expect,
         }) => Request::BoardFanout {
             dry_run: false,
@@ -7263,6 +7408,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             classes: classes.clone(),
             layer: layer.clone(),
             via_in_pad: via_in_pad.clone(),
+            id: id.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Unroute {
@@ -7310,9 +7456,9 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                     "to_layer": to_layer, "count": count}),
             }
         }
-        Command::Board(BoardCmd::Describe { board, refs, nets }) => Request::BoardDescribe {
+        Command::Board(BoardCmd::Describe { board, items, refs, nets }) => Request::BoardDescribe {
             board: board.clone(),
-            refs: refs.clone(),
+            refs: items.iter().chain(refs).cloned().collect(),
             nets: nets.clone(),
         },
         Command::Board(BoardCmd::Overlaps { board, kind, layer }) => Request::BoardOverlaps {
@@ -7731,13 +7877,28 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         },
         Command::Board(BoardCmd::Waive {
             board,
+            from_import: Some(import),
+            codes,
+            expect,
+            ..
+        }) => Request::BoardWaiveImport {
+            dry_run: false,
+            brief: false,
+            board: board.clone(),
+            import: import.clone(),
+            codes: codes.clone(),
+            expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Waive {
+            board,
             finding,
             reason,
             remove,
             expect,
+            ..
         }) => Request::BoardWaive { dry_run: false, brief: false,
             board: board.clone(),
-            finding: finding.clone(),
+            finding: finding.clone().expect("clap requires a finding without --from-import"),
             reason: reason.clone(),
             remove: *remove,
             expected_revision: expect.expect.clone(),
@@ -7869,6 +8030,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         },
         Command::Version
         | Command::Errors { .. }
+        | Command::Docs { .. }
+        | Command::Skills(_)
         | Command::Open { .. }
         | Command::Init { .. }
         | Command::Watch { .. }
@@ -7937,15 +8100,21 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
     match &cli.command {
         Command::Version => Ok(json!(VersionInfo::current())),
         Command::Errors { code } => ryueda::error::details::listing(code.as_deref()),
+        Command::Docs { .. } => unreachable!("main answers docs"),
+        Command::Skills(cmd) => skills(cmd, &here, warnings),
         Command::Open { dir } => {
             let dir = dir.as_ref().map_or_else(|| here.clone(), |d| here.join(d));
             let dir = ryueda::source::plain(dir.canonicalize().map_err(|e| Error::io(&dir, &e))?);
             client::open(&dir)
         }
-        Command::Init { unit, library } => {
+        Command::Init {
+            unit,
+            library,
+            no_agents_md,
+        } => {
             let root =
                 ryueda::source::plain(here.canonicalize().map_err(|e| Error::io(&here, &e))?);
-            server::init(&root, *unit, *library)
+            server::init_with(&root, *unit, *library, !*no_agents_md)
         }
         Command::Daemon(DaemonCmd::Run { idle_timeout }) => {
             let idle = idle_timeout.map_or(daemon::DEFAULT_IDLE, Duration::from_secs);
@@ -8584,6 +8753,179 @@ fn version_flag(args: &[String]) -> bool {
     !flags.is_empty() && rest.iter().all(|a| *a == "--pretty")
 }
 
+/// Top-level help's last words: where an agent starts (owner's ruling,
+/// 2026-12-16).
+const ROOT_GUIDE: &str = "Agents: start with `ryueda docs` (guides from this build: the loop, schematics, boards, parts, review, pitfalls), or `ryueda docs <topic>`. `ryueda skills install` puts them in ~/.claude/skills as agent skills (the installers do it for you). Every command answers one JSON document; `ryueda errors` lists the error codes.";
+
+/// The skill whose guide covers a top-level command (ryueda 15.F).
+fn guide_for(command: &str) -> &'static str {
+    match command {
+        "board" | "preset" | "class" | "query" => "ryueda-board",
+        "block" | "component" | "connect" | "disconnect" | "nc" | "net" | "instance" | "rail"
+        | "design" | "netlist" | "erc" | "lint" | "annotate" | "tag" | "title-block" | "style"
+        | "place" | "layout" | "describe" | "render" | "output" | "scene" => "ryueda-schematic",
+        "lib" | "symbol" | "footprint" | "libcomp" | "parts" | "import" | "standards" => {
+            "ryueda-parts"
+        }
+        "review" | "comment" | "comments" | "assume" | "sim" | "check" => "ryueda-review",
+        _ => "ryueda-start",
+    }
+}
+
+/// The guide for the command a whole argv names: its first word that
+/// isn't a flag or a global flag's value.
+fn guide_of(args: &[String]) -> &'static str {
+    let mut words = args.iter().skip(1);
+    while let Some(w) = words.next() {
+        match w.as_str() {
+            "-C" | "--as" | "--assume" | "--confirm" | "--assume-ref" | "--assume-field" => {
+                words.next();
+            }
+            w if w.starts_with('-') => {}
+            w => return guide_for(w),
+        }
+    }
+    "ryueda-start"
+}
+
+/// The CLI's command, every help pointing at its guide: the top level at
+/// `ryueda docs` and the skills, every other command (groups and leaves)
+/// at its group's skill (ryueda 15.F, question 1999).
+fn command() -> clap::Command {
+    use clap::CommandFactory;
+    fn point(c: clap::Command, guide: &'static str) -> clap::Command {
+        let names: Vec<String> = c
+            .get_subcommands()
+            .map(|s| s.get_name().to_owned())
+            .collect();
+        let line = format!(
+            "Guide: `ryueda docs {guide}` (every guide: `ryueda docs`; as agent skills: `ryueda skills install`)."
+        );
+        // A command's own long help (testbench ops) keeps its text first.
+        let long = match c.get_after_long_help() {
+            Some(own) => format!("{own}\n\n{line}"),
+            None => line.clone(),
+        };
+        let c = c.after_help(line).after_long_help(long);
+        names
+            .iter()
+            .fold(c, |c, n| c.mut_subcommand(n, |s| point(s, guide)))
+    }
+    let root = Cli::command()
+        .after_help(ROOT_GUIDE)
+        .after_long_help(ROOT_GUIDE);
+    let names: Vec<String> = root
+        .get_subcommands()
+        .map(|s| s.get_name().to_owned())
+        .collect();
+    names.iter().fold(root, |root, n| {
+        root.mut_subcommand(n, |s| point(s, guide_for(n)))
+    })
+}
+
+/// `ryueda docs`: one topic's Markdown, or the index; an unknown topic is
+/// `not_found` in JSON, with the topics there are.
+fn docs(topic: Option<&str>, pretty: bool) -> ExitCode {
+    use std::io::Write;
+    let s = ryueda::skills::shipped();
+    let text = match topic {
+        None => Ok(docs_index(&s)),
+        Some(name) => match ryu_doc::skills::topic(&s, name) {
+            Ok(Some(t)) => Ok(t),
+            Ok(None) => Err(Error::new(
+                Code::NotFound,
+                format!("no guide {name:?}; `ryueda docs` lists them"),
+            )
+            .with(
+                "known",
+                ryu_doc::skills::topics(s.files)
+                    .into_iter()
+                    .map(|t| t.name)
+                    .collect::<Vec<_>>(),
+            )),
+            Err(e) => Err(e),
+        },
+    };
+    match text {
+        Ok(t) => {
+            let _ = std::io::stdout().lock().write_all(t.as_bytes());
+            ExitCode::SUCCESS
+        }
+        Err(e) => finish(Err(e), Vec::new(), pretty),
+    }
+}
+
+/// The guides, skills first with their references under them.
+fn docs_index(s: &ryu_doc::skills::Shipped) -> String {
+    let mut out = format!(
+        "# ryueda guides ({})\n\nPrint one with `ryueda docs <topic>`. Install them as agent skills with `ryueda skills install` (into ~/.claude/skills; --dir for another folder).\n\n| Topic | Use it when |\n|---|---|\n",
+        s.version
+    );
+    for t in ryu_doc::skills::topics(s.files) {
+        let name = if t.name.contains('/') {
+            format!("&nbsp;&nbsp;`{}`", t.name)
+        } else {
+            format!("`{}`", t.name)
+        };
+        out += &format!("| {name} | {} |\n", t.description.replace('|', "\\|"));
+    }
+    out
+}
+
+/// `ryueda skills list|install`.
+fn skills(cmd: &SkillsCmd, here: &std::path::Path, warnings: &mut Vec<String>) -> Result<Value> {
+    let s = ryueda::skills::shipped();
+    let (SkillsCmd::List { dir } | SkillsCmd::Install { dir }) = cmd;
+    let dir = match dir {
+        Some(d) => here.join(d),
+        None => ryu_doc::skills::default_dir().ok_or_else(|| {
+            Error::new(
+                Code::InvalidParam,
+                "no home folder to find ~/.claude/skills in: give --dir",
+            )
+            .with("param", "dir")
+        })?,
+    };
+    if let SkillsCmd::Install { .. } = cmd {
+        let r = ryu_doc::skills::install(&dir, &s)?;
+        for (name, why) in &r.skipped {
+            warnings.push(format!("skill {name} not installed: {why}"));
+        }
+        let mut v = json!(r);
+        v["version"] = json!(s.version);
+        v["hash"] = json!(s.hash);
+        return Ok(v);
+    }
+    let have = ryu_doc::skills::installed(&dir, s.product);
+    let topics = ryu_doc::skills::topics(s.files);
+    let list: Vec<Value> = topics
+        .iter()
+        .filter(|t| !t.name.contains('/'))
+        .map(|t| {
+            let found = have.iter().find(|i| i.name == t.name);
+            let state = match found {
+                Some(i) if i.version == s.version && i.commit == s.commit => "installed",
+                Some(_) => "stale",
+                None if dir.join(&t.name).exists() => "foreign",
+                None => "missing",
+            };
+            let prefix = format!("{}/", t.name);
+            json!({
+                "name": t.name,
+                "description": t.description,
+                "references": topics
+                    .iter()
+                    .filter(|r| r.name.starts_with(&prefix))
+                    .map(|r| r.name.as_str())
+                    .collect::<Vec<_>>(),
+                "state": state,
+                "installed": found,
+            })
+        })
+        .collect();
+    Ok(json!({"dir": dir, "version": s.version, "hash": s.hash, "skills": list}))
+}
+
 pub fn main() -> ExitCode {
     let args: Vec<String> = std::env::args_os()
         .map(|a| a.to_string_lossy().into_owned())
@@ -8592,7 +8934,11 @@ pub fn main() -> ExitCode {
         let pretty = args.iter().any(|a| a == "--pretty");
         return finish(Ok(json!(VersionInfo::current())), Vec::new(), pretty);
     }
-    let cli = match Cli::try_parse() {
+    use clap::FromArgMatches;
+    let cli = match command()
+        .try_get_matches_from(&args)
+        .and_then(|m| Cli::from_arg_matches(&m))
+    {
         Ok(cli) => cli,
         Err(e) => {
             use clap::error::ErrorKind;
@@ -8606,7 +8952,13 @@ pub fn main() -> ExitCode {
                 let _ = e.print();
                 return ExitCode::SUCCESS;
             }
-            let err = Error::new(Code::Usage, e.render().to_string().trim().to_owned());
+            let err = Error::new(Code::Usage, e.render().to_string().trim().to_owned()).with(
+                "hint",
+                format!(
+                    "`--help` on the command, or its guide: `ryueda docs {}`",
+                    guide_of(&args)
+                ),
+            );
             return finish(Err(err), Vec::new(), args.iter().any(|a| a == "--pretty"));
         }
     };
@@ -8623,6 +8975,10 @@ pub fn main() -> ExitCode {
             }
             Err(e) => finish(Err(Error::io(file, &e)), Vec::new(), cli.pretty),
         };
+    }
+    // Guides are Markdown for the agent reading them, as --help is text.
+    if let Command::Docs { topic } = &cli.command {
+        return docs(topic.as_deref(), cli.pretty);
     }
     // Git calls the merge driver: its answer is the file and the exit code.
     if let Command::Git(GitCmd::MergeDriver {
@@ -8956,5 +9312,115 @@ mod tests {
             .unwrap();
         assert!(seen >= 20, "only {seen} JSON flags found");
         assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// ryueda 15.F (owner's ruling, question 1999): the top-level help
+    /// names `ryueda docs`, `ryueda skills install` and `ryueda errors`;
+    /// every other command's help ends with a Guide line naming a topic
+    /// that exists.
+    #[test]
+    fn every_command_names_its_guide() {
+        fn walk(c: &clap::Command, path: &str, bad: &mut Vec<String>) {
+            for s in c.get_subcommands().filter(|s| s.get_name() != "help") {
+                let here = format!("{path} {}", s.get_name());
+                let help = s
+                    .get_after_long_help()
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                let last = help.lines().last().unwrap_or_default();
+                let topic = last
+                    .strip_prefix("Guide: `ryueda docs ")
+                    .and_then(|t| t.split('`').next());
+                let found = topic.is_some_and(|t| {
+                    ryu_doc::skills::topic(&ryueda::skills::shipped(), t)
+                        .ok()
+                        .flatten()
+                        .is_some()
+                });
+                if !found {
+                    bad.push(format!("{here}: {last:?}"));
+                }
+                walk(s, &here, bad);
+            }
+        }
+        let bad = std::thread::Builder::new()
+            .stack_size(crate::STACK)
+            .spawn(|| {
+                let root = command();
+                let top = root
+                    .get_after_long_help()
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                let mut bad = Vec::new();
+                for want in ["ryueda docs", "ryueda skills install", "ryueda errors"] {
+                    if !top.contains(want) {
+                        bad.push(format!("ryueda: {want} missing"));
+                    }
+                }
+                walk(&root, "ryueda", &mut bad);
+                bad
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// A usage error's hint names the command's guide.
+    #[test]
+    fn a_usage_errors_hint_names_the_guide() {
+        let argv = |s: &str| s.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(guide_of(&argv("ryueda board plaec")), "ryueda-board");
+        assert_eq!(guide_of(&argv("ryueda -C x connect")), "ryueda-schematic");
+        assert_eq!(guide_of(&argv("ryueda --pretty libcomp")), "ryueda-parts");
+        assert_eq!(guide_of(&argv("ryueda nonsense")), "ryueda-start");
+        assert_eq!(guide_of(&argv("ryueda")), "ryueda-start");
+    }
+
+    /// ryueda 15.F: every command line in every skill parses as this
+    /// build's CLI takes it, so a renamed command or flag fails here. `sh`
+    /// blocks hold only runnable `ryueda` lines; syntax goes in `text`.
+    #[test]
+    fn skills_match_the_cli() {
+        let bad = std::thread::Builder::new()
+            .stack_size(crate::STACK)
+            .spawn(|| {
+                let mut bad = Vec::new();
+                let mut seen = 0;
+                let cmd = command();
+                for (path, text) in ryueda::skills::shipped().files {
+                    for b in ryu_doc::skills::testing::blocks(text)
+                        .iter()
+                        .filter(|b| b.lang == "sh")
+                    {
+                        match ryu_doc::skills::testing::commands(&b.body, "ryueda") {
+                            Err(e) => bad.push(format!("{path}:{}: {e}", b.line)),
+                            Ok(lines) => {
+                                for argv in lines {
+                                    seen += 1;
+                                    // `--help` in a skill is help asked for, not a fault.
+                                    if let Err(e) = cmd.clone().try_get_matches_from(&argv)
+                                        && e.kind() != clap::error::ErrorKind::DisplayHelp
+                                    {
+                                        let first = e.render().to_string();
+                                        bad.push(format!(
+                                            "{path}:{}: {}: {}",
+                                            b.line,
+                                            argv.join(" "),
+                                            first.lines().next().unwrap_or_default()
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                (bad, seen)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(bad.1 >= 40, "only {} skill command lines", bad.1);
+        assert!(bad.0.is_empty(), "{:#?}", bad.0);
     }
 }

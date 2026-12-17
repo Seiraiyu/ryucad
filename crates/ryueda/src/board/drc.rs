@@ -40,6 +40,14 @@ pub struct Finding {
     /// The waiver that waives it (`rules.json`'s), when it holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waived: Option<Value>,
+    /// Whether an import's source carried it (ryueda 22.C, #1552): `true`
+    /// when a record holds it no worse, `false` when it got worse. Marked
+    /// on read (`import::carried::mark`), never cached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_source: Option<bool>,
+    /// The recorded measurement of a carried finding that got worse.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was: Option<i64>,
 }
 
 impl Finding {
@@ -86,6 +94,8 @@ pub fn finding(
         message,
         details,
         waived: None,
+        from_source: None,
+        was: None,
     }
 }
 
@@ -800,8 +810,16 @@ fn same_island(c: &Connectivity, a: &Key, b: &Key) -> bool {
     !islands_of(c, a).is_disjoint(&islands_of(c, b))
 }
 
-/// Tracks closer than the preset's mask rule to a mask opening on their
-/// side whose pad is on another island.
+/// Whether an item's copper lies wholly inside other items' (#1475: a
+/// stub from a via to its pad's centre, inside both): the copper boolean
+/// leaves it no piece of its own, so it has no island and adds no copper
+/// to judge; what covers it is judged.
+fn covered(c: &Connectivity, k: &Key) -> bool {
+    c.copper.is_resolved(k) && c.copper.pieces(k) == 0
+}
+
+/// Tracks and vias closer than the preset's mask rule to a mask opening
+/// on their side whose pad is on another island.
 pub fn mask_clearance(
     c: &Connectivity,
     s: &BoardShapes,
@@ -834,9 +852,12 @@ pub fn mask_clearance(
             .par_iter()
             .filter(|t| t.layer.index(n) == Some(layer))
             .flat_map_iter(|t| {
-                let body = Body::of_shape(&t.shape, &opts);
                 let tk = Key::Track(t.id.to_string());
                 let mut f = Vec::new();
+                if covered(c, &tk) {
+                    return f;
+                }
+                let body = Body::of_shape(&t.shape, &opts);
                 for n in index.near_body(0, &body, rule) {
                     let pd = &s.pads[n.key];
                     if !scope.reference(&c.built.reference(&tk)) && !scope.reference(&pd.reference)
@@ -879,6 +900,130 @@ pub fn mask_clearance(
             })
             .collect();
         out.extend(found);
+        // Vias, as tracks are (#1475): an untented via by another island's
+        // opening takes its solder.
+        let vias: Vec<Finding> = s
+            .vias
+            .par_iter()
+            .filter(|v| (v.from..=v.to).contains(&layer))
+            .flat_map_iter(|v| {
+                let vk = Key::Via(v.id.to_string(), layer as u8);
+                let vref = format!("{board}:via/{}", v.id);
+                let mut f = Vec::new();
+                if covered(c, &vk) {
+                    return f;
+                }
+                let body = Body::of_shape(&v.shape, &opts);
+                for n in index.near_body(0, &body, rule) {
+                    let pd = &s.pads[n.key];
+                    if !scope.reference(&vref) && !scope.reference(&pd.reference) {
+                        continue;
+                    }
+                    scope.judging();
+                    let pk = Key::Pad {
+                        occ: pd.occurrence.clone(),
+                        pad: pd.pad.clone(),
+                        layer: layer as u8,
+                    };
+                    if same_island(c, &vk, &pk) {
+                        continue;
+                    }
+                    let mbody = &masks.iter().find(|(i, _)| *i == n.key).unwrap().1;
+                    let verdict = measure::closer(&body, mbody, rule);
+                    if verdict == Verdict::No {
+                        continue;
+                    }
+                    let d = measure::distance(&body, mbody);
+                    f.push(finding(
+                        Code::DrcMaskClearance,
+                        Severity::Error,
+                        board,
+                        vec![vref.clone(), pd.reference.clone()],
+                        format!(
+                            "via {} is under {rule} nm from {}'s mask opening",
+                            v.id, pd.reference
+                        ),
+                        json!({
+                            "layer": c.built.layer_name(layer),
+                            "distance_nm": d.map(|d| d.nm),
+                            "uncertain": verdict == Verdict::Uncertain,
+                            "rule_nm": rule,
+                        }),
+                    ));
+                }
+                f
+            })
+            .collect();
+        out.extend(vias);
+    }
+    out
+}
+
+/// Vias in a surface pad of their own net, on a preset that doesn't fill
+/// and cap them (#1475): solder wicks down an open via at reflow, and a
+/// fabricator charges for filling. Another net's pad is `clearance`'s.
+pub fn via_in_pad(
+    c: &Connectivity,
+    s: &BoardShapes,
+    preset: &Preset,
+    scope: Scope,
+) -> Vec<Finding> {
+    if preset.via_in_pad {
+        return Vec::new();
+    }
+    let board = c.built.board.as_str();
+    let opts = BodyOptions::default();
+    let n = s.n();
+    let mut out = Vec::new();
+    for (top, layer) in [(true, 0usize), (false, n - 1)] {
+        let pads: Vec<(usize, Body)> = s
+            .pads
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.inner && p.top != p.bottom && p.top == top)
+            .map(|(i, p)| (i, Body::of_shape(&p.copper, &opts)))
+            .collect();
+        if pads.is_empty() {
+            continue;
+        }
+        let index = ryu_copper::index::Index::from_bodies(
+            1,
+            pads.iter().map(|(i, b)| (*i, 0, b.clone())).collect(),
+            opts,
+        );
+        for v in s.vias.iter().filter(|v| (v.from..=v.to).contains(&layer)) {
+            let vref = format!("{board}:via/{}", v.id);
+            let body = Body::of_shape(&v.shape, &opts);
+            for hit in index.near_body(0, &body, 0) {
+                let pd = &s.pads[hit.key];
+                if pd.net.as_deref() != Some(v.net.as_str()) {
+                    continue;
+                }
+                if !scope.reference(&vref) && !scope.reference(&pd.reference) {
+                    continue;
+                }
+                scope.judging();
+                let pb = &pads.iter().find(|(i, _)| *i == hit.key).unwrap().1;
+                let verdict = measure::closer(&body, pb, 1);
+                if verdict == Verdict::No {
+                    continue;
+                }
+                out.push(finding(
+                    Code::DrcViaInPad,
+                    Severity::Error,
+                    board,
+                    vec![vref.clone(), pd.reference.clone()],
+                    format!(
+                        "via {} lies in {}, a surface pad of its net; preset {} doesn't fill vias in pads",
+                        v.id, pd.reference, preset.name
+                    ),
+                    json!({
+                        "layer": c.built.layer_name(layer),
+                        "uncertain": verdict == Verdict::Uncertain,
+                    }),
+                ));
+            }
+        }
     }
     out
 }
@@ -1559,6 +1704,7 @@ const SCOPED: &[Code] = &[
     Code::DrcEdgeClearance,
     Code::DrcClearance,
     Code::DrcMaskClearance,
+    Code::DrcViaInPad,
     Code::DrcHoleSpacing,
     Code::DrcHoleClearance,
     Code::DrcCourtyardOpen,
@@ -1861,7 +2007,7 @@ pub fn connect_off_centre(
                 board,
                 vec![track.clone()],
                 format!(
-                    "track {} touches {to} on {name} {} µm from its centre; Allegro connects only at the centre",
+                    "track {} touches {to} on {name} {} µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
                     t.id,
                     off_nm / 1_000
                 ),
@@ -1923,11 +2069,12 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 23] = [
+const RULES: [Rule; 24] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
     |c| mask_clearance(c.conn, c.shapes, c.preset, c.scope),
+    |c| via_in_pad(c.conn, c.shapes, c.preset, c.scope),
     |c| widths(c.shapes, c.board, c.rules, c.scope),
     |c| drills(c.shapes, c.board, c.preset, c.scope),
     |c| via_spans(c.shapes, c.board, c.preset, c.scope),
@@ -2118,9 +2265,16 @@ pub fn brief(full: &Value) -> Value {
                 .map(|a| a
                     .iter()
                     .take(5)
-                    .map(|f| json!({
-                        "id": f["id"], "code": f["code"], "refs": f["refs"], "message": f["message"],
-                    }))
+                    .map(|f| {
+                        let mut x = json!({
+                            "id": f["id"], "code": f["code"], "refs": f["refs"], "message": f["message"],
+                        });
+                        // ryueda 22.C: what the source carried, said.
+                        if !f["from_source"].is_null() {
+                            x["from_source"] = f["from_source"].clone();
+                        }
+                        x
+                    })
                     .collect::<Vec<_>>())
                 .unwrap_or_default()
         )
@@ -2171,10 +2325,13 @@ pub fn section(p: &Project) -> Vec<Value> {
         .iter()
         .map(|(id, b)| match check(p, b) {
             Ok(c) => {
+                // ryueda 22.C: what each import's source carried, marked.
+                let mut findings = c.findings.clone();
+                crate::import::carried::mark(p, id, &mut findings);
                 let mut v = json!({
                     "board": format!("board/{id}"),
                     "revision": b.revision,
-                    "findings": c.findings,
+                    "findings": findings,
                     "errors": c.errors(),
                     "warnings": c.warnings(),
                 });
@@ -2222,6 +2379,71 @@ mod tests {
     use crate::board::file::CopperLayer;
     use crate::board::preset;
     use crate::board::testing::{MM, UM, board};
+
+    /// #1475: a via and its stub lying inside their own pad touch it,
+    /// proved, never "within 77 nm of touching".
+    #[test]
+    fn a_via_and_its_stub_inside_their_pad_join_it() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (560 * UM, 620 * UM), Some("a"))
+            .via("v1", "a", (5 * MM, 5 * MM - 20 * UM), 300 * UM, 600 * UM)
+            .track(
+                "t1",
+                "a",
+                CopperLayer::Top,
+                250 * UM,
+                &[(5 * MM, 5 * MM - 20 * UM), (5 * MM, 5 * MM)],
+            );
+        let c = connect::connect("b", &s);
+        let found = copper(&c, false);
+        assert!(
+            found.iter().all(|f| f.code != Code::CopperContactUncertain),
+            "{found:?}"
+        );
+        // The stub shares the pad's island, so the pad's own mask opening
+        // isn't another island's (the route refused by it, #1475).
+        let mask = mask_clearance(&c, &s, &preset::JLC_2L, Scope::All);
+        assert!(mask.is_empty(), "{mask:?}");
+    }
+
+    /// #1475: a via in a surface pad of its own net is an error unless the
+    /// preset fills vias; another net's pad is clearance's.
+    #[test]
+    fn a_via_in_a_surface_pad_of_its_net_is_an_error_without_via_in_pad() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (800 * UM, 950 * UM), Some("a"))
+            .via("v1", "a", (5 * MM, 5 * MM), 300 * UM, 600 * UM)
+            .via("v2", "a", (12 * MM, 5 * MM), 300 * UM, 600 * UM);
+        let c = connect::connect("b", &s);
+        let f = via_in_pad(&c, &s, &preset::JLC_2L, Scope::All);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].code, Code::DrcViaInPad);
+        assert_eq!(
+            f[0].refs,
+            vec!["b:r1/1".to_string(), "b:via/v1".to_string()]
+        );
+        assert!(matches!(f[0].severity, Severity::Error));
+        let mut fills = preset::JLC_2L.clone();
+        fills.via_in_pad = true;
+        assert!(via_in_pad(&c, &s, &fills, Scope::All).is_empty());
+    }
+
+    /// #1475: a via near another island's mask opening is judged as a
+    /// track is.
+    #[test]
+    fn a_via_by_another_islands_mask_opening_is_a_mask_clearance_error() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (800 * UM, 950 * UM), Some("a"))
+            .via("v1", "b", (5 * MM + 750 * UM, 5 * MM), 300 * UM, 600 * UM);
+        let c = connect::connect("b", &s);
+        let f = mask_clearance(&c, &s, &preset::JLC_2L, Scope::All);
+        assert!(
+            f.iter()
+                .any(|x| x.code == Code::DrcMaskClearance
+                    && x.refs.contains(&"b:via/v1".to_string())),
+            "{f:?}"
+        );
+    }
 
     /// ryueda 8.A: an empty copper layer is a warning; a used one isn't.
     #[test]

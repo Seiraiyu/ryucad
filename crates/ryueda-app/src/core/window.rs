@@ -201,6 +201,12 @@ pub enum ChangesPart {
 /// Why a request was sent: what to do with its answer.
 #[derive(Clone, Debug)]
 enum Why {
+    /// Find's `query`, for the text asked (ryueda 19.C).
+    Find(String),
+    /// Find's Enter: `selection.set {query}`.
+    FindSelect,
+    /// One write of a selection action's chain.
+    Act,
     Scene,
     OtherSheet,
     Designs,
@@ -262,6 +268,14 @@ struct Retry {
     trying: Option<Receiver<Result<Link>>>,
 }
 
+/// How a box or a query changes the selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Replace,
+    Add,
+    Remove,
+}
+
 /// What the window shows: a block's sheet, as one of its layers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shown {
@@ -307,6 +321,18 @@ pub struct Window {
     /// The person's looks for the board's layers (`ui.board_layers`,
     /// ryueda 19.B).
     pub board_looks: crate::core::board::Looks,
+    /// What a click, hover or box picks, per canvas (`ui.select_filter`,
+    /// ryueda 19.C).
+    pub filter: crate::core::filter::Filter,
+    /// Find (Mod+F, ryueda 19.C).
+    pub find: crate::core::find::Find,
+    /// The person's recent queries, newest first (`ui.recent_queries`).
+    pub recent_queries: Vec<String>,
+    /// The writes acting on the selection, sent one at a time, and the
+    /// action's title.
+    pub chain: Option<(crate::core::act::Chain, &'static str)>,
+    /// A value Set width or Set net class asks for.
+    pub asking: Option<crate::core::act::Asking>,
     pub flash: Flash,
     pub flash_on: bool,
     /// Frames, notes, intent, pin numbers: `ryusch::paint::Layer::ALL`'s
@@ -477,6 +503,20 @@ impl Window {
             board_looks: crate::core::board::Looks::from_json(&crate::core::prefs::get(
                 "ui.board_layers",
             )),
+            filter: crate::core::filter::Filter::from_json(&crate::core::prefs::get(
+                "ui.select_filter",
+            )),
+            find: crate::core::find::Find::default(),
+            recent_queries: crate::core::prefs::get("ui.recent_queries")
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|q| q.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            chain: None,
+            asking: None,
             flash: Flash::default(),
             flash_on: crate::core::prefs::flag("ui.flash_changes"),
             layers: [true; 4],
@@ -1339,6 +1379,192 @@ impl Window {
         );
     }
 
+    /// What Find and a query selection run over: the board when the
+    /// Board tile is the centre's active tab, else the shown sheet's block.
+    pub fn query_scope(&self) -> Option<Value> {
+        if self.board_active
+            && let Some(b) = &self.board
+        {
+            return Some(json!({"board": b.id}));
+        }
+        let block = self
+            .scene
+            .as_ref()
+            .map(|s| s.block.clone())
+            .or_else(|| self.shown.block.clone())?;
+        Some(json!({"block": block}))
+    }
+
+    /// Enter in Find: every match selected through the daemon
+    /// (`selection.set {query}`, so the 10,000-reference listing never
+    /// caps it), the query remembered, the box closed.
+    pub fn find_select(&mut self) {
+        let text = self.find.text.trim().to_owned();
+        let Some(mut params) = self.query_scope() else {
+            return;
+        };
+        if text.is_empty() || self.find.shown().is_none() {
+            return;
+        }
+        params["query"] = json!(text);
+        self.send(req("selection.set", params), Why::FindSelect);
+        crate::core::find::remember(&mut self.recent_queries, &text);
+        // A test's window keeps them for itself: never the person's file.
+        #[cfg(not(test))]
+        if let Err(e) = crate::core::prefs::set("ui.recent_queries", json!(self.recent_queries)) {
+            self.toasts.note(
+                &format!("Recent queries: {}", e.message),
+                true,
+                Instant::now(),
+            );
+        }
+        self.find.close();
+    }
+
+    /// Delete (ryueda 19.C): the selection's tracks, vias, drawings and
+    /// keepouts, one write a board and kind; what it can't delete is said.
+    pub fn act_delete(&mut self) {
+        let (writes, left) = crate::core::act::deletes(&self.selection);
+        if !left.is_empty() {
+            self.toasts.note(
+                &format!(
+                    "Delete takes tracks, vias, drawings and keepouts: {} not deleted ({})",
+                    left.len(),
+                    left.join(", ")
+                ),
+                false,
+                Instant::now(),
+            );
+        }
+        self.start_chain(writes, "Delete");
+    }
+
+    pub fn act_width(&mut self, width: &str) {
+        let w = crate::core::act::widths(&self.selection, width);
+        self.start_chain(w, "Set width");
+    }
+
+    pub fn act_class(&mut self, class: &str) {
+        let sel = self.selection.clone();
+        let w = crate::core::act::classes(&sel, class, &|r| self.kind_of(r));
+        self.start_chain(w, "Set net class");
+    }
+
+    fn start_chain(&mut self, writes: Vec<crate::core::act::Write>, title: &'static str) {
+        if writes.is_empty() {
+            self.toasts.note(
+                &format!("{title}: nothing selected it applies to"),
+                false,
+                Instant::now(),
+            );
+            return;
+        }
+        if self.board_read_only() || self.blink.read_only() {
+            self.toasts.note(
+                &format!("{title}: a revision is read only"),
+                true,
+                Instant::now(),
+            );
+            return;
+        }
+        self.chain = Some((crate::core::act::Chain::new(writes), title));
+        self.next_in_chain();
+    }
+
+    fn next_in_chain(&mut self) {
+        let Some((ch, _)) = self.chain.as_mut() else {
+            return;
+        };
+        let known = ch
+            .next_scope()
+            .and_then(|s| self.revisions.of(s))
+            .map(str::to_owned);
+        if let Some(w) = ch.next(known.as_deref()) {
+            self.send(req(w.method, w.params), Why::Act);
+        }
+    }
+
+    /// The chain's write in flight answered: the next sent, or the
+    /// action said done.
+    fn chain_answered(&mut self, v: &Value) {
+        let Some((ch, title)) = self.chain.as_mut() else {
+            return;
+        };
+        ch.answered(v);
+        if ch.is_done() {
+            let (done, title) = (ch.done, *title);
+            self.chain = None;
+            let text = if done > 1 {
+                format!(
+                    "{title}: {done} writes, {done} undo steps (one batch once ryueda has batches)"
+                )
+            } else {
+                format!("{title}: done")
+            };
+            self.toasts.note(&text, false, Instant::now());
+        } else {
+            self.next_in_chain();
+        }
+    }
+
+    /// The chain's write in flight refused: the rest aren't sent.
+    fn chain_refused(&mut self, e: &Error) {
+        let Some((mut ch, title)) = self.chain.take() else {
+            return;
+        };
+        ch.refused();
+        self.toasts.note(
+            &format!(
+                "{title}: {} ({}); {} of {} written",
+                e.message,
+                crate::core::scene::code_word(e.code),
+                ch.done,
+                ch.total
+            ),
+            true,
+            Instant::now(),
+        );
+    }
+
+    /// The person's box or query chose `refs` (ryueda 19.C): the
+    /// selection replaced, added to or taken from, in order, once each.
+    pub fn select_refs(&mut self, refs: Vec<String>, mode: Mode) {
+        self.described = None;
+        match mode {
+            Mode::Replace => {
+                self.selection.clear();
+                for r in refs {
+                    if !self.selection.contains(&r) {
+                        self.selection.push(r);
+                    }
+                }
+            }
+            Mode::Add => {
+                for r in refs {
+                    if !self.selection.contains(&r) {
+                        self.selection.push(r);
+                    }
+                }
+            }
+            Mode::Remove => self.selection.retain(|r| !refs.contains(r)),
+        }
+        self.select.due();
+        self.ask_props();
+    }
+
+    /// The person's filter, kept in their preferences; a failure to keep
+    /// it is a toast, and the filter holds for this window anyway.
+    pub fn set_filter(&mut self, f: crate::core::filter::Filter) {
+        if let Err(e) = crate::core::prefs::set("ui.select_filter", f.to_json()) {
+            self.toasts.note(
+                &format!("Selection filter: {}", e.message),
+                true,
+                Instant::now(),
+            );
+        }
+        self.filter = f;
+    }
+
     /// The person picked `reference` (or nothing): one, or with `add`
     /// added or taken out.
     pub fn pick(&mut self, reference: Option<String>, add: bool) {
@@ -1678,6 +1904,9 @@ impl Window {
                         self.scene_error = Some(e);
                     }
                     Why::Write(title) | Why::Comment(title) => self.toasts.error(title, &e, 0, now),
+                    Why::Find(t) => self.find.answered(&t, Err(e)),
+                    Why::FindSelect => self.toasts.error("Find", &e, 0, now),
+                    Why::Act => self.chain_refused(&e),
                     Why::GoTo(_) => self.toasts.error("Show", &e, 0, now),
                     Why::Check => self.checked = None,
                     Why::Changes { .. } => self.changes_read(),
@@ -1922,6 +2151,21 @@ impl Window {
                 }
             }
             Why::Write(_) | Why::Quiet => {}
+            Why::Find(t) => self.find.answered(&t, Ok(v)),
+            Why::FindSelect => {
+                // The daemon set it: kept, not sent again.
+                self.selection = v["selection"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|r| r.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.described = None;
+                self.ask_props();
+            }
+            Why::Act => self.chain_answered(&v),
         }
     }
 
@@ -2155,6 +2399,13 @@ impl Window {
         if self.select.ready(now) {
             let refs = self.selection.clone();
             self.send(req("selection.set", json!({"refs": refs})), Why::Quiet);
+        }
+        if self.find.is_open()
+            && let Some(text) = self.find.ask()
+            && let Some(mut params) = self.query_scope()
+        {
+            params["query"] = json!(text);
+            self.send(req("query", params), Why::Find(text));
         }
         if self.view.ready(now) && self.following.is_none() {
             let v = self.view_now();
@@ -2517,6 +2768,97 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_box_replaces_adds_to_or_takes_from_the_selection() {
+        let mut w = Window::for_test();
+        w.select_refs(vec!["top/r1".into(), "top/r2".into()], Mode::Replace);
+        assert_eq!(w.selection, ["top/r1", "top/r2"]);
+        w.select_refs(vec!["top/r3".into(), "top/r1".into()], Mode::Add);
+        assert_eq!(w.selection, ["top/r1", "top/r2", "top/r3"]);
+        w.select_refs(vec!["top/r2".into()], Mode::Remove);
+        assert_eq!(w.selection, ["top/r1", "top/r3"]);
+        let sent = w.tick_for_test();
+        let set = sent
+            .iter()
+            .find(|a| a.method == "selection.set")
+            .expect("the selection was shared");
+        assert_eq!(set.params["refs"], serde_json::json!(["top/r1", "top/r3"]));
+    }
+
+    #[test]
+    fn find_asks_the_query_and_enter_selects_through_the_daemon() {
+        let mut w = Window::for_test();
+        w.shown.block = Some("top".into());
+        w.find.open();
+        w.find.typed("kind=part");
+        let sent = w.tick_for_test();
+        let q = sent.iter().find(|a| a.method == "query").expect("asked");
+        assert_eq!(
+            q.params,
+            serde_json::json!({"query": "kind=part", "block": "top"})
+        );
+        w.answer_for_test("query", serde_json::json!({"text": "kind=part", "count": 2, "kinds": {"part": 2}, "refs": ["top/r1", "top/r2"]}));
+        w.find_select();
+        let sent = w.sent_for_test();
+        let s = sent
+            .iter()
+            .find(|a| a.method == "selection.set")
+            .expect("selected");
+        assert_eq!(s.params["query"], "kind=part");
+        w.answer_for_test(
+            "selection.set",
+            serde_json::json!({"participant": "p", "selection": ["top/r1", "top/r2"]}),
+        );
+        assert_eq!(w.selection, ["top/r1", "top/r2"]);
+        assert_eq!(w.recent_queries[0], "kind=part");
+        assert!(!w.find.is_open());
+    }
+
+    #[test]
+    fn delete_sends_each_write_guarded_and_says_how_many_undo_steps() {
+        let mut w = Window::for_test();
+        w.revisions.boards.insert("b".into(), "r0".into());
+        w.selection = vec!["b:track/t1".into(), "b:via/v1".into(), "b:R1/1".into()];
+        w.act_delete();
+        let sent = w.sent_for_test();
+        let first = sent
+            .iter()
+            .find(|a| a.method == "board.track.delete")
+            .expect("tracks first");
+        assert_eq!(first.params["expected_revision"], "r0");
+        assert!(
+            !sent.iter().any(|a| a.method == "board.via.delete"),
+            "one write in flight"
+        );
+        w.answer_for_test(
+            "board.track.delete",
+            serde_json::json!({"revision": "r1", "deleted": ["b:track/t1"]}),
+        );
+        let sent = w.sent_for_test();
+        let second = sent
+            .iter()
+            .find(|a| a.method == "board.via.delete")
+            .expect("then vias");
+        assert_eq!(second.params["expected_revision"], "r1");
+        w.answer_for_test(
+            "board.via.delete",
+            serde_json::json!({"revision": "r2", "deleted": ["b:via/v1"]}),
+        );
+        let notes: Vec<String> = w.toasts.shown().iter().map(|t| t.text.clone()).collect();
+        assert!(
+            notes
+                .iter()
+                .any(|t| t.contains("2 writes") && t.contains("2 undo steps")),
+            "{notes:?}"
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|t| t.contains("R1/1") || t.contains("1 not deleted")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
     fn every_request_the_window_sends_parses() {
         for (m, p) in [
             ("design.list", json!({})),
@@ -2543,6 +2885,28 @@ pub(crate) mod tests {
                 json!({"block": "top", "sheet": "s1", "theme": "dark"}),
             ),
             ("selection.set", json!({"refs": ["top/r1"]})),
+            // ryueda 19.C: Find, its Enter, and acting on a selection.
+            ("query", json!({"query": "kind=via", "board": "b"})),
+            ("query", json!({"query": "kind=part", "block": "top"})),
+            ("selection.set", json!({"query": "kind=via", "board": "b"})),
+            (
+                "board.track.delete",
+                json!({"board": "b", "tracks": ["t1"], "expected_revision": "r"}),
+            ),
+            ("board.via.delete", json!({"board": "b", "vias": ["v1"]})),
+            (
+                "board.drawing.delete",
+                json!({"board": "b", "drawings": ["d"]}),
+            ),
+            (
+                "board.keepout.delete",
+                json!({"board": "b", "keepouts": ["k"]}),
+            ),
+            (
+                "board.track.edit",
+                json!({"board": "b", "track": "t1", "width": "0.3mm"}),
+            ),
+            ("net.edit", json!({"net": "top/sda", "class": "power"})),
             (
                 "view.set",
                 json!({"block": "top", "sheet": "s1", "camera": {"centre_nm": [0, 0], "zoom_nm_per_pt": 10000}}),

@@ -1,0 +1,17 @@
+{
+  "depth": "2 mm",
+  "ends": [
+    "square",
+    "square"
+  ],
+  "format": 32,
+  "kind": "ryucad.feature",
+  "path": [
+    "l1"
+  ],
+  "shape": "bead",
+  "sketch": "t",
+  "target": "w",
+  "type": "form",
+  "width": "6 mm"
+}

@@ -135,11 +135,12 @@ impl Live {
             let old = std::mem::replace(self, Live::build_over(p, b, &pours)?);
             return Ok((Update::Rebuilt, Some(old)));
         }
-        let same = pieces.order == self.pieces.order
+        let same = pieces.by.len() == self.pieces.by.len()
             && pieces
                 .by
                 .iter()
-                .all(|(k, (h, _))| self.pieces.by.get(k).is_some_and(|(g, _)| g == h))
+                .zip(self.pieces.by.iter())
+                .all(|((k, (h, _)), (j, (g, _)))| k == j && h == g)
             && s.pours == self.check().shapes.pours;
         if same {
             // The copper and the shapes held, but the whole-board rules
@@ -201,7 +202,7 @@ impl Live {
                 );
                 // An edit that dirties most of the board is judged whole:
                 // no slower, and the edit path stays for small edits.
-                let most = 2 * dirty.objs.len() > pieces.order.len().max(1);
+                let most = 2 * dirty.objs.len() > pieces.by.len().max(1);
                 let prev = (!most).then_some((raw.as_slice(), &dirty));
                 drop(stage);
                 let _stage = crate::profile::stage("live.check");
@@ -351,7 +352,7 @@ fn rules_key(p: &Project, b: &BoardFiles) -> [u8; 32] {
         if let Some(pr) = super::preset::resolve(p, &f.preset) {
             h.update(serde_json::to_string(&*pr).unwrap_or_default().as_bytes());
         }
-        if let Ok(n) = crate::netlist::flatten(p, &f.design) {
+        if let Ok(n) = crate::netlist::flattened(p, &f.design) {
             for x in &n.nets {
                 h.update(format!("{}={:?};", x.id, x.class).as_bytes());
             }
@@ -488,6 +489,47 @@ mod tests {
         );
         assert_ne!(said(f.check()), before);
         assert_eq!(said(live.check()), before);
+    }
+
+    /// #1475: a via in its own surface pad stays a finding after an edit
+    /// elsewhere, as a rebuild says (its code is a scoped rule's).
+    #[test]
+    fn a_via_in_pad_is_kept_by_an_edit_elsewhere() {
+        let (_d, p, id) = placed();
+        let base = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let pad = base
+            .shapes
+            .pads
+            .iter()
+            .find(|x| x.net.is_some() && x.top != x.bottom)
+            .unwrap();
+        let via = format!(
+            r#"{{"format":1,"kind":"ryueda.via","net":"{}","at":[{},{}],"drill_nm":300000,"diameter_nm":600000}}"#,
+            pad.net.as_deref().unwrap(),
+            pad.at.x,
+            pad.at.y
+        );
+        let (_d1, p1, _) = placed_with(&[("boards/b/vias/v1.json".into(), via.clone())]);
+        let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+        assert!(
+            live.check()
+                .findings
+                .iter()
+                .any(|f| f.code == crate::error::Code::DrcViaInPad),
+            "{:?}",
+            live.check().findings
+        );
+        let net = crate::board::shapes::tests::a_net(&p);
+        let track = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[1500000,1000000]],"width_nm":250000}}"#
+        );
+        let (_d2, p2, _) = placed_with(&[
+            ("boards/b/vias/v1.json".into(), via),
+            ("boards/b/tracks/t1.json".into(), track),
+        ]);
+        assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+        let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+        assert_eq!(said(live.check()), said(&fresh));
     }
 
     #[test]

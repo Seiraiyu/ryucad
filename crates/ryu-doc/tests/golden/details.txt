@@ -151,6 +151,7 @@ not_found exit 1 "Not found"
   parameter str An older spelling of `param`, carried beside it.
   sketch str The sketch asked for.
   block str The block asked for.
+  topic str The docs topic asked for (`ryucad docs`).
   sheet str The sheet asked for.
   sheets arr The sheets there are.
   net str The net asked for.
@@ -216,6 +217,8 @@ not_found exit 1 "Not found"
   reason str Why, as a word agents branch on (`no_hole`).
   seed any The reference's seed.
   axis any The axis asked for.
+  known arr The names there are, for one that matched nothing: a guide's topics.
+  candidates arr The names it could mean, when it named several.
 
 rebuild_failed exit 1 "Rebuild failed"
   feature str The feature that failed.
@@ -346,6 +349,9 @@ import_dropped exit 1 "Import dropped"
   source str The source file, as the import names it.
   item str The source item left out.
   reason str Why, as a word agents branch on.
+  member num `bus_member_out_of_range`: the member's index (ryueda 22.C).
+  size num `bus_member_out_of_range`: how many members the array has.
+  port str `bus_member_out_of_range`: the array port's name.
 
 import_rule_dropped exit 1 "Import rule dropped"
   source str The source file, as the import names it.
@@ -362,7 +368,9 @@ import_sim_model_dropped exit 1 "Import sim model dropped"
   source str The source file, as the import names it.
   item str The source item the model or field belongs to.
   field str The field or model dropped (`Sim.Device`).
-  reason str Why, as a word agents branch on: `no_binding` (a design import), `sim_model` (Altium), or a KiCad library import's `spice6`, `no_device`, `kicad_builtin`, `unreadable`, `waveform`, `pin_map`, `no_library`, `unsupported`, `not_defined`, `kind_mismatch`, `extension`, `name_taken`.
+  reason str Why, as a word agents branch on: `no_model_file` (Altium's, kept in a model file the project doesn't list), or a KiCad import's `spice6`, `no_device`, `kicad_builtin`, `unreadable`, `waveform`, `pin_map`, `no_library`, `unsupported`, `not_defined`, `kind_mismatch`, `extension`, `name_taken`.
+  model str An Altium design import's: the models' names, `, `-joined (ryueda 22.C).
+  models arr An Altium library import's: each component with its models' names (ryueda 22.C).
 
 import_part_moved exit 1 "Import part moved"
   source str The source file, as the import names it.
@@ -626,6 +634,10 @@ keepout_height_unknown exit 1 "Keepout height unknown"
   keepout str The keepout's reference.
   occurrence str The part, as `<board>:<designator>`.
 
+drc_via_in_pad exit 1 "DRC via in pad"
+  layer str The outer copper layer the via meets the pad on.
+  uncertain bool Whether the verdict is uncertain.
+
 silk_ref_overlap exit 1 "Silk ref overlap"
   layer str The silk layer the two designators overlap on.
   uncertain bool Whether the verdict is uncertain.
@@ -660,6 +672,12 @@ board_class_not_found exit 1 "Board class not found"
 
 board_preset_not_found exit 1 "Board preset not found"
   preset str The preset asked for.
+
+preset_layers_mismatch exit 1 "Preset layers mismatch"
+  preset str The board's preset.
+  preset_layers num Its copper layers.
+  layers num The board's copper layers.
+  presets arr The presets with the board's count: `board edit --preset` takes one.
 
 rule_below_preset exit 1 "Rule below preset"
   floor_nm num The preset's floor, in nanometres.
@@ -1483,3 +1501,9 @@ assumption_open exit 1 "Assumption open"
   comment str The assumption.
   pins arr What it marks.
   confirm str What would confirm it.
+
+query_invalid exit 1 "Query invalid"
+  term str The term that doesn't read, as written.
+  at num Its byte offset in the text form, when it was text.
+  keys arr The keys a query takes, when the key was unknown.
+  kinds arr The kinds `kind` takes, when the kind was unknown.

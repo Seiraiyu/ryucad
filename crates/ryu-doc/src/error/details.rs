@@ -277,6 +277,7 @@ details! {
         alias("parameter", "param"),
         key("sketch", Str, "The sketch asked for."),
         key("block", Str, "The block asked for."),
+        key("topic", Str, "The docs topic asked for (`ryucad docs`)."),
         key("sheet", Str, "The sheet asked for."),
         key("sheets", Arr, "The sheets there are."),
         key("net", Str, "The net asked for."),
@@ -342,6 +343,8 @@ details! {
         key("reason", Str, "Why, as a word agents branch on (`no_hole`)."),
         key("seed", Any, "The reference's seed."),
         key("axis", Any, "The axis asked for."),
+        key("known", Arr, "The names there are, for one that matched nothing: a guide's topics."),
+        key("candidates", Arr, "The names it could mean, when it named several."),
     ],
     InvalidDocument => [
         key("entity", Str, "The entity at fault."),
@@ -553,6 +556,10 @@ details! {
         key("plated", Bool, "Whether the hole is plated."),
         key("rule_nm", Num, "The hole clearance asked for, in nanometres."),
     ],
+    DrcViaInPad => [
+        key("layer", Str, "The outer copper layer the via meets the pad on."),
+        key("uncertain", Bool, "Whether the verdict is uncertain."),
+    ],
     ImportConflict => [
         key("item", Str, "The item whose field changed on both sides."),
         key("key", Str, "The item's key in the source."),
@@ -616,6 +623,12 @@ details! {
     ],
     BoardPresetNotFound => [
         key("preset", Str, "The preset asked for."),
+    ],
+    PresetLayersMismatch => [
+        key("preset", Str, "The board's preset."),
+        key("preset_layers", Num, "Its copper layers."),
+        key("layers", Num, "The board's copper layers."),
+        key("presets", Arr, "The presets with the board's count: `board edit --preset` takes one."),
     ],
     RuleBelowPreset => [
         key("floor_nm", Num, "The preset's floor, in nanometres."),
@@ -1224,6 +1237,9 @@ details! {
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The source item left out."),
         key("reason", Str, "Why, as a word agents branch on."),
+        key("member", Num, "`bus_member_out_of_range`: the member's index (ryueda 22.C)."),
+        key("size", Num, "`bus_member_out_of_range`: how many members the array has."),
+        key("port", Str, "`bus_member_out_of_range`: the array port's name."),
     ],
     ImportRuleDropped => [
         key("source", Str, "The source file, as the import names it."),
@@ -1309,7 +1325,9 @@ details! {
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The source item the model or field belongs to."),
         key("field", Str, "The field or model dropped (`Sim.Device`)."),
-        key("reason", Str, "Why, as a word agents branch on: `no_binding` (a design import), `sim_model` (Altium), or a KiCad library import's `spice6`, `no_device`, `kicad_builtin`, `unreadable`, `waveform`, `pin_map`, `no_library`, `unsupported`, `not_defined`, `kind_mismatch`, `extension`, `name_taken`."),
+        key("reason", Str, "Why, as a word agents branch on: `no_model_file` (Altium's, kept in a model file the project doesn't list), or a KiCad import's `spice6`, `no_device`, `kicad_builtin`, `unreadable`, `waveform`, `pin_map`, `no_library`, `unsupported`, `not_defined`, `kind_mismatch`, `extension`, `name_taken`."),
+        key("model", Str, "An Altium design import's: the models' names, `, `-joined (ryueda 22.C)."),
+        key("models", Arr, "An Altium library import's: each component with its models' names (ryueda 22.C)."),
     ],
     // Simulation models (ryueda 12.A, design 1144). `path` and `pointer`
     // (common keys) name the component's file and the binding's field.
@@ -1651,6 +1669,12 @@ details! {
         key("comment", Str, "The assumption."),
         key("pins", Arr, "What it marks."),
         key("confirm", Str, "What would confirm it."),
+    ],
+    QueryInvalid => [
+        key("term", Str, "The term that doesn't read, as written."),
+        key("at", Num, "Its byte offset in the text form, when it was text."),
+        key("keys", Arr, "The keys a query takes, when the key was unknown."),
+        key("kinds", Arr, "The kinds `kind` takes, when the kind was unknown."),
     ],
 }
 

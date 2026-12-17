@@ -1444,6 +1444,41 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
     ryueda(&["daemon", "stop"]);
 }
 
+/// Each stage's times in a `RYUEDA_PROFILE` file (`ryueda profile <stage>
+/// <ms>` lines), in order.
+fn stages(path: &Path) -> BTreeMap<String, Vec<Duration>> {
+    let mut out: BTreeMap<String, Vec<Duration>> = BTreeMap::new();
+    for line in std::fs::read_to_string(path).unwrap_or_default().lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        if let ["ryueda", "profile", name, ms] = w.as_slice()
+            && let Ok(ms) = ms.parse::<f64>()
+        {
+            out.entry((*name).to_owned())
+                .or_default()
+                .push(Duration::from_secs_f64(ms / 1e3));
+        }
+    }
+    out
+}
+
+#[test]
+fn stages_are_read_from_a_profile() {
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("p.txt");
+    std::fs::write(
+        &f,
+        "ryueda profile proposed 1.500\nryueda profile live.pieces 2.000\nnoise\nryueda profile proposed 0.250\n",
+    )
+    .unwrap();
+    let st = stages(&f);
+    assert_eq!(
+        st["proposed"],
+        [Duration::from_micros(1_500), Duration::from_micros(250)]
+    );
+    assert_eq!(st["live.pieces"], [Duration::from_millis(2)]);
+    assert!(stages(&d.path().join("none")).is_empty());
+}
+
 /// Design 924's continuous-DRC bars (ryueda 7.E) on `Spec::scale()`:
 /// 5,000 parts, 4 layers, two inner planes and two outer pours. From
 /// nothing, loaded and checked (fills included) in 3 s; through a warm
@@ -1501,9 +1536,18 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
         f[0].regions.len()
     );
     recorded(plane, Duration::from_millis(500), "#1112, #1200");
-    // Through a warm daemon.
+    // Through a warm daemon, its stages timed (ryueda 21.B's budgets).
     let run = dir.path().join("run");
-    let ryueda = warm(&board, &run, dir.path());
+    let profile = dir.path().join("profile.txt");
+    let ryueda = warm_with(
+        &board,
+        &run,
+        dir.path(),
+        vec![(
+            "RYUEDA_PROFILE".to_owned(),
+            profile.to_string_lossy().into_owned(),
+        )],
+    );
     ryueda(&["board", "drc", "main"]);
     let pads = ryueda(&["board", "show", "main", "--pads"])["pads"].clone();
     let pad = |occ: &str, n: &str| {
@@ -1521,6 +1565,8 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
     let mm = |v: i64| format!("{}", v as f64 / 1e6);
     let mut worst = Duration::ZERO;
     let mut each = Vec::new();
+    // Only the track writes' stages.
+    std::fs::write(&profile, "").unwrap();
     for i in 0..5 {
         let dy = (i + 1) * 100_000;
         let t = Instant::now();
@@ -1553,6 +1599,32 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
         &each,
         Duration::from_millis(150),
         "#1126 to #1130, #1112, #1200",
+    );
+    // Design 1374's budgets for 21.B on the same five writes: the project
+    // carried in 5 ms, the pieces in 10 ms, and the design flattened by
+    // none of them (#1126, #1128).
+    let st = stages(&profile);
+    let worst_of = |name: &str| {
+        let v = st.get(name).cloned().unwrap_or_default();
+        assert!(v.len() >= 5, "{name}: {v:?}");
+        v.into_iter().max().unwrap()
+    };
+    let (proposed, pieces) = (worst_of("proposed"), worst_of("live.pieces"));
+    println!(
+        "scale board: a track write's stages: proposed worst {proposed:?}, live.pieces worst {pieces:?}"
+    );
+    assert!(
+        !st.contains_key("netlist.flatten"),
+        "a board write flattened the design: {:?}",
+        st.get("netlist.flatten")
+    );
+    assert!(
+        proposed < bar(Duration::from_millis(5)),
+        "proposed {proposed:?}"
+    );
+    assert!(
+        pieces < bar(Duration::from_millis(10)),
+        "live.pieces {pieces:?}"
     );
     // Part 4, on the in1 plane's net, moved a little.
     let occ4 = spec.occurrence(4);
@@ -1747,6 +1819,8 @@ fn a_breakout_track_write_answers_its_delta_within_its_bar() {
         .unwrap()
         .to_owned();
     let mut worst = Duration::ZERO;
+    // Each timed track lies off the board, an error DRC reports, so it
+    // says --allow-errors (#1565).
     for i in 0..5 {
         let y = format!("{}", 1 + i);
         let t = Instant::now();
@@ -1764,6 +1838,7 @@ fn a_breakout_track_write_answers_its_delta_within_its_bar() {
             &format!("24,{y}"),
             "--id",
             &format!("x{i}"),
+            "--allow-errors",
         ]);
         worst = worst.max(t.elapsed());
         assert!(v["drc"].get("added").is_some(), "{v}");
@@ -1812,7 +1887,7 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
     // The bar's own GND track and via go in the bottom left corner, open
     // top GND pour over the in1 plane in the round's board (32 x 16 mm,
     // TP3 above it): DRC judges them wherever they land, so each delta is
-    // real either way.
+    // real either way, so the writes say --allow-errors (#1565).
     let (x0, y0) = (3.0, 1.2);
     let outer = "top";
     let mut worst = BTreeMap::new();
@@ -1845,6 +1920,7 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
                 &format!("{x},{}", y + 0.4),
                 "--id",
                 &track,
+                "--allow-errors",
             ],
         );
         time(
@@ -1860,6 +1936,7 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
                 &format!("{x},{}", y + 0.4),
                 "--id",
                 &format!("bv{i}"),
+                "--allow-errors",
             ],
         );
         time(
@@ -1904,6 +1981,7 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
                 &format!("{x},{}", y0 + 0.4),
                 "--id",
                 &format!("ba{i}"),
+                "--allow-errors",
             ],
         );
     }
@@ -2113,6 +2191,64 @@ fn the_scale_boards_scene_cold_and_after_a_write() {
     ryueda(&["daemon", "stop"]);
     assert!(cold <= bar(Duration::from_secs(2)), "{cold:?}");
     assert!(after <= bar(Duration::from_millis(150)), "{after:?}");
+}
+
+/// Design 1361's query bars (ryueda 19.C) on `Spec::scale()`'s board
+/// through a warm daemon: `kind=via net=<the in2 plane's net>` in 100 ms
+/// and `within=0.25mm:(kind=smd_pad)` in 500 ms, best of three after one
+/// untimed (the board's check and owners kept).
+#[test]
+#[cfg(unix)]
+#[ignore = "release, a quiet machine: cargo test -p ryueda --release --test bar -- --ignored"]
+fn the_scale_boards_queries() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let spec = board_gen::Spec::scale();
+    board_gen::write(&board, &spec);
+    board_gen::age(&board);
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    ryueda(&["board", "drc", "main"]);
+    // Connection 0's net: the in2 plane's, through vias.
+    let pads = ryueda(&["board", "show", "main", "--pads"])["pads"].clone();
+    let net = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["occurrence"] == spec.occurrence(0).as_str() && x["number"] == "2")
+        .and_then(|x| x["net"].as_str())
+        .unwrap()
+        .to_owned();
+    let mut rpc = Rpc::open(&run);
+    for (text, want) in [
+        (format!("kind=via net={net}"), Duration::from_millis(100)),
+        (
+            "within=0.25mm:(kind=smd_pad)".to_owned(),
+            Duration::from_millis(500),
+        ),
+    ] {
+        let ask = json!({"query": text, "board": "main"});
+        let first = rpc.request("query", ask.clone());
+        assert!(first["count"].as_u64().unwrap() > 0, "{text}: {first}");
+        let mut rounds = Vec::new();
+        for _ in 0..3 {
+            let t = Instant::now();
+            let v = rpc.request("query", ask.clone());
+            rounds.push(t.elapsed());
+            assert_eq!(v["count"], first["count"]);
+        }
+        let best = *rounds.iter().min().unwrap();
+        println!(
+            "scale board: query {text:?}: {} matches, best of three {best:?} (bar {want:?})",
+            first["count"]
+        );
+        assert!(best <= bar(want), "{text}: {best:?}");
+    }
+    drop(rpc);
+    ryueda(&["daemon", "stop"]);
 }
 
 /// Design 1035's bars for plan 14.B on `Spec::scale()`'s board, through

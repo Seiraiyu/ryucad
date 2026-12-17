@@ -789,7 +789,7 @@ pub(crate) fn inspect(
                     (v["solid"].as_str(), v["entity"]["name"].as_str())
                 && let Some(note) = crate::holes::face_note(session, &pid, solid, name)
             {
-                for k in ["hole", "thread"] {
+                for k in ["hole", "holes", "thread"] {
                     if let Some(x) = note.get(k) {
                         v["entity"][k] = x.clone();
                     }

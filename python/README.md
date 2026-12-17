@@ -27,6 +27,9 @@ when that is set), and raises `ryucad.NotInstalled` with the two commands
 above when there is none. It needs ryucad's protocol 3 or newer (the one
 with `batch`) and warns when ryucad is older than the package.
 
+Agents: `ryucad docs python` prints the client's guide, and `ryucad skills
+install` installs it as the `ryucad-python` skill.
+
 ## A build script
 
 ```python

@@ -489,16 +489,20 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
     };
     let (components, per) = parts::components(&devices, footprint_of);
     for d in &devices {
-        if d.drawn.dropped.sim > 0 {
+        if !d.drawn.dropped.sim.is_empty() {
+            let models = d.drawn.dropped.sim.join(", ");
             notes.push(
                 Note::warning(
                     Code::ImportSimModelDropped,
                     "library",
                     &d.symbol,
-                    "a simulation model: Altium's aren't mapped to ryueda's simulation bindings yet",
+                    &format!(
+                        "simulation model {models} isn't imported: Altium keeps it in a model file the project doesn't list"
+                    ),
                 )
                 .with("field", "SIM")
-                .with("reason", "no_binding"),
+                .with("model", &models)
+                .with("reason", "no_model_file"),
             );
         }
         if footprint_of(d).is_none()

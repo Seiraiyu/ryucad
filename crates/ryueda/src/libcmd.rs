@@ -1281,7 +1281,7 @@ fn proposed(
     let mut symbols: BTreeMap<String, usize> = BTreeMap::new();
     let mut footprints: BTreeMap<String, usize> = BTreeMap::new();
     let mut prefixes: BTreeMap<String, usize> = BTreeMap::new();
-    for (alias, lib) in &p.libraries {
+    for (alias, lib) in p.libraries.iter() {
         let Ok(lib) = lib else { continue };
         for l in lib.components.values() {
             let Ok(c) = &l.item else { continue };
@@ -1512,6 +1512,7 @@ pub fn libcomp_create_made(
         model_files: Default::default(),
         models_added: Vec::new(),
         models_reused: 0,
+        models_found: Vec::new(),
         spice: None,
         notices: Vec::new(),
         refused: Vec::new(),
@@ -1528,7 +1529,13 @@ pub fn libcomp_create_made(
             models: if make.ask.model { models } else { Vec::new() },
             ..Default::default()
         };
-        let fplan = crate::kicad::import::plan(session, &opts)?;
+        // Only the folders found here: a model the caller didn't ask for
+        // isn't looked for anywhere else (ryueda 22.C's variables).
+        let vars = crate::kicad::vars::Vars {
+            given: opts.models.clone(),
+            ..Default::default()
+        };
+        let fplan = crate::kicad::import::plan_with(session, &opts, &vars)?;
         if !fplan.refused.is_empty() {
             return Err(Error::new(
                 Code::InvalidDocument,

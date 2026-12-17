@@ -1,5 +1,6 @@
 #!/bin/sh
-# Drives a built ryueda binary through a short agent session: a project,
+# Drives a built ryueda binary through a short agent session: the agent
+# skills printed and installed, a project,
 # the committed KiCad test library imported (a dry run, then for real), a
 # small design (rails, a block, three resistors wired between them, a
 # net of its own), its netlist, ERC and check, a library component
@@ -77,6 +78,22 @@ has() {
 }
 
 run version
+# Agent skills (ryueda 15.F): docs prints them, skills install writes them.
+guide=$("$exe" docs ryueda-start)
+case "$guide" in
+    *"name: ryueda-start"*) echo "ok   ryueda docs ryueda-start" ;;
+    *)
+        echo "FAIL ryueda docs ryueda-start: $guide"
+        exit 1
+        ;;
+esac
+run skills install --dir "$work/skills"
+[ -f "$work/skills/ryueda-start/SKILL.md" ] || {
+    echo "FAIL skills install wrote no ryueda-start"
+    exit 1
+}
+run skills list --dir "$work/skills"
+has '"state":"installed"' "the installed skills are this build's"
 run init
 run import kicad kicad/symbols/Ryu_Test.kicad_sym kicad/footprints/Ryu_Test.pretty --models kicad/3dmodels --dry-run
 has '"dry_run":true' "the dry run says so"
@@ -151,6 +168,12 @@ run board drc main
 # and track is on the top.
 has '"errors":0' "DRC finds no error"
 has '"counts":{"board_layer_empty":1}' "DRC's only finding is the empty bottom layer"
+# One query language for agents and the window (ryueda 19.C): the
+# tracks of a net, and the parts on a sheet.
+run query "kind=track net=out" --board main
+has '"refs":["main:track/t1"]' "the query names out's track"
+run query "kind=part" --block top
+has '"count":3' "the sheet has three parts"
 run board render main --out board.png
 [ -s board.png ] || { echo "FAIL board render wrote nothing" && exit 1; }
 run board export main --out fab
@@ -187,7 +210,14 @@ run board via add main --net out --at 4.8,3 --id v2
 run board track add main --net out --layer in1 --path 4.2,3 4.8,3 --id t4
 has '"layer":"in1"' "a track on in1"
 run board drc main
-has '"findings":[]' "four layers, DRC finds nothing"
+# t1 (OUT on top, R1/2 to R2/1) runs over both vias away from their
+# centres, which DRC warns of since ryueda 22.B (#1664): Allegro connects
+# only at a via's centre. Nothing else is found.
+has '"errors":0' "four layers, DRC finds no errors"
+has '"counts":{"drc_connect_off_centre":1}' "four layers, DRC warns only of t1 off the vias' centres"
+has '"warnings":1}' "four layers, DRC finds one warning"
+has '"message":"track t1 touches main:via/v1 on top 690 ' "four layers, t1 off v1's centre"
+has '"message":"track t1 touches main:via/v2 on top 690 ' "four layers, t1 off v2's centre"
 run board export main --out fab4
 n=$(find fab4 -type f | wc -l | tr -d ' ')
 # Eleven Gerber layers, the plated drills, two BOMs, two pick and place
@@ -238,7 +268,7 @@ has '"open":2' "R3's two nets are open"
 run board export main --out fabb --allow-errors
 grep -q '^R3,.*,bottom$' fabb/main-pos.csv || { echo "FAIL R3's row isn't bottom: $(cat fabb/main-pos.csv)" && exit 1; }
 # And back on top, where its tracks meet it.
-run board place main R3 --at 4.5,6
+run board place main R3 --at 4.5,6 --side top
 run board status main
 has '"open":0' "R3 on top again, every net is routed"
 # Rules (ryueda 7.B): a board default over the preset, refused under it,
@@ -336,7 +366,13 @@ has '"source":"class' "the power class's rule"
 run board via add main --net rail:gnd --at 6.51,4.5 --id gv
 run board pour add main --net rail:gnd --layer in1 --whole --id gndplane
 run board drc main
-has '"findings":[]' "a ground plane on in1, DRC finds nothing"
+# t1 over v1 and v2 as before, and t3 (GND on top) over gv away from its
+# centre (#1664). Nothing else is found.
+has '"errors":0' "a ground plane on in1, DRC finds no errors"
+has '"counts":{"drc_connect_off_centre":2}' "a ground plane on in1, DRC warns only of tracks off vias' centres"
+has '"warnings":2}' "a ground plane on in1, DRC finds two warnings"
+has '"message":"track t1 touches main:via/v1 on top 690 ' "a ground plane on in1, t1 off v1's centre"
+has '"message":"track t3 touches main:via/gv on top 1500 ' "a ground plane on in1, t3 off gv's centre"
 run board export main --out fab7
 has '"allow_errors":false' "the board with its plane and class exports clean"
 [ -s fab7/main-copper-in1.g2 ] || { echo "FAIL no in1 copper file" && exit 1; }

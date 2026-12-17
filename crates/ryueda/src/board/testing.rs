@@ -95,6 +95,7 @@ impl BoardShapes {
     ) -> &mut Self {
         let copper = rect(Point::new(at.0, at.1), size.0, size.1);
         self.pads.push(PadInfo {
+            joined: None,
             reference: format!("b:{occ}/{pad}"),
             occurrence: occ.into(),
             number: Some(pad.into()),
@@ -129,6 +130,7 @@ impl BoardShapes {
     ) -> &mut Self {
         let copper = rect(Point::new(at.0, at.1), side, side);
         self.pads.push(PadInfo {
+            joined: None,
             reference: format!("b:{occ}/{pad}"),
             occurrence: occ.into(),
             number: Some(pad.into()),
@@ -200,6 +202,7 @@ impl BoardShapes {
     ) -> &mut Self {
         let copper = shapes::disc(Point::new(at.0, at.1), d);
         self.pads.push(PadInfo {
+            joined: None,
             reference: format!("b:{occ}/{pad}"),
             occurrence: occ.into(),
             number: Some(pad.into()),

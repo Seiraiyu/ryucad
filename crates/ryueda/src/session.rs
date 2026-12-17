@@ -92,6 +92,15 @@ pub struct Session {
     /// Each of the last [`BOARDS`] boards' flattened shapes (ryueda
     /// 14.A): those its last scene drew, most recently used first.
     flattened: Vec<(crate::id::Id, crate::board::scene::Flattened)>,
+    /// Each of the last [`BOARDS`] boards' scene owners with the key
+    /// ([`Session::board_key`]) they were built at (ryueda 19.C): a query
+    /// of an unchanged board reuses them rather than gathering 60,000
+    /// owners again.
+    owners_kept: Vec<(
+        crate::id::Id,
+        String,
+        std::sync::Arc<Vec<crate::board::scene::Owner>>,
+    )>,
     /// Each of the last [`BOARDS`] boards' scene tokens (ryueda 14.A, the
     /// owner's choice (a)): the owners' hashes of the last few scenes
     /// answered, so a window's `since` gets only what moved. At any
@@ -324,6 +333,7 @@ impl Session {
             fetched: None,
             lives: Vec::new(),
             flattened: Vec::new(),
+            owners_kept: Vec::new(),
             scene_tokens: Vec::new(),
             boards_at: Vec::new(),
             befores: Vec::new(),
@@ -443,6 +453,28 @@ impl Session {
         let owners = crate::board::scene::owners_with(&shapes, &mut from, &mut used);
         self.flattened.insert(0, (board.clone(), used));
         self.flattened.truncate(BOARDS);
+        Ok(owners)
+    }
+
+    /// [`Session::board_scene_owners`], kept while the board, the project,
+    /// its libraries and its blocks are unchanged (ryueda 19.C's queries).
+    pub fn board_scene_owners_kept(
+        &mut self,
+        board: &crate::id::Id,
+    ) -> Result<std::sync::Arc<Vec<crate::board::scene::Owner>>> {
+        let key = self.board_key(board)?;
+        if let Some(i) = self.owners_kept.iter().position(|(b, _, _)| b == board) {
+            let hit = self.owners_kept.remove(i);
+            if hit.1 == key {
+                let o = hit.2.clone();
+                self.owners_kept.insert(0, hit);
+                return Ok(o);
+            }
+        }
+        let owners = std::sync::Arc::new(self.board_scene_owners(board)?);
+        self.owners_kept
+            .insert(0, (board.clone(), key, owners.clone()));
+        self.owners_kept.truncate(BOARDS);
         Ok(owners)
     }
 
@@ -660,6 +692,12 @@ impl Session {
     /// Whether a dry run is in progress.
     pub fn is_dry(&self) -> bool {
         self.dry.is_some()
+    }
+
+    /// Whether a dry run has taken a project the files don't hold
+    /// ([`Session::preview`]): the session's project isn't the files'.
+    pub(crate) fn previewed(&self) -> bool {
+        matches!(self.dry, Some(Some(_)))
     }
 
     /// Takes `after` as the project without touching disk; each board the
@@ -1008,12 +1046,23 @@ mod tests {
         let a = s.board_check(&id).unwrap();
         let b = s.board_check(&id).unwrap();
         assert!(std::sync::Arc::ptr_eq(&a, &b), "kept");
-        crate::board::cmd::edit(&mut s, "b", Some("C"), None, None, None, None, None).unwrap();
+        crate::board::cmd::edit(&mut s, "b", Some("C"), None, None, None, None, None, None)
+            .unwrap();
         // --layers and --stackup together (the protocol allows it; the
         // CLI's flags conflict) are refused, not one quietly winning.
         let both = serde_json::json!({"layers": []});
-        let e = crate::board::cmd::edit(&mut s, "b", None, None, None, Some(4), Some(&both), None)
-            .unwrap_err();
+        let e = crate::board::cmd::edit(
+            &mut s,
+            "b",
+            None,
+            None,
+            None,
+            Some(4),
+            Some(&both),
+            None,
+            None,
+        )
+        .unwrap_err();
         assert_eq!(e.code, crate::error::Code::InvalidParam);
         let c = s.board_check(&id).unwrap();
         assert!(
@@ -1046,7 +1095,8 @@ mod tests {
         let file = root.join("boards/b/board.json");
         let original = std::fs::read(&file).unwrap();
         // The board file changed: a rebuild, and the state before kept.
-        crate::board::cmd::edit(&mut s, "b", Some("C"), None, None, None, None, None).unwrap();
+        crate::board::cmd::edit(&mut s, "b", Some("C"), None, None, None, None, None, None)
+            .unwrap();
         let changed = std::sync::Arc::as_ptr(&s.board_check(&id).unwrap());
         assert_ne!(first, changed);
         assert_eq!(s.befores.len(), 1);

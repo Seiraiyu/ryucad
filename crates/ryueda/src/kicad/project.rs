@@ -364,7 +364,8 @@ pub fn read_project(
         let _s = crate::profile::stage("import.read.hier");
         let mut built = hier::build(&files)?;
         let mut notes = std::mem::take(&mut built.notes);
-        m.library = super::libgroup::group(&mut built, &files.symbols, &mut notes);
+        let vars = crate::kicad::vars::Vars::of_machine(Some(&dir), &[]);
+        m.library = super::libgroup::group(&mut built, &files.symbols, &dir, &vars, &mut notes);
         if let Some(pf) = &pro {
             let source = format!("{stem}.kicad_pro");
             apply(pf, &mut built.design, &mut notes, &source);

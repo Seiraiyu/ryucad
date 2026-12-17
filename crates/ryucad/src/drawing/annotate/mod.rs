@@ -18,18 +18,18 @@ use crate::doc::id::Id;
 use crate::error::{Code, Error, Result};
 use crate::session::Session;
 use feat::{Feat, Resolved, Shown};
+use ryu_draw::dim::{self, ARROW, ARROW_W, stroke, text_box};
+use ryu_draw::place::{self, Clearance, Placed, unit};
 use ryu_draw::symbol::{self, Run, Symbol};
+use ryu_draw::table::{self, Cell, Grow, Table};
 use ryu_draw::{Anchor, Colour, Item, LineKind, P, Path};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use value::{Map, Round};
 
-/// How far apart stacked dimensions stand, in sheet millimetres (design
-/// 417).
-pub const DIM_GAP: f64 = 8.0;
-
-/// The gap between a feature and its extension line, in millimetres.
-pub const EXT_GAP: f64 = 1.5;
+/// How far apart stacked dimensions stand, and the gap between a feature
+/// and its extension line: `ryu_draw`'s (design 1357).
+pub use ryu_draw::dim::{DIM_GAP, EXT_GAP};
 
 /// What a drawing's annotations are built from.
 pub(super) struct Context<'a> {
@@ -126,22 +126,13 @@ struct Out {
 /// A text's size in the drawing's standard: ISO 3.5 mm, ASME 3 mm (0.12
 /// in).
 fn size(standard: Standard) -> f64 {
-    match standard {
-        Standard::Iso => 3.5,
-        Standard::Asme => 3.0,
-    }
+    dim::text_size(standard.into())
 }
 
 /// How far an extension line runs past its dimension line.
 fn ext_past(standard: Standard) -> f64 {
-    match standard {
-        Standard::Iso => 2.0,
-        Standard::Asme => 3.0,
-    }
+    dim::ext_past(standard.into())
 }
-
-const ARROW: f64 = 3.0;
-const ARROW_W: f64 = 1.0;
 
 fn sub(a: P, b: P) -> P {
     [a[0] - b[0], a[1] - b[1]]
@@ -159,50 +150,8 @@ fn dotp(a: P, b: P) -> f64 {
     a[0] * b[0] + a[1] * b[1]
 }
 
-fn unit(a: P) -> P {
-    let l = ryu_math::hypot(a[0], a[1]);
-    if l > 0.0 {
-        [a[0] / l, a[1] / l]
-    } else {
-        [1.0, 0.0]
-    }
-}
-
 fn mm(q: &crate::units::Quantity) -> f64 {
     q.meters() * 1000.0
-}
-
-/// A line item of `kind`.
-fn stroke(style: ryu_draw::Standard, kind: LineKind, pts: &[P], colour: Colour) -> Item {
-    let mut s = style.stroke(kind);
-    s.colour = colour;
-    Item::Path {
-        path: Path::polyline(pts, false),
-        stroke: Some(s),
-        fill: None,
-    }
-}
-
-/// The text box of `runs` at `at` (on its baseline at `anchor`), at
-/// `angle`.
-fn text_box(runs: &[Run], at: P, size: f64, angle: f64, anchor: Anchor) -> [P; 2] {
-    let w = symbol::width(runs, size);
-    let x0 = match anchor {
-        Anchor::Start => 0.0,
-        Anchor::Middle => -w / 2.0,
-        Anchor::End => -w,
-    };
-    let (asc, desc) = ryu_draw::font::extent(size);
-    let (s, c) = ryu_math::sin_cos(angle);
-    let corners = [[x0, desc], [x0 + w, desc], [x0 + w, asc], [x0, asc]]
-        .map(|q| [at[0] + c * q[0] - s * q[1], at[1] + s * q[0] + c * q[1]]);
-    let mut lo = corners[0];
-    let mut hi = corners[0];
-    for q in corners {
-        lo = [lo[0].min(q[0]), lo[1].min(q[1])];
-        hi = [hi[0].max(q[0]), hi[1].max(q[1])];
-    }
-    [lo, hi]
 }
 
 /// Builds every annotation of `ctx.file` onto `sheets`, adding findings.
@@ -767,7 +716,6 @@ fn build_one(
                 std::slice::from_ref(&runs),
                 tip,
                 written,
-                None,
                 sz,
             );
             out.text = plain(&runs);
@@ -789,7 +737,7 @@ fn build_one(
                 l.push(Run::Text(format!(" {s}")));
             }
             let tip = tip.unwrap_or_else(|| meet(&r));
-            let mut out = leader_text(ctx, vb, sheet, &lines, tip, written, None, sz);
+            let mut out = leader_text(ctx, vb, sheet, &lines, tip, written, sz);
             out.text = lines.iter().map(|l| plain(l)).collect::<Vec<_>>().join(" ");
             out.report = report;
             out.report["text"] = json!(out.text);
@@ -810,7 +758,7 @@ fn build_one(
             {
                 l.push(Run::Text(format!(" {s}")));
             }
-            let mut out = leader_text(ctx, vb, sheet, &lines, meet(&r), written, None, sz);
+            let mut out = leader_text(ctx, vb, sheet, &lines, meet(&r), written, sz);
             out.text = lines.iter().map(|l| plain(l)).collect::<Vec<_>>().join(" ");
             out.report = report;
             out.report["text"] = json!(out.text);
@@ -1098,81 +1046,18 @@ fn clip_box(c: P, h: f64, d: P) -> P {
     addp(c, scale(d, t))
 }
 
-/// Draws a dimension's text `shown` with its baseline's middle at `at`
-/// along unit `along` (ISO: along it, reading from below or the right;
-/// ASME: level), the text `lift` above its line. Its items and text box.
-fn dim_text(
-    ctx: &Context,
-    shown: &text::Shown,
-    mid: P,
-    along: P,
-    lift: f64,
-) -> (Vec<Item>, [P; 2]) {
-    let sz = size(ctx.standard);
-    let mut angle = match ctx.standard {
-        Standard::Asme => 0.0,
-        Standard::Iso => ryu_math::atan2(along[1], along[0]),
-    };
-    // Read from below or from the right.
-    if angle > std::f64::consts::FRAC_PI_2 + 1e-9 {
-        angle -= std::f64::consts::PI;
-    } else if angle <= -std::f64::consts::FRAC_PI_2 + 1e-9 {
-        angle += std::f64::consts::PI;
+/// The view's place on its sheet, as `ryu_draw` places by it.
+fn view_of(vb: &ViewBuilt) -> place::View {
+    place::View {
+        at: vb.at,
+        bounds: vb.bounds,
     }
-    let (s, c) = ryu_math::sin_cos(angle);
-    let up = [-s, c];
-    let base = match ctx.standard {
-        Standard::Iso => addp(mid, scale(up, lift)),
-        // ASME: centred on the line, which is broken round it.
-        Standard::Asme => sub(mid, [0.0, sz * 0.36]),
-    };
-    let stroke = ctx.style.stroke(LineKind::Dimension);
-    let mut items = symbol::draw(
-        &shown.runs,
-        base,
-        sz,
-        angle,
-        Anchor::Middle,
-        Colour::BLACK,
-        &stroke,
-    );
-    let mut bx = text_box(&shown.runs, base, sz, angle, Anchor::Middle);
-    let w = symbol::width(&shown.runs, sz);
-    if let Some((u, l)) = &shown.stack {
-        let small = sz * 0.7;
-        let x = addp(base, [c * (w / 2.0 + 0.8), s * (w / 2.0 + 0.8)]);
-        for (t, dy) in [(u, small * 0.55), (l, -small * 0.75)] {
-            let at = addp(x, scale(up, dy));
-            items.push(Item::Text {
-                text: t.clone(),
-                at,
-                size: small,
-                angle,
-                anchor: Anchor::Start,
-                colour: Colour::BLACK,
-            });
-            let b = text_box(&[Run::Text(t.clone())], at, small, angle, Anchor::Start);
-            bx = [
-                [bx[0][0].min(b[0][0]), bx[0][1].min(b[0][1])],
-                [bx[1][0].max(b[1][0]), bx[1][1].max(b[1][1])],
-            ];
-        }
-    }
-    if shown.boxed {
-        let [lo, hi] = bx;
-        let (lo, hi) = ([lo[0] - 1.0, lo[1] - 1.0], [hi[0] + 1.0, hi[1] + 1.0]);
-        items.push(Item::Path {
-            path: Path::polyline(&[lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]], true),
-            stroke: Some(ctx.style.stroke(LineKind::Dimension)),
-            fill: None,
-        });
-        bx = [lo, hi];
-    }
-    (items, bx)
 }
 
 /// A linear dimension between `feet` on the sheet, measured along unit
-/// `dir`, its line standing along `normal` from them by its offset.
+/// `dir`, its line standing along `normal` from them by its offset: the
+/// written one, else past the view and the dimensions stacked before it
+/// on that side.
 #[allow(clippy::too_many_arguments)]
 fn linear_dim(
     ctx: &Context,
@@ -1187,37 +1072,11 @@ fn linear_dim(
     stacked: &mut BTreeMap<(Key, i8, i8), usize>,
     _value: f64,
 ) -> Out {
-    let st = ctx.style;
-    let sz = size(ctx.standard);
-    // Which side: the written offset's sign, else the side of the view's
-    // centre the feet lie on.
-    let reach = |s: f64| -> f64 {
-        // How far along `s * normal` the view's box reaches past the feet.
-        let corners = [
-            vb.bounds[0],
-            [vb.bounds[1][0], vb.bounds[0][1]],
-            vb.bounds[1],
-            [vb.bounds[0][0], vb.bounds[1][1]],
-        ];
-        let box_most = corners
-            .iter()
-            .map(|c| s * dotp(*c, normal))
-            .fold(f64::NEG_INFINITY, f64::max);
-        let feet_most = feet
-            .iter()
-            .map(|f| s * dotp(*f, normal))
-            .fold(f64::NEG_INFINITY, f64::max);
-        (box_most - feet_most).max(0.0)
-    };
+    let view = view_of(vb);
     let (offset, placed) = match &style.offset {
         Some(o) => (mm(o), false),
         None => {
-            let mid = scale(addp(feet[0], feet[1]), 0.5);
-            let side = if dotp(sub(mid, vb.at), normal) >= 0.0 {
-                1.0
-            } else {
-                -1.0
-            };
+            let side = dim::linear_side(&view, feet, normal);
             let slot = stacked
                 .entry((
                     vb.key,
@@ -1225,101 +1084,30 @@ fn linear_dim(
                     (normal[1].round() as i8) * side as i8,
                 ))
                 .or_default();
-            let o = side * (reach(side) + DIM_GAP * (*slot as f64 + 1.0));
+            let o = dim::linear_offset(&view, feet, normal, side, *slot);
             *slot += 1;
-            ((o * 1000.0).round() / 1000.0, true)
+            (o, true)
         }
     };
-    let s = if offset >= 0.0 { 1.0 } else { -1.0 };
-    let line_at = feet
-        .iter()
-        .map(|f| s * dotp(*f, normal))
-        .fold(f64::NEG_INFINITY, f64::max)
-        * s
-        + offset;
-    let d = feet.map(|f| addp(f, scale(normal, line_at - dotp(f, normal))));
-    let mut items = Vec::new();
-    let mut lines = Vec::new();
-    // Extension lines, from a gap off each foot to past the line.
-    for (f, p) in feet.iter().zip(d.iter()) {
-        let run = dotp(sub(*p, *f), normal) * s;
-        if run > EXT_GAP {
-            let a = addp(*f, scale(normal, s * EXT_GAP));
-            let b = addp(*p, scale(normal, s * ext_past(ctx.standard)));
-            items.push(stroke(st, LineKind::Dimension, &[a, b], Colour::BLACK));
-            lines.push([a, b]);
-        }
-    }
-    let span = sub(d[1], d[0]);
-    let len = ryu_math::hypot(span[0], span[1]);
-    let u = if len > 0.0 {
-        scale(span, 1.0 / len)
-    } else {
-        dir
-    };
-    let tw = symbol::width(&shown.runs, sz);
-    // Arrows inside where the text and both fit, else outside.
-    let inside = len >= tw + 2.0 * ARROW + 2.0;
-    let mid = match written {
-        Some(w) => {
-            let p = addp(vb.at, w);
-            let t = dotp(sub(p, d[0]), u);
-            addp(d[0], scale(u, t))
-        }
-        None if inside => scale(addp(d[0], d[1]), 0.5),
-        None => addp(d[1], scale(u, ARROW + 2.0 + tw / 2.0)),
-    };
-    let lift = 1.0;
-    let (text_items, tb) = dim_text(ctx, shown, mid, u, lift);
-    // The dimension line, broken round ASME's level text.
-    let mut segs: Vec<[P; 2]> = Vec::new();
-    let (a0, a1) = if inside {
-        (d[0], d[1])
-    } else {
-        (
-            sub(d[0], scale(u, ARROW + 3.0)),
-            addp(d[1], scale(u, ARROW + 3.0)),
-        )
-    };
-    // Run on to the text when it stands outside.
-    let (lo_t, hi_t) = {
-        let t = dotp(sub(mid, d[0]), u);
-        (t - tw / 2.0 - 1.0, t + tw / 2.0 + 1.0)
-    };
-    let (mut t0, mut t1) = (dotp(sub(a0, d[0]), u), dotp(sub(a1, d[0]), u));
-    t0 = t0.min(lo_t + 1.0).min(0.0);
-    t1 = t1.max(hi_t - 1.0).max(len);
-    if ctx.standard == Standard::Asme {
-        if lo_t > t0 {
-            segs.push([addp(d[0], scale(u, t0)), addp(d[0], scale(u, lo_t))]);
-        }
-        if hi_t < t1 {
-            segs.push([addp(d[0], scale(u, hi_t)), addp(d[0], scale(u, t1))]);
-        }
-    } else {
-        segs.push([addp(d[0], scale(u, t0)), addp(d[0], scale(u, t1))]);
-    }
-    for sgm in &segs {
-        items.push(stroke(st, LineKind::Dimension, sgm, Colour::BLACK));
-        lines.push(*sgm);
-    }
-    let (in0, in1) = if inside {
-        (scale(u, -1.0), u)
-    } else {
-        (u, scale(u, -1.0))
-    };
-    items.push(symbol::arrow(d[0], in0, ARROW, ARROW_W, Colour::BLACK));
-    items.push(symbol::arrow(d[1], in1, ARROW, ARROW_W, Colour::BLACK));
-    items.extend(text_items);
+    let (d, mid) = dim::linear(
+        ctx.style,
+        shown.label(),
+        &view,
+        feet,
+        dir,
+        normal,
+        offset,
+        written,
+    );
     Out {
-        items,
+        items: d.items,
         at: sub(mid, vb.at),
         at_placed: written.is_none(),
         offset: Some(offset),
         offset_placed: placed,
         normal: Some(normal),
-        lines,
-        boxes: vec![tb],
+        lines: d.lines,
+        boxes: d.boxes,
         ..Out::default()
     }
 }
@@ -1338,38 +1126,20 @@ fn ordinate(
     written: Option<P>,
     stacked: &mut BTreeMap<(Key, i8, i8), usize>,
 ) -> Out {
-    let st = ctx.style;
-    // A horizontal ordinate's leader runs up (or down) to above the view;
-    // a vertical one's right (or left).
-    let n: P = if along == Along::Horizontal {
-        [0.0, 1.0]
-    } else {
-        [1.0, 0.0]
-    };
+    let view = view_of(vb);
+    let horizontal = along == Along::Horizontal;
     let (offset, placed) = match &style.offset {
         Some(o) => (mm(o), false),
         None => {
-            let edge = if along == Along::Horizontal {
-                vb.bounds[1][1]
-            } else {
-                vb.bounds[1][0]
-            };
-            let slot = stacked.entry((vb.key, 9, 9)).or_default();
-            let _ = slot;
-            (
-                ((edge - dotp(foot, n) + DIM_GAP) * 1000.0).round() / 1000.0,
-                true,
-            )
+            stacked.entry((vb.key, 9, 9)).or_default();
+            (dim::ordinate_offset(&view, foot, horizontal), true)
         }
     };
     // A written place moves the text along the leader (its part across
-    // the leader isn't the ordinate's to change), and the leader runs on
-    // to it, as a linear dimension's text slides along its line.
+    // the leader isn't the ordinate's to change).
     let (offset, placed) = match written {
         Some(w) => {
-            let t = dotp(sub(addp(vb.at, w), foot), n);
-            let s = if t >= 0.0 { 1.0 } else { -1.0 };
-            let o = t - s * 1.0;
+            let o = dim::ordinate_written(&view, foot, horizontal, w);
             if style.offset.is_some() {
                 (o, false)
             } else {
@@ -1378,51 +1148,15 @@ fn ordinate(
         }
         None => (offset, placed),
     };
-    let s = if offset >= 0.0 { 1.0 } else { -1.0 };
-    let a = addp(foot, scale(n, s * EXT_GAP));
-    let b = addp(foot, scale(n, offset));
-    let mut items = vec![stroke(st, LineKind::Dimension, &[a, b], Colour::BLACK)];
-    let angle = if along == Along::Horizontal {
-        std::f64::consts::FRAC_PI_2
-    } else {
-        0.0
-    };
-    let sz = size(ctx.standard);
-    let at = addp(b, scale(n, s * 1.0));
-    let at = [
-        at[0]
-            + if along == Along::Horizontal {
-                sz * 0.36
-            } else {
-                0.0
-            },
-        at[1]
-            - if along == Along::Horizontal {
-                0.0
-            } else {
-                sz * 0.36
-            },
-    ];
-    let anchor = if s > 0.0 { Anchor::Start } else { Anchor::End };
-    let stroke_d = st.stroke(LineKind::Dimension);
-    items.extend(symbol::draw(
-        &shown.runs,
-        at,
-        sz,
-        angle,
-        anchor,
-        Colour::BLACK,
-        &stroke_d,
-    ));
-    let tb = text_box(&shown.runs, at, sz, angle, anchor);
+    let (d, at) = dim::ordinate(ctx.style, &shown.runs, foot, horizontal, offset);
     Out {
-        items,
+        items: d.items,
         at: sub(at, vb.at),
         at_placed: written.is_none(),
         offset: Some(offset),
         offset_placed: placed,
-        lines: vec![[a, b]],
-        boxes: vec![tb],
+        lines: d.lines,
+        boxes: d.boxes,
         ..Out::default()
     }
 }
@@ -1507,7 +1241,7 @@ fn angular_dim(
         None => [v[0] + (rho + 1.0) * cm, v[1] + (rho + 1.0) * sm],
     };
     let along = [-sm, cm];
-    let (ti, tb) = dim_text(ctx, shown, mid, along, 0.5);
+    let (ti, tb) = dim::text(ctx.style, shown.label(), mid, along, 0.5);
     items.extend(ti);
     // The arc, as chords, for the lint.
     for i in 0..8 {
@@ -1544,44 +1278,29 @@ fn leader_dim(
     r: f64,
     written: Option<P>,
 ) -> Out {
-    let sz = size(ctx.standard);
-    let lines = std::slice::from_ref(&shown.runs);
-    // The leader runs from the centre towards the text, so a written place
-    // decides the tip too: each candidate is laid with the tip it will
-    // have once its place is written back (#662).
-    let tip_for = |t: P| addp(centre, scale(unit(sub(t, centre)), r));
-    let t = match written {
-        Some(w) => addp(vb.at, w),
-        None => {
-            let w = [
-                std::f64::consts::FRAC_1_SQRT_2,
-                std::f64::consts::FRAC_1_SQRT_2,
-            ];
-            let tip = addp(centre, scale(w, r));
-            let first = addp(centre, scale(w, r + 10.0));
-            leader_place(sheet, vb, tip, first, |t| {
-                laid(ctx.style, lines, tip_for(t), t, sz)
-            })
-        }
-    };
-    let mut out = leader_text(
-        ctx,
-        vb,
-        sheet,
-        lines,
-        tip_for(t),
-        Some(sub(t, vb.at)),
-        None,
-        sz,
+    let (d, at) = dim::radial(
+        ctx.style,
+        &|| clearance(sheet),
+        &view_of(vb),
+        &shown.runs,
+        centre,
+        r,
+        written,
     );
-    out.at_placed = written.is_none();
-    out
+    Out {
+        items: d.items,
+        at,
+        at_placed: written.is_none(),
+        lines: d.lines,
+        boxes: d.boxes,
+        ..Out::default()
+    }
 }
 
 /// Lines of text past a shoulder at `written` (relative to the view's
-/// centre); else at `first`, or 12 mm out and up from `tip`, moved clear
-/// of the sheet's lines where that isn't (#662). A leader goes to `tip`,
-/// ending in an arrow.
+/// centre); else 12 mm out and up from `tip`, moved clear of the sheet's
+/// lines where that isn't (#662). A leader goes to `tip`, ending in an
+/// arrow.
 #[allow(clippy::too_many_arguments)]
 fn leader_text(
     ctx: &Context,
@@ -1590,133 +1309,25 @@ fn leader_text(
     lines: &[Vec<Run>],
     tip: P,
     written: Option<P>,
-    first: Option<P>,
     sz: f64,
 ) -> Out {
-    let st = ctx.style;
-    let away = unit(sub(tip, vb.at));
-    let away = if away[0].abs() < 1e-9 && away[1].abs() < 1e-9 {
-        [1.0, 1.0]
-    } else {
-        away
-    };
-    let t = match written {
-        Some(w) => addp(vb.at, w),
-        None => {
-            let first = first.unwrap_or_else(|| {
-                addp(
-                    tip,
-                    [
-                        12.0 * away[0].signum().max(-1.0),
-                        12.0 * if away[1] >= 0.0 { 1.0 } else { -1.0 },
-                    ],
-                )
-            });
-            leader_place(sheet, vb, tip, first, |t| laid(st, lines, tip, t, sz))
-        }
-    };
-    let (items, boxes, segs) = laid(st, lines, tip, t, sz);
+    let (d, at) = dim::leader_at(
+        ctx.style,
+        &|| clearance(sheet),
+        &view_of(vb),
+        lines,
+        tip,
+        written,
+        sz,
+    );
     Out {
-        items,
-        at: sub(t, vb.at),
+        items: d.items,
+        at,
         at_placed: written.is_none(),
-        lines: segs,
-        boxes,
+        lines: d.lines,
+        boxes: d.boxes,
         ..Out::default()
     }
-}
-
-/// A leader from `tip` to a shoulder at `t`, `lines` of text past it: its
-/// items, the text's boxes, and its two segments.
-fn laid(
-    st: ryu_draw::Standard,
-    lines: &[Vec<Run>],
-    tip: P,
-    t: P,
-    sz: f64,
-) -> (Vec<Item>, Vec<[P; 2]>, Vec<[P; 2]>) {
-    let right = t[0] >= tip[0];
-    let shoulder_end = addp(t, [if right { 3.0 } else { -3.0 }, 0.0]);
-    let mut items = vec![stroke(
-        st,
-        LineKind::Dimension,
-        &[tip, t, shoulder_end],
-        Colour::BLACK,
-    )];
-    items.push(symbol::arrow(
-        tip,
-        unit(sub(tip, t)),
-        ARROW,
-        ARROW_W,
-        Colour::BLACK,
-    ));
-    let anchor = if right { Anchor::Start } else { Anchor::End };
-    let x = addp(shoulder_end, [if right { 1.0 } else { -1.0 }, 0.0]);
-    let stroke_d = st.stroke(LineKind::Dimension);
-    let mut boxes = Vec::new();
-    for (i, l) in lines.iter().enumerate() {
-        let at = [x[0], x[1] - sz * 0.36 - 1.6 * sz * i as f64];
-        items.extend(symbol::draw(
-            l,
-            at,
-            sz,
-            0.0,
-            anchor,
-            Colour::BLACK,
-            &stroke_d,
-        ));
-        boxes.push(text_box(l, at, sz, 0.0, anchor));
-    }
-    (items, boxes, vec![[tip, t], [t, shoulder_end]])
-}
-
-/// Where text on a leader from `tip` goes when its annotation says nothing
-/// (#662): `first`, where it always went, when clear; else the nearest
-/// place turned from it by 10° steps to 80° either way and on by 4 mm,
-/// until 20 mm past the view's box, whose text and leader are clear; else
-/// `first`.
-fn leader_place(
-    sheet: &SheetBuilt,
-    vb: &ViewBuilt,
-    tip: P,
-    first: P,
-    lay: impl Fn(P) -> (Vec<Item>, Vec<[P; 2]>, Vec<[P; 2]>),
-) -> P {
-    let room = Clearance::of(sheet);
-    let ok = |t: P| {
-        let (_, boxes, segs) = lay(t);
-        room.clear(&boxes, &segs)
-    };
-    let d0 = sub(first, tip);
-    let start = ryu_math::hypot(d0[0], d0[1]);
-    if start < 1e-9 || ok(first) {
-        return first;
-    }
-    let dir = scale(d0, 1.0 / start);
-    let [lo, hi] = vb.bounds;
-    let reach = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]]
-        .iter()
-        .map(|q| ryu_math::hypot(q[0] - tip[0], q[1] - tip[1]))
-        .fold(0.0, f64::max)
-        + 20.0;
-    let mut d = start;
-    while d <= reach.max(start) {
-        for k in 0..=16 {
-            // 0, +10°, -10°, +20°, … ±80°.
-            let turn =
-                f64::from((k + 1) / 2) * 10.0f64.to_radians() * if k % 2 == 1 { 1.0 } else { -1.0 };
-            let (s, co) = ryu_math::sin_cos(turn);
-            let t = addp(
-                tip,
-                scale([co * dir[0] - s * dir[1], s * dir[0] + co * dir[1]], d),
-            );
-            if ok(t) {
-                return t;
-            }
-        }
-        d += 4.0;
-    }
-    first
 }
 
 /// The part (and its revision) whose solid `prefix` (`<solid>`, or
@@ -1874,7 +1485,8 @@ fn hole_callout(
         .to_owned();
     let (pid, rev) = part_of(session, plan, src, body)?;
     let holes = crate::holes::at(session, &pid, &rev)?;
-    let row = holes.of_face(&solid, &name).ok_or_else(not)?.0;
+    let found = holes.of_face(&solid, &name);
+    let row = found.first().ok_or_else(not)?.0;
     let hid = row.feature.clone();
     let (part, _, _) = session.node(&pid, &rev)?;
     let Some(Ok(crate::doc::files::Feature::Hole(h))) = part.features.get(&hid) else {
@@ -1886,7 +1498,27 @@ fn hole_callout(
         .filter(|x| x.feature == hid && x.solid.as_str() == solid)
         .count()
         .max(1);
-    let lines = hole::lines(h, &row.sizes, units, standard, n);
+    let mut lines = hole::lines(h, &row.sizes, units, standard, n);
+    // A shared wall (#1463): each other hole feature holding it calls out
+    // too, its lines after, in feature order.
+    let mut also: Vec<Id> = Vec::new();
+    for (other, _) in found.iter().skip(1) {
+        if other.feature == hid || also.contains(&other.feature) {
+            continue;
+        }
+        let Some(Ok(crate::doc::files::Feature::Hole(oh))) = part.features.get(&other.feature)
+        else {
+            continue;
+        };
+        let k = holes
+            .rows
+            .iter()
+            .filter(|x| x.feature == other.feature && x.solid.as_str() == solid)
+            .count()
+            .max(1);
+        lines.extend(hole::lines(oh, &other.sizes, units, standard, k));
+        also.push(other.feature.clone());
+    }
     // The bore's circle seen end on: the leader meets it at 45°.
     let tip = match &r.feat {
         Feat::Round {
@@ -1911,7 +1543,12 @@ fn hole_callout(
             None => json!([f.upper.si, f.lower.si]),
         };
     }
-    let thread = row.sizes.thread.is_some();
+    if !also.is_empty() {
+        let mut all = vec![hid.clone()];
+        all.extend(also.iter().cloned());
+        report["holes"] = json!(all);
+    }
+    let thread = found.iter().any(|(r, _)| r.sizes.thread.is_some());
     Ok((lines, (pid, hid), report, tip, thread))
 }
 
@@ -2004,7 +1641,9 @@ fn form_callout(
             line.push(Run::Symbol(Symbol::Diameter));
             line.push(Run::Text(format!("{}{by}{}", len(diameter), len(height))));
         }
-        Shape::Bead { width, depth, flat } => line.push(Run::Text(format!(
+        Shape::Bead {
+            width, depth, flat, ..
+        } => line.push(Run::Text(format!(
             "BEAD {}{by}{} {}",
             len(width),
             len(depth),
@@ -2033,7 +1672,6 @@ fn note(
     at: P,
     tip: Option<P>,
 ) -> Result<Out> {
-    let sz = size(ctx.standard);
     let number = 1 + ctx
         .file
         .sheets
@@ -2051,53 +1689,14 @@ fn note(
     let pieces = crate::doc::drawing_template::parse_fields(text)
         .map_err(|e| Error::new(Code::InvalidParam, e))?;
     let filled = crate::doc::drawing_template::fill(&pieces, &|n| values.get(n).cloned());
-    let mut items = Vec::new();
-    let mut boxes = Vec::new();
-    for (i, l) in filled.split('\n').enumerate() {
-        let p = [at[0], at[1] - 1.6 * sz * i as f64];
-        items.push(Item::Text {
-            text: l.to_owned(),
-            at: p,
-            size: sz,
-            angle: 0.0,
-            anchor: Anchor::Start,
-            colour: Colour::BLACK,
-        });
-        boxes.push(text_box(
-            &[Run::Text(l.to_owned())],
-            p,
-            sz,
-            0.0,
-            Anchor::Start,
-        ));
-    }
-    let mut lines = Vec::new();
-    if let Some(tip) = tip {
-        let from = [at[0] - 1.0, at[1] + sz * 0.36];
-        items.push(stroke(
-            ctx.style,
-            LineKind::Dimension,
-            &[from, tip],
-            Colour::BLACK,
-        ));
-        items.push(symbol::arrow(
-            tip,
-            unit(sub(tip, from)),
-            ARROW,
-            ARROW_W,
-            Colour::BLACK,
-        ));
-        lines.push([from, tip]);
-    }
-    let view_at = [0.0, 0.0];
-    let _ = view_at;
+    let d = ryu_draw::note::draw(ctx.style, &filled, at, tip);
     Ok(Out {
-        items,
+        items: d.items,
         report: json!({"text": filled}),
         text: filled.replace('\n', " "),
         at,
-        lines,
-        boxes,
+        lines: d.lines,
+        boxes: d.boxes,
         ..Out::default()
     })
 }
@@ -2164,7 +1763,7 @@ fn balloon(
     let r = 1.6 * sz;
     let away = unit(sub(tip, vb.at));
     let c = written.map_or_else(
-        || balloon_place(sheet, vb, tip, away, r),
+        || place::balloon(&clearance(sheet), &view_of(vb), tip, away, r),
         |w| addp(vb.at, w),
     );
     let (label, colour) = match item {
@@ -2212,117 +1811,27 @@ fn balloon(
     Ok(out)
 }
 
-/// What a default place keeps clear of, as the lint judges it (#645,
-/// #662): every view's stroked curves, the annotations placed before, and
-/// the drawing area clear of its keep-out boxes.
-struct Clearance<'s> {
-    curves: Vec<([P; 2], [P; 2])>,
-    placed: Vec<&'s Built>,
-    area: [P; 2],
-    keep_out: &'s [[P; 2]],
-}
-
-impl<'s> Clearance<'s> {
-    fn of(sheet: &'s SheetBuilt) -> Clearance<'s> {
-        // Every view's stroked curves on the sheet, as segments with their
-        // boxes: the lint's "view's lines".
-        let curves: Vec<([P; 2], [P; 2])> = sheet
+/// What a default place on `sheet` keeps clear of, as the lint judges it
+/// (#645, #662): every view's stroked curves, the annotations placed
+/// before, and the drawing area clear of its keep-out boxes.
+fn clearance(sheet: &SheetBuilt) -> Clearance<'_> {
+    Clearance::new(
+        sheet
             .views
             .iter()
-            .flat_map(|v| sheet.items[v.items.clone()].iter())
-            .filter_map(|it| match it {
-                Item::Path {
-                    path,
-                    stroke: Some(_),
-                    ..
-                } => Some(path.points()),
-                _ => None,
-            })
-            .flat_map(|pts| {
-                pts.windows(2)
-                    .map(|w| {
-                        let lo = [w[0][0].min(w[1][0]), w[0][1].min(w[1][1])];
-                        let hi = [w[0][0].max(w[1][0]), w[0][1].max(w[1][1])];
-                        ([w[0], w[1]], [lo, hi])
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        let placed = sheet
+            .flat_map(|v| sheet.items[v.items.clone()].iter()),
+        sheet
             .annotations
             .iter()
             .filter(|a| a.error.is_none())
-            .collect();
-        Clearance {
-            curves,
-            placed,
-            area: sheet.area,
-            keep_out: &sheet.keep_out,
-        }
-    }
-
-    /// Whether `boxes` lie in the area over no curve and no placed text or
-    /// line, and `leaders` cross no placed text.
-    fn clear(&self, boxes: &[[P; 2]], leaders: &[[P; 2]]) -> bool {
-        use super::lint::{grow, hits, inside, overlap};
-        boxes.iter().all(|b| {
-            if !inside(*b, self.area) || self.keep_out.iter().any(|k| overlap(*b, *k)) {
-                return false;
-            }
-            let tb = grow(*b, -0.2);
-            self.curves
-                .iter()
-                // A segment's box first: most are nowhere near.
-                .all(|(l, lb)| !overlap(*lb, tb) || !hits(*l, tb))
-                && self.placed.iter().all(|a| {
-                    a.boxes.iter().all(|x| !overlap(tb, *x))
-                        && a.lines.iter().all(|l| !hits(*l, tb))
-                })
-        }) && leaders.iter().all(|l| {
-            self.placed
-                .iter()
-                .all(|a| a.boxes.iter().all(|x| !hits(*l, *x)))
-        })
-    }
-}
-
-/// Where a balloon of radius `r` on a leader to `tip` goes when its file
-/// says nothing (#645): the nearest place, out from the view's centre
-/// through the tip and turned from that by up to 80° either way, whose
-/// circle lies over none of the sheet's drawn curves and none of the
-/// annotations placed before it, whose leader crosses none of their
-/// text, and which stays in the drawing area clear of the title block, as
-/// the lint judges them. Where none does, 18 mm out from the tip.
-fn balloon_place(sheet: &SheetBuilt, vb: &ViewBuilt, tip: P, away: P, r: f64) -> P {
-    let first = addp(tip, scale(away, 18.0));
-    let room = Clearance::of(sheet);
-    let clear = |c: P| {
-        let b = [[c[0] - r, c[1] - r], [c[0] + r, c[1] + r]];
-        room.clear(&[b], &[[addp(c, scale(unit(sub(tip, c)), r)), tip]])
-    };
-    // Far enough to leave the view's box by two radii, from the tip.
-    let [lo, hi] = vb.bounds;
-    let reach = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]]
-        .iter()
-        .map(|q| ryu_math::hypot(q[0] - tip[0], q[1] - tip[1]))
-        .fold(0.0, f64::max)
-        + 2.0 * r;
-    let mut t = 18.0;
-    while t <= reach.max(18.0) {
-        for k in 0..=16 {
-            // 0, +5°, -5°, +10°, … ±80°.
-            let turn =
-                f64::from((k + 1) / 2) * 5.0f64.to_radians() * if k % 2 == 1 { 1.0 } else { -1.0 };
-            let (s, co) = ryu_math::sin_cos(turn);
-            let d = [co * away[0] - s * away[1], s * away[0] + co * away[1]];
-            let c = addp(tip, scale(d, t));
-            if clear(c) {
-                return c;
-            }
-        }
-        t += r / 2.0;
-    }
-    first
+            .map(|a| Placed {
+                boxes: &a.boxes,
+                lines: &a.lines,
+            })
+            .collect(),
+        sheet.area,
+        &sheet.keep_out,
+    )
 }
 
 /// The item number `of`'s part has in the assembly that places it (the
@@ -2435,89 +1944,30 @@ fn bom_table(
         .iter()
         .filter(|r| !(r.first().is_some_and(|l| l == "0")))
         .collect();
-    let tsz = 2.5;
-    let pad = 1.5;
-    let rh = 6.0;
-    let widths: Vec<f64> = cols
-        .iter()
-        .map(|i| {
-            std::iter::once(header[*i].to_uppercase().replace('_', " "))
-                .chain(body.iter().map(|r| r.get(*i).cloned().unwrap_or_default()))
-                .map(|t| ryu_draw::font::width(&t, tsz))
-                .fold(0.0, f64::max)
-                + 2.0 * pad
-        })
-        .collect();
-    let width: f64 = widths.iter().sum();
+    let cell = |t: String| Cell::Text(t);
+    let t = Table::new(
+        cols.iter()
+            .map(|i| cell(header[*i].to_uppercase().replace('_', " ")))
+            .collect(),
+        body.iter()
+            .map(|r| {
+                cols.iter()
+                    .map(|i| cell(r.get(*i).cloned().unwrap_or_default()))
+                    .collect()
+            })
+            .collect(),
+    );
     let corner = written.unwrap_or_else(|| match sheet.keep_out.first() {
         Some([_, hi]) => [hi[0], hi[1]],
         None => [sheet.area[1][0], sheet.area[0][1]],
     });
-    let top = sheet.area[1][1];
-    let per = (((top - corner[1]) / rh).floor() as usize)
-        .saturating_sub(1)
-        .max(1);
-    let st = ctx.style;
-    let mut items = Vec::new();
-    let mut lines = Vec::new();
-    let mut boxes = Vec::new();
-    let chunks: Vec<&[&Vec<String>]> = if body.is_empty() {
-        vec![&[][..]]
-    } else {
-        body.chunks(per).collect()
-    };
-    for (b, chunk) in chunks.iter().enumerate() {
-        let right = corner[0] - b as f64 * (width + 4.0);
-        let left = right - width;
-        let n = chunk.len() + 1;
-        let lo = [left, corner[1]];
-        let hi = [right, corner[1] + rh * n as f64];
-        items.push(stroke(
-            st,
-            LineKind::Visible,
-            &[lo, [hi[0], lo[1]], hi, [lo[0], hi[1]], lo],
-            Colour::BLACK,
-        ));
-        boxes.push([lo, hi]);
-        for j in 1..n {
-            let y = corner[1] + rh * j as f64;
-            items.push(stroke(
-                st,
-                LineKind::Thin,
-                &[[left, y], [right, y]],
-                Colour::BLACK,
-            ));
-        }
-        let mut x = left;
-        for (ci, w) in widths.iter().enumerate() {
-            if ci > 0 {
-                items.push(stroke(
-                    st,
-                    LineKind::Thin,
-                    &[[x, lo[1]], [x, hi[1]]],
-                    Colour::BLACK,
-                ));
-            }
-            let cells = std::iter::once(header[cols[ci]].to_uppercase().replace('_', " ")).chain(
-                chunk
-                    .iter()
-                    .map(|r| r.get(cols[ci]).cloned().unwrap_or_default()),
-            );
-            for (j, t) in cells.enumerate() {
-                let y = corner[1] + rh * j as f64 + (rh - tsz * 0.727) / 2.0;
-                items.push(Item::Text {
-                    text: t,
-                    at: [x + pad, y],
-                    size: tsz,
-                    angle: 0.0,
-                    anchor: Anchor::Start,
-                    colour: Colour::BLACK,
-                });
-            }
-            x += w;
-        }
-        lines.push([lo, hi]);
-    }
+    let laid = table::draw(
+        ctx.style,
+        &t,
+        corner,
+        Grow::Up,
+        sheet.area[1][1] - corner[1],
+    );
     let base = match a.view {
         Some(v) => sheet
             .views
@@ -2527,13 +1977,13 @@ fn bom_table(
         None => [0.0, 0.0],
     };
     Ok(Out {
-        items,
-        report: json!({"rows": body.len(), "columns": columns, "blocks": chunks.len(), "of": asm}),
+        items: laid.drawn.items,
+        report: json!({"rows": body.len(), "columns": columns, "blocks": laid.blocks, "of": asm}),
         text: format!("BOM of {asm}, {} rows", body.len()),
         at: sub(corner, base),
         at_placed: written.is_none(),
         lines: Vec::new(),
-        boxes,
+        boxes: laid.drawn.boxes,
         ..Out::default()
     })
 }
@@ -2695,93 +2145,35 @@ fn hole_table(
         tags.push(format!("{}{n}", letters(group)));
     }
     let tsz = 2.5;
-    let pad = 1.5;
-    let rh = 6.0;
     const HEADER: [&str; 4] = ["TAG", "X", "Y", "SPEC"];
     let num = |v: f64| units.number(v, units.precision, false);
-    let rows: Vec<[Vec<Run>; 4]> = listed
-        .iter()
-        .zip(&tags)
-        .map(|(l, t)| {
-            [
-                vec![Run::Text(t.clone())],
-                vec![Run::Text(num(l.x))],
-                vec![Run::Text(num(l.y))],
-                l.cells.clone(),
-            ]
-        })
-        .collect();
-    let mut widths = HEADER.map(|h| symbol::width(&[Run::Text(h.into())], tsz) + 2.0 * pad);
-    for r in &rows {
-        for (c, cell) in r.iter().enumerate() {
-            widths[c] = widths[c].max(symbol::width(cell, tsz) + 2.0 * pad);
-        }
-    }
-    let width: f64 = widths.iter().sum();
+    let text = |t: String| Cell::Runs(vec![Run::Text(t)]);
+    let t = Table::new(
+        HEADER.iter().map(|h| text((*h).into())).collect(),
+        listed
+            .iter()
+            .zip(&tags)
+            .map(|(l, t)| {
+                vec![
+                    text(t.clone()),
+                    text(num(l.x)),
+                    text(num(l.y)),
+                    Cell::Runs(l.cells.clone()),
+                ]
+            })
+            .collect(),
+    );
     let corner = written
         .map(|w| addp(vb.at, w))
         .unwrap_or([vb.bounds[1][0] + 10.0, vb.bounds[1][1]]);
-    let per = (((corner[1] - sheet.area[0][1]) / rh).floor() as usize)
-        .saturating_sub(1)
-        .max(1);
-    let st = ctx.style;
-    let text_stroke = st.stroke(LineKind::Dimension);
-    let mut items = Vec::new();
-    let mut boxes = Vec::new();
-    let chunks: Vec<&[[Vec<Run>; 4]]> = if rows.is_empty() {
-        vec![&[][..]]
-    } else {
-        rows.chunks(per).collect()
-    };
-    for (b, chunk) in chunks.iter().enumerate() {
-        let left = corner[0] + b as f64 * (width + 4.0);
-        let right = left + width;
-        let lines_n = chunk.len() + 1;
-        let lo = [left, corner[1] - rh * lines_n as f64];
-        let hi = [right, corner[1]];
-        items.push(stroke(
-            st,
-            LineKind::Visible,
-            &[lo, [hi[0], lo[1]], hi, [lo[0], hi[1]], lo],
-            Colour::BLACK,
-        ));
-        boxes.push([lo, hi]);
-        for j in 1..lines_n {
-            let y = corner[1] - rh * j as f64;
-            items.push(stroke(
-                st,
-                LineKind::Thin,
-                &[[left, y], [right, y]],
-                Colour::BLACK,
-            ));
-        }
-        let mut x = left;
-        for (c, w) in widths.iter().enumerate() {
-            if c > 0 {
-                items.push(stroke(
-                    st,
-                    LineKind::Thin,
-                    &[[x, lo[1]], [x, hi[1]]],
-                    Colour::BLACK,
-                ));
-            }
-            let cells = std::iter::once(vec![Run::Text(HEADER[c].into())])
-                .chain(chunk.iter().map(|r| r[c].clone()));
-            for (j, cell) in cells.enumerate() {
-                let y = corner[1] - rh * (j + 1) as f64 + (rh - tsz * symbol::CAP) / 2.0;
-                items.extend(symbol::draw(
-                    &cell,
-                    [x + pad, y],
-                    tsz,
-                    0.0,
-                    Anchor::Start,
-                    Colour::BLACK,
-                    &text_stroke,
-                ));
-            }
-            x += w;
-        }
-    }
+    let laid = table::draw(
+        ctx.style,
+        &t,
+        corner,
+        Grow::Down,
+        corner[1] - sheet.area[0][1],
+    );
+    let mut items = laid.drawn.items;
     // Each hole's tag up and right of its mouth, clear of its circle.
     for (l, t) in listed.iter().zip(&tags) {
         let off = l.r * m.k * std::f64::consts::FRAC_1_SQRT_2 + 1.0;
@@ -2819,11 +2211,11 @@ fn hole_table(
     Ok(Out {
         items,
         report: json!({"of": plan.of, "rows": listed.len(), "groups": groups,
-                       "holes": rows_json, "blocks": chunks.len()}),
+                       "holes": rows_json, "blocks": laid.blocks}),
         text: format!("hole table of {}, {} holes", plan.of, listed.len()),
         at: sub(corner, vb.at),
         at_placed: written.is_none(),
-        boxes,
+        boxes: laid.drawn.boxes,
         listed: seen,
         ..Out::default()
     })
