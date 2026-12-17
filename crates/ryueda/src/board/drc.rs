@@ -2366,8 +2366,9 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
 /// Board text and drawings, and designators, that cross the outline or
 /// lie outside it (#1280, a warning): a fabricator crops them, or refuses
 /// the file. A footprint's own silk art is left alone: an edge part's
-/// overhangs the edge on purpose.
-pub fn silk_edges(s: &BoardShapes, board: &str, scope: Scope) -> Vec<Finding> {
+/// overhangs the edge on purpose. Silk nearer the outline than its
+/// `silk_to_edge_nm` is the same finding (ryueda 16.B).
+pub fn silk_edges(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> Vec<Finding> {
     let opts = BodyOptions::default();
     let edge = Body::of_shape(&s.edges, &opts);
     let inside = Body::of_shape(&s.outline, &opts);
@@ -2393,12 +2394,19 @@ pub fn silk_edges(s: &BoardShapes, board: &str, scope: Scope) -> Vec<Finding> {
             .push(&d.shape);
     }
     let items: Vec<_> = items.into_iter().collect();
+    let labels = rules.labels();
     items
         .into_par_iter()
         .filter(|((owner, _), _)| scope.reference(owner))
         .filter_map(|((owner, layer), shapes)| {
             scope.judging();
-            let (mut across, mut outside) = (Verdict::No, false);
+            let need = rules.silk_to_edge_of(&rules.subject_part(
+                &owner,
+                crate::query::Kind::Silk,
+                &layer,
+                &labels,
+            ));
+            let (mut across, mut outside, mut near) = (Verdict::No, false, Verdict::No);
             for sh in shapes {
                 let b = Body::of_shape(sh, &opts);
                 match measure::touches(&b, &edge) {
@@ -2412,26 +2420,42 @@ pub fn silk_edges(s: &BoardShapes, board: &str, scope: Scope) -> Vec<Finding> {
                             .is_some_and(|x| measure::contains(&inside, x.probe()).is_yes())
                         {
                             outside = true;
+                        } else if need.value > 0 {
+                            // Inside, but nearer the outline than its rule.
+                            match measure::closer(&b, &edge, need.value) {
+                                Verdict::Yes => near = Verdict::Yes,
+                                Verdict::Uncertain if near == Verdict::No => {
+                                    near = Verdict::Uncertain
+                                }
+                                _ => {}
+                            }
                         }
                     }
                 }
             }
-            if across == Verdict::No && !outside {
+            if across == Verdict::No && !outside && near == Verdict::No {
                 return None;
             }
-            let wholly = across == Verdict::No;
+            let wholly = across == Verdict::No && outside;
+            let what = if across != Verdict::No {
+                "crosses the outline of".to_owned()
+            } else if outside {
+                "lies outside the outline of".to_owned()
+            } else {
+                format!("is within {} nm of the outline of", need.value)
+            };
+            let uncertain = across == Verdict::Uncertain
+                || (across == Verdict::No && !outside && near == Verdict::Uncertain);
             Some(finding(
                 Code::SilkOffBoard,
                 Severity::Warning,
                 board,
                 vec![owner.clone()],
-                format!(
-                    "{owner}'s silk on {layer} {} the outline of {}",
-                    if wholly { "lies outside" } else { "crosses" },
-                    s.name
-                ),
+                format!("{owner}'s silk on {layer} {what} {}", s.name),
                 json!({"layer": layer, "outside": wholly,
-                       "uncertain": across == Verdict::Uncertain}),
+                       "uncertain": uncertain,
+                       "rule_nm": need.value, "rule": need.source,
+                       "rule_kind": "silk_to_edge"}),
             ))
         })
         .collect()
@@ -2859,7 +2883,7 @@ const RULES: [Rule; 28] = [
     |c| edges(c.conn, c.shapes, c.rules, c.scope),
     |c| courtyards(c.shapes, c.board, c.rules, c.scope),
     |c| silk_overlap(c.shapes, c.board, c.rules, c.scope),
-    |c| silk_edges(c.shapes, c.board, c.scope),
+    |c| silk_edges(c.shapes, c.board, c.rules, c.scope),
     |c| super::place::constraints(c.board, c.files, c.occs, c.shapes),
     |c| super::keepout::check(c.shapes, c.board, c.scope),
     |c| super::keepout::check_heights(c.shapes, c.occs, c.board),
@@ -4113,6 +4137,27 @@ mod tests {
     }
 
     #[test]
+    fn silk_near_the_edge_is_off_board_by_its_rule() {
+        let mut s = board(20 * MM, 10 * MM);
+        // A drawing 0.2 mm inside the right edge.
+        s.silk(
+            "b:drawing/d1",
+            (20 * MM - 200 * UM - 500 * UM, 5 * MM),
+            (MM, MM),
+            "silk.top",
+        );
+        let plain = Rules::plain(&preset::JLC_2L);
+        assert!(silk_edges(&s, "b", &plain, Scope::All).is_empty());
+        let file: crate::board::rules::RulesFile =
+            serde_json::from_str(r#"{"defaults":{"silk_to_edge_nm":300000}}"#).unwrap();
+        let f = silk_edges(&s, "b", &rules_with(file, &[]), Scope::All);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].code, Code::SilkOffBoard);
+        assert_eq!(f[0].details["rule_nm"], 300_000);
+        assert_eq!(f[0].details["outside"], false);
+    }
+
+    #[test]
     fn silk_across_or_past_the_outline_is_a_warning() {
         // #1280: a 20 by 10 mm board; R1 inside, R2 across the right edge,
         // R3 wholly outside it.
@@ -4120,7 +4165,7 @@ mod tests {
         s.designator("R1", (5 * MM, 5 * MM), "silk.top")
             .designator("R2", (19 * MM + 500 * UM, 5 * MM), "silk.top")
             .designator("R3", (25 * MM, 5 * MM), "silk.bottom");
-        let f = silk_edges(&s, "b", crate::board::drc::Scope::All);
+        let f = silk_edges(&s, "b", &Rules::plain(&preset::JLC_2L), Scope::All);
         let got: Vec<(&str, bool)> = f
             .iter()
             .map(|x| (x.refs[0].as_str(), x.details["outside"].as_bool().unwrap()))
@@ -4142,7 +4187,7 @@ mod tests {
         silk.push(("b:drawing/t1".into(), text.clone()));
         // A part's own art across the edge: an edge connector's, on purpose.
         silk.push(("b:J1".into(), text));
-        let f = silk_edges(&s, "b", crate::board::drc::Scope::All);
+        let f = silk_edges(&s, "b", &Rules::plain(&preset::JLC_2L), Scope::All);
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].refs, ["b:drawing/t1"]);
     }
