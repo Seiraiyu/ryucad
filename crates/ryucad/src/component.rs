@@ -392,6 +392,152 @@ fn screw(part: &Id, id: &Id, c: &Component, r: &Radii) -> Result<Built> {
     cut(part, id, "socket", &body, &tool)
 }
 
+/// A slot T-nut: its section (a shoulder `shoulder_width` wide on a base
+/// `width` wide), with its top's centre at the origin, swept `length`
+/// along y about it, less a tapped bore down its z.
+fn t_nut(part: &Id, id: &Id, c: &Component, r: &Radii) -> Result<Built> {
+    let (w, l, h) = (dim(c, "width"), dim(c, "length"), dim(c, "height"));
+    let (ws, hs) = (dim(c, "shoulder_width"), dim(c, "shoulder_height"));
+    if ws >= w {
+        return Err(extent(
+            id,
+            "shoulder_width",
+            "its shoulder is as wide as its base",
+        ));
+    }
+    if hs >= h {
+        return Err(extent(
+            id,
+            "shoulder_height",
+            "its shoulder is as tall as the nut",
+        ));
+    }
+    if 2.0 * r.bore >= ws {
+        return Err(extent(
+            id,
+            "shoulder_width",
+            "its bore is as wide as its shoulder",
+        ));
+    }
+    let (a, b) = (ws / 2.0, w / 2.0);
+    let section = [
+        line((-a, 0.0), "top"),
+        line((a, 0.0), "right_shoulder"),
+        line((a, hs), "right_ledge"),
+        line((b, hs), "right_side"),
+        line((b, h), "bottom"),
+        line((-b, h), "left_side"),
+        line((-b, hs), "left_ledge"),
+        line((-a, hs), "left_shoulder"),
+    ];
+    let body = swept(
+        part,
+        id,
+        "section",
+        upright(),
+        &section,
+        Vector3::new(0.0, 1.0, 0.0),
+        -l / 2.0,
+        l / 2.0,
+    )?;
+    let tool = turned(
+        part,
+        id,
+        "bore_tool",
+        &[
+            line((0.0, -PAST), "bore_top"),
+            line((r.bore, -PAST), "bore"),
+            line((r.bore, h + PAST), "bore_bottom"),
+            line((0.0, h + PAST), "bore_axis"),
+        ],
+    )?;
+    cut(part, id, "bore", &body, &tool)
+}
+
+/// A press-in nut: its body above the origin, where it seats, its shank
+/// below, a tapped bore through both.
+fn press_in_nut(part: &Id, id: &Id, c: &Component, r: &Radii) -> Result<Built> {
+    let (rb, hb) = (dim(c, "body_diameter") / 2.0, dim(c, "body_height"));
+    let (rk, hk) = (dim(c, "shank_diameter") / 2.0, dim(c, "shank_height"));
+    if rk >= rb {
+        return Err(extent(
+            id,
+            "shank_diameter",
+            "its shank is as wide as its body",
+        ));
+    }
+    if r.bore >= rk {
+        return Err(extent(
+            id,
+            "shank_diameter",
+            "its bore is as wide as its shank",
+        ));
+    }
+    turned(
+        part,
+        id,
+        "outline",
+        &[
+            line((r.bore, -hb), "top"),
+            line((rb, -hb), "body_side"),
+            line((rb, 0.0), "seat"),
+            line((rk, 0.0), "shank_side"),
+            line((rk, hk), "shank_end"),
+            line((r.bore, hk), "bore"),
+        ],
+    )
+}
+
+/// A rubber mount: a cylinder `diameter` × `height` from its bottom face
+/// at the origin up, each end (`[bottom, top]`) a stud `stud_length` long,
+/// a tapped bore `bore_depth` deep, or flat.
+fn rubber_mount(part: &Id, id: &Id, c: &Component, r: Option<&Radii>) -> Result<Built> {
+    let (rr, h) = (dim(c, "diameter") / 2.0, dim(c, "height"));
+    let [bottom, top] = c.ends.expect("a rubber mount has its ends");
+    let (rs, rb) = r.map_or((0.0, 0.0), |r| (r.stud, r.bore));
+    if (bottom == End::Stud || top == End::Stud) && rs >= rr {
+        return Err(extent(id, "diameter", "its stud is as wide as the mount"));
+    }
+    let ls = c.si("stud_length").unwrap_or(0.0);
+    let db = c.si("bore_depth").unwrap_or(0.0);
+    let bores = [bottom, top].iter().filter(|e| **e == End::Bore).count() as f64;
+    if bores * db >= h {
+        return Err(extent(id, "bore_depth", "its bores meet, or reach through"));
+    }
+    let mut k = Vec::new();
+    // The top end, from the axis out, down the side.
+    match top {
+        End::Stud => {
+            k.push(line((0.0, -h - ls), "top_stud_end"));
+            k.push(line((rs, -h - ls), "top_stud"));
+            k.push(line((rs, -h), "top_face"));
+        }
+        End::Bore => {
+            k.push(line((0.0, -h + db), "top_bore_floor"));
+            k.push(line((rb, -h + db), "top_bore"));
+            k.push(line((rb, -h), "top_face"));
+        }
+        End::None => k.push(line((0.0, -h), "top_face")),
+    }
+    k.push(line((rr, -h), "side"));
+    // The bottom end, in from the side, up the axis.
+    k.push(line((rr, 0.0), "bottom_face"));
+    match bottom {
+        End::Stud => {
+            k.push(line((rs, 0.0), "bottom_stud"));
+            k.push(line((rs, ls), "bottom_stud_end"));
+            k.push(line((0.0, ls), "axis"));
+        }
+        End::Bore => {
+            k.push(line((rb, 0.0), "bottom_bore"));
+            k.push(line((rb, -db), "bottom_bore_floor"));
+            k.push(line((0.0, -db), "axis"));
+        }
+        End::None => k.push(line((0.0, 0.0), "axis")),
+    }
+    turned(part, id, "outline", &k)
+}
+
 /// The solid of component `id` of part `part`.
 pub fn build(part: &Id, id: &Id, c: &Component) -> Result<Built> {
     let r = radii(id, c)?;
@@ -399,11 +545,10 @@ pub fn build(part: &Id, id: &Id, c: &Component) -> Result<Built> {
         "socket_head_screw" | "button_head_screw" | "countersunk_screw" => {
             screw(part, id, c, r.as_ref().expect("a screw has a thread"))
         }
-        f => Err(Error::new(
-            Code::Internal,
-            format!("component {id}: no generator for {f} yet"),
-        )
-        .with("feature", id)),
+        "slot_t_nut" => t_nut(part, id, c, r.as_ref().expect("a nut has a thread")),
+        "press_in_nut" => press_in_nut(part, id, c, r.as_ref().expect("a nut has a thread")),
+        "rubber_mount" => rubber_mount(part, id, c, r.as_ref()),
+        _ => unreachable!("every family has a generator"),
     }
 }
 
@@ -542,5 +687,70 @@ pub(crate) mod tests {
         let e = build(&p, &f, &c).unwrap_err();
         assert_eq!(e.code, crate::error::Code::InvalidExtent);
         assert_eq!(e.details["pointer"], "/dimensions/head_diameter");
+    }
+
+    #[test]
+    fn a_t_nut_is_its_section_along_its_length_less_its_bore() {
+        let (p, f) = ids();
+        let c = component(json!({"family": "slot_t_nut",
+            "dimensions": {"width": "10 mm", "length": "12 mm", "height": "6 mm",
+                           "shoulder_width": "6 mm", "shoulder_height": "2 mm"},
+            "thread": {"standard": "iso_metric", "size": "M4"}}));
+        let b = build(&p, &f, &c).unwrap();
+        let rb = 0.0033 / 2.0; // M4's 3.3 mm tap drill
+        let want = 0.012 * (0.006 * 0.002 + 0.010 * 0.004) - PI * rb * rb * 0.006;
+        close(volume(&b), want);
+        assert!(b.origins.iter().any(|(_, o)| o["segment"] == "bore"));
+    }
+
+    #[test]
+    fn a_press_in_nut_is_a_stepped_ring() {
+        let (p, f) = ids();
+        let c = component(json!({"family": "press_in_nut",
+            "dimensions": {"body_diameter": "6.4 mm", "body_height": "1.5 mm",
+                           "shank_diameter": "4.2 mm", "shank_height": "1 mm"},
+            "thread": {"standard": "iso_metric", "size": "M3"}}));
+        let b = build(&p, &f, &c).unwrap();
+        let rb = 0.0025 / 2.0; // M3's 2.5 mm tap drill
+        let want = PI * (0.0032f64.powi(2) - rb * rb) * 0.0015
+            + PI * (0.0021f64.powi(2) - rb * rb) * 0.001;
+        close(volume(&b), want);
+    }
+
+    #[test]
+    fn a_rubber_mounts_ends_are_studs_bores_or_flat() {
+        let (p, f) = ids();
+        let mount = |ends: [&str; 2]| {
+            component(json!({"family": "rubber_mount", "ends": ends,
+                "dimensions": {"diameter": "20 mm", "height": "15 mm", "stud_length": "18 mm",
+                               "bore_depth": "6 mm"},
+                "thread": {"standard": "iso_metric", "size": "M6"}}))
+        };
+        let (r, h) = (0.010, 0.015);
+        let (rs, rb) = (0.003, 0.0025); // M6: 6 mm major, 5 mm tap drill
+        let body = PI * r * r * h;
+        let stud = PI * rs * rs * 0.018;
+        let bore = PI * rb * rb * 0.006;
+        close(
+            volume(&build(&p, &f, &mount(["stud", "stud"])).unwrap()),
+            body + 2.0 * stud,
+        );
+        close(
+            volume(&build(&p, &f, &mount(["stud", "bore"])).unwrap()),
+            body + stud - bore,
+        );
+        close(
+            volume(&build(&p, &f, &mount(["bore", "bore"])).unwrap()),
+            body - 2.0 * bore,
+        );
+        let flat = component(json!({"family": "rubber_mount", "ends": ["none", "none"],
+            "dimensions": {"diameter": "20 mm", "height": "15 mm"}}));
+        close(volume(&build(&p, &f, &flat).unwrap()), body);
+        // Two bores that meet are refused.
+        let deep = component(json!({"family": "rubber_mount", "ends": ["bore", "bore"],
+            "dimensions": {"diameter": "20 mm", "height": "10 mm", "bore_depth": "6 mm"},
+            "thread": {"standard": "iso_metric", "size": "M6"}}));
+        let e = build(&p, &f, &deep).unwrap_err();
+        assert_eq!(e.details["pointer"], "/dimensions/bore_depth");
     }
 }
