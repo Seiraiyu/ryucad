@@ -992,14 +992,20 @@ fn live_equals_a_rebuild_after_every_edit() {
             }
             let before = files.clone();
             // Kinds 8 and 9 are what a shove, a drag and a via move write
-            // (ryueda 8.B).
-            match board_gen::next(&mut r) % 11 {
+            // (ryueda 8.B); 10 and 11 move a pour's islands and open a net
+            // (ryueda 21.C: the kept view, compare and measures).
+            match board_gen::next(&mut r) % 13 {
                 10 if history.len() > 1 => {
                     history.pop();
                     files = history.last().unwrap().clone();
                 }
                 k => {
-                    board_gen::edit(&mut files, &spec, k.min(9), &mut r);
+                    let kind = match k {
+                        11 => 10,
+                        12 => 11,
+                        k => k.min(9),
+                    };
+                    board_gen::edit(&mut files, &spec, kind, &mut r);
                     history.push(files.clone());
                 }
             }

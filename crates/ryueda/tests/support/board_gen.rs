@@ -561,7 +561,11 @@ fn under(files: &BTreeMap<String, Vec<u8>>, folder: &str) -> Vec<String> {
 /// extra component on `n1`, added unplaced or removed again; or what a
 /// shove writes (ryueda 8.B): a track's middle pushed 0.2 mm across, its
 /// ends kept (8), or a via moved 0.3 mm with the tracks ending on it
-/// following (9). Nothing to edit leaves the files as they are.
+/// following (9); or what reaches the kept islands and open nets (ryueda
+/// 21.C): a track of a pour's net shifted whole by up to 2 mm, joining
+/// or leaving the pour's islands (10), or a track cut short at its
+/// middle, opening its net until an undo closes it (11). Nothing to edit
+/// leaves the files as they are.
 pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut u64) {
     let pick = |v: &[String], r: &mut u64| -> Option<String> {
         (!v.is_empty()).then(|| v[(next(r) % v.len() as u64) as usize].clone())
@@ -699,6 +703,46 @@ pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut 
                     put_in(files, &t, "ryueda.track", tv);
                 }
             }
+        }
+        10 => {
+            let net = under(files, "pours")
+                .first()
+                .map(|p| json_of(files, p)["net"].clone());
+            let on: Vec<String> = tracks
+                .iter()
+                .filter(|t| net.as_ref().is_none_or(|n| json_of(files, t)["net"] == *n))
+                .cloned()
+                .collect();
+            let Some(t) = pick(&on, r) else { return };
+            let mut v = json_of(files, &t);
+            let (dx, dy) = (shift(r, 2 * MM), shift(r, 2 * MM));
+            for p in v["points"].as_array_mut().unwrap() {
+                p[0] = json!(p[0].as_i64().unwrap() + dx);
+                p[1] = json!(p[1].as_i64().unwrap() + dy);
+            }
+            v.as_object_mut().unwrap().remove("format");
+            v.as_object_mut().unwrap().remove("kind");
+            put_in(files, &t, "ryueda.track", v);
+        }
+        11 => {
+            let Some(t) = pick(&tracks, r) else { return };
+            let mut v = json_of(files, &t);
+            let Some(pts) = v["points"].as_array().cloned() else {
+                return;
+            };
+            if pts.len() < 2 {
+                return;
+            }
+            let at = |p: &Value| (p[0].as_i64().unwrap(), p[1].as_i64().unwrap());
+            let (a, b) = (at(&pts[0]), at(&pts[1]));
+            let mid = ((a.0 + b.0) / 2, (a.1 + b.1) / 2);
+            if mid == a {
+                return;
+            }
+            v["points"] = json!([pts[0].clone(), [mid.0, mid.1]]);
+            v.as_object_mut().unwrap().remove("format");
+            v.as_object_mut().unwrap().remove("kind");
+            put_in(files, &t, "ryueda.track", v);
         }
         7 => {
             let extra: Vec<String> = files
