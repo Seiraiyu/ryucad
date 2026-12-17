@@ -1232,3 +1232,28 @@ fn a_sharp_section_is_its_line_and_its_mitred_offset() {
         .is_ok()
     );
 }
+
+/// The sharp ramp end alone (ryucad 45.B), on a straight 30 mm flat bead
+/// up and down, at 35 deg: one sound planar body from the path's end to
+/// its reach.
+#[test]
+fn a_sharp_ramp_end_is_planes_from_the_end_to_its_reach() {
+    use super::super::BeadEnd::Open;
+    use super::super::BeadProfile::Flat;
+    let run = 0.0015 / crate::math::tan(35f64.to_radians());
+    for up in [true, false] {
+        let s = open_bead_at(up, Flat, [Open, Open]);
+        let e = super::tools::sharp_ramp_for_test(&s, T, run).unwrap();
+        assert!(crate::check::check(&e).is_empty(), "{up}");
+        assert!(e.faces().all(|f| matches!(
+            e.surface(e.face(f).unwrap().surface),
+            Some(crate::geom::Surface::Plane(_))
+        )));
+        let xs: Vec<f64> = e.vertices().map(|v| e.vertex(v).unwrap().point.x).collect();
+        let lo = xs.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let reach = super::tools::ramp_kink(0.0015, run, T, up) + run + (0.0005 + T) + T;
+        assert!((lo - 0.03).abs() < 1e-12, "{up} {lo}");
+        assert!((hi - 0.03 - reach).abs() < 1e-12, "{up} {hi}");
+    }
+}

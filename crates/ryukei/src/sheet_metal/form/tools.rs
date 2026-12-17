@@ -692,6 +692,155 @@ fn flat_drawn(width: f64, depth: f64, h: f64, sign: f64, from_axis: bool) -> Vec
     v
 }
 
+/// The region under the polyline `pts` (run by increasing first
+/// coordinate) down to `bottom`, counterclockwise.
+fn under(pts: &[Point2], bottom: f64) -> Vec<Segment> {
+    let (f, l) = (pts[0], pts[pts.len() - 1]);
+    let mut ring = vec![Point2::new(f.x, bottom), Point2::new(l.x, bottom)];
+    ring.extend(pts.iter().rev().copied());
+    let n = ring.len();
+    (0..n)
+        .filter_map(|k| super::section::line(600 + k as u128, ring[k], ring[(k + 1) % n]))
+        .collect()
+}
+
+/// Where a ramp's drawn kink lies past the path's end (ryucad 45.B): a
+/// bead standing up puts its floor bend's inside corner, `t tan(φ/2)`
+/// behind the drawn one, on the end; a bead standing down's inside is
+/// its drawn side.
+pub(crate) fn ramp_kink(depth: f64, run: f64, t: f64, up: bool) -> f64 {
+    if up {
+        t * crate::math::tan(0.5 * crate::math::atan2(depth, run))
+    } else {
+        0.0
+    }
+}
+
+/// A sharp ramp end at `p`, `out` the path's outward tangent there
+/// (ryucad 45.B): between the drawn surface `D` (the drawn line across
+/// `T`, `min`'d up or `max`'d down with the ramp's line along `R`, and
+/// the sheet) and its mitred offset `O`, `t` behind: `{z <= D} - {z <=
+/// O}`, each `T`'s prism across and `R`'s prism along, met (a bead
+/// standing up) or joined (down), cut to `x ∈ [0, reach]`, `|y| <= h`.
+/// Keyed `part(key, base + 1..=9)`.
+#[allow(clippy::too_many_arguments)]
+fn ramp_end(
+    key: OpKey,
+    base: u128,
+    p: Point3,
+    out: Vector3,
+    z: Vector3,
+    drawn: &[Point2],
+    run: f64,
+    reach: f64,
+    t: f64,
+    up: bool,
+) -> Result<Body, Error> {
+    let u = z.cross(out);
+    let n = drawn.len();
+    let h = drawn[n - 1].x;
+    let sd = drawn[n / 2].y;
+    let big = 4.0 * (reach + h + sd.abs());
+    let k = |j: u128| part(key, base + j);
+    let xk = ramp_kink(sd.abs(), run, t, up);
+    // The drawn line across, its leads run on to `±y`.
+    let across_at = |y: f64| {
+        let mut v = drawn.to_vec();
+        v[0].x = -y;
+        v[n - 1].x = y;
+        v
+    };
+    // The ramp's drawn line along: the floor's height at the kink, the
+    // sheet from `xk + run`.
+    let along_at = |x0: f64, x1: f64| {
+        vec![
+            Point2::new(x0, sd * (1.0 - (x0 - xk) / run)),
+            Point2::new(xk + run, 0.0),
+            Point2::new(x1, 0.0),
+        ]
+    };
+    let prism_across = |j, pts: &[Point2], bottom, x0, x1| -> Result<Body, Error> {
+        Ok(crate::sweep::extrude(
+            k(j),
+            &profile(Frame::new(p, out, u)?, under(pts, bottom))?,
+            out,
+            x0,
+            x1,
+        )?
+        .0)
+    };
+    let prism_along = |j, pts: &[Point2], bottom, y0, y1| -> Result<Body, Error> {
+        Ok(crate::sweep::extrude(
+            k(j),
+            &profile(Frame::new(p, u * -1.0, out)?, under(pts, bottom))?,
+            u,
+            y0,
+            y1,
+        )?
+        .0)
+    };
+    let op = if up {
+        BooleanOp::Intersect
+    } else {
+        BooleanOp::Unite
+    };
+    let tool = |b| {
+        [Tool {
+            key: ToolKey(1),
+            body: b,
+            place: Rigid::IDENTITY,
+        }]
+    };
+    let l = reach;
+    let a1 = prism_across(1, &across_at(2.0 * h), -big, -l, 2.0 * l)?;
+    let a2 = prism_along(2, &along_at(-2.0 * l, 3.0 * l), -big, -3.0 * h, 3.0 * h)?;
+    let a = boolean(k(3), op, &a1, &tool(&a2))?.0;
+    let off = |pts: Vec<Point2>| super::section::mitred(&pts, t, false).ok_or(Error::Degenerate);
+    let b1 = prism_across(4, &off(across_at(4.0 * h))?, -2.0 * big, -3.0 * l, 4.0 * l)?;
+    let b2 = prism_along(
+        5,
+        &off(along_at(-4.0 * l, 5.0 * l))?,
+        -2.0 * big,
+        -5.0 * h,
+        5.0 * h,
+    )?;
+    let b = boolean(k(6), op, &b1, &tool(&b2))?.0;
+    let m = boolean(k(7), BooleanOp::Subtract, &a, &tool(&b))?.0;
+    let (bx, _) = crate::sweep::extrude(
+        k(8),
+        &profile(Frame::new(p, out, u)?, rect(-h, h, -big, big))?,
+        out,
+        0.0,
+        reach,
+    )?;
+    Ok(boolean(k(9), BooleanOp::Intersect, &m, &tool(&bx))?.0)
+}
+
+/// The sharp ramp end at a bead's path's end, `run` long, for tests.
+#[cfg(test)]
+pub(crate) fn sharp_ramp_for_test(s: &FormSpec, t: f64, run: f64) -> Result<Body, Error> {
+    let FormShape::Bead { width, depth, .. } = s.shape else {
+        unreachable!("a bead");
+    };
+    let sign = if s.up { 1.0 } else { -1.0 };
+    let (_, _, h) = bead_sections(s, t, sign)?;
+    let drawn = flat_drawn(width, depth, h, sign, false);
+    let (_, [_, (p1, t1)]) = path_of(s)?;
+    let reach = ramp_kink(depth, run, t, s.up) + run + (s.radius + t) + t;
+    ramp_end(
+        OpKey(7),
+        30,
+        p1,
+        t1,
+        s.frame.z().get(),
+        &drawn,
+        run,
+        reach,
+        t,
+        s.up,
+    )
+}
+
 /// A bead's full section across its path and its half section from the
 /// axis out (first coordinate across, second out of the sheet), and the
 /// footprint's half width `h`.
