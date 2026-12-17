@@ -186,7 +186,7 @@ fn divided_line(pts: &[Point3], w: &[f64], p0: Point3, h: f64, end: usize) -> Ve
 fn smooth(ring: &[Vector3]) -> bool {
     let mut n = Vector3::ZERO;
     for i in 0..ring.len() {
-        n = n + ring[i].cross(ring[(i + 1) % ring.len()]);
+        n += ring[i].cross(ring[(i + 1) % ring.len()]);
     }
     let Some(n) = n.normalize() else {
         return false;

@@ -95,7 +95,7 @@ pub fn ball_volume(r: f64) -> f64 {
 /// rim (its exterior angle `π/2` times its length over 2).
 pub fn dome_grown(r: f64, d: f64) -> f64 {
     let m = 2.0 * PI * r + PI * PI * r / 2.0;
-    2.0 / 3.0 * PI * r.powi(3) + 3.0 * PI * r * r * d + m * d * d + 4.0 / 3.0 * PI * d.powi(3)
+    2.0 / 3.0 * PI * (r * r * r) + 3.0 * PI * r * r * d + m * d * d + 4.0 / 3.0 * PI * (d * d * d)
 }
 
 /// The dome of radius `r` shrunk by `d < r / 2`: the cap of the sphere of
