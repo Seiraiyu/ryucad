@@ -55,6 +55,9 @@ struct Body {
     /// large view draws it far off.
     first: Arc<WireBody>,
     pose: Pose,
+    /// Its mesh's own box, in its part's frame: [`Picker::repose`]
+    /// places it again without reading the mesh (#1515).
+    local: Aabb,
     lo: [f64; 3],
     hi: [f64; 3],
     /// A sheet's body: its back faces pick (ryucad 18).
@@ -90,6 +93,7 @@ impl Body {
         (lo, hi): ([f64; 3], [f64; 3]),
     ) -> Option<Body> {
         mesh_of(&mesh)?;
+        let local = (lo, hi);
         // The box around the local box's corners, where they are.
         let corners = (0..8)
             .map(|c| pose.apply([0, 1, 2].map(|k| if c >> k & 1 == 0 { lo[k] } else { hi[k] })));
@@ -100,6 +104,7 @@ impl Body {
             mesh,
             first,
             pose,
+            local,
             lo,
             hi,
             sheet: false,
@@ -538,6 +543,8 @@ pub fn triangle_tests() -> u64 {
 /// the model's generation changes.
 pub struct Picker {
     pub generation: u64,
+    /// The [`Model::poses`] its bodies are placed at.
+    pub poses: u64,
     /// This picker, apart from every other: made new on every build and
     /// on every [`Picker::refresh`] that takes a mesh, so the hover's
     /// cached pick can name what it was picked in.
@@ -888,6 +895,7 @@ impl Picker {
         let boxes: Vec<([f64; 3], [f64; 3])> = bodies.iter().map(|b| (b.lo, b.hi)).collect();
         Picker {
             generation: model.generation,
+            poses: model.poses,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             trees: MeshTrees::default(),
             reindexed: model.reindexed.len(),
@@ -951,7 +959,7 @@ impl Picker {
             ) else {
                 continue;
             };
-            (b.mesh, b.lo, b.hi) = (placed.mesh, placed.lo, placed.hi);
+            (b.mesh, b.local, b.lo, b.hi) = (placed.mesh, placed.local, placed.lo, placed.hi);
             b.trees = OnceLock::new();
             moved = true;
         }
@@ -964,6 +972,52 @@ impl Picker {
             let boxes: Vec<([f64; 3], [f64; 3])> =
                 self.bodies.iter().map(|b| (b.lo, b.hi)).collect();
             self.tree.refit(&boxes);
+        }
+    }
+
+    /// Places every body where `model` now puts it, from the boxes it
+    /// holds, and refits its tree over bodies (the tree keeps its shape;
+    /// a picker built again for new content builds a new one): what a
+    /// playing motion or an explode moves (#1515). Reads no mesh. Datums
+    /// are laid out again when `datums`, since their size follows the
+    /// model's box. Debug builds check it against a fresh picker.
+    pub fn repose(&mut self, model: &Model, datums: bool) {
+        for b in &mut self.bodies {
+            let pose = model.pose(&b.key);
+            if pose == b.pose {
+                continue;
+            }
+            let (lo, hi) = b.local;
+            let corners = (0..8).map(|c| {
+                pose.apply([0, 1, 2].map(|k| if c >> k & 1 == 0 { lo[k] } else { hi[k] }))
+            });
+            (b.lo, b.hi) = bounds(corners).expect("eight corners");
+            b.pose = pose;
+        }
+        let boxes: Vec<Aabb> = self.bodies.iter().map(|b| (b.lo, b.hi)).collect();
+        self.tree.refit(&boxes);
+        if datums {
+            self.index.retain(|_, s| !matches!(s, Slot::Datum(_)));
+            self.marks = crate::core::datums::marks(model, self.bounds());
+            for (i, m) in self.marks.iter().enumerate() {
+                self.index.insert(m.reference.clone(), Slot::Datum(i));
+            }
+        }
+        self.poses = model.poses;
+        self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        if cfg!(debug_assertions) {
+            let fresh = Picker::of(model, false);
+            let mine: Vec<_> = self
+                .bodies
+                .iter()
+                .map(|b| (&b.key, b.pose, b.lo, b.hi))
+                .collect();
+            let theirs: Vec<_> = fresh
+                .bodies
+                .iter()
+                .map(|b| (&b.key, b.pose, b.lo, b.hi))
+                .collect();
+            assert_eq!(mine, theirs, "a re-posed picker differs from a fresh one");
         }
     }
 
