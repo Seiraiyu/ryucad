@@ -769,8 +769,6 @@ fn cut(at: &At, p: Plane, g: Geom, none: &dyn Fn(&str) -> Error) -> Result<Point
     }
 }
 
-/// Where two axes meet within resolution: halfway between their nearest
-/// points. Parallel axes, and skew ones, don't.
 /// A frame at `o` with axis `z` and `x` projected normal to it, or
 /// `invalid_placement` outside the size box.
 fn frame_at(o: Point3, z: Vector3, x: Vector3) -> Result<Frame> {
@@ -887,6 +885,8 @@ fn system_by(at: &At, by: &SystemBy) -> Result<Frame> {
     }
 }
 
+/// Where two axes meet within resolution: halfway between their nearest
+/// points. Parallel axes, and skew ones, don't.
 fn axes_meet(a: Line, b: Line) -> Option<Point3> {
     let (d1, d2) = (a.dir.get(), b.dir.get());
     let n = d1.cross(d2);
