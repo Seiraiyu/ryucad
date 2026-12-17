@@ -3110,6 +3110,9 @@ fn dispatch(
         Request::BoardLength { board, net, class } => {
             crate::board::lengthcmd::length(session, &board, net.as_deref(), class.as_deref())
         }
+        Request::BoardStackup { board, stackup } => {
+            crate::board::stackupcmd::show(session, &board, stackup.as_ref())
+        }
         Request::BoardImpedance { board, ask } => {
             crate::board::zcmd::impedance(session, &board, &ask)
         }

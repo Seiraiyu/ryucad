@@ -2033,6 +2033,14 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         class: Option<String>,
     },
+    /// A board's stackup as a table, or a proposed one in its place,
+    /// written nowhere (ryueda 19.D).
+    #[serde(rename = "board.stackup")]
+    BoardStackup {
+        board: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stackup: Option<Value>,
+    },
     /// A net's impedance, layer by layer, or the calculator (ryueda 8.C):
     /// `ask` is `{net?, layer?, calc?, width?, gap?}`.
     #[serde(rename = "board.impedance")]

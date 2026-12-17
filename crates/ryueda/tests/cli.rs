@@ -2337,6 +2337,7 @@ fn every_protocol_method_has_a_command() {
         ("board.unroute", &["board", "unroute"]),
         ("board.fanout", &["board", "fanout"]),
         ("board.swap", &["board", "swap"]),
+        ("board.stackup", &["board", "stackup"]),
         ("board.impedance", &["board", "impedance"]),
         ("board.length", &["board", "length"]),
         ("board.ratsnest", &["board", "ratsnest"]),

@@ -2967,6 +2967,18 @@ enum BoardCmd {
         #[arg(long)]
         class: Option<String>,
     },
+    /// The board's stackup as a table (ryueda 19.D): each copper layer's
+    /// weight, role and plane nets, each dielectric's form, εr and loss,
+    /// the total against the preset's thickness, the via spans, the finish
+    /// and colours, the fab's build it matches and those it offers, each
+    /// impedance class's solved widths per signal layer, and the
+    /// stackup's warnings. With --stackup JSON|template:ID, the same for
+    /// that stackup in the board's place, written nowhere.
+    Stackup {
+        board: String,
+        #[arg(long, value_name = "JSON|template:ID")]
+        stackup: Option<String>,
+    },
     /// A net's impedance, layer by layer, or the calculator (ryueda 8.C).
     ///
     /// With --net: the net's target (the schematic's `impedance` intent),
@@ -7401,6 +7413,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board: board.clone(),
             net: net.clone(),
             class: class.clone(),
+        },
+        Command::Board(BoardCmd::Stackup { board, stackup }) => Request::BoardStackup {
+            board: board.clone(),
+            stackup: match stackup {
+                Some(t) if t.starts_with("template:") => Some(serde_json::Value::String(t.clone())),
+                Some(t) => Some(json_arg("--stackup", t)?),
+                None => None,
+            },
         },
         Command::Board(BoardCmd::Impedance { board, net, layer, calc, width, gap }) => Request::BoardImpedance {
             board: board.clone(),
