@@ -2519,8 +2519,11 @@ pub fn check_with(
             .filter(|f| {
                 (SCOPED.contains(&f.code) && !scope.any(&f.refs) && kept_off_centre(f, scope))
                     // Controlled impedance's findings of the nets not
-                    // judged again (ryueda 21.C).
+                    // judged again, naming nothing dirty (a deleted
+                    // track's net has no track left to make it dirty)
+                    // (ryueda 21.C).
                     || (super::controlled::CODES.contains(&f.code)
+                        && !scope.any(&f.refs)
                         && ctx.impedance.as_ref().is_some_and(|n| {
                             !f.details["net"].as_str().is_some_and(|x| n.contains(x))
                         }))
