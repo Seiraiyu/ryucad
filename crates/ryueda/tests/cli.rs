@@ -2292,6 +2292,7 @@ fn every_protocol_method_has_a_command() {
         ("board.create", &["board", "create"]),
         ("preset.list", &["preset", "list"]),
         ("preset.show", &["preset", "show"]),
+        ("preset.stackups", &["preset", "stackups"]),
         ("preset.create", &["preset", "create"]),
         ("preset.edit", &["preset", "edit"]),
         ("preset.delete", &["preset", "delete"]),

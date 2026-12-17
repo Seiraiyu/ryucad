@@ -933,6 +933,9 @@ pub enum Request {
     PresetList {},
     #[serde(rename = "preset.show")]
     PresetShow { name: String },
+    /// The builds a preset offers (ryueda 19.D).
+    #[serde(rename = "preset.stackups")]
+    PresetStackups { name: String },
     /// A project preset copied from another (`presets/<name>.json`).
     #[serde(rename = "preset.create")]
     PresetCreate {
