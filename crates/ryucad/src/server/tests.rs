@@ -5993,6 +5993,52 @@ fn a_component_is_placed_in_one_call_and_placed_again_by_its_part() {
     assert!(dir.path().join("parts/l10").exists());
 }
 
+/// ryucad 46.E: components.sync, through the daemon's request and inline.
+#[test]
+fn components_sync_fills_the_machines_cache_never_the_project() {
+    let (_d, mut s) = fresh();
+    let cache = tempfile::tempdir().unwrap();
+    s.set_components_root(cache.path().join("components"));
+    let base = crate::testing::serve_site(crate::components::jlcmc::fixture_site());
+    let before = std::fs::read_dir(s.root()).unwrap().count();
+    let v = call(
+        &mut s,
+        "components.sync",
+        json!({"series": ["HGYG"], "from": base}),
+    )
+    .unwrap();
+    assert_eq!(v["synced"][0]["series"], "HGYG");
+    assert!(cache.path().join("components/jlcmc/HGYG.json").is_file());
+    assert_eq!(
+        std::fs::read_dir(s.root()).unwrap().count(),
+        before,
+        "nothing in the project"
+    );
+    // A sync is long work, done without the daemon's lock.
+    assert!(crate::daemon::LONG.contains(&"components.sync"));
+    let req: crate::proto::Request =
+        serde_json::from_value(json!({"method": "components.sync", "params": {"from": base}}))
+            .unwrap();
+    let mut slot = Some(s);
+    let work = crate::server::prepare_job(&mut slot, &req, &ryu_session::job::Job::default())
+        .expect("prepared");
+    let apply = work();
+    let mut s = slot.take().unwrap();
+    apply(&mut s);
+    assert!(s.synced_mut().is_some());
+    // The request takes what was fetched, and fetches nothing under the lock.
+    let v = call(&mut s, "components.sync", json!({"from": base})).unwrap();
+    assert_eq!(v["synced"].as_array().unwrap().len(), 3);
+    assert!(s.synced_mut().is_none());
+    let e = call(
+        &mut s,
+        "components.sync",
+        json!({"series": ["NOPE"], "from": base}),
+    )
+    .unwrap_err();
+    assert_eq!(e.details["reason"], "unknown_series");
+}
+
 /// ryucad 46.D: components.update and components.families.
 #[test]
 fn a_component_updates_from_components_json_and_families_list_their_dimensions() {

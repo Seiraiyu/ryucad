@@ -825,6 +825,18 @@ pub fn prepare_job(
             Box::new(move |s: &mut Session| *s.prefetched_mut() = got)
         }));
     }
+    if let Request::ComponentsSync { series, from } = req
+        && let Some(session) = slot.as_mut()
+    {
+        *session.synced_mut() = None;
+        let root = session.components_root();
+        let (series, from, job) = (series.clone(), from.clone(), job.clone());
+        return Some(Box::new(move || {
+            let got = root
+                .and_then(|r| crate::components::sync::sync(&r, &series, from.as_deref(), &job));
+            Box::new(move |s: &mut Session| *s.synced_mut() = Some(got))
+        }));
+    }
     let Request::MeshGet {
         part,
         feature,

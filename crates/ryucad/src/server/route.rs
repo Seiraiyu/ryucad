@@ -369,6 +369,13 @@ pub(crate) fn dispatch(
             dry_run,
         ),
         Request::ComponentsFamilies {} => Ok(crate::components::families()),
+        Request::ComponentsSync { series, from } => match session.synced_mut().take() {
+            Some(got) => got,
+            None => {
+                let root = session.components_root()?;
+                crate::components::sync::sync(&root, &series, from.as_deref(), session.job())
+            }
+        },
         Request::StandardsList {
             table,
             standard,

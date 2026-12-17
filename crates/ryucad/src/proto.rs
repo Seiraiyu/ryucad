@@ -1632,6 +1632,17 @@ pub enum Request {
     /// and its thread.
     #[serde(rename = "components.families")]
     ComponentsFamilies {},
+    /// A catalogue synced into the machine's cache (ryucad 46.E): its
+    /// index, then the series asked for (by default those ryucad decodes),
+    /// one request at a time. It never writes the project.
+    #[serde(rename = "components.sync")]
+    ComponentsSync {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        series: Vec<String>,
+        /// Another address with the site's paths (a mirror; tests).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
     #[serde(rename = "standards.list")]
     StandardsList {
         table: String,
