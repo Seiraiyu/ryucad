@@ -2981,6 +2981,7 @@ fn every_protocol_method_has_a_command() {
         ("comment.apply", &["comment", "apply"]),
         ("assuming", &["assume"]),
         ("activity.log", &["history"]),
+        ("batch", &["batch"]),
         ("undo", &["undo"]),
         ("redo", &["redo"]),
         ("session.hello", &["participants"]),

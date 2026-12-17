@@ -4611,12 +4611,51 @@ fn a_thousand_op_batch_and_a_thousand_request_session_are_within_their_bars() {
         "#1592's migration, {} ops: one batch {batch:?}; one stdio session of single requests {session:?}",
         ops.len()
     );
-    recorded(batch, BATCH_BAR, "#1592");
-    recorded(session, SESSION_BAR, "#1592");
+    assert!(
+        batch < bar(BATCH_BAR),
+        "one batch {batch:?} against {BATCH_BAR:?}"
+    );
+    if let Some(line) = session_judged(session, strict(), cfg!(target_os = "linux")) {
+        println!("{line}");
+    }
     ryueda(&["daemon", "stop"]);
 }
 
-/// A 1,000-op batch (ryueda 15.B): set from the measure on a quiet box.
+/// A 1,000-op batch (ryueda 15.B), asserted everywhere.
 const BATCH_BAR: Duration = Duration::from_millis(1_000);
-/// The same 1,000 as single requests through one stdio session.
+/// The same 1,000 as single requests through one stdio session, judged
+/// on Linux alone (the coxswain's ruling in plan 1486's addendum).
 const SESSION_BAR: Duration = Duration::from_millis(10_000);
+
+/// The session bar: asserted on Linux (strict with `RYUEDA_BARS=1`, else
+/// ten times over), printed elsewhere as indicative. On macOS each write's
+/// freshness check pays ryu-session's write barrier (#1373, ryucad 47),
+/// about 23 ms a write on davids-m4 against 0.06 ms on Linux, so a session
+/// of single writes can't meet 10 ms a request there; `batch` is the bulk
+/// path. Returns the line to print, if any.
+fn session_judged(got: Duration, strict: bool, linux: bool) -> Option<String> {
+    if linux {
+        assert!(
+            got < bar_of(SESSION_BAR, strict),
+            "one stdio session {got:?} against {SESSION_BAR:?}"
+        );
+        None
+    } else {
+        Some(format!(
+            "  indicative, not asserted off Linux: one stdio session {got:?} against {SESSION_BAR:?} \
+             (ryu-session's write barrier on macOS, #1373; batch is the bulk path)"
+        ))
+    }
+}
+
+#[test]
+fn the_session_bar_is_asserted_on_linux_and_printed_elsewhere() {
+    let slow = Duration::from_secs(39);
+    assert!(
+        session_judged(slow, true, false)
+            .unwrap()
+            .contains("indicative")
+    );
+    assert_eq!(session_judged(Duration::from_secs(3), true, true), None);
+    assert!(std::panic::catch_unwind(|| session_judged(slow, true, true)).is_err());
+}
