@@ -617,4 +617,25 @@ mod tests {
         w["dimensions"]["length"] = json!("0 mm");
         assert!(read(&w).is_err());
     }
+    /// The fuzz corpus's 46.D seeds read (nightly isn't needed to know).
+    #[test]
+    fn the_fuzz_seeds_read() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/feature");
+        let read = |f: &str| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(root.join(f)).unwrap()).unwrap()
+        };
+        for f in [
+            "component-shcs.json",
+            "component-mount.json",
+            "hole-fastener-part.json",
+        ] {
+            let p = [("d".to_owned(), crate::expr::Expr::parse("6 mm").unwrap())].into();
+            let v = read(f);
+            let feature = Feature::from_json(&v, Unit::Mm, &Env::new(&p))
+                .unwrap_or_else(|e| panic!("{f}: {e}"));
+            assert_eq!(feature.format(), 34, "{f}");
+        }
+        crate::doc::components::from_json(&read("components.json")).unwrap();
+    }
 }

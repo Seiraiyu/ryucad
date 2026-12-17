@@ -187,7 +187,9 @@ fn package_bytes(data: &[u8]) {
 fn package(data: &[u8]) {
     use ryupdm::package::attest::{Expect, Verdict, verify_message};
     use ryupdm::package::{Manifest, archive, verify::files};
-    if let Some(v) = std::str::from_utf8(data).ok().and_then(|t| canonical::parse(t).ok())
+    if let Some(v) = std::str::from_utf8(data)
+        .ok()
+        .and_then(|t| canonical::parse(t).ok())
         && let Ok(m) = Manifest::from_json(&v)
     {
         let again = Manifest::from_json(&m.to_json()).expect("a written manifest reads");

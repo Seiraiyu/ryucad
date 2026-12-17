@@ -8,10 +8,10 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+use ryu_board::geom::Edge;
 use ryu_board::geom::{Nm, Point as P};
 use ryu_copper::measure::{self, Body, Verdict};
 use ryu_route::leg::{Corners, Posture};
-use ryu_board::geom::Edge;
 use ryu_route::length;
 use ryu_route::meander::{Side, Tune, fit};
 use ryu_route::pair::{PairAsk, route_pair};
@@ -42,11 +42,7 @@ struct W {
 
 impl Obstacles<u32> for W {
     fn near(&self, l: usize, b: &Body, d: Nm) -> Vec<Item<u32>> {
-        let mut out: Vec<Item<u32>> = self
-            .movable
-            .iter()
-            .flat_map(|m| self.items_of(m))
-            .collect();
+        let mut out: Vec<Item<u32>> = self.movable.iter().flat_map(|m| self.items_of(m)).collect();
         out.extend(self.pads.iter().cloned());
         out.retain(|i| i.layer == l && measure::within(b, &i.body, d) != Verdict::No);
         out.sort_by_key(|i| i.key);
@@ -126,7 +122,13 @@ fuzz_target!(|data: &[u8]| {
     // 250 and up are 8.C's pair and tune (so 8.B's seeds keep their
     // branches); below, 8.B's three by the byte's remainder.
     let pick = b.next();
-    let branch = if pick >= 253 { 4 } else if pick >= 250 { 3 } else { pick % 3 };
+    let branch = if pick >= 253 {
+        4
+    } else if pick >= 250 {
+        3
+    } else {
+        pick % 3
+    };
     match branch {
         0 => {
             let ask = Ask {
@@ -174,7 +176,10 @@ fuzz_target!(|data: &[u8]| {
                         via_span: Some((0, 1)),
                         pitch: 400_000,
                         shove: ask.mode == Mode::Shove,
-                        bounds: ryu_board::geom::Rect::new(P::new(-1_000_000, -1_000_000), P::new(21_000_000, 21_000_000)),
+                        bounds: ryu_board::geom::Rect::new(
+                            P::new(-1_000_000, -1_000_000),
+                            P::new(21_000_000, 21_000_000),
+                        ),
                         candidates: 2,
                     };
                     let (gs, _) = ryu_route::search::guides(&s, &w, &F);

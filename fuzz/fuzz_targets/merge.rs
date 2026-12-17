@@ -1610,7 +1610,10 @@ fn edit_form(v: &mut Value, op: u8, arg: u8) {
             }
             if ends.contains(&"ramp") {
                 o.insert("profile".into(), json!("flat"));
-                o.insert("ramp".into(), json!({"angle": format!("{} deg", 20 + arg % 50)}));
+                o.insert(
+                    "ramp".into(),
+                    json!({"angle": format!("{} deg", 20 + arg % 50)}),
+                );
             }
         }
         5 => {

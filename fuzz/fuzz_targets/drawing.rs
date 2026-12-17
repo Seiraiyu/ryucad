@@ -105,7 +105,11 @@ fn template() -> &'static Path {
 /// and every format written.
 fn built(s: &mut Session, id: &str, out: &Path) {
     let get = |s: &mut Session| {
-        call(s, "drawing.get", json!({"part": "p", "drawing": id, "items": true}))
+        call(
+            s,
+            "drawing.get",
+            json!({"part": "p", "drawing": id, "items": true}),
+        )
     };
     let first = match get(s) {
         Ok(v) => v,
@@ -123,14 +127,21 @@ fn built(s: &mut Session, id: &str, out: &Path) {
             "drawing.export",
             json!({"part": "p", "drawing": id, "format": format, "out": f.to_str().unwrap()}),
         ) {
-            Ok(_) => assert!(std::fs::metadata(&f).unwrap().len() > 0, "{format} is empty"),
+            Ok(_) => assert!(
+                std::fs::metadata(&f).unwrap().len() > 0,
+                "{format} is empty"
+            ),
             Err(e) => {
                 ryucad::error::details::check(&e);
                 assert_ne!(e.code, Code::Internal, "{format}: {e}")
             }
         }
     }
-    if let Err(e) = call(s, "drawing.render", json!({"part": "p", "drawing": id, "scale": 1.0})) {
+    if let Err(e) = call(
+        s,
+        "drawing.render",
+        json!({"part": "p", "drawing": id, "scale": 1.0}),
+    ) {
         ryucad::error::details::check(&e);
         assert_ne!(e.code, Code::Internal, "png: {e}");
     }
@@ -175,7 +186,11 @@ fuzz_target!(|data: &[u8]| {
             Ok(_) => {
                 let text = file_text(&root, "d");
                 let read: Value = serde_json::from_str(&text).unwrap();
-                assert_eq!(text, canonical::to_string(&read), "an edit wrote a file not canonical");
+                assert_eq!(
+                    text,
+                    canonical::to_string(&read),
+                    "an edit wrote a file not canonical"
+                );
                 let f = DrawingFile::from_json(&read).expect("an edit's file reads back");
                 assert_eq!(f.to_json(), read);
                 built(&mut s, "d", &out);

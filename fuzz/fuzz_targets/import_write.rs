@@ -15,12 +15,30 @@ use ryueda::import::model::{Import, Key, NetRef, To};
 use std::sync::Mutex;
 
 const FILES: [(&str, &str); 6] = [
-    ("ryu_demo.kicad_pro", include_str!("../../crates/ryueda/tests/data/kicad/project/ryu_demo.kicad_pro")),
-    ("ryu_demo.kicad_sch", include_str!("../../crates/ryueda/tests/data/kicad/project/ryu_demo.kicad_sch")),
-    ("chan.kicad_sch", include_str!("../../crates/ryueda/tests/data/kicad/project/chan.kicad_sch")),
-    ("power.kicad_sch", include_str!("../../crates/ryueda/tests/data/kicad/project/power.kicad_sch")),
-    ("ryu_demo.kicad_pcb", include_str!("../../crates/ryueda/tests/data/kicad/project/ryu_demo.kicad_pcb")),
-    ("ryu_demo.kicad_dru", include_str!("../../crates/ryueda/tests/data/kicad/project/ryu_demo.kicad_dru")),
+    (
+        "ryu_demo.kicad_pro",
+        include_str!("../../crates/ryueda/tests/data/kicad/project/ryu_demo.kicad_pro"),
+    ),
+    (
+        "ryu_demo.kicad_sch",
+        include_str!("../../crates/ryueda/tests/data/kicad/project/ryu_demo.kicad_sch"),
+    ),
+    (
+        "chan.kicad_sch",
+        include_str!("../../crates/ryueda/tests/data/kicad/project/chan.kicad_sch"),
+    ),
+    (
+        "power.kicad_sch",
+        include_str!("../../crates/ryueda/tests/data/kicad/project/power.kicad_sch"),
+    ),
+    (
+        "ryu_demo.kicad_pcb",
+        include_str!("../../crates/ryueda/tests/data/kicad/project/ryu_demo.kicad_pcb"),
+    ),
+    (
+        "ryu_demo.kicad_dru",
+        include_str!("../../crates/ryueda/tests/data/kicad/project/ryu_demo.kicad_dru"),
+    ),
 ];
 
 /// The demo's model, read once. Not a `OnceLock`: the reader runs rayon
@@ -32,13 +50,17 @@ fn model() -> Import {
     if let Some(m) = held.as_ref() {
         return m.clone();
     }
-    let dir = std::env::temp_dir().join(format!("ryueda-fuzz-import-write-src-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "ryueda-fuzz-import-write-src-{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     for (name, text) in FILES {
         std::fs::write(dir.join(name), text).unwrap();
     }
-    let (m, _) = ryueda::kicad::project::read_project(&dir.join("ryu_demo.kicad_pro"), &Job::default())
-        .expect("the demo reads");
+    let (m, _) =
+        ryueda::kicad::project::read_project(&dir.join("ryu_demo.kicad_pro"), &Job::default())
+            .expect("the demo reads");
     *held = Some(m.clone());
     m
 }
@@ -57,8 +79,16 @@ fn mutate(m: &mut Import, bytes: &[u8]) {
         return;
     };
     let blocks: Vec<Key> = d.blocks.keys().cloned().collect();
-    let nets: Vec<Key> = d.blocks.values().flat_map(|b| b.nets.keys().cloned()).collect();
-    let ports: Vec<Key> = d.blocks.values().flat_map(|b| b.ports.keys().cloned()).collect();
+    let nets: Vec<Key> = d
+        .blocks
+        .values()
+        .flat_map(|b| b.nets.keys().cloned())
+        .collect();
+    let ports: Vec<Key> = d
+        .blocks
+        .values()
+        .flat_map(|b| b.ports.keys().cloned())
+        .collect();
     for pair in bytes.chunks(2) {
         let (op, b) = (pair[0], pair.get(1).copied().unwrap_or(0));
         let bk = &blocks[usize::from(b) % blocks.len()];
@@ -136,7 +166,8 @@ fn mutate(m: &mut Import, bytes: &[u8]) {
 fuzz_target!(|data: &[u8]| {
     let mut m = model();
     mutate(&mut m, data);
-    let root = std::env::temp_dir().join(format!("ryueda-fuzz-import-write-{}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("ryueda-fuzz-import-write-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     if ryueda::server::init(&root, None, false).is_err() {

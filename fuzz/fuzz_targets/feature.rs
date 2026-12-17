@@ -460,7 +460,9 @@ fn assemble(written: &str, after_instances: bool, job: &Job) {
                 else {
                     continue;
                 };
-                let (Some(v), Some(l)) = (m.values, &doc.limits) else { continue };
+                let (Some(v), Some(l)) = (m.values, &doc.limits) else {
+                    continue;
+                };
                 let lim = ryucad::mate::limits(doc);
                 if let (Some(r), Some(a), None) = (lim.angle, v.angle, &doc.angle) {
                     assert!(r.past(a.value, 1e-8).is_none(), "{fid}: {a:?} {l:?}");
@@ -632,7 +634,10 @@ fn inserted(written: &str, case: &FuzzCase, job: &Job) {
         serde_json::json!({"format": 21, "kind": "ryucad.feature", "type": "insert",
                            "part": "src", "rev": "working"}),
     );
-    put("parts/fz/features/f.json", canonical::parse(written).unwrap());
+    put(
+        "parts/fz/features/f.json",
+        canonical::parse(written).unwrap(),
+    );
     let project = ryucad::doc::project::Project::load_from(std::path::Path::new("/fz"), &files)
         .expect("the project loads");
     let pins = ryucad::assembly::pins(&project, |part, rev, _within| {
@@ -715,6 +720,7 @@ fn one(data: &[u8], case: &FuzzCase, job: &Job) {
     };
     let _ = Manifest::from_json(&v);
     let _ = PartFile::from_json(&v);
+    let _ = ryucad::doc::components::from_json(&v);
     let Ok(f) = Feature::from_json(&v, Unit::Mm, project()) else {
         return;
     };
