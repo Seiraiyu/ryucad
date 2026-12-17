@@ -89,6 +89,12 @@ pub fn proposed_with(
     // The changes over the session's files, the last of a path winning:
     // read through, never copied (ryueda 21.B, #1126).
     let mut over: BTreeMap<String, Option<Arc<[u8]>>> = BTreeMap::new();
+    // A dry run's earlier writes first (ryueda 15.A: every request is
+    // staged dry, so `comment apply`'s close follows its rule's write in
+    // one dry run, and must build on it).
+    for (path, bytes) in session.dry_writes() {
+        over.insert(path.clone(), bytes.clone());
+    }
     for (path, bytes) in blobs {
         over.insert(path.clone(), Some(bytes.clone()));
     }
@@ -100,12 +106,16 @@ pub fn proposed_with(
         base: &files,
         over: &over,
     };
-    let written: Vec<&str> = over.keys().map(String::as_str).collect();
-    // Carried from the session's project only while that is the files'
-    // (a dry run's previewed project isn't).
-    if !session.previewed()
-        && let Some(p) = session.project().with_board_writes(&src, &written)?
-    {
+    // Carried from the session's project, which is what `src` holds
+    // without this write's own paths: the files', or a dry run's previewed
+    // project, whose writes are laid under `over` above (ryueda 15.A, where
+    // every request is a dry run until kept).
+    let written: Vec<&str> = blobs
+        .iter()
+        .map(|(p, _)| p.as_str())
+        .chain(writes.0.iter().map(|(p, _)| p.as_str()))
+        .collect();
+    if let Some(p) = session.project().with_board_writes(&src, &written)? {
         return Ok(p);
     }
     // A write of the manifest (a library added or pinned) resolves the
@@ -132,8 +142,26 @@ pub fn commit(session: &mut Session, what: &str, writes: Writes) -> Result<()> {
 pub fn commit_with(
     session: &mut Session,
     what: &str,
+    writes: Writes,
+    blobs: Vec<(String, Arc<[u8]>)>,
+) -> Result<()> {
+    commit_judged(session, what, writes, blobs, true)
+}
+
+/// [`commit`] of a write its caller has judged already (a library
+/// object, by its own checks, ryueda 7.F): what it does to other files
+/// (a symbol's new pin reported against the components using it) is
+/// reported there, never refused. Dry, kept and logged as any write.
+pub fn commit_own(session: &mut Session, what: &str, writes: Writes) -> Result<()> {
+    commit_judged(session, what, writes, Vec::new(), false)
+}
+
+fn commit_judged(
+    session: &mut Session,
+    what: &str,
     mut writes: Writes,
     mut blobs: Vec<(String, Arc<[u8]>)>,
+    judge: bool,
 ) -> Result<()> {
     blobs.sort_by(|a, b| a.0.cmp(&b.0));
     let t = std::time::Instant::now();
@@ -157,23 +185,34 @@ pub fn commit_with(
         after = proposed_with(session, &writes, &blobs)?;
     }
     let judging = crate::profile::stage("faults");
-    let added = after.added_errors_since(session.project());
-    drop(judging);
-    if !added.is_empty() {
-        return Err(refused(what, &added));
+    if judge {
+        let added = after.added_errors_since(session.project());
+        if !added.is_empty() {
+            return Err(refused(what, &added));
+        }
     }
+    drop(judging);
     session.phase("write.prepare", t.elapsed());
     // A dry run (ryueda 8.A): judged as a real write, then taken as the
     // session's project without touching disk; the server restores it.
+    // Model files ride along as bytes (ryueda 15.A).
     if session.is_dry() {
-        if !blobs.is_empty() {
-            return Err(Error::new(
-                Code::InvalidParam,
-                "a dry run of a write with model files is its request's own --dry-run",
-            ));
-        }
-        let written: Vec<String> = writes.paths().into_iter().map(str::to_owned).collect();
-        session.preview(after, &written, writes.0);
+        let written: Vec<String> = blobs
+            .iter()
+            .map(|(p, _)| p.clone())
+            .chain(writes.paths().into_iter().map(str::to_owned))
+            .collect();
+        let bytes: Vec<(String, Option<Arc<[u8]>>)> = blobs
+            .into_iter()
+            .map(|(p, b)| (p, Some(b)))
+            .chain(
+                writes
+                    .0
+                    .into_iter()
+                    .map(|(p, t)| (p, t.map(|t| Arc::from(t.into_bytes().into_boxed_slice())))),
+            )
+            .collect();
+        session.preview(after, &written, bytes);
         return Ok(());
     }
     let t = std::time::Instant::now();
@@ -237,7 +276,7 @@ pub fn keep(session: &mut Session) -> Result<()> {
     for (path, text) in writes {
         let at = path_of(&root, &path);
         match text {
-            Some(t) => write_atomic(&at, t)?,
+            Some(b) => write_atomic(&at, &b[..])?,
             None if at.exists() => crate::activity::remove_file(&root, &at)?,
             None => {}
         }
@@ -485,6 +524,29 @@ pub fn has_dependents(what: &str, dependents: &[String]) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A dry write of model files (bytes) is judged and previewed, and
+    /// kept only by `keep` (ryueda 15.A): no refusal, nothing on disk.
+    #[test]
+    fn a_dry_run_carries_model_files() {
+        let (dir, mut s) = crate::libcmd::part_data_tests::session_with_capacitor();
+        let path = "library/models/blob.step".to_owned();
+        let bytes: Arc<[u8]> = Arc::from(&b"ISO-10303-21;\nEND-ISO-10303-21;\n"[..]);
+        s.begin_dry();
+        commit_with(
+            &mut s,
+            "blob",
+            Writes::default(),
+            vec![(path.clone(), bytes.clone())],
+        )
+        .unwrap();
+        assert!(!dir.path().join("board").join(&path).exists());
+        keep(&mut s).unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("board").join(&path)).unwrap(),
+            &*bytes
+        );
+    }
 
     /// A write to a board's files is judged and taken on the project
     /// carried from the session's (ryueda 21.B): the design shared, the

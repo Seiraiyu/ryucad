@@ -78,7 +78,8 @@ Not every command takes every form yet: see `ryueda-pitfalls`.
 
 ## Safety
 
-- **`--dry-run`.** Only board writes (and testbench, review record and comment writes), `import`, `annotate`, `layout` and `release propose` take it: they answer what they would do and write nothing. Elsewhere it is refused (`invalid_param`), `footprint edit` and `libcomp edit` included. Those answer each board's DRC delta (`boards[].drc.added`) when they write, so read it and `undo` if it adds errors.
+- **`--dry-run`.** Every write takes it, `undo` and `redo` too: it answers what the write would do and writes nothing. Its `checks.boards` is each board's DRC delta (`drc.added`), and `checks.erc` each design's ERC delta. On a read it is refused (`invalid_param`).
+- **Writes that add DRC errors are refused.** Any write that adds a DRC error to a board (a placement overlapping another part, a footprint edit shorting two nets, a pin moved onto copper of another net) is refused with `route_blocked`, its `findings` and the `board`, and nothing is written. Unrouted nets and unplaced parts don't count. `--allow-errors` writes it anyway and lists what it let through in `allowed`; use it only for an error a later write settles. Rules, waivers, presets, imports and envelopes are never refused: `board drc` reports what they find.
 - **`ryueda undo`, `ryueda redo` and `ryueda history`.** Every write is one undo step. They work through the project's daemon (it starts by itself). Under `--no-daemon` or `RYUEDA_NO_DAEMON=1` they are refused with `no_live_session`, so keep the daemon if you want undo.
 - **`--expect <revision>`.** A write is refused with `conflict` if the files changed since you read them. Use it when a person or another agent works on the same project.
 - **Git.** Commit when `ryueda check` passes. See [project and Git](references/project-and-git.md).

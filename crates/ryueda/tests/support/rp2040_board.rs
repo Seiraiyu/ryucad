@@ -48,12 +48,14 @@ pub fn script() -> Vec<Vec<String>> {
             "qspi",
             "length.match=1mm",
         ],
+        // 15.A: J6's pad is too near the edge until the next step moves it (drc_edge_clearance)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"J3\",\"at\":[\"1.87\",\"1.6\"],\"rotation\":\"90\"},{\"ref\":\"J4\",\"at\":[\"1.87\",\"20.4\"],\"rotation\":\"90\"},{\"ref\":\"J2\",\"at\":[\"2.3\",\"11\"],\"rotation\":\"270\",\"constraints\":[{\"edge\":\"left\",\"within\":\"0.5mm\"}]},{\"ref\":\"U3\",\"at\":[\"22\",\"11\"],\"rotation\":\"90\"},{\"ref\":\"J6\",\"at\":[\"49.7\",\"11\"],\"rotation\":\"90\"}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -120,12 +122,14 @@ pub fn script() -> Vec<Vec<String>> {
             "board", "place", "pico", "C1", "--near", "U1/8", "--within", "1.5mm", "--side",
             "bottom",
         ],
+        // 15.A: C16 and U2's courtyards touch until a later step moves them (drc_courtyard_overlap)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"C13\",\"at\":[\"9.7\",\"15.5\"],\"rotation\":\"0\",\"constraints\":[{\"near\":\"U2/1\",\"within\":\"4mm\"}]},{\"ref\":\"C16\",\"at\":[\"16.4\",\"15.6\"],\"rotation\":\"0\",\"constraints\":[{\"near\":\"U2/4\",\"within\":\"2.5mm\"}]},{\"ref\":\"C15\",\"at\":[\"17.1\",\"18.0\"],\"rotation\":\"0\",\"constraints\":[{\"near\":\"U2/5\",\"within\":\"3mm\"}]},{\"ref\":\"R10\",\"at\":[\"28.2\",\"13.4\"],\"rotation\":\"0\"},{\"ref\":\"C18\",\"at\":[\"31.4\",\"13.4\"],\"rotation\":\"90\",\"constraints\":[{\"near\":\"Y1/3\",\"within\":\"2.5mm\"}]},{\"ref\":\"C17\",\"at\":[\"28.2\",\"7.8\"],\"rotation\":\"0\",\"constraints\":[{\"near\":\"Y1/1\",\"within\":\"2.5mm\"}]},{\"ref\":\"R7\",\"at\":[\"44.6\",\"9.4\"],\"rotation\":\"90\"},{\"ref\":\"R8\",\"at\":[\"46.2\",\"9.4\"],\"rotation\":\"90\"}]",
+            "--allow-errors",
         ],
         &["board", "place", "pico", "C16", "--at", "16.7,15.6"],
         &[
@@ -520,12 +524,14 @@ pub fn script() -> Vec<Vec<String>> {
             "--id",
             "usb3",
         ],
+        // 15.A: R10/1 and U3/27 too near until R10 is moved (drc_clearance)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"U3\",\"at\":[\"23.5\",\"11\"],\"rotation\":\"90\"},{\"ref\":\"U1\",\"at\":[\"13.3\",\"7.3\"],\"rotation\":\"0\"}]",
+            "--allow-errors",
         ],
         &["board", "track", "delete", "pico", "usb2-p0", "usb2-n0"],
         &[
@@ -1086,12 +1092,14 @@ pub fn script() -> Vec<Vec<String>> {
             "board", "route", "pico", "--net", "rail:gnd", "--from", "U3/19", "--to", "via/gd",
             "--layer", "top", "--id", "r47",
         ],
+        // 15.A: JP6 and R1's courtyards touch until a later step moves them (drc_courtyard_overlap)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"C1\",\"at\":[\"16.6\",\"10.4\"],\"rotation\":\"180\",\"side\":\"top\",\"constraints\":[{\"near\":\"U1/8\",\"within\":\"2mm\"}]},{\"ref\":\"R2\",\"at\":[\"20.0\",\"5.6\"],\"rotation\":\"90\",\"side\":\"top\"},{\"ref\":\"R1\",\"at\":[\"19.4\",\"5.4\"],\"rotation\":\"90\",\"side\":\"bottom\"},{\"ref\":\"JP6\",\"at\":[\"18.0\",\"3.4\"],\"side\":\"bottom\"}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -1697,12 +1705,14 @@ pub fn script() -> Vec<Vec<String>> {
             "--amplitude",
             "0.3mm",
         ],
+        // 15.A: D2 and R7's courtyards touch until a later step moves them (drc_courtyard_overlap)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"D3\",\"at\":[\"46.0\",\"14.5\"],\"rotation\":\"90\"},{\"ref\":\"D2\",\"at\":[\"44.3\",\"14.5\"],\"rotation\":\"90\"},{\"ref\":\"SW2\",\"at\":[\"40.9\",\"13.4\"],\"rotation\":\"90\"},{\"ref\":\"SW1\",\"at\":[\"35.3\",\"13.4\"],\"rotation\":\"90\"},{\"ref\":\"Y1\",\"at\":[\"30.55\",\"10.6\"]},{\"ref\":\"C17\",\"at\":[\"29.6\",\"8.2\"],\"side\":\"bottom\",\"rotation\":\"0\",\"constraints\":[{\"near\":\"Y1/1\",\"within\":\"2.5mm\"}]},{\"ref\":\"R10\",\"at\":[\"30.4\",\"12.6\"],\"side\":\"bottom\",\"rotation\":\"180\"},{\"ref\":\"C18\",\"at\":[\"32.0\",\"12.4\"],\"side\":\"bottom\",\"rotation\":\"90\",\"constraints\":[{\"near\":\"Y1/3\",\"within\":\"2.5mm\"}]},{\"ref\":\"R7\",\"at\":[\"44.3\",\"12.2\"]},{\"ref\":\"R8\",\"at\":[\"46.0\",\"12.2\"]}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -2098,12 +2108,14 @@ pub fn script() -> Vec<Vec<String>> {
         ],
         &["board", "track", "delete", "pico", "r85-0", "r87-0"],
         &["board", "via", "delete", "pico", "gr3", "gc13"],
+        // 15.A: JP1/2 and track r89-0 too near until it is rerouted (drc_clearance)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"D1\",\"at\":[\"4.0\",\"17.0\"],\"rotation\":\"180\",\"side\":\"top\"},{\"ref\":\"C13\",\"at\":[\"8.3\",\"16.9\"],\"rotation\":\"270\",\"side\":\"top\",\"constraints\":[{\"near\":\"U2/1\",\"within\":\"5mm\"}]},{\"ref\":\"JP4\",\"at\":[\"9.6\",\"18.6\"],\"rotation\":\"180\",\"side\":\"bottom\"},{\"ref\":\"JP1\",\"at\":[\"14.0\",\"18.6\"],\"rotation\":\"0\",\"side\":\"bottom\"},{\"ref\":\"C14\",\"at\":[\"16.0\",\"13.6\"],\"rotation\":\"0\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U2/5\",\"within\":\"5mm\"}]},{\"ref\":\"R3\",\"at\":[\"8.2\",\"13.8\"],\"rotation\":\"90\",\"side\":\"bottom\"},{\"ref\":\"J7\",\"at\":[\"2.6\",\"18.6\"],\"side\":\"bottom\"}]",
+            "--allow-errors",
         ],
         &["board", "track", "delete", "pico", "r89-0"],
         &[
@@ -2942,12 +2954,14 @@ pub fn script() -> Vec<Vec<String>> {
             "board", "track", "delete", "pico", "r56-0", "r54-0", "r57-0", "r59-0", "r58-0",
         ],
         &["board", "via", "delete", "pico", "vboot", "vss"],
+        // 15.A: C14 and R11's courtyards touch until a later step moves them (drc_courtyard_overlap)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"R1\",\"at\":[\"18.6\",\"6.1\"],\"rotation\":\"270\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"U3/56\",\"within\":\"4mm\"}]},{\"ref\":\"JP6\",\"at\":[\"17.2\",\"11.0\"],\"rotation\":\"0\",\"side\":\"bottom\"},{\"ref\":\"R11\",\"at\":[\"17.2\",\"12.9\"],\"rotation\":\"0\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"JP6/3\",\"within\":\"3mm\"}]}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -2968,19 +2982,36 @@ pub fn script() -> Vec<Vec<String>> {
             "--side",
             "bottom",
         ],
+        // 15.A: via gy1 near Y1/2's mask opening once these tracks go, until it moves (drc_mask_clearance)
         &[
-            "board", "track", "delete", "pico", "r79-0", "r77-0", "r76-0", "r73-0", "r78-0",
-            "r80-0", "r71-0", "r74-0", "r72-0", "r75-0", "r92-0",
+            "board",
+            "track",
+            "delete",
+            "pico",
+            "r79-0",
+            "r77-0",
+            "r76-0",
+            "r73-0",
+            "r78-0",
+            "r80-0",
+            "r71-0",
+            "r74-0",
+            "r72-0",
+            "r75-0",
+            "r92-0",
+            "--allow-errors",
         ],
         &[
             "board", "via", "delete", "pico", "gc17", "gy1", "vc18", "vxin", "vxout",
         ],
+        // 15.A: C19 and R10's courtyards touch until a later step moves them (drc_courtyard_overlap)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"Y1\",\"at\":[\"30.8\",\"10.6\"],\"rotation\":\"0\",\"side\":\"bottom\"},{\"ref\":\"C17\",\"at\":[\"30.8\",\"8.0\"],\"rotation\":\"0\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"Y1/1\",\"within\":\"3mm\"}]},{\"ref\":\"C18\",\"at\":[\"30.8\",\"13.2\"],\"rotation\":\"0\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"Y1/3\",\"within\":\"3mm\"}]},{\"ref\":\"R10\",\"at\":[\"28.4\",\"12.2\"],\"rotation\":\"90\",\"side\":\"bottom\"}]",
+            "--allow-errors",
         ],
         &["board", "track", "delete", "pico", "r152-0", "r147-0"],
         &["board", "via", "delete", "pico", "vg16"],
@@ -4424,6 +4455,7 @@ pub fn script() -> Vec<Vec<String>> {
             "r222",
         ],
         &["board", "track", "delete", "pico", "r214-0"],
+        // 15.A: J10/1 near track r205-0 until the next steps reroute it (drc_clearance)
         &[
             "board",
             "place",
@@ -4433,6 +4465,7 @@ pub fn script() -> Vec<Vec<String>> {
             "38.6,15.25",
             "--side",
             "bottom",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -4771,12 +4804,14 @@ pub fn script() -> Vec<Vec<String>> {
         &["board", "place", "pico", "C11", "--ref-hide"],
         &["board", "track", "delete", "pico", "r55-0", "r236-0"],
         &["board", "via", "delete", "pico", "v3r11"],
+        // 15.A: R2 and R5's courtyards touch until a later step moves them (drc_courtyard_overlap)
         &[
             "board",
             "place",
             "pico",
             "--ops",
             "[{\"ref\":\"JP6\",\"at\":[\"12.6\",\"11.0\"],\"rotation\":\"0\",\"side\":\"bottom\"},{\"ref\":\"R11\",\"at\":[\"9.95\",\"12.4\"],\"rotation\":\"90\",\"side\":\"bottom\",\"constraints\":[{\"near\":\"JP6/3\",\"within\":\"3mm\"}]},{\"ref\":\"R2\",\"at\":[\"11.5\",\"10.4\"],\"rotation\":\"0\",\"side\":\"top\",\"constraints\":[{\"near\":\"U1/1\",\"within\":\"3mm\"}]}]",
+            "--allow-errors",
         ],
         &[
             "board",
