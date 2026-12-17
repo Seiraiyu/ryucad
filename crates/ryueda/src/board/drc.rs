@@ -1161,7 +1161,8 @@ fn ring_finding(
 }
 
 /// Vias' rings, exactly from their numbers, against the via rule;
-/// through pads' from the hole to the pad's outline, against the PTH rule.
+/// through pads' and plated holes' (#1383) from the hole to the pad's
+/// outline, against the PTH rule.
 pub fn rings(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope: Scope) -> Vec<Finding> {
     let board = c.built.board.as_str();
     let min = preset.annular_ring_min_nm;
@@ -1198,10 +1199,13 @@ pub fn rings(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope: Scope) -
         .par_iter()
         .filter(|h| h.plated)
         .filter_map(|h| {
-            let super::shapes::HoleOf::Pad { occ, pad } = &h.of else {
-                return None;
+            // A plated hole of no part is its ring's pad (#1383).
+            let (occ, pad) = match &h.of {
+                super::shapes::HoleOf::Pad { occ, pad } => (occ.as_str(), pad.as_str()),
+                super::shapes::HoleOf::Hole(_) => (h.owner.as_str(), ""),
+                super::shapes::HoleOf::Via(_) => return None,
             };
-            let pd = pads.get(&(occ.as_str(), pad.as_str()))?;
+            let pd = pads.get(&(occ, pad))?;
             if !scope.reference(&pd.reference) {
                 return None;
             }
@@ -4050,5 +4054,45 @@ mod tests {
         );
         assert!(!cut.contains_key("drc_drill"));
         assert_eq!(f.last().unwrap().refs, ["b:x/00999"]);
+    }
+
+    /// #1383: a plated hole's ring is judged as a through pad's, its
+    /// netless copper joined to a net is a short, and its drill is plated.
+    #[test]
+    fn a_plated_holes_ring_is_judged_as_a_pads() {
+        // A 3.2 mm drill in a 3.3 mm ring: 50 µm, under the PTH rule.
+        let mut s = board(20 * MM, 10 * MM);
+        s.plated_hole("m1", (10 * MM, 5 * MM), 3_200 * UM, 3_300 * UM, None);
+        let f = rings(&connect::connect("b", &s), &s, P, super::Scope::All);
+        assert_eq!(codes(&f), [Code::DrcAnnularRing]);
+        assert_eq!(f[0].refs, ["b:hole/m1"]);
+        let mut s = board(20 * MM, 10 * MM);
+        s.plated_hole("m1", (10 * MM, 5 * MM), 3_200 * UM, 6 * MM, None);
+        assert!(rings(&connect::connect("b", &s), &s, P, super::Scope::All).is_empty());
+        assert!(drills(&s, "b", P, super::Scope::All).is_empty());
+        // Of no net, a track of a's across it: a short naming it.
+        s.smd("r1", "1", (2 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+            .track(
+                "t",
+                "a",
+                CopperLayer::Top,
+                200 * UM,
+                &[(2 * MM, 5 * MM), (10 * MM, 5 * MM)],
+            );
+        let f = copper(&connect::connect("b", &s), false);
+        assert_eq!(codes(&f), [Code::NetShort], "{f:?}");
+        assert!(f[0].refs.contains(&"b:hole/m1".to_owned()), "{f:?}");
+        // On a's net, the same copper is a's.
+        let mut s = board(20 * MM, 10 * MM);
+        s.plated_hole("m1", (10 * MM, 5 * MM), 3_200 * UM, 6 * MM, Some("a"))
+            .smd("r1", "1", (2 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+            .track(
+                "t",
+                "a",
+                CopperLayer::Top,
+                200 * UM,
+                &[(2 * MM, 5 * MM), (10 * MM, 5 * MM)],
+            );
+        assert!(copper(&connect::connect("b", &s), false).is_empty());
     }
 }
