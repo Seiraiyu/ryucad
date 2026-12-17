@@ -10136,6 +10136,90 @@ fn a_pairs_vias_never_void_its_reference() {
     );
 }
 
+/// A refused certificate leaves everything as it was (ryueda 21.C,
+/// question 2044: the dry run edits the board's kept state in place; a
+/// state an update replaced is put back on refusal, one edited in place
+/// is carried back by the next check). After a pair the certificate
+/// refuses, twice:
+/// - every file under both projects is byte for byte what it was;
+/// - every read in between (`board drc`, `board show`, `--pads`) answers
+///   exactly what it answered before, the daemon's carried check equal to
+///   the in-process rebuild;
+/// - an undo undoes the write before the refusal (the rules set), never
+///   the refused pair, and the check is then what it was before that write;
+/// - a write after it answers as the rebuild's.
+#[test]
+fn a_refused_certificate_leaves_every_answer_and_file_as_before() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    p.ok(&[
+        "board", "place", id, "J8", "--at", "3.8,11.6", "--side", "bottom",
+    ]);
+    p.ok(&[
+        "board", "place", id, "J9", "--at", "3.8,10.0", "--side", "bottom",
+    ]);
+    // `board drc` exits 1 on this board's errors: each read is compared
+    // whole, its exit code with its answer.
+    let drc_before_rules = p.both_in("board", &["board", "drc", id]);
+    // A pitch the rules set is kept, so the pair's vias void the plane
+    // and the certificate refuses it (as in
+    // `a_pairs_vias_never_void_its_reference`).
+    p.ok(&["board", "rules", "set", id, "pair.via_pitch=0.758mm"]);
+    let reads: [&[&str]; 3] = [
+        &["board", "drc", id],
+        &["board", "show", id],
+        &["board", "show", id, "--pads"],
+    ];
+    let answers: Vec<(i32, Value)> = reads.iter().map(|a| p.both_in("board", a)).collect();
+    let files = (tree(&p.direct), tree(&p.daemon));
+    let ops = r#"{"from":"J8/1,J9/1","to":"J6","layer":"bottom","mode":"strict","id":"up","steps":[{"through":[2900000,10800000]},{"through":[2900000,16979000]},{"through":[31500000,16979000]},{"through":[32480000,17959000]},{"through":[43330000,17959000]},{"through":[43330000,10600000]},{"via":[45150000,10600000],"to_layer":"top"}]}"#;
+    let ask = ["board", "pair", id, "usb_dp", "--ops", ops];
+    for round in 0..2 {
+        let e = p.fails(&ask, "route_blocked", 1);
+        assert!(
+            e["details"]["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["code"] == "drc_reference_void"),
+            "round {round}: {e}"
+        );
+        assert_eq!(
+            changed(&files.0, &tree(&p.direct)),
+            Vec::<String>::new(),
+            "round {round}: in process"
+        );
+        assert_eq!(
+            changed(&files.1, &tree(&p.daemon)),
+            Vec::<String>::new(),
+            "round {round}: daemon"
+        );
+        for (a, before) in reads.iter().zip(&answers) {
+            assert_eq!(&p.both_in("board", a), before, "round {round}: {a:?}");
+        }
+    }
+    // The daemon's undo takes back the rules set, the last write: the
+    // refused pair was never one.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let d = p.run_in(&p.daemon, "board", &["board", "drc", id]);
+    assert_eq!(d, drc_before_rules);
+    // The in-process side put back by hand to stay in step, as
+    // `board_route_shoves_another_nets_track` does.
+    for rel in changed(&tree(&p.direct), &tree(&p.daemon)) {
+        let (src, dst) = (p.daemon.join(&rel), p.direct.join(&rel));
+        if src.exists() {
+            fs::write(&dst, fs::read(&src).unwrap()).unwrap();
+        } else {
+            fs::remove_file(&dst).unwrap();
+        }
+    }
+    // Now the pair writes (its pitch widened); both ways agree, so the
+    // state the refusals left is the one a rebuild makes.
+    let v = p.ok(&ask);
+    assert!(v["vias"].as_array().is_some_and(|x| x.len() == 2), "{v}");
+}
+
 /// `board find-site --part` judges a site as if the part stood there and
 /// nowhere else (ryueda 17.D, found making room for J11): with J11 placed
 /// badly on the bottom (its holes on U1's pads), every site it answers,

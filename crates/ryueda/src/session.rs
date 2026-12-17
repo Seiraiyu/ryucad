@@ -403,7 +403,7 @@ impl Session {
             let c = hit.2.check().clone();
             self.lives.insert(0, hit);
             if let Some(k) = kept {
-                self.keep_before(k);
+                self.replaced(k);
             }
             return Ok(c);
         }
@@ -700,45 +700,24 @@ impl Session {
         matches!(self.dry, Some(Some(_)))
     }
 
-    /// Takes `after` as the project without touching disk; each board the
-    /// write touches keeps its state aside and checks on a fork of it.
-    pub(crate) fn preview(
-        &mut self,
-        after: Project,
-        written: &[String],
-        writes: Vec<(String, Option<String>)>,
-    ) {
-        let touched: std::collections::BTreeSet<String> = written
-            .iter()
-            .filter_map(|p| p.strip_prefix("boards/")?.split('/').next())
-            .map(str::to_owned)
-            .collect();
-        let mut kept = Vec::new();
-        for entry in self.lives.iter_mut() {
-            if touched.contains(entry.0.as_str()) {
-                let fork = (entry.0.clone(), entry.1.clone(), entry.2.fork());
-                kept.push(std::mem::replace(entry, fork));
-            }
-        }
+    /// Takes `after` as the project without touching disk. Each board the
+    /// write touches checks on its kept state, edited in place (ryueda
+    /// 21.C: no copy of it first); a state a rebuild or a swap replaces is
+    /// held by the dry run ([`Session::board_check`]), and
+    /// [`Session::end_dry`] puts it back. An edited state is carried back
+    /// by the next check, as an undo is.
+    pub(crate) fn preview(&mut self, after: Project, writes: Vec<(String, Option<String>)>) {
         // A second commit in one dry request keeps the first's originals.
-        let (project, lives, touched, writes) = match self.dry.take() {
+        let (project, lives, writes) = match self.dry.take() {
             Some(Some(d)) => {
-                let mut lives = d.lives;
                 let mut all = d.writes;
                 all.extend(writes);
-                let touched = d.touched.union(&touched).cloned().collect();
-                for k in kept {
-                    if !lives.iter().any(|(i, _, _)| i == &k.0) {
-                        lives.push(k);
-                    }
-                }
                 self.project = after;
-                (d.project, lives, touched, all)
+                (d.project, d.lives, all)
             }
             _ => (
                 std::mem::replace(&mut self.project, after),
-                kept,
-                touched,
+                Vec::new(),
                 writes,
             ),
         };
@@ -746,14 +725,26 @@ impl Session {
         self.dry = Some(Some(Dry {
             project,
             lives,
-            touched,
             writes,
         }));
     }
 
+    /// A board state an update replaced: held by a dry run that previewed
+    /// a write (its first per board: the state before the dry run), else
+    /// kept for an undo ([`Session::keep_before`]).
+    fn replaced(&mut self, entry: (crate::id::Id, String, crate::board::live::Live)) {
+        if let Some(Some(d)) = &mut self.dry {
+            if !d.lives.iter().any(|(i, _, _)| i == &entry.0) {
+                d.lives.push(entry);
+            }
+            return;
+        }
+        self.keep_before(entry);
+    }
+
     /// Makes a dry run real (ryueda 8.A's route certificate): the proposed
-    /// project and each touched board's checked fork are kept, what was
-    /// put aside is dropped, and the writes the dry run judged are given
+    /// project and each touched board's checked state are kept, what was
+    /// put aside is kept for an undo, and the writes the dry run judged are given
     /// back for the caller to put on disk ([`crate::write::keep`]). `None`
     /// when no dry write was previewed.
     pub(crate) fn keep_dry(&mut self) -> Option<Vec<(String, Option<String>)>> {
@@ -761,6 +752,7 @@ impl Session {
             Some(Some(d)) => {
                 // What the dry run put aside is the state before the
                 // write: kept for an undo (ryueda 8.B).
+                let _s = crate::profile::stage("dry.keep_before");
                 for entry in d.lives {
                     self.keep_before(entry);
                 }
@@ -773,7 +765,18 @@ impl Session {
     /// Keeps `entry` as its board's state before, if it and the board's
     /// state now fit [`LIVE_KEEP_BYTES`] together; a board keeps one.
     fn keep_before(&mut self, entry: (crate::id::Id, String, crate::board::live::Live)) {
-        self.befores.retain(|(i, _, _)| i != &entry.0);
+        // What goes is dropped off the request's path (ryueda 21.C: a
+        // board's state is the copper, its layout and its check, a
+        // quarter of a second to free on the scale board).
+        let mut gone = Vec::new();
+        let mut i = 0;
+        while i < self.befores.len() {
+            if self.befores[i].0 == entry.0 {
+                gone.push(self.befores.remove(i));
+            } else {
+                i += 1;
+            }
+        }
         let now = self
             .lives
             .iter()
@@ -781,8 +784,13 @@ impl Session {
             .map_or(0, |(_, _, l)| l.weight());
         if now + entry.2.weight() <= LIVE_KEEP_BYTES {
             self.befores.insert(0, entry);
-            self.befores.truncate(BOARDS);
+            while self.befores.len() > BOARDS {
+                gone.extend(self.befores.pop());
+            }
+        } else {
+            gone.push(entry);
         }
+        drop_later(gone);
     }
 
     /// Puts back what [`Session::preview`] put aside.
@@ -790,10 +798,8 @@ impl Session {
         if let Some(Some(d)) = self.dry.take() {
             self.project = d.project;
             self.netlists.clear();
-            // A touched board the session kept no state for before keeps
-            // none now: what the dry run built is the proposed board's.
-            self.lives
-                .retain(|(i, _, _)| !d.touched.contains(i.as_str()));
+            // A state the dry run replaced comes back; one it edited in
+            // place is carried back by the board's next check.
             for (id, key, live) in d.lives {
                 self.lives.retain(|(i, _, _)| i != &id);
                 self.lives.insert(0, (id, key, live));
@@ -902,13 +908,19 @@ impl Session {
 /// together (design 1036's `live_keep_bytes`; a constant in 8.B).
 pub const LIVE_KEEP_BYTES: usize = 256 << 20;
 
-/// What a dry run put aside: the project before it and each touched
-/// board's kept state.
+/// Drops board states on a thread of their own, off the request's path.
+/// Nothing reads them again, so when they go changes no answer.
+fn drop_later(states: Vec<(crate::id::Id, String, crate::board::live::Live)>) {
+    if !states.is_empty() {
+        std::thread::spawn(move || drop(states));
+    }
+}
+
+/// What a dry run put aside: the project before it and each board state
+/// an update in it replaced (a rebuild's, a swap's).
 pub(crate) struct Dry {
     project: Project,
     lives: Vec<(crate::id::Id, String, crate::board::live::Live)>,
-    /// Every board a write in the dry run touched.
-    touched: std::collections::BTreeSet<String>,
     /// The writes the dry run judged, in order.
     writes: Vec<(String, Option<String>)>,
 }

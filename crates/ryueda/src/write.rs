@@ -172,8 +172,7 @@ pub fn commit_with(
                 "a dry run of a write with model files is its request's own --dry-run",
             ));
         }
-        let written: Vec<String> = writes.paths().into_iter().map(str::to_owned).collect();
-        session.preview(after, &written, writes.0);
+        session.preview(after, writes.0);
         return Ok(());
     }
     let t = std::time::Instant::now();
