@@ -894,6 +894,15 @@ pub(crate) fn collapsed_rows(s: &Surface) -> [[bool; 2]; 2] {
                 |j: usize| pv.is_none() && row((0..nu).map(|i| n.control_point(i, j)).collect());
             [[u_row(0), u_row(nu - 1)], [v_row(0), v_row(nv - 1)]]
         }
+        // An offset keeps its base's parameters, and the offset of a
+        // collapsed row is a point: the row's, where its box reaches it.
+        Surface::Offset(o) => {
+            let rows = collapsed_rows(o.base());
+            let (dom, whole) = (o.domain(), o.base().domain());
+            core::array::from_fn(|k| {
+                core::array::from_fn(|e| rows[k][e] && dom[k][e] == whole[k][e])
+            })
+        }
         _ => [[false; 2]; 2],
     }
 }
@@ -1029,5 +1038,22 @@ mod tests {
         assert_eq!((g.metric.a, g.metric.b), (2.0, 1.0 / 128.0));
         let (uv, _) = g.invert(Point3::new(2.0, -1e-10, 1.0));
         assert_eq!(uv, Point2::new(0.0, 1.0));
+    }
+
+    /// An offset through a NURBS sphere's poles collapses where its base
+    /// does (its points there are the pole's offset), and a band of it
+    /// clear of them doesn't.
+    #[test]
+    fn an_offsets_rows_collapse_with_its_bases() {
+        use crate::geom::{Frame, Offset, Sphere};
+        let s = Surface::Sphere(Sphere::new(Frame::WORLD, 1.0).unwrap());
+        let (n, _) = s.to_nurbs([[0.0; 2]; 2]).unwrap();
+        let n = Surface::Nurbs(Arc::new(n));
+        let o = Surface::Offset(Arc::new(Offset::new(n.clone(), 0.1, n.domain()).unwrap()));
+        assert_eq!(collapsed_rows(&o), [[false; 2], [true, true]]);
+        let band = n.domain();
+        let band = [band[0], [band[1][0] + 0.3, band[1][1] - 0.3]];
+        let o = Surface::Offset(Arc::new(Offset::new(n, 0.1, band).unwrap()));
+        assert_eq!(collapsed_rows(&o), [[false; 2]; 2]);
     }
 }

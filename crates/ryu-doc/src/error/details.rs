@@ -157,6 +157,8 @@ details! {
     ],
     InvalidParam => [
         key("param", Str, "The parameter at fault, by its name in the request or the file."),
+        key("family", Str, "A component's family."),
+        key("series", Str, "A component series in components.json."),
         alias("parameter", "param"),
         alias("field", "param"),
         key("value", Any, "The value given."),
@@ -514,6 +516,29 @@ details! {
         key("part", Str, "The representation's part."),
         key("number", Str, "The number the representation says."),
     ],
+    ComponentUnsourced => [
+        key("part", Str, "The component part."),
+        key("feature", Str, "Its component feature."),
+    ],
+    ComponentSeriesUnsupported => [
+        key("mpn", Str, "The part number given."),
+        key("known", Arr, "The families a component can be."),
+    ],
+    FastenerPartChanged => [
+        key("part", Str, "The part holding the hole."),
+        key("feature", Str, "The hole."),
+        key("fastener_part", Str, "The component part its fastener names."),
+        key("pinned", Any, "The head the hole pinned."),
+        key("now", Any, "The head the part has now, or null when it is gone."),
+    ],
+    AmlComponentMissing => [
+        key("item", Str, "The item whose AML lacks it."),
+        key("product", Str, "The product the link is to."),
+        key("project", Str, "The project ID the link names."),
+        key("part", Str, "The component part the link names."),
+        key("manufacturer", Str, "The component's supplier."),
+        key("mpn", Str, "The component's part number."),
+    ],
     BomUnlinked => [
         key("item", Str, "The item whose BOM it is."),
         key("unlinked", Arr, "The representation's lines no item links."),
@@ -844,6 +869,7 @@ details! {
     ],
     RouteBlocked => [
         key("by", Str, "What blocked the route, by its board reference."),
+        key("board", Str, "The board a write is refused on, when the request guard refused it (ryueda 15.A)."),
         key("findings", Arr, "DRC's findings against the would-be route, when DRC refused it."),
         key("chain", Arr, "The shoves that led to the blocker, from the first item pushed, by board reference."),
         key("at", Arr, "Where the route can't be made, [x, y] nm."),

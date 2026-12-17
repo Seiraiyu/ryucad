@@ -2,7 +2,7 @@
 
 use crate::Eda;
 use crate::error::Result;
-use crate::proto::{Answer, Request};
+use crate::proto::{Answer, Call};
 use serde_json::Value;
 use std::path::Path;
 use std::time::Duration;
@@ -10,7 +10,7 @@ use std::time::Duration;
 /// Sends `req` to the project's daemon, starting one if none is running,
 /// as the agent participant `name` (`agent` when `None`). `Err` means it
 /// was never delivered, so running it in process instead is safe.
-pub fn request(root: &Path, req: &Request, name: Option<&str>) -> Result<Result<Answer>> {
+pub fn request(root: &Path, req: &Call, name: Option<&str>) -> Result<Result<Answer>> {
     ryu_session::client::request::<Eda>(root, req, name)
 }
 
@@ -18,7 +18,7 @@ pub fn request(root: &Path, req: &Request, name: Option<&str>) -> Result<Result<
 /// handing each progress notification's params to `note`.
 pub fn request_noting(
     root: &Path,
-    req: &Request,
+    req: &Call,
     name: Option<&str>,
     ask: &ryu_session::job::Ask,
     note: &mut dyn FnMut(&serde_json::Value),

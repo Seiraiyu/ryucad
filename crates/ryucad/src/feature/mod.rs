@@ -5,6 +5,7 @@
 pub(crate) mod blank;
 pub(crate) mod blend;
 pub(crate) mod boolean;
+mod component;
 pub(crate) mod delete_body;
 pub(crate) mod extrude;
 pub(crate) mod hole;
@@ -438,6 +439,7 @@ pub(crate) static KINDS: &[&dyn FeatureKind] = &[
     &crate::tweak::Tweaks,
     &import::Imports,
     &blank::Blanks,
+    &component::Components,
 ];
 
 /// The kind that owns feature type `ty`, if any does.
@@ -908,6 +910,7 @@ mod tests {
             ("resize_blend", None, Never),
             ("import", None, Always),
             ("board_blank", None, Always),
+            ("component", None, Always),
         ];
         assert_eq!(rows.len(), doc_types().len(), "a row for every type");
         for (ty, needs, founds) in rows {

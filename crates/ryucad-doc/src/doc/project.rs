@@ -83,7 +83,7 @@ pub struct TemplateFile {
 }
 
 /// The files at the project's root that a session tracks.
-pub const ROOT_FILES: [&str; 8] = [
+pub const ROOT_FILES: [&str; 9] = [
     MANIFEST,
     ATTRIBUTES,
     PDM_CONFIG,
@@ -92,6 +92,7 @@ pub const ROOT_FILES: [&str; 8] = [
     PARAMETERS,
     super::drawing_lint::DRAWING_LINT,
     super::hole_standards::HOLE_STANDARDS,
+    super::components::COMPONENTS,
 ];
 
 /// The folders below the project a revision holds whole.

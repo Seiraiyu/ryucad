@@ -655,6 +655,9 @@ impl View {
             && !p.stale(&ws.model)
         {
             let _p = crate::core::clock::enter("picker");
+            if p.poses != ws.model.poses {
+                p.repose(&ws.model, self.datums);
+            }
             p.refresh(&ws.model);
         }
         if self.picker.is_none() || self.picked_at != wanted {

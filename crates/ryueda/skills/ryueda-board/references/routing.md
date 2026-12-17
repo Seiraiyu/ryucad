@@ -27,7 +27,7 @@ ryueda board via add main --net out --at 4.5,1.5 --dry-run
 ryueda board find-site main --via --net out --for R1/2 --count 1
 ```
 
-`track add`, `track edit`, `via add` and `hole add` refuse a write that adds a DRC error naming what they wrote (`route_blocked`, with the findings); `--allow-errors` writes anyway. Use `--dry-run` and read its `drc.added` first. `find-site --via` gives legal via spots with the `--ops` to write them. Edit with `track edit|drag|delete` and `via move|delete`; `board unroute main R3` takes a part's tracks off (a junction that other routes use stays).
+`track add`, `track edit`, `via add` and `hole add`, like every write, refuse a write that adds a DRC error (`route_blocked`, with the findings); `--allow-errors` writes anyway and lists them in `allowed`. Use `--dry-run` and read its `checks.boards[].drc.added` first. `find-site --via` gives legal via spots with the `--ops` to write them. Edit with `track edit|drag|delete` and `via move|delete`; `board unroute main R3` takes a part's tracks off (a junction that other routes use stays).
 
 ## Differential pairs and length
 

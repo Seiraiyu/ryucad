@@ -78,7 +78,7 @@ def lid(p):
 
 
 def build(p):
-    p.run("init", "--unit", "mm")
+    p.run("init", "--unit", "mm", "--no-agents-md")
     blank(p)
     base(p)
     lid(p)

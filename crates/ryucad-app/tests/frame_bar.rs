@@ -5,10 +5,11 @@
 //! percentile and worst per scenario; a frame past `STALL` stops its
 //! scenario as stalled. 44.A asserted no time; 44.B asserts scenarios 2
 //! (Zoom to fit), 3 (framing), 4 and 5, 44.C scenarios 1, 2 (idle) and
-//! 3 (Activity), on the frame outside the viewport, and 44.D the rest,
-//! design 1384's bars, under `RYUCAD_BARS=1` (ten times looser without;
-//! a software adapter is refused). Ignored by default: it means something
-//! only on hardware.
+//! 3 (Activity), on the frame outside the viewport, and 44.D the whole
+//! frame in 1 and 2, one occurrence moving every frame in 2, the motion
+//! in 6 and #1514's repro in 7: design 1384's bars, under `RYUCAD_BARS=1`
+//! (ten times looser without; a software adapter is refused). Ignored by
+//! default: it means something only on hardware.
 //!
 //! ```text
 //! cargo test -p ryucad-app --release --test frame_bar -- --ignored --nocapture --test-threads=1
@@ -72,13 +73,30 @@ fn hardware() -> bool {
     true
 }
 
-/// The window at the mockups' size on `p`, its tiles the default.
+/// The window at the mockups' size on `p`, its tiles the default, on
+/// the adapter the window itself would choose (`platform::wgpu_options`).
+/// egui_kittest's own `.wgpu()` prefers a software adapter, so before
+/// 44.D the scene was drawn by lavapipe here (#1515).
 fn window(p: &Project) -> Harness<'static, App> {
     p.ok(&["--no-daemon", "config", "set", "ui.layout", "{}"]);
     let root = p.root.clone();
+    let rs = egui_kittest::wgpu::create_render_state(
+        ryucad_app::ui::platform::wgpu_options().wgpu_setup,
+        eframe::egui_wgpu::RendererOptions::PREDICTABLE,
+    );
+    let info = rs.adapter.get_info();
+    if strict() {
+        assert_ne!(
+            info.device_type,
+            eframe::wgpu::DeviceType::Cpu,
+            "the window draws with {}, a software adapter",
+            info.name
+        );
+    }
+    eprintln!("window adapter: {} ({:?})", info.name, info.backend);
     Harness::builder()
         .with_size(egui::vec2(1600.0, 1000.0))
-        .wgpu()
+        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
         .build_eframe(move |cc| App::open(&cc.egui_ctx, Some(&root), ryucad()))
 }
 
@@ -185,14 +203,25 @@ fn ms(d: Duration) -> f64 {
 }
 
 /// Each frame's time outside the viewport, in milliseconds: what the
-/// tiles and the rest of the window cost. 44.C's bars are on it: the
-/// viewport's `render` step (the harness waits on wgpu's queue there,
-/// with no present) is 44.D's to look at with #1515.
+/// tiles and the rest of the window cost. 44.C's bars are on it; 44.D's
+/// are on the whole frame ([`frame_bar`]).
 fn outside_viewport(run: &Run) -> Vec<f64> {
     run.frames
         .iter()
         .map(|f| ms(f.total.saturating_sub(f.inclusive("viewport"))))
         .collect()
+}
+
+/// Asserts a bar of design 1384's on `run`'s whole frames: their median
+/// and worst, in milliseconds (44.D).
+fn frame_bar(what: &str, run: &Run, median: f64, worst: f64) {
+    let (m, _, w) = stats(run.frames.iter().map(|f| ms(f.total)).collect());
+    assert!(
+        !run.stalled && m <= bar(median) && w <= bar(worst),
+        "{what}: the frame's median {m:.2} ms (bar {}), worst {w:.2} ms (bar {})",
+        bar(median),
+        bar(worst)
+    );
 }
 
 /// The median, 95th percentile and worst of `v`, in milliseconds.
@@ -301,6 +330,8 @@ fn s1_pins_idle_with_the_default_tiles() {
         bar(3.0),
         bar(16.0)
     );
+    // 44.D's (#1515): the whole frame.
+    frame_bar("pins idle", &run, 3.0, 16.0);
 }
 
 #[test]
@@ -327,6 +358,37 @@ fn s2_thousands_expanded_then_zoom_to_fit() {
         bar(6.0),
         bar(16.0)
     );
+    // 44.D's (#1515): the whole frame.
+    frame_bar("4,500 expanded, idle", &run, 6.0, 16.0);
+    // One occurrence moved on every frame, as a playing motion moves its
+    // instances: the tree builds nothing, the picker is re-posed (#1515).
+    let (asm, path) = {
+        let m = &h.state().opened().ws.model;
+        let (name, a) = (m.parts.iter())
+            .filter(|(_, p)| p.assembly)
+            .max_by_key(|(_, p)| p.occurrences.len())
+            .expect("the generator's assembly");
+        (name.clone(), a.occurrences[0].path.clone())
+    };
+    let builds = h.state().opened().ws.tree_builds();
+    let moving = measure(&mut h, 120, |h, i| {
+        let step = ryucad::explode::Step::from_json(&serde_json::json!({
+            "occurrences": [path.clone()],
+            "translate_m": [0.001 * (i + 1) as f64, 0.0, 0.0],
+            "centre_m": [0.0, 0.0, 0.0]}))
+        .expect("a step");
+        let offsets = ryucad::explode::offsets(&[step], 1.0);
+        let ws = &mut h.state_mut().opened_mut().ws;
+        ws.model.explode(Some((asm.clone(), offsets)));
+    });
+    report("2. 4,500 expanded, one occurrence moving", &moving);
+    assert_eq!(
+        h.state().opened().ws.tree_builds(),
+        builds,
+        "a pose built the tree's rows"
+    );
+    frame_bar("4,500 expanded, one occurrence moving", &moving, 3.0, 16.0);
+    h.state_mut().opened_mut().ws.model.explode(None);
     // Zoom to fit, from a new direction each time, so every body's points
     // are framed again.
     let mut fits = Vec::new();
@@ -530,17 +592,28 @@ fn motion_project() -> Project {
             "--origin", &at,
         ]);
     }
-    let mut drives = Vec::new();
     for i in 0..3 {
-        let (id, x) = (format!("s{i}"), 300 + 60 * i);
-        let at = format!("{x},0,0");
+        let (id, at) = (format!("s{i}"), format!("{},0,0", 300 + 60 * i));
         p.ok(&[
             "feature", "add", "rig", "instance", "--id", &id, "--of", "arm", "--origin", &at,
         ]);
-        drives.push(serde_json::json!({"instances": [id],
-            "rotate": {"axis": {"origin": [format!("{x} mm"), "0 mm", "0 mm"], "direction": "z"},
-                       "from": "0 deg", "to": "180 deg"}}));
     }
+    save_servos(&p);
+    p.ok(&["focus", "rig"]);
+    p
+}
+
+/// The rig's motion: the three arms each turned half a turn about its
+/// own z, 21 steps (`motion_project`'s, and again after a rebuild).
+fn save_servos(p: &Project) {
+    let drives: Vec<serde_json::Value> = (0..3)
+        .map(|i| {
+            let x = 300 + 60 * i;
+            serde_json::json!({"instances": [format!("s{i}")],
+                "rotate": {"axis": {"origin": [format!("{x} mm"), "0 mm", "0 mm"], "direction": "z"},
+                           "from": "0 deg", "to": "180 deg"}})
+        })
+        .collect();
     p.ok(&[
         "motion",
         "save",
@@ -551,19 +624,18 @@ fn motion_project() -> Project {
         "--drives",
         &serde_json::Value::Array(drives).to_string(),
     ]);
-    p.ok(&["focus", "rig"]);
-    p
 }
 
-/// 300 frames paced as a 60 Hz display drives them, and the share of a
+/// `n` frames paced as a 60 Hz display drives them, and the share of a
 /// core the process used meanwhile.
 fn paced(
     h: &mut Harness<'static, App>,
+    n: usize,
     mut each: impl FnMut(&mut Harness<'static, App>, usize),
 ) -> (Run, Option<f64>) {
     let tick = Duration::from_micros(16_667);
     let (c0, t0) = (cpu(), Instant::now());
-    let run = measure(h, 300, |h, i| {
+    let run = measure(h, n, |h, i| {
         each(h, i);
         if let Some(d) = (t0 + tick * i as u32).checked_duration_since(Instant::now()) {
             std::thread::sleep(d);
@@ -586,16 +658,110 @@ fn s6_a_motion_playing() {
     wait_for(&mut h, "the motion playing", |a| {
         a.opened().ws.assembly.motions.playing()
     });
-    let (run, used) = paced(&mut h, |_, _| {});
+    let (run, used) = paced(&mut h, 300, |_, _| {});
     report("6. motion playing", &run);
-    if let Some(u) = used {
-        eprintln!("   process CPU: {:.0}% of a core", u * 100.0);
-    }
+    // 44.D's bars (#1515): the frame, and the process's CPU.
+    frame_bar("motion playing", &run, 3.0, 16.0);
+    processor("motion playing", used, 0.5);
     let r = h.state().opened().view.rect;
-    let (run, used) = paced(&mut h, |h, i| h.hover_at(along(r, i, 60)));
+    let (run, used) = paced(&mut h, 300, |h, i| h.hover_at(along(r, i, 60)));
     report("6. motion playing, pointer moving over it", &run);
-    if let Some(u) = used {
-        eprintln!("   process CPU: {:.0}% of a core", u * 100.0);
+    frame_bar("motion playing, pointer moving", &run, 3.0, 16.0);
+    processor("motion playing, pointer moving", used, 0.5);
+    p.ok(&["motion", "show", "--off"]);
+}
+
+/// Prints the process's CPU over a paced run, a share of one core, and
+/// asserts it is at most `share` (44.D).
+fn processor(what: &str, used: Option<f64>, share: f64) {
+    let Some(u) = used else {
+        eprintln!("   process CPU: not read on this platform");
+        return;
+    };
+    eprintln!("   process CPU: {:.0}% of a core", u * 100.0);
+    assert!(
+        u <= bar(share),
+        "{what}: the process at {:.0}% of a core (bar {:.0}%)",
+        u * 100.0,
+        bar(share) * 100.0
+    );
+}
+
+/// #1514's rebuild: one batch that deletes every part the rig is made of,
+/// and the rig, and makes them again, as the script in that session did
+/// (its motion goes with the rig). Round `k` makes the plates `4 + k` mm
+/// thick, so each round changes the model (the same bytes again would
+/// change nothing).
+fn rebuild_ops(k: u32) -> serde_json::Value {
+    use serde_json::json;
+    let mut ops = vec![
+        json!({"method": "part.delete", "params": {"part": "rig"}}),
+        json!({"method": "part.delete", "params": {"part": "plate"}}),
+        json!({"method": "part.delete", "params": {"part": "arm"}}),
+        json!({"method": "part.create", "params": {"part": "plate"}}),
+        json!({"method": "feature.add", "params": {"part": "plate", "type": "box", "id": "slab",
+            "params": {"x": 40, "y": 40, "z": 4 + k}}}),
+        json!({"method": "part.create", "params": {"part": "arm"}}),
+        json!({"method": "feature.add", "params": {"part": "arm", "type": "box", "id": "bar",
+            "params": {"x": 30, "y": 4, "z": 4}}}),
+        json!({"method": "part.create", "params": {"part": "rig", "kind": "assembly"}}),
+        json!({"method": "feature.add", "params": {"part": "rig", "type": "instance", "id": "psu",
+            "of": "psu", "fixed": true}}),
+    ];
+    for i in 0..30 {
+        let at = [50 * (i % 6), 50 * (i / 6), -50].map(|v| format!("{v} mm"));
+        ops.push(
+            json!({"method": "feature.add", "params": {"part": "rig", "type": "instance",
+            "id": format!("pl{i}"), "of": "plate", "fixed": true, "placement": {"origin": at}}}),
+        );
     }
+    for i in 0..3 {
+        let at = [format!("{} mm", 300 + 60 * i), "0 mm".into(), "0 mm".into()];
+        ops.push(
+            json!({"method": "feature.add", "params": {"part": "rig", "type": "instance",
+            "id": format!("s{i}"), "of": "arm", "placement": {"origin": at}}}),
+        );
+    }
+    json!({ "ops": ops })
+}
+
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s7_a_motion_and_the_pointer_after_three_rebuilds() {
+    // #1514's repro: a window that has taken three whole-project rebuilds,
+    // then a motion playing with the pointer working over it, two minutes.
+    if !hardware() {
+        return;
+    }
+    let p = motion_project();
+    let mut h = window(&p);
+    until(&mut h, "the rig drawn", |a| drawn(a, 34));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("rebuild.json");
+    for k in 1..=3 {
+        std::fs::write(&file, rebuild_ops(k).to_string()).unwrap();
+        let logged = h.state().opened().ws.activity.entries.len();
+        p.ok(&["batch", file.to_str().unwrap()]);
+        // Its activity entry has come, and the rig is drawn again.
+        until(&mut h, &format!("rebuild {k}"), |a| {
+            a.opened().ws.activity.entries.len() > logged && drawn(a, 34)
+        });
+    }
+    save_servos(&p);
+    p.ok(&["motion", "show", "servos", "--part", "rig", "--play"]);
+    wait_for(&mut h, "the motion playing", |a| {
+        a.opened().ws.assembly.motions.playing()
+    });
+    let r = h.state().opened().view.rect;
+    let (run, used) = paced(&mut h, 7200, |h, i| h.hover_at(along(r, i, 60)));
+    report("7. after three rebuilds, motion and pointer, 2 min", &run);
+    processor("after three rebuilds, motion and pointer", used, 0.5);
+    // Design 1384's bar: no frame over 50 ms in two minutes.
+    let worst = stats(run.frames.iter().map(|f| ms(f.total)).collect()).2;
+    assert!(
+        !run.stalled && worst <= bar(50.0),
+        "after three rebuilds, motion and pointer: worst {worst:.2} ms (bar {})",
+        bar(50.0)
+    );
     p.ok(&["motion", "show", "--off"]);
 }

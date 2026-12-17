@@ -165,7 +165,11 @@ pub fn get(session: &mut Session, ask: &Ask) -> Result<Value> {
             "rev": ask.rev.unwrap_or("working"),
             "problems": bom::problems(&whole),
             "findings": bom::findings(&whole),
-            "columns": bom::columns(&g.config, bom::has_foreign(&whole)),
+            "columns": bom::columns(
+                &g.config,
+                bom::has_foreign(&whole),
+                bom::has_components(&whole),
+            ),
         });
         if ask.flat {
             let rows = bom::flat(&whole, &g.config);

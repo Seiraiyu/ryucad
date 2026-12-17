@@ -318,24 +318,25 @@ fn build(p: &Part, result: &PartResult, unit: crate::units::Unit) -> Result<Hole
         let Some(Ok(crate::rebuild::Output::Thread(c))) = result.result(fid) else {
             continue;
         };
-        let alive = c.thread.faces.iter().all(|f| {
-            let mut it = f.splitn(3, '/');
-            let (_, solid, name) = (it.next(), it.next(), it.next());
-            let (Some(solid), Some(name)) = (solid, name) else {
-                return false;
-            };
-            solids
-                .tips()
-                .find(|(s, _)| s.as_str() == solid)
-                .and_then(|(s, tip)| result.result(tip)?.as_ref().ok()?.solid(s).cloned())
-                .is_some_and(|b| {
-                    b.body
-                        .faces()
-                        .any(|x| b.body.face(x).is_some_and(|x| x.name.to_string() == name))
-                })
-        });
-        if alive {
+        if alive(&c.thread, &solids, result) {
             threads.push(c.thread.clone());
+        }
+    }
+    // A component's threads (ryucad 46.D), as cosmetic threads.
+    for fid in p.order() {
+        let Some(Ok(crate::doc::files::Feature::Component(c))) = p.features.get(fid) else {
+            continue;
+        };
+        let Some(Ok(crate::rebuild::Output::Solids(m))) = result.result(fid) else {
+            continue;
+        };
+        let Some((_, built)) = m.solids.first() else {
+            continue;
+        };
+        for t in crate::component::threads(p, fid, c, built)? {
+            if alive(&t, &solids, result) {
+                threads.push(t);
+            }
         }
     }
     Ok(Holes {
@@ -994,6 +995,31 @@ fn own(
         .collect())
 }
 
+/// Whether each of a thread's faces (`<part>/<solid>/<name>`) is still
+/// on its solid's tip.
+fn alive(
+    t: &crate::thread::Thread,
+    solids: &crate::solid::Solids,
+    result: &crate::rebuild::PartResult,
+) -> bool {
+    t.faces.iter().all(|f| {
+        let mut it = f.splitn(3, '/');
+        let (_, solid, name) = (it.next(), it.next(), it.next());
+        let (Some(solid), Some(name)) = (solid, name) else {
+            return false;
+        };
+        solids
+            .tips()
+            .find(|(s, _)| s.as_str() == solid)
+            .and_then(|(s, tip)| result.result(tip)?.as_ref().ok()?.solid(s).cloned())
+            .is_some_and(|b| {
+                b.body
+                    .faces()
+                    .any(|x| b.body.face(x).is_some_and(|x| x.name.to_string() == name))
+            })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1413,6 +1439,34 @@ mod tests {
         // M3's 2.5 mm drill: the chamfer ends 0.5 mm down at 90 deg.
         assert!((t.mouth.z - 0.0045).abs() < 1e-12, "{:?}", t.mouth);
         assert_eq!(holes.rows[0].kind(), "tapped");
+    }
+
+    #[test]
+    fn a_components_threads_are_listed_with_the_holes() {
+        let (_dir, mut s) = crate::testing::fresh();
+        call(&mut s, "part.create", json!({"part": "m"})).unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "m", "type": "component", "id": "mount",
+                   "family": "rubber_mount", "ends": ["stud", "bore"],
+                   "dimensions": {"diameter": "20 mm", "height": "15 mm",
+                                  "stud_length": "18 mm", "bore_depth": "6 mm"},
+                   "thread": "iso_metric:M6"}),
+        )
+        .unwrap();
+        let v = request(&mut s, "m", None, false, false, None, None).unwrap();
+        let t = v["threads"].as_array().unwrap();
+        assert_eq!(t.len(), 2, "{v}");
+        // The bottom stud first (its end's order), then the top bore.
+        assert_eq!(t[0]["feature"], "m/mount");
+        assert_eq!(t[0]["internal"], false);
+        assert_eq!(t[0]["designation"], "M6x1.0-6g");
+        assert_eq!(t[1]["internal"], true);
+        assert_eq!(t[1]["designation"], "M6x1.0-6H");
+        // The stud's thread runs down from the bottom face: mouth at z 0.
+        assert!(t[0]["mouth"][2].as_f64().unwrap().abs() < 1e-12);
+        assert!((t[0]["end"][2].as_f64().unwrap() + 0.018).abs() < 1e-12);
     }
 
     #[test]

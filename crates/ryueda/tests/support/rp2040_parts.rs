@@ -546,6 +546,9 @@ pub fn tag_connect_placed() -> Vec<Vec<String>> {
             at,
             "--rotation",
             rot,
+            // 15.A: a move between two legal boards (U1 away from C1 and
+            // R2 until they follow it) adds errors the later moves settle.
+            "--allow-errors",
         ])
     };
     vec![

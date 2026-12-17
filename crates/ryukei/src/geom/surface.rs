@@ -1025,10 +1025,10 @@ mod tests {
         assert_eq!(cone.offset(-3.0), Some(Err(Error::Degenerate)));
         assert_eq!(cyl.offset(f64::NAN), Some(Err(Error::NonFinite)));
         let (n, _) = sphere.to_nurbs([[0.0; 2]; 2]).unwrap();
-        // A NURBS sphere's poles have no certified normal: its offset over
-        // the whole domain is refused, over a band it is an offset.
+        // A NURBS sphere offsets over its whole domain, through its poles
+        // (design 1448), and over a band.
         let n = Surface::Nurbs(std::sync::Arc::new(n));
-        assert_eq!(n.offset(0.1), Some(Err(Error::Degenerate)));
+        assert!(matches!(n.offset(0.1), Some(Ok(Surface::Offset(_)))));
         let band = n
             .offset_within(0.1, [[0.0, TAU], [-1.0, 1.0]])
             .unwrap()

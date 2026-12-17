@@ -1273,6 +1273,24 @@ pub(crate) fn added_errors(
     after: &[super::drc::Finding],
     ours: &BTreeSet<String>,
 ) -> Vec<super::drc::Finding> {
+    new_errors(before, after)
+        .into_iter()
+        .filter(|f| {
+            f.refs.iter().chain(&caused_by(f)).any(|r| ours.contains(r)) || JOINS.contains(&f.code)
+        })
+        .cloned()
+        .collect()
+}
+
+/// The legality errors in `after` that `before` didn't have, whatever
+/// they name: errors outside [`NOT_LEGALITY`] with new IDs, a joining
+/// error only when it joins nets no earlier one of its code joined
+/// (the request guard's, ryueda 15.A, and the certificate's before it
+/// narrows them to what was written).
+pub(crate) fn new_errors<'a>(
+    before: &[super::drc::Finding],
+    after: &'a [super::drc::Finding],
+) -> Vec<&'a super::drc::Finding> {
     let old: BTreeSet<&str> = before.iter().map(|f| f.id.as_str()).collect();
     let joined_before: BTreeSet<(String, BTreeSet<String>)> =
         before.iter().filter_map(joined).collect();
@@ -1280,10 +1298,6 @@ pub(crate) fn added_errors(
         .iter()
         .filter(|f| f.is_error() && !NOT_LEGALITY.contains(&f.code) && !old.contains(f.id.as_str()))
         .filter(|f| joined(f).is_none_or(|k| !joined_before.contains(&k)))
-        .filter(|f| {
-            f.refs.iter().chain(&caused_by(f)).any(|r| ours.contains(r)) || JOINS.contains(&f.code)
-        })
-        .cloned()
         .collect()
 }
 
@@ -1356,10 +1370,16 @@ pub(crate) fn certify(
     before: &Before,
 ) -> Result<()> {
     // The certificate: the would-be write judged by DRC itself.
+    // Within a request staged dry (every write is, ryueda 15.A), the
+    // certificate is a dry run of its own inside it, so a refused write
+    // leaves nothing staged for a later candidate to keep.
     let was_dry = session.is_dry();
-    if !was_dry {
+    let outer = if was_dry {
+        Some(session.nest_dry())
+    } else {
         session.begin_dry();
-    }
+        None
+    };
     let certify = crate::profile::stage("route.certify");
     let judged = commit(session, what, w).and_then(|()| session.board_check(id));
     drop(certify);
@@ -1369,8 +1389,11 @@ pub(crate) fn certify(
     };
     // Refused: the session as it was. Certified: the dry run is the write
     // (below), its checked state kept rather than built again.
-    if !was_dry && (judged.is_err() || !violations.is_empty()) {
-        session.end_dry();
+    let refused = judged.is_err() || !violations.is_empty();
+    match outer {
+        Some(o) => session.unnest_dry(o, !refused),
+        None if refused => session.end_dry(),
+        None => {}
     }
     judged?;
     if let Some(first) = violations.first() {

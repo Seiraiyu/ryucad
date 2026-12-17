@@ -31,12 +31,14 @@ pub fn script() -> Vec<Vec<String>> {
             "--outline",
             "{\"start\":[\"0\",\"0\"],\"edges\":[{\"type\":\"line\",\"to\":[\"16.5\",\"0\"]},{\"type\":\"line\",\"to\":[\"16.5\",\"11\"]},{\"type\":\"line\",\"to\":[\"0\",\"11\"]},{\"type\":\"line\",\"to\":[\"0\",\"0\"]}]}",
         ],
+        // 15.A: C2 and R2's courtyards touch until a later step moves them (drc_courtyard_overlap)
         &[
             "board",
             "place",
             "q7smdsgi6u",
             "--ops",
             "[{\"ref\":\"J1\",\"at\":[\"1.6\",\"5.5\"],\"rotation\":180},{\"ref\":\"U2\",\"at\":[\"7\",\"2\"]},{\"ref\":\"C2\",\"at\":[\"5\",\"4.3\"],\"rotation\":180},{\"ref\":\"C3\",\"at\":[\"9.7\",\"2.47\"],\"rotation\":270},{\"ref\":\"R2\",\"at\":[\"7\",\"4.4\"],\"rotation\":270},{\"ref\":\"U1\",\"at\":[\"12\",\"7.5\"]},{\"ref\":\"R1\",\"at\":[\"9\",\"7.825\"]},{\"ref\":\"C1\",\"at\":[\"14.98\",\"9.4\"]}]",
+            "--allow-errors",
         ],
         &[
             "board",
@@ -45,12 +47,14 @@ pub fn script() -> Vec<Vec<String>> {
             "--ops",
             "[{\"ref\":\"J1\",\"at\":[\"1.6\",\"5.5\"],\"rotation\":\"180\"}]",
         ],
+        // 15.A: R2 and U2's courtyards touch until a later step moves them (drc_courtyard_overlap)
         &[
             "board",
             "place",
             "q7smdsgi6u",
             "--ops",
             "[{\"ref\":\"C2\",\"at\":[\"5\",\"4.3\"],\"rotation\":\"180\"},{\"ref\":\"C3\",\"at\":[\"9.7\",\"2.47\"],\"rotation\":\"270\"},{\"ref\":\"R2\",\"at\":[\"7\",\"4.4\"],\"rotation\":\"270\"}]",
+            "--allow-errors",
         ],
         &[
             "board",

@@ -202,7 +202,7 @@ def drawings(p):
 
 
 def build(p):
-    p.run("init", "--unit", "mm")
+    p.run("init", "--unit", "mm", "--no-agents-md")
     p.write_json("hole_standards.json", HOLE_STANDARDS)
     housing(p)
     for name, (_x, r) in SHAFTS.items():
