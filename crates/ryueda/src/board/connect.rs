@@ -23,6 +23,10 @@ use std::sync::{Arc, Mutex};
 pub struct Changed {
     pub keys: BTreeSet<Key>,
     pub refs: BTreeSet<String>,
+    /// The boxes the copper edit marked: every changed body's or hole's,
+    /// before and after (ryueda 21.C: the controlled nets they meet are
+    /// judged again).
+    pub marks: Vec<Rect>,
 }
 
 /// A board's copper, connected and compared.
@@ -414,7 +418,7 @@ impl Connectivity {
         self.report =
             self.compare
                 .apply(&self.view, &self.copper, &new.points, &self.placed, &redone);
-        Some(Changed { keys, refs })
+        Some(Changed { keys, refs, marks })
     }
 
     /// Every piece of an island with its body.

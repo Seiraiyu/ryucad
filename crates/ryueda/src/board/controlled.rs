@@ -9,11 +9,12 @@
 use ryu_board::geom::{Edge, Pen, Point, Rect, Stroke};
 use ryu_board::impedance as z;
 use ryu_board::shape::{Part, Piece, Shape};
+use ryu_copper::connect::Copper;
 use ryu_copper::layout::Layout;
 use ryu_copper::measure::Verdict;
 use ryu_copper::poly::{self, Polygons, flatten_shape, merge_layer};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::drc::{Finding, finding};
 use super::layout::Key;
@@ -371,9 +372,118 @@ const MARGIN: i64 = 10_000;
 /// The impedance findings of a board.
 pub fn judge(s: &BoardShapes, layout: &Layout<Key>, board: &str, rules: &Rules) -> Vec<Finding> {
     let flat = Flat::new(layout);
-    judge_with(s, board, rules, &|r, region, extra| {
+    judge_with(s, board, rules, None, &|r, region, extra| {
         flat.near(r, region, extra)
     })
+}
+
+/// The codes [`judge`] makes, each naming its net in `details.net`: an
+/// edit keeps those of nets [`dirty_nets`] leaves out (ryueda 21.C).
+pub const CODES: &[Code] = &[
+    Code::ImpedanceNoData,
+    Code::ImpedanceUnreachable,
+    Code::ImpedanceOutOfRange,
+    Code::DrcImpedance,
+    Code::DrcReferenceVoid,
+];
+
+/// [`judge`] of the nets in `only` (ryueda 21.C), each reference region's
+/// copper found through the copper's index, as [`Flat::near`] finds it:
+/// the items on the layer whose shape's box meets the region's box grown
+/// by [`MARGIN`], in key order, clipped to it.
+pub fn judge_nets(
+    s: &BoardShapes,
+    layout: &Layout<Key>,
+    copper: &Copper<Key>,
+    board: &str,
+    rules: &Rules,
+    only: &BTreeSet<String>,
+) -> Vec<Finding> {
+    if only.is_empty() {
+        return Vec::new();
+    }
+    judge_with(s, board, rules, Some(only), &|l, region, extra| {
+        let Some(b) = region.bounds() else {
+            return Polygons::default();
+        };
+        let bx = Rect::new(
+            Point::new(b.min.x - MARGIN, b.min.y - MARGIN),
+            Point::new(b.max.x + MARGIN, b.max.y + MARGIN),
+        );
+        let mut keys = copper.bodies().in_box(l, &bx);
+        keys.sort();
+        keys.dedup();
+        let opts = ryu_copper::fill::opts();
+        let parts: Vec<_> = keys
+            .iter()
+            .filter_map(|k| layout.items.get(k))
+            .filter(|i| i.layer == l && i.shape.bounds().is_some_and(|x| meets(&x, &bx)))
+            .flat_map(|i| flatten_shape(&i.shape, &opts))
+            .map(|(pol, r)| (pol, poly::clip(&r, bx)))
+            .chain(
+                extra
+                    .iter()
+                    .flat_map(|shape| flatten_shape(shape, &opts))
+                    .map(|(pol, r)| (pol, poly::clip(&r, bx))),
+            )
+            .collect();
+        merge_layer(&parts, &[])
+    })
+}
+
+/// The controlled nets an edit may have changed the findings of (ryueda
+/// 21.C): those with a dirty track, or a dirty partner's, and those whose
+/// tracks' box, grown by the furthest reference plane and [`MARGIN`],
+/// meets a box the copper edit marked (any item's body or hole before or
+/// after, on any layer: a reference plane's refill, a via's move).
+pub fn dirty_nets(
+    s: &BoardShapes,
+    rules: &Rules,
+    board: &str,
+    d: &super::drc::Dirty,
+) -> BTreeSet<String> {
+    if rules.target_of.is_empty() || rules.lines.is_empty() {
+        return BTreeSet::new();
+    }
+    let reach = rules
+        .lines
+        .iter()
+        .filter_map(|g| g.as_ref().ok())
+        .map(|g| match *g {
+            z::Geometry::Microstrip { h, .. } | z::Geometry::CoatedMicrostrip { h, .. } => h,
+            z::Geometry::Stripline { h1, h2, .. } => h1.max(h2),
+        })
+        .fold(0.0f64, f64::max)
+        .ceil() as i64
+        + MARGIN;
+    let scope = super::drc::Scope::Dirty(d);
+    let mut by_net: BTreeMap<&str, Vec<&TrackInfo>> = BTreeMap::new();
+    for t in &s.tracks {
+        by_net.entry(t.net.as_str()).or_default().push(t);
+    }
+    let mut out = BTreeSet::new();
+    for net in rules.target_of.keys() {
+        let partner = rules.pair_of.get(net).map(|(q, _)| q.as_str());
+        let ts: Vec<&TrackInfo> = [Some(net.as_str()), partner]
+            .into_iter()
+            .flatten()
+            .flat_map(|x| by_net.get(x).into_iter().flatten().copied())
+            .collect();
+        let dirty = ts
+            .iter()
+            .any(|t| scope.reference(&format!("{board}:track/{}", t.id)))
+            || ts.iter().filter_map(|t| t.shape.bounds()).any(|b| {
+                let bx = Rect::new(
+                    Point::new(b.min.x - reach, b.min.y - reach),
+                    Point::new(b.max.x + reach, b.max.y + reach),
+                );
+                d.marks.iter().any(|m| meets(m, &bx))
+            });
+        if dirty {
+            out.insert(net.clone());
+        }
+    }
+    out
 }
 
 /// [`judge`] gathering each region's copper afresh from the whole layer,
@@ -385,7 +495,7 @@ pub fn judge_uncached(
     board: &str,
     rules: &Rules,
 ) -> Vec<Finding> {
-    judge_with(s, board, rules, &|r, region, extra| {
+    judge_with(s, board, rules, None, &|r, region, extra| {
         copper_near(layout, r, region, extra)
     })
 }
@@ -393,7 +503,13 @@ pub fn judge_uncached(
 /// The reference layer's copper near a region, with extra shapes.
 type Near<'a> = dyn Fn(usize, &Polygons, &[Shape]) -> Polygons + 'a;
 
-fn judge_with(s: &BoardShapes, board: &str, rules: &Rules, near: &Near) -> Vec<Finding> {
+fn judge_with(
+    s: &BoardShapes,
+    board: &str,
+    rules: &Rules,
+    only: Option<&BTreeSet<String>>,
+    near: &Near,
+) -> Vec<Finding> {
     if rules.target_of.is_empty() || rules.lines.is_empty() {
         return Vec::new();
     }
@@ -401,6 +517,9 @@ fn judge_with(s: &BoardShapes, board: &str, rules: &Rules, near: &Near) -> Vec<F
     let n = s.n();
     let mut out = Vec::new();
     for (net, &target) in &rules.target_of {
+        if only.is_some_and(|o| !o.contains(net)) {
+            continue;
+        }
         let tol = rules.impedance_tolerance(Some(net));
         let partner: Vec<&TrackInfo> = match rules.pair_of.get(net) {
             Some((q, _)) => s.tracks.iter().filter(|t| &t.net == q).collect(),
@@ -831,6 +950,39 @@ pub(crate) mod tests {
             .find(|x| x.code == Code::DrcReferenceVoid)
             .expect("a void");
         assert_eq!(void.details["by"], json!(["b:via/v2"]), "{void:?}");
+    }
+
+    /// In a dirty scope (ryueda 21.C) a controlled net is judged again
+    /// when its track is dirty or the copper edit marked a box within its
+    /// reach, through the copper's index, as the whole judge judges it;
+    /// a mark far off leaves it out.
+    #[test]
+    fn controlled_nets_are_judged_again_when_an_edit_reaches_them() {
+        let near = Point::new(2_500_000, 500_000);
+        let s = BoardShapes {
+            tracks: vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 359_000)],
+            copper_layers: 4,
+            ..Default::default()
+        };
+        let l = layout(vec![plane_with_hole(near, 700_000)]);
+        let copper = Copper::new(&l, ryu_copper::measure::BodyOptions::default());
+        let rules = controlled();
+        let whole = judge(&s, &l, "b", &rules);
+        assert!(!whole.is_empty(), "a void to judge");
+        let sig: BTreeSet<String> = ["sig".to_owned()].into();
+        assert_eq!(judge_nets(&s, &l, &copper, "b", &rules, &sig), whole);
+        assert!(judge_nets(&s, &l, &copper, "b", &rules, &BTreeSet::new()).is_empty());
+        let mut d = super::super::drc::Dirty::default();
+        assert!(dirty_nets(&s, &rules, "b", &d).is_empty());
+        d.refs.insert("b:track/t".into());
+        assert_eq!(dirty_nets(&s, &rules, "b", &d), sig);
+        let mut d = super::super::drc::Dirty::default();
+        d.marks
+            .push(Rect::new(near, Point::new(near.x + 1, near.y + 1)));
+        assert_eq!(dirty_nets(&s, &rules, "b", &d), sig);
+        let far = Point::new(50_000_000, 50_000_000);
+        d.marks = vec![Rect::new(far, Point::new(far.x + 1, far.y + 1))];
+        assert!(dirty_nets(&s, &rules, "b", &d).is_empty());
     }
 
     #[test]

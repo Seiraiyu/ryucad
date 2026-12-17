@@ -235,6 +235,7 @@ fn dirty_of(
     let mut d = drc::Dirty {
         keys: changed.keys,
         refs: changed.refs,
+        marks: changed.marks,
         ..drc::Dirty::default()
     };
     for (k, (h, _)) in &now.by {

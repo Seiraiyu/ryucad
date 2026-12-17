@@ -890,7 +890,11 @@ pub fn mask_clearance(
         // opening (ryueda 21.C), found by the copper's own bodies.
         let things = copper_by(c, s, layer, scope, |near| {
             let mut ks = Vec::new();
-            for p in s.pads.iter().filter(|p| p.mask[side].is_some() && scope.reference(&p.reference)) {
+            for p in s
+                .pads
+                .iter()
+                .filter(|p| p.mask[side].is_some() && scope.reference(&p.reference))
+            {
                 if let Some(m) = index.body(&(p.occurrence.clone(), p.pad.clone())) {
                     ks.extend(near(m, rule));
                 }
@@ -1576,7 +1580,12 @@ pub fn courtyards(
     // in the kept index (ryueda 21.C), which holds each side on a layer.
     let keys = super::kept::Courtyards::keys(&s.courtyards);
     let index = &c.courtyards.index;
-    let body = |i: usize| index.body(&keys[i]).cloned().unwrap_or_else(|| Body::of_shape(&s.courtyards[i].shape, &opts));
+    let body = |i: usize| {
+        index
+            .body(&keys[i])
+            .cloned()
+            .unwrap_or_else(|| Body::of_shape(&s.courtyards[i].shape, &opts))
+    };
     let pairs: Vec<(usize, usize)> = match scope {
         Scope::All => {
             let bodies: Vec<Body> = s
@@ -1682,6 +1691,8 @@ pub struct Dirty {
     pub keys: std::collections::BTreeSet<Key>,
     pub objs: std::collections::BTreeSet<super::shapes::Obj>,
     pub refs: std::collections::BTreeSet<String>,
+    /// The boxes the copper edit marked (ryueda 21.C).
+    pub marks: Vec<ryu_board::geom::Rect>,
     /// How many objects or pairs the scoped rules judged in it.
     pub judged: std::sync::atomic::AtomicUsize,
 }
@@ -1692,6 +1703,7 @@ impl Clone for Dirty {
             keys: self.keys.clone(),
             objs: self.objs.clone(),
             refs: self.refs.clone(),
+            marks: self.marks.clone(),
             judged: std::sync::atomic::AtomicUsize::new(
                 self.judged.load(std::sync::atomic::Ordering::Relaxed),
             ),
@@ -2300,6 +2312,8 @@ struct Ctx<'a> {
     scope: Scope<'a>,
     /// The board's stackup (ryueda 8.C's lengths read its barrels).
     stackup: super::stackup::Stackup,
+    /// In a dirty scope, the controlled nets judged again (ryueda 21.C).
+    impedance: Option<BTreeSet<String>>,
 }
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
@@ -2326,7 +2340,17 @@ const RULES: [Rule; 24] = [
     |c| super::pour::findings(c.shapes, c.board),
     |c| empty_layers(c.conn, c.board, c.incomplete),
     |c| super::pairs::judge(c.shapes, c.board, c.rules),
-    |c| super::controlled::judge(c.shapes, &c.conn.built.layout, c.board, c.rules),
+    |c| match &c.impedance {
+        None => super::controlled::judge(c.shapes, &c.conn.built.layout, c.board, c.rules),
+        Some(only) => super::controlled::judge_nets(
+            c.shapes,
+            &c.conn.built.layout,
+            &c.conn.copper,
+            c.board,
+            c.rules,
+            only,
+        ),
+    },
     |c| super::length::judge(c.shapes, &c.stackup, c.board, c.rules),
     |c| connect_off_centre(c.conn, c.shapes, c.board, c.scope),
 ];
@@ -2411,6 +2435,7 @@ pub fn check_with(
         incomplete,
         scope: prev.map_or(Scope::All, |(_, d)| Scope::Dirty(d)),
         stackup,
+        impedance: prev.map(|(_, d)| super::controlled::dirty_nets(&shapes, &rules, &board, d)),
     };
     drop(ctxs);
     // Each rule's profile stage, in `RULES`' order.
@@ -2455,7 +2480,13 @@ pub fn check_with(
         raw.extend(
             old.iter()
                 .filter(|f| {
-                    SCOPED.contains(&f.code) && !scope.any(&f.refs) && kept_off_centre(f, scope)
+                    (SCOPED.contains(&f.code) && !scope.any(&f.refs) && kept_off_centre(f, scope))
+                        // Controlled impedance's findings of the nets not
+                        // judged again (ryueda 21.C).
+                        || (super::controlled::CODES.contains(&f.code)
+                            && ctx.impedance.as_ref().is_some_and(|n| {
+                                !f.details["net"].as_str().is_some_and(|x| n.contains(x))
+                            }))
                 })
                 .cloned(),
         );
@@ -2924,7 +2955,10 @@ mod tests {
                 "hole_clearance",
                 Box::new(|sc| hole_clearance(&c, &s, &rules, sc)),
             ),
-            ("courtyards", Box::new(|sc| courtyards(&c, &s, "b", &rules, sc))),
+            (
+                "courtyards",
+                Box::new(|sc| courtyards(&c, &s, "b", &rules, sc)),
+            ),
             ("designators", Box::new(|sc| designators(&s, "b", sc))),
         ];
         for (name, rule) in &judged {
@@ -3099,14 +3133,37 @@ mod tests {
         s.courtyard("u1", (5 * MM, 5 * MM), (4 * MM, 4 * MM), false)
             .courtyard("u2", (6 * MM, 5 * MM), (4 * MM, 4 * MM), false);
         assert_eq!(
-            courtyards(&connect::connect("b", &s), &s, "b", &Rules::plain(P), crate::board::drc::Scope::All).len(),
+            courtyards(
+                &connect::connect("b", &s),
+                &s,
+                "b",
+                &Rules::plain(P),
+                crate::board::drc::Scope::All
+            )
+            .len(),
             1
         );
         s.courtyards[1].bottom = true;
-        assert!(courtyards(&connect::connect("b", &s), &s, "b", &Rules::plain(P), crate::board::drc::Scope::All).is_empty());
+        assert!(
+            courtyards(
+                &connect::connect("b", &s),
+                &s,
+                "b",
+                &Rules::plain(P),
+                crate::board::drc::Scope::All
+            )
+            .is_empty()
+        );
         s.courtyards[0].bottom = true;
         assert_eq!(
-            courtyards(&connect::connect("b", &s), &s, "b", &Rules::plain(P), crate::board::drc::Scope::All).len(),
+            courtyards(
+                &connect::connect("b", &s),
+                &s,
+                "b",
+                &Rules::plain(P),
+                crate::board::drc::Scope::All
+            )
+            .len(),
             1
         );
     }
@@ -3316,7 +3373,13 @@ mod tests {
         let w = widths(&s, "b", &r, super::Scope::All);
         assert_eq!(w.len(), 1);
         assert_eq!(w[0].details["rule_nm"], 200 * UM);
-        let c = courtyards(&connect::connect("b", &s), &s, "b", &r, crate::board::drc::Scope::All);
+        let c = courtyards(
+            &connect::connect("b", &s),
+            &s,
+            "b",
+            &r,
+            crate::board::drc::Scope::All,
+        );
         assert_eq!(
             c.iter()
                 .filter(|x| x.code == Code::DrcCourtyardOverlap)
@@ -4058,7 +4121,13 @@ mod tests {
             let mut s = board(20 * MM, 10 * MM);
             s.courtyard("r1", (5 * MM, 5 * MM), (2 * MM, MM), false)
                 .courtyard("r2", (7 * MM + gap, 5 * MM), (2 * MM, MM), false);
-            courtyards(&connect::connect("b", &s), &s, "b", &Rules::plain(P), crate::board::drc::Scope::All)
+            courtyards(
+                &connect::connect("b", &s),
+                &s,
+                "b",
+                &Rules::plain(P),
+                crate::board::drc::Scope::All,
+            )
         };
         assert!(two(1).is_empty());
         let f = two(0);
@@ -4066,7 +4135,13 @@ mod tests {
         assert_eq!(f[0].refs, ["b:r1", "b:r2"]);
         let mut s = board(20 * MM, 10 * MM);
         s.courtyard("r1", (5 * MM, 5 * MM), (2 * MM, MM), true);
-        let f = courtyards(&connect::connect("b", &s), &s, "b", &Rules::plain(P), crate::board::drc::Scope::All);
+        let f = courtyards(
+            &connect::connect("b", &s),
+            &s,
+            "b",
+            &Rules::plain(P),
+            crate::board::drc::Scope::All,
+        );
         assert_eq!(codes(&f), [Code::DrcCourtyardOpen]);
         assert_eq!(f[0].severity, Severity::Warning);
     }
