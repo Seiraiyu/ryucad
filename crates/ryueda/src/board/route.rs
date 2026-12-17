@@ -290,6 +290,24 @@ pub(crate) fn start(
     Ok((id, before))
 }
 
+/// [`start`] for a write whose `before` only feeds its answer's delta:
+/// none in a batch's op ([`super::drc::before`]). The route family's
+/// certifications need the findings, and keep [`start`].
+pub(crate) fn begin(
+    session: &mut Session,
+    board: &str,
+    expected: Option<&str>,
+) -> Result<(Id, Before)> {
+    let b = find(session.project(), board)?;
+    check_revision(&format!("board {}", b.id), &b.revision, expected)?;
+    let id = b.id.clone();
+    let before = {
+        let _s = crate::profile::stage("before");
+        super::drc::before(session, &id)
+    };
+    Ok((id, before))
+}
+
 /// A write's answer: the board, its revision, what the write made and
 /// what it did to the board's findings.
 pub(crate) fn answer(session: &mut Session, id: &Id, made: Value, before: Before) -> Value {
@@ -310,7 +328,7 @@ pub fn track_add(
     asks: Vec<Value>,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     if asks.is_empty() {
         return Err(invalid("give --net, --layer and --path, or --ops", "ops"));
     }
@@ -384,7 +402,7 @@ pub fn track_edit(
     lock: Option<bool>,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     let refs = path
         .and_then(Value::as_array)
         .is_some_and(|l| l.iter().any(Value::is_string));
@@ -455,7 +473,7 @@ pub(crate) fn delete(
     ids: &[String],
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     if ids.is_empty() {
         return Err(invalid(format!("name the {what}s to delete"), what));
     }
@@ -529,7 +547,7 @@ pub fn via_edit(
     unused: Option<&str>,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     let p = session.project();
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
@@ -594,7 +612,7 @@ pub fn via_add(
     asks: Vec<Value>,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     if asks.is_empty() {
         return Err(invalid("give --net and --at, or --ops", "ops"));
     }
@@ -682,7 +700,7 @@ pub fn hole_add(
     asks: Vec<Value>,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     if asks.is_empty() {
         return Err(invalid("give --at and --drill, or --ops", "ops"));
     }

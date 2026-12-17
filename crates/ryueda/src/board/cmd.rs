@@ -317,7 +317,7 @@ pub fn edit(
     }
     let mut w = Writes::default();
     w.put(board_path(&id), &file, BOARD_KIND);
-    let before = super::drc::now(session, &id);
+    let before = super::drc::before(session, &id);
     commit(session, &format!("board {id}"), w)?;
     let mut v = answer(session.project(), &id);
     v["drc"] = super::drc::delta(session, &id, before);
@@ -1144,7 +1144,7 @@ pub fn place(
     // The legaliser's check is let go before the write: the board's kept
     // state edits its copper in place only when nothing else holds it.
     drop(check);
-    let before = super::drc::now(session, &id);
+    let before = super::drc::before(session, &id);
     commit(session, &format!("board {id} place"), w)?;
     let b = &session.project().boards[&id];
     let mut v = json!({"board": format!("board/{id}"), "revision": b.revision, "placed": placed});
@@ -1183,7 +1183,7 @@ pub fn unplace(
     }
     let mut w = Writes::default();
     w.delete(placement_path(&id, &occurrence));
-    let before = super::drc::now(session, &id);
+    let before = super::drc::before(session, &id);
     commit(session, &format!("board {id} unplace"), w)?;
     let b = &session.project().boards[&id];
     let mut v =

@@ -5,7 +5,7 @@
 use super::cmd::board_of;
 use super::file::{POUR_KIND, POURS, route_path};
 use super::pour::{Connect, Islands, Pour, ThermalRule};
-use super::route::{answer, field, named_layer, net_of, nets, positive, start};
+use super::route::{answer, begin, field, named_layer, net_of, nets, positive};
 use crate::error::{Code, Error, Result};
 use crate::id::Id;
 use crate::session::Session;
@@ -96,7 +96,7 @@ pub fn add(
     asks: Vec<Value>,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     if asks.is_empty() {
         return Err(invalid(
             "give --net, --layer and --whole, --rect or --contour, or --ops",
@@ -154,7 +154,7 @@ pub fn edit(
     a: &Value,
     expected: Option<&str>,
 ) -> Result<Value> {
-    let (id, before) = start(session, board, expected)?;
+    let (id, before) = begin(session, board, expected)?;
     let p = session.project();
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];

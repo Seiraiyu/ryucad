@@ -416,7 +416,7 @@ pub fn set(
         }
     }
     f.classes.retain(|_, s| !s.is_empty());
-    let before = super::drc::now(session, &id);
+    let before = super::drc::before(session, &id);
     write(session, &id, &f, &format!("board {id} rules"))?;
     let mut v = show(session.project(), id.as_str())?;
     v["drc"] = super::drc::delta(session, &id, before);
@@ -615,7 +615,7 @@ pub fn waive_import(
     let mut v = if waived.is_empty() {
         show(session.project(), id.as_str())?
     } else {
-        let before = super::drc::now(session, &id);
+        let before = super::drc::before(session, &id);
         write(
             session,
             &id,
@@ -705,7 +705,7 @@ pub fn waive(
             },
         );
     }
-    let before = super::drc::now(session, &id);
+    let before = super::drc::before(session, &id);
     write(session, &id, &f, &format!("board {id} waiver"))?;
     let mut v = show(session.project(), id.as_str())?;
     v["drc"] = super::drc::delta(session, &id, before);
