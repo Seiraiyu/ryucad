@@ -70,3 +70,58 @@ proptest! {
         }
     }
 }
+
+/// `sin x` for `|x| <= 8` as two exact partial sums of its Taylor series
+/// that bracket it (the series alternates and its terms shrink once
+/// `n > |x|`): the true value lies between them.
+fn exact_sin_bracket(x: f64) -> (Rational, Rational) {
+    let q = rational(x);
+    let mut term = q.clone();
+    let mut sum = q.clone();
+    let mut n = 1u32;
+    loop {
+        let next = -(&term * &q * &q) / Rational::from_integer(((n + 1) * (n + 2)).into());
+        n += 2;
+        let before = sum.clone();
+        sum = &sum + &next;
+        term = next;
+        if n > 71 {
+            return if before < sum {
+                (before, sum)
+            } else {
+                (sum, before)
+            };
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(500))]
+
+    /// The interval sine of a point holds the exact sine: ryu-math's
+    /// value is within the widening `Interval::sin` gives it.
+    #[test]
+    fn sine_of_a_point_holds_the_exact_sine(x in -8.0f64..8.0) {
+        let (lo, hi) = exact_sin_bracket(x);
+        let s = Interval::point(x).sin();
+        prop_assert!(holds(s, &lo) && holds(s, &hi), "{x}: {s:?}");
+    }
+
+    /// Likewise cosine, through `cos x = sin(π/2 - x)` taken exactly:
+    /// cosine's Taylor series directly, even powers.
+    #[test]
+    fn cosine_of_a_point_holds_the_exact_cosine(x in -8.0f64..8.0) {
+        let q = rational(x);
+        let mut term = Rational::from_integer(1.into());
+        let mut sum = term.clone();
+        let mut before = sum.clone();
+        for n in (0u32..72).step_by(2) {
+            term = -(&term * &q * &q) / Rational::from_integer(((n + 1) * (n + 2)).into());
+            before = sum.clone();
+            sum = &sum + &term;
+        }
+        let (lo, hi) = if before < sum { (before, sum) } else { (sum, before) };
+        let c = Interval::point(x).cos();
+        prop_assert!(holds(c, &lo) && holds(c, &hi), "{x}: {c:?}");
+    }
+}

@@ -309,6 +309,107 @@ impl Mul for Interval {
     }
 }
 
+/// `ryu-math`'s sine and cosine are within one ulp of the true value
+/// (libm's own bound); [`Interval::sin`] and [`Interval::cos`] widen
+/// each endpoint's value by this many steps, so one more than that bound.
+/// `tests/interval_props.rs` checks the bound against exact Taylor sums.
+const TRIG_STEPS: usize = 2;
+
+/// Arguments past this magnitude get `[-1, 1]` from the trigonometric
+/// functions: the float tests for a peak below are sound only while the
+/// rounding of `x / 2π` stays far under one period.
+const TRIG_ARGUMENT_MAX: f64 = 1.0e9;
+
+impl Interval {
+    /// `|x|` for every `x` inside. Exact: no rounding.
+    #[inline]
+    pub fn abs(self) -> Self {
+        if self.lo >= 0.0 {
+            self
+        } else if self.hi <= 0.0 {
+            -self
+        } else {
+            Self {
+                lo: 0.0,
+                hi: (-self.lo).max(self.hi),
+            }
+        }
+    }
+
+    /// `min(x, y)` for every `x` and `y` inside. Exact: no rounding.
+    #[inline]
+    pub fn min(self, other: Self) -> Self {
+        Self {
+            lo: self.lo.min(other.lo),
+            hi: self.hi.min(other.hi),
+        }
+    }
+
+    /// `max(x, y)` for every `x` and `y` inside. Exact: no rounding.
+    #[inline]
+    pub fn max(self, other: Self) -> Self {
+        Self {
+            lo: self.lo.max(other.lo),
+            hi: self.hi.max(other.hi),
+        }
+    }
+
+    /// `sin x` for every `x` inside: the endpoints' values widened by
+    /// [`TRIG_STEPS`], and `1` or `-1` wherever the interval may hold a
+    /// peak (decided generously: a doubtful peak is taken as held, which
+    /// only widens the result).
+    pub fn sin(self) -> Self {
+        self.periodic(math::sin, core::f64::consts::FRAC_PI_2)
+    }
+
+    /// `cos x` for every `x` inside, as [`Interval::sin`].
+    pub fn cos(self) -> Self {
+        self.periodic(math::cos, 0.0)
+    }
+
+    /// A sine-like function `f` whose maxima are at `peak + 2kπ` and
+    /// minima at `peak + π + 2kπ`.
+    fn periodic(self, f: fn(f64) -> f64, peak: f64) -> Self {
+        use core::f64::consts::{PI, TAU};
+        let whole = Self { lo: -1.0, hi: 1.0 };
+        if !(self.lo.is_finite() && self.hi.is_finite())
+            || self.lo.abs().max(self.hi.abs()) > TRIG_ARGUMENT_MAX
+            || self.hi - self.lo >= TAU
+        {
+            return whole;
+        }
+        let (a, b) = (f(self.lo), f(self.hi));
+        let mut lo = a.min(b);
+        let mut hi = a.max(b);
+        for _ in 0..TRIG_STEPS {
+            lo = down(lo);
+            hi = up(hi);
+        }
+        if holds_multiple(self.lo - peak, self.hi - peak) {
+            hi = 1.0;
+        }
+        if holds_multiple(self.lo - peak - PI, self.hi - peak - PI) {
+            lo = -1.0;
+        }
+        Self {
+            lo: lo.max(-1.0),
+            hi: hi.min(1.0),
+        }
+    }
+}
+
+/// Whether `[a, b]` may hold a multiple of 2π. The quotients by 2π carry
+/// rounding of a few ulps of their size, far under the margin for
+/// arguments within [`TRIG_ARGUMENT_MAX`], so a multiple held is never
+/// missed; one just outside may be counted, which only widens.
+fn holds_multiple(a: f64, b: f64) -> bool {
+    use core::f64::consts::TAU;
+    let (ta, tb) = (a / TAU, b / TAU);
+    let margin = 1e-9 * (1.0 + ta.abs().max(tb.abs()));
+    // floor and ceil are exact in IEEE arithmetic: the same bits everywhere.
+    (tb + margin).floor() >= (ta - margin).ceil()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,5 +638,54 @@ mod tests {
             }
         }
         assert!(n > 100_000, "only {n} products");
+    }
+
+    /// `abs`, `min` and `max` are exact: their bounds are the operands'.
+    #[test]
+    fn abs_min_and_max_are_exact() {
+        assert_eq!(iv(-3.0, 2.0).abs(), iv(0.0, 3.0));
+        assert_eq!(iv(-3.0, -2.0).abs(), iv(2.0, 3.0));
+        assert_eq!(iv(1.0, 2.0).abs(), iv(1.0, 2.0));
+        assert_eq!(iv(-1.0, 5.0).min(iv(0.0, 2.0)), iv(-1.0, 2.0));
+        assert_eq!(iv(-1.0, 5.0).max(iv(0.0, 2.0)), iv(0.0, 5.0));
+    }
+
+    /// Sine and cosine hold `ryu-math`'s value at every sampled point
+    /// inside, take their peaks where the interval holds one, and stay
+    /// within `[-1, 1]`.
+    #[test]
+    fn sine_and_cosine_hold_every_sample() {
+        let mut seed = 0x51u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for _ in 0..20_000 {
+            let a = (next() - 0.5) * 200.0;
+            let w = next() * next() * 8.0;
+            let x = iv(a, a + w);
+            let (s, c) = (x.sin(), x.cos());
+            assert!(s.lo() >= -1.0 && s.hi() <= 1.0 && c.lo() >= -1.0 && c.hi() <= 1.0);
+            for k in 0..=16 {
+                let t = (a + w * f64::from(k) / 16.0).min(x.hi());
+                assert!(s.contains(math::sin(t)), "sin {t} in {x:?}: {s:?}");
+                assert!(c.contains(math::cos(t)), "cos {t} in {x:?}: {c:?}");
+            }
+        }
+        use core::f64::consts::{FRAC_PI_2, PI};
+        assert_eq!(iv(1.0, 2.0).sin().hi(), 1.0, "holds pi/2");
+        assert_eq!(iv(-2.0, -1.0).sin().lo(), -1.0, "holds -pi/2");
+        assert_eq!(iv(3.0, 3.5).cos().lo(), -1.0, "holds pi");
+        assert!(iv(0.1, 0.2).sin().hi() < 0.21, "no peak, tight");
+        assert_eq!(iv(0.0, 7.0).sin(), iv(-1.0, 1.0), "a whole period");
+        assert_eq!(
+            iv(1e10, 1e10 + 1.0).sin(),
+            iv(-1.0, 1.0),
+            "too large to reduce"
+        );
+        assert!(iv(FRAC_PI_2, FRAC_PI_2).sin().contains(1.0));
+        assert!(Interval::point(PI).cos().contains(-1.0));
     }
 }
