@@ -4169,6 +4169,7 @@ sections! {
     louvres_and_collars => louvres_and_collars_section,
     beads_and_offsets => beads_and_offsets_section,
     open_ends => open_ends_section,
+    bead_ends => bead_ends_section,
     flat_patterns => flat_patterns_section,
     bent => bent_section,
     silhouettes => silhouettes_section,
@@ -5062,6 +5063,140 @@ fn open_ends_section(golden: &mut Golden) {
             ],
             vec![0],
         )],
+    ];
+    let opts = SheetOptions::default();
+    for specs in cases {
+        let (out, j) = form(key, &plate, &specs, &opts, &[]).unwrap();
+        hash_body(&mut s, &out, &j);
+        let forms = forms_made(&out, &j, &specs);
+        let m = recognize_with(&out, &opts, &forms).unwrap();
+        s.str(&format!("{m:?}"));
+        let u = unfold(key, &out, &m, &UnfoldSpec::all(Allowance::KFactor(0.44))).unwrap();
+        hash_body(&mut s, &u.body, &u.journal);
+        s.str(&format!("{:?}", u.pattern));
+        let (back, j) = refold(key, &u.body, &u.map, &RefoldSpec::default()).unwrap();
+        hash_body(&mut s, &back, &j);
+    }
+}
+
+/// Square and ramp ends (ryucad 45.B): on a 120 × 80 × 1 mm plate, a
+/// round bead square at both ends, a flat one standing down ramped at
+/// its start and square at its end, and a round bead from the x = 0
+/// edge open there and square at its end beside an offset strip along
+/// the y = 0 edge; the body, model, flat and pattern, and refold.
+fn bead_ends_section(golden: &mut Golden) {
+    use core::f64::consts::{FRAC_PI_2, PI};
+    use ryukei::geom::{Circle2, Curve2, Frame2, Line2, Point2, Vector2};
+    use ryukei::sheet_metal::{
+        Allowance, BeadEnd, BeadProfile, FormShape, FormSpec, RefoldSpec, SheetOptions, UnfoldSpec,
+        form, forms_made, recognize_with, refold, unfold,
+    };
+    use ryukei::sweep::{Segment, SegmentKey};
+    let mut s = golden.section("bead_ends");
+    let key = OpKey(0x6265_6164);
+    let t = 0.001;
+    let plate = primitive::block(key, 0.12, 0.08, t, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let line = |k: u128, a: (f64, f64), b: (f64, f64)| {
+        let (a, b) = (Point2::new(a.0, a.1), Point2::new(b.0, b.1));
+        Segment {
+            key: SegmentKey(k),
+            curve: Curve2::Line2(Line2::through(a, b).unwrap()),
+            t0: 0.0,
+            t1: a.distance(b),
+        }
+    };
+    let arc = |k: u128, c: (f64, f64), rho: f64, a0: f64, a1: f64| {
+        let (sn, cs) = ryukei::math::sin_cos(a0);
+        let frame = Frame2::new(Point2::new(c.0, c.1), Vector2::new(cs, sn), true).unwrap();
+        Segment {
+            key: SegmentKey(k),
+            curve: Curve2::Circle2(Circle2::new(frame, rho).unwrap()),
+            t0: 0.0,
+            t1: a1 - a0,
+        }
+    };
+    let at = |k: u128,
+              x: f64,
+              y: f64,
+              up: bool,
+              shape: FormShape,
+              chain: Vec<Segment>,
+              open: Vec<usize>| FormSpec {
+        key: ryukei::name::Name::from_u128(k),
+        frame: Frame::new(
+            Point3::new(x, y, t),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        up,
+        shape,
+        radius: 0.0005,
+        chain,
+        open,
+    };
+    let bead = |profile, width, ends| FormShape::Bead {
+        width,
+        depth: 0.0015,
+        profile,
+        ends,
+    };
+    let (x0, x1, h, rc) = (0.04, 0.08, 0.02, 0.005);
+    let cases = [
+        vec![at(
+            1,
+            0.0,
+            0.06,
+            true,
+            bead(BeadProfile::Round, 0.005, [BeadEnd::Square; 2]),
+            vec![line(1, (0.03, 0.0), (0.09, 0.0))],
+            Vec::new(),
+        )],
+        vec![at(
+            2,
+            0.0,
+            0.03,
+            false,
+            bead(
+                BeadProfile::Flat,
+                0.010,
+                [BeadEnd::Ramp { run: 0.0015 }, BeadEnd::Square],
+            ),
+            vec![line(1, (0.03, 0.0), (0.09, 0.0))],
+            Vec::new(),
+        )],
+        vec![
+            at(
+                3,
+                0.0,
+                0.05,
+                true,
+                bead(BeadProfile::Round, 0.005, [BeadEnd::Open, BeadEnd::Square]),
+                vec![line(1, (0.0, 0.0), (0.05, 0.0))],
+                Vec::new(),
+            ),
+            at(
+                4,
+                0.0,
+                0.0,
+                true,
+                FormShape::Offset {
+                    height: 0.002,
+                    run: 0.002,
+                },
+                vec![
+                    line(10, (x0, 0.0), (x1, 0.0)),
+                    line(11, (x1, 0.0), (x1, h - rc)),
+                    arc(12, (x1 - rc, h - rc), rc, 0.0, FRAC_PI_2),
+                    line(13, (x1 - rc, h), (x0 + rc, h)),
+                    arc(14, (x0 + rc, h - rc), rc, FRAC_PI_2, PI),
+                    line(15, (x0, h - rc), (x0, 0.0)),
+                ],
+                vec![0],
+            ),
+        ],
     ];
     let opts = SheetOptions::default();
     for specs in cases {
