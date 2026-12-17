@@ -2363,6 +2363,123 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
     best.into_values().map(|(_, f)| f).collect()
 }
 
+/// Each designator judged alone (ryueda 16.B): lower or thinner than
+/// `silk_text` (`silk_text_small`), reading outside the board's
+/// `designator_orientation` from its own side (`designator_unreadable`),
+/// and touching another part's courtyard on its side
+/// (`designator_under_part`).
+pub fn designator_faults(
+    s: &BoardShapes,
+    board: &str,
+    rules: &Rules,
+    scope: Scope,
+) -> Vec<Finding> {
+    let opts = BodyOptions::default();
+    let courts: Vec<(&super::shapes::CourtyardInfo, Body)> = s
+        .courtyards
+        .iter()
+        .map(|c| (c, Body::of_shape(&c.shape, &opts)))
+        .collect();
+    let labels = rules.labels();
+    s.designators
+        .par_iter()
+        .flat_map_iter(|d| {
+            let mine = scope.reference(&d.owner);
+            let me = rules.subject_part(&d.owner, crate::query::Kind::Silk, &d.layer, &labels);
+            let mut out = Vec::new();
+            if mine {
+                scope.judging();
+            }
+            let (h, w) = rules.silk_text_of(&me);
+            let low = h.as_ref().filter(|h| d.height_nm < h.value);
+            let thin = w.as_ref().filter(|w| d.stroke_nm < w.value);
+            if mine && (low.is_some() || thin.is_some()) {
+                out.push(finding(
+                    Code::SilkTextSmall,
+                    Severity::Error,
+                    board,
+                    vec![d.owner.clone()],
+                    format!(
+                        "{}'s designator is {} nm high with a {} nm stroke, under {}; set its size with `ryueda board place {board} {} --ops '[{{\"ref\":\"{}\",\"fields\":{{\"reference\":{{\"size\":[1,1]}}}}}}]'`",
+                        d.refdes,
+                        d.height_nm,
+                        d.stroke_nm,
+                        [low.map(|h| format!("{} nm high ({})", h.value, h.source)), thin.map(|w| format!("a {} nm stroke ({})", w.value, w.source))]
+                            .into_iter()
+                            .flatten()
+                            .collect::<Vec<_>>()
+                            .join(" and "),
+                        d.refdes,
+                        d.refdes,
+                    ),
+                    json!({
+                        "layer": d.layer,
+                        "height_nm": d.height_nm,
+                        "stroke_nm": d.stroke_nm,
+                        "height_min_nm": h.as_ref().map(|h| h.value),
+                        "stroke_min_nm": w.as_ref().map(|w| w.value),
+                        "rule": low.or(thin).map(|r| r.source.clone()),
+                        "rule_kind": "silk_text",
+                    }),
+                ));
+            }
+            let (o, src) = rules.orientation_of(&me);
+            if mine && !o.reads(d.reading_mdeg) {
+                out.push(finding(
+                    Code::DesignatorUnreadable,
+                    Severity::Warning,
+                    board,
+                    vec![d.owner.clone()],
+                    format!(
+                        "{}'s designator reads at {}° from the {}, which `{}` ({src}) doesn't read",
+                        d.refdes,
+                        d.reading_mdeg / 1000,
+                        if d.bottom { "bottom" } else { "top" },
+                        o.name()
+                    ),
+                    json!({
+                        "layer": d.layer,
+                        "reading_mdeg": d.reading_mdeg,
+                        "field_mdeg": d.field_mdeg,
+                        "orientation": o.name(),
+                        "rule": src,
+                        "rule_kind": "designator_orientation",
+                    }),
+                ));
+            }
+            let body = Body::of_shape(&d.shape, &opts);
+            for (c, cb) in &courts {
+                if c.owner == d.owner || c.bottom != d.bottom {
+                    continue;
+                }
+                // A part moved over a still designator is dirty by the
+                // courtyard's owner.
+                if !mine && !scope.reference(&c.owner) {
+                    continue;
+                }
+                let v = measure::touches(&body, cb);
+                if v == Verdict::No {
+                    continue;
+                }
+                out.push(finding(
+                    Code::DesignatorUnderPart,
+                    Severity::Warning,
+                    board,
+                    vec![d.owner.clone(), c.owner.clone()],
+                    format!(
+                        "{}'s designator lies under {}'s courtyard on the {}: hidden once it is fitted",
+                        d.refdes,
+                        c.owner.split_once(':').map_or(c.owner.as_str(), |x| x.1),
+                        if d.bottom { "bottom" } else { "top" }
+                    ),
+                    json!({"layer": d.layer, "under": c.owner, "uncertain": v == Verdict::Uncertain}),
+                ));
+            }
+            out
+        })
+        .collect()
+}
+
 /// Board text and drawings, and designators, that cross the outline or
 /// lie outside it (#1280, a warning): a fabricator crops them, or refuses
 /// the file. A footprint's own silk art is left alone: an edge part's
@@ -2506,6 +2623,9 @@ const SCOPED: &[Code] = &[
     Code::DrcCourtyardOverlap,
     Code::DrcKeepout,
     Code::SilkOverlap,
+    Code::SilkTextSmall,
+    Code::DesignatorUnreadable,
+    Code::DesignatorUnderPart,
     Code::SilkOffBoard,
 ];
 
@@ -2864,7 +2984,7 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 28] = [
+const RULES: [Rule; 29] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
@@ -2883,6 +3003,7 @@ const RULES: [Rule; 28] = [
     |c| edges(c.conn, c.shapes, c.rules, c.scope),
     |c| courtyards(c.shapes, c.board, c.rules, c.scope),
     |c| silk_overlap(c.shapes, c.board, c.rules, c.scope),
+    |c| designator_faults(c.shapes, c.board, c.rules, c.scope),
     |c| silk_edges(c.shapes, c.board, c.rules, c.scope),
     |c| super::place::constraints(c.board, c.files, c.occs, c.shapes),
     |c| super::keepout::check(c.shapes, c.board, c.scope),
@@ -4106,6 +4227,49 @@ mod tests {
         let unused = apply_waivers(&mut f, &waivers, "b");
         assert!(f[0].waived.is_some(), "{f:#?}");
         assert!(unused.is_empty(), "{unused:#?}");
+    }
+
+    #[test]
+    fn designators_small_upside_down_or_under_a_part_are_findings() {
+        let mut s = board(40 * MM, 10 * MM);
+        s.designator("R1", (5 * MM, 5 * MM), "silk.top")
+            .designator_turned("R2", (12 * MM, 5 * MM), "silk.top", 180_000)
+            .designator_turned("R3", (19 * MM, 5 * MM), "silk.top", 270_000)
+            .designator("R4", (26 * MM, 5 * MM), "silk.top")
+            .courtyard("U9", (26 * MM, 5 * MM), (4 * MM, 4 * MM), false);
+        s.designators[0].height_nm = 800 * UM;
+        let rules = Rules::plain(&preset::JLC_2L);
+        let f = designator_faults(&s, "b", &rules, Scope::All);
+        let got: Vec<(Code, &str)> = f.iter().map(|x| (x.code, x.refs[0].as_str())).collect();
+        assert!(got.contains(&(Code::SilkTextSmall, "b:R1")), "{f:#?}");
+        assert!(
+            got.contains(&(Code::DesignatorUnreadable, "b:R2")),
+            "{f:#?}"
+        );
+        assert!(
+            got.contains(&(Code::DesignatorUnreadable, "b:R3")),
+            "{f:#?}"
+        );
+        assert!(got.contains(&(Code::DesignatorUnderPart, "b:R4")), "{f:#?}");
+        assert_eq!(f.len(), 4, "{f:#?}");
+        let small = f.iter().find(|x| x.code == Code::SilkTextSmall).unwrap();
+        assert_eq!(small.severity, Severity::Error);
+        assert_eq!(small.details["height_nm"], 800_000);
+        assert_eq!(small.details["height_min_nm"], 1_000_000);
+        let r2 = f
+            .iter()
+            .find(|x| x.code == Code::DesignatorUnreadable)
+            .unwrap();
+        assert_eq!(r2.details["reading_mdeg"], 180_000);
+        assert_eq!(r2.details["orientation"], "two");
+        // Under `four`, 180° and 270° read.
+        let file: crate::board::rules::RulesFile =
+            serde_json::from_str(r#"{"defaults":{"designator_orientation":"four"}}"#).unwrap();
+        let f = designator_faults(&s, "b", &rules_with(file, &[]), Scope::All);
+        assert!(
+            !f.iter().any(|x| x.code == Code::DesignatorUnreadable),
+            "{f:#?}"
+        );
     }
 
     #[test]
