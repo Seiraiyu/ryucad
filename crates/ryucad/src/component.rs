@@ -552,6 +552,102 @@ pub fn build(part: &Id, id: &Id, c: &Component) -> Result<Built> {
     }
 }
 
+/// Each threaded run of a component: its segment, whether it is a bore,
+/// and whether it runs up +z from its mouth (a top stud, a bottom bore).
+fn runs(c: &Component) -> Vec<(&'static str, bool, bool)> {
+    match c.family.as_str() {
+        "socket_head_screw" | "button_head_screw" | "countersunk_screw" => {
+            vec![("shank", false, false)]
+        }
+        "slot_t_nut" | "press_in_nut" => vec![("bore", true, false)],
+        _ => {
+            let [bottom, top] = c.ends.expect("a rubber mount has its ends");
+            let mut out = Vec::new();
+            match bottom {
+                End::Stud => out.push(("bottom_stud", false, false)),
+                End::Bore => out.push(("bottom_bore", true, true)),
+                End::None => {}
+            }
+            match top {
+                End::Stud => out.push(("top_stud", false, true)),
+                End::Bore => out.push(("top_bore", true, false)),
+                End::None => {}
+            }
+            out
+        }
+    }
+}
+
+/// Component `fid`'s threads on `built`, its own solid: each threaded
+/// run's faces, from its mouth along z to its end, with the numbers a
+/// cosmetic thread of its side and size has.
+pub fn threads(
+    part: &crate::doc::project::Part,
+    fid: &Id,
+    c: &Component,
+    built: &Built,
+) -> Result<Vec<crate::thread::Thread>> {
+    let Some(t) = &c.thread else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for (segment, internal, up) in runs(c) {
+        let mut names = Vec::new();
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for f in built.body.faces() {
+            let face = built.body.face(f).expect("a face of the body");
+            let name = face.name.to_string();
+            if built
+                .origins
+                .get(&name)
+                .is_none_or(|o| o["segment"] != segment)
+            {
+                continue;
+            }
+            for l in built.body.face_loops(f) {
+                for fin in built.body.loop_fins(l) {
+                    if let Some(v) = built.body.fin_start(fin).and_then(|v| built.body.vertex(v)) {
+                        lo = lo.min(v.point.z);
+                        hi = hi.max(v.point.z);
+                    }
+                }
+            }
+            names.push(format!("{}/{fid}/{name}", part.id));
+        }
+        if names.is_empty() || hi <= lo {
+            continue;
+        }
+        let mut tt = t.as_hole();
+        tt.class = crate::thread::default_class(&tt.standard, !internal);
+        let n = crate::thread::numbers(part, fid, &tt, !internal)?;
+        let (mouth, end, axis) = if up {
+            (lo, hi, Vector3::new(0.0, 0.0, 1.0))
+        } else {
+            (hi, lo, Vector3::new(0.0, 0.0, -1.0))
+        };
+        out.push(crate::thread::Thread {
+            hole: String::new(),
+            feature: Some(format!("{}/{fid}", part.id)),
+            spec: n.designation.clone(),
+            designation: n.designation,
+            standard: tt.standard.clone(),
+            major: n.major,
+            minor: n.minor,
+            pitch: n.pitch,
+            lead: n.lead,
+            left: false,
+            starts: 1,
+            class: tt.class.clone(),
+            internal,
+            faces: names,
+            axis,
+            mouth: Point3::new(0.0, 0.0, mouth),
+            end: Point3::new(0.0, 0.0, end),
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
