@@ -1750,6 +1750,46 @@ pub struct BoardCheck {
     /// The rules' findings before duplicates fold and waivers apply,
     /// sorted: what an edit keeps of them (ryueda 7.E).
     pub(crate) raw: Vec<Finding>,
+    /// The findings past [`CAP`] of a code, left out of `findings` and
+    /// counted here by code (#1358).
+    pub truncated: BTreeMap<String, Truncated>,
+}
+
+/// The most findings of one code a check lists (#1358): no input makes a
+/// report, or a write's delta, unbounded.
+pub const CAP: usize = 1_000;
+
+/// A code's findings past [`CAP`]: how many, and how many of them are
+/// errors and warnings (not waived), which the check's totals still count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Truncated {
+    pub count: usize,
+    pub errors: usize,
+    pub warnings: usize,
+}
+
+/// `findings`, sorted, cut to the first [`CAP`] of each code; what was
+/// cut, by code.
+pub fn cap(findings: &mut Vec<Finding>) -> BTreeMap<String, Truncated> {
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut out: BTreeMap<String, Truncated> = BTreeMap::new();
+    findings.retain(|f| {
+        let code = json!(f.code).as_str().unwrap_or_default().to_owned();
+        let k = seen.entry(code.clone()).or_default();
+        *k += 1;
+        if *k <= CAP {
+            return true;
+        }
+        let t = out.entry(code).or_default();
+        t.count += 1;
+        if f.is_error() {
+            t.errors += 1;
+        } else if f.severity == Severity::Warning && f.waived.is_none() {
+            t.warnings += 1;
+        }
+        false
+    });
+    out
 }
 
 /// The codes the scoped rules make (ryueda 7.E): an edit keeps a check's
@@ -1774,15 +1814,19 @@ const SCOPED: &[Code] = &[
 ];
 
 impl BoardCheck {
+    /// Its errors, those past the cap too (#1358).
     pub fn errors(&self) -> usize {
         self.findings.iter().filter(|f| f.is_error()).count()
+            + self.truncated.values().map(|t| t.errors).sum::<usize>()
     }
 
+    /// Its warnings, those past the cap too (#1358).
     pub fn warnings(&self) -> usize {
         self.findings
             .iter()
             .filter(|f| f.severity == Severity::Warning)
             .count()
+            + self.truncated.values().map(|t| t.warnings).sum::<usize>()
     }
 
     /// Errors a waiver holds.
@@ -2135,6 +2179,7 @@ pub fn check_with(
     let unused = super::rules::apply_waivers(&mut findings, &rules.file.waivers, &board);
     findings.extend(unused);
     sort(&mut findings);
+    let truncated = cap(&mut findings);
     Ok(BoardCheck {
         shapes: shapes.clone(),
         conn,
@@ -2143,6 +2188,7 @@ pub fn check_with(
         findings,
         incomplete,
         raw,
+        truncated,
     })
 }
 
@@ -3897,5 +3943,36 @@ mod tests {
         );
         assert_eq!(f[1].details["distance_nm"], 0);
         assert_eq!(f[2].details["distance_nm"], json!(P.hole_spacing_nm - 1));
+    }
+
+    /// #1358's backstop: a code's findings past the cap are counted, not
+    /// listed, and still count as errors.
+    #[test]
+    fn findings_past_the_cap_are_counted_by_code() {
+        let one = |code, i: usize| {
+            finding(
+                code,
+                Severity::Error,
+                "b",
+                vec![format!("b:x/{i:05}")],
+                "x".into(),
+                Value::Null,
+            )
+        };
+        let mut f: Vec<Finding> = (0..CAP + 7).map(|i| one(Code::DrcHoleSpacing, i)).collect();
+        f.extend((0..3).map(|i| one(Code::DrcDrill, i)));
+        sort(&mut f);
+        let cut = cap(&mut f);
+        assert_eq!(f.len(), CAP + 3);
+        assert_eq!(
+            cut.get("drc_hole_spacing"),
+            Some(&Truncated {
+                count: 7,
+                errors: 7,
+                warnings: 0
+            })
+        );
+        assert!(!cut.contains_key("drc_drill"));
+        assert_eq!(f.last().unwrap().refs, ["b:x/00999"]);
     }
 }
