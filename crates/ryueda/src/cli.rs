@@ -3375,6 +3375,10 @@ enum ViaCmd {
         /// keep, remove or remove_keep_ends.
         #[arg(long)]
         unused: Option<String>,
+        /// Move it to another net (a net, rail:<name> or an instance
+        /// path's net), judged by DRC.
+        #[arg(long)]
+        net: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3791,6 +3795,10 @@ enum PourCmd {
     Edit {
         board: String,
         pour: String,
+        /// Move it to another net (a net, rail:<name> or an instance
+        /// path's net), judged by DRC.
+        #[arg(long)]
+        net: Option<String>,
         #[arg(long)]
         layer: Option<String>,
         #[arg(long, group = "boundary")]
@@ -7307,9 +7315,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, diameter_on, unused, expect })) => Request::BoardViaEdit {
+        Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, diameter_on, unused, net, expect })) => Request::BoardViaEdit {
             board: board.clone(),
             via: via.clone(),
+            net: net.clone(),
             lock: lock_arg(*lock, *unlock),
             diameter_on: diameter_on.clone(),
             unused: unused.clone(),
@@ -7821,6 +7830,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Board(BoardCmd::Pour(PourCmd::Edit {
             board,
             pour,
+            net,
             layer,
             whole,
             rect,
@@ -7837,6 +7847,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         })) => Request::BoardPourEdit {
             board: board.clone(),
             pour: pour.clone(),
+            net: net.clone(),
             layer: layer.clone(),
             whole: *whole,
             rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,

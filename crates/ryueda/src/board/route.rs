@@ -523,6 +523,7 @@ pub fn via_edit(
     session: &mut Session,
     board: &str,
     via: &str,
+    net: Option<&str>,
     lock: Option<bool>,
     diameter_on: &[String],
     unused: Option<&str>,
@@ -543,11 +544,15 @@ pub fn via_edit(
         .item
         .clone()?;
     let unused = unused_of(unused)?;
-    if lock.is_none() && diameter_on.is_empty() && unused.is_none() {
+    if net.is_none() && lock.is_none() && diameter_on.is_empty() && unused.is_none() {
         return Err(invalid(
-            "give --lock, --unlock, --diameter-on or --unused",
+            "give --net, --lock, --unlock, --diameter-on or --unused",
             "lock",
         ));
+    }
+    if let Some(n) = net {
+        let file = board_of(b)?;
+        v.net = net_of(&nets(p, &file.design)?, &file.design, n)?;
     }
     if let Some(l) = lock {
         v.locked = l;

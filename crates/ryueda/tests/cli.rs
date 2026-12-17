@@ -1782,6 +1782,63 @@ fn rail_edit_id_rekeys_the_rail_everywhere() {
     assert_eq!(ryueda_files(&p.daemon.join("board")), before);
 }
 
+/// ryueda 15.B (#1592): a via and a pour move to another net in one
+/// write each, judged by the guard: a via left on another net's tracks is
+/// refused unless --allow-errors.
+#[test]
+fn via_and_pour_edit_take_a_net() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let b = breakout_board::BOARD;
+    p.ok(&["rail", "add", "GND2", "--id", "gnd2"]);
+    // g_u1_1 joins GND tracks: re-netting it alone shorts them.
+    let e = p.fails(
+        &["board", "via", "edit", b, "g_u1_1", "--net", "rail:gnd2"],
+        "route_blocked",
+        1,
+    );
+    assert!(
+        e["details"]["findings"]
+            .as_array()
+            .is_some_and(|f| !f.is_empty()),
+        "{e}"
+    );
+    let v = p.ok(&[
+        "board",
+        "via",
+        "edit",
+        b,
+        "g_u1_1",
+        "--net",
+        "rail:gnd2",
+        "--allow-errors",
+    ]);
+    assert_eq!(v["vias"][0]["via"]["net"], "rail:gnd2", "{v}");
+    p.ok(&[
+        "board", "pour", "add", b, "--net", "rail:gnd", "--layer", "bottom", "--whole", "--id",
+        "pg",
+    ]);
+    let v = p.ok(&[
+        "board",
+        "pour",
+        "edit",
+        b,
+        "pg",
+        "--net",
+        "rail:gnd2",
+        "--allow-errors",
+    ]);
+    assert_eq!(v["pours"][0]["pour"]["net"], "rail:gnd2", "{v}");
+    p.fails(
+        &["board", "via", "edit", b, "g_c1", "--net", "nope"],
+        "board_net_not_found",
+        1,
+    );
+}
+
 /// ryueda 15.B: every path the CLI makes absolute is one a batch or a
 /// stdio line gets made absolute too (client::PATH_PARAMS).
 #[test]

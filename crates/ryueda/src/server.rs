@@ -2992,6 +2992,7 @@ fn dispatch(
         Request::BoardViaEdit {
             board,
             via,
+            net,
             lock,
             diameter_on,
             unused,
@@ -3000,6 +3001,7 @@ fn dispatch(
             session,
             &board,
             &via,
+            net.as_deref(),
             lock,
             &diameter_on,
             unused.as_deref(),
@@ -3229,6 +3231,7 @@ fn dispatch(
         Request::BoardPourEdit {
             board,
             pour,
+            net,
             layer,
             whole,
             rect,
@@ -3243,7 +3246,7 @@ fn dispatch(
             islands,
             expected_revision,
         } => {
-            let a = json!({"layer": layer, "whole": whole, "rect": rect, "contour": contour, "cutouts": cutouts,
+            let a = json!({"net": net, "layer": layer, "whole": whole, "rect": rect, "contour": contour, "cutouts": cutouts,
                 "priority": priority, "clearance": clearance, "min_width": min_width, "connect": connect,
                 "thermal_gap": thermal_gap, "thermal_spoke": thermal_spoke, "islands": islands});
             crate::board::pourcmd::edit(session, &board, &pour, &a, expected_revision.as_deref())

@@ -1389,6 +1389,9 @@ pub enum Request {
     BoardViaEdit {
         board: String,
         via: String,
+        /// Another net to move it to (ryueda 15.B).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        net: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lock: Option<bool>,
         /// `LAYER=SIZE`; an empty SIZE takes a layer's diameter out.
@@ -1903,6 +1906,9 @@ pub enum Request {
     BoardPourEdit {
         board: String,
         pour: String,
+        /// Another net to move it to (ryueda 15.B).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        net: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
