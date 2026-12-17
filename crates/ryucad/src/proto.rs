@@ -1646,6 +1646,22 @@ pub enum Request {
     /// The catalogue sources, and what this machine's cache holds of each.
     #[serde(rename = "components.sources")]
     ComponentsSources {},
+    /// Models in this machine's catalogue cache: by supplier, family,
+    /// series and conditions (`thread=M3`, `length>=8mm`, a page's own
+    /// parameter by name). It never fetches.
+    #[serde(rename = "components.search")]
+    ComponentsSearch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        supplier: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        family: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        series: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        conditions: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u64>,
+    },
     #[serde(rename = "standards.list")]
     StandardsList {
         table: String,

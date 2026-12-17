@@ -381,6 +381,24 @@ pub(crate) fn dispatch(
             crate::components::sync::now(),
             crate::components::catalogue::max_age(),
         ),
+        Request::ComponentsSearch {
+            supplier,
+            family,
+            series,
+            conditions,
+            limit,
+        } => crate::components::catalogue::search(
+            &session.components_root()?,
+            &crate::components::catalogue::Query {
+                supplier,
+                family,
+                series,
+                conditions,
+                limit,
+            },
+            crate::components::sync::now(),
+            crate::components::catalogue::max_age(),
+        ),
         Request::StandardsList {
             table,
             standard,
