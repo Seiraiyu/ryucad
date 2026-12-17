@@ -275,6 +275,10 @@ enum Why {
     RulesWrite(&'static str),
     /// `board.rules.explain` for the Rules tile's Why?.
     Explain,
+    /// `preset.show` of the board's preset, for the Rules tile.
+    PresetShow,
+    /// A dry run of `lint.configure` from the Rules tile.
+    LintPreview,
     Quiet,
 }
 
@@ -410,6 +414,8 @@ pub struct Window {
     open_rules: bool,
     /// When the Rules tile's edits are dry-run: 300 ms after the last.
     rules_due: Option<Instant>,
+    /// When the Lint page's weights are dry-run, and with what.
+    lint_due: Option<(Instant, Value)>,
     /// The project's default unit (`project.info`), what a length typed
     /// without one is read in.
     pub unit: ryueda::units::Unit,
@@ -574,6 +580,7 @@ impl Window {
             rules: Default::default(),
             open_rules: false,
             rules_due: None,
+            lint_due: None,
             unit: ryueda::units::Unit::Mm,
             #[cfg(test)]
             test: None,
@@ -743,6 +750,10 @@ impl Window {
         self.ask_rules();
     }
 
+    /// The preset page's "Change the board's preset…": the Stackup tile
+    /// opens at Change preset (ryueda 19.D, Task 21 fills it in).
+    pub fn open_stackup_at_preset(&mut self) {}
+
     /// Whether the Rules tile was asked for since the last call.
     pub fn take_open_rules(&mut self) -> bool {
         std::mem::take(&mut self.open_rules)
@@ -775,6 +786,13 @@ impl Window {
         for (method, p) in self.rules.writes(false) {
             self.send_call(call(method, p), Why::RulesWrite("Rules"));
         }
+    }
+
+    /// A Lint page edit: `lint.configure` with `params` is dry-run 300 ms
+    /// after typing stops, its `before` and `after` score shown.
+    pub fn lint_edited(&mut self, params: Value, now: Instant) {
+        self.rules.lint_preview = None;
+        self.lint_due = Some((now + Duration::from_millis(300), params));
     }
 
     /// One of the Rules tile's other writes (`net.edit`, `rail.edit`,
@@ -1993,6 +2011,7 @@ impl Window {
                     Why::Write(title) | Why::Comment(title) => self.toasts.error(title, &e, 0, now),
                     Why::BoardRules => self.rules.error = Some(e),
                     Why::RulesPreview(_) => self.rules.preview = None,
+                    Why::LintPreview => self.rules.lint_preview = None,
                     Why::RulesWrite(title) => self.toasts.error(title, &e, 0, now),
                     Why::Explain => self.toasts.error("Why?", &e, 0, now),
                     Why::Find(t) => self.find.answered(&t, Err(e)),
@@ -2130,8 +2149,14 @@ impl Window {
                 self.nav.block(&v);
                 self.ask_blocks();
             }
-            Why::Rules => self.findings.rules(&v),
-            Why::Erc => self.findings.erc(&v),
+            Why::Rules => {
+                self.findings.rules(&v);
+                self.rules.lint = Some(v);
+            }
+            Why::Erc => {
+                self.findings.erc(&v);
+                self.rules.read_erc(&v);
+            }
             Why::Check => {
                 self.findings.check(&v);
                 self.checked = Some(true);
@@ -2143,14 +2168,24 @@ impl Window {
             }
             Why::Activity => self.activity = lists::activity(&v),
             Why::Comments => self.comments.read(&v),
-            Why::BoardRules => self.rules.read(&v),
+            Why::BoardRules => {
+                self.rules.read(&v);
+                if let Some(name) = v["rules"]["preset"].as_str() {
+                    self.send(req("preset.show", json!({"name": name})), Why::PresetShow);
+                }
+            }
+            Why::PresetShow => self.rules.preset = Some(v),
+            Why::LintPreview => self.rules.lint_preview = Some(v),
             Why::RuleKinds => self.rules.read_kinds(&v),
             Why::Classes => self.rules.read_classes(&v),
             Why::RulesPreview(asked) => self.rules.previewed(asked, &v),
             Why::RulesWrite(_) => {
                 self.rules.edits.clear();
                 self.rules.preview = None;
+                self.rules.lint_preview = None;
+                self.rules.fields.clear();
                 self.ask_rules();
+                self.send(req("lint.get", json!({})), Why::Rules);
             }
             Why::Explain => self.rules.explained = Some(v),
             Why::Comment(title) => {
@@ -2553,7 +2588,18 @@ impl Window {
                 self.send_call(call(method, p), Why::RulesPreview(asked.clone()));
             }
         }
-        let rules = self.rules_due.map(|t| t.saturating_duration_since(now));
+        if self.lint_due.as_ref().is_some_and(|(t, _)| now >= *t)
+            && let Some((_, mut p)) = self.lint_due.take()
+        {
+            p["dry_run"] = json!(true);
+            self.send_call(call("lint.configure", p), Why::LintPreview);
+        }
+        let rules = self
+            .rules_due
+            .into_iter()
+            .chain(self.lint_due.as_ref().map(|(t, _)| *t))
+            .min()
+            .map(|t| t.saturating_duration_since(now));
         let flash = self.flash.due().then_some(Duration::from_millis(33));
         let compare = self.blink.of.as_ref().map(|_| COMPARE_EVERY);
         let unloaded = self.unloaded.then_some(COMPARE_EVERY);

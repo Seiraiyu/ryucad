@@ -5,7 +5,7 @@
 //! field to edit it in any unit, what the edit would add to and take off
 //! the board's DRC, and Apply.
 
-use crate::core::rules::{Node, mm};
+use crate::core::rules::{Node, member_edit, mm};
 use crate::core::window::Window;
 use eframe::egui;
 use std::time::Instant;
@@ -34,6 +34,9 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window) {
 }
 
 fn tree(ui: &mut egui::Ui, w: &mut Window) {
+    new_rule(ui, w);
+    new_class(ui, w);
+    ui.separator();
     for (node, title) in w.rules.tree() {
         let chosen = w.rules.chosen.as_ref() == Some(&node);
         if ui.selectable_label(chosen, title).clicked() {
@@ -110,6 +113,9 @@ fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node) {
     }
     ui.separator();
     preview(ui, w);
+    if let Node::Class(id) = n {
+        class_extras(ui, w, id);
+    }
     let faults = rows.iter().any(|r| {
         w.rules
             .edits
@@ -155,14 +161,367 @@ fn preview(ui: &mut egui::Ui, w: &Window) {
     }
 }
 
-/// A scoped rule's page (Task 18).
-fn scoped(_: &mut egui::Ui, _: &mut Window, _: &str) {}
+/// A text field named `name`, its text kept in the model's `fields`.
+fn field(ui: &mut egui::Ui, w: &mut Window, name: &str, width: f32) -> egui::Response {
+    let mut text = w.rules.fields.get(name).cloned().unwrap_or_default();
+    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(width));
+    let label = name.to_owned();
+    r.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, label.clone()));
+    w.rules.fields.insert(name.to_owned(), text);
+    r
+}
 
-/// The preset's page (Task 18).
-fn preset(_: &mut egui::Ui, _: &mut Window) {}
+fn text_of(w: &Window, name: &str) -> String {
+    w.rules
+        .fields
+        .get(name)
+        .cloned()
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
 
-/// ERC's severities (Task 18).
-fn erc(_: &mut egui::Ui, _: &mut Window) {}
+/// "New rule…": an ID and a scope, added with no values yet.
+fn new_rule(ui: &mut egui::Ui, w: &mut Window) {
+    ui.collapsing("New rule…", |ui| {
+        ui.horizontal(|ui| {
+            ui.label("ID");
+            field(ui, w, "New rule ID", 80.0);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Scope");
+            field(ui, w, "New rule scope", 120.0);
+        });
+        let (id, scope) = (text_of(w, "New rule ID"), text_of(w, "New rule scope"));
+        let why = (!scope.is_empty())
+            .then(|| ryueda::querytext::parse(&scope).err().map(|e| e.message))
+            .flatten();
+        if let Some(why) = &why {
+            ui.colored_label(ui.visuals().error_fg_color, why);
+        }
+        let ready = !id.is_empty() && !scope.is_empty() && why.is_none();
+        if ui
+            .add_enabled(ready, egui::Button::new("Add rule"))
+            .clicked()
+            && let Ok(p) = w.rules.scoped_add(&id, &scope, 1)
+        {
+            w.rules_write("board.rules.add", p, "Rule");
+        }
+    });
+}
 
-/// Lint's weights (Task 18).
-fn lint(_: &mut egui::Ui, _: &mut Window) {}
+/// "New class…": a class by name.
+fn new_class(ui: &mut egui::Ui, w: &mut Window) {
+    ui.collapsing("New class…", |ui| {
+        field(ui, w, "New class name", 120.0);
+        let name = text_of(w, "New class name");
+        if ui
+            .add_enabled(!name.is_empty(), egui::Button::new("Add class"))
+            .clicked()
+        {
+            let rev = w.revisions.of("project").map(str::to_owned);
+            w.rules_write(
+                "class.add",
+                serde_json::json!({"name": name, "expected_revision": rev}),
+                "Class",
+            );
+        }
+    });
+}
+
+/// A class's members, each with Remove; Add member, Rename and Delete.
+fn class_extras(ui: &mut egui::Ui, w: &mut Window, id: &str) {
+    let Some(c) = w.rules.classes.iter().find(|c| c.id == id).cloned() else {
+        return;
+    };
+    let rev = w.revisions.of("project").map(str::to_owned);
+    ui.separator();
+    ui.strong(format!("Members of {}", c.name));
+    for m in &c.members {
+        ui.horizontal(|ui| {
+            ui.label(m);
+            if ui
+                .small_button("Remove")
+                .on_hover_text(format!("Take {m} out of {}", c.name))
+                .clicked()
+            {
+                let (method, mut p) = member_edit(m, "");
+                p["expected_revision"] = serde_json::json!(rev);
+                w.rules_write(method, p, "Class");
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        let r = field(ui, w, "Add member", 140.0);
+        // Completion from the navigator's boards' nets isn't held here;
+        // the hint names the two forms the write takes.
+        r.on_hover_text("<block>/<net> or rail/<id>");
+        let m = text_of(w, "Add member");
+        if ui
+            .add_enabled(!m.is_empty(), egui::Button::new("Add"))
+            .clicked()
+        {
+            let (method, mut p) = member_edit(&m, id);
+            p["expected_revision"] = serde_json::json!(rev);
+            w.rules_write(method, p, "Class");
+        }
+    });
+    ui.horizontal(|ui| {
+        field(ui, w, "Rename class", 120.0);
+        let name = text_of(w, "Rename class");
+        if ui
+            .add_enabled(!name.is_empty(), egui::Button::new("Rename"))
+            .clicked()
+        {
+            w.rules_write(
+                "class.edit",
+                serde_json::json!({"class": id, "name": name, "expected_revision": rev}),
+                "Class",
+            );
+        }
+        if ui.button("Delete class").clicked() {
+            w.rules_write(
+                "class.delete",
+                serde_json::json!({"class": id, "expected_revision": rev}),
+                "Class",
+            );
+        }
+    });
+}
+
+/// A scoped rule's page: its scope as text, its values, Apply, Remove
+/// and its priority up and down.
+fn scoped(ui: &mut egui::Ui, w: &mut Window, id: &str) {
+    let Some((scope, values)) = w.rules.scoped(id) else {
+        ui.weak(format!("Rule {id} isn't in the board's rules file"));
+        return;
+    };
+    let scope_field = format!("Scope of {id}");
+    if !w.rules.fields.contains_key(&scope_field) {
+        w.rules.fields.insert(scope_field.clone(), scope.clone());
+    }
+    ui.horizontal(|ui| {
+        ui.label("Scope");
+        field(ui, w, &scope_field, 240.0);
+    });
+    let typed = text_of(w, &scope_field);
+    if let Err(e) = ryueda::querytext::parse(&typed) {
+        ui.colored_label(ui.visuals().error_fg_color, e.message);
+    }
+    let mut set = Vec::new();
+    egui::Grid::new("scoped-rows")
+        .striped(true)
+        .num_columns(2)
+        .show(ui, |ui| {
+            for (k, v) in &values {
+                let key = k.strip_suffix("_nm").unwrap_or(k).to_owned();
+                ui.label(
+                    w.rules
+                        .labels
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_else(|| key.replace('_', " ")),
+                );
+                let name = format!("{id} {key}");
+                if !w.rules.fields.contains_key(&name) {
+                    let shown = match (k.ends_with("_nm"), v.as_i64()) {
+                        (true, Some(nm)) => mm(nm),
+                        _ => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
+                    };
+                    w.rules.fields.insert(name.clone(), shown);
+                }
+                field(ui, w, &name, 90.0);
+                set.push((key, text_of(w, &name)));
+                ui.end_row();
+            }
+        });
+    ui.horizontal(|ui| {
+        if ui.button("Apply").clicked() {
+            match w.rules.scoped_edit(id, &typed, &set, false) {
+                Ok((method, p)) => w.rules_write(method, p, "Rule"),
+                Err(why) => w.toasts.note(&format!("Rule: {why}"), true, Instant::now()),
+            }
+        }
+        if ui.button("Priority up").clicked()
+            && let Some(p) = w.rules.scoped_priority(id, 1)
+        {
+            w.rules_write("board.rules.edit", p, "Rule");
+        }
+        if ui.button("Priority down").clicked()
+            && let Some(p) = w.rules.scoped_priority(id, -1)
+        {
+            w.rules_write("board.rules.edit", p, "Rule");
+        }
+        if ui.button("Remove rule").clicked() {
+            let p = w.rules.scoped_remove(id);
+            w.rules_write("board.rules.remove", p, "Rule");
+        }
+    });
+}
+
+/// The preset's values, read only; a project preset's can be set, and a
+/// built-in can be copied to a project preset.
+fn preset(ui: &mut egui::Ui, w: &mut Window) {
+    let Some(p) = w.rules.preset.clone() else {
+        ui.weak("Reading the preset…");
+        return;
+    };
+    let name = p["name"].as_str().unwrap_or("?").to_owned();
+    let built_in = p["built_in"] == true;
+    egui::Grid::new("preset-rows")
+        .striped(true)
+        .num_columns(2)
+        .show(ui, |ui| {
+            for (k, v) in p["preset"].as_object().into_iter().flatten() {
+                if v.is_object() || v.is_array() || k == "name" {
+                    continue;
+                }
+                ui.label(k.replace('_', " "));
+                let shown = match (k.ends_with("_nm"), v.as_i64()) {
+                    (true, Some(nm)) => mm(nm),
+                    _ => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
+                };
+                if built_in {
+                    ui.label(shown);
+                } else {
+                    let f = format!("preset {k}");
+                    if !w.rules.fields.contains_key(&f) {
+                        w.rules.fields.insert(f.clone(), shown);
+                    }
+                    field(ui, w, &f, 90.0);
+                }
+                ui.end_row();
+            }
+        });
+    let rev = w.revisions.of("project").map(str::to_owned);
+    if built_in {
+        ui.weak(format!(
+            "{name} is built in; copy it to a project preset to change it"
+        ));
+        if ui.button("Copy to a project preset").clicked() {
+            w.rules_write(
+                "preset.create",
+                serde_json::json!({"name": format!("{name}-copy"), "from": name, "expected_revision": rev}),
+                "Preset",
+            );
+        }
+    } else if ui.button("Apply").clicked() {
+        let set: Vec<String> = p["preset"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, v)| !v.is_object() && !v.is_array())
+            .filter_map(|(k, _)| {
+                let t = text_of(w, &format!("preset {k}"));
+                (!t.is_empty()).then(|| format!("{k}={t}"))
+            })
+            .collect();
+        w.rules_write(
+            "preset.edit",
+            serde_json::json!({"name": name, "set": set, "expected_revision": rev}),
+            "Preset",
+        );
+    }
+    if ui.button("Change the board's preset…").clicked() {
+        w.open_stackup_at_preset();
+    }
+}
+
+/// ERC's severities: a code (one the project's findings carry, or typed)
+/// set to error, warning or off.
+fn erc(ui: &mut egui::Ui, w: &mut Window) {
+    let rev = w.revisions.of("project").map(str::to_owned);
+    for code in w.rules.erc_codes.clone() {
+        ui.horizontal(|ui| {
+            ui.label(&code);
+            for level in ["error", "warning", "off"] {
+                if ui.small_button(level).on_hover_text(format!("{code} as {level}")).clicked() {
+                    w.rules_write(
+                        "erc.configure",
+                        serde_json::json!({"severity": {code.clone(): level}, "expected_revision": rev}),
+                        "ERC",
+                    );
+                }
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        field(ui, w, "ERC code", 160.0);
+        let code = text_of(w, "ERC code");
+        for level in ["error", "warning", "off"] {
+            if ui.add_enabled(!code.is_empty(), egui::Button::new(level)).clicked() {
+                w.rules_write(
+                    "erc.configure",
+                    serde_json::json!({"severity": {code.clone(): level}, "expected_revision": rev}),
+                    "ERC",
+                );
+            }
+        }
+    });
+}
+
+/// Lint's weights: each rule's, as `lint.get` answers it; a change is
+/// dry-run for its score, then Apply.
+fn lint(ui: &mut egui::Ui, w: &mut Window) {
+    let Some(l) = w.rules.lint.clone() else {
+        ui.weak("Reading lint…");
+        return;
+    };
+    let mut changed = false;
+    egui::Grid::new("lint-rows")
+        .striped(true)
+        .num_columns(2)
+        .show(ui, |ui| {
+            for r in l["rules"].as_array().into_iter().flatten() {
+                let Some(code) = r["code"].as_str() else {
+                    continue;
+                };
+                ui.label(code);
+                let name = format!("weight {code}");
+                if !w.rules.fields.contains_key(&name) {
+                    let now = l["own"]["weights"][code]
+                        .as_f64()
+                        .or(r["weight"].as_f64())
+                        .map(|x| x.to_string())
+                        .unwrap_or_default();
+                    w.rules.fields.insert(name.clone(), now);
+                }
+                changed |= field(ui, w, &name, 60.0).changed();
+                ui.end_row();
+            }
+        });
+    let weights: serde_json::Map<String, serde_json::Value> = l["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let code = r["code"].as_str()?;
+            let typed: f64 = text_of(w, &format!("weight {code}")).parse().ok()?;
+            let now = l["own"]["weights"][code].as_f64().or(r["weight"].as_f64());
+            (now != Some(typed)).then(|| (code.to_owned(), serde_json::json!(typed)))
+        })
+        .collect();
+    let rev = w.revisions.of("project").map(str::to_owned);
+    if changed && !weights.is_empty() {
+        w.lint_edited(
+            serde_json::json!({"weights": weights, "expected_revision": rev}),
+            Instant::now(),
+        );
+    }
+    if let Some(p) = &w.rules.lint_preview {
+        ui.label(format!(
+            "Score {} → {}",
+            p["before"]["score"], p["after"]["score"]
+        ));
+    }
+    if ui
+        .add_enabled(!weights.is_empty(), egui::Button::new("Apply"))
+        .clicked()
+    {
+        w.rules_write(
+            "lint.configure",
+            serde_json::json!({"weights": weights, "expected_revision": rev}),
+            "Lint",
+        );
+    }
+}

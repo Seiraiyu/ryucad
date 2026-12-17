@@ -77,6 +77,17 @@ pub struct Rules {
     pub error: Option<ryueda::error::Error>,
     /// `board rules explain`'s answer for the pair asked.
     pub explained: Option<Value>,
+    /// `lint.get`'s answer: the Lint page's weights and preferences.
+    pub lint: Option<Value>,
+    /// The ERC codes the project's findings carry, for the ERC page.
+    pub erc_codes: Vec<String>,
+    /// `preset.show`'s answer for the board's preset.
+    pub preset: Option<Value>,
+    /// The last lint dry run's answer (its `before` and `after` score).
+    pub lint_preview: Option<Value>,
+    /// What the tile's other fields hold, by the field's name (a scoped
+    /// rule's scope, a member to add, a class's new name, a lint weight).
+    pub fields: BTreeMap<String, String>,
 }
 
 impl Rules {
@@ -272,6 +283,78 @@ impl Rules {
         }
     }
 
+    /// A scoped rule's scope as text (`part=U1`), and the values it
+    /// sets, as `board.rules.show`'s `file.scoped[id]` holds them.
+    pub fn scoped(&self, id: &str) -> Option<(String, serde_json::Map<String, Value>)> {
+        let r = &self.show.as_ref()?["file"]["scoped"][id];
+        let q: ryueda::query::Query = serde_json::from_value(r["scope"].clone()).ok()?;
+        let values = r["set"].as_object().cloned().unwrap_or_default();
+        Some((ryueda::querytext::to_text(&q), values))
+    }
+
+    /// The writes a scoped rule's page makes: `board.rules.edit` with the
+    /// scope typed (as text, sent as the query's JSON) and the values
+    /// (`clearance=0.25mm`); a scope that doesn't read is refused here.
+    pub fn scoped_edit(
+        &self,
+        id: &str,
+        scope: &str,
+        set: &[(String, String)],
+        dry_run: bool,
+    ) -> Result<(&'static str, Value), String> {
+        let q = ryueda::querytext::parse(scope).map_err(|e| e.message)?;
+        let mut p = json!({
+            "board": self.board,
+            "id": id,
+            "scope": q,
+            "set": set.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>(),
+            "expected_revision": self.revision,
+        });
+        if dry_run {
+            p["dry_run"] = json!(true);
+        }
+        Ok(("board.rules.edit", p))
+    }
+
+    /// `board.rules.add`'s params: a new scoped rule with no values yet.
+    pub fn scoped_add(&self, id: &str, scope: &str, priority: i64) -> Result<Value, String> {
+        let q = ryueda::querytext::parse(scope).map_err(|e| e.message)?;
+        Ok(
+            json!({"board": self.board, "id": id, "scope": q, "priority": priority,
+                   "set": [], "expected_revision": self.revision}),
+        )
+    }
+
+    /// `board.rules.remove`'s params for one scoped rule.
+    pub fn scoped_remove(&self, id: &str) -> Value {
+        json!({"board": self.board, "ids": [id], "expected_revision": self.revision})
+    }
+
+    /// `board.rules.edit`'s params moving a scoped rule's priority by `by`.
+    pub fn scoped_priority(&self, id: &str, by: i64) -> Option<Value> {
+        let now = self.show.as_ref()?["file"]["scoped"][id]["priority"].as_i64()?;
+        Some(json!({"board": self.board, "id": id, "priority": now + by,
+                    "expected_revision": self.revision}))
+    }
+
+    /// Reads `erc`'s answer: the codes its findings carry.
+    pub fn read_erc(&mut self, v: &Value) {
+        let mut codes = std::collections::BTreeSet::new();
+        for d in v["designs"].as_array().into_iter().flatten() {
+            for f in d["findings"].as_array().into_iter().flatten() {
+                if let Some(c) = f["code"].as_str() {
+                    codes.insert(c.to_owned());
+                }
+            }
+        }
+        for f in v["findings"].as_array().into_iter().flatten() {
+            if let Some(c) = f["code"].as_str() {
+                codes.insert(c.to_owned());
+            }
+        }
+        self.erc_codes = codes.into_iter().collect();
+    }
+
     /// The class that holds `member`, if any.
     pub fn class_of(&self, member: &str) -> Option<&Class> {
         self.classes
@@ -375,6 +458,40 @@ mod tests {
         r.edits.insert("track_width".into(), "0.7mm".into());
         r.previewed(asked, &json!({"drc": {"added": []}}));
         assert!(r.preview.is_none());
+    }
+
+    #[test]
+    fn a_scoped_rules_page_reads_its_file_and_writes_by_edit() {
+        let mut r = buck();
+        let mut show = r.show.clone().unwrap();
+        show["file"]["scoped"] = json!({"u1": {"priority": 10, "scope": {"part": "U1"}, "set": {"clearance_nm": 200000}}});
+        show["rules"]["scoped"] = json!([{"id": "u1", "priority": 10, "pair": false}]);
+        r.read(&show);
+        assert!(
+            r.tree()
+                .iter()
+                .any(|(n, _)| *n == Node::Scoped("u1".into()))
+        );
+        let (scope, values) = r.scoped("u1").unwrap();
+        assert_eq!(scope, "part=U1");
+        assert_eq!(values["clearance_nm"], json!(200000));
+        let (m, p) = r
+            .scoped_edit(
+                "u1",
+                "part=U1 | part=U2",
+                &[("clearance".into(), "0.25mm".into())],
+                true,
+            )
+            .unwrap();
+        assert_eq!(m, "board.rules.edit");
+        assert_eq!(
+            p,
+            json!({"board": "mi637mewmf", "id": "u1", "scope": {"any": [{"part": "U1"}, {"part": "U2"}]},
+                   "set": ["clearance=0.25mm"], "expected_revision": "r1", "dry_run": true})
+        );
+        assert!(r.scoped_edit("u1", "(part=U1", &[], true).is_err());
+        assert_eq!(r.scoped_priority("u1", 1).unwrap()["priority"], json!(11));
+        assert_eq!(r.scoped_remove("u1")["ids"], json!(["u1"]));
     }
 
     #[test]
