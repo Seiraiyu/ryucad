@@ -84,6 +84,7 @@ pub mod proto;
 pub mod query;
 pub mod querytext;
 pub mod refs;
+pub mod rekey;
 pub mod review;
 pub mod scene;
 pub mod schem;
