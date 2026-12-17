@@ -2239,6 +2239,7 @@ mod tests {
     /// keep theirs; `view_crossings_in` gives the closed form's.
     #[test]
     fn only_views_take_the_closed_form() {
+        // unmetered: a unit test
         let m = Meter::free();
         let (a, b) = (
             line((-2.0, 0.5), (2.0, 0.5)),
@@ -2270,6 +2271,7 @@ mod tests {
     fn the_closed_form_is_the_subdivisions() {
         use crate::geom::Ellipse2;
         let tol = LINEAR_RESOLUTION;
+        // unmetered: a unit test
         let m = Meter::free();
         let mut seed = 0x29c0u64;
         let mut r = || {
