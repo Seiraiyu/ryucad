@@ -109,14 +109,14 @@ board.route.impedance.calc 328835f1212080067b783659114e4a44
 board.route.length 9b9c47649864c3cc44dbab8915408d24
 board.route.pair 148309f3c5b2374a6a915476317d45aa
 board.route.pair.copper-top.gbr 247d07588c8df63e5b797fe922fb5d9a
-board.route.pair.drc 288f46213b27a7f0c7ac2aa57cc23bcb
+board.route.pair.drc d48f58444751c93cfbec24cc97d65c40
 board.route.shove e2a99c67f4416e9d275cdcc46da572fe
 board.route.tune 682f7727ccaafea171eddc6c663718cb
 board.route.tune.skew 76099dd01fce74b37e98a230ef343981
 board.route.via-move 1ca27c84213b6d6eb6ff4015e80a983b
 board.route.vias 2e639cf69a85f233afa18a4df98bdb65
 board.route.walkaround 09c9b426340ace463e39f3224ae40057
-board.rules.drc 946a23ce10459e2a9489163b138f33a6
+board.rules.drc c7be587284cdbf6e1ee3467e239c1c71
 board.rules.export.manifest.json 6ffafa1e523b08d1cff970216b2c6863
 board.rules.measure f8f2bcedabf75b780119da4eb9871a19
 board.rules.show 1608e7d7260f7f6f4cd298496e48672b

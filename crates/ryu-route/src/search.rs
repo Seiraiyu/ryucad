@@ -110,16 +110,31 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
         Point::new(x * self.s.pitch, y * self.s.pitch)
     }
 
-    /// A disc of `d` at `p` on `layer` against other nets' copper that
-    /// stops `what`: blocked by fixed copper, or only movable copper.
+    /// A disc of `d` at `p` on `layer` against the copper that stops
+    /// `what`: blocked by fixed copper, or only movable copper. A via
+    /// keeps its floors as the legaliser does ([`crate::via::via_blocker`]):
+    /// from its own net's copper only by one (#1475; ryueda 16.A's
+    /// same-net spacing), and never nearer another net's than one.
     fn judge(&self, p: Point, d: Nm, layer: usize, what: Placing) -> State {
         let disc = Body::stroke(p, p, d);
         let mut state = State::Free;
         for i in self.obstacles.near(layer, &disc, self.clearances.reach()) {
-            if i.net == Some(self.s.net) || !i.blocks.stops(what) {
+            if !i.blocks.stops(what) {
                 continue;
             }
-            let need = self.clearances.need(self.s.net, &i, layer);
+            let floor = match what {
+                Placing::Via => self.clearances.via_floor(self.s.net, &i, layer),
+                Placing::Track => None,
+            };
+            let own = i.net == Some(self.s.net);
+            let need = match (own, floor) {
+                (true, None) => continue,
+                (true, Some(f)) => f,
+                (false, f) => self
+                    .clearances
+                    .need_placing(self.s.net, what, &i, layer)
+                    .max(f.unwrap_or(0)),
+            };
             // A track's waypoint must also lie outside the item's hull, as
             // the walk grows it (`walk::walk`): a leg ending inside one is
             // refused there, though its exact clearance holds.
@@ -131,7 +146,7 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
             if !in_hull && measure::closer(&disc, &i.body, need) == Verdict::No {
                 continue;
             }
-            if i.fixed || !self.s.shove {
+            if own || i.fixed || !self.s.shove {
                 return State::Blocked;
             }
             state = State::Movable;
@@ -515,6 +530,58 @@ mod tests {
             })
             .collect();
         assert!(via_xs[0] < 5 * MM && via_xs[1] > 5 * MM, "{via_xs:?}");
+    }
+
+    /// A via keeps its floor from its own net's copper (ryueda 16.A): the
+    /// legaliser's test, so a guide's via never lands where DRC's same-net
+    /// spacing refuses it.
+    #[test]
+    fn a_guides_via_keeps_its_floor_from_its_own_net() {
+        struct Floored;
+        impl crate::world::Clearances<u32> for Floored {
+            fn need(&self, _: u32, _: &Item<u32>, _: usize) -> i64 {
+                150_000
+            }
+            fn via_floor(&self, net: u32, other: &Item<u32>, _: usize) -> Option<i64> {
+                (other.net == Some(net)).then_some(400_000)
+            }
+            fn reach(&self) -> i64 {
+                400_000
+            }
+        }
+        let wall_only = Pads(vec![wall(1, 0, 5 * MM, -9 * MM, 29 * MM)]);
+        let s = search(P::new(0, 0), P::new(10 * MM, 0), 2);
+        let first_via = |g: &[Guide]| {
+            g[0].steps
+                .iter()
+                .find_map(|s| match s {
+                    Step::Via { at, .. } => Some(*at),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (g, _) = guides(&s, &wall_only, &Floored);
+        let at = first_via(&g);
+        // A pad of the route's own net where that via stood.
+        let mut own = pad(2, at.x, at.y);
+        own.net = Some(1);
+        own.layer = 0;
+        let w = Pads(vec![wall(1, 0, 5 * MM, -9 * MM, 29 * MM), own.clone()]);
+        let (g, _) = guides(&s, &w, &Floored);
+        assert_eq!(g[0].vias, 2, "{g:?}");
+        for st in &g[0].steps {
+            if let Step::Via { at, .. } = st {
+                let disc = Body::stroke(*at, *at, s.via_diameter);
+                assert_eq!(
+                    measure::closer(&disc, &own.body, 400_000),
+                    Verdict::No,
+                    "{at:?} within its floor of its own net's pad"
+                );
+            }
+        }
+        // Without a floor its own net's copper doesn't block it.
+        let (g, _) = guides(&s, &w, &Flat(150_000));
+        assert_eq!(first_via(&g), at);
     }
 
     #[test]
