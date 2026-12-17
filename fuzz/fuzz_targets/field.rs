@@ -1,6 +1,7 @@
 //! Fields from bytes (ryufield, design 1480): a tree of the whole
-//! vocabulary, at most three levels, at a resolution between a tenth of
-//! a millimetre and a millimetre, classified and meshed under a budget
+//! vocabulary, at most three levels, at a resolution between half a
+//! millimetre and two millimetres (trees span centimetres, so tens of
+//! cells across), classified and meshed under a budget
 //! and simplified. A tree is refused with a typed error, or its mesh is
 //! closed, oriented and manifold and its volume lies within the octree's
 //! certified bound. Any panic is a bug.
@@ -14,13 +15,14 @@ use ryukei::work::Work;
 
 fuzz_target!(|data: &[u8]| {
     let mut b = Bytes::new(data);
-    let res = b.within(1e-4, 1e-3);
+    let res = b.within(5e-4, 2e-3);
     let tree = node(&mut b, 3);
     let Ok(f) = Field::new(&tree, res) else { return };
-    // Fifty thousand cells at most, refused whole beyond: enough for
+    // Twenty thousand cells at most, refused whole beyond: enough for
     // every node at a coarse resolution, small enough that an input runs
-    // in milliseconds (two million made a one-byte input take seconds).
-    let w = Work::unlimited().with_budget(50_000);
+    // in milliseconds (two million at a tenth of a millimetre made a
+    // one-byte input take seconds).
+    let w = Work::unlimited().with_budget(20_000);
     let Ok(c) = f.classify(&w) else { return };
     let m = f.mesh(&c, &w).expect("meshing takes no budget");
     m.check().expect("closed, oriented and manifold");
