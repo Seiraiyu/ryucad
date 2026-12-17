@@ -32,12 +32,12 @@ pub(crate) enum Pass {
 }
 
 /// Why certifying stopped short of a way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Stop {
     /// Two ways, or (for [`Offset::new`]) one that isn't regular: a fold.
     Fold,
-    /// Out of cells or depth, or no cell certified.
-    Unsettled,
+    /// Out of cells or depth, at the cell given, or no cell certified.
+    Unsettled(Option<Cell>),
 }
 
 /// The most cells the second pass looks at: near the focal surface the
@@ -426,10 +426,15 @@ impl Offset {
             poles,
             bounds: crate::tol::size_box(),
         };
-        let (bounds, turn) = match s.certify(any, Pass::Plain) {
+        let (bounds, turn) = match s.certify(any, Pass::Plain, None) {
             Ok(x) => x,
-            Err(Stop::Unsettled) => s
-                .certify(any, Pass::Centred)
+            // The second pass reads first the way down to the cell where
+            // the first stopped: where it can't settle that either, it
+            // stops there at once. A certificate doesn't depend on the
+            // order its cells are read in (one way, bounds by min and
+            // max), and the first pass's order is its own.
+            Err(Stop::Unsettled(at)) => s
+                .certify(any, Pass::Centred, at)
                 .map_err(|_| Error::Degenerate)?,
             Err(Stop::Fold) => return Err(Error::Degenerate),
         };
@@ -490,20 +495,29 @@ impl Offset {
     /// [`Stop::Fold`]; so is any way but regular unless `any`. Out of
     /// cells or depth, or with no cell certified, it is
     /// [`Stop::Unsettled`], and [`Offset::build`] runs the second pass.
-    fn certify(&self, any: bool, pass: Pass) -> Result<(Box3, Turn), Stop> {
+    /// The cells holding `first`, if any, are read first.
+    fn certify(&self, any: bool, pass: Pass, first: Option<Cell>) -> Result<(Box3, Turn), Stop> {
         let cap = match pass {
             Pass::Plain => MAX_CELLS,
             Pass::Centred => CENTRED_CELLS,
         };
         let sheet = Sheet::of(&self.base);
         let mut stack: Vec<(Cell, u32)> = self.cells.iter().map(|&c| (c, 0)).collect();
+        // The stack is read from its end.
+        let holds = |c: &Cell, f: &Cell| (0..2).all(|k| c[k][0] <= f[k][0] && f[k][1] <= c[k][1]);
+        if let Some(f) = first
+            && let Some(i) = stack.iter().position(|(c, _)| holds(c, &f))
+        {
+            let c = stack.remove(i);
+            stack.push(c);
+        }
         let mut seen = 0usize;
         let mut bounds: Option<Box3> = None;
         let mut way: Option<Turn> = None;
         while let Some((cell, depth)) = stack.pop() {
             seen += 1;
             if seen > cap {
-                return Err(Stop::Unsettled);
+                return Err(Stop::Unsettled(Some(cell)));
             }
             let pole = self.poles.iter().find(|p| p.touches(cell));
             let d = match pole {
@@ -557,7 +571,7 @@ impl Offset {
                 }
             }
             if depth == MAX_DEPTH {
-                return Err(Stop::Unsettled);
+                return Err(Stop::Unsettled(Some(cell)));
             }
             // Halve across the longer side in model space; never along a
             // direction the curvatures don't depend on.
@@ -580,11 +594,18 @@ impl Offset {
             let (mut a, mut b) = (cell, cell);
             a[k][1] = m;
             b[k][0] = m;
-            stack.push((a, depth + 1));
-            stack.push((b, depth + 1));
+            // Towards `first` first: `b` is read before `a` unless only
+            // `a` holds it.
+            if first.is_some_and(|f| holds(&a, &f) && !holds(&b, &f)) {
+                stack.push((b, depth + 1));
+                stack.push((a, depth + 1));
+            } else {
+                stack.push((a, depth + 1));
+                stack.push((b, depth + 1));
+            }
         }
-        let b = bounds.ok_or(Stop::Unsettled)?;
-        let way = way.ok_or(Stop::Unsettled)?;
+        let b = bounds.ok_or(Stop::Unsettled(None))?;
+        let way = way.ok_or(Stop::Unsettled(None))?;
         Ok((b.grow(1e-12 * (1.0 + b.max().to_vector().length())), way))
     }
 
