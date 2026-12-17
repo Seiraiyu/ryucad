@@ -745,3 +745,82 @@ fn clearance_of_keys_is_the_whole_query_filtered() {
         }
     }
 }
+
+/// The island view (ryueda 21.C, #1127) carried by changed keys is the
+/// copper's islands built afresh: seeded layouts with negatives and
+/// holes, edited at random, the view applied after each edit and compared
+/// with `Copper::islands`. The islands it redoes must be fewer than all,
+/// or the view keeps nothing.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: booleans of seeded shapes take minutes in a debug build"
+)]
+fn the_carried_view_is_the_islands() {
+    use ryu_copper::connect::IslandView;
+    let mut redone_total = 0usize;
+    let mut all_total = 0usize;
+    for case in 0..CASES {
+        let mut full = seeded(0x7669_6577 + case, 100, false);
+        add_holes(&mut full, case + 17, 24);
+        let mut g = Lcg::new(case ^ 0x7669_6577);
+        let mut l = Layout {
+            layers: full.layers.clone(),
+            ..Layout::default()
+        };
+        for (k, it) in &full.items {
+            if g.coin() {
+                l.items.insert(*k, it.clone());
+            }
+        }
+        for (k, h) in &full.holes {
+            if g.coin() {
+                l.holes.insert(*k, h.clone());
+            }
+        }
+        let mut c = Copper::new(&l, BodyOptions::default());
+        let mut view = IslandView::new(&c);
+        let items: Vec<u32> = full.items.keys().copied().collect();
+        let holes: Vec<u32> = full.holes.keys().copied().collect();
+        for step in 0..24 {
+            c.mark_changes();
+            for _ in 0..1 + g.range(0, 2) {
+                if g.range(0, 3) < 2 {
+                    let k = items[g.range(0, items.len() as i64 - 1) as usize];
+                    if l.items.remove(&k).is_some() {
+                        c.remove_item(&k);
+                    } else {
+                        l.items.insert(k, full.items[&k].clone());
+                        c.insert_item(k, full.items[&k].clone());
+                    }
+                } else {
+                    let k = holes[g.range(0, holes.len() as i64 - 1) as usize];
+                    if l.holes.remove(&k).is_some() {
+                        c.remove_hole(&k);
+                    } else {
+                        l.holes.insert(k, full.holes[&k].clone());
+                        c.insert_hole(k, full.holes[&k].clone());
+                    }
+                }
+            }
+            c.take_marks();
+            let changed = c.take_changed();
+            let redone = view.apply(&c, &changed);
+            let fresh = c.islands();
+            redone_total += redone.len();
+            all_total += fresh.len();
+            let got: Vec<_> = view.iter().map(|i| (**i).clone()).collect();
+            if got != fresh {
+                let extra: Vec<_> = got.iter().filter(|i| !fresh.contains(i)).collect();
+                let missing: Vec<_> = fresh.iter().filter(|i| !got.contains(i)).collect();
+                panic!(
+                    "case {case}, step {step}: changed {changed:?}\nview only {extra:#?}\nfresh only {missing:#?}"
+                );
+            }
+        }
+    }
+    assert!(
+        redone_total < all_total,
+        "{redone_total} islands redone of {all_total}"
+    );
+}
