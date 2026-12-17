@@ -11757,7 +11757,9 @@ fn an_agent_shows_a_person_a_pad_on_the_board() {
     assert_eq!(code, 0, "{v}");
     let gnd = format!("{}:net:rail:gnd", buck_board::BOARD);
     assert_eq!(v["result"]["selection"], json!([gnd]), "{v}");
-    let (code, v) = run(&["board", "place", "buck", "C1", "--at", "5.3,11.8"]);
+    // Not 11.8: there C1/2 lies 50 µm from a ground via, under 16.A's
+    // same-net spacing, and the write would be refused (#1565).
+    let (code, v) = run(&["board", "place", "buck", "C1", "--at", "5.3,11.5"]);
     assert_eq!(code, 0, "{v}");
     let (_, sel) = run(&["selection", "--of", &person]);
     assert_eq!(sel["result"]["selection"], json!([gnd]), "{sel}");
@@ -14394,8 +14396,20 @@ fn keepouts_block_only_what_they_keep() {
     let (past, v) = route();
     assert_eq!(past, free, "a vias-only keepout makes no detour: {v}");
     p.ok(&["board", "keepout", "delete", id, "kv"]);
+    // The square also covers the ground bus's track: kept anyway, since
+    // what is judged here is the route round it, not the keepout's write.
     p.ok(&[
-        "board", "keepout", "add", id, "--rect", &rect, "--keep", "tracks", "--id", "kt",
+        "board",
+        "keepout",
+        "add",
+        id,
+        "--rect",
+        &rect,
+        "--keep",
+        "tracks",
+        "--id",
+        "kt",
+        "--allow-errors",
     ]);
     let (round, v) = route();
     assert!(
