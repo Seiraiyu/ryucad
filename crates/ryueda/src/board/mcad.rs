@@ -452,7 +452,10 @@ mod tests {
 
     /// Every footprint of `p` given a STEP model at `path` with `blake3`.
     fn with_model(p: &mut Project, path: &str, blake3: &str) {
-        for lib in p.libraries.values_mut().flatten() {
+        for lib in std::sync::Arc::make_mut(&mut p.libraries)
+            .values_mut()
+            .flatten()
+        {
             for f in lib.footprints.values_mut() {
                 if let Ok(f) = f.item.as_mut() {
                     f.models = vec![crate::footprint::Placed {

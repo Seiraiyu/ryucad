@@ -433,7 +433,7 @@ fn taken(id: &Id, key: &Key, path: &str) -> Error {
 /// library it names, as a reference; `None` when none or several are.
 fn footprint_by_name(p: &Project, want: &str) -> Option<LibRef> {
     let mut found = Vec::new();
-    for (alias, lib) in &p.libraries {
+    for (alias, lib) in p.libraries.iter() {
         let Ok(lib) = lib else { continue };
         for (id, f) in &lib.footprints {
             if f.item.as_ref().is_ok_and(|f| f.name == want) {

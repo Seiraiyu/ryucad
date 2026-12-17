@@ -7,7 +7,7 @@ diff.breakout.netlist 6b673ca8a4b62caf69511b0afa4a2c89
 generated.erc 78239ee711bef7fca90a828cc74caab3
 generated.netlist 5320f73be71d1afe60130384cd00fcea
 import.kicad.project.answer 201151a9bfefa7ff64834ff34c5451b4
-import.kicad.project.board.drc 686b35c8d719ad68d6c0dc7ad558fc50
+import.kicad.project.board.drc 3efe8266c8d707fdd3c7c052d6194150
 import.kicad.project.board.top.png 925435fc8ce7dfe5bba462b569f58c9d
 import.kicad.project.files 8e7a52e765666f553c83051f602c0350
 import.kicad.project.netlist 88b87c994c1b06cc6291df1a5da3e311

@@ -306,7 +306,7 @@ pub fn list(p: &crate::project::Project) -> Value {
         "variants": ["first"],
         "drawn": drawn == crate::title_block::BUILTIN,
     })];
-    for (alias, lib) in &p.libraries {
+    for (alias, lib) in p.libraries.iter() {
         let Ok(lib) = lib else { continue };
         for (id, l) in &lib.title_blocks {
             let name = if alias == crate::project::SELF {

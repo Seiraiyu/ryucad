@@ -760,6 +760,17 @@ impl Session {
         ))
     }
 
+    /// The writes a dry run has judged so far, in order (none outside
+    /// one): what [`crate::write::proposed_with`] lays over the files, so
+    /// a second commit in one dry request builds on the first's (ryueda
+    /// 15.A, as [`Session::snapshot`] reads them).
+    pub(crate) fn dry_writes(&self) -> &[(String, Option<std::sync::Arc<[u8]>>)] {
+        match &self.dry {
+            Some(Some(d)) => &d.writes,
+            _ => &[],
+        }
+    }
+
     /// Takes `after` as the project without touching disk; each board the
     /// write touches keeps its state aside and checks on a fork of it.
     pub(crate) fn preview(&mut self, after: Project, written: &[String], writes: DryWrites) {

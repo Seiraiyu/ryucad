@@ -86,19 +86,37 @@ pub fn proposed_with(
     writes: &Writes,
     blobs: &[(String, Arc<[u8]>)],
 ) -> Result<Project> {
-    let mut files = session.snapshot();
+    // The changes over the session's files, the last of a path winning:
+    // read through, never copied (ryueda 21.B, #1126).
+    let mut over: BTreeMap<String, Option<Arc<[u8]>>> = BTreeMap::new();
+    // A dry run's earlier writes first (ryueda 15.A: every request is
+    // staged dry, so `comment apply`'s close follows its rule's write in
+    // one dry run, and must build on it).
+    for (path, bytes) in session.dry_writes() {
+        over.insert(path.clone(), bytes.clone());
+    }
     for (path, bytes) in blobs {
-        files.insert(path.clone(), bytes.clone());
+        over.insert(path.clone(), Some(bytes.clone()));
     }
     for (path, text) in &writes.0 {
-        match text {
-            Some(t) => {
-                files.insert(path.clone(), Arc::from(t.as_bytes()));
-            }
-            None => {
-                files.remove(path);
-            }
-        }
+        over.insert(path.clone(), text.as_ref().map(|t| Arc::from(t.as_bytes())));
+    }
+    let files = session.files();
+    let src = crate::source::Overlay {
+        base: &files,
+        over: &over,
+    };
+    // Carried from the session's project, which is what `src` holds
+    // without this write's own paths: the files', or a dry run's previewed
+    // project, whose writes are laid under `over` above (ryueda 15.A, where
+    // every request is a dry run until kept).
+    let written: Vec<&str> = blobs
+        .iter()
+        .map(|(p, _)| p.as_str())
+        .chain(writes.0.iter().map(|(p, _)| p.as_str()))
+        .collect();
+    if let Some(p) = session.project().with_board_writes(&src, &written)? {
+        return Ok(p);
     }
     // A write of the manifest (a library added or pinned) resolves the
     // aliases it names.
@@ -109,7 +127,7 @@ pub fn proposed_with(
         .and_then(|(_, t)| crate::project::Manifest::read(t.as_deref()?.as_bytes()).ok());
     let manifest = written.as_ref().unwrap_or(&session.project().manifest);
     let aliases = resolve(session.root(), manifest);
-    Project::load_from(session.root(), &files, &aliases, &*session.pins)
+    Project::load_from(session.root(), &src, &aliases, &*session.pins)
 }
 
 /// Puts `writes` on disk if they add no error to the project, and takes
@@ -168,7 +186,7 @@ fn commit_judged(
     }
     let judging = crate::profile::stage("faults");
     if judge {
-        let added = added_errors(&session.project().faults(), &after.faults());
+        let added = after.added_errors_since(session.project());
         if !added.is_empty() {
             return Err(refused(what, &added));
         }
@@ -528,6 +546,37 @@ mod tests {
             std::fs::read(dir.path().join("board").join(&path)).unwrap(),
             &*bytes
         );
+    }
+
+    /// A write to a board's files is judged and taken on the project
+    /// carried from the session's (ryueda 21.B): the design shared, the
+    /// project what a read of the folder gives; a track naming a net its
+    /// design lacks is refused with that fault, as before.
+    #[test]
+    fn a_board_write_is_carried_and_judged() {
+        let (_d, p, _) = crate::board::shapes::tests::placed_on_disk(&[]);
+        let mut s = Session::open(&p.root).unwrap();
+        let before = s.project().clone();
+        let track = |net: &str| {
+            format!(
+                r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[2000000,1000000]],"width_nm":250000}}"#
+            )
+        };
+        let net = crate::board::shapes::tests::a_net(&p);
+        let mut w = Writes::default();
+        w.0.push(("boards/b/tracks/t9.json".into(), Some(track(&net))));
+        commit(&mut s, "a track", w).unwrap();
+        assert!(s.project().shares_design(&before));
+        let fresh = Project::load(&p.root).unwrap();
+        assert_eq!(format!("{:#?}", s.project()), format!("{fresh:#?}"));
+        let mut w = Writes::default();
+        w.0.push((
+            "boards/b/tracks/t10.json".into(),
+            Some(track("no-such-net")),
+        ));
+        let e = commit(&mut s, "a bad track", w).unwrap_err();
+        assert_eq!(e.code, Code::BoardNetNotFound, "{e:?}");
+        assert!(!p.root.join("boards/b/tracks/t10.json").exists());
     }
 
     #[test]
