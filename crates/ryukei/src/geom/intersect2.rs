@@ -417,6 +417,30 @@ pub(crate) fn crossings_in(
     tol: f64,
     m: &Meter,
 ) -> Option<Vec<Meet2>> {
+    crossings_with(a, b, tol, m, false)
+}
+
+/// [`crossings_in`] for a view's events (plan 29.C): a segment and a
+/// circle or an ellipse are met in closed form ([`line_conic`]) where it
+/// can place them, the subdivision deciding the rest. Only views take it:
+/// booleans' pcurves keep the subdivision's bits.
+#[allow(dead_code)]
+pub(crate) fn view_crossings_in(
+    a: (&Curve2, [f64; 2]),
+    b: (&Curve2, [f64; 2]),
+    tol: f64,
+    m: &Meter,
+) -> Option<Vec<Meet2>> {
+    crossings_with(a, b, tol, m, true)
+}
+
+fn crossings_with(
+    a: (&Curve2, [f64; 2]),
+    b: (&Curve2, [f64; 2]),
+    tol: f64,
+    m: &Meter,
+    view: bool,
+) -> Option<Vec<Meet2>> {
     m.poll().ok()?;
     // A spline that is a straight segment (a line read or converted as a
     // NURBS) is met as the line it runs along, its parameter mapped.
@@ -426,7 +450,7 @@ pub(crate) fn crossings_in(
         let ((ca, ma), (cb, mb)) = (la.unwrap_or_else(|| id(a.0)), lb.unwrap_or_else(|| id(b.0)));
         let fwd = |m: [f64; 2], r: [f64; 2]| r.map(|t| m[0] + m[1] * t);
         let back = |m: [f64; 2], t: f64| (t - m[0]) / m[1];
-        let found = crossings_in((&ca, fwd(ma, a.1)), (&cb, fwd(mb, b.1)), tol, m)?;
+        let found = crossings_with((&ca, fwd(ma, a.1)), (&cb, fwd(mb, b.1)), tol, m, view)?;
         return Some(
             found
                 .into_iter()
@@ -457,6 +481,9 @@ pub(crate) fn crossings_in(
         return Some(vec![Meet2::Overlap { ta: r, tb: r }]);
     }
     if let Some(found) = closed_misses(a, b, tol) {
+        return Some(found);
+    }
+    if view && let Some(found) = line_conic_either(a, b, tol) {
         return Some(found);
     }
     match subdivided(a, b, tol, m) {
@@ -710,7 +737,6 @@ impl Conic {
 
 /// [`line_conic`] with the segment either way round; `None` for any
 /// other pair.
-#[allow(dead_code)]
 fn line_conic_either(
     a: (&Curve2, [f64; 2]),
     b: (&Curve2, [f64; 2]),
@@ -2208,5 +2234,30 @@ mod tests {
             None
         );
         assert_eq!(closed(&whole, &circle((0.5, 0.0), 1.0, 0.0, TAU)), None);
+    }
+    /// The closed form is a view's only (plan 29.C): `crossings_in` still
+    /// gives the subdivision's answer bit for bit, so booleans' pcurves
+    /// keep theirs; `view_crossings_in` gives the closed form's.
+    #[test]
+    fn only_views_take_the_closed_form() {
+        let m = Meter::free();
+        let (a, b) = (
+            line((-2.0, 0.5), (2.0, 0.5)),
+            circle((0.0, 0.0), 1.0, 0.0, TAU),
+        );
+        let pair = ((&a.0, a.1), (&b.0, b.1));
+        let tol = LINEAR_RESOLUTION;
+        assert_eq!(
+            crossings_in(pair.0, pair.1, tol, &m),
+            subdivided(pair.0, pair.1, tol, &m)
+        );
+        assert_eq!(view_crossings_in(pair.0, pair.1, tol, &m), closed(&a, &b));
+        // Where the closed form leaves it, the view's answer is the
+        // subdivision's.
+        let s = line((1.0, 0.0), (3.0, 0.0));
+        assert_eq!(
+            view_crossings_in((&s.0, s.1), (&b.0, b.1), tol, &m),
+            crossings_in((&s.0, s.1), (&b.0, b.1), tol, &m)
+        );
     }
 }
