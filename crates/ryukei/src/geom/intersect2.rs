@@ -2260,4 +2260,111 @@ mod tests {
             crossings_in((&s.0, s.1), (&b.0, b.1), tol, &m)
         );
     }
+    /// Plan 29.C: seeded segments across, tangent to and near seeded
+    /// conics. Wherever the closed form answers, the subdivision answers
+    /// the same: the same number of points, each within `OVERLAP × tol`
+    /// of one of its, both curves' parameters within `1e-6`. The one
+    /// exception is the race's (planning found it on a race body): a
+    /// segment ending at its tangent point on a whole conic, where the
+    /// closed form gives the touch and the subdivision may not.
+    #[test]
+    fn the_closed_form_is_the_subdivisions() {
+        use crate::geom::Ellipse2;
+        let tol = LINEAR_RESOLUTION;
+        let m = Meter::free();
+        let mut seed = 0x29c0u64;
+        let mut r = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (mut answered, mut touches, mut excused, mut all) = (0, 0, 0, 0);
+        for n in 0..4000 {
+            let f = Frame2::new(
+                Point2::new(r() * 4.0 - 2.0, r() * 4.0 - 2.0),
+                Vector2::new(r() - 0.5, r() - 0.5),
+                true,
+            )
+            .unwrap();
+            let a = 0.1 + r();
+            let b = if n % 3 == 0 { a } else { a * (0.2 + 0.8 * r()) };
+            let conic = Curve2::Ellipse2(Ellipse2::new(f, a, b).unwrap());
+            let t0 = r() * 6.0;
+            let range = if n % 2 == 0 {
+                [t0, t0 + TAU]
+            } else {
+                [t0, t0 + 0.3 + r() * 5.5]
+            };
+            // A point on the carrier, its tangent, and an offset along the
+            // normal: 0, within `tol`, a few `tol`, or across.
+            let th = r() * TAU;
+            let p = conic.point(th);
+            let tan = conic.tangent(th).unwrap();
+            let nrm = Vector2::new(-tan.y, tan.x);
+            let off = match n % 4 {
+                0 => 0.0,
+                1 => (r() - 0.5) * 1.8 * tol,
+                2 => (r() - 0.5) * 8.0 * tol,
+                _ => (r() - 0.5) * b,
+            };
+            let q = p + nrm * off;
+            // The segment along the tangent, from somewhere before the foot
+            // to somewhere after it, or ending at it.
+            let (s0, s1) = match n % 5 {
+                0 => (0.0, 0.5 + r()),
+                1 => (-(0.5 + r()), 0.0),
+                _ => (-(0.1 + r()), 0.1 + r()),
+            };
+            let seg = Curve2::Line2(Line2::through(q + tan * s0, q + tan * s1).unwrap());
+            let lr = [0.0, s1 - s0];
+            all += 1;
+            let pair = ((&seg, lr), (&conic, range));
+            let Some(ours) = line_conic_either(pair.0, pair.1, tol) else {
+                continue;
+            };
+            answered += 1;
+            touches += usize::from(ours.len() == 1);
+            let theirs = subdivided(pair.0, pair.1, tol, &m).unwrap_or_default();
+            let alike = |x: &Meet2, y: &Meet2| match (x, y) {
+                (
+                    Meet2::Point { ta, tb, at },
+                    Meet2::Point {
+                        ta: sa,
+                        tb: sb,
+                        at: sat,
+                    },
+                ) => {
+                    (*at - *sat).length() <= OVERLAP * tol
+                        && (ta - sa).abs() <= 1e-6
+                        && ((tb - sb).abs() <= 1e-6 || ((tb - sb).abs() - TAU).abs() <= 1e-6)
+                }
+                _ => false,
+            };
+            let same = ours.len() == theirs.len()
+                && ours.iter().all(|x| theirs.iter().any(|y| alike(x, y)));
+            if same {
+                continue;
+            }
+            // The excused case: one touch on a segment's end, a whole conic,
+            // and nothing from the subdivision.
+            let at_end = |t: f64| t == lr[0] || t == lr[1];
+            match ours[..] {
+                [Meet2::Point { ta, .. }]
+                    if at_end(ta) && range[1] - range[0] >= TAU && theirs.is_empty() =>
+                {
+                    excused += 1;
+                }
+                _ => panic!(
+                    "pair {n} (off {:.3} tol): closed {ours:?}, subdivided {theirs:?}",
+                    off / tol
+                ),
+            }
+        }
+        eprintln!(
+            "{answered} of {all} answered in closed form, {touches} touches, {excused} excused"
+        );
+        assert!(answered * 2 > all, "{answered} of {all}");
+        assert!(excused * 20 <= answered, "{excused} of {answered}");
+    }
 }
