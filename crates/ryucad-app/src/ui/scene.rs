@@ -449,11 +449,13 @@ struct Run {
 /// faces are coloured one by one, a vertex per triangle corner.
 struct GpuBody {
     mesh: Arc<WireBody>,
-    faces: wgpu::Buffer,
-    face_count: u32,
-    indices: Option<(wgpu::Buffer, u32)>,
-    edges: wgpu::Buffer,
-    edge_count: u32,
+    /// Its faces' vertices: a plain body's corners, in one buffer, when
+    /// `indices` index them; otherwise three a triangle, in pieces.
+    faces: Pieces,
+    /// A plain body's triangles, in pieces of whole triangles, all
+    /// indexing the one buffer of `faces`.
+    indices: Option<Vec<(wgpu::Buffer, u32)>>,
+    edges: Pieces,
     /// Its translucent faces, and the edges only they bound.
     glass: Option<Glass>,
 }
@@ -461,10 +463,71 @@ struct GpuBody {
 /// A body's translucent faces and their edges, each vertex's alpha its
 /// opacity.
 struct Glass {
-    faces: wgpu::Buffer,
-    face_count: u32,
-    edges: wgpu::Buffer,
-    edge_count: u32,
+    faces: Pieces,
+    edges: Pieces,
+}
+
+/// Vertices in as many buffers as the device's largest buffer needs,
+/// each holding whole triangles or lines, drawn one after another. A
+/// body past one buffer crashed the window (#1694: 2.3 million coloured
+/// triangles, 275 MB against wgpu's 256 MiB).
+struct Pieces(Vec<(wgpu::Buffer, u32)>);
+
+impl Pieces {
+    /// `v` in pieces of whole groups of `group` vertices (3 for
+    /// triangles, 2 for lines), none past `max` bytes.
+    fn new(device: &wgpu::Device, label: &str, v: &[Vertex], group: usize, max: u64) -> Pieces {
+        Pieces(
+            pieces(v.len(), size_of::<Vertex>(), group, max)
+                .into_iter()
+                .map(|r| (buffer(device, label, &v[r.clone()]), r.len() as u32))
+                .collect(),
+        )
+    }
+
+    /// How many vertices, over every piece.
+    fn count(&self) -> u32 {
+        self.0.iter().map(|(_, n)| n).sum()
+    }
+
+    /// Each piece drawn at `instances`.
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, instances: core::ops::Range<u32>) {
+        for (b, n) in self.0.iter().filter(|(_, n)| *n > 0) {
+            pass.set_vertex_buffer(0, b.slice(..));
+            pass.draw(0..*n, instances.clone());
+        }
+    }
+}
+
+/// How many items of `size` bytes, in whole groups of `group`, one
+/// buffer of at most `max` bytes holds: at least one group.
+fn per_buffer(size: usize, group: usize, max: u64) -> usize {
+    let fit = usize::try_from(max / size as u64).unwrap_or(usize::MAX);
+    (fit / group * group).max(group)
+}
+
+/// `0..len` cut into ranges of whole groups, each at most
+/// [`per_buffer`] items: one buffer each. Never empty, so an empty body
+/// still has its (empty) buffer.
+#[allow(clippy::single_range_in_vec_init)] // one empty range, not a Vec of its items
+fn pieces(len: usize, size: usize, group: usize, max: u64) -> Vec<core::ops::Range<usize>> {
+    if len == 0 {
+        return vec![0..0];
+    }
+    let per = per_buffer(size, group, max);
+    (0..len)
+        .step_by(per)
+        .map(|s| s..(s + per).min(len))
+        .collect()
+}
+
+/// A plain body's triangles as index buffers of whole triangles, each at
+/// most `max` bytes, with their index counts.
+fn index_pieces(device: &wgpu::Device, tris: &[[u32; 3]], max: u64) -> Vec<(wgpu::Buffer, u32)> {
+    pieces(tris.len(), size_of::<[u32; 3]>(), 1, max)
+        .into_iter()
+        .map(|r| (index_buffer(device, &tris[r.clone()]), (r.len() * 3) as u32))
+        .collect()
 }
 
 /// The scene's render target.
@@ -575,6 +638,9 @@ pub struct Scene {
     deleted_at: Option<(BodyKey, u64)>,
     ghosts_over: Vec<String>,
     target: Option<Target>,
+    /// The most bytes one buffer holds: the device's `max_buffer_size`,
+    /// or less for tests ([`Scene::set_max_buffer`]).
+    max_buffer: u64,
 }
 
 /// How opaque a ghost is.
@@ -1172,12 +1238,36 @@ impl Scene {
             deleted_at: None,
             ghosts_over: Vec::new(),
             target: None,
+            max_buffer: device.limits().max_buffer_size,
         }
     }
 
     /// Draws everything the model draws, at the level picking reads (the
     /// user's display quality once the window has it), culling nothing:
     /// [`Scene::sync_drawn`] of all of it.
+    /// The most bytes one buffer may hold from now: `bytes`, or the
+    /// device's own limit if that is smaller. Tests set a small one to
+    /// see a body cut into pieces without uploading 256 MiB (#1694).
+    /// Bodies already uploaded keep their pieces.
+    pub fn set_max_buffer(&mut self, device: &wgpu::Device, bytes: u64) {
+        self.max_buffer = bytes.min(device.limits().max_buffer_size);
+    }
+
+    /// How many vertex and index buffers the bodies on the GPU hold.
+    pub fn buffers(&self) -> usize {
+        self.bodies
+            .values()
+            .map(|b| {
+                b.faces.0.len()
+                    + b.indices.as_ref().map_or(0, Vec::len)
+                    + b.edges.0.len()
+                    + b.glass
+                        .as_ref()
+                        .map_or(0, |g| g.faces.0.len() + g.edges.0.len())
+            })
+            .sum()
+    }
+
     pub fn sync(&mut self, device: &wgpu::Device, model: &Model, reference: [f64; 3]) {
         let all: Vec<Drawn> = model
             .drawn()
@@ -1256,36 +1346,56 @@ impl Scene {
             // A plain body is each corner once, its triangles indexed; one
             // with a look is coloured face by face, its translucent faces
             // apart.
+            // Every buffer is cut to the device's largest (#1694); a plain
+            // body whose corners alone pass it is drawn unindexed.
+            let max = self.max_buffer;
+            let indexed = (m.corners.len() as u64) * (size_of::<Vertex>() as u64) <= max;
             let (faces, indices, edges, glass) = match look.as_deref() {
+                None if indexed => {
+                    let corners = corner_vertices(m, surface);
+                    (
+                        Pieces(vec![(
+                            buffer(device, "faces", &corners),
+                            corners.len() as u32,
+                        )]),
+                        Some(index_pieces(device, &m.triangles, max)),
+                        edge_vertices(m, [0.0; 3]),
+                        None,
+                    )
+                }
                 None => (
-                    corner_vertices(m, surface),
-                    Some((
-                        index_buffer(device, &m.triangles),
-                        (m.triangles.len() * 3) as u32,
-                    )),
+                    Pieces::new(
+                        device,
+                        "faces",
+                        &face_vertices(m, [0.0; 3], &m.triangles, surface),
+                        3,
+                        max,
+                    ),
+                    None,
                     edge_vertices(m, [0.0; 3]),
                     None,
                 ),
                 Some(l) => {
                     let [faces, edges, glass, faint] = look_vertices(m, Some(l));
                     let glass = (!glass.is_empty()).then(|| Glass {
-                        faces: buffer(device, "glass", &glass),
-                        face_count: glass.len() as u32,
-                        edges: buffer(device, "glass edges", &faint),
-                        edge_count: faint.len() as u32,
+                        faces: Pieces::new(device, "glass", &glass, 3, max),
+                        edges: Pieces::new(device, "glass edges", &faint, 2, max),
                     });
-                    (faces, None, edges, glass)
+                    (
+                        Pieces::new(device, "faces", &faces, 3, max),
+                        None,
+                        edges,
+                        glass,
+                    )
                 }
             };
             self.bodies.insert(
                 at,
                 GpuBody {
                     mesh: Arc::clone(body),
-                    faces: buffer(device, "faces", &faces),
-                    face_count: faces.len() as u32,
+                    faces,
                     indices,
-                    edges: buffer(device, "edges", &edges),
-                    edge_count: edges.len() as u32,
+                    edges: Pieces::new(device, "edges", &edges, 2, max),
                     glass,
                 },
             );
@@ -1355,11 +1465,9 @@ impl Scene {
                 key.clone(),
                 GpuBody {
                     mesh: Arc::clone(body),
-                    faces: buffer(device, "ghost", &faces),
-                    face_count: faces.len() as u32,
+                    faces: Pieces::new(device, "ghost", &faces, 3, self.max_buffer),
                     indices: None,
-                    edges: buffer(device, "ghost edges", &[]),
-                    edge_count: 0,
+                    edges: Pieces::new(device, "ghost edges", &[], 2, self.max_buffer),
                     glass: None,
                 },
             );
@@ -1390,11 +1498,9 @@ impl Scene {
                 key.clone(),
                 GpuBody {
                     mesh: Arc::clone(body),
-                    faces: buffer(device, "deleted", &faces),
-                    face_count: faces.len() as u32,
+                    faces: Pieces::new(device, "deleted", &faces, 3, self.max_buffer),
                     indices: None,
-                    edges: buffer(device, "deleted edges", &[]),
-                    edge_count: 0,
+                    edges: Pieces::new(device, "deleted edges", &[], 2, self.max_buffer),
                     glass: None,
                 },
             );
@@ -1573,8 +1679,11 @@ impl Scene {
         // The painted faces, all in one buffer, each drawn at its
         // occurrence: the same positions and matrix as the face itself, so
         // the same depths.
-        let mut painted = Vec::new();
-        let mut paint_runs: Vec<(core::ops::Range<u32>, u32, bool)> = Vec::new();
+        // In as many buffers as the device's largest needs: a whole
+        // selected body may be painted (#1694).
+        let per = per_buffer(size_of::<Vertex>(), 3, self.max_buffer);
+        let mut painted: Vec<Vec<Vertex>> = vec![Vec::new()];
+        let mut paint_runs: Vec<(usize, core::ops::Range<u32>, u32, bool)> = Vec::new();
         let mut paint_at = Vec::new();
         let placed_at: std::collections::HashMap<&BodyKey, usize> = match list.faces.is_empty() {
             true => Default::default(),
@@ -1603,15 +1712,29 @@ impl Scene {
                 continue;
             };
             let tris = &m.triangles[f.triangles.0 as usize..f.triangles.1 as usize];
-            let start = painted.len() as u32;
-            painted.extend(face_vertices(m, [0.0; 3], tris, *color));
+            let vs = face_vertices(m, [0.0; 3], tris, *color);
             let sheet = self.runs[*r].sheet;
-            paint_runs.push((start..painted.len() as u32, paint_at.len() as u32, sheet));
+            for p in pieces(vs.len(), size_of::<Vertex>(), 3, self.max_buffer) {
+                if p.is_empty() {
+                    continue;
+                }
+                if painted.last().expect("never empty").len() + p.len() > per {
+                    painted.push(Vec::new());
+                }
+                let k = painted.len() - 1;
+                let start = painted[k].len() as u32;
+                painted[k].extend_from_slice(&vs[p]);
+                let end = painted[k].len() as u32;
+                paint_runs.push((k, start..end, paint_at.len() as u32, sheet));
+            }
             paint_at.push(*inst);
         }
-        let paint = (!painted.is_empty()).then(|| {
+        let paint = (!paint_runs.is_empty()).then(|| {
             (
-                buffer(device, "painted", &painted),
+                painted
+                    .iter()
+                    .map(|p| buffer(device, "painted", p))
+                    .collect::<Vec<_>>(),
                 instances(device, "painted at", &paint_at),
             )
         });
@@ -1696,23 +1819,25 @@ impl Scene {
             for (pipe, sheets) in [(&pipes.faces, false), (&pipes.sheets, true)] {
                 pass.set_pipeline(pipe);
                 for (b, r, _) in runs.iter().filter(|(.., s)| *s == sheets) {
-                    pass.set_vertex_buffer(0, b.faces.slice(..));
                     match &b.indices {
-                        Some((ix, n)) => {
-                            pass.set_index_buffer(ix.slice(..), wgpu::IndexFormat::Uint32);
-                            pass.draw_indexed(0..*n, 0, r.clone());
+                        Some(ix) => {
+                            pass.set_vertex_buffer(0, b.faces.0[0].0.slice(..));
+                            for (ix, n) in ix.iter().filter(|(_, n)| *n > 0) {
+                                pass.set_index_buffer(ix.slice(..), wgpu::IndexFormat::Uint32);
+                                pass.draw_indexed(0..*n, 0, r.clone());
+                            }
                         }
-                        None => pass.draw(0..b.face_count, r.clone()),
+                        None => b.faces.draw(&mut pass, r.clone()),
                     }
                 }
             }
             pass.set_stencil_reference(0);
-            if let Some((p, at)) = &paint {
-                pass.set_vertex_buffer(0, p.slice(..));
+            if let Some((ps, at)) = &paint {
                 pass.set_vertex_buffer(1, at.slice(..));
                 for (pipe, sheets) in [(&pipes.paint, false), (&pipes.sheet_paint, true)] {
                     pass.set_pipeline(pipe);
-                    for (r, i, _) in paint_runs.iter().filter(|(.., s)| *s == sheets) {
+                    for (k, r, i, _) in paint_runs.iter().filter(|(.., s)| *s == sheets) {
+                        pass.set_vertex_buffer(0, ps[*k].slice(..));
                         pass.draw(r.clone(), *i..*i + 1);
                     }
                 }
@@ -1722,8 +1847,7 @@ impl Scene {
                 pass.set_vertex_buffer(1, placed.slice(..));
                 for ((b, ..), r) in runs.iter().zip(&edged) {
                     if !r.is_empty() {
-                        pass.set_vertex_buffer(0, b.edges.slice(..));
-                        pass.draw(0..b.edge_count, r.clone());
+                        b.edges.draw(&mut pass, r.clone());
                     }
                 }
             }
@@ -1731,8 +1855,7 @@ impl Scene {
             if !self.ghosts.is_empty() || !self.deleted.is_empty() {
                 pass.set_pipeline(&pipes.ghost);
                 for b in self.ghosts.values().chain(self.deleted.values()) {
-                    pass.set_vertex_buffer(0, b.faces.slice(..));
-                    pass.draw(0..b.face_count, 0..1);
+                    b.faces.draw(&mut pass, 0..1);
                 }
             }
             if let Some(m) = &marked {
@@ -1770,8 +1893,7 @@ impl Scene {
             pass.set_pipeline(&pipes.glass);
             for (b, r, _) in &runs {
                 if let Some(g) = &b.glass {
-                    pass.set_vertex_buffer(0, g.faces.slice(..));
-                    pass.draw(0..g.face_count, r.clone());
+                    g.faces.draw(&mut pass, r.clone());
                 }
             }
             if let Some(g) = &glazed {
@@ -1784,9 +1906,8 @@ impl Scene {
             if list.edges {
                 pass.set_pipeline(&pipes.glass_lines);
                 for (b, r, _) in &runs {
-                    if let Some(g) = b.glass.as_ref().filter(|g| g.edge_count > 0) {
-                        pass.set_vertex_buffer(0, g.edges.slice(..));
-                        pass.draw(0..g.edge_count, r.clone());
+                    if let Some(g) = b.glass.as_ref().filter(|g| g.edges.count() > 0) {
+                        g.edges.draw(&mut pass, r.clone());
                     }
                 }
             }
@@ -1904,7 +2025,7 @@ pub fn headless() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fit_texture, linear, shader};
+    use super::{Vertex, fit_texture, linear, per_buffer, pieces, shader};
 
     #[test]
     fn the_shader_takes_a_sheets_back_colour_and_tint() {
@@ -1913,6 +2034,42 @@ mod tests {
         let b = linear(ryucad::render::SHEET_BACK);
         assert!(s.contains(&format!("vec3<f32>({:?}, {:?}, {:?})", b[0], b[1], b[2])));
         assert!(s.contains("mix(c, vec3<f32>("));
+    }
+
+    /// #1694: a coloured body of 2,298,325 triangles is 6,894,975
+    /// vertices of 40 bytes, 275,799,000 bytes against wgpu's 256 MiB.
+    /// Cut to the limit, it is two buffers of whole triangles, none past
+    /// it, together every vertex once and in order.
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn a_body_past_the_largest_buffer_is_cut_into_whole_triangles() {
+        const MIB256: u64 = 268_435_456;
+        let v = size_of::<Vertex>();
+        assert_eq!(v, 40);
+        let len = 2_298_325 * 3;
+        let ps = pieces(len, v, 3, MIB256);
+        assert_eq!(ps.len(), 2, "{ps:?}");
+        let mut next = 0;
+        for p in &ps {
+            assert_eq!(p.start, next, "in order, nothing skipped");
+            assert_eq!(p.len() % 3, 0, "whole triangles: {p:?}");
+            assert!((p.len() * v) as u64 <= MIB256, "{p:?}");
+            next = p.end;
+        }
+        assert_eq!(next, len);
+        // Lines in whole pairs, and indices (12 bytes a triangle) too.
+        for (size, group) in [(v, 2), (12, 1)] {
+            for p in pieces(10_000_001, size, group, MIB256 / 64) {
+                assert!(p.len() % group == 0 || p.end == 10_000_001);
+                assert!((p.len() * size) as u64 <= MIB256 / 64);
+            }
+        }
+        // Within the limit, or empty: one buffer.
+        assert_eq!(pieces(36, v, 3, MIB256), vec![0..36]);
+        assert_eq!(pieces(0, v, 3, MIB256), vec![0..0]);
+        // A limit smaller than one triangle still makes progress.
+        assert_eq!(per_buffer(v, 3, 1), 3);
+        assert_eq!(pieces(7, v, 3, 1).len(), 3);
     }
 
     #[test]
