@@ -231,7 +231,72 @@ pub struct RuleSet {
     /// Whether a via may sit in a surface pad (ryueda 16.A, format 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_in_pad: Option<ViaInPad>,
+    /// Mask openings' expansion, or none (ryueda 16.B, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<MaskRule>,
+    /// How vias are covered (ryueda 16.B, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_mask: Option<ViaMask>,
+    /// Paste openings' margin and ratio, or none (ryueda 16.B, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paste: Option<PasteRule>,
+    /// The least mask web between two openings (ryueda 16.B, format 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_sliver_min_nm: Option<i64>,
 }
+
+/// A mask rule (ryueda 16.B): each field resolves on its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaskRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expansion_nm: Option<i64>,
+    /// `true`: no opening at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub none: Option<bool>,
+}
+
+/// A paste rule (ryueda 16.B): each field resolves on its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasteRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin_nm: Option<i64>,
+    /// Of the pad's smaller side, millionths (negative shrinks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ratio_ppm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub none: Option<bool>,
+}
+
+/// How a via is covered (ryueda 16.B).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViaMask {
+    /// Mask over the via on both sides: as before 16.B.
+    #[default]
+    Tented,
+    /// An opening on each outer side.
+    Untented,
+    /// Mask pushed into the barrel, no opening.
+    Plugged,
+    /// Filled and capped, no opening.
+    Filled,
+}
+
+impl ViaMask {
+    pub fn name(self) -> &'static str {
+        match self {
+            ViaMask::Tented => "tented",
+            ViaMask::Untented => "untented",
+            ViaMask::Plugged => "plugged",
+            ViaMask::Filled => "filled",
+        }
+    }
+}
+
+/// The most a mask expansion or paste margin may say either way: 10 mm.
+pub const OPENING_CHANGE_MAX_NM: i64 = 10_000_000;
 
 /// What a via may do in a surface pad (ryueda 16.A).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -362,6 +427,7 @@ fn judge_set(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault
     );
     floor("courtyard_clearance_nm", s.courtyard_clearance_nm, 0);
     floor("placement_grid_nm", s.placement_grid_nm, 1);
+    floor("mask_sliver_min_nm", s.mask_sliver_min_nm, p.mask_bridge_nm);
     if let Some(v) = s.via {
         if v.drill_nm < p.drill_min_nm {
             out.push(below(
@@ -459,6 +525,7 @@ fn judge_set(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault
             );
         }
     }
+    judge_openings(s, at, out);
     if s.via_in_pad == Some(ViaInPad::Filled)
         && p.via_in_pad != super::preset::ViaInPadOffer::FilledCapped
     {
@@ -662,6 +729,41 @@ pub fn layer_name_ok(l: &str) -> bool {
 
 /// What is wrong with a rules file against its board's preset and its
 /// design's classes; each fault without its `path` (the caller adds it).
+/// A rule set's mask and paste fields (ryueda 16.B): changes within 10 mm
+/// either way, ratios within ±100 %.
+fn judge_openings(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
+    let mut change = |field: String, v: Option<i64>| {
+        if let Some(v) = v
+            && v.abs() > OPENING_CHANGE_MAX_NM
+        {
+            out.push(
+                Fault::error(
+                    Code::InvalidDocument,
+                    format!("{v} nm is more than 10 mm either way"),
+                )
+                .with("pointer", field),
+            );
+        }
+    };
+    if let Some(m) = s.mask {
+        change(format!("{at}/mask/expansion_nm"), m.expansion_nm);
+    }
+    if let Some(pr) = s.paste {
+        change(format!("{at}/paste/margin_nm"), pr.margin_nm);
+    }
+    if let Some(r) = s.paste.and_then(|p| p.ratio_ppm)
+        && !(-1_000_000..=1_000_000).contains(&r)
+    {
+        out.push(
+            Fault::error(
+                Code::InvalidDocument,
+                format!("a paste ratio is between -100% and 100%, not {r} ppm"),
+            )
+            .with("pointer", format!("{at}/paste/ratio_ppm")),
+        );
+    }
+}
+
 pub fn judge(r: &RulesFile, preset: &Preset, classes: &BTreeSet<Id>, copper: usize) -> Vec<Fault> {
     let mut out = Vec::new();
     judge_set(&r.defaults, preset, "/defaults", false, &mut out);
@@ -2120,6 +2222,40 @@ impl Rules {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mask_paste_and_tenting_read_write_and_are_judged() {
+        use super::*;
+        let text = r#"{"format":3,"kind":"ryueda.board-rules","defaults":{"via_mask":"untented","mask_sliver_min_nm":120000},"scoped":{"tc":{"priority":4,"scope":{"part":"J9"},"set":{"paste":{"none":true},"mask":{"expansion_nm":-10000}}},"fine":{"priority":2,"scope":{"footprint":"QFN*"},"set":{"paste":{"ratio_ppm":-100000}}}}}"#;
+        let v: serde_json::Value = serde_json::from_str(text).unwrap();
+        let mut body = v.clone();
+        body.as_object_mut().unwrap().remove("format");
+        body.as_object_mut().unwrap().remove("kind");
+        let f: RulesFile = serde_json::from_value(body).unwrap();
+        assert_eq!(f.defaults.via_mask, Some(ViaMask::Untented));
+        let tc = &f.scoped[&Id::parse("tc", "rule").unwrap()].set;
+        assert_eq!(tc.paste.unwrap().none, Some(true));
+        assert_eq!(tc.mask.unwrap().expansion_nm, Some(-10_000));
+        // It writes back as it read.
+        let back = serde_json::to_value(&f).unwrap();
+        assert_eq!(back["defaults"]["via_mask"], "untented");
+        // Format 3: a 2 reader can't hold them, defaults alone included.
+        let only = serde_json::json!({"kind": "ryueda.board-rules", "defaults": {"via_mask": "plugged"}});
+        assert_eq!(crate::conn::format_of("ryueda.board-rules", &only), 3);
+        // Under the preset's bridge, an expansion past 10 mm, a ratio past
+        // a whole pad: faults at their pointers.
+        let bad: RulesFile = serde_json::from_str(r#"{"defaults":{"mask_sliver_min_nm":50000,"paste":{"ratio_ppm":-1500000},"mask":{"expansion_nm":20000000}}}"#).unwrap();
+        let faults = judge(&bad, &crate::board::preset::JLC_2L, &BTreeSet::new(), 2);
+        let ptrs: Vec<String> = faults
+            .iter()
+            .map(|f| f.error.details["pointer"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            ptrs,
+            ["/defaults/mask_sliver_min_nm", "/defaults/mask/expansion_nm", "/defaults/paste/ratio_ppm"],
+            "{faults:?}"
+        );
+    }
+
     #[test]
     fn the_new_codes_waive_by_their_measurement() {
         use super::*;
