@@ -680,6 +680,20 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// `to`: a copy of the buck as `make_buck` builds it on one thread, built
+/// once under `at` and copied for each run after (#1733). Its bytes are
+/// one thread's and eight's alike (`buck_board`'s goldens hold that), so
+/// the sections that read it built need not build it again: each build
+/// is some 150 commands, each a process, with a DRC behind every board
+/// write and waiver.
+fn buck_copy(at: &Path, to: &Path) {
+    let built = at.join("built");
+    if !built.exists() {
+        make_buck(&built, 1);
+    }
+    copy_dir(&built, to);
+}
+
 /// The buck's board on two branches (plan 14.C, `buck_board::sides`),
 /// merged: the status (commits stripped) and the files after every item
 /// is settled by its first repair, alike on one thread and eight. The buck
@@ -1037,21 +1051,7 @@ fn buck_envelope(golden: &mut Golden, at: &Path) {
     let mut first: Option<Value> = None;
     for threads in [1, 8] {
         let board = at.join(format!("envelope{threads}")).join("board");
-        std::fs::create_dir_all(&board).unwrap();
-        ryueda(&board, 1, &["init", "--no-agents-md"]);
-        for (path, text) in buck_parts::footprints() {
-            let at = board.join(path);
-            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            std::fs::write(at, text).unwrap();
-        }
-        for args in buck::script()
-            .into_iter()
-            .chain(buck_parts::script())
-            .chain(buck_board::script())
-        {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            ryueda(&board, 1, &args);
-        }
+        buck_copy(at, &board);
         ryueda(&board, threads, &["board", "envelope", "apply", id, &file]);
         let strip = |mut v: Value| {
             if let Some(o) = v.as_object_mut() {
@@ -1084,7 +1084,7 @@ fn buck_queries(golden: &mut Golden, at: &Path) {
     let mut first: Option<Value> = None;
     for threads in [1, 8] {
         let board = at.join(format!("queries{threads}")).join("board");
-        make_buck(&board, 1);
+        buck_copy(at, &board);
         let strip = |mut v: Value| {
             if let Some(o) = v.as_object_mut() {
                 o.remove("revision");
@@ -1153,7 +1153,7 @@ fn buck_search(golden: &mut Golden, at: &Path) {
     let mut first: Option<Value> = None;
     for threads in [1, 8] {
         let board = at.join(format!("search{threads}")).join("board");
-        make_buck(&board, 1);
+        buck_copy(at, &board);
         let strip = |mut v: Value| {
             if let Some(o) = v.as_object_mut() {
                 o.remove("revision");
@@ -1418,10 +1418,13 @@ fn pcba_folder(doc: &Path, text: &[u8]) {
 fn buck_mcad(golden: &mut Golden, at: &Path) {
     let id = buck_board::BOARD;
     let mut first: Option<String> = None;
-    for threads in [1, 8] {
-        let board = at.join(format!("mcad{threads}")).join("board");
-        std::fs::create_dir_all(&board).unwrap();
-        ryueda(&board, 1, &["init", "--no-agents-md"]);
+    // The buck with its models, built once on one thread and copied for
+    // each run (as `buck_copy`).
+    let built = at.join("mcad-built");
+    {
+        let board = &built;
+        std::fs::create_dir_all(board).unwrap();
+        ryueda(board, 1, &["init", "--no-agents-md"]);
         for (path, text) in buck_models::footprints() {
             let at = board.join(path);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -1438,8 +1441,12 @@ fn buck_mcad(golden: &mut Golden, at: &Path) {
             .chain(buck_board::script())
         {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            ryueda(&board, 1, &args);
+            ryueda(board, 1, &args);
         }
+    }
+    for threads in [1, 8] {
+        let board = at.join(format!("mcad{threads}")).join("board");
+        copy_dir(&built, &board);
         let a = ryueda(&board, threads, &["board", "mcad", id, "--out", "mcad"]);
         assert!(a["counts"]["models"].as_u64().unwrap() >= 3, "{a}");
         let doc = std::fs::read_dir(board.join("mcad"))

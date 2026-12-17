@@ -117,16 +117,29 @@ impl Source for Folder<'_> {
 /// The entries of folder `dir` among `files`' paths: a folder is every
 /// path below it.
 fn list_in<V>(files: &BTreeMap<String, V>, dir: &str) -> Vec<(String, Kind)> {
-    let prefix = if dir.is_empty() {
+    let prefix = prefix_of(dir);
+    let paths = files
+        .range(prefix.clone()..)
+        .map(|(p, _)| p.as_str())
+        .take_while(|p| p.starts_with(&prefix));
+    entries(paths, &prefix)
+}
+
+/// `dir/`, or nothing at the root.
+fn prefix_of(dir: &str) -> String {
+    if dir.is_empty() {
         String::new()
     } else {
         format!("{dir}/")
-    };
+    }
+}
+
+/// The entries of the folder `prefix` names among `paths`, sorted, each
+/// under it.
+fn entries<'a>(paths: impl Iterator<Item = &'a str>, prefix: &str) -> Vec<(String, Kind)> {
     let mut out: Vec<(String, Kind)> = Vec::new();
-    for path in files.range(prefix.clone()..).map(|(p, _)| p) {
-        let Some(rest) = path.strip_prefix(&prefix) else {
-            break;
-        };
+    for path in paths {
+        let rest = &path[prefix.len()..];
         let entry = match rest.split_once('/') {
             Some((name, _)) => (name.to_owned(), Kind::Dir),
             None => (rest.to_owned(), Kind::File),
@@ -138,6 +151,57 @@ fn list_in<V>(files: &BTreeMap<String, V>, dir: &str) -> Vec<(String, Kind)> {
     // `a.json` sorts before `a/` among paths, not among names.
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
+}
+
+/// Files in memory with a write's changes over them (ryueda 21.B,
+/// #1126): a proposed project is read through this, not through a copy
+/// of the session's whole snapshot (50,000 entries on ryueda's scale
+/// board). `over` holds each changed path's new bytes, or `None` for a
+/// deletion.
+pub struct Overlay<'a> {
+    pub base: &'a BTreeMap<String, Arc<[u8]>>,
+    pub over: &'a BTreeMap<String, Option<Arc<[u8]>>>,
+}
+
+impl Source for Overlay<'_> {
+    fn list(&self, dir: &str) -> Result<Vec<(String, Kind)>> {
+        let prefix = prefix_of(dir);
+        let mut changed = self
+            .over
+            .range(prefix.clone()..)
+            .take_while(|(p, _)| p.starts_with(&prefix));
+        if changed.next().is_none() {
+            return Ok(list_in(self.base, dir));
+        }
+        // The base's paths less the changed, and the written.
+        let mut paths: Vec<&str> = self
+            .base
+            .range(prefix.clone()..)
+            .map(|(p, _)| p.as_str())
+            .take_while(|p| p.starts_with(&prefix))
+            .filter(|p| !self.over.contains_key(*p))
+            .collect();
+        paths.extend(
+            self.over
+                .range(prefix.clone()..)
+                .take_while(|(p, _)| p.starts_with(&prefix))
+                .filter(|(_, b)| b.is_some())
+                .map(|(p, _)| p.as_str()),
+        );
+        paths.sort_unstable();
+        Ok(entries(paths.into_iter(), &prefix))
+    }
+
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self.read_shared(path)?.map(|b| b.to_vec()))
+    }
+
+    fn read_shared(&self, path: &str) -> Result<Option<Arc<[u8]>>> {
+        Ok(match self.over.get(path) {
+            Some(b) => b.clone(),
+            None => self.base.get(path).cloned(),
+        })
+    }
 }
 
 /// Files in memory, by path: a folder is every path below it.
@@ -829,6 +893,57 @@ pub fn plain(p: PathBuf) -> PathBuf {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// An overlay reads as the files it stands for, copied and changed.
+    #[test]
+    fn an_overlay_reads_as_its_files_changed() {
+        let b = |t: &str| -> Arc<[u8]> { Arc::from(t.as_bytes()) };
+        let base: BTreeMap<String, Arc<[u8]>> = [
+            ("a.json", "a"),
+            ("d/x.json", "x"),
+            ("d/y.json", "y"),
+            ("e/z.json", "z"),
+            ("f/g/h.json", "h"),
+        ]
+        .into_iter()
+        .map(|(p, t)| (p.to_owned(), b(t)))
+        .collect();
+        let over: BTreeMap<String, Option<Arc<[u8]>>> = [
+            ("d/x.json", Some(b("x2"))),
+            ("d/w.json", Some(b("w"))),
+            ("e/z.json", None),
+            ("f/g/h.json", None),
+            ("f/i.json", Some(b("i"))),
+            ("n/new.json", Some(b("n"))),
+        ]
+        .into_iter()
+        .map(|(p, t)| (p.to_owned(), t))
+        .collect();
+        let mut want = base.clone();
+        for (p, t) in &over {
+            match t {
+                Some(t) => {
+                    want.insert(p.clone(), t.clone());
+                }
+                None => {
+                    want.remove(p);
+                }
+            }
+        }
+        let o = Overlay {
+            base: &base,
+            over: &over,
+        };
+        for dir in ["", "d", "e", "f", "f/g", "n", "nothing"] {
+            assert_eq!(o.list(dir).unwrap(), want.list(dir).unwrap(), "{dir}");
+            assert_eq!(o.is_dir(dir).unwrap(), want.is_dir(dir).unwrap(), "{dir}");
+        }
+        for p in [
+            "a.json", "d/x.json", "d/w.json", "e/z.json", "f/i.json", "zz",
+        ] {
+            assert_eq!(o.read(p).unwrap(), want.read(p).unwrap(), "{p}");
+        }
+    }
 
     /// #1279: the temporary file write_atomic writes through is told by
     /// its name, and is the name write_atomic uses.

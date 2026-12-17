@@ -104,6 +104,9 @@ with ryucad.connect(".") as cad:
 
 Then add `{"id": "root", "type": "fillet", "groups": [{"radius": "3 mm",
 "edges": [f"housing/flange/{name}"]}]}` to the list and send the ensure again.
+The middle of the name is the solid, named for the feature that founded it
+(`flange`), never the edge's `origin.feature` (`boss`, `seat`): see
+`ryucad docs edges-and-faces`.
 
 ## More
 

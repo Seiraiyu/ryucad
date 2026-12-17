@@ -458,7 +458,7 @@ fn footprint_by_name(p: &Project, want: &str, held: Option<&LibRef>) -> Option<L
         return Some(h.clone());
     }
     let mut found = Vec::new();
-    for (alias, lib) in &p.libraries {
+    for (alias, lib) in p.libraries.iter() {
         let Ok(lib) = lib else { continue };
         for (id, f) in &lib.footprints {
             if f.item.as_ref().is_ok_and(|f| f.name == want) {
