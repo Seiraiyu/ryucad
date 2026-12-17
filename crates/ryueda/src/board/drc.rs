@@ -1941,12 +1941,18 @@ pub fn hole_clearance(
 ) -> Vec<Finding> {
     let board = c.built.board.as_str();
     let preset: &Preset = &rules.preset;
-    let plated_pad = |occ: &str, pad: &str| {
-        s.holes.iter().any(|h| {
-            h.plated
-                && matches!(&h.of, super::shapes::HoleOf::Pad { occ: o, pad: p } if o == occ && p == pad)
+    // Pads with a plated hole, looked up once a gap, not by a scan of
+    // every hole (ryueda 21.C).
+    let plated: std::collections::HashSet<(&str, &str)> = s
+        .holes
+        .iter()
+        .filter(|h| h.plated)
+        .filter_map(|h| match &h.of {
+            super::shapes::HoleOf::Pad { occ, pad } => Some((occ.as_str(), pad.as_str())),
+            _ => None,
         })
-    };
+        .collect();
+    let plated_pad = |occ: &str, pad: &str| plated.contains(&(occ, pad));
     let n = c.built.layout.layers.len();
     // The rule of a hole on a layer: its kind's, inner or outer.
     let rule_of = |k: &Key, layer: usize| {
