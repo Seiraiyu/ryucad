@@ -494,13 +494,13 @@ fn far_line(
         st.layers.iter().rev().collect()
     };
     let t = match layers.first()? {
-        StackLayer::Copper { thickness_nm } => *thickness_nm as f64,
+        StackLayer::Copper { thickness_nm, .. } => *thickness_nm as f64,
         _ => return None,
     };
     let (mut h, mut er_h, mut d) = (0.0, 0.0, 0.0);
     for x in &layers[1..4.min(layers.len())] {
         match x {
-            StackLayer::Copper { thickness_nm } => h += *thickness_nm as f64,
+            StackLayer::Copper { thickness_nm, .. } => h += *thickness_nm as f64,
             StackLayer::Dielectric {
                 thickness_nm,
                 er_ppm,

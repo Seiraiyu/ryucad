@@ -318,7 +318,7 @@ fn stackup(st: &super::stackup::Stackup, names: &[String]) -> Vec<ipc::StackLaye
     st.layers
         .iter()
         .map(|l| match l {
-            super::stackup::StackLayer::Copper { thickness_nm } => ipc::StackLayer::Copper {
+            super::stackup::StackLayer::Copper { thickness_nm, .. } => ipc::StackLayer::Copper {
                 layer: copper.next().cloned().unwrap_or_default(),
                 thickness: *thickness_nm,
             },
