@@ -260,3 +260,89 @@ fn spline_cylinders_past_their_radius() {
         }
     }
 }
+
+/// Design 1448: seeded spline domes shrunk (the cap) and grown
+/// (Steiner), through their pole; the grown ones are checked, not
+/// meshed, until #1717.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn spline_domes_through_their_pole() {
+    use ryukei::mesh::{MeshParams, tessellate};
+    use ryukei_testkit::domes::{dome, dome_grown, dome_shrunk};
+    let mut rng = Lcg::new(0x29b1);
+    for seed in 0..4u64 {
+        let r = rng.next_f64(0.1, 0.5);
+        let shrink = r * rng.next_f64(0.1, 0.4);
+        let grow = r * rng.next_f64(0.05, 0.5);
+        let body = dome(OpKey(0x29b10 + u128::from(seed)), r, true).unwrap();
+        for (d, want) in [
+            (-shrink, dome_shrunk(r, shrink)),
+            (grow, dome_grown(r, grow)),
+        ] {
+            let started = Instant::now();
+            let spec = OffsetSpec {
+                distance: d,
+                faces: Vec::new(),
+            };
+            let (o, _) = offset_body_with(OpKey(0x29bf), &body, &spec, &Work::unlimited())
+                .unwrap_or_else(|e| panic!("seed {seed}: r {r} by {d}: {e:?}"));
+            println!(
+                "seed {seed}: r {r:.4} by {d:.4}: {:.2} s",
+                started.elapsed().as_secs_f64()
+            );
+            assert_eq!(check(&o), [], "seed {seed}");
+            assert_eq!(check_intersections(&o), [], "seed {seed}");
+            // Grown, the rim's pipe fill meshes `BadDomain` (#1717).
+            if d > 0.0 {
+                let _ = want;
+                continue;
+            }
+            let chord = 1e-4;
+            let m = tessellate(&o, &MeshParams::new(chord, 0.1)).unwrap();
+            assert_eq!(m.faults, [], "seed {seed}");
+            let (v, area) = ryukei_testkit::mesh::volume_and_area(&m);
+            assert!(
+                (v - want).abs() <= 2.0 * chord * area,
+                "seed {seed}: {v} against {want}"
+            );
+        }
+    }
+}
+
+/// Design 1448: seeded cylinders with filleted rims, as splines, shrunk
+/// past their fillets and grown (short of the fillets' spindle), against
+/// their analytic twins.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn spline_rimmed_cylinders_against_their_twins() {
+    use ryukei::mesh::{MeshParams, tessellate};
+    use ryukei_testkit::domes::rimmed_cylinder;
+    let mut rng = Lcg::new(0x29b2);
+    for seed in 0..3u64 {
+        let r = rng.next_f64(0.2, 0.5);
+        let h = rng.next_f64(0.4, 1.0);
+        let q = r * rng.next_f64(0.1, 0.25);
+        let key = OpKey(0x29b20 + u128::from(seed));
+        for d in [
+            -q * rng.next_f64(1.2, 1.8),
+            (r - q) * rng.next_f64(0.1, 0.5),
+        ] {
+            let spec = OffsetSpec {
+                distance: d,
+                faces: Vec::new(),
+            };
+            let vol = |spline: bool| {
+                let b = rimmed_cylinder(key, r, h, q, spline).unwrap();
+                let (o, _) = offset_body_with(OpKey(0x29bf), &b, &spec, &Work::unlimited())
+                    .unwrap_or_else(|e| panic!("seed {seed} spline {spline}: by {d}: {e:?}"));
+                assert_eq!(check(&o), [], "seed {seed}");
+                assert_eq!(check_intersections(&o), [], "seed {seed}");
+                let m = tessellate(&o, &MeshParams::new(1e-4, 0.1)).unwrap();
+                assert_eq!(m.faults, [], "seed {seed}");
+                ryukei_testkit::mesh::volume_and_area(&m)
+            };
+            let ((a, area), (b, _)) = (vol(false), vol(true));
+            assert!((a - b).abs() <= 4e-4 * area, "seed {seed}: {a} against {b}");
+        }
+    }
+}
