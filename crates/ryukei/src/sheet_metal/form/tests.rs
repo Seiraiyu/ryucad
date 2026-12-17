@@ -1113,3 +1113,258 @@ fn an_open_footprint_ends_on_its_wall_and_names_its_open_sides() {
     let (_, open) = super::form_footprint(&open_bead_at(true, R, [Round, Round]), T).unwrap();
     assert!(open.is_empty());
 }
+
+#[test]
+fn a_beads_ends_take_square_and_ramp_and_round_stays_the_default() {
+    use super::super::BeadEnd;
+    assert_eq!(BeadEnd::default(), BeadEnd::Round);
+    let ramp = BeadEnd::Ramp { run: 0.003 };
+    assert_ne!(ramp, BeadEnd::Square);
+    assert_eq!(ramp, BeadEnd::Ramp { run: 0.003 });
+}
+
+/// A square end adds `4 A x̄` (Pappus, against a round cap's `π A x̄`):
+/// each end's side walls `2 ∫ |y| dA` and its end wall `2 ∫ x dA` over
+/// the half section.
+#[test]
+fn a_square_end_is_its_half_section_mitred_and_four_over_pi_a_round_cap() {
+    use super::super::BeadEnd::{Open, Square};
+    use super::super::BeadProfile::{Flat, Round};
+    let vol = |b: &Body| {
+        crate::measure::mass(b, 1.0, &crate::measure::MassOptions::default())
+            .unwrap()
+            .volume
+            .value()
+    };
+    for up in [true, false] {
+        for p in [Round, Flat] {
+            let s = open_bead_at(up, p, [Square, Square]);
+            let (piece, cut, _) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+            assert!(crate::check::check(&piece).is_empty(), "{up} {p:?}");
+            assert!(crate::check::check(&cut).is_empty(), "{up} {p:?}");
+            let o = open_bead_at(up, p, [Open, Open]);
+            let (open, _, _) = super::tools::tools(OpKey(3), OpKey(4), &o, T).unwrap();
+            let sign = if up { 1.0 } else { -1.0 };
+            let (_, half, _) = super::tools::bead_sections(&s, T, sign).unwrap();
+            let profile = crate::sweep::ValidProfile::new(crate::sweep::Profile {
+                frame: Frame::new(
+                    Point3::new(0.0, 0.0, 0.0),
+                    Vector3::new(0.0, -1.0, 0.0),
+                    Vector3::new(1.0, 0.0, 0.0),
+                )
+                .unwrap(),
+                loops: vec![crate::sweep::Loop {
+                    key: crate::sweep::LoopKey(1),
+                    segments: half,
+                }],
+            })
+            .unwrap();
+            let axis =
+                crate::geom::Axis::new(Point3::new(0.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0))
+                    .unwrap();
+            let (cap, _) =
+                crate::sweep::revolve(OpKey(5), &profile, axis, 0.0, core::f64::consts::PI)
+                    .unwrap();
+            let want = vol(&open) + 2.0 * 4.0 / core::f64::consts::PI * vol(&cap);
+            assert!(((vol(&piece) - want) / want).abs() < 1e-6, "{up} {p:?}");
+        }
+    }
+}
+
+#[test]
+fn a_square_ends_cut_is_a_box_reaching_its_half_width_past_the_path() {
+    use super::super::BeadEnd::Square;
+    use super::super::BeadProfile::{Flat, Round};
+    for p in [Round, Flat] {
+        let s = open_bead_at(true, p, [Square, Square]);
+        let (_, cut, half) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+        let xs: Vec<f64> = cut
+            .vertices()
+            .map(|v| cut.vertex(v).unwrap().point.x)
+            .collect();
+        let lo = xs.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (lo + half).abs() < 1e-12 && (hi - 0.03 - half).abs() < 1e-12,
+            "{lo} {hi}"
+        );
+        // Planes only: a box swept on and its boxed ends.
+        assert!(cut.faces().all(|f| matches!(
+            cut.surface(cut.face(f).unwrap().surface),
+            Some(crate::geom::Surface::Plane(_))
+        )));
+    }
+}
+
+/// Ramp ends on a straight flat bead, up and down, at 35 and 45 deg: one
+/// sound body reaching the kink, the run and the lead past the end, the
+/// other (open) end where it was.
+/// A ramp end's bends are drawn, not blended (ryucad 45.B, #1711): the
+/// same ramp builds whatever the form's name, standing up or down, at
+/// either end or both, steep or shallow; it reaches its kink, run and
+/// lead past the path's end, and its middle lies on the line from the
+/// floor at the kink down to the sheet.
+#[test]
+fn a_ramp_ended_flat_bead_builds_for_any_name_up_or_down_steep_or_shallow() {
+    use super::super::BeadEnd::{Open, Ramp};
+    use super::super::BeadProfile::Flat;
+    use crate::intersect::{Inclusion, point_in_body};
+    let xs = |b: &Body| {
+        b.vertices()
+            .map(|v| b.vertex(v).unwrap().point.x)
+            .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], x| {
+                [lo.min(x), hi.max(x)]
+            })
+    };
+    let depth = 0.0015;
+    for deg in [45.0_f64, 15.0] {
+        let run = depth / crate::math::tan(deg.to_radians());
+        let r = Ramp { run };
+        for up in [true, false] {
+            for ends in [[Open, r], [r, Open], [r, r]] {
+                // 2 and 6 failed when the ramp was blended (#1711).
+                for key in [2u128, 6] {
+                    let mut s = open_bead_at(up, Flat, ends);
+                    s.key = Name::from_u128(key);
+                    let what = format!("{deg} {up} {ends:?} {key}");
+                    let (piece, cut, _) = super::tools::tools(OpKey(3), OpKey(4), &s, T)
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert!(crate::check::check(&piece).is_empty(), "{what}");
+                    assert!(crate::check::check(&cut).is_empty(), "{what}");
+                    let kink = super::tools::ramp_kink(depth, run, T, up);
+                    let reach = kink + run + (0.0005 + T) + T;
+                    let [lo, hi] = xs(&piece);
+                    let lo_want = if ends[0] == Open { 0.0 } else { -reach };
+                    assert!((lo - lo_want).abs() < 1e-9, "{what} {lo}");
+                    let hi_want = 0.03 + if ends[1] == Open { 0.0 } else { reach };
+                    assert!((hi - hi_want).abs() < 1e-9, "{what} {hi}");
+                    // The drawn surface halfway down a ramp, on the axis.
+                    let sd = if up { depth } else { -depth };
+                    let x = if ends[1] == Open {
+                        -(kink + 0.5 * run)
+                    } else {
+                        0.03 + kink + 0.5 * run
+                    };
+                    let at = |dz: f64| {
+                        let p = Point3::new(x, 0.04, T + 0.5 * sd + dz);
+                        point_in_body(&piece, p).unwrap()
+                    };
+                    assert_eq!(at(0.1 * T), Inclusion::Outside, "{what}");
+                    assert_eq!(at(-0.5 * T), Inclusion::Inside, "{what}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ramps_and_square_ends_out_of_size_are_refused_by_what_is_wrong() {
+    use super::super::BeadEnd::{Open, Ramp, Square};
+    use super::super::BeadProfile::{Flat, Round};
+    let what = |s: &FormSpec| match super::tools::tools(OpKey(3), OpKey(4), s, T) {
+        Err(crate::Error::InvalidSheetMetal(SheetMetalError::BadFormSize { what, .. })) => {
+            Some(what)
+        }
+        _ => None,
+    };
+    // A ramp on a round bead (question 1940).
+    assert_eq!(
+        what(&open_bead_at(true, Round, [Open, Ramp { run: 0.003 }])),
+        Some(crate::FormSize::Ramp)
+    );
+    // No run, or a run too short for its two bends: (2r + t) tan(φ/2)
+    // past the ramp's slope.
+    for run in [0.0, -0.001, f64::NAN, 0.0001] {
+        assert_eq!(
+            what(&open_bead_at(true, Flat, [Open, Ramp { run }])),
+            Some(crate::FormSize::Ramp),
+            "{run}"
+        );
+    }
+    // A flat bead too narrow for a square end: its half section's inner
+    // run longer than its reach crosses the other half at the mitre.
+    let mut s = open_bead_at(true, Flat, [Square, Open]);
+    if let FormShape::Bead { width, .. } = &mut s.shape {
+        *width = 0.0031;
+    }
+    assert!(matches!(
+        what(&s),
+        Some(crate::FormSize::Width | crate::FormSize::Depth)
+    ));
+}
+
+#[test]
+fn a_square_or_ramp_footprint_is_square_across_at_its_reach() {
+    use super::super::BeadEnd::{Ramp, Square};
+    use super::super::BeadProfile::Flat;
+    let run = 0.002;
+    let s = open_bead_at(true, Flat, [Square, Ramp { run }]);
+    let (pts, open) = super::form_footprint(&s, T).unwrap();
+    assert!(open.is_empty());
+    let (_, _, h) = super::tools::bead_sections(&s, T, 1.0).unwrap();
+    let lo = pts.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+    let hi = pts.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+    let reach = super::tools::ramp_kink(0.0015, run, T, true) + run + (0.0005 + T) + T;
+    assert!(
+        (lo + h).abs() < 1e-12 && (hi - 0.03 - reach).abs() < 1e-12,
+        "{lo} {hi}"
+    );
+    // Square: no point of a round cap past the corners.
+    assert!(pts.iter().all(|p| (p.y - 0.04).abs() <= h + 1e-12));
+}
+
+/// A 20 mm line then a 15 mm-radius left turn, ending in the arc.
+fn arc_ending_chain() -> Vec<crate::sweep::Segment> {
+    use super::section::{arc, line};
+    let p = Point2::new;
+    vec![
+        line(1, p(0.0, 0.0), p(0.02, 0.0)).unwrap(),
+        arc(
+            2,
+            p(0.02, 0.015),
+            0.015,
+            p(0.02, 0.0),
+            p(0.035, 0.015),
+            true,
+        )
+        .unwrap(),
+    ]
+}
+
+/// A square or ramp end after an arc is refused as the form's length
+/// (question 2034): its pieces would meet the sweep's tori tangent along
+/// the section, which the union can't settle. At either end, round or
+/// flat, up or down; a round end there still builds elsewhere.
+#[test]
+fn square_and_ramp_ends_after_an_arc_are_refused_as_the_length() {
+    use super::super::BeadEnd::{Open, Ramp, Square};
+    use super::super::BeadProfile::{Flat, Round};
+    let run = 0.0015;
+    for up in [true, false] {
+        for (p, end) in [(Round, Square), (Flat, Square), (Flat, Ramp { run })] {
+            for ends in [[Open, end], [end, Open]] {
+                let mut chain = arc_ending_chain();
+                if ends[0] != Open {
+                    // The arc first: the same path run the other way.
+                    chain = chain
+                        .iter()
+                        .rev()
+                        .map(|g| super::chain::reversed(g, g.key.0).unwrap())
+                        .collect();
+                }
+                let s = FormSpec {
+                    chain,
+                    ..open_bead_at(up, p, ends)
+                };
+                let what = match super::tools::tools(OpKey(3), OpKey(4), &s, T) {
+                    Err(crate::Error::InvalidSheetMetal(SheetMetalError::BadFormSize {
+                        what,
+                        ..
+                    })) => Some(what),
+                    _ => None,
+                };
+                assert_eq!(what, Some(crate::FormSize::Length), "{up} {p:?} {ends:?}");
+            }
+        }
+    }
+}

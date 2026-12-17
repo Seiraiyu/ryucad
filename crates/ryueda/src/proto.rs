@@ -1076,6 +1076,9 @@ pub enum Request {
         /// A stackup as `board::stackup::Stackup`, its thicknesses lengths.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stackup: Option<Value>,
+        /// A preset's name: the board's rules re-judged under it (#1487).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preset: Option<String>,
         /// The board's revision.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -1354,6 +1357,10 @@ pub enum Request {
         /// Answer with counts and the first findings (ryueda 8.A).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         brief: bool,
+        /// Write even when the write adds DRC errors (#1565); refused
+        /// with `route_blocked` otherwise.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_errors: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
@@ -1379,6 +1386,10 @@ pub enum Request {
         /// Answer with counts and the first findings (ryueda 8.A).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         brief: bool,
+        /// Write even when the write adds DRC errors (#1565); refused
+        /// with `route_blocked` otherwise.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_errors: bool,
         board: String,
         track: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1457,6 +1468,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         via_in_pad: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
     #[serde(rename = "board.track.delete")]
@@ -1481,6 +1494,10 @@ pub enum Request {
         /// Answer with counts and the first findings (ryueda 8.A).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         brief: bool,
+        /// Write even when the write adds DRC errors (#1565); refused
+        /// with `route_blocked` otherwise.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_errors: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
@@ -1554,6 +1571,10 @@ pub enum Request {
         /// Answer with counts and the first findings (ryueda 8.A).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         brief: bool,
+        /// Write even when the write adds DRC errors (#1565); refused
+        /// with `route_blocked` otherwise.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_errors: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<Value>,
@@ -2301,6 +2322,9 @@ pub enum Request {
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
+        /// More nets, each's connections (ryueda 17.D's round).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
         /// A part (its designator or occurrence): only connections with an
         /// end on it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3784,6 +3808,7 @@ mod tests {
                 expected_revision: None,
                 dry_run: false,
                 brief: true,
+                allow_errors: false,
             },
             Request::LibAdd {
                 alias: "passives".into(),

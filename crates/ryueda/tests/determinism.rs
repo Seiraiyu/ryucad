@@ -48,6 +48,8 @@ mod rp2040;
 mod rp2040_board;
 #[path = "support/rp2040_parts.rs"]
 mod rp2040_parts;
+#[path = "support/rp2040_searched.rs"]
+mod rp2040_searched;
 #[path = "support/sallen_key.rs"]
 mod sallen_key;
 #[path = "support/usb_si.rs"]
@@ -678,6 +680,20 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// `to`: a copy of the buck as `make_buck` builds it on one thread, built
+/// once under `at` and copied for each run after (#1733). Its bytes are
+/// one thread's and eight's alike (`buck_board`'s goldens hold that), so
+/// the sections that read it built need not build it again: each build
+/// is some 150 commands, each a process, with a DRC behind every board
+/// write and waiver.
+fn buck_copy(at: &Path, to: &Path) {
+    let built = at.join("built");
+    if !built.exists() {
+        make_buck(&built, 1);
+    }
+    copy_dir(&built, to);
+}
+
 /// The buck's board on two branches (plan 14.C, `buck_board::sides`),
 /// merged: the status (commits stripped) and the files after every item
 /// is settled by its first repair, alike on one thread and eight. The buck
@@ -954,7 +970,7 @@ fn buck_board(golden: &mut Golden, at: &Path) {
         scene_copper.as_object_mut().unwrap().remove("token");
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
         assert_eq!(
-            assert_off_centre(&drc, id, BUCK_OFF_CENTRE),
+            unwaived(&assert_off_centre(&drc, id, BUCK_OFF_CENTRE)),
             serde_json::json!([]),
             "{drc}"
         );
@@ -1035,21 +1051,7 @@ fn buck_envelope(golden: &mut Golden, at: &Path) {
     let mut first: Option<Value> = None;
     for threads in [1, 8] {
         let board = at.join(format!("envelope{threads}")).join("board");
-        std::fs::create_dir_all(&board).unwrap();
-        ryueda(&board, 1, &["init", "--no-agents-md"]);
-        for (path, text) in buck_parts::footprints() {
-            let at = board.join(path);
-            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            std::fs::write(at, text).unwrap();
-        }
-        for args in buck::script()
-            .into_iter()
-            .chain(buck_parts::script())
-            .chain(buck_board::script())
-        {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            ryueda(&board, 1, &args);
-        }
+        buck_copy(at, &board);
         ryueda(&board, threads, &["board", "envelope", "apply", id, &file]);
         let strip = |mut v: Value| {
             if let Some(o) = v.as_object_mut() {
@@ -1082,7 +1084,7 @@ fn buck_queries(golden: &mut Golden, at: &Path) {
     let mut first: Option<Value> = None;
     for threads in [1, 8] {
         let board = at.join(format!("queries{threads}")).join("board");
-        make_buck(&board, 1);
+        buck_copy(at, &board);
         let strip = |mut v: Value| {
             if let Some(o) = v.as_object_mut() {
                 o.remove("revision");
@@ -1151,7 +1153,7 @@ fn buck_search(golden: &mut Golden, at: &Path) {
     let mut first: Option<Value> = None;
     for threads in [1, 8] {
         let board = at.join(format!("search{threads}")).join("board");
-        make_buck(&board, 1);
+        buck_copy(at, &board);
         let strip = |mut v: Value| {
             if let Some(o) = v.as_object_mut() {
                 o.remove("revision");
@@ -1342,7 +1344,7 @@ fn enclosure_board(golden: &mut Golden, at: &Path) {
     }
     let (show, drc, ipc, mcad) = first.unwrap();
     assert_eq!(
-        assert_off_centre(&drc, id, BUCK_OFF_CENTRE),
+        unwaived(&assert_off_centre(&drc, id, BUCK_OFF_CENTRE)),
         serde_json::json!([]),
         "{drc}"
     );
@@ -1416,10 +1418,13 @@ fn pcba_folder(doc: &Path, text: &[u8]) {
 fn buck_mcad(golden: &mut Golden, at: &Path) {
     let id = buck_board::BOARD;
     let mut first: Option<String> = None;
-    for threads in [1, 8] {
-        let board = at.join(format!("mcad{threads}")).join("board");
-        std::fs::create_dir_all(&board).unwrap();
-        ryueda(&board, 1, &["init", "--no-agents-md"]);
+    // The buck with its models, built once on one thread and copied for
+    // each run (as `buck_copy`).
+    let built = at.join("mcad-built");
+    {
+        let board = &built;
+        std::fs::create_dir_all(board).unwrap();
+        ryueda(board, 1, &["init", "--no-agents-md"]);
         for (path, text) in buck_models::footprints() {
             let at = board.join(path);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -1436,8 +1441,12 @@ fn buck_mcad(golden: &mut Golden, at: &Path) {
             .chain(buck_board::script())
         {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            ryueda(&board, 1, &args);
+            ryueda(board, 1, &args);
         }
+    }
+    for threads in [1, 8] {
+        let board = at.join(format!("mcad{threads}")).join("board");
+        copy_dir(&built, &board);
         let a = ryueda(&board, threads, &["board", "mcad", id, "--out", "mcad"]);
         assert!(a["counts"]["models"].as_u64().unwrap() >= 3, "{a}");
         let doc = std::fs::read_dir(board.join("mcad"))
@@ -1466,12 +1475,18 @@ fn buck_mcad(golden: &mut Golden, at: &Path) {
         .insert("board.buck.mcad".to_owned(), first.unwrap());
 }
 
-/// The RP2040 on four layers (ryueda 8.D), as agent round 8.D routed it
-/// (`support/rp2040_board.rs`): its pads, pours as filled, rules as
-/// resolved, renders, DRC (clean), copper, `board length --class qspi`,
-/// `board impedance` for both USB pairs, and every exported file, alike
-/// on one thread and eight.
+/// The RP2040 on four layers (ryueda 8.D), as agent round 8.D routed it.
 fn rp2040_board(golden: &mut Golden, at: &Path) {
+    rp2040_routed(golden, at, "board.rp2040", false);
+}
+
+/// The RP2040 on four layers as an agent round routed it, under `key`:
+/// 8.D's (`support/rp2040_board.rs`), or with `searched` 17.D's with its
+/// Tag-Connect (`support/rp2040_searched.rs`): its pads, pours as filled,
+/// rules as resolved, renders, DRC (clean), copper, `board length --class
+/// qspi`, `board impedance` for both USB pairs, and every exported file,
+/// alike on one thread and eight.
+fn rp2040_routed(golden: &mut Golden, at: &Path, key: &str, searched: bool) {
     type Got = (
         Value,
         Value,
@@ -1483,7 +1498,11 @@ fn rp2040_board(golden: &mut Golden, at: &Path) {
         BTreeMap<String, String>,
         Value,
     );
-    let id = rp2040_board::BOARD;
+    let id = if searched {
+        rp2040_searched::BOARD
+    } else {
+        rp2040_board::BOARD
+    };
     let mut first: Option<Got> = None;
     for threads in [1, 8] {
         let board = at.join(format!("t{threads}")).join("board");
@@ -1494,11 +1513,27 @@ fn rp2040_board(golden: &mut Golden, at: &Path) {
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
             std::fs::write(at, text).unwrap();
         }
-        for args in rp2040::script()
-            .into_iter()
-            .chain(rp2040_parts::script())
-            .chain(rp2040_board::script())
-        {
+        if searched {
+            let (path, text) = rp2040_parts::tag_connect_footprint();
+            std::fs::write(board.join(path), text).unwrap();
+        }
+        let script: Vec<Vec<String>> = if searched {
+            rp2040::script()
+                .into_iter()
+                .chain(rp2040_parts::script())
+                .chain(rp2040_parts::tag_connect())
+                .chain(rp2040_board::placed())
+                .chain(rp2040_parts::tag_connect_placed())
+                .chain(rp2040_searched::script())
+                .collect()
+        } else {
+            rp2040::script()
+                .into_iter()
+                .chain(rp2040_parts::script())
+                .chain(rp2040_board::script())
+                .collect()
+        };
+        for args in script {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             ryueda(&board, threads, &args);
         }
@@ -1533,7 +1568,11 @@ fn rp2040_board(golden: &mut Golden, at: &Path) {
         }
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
         assert_eq!(
-            assert_off_centre(&drc, id, RP2040_OFF_CENTRE),
+            unwaived(&assert_off_centre(
+                &drc,
+                id,
+                if searched { &[] } else { RP2040_OFF_CENTRE }
+            )),
             serde_json::json!([]),
             "{drc}"
         );
@@ -1588,21 +1627,19 @@ fn rp2040_board(golden: &mut Golden, at: &Path) {
         }
     }
     let (show, pours, rules, renders, drc, layout, islands, exported, extra) = first.unwrap();
-    golden.json("board.rp2040.show", &show);
-    golden.json("board.rp2040.pours", &pours);
-    golden.json("board.rp2040.rules", &rules);
+    golden.json(&format!("{key}.show"), &show);
+    golden.json(&format!("{key}.pours"), &pours);
+    golden.json(&format!("{key}.rules"), &rules);
     for (name, hash) in renders {
-        golden.got.insert(format!("board.rp2040.{name}"), hash);
+        golden.got.insert(format!("{key}.{name}"), hash);
     }
-    golden.json("board.rp2040.drc", &drc);
-    golden.json("board.rp2040.layout", &layout);
-    golden.json("board.rp2040.islands", &islands);
-    golden.json("board.rp2040.length", &extra["length"]);
-    golden.json("board.rp2040.pairs", &extra["pairs"]);
+    golden.json(&format!("{key}.drc"), &drc);
+    golden.json(&format!("{key}.layout"), &layout);
+    golden.json(&format!("{key}.islands"), &islands);
+    golden.json(&format!("{key}.length"), &extra["length"]);
+    golden.json(&format!("{key}.pairs"), &extra["pairs"]);
     for (name, hash) in exported {
-        golden
-            .got
-            .insert(format!("board.rp2040.export.{name}"), hash);
+        golden.got.insert(format!("{key}.export.{name}"), hash);
     }
 }
 
@@ -2149,8 +2186,20 @@ fn routes(golden: &mut Golden, at: &Path) {
             "28,5", "--id", "s1",
         ]);
         run(&[
-            "board", "track", "add", "main", "--net", &n2, "--layer", "top", "--path", "1,4.68",
-            "29,4.68", "--id", "s2",
+            "board",
+            "track",
+            "add",
+            "main",
+            "--net",
+            &n2,
+            "--layer",
+            "top",
+            "--path",
+            "1,4.68",
+            "29,4.68",
+            "--id",
+            "s2",
+            "--allow-errors",
         ]);
         let shoved = |v: &Value| json!({"tracks": v["tracks"], "track": v["track"], "via": v["via"], "shoved": v["shoved"], "length_nm": v["length_nm"]});
         let shove = run(&[
@@ -2566,6 +2615,9 @@ fn the_impedance_judges_cache_changes_no_verdict() {
             "usb_dp",
             "--at",
             &format!("{},{}", mm(end.x), mm(end.y)),
+            // Wherever it lands DRC may judge it too (#1565); the
+            // impedance verdict is what's compared.
+            "--allow-errors",
         ],
         &[],
     );
@@ -2592,6 +2644,31 @@ fn the_rp2040_board_is_bit_exact() {
     ));
     let dir = tempfile::tempdir().unwrap();
     rp2040_board(&mut golden, &dir.path().join("rp2040"));
+    golden.finish();
+}
+
+/// The RP2040 with its Tag-Connect (ryueda 17.D), as agent round 17.D
+/// routed it from the board placed (`support/rp2040_searched.rs`): the
+/// same reads as 8.D's board, in a golden file of its own and in release
+/// builds only, as 8.D's are.
+#[test]
+// Recorded under 7c6ef44fb's rules: #1475's via spacing in shoves
+// (`RouteWorld::via_floor`) refuses round 2's call 12 (r2-v0 moved to
+// 20.95,10.95), and its finished board has 7 `drc_via_in_pad` errors
+// on jlc-4l. Ignored until the round is recorded again (#1725).
+#[ignore = "recorded under the rules before #1475 (via_floor, drc_via_in_pad); re-record per #1725; golden/rp2040-searched.txt kept as its baseline"]
+fn the_rp2040_searched_board_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/rp2040-searched.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    rp2040_routed(
+        &mut golden,
+        &dir.path().join("searched"),
+        "board.rp2040-searched",
+        true,
+    );
     golden.finish();
 }
 
@@ -5235,6 +5312,22 @@ fn review(threads: usize) -> BTreeMap<String, String> {
         );
     }
     out
+}
+
+/// The DRC findings no waiver covers. The reference boards waive only
+/// their exposed pads' thermal vias (#1475), and those must be all.
+fn unwaived(findings: &serde_json::Value) -> serde_json::Value {
+    let all = findings.as_array().expect("findings");
+    for f in all.iter().filter(|f| !f["waived"].is_null()) {
+        assert_eq!(f["code"], "drc_via_in_pad", "{f}");
+        assert_eq!(f["waived"]["reason"], "thermal vias in EP, intended", "{f}");
+    }
+    serde_json::Value::Array(
+        all.iter()
+            .filter(|f| f["waived"].is_null())
+            .cloned()
+            .collect(),
+    )
 }
 
 /// The off-centre tracks (ryueda 22.B's `drc_connect_off_centre`) of

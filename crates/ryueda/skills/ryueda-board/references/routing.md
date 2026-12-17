@@ -8,7 +8,7 @@
 ryueda board unroute main R3
 ryueda board ratsnest main
 ryueda board route main --from R1/1 --to R3/1 --layer top --dry-run
-ryueda board route main --from R1/1 --to R3/1 --layer top --corners 90
+ryueda board route main --from R1/1 --to R3/1 --layer top --corners 90 --through 2.49,6
 ryueda board route main --connection ratsnest:rail:gnd:0 --layer top --via 6.5,5.5 --to-layer bottom --via 5.5,6.8 --to-layer top --dry-run
 ```
 
@@ -27,7 +27,7 @@ ryueda board via add main --net out --at 4.5,1.5 --dry-run
 ryueda board find-site main --via --net out --for R1/2 --count 1
 ```
 
-`track add`, `via add` and `hole add` write even when they add a DRC error. Use `--dry-run` and read its `drc.added` first. `find-site --via` gives legal via spots with the `--ops` to write them. Edit with `track edit|drag|delete` and `via move|delete`; `board unroute main R3` takes a part's tracks off (a junction that other routes use stays).
+`track add`, `track edit`, `via add` and `hole add` refuse a write that adds a DRC error naming what they wrote (`route_blocked`, with the findings); `--allow-errors` writes anyway. Use `--dry-run` and read its `drc.added` first. `find-site --via` gives legal via spots with the `--ops` to write them. Edit with `track edit|drag|delete` and `via move|delete`; `board unroute main R3` takes a part's tracks off (a junction that other routes use stays).
 
 ## Differential pairs and length
 

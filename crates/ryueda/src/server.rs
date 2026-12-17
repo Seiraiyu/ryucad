@@ -2698,6 +2698,7 @@ fn dispatch(
             cutouts,
             layers,
             stackup,
+            preset,
             expected_revision,
         } => crate::board::cmd::edit(
             session,
@@ -2707,6 +2708,7 @@ fn dispatch(
             cutouts.as_ref(),
             layers,
             stackup.as_ref(),
+            preset.as_deref(),
             expected_revision.as_deref(),
         ),
         Request::BoardDelete {
@@ -2791,6 +2793,7 @@ fn dispatch(
         Request::BoardTrackAdd {
             dry_run: _,
             brief: _,
+            allow_errors,
             board,
             net,
             layer,
@@ -2806,11 +2809,13 @@ fn dispatch(
                 &board,
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
+                allow_errors,
             )
         }
         Request::BoardTrackEdit {
             dry_run: _,
             brief: _,
+            allow_errors,
             board,
             track,
             net,
@@ -2829,6 +2834,7 @@ fn dispatch(
             path.as_ref(),
             lock,
             expected_revision.as_deref(),
+            allow_errors,
         ),
         Request::BoardSwap {
             dry_run: _,
@@ -2855,12 +2861,13 @@ fn dispatch(
             classes,
             layer,
             via_in_pad,
+            id,
             expected_revision,
         } => crate::board::fanoutcmd::fanout(
             session,
             &board,
             &serde_json::json!({"parts": parts, "nets": nets, "classes": classes,
-                                "layer": layer, "via_in_pad": via_in_pad}),
+                                "layer": layer, "via_in_pad": via_in_pad, "id": id}),
             expected_revision.as_deref(),
         ),
         Request::BoardUnroute {
@@ -2892,6 +2899,7 @@ fn dispatch(
         Request::BoardViaAdd {
             dry_run: _,
             brief: _,
+            allow_errors,
             board,
             net,
             at,
@@ -2911,6 +2919,7 @@ fn dispatch(
                 &board,
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
+                allow_errors,
             )
         }
         Request::BoardViaEdit {
@@ -2941,6 +2950,7 @@ fn dispatch(
         Request::BoardHoleAdd {
             dry_run: _,
             brief: _,
+            allow_errors,
             board,
             at,
             drill,
@@ -2954,6 +2964,7 @@ fn dispatch(
                 &board,
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
+                allow_errors,
             )
         }
         Request::BoardHoleDelete {
@@ -3006,8 +3017,12 @@ fn dispatch(
         Request::BoardRatsnest {
             board,
             net,
+            nets,
             reference,
-        } => crate::board::cmd::ratsnest(session, &board, net.as_deref(), reference.as_deref()),
+        } => {
+            let all: Vec<String> = net.into_iter().chain(nets).collect();
+            crate::board::cmd::ratsnest(session, &board, &all, reference.as_deref())
+        }
         Request::BoardLength { board, net, class } => {
             crate::board::lengthcmd::length(session, &board, net.as_deref(), class.as_deref())
         }

@@ -602,6 +602,23 @@ fn saddle_tangencies_at_shared_vertices_check() {
     assert_eq!(named(&body, &check_intersections(&body)), []);
 }
 
+/// #264: ctc_02's AP242 edition. Its cylinder and cone are tangent at
+/// the one vertex they share, a saddle whose trace fails beside 3–5 µm
+/// fillet edges; the tangent-vertex cover (design 1454, ryukei 30.A)
+/// settles the boxes it can't trace, and every body of the file checks
+/// clean.
+#[test]
+#[ignore = "needs the pinned corpus (scripts/fetch-corpus.sh)"]
+fn ctc_02s_saddle_contact_checks() {
+    let _serial = serial();
+    let Some(path) = pinned("NIST-PMI-STEP-Files/nist_ctc_02_asme1_ap242-e2.stp") else {
+        return;
+    };
+    for (rep, body) in bodies(&path) {
+        assert_eq!(named(&body, &check_intersections(&body)), [], "#{rep}");
+    }
+}
+
 /// ftc_07's planes against its spline faces enclosed the same patches
 /// again and again (61% of `jet_box` calls repeated): through the
 /// operation's table its check takes under 8 s on one thread.

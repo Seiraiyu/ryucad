@@ -23,6 +23,7 @@ use ryukei::sweep::{
 use ryukei::topo::Body;
 use ryukei_testkit::mesh::volume_and_area;
 use ryukei_testkit::nurbs::convert_body;
+use ryukei_testkit::prisms::{grown_volume, rounded_prism, rounded_section};
 use std::sync::Arc;
 
 const K: OpKey = OpKey(0xd0);
@@ -243,6 +244,59 @@ fn a_sweep_along_a_path_offsets() {
     let (shrunk, _) = offset_body(OFF, &b, &by(-d)).expect("shrinks");
     let w = s - 2.0 * d;
     near(volume(&shrunk, 2e-4), w * w * (l - 2.0 * d), 2e-3);
+}
+
+/// The rounded prism grown by `d` (Steiner's formula; every section convex).
+fn grown_rounded(a: f64, b: f64, h: f64, q: f64, d: f64) -> f64 {
+    let (area, per) = rounded_section(a, b, q);
+    grown_volume(area, per, h, d)
+}
+
+/// #1688: a prism with spline-arc corners grown by 0.02 refused
+/// `Uncertain`. Its local build's check left four corner `Offset` faces
+/// `CannotCheck` against the straight rims' cylinder fills, each pair
+/// tangent at the one vertex it shares, a saddle (the same contact as
+/// CTC 02's, #264). The tangent-vertex cover settles them (design 1454):
+/// it builds, to Steiner's volume, as its analytic twin does.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn the_spline_cornered_prism_grows_as_its_twin() {
+    let (a, b, h, q, d) = (1.0, 0.6, 0.5, 0.05, 0.02);
+    let want = grown_rounded(a, b, h, q, d);
+    let twin = offset_body(OFF, &rounded_prism(K, a, b, h, q, false).unwrap(), &by(d))
+        .unwrap()
+        .0;
+    let grown = offset_body(OFF, &rounded_prism(K, a, b, h, q, true).unwrap(), &by(d))
+        .unwrap()
+        .0;
+    assert_eq!(grown.counts().faces, twin.counts().faces);
+    near(volume(&twin, 2e-3), want, 1e-3);
+    near(volume(&grown, 2e-3), want, 1e-3);
+    let exact = |x: &Body| {
+        ryukei::measure::mass(x, 1.0, &Default::default())
+            .unwrap()
+            .volume
+            .value()
+    };
+    near(exact(&grown), want, 1e-8);
+}
+
+/// #1688's second row: grown past the corner radius (0.08 > 0.05) the
+/// rims take 29.A's fills, and the corners settle as at 0.02.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn the_spline_cornered_prism_grows_past_its_corners() {
+    let (a, b, h, q, d) = (1.0, 0.6, 0.5, 0.05, 0.08);
+    let grown = offset_body(OFF, &rounded_prism(K, a, b, h, q, true).unwrap(), &by(d))
+        .unwrap()
+        .0;
+    near(volume(&grown, 2e-3), grown_rounded(a, b, h, q, d), 1e-3);
 }
 
 /// Design 1448 (question 2013): spline-circle cylinders grown past their

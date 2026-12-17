@@ -2397,6 +2397,11 @@ enum BoardCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         stackup: Option<String>,
+        /// The board's preset (jlc-2l, jlc-4l or the project's own): its
+        /// rules, capabilities and default stackup apply from now on; a
+        /// board with its own stackup keeps it.
+        #[arg(long)]
+        preset: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2418,8 +2423,9 @@ enum BoardCmd {
         r#ref: Option<String>,
         /// X,Y (lengths; bare numbers in the project's unit). Re-placing a
         /// part keeps its constraints, group and designator place unless the
-        /// request changes them; --at puts it on the top unless --side says
-        /// bottom; without --at a placed part stays where it is, on its
+        /// request changes them, and its side unless --side is given (a part
+        /// placed for the first time is on the top unless --side says
+        /// bottom); without --at a placed part stays where it is, on its
         /// side, unless a constraint given doesn't hold there: then the
         /// legaliser moves it, its entry says moved_from and the answer's
         /// moved says from where to where. Parts placed by one request don't
@@ -2429,7 +2435,8 @@ enum BoardCmd {
         /// Degrees counterclockwise.
         #[arg(long, allow_hyphen_values = true)]
         rotation: Option<String>,
-        /// The side: top (the default) or bottom. A bottom part is its
+        /// The side: top or bottom; a placed part keeps its own, a new one
+        /// is on the top. A bottom part is its
         /// footprint mirrored about its own y axis, then turned by --rotation
         /// counterclockwise as seen from the top.
         #[arg(long)]
@@ -2678,7 +2685,9 @@ enum BoardCmd {
         /// --through or --via was given, search for one round the obstacle
         /// or through other layers by vias, each certified by DRC; the
         /// answer's `searched` says what it tried and chose. off: refuse as
-        /// asked. --mode strict never searches.
+        /// asked. --mode strict never searches. A search (and
+        /// --candidates) never uses an inner layer another net's pour
+        /// holds, a plane, unless the route starts or ends on it.
         #[arg(long)]
         search: Option<String>,
         /// Answer up to K routes DRC passes without writing (1 to 8),
@@ -2984,9 +2993,13 @@ enum BoardCmd {
     /// reads, over pads?) and open connections; each net's tracks, vias,
     /// layers and pours; the board's open connections, findings by code,
     /// copper density per 5 mm cell and free squares. --ref and --net
-    /// narrow it, each repeatable.
+    /// narrow it, each repeatable; a REF may also follow the board
+    /// (`board describe B U2`).
     Describe {
         board: String,
+        /// Parts or pads, as --ref names them.
+        #[arg(value_name = "REF")]
+        items: Vec<String>,
         #[arg(long = "ref")]
         refs: Vec<String>,
         #[arg(long = "net")]
@@ -3039,7 +3052,7 @@ enum BoardCmd {
     /// fanout.direction, .stub_max and .pads apply. --via-in-pad PAD lets
     /// one pad (an exposed pad) take its via in its own copper. What DRC
     /// passes is written as one change; the rest is listed under `left`
-    /// with why.
+    /// with why. --id P names the pad's copper P-<pad>-….
     Fanout {
         board: String,
         #[arg(value_name = "REF")]
@@ -3052,6 +3065,11 @@ enum BoardCmd {
         layer: Option<String>,
         #[arg(long = "via-in-pad", value_name = "PAD")]
         via_in_pad: Vec<String>,
+        /// Name what it writes: each pad's stub tracks <ID>-<pad>-0,
+        /// -1 … and its via <ID>-<pad>-v0, the pad as an ID (U3/57 as
+        /// u3-57), so a script can name them later.
+        #[arg(long)]
+        id: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3060,8 +3078,9 @@ enum BoardCmd {
     /// layer and point. --net for one net, --ref for a part's.
     Ratsnest {
         board: String,
+        /// Only these nets' connections; repeatable.
         #[arg(long)]
-        net: Option<String>,
+        net: Vec<String>,
         #[arg(long = "ref")]
         reference: Option<String>,
     },
@@ -3130,7 +3149,7 @@ enum BoardCmd {
 
 #[derive(Subcommand)]
 enum TrackCmd {
-    /// A track: --net, --layer and --path, or --ops for several (all or nothing).
+    /// A track: --net, --layer and --path, or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
     Add {
         board: String,
         /// The net: sda, s1/<net>, rail:gnd (`board show --pads` gives each pad's).
@@ -3155,10 +3174,14 @@ enum TrackCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "width", "path", "id"])]
         ops: Option<String>,
+        /// Write even if the write adds DRC errors; without it, such a
+        /// write is refused with route_blocked and the findings, as route's.
+        #[arg(long)]
+        allow_errors: bool,
         #[command(flatten)]
         expect: Expect,
     },
-    /// Change a track's net, layer, width or path.
+    /// Change a track's net, layer, width or path; refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
     Edit {
         board: String,
         track: String,
@@ -3182,6 +3205,10 @@ enum TrackCmd {
         /// Unlock it.
         #[arg(long)]
         unlock: bool,
+        /// Write even if the write adds DRC errors; without it, such a
+        /// write is refused with route_blocked and the findings, as route's.
+        #[arg(long)]
+        allow_errors: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3230,7 +3257,7 @@ enum TrackCmd {
 
 #[derive(Subcommand)]
 enum ViaCmd {
-    /// A via: --net and --at (through the board unless --from or --to), or --ops for several (all or nothing).
+    /// A via: --net and --at (through the board unless --from or --to), or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
     Add {
         board: String,
         #[arg(long)]
@@ -3261,6 +3288,10 @@ enum ViaCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id", "diameter_on", "unused"])]
         ops: Option<String>,
+        /// Write even if the write adds DRC errors; without it, such a
+        /// write is refused with route_blocked and the findings, as route's.
+        #[arg(long)]
+        allow_errors: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3316,7 +3347,7 @@ enum ViaCmd {
 
 #[derive(Subcommand)]
 enum HoleCmd {
-    /// An unplated hole: --at and --drill, or --ops for several (all or nothing).
+    /// An unplated hole: --at and --drill, or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
     Add {
         board: String,
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
@@ -3329,6 +3360,10 @@ enum HoleCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["at", "drill", "id"])]
         ops: Option<String>,
+        /// Write even if the write adds DRC errors; without it, such a
+        /// write is refused with route_blocked and the findings, as route's.
+        #[arg(long)]
+        allow_errors: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -6936,8 +6971,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             cutouts,
             layers,
             stackup,
+            preset,
             expect,
         }) => Request::BoardEdit { dry_run: false, brief: false,
+            preset: preset.clone(),
             board: board.clone(),
             name: name.clone(),
             outline: outline
@@ -7151,7 +7188,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ask["net"] = serde_json::json!(net);
             Request::BoardPair { dry_run: false, brief: false, board: board.clone(), ask, expected_revision: expect.expect.clone() }
         }
-        Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, expect })) => Request::BoardTrackAdd { dry_run: false, brief: false,
+        Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, allow_errors, expect })) => Request::BoardTrackAdd { dry_run: false, brief: false, allow_errors: *allow_errors,
             board: board.clone(),
             net: net.clone(),
             layer: layer.clone(),
@@ -7161,10 +7198,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Track(TrackCmd::Edit { board, track, net, layer, width, path, ops, lock, unlock, expect })) => match ops {
+        Command::Board(BoardCmd::Track(TrackCmd::Edit { board, track, net, layer, width, path, ops, lock, unlock, allow_errors, expect })) => match ops {
             Some(o) => {
                 let (net, layer, width, path) = track_edit_ops(&json_arg("--ops", o)?)?;
-                Request::BoardTrackEdit { dry_run: false, brief: false,
+                Request::BoardTrackEdit { dry_run: false, brief: false, allow_errors: *allow_errors,
                     board: board.clone(),
                     track: track.clone(),
                     net,
@@ -7175,7 +7212,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                     expected_revision: expect.expect.clone(),
                 }
             }
-            None => Request::BoardTrackEdit { dry_run: false, brief: false,
+            None => Request::BoardTrackEdit { dry_run: false, brief: false, allow_errors: *allow_errors,
                 board: board.clone(),
                 track: track.clone(),
                 net: net.clone(),
@@ -7207,7 +7244,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             tracks: tracks.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, diameter_on, unused, ops, expect })) => Request::BoardViaAdd { dry_run: false, brief: false,
+        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, diameter_on, unused, ops, allow_errors, expect })) => Request::BoardViaAdd { dry_run: false, brief: false, allow_errors: *allow_errors,
             diameter_on: diameter_on.clone(),
             unused: unused.clone(),
             board: board.clone(),
@@ -7234,7 +7271,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             vias: vias.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, id, ops, expect })) => Request::BoardHoleAdd { dry_run: false, brief: false,
+        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, id, ops, allow_errors, expect })) => Request::BoardHoleAdd { dry_run: false, brief: false, allow_errors: *allow_errors,
             board: board.clone(),
             at: at.as_deref().map(|a| point_arg("--at", a)).transpose()?,
             drill: drill.clone(),
@@ -7302,7 +7339,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             reference,
         }) => Request::BoardRatsnest {
             board: board.clone(),
-            net: net.clone(),
+            net: None,
+            nets: net.clone(),
             reference: reference.clone(),
         },
         Command::Board(BoardCmd::Length { board, net, class }) => Request::BoardLength {
@@ -7342,6 +7380,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             classes,
             layer,
             via_in_pad,
+            id,
             expect,
         }) => Request::BoardFanout {
             dry_run: false,
@@ -7352,6 +7391,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             classes: classes.clone(),
             layer: layer.clone(),
             via_in_pad: via_in_pad.clone(),
+            id: id.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Unroute {
@@ -7399,9 +7439,9 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                     "to_layer": to_layer, "count": count}),
             }
         }
-        Command::Board(BoardCmd::Describe { board, refs, nets }) => Request::BoardDescribe {
+        Command::Board(BoardCmd::Describe { board, items, refs, nets }) => Request::BoardDescribe {
             board: board.clone(),
-            refs: refs.clone(),
+            refs: items.iter().chain(refs).cloned().collect(),
             nets: nets.clone(),
         },
         Command::Board(BoardCmd::Overlaps { board, kind, layer }) => Request::BoardOverlaps {
