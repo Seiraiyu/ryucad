@@ -218,3 +218,16 @@ The design is document 1361 in the Coxswain planning project `ryucad-ryukei`; th
 - **Boxes** follow Altium: left to right holds what is wholly inside, right to left what touches; Shift adds, Ctrl/Cmd removes. Boards test polygons on visible layers exactly (`i128`); sheets test owners' boxes and pins' two points. Arming a comment's area wins over a box.
 - **Find** (Mod+F) asks `query` as the text changes (once per text, a late answer for older text dropped) over the active canvas: the board when the Board tile is the active tab, else the shown sheet's block. Enter selects through `selection.set {query}`, so the answer's 10,000 cap never limits it; the query joins `ui.recent_queries` (20).
 - **Acting:** Delete (tracks, vias, drawings, keepouts: one write a board and kind), Set width (one `board.track.edit` a track) and Set net class (one `net.edit` a sheet net; board nets are set on their sheet). Until stage 15's `batch`, a chain of writes is sent one at a time, each guarded by the revision the last answered, and the toast says how many undo steps it made; a refusal stops the chain and says how far it got.
+
+## Rules and stackup in the window (decided in ryueda 19.D)
+
+- **Two tiles over two models.** `core/rules.rs` and `core/stackup.rs` hold no egui; `ui/rules.rs` and `ui/stackup.rs` draw them, opened by `view.rules` and `view.stackup` (the board's context menu too) on the right. egui's panels don't nest inside a tile here, so each tile is a `horizontal_top` of tree (or cross-section) and page.
+- **Dry runs, 300 ms after typing stops** (`Window::tick`), sent as a `Call` with its preview (15.A's `dry_run` at the params' top level, `core::window::call`). A rule edit's DRC delta shows under the form and is dropped when the edits changed since; the stackup's proposal is `board.stackup --stackup`, so impedance and warnings follow the table; lint weights dry-run `lint.configure` for its score.
+- **Writes are guarded** by the board's revision (`board.rules.*`, `board.edit`) or the project's (`net.edit`, `rail.edit`, `class.*`, `erc.configure`, `lint.configure`, `preset.*`). A refusal toasts and keeps the form; a failed read greys the last answer.
+- **Units are sent as typed** (`0.09mm`, `3.5mil`): the window checks a length with `ryueda::coord::nm` in the project's default unit (`project.info`) and against the preset's floor first; the daemon judges every write.
+- **Scoped rules** (16.A) are `file.scoped[id]` with `set`; the page edits the scope in the query's text form and sends its JSON (`querytext::parse`), and Remove sends `ids`.
+- **Class membership is by block net and rail** (`class list --members`, question 2031): Add member takes `<block>/<net>` or `rail/<id>` and sends `net.edit` or `rail.edit --class`.
+- **ERC and lint.** The window holds no ERC severities, so the ERC page offers the codes the project's findings carry and a typed code, each to error, warning or off.
+- **Rule and Why?** A board finding with a `rule` has a Rule button that opens its page (`rule:<id>` a scoped rule, `class:<id>` a class, `preset:` the preset, else the defaults); Why? on two selected board items asks `board.rules.explain` and lists its answer above the page.
+- **Change preset** sends 3p2's `board edit --preset`, dry run first (its delta and warnings shown), then Apply.
+
