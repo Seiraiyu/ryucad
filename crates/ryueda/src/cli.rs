@@ -774,6 +774,21 @@ enum Command {
         #[arg(long)]
         of: Option<String>,
     },
+    /// Many writes as one change (ryueda 15.B). FILE (or - for stdin)
+    /// holds {"ops": [{"method", "params"}], "expect"?, "dry_run"?, …}, a
+    /// bare array of ops, or JSON lines of ops: each op a request as the
+    /// daemon takes it. They run in order, each seeing the ones before; the
+    /// first refusal stops the batch and nothing is written. DRC is judged
+    /// once, on the end state. One activity entry, one undo. --dry-run,
+    /// --brief and --allow-errors apply to the whole batch.
+    Batch {
+        /// The batch file, or - for stdin.
+        file: String,
+        #[command(flatten)]
+        long: LongArgs,
+        #[command(flatten)]
+        expect: Expect,
+    },
     /// Undo your latest change, or the entry given.
     Undo { entry: Option<u64> },
     /// Redo your latest undo, or the entry given.
@@ -3933,6 +3948,13 @@ fn json_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
 }
 
 /// Whether a flag of this command has read stdin (`-`): only one may.
+thread_local! {
+    /// A batch file's own dry_run, brief and allow_errors (ryueda 15.B),
+    /// joined to the global flags.
+    static BATCH_PREVIEW: std::cell::Cell<(bool, bool, bool)> =
+        const { std::cell::Cell::new((false, false, false)) };
+}
+
 static STDIN_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A JSON-valued flag's text (#1196): `@FILE` reads FILE, relative to
@@ -5532,6 +5554,23 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             reference: reference.clone(),
             participant: participant.clone(),
         },
+        Command::Batch { file, expect, .. } => {
+            let given = if file == "-" {
+                "-".to_owned()
+            } else {
+                format!("@{}", here.join(file).display())
+            };
+            let text = json_text(&given).map_err(|m| Error::new(Code::Io, m).with("path", file))?;
+            let f = ryueda::batch::read(&text)?;
+            let mut params = json!({"ops": f.ops});
+            if let Some(e) = expect.expect.clone().or(f.expect) {
+                params["expect"] = json!(e);
+            }
+            ryueda::client::absolute_params("batch", &mut params, here);
+            // The file's own preview joins the global flags (`run`).
+            BATCH_PREVIEW.with(|p| p.set((f.dry_run, f.brief, f.allow_errors)));
+            Request::from_rpc("batch", Some(params))?
+        }
         Command::Undo { entry } => Request::Undo { entry: *entry },
         Command::Redo { entry } => Request::Redo { entry: *entry },
         Command::Footprint(FootprintCmd::Show { footprint }) => Request::FootprintShow {
@@ -8220,7 +8259,11 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 }
             }
             let mut req = Call::from(req);
-            req.set_preview(cli.dry_run, cli.brief, cli.allow_errors)?;
+            let (d, b, a) = match cmd {
+                Command::Batch { .. } => BATCH_PREVIEW.with(std::cell::Cell::get),
+                _ => (false, false, false),
+            };
+            req.set_preview(cli.dry_run || d, cli.brief || b, cli.allow_errors || a)?;
             if let Request::RequestCancel { name, .. } = &mut req.req {
                 *name = participant(cli);
             }
@@ -8311,6 +8354,7 @@ fn long_ask(cmd: &Command) -> Option<ryu_session::job::Ask> {
         }) => long,
         Command::Sim(SimCmd::Run { long, .. }) => long,
         Command::Libcomp(LibcompCmd::Create { long, .. }) => long,
+        Command::Batch { long, .. } => long,
         _ => return None,
     };
     Some(ryu_session::job::Ask {

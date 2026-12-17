@@ -139,6 +139,74 @@ pub fn run(
     Ok(json!({"ops": answers, "written": written.len()}))
 }
 
+/// What a batch file holds (`ryueda batch FILE`): its ops, and the
+/// batch's own `expect` and preview, which the CLI's flags override.
+#[derive(Debug, Default, PartialEq)]
+pub struct File {
+    pub ops: Vec<BatchOp>,
+    pub expect: Option<String>,
+    pub dry_run: bool,
+    pub brief: bool,
+    pub allow_errors: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Whole {
+    ops: Vec<BatchOp>,
+    #[serde(default)]
+    expect: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    brief: bool,
+    #[serde(default)]
+    allow_errors: bool,
+}
+
+/// Reads a batch file: an object `{ops, expect?, dry_run?, brief?,
+/// allow_errors?}`, a bare array of ops, or JSON lines with one op a
+/// line (blank lines skipped). `invalid_document` says what doesn't read,
+/// and on which line.
+pub fn read(text: &str) -> Result<File> {
+    let bad = |m: String| Error::new(Code::InvalidDocument, m);
+    let whole = text.trim_start();
+    // One JSON value (an object with `ops`, or an array) is the whole file.
+    if let Ok(v) = serde_json::from_str::<Value>(whole)
+        && (v.is_array() || v.get("ops").is_some())
+    {
+        if v.is_array() {
+            let ops: Vec<BatchOp> =
+                serde_json::from_value(v).map_err(|e| bad(format!("batch: {e}")))?;
+            return Ok(File {
+                ops,
+                ..File::default()
+            });
+        }
+        let w: Whole = serde_json::from_value(v).map_err(|e| bad(format!("batch: {e}")))?;
+        return Ok(File {
+            ops: w.ops,
+            expect: w.expect,
+            dry_run: w.dry_run,
+            brief: w.brief,
+            allow_errors: w.allow_errors,
+        });
+    }
+    let mut ops = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let op: BatchOp = serde_json::from_str(line)
+            .map_err(|e| bad(format!("batch line {}: {e}", n + 1)).with("line", n + 1))?;
+        ops.push(op);
+    }
+    Ok(File {
+        ops,
+        ..File::default()
+    })
+}
+
 /// What a batch's `expect` is checked against, and its answer's
 /// `revision`: a hash of every revision `server::revisions` gives
 /// (project, blocks, layouts, boards, libraries, standards, style), in
@@ -427,6 +495,26 @@ mod tests {
         assert_eq!(e.code, Code::Cancelled, "{e:?}");
         assert!(e.details["op"].is_u64(), "{e:?}");
         assert_eq!(on_disk(dir.path()), before);
+    }
+
+    #[test]
+    fn a_batch_file_is_an_object_an_array_or_json_lines() {
+        let one = r#"{"method":"net.add","params":{"block":"b","name":"A"}}"#;
+        let obj = format!(r#"{{"ops":[{one}],"expect":"r1","dry_run":true}}"#);
+        let r = read(&obj).unwrap();
+        assert_eq!(
+            (r.ops.len(), r.expect.as_deref(), r.dry_run),
+            (1, Some("r1"), true)
+        );
+        let arr = format!("[{one},{one}]");
+        assert_eq!(read(&arr).unwrap().ops.len(), 2);
+        let lines = format!("{one}\n\n{one}\n{one}\n");
+        assert_eq!(read(&lines).unwrap().ops.len(), 3);
+        // One op alone on one line is a line, not a whole file.
+        assert_eq!(read(&format!("{one}\n")).unwrap().ops.len(), 1);
+        let e = read("{\"method\": 3}\n").unwrap_err();
+        assert_eq!(e.code, Code::InvalidDocument, "{e:?}");
+        assert_eq!(e.details["line"], 1, "{e:?}");
     }
 
     fn op(method: &str, params: Value) -> BatchOp {

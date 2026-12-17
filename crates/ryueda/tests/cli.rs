@@ -1461,6 +1461,72 @@ fn every_write_dry_runs() {
     );
 }
 
+/// ryueda 15.B: a batch from a file, both ways: one change, one entry,
+/// one undo; its dry run writes nothing; a refusal names its op.
+#[test]
+fn a_batch_is_one_entry_and_one_undo() {
+    let p = Pair::breakout();
+    let ops = r#"{"method":"net.add","params":{"block":"breakout","name":"SPARE1","id":"spare1"}}
+{"method":"net.add","params":{"block":"breakout","name":"SPARE2","id":"spare2"}}
+{"method":"rail.edit","params":{"rail":"vin","name":"VBUS"}}
+"#;
+    p.write("board/ops.jsonl", ops);
+    let files = |top: &Path| ryueda_files(&top.join("board"));
+    let before = (files(&p.direct), files(&p.daemon));
+    let v = p.ok(&["batch", "ops.jsonl", "--dry-run"]);
+    assert_eq!(v["dry_run"], json!(true), "{v}");
+    assert_eq!((files(&p.direct), files(&p.daemon)), before);
+    let v = p.ok(&["batch", "ops.jsonl"]);
+    assert_eq!(v["ops"].as_array().unwrap().len(), 3, "{v}");
+    assert!(v["revision"].is_string(), "{v}");
+    let run = |args: &[&str]| p.run_in(&p.daemon, "board", args);
+    let (_, h) = run(&["history", "--limit", "1"]);
+    assert_eq!(h["result"]["entries"][0]["method"], json!("batch"), "{h}");
+    assert_eq!(run(&["undo"]).0, 0);
+    assert_eq!(files(&p.daemon), before.1);
+    // A refusal names its op and writes nothing.
+    p.write(
+        "board/bad.json",
+        r#"[{"method":"net.add","params":{"block":"breakout","name":"X","id":"x"}},
+            {"method":"net.add","params":{"block":"nope","name":"Y"}}]"#,
+    );
+    let e = p.fails(&["batch", "bad.json"], "not_found", 1);
+    assert_eq!(e["details"]["op"], json!(1), "{e}");
+    assert!(!p.direct.join("board/blocks/breakout/nets/x.json").exists());
+}
+
+/// ryueda 15.B: a batch is judged on its end state. A via moved onto
+/// another net's track and moved back passes; left there, the batch is
+/// refused (`route_blocked`, `op: null`), unless --allow-errors.
+#[test]
+fn a_batch_is_judged_on_its_end_state() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let b = breakout_board::BOARD;
+    // A via 0.3 mm from g_c3 (rail:gnd at 9.7, 1.15): their holes
+    // overlap, an error the guard refuses unless it is gone by the end.
+    let add = json!({"method": "board.via.add", "params": {"board": b,
+        "net": "rail:gnd", "at": ["10.0", "1.15"], "id": "close"}})
+    .to_string();
+    let delete = json!({"method": "board.via.delete", "params": {"board": b,
+        "vias": ["close"]}})
+    .to_string();
+    p.write("board/round.jsonl", &format!("{add}\n{delete}\n"));
+    let v = p.ok(&["batch", "round.jsonl"]);
+    assert!(
+        v["ops"][0]["result"].get("drc").is_none(),
+        "no op answers its own DRC: {v}"
+    );
+    p.write("board/stay.jsonl", &format!("{add}\n"));
+    let e = p.fails(&["batch", "stay.jsonl"], "route_blocked", 1);
+    assert_eq!(e["details"]["op"], Value::Null, "{e}");
+    let v = p.ok(&["batch", "stay.jsonl", "--allow-errors"]);
+    assert!(!v["allowed"].as_array().unwrap().is_empty(), "{v}");
+}
+
 /// ryueda 15.B: every path the CLI makes absolute is one a batch or a
 /// stdio line gets made absolute too (client::PATH_PARAMS).
 #[test]
