@@ -1461,6 +1461,30 @@ fn every_write_dry_runs() {
     );
 }
 
+/// ryueda 15.B: every path the CLI makes absolute is one a batch or a
+/// stdio line gets made absolute too (client::PATH_PARAMS).
+#[test]
+fn the_clis_absolute_paths_are_the_path_params() {
+    let cli = include_str!("../src/cli.rs");
+    let mut fields: Vec<&str> = cli
+        .lines()
+        .filter(|l| l.contains("absolute(here,") || l.contains(": all("))
+        .filter(|l| !l.contains("fn ") && !l.contains("let all"))
+        .filter_map(|l| l.trim().split(':').next())
+        .collect();
+    fields.sort();
+    fields.dedup();
+    assert!(fields.len() >= 8, "{fields:?}");
+    for f in fields {
+        assert!(
+            ryueda::client::PATH_PARAMS
+                .iter()
+                .any(|(_, ks)| ks.contains(&f)),
+            "{f} is made absolute by the CLI but isn't in client::PATH_PARAMS"
+        );
+    }
+}
+
 /// The table names every write and nothing else, and each covering test
 /// exists and runs a dry run.
 #[test]
