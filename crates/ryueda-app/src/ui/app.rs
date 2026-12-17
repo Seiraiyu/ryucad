@@ -161,6 +161,10 @@ impl App {
             "comment.request" => w.comment_on_selection(Type::Request),
             "comment.assume" => w.comment_on_selection(Type::Assumption),
             "comment.area" => w.comment_on_area(),
+            "edit.find" => w.find.open(),
+            "edit.delete" => w.act_delete(),
+            "edit.set_width" => w.asking = Some(crate::core::act::Asking::Width("0.25mm".into())),
+            "edit.set_class" => w.asking = Some(crate::core::act::Asking::Class(String::new())),
             "view.comments" => w.open_comments(),
             _ => {}
         }
@@ -526,6 +530,7 @@ impl App {
             self.people(ui);
         });
         egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
+        let mut central: Option<egui::Rect> = None;
         egui::CentralPanel::default().show(ui, |ui| match &mut self.screen {
             Screen::Failed(e) => {
                 ui.heading("ryueda can't open this project");
@@ -536,6 +541,7 @@ impl App {
                 ));
             }
             Screen::Opened(w) => {
+                central = Some(ui.max_rect());
                 let mut copy = None;
                 let mut b = Behavior {
                     w,
@@ -550,6 +556,10 @@ impl App {
                 }
             }
         });
+        if let (Screen::Opened(w), Some(c)) = (&mut self.screen, central) {
+            crate::ui::find::show(&ctx, w, c);
+            crate::ui::act::show(&ctx, w);
+        }
         self.palette(&ctx);
         self.compare_with(&ctx);
         self.toasts(&ctx);

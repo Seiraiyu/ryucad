@@ -1485,7 +1485,8 @@ fn hole_callout(
         .to_owned();
     let (pid, rev) = part_of(session, plan, src, body)?;
     let holes = crate::holes::at(session, &pid, &rev)?;
-    let row = holes.of_face(&solid, &name).ok_or_else(not)?.0;
+    let found = holes.of_face(&solid, &name);
+    let row = found.first().ok_or_else(not)?.0;
     let hid = row.feature.clone();
     let (part, _, _) = session.node(&pid, &rev)?;
     let Some(Ok(crate::doc::files::Feature::Hole(h))) = part.features.get(&hid) else {
@@ -1497,7 +1498,27 @@ fn hole_callout(
         .filter(|x| x.feature == hid && x.solid.as_str() == solid)
         .count()
         .max(1);
-    let lines = hole::lines(h, &row.sizes, units, standard, n);
+    let mut lines = hole::lines(h, &row.sizes, units, standard, n);
+    // A shared wall (#1463): each other hole feature holding it calls out
+    // too, its lines after, in feature order.
+    let mut also: Vec<Id> = Vec::new();
+    for (other, _) in found.iter().skip(1) {
+        if other.feature == hid || also.contains(&other.feature) {
+            continue;
+        }
+        let Some(Ok(crate::doc::files::Feature::Hole(oh))) = part.features.get(&other.feature)
+        else {
+            continue;
+        };
+        let k = holes
+            .rows
+            .iter()
+            .filter(|x| x.feature == other.feature && x.solid.as_str() == solid)
+            .count()
+            .max(1);
+        lines.extend(hole::lines(oh, &other.sizes, units, standard, k));
+        also.push(other.feature.clone());
+    }
     // The bore's circle seen end on: the leader meets it at 45°.
     let tip = match &r.feat {
         Feat::Round {
@@ -1522,7 +1543,12 @@ fn hole_callout(
             None => json!([f.upper.si, f.lower.si]),
         };
     }
-    let thread = row.sizes.thread.is_some();
+    if !also.is_empty() {
+        let mut all = vec![hid.clone()];
+        all.extend(also.iter().cloned());
+        report["holes"] = json!(all);
+    }
+    let thread = found.iter().any(|(r, _)| r.sizes.thread.is_some());
     Ok((lines, (pid, hid), report, tip, thread))
 }
 
@@ -1615,7 +1641,9 @@ fn form_callout(
             line.push(Run::Symbol(Symbol::Diameter));
             line.push(Run::Text(format!("{}{by}{}", len(diameter), len(height))));
         }
-        Shape::Bead { width, depth, flat } => line.push(Run::Text(format!(
+        Shape::Bead {
+            width, depth, flat, ..
+        } => line.push(Run::Text(format!(
             "BEAD {}{by}{} {}",
             len(width),
             len(depth),

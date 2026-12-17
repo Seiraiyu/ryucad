@@ -277,6 +277,7 @@ details! {
         alias("parameter", "param"),
         key("sketch", Str, "The sketch asked for."),
         key("block", Str, "The block asked for."),
+        key("topic", Str, "The docs topic asked for (`ryucad docs`)."),
         key("sheet", Str, "The sheet asked for."),
         key("sheets", Arr, "The sheets there are."),
         key("net", Str, "The net asked for."),
@@ -560,6 +561,10 @@ details! {
         key("plated", Bool, "Whether the hole is plated."),
         key("rule_nm", Num, "The hole clearance asked for, in nanometres."),
     ],
+    DrcViaInPad => [
+        key("layer", Str, "The outer copper layer the via meets the pad on."),
+        key("uncertain", Bool, "Whether the verdict is uncertain."),
+    ],
     ImportConflict => [
         key("item", Str, "The item whose field changed on both sides."),
         key("key", Str, "The item's key in the source."),
@@ -623,6 +628,12 @@ details! {
     ],
     BoardPresetNotFound => [
         key("preset", Str, "The preset asked for."),
+    ],
+    PresetLayersMismatch => [
+        key("preset", Str, "The board's preset."),
+        key("preset_layers", Num, "Its copper layers."),
+        key("layers", Num, "The board's copper layers."),
+        key("presets", Arr, "The presets with the board's count: `board edit --preset` takes one."),
     ],
     RuleBelowPreset => [
         key("floor_nm", Num, "The preset's floor, in nanometres."),
@@ -1658,6 +1669,12 @@ details! {
         key("comment", Str, "The assumption."),
         key("pins", Arr, "What it marks."),
         key("confirm", Str, "What would confirm it."),
+    ],
+    QueryInvalid => [
+        key("term", Str, "The term that doesn't read, as written."),
+        key("at", Num, "Its byte offset in the text form, when it was text."),
+        key("keys", Arr, "The keys a query takes, when the key was unknown."),
+        key("kinds", Arr, "The kinds `kind` takes, when the kind was unknown."),
     ],
 }
 

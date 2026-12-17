@@ -49,12 +49,33 @@ pub struct Pipe {
     /// The frame's enclosures over each of [`Pipe::stretches`], made on
     /// first use.
     frames: Vec<OnceLock<Option<Vec<FrameBox>>>>,
+    /// Built by [`Pipe::new_folding`] or [`Pipe::on_rail_folding`]:
+    /// certified without `r κ < 1`, so it may fold. Only the global
+    /// offset's envelope makes one, for a face it drops untested
+    /// (design 1448).
+    folds: bool,
+    /// Built by [`Pipe::banded`]: certified regular over this range of
+    /// `θ` alone, which is its domain there (not periodic).
+    band: Option<[f64; 2]>,
 }
 
 impl PartialEq for Pipe {
     fn eq(&self, other: &Self) -> bool {
-        (&self.spine, self.radius, &self.anchor, &self.rail)
-            == (&other.spine, other.radius, &other.anchor, &other.rail)
+        (
+            &self.spine,
+            self.radius,
+            &self.anchor,
+            &self.rail,
+            self.folds,
+            self.band,
+        ) == (
+            &other.spine,
+            other.radius,
+            &other.anchor,
+            &other.rail,
+            other.folds,
+            other.band,
+        )
     }
 }
 
@@ -263,6 +284,17 @@ impl Pipe {
     /// anchor's normal, so the frame is defined; and `r` times its
     /// curvature stays below 1, so the pipe never folds.
     pub fn new(spine: Curve, radius: f64, anchor: Surface) -> Result<Self, Error> {
+        Self::new_in(spine, radius, anchor, false)
+    }
+
+    /// [`Pipe::new`] without `r κ < 1`: a pipe that may fold past its
+    /// spine's curvature, for the envelope's faces that are dropped
+    /// untested (design 1448).
+    pub(crate) fn new_folding(spine: Curve, radius: f64, anchor: Surface) -> Result<Self, Error> {
+        Self::new_in(spine, radius, anchor, true)
+    }
+
+    fn new_in(spine: Curve, radius: f64, anchor: Surface, folds: bool) -> Result<Self, Error> {
         if !radius.is_finite() {
             return Err(Error::NonFinite);
         }
@@ -293,6 +325,8 @@ impl Pipe {
             flat,
             bounds,
             frames: Vec::new(),
+            folds,
+            band: None,
         };
         let pipe = Self {
             frames: pipe.stretches().iter().map(|_| OnceLock::new()).collect(),
@@ -322,6 +356,41 @@ impl Pipe {
         pcurve: Curve2,
         map: [f64; 2],
     ) -> Result<Self, Error> {
+        Self::on_rail_in(spine, radius, anchor, pcurve, map, false)
+    }
+
+    /// [`Pipe::on_rail`] without `r κ < 1` (see [`Pipe::new_folding`]).
+    pub(crate) fn on_rail_folding(
+        spine: Curve,
+        radius: f64,
+        anchor: Surface,
+        pcurve: Curve2,
+        map: [f64; 2],
+    ) -> Result<Self, Error> {
+        Self::on_rail_in(spine, radius, anchor, pcurve, map, true)
+    }
+
+    /// Whether a folding pipe is regular after all: certified again as
+    /// [`Pipe::new`] would.
+    fn regular_as_built(&self) -> bool {
+        let mut p = self.clone();
+        p.folds = false;
+        p.certify().is_ok()
+    }
+
+    /// Whether the pipe may fold ([`Pipe::new_folding`]).
+    pub(crate) fn folds(&self) -> bool {
+        self.folds
+    }
+
+    fn on_rail_in(
+        spine: Curve,
+        radius: f64,
+        anchor: Surface,
+        pcurve: Curve2,
+        map: [f64; 2],
+        folds: bool,
+    ) -> Result<Self, Error> {
         if !radius.is_finite() || !map.iter().all(|x| x.is_finite()) {
             return Err(Error::NonFinite);
         }
@@ -348,6 +417,8 @@ impl Pipe {
             flat,
             bounds,
             frames: Vec::new(),
+            folds,
+            band: None,
         };
         let pipe = Self {
             frames: pipe.stretches().iter().map(|_| OnceLock::new()).collect(),
@@ -419,9 +490,19 @@ impl Pipe {
             }
         }
         let (c, cp) = spine_jets(d);
-        self.frame(c, cp, self.rail_box(range)?)?;
+        let (e1, e2) = self.frame(c, cp, self.rail_box(range)?)?;
         let dot = |a: IVec3, b: IVec3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let speed2 = dot(d[1], d[1]);
+        if let Some(band) = self.band {
+            // `P_s · c' = |c'|² - r u(θ) · c''` with `u = cos θ e₁ +
+            // sin θ e₂` (e₁, e₂ ⟂ c', so e·c' = 0 and e'·c' = -e·c''):
+            // positive over the band, the pipe is regular there.
+            let (cos, sin) = trig_box(band);
+            let v = |e: JVec<Interval>| [e[0].v, e[1].v, e[2].v];
+            let u: IVec3 = core::array::from_fn(|k| cos * v(e1)[k] + sin * v(e2)[k]);
+            let f = speed2 - Interval::point(self.radius) * dot(u, d[2]);
+            return (speed2.lo() > 0.0 && (self.folds || f.lo() > 0.0)).then_some(true);
+        }
         let cross: IVec3 = [
             d[1][1] * d[2][2] - d[1][2] * d[2][1],
             d[1][2] * d[2][0] - d[1][0] * d[2][2],
@@ -431,7 +512,7 @@ impl Pipe {
         let r2 = Interval::point(self.radius).square();
         let lhs = r2 * dot(cross, cross);
         let rhs = speed2 * speed2 * speed2;
-        (speed2.lo() > 0.0 && lhs.hi() < rhs.lo()).then_some(true)
+        (speed2.lo() > 0.0 && (self.folds || lhs.hi() < rhs.lo())).then_some(true)
     }
 
     /// For a pipe anchored on a rail, the direction from the spine to the
@@ -558,11 +639,36 @@ impl Pipe {
     }
 
     pub(crate) fn domain(&self) -> [[f64; 2]; 2] {
-        [self.spine.domain(), [-PI, PI]]
+        [self.spine.domain(), self.band.unwrap_or([-PI, PI])]
     }
 
     pub(crate) fn periods(&self) -> (Option<f64>, Option<f64>) {
-        (self.spine.period(), Some(TAU))
+        (
+            self.spine.period(),
+            if self.band.is_some() { None } else { Some(TAU) },
+        )
+    }
+
+    /// `self` certified regular over `band` of `θ` alone, which becomes
+    /// its domain there: a forward fill whose whole turn folds past its
+    /// spine's curvature but whose band between its rails doesn't
+    /// (design 1448). Fails `Degenerate` where the band can't be
+    /// certified, or is empty or wider than a turn.
+    pub(crate) fn banded(&self, band: [f64; 2]) -> Result<Self, Error> {
+        if !(band[0] < band[1] && band[1] - band[0] < TAU) {
+            return Err(Error::Degenerate);
+        }
+        let mut p = self.clone();
+        p.band = Some(band);
+        p.folds = false;
+        p.frames = p.stretches().iter().map(|_| OnceLock::new()).collect();
+        p.certify()?;
+        Ok(p)
+    }
+
+    /// The band of `θ` a banded pipe is certified over.
+    pub(crate) fn band(&self) -> Option<[f64; 2]> {
+        self.band
     }
 
     /// 1 about a closed spine (a tube, like a torus); otherwise open.
@@ -583,7 +689,9 @@ impl Pipe {
     /// circle. At each such `s` the nearest point of the circle there is
     /// along `p - c(s)` seen in the circle's plane: angle `θ` from its
     /// components along `e₁` and `e₂`. The least distance among them wins,
-    /// ties going to the lowest parameter.
+    /// ties going to the lowest parameter. On a banded pipe, the nearest
+    /// point within the band where the turn's nearest point lies in it,
+    /// else a point of the band's nearer edge.
     pub(crate) fn project(&self, p: Point3) -> Projection<(f64, f64), Point3> {
         let mut ss = match (&self.spine, &self.flat) {
             (Curve::Nurbs(n), _) => n.stationary(p),
@@ -614,6 +722,21 @@ impl Pipe {
                 0.0
             } else {
                 math::atan2(y, x)
+            };
+            // A banded pipe's foot stays in its band: the nearer edge
+            // where the turn's foot lies outside it.
+            let t = match self.band {
+                Some([lo, hi]) => {
+                    let t = lo + (t - lo).rem_euclid(TAU);
+                    if t <= hi {
+                        t
+                    } else if t - hi < lo + TAU - t {
+                        hi
+                    } else {
+                        lo
+                    }
+                }
+                None => t,
             };
             let point = self.point(s, t);
             feet.push(Projection {
@@ -665,6 +788,8 @@ impl Pipe {
             rail,
             side: self.side,
             frames: self.frames.iter().map(|_| OnceLock::new()).collect(),
+            folds: self.folds,
+            band: self.band.map(|[a, b]| [-b, -a]),
         })
     }
 
@@ -685,6 +810,8 @@ impl Pipe {
             rail: self.rail.clone(),
             side: self.side,
             frames: self.frames.iter().map(|_| OnceLock::new()).collect(),
+            folds: self.folds,
+            band: self.band,
         }
     }
 
@@ -694,19 +821,53 @@ impl Pipe {
         self.with_radius(self.radius + d)
     }
 
+    /// [`Pipe::with_radius`], but where the new radius folds the pipe a
+    /// folding one (see [`Pipe::new_folding`]).
+    pub(crate) fn with_radius_folding(&self, radius: f64) -> Result<Self, Error> {
+        self.with_radius(radius)
+            .or_else(|_| self.with_radius_in(radius, true))
+    }
+
     /// The pipe about the same spine, anchored alike (so with the same
-    /// frame), of another radius, certified again.
+    /// frame), of another radius, certified again (over its band, for a
+    /// banded one).
     pub(crate) fn with_radius(&self, radius: f64) -> Result<Self, Error> {
-        match &self.rail {
-            None => Self::new(self.spine.clone(), radius, self.anchor.clone()),
-            Some(r) => Self::on_rail(
+        self.with_radius_in(radius, self.folds)
+    }
+
+    /// The pipe of `radius` over `band` of `θ`: certified regular over the
+    /// band, or else built folding (see [`Pipe::new_folding`]). An
+    /// inverted banded pipe is the other side of its spine, its band
+    /// turned half a turn (design 1448).
+    pub(crate) fn with_radius_over(&self, radius: f64, band: [f64; 2]) -> Result<Self, Error> {
+        let mut over = self.clone();
+        over.band = Some(band);
+        over.with_radius_in(radius, false)
+            .or_else(|_| over.with_radius_in(radius, true))
+    }
+
+    fn with_radius_in(&self, radius: f64, folds: bool) -> Result<Self, Error> {
+        // A banded pipe's whole turn may fold: built folding, then
+        // certified over its band.
+        let whole = folds || self.band.is_some();
+        let mut p = match &self.rail {
+            None => Self::new_in(self.spine.clone(), radius, self.anchor.clone(), whole),
+            Some(r) => Self::on_rail_in(
                 self.spine.clone(),
                 radius,
                 self.anchor.clone(),
                 r.pcurve.clone(),
                 r.map,
+                whole,
             ),
+        }?;
+        if let Some(band) = self.band {
+            p.band = Some(band);
+            p.folds = folds;
+            p.frames = p.stretches().iter().map(|_| OnceLock::new()).collect();
+            p.certify()?;
         }
+        Ok(p)
     }
 
     /// Enclosures of the point and natural normal jets over a parameter
@@ -819,6 +980,11 @@ impl Pipe {
         [s0, s1]: [f64; 2],
         tolerance: f64,
     ) -> Result<(NurbsSurface, [Reparam; 2], f64), Error> {
+        // A folding pipe is the envelope's alone; where it folds it has
+        // no form to write (design 1448).
+        if self.folds && !self.regular_as_built() {
+            return Err(Error::Degenerate);
+        }
         let tolerance = tolerance.max(crate::tol::LINEAR_RESOLUTION);
         let [d0, d1] = self.spine.domain();
         let ok = match self.spine.period() {

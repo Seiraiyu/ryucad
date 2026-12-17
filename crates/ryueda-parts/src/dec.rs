@@ -109,6 +109,25 @@ impl Dec {
         })
     }
 
+    /// Rounded half away from zero to at most `keep` significant digits
+    /// (#1485: a float's shortest text carries up to 17, of which 15 are
+    /// always the value's).
+    pub fn round(self, keep: u32) -> Dec {
+        let have = digits(self.mantissa);
+        if have <= keep || keep == 0 {
+            return self;
+        }
+        let drop = have - keep;
+        let p = 10i128.pow(drop);
+        let (q, r) = (self.mantissa / p, self.mantissa % p);
+        let q = if r.abs() * 2 >= p {
+            q + self.mantissa.signum()
+        } else {
+            q
+        };
+        Dec::new(q, self.exp + drop as i32).unwrap_or(self)
+    }
+
     pub fn abs(self) -> Dec {
         Dec {
             mantissa: self.mantissa.abs(),
@@ -171,6 +190,18 @@ mod tests {
 
     fn d(s: &str) -> Dec {
         Dec::parse(s).unwrap_or_else(|| panic!("{s} reads"))
+    }
+
+    /// #1485: rounding to significant digits, half away from zero.
+    #[test]
+    fn decimals_round_to_significant_digits() {
+        assert_eq!(d("100.00000000000001").round(15), d("100"));
+        assert_eq!(d("9.999999999999999").round(15), d("10"));
+        assert_eq!(d("-2.2000000000000003").round(15), d("-2.2"));
+        assert_eq!(d("1.25").round(2), d("1.3"));
+        assert_eq!(d("-1.25").round(2), d("-1.3"));
+        assert_eq!(d("123").round(15), d("123"));
+        assert_eq!(Dec::ZERO.round(3), Dec::ZERO);
     }
 
     #[test]
