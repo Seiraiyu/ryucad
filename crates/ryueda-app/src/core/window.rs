@@ -279,6 +279,12 @@ enum Why {
     PresetShow,
     /// A dry run of `lint.configure` from the Rules tile.
     LintPreview,
+    /// The Stackup tile's reads and writes (ryueda 19.D).
+    Stackup,
+    StackupApply,
+    PresetPreview,
+    PresetApply,
+    Presets,
     Quiet,
 }
 
@@ -416,6 +422,15 @@ pub struct Window {
     rules_due: Option<Instant>,
     /// When the Lint page's weights are dry-run, and with what.
     lint_due: Option<(Instant, Value)>,
+    /// The Stackup tile's model (ryueda 19.D).
+    pub stackup: crate::core::stackup::Stackup,
+    /// The Stackup tile was asked for ([`Window::take_open_stackup`]).
+    open_stackup: bool,
+    /// When the Stackup tile's proposal is asked: 300 ms after the last
+    /// edit.
+    stackup_due: Option<Instant>,
+    /// `preset.list`'s names, for Change preset.
+    pub presets: Vec<String>,
     /// The project's default unit (`project.info`), what a length typed
     /// without one is read in.
     pub unit: ryueda::units::Unit,
@@ -581,6 +596,10 @@ impl Window {
             open_rules: false,
             rules_due: None,
             lint_due: None,
+            stackup: Default::default(),
+            open_stackup: false,
+            stackup_due: None,
+            presets: Vec::new(),
             unit: ryueda::units::Unit::Mm,
             #[cfg(test)]
             test: None,
@@ -789,8 +808,77 @@ impl Window {
     }
 
     /// The preset page's "Change the board's preset…": the Stackup tile
-    /// opens at Change preset (ryueda 19.D, Task 21 fills it in).
-    pub fn open_stackup_at_preset(&mut self) {}
+    /// opens at Change preset, the board's preset chosen.
+    pub fn open_stackup_at_preset(&mut self) {
+        self.open_stackup();
+        let now = self
+            .rules
+            .show
+            .as_ref()
+            .and_then(|s| s["rules"]["preset"].as_str());
+        self.stackup.preset_to = Some(now.unwrap_or_default().to_owned());
+    }
+
+    /// Opens the Stackup tile and reads the board's stackup and the
+    /// presets (ryueda 19.D).
+    pub fn open_stackup(&mut self) {
+        self.open_stackup = true;
+        self.ask_stackup();
+        self.send(req("preset.list", json!({})), Why::Presets);
+    }
+
+    /// Whether the Stackup tile was asked for since the last call.
+    pub fn take_open_stackup(&mut self) -> bool {
+        std::mem::take(&mut self.open_stackup)
+    }
+
+    fn ask_stackup(&mut self) {
+        let board = self
+            .board
+            .as_ref()
+            .map(|b| b.id.clone())
+            .or_else(|| self.nav.boards.first().map(|b| b.0.clone()));
+        let Some(b) = board else { return };
+        match self.stackup.ask(&b) {
+            Ok(p) => {
+                self.send(req("board.stackup", p), Why::Stackup);
+            }
+            Err(why) => self
+                .toasts
+                .note(&format!("Stackup: {why}"), true, Instant::now()),
+        }
+    }
+
+    /// A Stackup tile edit: the proposal is asked 300 ms after typing
+    /// stops, for its impedance and warnings.
+    pub fn stackup_edited(&mut self, now: Instant) {
+        self.stackup_due = Some(now + Duration::from_millis(300));
+    }
+
+    /// `board.edit --stackup`: the proposal written.
+    pub fn apply_stackup(&mut self) {
+        match self.stackup.apply(false) {
+            Ok(p) => {
+                self.send_call(call("board.edit", p), Why::StackupApply);
+            }
+            Err(why) => self
+                .toasts
+                .note(&format!("Stackup: {why}"), true, Instant::now()),
+        }
+    }
+
+    /// "Change preset…": its dry run first, then Apply sends it.
+    pub fn preview_preset(&mut self) {
+        if let Some(p) = self.stackup.change_preset(true) {
+            self.send_call(call("board.edit", p), Why::PresetPreview);
+        }
+    }
+
+    pub fn apply_preset(&mut self) {
+        if let Some(p) = self.stackup.change_preset(false) {
+            self.send_call(call("board.edit", p), Why::PresetApply);
+        }
+    }
 
     /// Whether the Rules tile was asked for since the last call.
     pub fn take_open_rules(&mut self) -> bool {
@@ -2050,6 +2138,11 @@ impl Window {
                     Why::BoardRules => self.rules.error = Some(e),
                     Why::RulesPreview(_) => self.rules.preview = None,
                     Why::LintPreview => self.rules.lint_preview = None,
+                    Why::Stackup => self.stackup.error = Some(e),
+                    Why::StackupApply => self.toasts.error("Stackup", &e, 0, now),
+                    Why::PresetPreview | Why::PresetApply => {
+                        self.toasts.error("Change preset", &e, 0, now)
+                    }
                     Why::RulesWrite(title) => self.toasts.error(title, &e, 0, now),
                     Why::Explain => self.toasts.error("Why?", &e, 0, now),
                     Why::Find(t) => self.find.answered(&t, Err(e)),
@@ -2214,6 +2307,26 @@ impl Window {
             }
             Why::PresetShow => self.rules.preset = Some(v),
             Why::LintPreview => self.rules.lint_preview = Some(v),
+            Why::Stackup => self.stackup.read(&v),
+            Why::StackupApply | Why::PresetApply => {
+                self.stackup.editing = None;
+                self.stackup.template = None;
+                self.stackup.preset_to = None;
+                self.stackup.preset_preview = None;
+                self.ask_stackup();
+                if self.rules.show.is_some() {
+                    self.ask_rules();
+                }
+            }
+            Why::PresetPreview => self.stackup.preset_preview = Some(v),
+            Why::Presets => {
+                self.presets = v["presets"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p["name"].as_str().or(p.as_str()).map(str::to_owned))
+                    .collect();
+            }
             Why::RuleKinds => self.rules.read_kinds(&v),
             Why::Classes => self.rules.read_classes(&v),
             Why::RulesPreview(asked) => self.rules.previewed(asked, &v),
@@ -2409,9 +2522,12 @@ impl Window {
                 {
                     self.send(req("board.list", json!({})), Why::Boards);
                 }
-                // The Rules tile follows what moved (ryueda 19.D).
+                // The Rules and Stackup tiles follow what moved (ryueda 19.D).
                 if self.rules.show.is_some() {
                     self.ask_rules();
+                }
+                if self.stackup.answer.is_some() {
+                    self.ask_stackup();
                 }
             }
             "participant.changed" => {
@@ -2626,6 +2742,10 @@ impl Window {
                 self.send_call(call(method, p), Why::RulesPreview(asked.clone()));
             }
         }
+        if self.stackup_due.is_some_and(|t| now >= t) {
+            self.stackup_due = None;
+            self.ask_stackup();
+        }
         if self.lint_due.as_ref().is_some_and(|(t, _)| now >= *t)
             && let Some((_, mut p)) = self.lint_due.take()
         {
@@ -2636,6 +2756,7 @@ impl Window {
             .rules_due
             .into_iter()
             .chain(self.lint_due.as_ref().map(|(t, _)| *t))
+            .chain(self.stackup_due)
             .min()
             .map(|t| t.saturating_duration_since(now));
         let flash = self.flash.due().then_some(Duration::from_millis(33));
@@ -3168,6 +3289,21 @@ pub(crate) mod tests {
                 "board.rules.explain",
                 json!({"board": "b", "refs": ["track/t1", "track/t2"]}),
             ),
+            ("preset.list", json!({})),
+            ("preset.show", json!({"name": "jlc-4l"})),
+            ("board.stackup", json!({"board": "b"})),
+            (
+                "board.stackup",
+                json!({"board": "b", "stackup": "template:jlc04161h-7628"}),
+            ),
+            (
+                "board.edit",
+                json!({"board": "b", "preset": "jlc-4l", "expected_revision": "r", "dry_run": true}),
+            ),
+            (
+                "lint.configure",
+                json!({"weights": {"x": 1.0}, "expected_revision": "r", "dry_run": true}),
+            ),
         ] {
             assert!(Call::from_rpc(m, Some(p.clone())).is_ok(), "{m} {p}");
         }
@@ -3211,6 +3347,63 @@ pub(crate) mod tests {
             .find(|a| a.method == "board.rules.explain")
             .unwrap();
         assert_eq!(ex.params["refs"], json!(["track/t1", "track/t2"]));
+    }
+
+    #[test]
+    fn the_stackup_tile_proposes_applies_and_changes_preset() {
+        let mut w = Window::for_test();
+        w.answer_for_test(
+            "board.list",
+            json!({"boards": [{"id": "b1", "name": "buck"}]}),
+        );
+        w.sent_for_test();
+        w.open_stackup();
+        let asked = w.sent_for_test();
+        assert!(
+            asked
+                .iter()
+                .any(|a| a.method == "board.stackup" && a.params == json!({"board": "b1"}))
+        );
+        assert!(asked.iter().any(|a| a.method == "preset.list"));
+        assert!(w.take_open_stackup());
+        w.answer_for_test(
+            "board.stackup",
+            json!({"board": "board/b1", "revision": "r1", "layers": [
+            {"kind": "copper", "layer": "top", "thickness_nm": 35000},
+            {"kind": "dielectric", "thickness_nm": 1530000},
+            {"kind": "copper", "layer": "bottom", "thickness_nm": 35000}], "warnings": []}),
+        );
+        w.stackup.take_template("jlc04161h-7628");
+        w.stackup_edited(Instant::now());
+        let asked = w.tick_after_for_test(Duration::from_millis(400));
+        let p = asked.iter().find(|a| a.method == "board.stackup").unwrap();
+        assert_eq!(p.params["stackup"], json!("template:jlc04161h-7628"));
+        w.apply_stackup();
+        let e = w
+            .sent_for_test()
+            .into_iter()
+            .find(|a| a.method == "board.edit")
+            .unwrap();
+        assert_eq!(e.params["expected_revision"], json!("r1"));
+        w.stackup.preset_to = Some("jlc-4l".into());
+        w.preview_preset();
+        let e = w
+            .sent_for_test()
+            .into_iter()
+            .find(|a| a.method == "board.edit")
+            .unwrap();
+        assert_eq!(
+            e.params,
+            json!({"board": "b1", "preset": "jlc-4l", "expected_revision": "r1", "dry_run": true})
+        );
+        w.answer_for_test(
+            "board.edit",
+            json!({"drc": {"added": []}, "warnings": [{"code": "preset_layers_mismatch"}]}),
+        );
+        assert_eq!(
+            w.stackup.preset_preview.as_ref().unwrap()["warnings"][0]["code"],
+            json!("preset_layers_mismatch")
+        );
     }
 
     #[test]
