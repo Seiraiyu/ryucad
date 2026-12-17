@@ -23,7 +23,7 @@ use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
 use ryu_copper::poly::{self, FlattenOptions};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// One finding on a board.
@@ -398,7 +398,7 @@ fn carriers(c: &Connectivity, id: &IslandId<Key>) -> Vec<String> {
 /// carrying a net (from points or claims) is a short, once per island.
 fn netless(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
     let board = c.built.board.as_str();
-    let nets = island_nets(c);
+    let nets = IslandNets::new(c);
     let mut found: BTreeMap<IslandId<Key>, BTreeSet<String>> = BTreeMap::new();
     for (k, it) in &c.built.layout.items {
         if !matches!(k, Key::Pad { .. }) || it.net.is_some() {
@@ -415,7 +415,8 @@ fn netless(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
     found
         .into_iter()
         .map(|(id, pads)| {
-            let on: Vec<&String> = nets[&id].iter().collect();
+            let on_nets = nets.get(&id).unwrap_or_default();
+            let on: Vec<&String> = on_nets.iter().collect();
             let mut refs: Vec<String> = pads.iter().cloned().collect();
             refs.extend(carriers(c, &id));
             let pads: Vec<String> = pads.into_iter().collect();
@@ -677,20 +678,43 @@ fn copper_at(c: &Connectivity, items: &[Key], pour_first: bool) -> Option<ryu_bo
     .or_else(|| items.iter().find_map(first))
 }
 
-/// Each island's nets: its pads' and what its items claim.
-fn island_nets(c: &Connectivity) -> BTreeMap<IslandId<Key>, BTreeSet<String>> {
-    let mut out: BTreeMap<IslandId<Key>, BTreeSet<String>> = BTreeMap::new();
-    for (p, at) in c.built.layout.points.iter().zip(&c.placed) {
-        if let Placement::On(id) = at {
-            out.entry(id.clone()).or_default().insert(p.net.clone());
+/// Each island's nets, its pads' and what its items claim, looked up as
+/// a rule asks (ryueda 21.C, #1127): the compare's points by net and the
+/// view's claims, never a map of every island.
+struct IslandNets<'a> {
+    c: &'a Connectivity,
+    memo: std::cell::RefCell<HashMap<IslandId<Key>, Option<std::rc::Rc<BTreeSet<String>>>>>,
+}
+
+impl<'a> IslandNets<'a> {
+    fn new(c: &'a Connectivity) -> IslandNets<'a> {
+        IslandNets {
+            c,
+            memo: Default::default(),
         }
     }
-    for i in c.copper.islands() {
-        out.entry(i.id.clone())
-            .or_default()
-            .extend(i.claims.iter().cloned());
+
+    /// The island's nets; `None` for an island neither the view nor the
+    /// compare holds.
+    fn get(&self, id: &IslandId<Key>) -> Option<std::rc::Rc<BTreeSet<String>>> {
+        if let Some(n) = self.memo.borrow().get(id) {
+            return n.clone();
+        }
+        let points = self.c.compare.nets(id);
+        let island = self.c.view.get(id);
+        let n = (points.is_some() || island.is_some()).then(|| {
+            std::rc::Rc::new(
+                points
+                    .into_iter()
+                    .flatten()
+                    .chain(island.into_iter().flat_map(|i| i.claims.iter()))
+                    .cloned()
+                    .collect(),
+            )
+        });
+        self.memo.borrow_mut().insert(id.clone(), n.clone());
+        n
     }
-    out
 }
 
 /// The closest gap between two items on a layer, and their references.
@@ -706,7 +730,7 @@ type Closest = (
 /// of items (their closest pieces); not two islands of one net alone.
 pub fn clearance(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
     let board = c.built.board.as_str();
-    let nets = island_nets(c);
+    let nets = IslandNets::new(c);
     let one_net = |a: &IslandId<Key>, b: &IslandId<Key>| match (nets.get(a), nets.get(b)) {
         (Some(x), Some(y)) => x.len() == 1 && x == y,
         _ => false,
@@ -716,11 +740,6 @@ pub fn clearance(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> 
     let mut best: BTreeMap<(String, String), Closest> = BTreeMap::new();
     let mut layers: BTreeMap<(String, String), BTreeSet<usize>> = BTreeMap::new();
     let widest = rules.widest_clearance();
-    let nets_of = |id: &IslandId<Key>| -> Vec<&str> {
-        nets.get(id)
-            .map(|s| s.iter().map(String::as_str).collect())
-            .unwrap_or_default()
-    };
     for layer in 0..c.built.layout.layers.len() {
         let gaps = match scope {
             Scope::All => c.copper.clearance(layer, widest),
@@ -739,7 +758,14 @@ pub fn clearance(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> 
                 continue;
             }
             // The pair's own clearance: the engine was asked the widest.
-            let need = rules.pair_clearance(&nets_of(&g.islands.0), &nets_of(&g.islands.1));
+            let (na, nb) = (
+                nets.get(&g.islands.0).unwrap_or_default(),
+                nets.get(&g.islands.1).unwrap_or_default(),
+            );
+            let need = rules.pair_clearance(
+                &na.iter().map(String::as_str).collect::<Vec<_>>(),
+                &nb.iter().map(String::as_str).collect::<Vec<_>>(),
+            );
             let verdict = if need.value == widest {
                 g.verdict
             } else {
@@ -1785,7 +1811,7 @@ pub fn hole_clearance(
         (Key::PadDrill { occ: a, pad: b }, Key::Pad { occ: x, pad: y, .. }) => a == x && b == y,
         _ => false,
     };
-    let nets = island_nets(c);
+    let nets = IslandNets::new(c);
     type Best = (
         ryu_copper::connect::HoleGap<Key>,
         super::rules::Resolved,
