@@ -598,10 +598,11 @@ fn drill_feature(x: &mut Xml, d: &DrillLayer) -> Result<(), Error> {
     x.open("Set", &[]);
     for (i, h) in d.holes.iter().enumerate() {
         let name = format!("h{}", i + 1);
-        let plating = match (h.via, h.plated) {
-            (true, _) => "VIA",
-            (false, true) => "PLATED",
-            (false, false) => "NONPLATED",
+        let plating = match (h.via, h.capped, h.plated) {
+            (true, true, _) => "VIA_CAPPED",
+            (true, false, _) => "VIA",
+            (false, _, true) => "PLATED",
+            (false, _, false) => "NONPLATED",
         };
         match h.to {
             None => x.empty(
@@ -758,6 +759,7 @@ pub mod testing {
                         diameter: 300_000,
                         plated: true,
                         via: true,
+                        capped: false,
                     },
                     Hole {
                         at: Point::new(7_000_000, 5_000_000),
@@ -765,6 +767,7 @@ pub mod testing {
                         diameter: 600_000,
                         plated: true,
                         via: false,
+                        capped: false,
                     },
                 ],
             }],
@@ -776,6 +779,16 @@ pub mod testing {
 mod tests {
     use super::testing::*;
     use super::*;
+
+    #[test]
+    fn a_capped_via_is_written_via_capped() {
+        let mut b = two_layer();
+        let d = b.drills.iter_mut().find(|d| d.holes.iter().any(|h| h.via)).expect("a via drill layer");
+        let h = d.holes.iter_mut().find(|h| h.via).unwrap();
+        h.capped = true;
+        let text = write(&b, &sw()).unwrap();
+        assert!(text.contains(r#"platingStatus="VIA_CAPPED""#), "{text}");
+    }
 
     #[test]
     fn the_head_says_who_when_and_what() {
