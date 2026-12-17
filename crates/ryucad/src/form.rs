@@ -256,11 +256,17 @@ pub(crate) fn from_given(
         }
         None => {}
     }
+    // A ramp given empty, as `""` or `{"angle": ""}` (an empty
+    // --ramp-angle or --ramp-length), clears it.
+    let ramp = match &f.ramp {
+        Some(Value::Object(m)) if m.values().all(|v| v.as_str() == Some("")) => Some(json!("")),
+        r => r.clone(),
+    };
     for (k, x) in [
         ("length", &f.length),
         ("width", &f.width),
         ("height", &f.height),
-        ("ramp", &f.ramp),
+        ("ramp", &ramp),
         ("kerf", &f.kerf),
         ("diameter", &f.diameter),
         ("depth", &f.depth),
@@ -286,6 +292,17 @@ pub(crate) fn from_given(
             .with("param", "direction"));
         }
         None => {}
+    }
+    // A bead's ramp belongs to its ramp ends: ends edited to hold none
+    // (absent ends are round) take it away.
+    if o.get("shape").and_then(Value::as_str) == Some("bead")
+        && f.ends.is_some()
+        && !o
+            .get("ends")
+            .and_then(Value::as_array)
+            .is_some_and(|e| e.iter().any(|k| k == "ramp"))
+    {
+        o.remove("ramp");
     }
     let mut r = crate::doc::files::Obj::new(&v, "")?;
     let x = Form::from_fields(&mut r, unit, env)?;
@@ -881,7 +898,8 @@ pub(crate) fn build(
         &in_force,
     )
     .map_err(|e| {
-        let hint = open_hint(part, x, &target.body, &specs, &in_force, &e);
+        let hint = open_hint(part, x, &target.body, &specs, &in_force, &e)
+            .or_else(|| arc_end_hint(&specs, &e));
         let err = crate::sheet_metal::refusal(&part.id, id, "form", (&x.target, target), e);
         match hint {
             Some(h) => err.with("hint", h),
@@ -902,6 +920,39 @@ pub(crate) fn build(
     let origins = origins(id, target, &labels, &open, &made);
     let built = crate::rebuild::finish(id, "form", made, origins)?;
     Ok(Made::new(vec![(x.target.clone(), Arc::new(built))]))
+}
+
+/// For a bead's `length` refusal where a square or ramp end follows an
+/// arc (ryucad 45.B, question 2034): end the path in a line. Other
+/// `length` refusals get no hint from here.
+fn arc_end_hint(specs: &[FormSpec], e: &ryukei::Error) -> Option<String> {
+    let ryukei::Error::InvalidSheetMetal(ryukei::SheetMetalError::BadFormSize {
+        what: ryukei::FormSize::Length,
+        form,
+    }) = e
+    else {
+        return None;
+    };
+    let s = specs.iter().find(|s| s.key == *form)?;
+    let FormShape::Bead { ends, .. } = s.shape else {
+        return None;
+    };
+    let arc = |g: Option<&ryukei::sweep::Segment>| {
+        g.is_some_and(|g| !matches!(g.curve, ryukei::geom::Curve2::Line2(_)))
+    };
+    let after = [arc(s.chain.first()), arc(s.chain.last())];
+    ends.iter()
+        .zip(after)
+        .any(|(e, a)| {
+            a && matches!(
+                e,
+                ryukei::sheet_metal::BeadEnd::Square | ryukei::sheet_metal::BeadEnd::Ramp { .. }
+            )
+        })
+        .then(|| {
+            "a bead's square or ramp end follows an arc: end the path in a line (long enough for a ramp's bends)"
+                .to_owned()
+        })
 }
 
 /// For a `form_off_flange` refusal of one of `specs`: the flag that opens
@@ -2777,6 +2828,76 @@ mod tests {
                 .code,
             Code::InvalidParam
         );
+    }
+
+    /// Ends edited to hold no ramp drop the bead's ramp, and an empty ramp
+    /// angle or length clears it (review of PR #1719).
+    #[test]
+    fn ends_without_a_ramp_and_an_empty_ramp_drop_a_beads_ramp() {
+        let env = crate::expr::Env::empty();
+        let g = FeatureFields {
+            target: Some("plate".into()),
+            sketch: Some("t".into()),
+            shape: Some("bead".into()),
+            path: Some("l1".into()),
+            width: Some(json!("10 mm")),
+            depth: Some(json!("3 mm")),
+            profile: Some("flat".into()),
+            ends: Some(json!("ramp,square")),
+            ramp: Some(json!({"angle": "30 deg"})),
+            ..FeatureFields::default()
+        };
+        let Feature::Form(x) = from_given(None, &g, crate::units::Unit::Mm, &env).unwrap() else {
+            panic!()
+        };
+        assert!(x.fields().get("ramp").is_some());
+        let edit = |e: FeatureFields| {
+            let Feature::Form(y) = from_given(
+                Some(&Feature::Form(x.clone())),
+                &e,
+                crate::units::Unit::Mm,
+                &env,
+            )
+            .unwrap() else {
+                panic!()
+            };
+            y.fields()
+        };
+        for ends in ["square", "round", "", "open,square"] {
+            let f = edit(FeatureFields {
+                ends: Some(json!(ends)),
+                ..FeatureFields::default()
+            });
+            assert!(f.get("ramp").is_none(), "{ends}: {f}");
+        }
+        // Ends still holding a ramp keep it.
+        let f = edit(FeatureFields {
+            ends: Some(json!("square,ramp")),
+            ..FeatureFields::default()
+        });
+        assert_eq!(f["ramp"], x.fields()["ramp"]);
+        // An empty ramp clears it, alone refused (the ends still ramp)...
+        for empty in [json!({"angle": ""}), json!({"length": ""}), json!("")] {
+            let e = FeatureFields {
+                ramp: Some(empty.clone()),
+                ..FeatureFields::default()
+            };
+            let err = from_given(
+                Some(&Feature::Form(x.clone())),
+                &e,
+                crate::units::Unit::Mm,
+                &env,
+            )
+            .unwrap_err();
+            assert!(err.message.contains("ramp"), "{empty}: {err:?}");
+            // ...and with the ends made square, clean.
+            let f = edit(FeatureFields {
+                ramp: Some(empty.clone()),
+                ends: Some(json!("square")),
+                ..FeatureFields::default()
+            });
+            assert!(f.get("ramp").is_none(), "{empty}: {f}");
+        }
     }
 
     /// A straight flat bead square at one end and ramped at the other has

@@ -1723,7 +1723,8 @@ enum FeatureCmd {
     /// with --length --width --height --open-side [--kerf], --shape dimple
     /// with --diameter --depth [--angle] [--hole-diameter], --shape
     /// extruded_hole with --diameter --height, --shape bead with --path
-    /// E1,E2 --width --depth [--profile flat], --shape offset with --loop
+    /// E1,E2 --width --depth [--profile flat] [--ends] [--ramp-angle or
+    /// --ramp-length for ramp ends], --shape offset with --loop
     /// (repeated) --height --ramp-angle or --ramp-length, or --shape
     /// flanged_cutout with --loop --height; [--rotation]
     /// [--direction down] [--radius]) pressed into one; a fill (--edge, --curve in
@@ -3846,14 +3847,16 @@ struct FieldArgs {
     /// A bridge's lances' kerf (0.1 mm unless given).
     #[arg(long, value_name = "QUANTITY")]
     kerf: Option<String>,
-    /// A bridge's ramps' angle from the sheet.
+    /// The ramps' angle from the sheet: a bridge's, an offset's, or a
+    /// flat bead's ramp ends' ("" clears a bead's ramp).
     #[arg(
         long = "ramp-angle",
         value_name = "ANGLE",
         conflicts_with = "ramp_length"
     )]
     ramp_angle: Option<String>,
-    /// A bridge's ramps' run along the sheet.
+    /// The ramps' run along the sheet: a bridge's, an offset's, or a flat
+    /// bead's ramp ends' ("" clears a bead's ramp).
     #[arg(long = "ramp-length", value_name = "QUANTITY")]
     ramp_length: Option<String>,
     /// How far a form's length turns from its sketch's x.

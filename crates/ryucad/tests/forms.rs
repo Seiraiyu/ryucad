@@ -305,7 +305,7 @@ fn acceptance_1_ten_bridges_and_twenty_lances() {
 #[test]
 fn acceptance_3_a_bridge_pressed_down_clashes_with_what_is_under_it() {
     let (_dir, mut s) = project();
-    plate_with_points(&mut s, &[[50.0, 30.0]]);
+    plate_with_points(&mut s, &[[70.0, 30.0]]);
     add(
         &mut s,
         json!({"type": "form", "id": "b", "sketch": "t", "points": ["p1"], "shape": "lanced_bridge",
@@ -480,7 +480,7 @@ fn a_mirror_copy_keeps_its_forms() {
 #[test]
 fn an_extruded_hole_whose_pilot_closes_is_refused_as_its_height() {
     let (_dir, mut s) = project();
-    plate_with_points(&mut s, &[[50.0, 30.0]]);
+    plate_with_points(&mut s, &[[70.0, 30.0]]);
     add(
         &mut s,
         json!({"type": "form", "id": "h", "sketch": "t", "points": ["p1"],
@@ -1575,4 +1575,42 @@ fn a_square_end_after_an_arc_is_refused_with_a_line_to_end_in() {
             .contains("end the path in a line"),
         "{e:?}"
     );
+}
+
+/// Only a bead's square or ramp end after an arc is told to end its path
+/// in a line: other forms' `length` refusals, and a bead's ramp on a line
+/// too short for it, don't carry that hint (review of PR #1719).
+#[test]
+fn a_length_refusal_away_from_an_arc_has_no_line_hint() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[70.0, 30.0]]);
+    fixed_line(&mut s, "m1", [40.0, 30.0], [42.0, 30.0]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "m1", "shape": "bead",
+               "profile": "flat", "width": "10mm", "depth": "3mm",
+               "ends": "ramp", "ramp": {"angle": "30deg"}}),
+    );
+    let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
+    let no_hint = |s: &mut Session, id: &str| {
+        let r = s.rebuilt(&part).unwrap();
+        let (_, out) = r.features.iter().find(|(i, _)| i.as_str() == id).unwrap();
+        let e = out.as_ref().unwrap_err();
+        assert_eq!(e.details["what"], "length", "{id}: {e:?}");
+        assert!(
+            !e.details["hint"]
+                .as_str()
+                .unwrap_or("")
+                .contains("end the path in a line"),
+            "{id}: {e:?}"
+        );
+    };
+    no_hint(&mut s, "b");
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "b"}));
+    add(
+        &mut s,
+        json!({"type": "form", "id": "g", "sketch": "t", "points": ["p1"], "shape": "lanced_bridge",
+               "length": "4 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    no_hint(&mut s, "g");
 }

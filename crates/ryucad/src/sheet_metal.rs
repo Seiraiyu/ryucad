@@ -266,12 +266,6 @@ pub fn refusal(
     }
     let at = |n: &Name| format!("{part}/{solid}/{n}");
     let hint = match x {
-        S::BadFormSize {
-            what: ryukei::FormSize::Length,
-            ..
-        } => Some(
-            "if a bead's square or ramp end follows an arc, end the path in a line (long enough for a ramp's bends)".to_owned(),
-        ),
         S::BendLoop { .. } => Some("the bends close a loop, which can't unfold: cut a rip (a thin cut through one corner's bend) and unfold again".to_owned()),
         S::ReliefNeeded { vertex, .. } => Some(format!(
             "give that end a relief: --end-relief {}=rectangular,1mm,0.5mm (or obround, tear), or the flange a --relief",
