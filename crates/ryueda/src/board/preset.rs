@@ -156,6 +156,17 @@ pub struct Preset {
         deserialize_with = "offer_of"
     )]
     pub via_in_pad: ViaInPadOffer,
+    /// The least distance from silk to a solder mask opening (ryueda
+    /// 16.B); none: silk is judged against openings only where a rule
+    /// says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silk_to_mask_nm: Option<i64>,
+    /// The least height and stroke of designator text the fabricator
+    /// prints legibly (ryueda 16.B); none: not judged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silk_text_height_min_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silk_stroke_min_nm: Option<i64>,
     /// Inner layers' least distance from copper to a via's and a through
     /// pad's hole wall, where it differs from the outer layers'.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -426,6 +437,11 @@ pub const JLC_ASSEMBLY: AssemblyForm = AssemblyForm {
 /// then plated over", "This process is the default for 6-layer and above
 /// multilayer boards". This two-layer process offers none (#1475).
 ///
+/// - Legend, read by ryueda 16.B on 2026-12-17: "Pad To Silkscreen:
+///   0.15mm", "Minimum text height: 40 mil (1.0mm)", "Minimum Line Width:
+///   ≥0.15mm" ("Characters width less than 0.15mm will be
+///   unidentifiable").
+///
 /// ryueda's defaults (a 0.25 mm track, a 0.30 mm drill in a 0.60 mm via)
 /// are its own choices and meet every rule above.
 pub const JLC_2L: Preset = Preset {
@@ -455,6 +471,9 @@ pub const JLC_2L: Preset = Preset {
     npth_hole_clearance_nm: 200_000,
     blind_vias: false,
     via_in_pad: ViaInPadOffer::None,
+    silk_to_mask_nm: Some(150_000),
+    silk_text_height_min_nm: Some(1_000_000),
+    silk_stroke_min_nm: Some(150_000),
     inner_via_hole_clearance_nm: None,
     inner_pth_hole_clearance_nm: None,
     stackup: None,
@@ -534,6 +553,9 @@ pub const JLC_4L: Preset = Preset {
     npth_hole_clearance_nm: 200_000,
     blind_vias: false,
     via_in_pad: ViaInPadOffer::FilledCapped,
+    silk_to_mask_nm: Some(150_000),
+    silk_text_height_min_nm: Some(1_000_000),
+    silk_stroke_min_nm: Some(150_000),
     inner_via_hole_clearance_nm: Some(200_000),
     inner_pth_hole_clearance_nm: Some(300_000),
     stackup: None,
@@ -705,6 +727,25 @@ pub fn load(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn jlc_presets_carry_their_silk_figures() {
+        // JLC's capabilities page, 2026-12-17: "Pad To Silkscreen: 0.15mm",
+        // "Minimum text height: 40 mil (1.0mm)", "Minimum Line Width: ≥0.15mm".
+        for p in [&JLC_2L, &JLC_4L] {
+            assert_eq!(p.silk_to_mask_nm, Some(150_000), "{}", p.name);
+            assert_eq!(p.silk_text_height_min_nm, Some(1_000_000), "{}", p.name);
+            assert_eq!(p.silk_stroke_min_nm, Some(150_000), "{}", p.name);
+        }
+        // A preset document without them reads as none: not judged.
+        let mut doc = JLC_2L.document();
+        for k in ["silk_to_mask_nm", "silk_text_height_min_nm", "silk_stroke_min_nm"] {
+            doc.as_object_mut().unwrap().remove(k);
+        }
+        let back = Preset::from_document(&doc, "presets/x.json").unwrap();
+        assert_eq!(back.silk_to_mask_nm, None);
+        assert_eq!(back.silk_text_height_min_nm, None);
+    }
+
     #[test]
     fn presets_say_their_mask_bridge_and_vias_in_pads() {
         use super::*;
