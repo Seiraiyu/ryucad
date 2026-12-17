@@ -36,6 +36,8 @@ mod rp2040;
 mod rp2040_board;
 #[path = "support/rp2040_parts.rs"]
 mod rp2040_parts;
+#[path = "support/rp2040_searched.rs"]
+mod rp2040_searched;
 #[path = "support/sallen_key.rs"]
 mod sallen_key;
 #[path = "support/usb_si.rs"]
@@ -9016,6 +9018,121 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
     }
 }
 
+/// The RP2040 with its Tag-Connect as agent round 17.D routed it
+/// (`support/rp2040_searched.rs`, round `rp2040-searched-2`, design
+/// 1358's gate), replayed both ways: planes reached by `board fanout`,
+/// routes searched or laid through the agent's waypoints, both USB pairs
+/// and the n_r5_2 pair by `board pair` (one USB pair along the bottom to
+/// J6 and up by a via pair), `qspi` matched to 1 mm, J11 where it was
+/// put, no track by hand, no waiver; every net routed, nothing found, and
+/// the package written without `--allow-errors`. Release only, as 8.D's
+/// replay.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test cli the_rp2040_searched"
+)]
+fn the_rp2040_searched_board_is_routed_clean_and_exports() {
+    use ryueda::board::file::CopperLayer;
+    let p = Pair::rp2040();
+    let (path, text) = rp2040_parts::tag_connect_footprint();
+    p.write(&format!("board/{path}"), &text);
+    for args in rp2040_parts::tag_connect()
+        .into_iter()
+        .chain(rp2040_board::placed())
+        .chain(rp2040_parts::tag_connect_placed())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let script = rp2040_searched::script();
+    let verb = |c: &Vec<String>| {
+        c.iter()
+            .skip(1)
+            .take(2)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert!(
+        !script
+            .iter()
+            .any(|c| c.get(1).map(String::as_str) == Some("waive"))
+    );
+    assert!(
+        !script
+            .iter()
+            .any(|c| matches!(verb(c).as_str(), "track add" | "track edit")),
+        "a track written by hand"
+    );
+    assert!(
+        script.iter().any(|c| verb(c).starts_with("fanout")),
+        "no fanout"
+    );
+    assert!(
+        script
+            .iter()
+            .filter(|c| verb(c).starts_with("pair"))
+            .count()
+            >= 2
+    );
+    for c in script.iter().filter(|c| verb(c).starts_with("place")) {
+        for r in ["J11", "J2", "J3", "J4"] {
+            assert!(
+                !c.iter()
+                    .any(|a| a == r || a.contains(&format!("\"ref\":\"{r}\""))),
+                "{r} moved: {c:?}"
+            );
+        }
+    }
+    let mut searched = 0;
+    for args in &script {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let v = p.ok(&args);
+        if args.get(1) == Some(&"route") && v.get("searched").is_some() {
+            searched += 1;
+        }
+    }
+    assert!(searched >= 1, "no route searched");
+    let id = rp2040_board::BOARD;
+    let s = p.ok(&["board", "status", id]);
+    assert_eq!(s["unplaced"], 0, "{s}");
+    assert_eq!(s["nets"]["open"], 0, "{s}");
+    assert_eq!(
+        (&s["errors"], &s["warnings"]),
+        (&json!(0), &json!(0)),
+        "{s}"
+    );
+    let d = p.ok(&["board", "drc", id]);
+    assert_eq!(d["findings"], json!([]), "{d}");
+    let l = p.ok(&["board", "length", id, "--class", "qspi"]);
+    assert_eq!(l["nets"].as_array().map(Vec::len), Some(6), "{l}");
+    for top in [&p.direct, &p.daemon] {
+        let proj = ryueda::project::Project::load(&top.join("board")).unwrap();
+        let bid = ryueda::id::Id::parse(id, "board").unwrap();
+        let b = &proj.boards[&bid];
+        let rules = b.rules.as_ref().unwrap().item.as_ref().unwrap();
+        assert!(rules.waivers.is_empty(), "{:?}", rules.waivers.keys());
+        let pours: Vec<(String, CopperLayer)> = b
+            .pours
+            .values()
+            .map(|l| {
+                let x = l.item.as_ref().unwrap();
+                (x.net.clone(), x.layer)
+            })
+            .collect();
+        let on = |net: &str, l: CopperLayer| {
+            pours
+                .iter()
+                .any(|(n, x)| n.rsplit([':', '/']).next() == Some(net) && *x == l)
+        };
+        assert!(on("gnd", CopperLayer::Inner(1)), "GND on in1: {pours:?}");
+        assert!(on("v3v3", CopperLayer::Inner(2)), "+3V3 on in2: {pours:?}");
+    }
+    let r = p.ok(&["board", "export", id, "--out", "fab"]);
+    assert_eq!(r["allow_errors"], false, "{r}");
+}
+
 /// The RP2040 made ready for its board (ryueda 8.D): every pad of every
 /// part has a net or is mechanical, the library lint finds no unmapped
 /// pad or pin, the four USB nets are paired at 90 Ω, and the six QSPI
@@ -11856,14 +11973,19 @@ fn parts_placed_by_constraint_from_the_cli() {
         1,
     );
     p.fails(&["board", "place", "main", "C1"], "invalid_param", 1);
-    // A bottom part keeps its side when only its designator moves; a move
-    // without --side puts it on top, as stage 5 did.
+    // A bottom part keeps its side when only its designator moves, and
+    // when it is moved without --side (ryueda 17.D's round, finding 7;
+    // stage 5 put it on top); --side top turns it over.
     p.ok(&[
         "board", "place", "main", "R1", "--at", "10,10", "--side", "bottom",
     ]);
     p.ok(&["board", "place", "main", "R1", "--ref-at", "0,1"]);
     assert_eq!(placement_of(&p, "main", "R1")["side"], "bottom");
     p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    assert_eq!(placement_of(&p, "main", "R1")["side"], "bottom");
+    p.ok(&[
+        "board", "place", "main", "R1", "--at", "10,10", "--side", "top",
+    ]);
     assert!(placement_of(&p, "main", "R1").get("side").is_none());
 }
 

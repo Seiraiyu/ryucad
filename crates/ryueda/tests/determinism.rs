@@ -48,6 +48,8 @@ mod rp2040;
 mod rp2040_board;
 #[path = "support/rp2040_parts.rs"]
 mod rp2040_parts;
+#[path = "support/rp2040_searched.rs"]
+mod rp2040_searched;
 #[path = "support/sallen_key.rs"]
 mod sallen_key;
 #[path = "support/usb_si.rs"]
@@ -1454,12 +1456,18 @@ fn buck_mcad(golden: &mut Golden, at: &Path) {
         .insert("board.buck.mcad".to_owned(), first.unwrap());
 }
 
-/// The RP2040 on four layers (ryueda 8.D), as agent round 8.D routed it
-/// (`support/rp2040_board.rs`): its pads, pours as filled, rules as
-/// resolved, renders, DRC (clean), copper, `board length --class qspi`,
-/// `board impedance` for both USB pairs, and every exported file, alike
-/// on one thread and eight.
+/// The RP2040 on four layers (ryueda 8.D), as agent round 8.D routed it.
 fn rp2040_board(golden: &mut Golden, at: &Path) {
+    rp2040_routed(golden, at, "board.rp2040", false);
+}
+
+/// The RP2040 on four layers as an agent round routed it, under `key`:
+/// 8.D's (`support/rp2040_board.rs`), or with `searched` 17.D's with its
+/// Tag-Connect (`support/rp2040_searched.rs`): its pads, pours as filled,
+/// rules as resolved, renders, DRC (clean), copper, `board length --class
+/// qspi`, `board impedance` for both USB pairs, and every exported file,
+/// alike on one thread and eight.
+fn rp2040_routed(golden: &mut Golden, at: &Path, key: &str, searched: bool) {
     type Got = (
         Value,
         Value,
@@ -1482,11 +1490,27 @@ fn rp2040_board(golden: &mut Golden, at: &Path) {
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
             std::fs::write(at, text).unwrap();
         }
-        for args in rp2040::script()
-            .into_iter()
-            .chain(rp2040_parts::script())
-            .chain(rp2040_board::script())
-        {
+        if searched {
+            let (path, text) = rp2040_parts::tag_connect_footprint();
+            std::fs::write(board.join(path), text).unwrap();
+        }
+        let script: Vec<Vec<String>> = if searched {
+            rp2040::script()
+                .into_iter()
+                .chain(rp2040_parts::script())
+                .chain(rp2040_parts::tag_connect())
+                .chain(rp2040_board::placed())
+                .chain(rp2040_parts::tag_connect_placed())
+                .chain(rp2040_searched::script())
+                .collect()
+        } else {
+            rp2040::script()
+                .into_iter()
+                .chain(rp2040_parts::script())
+                .chain(rp2040_board::script())
+                .collect()
+        };
+        for args in script {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             ryueda(&board, threads, &args);
         }
@@ -1576,21 +1600,19 @@ fn rp2040_board(golden: &mut Golden, at: &Path) {
         }
     }
     let (show, pours, rules, renders, drc, layout, islands, exported, extra) = first.unwrap();
-    golden.json("board.rp2040.show", &show);
-    golden.json("board.rp2040.pours", &pours);
-    golden.json("board.rp2040.rules", &rules);
+    golden.json(&format!("{key}.show"), &show);
+    golden.json(&format!("{key}.pours"), &pours);
+    golden.json(&format!("{key}.rules"), &rules);
     for (name, hash) in renders {
-        golden.got.insert(format!("board.rp2040.{name}"), hash);
+        golden.got.insert(format!("{key}.{name}"), hash);
     }
-    golden.json("board.rp2040.drc", &drc);
-    golden.json("board.rp2040.layout", &layout);
-    golden.json("board.rp2040.islands", &islands);
-    golden.json("board.rp2040.length", &extra["length"]);
-    golden.json("board.rp2040.pairs", &extra["pairs"]);
+    golden.json(&format!("{key}.drc"), &drc);
+    golden.json(&format!("{key}.layout"), &layout);
+    golden.json(&format!("{key}.islands"), &islands);
+    golden.json(&format!("{key}.length"), &extra["length"]);
+    golden.json(&format!("{key}.pairs"), &extra["pairs"]);
     for (name, hash) in exported {
-        golden
-            .got
-            .insert(format!("board.rp2040.export.{name}"), hash);
+        golden.got.insert(format!("{key}.export.{name}"), hash);
     }
 }
 
@@ -2580,6 +2602,30 @@ fn the_rp2040_board_is_bit_exact() {
     ));
     let dir = tempfile::tempdir().unwrap();
     rp2040_board(&mut golden, &dir.path().join("rp2040"));
+    golden.finish();
+}
+
+/// The RP2040 with its Tag-Connect (ryueda 17.D), as agent round 17.D
+/// routed it from the board placed (`support/rp2040_searched.rs`): the
+/// same reads as 8.D's board, in a golden file of its own and in release
+/// builds only, as 8.D's are.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test determinism"
+)]
+fn the_rp2040_searched_board_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/rp2040-searched.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    rp2040_routed(
+        &mut golden,
+        &dir.path().join("searched"),
+        "board.rp2040-searched",
+        true,
+    );
     golden.finish();
 }
 
