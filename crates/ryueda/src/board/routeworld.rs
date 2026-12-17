@@ -535,12 +535,18 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
                 if other.net != Some(net) {
                     return Some(gap);
                 }
-                // Its own net's pad: the pad's via_in_pad rule (ryueda
-                // 16.A) lets a via in, or the floor is the larger of 3p2's
-                // gap and the same-net spacing DRC judges.
+                // Its own net's pad: where the pad's via_in_pad rule
+                // (ryueda 16.A) is `allowed` a via may lie anywhere on it;
+                // otherwise the floor is the larger of 3p2's gap and the
+                // same-net spacing DRC judges. Under `filled` only a via
+                // wholly in the pad passes DRC, and a legaliser looking for
+                // the nearest free point would land one across its edge,
+                // so it keeps off the pad as under `forbidden`; a via put
+                // wholly in the pad by hand (or `fanout --via-in-pad`) is
+                // DRC's to pass.
                 let rules = &self.check.rules;
                 let them = crate::board::drc::subject_of(&self.check.conn, rules, k, layer);
-                if rules.via_in_pad_of(&them).0 != crate::board::rules::ViaInPad::Forbidden {
+                if rules.via_in_pad_of(&them).0 == crate::board::rules::ViaInPad::Allowed {
                     return None;
                 }
                 let mut me = rules.subject_net(them.net);

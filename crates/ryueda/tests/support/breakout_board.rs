@@ -118,3 +118,9 @@ pub fn script() -> Vec<Vec<String>> {
         .map(|c| c.iter().map(|s| (*s).to_owned()).collect())
         .collect()
 }
+
+/// One of the round's vias, an SMD pad of its net beside it, and
+/// a point on that pad as `X,Y` mm text, 0.09 mm off its centre so its
+/// track to the pad keeps two points (ryueda 16.A): `g_c3` by
+/// C3's GND pad.
+pub const VIA_BESIDE_PAD: (&str, &str, &str) = ("g_c3", "C3/2", "9.7,1.9");

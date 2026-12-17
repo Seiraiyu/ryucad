@@ -9346,8 +9346,9 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
     found.sort();
     assert_eq!(found, RP2040_OFF_CENTRE, "{d}");
     assert_eq!(s["warnings"], RP2040_OFF_CENTRE.len(), "{s}");
-    // And the EP's nine thermal vias, waived as drc_via_in_pad (#1475).
-    assert_eq!(s["waived"], 9, "{s}");
+    // And no waiver: the EP's nine thermal vias, waived as drc_via_in_pad
+    // under #1475, lie wholly in a pad jlc-4l fills (ryueda 16.A).
+    assert_eq!(s.get("waived"), None, "{s}");
     // The pairs' numbers, from the board's own reads.
     for net in ["usb_dp", "n_r5_2"] {
         let z = p.ok(&["board", "impedance", id, "--net", net, "--layer", "top"]);
@@ -10501,8 +10502,8 @@ fn a_route_that_shorts_two_nets_is_refused() {
     assert_eq!(v["ok"], false, "the route was written: {v}");
     assert_eq!(v["error"]["code"], "route_blocked", "{v}");
     // The stub itself is copper reaching none of ss's pads (#1388): the
-    // board's one error, and nothing the refused route wrote. The five
-    // via-in-pad findings are U1's waived thermal vias (#1475).
+    // board's one error, and nothing the refused route wrote. U1's thermal
+    // vias lie wholly in its exposed pad, which jlc-4l fills (ryueda 16.A).
     let (_, s) = p.both_in("board", &["board", "drc", id]);
     for code in ["net_short", "net_claim_mismatch"] {
         assert!(!s.to_string().contains(code), "nothing written: {s}");
@@ -10511,7 +10512,7 @@ fn a_route_that_shorts_two_nets_is_refused() {
         s["error"]["details"]["report"]["by_code"],
         // The stub runs through a pad off its centre (ryueda 22.B's
         // warning): Allegro would leave it dangling as well.
-        json!({"copper_dangling": 1, "drc_connect_off_centre": 1, "drc_via_in_pad": 5}),
+        json!({"copper_dangling": 1, "drc_connect_off_centre": 1}),
         "{s}"
     );
 }
@@ -12079,8 +12080,8 @@ fn scoped_rules_and_spacing_from_the_cli() {
             "board", "rules", "add", id, "y", "--scope", "{not json", "--priority", "2",
             "clearance=0.2mm",
         ],
-        "usage",
-        2,
+        "invalid_param",
+        1,
     );
     p.ok(&[
         "board", "rules", "edit", id, "u2", "--priority", "11", "--unset", "clearance",
@@ -12098,14 +12099,21 @@ fn scoped_rules_and_spacing_from_the_cli() {
     p.ok(&["board", "rules", "severity", id, "silk_ref_overlap=default"]);
     // A via moved onto an SMD pad of its net: drc_via_in_pad on jlc-2l,
     // allowed by a rule scoped to that pad's part.
+    // The move is guarded (#1565): refused with the finding it would add.
     let (via, pad, at) = breakout_board::VIA_BESIDE_PAD;
-    let v = p.ok(&["board", "via", "move", id, via, "--to", at, "--dry-run"]);
+    let v = p.fails(
+        &["board", "via", "move", id, via, "--to", at, "--dry-run"],
+        "route_blocked",
+        1,
+    );
     assert!(
-        v["drc"]["added"]
+        v["details"]["findings"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|f| f["code"] == "drc_via_in_pad"),
+            .any(|f| f["code"] == "drc_via_in_pad"
+                && f["details"]["rule"] == "preset:jlc-2l"
+                && f["details"]["rule_kind"] == "via_in_pad"),
         "{v}"
     );
     let part = pad.split('/').next().unwrap();
@@ -12779,6 +12787,7 @@ fn keepouts_block_only_what_they_keep() {
             .sum()
     };
     let (free, _) = route();
+    eprintln!("DBG free {free:?}");
     assert!(free.len() >= 2, "{free:?}");
     let leg = free
         .windows(2)
@@ -12799,6 +12808,7 @@ fn keepouts_block_only_what_they_keep() {
     let (past, v) = route();
     assert_eq!(past, free, "a vias-only keepout makes no detour: {v}");
     p.ok(&["board", "keepout", "delete", id, "kv"]);
+    eprintln!("DBG rect {rect}");
     p.ok(&[
         "board", "keepout", "add", id, "--rect", &rect, "--keep", "tracks", "--id", "kt",
     ]);
@@ -18082,20 +18092,8 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
         "--via-in-pad",
         "U3/57",
     ];
-    // On jlc-4l, which doesn't fill vias in pads, the via would be
-    // drc_via_in_pad (#1475): refused, the pad left.
-    let v = p.ok(&in_pad);
-    let left = v["left"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| f["pad"] == "U3/57")
-        .unwrap_or_else(|| panic!("{v}"));
-    assert_eq!(left["code"], "route_blocked", "{v}");
-    // On a preset that fills them, it sits in its own pad.
-    p.ok(&["preset", "create", "jlc-4l-vip", "--from", "jlc-4l"]);
-    p.ok(&["preset", "edit", "jlc-4l-vip", "via_in_pad=true"]);
-    p.ok(&["board", "edit", id, "--preset", "jlc-4l-vip"]);
+    // jlc-4l fills and caps vias in pads (ryueda 16.A's `via_in_pad`
+    // rule, `filled` by default): it sits wholly in its own pad.
     let v = p.ok(&in_pad);
     let ep = v["fanned"]
         .as_array()
@@ -18109,7 +18107,29 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
         (json!("in_pad"), Value::Null),
         "{ep}"
     );
-    p.ok(&["board", "edit", id, "--preset", "jlc-4l"]);
+    // A rule forbidding vias in U3's pads makes it drc_via_in_pad (#1475):
+    // refused, the pad left.
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "nofill",
+        "--scope",
+        r#"{"part":"U3"}"#,
+        "--priority",
+        "1",
+        "via_in_pad=forbidden",
+    ]);
+    let v = p.ok(&in_pad);
+    let left = v["left"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["pad"] == "U3/57")
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(left["code"], "route_blocked", "{v}");
+    p.ok(&["board", "rules", "remove", id, "nofill"]);
     // A class's signals (the QSPI bus) on U3 alone.
     let v = p.ok(&["--dry-run", "board", "fanout", id, "U3", "--class", "qspi"]);
     assert_eq!(v["fanned"].as_array().unwrap().len(), 6, "{v}");

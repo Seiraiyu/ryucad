@@ -2845,7 +2845,7 @@ mod tests {
         let c = connect::connect("b", &s);
         // jlc-2l forbids both.
         let found = via_in_pad(&c, &s, &Rules::plain(&preset::JLC_2L), Scope::All);
-        let placed: Vec<(&str, &str)> = found
+        let mut placed: Vec<(&str, &str)> = found
             .iter()
             .map(|f| {
                 (
@@ -2854,6 +2854,7 @@ mod tests {
                 )
             })
             .collect();
+        placed.sort();
         assert_eq!(
             placed,
             [("b:via/edge", "across"), ("b:via/ep", "in")],
