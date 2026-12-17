@@ -405,7 +405,8 @@ pub fn show(p: &Project, board: &str) -> Result<Value> {
         }
     };
     Ok(
-        json!({"board": format!("board/{}", b.id), "revision": b.revision, "path": path(&b.id), "file": file, "rules": r.to_json()}),
+        json!({"board": format!("board/{}", b.id), "revision": b.revision, "path": path(&b.id), "file": file, "rules": r.to_json(),
+               "floors": rules::floors(&r.preset).into_iter().map(|(k, v)| (k.to_owned(), json!(v))).collect::<serde_json::Map<String, Value>>()}),
     )
 }
 
