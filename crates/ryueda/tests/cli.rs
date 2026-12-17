@@ -1746,6 +1746,42 @@ fn an_erc_waiver_follows_net_edit_id() {
     );
 }
 
+/// ryueda 15.B (#1592): `rail edit --id` renames a rail's ID everywhere:
+/// pins, the board's `rail:<id>` tracks and vias, the layout's power
+/// ports; one undo; a taken ID is refused.
+#[test]
+fn rail_edit_id_rekeys_the_rail_everywhere() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let before = ryueda_files(&p.daemon.join("board"));
+    let v = p.ok(&["rail", "edit", "3V3", "--id", "v33"]);
+    assert!(
+        v["touched"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t == "rails/v33.json"),
+        "{v}"
+    );
+    let files = ryueda_files(&p.daemon.join("board"));
+    assert!(!files.contains_key("rails/v3v3.json"));
+    for (k, b) in &files {
+        let t = String::from_utf8_lossy(b);
+        assert!(
+            !t.contains("rail:v3v3") && !t.contains("\"rail\": \"v3v3\""),
+            "{k}"
+        );
+    }
+    let s = p.ok(&["board", "status", breakout_board::BOARD]);
+    assert_eq!(s["nets"]["open"], 0, "{s}");
+    p.fails(&["rail", "edit", "v33", "--id", "gnd"], "duplicate_id", 1);
+    assert_eq!(p.run_in(&p.daemon, "board", &["undo"]).0, 0);
+    assert_eq!(ryueda_files(&p.daemon.join("board")), before);
+}
+
 /// ryueda 15.B: every path the CLI makes absolute is one a batch or a
 /// stdio line gets made absolute too (client::PATH_PARAMS).
 #[test]

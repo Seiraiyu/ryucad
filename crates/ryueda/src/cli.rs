@@ -2233,6 +2233,12 @@ enum RailCmd {
         name: Option<String>,
         #[command(flatten)]
         intent: IntentFlags,
+        /// A new ID for the rail, renamed everywhere it is named: pins,
+        /// ports, layouts' power ports, every board's tracks, vias, pours,
+        /// channels and waivers, sims, review records, comments, the style
+        /// and ERC waivers (one change, one undo).
+        #[arg(long)]
+        id: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -6826,9 +6832,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rail,
             name,
             intent,
+            id,
             expect,
         }) => Request::RailEdit {
             rail: rail.clone(),
+            id: id.clone(),
             name: name.clone(),
             intent: intent.args(),
             expected_revision: expect.expect.clone(),

@@ -2605,12 +2605,14 @@ fn dispatch(
             rail,
             name,
             intent,
+            id,
             expected_revision,
         } => topcmd::rail_edit(
             session,
             &rail,
             name.as_deref(),
             &intent,
+            id.as_deref(),
             expected_revision.as_deref(),
         ),
         Request::RailDelete {

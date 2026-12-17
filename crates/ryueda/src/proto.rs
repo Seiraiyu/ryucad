@@ -873,6 +873,9 @@ pub enum Request {
         name: Option<String>,
         #[serde(default, flatten)]
         intent: crate::topcmd::IntentArgs,
+        /// A new ID, renamed everywhere (ryueda 15.B).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },

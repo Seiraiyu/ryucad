@@ -177,11 +177,13 @@ pub fn rail_edit(
     rail: &str,
     name: Option<&str>,
     intent: &IntentArgs,
+    rekey_to: Option<&str>,
     expected: Option<&str>,
 ) -> Result<Value> {
     let p = session.project();
     check_revision("the project", &p.revision, expected)?;
     let (id, mut r) = rail_named(p, rail)?;
+    let was = r.clone();
     if let Some(n) = name {
         r.name = n.to_owned();
     }
@@ -191,11 +193,34 @@ pub fn rail_edit(
         &mut r.class,
         [&mut r.voltage, &mut r.current, &mut r.impedance],
     )?;
-    let mut w = Writes::default();
-    w.put(rail_path(&id), &r, conn::RAIL_KIND);
-    commit(session, &format!("rail {id}"), w)?;
+    // `--id` alone writes nothing at the old path.
+    if rekey_to.is_none() || r != was {
+        let mut w = Writes::default();
+        w.put(rail_path(&id), &r, conn::RAIL_KIND);
+        commit(session, &format!("rail {id}"), w)?;
+    }
+    // A new ID (ryueda 15.B): renamed everywhere, in the same staged run.
+    let mut touched = Vec::new();
+    let mut id = id;
+    if let Some(t) = rekey_to {
+        let p = session.project();
+        let to = new_id(Some(t), "rail", |s| p.conn.has_rail(s))?;
+        touched = crate::rekey::commit(
+            session,
+            &format!("rail {id} --id {to}"),
+            &crate::clash::Renamed::Rail {
+                old: id.to_string(),
+                to: to.to_string(),
+            },
+        )?;
+        id = to;
+    }
     let p = session.project();
-    Ok(top_json(p, RAILS, "rail", &p.conn.rails, &id))
+    let mut v = top_json(p, RAILS, "rail", &p.conn.rails, &id);
+    if !touched.is_empty() {
+        v["touched"] = serde_json::json!(touched);
+    }
+    Ok(v)
 }
 
 /// The rail `text` names (an ID or a name), as read.
