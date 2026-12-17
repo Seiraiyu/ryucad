@@ -1371,6 +1371,33 @@ mod tests {
     }
 
     #[test]
+    fn a_beads_ends_and_its_ramp_merge_as_one_value_each() {
+        let bead = |ends: Value, ramp: Value| {
+            json!({"format": 32, "kind": "ryucad.feature", "type": "form",
+                   "target": "plate", "sketch": "t", "path": ["l1"],
+                   "shape": "bead", "profile": "flat", "width": "10 mm", "depth": "3 mm",
+                   "ends": ends, "ramp": ramp})
+        };
+        let base = bead(json!(["ramp", "round"]), json!({"angle": "45 deg"}));
+        // Ours changes the ends, theirs the ramp: both kept, no conflict.
+        let m = merge(
+            Some(&base),
+            &bead(json!(["ramp", "square"]), json!({"angle": "45 deg"})),
+            &bead(json!(["ramp", "round"]), json!({"length": "4 mm"})),
+        );
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert_eq!(m.value["ends"], json!(["ramp", "square"]));
+        assert_eq!(m.value["ramp"], json!({"length": "4 mm"}));
+        // Both change the ends, each its own way: a conflict on them.
+        let m = merge(
+            Some(&base),
+            &bead(json!(["ramp", "square"]), json!({"angle": "45 deg"})),
+            &bead(json!(["ramp", "open"]), json!({"angle": "45 deg"})),
+        );
+        assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/ends"]);
+    }
+
+    #[test]
     fn a_louvres_open_side_and_height_merge_per_key() {
         let louvre = |extra: Value| {
             let mut v = json!({"format": 29, "kind": "ryucad.feature", "type": "form",

@@ -1437,3 +1437,113 @@ fn a_square_and_ramp_ended_bead_lists_marks_and_flattens_square() {
     let v = must(&mut s, "forms.list", json!({"part": "p"}));
     assert_eq!(v["forms"][0]["ends"], json!(["square", "ramp"]), "{v}");
 }
+
+/// A fixed line `id` from `a` to `b` (mm) in sketch `t`, its points
+/// `{id}a` and `{id}b`.
+fn fixed_line(s: &mut Session, id: &str, a: [f64; 2], b: [f64; 2]) {
+    let (pa, pb) = (format!("{id}a"), format!("{id}b"));
+    let ops = json!([
+        {"op": "add", "id": pa, "type": "point", "at": a},
+        {"op": "add", "type": "fix", "a": pa},
+        {"op": "add", "id": pb, "type": "point", "at": b},
+        {"op": "add", "type": "fix", "a": pb},
+        {"op": "add", "id": id, "type": "line", "start": pa, "end": pb},
+    ]);
+    must(
+        s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "t", "ops": ops}),
+    );
+}
+
+/// #1509: a flat bead ramped at 30 deg at its start and square at its
+/// end, and a round bead square at both, given as the CLI gives them
+/// (`--ends ramp,square --ramp-angle 30deg`); the plate flattens to one
+/// outline with no hole, its DXF carries both notes, forms.list gives
+/// their ends, and deleting both restores the plate bit for bit.
+#[test]
+fn issue_1509_ramped_and_square_beads_flatten_to_the_blank() {
+    let (dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    fixed_line(&mut s, "m1", [30.0, 40.0], [70.0, 40.0]);
+    fixed_line(&mut s, "m2", [30.0, 15.0], [70.0, 15.0]);
+    let before = plate_hash(&mut s);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "m1", "shape": "bead",
+               "profile": "flat", "width": "10mm", "depth": "3mm",
+               "ends": "ramp,square", "ramp": {"angle": "30deg"}}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "c", "sketch": "t", "path": "m2", "shape": "bead",
+               "width": "6mm", "depth": "2mm", "ends": "square"}),
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(outer_loops(&f), 1, "{f}");
+    let out = dir.path().join("plate.dxf");
+    must(
+        &mut s,
+        "export",
+        json!({"part": "p", "out": out, "format": "dxf"}),
+    );
+    let text = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).into_owned();
+    assert!(text.contains("BEAD 6×2 R"), "{text}");
+    assert!(text.contains("BEAD 10×3"), "{text}");
+    let v = must(&mut s, "forms.list", json!({"part": "p"}));
+    let ends: Vec<Value> = v["forms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["ends"].clone())
+        .collect();
+    assert!(ends.contains(&json!(["ramp", "square"])), "{v}");
+    assert!(ends.contains(&json!(["square", "square"])), "{v}");
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "c"}));
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "b"}));
+    assert_eq!(plate_hash(&mut s), before);
+}
+
+/// A square- and ramp-ended bead patterned three times down the plate,
+/// each instance closed, the flat one outline with three such marks;
+/// a mirror copy keeps its ends, start and end in place (ryucad 45.B).
+#[test]
+fn a_square_and_ramp_ended_bead_patterned_and_mirrored() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    fixed_line(&mut s, "m3", [30.0, 48.0], [70.0, 48.0]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "m3", "shape": "bead",
+               "profile": "flat", "width": "8 mm", "depth": "2.5 mm",
+               "ends": ["square", "ramp"], "ramp": {"angle": "45 deg"}}),
+    );
+    add(
+        &mut s,
+        json!({"type": "pattern", "id": "pb", "form": "linear", "features": ["b"],
+               "direction": "y", "spacing": "19 mm", "count": 3, "reverse": true}),
+    );
+    let sites = ryucad::form::site_refs(&plate_built(&mut s));
+    assert_eq!(sites.len(), 3, "{sites:?}");
+    assert!(sites.iter().all(|(_, f)| f.open.is_empty()), "{sites:?}");
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(outer_loops(&f), 1, "{f}");
+    let forms = f["forms"].as_array().unwrap();
+    assert_eq!(forms.len(), 3, "{f}");
+    assert!(
+        forms.iter().all(|x| x["ends"] == json!(["square", "ramp"])),
+        "{f}"
+    );
+    add(
+        &mut s,
+        json!({"type": "mirror", "id": "m", "solid": "plate", "plane": "yz", "operation": "new"}),
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "m"}));
+    assert_eq!(outer_loops(&f), 1, "{f}");
+    let forms = f["forms"].as_array().unwrap();
+    assert_eq!(forms.len(), 3, "{f}");
+    assert!(
+        forms.iter().all(|x| x["ends"] == json!(["square", "ramp"])),
+        "{f}"
+    );
+}
