@@ -4621,10 +4621,13 @@ fn a_thousand_op_batch_and_a_thousand_request_session_are_within_their_bars() {
     ryueda(&["daemon", "stop"]);
 }
 
-/// A 1,000-op batch (ryueda 15.B), asserted everywhere.
+/// A 1,000-op batch (ryueda 15.B), asserted everywhere: the 1 s target,
+/// since twice davids-m4's worst (699 ms) passes it; cox-worker-5, quiet,
+/// measured 238 to 252 ms.
 const BATCH_BAR: Duration = Duration::from_millis(1_000);
 /// The same 1,000 as single requests through one stdio session, judged
-/// on Linux alone (the coxswain's ruling in plan 1486's addendum).
+/// on Linux alone, at the 10 s target (the coxswain's ruling in plan
+/// 1486's addendum); cox-worker-5, quiet, measured 1.26 to 1.31 s.
 const SESSION_BAR: Duration = Duration::from_millis(10_000);
 
 /// The session bar: asserted on Linux (strict with `RYUEDA_BARS=1`, else
