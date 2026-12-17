@@ -1,0 +1,394 @@
+//! The Rules tile's model (ryueda 19.D): a board's rules as `board rules
+//! show` answers them, the kinds `board rules kinds` names, the preset's
+//! floors, the design's classes with their members, and the edit a person
+//! is making, previewed by `--dry-run` while they type. No egui here: the
+//! tile draws what this holds.
+
+use ryueda::units::Unit;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// A node of the tile's tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Node {
+    /// The board's defaults.
+    Board,
+    /// A class's rules, by the class's ID.
+    Class(String),
+    /// A scoped rule (stage 16), by its ID.
+    Scoped(String),
+    /// The preset's floors, read only.
+    Preset,
+    Erc,
+    Lint,
+}
+
+/// One row of a rule set's page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    /// The key `board rules set` takes (`clearance`).
+    pub key: String,
+    pub label: String,
+    /// As written in this set, nanometres; `None` when the set leaves it.
+    pub written: Option<i64>,
+    /// As resolved, nanometres, with its source (`board`, `preset:jlc-4l`).
+    pub resolved: Option<i64>,
+    pub source: String,
+    /// The preset's floor, nanometres, when the key has one.
+    pub floor: Option<i64>,
+}
+
+/// A class, with its nets (`<block>/<net>`) and rails (`rail/<id>`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Class {
+    pub id: String,
+    pub name: String,
+    pub members: Vec<String>,
+}
+
+/// The length rules a rule set holds, by `board rules set`'s key, in the
+/// order the page lists them.
+pub const LENGTH_KEYS: [&str; 6] = [
+    "clearance",
+    "track_width",
+    "hole_clearance",
+    "edge_clearance",
+    "courtyard_clearance",
+    "placement_grid",
+];
+
+#[derive(Clone, Debug, Default)]
+pub struct Rules {
+    /// The board's ID, whose rules these are.
+    pub board: Option<String>,
+    /// The board's revision the answer read: every write expects it.
+    pub revision: Option<String>,
+    /// `board rules show`'s answer.
+    pub show: Option<Value>,
+    /// Each kind's label, by its key.
+    pub labels: BTreeMap<String, String>,
+    pub classes: Vec<Class>,
+    pub chosen: Option<Node>,
+    /// The text typed for each key of the chosen set.
+    pub edits: BTreeMap<String, String>,
+    /// The last dry run's DRC delta, for the edits it was asked with.
+    pub preview: Option<(BTreeMap<String, String>, Value)>,
+    /// Why the last read failed: the tile greys its last answer.
+    pub error: Option<ryueda::error::Error>,
+    /// `board rules explain`'s answer for the pair asked.
+    pub explained: Option<Value>,
+}
+
+impl Rules {
+    /// Reads `board.rules.show`'s answer.
+    pub fn read(&mut self, v: &Value) {
+        self.board = v["board"]
+            .as_str()
+            .and_then(|b| b.strip_prefix("board/"))
+            .map(str::to_owned);
+        self.revision = v["revision"].as_str().map(str::to_owned);
+        self.show = Some(v.clone());
+        self.error = None;
+    }
+
+    /// Reads `board.rules.kinds`'s answer: each kind's label.
+    pub fn read_kinds(&mut self, v: &Value) {
+        self.labels = v["kinds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|k| {
+                Some((
+                    k["key"].as_str()?.to_owned(),
+                    k["label"].as_str()?.to_owned(),
+                ))
+            })
+            .collect();
+    }
+
+    /// Reads `class.list --members`'s answer.
+    pub fn read_classes(&mut self, v: &Value) {
+        self.classes = v["classes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| {
+                Some(Class {
+                    id: c["id"].as_str()?.to_owned(),
+                    name: c["name"].as_str().unwrap_or_default().to_owned(),
+                    members: c["members"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|m| m.as_str().map(str::to_owned))
+                        .collect(),
+                })
+            })
+            .collect();
+    }
+
+    /// The tree: the board's defaults, each class, each scoped rule by
+    /// priority (as the answer lists them), the preset, ERC and lint.
+    pub fn tree(&self) -> Vec<(Node, String)> {
+        let mut out = vec![(Node::Board, "Board defaults".to_owned())];
+        for c in &self.classes {
+            out.push((Node::Class(c.id.clone()), format!("Class {}", c.name)));
+        }
+        let rules = self.show.as_ref().map(|s| &s["rules"]);
+        for r in rules
+            .and_then(|r| r["scoped"].as_array())
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = r["id"].as_str() {
+                out.push((Node::Scoped(id.to_owned()), format!("Rule {id}")));
+            }
+        }
+        let preset = rules.and_then(|r| r["preset"].as_str()).unwrap_or("?");
+        out.push((Node::Preset, format!("Preset {preset}")));
+        out.push((Node::Erc, "ERC".to_owned()));
+        out.push((Node::Lint, "Lint".to_owned()));
+        out
+    }
+
+    /// Chooses a node: the edits typed for another go.
+    pub fn choose(&mut self, n: Node) {
+        if self.chosen.as_ref() != Some(&n) {
+            self.edits.clear();
+            self.preview = None;
+        }
+        self.chosen = Some(n);
+    }
+
+    /// The rows of a rule set's page: the board's defaults or a class's.
+    pub fn page(&self, n: &Node) -> Vec<Row> {
+        let Some(show) = &self.show else {
+            return Vec::new();
+        };
+        let (written, resolved) = match n {
+            Node::Board => (&show["file"]["defaults"], &show["rules"]["board"]),
+            Node::Class(id) => (&show["file"]["classes"][id], &show["rules"]["classes"][id]),
+            _ => return Vec::new(),
+        };
+        LENGTH_KEYS
+            .iter()
+            .map(|k| {
+                let field = format!("{k}_nm");
+                let r = &resolved[&field];
+                // A resolved value is a bare number or {value, source}.
+                let (value, source) = match r {
+                    Value::Object(_) => (r["value"].as_i64(), r["source"].as_str().unwrap_or("")),
+                    _ => (
+                        r.as_i64(),
+                        if written[&field].is_i64() {
+                            "board"
+                        } else {
+                            ""
+                        },
+                    ),
+                };
+                Row {
+                    key: (*k).to_owned(),
+                    label: self
+                        .labels
+                        .get(*k)
+                        .cloned()
+                        .unwrap_or_else(|| k.replace('_', " ")),
+                    written: written[&field].as_i64(),
+                    resolved: value,
+                    source: source.to_owned(),
+                    floor: show["floors"][&field].as_i64(),
+                }
+            })
+            .collect()
+    }
+
+    /// What is wrong with a typed value before the daemon is asked: it
+    /// doesn't read as a length, or it is under the preset's floor. The
+    /// daemon still judges every write.
+    pub fn local_fault(&self, row: &Row, text: &str, unit: Unit) -> Option<String> {
+        if text.trim().is_empty() {
+            return None;
+        }
+        let nm = match ryueda::coord::nm(&json!(text.trim()), unit) {
+            Ok(nm) => nm,
+            Err(e) => return Some(e.message),
+        };
+        match row.floor {
+            Some(f) if nm < f => Some(format!(
+                "under the preset's floor of {}",
+                crate::core::rules::mm(f)
+            )),
+            _ => None,
+        }
+    }
+
+    /// The writes the chosen set's edits make: `board.rules.set` for the
+    /// values typed and `board.rules.unset` for those cleared, each with
+    /// `dry_run` as asked and the board's revision expected.
+    pub fn writes(&self, dry_run: bool) -> Vec<(&'static str, Value)> {
+        let (Some(board), Some(n)) = (&self.board, &self.chosen) else {
+            return Vec::new();
+        };
+        let class = match n {
+            Node::Board => None,
+            Node::Class(id) => Some(id.clone()),
+            _ => return Vec::new(),
+        };
+        let mut set = Vec::new();
+        let mut unset = Vec::new();
+        for (k, t) in &self.edits {
+            if t.trim().is_empty() {
+                unset.push(k.clone());
+            } else {
+                set.push(format!("{k}={}", t.trim()));
+            }
+        }
+        let mut out = Vec::new();
+        let base = |key: &str, list: Vec<String>| {
+            let mut p = json!({"board": board, key: list, "expected_revision": self.revision});
+            if let Some(c) = &class {
+                p["class"] = json!(c);
+            }
+            if dry_run {
+                p["dry_run"] = json!(true);
+            }
+            p
+        };
+        if !set.is_empty() {
+            out.push(("board.rules.set", base("set", set)));
+        }
+        if !unset.is_empty() {
+            out.push(("board.rules.unset", base("keys", unset)));
+        }
+        out
+    }
+
+    /// Takes a dry run's answer for the edits it was asked with; an answer
+    /// for edits since changed is dropped.
+    pub fn previewed(&mut self, asked: BTreeMap<String, String>, v: &Value) {
+        if asked == self.edits {
+            self.preview = Some((asked, v["drc"].clone()));
+        }
+    }
+
+    /// The class that holds `member`, if any.
+    pub fn class_of(&self, member: &str) -> Option<&Class> {
+        self.classes
+            .iter()
+            .find(|c| c.members.iter().any(|m| m == member))
+    }
+}
+
+/// Nanometres as millimetres, trailing zeros cut (`0.09mm`).
+pub fn mm(nm: i64) -> String {
+    let s = format!("{:.6}", nm as f64 / 1e6);
+    format!("{}mm", s.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// `net.edit`'s or `rail.edit`'s params that put `member` in `class`
+/// (`""` takes it out).
+pub fn member_edit(member: &str, class: &str) -> (&'static str, Value) {
+    match member.strip_prefix("rail/") {
+        Some(rail) => ("rail.edit", json!({"rail": rail, "class": class})),
+        None => ("net.edit", json!({"net": member, "class": class})),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn buck() -> Rules {
+        let mut r = Rules::default();
+        r.read(&json!({
+            "board": "board/mi637mewmf", "revision": "r1",
+            "file": {"defaults": {"clearance_nm": 150000}, "classes": {"power": {"track_width_nm": 500000}}},
+            "rules": {"preset": "jlc-4l",
+                      "board": {"clearance_nm": {"value": 150000, "source": "board"},
+                                "track_width_nm": {"value": 90000, "source": "preset:jlc-4l"}},
+                      "classes": {"power": {"track_width_nm": {"value": 500000, "source": "class:power"}}}},
+            "floors": {"clearance_nm": 90000, "track_width_nm": 90000}
+        }));
+        r.read_kinds(&json!({"kinds": [{"key": "clearance", "label": "Clearance between nets"}]}));
+        r.read_classes(&json!({"classes": [{"id": "power", "name": "Power", "members": ["buck/ph", "rail/gnd"]}]}));
+        r
+    }
+
+    #[test]
+    fn the_tree_and_a_page_read_from_the_answers() {
+        let r = buck();
+        let tree: Vec<String> = r.tree().into_iter().map(|(_, t)| t).collect();
+        assert_eq!(
+            tree,
+            [
+                "Board defaults",
+                "Class Power",
+                "Preset jlc-4l",
+                "ERC",
+                "Lint"
+            ]
+        );
+        let page = r.page(&Node::Board);
+        assert_eq!(page[0].label, "Clearance between nets");
+        assert_eq!(
+            (page[0].written, page[0].resolved, page[0].floor),
+            (Some(150000), Some(150000), Some(90000))
+        );
+        assert_eq!(page[1].source, "preset:jlc-4l");
+        assert_eq!(
+            r.page(&Node::Class("power".into()))[1].resolved,
+            Some(500000)
+        );
+    }
+
+    #[test]
+    fn a_value_under_the_floor_is_refused_before_asking() {
+        let r = buck();
+        let row = &r.page(&Node::Board)[0];
+        assert_eq!(
+            r.local_fault(row, "0.05mm", Unit::Mm).as_deref(),
+            Some("under the preset's floor of 0.09mm")
+        );
+        assert_eq!(r.local_fault(row, "4mil", Unit::Mm), None);
+        assert!(r.local_fault(row, "wide", Unit::Mm).is_some());
+    }
+
+    #[test]
+    fn edits_become_set_and_unset_with_the_revision_expected() {
+        let mut r = buck();
+        r.choose(Node::Class("power".into()));
+        r.edits.insert("track_width".into(), "0.6mm".into());
+        r.edits.insert("clearance".into(), String::new());
+        let w = r.writes(true);
+        assert_eq!(
+            w[0],
+            (
+                "board.rules.set",
+                json!({"board": "mi637mewmf", "class": "power", "set": ["track_width=0.6mm"], "expected_revision": "r1", "dry_run": true})
+            )
+        );
+        assert_eq!(w[1].0, "board.rules.unset");
+        assert_eq!(w[1].1["keys"], json!(["clearance"]));
+        // A preview for edits since changed is dropped.
+        let asked = r.edits.clone();
+        r.edits.insert("track_width".into(), "0.7mm".into());
+        r.previewed(asked, &json!({"drc": {"added": []}}));
+        assert!(r.preview.is_none());
+    }
+
+    #[test]
+    fn members_move_by_net_or_rail_edit() {
+        let r = buck();
+        assert_eq!(r.class_of("rail/gnd").map(|c| c.id.as_str()), Some("power"));
+        assert_eq!(
+            member_edit("rail/gnd", ""),
+            ("rail.edit", json!({"rail": "gnd", "class": ""}))
+        );
+        assert_eq!(
+            member_edit("buck/fb", "power"),
+            ("net.edit", json!({"net": "buck/fb", "class": "power"}))
+        );
+        assert_eq!(mm(90_000), "0.09mm");
+    }
+}

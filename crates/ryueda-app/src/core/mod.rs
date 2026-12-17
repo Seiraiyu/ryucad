@@ -25,5 +25,6 @@ pub mod people;
 pub mod pick;
 pub mod prefs;
 pub mod product;
+pub mod rules;
 pub mod scene;
 pub mod window;
