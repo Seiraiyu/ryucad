@@ -388,6 +388,11 @@ pub fn package(session: &mut Session, board: &str, ask: &Ask, version: &str) -> 
                 .collect::<Vec<_>>()
         );
     }
+    // ryueda 16.A: vias the rules let into SMD pads, and how they are
+    // filled, so the fabricator is told; only when there are any.
+    if let Some(v) = vias_in_pad(&check.conn, &check.shapes, &check.rules) {
+        manifest["vias_in_pad"] = v;
+    }
     files.push(File {
         name: MANIFEST.to_owned(),
         function: "manifest".into(),
@@ -423,9 +428,50 @@ pub fn package(session: &mut Session, board: &str, ask: &Ask, version: &str) -> 
     Ok(v)
 }
 
+/// The manifest's `vias_in_pad`: each via the rules let wholly into a
+/// surface pad of its net, the pad and its fill (ryueda 16.A); `None`
+/// when there are none, so a board without them keeps its bytes.
+fn vias_in_pad(
+    c: &super::connect::Connectivity,
+    s: &super::shapes::BoardShapes,
+    rules: &super::rules::Rules,
+) -> Option<Value> {
+    let vip = super::drc::via_in_pad_recorded(c, s, rules);
+    (!vip.is_empty()).then(|| {
+        json!(
+            vip.iter()
+                .map(|(v, p, f)| json!({"via": v, "pad": p, "fill": f}))
+                .collect::<Vec<_>>()
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_manifest_lists_filled_vias_in_pads_only_when_there_are_any() {
+        use crate::board::testing::{MM, UM, board};
+        use crate::board::{connect, preset, rules::Rules};
+        // Task 16's exposed pad with a via wholly in it, on jlc-4l.
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("u1", "9", (5 * MM, 5 * MM), (2 * MM, 2 * MM), Some("gnd"));
+        let plain = connect::connect("b", &s);
+        let rules = Rules::plain(&preset::JLC_4L);
+        assert_eq!(vias_in_pad(&plain, &s, &rules), None);
+        s.via("ep", "gnd", (5 * MM, 5 * MM), 300 * UM, 600 * UM);
+        let c = connect::connect("b", &s);
+        assert_eq!(
+            vias_in_pad(&c, &s, &rules),
+            Some(json!([{"via": "b:via/ep", "pad": "b:u1/9", "fill": "filled_capped"}]))
+        );
+        // Where the rules forbid it, it is DRC's, not the manifest's.
+        assert_eq!(
+            vias_in_pad(&c, &s, &Rules::plain(&preset::JLC_2L)),
+            None
+        );
+    }
 
     #[test]
     fn utc_is_a_date_and_time_to_the_second() {

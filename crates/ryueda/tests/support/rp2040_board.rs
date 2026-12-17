@@ -14,8 +14,9 @@
 //! by hand for ryueda-release 3p2.A (#1475, #1565): writes the round made
 //! that added an error a later write settled take `--allow-errors`; r144's
 //! via sits straight below U3/13; vsys1, vd22 and vxout move off their own
-//! nets' pads; and U3/57's nine thermal vias are waived (drc_via_in_pad,
-//! "thermal vias in EP, intended").
+//! nets' pads; and U3/57's nine thermal vias were waived (drc_via_in_pad,
+//! "thermal vias in EP, intended") until ryueda 16.A, whose `filled`
+//! default on jlc-4l lets vias wholly in a pad in, so the waivers went.
 
 #![allow(dead_code)]
 
@@ -5200,87 +5201,9 @@ pub fn script() -> Vec<Vec<String>> {
             "--mode",
             "strict",
         ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "pico",
-            "1360ab8bfad8ddf9",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "pico",
-            "fe07bcafdb0da666",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "pico",
-            "43c3942b612ce8cc",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "pico",
-            "6680f283d16573da",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "pico",
-            "eb8b28808ce53052",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "pico",
-            "edbbfe12ea456c83",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "pico",
-            "57515d1ad04dc69f",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "pico",
-            "2f3e0169a55a39ac",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "pico",
-            "f67f9b120388e6a1",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
+        // U3/57's thermal vias lie wholly in the exposed pad, which jlc-4l
+        // fills and caps (ryueda 16.A's `via_in_pad` rule, `filled`): no
+        // finding, nothing to waive; the export's manifest lists them.
     ];
     commands
         .iter()
@@ -5290,8 +5213,8 @@ pub fn script() -> Vec<Vec<String>> {
 
 /// The board placed, poured and ruled, with none of its copper (ryueda
 /// 17.C's fanout and 17.D's round start here): [`script`] without its
-/// routes, pairs, tunes, tracks and vias, and the waivers of its thermal
-/// vias' findings (#1475), which waive nothing without them.
+/// routes, pairs, tunes, tracks and vias (and any waiver, which would
+/// waive nothing without them).
 pub fn placed() -> Vec<Vec<String>> {
     script()
         .into_iter()

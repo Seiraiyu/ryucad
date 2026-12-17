@@ -9382,16 +9382,9 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
             }
         }
         let rules = b.rules.as_ref().unwrap().item.as_ref().unwrap();
-        // The only waivers: the exposed pad's thermal vias (#1475).
-        assert!(
-            rules
-                .waivers
-                .values()
-                .all(|w| w.code == ryueda::error::Code::DrcViaInPad
-                    && w.reason == "thermal vias in EP, intended"),
-            "{:?}",
-            rules.waivers.keys()
-        );
+        // No waivers: the exposed pad's thermal vias were (#1475) until
+        // ryueda 16.A's `filled` default on jlc-4l let them in.
+        assert!(rules.waivers.is_empty(), "{:?}", rules.waivers.keys());
         let qspi = rules
             .classes
             .iter()
@@ -10763,16 +10756,9 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
                 "{key}: {power}"
             );
         }
-        // The only waivers: the exposed pad's thermal vias (#1475).
-        assert!(
-            rules
-                .waivers
-                .values()
-                .all(|w| w.code == ryueda::error::Code::DrcViaInPad
-                    && w.reason == "thermal vias in EP, intended"),
-            "{:?}",
-            rules.waivers.keys()
-        );
+        // No waivers: the exposed pad's thermal vias were (#1475) until
+        // ryueda 16.A's `filled` default on jlc-4l let them in.
+        assert!(rules.waivers.is_empty(), "{:?}", rules.waivers.keys());
         let constraints = |r: &str| {
             b.placements
                 .iter()
@@ -11426,6 +11412,110 @@ fn presets_from_the_cli() {
 /// A board's rules from the CLI (ryueda 7.B): a default and a class rule
 /// set, refused under the preset, shown with their sources, explained for
 /// a pair, unset again; a track drawn with no width takes its class's.
+/// ryueda 16.A: the catalogue, scoped rules, severities and vias in pads,
+/// from the CLI both ways.
+#[test]
+fn scoped_rules_and_spacing_from_the_cli() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    // The catalogue.
+    let k = p.ok(&["board", "rules", "kinds"]);
+    assert!(
+        k["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["key"] == "same_net"),
+        "{k}"
+    );
+    assert!(
+        k["altium"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["rule"] == "Vias Under SMD" && x["status"] == "covered"),
+        "{k}"
+    );
+    let only = p.ok(&["board", "rules", "kinds", "--only", "allegro"]);
+    assert!(only.get("altium").is_none(), "{only}");
+    // A scoped rule, explained, edited and removed.
+    let v = p.ok(&[
+        "board", "rules", "add", id, "u2", "--scope", r#"{"part":"U2"}"#, "--priority", "10",
+        "clearance=0.12mm",
+    ]);
+    assert_eq!(v["file"]["scoped"]["u2"]["set"]["clearance_nm"], 120_000, "{v}");
+    let e = p.ok(&["board", "rules", "explain", id, "U2/1"]);
+    assert_eq!(e["items"][0]["clearance_nm"]["source"], "rule:u2", "{e}");
+    p.fails(
+        &[
+            "board", "rules", "add", id, "x", "--scope", r#"{"class":"ghost"}"#, "--priority",
+            "1", "clearance=0.2mm",
+        ],
+        "board_class_not_found",
+        1,
+    );
+    p.fails(
+        &[
+            "board", "rules", "add", id, "y", "--scope", "{not json", "--priority", "2",
+            "clearance=0.2mm",
+        ],
+        "usage",
+        2,
+    );
+    p.ok(&[
+        "board", "rules", "edit", id, "u2", "--priority", "11", "--unset", "clearance",
+        "track_width=0.2mm",
+    ]);
+    p.ok(&["board", "rules", "remove", id, "u2"]);
+    // A severity turned off, and back.
+    let v = p.ok(&["board", "rules", "severity", id, "silk_ref_overlap=off"]);
+    assert_eq!(v["file"]["severity"]["silk_ref_overlap"], "off", "{v}");
+    p.fails(
+        &["board", "rules", "severity", id, "net_short=warning"],
+        "invalid_document",
+        1,
+    );
+    p.ok(&["board", "rules", "severity", id, "silk_ref_overlap=default"]);
+    // A via moved onto an SMD pad of its net: drc_via_in_pad on jlc-2l,
+    // allowed by a rule scoped to that pad's part.
+    let (via, pad, at) = breakout_board::VIA_BESIDE_PAD;
+    let v = p.ok(&["board", "via", "move", id, via, "--to", at, "--dry-run"]);
+    assert!(
+        v["drc"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "drc_via_in_pad"),
+        "{v}"
+    );
+    let part = pad.split('/').next().unwrap();
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "vip",
+        "--scope",
+        &format!(r#"{{"part":"{part}"}}"#),
+        "--priority",
+        "3",
+        "via_in_pad=allowed",
+    ]);
+    let v = p.ok(&["board", "via", "move", id, via, "--to", at, "--dry-run"]);
+    assert!(
+        !v["drc"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "drc_via_in_pad"),
+        "{v}"
+    );
+}
+
 #[test]
 fn board_rules_from_the_cli() {
     let p = Pair::breakout();

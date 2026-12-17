@@ -568,6 +568,11 @@ details! {
     DrcViaInPad => [
         key("layer", Str, "The outer copper layer the via meets the pad on."),
         key("uncertain", Bool, "Whether the verdict is uncertain."),
+        key("placement", Str, "`in` (the via's disc wholly within the pad's copper) or `across` (touching or straddling its edge)."),
+        key("allowed", Str, "What the rules let a via do in that pad: `forbidden`, `filled` or `allowed`."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`."),
+        key("rule_kind", Str, "`via_in_pad`."),
+        key("fix", Str, "How to clear it."),
     ],
     ImportConflict => [
         key("item", Str, "The item whose field changed on both sides."),

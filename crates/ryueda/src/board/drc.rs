@@ -1121,18 +1121,13 @@ pub fn mask_clearance(
     out
 }
 
-/// Vias in a surface pad of their own net, on a preset that doesn't fill
-/// and cap them (#1475): solder wicks down an open via at reflow, and a
-/// fabricator charges for filling. Another net's pad is `clearance`'s.
-pub fn via_in_pad(
-    c: &Connectivity,
-    s: &BoardShapes,
-    preset: &Preset,
-    scope: Scope,
-) -> Vec<Finding> {
-    if !preset.via_in_pad.is_none() {
-        return Vec::new();
-    }
+/// Vias touching a surface pad of their own net that the pad's
+/// `via_in_pad` rule doesn't let in (#1475, ryueda 16.A): solder wicks
+/// down an open via at reflow, and a fabricator charges for filling. A
+/// via wholly `in` the pad passes where the rule is `filled` or
+/// `allowed`; one `across` its edge only where it is `allowed`. Another
+/// net's pad is `clearance`'s.
+pub fn via_in_pad(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> Vec<Finding> {
     let board = c.built.board.as_str();
     let opts = BodyOptions::default();
     let n = s.n();
@@ -1170,23 +1165,114 @@ pub fn via_in_pad(
                 if verdict == Verdict::No {
                     continue;
                 }
+                let inside = disc_in_pad(&v.shape, &pd.copper);
+                let lname = c.built.layer_name(layer);
+                let (allowed, source) = rules.via_in_pad_of(&pad_subject(rules, pd, &lname));
+                use super::rules::ViaInPad as V;
+                if matches!((allowed, inside), (V::Allowed, _) | (V::Filled, true)) {
+                    continue;
+                }
+                let placement = if inside { "in" } else { "across" };
+                let allowed_s = json!(allowed).as_str().unwrap_or_default().to_owned();
+                let fix = if inside {
+                    format!(
+                        "move the via off {} by the same-net spacing, or let vias in with a scoped rule: `board rules add {board} <id> --scope '{{\"part\":\"…\"}}' --priority N via_in_pad=filled` on a preset that fills them",
+                        pd.reference
+                    )
+                } else {
+                    format!(
+                        "move the via wholly off {} (or wholly into it, where vias in pads are filled)",
+                        pd.reference
+                    )
+                };
                 out.push(finding(
                     Code::DrcViaInPad,
                     Severity::Error,
                     board,
                     vec![vref.clone(), pd.reference.clone()],
                     format!(
-                        "via {} lies in {}, a surface pad of its net; preset {} doesn't fill vias in pads",
-                        v.id, pd.reference, preset.name
+                        "via {} is {placement} {}, a surface pad of its net, where vias are {allowed_s} ({source})",
+                        v.id, pd.reference
                     ),
                     json!({
-                        "layer": c.built.layer_name(layer),
+                        "layer": lname,
                         "uncertain": verdict == Verdict::Uncertain,
+                        "placement": placement,
+                        "allowed": allowed_s,
+                        "rule": source,
+                        "rule_kind": "via_in_pad",
+                        "fix": fix,
                     }),
                 ));
             }
         }
     }
+    out
+}
+
+/// Whether a via's disc lies wholly in a pad's copper (ryueda 16.A).
+fn disc_in_pad(disc: &Shape, pad: &Shape) -> bool {
+    let opts = FlattenOptions::new(FLAT);
+    let flat = |s: &Shape| poly::merge_layer(&poly::flatten_shape(s, &opts), &[]);
+    poly::covers(&flat(pad), &flat(disc)) == Verdict::Yes
+}
+
+/// A surface pad as a rule's query sees it, on the copper layer `layer`
+/// (`copper.top`, `copper.bottom`).
+fn pad_subject<'a>(
+    rules: &'a Rules,
+    pd: &'a super::shapes::PadInfo,
+    layer: &'a str,
+) -> crate::query::Subject<'a> {
+    let mut s = rules.subject_net(pd.net.as_deref());
+    s.kind = Some(crate::query::Kind::SmdPad);
+    s.layer = layer.strip_prefix("copper.");
+    if let Some(p) = rules.parts.get(&pd.occurrence) {
+        s.part = p.refdes.as_deref();
+        s.footprint = p.footprint.as_deref();
+    }
+    s
+}
+
+/// The vias the rules let wholly into surface pads, for the export's
+/// manifest: (via, pad, fill), sorted.
+pub fn via_in_pad_recorded(
+    c: &Connectivity,
+    s: &BoardShapes,
+    rules: &Rules,
+) -> Vec<(String, String, &'static str)> {
+    use super::rules::ViaInPad as V;
+    let board = c.built.board.as_str();
+    let opts = BodyOptions::default();
+    let n = s.n();
+    let mut out = Vec::new();
+    for (top, layer) in [(true, 0usize), (false, n - 1)] {
+        let lname = c.built.layer_name(layer);
+        for pd in s
+            .pads
+            .iter()
+            .filter(|p| !p.inner && p.top != p.bottom && p.top == top)
+        {
+            let pb = Body::of_shape(&pd.copper, &opts);
+            for v in s.vias.iter().filter(|v| {
+                (v.from..=v.to).contains(&layer) && Some(v.net.as_str()) == pd.net.as_deref()
+            }) {
+                if measure::closer(&Body::of_shape(&v.shape, &opts), &pb, 1) == Verdict::No
+                    || !disc_in_pad(&v.shape, &pd.copper)
+                {
+                    continue;
+                }
+                let fill = match rules.via_in_pad_of(&pad_subject(rules, pd, &lname)).0 {
+                    V::Filled => "filled_capped",
+                    V::Allowed => "none",
+                    V::Forbidden => continue,
+                };
+                out.push((format!("{board}:via/{}", v.id), pd.reference.clone(), fill));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
     out
 }
 
@@ -2264,7 +2350,7 @@ const RULES: [Rule; 25] = [
     |c| clearance(c.conn, c.rules, c.scope),
     |c| mask_clearance(c.conn, c.shapes, c.preset, c.scope),
     |c| same_net(c.conn, c.rules, c.scope),
-    |c| via_in_pad(c.conn, c.shapes, c.preset, c.scope),
+    |c| via_in_pad(c.conn, c.shapes, c.rules, c.scope),
     |c| widths(c.shapes, c.board, c.rules, c.scope),
     |c| drills(c.shapes, c.board, c.preset, c.scope),
     |c| via_spans(c.shapes, c.board, c.preset, c.scope),
@@ -2732,7 +2818,7 @@ mod tests {
             .via("v1", "a", (5 * MM, 5 * MM), 300 * UM, 600 * UM)
             .via("v2", "a", (12 * MM, 5 * MM), 300 * UM, 600 * UM);
         let c = connect::connect("b", &s);
-        let f = via_in_pad(&c, &s, &preset::JLC_2L, Scope::All);
+        let f = via_in_pad(&c, &s, &Rules::plain(&preset::JLC_2L), Scope::All);
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].code, Code::DrcViaInPad);
         assert_eq!(
@@ -2742,7 +2828,54 @@ mod tests {
         assert!(matches!(f[0].severity, Severity::Error));
         let mut fills = preset::JLC_2L.clone();
         fills.via_in_pad = preset::ViaInPadOffer::FilledCapped;
-        assert!(via_in_pad(&c, &s, &fills, Scope::All).is_empty());
+        assert!(via_in_pad(&c, &s, &Rules::plain(&fills), Scope::All).is_empty());
+    }
+
+    /// ryueda 16.A: a via wholly in a pad and one across a pad's edge,
+    /// judged by the pad's `via_in_pad` rule; what passes is recorded.
+    #[test]
+    fn vias_in_and_across_pads_by_their_rule() {
+        let mut s = board(20 * MM, 10 * MM);
+        // A 2 mm exposed pad with a via wholly in it, and a 0603 pad with a
+        // via across its edge; both on gnd.
+        s.smd("u1", "9", (5 * MM, 5 * MM), (2 * MM, 2 * MM), Some("gnd"))
+            .via("ep", "gnd", (5 * MM, 5 * MM), 300 * UM, 600 * UM)
+            .smd("c1", "1", (15 * MM, 5 * MM), (800 * UM, 900 * UM), Some("gnd"))
+            .via("edge", "gnd", (15 * MM + 400 * UM, 5 * MM), 300 * UM, 600 * UM);
+        let c = connect::connect("b", &s);
+        // jlc-2l forbids both.
+        let found = via_in_pad(&c, &s, &Rules::plain(&preset::JLC_2L), Scope::All);
+        let placed: Vec<(&str, &str)> = found
+            .iter()
+            .map(|f| {
+                (
+                    f.refs[1].as_str(),
+                    f.details["placement"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            placed,
+            [("b:via/edge", "across"), ("b:via/ep", "in")],
+            "{found:#?}"
+        );
+        assert!(found.iter().all(|f| matches!(f.severity, Severity::Error)
+            && f.details["allowed"] == "forbidden"
+            && f.details["layer"] == "copper.top"));
+        // jlc-4l fills: only the straddling via.
+        let found = via_in_pad(&c, &s, &Rules::plain(&preset::JLC_4L), Scope::All);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].details["placement"], "across");
+        // A via in the pad is recorded, not found.
+        let rec = via_in_pad_recorded(&c, &s, &Rules::plain(&preset::JLC_4L));
+        assert_eq!(
+            rec,
+            [(
+                "b:via/ep".to_owned(),
+                "b:u1/9".to_owned(),
+                "filled_capped"
+            )]
+        );
     }
 
     /// #1475: a via near another island's mask opening is judged as a

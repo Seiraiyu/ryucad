@@ -85,8 +85,8 @@ fn seeded_boards_are_clean_and_each_fault_is_exactly_its_finding() {
 }
 
 /// Spacing faults give exactly their findings (ryueda 16.A): a via 60 µm
-/// from its own pad is one `drc_same_net_spacing`, on one thread and
-/// eight, with and without inert scoped rules; the clean board under
+/// from its own pad is one `drc_same_net_spacing`, and one on its pad's
+/// centre one `drc_via_in_pad` (jlc-2l), on one thread and eight, with and without inert scoped rules; the clean board under
 /// those rules is still clean.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release only: seeded boards checked")]
@@ -111,7 +111,10 @@ fn spacing_faults_give_exactly_their_findings() {
             let Some(n) = (0..spec.count() - 1).find(|&n| spec.by_vias(n)) else {
                 continue;
             };
-            for (fault, code) in [(Fault::ViaAtPad(n), Code::DrcSameNetSpacing)] {
+            for (fault, code) in [
+                (Fault::ViaAtPad(n), Code::DrcSameNetSpacing),
+                (Fault::ViaInPad(n), Code::DrcViaInPad),
+            ] {
                 let spec = Spec {
                     fault: Some(fault),
                     ..spec.clone()
@@ -124,7 +127,11 @@ fn spacing_faults_give_exactly_their_findings() {
                         "seed {seed}, scoped {scoped}, {threads} threads: {f:?}"
                     );
                     let e = f.iter().find(|x| x.code == code).unwrap();
-                    assert_eq!(e.details["distance_nm"], 60_000, "{f:?}");
+                    if code == Code::DrcViaInPad {
+                        assert_eq!(e.details["placement"], "in", "{f:?}");
+                    } else {
+                        assert_eq!(e.details["distance_nm"], 60_000, "{f:?}");
+                    }
                 }
             }
         }
