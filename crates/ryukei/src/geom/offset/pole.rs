@@ -127,6 +127,7 @@ pub(crate) fn poles(base: &Surface) -> Vec<Pole> {
             }
             let p = match (base, k) {
                 (Surface::Nurbs(n), 1) => divided_nurbs(n, end, false),
+                (Surface::Nurbs(n), _) => transposed(n).and_then(|t| divided_nurbs(&t, end, true)),
                 _ => None,
             };
             out.extend(p);
@@ -179,6 +180,20 @@ fn smooth(ring: &[Vector3]) -> bool {
     };
     ring.iter()
         .all(|r| r.dot(n.get()).abs() <= LINEAR_RESOLUTION)
+}
+
+/// The same surface with `u` and `v` swapped.
+fn transposed(n: &NurbsSurface) -> Option<NurbsSurface> {
+    let [nu, nv] = n.counts();
+    let w = n.weights();
+    let pts = (0..nv)
+        .flat_map(|j| (0..nu).map(move |i| (i, j)))
+        .map(|(i, j)| n.control_point(i, j))
+        .collect();
+    let ws = (0..nv)
+        .flat_map(|j| (0..nu).map(move |i| w[i * nv + j]))
+        .collect();
+    NurbsSurface::new([n.knots()[1].clone(), n.knots()[0].clone()], pts, Some(ws)).ok()
 }
 
 /// `H` at a NURBS's collapsed `v` row at `end`, over the row's first span.
@@ -316,5 +331,24 @@ pub(crate) mod tests {
             [[false; 2], [true, false]]
         );
         assert!(poles(&n).is_empty());
+    }
+
+    /// A sphere with its parameters swapped collapses along `u`: its poles
+    /// are the same points, `H` the same surface with `(s, r)` swapped.
+    #[test]
+    fn a_swapped_spheres_poles() {
+        let Surface::Nurbs(n) = nurbs_sphere(tilted()) else {
+            unreachable!()
+        };
+        let t = Surface::Nurbs(Arc::new(transposed(&n).unwrap()));
+        let ps = poles(&t);
+        assert_eq!(ps.len(), 2);
+        for p in &ps {
+            assert!(p.swap);
+            let (u, v) = (p.span[0] + 0.3 * (p.span[1] - p.span[0]), 2.0);
+            let want = (t.point(u, v) - p.p0) * (1.0 / p.t_at(u, v));
+            let [s, r] = [v, u];
+            assert!((p.h.point(s, r).to_vector() - want).length() < 1e-9);
+        }
     }
 }
