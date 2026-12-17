@@ -581,6 +581,15 @@ details! {
         key("at", Arr, "The via's or pad's centre, its connect point, in nanometres."),
         key("off_nm", Num, "The distance from the centre to the track's nearest vertex, in nanometres."),
     ],
+    DrcSameNetSpacing => [
+        key("layer", Str, "The copper layer of the closest gap."),
+        key("distance_nm", Num, "The copper distance, in nanometres."),
+        key("rule_nm", Num, "The same-net spacing the pair's kinds need, in nanometres."),
+        key("kinds", Str, "The pair's kinds, the lesser first (`smd_pad/via`)."),
+        key("rule", Str, "Where the spacing came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`."),
+        key("rule_kind", Str, "The rule's catalogue key: `same_net`."),
+        key("uncertain", Bool, "Whether a bound kept the verdict from being exact."),
+    ],
     DrcHoleClearance => [
         key("layer", Str, "The copper layer the gap was measured on."),
         key("layers", Arr, "The copper layers the item is on."),
@@ -594,6 +603,11 @@ details! {
     DrcViaInPad => [
         key("layer", Str, "The outer copper layer the via meets the pad on."),
         key("uncertain", Bool, "Whether the verdict is uncertain."),
+        key("placement", Str, "`in` (the via's disc wholly within the pad's copper) or `across` (touching or straddling its edge)."),
+        key("allowed", Str, "What the rules let a via do in that pad: `forbidden`, `filled` or `allowed`."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`."),
+        key("rule_kind", Str, "`via_in_pad`."),
+        key("fix", Str, "How to clear it."),
     ],
     ImportConflict => [
         key("item", Str, "The item whose field changed on both sides."),
@@ -880,6 +894,7 @@ details! {
         key("chain", Arr, "The shoves that led to the blocker, from the first item pushed, by board reference."),
         key("at", Arr, "Where the route can't be made, [x, y] nm."),
         key("fix", Str, "What would let the route through."),
+        key("searched", Obj, "When the search ran and found nothing: how far, `{tried, expanded, windows, pitch_nm}`."),
     ],
     RouteAmbiguous => [
         key("by", Str, "The obstacle, by its board reference."),
@@ -2236,6 +2251,7 @@ mod tests {
             Code::DrcViaSpan,
             Code::DrcConnectOffCentre,
             Code::DrcHoleClearance,
+            Code::DrcSameNetSpacing,
             Code::SilkRefOverlap,
             Code::ImportConflict,
             Code::ImportMissing,

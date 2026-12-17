@@ -648,9 +648,23 @@ keepout_height_unknown exit 1 "Keepout height unknown"
   keepout str The keepout's reference.
   occurrence str The part, as `<board>:<designator>`.
 
+drc_same_net_spacing exit 1 "DRC same net spacing"
+  layer str The copper layer of the closest gap.
+  distance_nm num The copper distance, in nanometres.
+  rule_nm num The same-net spacing the pair's kinds need, in nanometres.
+  kinds str The pair's kinds, the lesser first (`smd_pad/via`).
+  rule str Where the spacing came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`.
+  rule_kind str The rule's catalogue key: `same_net`.
+  uncertain bool Whether a bound kept the verdict from being exact.
+
 drc_via_in_pad exit 1 "DRC via in pad"
   layer str The outer copper layer the via meets the pad on.
   uncertain bool Whether the verdict is uncertain.
+  placement str `in` (the via's disc wholly within the pad's copper) or `across` (touching or straddling its edge).
+  allowed str What the rules let a via do in that pad: `forbidden`, `filled` or `allowed`.
+  rule str Where that came from: `rule:<id>`, `class:<id>`, `board` or `preset:<name>`.
+  rule_kind str `via_in_pad`.
+  fix str How to clear it.
 
 silk_ref_overlap exit 1 "Silk ref overlap"
   layer str The silk layer the two designators overlap on.
@@ -743,6 +757,7 @@ route_blocked exit 1 "Route blocked"
   chain arr The shoves that led to the blocker, from the first item pushed, by board reference.
   at arr Where the route can't be made, [x, y] nm.
   fix str What would let the route through.
+  searched obj When the search ran and found nothing: how far, `{tried, expanded, windows, pitch_nm}`.
 
 route_ambiguous exit 1 "Route ambiguous"
   by str The obstacle, by its board reference.

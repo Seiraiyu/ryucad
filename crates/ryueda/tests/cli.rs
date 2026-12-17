@@ -799,6 +799,33 @@ const WRITES: &[(&str, Dry)] = &[
         Dry::Run(&["board", "rules", "unset", "main", "track_width"]),
     ),
     (
+        "board.rules.add",
+        Dry::Run(&[
+            "board",
+            "rules",
+            "add",
+            "main",
+            "dry",
+            "--scope",
+            r#"{"part":"R2"}"#,
+            "--priority",
+            "6",
+            "clearance=0.2mm",
+        ]),
+    ),
+    (
+        "board.rules.edit",
+        Dry::Run(&["board", "rules", "edit", "main", "sr", "--priority", "7"]),
+    ),
+    (
+        "board.rules.remove",
+        Dry::Run(&["board", "rules", "remove", "main", "sr"]),
+    ),
+    (
+        "board.rules.severity",
+        Dry::Run(&["board", "rules", "severity", "main", "silk_ref_overlap=off"]),
+    ),
+    (
         "board.waive",
         Dry::Run(&["board", "waive", "main", "{board_finding}", "--reason", "r"]),
     ),
@@ -1273,6 +1300,20 @@ fn every_write_dry_runs() {
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "fixture"]);
     ok(&["preset", "create", "kept", "--from", "jlc-2l"]);
+    // A scoped rule for `board rules edit` and `remove` (ryueda 16.A).
+    ok(&[
+        "board",
+        "rules",
+        "add",
+        "main",
+        "sr",
+        "--scope",
+        r#"{"part":"R1"}"#,
+        "--priority",
+        "5",
+        // Inert: the preset's own minimum, so no other entry's write moves.
+        "track_width=0.1mm",
+    ]);
     ok(&[
         "sim", "create", "T", "--design", "board", "--ground", "rail:gnd", "--id", "t1",
     ]);
@@ -2280,6 +2321,11 @@ fn every_protocol_method_has_a_command() {
         ("board.rules.set", &["board", "rules", "set"]),
         ("board.rules.unset", &["board", "rules", "unset"]),
         ("board.rules.explain", &["board", "rules", "explain"]),
+        ("board.rules.add", &["board", "rules", "add"]),
+        ("board.rules.edit", &["board", "rules", "edit"]),
+        ("board.rules.remove", &["board", "rules", "remove"]),
+        ("board.rules.severity", &["board", "rules", "severity"]),
+        ("board.rules.kinds", &["board", "rules", "kinds"]),
         ("board.waive", &["board", "waive"]),
         ("board.waive_import", &["board", "waive"]),
         ("board.measure", &["board", "measure"]),
@@ -10852,8 +10898,9 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
     found.sort();
     assert_eq!(found, RP2040_OFF_CENTRE, "{d}");
     assert_eq!(s["warnings"], RP2040_OFF_CENTRE.len(), "{s}");
-    // And the EP's nine thermal vias, waived as drc_via_in_pad (#1475).
-    assert_eq!(s["waived"], 9, "{s}");
+    // And no waiver: the EP's nine thermal vias, waived as drc_via_in_pad
+    // under #1475, lie wholly in a pad jlc-4l fills (ryueda 16.A).
+    assert_eq!(s.get("waived"), None, "{s}");
     // The pairs' numbers, from the board's own reads.
     for net in ["usb_dp", "n_r5_2"] {
         let z = p.ok(&["board", "impedance", id, "--net", net, "--layer", "top"]);
@@ -10890,16 +10937,9 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
             }
         }
         let rules = b.rules.as_ref().unwrap().item.as_ref().unwrap();
-        // The only waivers: the exposed pad's thermal vias (#1475).
-        assert!(
-            rules
-                .waivers
-                .values()
-                .all(|w| w.code == ryueda::error::Code::DrcViaInPad
-                    && w.reason == "thermal vias in EP, intended"),
-            "{:?}",
-            rules.waivers.keys()
-        );
+        // No waivers: the exposed pad's thermal vias were (#1475) until
+        // ryueda 16.A's `filled` default on jlc-4l let them in.
+        assert!(rules.waivers.is_empty(), "{:?}", rules.waivers.keys());
         let qspi = rules
             .classes
             .iter()
@@ -11744,7 +11784,9 @@ fn an_agent_shows_a_person_a_pad_on_the_board() {
     assert_eq!(code, 0, "{v}");
     let gnd = format!("{}:net:rail:gnd", buck_board::BOARD);
     assert_eq!(v["result"]["selection"], json!([gnd]), "{v}");
-    let (code, v) = run(&["board", "place", "buck", "C1", "--at", "5.3,11.8"]);
+    // Not 11.8: there C1/2 lies 50 µm from a ground via, under 16.A's
+    // same-net spacing, and the write would be refused (#1565).
+    let (code, v) = run(&["board", "place", "buck", "C1", "--at", "5.3,11.5"]);
     assert_eq!(code, 0, "{v}");
     let (_, sel) = run(&["selection", "--of", &person]);
     assert_eq!(sel["result"]["selection"], json!([gnd]), "{sel}");
@@ -12023,8 +12065,8 @@ fn a_route_that_shorts_two_nets_is_refused() {
     assert_eq!(v["ok"], false, "the route was written: {v}");
     assert_eq!(v["error"]["code"], "route_blocked", "{v}");
     // The stub itself is copper reaching none of ss's pads (#1388): the
-    // board's one error, and nothing the refused route wrote. The five
-    // via-in-pad findings are U1's waived thermal vias (#1475).
+    // board's one error, and nothing the refused route wrote. U1's thermal
+    // vias lie wholly in its exposed pad, which jlc-4l fills (ryueda 16.A).
     let (_, s) = p.both_in("board", &["board", "drc", id]);
     for code in ["net_short", "net_claim_mismatch"] {
         assert!(!s.to_string().contains(code), "nothing written: {s}");
@@ -12033,7 +12075,7 @@ fn a_route_that_shorts_two_nets_is_refused() {
         s["error"]["details"]["report"]["by_code"],
         // The stub runs through a pad off its centre (ryueda 22.B's
         // warning): Allegro would leave it dangling as well.
-        json!({"copper_dangling": 1, "drc_connect_off_centre": 1, "drc_via_in_pad": 5}),
+        json!({"copper_dangling": 1, "drc_connect_off_centre": 1}),
         "{s}"
     );
 }
@@ -12898,16 +12940,9 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
                 "{key}: {power}"
             );
         }
-        // The only waivers: the exposed pad's thermal vias (#1475).
-        assert!(
-            rules
-                .waivers
-                .values()
-                .all(|w| w.code == ryueda::error::Code::DrcViaInPad
-                    && w.reason == "thermal vias in EP, intended"),
-            "{:?}",
-            rules.waivers.keys()
-        );
+        // No waivers: the exposed pad's thermal vias were (#1475) until
+        // ryueda 16.A's `filled` default on jlc-4l let them in.
+        assert!(rules.waivers.is_empty(), "{:?}", rules.waivers.keys());
         let constraints = |r: &str| {
             b.placements
                 .iter()
@@ -13572,6 +13607,152 @@ fn presets_from_the_cli() {
 /// A board's rules from the CLI (ryueda 7.B): a default and a class rule
 /// set, refused under the preset, shown with their sources, explained for
 /// a pair, unset again; a track drawn with no width takes its class's.
+/// ryueda 16.A: the catalogue, scoped rules, severities and vias in pads,
+/// from the CLI both ways.
+#[test]
+fn scoped_rules_and_spacing_from_the_cli() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    // The catalogue.
+    let k = p.ok(&["board", "rules", "kinds"]);
+    assert!(
+        k["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["key"] == "same_net"),
+        "{k}"
+    );
+    assert!(
+        k["altium"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["rule"] == "Vias Under SMD" && x["status"] == "covered"),
+        "{k}"
+    );
+    let only = p.ok(&["board", "rules", "kinds", "--only", "allegro"]);
+    assert!(only.get("altium").is_none(), "{only}");
+    // A scoped rule, explained, edited and removed.
+    let v = p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "u2",
+        "--scope",
+        r#"{"part":"U2"}"#,
+        "--priority",
+        "10",
+        "clearance=0.12mm",
+    ]);
+    assert_eq!(
+        v["file"]["scoped"]["u2"]["set"]["clearance_nm"], 120_000,
+        "{v}"
+    );
+    let e = p.ok(&["board", "rules", "explain", id, "U2/1"]);
+    assert_eq!(e["items"][0]["clearance_nm"]["source"], "rule:u2", "{e}");
+    p.fails(
+        &[
+            "board",
+            "rules",
+            "add",
+            id,
+            "x",
+            "--scope",
+            r#"{"class":"ghost"}"#,
+            "--priority",
+            "1",
+            "clearance=0.2mm",
+        ],
+        "board_class_not_found",
+        1,
+    );
+    p.fails(
+        &[
+            "board",
+            "rules",
+            "add",
+            id,
+            "y",
+            "--scope",
+            "{not json",
+            "--priority",
+            "2",
+            "clearance=0.2mm",
+        ],
+        "invalid_param",
+        1,
+    );
+    p.ok(&[
+        "board",
+        "rules",
+        "edit",
+        id,
+        "u2",
+        "--priority",
+        "11",
+        "--unset",
+        "clearance",
+        "track_width=0.2mm",
+    ]);
+    p.ok(&["board", "rules", "remove", id, "u2"]);
+    // A severity turned off, and back.
+    let v = p.ok(&["board", "rules", "severity", id, "silk_ref_overlap=off"]);
+    assert_eq!(v["file"]["severity"]["silk_ref_overlap"], "off", "{v}");
+    p.fails(
+        &["board", "rules", "severity", id, "net_short=warning"],
+        "invalid_document",
+        1,
+    );
+    p.ok(&["board", "rules", "severity", id, "silk_ref_overlap=default"]);
+    // A via moved onto an SMD pad of its net: drc_via_in_pad on jlc-2l,
+    // allowed by a rule scoped to that pad's part.
+    // The move is guarded (#1565): refused with the finding it would add.
+    let (via, pad, at) = breakout_board::VIA_BESIDE_PAD;
+    let v = p.fails(
+        &["board", "via", "move", id, via, "--to", at, "--dry-run"],
+        "route_blocked",
+        1,
+    );
+    assert!(
+        v["details"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "drc_via_in_pad"
+                && f["details"]["rule"] == "preset:jlc-2l"
+                && f["details"]["rule_kind"] == "via_in_pad"),
+        "{v}"
+    );
+    let part = pad.split('/').next().unwrap();
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "vip",
+        "--scope",
+        &format!(r#"{{"part":"{part}"}}"#),
+        "--priority",
+        "3",
+        "via_in_pad=allowed",
+    ]);
+    let v = p.ok(&["board", "via", "move", id, via, "--to", at, "--dry-run"]);
+    assert!(
+        !v["drc"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "drc_via_in_pad"),
+        "{v}"
+    );
+}
+
 #[test]
 fn board_rules_from_the_cli() {
     let p = Pair::breakout();
@@ -14169,6 +14350,99 @@ fn groups_move_rigidly_from_the_cli() {
         1,
     );
     p.fails(&["board", "group", "move", "main", "g"], "invalid_param", 1);
+}
+
+/// #1231, end to end: a keepout of vias alone is no obstacle to a track,
+/// and one of tracks alone is walked round (8.B made `Blocks`; ryueda
+/// 16.A proves it through the CLI). The box sits on the middle of the
+/// longest leg of the route made with nothing in the way.
+#[test]
+fn keepouts_block_only_what_they_keep() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    // The round's U1/2 to R1/2 track, taken up so a route has it to make.
+    p.ok(&["board", "track", "delete", id, "v33_u1_2"]);
+    let route = || {
+        let v = p.ok(&[
+            "board",
+            "route",
+            id,
+            "--net",
+            "rail:v3v3",
+            "--from",
+            "U1/2",
+            "--to",
+            "R1/2",
+            "--layer",
+            "top",
+            "--mode",
+            "walkaround",
+        ]);
+        let pts: Vec<(i64, i64)> = v["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|t| t["track"]["points"].as_array().unwrap().clone())
+            .map(|q| (q[0].as_i64().unwrap(), q[1].as_i64().unwrap()))
+            .collect();
+        for t in v["tracks"].as_array().unwrap() {
+            p.ok(&["board", "track", "delete", id, t["id"].as_str().unwrap()]);
+        }
+        (pts, v)
+    };
+    let len = |pts: &[(i64, i64)]| -> f64 {
+        pts.windows(2)
+            .map(|w| {
+                let (dx, dy) = ((w[1].0 - w[0].0) as f64, (w[1].1 - w[0].1) as f64);
+                (dx * dx + dy * dy).sqrt()
+            })
+            .sum()
+    };
+    let (free, _) = route();
+    assert!(free.len() >= 2, "{free:?}");
+    let leg = free
+        .windows(2)
+        .max_by_key(|w| (w[1].0 - w[0].0).abs() + (w[1].1 - w[0].1).abs())
+        .unwrap();
+    let (mx, my) = ((leg[0].0 + leg[1].0) / 2, (leg[0].1 + leg[1].1) / 2);
+    let mm = |v: i64| format!("{}", v as f64 / 1e6);
+    let rect = format!(
+        "{},{},{},{}",
+        mm(mx - 100_000),
+        mm(my - 100_000),
+        mm(mx + 100_000),
+        mm(my + 100_000)
+    );
+    p.ok(&[
+        "board", "keepout", "add", id, "--rect", &rect, "--keep", "vias", "--id", "kv",
+    ]);
+    let (past, v) = route();
+    assert_eq!(past, free, "a vias-only keepout makes no detour: {v}");
+    p.ok(&["board", "keepout", "delete", id, "kv"]);
+    // The square also covers the ground bus's track: kept anyway, since
+    // what is judged here is the route round it, not the keepout's write.
+    p.ok(&[
+        "board",
+        "keepout",
+        "add",
+        id,
+        "--rect",
+        &rect,
+        "--keep",
+        "tracks",
+        "--id",
+        "kt",
+        "--allow-errors",
+    ]);
+    let (round, v) = route();
+    assert!(
+        len(&round) > len(&free),
+        "a tracks keepout is walked round: {v}"
+    );
 }
 
 /// Keepouts from the CLI (ryueda 7.C): added by rectangle, a via inside
@@ -19880,20 +20154,8 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
         "--via-in-pad",
         "U3/57",
     ];
-    // On jlc-4l, which doesn't fill vias in pads, the via would be
-    // drc_via_in_pad (#1475): refused, the pad left.
-    let v = p.ok(&in_pad);
-    let left = v["left"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| f["pad"] == "U3/57")
-        .unwrap_or_else(|| panic!("{v}"));
-    assert_eq!(left["code"], "route_blocked", "{v}");
-    // On a preset that fills them, it sits in its own pad.
-    p.ok(&["preset", "create", "jlc-4l-vip", "--from", "jlc-4l"]);
-    p.ok(&["preset", "edit", "jlc-4l-vip", "via_in_pad=true"]);
-    p.ok(&["board", "edit", id, "--preset", "jlc-4l-vip"]);
+    // jlc-4l fills and caps vias in pads (ryueda 16.A's `via_in_pad`
+    // rule, `filled` by default): it sits wholly in its own pad.
     let v = p.ok(&in_pad);
     let ep = v["fanned"]
         .as_array()
@@ -19907,7 +20169,29 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
         (json!("in_pad"), Value::Null),
         "{ep}"
     );
-    p.ok(&["board", "edit", id, "--preset", "jlc-4l"]);
+    // A rule forbidding vias in U3's pads makes it drc_via_in_pad (#1475):
+    // refused, the pad left.
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "nofill",
+        "--scope",
+        r#"{"part":"U3"}"#,
+        "--priority",
+        "1",
+        "via_in_pad=forbidden",
+    ]);
+    let v = p.ok(&in_pad);
+    let left = v["left"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["pad"] == "U3/57")
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(left["code"], "route_blocked", "{v}");
+    p.ok(&["board", "rules", "remove", id, "nofill"]);
     // A class's signals (the QSPI bus) on U3 alone.
     let v = p.ok(&["--dry-run", "board", "fanout", id, "U3", "--class", "qspi"]);
     assert_eq!(v["fanned"].as_array().unwrap().len(), 6, "{v}");
@@ -20542,4 +20826,77 @@ fn init_writes_agents_md_when_absent() {
         "ours"
     );
     assert!(!dir.path().join("CLAUDE.md").exists());
+}
+
+/// Writes whose point is the judgement skip the guard (Q1920): a scoped
+/// rule raising a clearance over copper already there, and a severity
+/// making a warning an error, are written, with what they find in their
+/// answer's DRC delta (ryueda 16.A's review).
+#[test]
+fn rule_writes_that_find_errors_are_kept() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let added = |v: &Value| -> Vec<String> {
+        let mut out = Vec::new();
+        for d in [&v["drc"], &v["checks"]["boards"][0]["drc"]] {
+            for f in d["added"].as_array().into_iter().flatten() {
+                out.push(f["code"].as_str().unwrap_or("").to_owned());
+            }
+        }
+        out
+    };
+    let v = p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "wide",
+        "--scope",
+        r#"{"everything":true}"#,
+        "--priority",
+        "1",
+        "clearance=3mm",
+    ]);
+    assert!(added(&v).iter().any(|c| c == "drc_clearance"), "{v}");
+    p.ok(&["board", "rules", "remove", id, "wide"]);
+    // A warning the board has, made an error.
+    let drc = p.run_in(&p.direct, "board", &["board", "drc", id]).1;
+    let report = if drc["ok"] == true {
+        drc["result"].clone()
+    } else {
+        drc["error"]["details"]["report"].clone()
+    };
+    let warning = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["severity"] == "warning")
+        .map(|f| f["code"].as_str().unwrap().to_owned())
+        .expect("a warning on the breakout");
+    let v = p.ok(&[
+        "board",
+        "rules",
+        "severity",
+        id,
+        &format!("{warning}=error"),
+    ]);
+    assert_eq!(v["file"]["severity"][&warning], "error", "{v}");
+    let e = p.run_in(&p.direct, "board", &["board", "drc", id]).1;
+    let report = if e["ok"] == true {
+        e["result"].clone()
+    } else {
+        e["error"]["details"]["report"].clone()
+    };
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == warning.as_str() && f["severity"] == "error"),
+        "{report}"
+    );
 }
