@@ -358,9 +358,12 @@ pub fn place(
                         .filter(|(id, ins)| match r {
                             Released::Part(k) => crate::vocab::names(ins, k),
                             Released::Id(i) => *id == i,
-                            Released::Net(n) => {
-                                matches!(ins, Instruction::Net { net, .. } if net == n)
-                            }
+                            // A net's style and its asked labels (plan 18.B).
+                            Released::Net(n) => matches!(
+                                ins,
+                                Instruction::Net { net, .. } | Instruction::Label { net, .. }
+                                    if net == n
+                            ),
                         })
                         .map(|(id, _)| id.clone())
                         .collect();

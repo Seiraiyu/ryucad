@@ -606,6 +606,112 @@ fn a_net_asked_for_as_wires_is_wired() {
     assert!(wired, "{out}");
 }
 
+/// #1586 on the RP2040: GND grouped draws a ground symbol at each group
+/// of parts, wired locally; a label asked at a wired pin and one asked
+/// on a sheet stand on the net's wires and hold; laid out again nothing
+/// moves; releasing the net drops its labels' instructions (plan 18.B).
+/// Release only (the RP2040 laid out several times).
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn ground_grouped_and_labels_by_instruction_on_the_rp2040() {
+    let dir = tempfile::tempdir().unwrap();
+    let (board, _) = fresh(dir.path(), "rp2040");
+    let before = layout_of(&board, "mitayi");
+    let pins = before["labels"]["rail:gnd"].as_array().unwrap().len();
+    let out = ryueda(&board, 1, &["place", "mitayi", "net GND grouped"]);
+    let after = layout_of(&board, "mitayi");
+    let gnd = after["labels"]["rail:gnd"].as_array().unwrap();
+    let on_wires = gnd
+        .iter()
+        .filter(|l| l["on"].as_str().unwrap().starts_with("wire:"))
+        .count();
+    assert!(on_wires >= 1, "no ground symbol on a wire: {out}");
+    assert!(gnd.len() < pins, "{} symbols, {pins} before", gnd.len());
+    assert!(after["routes"].get("rail:gnd").is_some());
+    assert_eq!(
+        after["placed"], before["placed"],
+        "grouping GND moved parts"
+    );
+    // A label at a pin, and one on a sheet.
+    let sheet = after["sheets"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    let out = ryueda(
+        &board,
+        1,
+        &[
+            "place",
+            "mitayi",
+            "label GND at U3.GND",
+            &format!("label QSPI_SS in {sheet}"),
+        ],
+    );
+    assert!(
+        out["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|n| n["code"] != "label_unplaced"),
+        "{out}"
+    );
+    let instructions = out["instructions"].as_array().unwrap();
+    assert!(
+        instructions.iter().all(|i| i["holds"] != false),
+        "{instructions:?}"
+    );
+    // Laid out again: the same file, at format 6.
+    let path = board.join("blocks/mitayi/layout.json");
+    let text = std::fs::read(&path).unwrap();
+    ryueda(&board, 1, &["layout", "--block", "mitayi"]);
+    assert_eq!(std::fs::read(&path).unwrap(), text);
+    let file: Value = serde_json::from_slice(&text).unwrap();
+    assert_eq!(file["format"], 6);
+    // Released, the net's label instruction goes.
+    ryueda(&board, 1, &["place", "mitayi", "release net:QSPI_SS"]);
+    let l = layout_of(&board, "mitayi");
+    let left: Vec<&Value> = l["instructions"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter(|i| i["op"] == "label" && i["net"] != "rail:gnd")
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// #1586's names: a schematic net and a rail taken by name, in any case,
+/// and a net laid out by its name (plan 18.B). Board commands are
+/// `cli.rs`'s `board_commands_take_nets_by_name`.
+#[test]
+fn nets_are_named_by_name_in_every_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = circuit(dir.path(), "breakout");
+    ryueda(&board, 1, &["tag", "rail:GND", "--add", "power"]);
+    ryueda(
+        &board,
+        1,
+        &["tag", "SDA", "--block", "breakout", "--add", "bus"],
+    );
+    ryueda(
+        &board,
+        1,
+        &["tag", "sda", "--block", "breakout", "--remove", "bus"],
+    );
+    let out = ryueda(
+        &board,
+        1,
+        &["place", "breakout", "--dry-run", "net SDA label"],
+    );
+    assert!(
+        out["instructions"][0]["holds"] != false,
+        "{}",
+        out["instructions"]
+    );
+}
+
 /// Plan 3.A: the front end's root block scores 100 once its three
 /// untitled regions are titled, so its fall to 94 is design 519's
 /// sch_region_untitled alone, not a worse drawing. Release only.
