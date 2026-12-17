@@ -477,6 +477,7 @@ pub(crate) mod tests {
             net: Some(net.into()),
             copper: square(at),
             mask: [None, None],
+            openings: Default::default(),
             connect: None,
             thermal: None,
             layers: Vec::new(),

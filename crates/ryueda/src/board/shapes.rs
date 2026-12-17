@@ -41,6 +41,8 @@ pub struct PadInfo {
     pub copper: Shape,
     /// Its solder mask openings on the top and bottom, placed.
     pub mask: [Option<Shape>; 2],
+    /// What its openings changed by, and what said so (ryueda 16.B).
+    pub openings: PadOpenings,
     /// The footprint pad's own pour connection, when it sets one.
     pub connect: Option<crate::footprint::ZoneConnect>,
     /// The footprint pad's own thermal: (gap, spoke).
@@ -52,6 +54,16 @@ pub struct PadInfo {
     /// `<occurrence>#<group>` for a pad in its footprint's jumper group
     /// (ryueda 22.C): joined inside the part.
     pub joined: Option<String>,
+}
+
+/// A pad's openings as built (ryueda 16.B): each side's change and source
+/// (board sides: 0 top, 1 bottom), `None` where it has none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PadOpenings {
+    pub mask: [Option<super::opening::Change>; 2],
+    pub paste: [Option<super::opening::Change>; 2],
+    /// Its footprint says it must never take paste.
+    pub paste_forbidden: bool,
 }
 
 /// A drilled hole and what owns it.
@@ -687,7 +699,7 @@ pub(crate) fn designator(
     n: usize,
     fields: &super::file::PartFields,
 ) -> Option<DesignatorInfo> {
-    one(board, o, f, place, preset, n, fields)
+    one(board, o, f, place, preset, n, fields, None)
         .designators
         .into_iter()
         .next()
@@ -701,6 +713,7 @@ fn one(
     preset: &preset::Preset,
     n: usize,
     fields: &super::file::PartFields,
+    open: Option<&super::rules::Rules>,
 ) -> One {
     let mut out = One::default();
     let edges = super::cut::edge_graphics(f);
@@ -772,20 +785,80 @@ fn one(
             put(&mut out, name, s.clone());
             layers[l] = Some(s.placed(&place, Polarity::Positive));
         }
+        let at = place.point(Point::new(p.at[0], p.at[1]));
+        // A jumpered pad (ryueda 22.C) takes its group's net: its own pin's,
+        // else the first a pad of the group has by number, so a pin on
+        // such pads is one pin.
+        let jumper = p.number.as_deref().and_then(|n| f.jumper_of(n));
+        let net = p
+            .number
+            .as_ref()
+            .and_then(|n| o.nets.get(n))
+            .cloned()
+            .or_else(|| {
+                let g = &f.jumpers[jumper?];
+                let mut nums: Vec<&String> = f
+                    .pads
+                    .values()
+                    .filter_map(|q| q.number.as_ref())
+                    .filter(|n| g.contains(n))
+                    .collect();
+                nums.sort();
+                nums.into_iter().find_map(|n| o.nets.get(n).cloned())
+            });
         let mut mask: [Option<Shape>; 2] = [None, None];
+        let mut openings = PadOpenings {
+            paste_forbidden: p.paste == Some(crate::footprint::PasteUse::Forbidden),
+            ..Default::default()
+        };
+        let kind = if pad::hole(p).is_some() {
+            crate::query::Kind::ThPad
+        } else {
+            crate::query::Kind::SmdPad
+        };
         for (i, side) in ["top", "bottom"].into_iter().enumerate() {
             // `i` is the footprint's side; the mask's index the board's.
             let on_board = if flipped { 1 - i } else { i };
+            // ryueda 16.B: what the rules say of this pad on this side,
+            // when the board's rules say anything of openings.
+            let subject = open.map(|r| {
+                let mut s = r.subject_net(net.as_deref());
+                s.kind = Some(kind);
+                s.layer = Some(["top", "bottom"][on_board]);
+                s.side = Some(if on_board == 0 {
+                    crate::query::Side::Top
+                } else {
+                    crate::query::Side::Bottom
+                });
+                s.part = o.refdes.as_deref();
+                s.footprint = o.footprint_ref.as_deref();
+                s
+            });
+            let ruled = open.zip(subject.as_ref());
             if p.layers.iter().any(|l| l == &format!("mask.{side}"))
-                && let Ok(m) = opening::mask(f, p, preset)
+                && !ruled.is_some_and(|(r, s)| r.mask_none_of(s))
             {
-                mask[on_board] = Some(m.placed(&place, Polarity::Positive));
-                put(&mut out, &sided(&format!("mask.{side}"), flipped), m);
+                let by = ruled.and_then(|(r, s)| r.mask_expansion_of(s));
+                let ch = opening::mask_change(f, p, preset, by.as_ref());
+                if let Ok(m) = opening::changed(p, ch.change_nm) {
+                    mask[on_board] = Some(m.placed(&place, Polarity::Positive));
+                    put(&mut out, &sided(&format!("mask.{side}"), flipped), m);
+                    openings.mask[on_board] = Some(ch);
+                }
             }
             if p.layers.iter().any(|l| l == &format!("paste.{side}"))
-                && let Ok(m) = opening::paste(f, p, preset)
+                && p.paste != Some(crate::footprint::PasteUse::None)
+                && !ruled.is_some_and(|(r, s)| r.paste_none_of(s))
             {
-                put(&mut out, &sided(&format!("paste.{side}"), flipped), m);
+                let (m, k) = match ruled {
+                    Some((r, s)) => (r.paste_margin_of(s), r.paste_ratio_of(s)),
+                    None => (None, None),
+                };
+                let ch = opening::paste_change(f, p, preset, m.as_ref(), k.as_ref());
+                if let Ok(m) = opening::changed(p, ch.change_nm) {
+                    put(&mut out, &sided(&format!("paste.{side}"), flipped), m);
+                    openings.paste[on_board] = Some(ch);
+                }
             }
         }
         if let Some((h, plated)) = pad::hole(p) {
@@ -811,27 +884,6 @@ fn one(
                 span: (0, n - 1),
             });
         }
-        let at = place.point(Point::new(p.at[0], p.at[1]));
-        // A jumpered pad (ryueda 22.C) takes its group's net: its own pin's,
-        // else the first a pad of the group has by number, so a pin on
-        // such pads is one pin.
-        let jumper = p.number.as_deref().and_then(|n| f.jumper_of(n));
-        let net = p
-            .number
-            .as_ref()
-            .and_then(|n| o.nets.get(n))
-            .cloned()
-            .or_else(|| {
-                let g = &f.jumpers[jumper?];
-                let mut nums: Vec<&String> = f
-                    .pads
-                    .values()
-                    .filter_map(|q| q.number.as_ref())
-                    .filter(|n| g.contains(n))
-                    .collect();
-                nums.sort();
-                nums.into_iter().find_map(|n| o.nets.get(n).cloned())
-            });
         out.pads.push(PadInfo {
             reference: format!("{owner}/{}", names[&id.to_string()]),
             occurrence: o.reference.clone(),
@@ -860,6 +912,7 @@ fn one(
             joined: jumper.map(|g| format!("{}#{g}", o.reference)),
             copper: placed,
             mask,
+            openings,
             connect: p.margins.zone_connect,
             thermal: p.thermal.as_ref().map(|t| (t.gap_nm, t.spoke_nm)),
             layers,
@@ -993,7 +1046,7 @@ pub(crate) fn part(
     n: usize,
     fields: &super::file::PartFields,
 ) -> (Vec<PadInfo>, Option<CourtyardInfo>) {
-    let one = one(board, o, f, place, preset, n, fields);
+    let one = one(board, o, f, place, preset, n, fields, None);
     (one.pads, one.courtyards.into_iter().next())
 }
 
@@ -1026,6 +1079,7 @@ pub fn footprint_alone(f: &Footprint) -> BoardShapes {
         preset::DEFAULT,
         2,
         &super::file::PartFields::default(),
+        None,
     );
     let mut out = BoardShapes {
         copper_layers: 2,
@@ -1176,6 +1230,41 @@ fn placement_hash(base: &[u8; 32], o: &Occ, file: &[u8; 32], fp: &[u8; 32]) -> [
     ])
 }
 
+/// The openings fields of a rules file, as text (ryueda 16.B): what a
+/// piece's openings were built from; empty without any.
+fn openings_json(f: Option<&super::rules::RulesFile>) -> String {
+    let Some(f) = f.filter(|f| super::rules::has_openings(f)) else {
+        return String::new();
+    };
+    let pick = |s: &super::rules::RuleSet| serde_json::json!([s.mask, s.paste, s.via_mask]);
+    serde_json::json!({
+        "defaults": pick(&f.defaults),
+        "classes": f
+            .classes
+            .iter()
+            .map(|(k, s)| (k.to_string(), pick(s)))
+            .collect::<BTreeMap<_, _>>(),
+        "scoped": f
+            .scoped
+            .iter()
+            .map(|(k, r)| (k.to_string(), serde_json::json!([r.priority, r.scope, pick(&r.set)])))
+            .collect::<BTreeMap<_, _>>(),
+    })
+    .to_string()
+}
+
+/// The rules a board's openings are built through (ryueda 16.B): only
+/// when its rules file says anything of openings, so other boards build
+/// exactly as before.
+fn opening_rules(
+    f: Option<&super::rules::RulesFile>,
+    preset: &std::sync::Arc<preset::Preset>,
+    netlist: &crate::netlist::Netlist,
+) -> Option<super::rules::Rules> {
+    f.filter(|f| super::rules::has_openings(f))
+        .map(|f| super::rules::Rules::new(preset.clone(), Some(f), netlist))
+}
+
 /// What a placed occurrence adds.
 fn placement_piece(
     board: &str,
@@ -1184,9 +1273,10 @@ fn placement_piece(
     fields: &super::file::PartFields,
     preset: &preset::Preset,
     n: usize,
+    open: Option<&super::rules::Rules>,
 ) -> One {
     match (&o.footprint, &o.footprint_error) {
-        (Some(f), _) => one(board, o, f, place, preset, n, fields),
+        (Some(f), _) => one(board, o, f, place, preset, n, fields, open),
         (None, e) => One {
             notices: vec![unsupported(
                 o,
@@ -1397,19 +1487,22 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
     let (file, preset, n) = base_of(p, b)?;
     let board = b.id.to_string();
     let json = |v: &dyn erased::Json| v.json();
+    let file_rules = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
     let base = hash_of(&[
         b"base",
         json(file).as_bytes(),
         json(&*preset).as_bytes(),
         n.to_string().as_bytes(),
         board.as_bytes(),
+        openings_json(file_rules).as_bytes(),
     ]);
     let prev = prev.filter(|p| p.base == base);
     if let Some(pr) = prev.filter(|x| x.design.as_ref().is_some_and(|d| d.holds(p))) {
         return carried(p, b, pr, &board, &preset, n);
     }
     let _st = crate::profile::stage("pieces.all");
-    let (_, occs) = occ::occurrences(p, &file.design)?;
+    let (netlist, occs) = occ::occurrences(p, &file.design)?;
+    let open = opening_rules(file_rules, &preset, &netlist);
     let mut key = String::new();
     let placed: Vec<(&Occ, Place, &super::file::PartFields)> = occs
         .iter()
@@ -1446,7 +1539,15 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
         .zip(&hashed)
         .map(|((o, place, fields), h)| {
             kept(&Obj::Placement(o.reference.clone()), h).unwrap_or_else(|| {
-                std::sync::Arc::new(placement_piece(&board, o, *place, fields, &preset, n))
+                std::sync::Arc::new(placement_piece(
+                    &board,
+                    o,
+                    *place,
+                    fields,
+                    &preset,
+                    n,
+                    open.as_ref(),
+                ))
             })
         })
         .collect();
@@ -1514,6 +1615,7 @@ fn carried(
     out.files = b.hashes.clone();
     let changed = pr.files.changed(&b.hashes);
     let mut occs = None;
+    let mut open: Option<Option<super::rules::Rules>> = None;
     for rel in changed {
         let Some(k) = obj_of(&rel) else { continue };
         let file = b.hashes.get(rel.as_str()).copied().unwrap_or_default();
@@ -1521,8 +1623,16 @@ fn carried(
             Obj::Placement(r) => {
                 if occs.is_none() {
                     let design = &b.board.item.as_ref().map_err(Clone::clone)?.design;
-                    occs = Some(occ::occurrences(p, design)?.1);
+                    let (netlist, o) = occ::occurrences(p, design)?;
+                    let file_rules = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
+                    open = Some(opening_rules(
+                        file_rules,
+                        &std::sync::Arc::new(preset.clone()),
+                        &netlist,
+                    ));
+                    occs = Some(o);
                 }
+                let open = open.as_ref().and_then(Option::as_ref);
                 let occs = occs.as_ref().expect("read");
                 let o = occs
                     .binary_search_by(|o| o.reference.as_str().cmp(r))
@@ -1541,6 +1651,7 @@ fn carried(
                                 &pl.fields,
                                 preset,
                                 n,
+                                open,
                             )),
                         };
                         Some((h, piece))
@@ -2749,6 +2860,78 @@ pub(crate) mod tests {
         assert_eq!(region(&e).holes.len(), 1, "one hole, their union");
     }
 
+    /// ryueda 16.B: a scoped mask rule grows one part's openings,
+    /// `mask.none` takes the others' away and shrinks their paste, and a
+    /// board without opening rules builds as before.
+    #[test]
+    fn openings_follow_the_rules_and_only_when_there_are_some() {
+        let (_d0, p0, id) = placed();
+        let before = build(&p0, &p0.boards[&id]).unwrap();
+        // A pad whose opening is the preset's (no margin of its own).
+        let first = before
+            .pads
+            .iter()
+            .find(|x| {
+                x.openings.mask[0]
+                    .as_ref()
+                    .is_some_and(|c| c.source.starts_with("preset:"))
+            })
+            .expect("a pad opened by the preset")
+            .clone();
+        let part = first
+            .reference
+            .split(':')
+            .nth(1)
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap()
+            .to_owned();
+        let rules = format!(
+            r#"{{"format":3,"kind":"ryueda.board-rules","scoped":{{"grow":{{"priority":2,"scope":{{"part":"{part}"}},"set":{{"mask":{{"expansion_nm":50000}}}}}},"bare":{{"priority":1,"scope":{{"not":{{"part":"{part}"}}}},"set":{{"mask":{{"none":true}},"paste":{{"margin_nm":-20000}}}}}}}}}}"#
+        );
+        let (_d1, p1, _) = placed_with(&[("boards/b/rules.json".into(), rules)]);
+        let after = build(&p1, &p1.boards[&id]).unwrap();
+        let w = |sh: &Shape| {
+            let b = sh.bounds().unwrap();
+            b.max.x - b.min.x
+        };
+        let grown = after
+            .pads
+            .iter()
+            .find(|x| x.reference == first.reference)
+            .unwrap();
+        // 50 µm a side wider, from its rule.
+        assert_eq!(
+            w(grown.mask[0].as_ref().unwrap()),
+            w(first.mask[0].as_ref().unwrap()) + 100_000
+        );
+        assert_eq!(grown.openings.mask[0].as_ref().unwrap().source, "rule:grow");
+        // Every other part's pads: no mask opening; paste 20 µm a side
+        // smaller where the rule set it.
+        let others: Vec<&PadInfo> = after
+            .pads
+            .iter()
+            .filter(|x| !x.reference.contains(&format!(":{part}/")))
+            .collect();
+        assert!(!others.is_empty());
+        for x in others {
+            assert!(x.mask[0].is_none() && x.mask[1].is_none(), "{}", x.reference);
+            for c in x.openings.paste.iter().flatten() {
+                if c.source.starts_with("rule:") {
+                    assert_eq!((c.change_nm, c.source.as_str()), (-20_000, "rule:bare"));
+                }
+            }
+        }
+        // Without opening rules, every shape is as before.
+        let (_d2, p2, _) = placed_with(&[(
+            "boards/b/rules.json".into(),
+            r#"{"defaults":{"clearance_nm":120000},"format":1,"kind":"ryueda.board-rules"}"#.into(),
+        )]);
+        let plain = build(&p2, &p2.boards[&id]).unwrap();
+        assert_eq!(format!("{:?}", plain.layers), format!("{:?}", before.layers));
+    }
+
     /// Every footprint in `p` given the edge graphic `g` (ryueda 9.A).
     pub(crate) fn with_edge(p: &mut Project, g: serde_json::Value) {
         let mut g = g;
@@ -2942,6 +3125,7 @@ pub(crate) mod tests {
                 preset::DEFAULT,
                 2,
                 &super::super::file::PartFields::default(),
+                None,
             );
             let pad = one.pads.iter().find(|p| p.pad == "1").unwrap();
             let reduced = i64::from(Mdeg::new(r).get());
