@@ -1301,3 +1301,39 @@ fn a_ramp_ended_flat_bead_is_built_sharp_and_blended() {
     let (piece, _, _) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
     assert!(crate::check::check(&piece).is_empty());
 }
+
+#[test]
+fn ramps_and_square_ends_out_of_size_are_refused_by_what_is_wrong() {
+    use super::super::BeadEnd::{Open, Ramp, Square};
+    use super::super::BeadProfile::{Flat, Round};
+    let what = |s: &FormSpec| match super::tools::tools(OpKey(3), OpKey(4), s, T) {
+        Err(crate::Error::InvalidSheetMetal(SheetMetalError::BadFormSize { what, .. })) => {
+            Some(what)
+        }
+        _ => None,
+    };
+    // A ramp on a round bead (question 1940).
+    assert_eq!(
+        what(&open_bead_at(true, Round, [Open, Ramp { run: 0.003 }])),
+        Some(crate::FormSize::Ramp)
+    );
+    // No run, or a run too short for its two bends: (2r + t) tan(φ/2)
+    // past the ramp's slope.
+    for run in [0.0, -0.001, f64::NAN, 0.0001] {
+        assert_eq!(
+            what(&open_bead_at(true, Flat, [Open, Ramp { run }])),
+            Some(crate::FormSize::Ramp),
+            "{run}"
+        );
+    }
+    // A flat bead too narrow for a square end: its half section's inner
+    // run longer than its reach crosses the other half at the mitre.
+    let mut s = open_bead_at(true, Flat, [Square, Open]);
+    if let FormShape::Bead { width, .. } = &mut s.shape {
+        *width = 0.0031;
+    }
+    assert!(matches!(
+        what(&s),
+        Some(crate::FormSize::Width | crate::FormSize::Depth)
+    ));
+}

@@ -977,13 +977,23 @@ fn bead(
     let FormShape::Bead {
         width,
         depth,
+        profile: kind,
         ends: bead_ends,
-        ..
     } = s.shape
     else {
         unreachable!("a bead");
     };
     let (full, half_sec, half) = bead_sections(s, t, sign)?;
+    // A square end's half section mitred at its reach: its inner run
+    // (the first segment, from the axis) must end inside the reach, or it
+    // crosses the other half at the mitre.
+    if bead_ends.contains(&BeadEnd::Square)
+        && half_sec
+            .first()
+            .is_some_and(|g| chain::ends(g).1.x.abs() > half)
+    {
+        return Err(bad(FormSize::Width, s));
+    }
     // Turned about the end's axis, a bend nearer the axis than its radius
     // would be a spindle: no exact pcurves at the half turn's section.
     let spindle = half_sec.iter().any(|g| match &g.curve {
@@ -1025,6 +1035,18 @@ fn bead(
         // along the path, each ramp end's sharp piece united to it face
         // to face, every bend edge rounded by one blend; the other ends
         // closed on the blended body.
+        if kind != super::super::BeadProfile::Flat {
+            return Err(bad(FormSize::Ramp, s));
+        }
+        for run in ramps.into_iter().flatten() {
+            // The ramp's two bends, `r` and `r + t` drawn, along its slope.
+            let slope = crate::math::hypot(run, depth);
+            let half_turn = 0.5 * crate::math::atan2(depth, run);
+            let bends = (2.0 * s.radius + t) * crate::math::tan(half_turn);
+            if !(run.is_finite() && run > 0.0 && bends < slope) {
+                return Err(bad(FormSize::Ramp, s));
+            }
+        }
         let drawn = flat_drawn(width, depth, half, sign, false);
         let sharp =
             super::section::sharp(&drawn, t, false).ok_or_else(|| bad(FormSize::Width, s))?;
