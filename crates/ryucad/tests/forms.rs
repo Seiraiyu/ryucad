@@ -1547,3 +1547,32 @@ fn a_square_and_ramp_ended_bead_patterned_and_mirrored() {
         "{f}"
     );
 }
+
+/// A square end after an arc is refused as the form's length, its hint
+/// to end the path in a line (ryucad 45.B, question 2034).
+#[test]
+fn a_square_end_after_an_arc_is_refused_with_a_line_to_end_in() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    edge_chains(&mut s);
+    // s2 up from the y = 0 edge, then the arc s3: open at the edge,
+    // square after the arc.
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "s2,s3", "shape": "bead",
+               "width": "4 mm", "depth": "1.5 mm", "ends": ["open", "square"]}),
+    );
+    let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap();
+    let (_, out) = r.features.iter().find(|(i, _)| i.as_str() == "b").unwrap();
+    let e = out.as_ref().unwrap_err();
+    assert_eq!(e.details["reason"], "bad_form_size", "{e:?}");
+    assert_eq!(e.details["what"], "length", "{e:?}");
+    assert!(
+        e.details["hint"]
+            .as_str()
+            .unwrap()
+            .contains("end the path in a line"),
+        "{e:?}"
+    );
+}

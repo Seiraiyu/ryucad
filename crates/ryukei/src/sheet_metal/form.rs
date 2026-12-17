@@ -270,8 +270,6 @@ fn footprint(s: &FormSpec, reach: f64, t: f64) -> Vec<Point3> {
 fn path_outline(s: &FormSpec, reach: f64, t: f64) -> (Vec<Point3>, Vec<usize>) {
     use crate::geom::{Point2, Vector2};
     let none = (Vec::new(), Vec::new());
-    // A bead's square or ramp end after an arc runs on straight first.
-    let s = &tools::bead_lead_out(s, t);
     let Some(fwd) = chain::forward(&s.chain) else {
         return none;
     };
@@ -427,8 +425,8 @@ fn outline_reach(s: &FormSpec, t: f64) -> Result<f64, Error> {
 /// level bend axes cross the path's line (ryucad 45.B), for fitting a
 /// form with no vertical axis there: a square end's half section's arc
 /// centres; a ramp's floor bend at `-r tan(φ/2)` and its mouth bend at
-/// `run + (r + t) tan(φ/2)`, standing up or down; each past the straight
-/// lead-out an arc-ended path takes first. None for a round or open end.
+/// `run + (r + t) tan(φ/2)`, standing up or down. None for a round or
+/// open end.
 pub fn bead_end_axes(s: &FormSpec, t: f64) -> Result<[Vec<f64>; 2], Error> {
     let FormShape::Bead { depth, ends, .. } = s.shape else {
         return Ok([Vec::new(), Vec::new()]);
@@ -442,17 +440,13 @@ pub fn bead_end_axes(s: &FormSpec, t: f64) -> Result<[Vec<f64>; 2], Error> {
             _ => None,
         })
         .collect();
-    let lead = tools::lead_outs(s, t);
-    Ok([0, 1].map(|k| {
-        let past: Vec<f64> = match ends[k] {
-            super::BeadEnd::Square => centres.clone(),
-            super::BeadEnd::Ramp { run } => {
-                let h = crate::math::tan(0.5 * crate::math::atan2(depth, run));
-                vec![-s.radius * h, run + (s.radius + t) * h]
-            }
-            _ => Vec::new(),
-        };
-        past.into_iter().map(|d| d + lead[k]).collect()
+    Ok([0, 1].map(|k| match ends[k] {
+        super::BeadEnd::Square => centres.clone(),
+        super::BeadEnd::Ramp { run } => {
+            let h = crate::math::tan(0.5 * crate::math::atan2(depth, run));
+            vec![-s.radius * h, run + (s.radius + t) * h]
+        }
+        _ => Vec::new(),
     }))
 }
 

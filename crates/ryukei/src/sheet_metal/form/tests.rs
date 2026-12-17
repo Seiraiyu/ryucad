@@ -1331,36 +1331,40 @@ fn arc_ending_chain() -> Vec<crate::sweep::Segment> {
     ]
 }
 
+/// A square or ramp end after an arc is refused as the form's length
+/// (question 2034): its pieces would meet the sweep's tori tangent along
+/// the section, which the union can't settle. At either end, round or
+/// flat, up or down; a round end there still builds elsewhere.
 #[test]
-fn square_and_ramp_ends_close_a_path_ending_in_an_arc() {
+fn square_and_ramp_ends_after_an_arc_are_refused_as_the_length() {
     use super::super::BeadEnd::{Open, Ramp, Square};
     use super::super::BeadProfile::{Flat, Round};
     let run = 0.0015;
-    let mut res = Vec::new();
     for up in [true, false] {
         for (p, end) in [(Round, Square), (Flat, Square), (Flat, Ramp { run })] {
-            let s = FormSpec {
-                chain: arc_ending_chain(),
-                ..open_bead_at(up, p, [Open, end])
-            };
-            let r = super::tools::tools(OpKey(3), OpKey(4), &s, T);
-            // Sound, and inside its footprint's box (the lead-out with it).
-            let (fp, _) = super::form_footprint(&s, T).unwrap();
-            let bx =
-                |f: fn(f64, f64) -> f64, g: fn(&Point3) -> f64, z: f64| fp.iter().map(g).fold(z, f);
-            let (x0, x1) = (bx(f64::min, |p| p.x, 1.0), bx(f64::max, |p| p.x, -1.0));
-            let (y0, y1) = (bx(f64::min, |p| p.y, 1.0), bx(f64::max, |p| p.y, -1.0));
-            let ok = r.as_ref().is_ok_and(|(piece, cut, _)| {
-                let inside = piece.vertices().all(|v| {
-                    let q = piece.vertex(v).unwrap().point;
-                    q.x >= x0 - 1e-9 && q.x <= x1 + 1e-9 && q.y >= y0 - 1e-9 && q.y <= y1 + 1e-9
-                });
-                inside
-                    && crate::check::check(piece).is_empty()
-                    && crate::check::check(cut).is_empty()
-            });
-            res.push(format!("{up} {p:?} {end:?}: {ok} {:?}", r.err()));
+            for ends in [[Open, end], [end, Open]] {
+                let mut chain = arc_ending_chain();
+                if ends[0] != Open {
+                    // The arc first: the same path run the other way.
+                    chain = chain
+                        .iter()
+                        .rev()
+                        .map(|g| super::chain::reversed(g, g.key.0).unwrap())
+                        .collect();
+                }
+                let s = FormSpec {
+                    chain,
+                    ..open_bead_at(up, p, ends)
+                };
+                let what = match super::tools::tools(OpKey(3), OpKey(4), &s, T) {
+                    Err(crate::Error::InvalidSheetMetal(SheetMetalError::BadFormSize {
+                        what,
+                        ..
+                    })) => Some(what),
+                    _ => None,
+                };
+                assert_eq!(what, Some(crate::FormSize::Length), "{up} {p:?} {ends:?}");
+            }
         }
     }
-    assert!(res.iter().all(|r| r.contains(": true")), "{res:#?}");
 }
