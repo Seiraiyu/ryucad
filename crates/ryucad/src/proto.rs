@@ -479,6 +479,10 @@ pub struct FeatureFields {
     /// `{name, size}`; `""` takes it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series: Option<Value>,
+    /// The catalogue a component was placed from, `{source, series,
+    /// fetched_at?}`; `""` takes it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue: Option<Value>,
     /// A component's note: where its numbers came from; `""` takes it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,

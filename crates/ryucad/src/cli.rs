@@ -4473,6 +4473,7 @@ impl FieldArgs {
             dimensions: None,
             supplier: None,
             series: None,
+            catalogue: None,
             note: None,
             fit: self.fit.clone(),
             tpi: self.tpi.clone().map(Value::String),

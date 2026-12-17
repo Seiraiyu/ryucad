@@ -25,6 +25,18 @@ use std::collections::BTreeMap;
 /// component part, are written at (ryucad 46.D).
 pub const FORMAT: u64 = 34;
 
+/// A component placed from a catalogue records which (ryucad 46.E).
+pub const CATALOGUE_FORMAT: u64 = 35;
+
+/// The catalogue a component was placed from: its source, its series,
+/// and when the machine's cache had fetched that series, if it had.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Catalogue {
+    pub source: String,
+    pub series: String,
+    pub fetched_at: Option<String>,
+}
+
 /// Where a family's thread is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Threaded {
@@ -266,6 +278,8 @@ pub struct Component {
     pub supplier: Option<Supplier>,
     pub series: Option<Series>,
     pub note: Option<String>,
+    /// The catalogue it was placed from (format 35).
+    pub catalogue: Option<Catalogue>,
 }
 
 fn text_at(v: Value, at: &str, what: &str) -> Result<String> {
@@ -338,6 +352,12 @@ impl Component {
         }
         if let Some(n) = &self.note {
             v["note"] = json!(n);
+        }
+        if let Some(c) = &self.catalogue {
+            v["catalogue"] = json!({"source": c.source, "series": c.series});
+            if let Some(t) = &c.fetched_at {
+                v["catalogue"]["fetched_at"] = json!(t);
+            }
         }
         v
     }
@@ -488,6 +508,24 @@ impl Component {
             .take_opt("note")
             .map(|n| text_at(n, "/note", "a note"))
             .transpose()?;
+        let catalogue = match o.take_opt("catalogue") {
+            None => None,
+            Some(v) => {
+                let mut c = Obj::new(&v, "/catalogue")?;
+                let source = text_at(c.take("source")?, "/catalogue/source", "a catalogue's name")?;
+                let series = text_at(c.take("series")?, "/catalogue/series", "a catalogue series")?;
+                let fetched_at = c
+                    .take_opt("fetched_at")
+                    .map(|t| text_at(t, "/catalogue/fetched_at", "when the series was fetched"))
+                    .transpose()?;
+                c.finish()?;
+                Some(Catalogue {
+                    source,
+                    series,
+                    fetched_at,
+                })
+            }
+        };
         Ok(Component {
             family: fam.name.to_owned(),
             dimensions,
@@ -496,6 +534,7 @@ impl Component {
             supplier,
             series,
             note,
+            catalogue,
         })
     }
 }
@@ -618,6 +657,28 @@ mod tests {
         assert!(read(&w).is_err());
     }
     /// The fuzz corpus's 46.D seeds read (nightly isn't needed to know).
+    #[test]
+    fn a_component_from_the_catalogue_says_so_at_format_35() {
+        let mut v = screw();
+        v["format"] = json!(35);
+        v["catalogue"] =
+            json!({"source": "jlcmc", "series": "EDLA", "fetched_at": "2025-12-06T05:46:40Z"});
+        assert_eq!(crate::doc::files::feature_format(&v), 35);
+        let f = read(&v).unwrap();
+        assert_eq!(f.format(), 35);
+        assert_eq!(f.to_json(), v);
+        let c = f.component().unwrap().catalogue.clone().unwrap();
+        assert_eq!((c.source.as_str(), c.series.as_str()), ("jlcmc", "EDLA"));
+        // fetched_at is left out when the series wasn't in the cache.
+        v["catalogue"].as_object_mut().unwrap().remove("fetched_at");
+        assert_eq!(read(&v).unwrap().to_json(), v);
+        // Nothing else goes in it.
+        v["catalogue"]["price"] = json!("0.0105");
+        assert!(read(&v).is_err());
+        // A component without one keeps format 34 and its bytes.
+        assert_eq!(read(&screw()).unwrap().format(), 34);
+    }
+
     #[test]
     fn the_fuzz_seeds_read() {
         let root =
