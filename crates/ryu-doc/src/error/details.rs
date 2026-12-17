@@ -159,6 +159,7 @@ details! {
         key("param", Str, "The parameter at fault, by its name in the request or the file."),
         key("family", Str, "A component's family."),
         key("series", Str, "A component series in components.json."),
+        key("datasheet", Str, "A component series' catalogue PDF, where the numbers it needs are."),
         alias("parameter", "param"),
         alias("field", "param"),
         key("value", Any, "The value given."),
@@ -523,6 +524,26 @@ details! {
     ComponentSeriesUnsupported => [
         key("mpn", Str, "The part number given."),
         key("known", Arr, "The families a component can be."),
+        key("series", Str, "The series the part number's first part names."),
+        key("decoded", Arr, "The series whose part numbers ryucad reads."),
+    ],
+    ComponentsSourceUnreachable => [
+        key("source", Str, "The catalogue (`jlcmc`)."),
+        key("url", Str, "The address that didn't answer."),
+        key("status", Num, "The HTTP status it answered with, where it answered."),
+    ],
+    ComponentsSourceRefused => [
+        key("source", Str, "The catalogue (`jlcmc`)."),
+        key("series", Str, "The series whose page didn't read."),
+        key("url", Str, "The page."),
+        key("reason", Str, "`not_found`, `no_state` or `shape`."),
+    ],
+    ComponentsCacheStale => [
+        key("source", Str, "The catalogue (`jlcmc`)."),
+        key("reason", Str, "`missing` (never synced here) or `stale`."),
+        key("series", Arr, "The series concerned."),
+        key("age_days", Num, "How many days old the oldest is."),
+        key("command", Str, "The sync to run."),
     ],
     FastenerPartChanged => [
         key("part", Str, "The part holding the hole."),

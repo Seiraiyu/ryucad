@@ -516,6 +516,9 @@ class Code(str, Enum):
     COMPONENT_SERIES_UNSUPPORTED = "component_series_unsupported"
     FASTENER_PART_CHANGED = "fastener_part_changed"
     AML_COMPONENT_MISSING = "aml_component_missing"
+    COMPONENTS_SOURCE_UNREACHABLE = "components_source_unreachable"
+    COMPONENTS_SOURCE_REFUSED = "components_source_refused"
+    COMPONENTS_CACHE_STALE = "components_cache_stale"
     BOM_UNLINKED = "bom_unlinked"
     BOM_LINE_TWICE = "bom_line_twice"
     BOM_CYCLE = "bom_cycle"
@@ -1131,6 +1134,9 @@ EXIT: dict[Code, int] = {
     Code.COMPONENT_SERIES_UNSUPPORTED: 1,
     Code.FASTENER_PART_CHANGED: 1,
     Code.AML_COMPONENT_MISSING: 1,
+    Code.COMPONENTS_SOURCE_UNREACHABLE: 4,
+    Code.COMPONENTS_SOURCE_REFUSED: 1,
+    Code.COMPONENTS_CACHE_STALE: 1,
     Code.BOM_UNLINKED: 1,
     Code.BOM_LINE_TWICE: 1,
     Code.BOM_CYCLE: 1,
