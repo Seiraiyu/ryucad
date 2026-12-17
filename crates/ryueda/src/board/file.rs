@@ -582,6 +582,39 @@ mod tests {
     use crate::footprint::Unused;
     use serde_json::json;
 
+    /// #1383: a plated hole is format 3; an unplated one writes the
+    /// bytes it always did.
+    #[test]
+    fn a_plated_hole_is_format_3_and_an_unplated_one_keeps_its_bytes() {
+        let plain = Hole {
+            at: [0, 0],
+            drill_nm: 3_200_000,
+            plated: false,
+            pad_nm: None,
+            net: None,
+            unused: Unused::Keep,
+            mcad: None,
+        };
+        let v = serde_json::to_value(&plain).unwrap();
+        assert_eq!(crate::conn::format_of(HOLE_KIND, &v), 1);
+        assert_eq!(v, json!({"at": [0, 0], "drill_nm": 3_200_000}));
+        let p = Hole {
+            plated: true,
+            pad_nm: Some(6_000_000),
+            net: Some("rail:gnd".into()),
+            unused: Unused::RemoveKeepEnds,
+            ..plain
+        };
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(crate::conn::format_of(HOLE_KIND, &v), 3);
+        assert_eq!(v["unused"], "remove_keep_ends");
+        let text = doc::to_string(&v, HOLE_KIND, 3);
+        let back: Hole = doc::read(text.as_bytes(), "h.json", HOLE_KIND, HOLE_NEWEST).unwrap();
+        assert_eq!(back, p);
+        let e = doc::read::<Hole>(text.as_bytes(), "h.json", HOLE_KIND, NEWEST_ITEM).unwrap_err();
+        assert_eq!(e.code, Code::FormatTooNew);
+    }
+
     #[test]
     fn a_via_with_a_stack_is_format_3_and_one_without_keeps_its_bytes() {
         let plain = Via {

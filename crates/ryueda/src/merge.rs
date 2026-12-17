@@ -561,9 +561,10 @@ mod tests {
             newest(crate::board::BOARD_KIND),
             Some(crate::board::file::BOARD_NEWEST)
         );
+        // A plated hole (#1383).
         assert_eq!(
             newest(crate::board::HOLE_KIND),
-            Some(crate::board::file::NEWEST_ITEM)
+            Some(crate::board::file::HOLE_NEWEST)
         );
     }
 

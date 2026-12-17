@@ -645,6 +645,33 @@ impl BoardFiles {
 mod tests {
     use super::*;
 
+    /// #1383: a ring and a net are a plated hole's, and its ring is wider
+    /// than its drill.
+    #[test]
+    fn a_plated_holes_ring_and_net_are_checked() {
+        let h = |plated: bool, pad: Option<i64>, net: Option<&str>| Hole {
+            at: [0, 0],
+            drill_nm: 3_200_000,
+            plated,
+            pad_nm: pad,
+            net: net.map(Into::into),
+            unused: Default::default(),
+            mcad: None,
+        };
+        let pointers = |x: Hole| -> Vec<String> {
+            hole_faults(&x)
+                .iter()
+                .map(|f| f.error.details["pointer"].as_str().unwrap_or("").to_owned())
+                .collect()
+        };
+        assert!(pointers(h(true, Some(6_000_000), Some("rail:gnd"))).is_empty());
+        assert!(pointers(h(false, None, None)).is_empty());
+        assert_eq!(pointers(h(true, None, None)), ["/pad_nm"]);
+        assert_eq!(pointers(h(true, Some(3_200_000), None)), ["/pad_nm"]);
+        assert_eq!(pointers(h(false, Some(6_000_000), None)), ["/pad_nm"]);
+        assert_eq!(pointers(h(false, None, Some("rail:gnd"))), ["/net"]);
+    }
+
     #[test]
     fn a_via_layer_outside_its_span_or_a_bad_diameter_is_a_fault() {
         let via = r#"{"at":[1000000,1000000],"diameter_nm":600000,"drill_nm":300000,"format":3,"kind":"ryueda.via","layers":{"in1":0},"net":"a"}"#;
