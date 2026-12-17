@@ -3245,7 +3245,7 @@ mod tests {
     #[test]
     fn floors_are_what_a_set_is_refused_under() {
         let p = crate::board::preset::by_name("jlc-4l").unwrap();
-        let f: std::collections::BTreeMap<_, _> = floors(&p).into_iter().collect();
+        let f: std::collections::BTreeMap<_, _> = floors(p).into_iter().collect();
         assert_eq!(f["clearance_nm"], p.clearance_nm);
         assert_eq!(f["track_width_nm"], p.track_width_min_nm);
         assert_eq!(f["placement_grid_nm"], 1);
@@ -3254,7 +3254,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = Vec::new();
-        judge_set(&set, &p, "/defaults", false, &mut out);
+        judge_set(&set, p, "/defaults", false, &mut out);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].error.details["floor_nm"], f["clearance_nm"]);
     }

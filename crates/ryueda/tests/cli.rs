@@ -20869,6 +20869,7 @@ fn added_codes(v: &Value) -> Vec<String> {
 /// - the proposal written, in board format 6;
 /// - the template set on the board by ID, and an ID jlc-4l doesn't offer
 ///   refused.
+///
 /// Then the Rules tile's reads: the preset's floors and each class's
 /// members.
 #[test]

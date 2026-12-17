@@ -2329,7 +2329,7 @@ pub fn via_spans(
         None => (v.from, v.to) == (0, n - 1),
     };
     let why = match spans {
-        Some(sp) if sp.is_empty() => "the stackup declares no spans".to_owned(),
+        Some([]) => "the stackup declares no spans".to_owned(),
         Some(sp) => format!(
             "the stackup's spans are {}",
             sp.iter()
@@ -2407,7 +2407,7 @@ pub fn planes(s: &BoardShapes, board: &str, stackup: &super::stackup::Stackup) -
         if role == Role::Plane {
             let mut foreign: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
             for t in s.tracks.iter().filter(|t| t.layer == layer) {
-                if !nets.iter().any(|x| *x == t.net) {
+                if !nets.contains(&t.net) {
                     foreign
                         .entry(t.net.as_str())
                         .or_default()
