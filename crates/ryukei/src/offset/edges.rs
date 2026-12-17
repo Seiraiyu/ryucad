@@ -391,6 +391,9 @@ fn banded(
     }
     .ok()?;
     let [t0, t1] = body.edges[e].interval;
+    // The anchor is fin 0's face offset, so `e₁` points at fin 0's rail:
+    // its angle stays near 0 and needs no unwrapping, and the band starts
+    // from 0. Fin 1's angle is unwrapped along the edge.
     let (mut lo, mut hi, mut prev) = (0.0f64, 0.0f64, 0.0f64);
     for i in 0..=64 {
         let t = t0 + (t1 - t0) * f64::from(i) / 64.0;
@@ -399,6 +402,7 @@ fn banded(
         for (k, &fin) in fins.iter().enumerate() {
             let w = plan.normal(fin, t) * d.signum();
             let mut th = crate::math::atan2(w.dot(e2), w.dot(e1));
+            debug_assert!(k == 1 || th.abs() < 1e-3, "fin 0's rail at θ = {th}, not 0");
             if k == 1 {
                 th += core::f64::consts::TAU * ((prev - th) / core::f64::consts::TAU).round();
                 prev = th;

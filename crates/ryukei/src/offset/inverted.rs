@@ -51,7 +51,12 @@ pub(crate) fn inverted(s: &Surface, d: f64) -> Option<Option<(Surface, Inversion
     // the torus's `v + π`. Where the new radius folds the pipe it may
     // fold: the envelope drops the face untested (design 1448).
     if let Surface::Pipe(p) = s {
-        return Some(p.with_radius_folding(r2).ok().map(|c| {
+        // A banded pipe's face lies on its band turned half a turn too.
+        let q = match p.band() {
+            Some([a, b]) => p.with_radius_over(r2, [a + PI, b + PI]),
+            None => p.with_radius_folding(r2),
+        };
+        return Some(q.ok().map(|c| {
             (
                 Surface::Pipe(Arc::new(c)),
                 Inversion {
@@ -177,6 +182,46 @@ mod tests {
             };
             assert!(q.folds());
             assert_eq!(q.radius(), 5.0);
+        }
+    }
+
+    /// A banded pipe inverted lies on its band turned half a turn: the
+    /// face's mapped parameters are in its domain and project back to
+    /// themselves, certified where that band is regular and folding where
+    /// the new radius passes the spine's curvature there (design 1448).
+    #[test]
+    fn a_banded_pipe_inverted_turns_its_band() {
+        use crate::geom::pipe::tests::folding_ring;
+        let (raw, away) = folding_ring();
+        let band = [away.min(0.0), away.max(0.0)];
+        let s = Surface::Pipe(Arc::new(raw.banded(band).unwrap()));
+        for (d, folds) in [(-0.7, false), (-1.15, true)] {
+            let (o, inv) = inverted(&s, d).unwrap().unwrap();
+            let Surface::Pipe(q) = &o else {
+                panic!("an inverted pipe");
+            };
+            assert_eq!(q.band(), Some([band[0] + PI, band[1] + PI]));
+            assert_eq!(q.folds(), folds, "by {d}");
+            let [_, dv] = q.domain();
+            for u in [0.2, 1.7, 4.0] {
+                for k in 1..4 {
+                    let v = band[0] + (band[1] - band[0]) * f64::from(k) / 4.0;
+                    let p = s.point(u, v) + s.normal(u, v).unwrap().get() * d;
+                    let m = inv.map.unwrap().point(Point2::new(u, v));
+                    assert!(dv[0] <= m.y && m.y <= dv[1], "{u} {v}: {m:?} in {dv:?}");
+                    assert!(o.point(m.x, m.y).distance(p) < 1e-12, "{u} {v}");
+                    let n = s.normal(u, v).unwrap().get();
+                    assert!((o.normal(m.x, m.y).unwrap().get().dot(n) + 1.0).abs() < 1e-12);
+                    if !folds {
+                        let back = q.project(p);
+                        assert!(
+                            (back.param.0 - m.x).abs() < 1e-9 && (back.param.1 - m.y).abs() < 1e-9,
+                            "{u} {v}: {:?} against {m:?}",
+                            back.param
+                        );
+                    }
+                }
+            }
         }
     }
 

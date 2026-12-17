@@ -835,6 +835,17 @@ impl Pipe {
         self.with_radius_in(radius, self.folds)
     }
 
+    /// The pipe of `radius` over `band` of `θ`: certified regular over the
+    /// band, or else built folding (see [`Pipe::new_folding`]). An
+    /// inverted banded pipe is the other side of its spine, its band
+    /// turned half a turn (design 1448).
+    pub(crate) fn with_radius_over(&self, radius: f64, band: [f64; 2]) -> Result<Self, Error> {
+        let mut over = self.clone();
+        over.band = Some(band);
+        over.with_radius_in(radius, false)
+            .or_else(|_| over.with_radius_in(radius, true))
+    }
+
     fn with_radius_in(&self, radius: f64, folds: bool) -> Result<Self, Error> {
         // A banded pipe's whole turn may fold: built folding, then
         // certified over its band.
