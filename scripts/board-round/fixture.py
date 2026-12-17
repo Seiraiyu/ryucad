@@ -2,7 +2,8 @@
 """Turns a board round's call log into the committed fixture:
 
     python3 -I scripts/board-round/fixture.py <calls.jsonl> <round> \
-        [breakout|buck|rp2040|enclosure|gate-kicad|gate-altium] [<project folder>] \
+        [breakout|buck|rp2040|rp2040-searched|enclosure|gate-kicad|gate-altium] \
+        [<project folder>] \
         > crates/ryueda/tests/support/<circuit>_board.rs   (gate_kicad.rs, gate_altium.rs)
     python3 -I scripts/board-round/fixture.py --ryucad <calls-ryucad.jsonl> \
         <round> > crates/ryucad/tests/common/enclosure_round.rs
@@ -17,6 +18,11 @@ An import round (ryueda 11.F) keeps `import design` (its path as
 project folder as the fourth argument), `import update`, `libcomp create`,
 `libcomp edit` and `component edit`; its fixture (`gate-kicad`, `gate-altium`) names no
 board.
+
+The searched round (ryueda 17.D) keeps stage 17's `board fanout`
+(pinned `--id f<N>`, its pads' vias and stubs renamed to the IDs that
+makes), `board unroute` and `board swap`; `board route --candidates`,
+`find-site`, `near`, `overlaps` and `describe` write nothing.
 
 Keeps every call that succeeded and wrote the board (`board create`,
 `edit`, `delete`, `place`, `unplace`, `track|via|hole add|edit|delete`,
@@ -60,6 +66,9 @@ VALUED = {
     "--board", "--layout", "--init", "--take", "--into", "--pcb", "--token",
     "--footprint", "--footprints", "--of", "--refdes", "--value", "--param",
     "--unset-param", "--category", "--description",
+    # Stage 17 (design 1358).
+    "--search", "--candidates", "--count", "--for", "--span", "--stub-max",
+    "--designator", "--part", "--kind", "--via-in-pad", "--ref", "--query",
     # `libcomp create` (ryueda 11.F, round gate-kicad-1).
     "--symbol", "--prefix", "--alternate", "--alternate-offer", "--datasheet",
     "--manufacturer", "--mpn", "--offer", "--remove-alternate",
@@ -90,6 +99,8 @@ WRITES = [
     # one circuit change the briefs ask for, a part's footprint.
     ("import", "design"), ("import", "update"),
     ("libcomp", "create"), ("libcomp", "edit"), ("component", "edit"),
+    # Stage 17 (design 1358): fanout, and the swap and unroute of 17.A.
+    ("board", "fanout"), ("board", "unroute"), ("board", "swap"),
 ]
 # What stands for the round's source folder in an `import design` (ryueda
 # 11.F): the replay names the fetched corpus's copy.
@@ -130,6 +141,24 @@ HEADERS = {
 //! exports. Change it by running a round again, not by hand.
 
 #![allow(dead_code)]
+
+""",
+    "rp2040-searched": """//! The RP2040 with its Tag-Connect, routed (design 1358, plan 17.D): the
+//! board writes agent round `{round}` gave through the CLI, in order, as
+//! `scripts/board-round/fixture.py` took them from its call log (undone
+//! writes and dry runs left out, every ID the round was answered pinned
+//! with `--id`, routed and fanned tracks and vias renamed to the IDs
+//! their pinned `--id` gives). Replayed after `rp2040::script()`,
+//! `rp2040_parts::script()`, `rp2040_parts::tag_connect()`,
+//! `rp2040_board::placed()` and `rp2040_parts::tag_connect_placed()`, the
+//! board is routed by `board fanout`, `route` (searching), `pair` and
+//! `tune`, DRC clean with no waiver, and exports. Change it by running a
+//! round again, not by hand.
+
+#![allow(dead_code)]
+
+/// The RP2040's board, which the round routed.
+pub use super::rp2040_board::BOARD;
 
 """,
     "enclosure": """//! The buck fitted to its enclosure (design 1037, plan 9.D): the board
@@ -209,6 +238,13 @@ def command(args):
         return None
     if any(split(a)[0] == "--check" for a in args):
         return None
+    # `board route --candidates K` answers routes and writes none (17.B).
+    if words[:2] == ["board", "route"]:
+        ops = value(args, "--ops")
+        asked = json.loads(ops) if ops is not None and not ops.startswith("@") else {}
+        if value(args, "--candidates") is not None or (
+                isinstance(asked, dict) and asked.get("candidates") is not None):
+            return None
     for w in WRITES:
         if tuple(words[: len(w)]) == w:
             return w
@@ -377,6 +413,45 @@ def routed(cmd, args, answer, n, ids):
     return args
 
 
+FANOUT = ("board", "fanout")
+
+
+def slug(pad):
+    """A pad's name as `board fanout --id` writes it into an ID (17.D):
+    `U3/57` as `u3-57`."""
+    out = []
+    for c in pad:
+        if c in "abcdefghijklmnopqrstuvwxyz0123456789_-":
+            out.append(c)
+        elif "A" <= c <= "Z":
+            out.append(c.lower())
+        else:
+            out.append("-")
+    return "".join(out)
+
+
+def fanned(args, answer, n, ids):
+    """A fanout pinned with `--id f<n>` unless it gave one, and each pad's
+    answered via and stub tracks added to `ids` under the names that
+    `--id` makes: `<id>-<pad>-v0` and `<id>-<pad>-<i>`."""
+    result = (answer or {}).get("result") or {}
+    pads = result.get("fanned")
+    if not isinstance(pads, list):
+        raise SystemExit(" ".join(args) + ": its answer lists no pads; run without --brief")
+    prefix = value(args, "--id")
+    if prefix is None:
+        prefix = f"f{n}"
+        args = args + ["--id", prefix]
+    for f in pads:
+        name = f"{prefix}-{slug(f['pad'])}"
+        via = (f.get("via") or {}).get("id")
+        if via:
+            ids[via] = f"{name}-v0"
+        for i, t in enumerate((f.get("stub") or {}).get("tracks") or []):
+            ids[t] = f"{name}-{i}"
+    return args
+
+
 def via_ops(answer):
     """A `via add`'s --ops rebuilt from the vias its answer made."""
     out = []
@@ -482,6 +557,9 @@ def fixture(lines, base=None):
         if cmd in ROUTED:
             n[cmd] = n.get(cmd, 0) + 1
             args = routed(cmd, args, answer, n[cmd], ids)
+        elif cmd == FANOUT:
+            n[cmd] = n.get(cmd, 0) + 1
+            args = fanned(args, answer, n[cmd], ids)
         else:
             args = pinned(cmd, args, answer)
         applied.append((cmd, args))
@@ -507,7 +585,7 @@ def render(applied, round_name, circuit="breakout"):
     """The fixture's Rust source."""
     boards = [value(a, "--id") for c, a in applied if c == ("board", "create")]
     out = [HEADERS[circuit].format(round=round_name)]
-    if circuit != "enclosure" and not circuit.startswith("gate-"):
+    if circuit not in ("enclosure", "rp2040-searched") and not circuit.startswith("gate-"):
         if not boards:
             raise SystemExit("the round created no board")
         out.append("/// The board's ID.\n")
@@ -671,7 +749,7 @@ def main():
         sys.stdout.write(render_ryucad(applied, envelope, sys.argv[3]))
         return
     if len(sys.argv) not in (3, 4, 5):
-        sys.exit("usage: fixture.py <calls.jsonl> <round name> [breakout|buck|rp2040|enclosure|gate-kicad|gate-altium] [<project folder>]\n"
+        sys.exit("usage: fixture.py <calls.jsonl> <round name> [breakout|buck|rp2040|rp2040-searched|enclosure|gate-kicad|gate-altium] [<project folder>]\n"
                  "       fixture.py --ryucad <calls-ryucad.jsonl> <round name>")
     circuit = sys.argv[3] if len(sys.argv) >= 4 else "breakout"
     base = sys.argv[4] if len(sys.argv) == 5 else None

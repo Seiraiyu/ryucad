@@ -1,5 +1,5 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
-board.breakout.bottom.svg a86687413818d71e0c2b9ff34c78b7ed
+board.breakout.bottom.svg da4b138610814f07e9fffd12038734a9
 board.breakout.drc 582b19e01ce3bfef08fb4303965cef16
 board.breakout.export.breakout-bom-jlc.csv 95a34369b6d5ee1764a169c8406eed50
 board.breakout.export.breakout-bom.csv 4945c2859f6f0d99ddb29a40404b044c
@@ -19,7 +19,7 @@ board.breakout.export.manifest.json 568dc1298990bae3011e28d781e33470
 board.breakout.islands 86841a7d6c106e2a7574b1bb22d7764f
 board.breakout.layout b753237f8cb1d9b51844a8e9f0001dc1
 board.breakout.show 3924d3783a9887679db19a8eff823431
-board.breakout.top.png ce984cd3b03ee04d7aff8206a6409517
+board.breakout.top.png e7f2eaddcc35a6605c15e37cf10632d7
 board.four.drc 8f3d7851e56c527b08790dc7e61cae81
 board.four.export.breakout-bom-jlc.csv 95a34369b6d5ee1764a169c8406eed50
 board.four.export.breakout-bom.csv 4945c2859f6f0d99ddb29a40404b044c
@@ -38,7 +38,7 @@ board.four.export.breakout-pth.drl 70b2bcfa0817e909d41d44dd6fbccff7
 board.four.export.breakout-silk-bottom.gbo d15c4fe753100d3975f2b2d43049bbe1
 board.four.export.breakout-silk-top.gto 7cbf88cf44fed05d71adb4eea5d9f4a4
 board.four.export.manifest.json 327634da8ebe5133999a3c3fb2a23847
-board.four.in1.svg acc90a04133a0aaaf16c81232a0fe2b2
+board.four.in1.svg 858048ca79a2a915b980d7739e1f8bf9
 board.four.islands 9d6ed93c3ad1b1d1f4f32fa061ca7e78
 board.four.layout 41edf8ab72fe8b5b7f801de4e8d08f08
 board.four.padstack.footprint ab9b07319454a374a6efd94de7604bdd
@@ -62,7 +62,7 @@ board.notch.export.breakout-silk-top.gto 7cbf88cf44fed05d71adb4eea5d9f4a4
 board.notch.export.manifest.json 568dc1298990bae3011e28d781e33470
 board.notch.ipc2581 cee7e037da27b9807d6a2a518b1a7c39
 board.notch.show 3924d3783a9887679db19a8eff823431
-board.notch.top.png 41923722b8fd3adcca534c85f2ce0307
+board.notch.top.png 47b7053888ab2049d38970d84391ece2
 board.place.drc d4984290fd7aa88347fe205beb2f3283
 board.place.export.breakout-bom-jlc.csv 95a34369b6d5ee1764a169c8406eed50
 board.place.export.breakout-bom.csv 4945c2859f6f0d99ddb29a40404b044c

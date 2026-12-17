@@ -78,6 +78,11 @@ const DIM: Ink = Ink::Paint {
     colour: [80, 80, 80],
     alpha: 200,
 };
+/// A hole's edge in the drill layer (ryueda 17.D's round).
+const HOLE_EDGE: Ink = Ink::Paint {
+    colour: [150, 150, 160],
+    alpha: 255,
+};
 const HIGHLIGHT: Ink = Ink::Paint {
     colour: [255, 230, 40],
     alpha: 255,
@@ -555,6 +560,7 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
             edges.insert(l, (lighter(colour), on_layer(i)));
         }
     }
+    let hole_edges: Vec<Shape> = holes.iter().filter_map(|h| edged(h, pen)).collect();
     let mut scene_layers = Vec::new();
     for l in &layers {
         let shapes: Vec<&Shape> = match l.as_str() {
@@ -593,6 +599,16 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
                 name: format!("{l}:holes"),
                 ink: Ink::Cut,
                 shapes: holes.iter().collect(),
+            });
+        }
+        // Each hole's edge over its cut (ryueda 17.D's round): a cut is
+        // the background's colour, so a hole off copper (an unplated leg)
+        // is seen only by its edge.
+        if l == "drill" && !hole_edges.is_empty() {
+            scene_layers.push(Layer {
+                name: "drill:edge".into(),
+                ink: HOLE_EDGE,
+                shapes: hole_edges.iter().collect(),
             });
         }
         if let Some((colour, shapes)) = edges.get(l).filter(|e| !e.1.is_empty()) {
@@ -801,6 +817,42 @@ mod tests {
             drawn(true),
             1,
             "seen from the bottom: the through via's alone"
+        );
+    }
+
+    /// ryueda 17.D's round (finding 5): an unplated hole with no copper
+    /// round it (a TC2030's leg) is seen in the drill layer: its edge is
+    /// drawn in a light ink over its cut, which alone is the background's
+    /// colour and so can't be seen off copper.
+    #[test]
+    fn an_unplated_hole_off_copper_is_seen() {
+        use crate::board::testing::{MM, UM, board};
+        let mut s = board(10 * MM, 5 * MM);
+        s.layers(4).hole("h1", (5 * MM, 2 * MM), 2_375 * UM);
+        let layers = vec!["drill".to_owned()];
+        let (_, _, svg) = render(
+            "b",
+            &s,
+            &Ask {
+                layers: &layers,
+                bottom: false,
+                net: None,
+                window: None,
+                size: 200,
+                svg: true,
+                ratsnest: &[],
+                findings: &[],
+                comments: &[],
+                compare: None,
+            },
+        )
+        .unwrap();
+        let svg = String::from_utf8(svg).unwrap();
+        assert_eq!(group_paths(&svg, "drill:edge"), 1, "{svg}");
+        let edge = svg.split("<g data-layer=\"drill:edge\"").nth(1).unwrap();
+        assert!(
+            !edge[..edge.find("</g>").unwrap()].contains("#101418"),
+            "{svg}"
         );
     }
 
