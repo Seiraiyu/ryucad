@@ -417,23 +417,32 @@ pub(super) fn placed(
             .curve
             .period()
             .filter(|&p| (r1 - r0 - p).abs() <= 1e-12 * p);
-        let mut at: Vec<f64> = cuts
+        let mut at: Vec<(f64, f64)> = cuts
             .iter()
             .filter(|&&(c, tube)| br.curve.distance(c) <= reach + tube)
-            .map(|&(c, _)| {
+            .map(|&(c, tube)| {
                 let t = br.curve.project(c).param;
                 // A branch of a periodic curve may run past the period's
                 // end (one cut at a sphere's poles): its cuts there project
                 // a period back.
-                match br.curve.period() {
+                let t = match br.curve.period() {
                     Some(p) => r0 + (t - r0).rem_euclid(p),
                     None => t,
-                }
+                };
+                (t, tube)
             })
-            .filter(|&t| r0 <= t && t <= r1)
+            .filter(|&(t, _)| r0 <= t && t <= r1)
             .collect();
-        at.sort_by(f64::total_cmp);
-        at.dedup_by(|x, y| br.curve.point(*x).distance(br.curve.point(*y)) <= reach);
+        at.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)));
+        // Two cuts are one only within the branch's tolerance and their
+        // own edges' tubes, not the faces' widest tolerance: a 30 µm edge
+        // elsewhere on a face merged an exact edge's cut into a corner's
+        // 11 µm away, and the stretch began outside the face (#585).
+        at.dedup_by(|x, y| {
+            br.curve.point(x.0).distance(br.curve.point(y.0))
+                <= br.tolerance + super::SLACK + x.1.max(y.1)
+        });
+        let at: Vec<f64> = at.into_iter().map(|x| x.0).collect();
         // How far each tolerant cut lies from where it cuts the branch.
         let off: Vec<(Point3, f64)> = cuts
             .iter()
