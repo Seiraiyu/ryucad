@@ -273,6 +273,11 @@ pub struct Copper<K> {
     /// whose body or pieces an edit changed and of every hole it drilled
     /// or filled (ryueda 7.E: points elsewhere land where they did).
     marks: Option<Vec<Rect>>,
+    /// While set (with `marks`), the key of every item or hole whose nodes,
+    /// pieces, body or hardness an edit changed: islands holding none of
+    /// them, before or after, are the very islands they were (ryueda
+    /// 21.C's carried compare, [`crate::netlist::Compare`]).
+    changed: Option<BTreeSet<K>>,
 }
 
 impl<K: Clone> Clone for Copper<K> {
@@ -291,16 +296,22 @@ impl<K: Clone> Clone for Copper<K> {
             uncertain: self.uncertain.clone(),
             resolves: AtomicU64::new(self.resolves.load(std::sync::atomic::Ordering::Relaxed)),
             marks: self.marks.clone(),
+            changed: self.changed.clone(),
         }
     }
 }
 
-/// Notes a body's box, grown by its bound, while `marks` is set.
+/// Notes a body's box, grown by its bound, while `marks` is set, and its
+/// key while `changed` is.
 fn note<K: Ord + Hash + Clone + Send + Sync>(
     marks: &mut Option<Vec<Rect>>,
+    changed: &mut Option<BTreeSet<K>>,
     index: &Index<K>,
     key: &K,
 ) {
+    if let Some(c) = changed {
+        c.insert(key.clone());
+    }
     if let Some(m) = marks
         && let Some(b) = index.body(key)
         && let Some(r) = b.bounds()
@@ -349,6 +360,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             uncertain: BTreeMap::new(),
             resolves: AtomicU64::new(0),
             marks: None,
+            changed: None,
         };
         let modes: Vec<(usize, Modes<K>)> = (0..n)
             .into_par_iter()
@@ -402,11 +414,27 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
     /// landed on before ([`Self::land`]).
     pub fn mark_changes(&mut self) {
         self.marks = Some(Vec::new());
+        self.changed = Some(BTreeSet::new());
     }
 
     /// The boxes noted since [`Self::mark_changes`], and noting stopped.
     pub fn take_marks(&mut self) -> Vec<Rect> {
         self.marks.take().unwrap_or_default()
+    }
+
+    /// The keys noted since [`Self::mark_changes`] (every item or hole an
+    /// edit gave new nodes, took nodes from, re-resolved, or made hard or
+    /// soft), and noting them stopped. Take the marks first or after:
+    /// each stops its own.
+    pub fn take_changed(&mut self) -> BTreeSet<K> {
+        self.changed.take().unwrap_or_default()
+    }
+
+    /// Notes a key while [`Self::mark_changes`] is in effect.
+    pub(crate) fn changed_key(&mut self, key: &K) {
+        if let Some(c) = &mut self.changed {
+            c.insert(key.clone());
+        }
     }
 
     pub fn options(&self) -> &BodyOptions {
@@ -599,7 +627,12 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         for (k, g) in m.resolved {
             if let Some(e) = self.entries.get_mut(&k) {
                 e.resolved = Some(g);
-                note(&mut self.marks, &self.bodies, &k);
+                note(&mut self.marks, &mut self.changed, &self.bodies, &k);
+            }
+        }
+        for h in &m.hard {
+            if !self.hard[layer].contains(h) {
+                self.changed_key(h);
             }
         }
         self.hard[layer].extend(m.hard);

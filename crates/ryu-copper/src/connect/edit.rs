@@ -123,6 +123,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         p.insert(key.clone());
         self.apply(layer, m);
         for k in &p {
+            self.changed_key(k);
             for node in self.nodes_of(k) {
                 self.graph.add_node(node.clone());
                 seeds.push(node);
@@ -177,9 +178,9 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         layers.dedup();
         let k = key.clone();
         self.edit(&layers, None, Some(&key), move |c| {
-            note(&mut c.marks, &c.drills, &k);
+            note(&mut c.marks, &mut c.changed, &c.drills, &k);
             c.drills.insert(k.clone(), 0, hole.shape.body());
-            note(&mut c.marks, &c.drills, &k);
+            note(&mut c.marks, &mut c.changed, &c.drills, &k);
             c.holes.insert(k, hole);
         });
     }
@@ -189,7 +190,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         let hole = self.holes.get(key)?.clone();
         let layers = self.copper_in(&hole);
         self.edit(&layers, None, Some(key), |c| {
-            note(&mut c.marks, &c.drills, key);
+            note(&mut c.marks, &mut c.changed, &c.drills, key);
             c.drills.remove(key);
             c.holes.remove(key);
             for s in &mut c.hard {
@@ -212,9 +213,9 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
 
     fn set_item(&mut self, key: K, item: &Item) {
         let (e, body, negs) = Entry::make(item, &self.opts);
-        note(&mut self.marks, &self.bodies, &key);
+        note(&mut self.marks, &mut self.changed, &self.bodies, &key);
         self.bodies.insert(key.clone(), e.layer, body);
-        note(&mut self.marks, &self.bodies, &key);
+        note(&mut self.marks, &mut self.changed, &self.bodies, &key);
         for (p, nb) in negs {
             self.negs.insert((key.clone(), p), e.layer, nb);
         }
@@ -223,7 +224,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
 
     fn unset_item(&mut self, key: &K) {
         if let Some(e) = self.entries.remove(key) {
-            note(&mut self.marks, &self.bodies, key);
+            note(&mut self.marks, &mut self.changed, &self.bodies, key);
             self.bodies.remove(key);
             for p in e.negs {
                 self.negs.remove(&(key.clone(), p));
@@ -236,6 +237,11 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
     fn forget(&mut self, gone: &[Node<K>]) -> Vec<Node<K>> {
         if gone.is_empty() {
             return Vec::new();
+        }
+        for n in gone {
+            match n {
+                Node::Piece(k, _) | Node::Hole(k) => self.changed_key(k),
+            }
         }
         let set: BTreeSet<&Node<K>> = gone.iter().collect();
         self.uncertain
@@ -366,11 +372,13 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             for k in r {
                 if let Some(e) = self.entries.get_mut(k) {
                     e.resolved = None;
-                    note(&mut self.marks, &self.bodies, k);
+                    note(&mut self.marks, &mut self.changed, &self.bodies, k);
                 }
             }
             for h in hs {
-                self.hard[l].remove(h);
+                if self.hard[l].remove(h) {
+                    self.changed_key(h);
+                }
             }
         }
         change(self);
@@ -378,6 +386,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         if let Some(h) = hole
             && self.holes.contains_key(h)
         {
+            self.changed_key(h);
             let node = Node::Hole(h.clone());
             self.graph.add_node(node.clone());
             fresh.push(node);
@@ -398,11 +407,13 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             for k in &extra {
                 if let Some(e) = self.entries.get_mut(k) {
                     e.resolved = None;
-                    note(&mut self.marks, &self.bodies, k);
+                    note(&mut self.marks, &mut self.changed, &self.bodies, k);
                 }
             }
             for h in &h_now {
-                self.hard[l].remove(h);
+                if self.hard[l].remove(h) {
+                    self.changed_key(h);
+                }
             }
             r_all.extend(r_now);
             h_all.extend(h_now);
@@ -430,6 +441,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             p.extend(here.cloned());
             self.apply(l, m);
             for k in &p {
+                self.changed_key(k);
                 for node in self.nodes_of(k) {
                     self.graph.add_node(node.clone());
                     fresh.push(node);
