@@ -2057,6 +2057,17 @@ impl Scope<'_> {
     }
 }
 
+/// The findings about a designator (ryueda 16.B): those that carry fixes.
+pub const DESIGNATOR_CODES: [Code; 7] = [
+    Code::SilkOverPad,
+    Code::SilkOverVia,
+    Code::SilkOverlap,
+    Code::SilkOffBoard,
+    Code::SilkTextSmall,
+    Code::DesignatorUnreadable,
+    Code::DesignatorUnderPart,
+];
+
 /// One shape of an owner's silk on a side (ryueda 16.B): a part's
 /// (`<board>:<label>`: its footprint's art and its fields) or a board
 /// drawing's (`<board>:drawing/<id>`).
@@ -2099,7 +2110,7 @@ pub(crate) fn silk_items(s: &BoardShapes) -> Vec<SilkItem<'_>> {
 
 /// Whether two bodies are within `need` of each other, touching
 /// included (ryueda 16.B's silk rules; a need of 0 is touching alone).
-fn near_rule(a: &Body, b: &Body, need: i64) -> Verdict {
+pub(crate) fn near_rule(a: &Body, b: &Body, need: i64) -> Verdict {
     match measure::touches(a, b) {
         Verdict::Yes => Verdict::Yes,
         t => match (t, measure::closer(a, b, need)) {
