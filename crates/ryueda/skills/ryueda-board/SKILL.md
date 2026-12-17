@@ -51,6 +51,10 @@ Open the PNGs. `--layer` draws only the layers you name (`copper.top`, `silk.top
 
 **`board track add`, `track edit`, `via add` and `hole add` refuse a write that adds a DRC error** naming what they wrote, or a short, as `board route` does: `route_blocked` with the findings, and nothing written. `--allow-errors` writes anyway and lists them in `drc.added`; use it only for an error a later write settles.
 
+## Finding things on the board
+
+`ryueda query "kind=via net=rail:gnd" --board main` lists what matches: by kind, net, layer, class, value, tag, finding, or `within` a distance of other copper. `select --query` selects the same in a person's window. See [queries](references/query.md).
+
 ## Changing a net that is already routed
 
 Moving pins to another net or rail leaves the board's copper on the old one. See [moving copper to another net](references/renetting.md).

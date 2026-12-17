@@ -146,6 +146,7 @@ pub mod session;
 pub mod sheet_metal;
 pub mod sketch;
 pub mod sketch_view;
+pub mod skills;
 pub mod solid;
 pub mod standards;
 pub mod stdio;

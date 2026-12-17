@@ -244,3 +244,31 @@ fn a_sweep_along_a_path_offsets() {
     let w = s - 2.0 * d;
     near(volume(&shrunk, 2e-4), w * w * (l - 2.0 * d), 2e-3);
 }
+
+/// Design 1448 (question 2013): spline-circle cylinders grown past their
+/// radius, a thin pin and a thick one. The fills about their rims are
+/// pipes certified over the band between their rails, whose whole turns
+/// fold; each encloses Steiner's volume, as its analytic twin does.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn spline_cylinders_grown_past_their_radius() {
+    use ryukei_testkit::prisms::{grown_volume, spline_cylinder};
+    for (r, h, d) in [(0.04, 0.5, 0.05), (0.5, 1.0, 0.6)] {
+        let s = spline_cylinder(K, r, h).unwrap();
+        let started = std::time::Instant::now();
+        let (o, _) = offset_body(OFF, &s, &by(d)).unwrap_or_else(|e| panic!("r {r} by {d}: {e:?}"));
+        println!("r {r} by {d}: {:.2} s", started.elapsed().as_secs_f64());
+        assert!(o.faces().any(|f| matches!(
+            o.surface(o.face(f).unwrap().surface),
+            Some(Surface::Pipe(_))
+        )));
+        near(
+            volume(&o, 2e-4),
+            grown_volume(PI * r * r, 2.0 * PI * r, h, d),
+            2e-3,
+        );
+    }
+}

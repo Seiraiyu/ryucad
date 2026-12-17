@@ -617,6 +617,7 @@ class Code(str, Enum):
     COMMENT_STALE = "comment_stale"
     COMMENT_OUTDATED = "comment_outdated"
     ASSUMPTION_OPEN = "assumption_open"
+    QUERY_INVALID = "query_invalid"
 
 
 #: Each code's exit class.
@@ -1227,4 +1228,5 @@ EXIT: dict[Code, int] = {
     Code.COMMENT_STALE: 1,
     Code.COMMENT_OUTDATED: 1,
     Code.ASSUMPTION_OPEN: 1,
+    Code.QUERY_INVALID: 1,
 }

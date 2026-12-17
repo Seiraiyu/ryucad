@@ -133,6 +133,10 @@ pub struct FormMark {
     pub cuts: Vec<Vec<Point2>>,
     /// A bead's path (ryucad 42.D), drawn on `FORMS` when it has one.
     pub path: Vec<Point2>,
+    /// The outline's sides (from point `k` to `k + 1`, the last to the
+    /// first) that lie on the blank's edge where the form runs out
+    /// through it (ryucad 45.A): not drawn.
+    pub open: Vec<usize>,
 }
 
 /// `x` to three decimals, trailing zeros and a bare point dropped, `-0`
@@ -627,7 +631,10 @@ pub fn write_with(p: &FlatPattern, marks: &[FormMark], o: &DxfOptions) -> io::Re
                 .map(|(a, c)| (*a, *c))
                 .collect::<Vec<_>>()
         };
-        for (a, c) in closed(&m.outline) {
+        for (k, (a, c)) in closed(&m.outline).into_iter().enumerate() {
+            if m.open.contains(&k) {
+                continue;
+            }
             line(&mut b, "FORMS", a, c)?;
         }
         // The centre's cross, a text height each way.

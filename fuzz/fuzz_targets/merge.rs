@@ -11,7 +11,7 @@
 //! flange or flange, `0xef` a planar face or a surface extrude, `0xee` an
 //! unfold or refold, `0xed` a face tweak, `0xec` a thicken or a fill (by the
 //! parity of the edit bytes), `0xeb` a draft, `0xea` a split by a tool, `0xe8` a delete_face or a tweak's topology and blends, each at the format a build writes, `0xe7` a blend edit, `0xe6` an insert or a delete of bodies (by
-//! the parity of the edit bytes), `0xe5` an instance pattern that follows a part's places, `0xe4` a hole's geometry (ryucad 28.B), `0xe3` a hole's places (ryucad 28.C), `0xe2` a form (ryucad 42). Merging must never panic, must give the same bytes twice,
+//! the parity of the edit bytes), `0xe5` an instance pattern that follows a part's places, `0xe4` a hole's geometry (ryucad 28.B), `0xe3` a hole's places (ryucad 28.C), `0xe2` a form (ryucad 42), `0xe1` a coordinate system (ryucad 46.C). Merging must never panic, must give the same bytes twice,
 //! must be canonical JSON whose record holds as many conflicts as it says
 //! unless it fell back to lines, and readable files never fall back. A
 //! side that changed nothing gives the other, an instance's pose never
@@ -585,6 +585,53 @@ fn edit_datum(v: &mut Value, op: u8, arg: u8) {
         }
         _ if arg % 2 == 0 => v["from"] = json!({"feature": format!("d{}", arg % 5)}),
         _ => v["from"] = json!({"entity": format!("p{}", arg % 7), "feature": "s"}),
+    }
+}
+
+/// A coordinate system's edit: a translate entry, its turns (one more,
+/// one fewer, one changed), its from, or built another way (axes).
+fn edit_system(v: &mut Value, op: u8, arg: u8) {
+    let o = v.as_object_mut().unwrap();
+    match op % 4 {
+        0 => {
+            let i = usize::from(arg % 3);
+            if let Some(Value::Array(t)) = o.get_mut("translate") {
+                t[i] = json!(format!("{} mm", arg % 40));
+            }
+        }
+        1 => {
+            let about = ["x", "y", "z"][usize::from(arg % 3)];
+            let turn =
+                json!({"about": about, "angle": format!("{} deg", 15 * u32::from(arg % 24))});
+            match o.get_mut("rotate") {
+                Some(Value::Array(r)) if arg % 4 == 0 && r.len() > 1 => {
+                    r.pop();
+                }
+                Some(Value::Array(r)) if arg % 4 == 1 => r.push(turn),
+                Some(Value::Array(r)) if !r.is_empty() => r[0] = turn,
+                _ => {
+                    o.insert("rotate".into(), json!([turn]));
+                }
+            }
+        }
+        2 if arg % 2 == 0 => {
+            o.insert("from".into(), json!("world"));
+        }
+        2 => {
+            o.insert("from".into(), json!({"feature": format!("cs{}", arg % 4)}));
+        }
+        _ => {
+            for k in ["from", "translate", "rotate"] {
+                o.remove(k);
+            }
+            o.insert("by".into(), json!("axes"));
+            o.insert("origin".into(), json!("origin"));
+            o.insert("z".into(), json!("z"));
+            o.insert(
+                "x".into(),
+                json!({"feature": "s", "entity": format!("l{}", 1 + arg % 4)}),
+            );
+        }
     }
 }
 
@@ -1764,8 +1811,10 @@ fuzz_target!(|data: &[u8]| {
     // edit (33), `0xe6` an insert or a delete of bodies (34), `0xe5` a
     // following instance pattern (35), `0xe4` a hole's geometry (36,
     // ryucad 28.B), `0xe3` a hole's places (37, ryucad 28.C), `0xe2` a
-    // form (38, ryucad 42); every other byte picks as it did before them.
+    // form (38, ryucad 42), `0xe1` a coordinate system (39, ryucad 46.C);
+    // every other byte picks as it did before them.
     let kind = match mode {
+        0xe1 => 39,
         0xe2 => 38,
         0xe3 => 37,
         0xe4 => 36,
@@ -1874,6 +1923,10 @@ fuzz_target!(|data: &[u8]| {
                          "target": "h", "tool": {"body": "t"}}),
             32 => json!({"format": 20, "kind": "ryucad.feature", "type": "delete_face",
                          "target": "b", "faces": [{"feature": "b", "name": format!("{:032x}", 1)}]}),
+            39 => json!({"format": 33, "kind": "ryucad.feature", "type": "coordinate_system",
+                         "by": "offset", "from": {"feature": "cs0"},
+                         "translate": ["0 mm", "0 mm", "5 mm"],
+                         "rotate": [{"about": "z", "angle": "90 deg"}]}),
             38 => json!({"format": 29, "kind": "ryucad.feature", "type": "form",
                 "target": "plate", "sketch": "t", "points": ["p1"], "shape": "dimple",
                 "diameter": "8 mm", "depth": "2 mm"}),
@@ -2008,6 +2061,7 @@ fuzz_target!(|data: &[u8]| {
             36 => edit_hole_geometry(v, op, arg),
             37 => edit_hole_places(v, op, arg),
             38 => edit_form(v, op, arg),
+            39 => edit_system(v, op, arg),
             _ => edit_record(v, op, arg),
         };
         // Edits alternate between the sides: the high bit of `op` says which.
@@ -2307,6 +2361,24 @@ fuzz_target!(|data: &[u8]| {
                     ["", "/plane", "/flip", "/keep", "/operation", "/targets"]
                         .contains(&k.as_str()),
                     "conflicted inside a mirror's or split's value at {k}: {v}"
+                );
+            }
+        }
+        // A coordinate system's turns are one value, and built another way
+        // on both sides it is one value.
+        if kind == 39 {
+            let (merged, _) = bytes(&text(&base), &text(&ours), &text(&theirs));
+            let v: Value = serde_json::from_slice(&merged).expect("JSON");
+            for k in record(&v).keys() {
+                assert!(
+                    !k.starts_with("/rotate/"),
+                    "conflicted inside a coordinate system's turns at {k}: {v}"
+                );
+            }
+            if ours["by"] != base["by"] && theirs["by"] != base["by"] && ours != theirs {
+                assert!(
+                    record(&v).contains_key(""),
+                    "a coordinate system built two ways merged: {v}"
                 );
             }
         }

@@ -365,6 +365,7 @@ fn mark(
         square: d.square,
         dot: None,
         label: d.label,
+        axes: false,
     }
 }
 

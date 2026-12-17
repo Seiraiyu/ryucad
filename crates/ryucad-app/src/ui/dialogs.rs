@@ -522,6 +522,7 @@ pub fn measure(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
         Open(serde_json::Value),
     }
     let mut todo = Vec::new();
+    let frames = crate::core::measure::frame_choices(&ws.model);
     window("Measure", view)
         .open(&mut open)
         .default_width(380.0)
@@ -656,7 +657,27 @@ pub fn measure(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
                         ui.end_row();
                         ui.label("Frame");
                         let mut f = o.frame.clone().unwrap_or_default();
-                        ui.add(egui::TextEdit::singleline(&mut f).hint_text("world"));
+                        ui.horizontal(|ui| {
+                            let shown = if f.is_empty() {
+                                "world".to_owned()
+                            } else {
+                                f.clone()
+                            };
+                            egui::ComboBox::from_id_salt("measure frame")
+                                .selected_text(shown.clone())
+                                .show_ui(ui, |ui| {
+                                    for c in &frames {
+                                        if ui.selectable_label(*c == shown, c.as_str()).clicked() {
+                                            f = c.clone();
+                                        }
+                                    }
+                                });
+                            ui.add(
+                                egui::TextEdit::singleline(&mut f)
+                                    .desired_width(90.0)
+                                    .hint_text("a face, view:<name>"),
+                            );
+                        });
                         o.frame = (!f.is_empty() && f != "world").then_some(f);
                         ui.end_row();
                         ui.label("Unit");

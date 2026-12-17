@@ -119,7 +119,7 @@ fn foot(o: [f64; 3], d: [f64; 3]) -> [f64; 3] {
     [o[0] + t * d[0], o[1] + t * d[1], o[2] + t * d[2]]
 }
 
-fn frame_of(f: &ryukei::geom::Frame) -> Pose {
+pub(crate) fn frame_of(f: &ryukei::geom::Frame) -> Pose {
     let v = |u: ryukei::geom::UnitVector3| {
         let g = u.get();
         [g.x, g.y, g.z]
