@@ -715,6 +715,7 @@ fn one(data: &[u8], case: &FuzzCase, job: &Job) {
     };
     let _ = Manifest::from_json(&v);
     let _ = PartFile::from_json(&v);
+    let _ = ryucad::doc::components::from_json(&v);
     let Ok(f) = Feature::from_json(&v, Unit::Mm, project()) else {
         return;
     };

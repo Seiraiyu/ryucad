@@ -539,3 +539,140 @@ fn pins_and_prisms_grown_past_their_radius() {
     let (area, perimeter) = rounded_section(a, b, q);
     near(volume(&o, 2e-4), grown_volume(area, perimeter, h, d), 2e-3);
 }
+
+/// Design 1448: a spline sphere offset through its poles either way
+/// (the ball's volume), and past its centre (nothing left, as its
+/// analytic twin).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn spline_spheres_offset_through_their_poles() {
+    use ryukei_testkit::domes::{ball_volume, sphere};
+    let s = sphere(K, 0.3, true).unwrap();
+    for d in [0.1, -0.1, -0.2] {
+        let (o, _) = offset_body(OFF, &s, &by(d)).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        near(volume(&o, 1e-3), ball_volume(0.3 + d), 5e-4);
+    }
+    assert_eq!(refusal(offset_body(OFF, &s, &by(-0.4))), OffsetError::Empty);
+}
+
+/// Design 1448: a spline dome shrunk (the cap of the shrunk sphere above
+/// the moved plane) and grown (Steiner's formula).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn spline_domes_offset_either_way() {
+    use ryukei_testkit::domes::{dome, dome_shrunk};
+    let d = dome(K, 0.3, true).unwrap();
+    for by_ in [0.05, 0.1] {
+        let (o, _) = offset_body(OFF, &d, &by(-by_)).unwrap();
+        near(volume(&o, 1e-3), dome_shrunk(0.3, by_), 5e-4);
+    }
+    // Grown, its rim's pipe fill meshes `BadDomain` (#1717: the fill's
+    // rings start a residue off its seam), so it is checked, not meshed.
+    let (o, _) = offset_body(OFF, &d, &by(0.05)).unwrap();
+    assert_eq!(check(&o), []);
+    assert_eq!(check_intersections(&o), []);
+}
+
+/// Design 1448's bar case: a spline torus shell (major 3, minor 1, its
+/// cavity's minor 0.7) grown by 0.75: the cavity's face passes its core
+/// circle with a factor of `−0.07` (turned) and is dropped, and what is
+/// left is the solid torus of minor 1.75 (Pappus). Grown by 0.65 the
+/// cavity is 7 % short of its core circle (regular).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_torus_shell_grown_past_its_cavity() {
+    use ryukei_testkit::domes::{pappus, torus_shell};
+    let shell = torus_shell(K, 3.0, 1.0, 0.7, true).unwrap();
+    let (o, _) = offset_body(OFF, &shell, &by(0.75)).unwrap();
+    assert_eq!(o.faces().count(), 1);
+    // A centimetre's chord: the cavity's offset at 0.65, a tube 0.05 about
+    // a circle of 3, bounds its derivatives loosely so near its focal
+    // surface that a millimetre's asks for 52 million triangles; this
+    // one is within 1.3e-4 of the volume.
+    near(volume(&o, 1e-2), pappus(3.0, 1.75), 5e-4);
+    let (o, _) = offset_body(OFF, &shell, &by(0.65)).unwrap();
+    near(
+        volume(&o, 1e-2),
+        pappus(3.0, 1.65) - pappus(3.0, 0.05),
+        5e-4,
+    );
+}
+
+/// The egg of `geom::offset::tests::one_piece_egg`: one cubic Bézier
+/// piece from pole to pole, leaving the axis square at both ends.
+fn one_piece_egg() -> (Body, ryukei::geom::Curve) {
+    use ryukei::geom::{Curve, Frame, KnotVector, NurbsCurve, Point3, Revolution, Surface};
+    use ryukei::topo::Sense;
+    use std::sync::Arc;
+    let knots = KnotVector::clamped(3, &[0.0, 1.0], &[4, 4]).unwrap();
+    let pts = vec![
+        Point3::new(0.0, 0.0, -1.0),
+        Point3::new(1.2, 0.0, -1.0),
+        Point3::new(0.8, 0.0, 1.3),
+        Point3::new(0.0, 0.0, 1.3),
+    ];
+    let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, pts, None).unwrap()));
+    let egg = Surface::Revolution(Arc::new(Revolution::new(Frame::WORLD, c.clone()).unwrap()));
+    // A sphere's one face, moved onto the egg with the sense that keeps
+    // it outward.
+    let (mut b, _) = primitive::sphere(K, 1.0, &Rigid::IDENTITY).unwrap();
+    let f = b.faces().next().unwrap();
+    let p = egg.point(0.3, 0.5);
+    let n = egg.normal(0.3, 0.5).unwrap().get();
+    let out = n.dot(Vector3::new(p.x, p.y, 0.0)) > 0.0;
+    let sense = match (b.face(f).unwrap().sense, out) {
+        (Sense::Forward, true) | (Sense::Reversed, false) => Sense::Forward,
+        _ => Sense::Reversed,
+    };
+    let id = b.add_surface(egg);
+    ryukei::euler::set_surface(&mut b, f, id, sense).unwrap();
+    ryukei::pcurve::fill(&mut b).unwrap();
+    (b, c)
+}
+
+/// The volume the egg's profile offset by `d` turns out (Pappus,
+/// `∫ π ρ² dz` along it), by the trapezoidal rule.
+fn turned_volume(c: &ryukei::geom::Curve, d: f64) -> f64 {
+    let n = 20_000;
+    let at = |i: u32| {
+        let e = c.eval(f64::from(i) / f64::from(n));
+        let len = (e.d1.x * e.d1.x + e.d1.z * e.d1.z).sqrt();
+        // Outward: down at the bottom pole, where the profile starts.
+        (e.point.x + d * e.d1.z / len, e.point.z - d * e.d1.x / len)
+    };
+    let mut v = 0.0;
+    let mut a = at(0);
+    for i in 1..=n {
+        let b = at(i);
+        v += PI * (a.0 * a.0 + b.0 * b.0) / 2.0 * (b.1 - a.1);
+        a = b;
+    }
+    v
+}
+
+/// Review of #1739: an offset through a revolution's poles, where one
+/// piece of profile reaches from one pole to the other, builds, checks
+/// clean and meshes, grown and shrunk, to the volume its offset profile
+/// turns out.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_one_piece_egg_offset_through_both_poles() {
+    let (b, c) = one_piece_egg();
+    near(volume(&b, 1e-3), turned_volume(&c, 0.0), 1e-3);
+    for d in [0.1, -0.2] {
+        let (o, _) = offset_body(OFF, &b, &by(d)).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        near(volume(&o, 1e-3), turned_volume(&c, d), 1e-3);
+    }
+}

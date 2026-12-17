@@ -544,6 +544,7 @@ fn diagnose_in(builds: &mut Builds) -> Vec<Issue> {
     diagnose_materials(root, &part_ids, &mut issues);
     diagnose_drawing_lint(root, &mut issues);
     diagnose_hole_standards(root, &mut issues);
+    diagnose_components(root, &mut issues);
     diagnose_releases(root, &mut issues);
     diagnose_git(root, &mut issues);
     issues
@@ -1030,6 +1031,21 @@ fn diagnose_hole_standards(root: &Path, issues: &mut Vec<Issue>) {
                 }
                 issues.push(i);
             }
+        },
+    }
+}
+
+/// `components.json` (ryucad 46.D): a table that doesn't read, or isn't
+/// canonical.
+fn diagnose_components(root: &Path, issues: &mut Vec<Issue>) {
+    use crate::doc::components::{COMPONENTS, from_json};
+    match read(root, COMPONENTS) {
+        Read::Missing => {}
+        Read::Bad(i) => issues.push(i),
+        Read::Json(v, canonical) => match from_json(&v) {
+            Ok(_) if !canonical => issues.push(non_canonical(COMPONENTS)),
+            Ok(_) => {}
+            Err(e) => issues.push(document_issue(COMPONENTS, &e)),
         },
     }
 }

@@ -25,6 +25,7 @@ use crate::scene::{DrawExplode, DrawMotion, RenderAsk, render_noting};
 mod annotation;
 mod assembly;
 mod cache;
+mod components;
 mod ensure;
 mod feature;
 mod git;
