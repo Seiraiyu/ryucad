@@ -25,7 +25,7 @@
 
 use super::{Cell, Over, decide, icross, idot};
 use crate::geom::bound2::IVec3;
-use crate::geom::jet::{JVec, Jet, Num};
+use crate::geom::jet::{self, JVec, Jet, Num};
 use crate::geom::{
     Curve, Direction, Frame, KnotVector, NurbsCurve, NurbsSurface, Point3, Revolution, Surface,
     Vector3,
@@ -336,6 +336,45 @@ pub(crate) fn turn_over_pole(h: &[IVec3; 10], t: Interval, sign: f64, distance: 
     decide(a, root, e, f, g, l, m, n, distance)
 }
 
+/// The offset's point as jets by `H`'s parameters `(s, r)`, from `H`'s
+/// derivatives up to third order there and `t`: `O = p₀ + t H + d W' /
+/// |W'|`, `d` along `W'` ([`Pole::along`]). Defined on the row itself.
+/// [`Pole::back`] gives it by the base's parameters. `None` where `W'`
+/// may vanish.
+pub(crate) fn pole_jets<T: Num>(
+    h: [[T; 3]; 10],
+    t: T,
+    pole: &Pole,
+    distance: f64,
+) -> Option<JVec<T>> {
+    let tj = Jet {
+        v: t,
+        d: [T::of(0.0), T::of(pole.sign)],
+        h: [T::of(0.0); 3],
+    };
+    let hj: JVec<T> = core::array::from_fn(|k| Jet {
+        v: h[0][k],
+        d: [h[1][k], h[2][k]],
+        h: [h[3][k], h[4][k], h[5][k]],
+    });
+    let hu: JVec<T> = core::array::from_fn(|k| Jet {
+        v: h[1][k],
+        d: [h[3][k], h[4][k]],
+        h: [h[6][k], h[7][k], h[8][k]],
+    });
+    let hv: JVec<T> = core::array::from_fn(|k| Jet {
+        v: h[2][k],
+        d: [h[4][k], h[5][k]],
+        h: [h[7][k], h[8][k], h[9][k]],
+    });
+    let vv = jet::add(hj.map(|j| j.scale(pole.sign)), jet::times(hv, tj));
+    let n = jet::unit(jet::cross(hu, vv))?;
+    let p0 = [pole.p0.x, pole.p0.y, pole.p0.z];
+    let base: JVec<T> = core::array::from_fn(|k| Jet::constant(T::of(p0[k])));
+    let s = jet::add(base, jet::times(hj, tj));
+    Some(jet::add(s, n.map(|j| j.scale(distance))))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -513,5 +552,26 @@ pub(crate) mod tests {
             turn_over_pole(&h, p.t_over(whole), p.sign, 0.1),
             Over::Unsure
         );
+    }
+
+    /// The offset's point by the pole form is `S + d N` (the sphere's own
+    /// offset), on the pole itself too, where `offset_jets` has no normal.
+    #[test]
+    fn pole_jets_give_the_offset_at_the_pole() {
+        for f in [Frame::WORLD, tilted()] {
+            let n = nurbs_sphere(f);
+            for p in poles(&n) {
+                for (u, r) in [(0.7, p.at), (2.0, p.at + p.sign * 0.2)] {
+                    let [s, rr] = [u, r];
+                    let h = Sheet::of(&p.h).jets3_at(s, rr).unwrap();
+                    let q = p.back(pole_jets(h, p.t_of(rr), &p, p.along(0.25)).unwrap());
+                    let got = Point3::new(q[0].v, q[1].v, q[2].v);
+                    // The sphere's natural normal is outward.
+                    let c = f.origin();
+                    let want = c + (n.point(u, r) - c) * 1.25;
+                    assert!((got - want).length() < 1e-12, "{u} {r}: {got:?} {want:?}");
+                }
+            }
+        }
     }
 }
