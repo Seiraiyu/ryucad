@@ -11,7 +11,7 @@ use crate::idiom;
 use crate::input::{Block, NetKind, PartKind, Relayout};
 use crate::instr;
 use crate::label;
-use crate::layout::{Instruction, Label, LabelKind, Layout, NetStyle, Placed, Sheet};
+use crate::layout::{Instruction, Label, LabelKind, Layout, NetStyle, Placed, Sheet, wire_anchor};
 use crate::place::{self, Hints, MARGIN};
 use crate::route::{self, Field, NO_NET};
 use crate::shape::{Shape, grid_origin};
@@ -43,7 +43,7 @@ const NEAR_RAIL: Nm = 4 * GRID;
 /// or label of it near by) rather than take a label of its own. Plan 1.D
 /// said 12 steps; on the corpus from nothing 16 wires three more parts
 /// (the RP2040's switches and test pads) and longer reaches add none.
-const LOCAL_REACH: Nm = 16 * GRID;
+pub(crate) const LOCAL_REACH: Nm = 16 * GRID;
 /// The router's net id of bus `i`'s spines and trunk: far past any net.
 const BUS_NET: usize = usize::MAX / 2;
 
@@ -1210,7 +1210,16 @@ fn attempt(block: &Block, r: &instr::Resolved, spread: Nm, again: &BTreeSet<usiz
     }
     pin_papers(&mut st, r);
     let rows = bank_rows(&st, &idioms);
-    let mut out = draw(st, prev, &styles, &r.bus_styles, &bypass, &rows, &r.text);
+    let mut out = draw(
+        st,
+        prev,
+        &styles,
+        &r.bus_styles,
+        &bypass,
+        &rows,
+        &r.text,
+        &r.labels,
+    );
     out.layout.instructions = block.instructions.clone();
     // What each lasting instruction moved stood before it, while it lasts.
     if let Some(p) = &block.previous {
@@ -3208,10 +3217,16 @@ fn style(block: &Block, net: usize, here: usize, sheets: usize) -> NetStyle {
 
 fn label_kind(block: &Block, net: usize, style: NetStyle) -> LabelKind {
     match (style, block.nets[net].kind) {
-        (NetStyle::Port, NetKind::Ground) => LabelKind::Ground,
-        (NetStyle::Port, _) => LabelKind::Power,
+        (NetStyle::Port | NetStyle::Grouped, NetKind::Ground) => LabelKind::Ground,
+        (NetStyle::Port | NetStyle::Grouped, NetKind::Supply) => LabelKind::Power,
         _ => LabelKind::Net,
     }
+}
+
+/// The kind a label asked for on net `n` takes (plan 18.B): a rail's
+/// port, else a net label.
+fn asked_kind(block: &Block, n: usize) -> LabelKind {
+    label_kind(block, n, NetStyle::Grouped)
 }
 
 /// A decoupling capacitor's supply pin and the pin it serves, on `net`.
@@ -3243,6 +3258,7 @@ fn bank_rows(st: &State, idioms: &[idiom::Idiom]) -> Vec<idiom::BankRow> {
 }
 
 /// Draws every sheet: labels, wires and text.
+#[allow(clippy::too_many_arguments)]
 fn draw(
     st: State,
     prev: Option<&Layout>,
@@ -3251,6 +3267,7 @@ fn draw(
     bypass: &[Bypass],
     bank_rows: &[idiom::BankRow],
     asks: &BTreeMap<usize, Vec<(crate::layout::TextField, Side)>>,
+    label_asks: &[(String, usize, instr::LabelAsk)],
 ) -> Outcome {
     let block = st.block;
     let mut layout = Layout::default();
@@ -3280,6 +3297,8 @@ fn draw(
     }
     // Buses that couldn't be drawn, and why (plan 2.C).
     let mut bus_notes: Vec<Note> = Vec::new();
+    // Labels asked for that found no room (plan 18.B).
+    let mut label_notes: Vec<Note> = Vec::new();
     // Which sheets each net is on.
     let mut net_sheets: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     for (p, part) in block.parts.iter().enumerate() {
@@ -3383,6 +3402,7 @@ fn draw(
                     }
                     Some(NetStyle::Label) => st = NetStyle::Label,
                     Some(NetStyle::Port) => st = NetStyle::Port,
+                    Some(NetStyle::Grouped) => st = NetStyle::Grouped,
                     Some(NetStyle::Wire)
                         if matches!(block.nets[*n].kind, NetKind::Supply | NetKind::Ground)
                             && list.len() >= 2 =>
@@ -3801,6 +3821,89 @@ fn draw(
                 joined.insert(row.pin);
                 joined.extend(row.members.iter().copied());
             }
+            // Grouped nets (plan 18.B, #1586): each group of a net's pins
+            // here wired together and given one label, or a rail's port,
+            // on its wire; a group of one pin, or one whose wire or label
+            // finds no room, takes labels as today.
+            for (n, list) in &pins_of {
+                if styles[n] != NetStyle::Grouped {
+                    continue;
+                }
+                let kind = label_kind(block, *n, NetStyle::Grouped);
+                let name = block.nets[*n].name.clone();
+                let intent = label::intent_on(&block.nets[*n], kind).to_owned();
+                let free: Vec<(usize, usize)> = list
+                    .iter()
+                    .copied()
+                    .filter(|x| {
+                        !joined.contains(x)
+                            && !matches!(block.parts[x.0].kind, PartKind::Port { .. })
+                    })
+                    .collect();
+                for group in groups_of(&st, &sid, &free) {
+                    if group.len() < 2 {
+                        continue;
+                    }
+                    let ends: Vec<(Point, Side)> = group
+                        .iter()
+                        .map(|(p, k)| {
+                            let pin = st.shape(*p).expect("placed").pins[*k];
+                            (pin.end, pin.side)
+                        })
+                        .collect();
+                    let endset: BTreeSet<Point> = ends.iter().map(|e| e.0).collect();
+                    let mut tried = field.clone();
+                    let kept = runs_before
+                        .get(n)
+                        .map(|runs| component_at(runs, &endset))
+                        .unwrap_or_default();
+                    let runs = if !kept.is_empty()
+                        && holds(&kept, &endset)
+                        && mark_all(&mut tried, *n, &kept)
+                    {
+                        kept
+                    } else {
+                        match route_net(&field, *n, &ends, long) {
+                            Some((f, runs)) => {
+                                tried = f;
+                                runs
+                            }
+                            None => continue,
+                        }
+                    };
+                    let mut order: Vec<Point> = Vec::new();
+                    for r in &runs {
+                        for p in run_nodes(r) {
+                            if !endset.contains(&p) && !order.contains(&p) {
+                                order.push(p);
+                            }
+                        }
+                    }
+                    let all: BTreeSet<Point> = runs.iter().flat_map(|r| run_nodes(r)).collect();
+                    let had: Vec<Point> = prev_labels(*n)
+                        .into_iter()
+                        .filter(|l| l.on_wire() && all.contains(&l.at))
+                        .map(|l| l.at)
+                        .collect();
+                    let Some((at, side)) =
+                        label_on_run(&tried, &order, &all, kind, &name, &intent, None, &had)
+                    else {
+                        continue;
+                    };
+                    field = tried;
+                    field.block_label(label::label_box_with(kind, &name, &intent, at, side));
+                    routes.entry(*n).or_default().extend(runs);
+                    labels.entry(*n).or_default().push(Label {
+                        sheet: sid.clone(),
+                        at,
+                        side,
+                        kind,
+                        on: wire_anchor(&sid, at),
+                        text: name.clone(),
+                    });
+                    joined.extend(group.iter().copied());
+                }
+            }
             // A port's flag beside its sole pin's part on this sheet is
             // wired to that pin by a short run, and neither takes a label:
             // the flag names the net (plan 2.G; a clamp beside a stack).
@@ -3902,6 +4005,113 @@ fn draw(
             instead.extend(failed);
         };
         let mut field = field_done;
+        let mut labels = labels;
+        // Labels an instruction asks for (plan 18.B), on the net's wires
+        // as drawn, before text, which goes round them.
+        for (id, n, ask) in label_asks {
+            let n = *n;
+            if !pins_of.contains_key(&n) && !routes.contains_key(&n) {
+                continue;
+            }
+            let kind = asked_kind(block, n);
+            let name = block.nets[n].name.clone();
+            let intent = label::intent_on(&block.nets[n], kind).to_owned();
+            let had: Vec<Point> = prev_labels(n)
+                .into_iter()
+                .filter(|l| l.on_wire())
+                .map(|l| l.at)
+                .collect();
+            let runs: Vec<Vec<Point>> = routes.get(&n).cloned().unwrap_or_default();
+            let all: BTreeSet<Point> = runs.iter().flat_map(|r| run_nodes(r)).collect();
+            let here = labels.get(&n).cloned().unwrap_or_default();
+            let placed = match ask {
+                instr::LabelAsk::At { pin: (p, k), side } => {
+                    if st.place[*p].map(|x| x.0) != Some(s) {
+                        continue;
+                    }
+                    let part = &block.parts[*p];
+                    let on = format!("{}/{}", part.key, part.pins[*k].number);
+                    let end = st.shape(*p).expect("placed").pins[*k].end;
+                    // Already labelled at the pin, or on the wire leaving it.
+                    let leaving: Vec<Point> = runs
+                        .iter()
+                        .find_map(|r| {
+                            let mut r = r.clone();
+                            if r.last() == Some(&end) {
+                                r.reverse();
+                            }
+                            (r.first() == Some(&end)).then(|| run_nodes(&r))
+                        })
+                        .unwrap_or_default();
+                    if here
+                        .iter()
+                        .any(|l| l.on == on || (l.on_wire() && leaving.contains(&l.at)))
+                    {
+                        continue;
+                    }
+                    if leaving.is_empty() {
+                        None
+                    } else {
+                        label_on_run(&field, &leaving, &all, kind, &name, &intent, *side, &had).map(
+                            |(at, side)| {
+                                let on = if at == end { on } else { wire_anchor(&sid, at) };
+                                (at, side, on)
+                            },
+                        )
+                    }
+                }
+                instr::LabelAsk::Within(w) => {
+                    let Some(area) = area_of(&st, s, &sid, w) else {
+                        continue;
+                    };
+                    let inside = |p: &Point| area.contains(&Rect::new(*p, *p));
+                    if here.iter().any(|l| l.sheet == sid && inside(&l.at)) {
+                        continue;
+                    }
+                    // From the area's edges inward (its ports and the
+                    // wires entering it first).
+                    let mut order: Vec<Point> = all.iter().copied().filter(inside).collect();
+                    let edge = |p: &Point| {
+                        (p[0] - area.min[0])
+                            .min(area.max[0] - p[0])
+                            .min(p[1] - area.min[1])
+                            .min(area.max[1] - p[1])
+                    };
+                    order.sort_by_key(|p| (edge(p), *p));
+                    label_on_run(&field, &order, &all, kind, &name, &intent, None, &had)
+                        .map(|(at, side)| (at, side, wire_anchor(&sid, at)))
+                }
+            };
+            match placed {
+                Some((at, side, on)) => {
+                    field.block_label(label::label_box_with(kind, &name, &intent, at, side));
+                    let text = match ask {
+                        instr::LabelAsk::At { pin: (p, k), .. }
+                            if !on.starts_with(crate::layout::WIRE) =>
+                        {
+                            block.label_text(*p, *k)
+                        }
+                        _ => name.clone(),
+                    };
+                    labels.entry(n).or_default().push(Label {
+                        sheet: sid.clone(),
+                        at,
+                        side,
+                        kind,
+                        on,
+                        text,
+                    });
+                }
+                None if matches!(ask, instr::LabelAsk::Within(_)) && all.is_empty() => {}
+                None => label_notes.push(Note {
+                    code: "label_unplaced".into(),
+                    message: format!(
+                        "{id}: no room on {name}'s wires for its label; the instruction is kept"
+                    ),
+                    details: serde_json::json!({"instruction": id, "net": block.nets[n].key}),
+                }),
+            }
+        }
         crowded.extend(stuck);
         if !instead.is_empty() {
             fallbacks
@@ -4131,6 +4341,7 @@ fn draw(
     let blocked = st.blocked;
     let mut notes = st.notes;
     notes.extend(bus_notes);
+    notes.extend(label_notes);
     for (n, why) in not_held {
         notes.push(Note {
             code: "net_style_not_held".into(),
@@ -4186,25 +4397,10 @@ fn port_on_run(
     intent: &str,
     had: Option<Point>,
 ) -> Option<Point> {
-    let nodes: Vec<Point> = route::expand(run)
-        .into_iter()
-        .map(route::point_of)
-        .collect();
+    let nodes = run_nodes(run);
+    let all: BTreeSet<Point> = nodes.iter().copied().collect();
     let (first, last) = (run[0], *run.last().expect("a run has ends"));
-    let up = |p: Point| nodes.contains(&[p[0], p[1] + GRID]);
-    let ok = |p: Point| {
-        p != first
-            && p != last
-            && !up(p)
-            && field.clear_label(label::label_box_with(
-                LabelKind::Power,
-                name,
-                intent,
-                p,
-                Side::Up,
-            ))
-    };
-    let mut order: Vec<Point> = had.into_iter().filter(|p| nodes.contains(p)).collect();
+    let mut order: Vec<Point> = had.into_iter().filter(|p| all.contains(p)).collect();
     order.extend(run[1..run.len() - 1].iter().copied());
     let mid = (nodes.len() / 2) as i64;
     let mut rest: Vec<(i64, Point)> = nodes
@@ -4214,7 +4410,167 @@ fn port_on_run(
         .collect();
     rest.sort();
     order.extend(rest.into_iter().map(|(_, p)| p));
-    order.into_iter().find(|p| ok(*p))
+    order.retain(|p| *p != first && *p != last);
+    order.dedup();
+    label_on_run(
+        field,
+        &order,
+        &all,
+        LabelKind::Power,
+        name,
+        intent,
+        Some(Side::Up),
+        &[],
+    )
+    .map(|(p, _)| p)
+}
+
+/// The area `w` names on sheet `s` (plan 18.B): a region (`region:<id>`)
+/// on it, its parts' extents grown by a frame's margin; or the sheet (by
+/// ID or name), whole. `None` when it names neither here.
+fn area_of(st: &State, s: usize, sid: &str, w: &str) -> Option<Rect> {
+    if let Some(id) = w.strip_prefix("region:") {
+        let (_, r) = st.regions.iter().find(|(x, r)| x == id && r.sheet == sid)?;
+        return r
+            .parts
+            .iter()
+            .filter_map(|k| st.block.part(k))
+            .filter(|p| st.place[*p].is_some_and(|x| x.0 == s))
+            .filter_map(|p| st.shape(p))
+            .map(|sh| sh.extent)
+            .reduce(|a, b| a.union(b))
+            .map(|b| b.grow(crate::region::FRAME));
+    }
+    (w == sid || st.sheets[s].1.name == w).then(|| Rect::new([0, 0], st.size(s)))
+}
+
+/// The groups of a grouped net's pins on sheet `sid` (plan 18.B): the
+/// pins of each region's parts, then the rest joined where within
+/// `LOCAL_REACH` of another, in `pins`' order.
+fn groups_of(st: &State, sid: &str, pins: &[(usize, usize)]) -> Vec<Vec<(usize, usize)>> {
+    let region_of: BTreeMap<&str, &str> = st
+        .regions
+        .iter()
+        .filter(|(_, r)| r.sheet == sid)
+        .flat_map(|(id, r)| r.parts.iter().map(move |k| (k.as_str(), id.as_str())))
+        .collect();
+    let mut by_region: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
+    let mut rest: Vec<(usize, usize)> = Vec::new();
+    for &(p, k) in pins {
+        match region_of.get(st.block.parts[p].key.as_str()) {
+            Some(r) => by_region.entry(r).or_default().push((p, k)),
+            None => rest.push((p, k)),
+        }
+    }
+    let mut out: Vec<Vec<(usize, usize)>> = by_region.into_values().collect();
+    let end = |(p, k): (usize, usize)| st.shape(p).expect("placed").pins[k].end;
+    let mut seen = vec![false; rest.len()];
+    for i in 0..rest.len() {
+        if seen[i] {
+            continue;
+        }
+        seen[i] = true;
+        let mut g = vec![rest[i]];
+        let mut j = 0;
+        while j < g.len() {
+            let a = end(g[j]);
+            for (m, x) in rest.iter().enumerate() {
+                let b = end(*x);
+                if !seen[m] && (a[0] - b[0]).abs() + (a[1] - b[1]).abs() <= LOCAL_REACH {
+                    seen[m] = true;
+                    g.push(*x);
+                }
+            }
+            j += 1;
+        }
+        out.push(g);
+    }
+    out
+}
+
+/// The runs of `runs` joined to any of `ends`, through shared nodes.
+fn component_at(runs: &[Vec<Point>], ends: &BTreeSet<Point>) -> Vec<Vec<Point>> {
+    let nodes: Vec<BTreeSet<Point>> = runs
+        .iter()
+        .map(|r| run_nodes(r).into_iter().collect())
+        .collect();
+    let mut take: Vec<bool> = nodes.iter().map(|s| !s.is_disjoint(ends)).collect();
+    loop {
+        let mut grew = false;
+        for i in 0..runs.len() {
+            if !take[i] && (0..runs.len()).any(|j| take[j] && !nodes[i].is_disjoint(&nodes[j])) {
+                take[i] = true;
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    runs.iter()
+        .zip(take)
+        .filter(|(_, t)| *t)
+        .map(|(r, _)| r.clone())
+        .collect()
+}
+
+/// Every grid node of `run`, in its order from its first point.
+fn run_nodes(run: &[Point]) -> Vec<Point> {
+    route::expand(run)
+        .into_iter()
+        .map(route::point_of)
+        .collect()
+}
+
+/// Where a label of `kind` saying `name` stands on a net's wires (plan
+/// 18.B): at a node of `order` (the nodes in the order to try them;
+/// `all` every node of the wires), pointing a way the label may
+/// ([`label::upright`]) and the wires don't go on, its box clear on
+/// `field`. `prefer`'s way first, then right, left, up and down. With
+/// `had` (where the previous layout put it), the nodes nearest it come
+/// first, so a kept label keeps its point while the wire passes it.
+/// `None` when nowhere is clear.
+#[allow(clippy::too_many_arguments)]
+fn label_on_run(
+    field: &Field,
+    order: &[Point],
+    all: &BTreeSet<Point>,
+    kind: LabelKind,
+    name: &str,
+    intent: &str,
+    prefer: Option<Side>,
+    had: &[Point],
+) -> Option<(Point, Side)> {
+    let mut sides: Vec<Side> = Vec::new();
+    for s in prefer
+        .into_iter()
+        .chain([Side::Right, Side::Left, Side::Up, Side::Down])
+    {
+        if label::upright(kind, s) && !sides.contains(&s) {
+            sides.push(s);
+        }
+    }
+    let goes = |p: Point, s: Side| {
+        let d = s.step();
+        all.contains(&[p[0] + d[0], p[1] + d[1]])
+    };
+    let mut nodes: Vec<Point> = order.to_vec();
+    if !had.is_empty() {
+        let near = |p: &Point| {
+            had.iter()
+                .map(|h| (h[0] - p[0]).abs() + (h[1] - p[1]).abs())
+                .min()
+                .unwrap_or(0)
+        };
+        // Stable: ties keep `order`'s order.
+        nodes.sort_by_key(near);
+    }
+    nodes.into_iter().find_map(|p| {
+        sides.iter().copied().find_map(|s| {
+            (!goes(p, s) && field.clear_label(label::label_box_with(kind, name, intent, p, s)))
+                .then_some((p, s))
+        })
+    })
 }
 
 /// The room in front of each of a part's pin ends (#712): three steps out
@@ -7806,5 +8162,166 @@ mod tests {
                 "{field} at {at:?} stands in front of a pin: {bx:?}"
             );
         }
+    }
+
+    /// A label stands on a run where it is clear, pointing where the run
+    /// doesn't go, the place asked for first; a net label sideways, a
+    /// supply up, ground down (plan 18.B).
+    #[test]
+    fn labels_stand_on_runs_where_they_are_clear() {
+        let field = Field::new([100 * GRID, 100 * GRID]);
+        let run = vec![
+            [10 * GRID, 10 * GRID],
+            [30 * GRID, 10 * GRID],
+            [30 * GRID, 30 * GRID],
+        ];
+        let order = run_nodes(&run);
+        let all: BTreeSet<Point> = order.iter().copied().collect();
+        let (at, side) = label_on_run(
+            &field,
+            &order,
+            &all,
+            LabelKind::Ground,
+            "GND",
+            "",
+            None,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(side, Side::Down);
+        assert!(all.contains(&at) && !all.contains(&[at[0], at[1] - GRID]));
+        let (at, side) = label_on_run(
+            &field,
+            &order,
+            &all,
+            LabelKind::Net,
+            "SDA",
+            "",
+            Some(Side::Left),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(side, Side::Left);
+        assert!(!all.contains(&[at[0] - GRID, at[1]]));
+        // The previous place first while the run passes it.
+        let had = [[30 * GRID, 20 * GRID]];
+        let (at, _) =
+            label_on_run(&field, &order, &all, LabelKind::Net, "SDA", "", None, &had).unwrap();
+        assert_eq!(at, had[0]);
+        // Gone from the run: the nearest point of it.
+        let had = [[31 * GRID, 21 * GRID]];
+        let (at, _) =
+            label_on_run(&field, &order, &all, LabelKind::Net, "SDA", "", None, &had).unwrap();
+        assert_eq!(at, [30 * GRID, 21 * GRID]);
+        let b = seeded(1, 1);
+        let gnd = b.nets.iter().position(|x| x.key == "rail:gnd").unwrap();
+        let vcc = b.nets.iter().position(|x| x.key == "rail:vcc").unwrap();
+        assert_eq!(label_kind(&b, gnd, NetStyle::Grouped), LabelKind::Ground);
+        assert_eq!(asked_kind(&b, vcc), LabelKind::Power);
+    }
+
+    /// `label N at PIN` stands a label on the wire leaving a wired pin;
+    /// `label N in SHEET` one on the net's wires there; laid out again
+    /// over itself the labels keep their places (plan 18.B, #1586).
+    #[test]
+    fn labels_asked_for_stand_on_the_nets_wires() {
+        use crate::layout::{Instruction, WIRE};
+        let b0 = seeded(11, 2);
+        let first = lay_out(&b0).unwrap().layout;
+        // A net drawn by wires on one sheet, and one of its pins.
+        let (key, sid) = first
+            .routes
+            .iter()
+            .find(|(k, by)| !first.labels.contains_key(*k) && by.len() == 1)
+            .map(|(k, by)| (k.clone(), by.keys().next().unwrap().clone()))
+            .expect("a wired net");
+        let n = b0.net(&key).unwrap();
+        let pin = b0
+            .parts
+            .iter()
+            .find_map(|p| {
+                p.pins
+                    .iter()
+                    .find(|x| x.net == Some(n))
+                    .map(|x| format!("{}/{}", p.key, x.number))
+            })
+            .unwrap();
+        let mut b = b0.clone();
+        b.instructions.insert(
+            "i1".into(),
+            Instruction::Label {
+                net: key.clone(),
+                at: Some(pin.clone()),
+                side: None,
+                within: None,
+            },
+        );
+        b.instructions.insert(
+            "i2".into(),
+            Instruction::Label {
+                net: key.clone(),
+                at: None,
+                side: None,
+                within: Some(sid.clone()),
+            },
+        );
+        b.previous = Some(first.clone());
+        let out = lay_out(&b).unwrap();
+        assert!(crate::rules::check(&b, &out.layout).is_empty());
+        let labels = &out.layout.labels[&key];
+        assert!(!labels.is_empty());
+        assert!(
+            labels.iter().all(|l| l.on.starts_with(WIRE) || l.on == pin),
+            "{labels:?}"
+        );
+        // The net's wires are kept.
+        assert_eq!(out.layout.routes[&key], first.routes[&key]);
+        // Over itself: the same.
+        let mut again = b.clone();
+        again.previous = Some(out.layout.clone());
+        assert_eq!(lay_out(&again).unwrap().layout, out.layout);
+        assert_eq!(out.layout.format(), 6);
+    }
+
+    /// `net GND grouped` (#1586): each group of GND's pins on a sheet is
+    /// wired and carries one ground symbol on its wire; laid out again it
+    /// is the same; every hard rule holds (plan 18.B).
+    #[test]
+    fn a_grouped_ground_is_wired_by_group_with_one_symbol_each() {
+        use crate::layout::{Instruction, LabelKind, NetStyle};
+        let mut b = crate::testing::regions_block();
+        let first = lay_out(&b).unwrap().layout;
+        b.instructions.insert(
+            "i1".into(),
+            Instruction::Net {
+                net: "rail:gnd".into(),
+                style: NetStyle::Grouped,
+            },
+        );
+        b.previous = Some(first.clone());
+        let out = lay_out(&b).unwrap();
+        assert!(crate::rules::check(&b, &out.layout).is_empty());
+        let grounds: Vec<_> = out.layout.labels["rail:gnd"]
+            .iter()
+            .filter(|l| l.kind == LabelKind::Ground)
+            .collect();
+        let pins = b
+            .parts
+            .iter()
+            .flat_map(|p| &p.pins)
+            .filter(|x| x.net == b.net("rail:gnd"))
+            .count();
+        assert!(
+            grounds.len() < pins,
+            "{} symbols for {pins} pins",
+            grounds.len()
+        );
+        assert!(grounds.iter().any(|l| l.on_wire()));
+        assert!(out.layout.routes.contains_key("rail:gnd"));
+        // Nothing but GND moved.
+        assert_eq!(out.layout.placed, first.placed);
+        let mut again = b.clone();
+        again.previous = Some(out.layout.clone());
+        assert_eq!(lay_out(&again).unwrap().layout, out.layout);
     }
 }
