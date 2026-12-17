@@ -428,15 +428,17 @@ pub fn answer_live(
                 },
             };
             // What the participant's window hides, else the one human's
-            // (where an agent's `hide` went), else the caller's.
-            let hidden = match hidden {
-                Some(refs) => crate::visibility::reach_all(session, &refs)?,
+            // (where an agent's `hide` went), else the caller's; whose, so
+            // the render can say what that left out (#1457).
+            let (hidden, hidden_from) = match hidden {
+                Some(refs) => (crate::visibility::reach_all(session, &refs)?, None),
                 None => match live.as_deref_mut() {
                     Some(l) => {
                         let who = l.view_target(participant.as_deref(), me)?;
-                        l.get(&who)?.view.hidden.clone()
+                        let p = l.get(&who)?;
+                        (p.view.hidden.clone(), Some((who.clone(), p.name.clone())))
                     }
-                    None => Default::default(),
+                    None => (Default::default(), None),
                 },
             };
             let target = participant.as_deref().map(|p| (p, live.as_deref()));
@@ -485,6 +487,7 @@ pub fn answer_live(
                 frame,
                 compare,
                 hidden,
+                hidden_from,
                 origin,
                 appearance: appearance.unwrap_or(true),
                 sections,

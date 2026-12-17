@@ -968,7 +968,8 @@ enum Command {
         compare: Option<String>,
         /// Leave out a part, an occurrence or a solid (repeatable); by
         /// default what `--of`'s window hides, else the one human's
-        /// (where `hide` goes), else the caller's.
+        /// (where `hide` goes), else the caller's, with a warning that
+        /// says so. `--hidden ''` leaves nothing out.
         #[arg(long = "hidden", value_name = "REF")]
         hidden: Vec<String>,
         /// Draw the origin's axes and planes.
@@ -6830,7 +6831,9 @@ fn request(cmd: &Command) -> Option<Request> {
             rev: rev.rev.clone(),
             frame: frame.clone(),
             compare: compare.clone(),
-            hidden: (!hidden.is_empty()).then(|| hidden.clone()),
+            // `--hidden ''` is an empty list: nothing left out.
+            hidden: (!hidden.is_empty())
+                .then(|| hidden.iter().filter(|h| !h.is_empty()).cloned().collect()),
             origin: *origin,
             appearance: Some(!no_appearance),
             section: (!section.is_empty() || *no_section).then(|| section.clone()),
