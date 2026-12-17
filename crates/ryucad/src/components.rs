@@ -13,6 +13,7 @@ use crate::error::{Code, Error, Result};
 use serde_json::{Map, Value, json};
 
 pub mod net;
+pub mod nuxt;
 
 /// What a place or an update asks for.
 #[derive(Clone, Debug, Default)]
