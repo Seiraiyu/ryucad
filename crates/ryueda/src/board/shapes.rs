@@ -48,6 +48,10 @@ pub struct PadInfo {
     /// (not on that side, or unused copper left out), placed.
     pub layers: Vec<Option<Shape>>,
     pub unused: crate::footprint::Unused,
+    /// The board hole whose ring this is, for a plated hole of no part
+    /// (#1383): its reference and occurrence are the hole's own
+    /// (`<board>:hole/<id>`), its pad name empty.
+    pub hole: Option<crate::id::Id>,
 }
 
 /// A drilled hole and what owns it.
@@ -304,6 +308,62 @@ pub fn flashed(
             let own = own.get_or_insert_with(|| Body::of_shape(copper, &opts));
             measure::touches(own, &Body::of_shape(&r.shape, &opts)) != Verdict::No
         })
+}
+
+/// A board hole as drawn (#1383): its drill and, when plated with a
+/// ring, the ring as a pad of no part on every copper layer, its mask
+/// opening the ring grown by `mask_margin` on both sides, and the layers'
+/// entries that draw them (owner `<board>:hole/<id>`).
+pub fn board_hole(
+    board: &str,
+    hid: &crate::id::Id,
+    h: &super::file::Hole,
+    mask_margin: i64,
+    n: usize,
+) -> (HoleInfo, Option<PadInfo>, Vec<(String, String, Shape)>) {
+    let owner = format!("{board}:hole/{hid}");
+    let at = Point::new(h.at[0], h.at[1]);
+    let hole = HoleInfo {
+        owner: owner.clone(),
+        shape: HoleShape::Round { at, d: h.drill_nm },
+        plated: h.plated,
+        of: HoleOf::Hole(hid.clone()),
+        span: (0, n - 1),
+    };
+    let Some(d) = h.pad_nm.filter(|_| h.plated) else {
+        return (hole, None, Vec::new());
+    };
+    let copper = disc(at, d);
+    let mask = disc(at, d + 2 * mask_margin);
+    let mut layers: Vec<(String, String, Shape)> = super::stackup::names(n)
+        .into_iter()
+        .map(|l| (l, owner.clone(), copper.clone()))
+        .collect();
+    for side in ["mask.top", "mask.bottom"] {
+        layers.push((side.to_owned(), owner.clone(), mask.clone()));
+    }
+    let per_layer = vec![Some(copper.clone()); n];
+    let pad = PadInfo {
+        reference: owner.clone(),
+        occurrence: owner,
+        number: None,
+        pad: String::new(),
+        at,
+        rotation_mdeg: 0,
+        size: [d, d],
+        top: true,
+        bottom: true,
+        inner: true,
+        net: h.net.clone(),
+        copper,
+        mask: [Some(mask.clone()), Some(mask)],
+        connect: None,
+        thermal: None,
+        hole: Some(hid.clone()),
+        layers: per_layer,
+        unused: h.unused,
+    };
+    (hole, Some(pad), layers)
 }
 
 /// Everything a board draws.
@@ -816,6 +876,7 @@ fn one(
             thermal: p.thermal.as_ref().map(|t| (t.gap_nm, t.spoke_nm)),
             layers,
             unused: p.unused,
+            hole: None,
         });
     }
     let refdes = o.label().to_owned();
@@ -1268,17 +1329,11 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
             put(&mut out, Obj::Hole(hid.clone()), hh, piece);
             continue;
         }
+        let (info, ring, layers) = board_hole(&board, hid, hole, preset.mask_expansion_nm, n);
         let piece = ObjShapes {
-            holes: vec![HoleInfo {
-                owner: format!("{board}:hole/{hid}"),
-                shape: HoleShape::Round {
-                    at: Point::new(hole.at[0], hole.at[1]),
-                    d: hole.drill_nm,
-                },
-                plated: false,
-                of: HoleOf::Hole(hid.clone()),
-                span: (0, n - 1),
-            }],
+            holes: vec![info],
+            pads: ring.into_iter().collect(),
+            layers,
             ..ObjShapes::default()
         };
         put(
@@ -1430,11 +1485,15 @@ fn flash_with(
         }
     }
     for p in out.pads.iter_mut().filter(|p| p.unused != Unused::Keep) {
-        // Its copper sits in the layer lists under its occurrence.
-        let owner = p
-            .reference
-            .rsplit_once('/')
-            .map_or(String::new(), |(o, _)| o.to_owned());
+        // Its copper sits in the layer lists under its occurrence; a
+        // plated hole's ring under the hole (#1383).
+        let owner = if p.hole.is_some() {
+            p.reference.clone()
+        } else {
+            p.reference
+                .rsplit_once('/')
+                .map_or(String::new(), |(o, _)| o.to_owned())
+        };
         for (l, name) in names.iter().enumerate() {
             let Some(s) = p.layers[l].clone() else {
                 continue;
@@ -2060,6 +2119,55 @@ pub(crate) mod tests {
                 i128::from(a.x) * i128::from(b.y) - i128::from(b.x) * i128::from(a.y)
             })
             .sum()
+    }
+
+    /// #1383: a plated hole is its drill and a ring of no part on every
+    /// layer, its mask the ring grown; an unplated one is its drill.
+    #[test]
+    fn a_plated_hole_is_a_ring_on_every_layer_and_its_mask() {
+        let h = crate::board::file::Hole {
+            at: [5_000_000, 5_000_000],
+            drill_nm: 3_200_000,
+            plated: true,
+            pad_nm: Some(6_000_000),
+            net: Some("n".into()),
+            unused: Default::default(),
+            mcad: None,
+        };
+        let id = crate::id::Id::parse("m1", "hole").unwrap();
+        let (hole, ring, layers) = board_hole("b", &id, &h, 50_000, 4);
+        assert!(hole.plated);
+        assert_eq!((hole.owner.as_str(), hole.span), ("b:hole/m1", (0, 3)));
+        let ring = ring.expect("a ring");
+        let at = Point::new(5_000_000, 5_000_000);
+        assert_eq!(ring.reference, "b:hole/m1");
+        assert_eq!(ring.net.as_deref(), Some("n"));
+        assert!((0..4).all(|l| ring.on(l, 4)));
+        assert_eq!(ring.copper, disc(at, 6_000_000));
+        assert_eq!(
+            ring.mask,
+            [Some(disc(at, 6_100_000)), Some(disc(at, 6_100_000))]
+        );
+        let names: Vec<&str> = layers.iter().map(|(l, _, _)| l.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "copper.top",
+                "copper.in1",
+                "copper.in2",
+                "copper.bottom",
+                "mask.top",
+                "mask.bottom"
+            ]
+        );
+        let plain = crate::board::file::Hole {
+            plated: false,
+            pad_nm: None,
+            net: None,
+            ..h
+        };
+        let (hole, ring, layers) = board_hole("b", &id, &plain, 50_000, 2);
+        assert!(!hole.plated && ring.is_none() && layers.is_empty());
     }
 
     #[test]

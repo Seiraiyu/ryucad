@@ -111,6 +111,7 @@ impl BoardShapes {
             thermal: None,
             layers: Vec::new(),
             unused: Default::default(),
+            hole: None,
             copper,
         });
         self.relayer();
@@ -145,6 +146,7 @@ impl BoardShapes {
             thermal: None,
             layers: Vec::new(),
             unused: Default::default(),
+            hole: None,
             copper,
         });
         self.relayer();
@@ -216,6 +218,7 @@ impl BoardShapes {
             thermal: None,
             layers: Vec::new(),
             unused: Default::default(),
+            hole: None,
             copper,
         });
         self.relayer();
@@ -289,6 +292,35 @@ impl BoardShapes {
             of: HoleOf::Via(id(vid, "via")),
             span: (0, self.n() - 1),
         });
+        self
+    }
+
+    /// A plated hole of no part (#1383): a ring `pad` wide on every
+    /// layer, of net `net` or none, its mask the ring itself.
+    pub fn plated_hole(
+        &mut self,
+        hid: &str,
+        at: (i64, i64),
+        drill: i64,
+        pad: i64,
+        net: Option<&str>,
+    ) -> &mut Self {
+        let h = super::file::Hole {
+            at: [at.0, at.1],
+            drill_nm: drill,
+            plated: true,
+            pad_nm: Some(pad),
+            net: net.map(Into::into),
+            unused: Default::default(),
+            mcad: None,
+        };
+        let n = self.n();
+        let (hole, ring, layers) = shapes::board_hole("b", &id(hid, "hole"), &h, 0, n);
+        self.holes.push(hole);
+        self.pads.extend(ring);
+        for (l, owner, s) in layers {
+            self.layers.entry(l).or_default().push((owner, s));
+        }
         self
     }
 
