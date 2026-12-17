@@ -68,8 +68,15 @@ impl<'a> Pace<'a> {
     }
 }
 
-/// UTC seconds now.
+/// UTC seconds now, or `RYUCAD_NOW` (the CLI's tests fix it, so a sync
+/// in process and one through the daemon record the same time).
 pub fn now() -> u64 {
+    if let Some(t) = std::env::var(crate::annotation::NOW_VAR)
+        .ok()
+        .and_then(|t| ryueda_parts::time::parse_rfc3339(&t))
+    {
+        return t;
+    }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

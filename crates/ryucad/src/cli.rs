@@ -2131,7 +2131,7 @@ enum ComponentsCmd {
     /// Place a bought part in an assembly: its part number, or SERIES:SIZE from
     /// components.json. Made once as a component part, then placed again by its part.
     Place {
-        /// A part number (EDLA-S1-M3-L8), or SERIES:SIZE (EDLA:M3).
+        /// A part number (EDLA-S1-M3-L8, read by its decoder), or SERIES:SIZE (EDLA:M3).
         source: String,
         /// The assembly it goes into.
         #[arg(long)]
@@ -2139,7 +2139,7 @@ enum ComponentsCmd {
         /// The component part's ID (from the part number when left out).
         #[arg(long)]
         part: Option<String>,
-        /// Its series in components.json.
+        /// Its series in components.json (a decoded part number gives it).
         #[arg(long, requires = "size")]
         series: Option<String>,
         /// Its size in its series (M3, 2015-M6).
@@ -2182,6 +2182,48 @@ enum ComponentsCmd {
     },
     /// The families, each with its dimensions, which are angles, and its thread.
     Families,
+    /// Fetch a catalogue into this machine's cache: its index, then the series ryucad
+    /// decodes (EDLA, EDLG, EDLJ, TPAA, EMJM, HGYG), one page at a time with a pause.
+    /// The only command that reaches a supplier's site; never writes the project.
+    Sync {
+        /// A series to fetch, decoded or not; repeat for each. Left out: the decoded ones.
+        #[arg(long = "series", value_name = "SERIES")]
+        series: Vec<String>,
+        /// Another address with the site's paths (a mirror; tests).
+        #[arg(long, hide = true)]
+        from: Option<String>,
+    },
+    /// The catalogue sources, and what this machine's cache holds of each.
+    Sources,
+    /// Search this machine's catalogue cache (never the network): CONDITIONS are
+    /// NAME=VALUE (thread=M3, a page's own parameter) or a length NAME>=VALUE (<=, >, <).
+    Search {
+        conditions: Vec<String>,
+        /// Only this supplier's: JLCMC.
+        #[arg(long)]
+        supplier: Option<String>,
+        /// Only this family (ryucad components families).
+        #[arg(long)]
+        family: Option<String>,
+        /// Only this series; repeat for each.
+        #[arg(long = "series", value_name = "SERIES")]
+        series: Vec<String>,
+        /// The thread's size: M3 (as thread=M3).
+        #[arg(long)]
+        thread: Option<String>,
+        /// The length: 8mm (as length=8mm).
+        #[arg(long)]
+        length: Option<String>,
+        /// The diameter: 20mm (as diameter=20mm).
+        #[arg(long)]
+        diameter: Option<String>,
+        /// How many hits to answer (20 unless given; the total is always counted).
+        #[arg(long)]
+        limit: Option<u64>,
+    },
+    /// One part number from the cache: its numbers, price and datasheet, what its
+    /// number says, and the components.json entry it still needs.
+    Show { mpn: String },
 }
 
 #[derive(Subcommand)]
@@ -5783,6 +5825,40 @@ fn request(cmd: &Command) -> Option<Request> {
                 dry_run: *dry_run,
             },
             ComponentsCmd::Families => Request::ComponentsFamilies {},
+            ComponentsCmd::Sync { series, from } => Request::ComponentsSync {
+                series: series.clone(),
+                from: from.clone(),
+            },
+            ComponentsCmd::Sources => Request::ComponentsSources {},
+            ComponentsCmd::Search {
+                conditions,
+                supplier,
+                family,
+                series,
+                thread,
+                length,
+                diameter,
+                limit,
+            } => {
+                let mut conditions = conditions.clone();
+                for (k, v) in [
+                    ("thread", thread),
+                    ("length", length),
+                    ("diameter", diameter),
+                ] {
+                    if let Some(v) = v {
+                        conditions.push(format!("{k}={v}"));
+                    }
+                }
+                Request::ComponentsSearch {
+                    supplier: supplier.clone(),
+                    family: family.clone(),
+                    series: series.clone(),
+                    conditions,
+                    limit: *limit,
+                }
+            }
+            ComponentsCmd::Show { mpn } => Request::ComponentsShow { mpn: mpn.clone() },
         },
         Command::Materials(MaterialsCmd::List) => Request::MaterialsList {},
         Command::Annotations(c) => {
@@ -7746,6 +7822,9 @@ fn lift(cmd: &Command, mut result: Value, warnings: &mut Vec<String>) -> Value {
             | Command::Diff { .. }
             | Command::Inspect { .. }
             | Command::Mesh { .. }
+            | Command::Components(
+                ComponentsCmd::Sources | ComponentsCmd::Search { .. } | ComponentsCmd::Show { .. }
+            )
     ) {
         return result;
     }
