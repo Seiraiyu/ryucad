@@ -178,14 +178,17 @@ pub(crate) fn from_given(
                 .map(|k| k.as_str().map(str::to_owned))
                 .collect::<Option<_>>()
                 .ok_or_else(|| {
-                    Error::new(Code::InvalidParam, "a bead's ends are round or open")
-                        .with("param", "ends")
+                    Error::new(
+                        Code::InvalidParam,
+                        "a bead's ends are round, square, ramp or open",
+                    )
+                    .with("param", "ends")
                 })?,
         ),
         Some(_) => {
             return Err(Error::new(
                 Code::InvalidParam,
-                "a bead's ends are a kind or two: round or open",
+                "a bead's ends are a kind or two: round, square, ramp or open",
             )
             .with("param", "ends"));
         }
@@ -374,19 +377,36 @@ pub(crate) fn shape(x: &Form) -> FormShape {
             depth,
             flat,
             ends,
-        } => FormShape::Bead {
-            width: width.meters(),
-            depth: depth.meters(),
-            profile: if *flat {
-                ryukei::sheet_metal::BeadProfile::Flat
-            } else {
-                ryukei::sheet_metal::BeadProfile::Round
-            },
-            ends: ends.map(|e| match e {
-                crate::doc::form::End::Round => ryukei::sheet_metal::BeadEnd::Round,
-                crate::doc::form::End::Open => ryukei::sheet_metal::BeadEnd::Open,
-            }),
-        },
+            ramp,
+        } => {
+            use crate::doc::form::End;
+            use ryukei::sheet_metal::BeadEnd;
+            let d = depth.meters();
+            // An angle of 90 deg or more runs no way (<= 0 or NaN), which
+            // the kernel refuses as the form's ramp.
+            let run = ramp.as_ref().map(|r| match r {
+                Ramp::Angle(a) => d / ryukei::math::tan(a.radians()),
+                Ramp::Length(l) => l.meters(),
+            });
+            FormShape::Bead {
+                width: width.meters(),
+                depth: d,
+                profile: if *flat {
+                    ryukei::sheet_metal::BeadProfile::Flat
+                } else {
+                    ryukei::sheet_metal::BeadProfile::Round
+                },
+                ends: ends.map(|e| match e {
+                    End::Round => BeadEnd::Round,
+                    End::Open => BeadEnd::Open,
+                    End::Square => BeadEnd::Square,
+                    // The file holds a ramp wherever an end is one.
+                    End::Ramp => BeadEnd::Ramp {
+                        run: run.unwrap_or(f64::NAN),
+                    },
+                }),
+            }
+        }
         Shape::Offset { height, ramp } => {
             let h = height.meters();
             FormShape::Offset {
@@ -2603,6 +2623,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_ramp_ends_run_is_the_depth_over_the_angles_tangent() {
+        use ryukei::sheet_metal::BeadEnd;
+        let env = crate::expr::Env::empty();
+        let g = FeatureFields {
+            target: Some("plate".into()),
+            sketch: Some("t".into()),
+            shape: Some("bead".into()),
+            path: Some("l1".into()),
+            width: Some(json!("10 mm")),
+            depth: Some(json!("3 mm")),
+            profile: Some("flat".into()),
+            ends: Some(json!("ramp,square")),
+            ramp: Some(json!({"angle": "30 deg"})),
+            ..FeatureFields::default()
+        };
+        let Feature::Form(x) = from_given(None, &g, crate::units::Unit::Mm, &env).unwrap() else {
+            panic!()
+        };
+        let FormShape::Bead { ends, .. } = shape(&x) else {
+            panic!()
+        };
+        let BeadEnd::Ramp { run } = ends[0] else {
+            panic!("{ends:?}")
+        };
+        assert!((run - 0.003 / ryukei::math::tan(30f64.to_radians())).abs() < 1e-15);
+        assert_eq!(ends[1], BeadEnd::Square);
+        // A ramp's length is its run.
+        let g = FeatureFields {
+            ramp: Some(json!({"length": "4 mm"})),
+            ..g
+        };
+        let Feature::Form(x) = from_given(None, &g, crate::units::Unit::Mm, &env).unwrap() else {
+            panic!()
+        };
+        let FormShape::Bead { ends, .. } = shape(&x) else {
+            panic!()
+        };
+        assert_eq!(ends[0], BeadEnd::Ramp { run: 0.004 });
     }
 
     #[test]

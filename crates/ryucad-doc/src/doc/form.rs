@@ -590,14 +590,19 @@ impl Form {
 
 /// A bead's `ends`: two kinds, the path's start's and its end's.
 fn ends(v: &Value) -> Result<[End; 2]> {
-    let a = v
-        .as_array()
-        .filter(|a| a.len() == 2)
-        .ok_or_else(|| invalid("/ends", "ends is [start, end], each round, square, ramp or open"))?;
+    let a = v.as_array().filter(|a| a.len() == 2).ok_or_else(|| {
+        invalid(
+            "/ends",
+            "ends is [start, end], each round, square, ramp or open",
+        )
+    })?;
     let kind = |i: usize| {
-        a[i].as_str()
-            .and_then(End::parse)
-            .ok_or_else(|| invalid(&format!("/ends/{i}"), "an end is round, square, ramp or open"))
+        a[i].as_str().and_then(End::parse).ok_or_else(|| {
+            invalid(
+                &format!("/ends/{i}"),
+                "an end is round, square, ramp or open",
+            )
+        })
     };
     Ok([kind(0)?, kind(1)?])
 }

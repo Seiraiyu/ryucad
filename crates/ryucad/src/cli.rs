@@ -3869,8 +3869,10 @@ struct FieldArgs {
     /// A bead's cross-section: round (the default) or flat.
     #[arg(long, value_name = "PROFILE")]
     profile: Option<String>,
-    /// A bead's ends: round (the default) or open (running out through a flange's edge);
-    /// one kind for both, or the start's and the end's (open,round).
+    /// A bead's ends: round (the default), open (running out through a flange's edge),
+    /// square (its section mitred across the end) or ramp (a flat bead's floor rising to
+    /// the sheet, at --ramp-angle or over --ramp-length); one kind for both, or the
+    /// start's and the end's (open,round).
     #[arg(long, value_name = "KIND[,KIND]")]
     ends: Option<String>,
     /// An offset's loop entities that run along a flange's edge, with no ramp there
@@ -9518,6 +9520,39 @@ mod tests {
         .unwrap();
         let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
         assert_eq!(v["loops"], serde_json::json!(["l5"]));
+    }
+
+    #[test]
+    fn a_beads_square_and_ramp_ends_and_its_ramp_are_flags() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct W {
+            #[command(flatten)]
+            f: FieldArgs,
+        }
+        let w = W::try_parse_from([
+            "x",
+            "--shape",
+            "bead",
+            "--sketch",
+            "t",
+            "--path",
+            "l1",
+            "--width",
+            "10mm",
+            "--depth",
+            "3mm",
+            "--profile",
+            "flat",
+            "--ends",
+            "ramp,square",
+            "--ramp-angle",
+            "30deg",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["ends"], "ramp,square");
+        assert_eq!(v["ramp"], serde_json::json!({"angle": "30deg"}));
     }
 
     #[test]
