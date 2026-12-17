@@ -2182,8 +2182,8 @@ fn with_writes_equals_load_from() {
                     // board's folder that is none of its kinds.
                     next.insert("boards/notes.txt".into(), b"x".to_vec());
                     next.insert("boards/main/tracks/Bad Name.json".into(), b"{}".to_vec());
-                    // And a track naming a net its design lacks, then
-                    // that track fixed: its fault comes and goes alone.
+                    // And a track naming a net its design lacks: its
+                    // fault comes with it, carried as a load reads it.
                     let bad = |net: &str| {
                         format!(
                             r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[2000000,1000000]],"width_nm":250000}}"#
@@ -2192,14 +2192,14 @@ fn with_writes_equals_load_from() {
                     };
                     let key = format!("boards/main/tracks/zz{step}.json");
                     next.insert(key.clone(), bad("no-such-net"));
-                    let fixed = carry(&p, &files, &next, &written);
+                    let bad_net = carry(&p, &files, &next, &written);
                     assert_eq!(
-                        format!("{fixed:#?}"),
+                        format!("{bad_net:#?}"),
                         format!("{:#?}", load(&next)),
                         "seed {seed} step {step}: a bad net"
                     );
                     assert!(
-                        fixed
+                        bad_net
                             .board_faults
                             .iter()
                             .any(|f| f.error.code == ryueda::error::Code::BoardNetNotFound),
