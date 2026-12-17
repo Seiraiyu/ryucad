@@ -184,7 +184,7 @@ pub fn merge(base: Option<&Value>, ours: &Value, theirs: &Value) -> Merged {
 /// it differently), or a datum's construction (`by`) does, a sketch per
 /// member, a split's plane and flip and a draft's hinge one value each,
 /// an instance pattern's places one value and its form the whole file,
-/// else per key.
+/// a coordinate system's turns one value, else per key.
 fn feature(walk: &mut Walk, base: Option<&Value>, ours: &Value, theirs: &Value) -> Value {
     let ty = |v: &Value| (v.get("type").cloned(), v.get("by").cloned());
     let same_type = match base {
@@ -265,6 +265,11 @@ fn feature(walk: &mut Walk, base: Option<&Value>, ours: &Value, theirs: &Value) 
             } else {
                 walk.whole(Some(b), ours, theirs)
             }
+        }
+        // A coordinate system's turns are one value: their order is their
+        // meaning (ryucad 46.C).
+        Some(b) if same_type && ty(b).0 == Some(json!("coordinate_system")) => {
+            atomic(walk, b, ours, theirs, &["rotate"])
         }
         Some(b) if same_type => walk
             .value("", Some(b), Some(ours), Some(theirs))
@@ -2401,6 +2406,34 @@ mod tests {
         let theirs = path(json!([a]), json!({}));
         let m = merge(Some(&base), &ours, &theirs);
         assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/segments"]);
+    }
+
+    #[test]
+    fn a_coordinate_systems_turns_are_one_value() {
+        let cs = |extra: Value| {
+            let mut v = json!({"format": 33, "kind": "ryucad.feature",
+                "type": "coordinate_system", "by": "offset", "from": "world",
+                "translate": ["0 mm", "0 mm", "5 mm"],
+                "rotate": [{"about": "z", "angle": "90 deg"}]});
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            v
+        };
+        let base = cs(json!({}));
+        // One side turns it further, the other moves it: both land.
+        let ours = cs(json!({"rotate": [{"about": "z", "angle": "90 deg"},
+                                        {"about": "x", "angle": "10 deg"}]}));
+        let theirs = cs(json!({"translate": ["0 mm", "0 mm", "8 mm"]}));
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(m.is_clean(), "{:?}", m.conflicts);
+        assert_eq!(m.value["rotate"], ours["rotate"]);
+        assert_eq!(m.value["translate"][2], "8 mm");
+        // Both turn it, differently: one conflict at /rotate, never inside.
+        let ours = cs(json!({"rotate": [{"about": "z", "angle": "60 deg"}]}));
+        let theirs = cs(json!({"rotate": [{"about": "z", "angle": "45 deg"}]}));
+        let m = merge(Some(&base), &ours, &theirs);
+        assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/rotate"]);
     }
 
     #[test]

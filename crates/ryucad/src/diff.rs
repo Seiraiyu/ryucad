@@ -382,6 +382,19 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
                 }
             }
         }
+        // A coordinate system's turns on one line, as a merge takes them
+        // (ryucad 46.C): `rotate = [z 90 deg, x 15 deg]`.
+        Some("ryucad.feature")
+            if o.get("type").and_then(Value::as_str) == Some("coordinate_system") =>
+        {
+            if let Some(Value::Array(turns)) = rest.remove("rotate") {
+                let items: Vec<String> = turns
+                    .iter()
+                    .map(|t| format!("{} {}", scalar(&t["about"]), scalar(&t["angle"])))
+                    .collect();
+                lines.push(format!("rotate = [{}]", items.join(", ")));
+            }
+        }
         // A split's tool on one line: `tool = body parting`, or
         // `tool = faces k/<hex>, k/<hex>`.
         Some("ryucad.feature") if o.get("type").and_then(Value::as_str) == Some("split") => {
@@ -3797,6 +3810,21 @@ mod tests {
         assert!(
             text(v).contains("points = [origin, s/p3, q1]\n"),
             "a datum's points are one line"
+        );
+    }
+
+    #[test]
+    fn a_coordinate_system_reads_one_line_per_field() {
+        let v = json!({"format": 33, "kind": "ryucad.feature", "type": "coordinate_system",
+            "by": "offset", "from": {"feature": "cs1"}, "translate": ["0 mm", "0 mm", "5 mm"],
+            "rotate": [{"about": "z", "angle": "90 deg"}, {"about": "x", "angle": "tilt"}]});
+        assert_eq!(
+            text(v),
+            "ryucad.feature coordinate_system (format 33)\n\
+             by = offset\n\
+             from = cs1\n\
+             rotate = [z 90 deg, x tilt]\n\
+             translate = [0 mm, 0 mm, 5 mm]\n"
         );
     }
 

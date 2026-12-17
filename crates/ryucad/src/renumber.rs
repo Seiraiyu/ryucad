@@ -1915,6 +1915,40 @@ mod tests {
     }
 
     #[test]
+    fn a_coordinate_system_follows_what_it_reads() {
+        let cs = json!({"format": 33, "kind": "ryucad.feature", "type": "coordinate_system",
+            "by": "points", "origin": {"feature": "s", "entity": "p1"},
+            "on_x": {"feature": "q1"}, "in_xy": "origin"});
+        let off = json!({"format": 33, "kind": "ryucad.feature", "type": "coordinate_system",
+            "by": "offset", "from": {"feature": "cs1"}});
+        let f = files(&[
+            ("parts/a/features/cs1.json", cs),
+            ("parts/a/features/cs2.json", off),
+        ]);
+        let read = |o: &Files, p: &str| serde_json::from_slice::<Value>(&o[p]).unwrap();
+        let r = Rename::Feature {
+            part: "a".into(),
+            from: "s".into(),
+            to: "s-1".into(),
+        };
+        let out = renumbered(&f, &r, &BTreeMap::new());
+        assert_eq!(
+            read(&out, "parts/a/features/cs1.json")["origin"],
+            json!({"feature": "s-1", "entity": "p1"})
+        );
+        let r = Rename::Feature {
+            part: "a".into(),
+            from: "cs1".into(),
+            to: "cs9".into(),
+        };
+        let out = renumbered(&f, &r, &BTreeMap::new());
+        assert_eq!(
+            read(&out, "parts/a/features/cs2.json")["from"],
+            json!({"feature": "cs9"})
+        );
+    }
+
+    #[test]
     fn datums_follow_what_they_read() {
         // Theirs' sketch `s` collided and is `s-1` now, then its point p3
         // is p4: a plane through them and a point on it follow.

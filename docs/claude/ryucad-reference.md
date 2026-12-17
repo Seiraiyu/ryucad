@@ -35,3 +35,45 @@ The design is document 447 in the Coxswain planning project `ryucad-ryukei`; thi
 - **Appearance.** A colour on a face a later feature split colours every piece (`All`): drawn solids carry their lineage (`appearance::Drawn::lineage`), an entry naming a piece itself wins over a followed one whichever key sorts first, and such an entry is neither `appearance_unresolved` nor refused by `appearance.set`.
 - **Not followed.** Drawing annotations and viewer annotations keep `explain_gone` with candidates (their values depend on extent); a redrawn sketch's new names have no lineage and still fail (`tests/names.rs`).
 - **Testing.** `reference::tests` (a sketch on a split top following its first piece and resolving directly once whole, an extract taking both pieces, a projection of a split edge refused, a piece offset off the old plane refused), `assembly::tests::a_connector_follows_a_split_in_the_release_a_label_places`, `appearance::tests::a_colour_on_a_split_face_colours_every_piece`, `doctor::tests::a_reference_that_follows_a_split_face_is_a_warning`, `mate::tests::the_edit_that_breaks_a_mate_warns_of_it` (#155's edit now a skim that takes the face away, since a split is followed), `tests/candidates.rs` (#156's bore and mate through the CLI in process and through a daemon, `check` warning), `tests/recompute.rs`'s `followed_references_recompute_as_from_nothing`.
+
+## Coordinate systems (decided in ryucad phase 46)
+
+The design is document 1404 in the Coxswain planning project `ryucad-ryukei`; this is its plan 46.C (phases 5 and 6, issue #1330).
+
+- **The datum.** Feature type `coordinate_system` (`doc::datum::Datum::System`, feature format 33 for files holding one): an origin and three right-handed unit axes, `by`:
+  - `axes`: `origin` (a point), `z` (an axis, or a plane's normal) and `x` (an axis, projected normal to z);
+  - `plane`: `plane` (its frame as a sketch on it sees it) with `origin?` (projected);
+  - `points`: `origin`, `on_x` and `in_xy`;
+  - `offset`: `from` (`"world"` or another coordinate system, `{feature}`), `translate` (three lengths in from's axes) and `rotate` (`[{about: x|y|z, angle}]` about its own moving axes, as mate offsets turn; built through `connector::offset`, so quarter turns about x and y are exact).
+
+  Quantities are expressions. Refusals:
+  - `datum_degenerate`: x along z, `on_x` at the origin, or collinear points;
+  - `reference_wrong_kind` (`wanted: ["a coordinate system"]`): an offset from anything but a coordinate system;
+  - `invalid_document` at `/from`: any other reference form.
+- **As geometry.** `datum::Made` keeps a system as its xy plane (`geom`, whose frame is the system) with `system: true`, so a connector, a section, `camera --normal-to`, a sketch and a drawing take its frame exactly with no code of their own. The resolver's `Made::gives()` offers its plane, its z axis and its origin, in that order. `Located.system` says which datums are systems. Its hash is a tag `3.0` and its frame's bits; no other datum's hash moved.
+- **Measure.** `frame` takes a system of a part or of an occurrence (placed by its pose):
+  - two picks: `components` along its axes;
+  - one point (a vertex, a datum point, a sketch point, a free point): `coordinates: {x, y, z}` in it (a datum plane's frame gives no coordinates);
+  - a system alone: `{kind: "coordinate system", origin, x, y, z}`;
+  - a system against another reference: its origin.
+
+  A sketch point (`<part>/<sketch>/<point>`, or through an occurrence) is measured as a point: alone `{origin, entity, kind: "sketch point"}`, paired in closed form. A sketch's lines, arcs and circles are still refused. Both answer with rule `datum` (`measure/rules.rs::closed_form`), so their picks are never resolved as solids.
+- **Shown.**
+  - Renders and the app draw a triad in `AXIS_X/Y/Z` a tenth of the part's box diagonal long (5 mm at least), labelled at z's tip (`DatumShape::System`, `DatumLines::axes`); a highlight paints all three.
+  - `inspect` and rebuild reports give `{kind: "coordinate_system", origin_m, x, y, z}`.
+  - The tree's icon is `crosshair`.
+  - The property panel edits `translate` and each turn's angle.
+  - The Measure frame picker lists datum planes and coordinate systems.
+- **Git.** Textconv writes `rotate` on one line (`rotate = [z 90 deg, x 15 deg]`). The merge driver takes `rotate` as one value. Renumbering follows its references generically.
+- **Protocol and CLI.** New fields `z`, `on_x`, `in_xy`, `translate` and `rotate` (`[]` takes either of the last two away). CLI: `--z`, `--origin` and `--x` take references (no commas), plus `--on-x`, `--in-xy`, `--translate X,Y,Z` (`--no-translate`) and `--rotate AXIS=ANGLE` repeated (`--no-rotate`).
+- **Testing.**
+  - `doc::datum` round trips and refusals;
+  - `datum::tests`: each construction against exact frames, refusals, the resolver's kinds;
+  - `measure::tests::components_and_coordinates_in_a_coordinate_system`;
+  - `mate::tests::a_connector_at_a_coordinate_system_takes_its_frame`;
+  - the server's inspect, measure and render tests;
+  - `measure::tests::a_sketch_point_is_measured_as_a_point`;
+  - `tests/datums.rs`: a sketch on one, a mate to one, Measure in an occurrence's, a turned occurrence's sketch point;
+  - `tests/cli.rs`'s `coordinate_systems_from_the_cli`;
+  - the `coordinate_systems` golden section;
+  - the `feature` fuzz target's four seeds and the `merge` target's `0xe1` mode.
