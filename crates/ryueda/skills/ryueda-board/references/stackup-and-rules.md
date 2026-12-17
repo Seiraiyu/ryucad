@@ -27,6 +27,24 @@ ryueda board edit main --stackup '{"layers":[{"kind":"copper","thickness_nm":350
 
 Long JSON is easier in a file: `--stackup @stackup.json`, or `-` to read stdin.
 
+### Roles, spans, finish and the fab's builds
+
+A copper layer can be a `plane` (with its `nets`) or `mixed`. A dielectric can say `form: core|prepreg`. `spans` lists the vias the board may make, and `finish`, `mask_colour`, `silk_colour` and `thickness_tolerance_ppm` say how it is built. All are optional.
+
+```sh run=divider
+ryueda preset stackups jlc-4l
+ryueda board stackup main
+```
+
+- **`board stackup B`** prints the stackup as a table: each copper layer's weight in ounces, role and plane nets; the total against the preset's thickness; the spans; the fab build it matches (`template`) and those the preset offers (`offered`); each impedance class's solved width per signal layer; and its warnings.
+- **`--stackup JSON|template:ID`** on `board stackup` answers the same for a stackup you propose, written nowhere: try a plane layer or a different build before writing it.
+- **`board edit B --stackup template:ID`** takes one of the preset's builds.
+- **Warnings, never errors:**
+  - `board_stackup_unoffered`: the stackup is none of the preset's builds, so the fab may not make it;
+  - `stackup_role`: a plane layer carries tracks of another net;
+  - `stackup_plane_empty`: a plane net has no pour on its layer.
+- **`drc_via_span`** is an error. With `spans`, every via must run between a declared span's layers; without them, the preset says (through only on `jlc-2l` and `jlc-4l`).
+
 ## Rules
 
 ```sh run=divider
@@ -35,6 +53,8 @@ ryueda board rules set main clearance=0.15mm track_width=0.2mm via=0.3mm,0.6mm
 ryueda board rules explain main R1/1
 ryueda board rules unset main clearance
 ```
+
+`board rules show B` answers `floors`, the least each rule may be on the board's preset. `class list --members` lists each class's nets (`<block>/<net>`) and rails (`rail/<id>`); `net edit <block>/<net> --class C` moves one.
 
 - **The keys.** Lengths: `clearance`, `track_width`, `via=DRILL,DIAMETER`, `hole_clearance`, `edge_clearance`, `courtyard_clearance`, `placement_grid`. Pours: `pour.clearance`, `pour.min_width`, `pour.thermal_gap`, `pour.thermal_spoke`. Pairs: `pair.gap`, `pair.width`, `pair.uncoupled_max`, `pair.skew_max`, `pair.via_pitch`. Lengths and tuning: `length.min`, `length.max`, `length.match`, `tune.amplitude`, `tune.spacing`. Per layer: `layer.<L>.track_width`, `layer.<L>.pair.gap`, `layer.<L>.pair.width`. Power integrity: `pi.*`. `board rules set --help` has the full list.
 - **`rules show`.** Gives each rule with its `source`: the preset, the board, a class, or ryueda's default.
