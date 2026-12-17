@@ -290,5 +290,5 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
 - **The flat.** A rim loop's pieces between runs bordering a form, each run bounded by open faces, are joined end to start across the form's mouth by a straight segment naming the open face: the blank's straight edge. A bead across a plate splits its side in two, so pieces join across loops.
 - **Footprints** end on the wall; `form_footprint` gives the polygon and its sides on the wall.
 - **Names.** An end's kind changes nothing at the other end; along the sweep only the leads, which merge with a cap's (and into the plate when pressed).
-- **Timings** (release, cox-worker-2, one thread): TIMINGS.
+- **Timings** (release, cox-worker-2, one thread, quiet machine): `form` takes 4.4-5.3 ms for a bead open at both ends, 33 ms for a line-arc-line bead open at both ends and 30-31 ms for a strip open along the edge; a bead with one round end takes 3.5-4.9 s, which is its cap (#1541). ryucad's forms bar: cold 16.9 s against the kernel's 15.9 s (ratio 1.07, bar 1.5), warm `flat.get` 3 ms.
 - **`FormIn`'s `Debug`** leaves out an empty `open`, so models of closed forms hash as before.
