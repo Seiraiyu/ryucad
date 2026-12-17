@@ -75,6 +75,9 @@ pub struct Session {
     dry: Option<Option<Dry>>,
     /// Whether the request asked for a brief answer (ryueda 8.A, #1170).
     pub(crate) brief: bool,
+    /// Whether the request may write DRC errors (`--allow-errors`, ryueda
+    /// 15.A), set and cleared beside `brief`.
+    pub(crate) allow_errors: bool,
     /// The last [`NETLISTS`] designs flattened from the working files,
     /// most recently used first: dropped whenever the project is read
     /// again ([`Session::set_project`]).
@@ -339,6 +342,7 @@ impl Session {
             befores: Vec::new(),
             dry: None,
             brief: false,
+            allow_errors: false,
             netlists: Vec::new(),
             sims: Vec::new(),
             channels: Vec::new(),

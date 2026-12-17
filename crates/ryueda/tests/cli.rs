@@ -9932,6 +9932,31 @@ fn a_near_via_lands_off_its_surface_pad() {
     }
 }
 
+/// ryueda 15.A: --allow-errors is one global flag; before a command's
+/// words or after, it means the same.
+#[test]
+fn allow_errors_is_global() {
+    let p = Pair::breakout();
+    let (c, v) = p.both_in("board", &["--allow-errors", "board", "list"]);
+    assert_eq!(c, 1, "a read refuses --allow-errors: {v}");
+    assert_eq!(v["error"]["code"], json!("invalid_param"), "{v}");
+    assert_eq!(
+        v["error"]["details"]["flag"],
+        json!("--allow-errors"),
+        "{v}"
+    );
+    let (c, v) = p.both_in(
+        "board",
+        &["--allow-errors", "net", "add", "sensor", "SPARE"],
+    );
+    assert_eq!(c, 0, "{v}");
+    let (c, v) = p.both_in(
+        "board",
+        &["net", "add", "sensor", "SPARE2", "--allow-errors"],
+    );
+    assert_eq!(c, 0, "{v}");
+}
+
 /// #1565: board writes refuse a write that adds a DRC error, as `route`
 /// does, unless --allow-errors; nothing is written when refused.
 #[test]

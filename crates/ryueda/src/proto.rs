@@ -1247,10 +1247,6 @@ pub enum Request {
     },
     #[serde(rename = "board.track.add")]
     BoardTrackAdd {
-        /// Write even when the write adds DRC errors (#1565); refused
-        /// with `route_blocked` otherwise.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        allow_errors: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
@@ -1270,10 +1266,6 @@ pub enum Request {
     },
     #[serde(rename = "board.track.edit")]
     BoardTrackEdit {
-        /// Write even when the write adds DRC errors (#1565); refused
-        /// with `route_blocked` otherwise.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        allow_errors: bool,
         board: String,
         track: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1346,10 +1338,6 @@ pub enum Request {
     /// Vias: one (`net`, `at`, `drill`, `diameter`, `id`) or `ops`.
     #[serde(rename = "board.via.add")]
     BoardViaAdd {
-        /// Write even when the write adds DRC errors (#1565); refused
-        /// with `route_blocked` otherwise.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        allow_errors: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
@@ -1405,10 +1393,6 @@ pub enum Request {
     /// Unplated holes: one (`at`, `drill`, `id`) or `ops`.
     #[serde(rename = "board.hole.add")]
     BoardHoleAdd {
-        /// Write even when the write adds DRC errors (#1565); refused
-        /// with `route_blocked` otherwise.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        allow_errors: bool,
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<Value>,
@@ -2056,7 +2040,7 @@ pub enum Request {
     /// Excellon drills, the BOM and pick and place (and both in the
     /// preset's assembly form) and `manifest.json`, each file's `text` in
     /// the answer. `drc_failed` while the board has a DRC error, unless
-    /// `allow_errors`.
+    /// the call's `allow_errors` (its [`Preview`]).
     /// A board's mechanical description, its PCBA document (ryueda 9.B):
     /// the document's text and the model files it names, or with `check`
     /// (a document's absolute path) whether that file is what would be
@@ -2072,8 +2056,6 @@ pub enum Request {
     #[serde(rename = "board.export")]
     BoardExport {
         board: String,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        allow_errors: bool,
         /// `gerber`, `ipc2581`, or both; `gerber` alone when empty
         /// (ryueda 9.A).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3212,8 +3194,7 @@ impl Call {
             };
             preview.dry_run = take("dry_run", OWN_DRY.contains(&method))?;
             preview.brief = take("brief", OWN_BRIEF.contains(&method))?;
-            // `board export` reads its own (a read that refuses on DRC).
-            preview.allow_errors = take("allow_errors", method == "board.export")?;
+            preview.allow_errors = take("allow_errors", false)?;
         }
         Ok(Call {
             req: Request::from_rpc(method, Some(params))?,
@@ -3539,7 +3520,6 @@ mod tests {
                 id: None,
                 ops: None,
                 expected_revision: None,
-                allow_errors: false,
             },
             Request::LibAdd {
                 alias: "passives".into(),

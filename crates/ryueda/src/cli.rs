@@ -44,6 +44,12 @@ struct Cli {
     /// code and the first five added and removed, not every finding.
     #[arg(long, global = true)]
     brief: bool,
+    /// For any write: write it even if it adds DRC errors; without it, a
+    /// write that adds one is refused with route_blocked and the findings.
+    /// The answer lists what was let through (`allowed`). Also for `board
+    /// export`, which refuses a board with DRC errors.
+    #[arg(long, global = true)]
+    allow_errors: bool,
     /// For any write: mark it with an assumption (ryueda 19.A), a value
     /// nobody has confirmed, saying what it assumes; with --confirm, what
     /// would confirm it. The write and its mark are one change, undone
@@ -3116,8 +3122,6 @@ enum BoardCmd {
         /// files are replaced).
         #[arg(long)]
         out: PathBuf,
-        #[arg(long)]
-        allow_errors: bool,
         /// What to write: `gerber` (the fabrication package: Gerbers,
         /// drills, BOM and pick and place; the default) or `ipc2581`
         /// (`<board>.ipc2581.xml`, IPC-2581 revision C); give it twice
@@ -3158,10 +3162,6 @@ enum TrackCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "width", "path", "id"])]
         ops: Option<String>,
-        /// Write even if the write adds DRC errors; without it, such a
-        /// write is refused with route_blocked and the findings, as route's.
-        #[arg(long)]
-        allow_errors: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3189,10 +3189,6 @@ enum TrackCmd {
         /// Unlock it.
         #[arg(long)]
         unlock: bool,
-        /// Write even if the write adds DRC errors; without it, such a
-        /// write is refused with route_blocked and the findings, as route's.
-        #[arg(long)]
-        allow_errors: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3272,10 +3268,6 @@ enum ViaCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id", "diameter_on", "unused"])]
         ops: Option<String>,
-        /// Write even if the write adds DRC errors; without it, such a
-        /// write is refused with route_blocked and the findings, as route's.
-        #[arg(long)]
-        allow_errors: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3344,10 +3336,6 @@ enum HoleCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "OPS", conflicts_with_all = ["at", "drill", "id"])]
         ops: Option<String>,
-        /// Write even if the write adds DRC errors; without it, such a
-        /// write is refused with route_blocked and the findings, as route's.
-        #[arg(long)]
-        allow_errors: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -6935,7 +6923,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             stackup,
             preset,
             expect,
-        }) => Request::BoardEdit { 
+        }) => Request::BoardEdit {
             preset: preset.clone(),
             board: board.clone(),
             name: name.clone(),
@@ -7148,7 +7136,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ask["net"] = serde_json::json!(net);
             Request::BoardPair { board: board.clone(), ask, expected_revision: expect.expect.clone() }
         }
-        Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, allow_errors, expect })) => Request::BoardTrackAdd { allow_errors: *allow_errors,
+        Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, expect })) => Request::BoardTrackAdd {
             board: board.clone(),
             net: net.clone(),
             layer: layer.clone(),
@@ -7158,10 +7146,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Track(TrackCmd::Edit { board, track, net, layer, width, path, ops, lock, unlock, allow_errors, expect })) => match ops {
+        Command::Board(BoardCmd::Track(TrackCmd::Edit { board, track, net, layer, width, path, ops, lock, unlock, expect })) => match ops {
             Some(o) => {
                 let (net, layer, width, path) = track_edit_ops(&json_arg("--ops", o)?)?;
-                Request::BoardTrackEdit { allow_errors: *allow_errors,
+                Request::BoardTrackEdit {
                     board: board.clone(),
                     track: track.clone(),
                     net,
@@ -7172,7 +7160,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                     expected_revision: expect.expect.clone(),
                 }
             }
-            None => Request::BoardTrackEdit { allow_errors: *allow_errors,
+            None => Request::BoardTrackEdit {
                 board: board.clone(),
                 track: track.clone(),
                 net: net.clone(),
@@ -7204,7 +7192,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             tracks: tracks.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, diameter_on, unused, ops, allow_errors, expect })) => Request::BoardViaAdd { allow_errors: *allow_errors,
+        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, diameter_on, unused, ops, expect })) => Request::BoardViaAdd {
             diameter_on: diameter_on.clone(),
             unused: unused.clone(),
             board: board.clone(),
@@ -7218,7 +7206,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, diameter_on, unused, expect })) => Request::BoardViaEdit { 
+        Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, diameter_on, unused, expect })) => Request::BoardViaEdit {
             board: board.clone(),
             via: via.clone(),
             lock: lock_arg(*lock, *unlock),
@@ -7231,7 +7219,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             vias: vias.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, id, ops, allow_errors, expect })) => Request::BoardHoleAdd { allow_errors: *allow_errors,
+        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, id, ops, expect })) => Request::BoardHoleAdd {
             board: board.clone(),
             at: at.as_deref().map(|a| point_arg("--at", a)).transpose()?,
             drill: drill.clone(),
@@ -7868,13 +7856,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         },
         Command::Board(BoardCmd::Export {
             board,
-            allow_errors,
             formats,
             time_stamp,
             ..
         }) => Request::BoardExport {
             board: board.clone(),
-            allow_errors: *allow_errors,
             formats: formats.clone(),
             time_stamp: time_stamp.clone(),
         },
@@ -8187,7 +8173,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 }
             }
             let mut req = Call::from(req);
-            req.set_preview(cli.dry_run, cli.brief, false)?;
+            req.set_preview(cli.dry_run, cli.brief, cli.allow_errors)?;
             if let Request::RequestCancel { name, .. } = &mut req.req {
                 *name = participant(cli);
             }

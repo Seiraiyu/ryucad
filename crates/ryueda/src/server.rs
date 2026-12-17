@@ -411,6 +411,7 @@ pub fn answer(
                 session.begin_dry();
             }
             session.brief = brief;
+            session.allow_errors = preview.allow_errors;
             let r = working(session, live.as_deref_mut(), me, req, job);
             let r = r.map(|mut a| {
                 // A dry undo previews its files as a write does (Task 9).
@@ -434,6 +435,7 @@ pub fn answer(
                 a
             });
             session.brief = false;
+            session.allow_errors = false;
             if dry {
                 session.end_dry();
                 r.map(|mut a| {
@@ -1527,6 +1529,8 @@ fn dispatch(
     req: Request,
     job: &ryu_session::job::Job,
 ) -> Result<Value> {
+    // `--allow-errors` (ryueda 15.A), from the call's preview.
+    let allow_errors = session.allow_errors;
     match req {
         Request::Resolve { refs, .. } => crate::anchor::stand_all(session.project(), &refs),
         Request::Query {
@@ -2819,7 +2823,6 @@ fn dispatch(
             ..
         } => crate::board::routecmd::via_move(session, &board, &ask, expected_revision.as_deref()),
         Request::BoardTrackAdd {
-            allow_errors,
             board,
             net,
             layer,
@@ -2839,7 +2842,6 @@ fn dispatch(
             )
         }
         Request::BoardTrackEdit {
-            allow_errors,
             board,
             track,
             net,
@@ -2912,7 +2914,6 @@ fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::BoardViaAdd {
-            allow_errors,
             board,
             net,
             at,
@@ -2957,7 +2958,6 @@ fn dispatch(
             expected_revision,
         } => crate::board::route::via_delete(session, &board, &vias, expected_revision.as_deref()),
         Request::BoardHoleAdd {
-            allow_errors,
             board,
             at,
             drill,
@@ -3270,7 +3270,6 @@ fn dispatch(
         ),
         Request::BoardExport {
             board,
-            allow_errors,
             formats,
             time_stamp,
         } => crate::board::export::package(
