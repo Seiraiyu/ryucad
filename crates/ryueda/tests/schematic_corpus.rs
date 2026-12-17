@@ -712,9 +712,12 @@ fn nets_are_named_by_name_in_every_command() {
     );
 }
 
-/// Plan 3.A: the front end's root block scores 100 once its three
-/// untitled regions are titled, so its fall to 94 is design 519's
-/// sch_region_untitled alone, not a worse drawing. Release only.
+/// Plan 3.A: titling the front end's three untitled regions gives back
+/// exactly design 519's sch_region_untitled points, so that fall is the
+/// titles alone, not a worse drawing. Since ryueda 18.B's readable IDs
+/// order its nets by name, IV_L_N's wires jog once (`sch_jog`, 2 points):
+/// 92 untitled, 98 titled, and the jog the only finding left. Release
+/// only.
 #[test]
 #[cfg_attr(debug_assertions, ignore)]
 fn amp_titled_scores_full() {
@@ -722,7 +725,7 @@ fn amp_titled_scores_full() {
     let (board, _) = fresh(dir.path(), "frontend");
     let d = ryueda(&board, 1, &["describe", "--block", "amp"]);
     let sheet = &d["blocks"][0]["sheets"][0];
-    assert_eq!(sheet["score"], 94, "{}", sheet["findings"]);
+    assert_eq!(sheet["score"], 92, "{}", sheet["findings"]);
     let untitled: Vec<String> = sheet["regions"]
         .as_array()
         .unwrap()
@@ -740,7 +743,14 @@ fn amp_titled_scores_full() {
     ryueda(&board, 1, &args);
     let d = ryueda(&board, 1, &["describe", "--block", "amp"]);
     let sheet = &d["blocks"][0]["sheets"][0];
-    assert_eq!(sheet["score"], 100, "{}", sheet["findings"]);
+    assert_eq!(sheet["score"], 98, "{}", sheet["findings"]);
+    let left: Vec<&str> = sheet["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(left, ["sch_jog"], "{}", sheet["findings"]);
 }
 
 /// `v` without its revisions, at any depth.
