@@ -44,6 +44,12 @@ pub fn req(method: &str, params: Value) -> Request {
     Request::from_rpc(method, Some(params)).expect("a request this build knows")
 }
 
+/// A request with its preview (ryueda 15.A): `dry_run` and the rest read
+/// from the params' top level, as the daemon reads them.
+pub fn call(method: &str, params: Value) -> Call {
+    Call::from_rpc(method, Some(params)).expect("a request this build knows")
+}
+
 /// A camera as `view.set` takes it.
 pub fn to_nm(c: &Camera) -> Value {
     json!({
@@ -259,6 +265,16 @@ enum Why {
     Comments,
     /// A comment's write: its failure toasts; posted, the draft goes.
     Comment(&'static str),
+    /// The Rules tile's reads (ryueda 19.D).
+    BoardRules,
+    RuleKinds,
+    Classes,
+    /// A dry run of the Rules tile's edits, for the edits it was asked with.
+    RulesPreview(BTreeMap<String, String>),
+    /// A rule, class, ERC or lint write: its failure toasts under the title.
+    RulesWrite(&'static str),
+    /// `board.rules.explain` for the Rules tile's Why?.
+    Explain,
     Quiet,
 }
 
@@ -387,6 +403,16 @@ pub struct Window {
     /// A comment was chosen or made: the app opens the Comments tile
     /// ([`Window::take_open_comments`]).
     open_comments: bool,
+    /// The Rules tile's model (ryueda 19.D).
+    pub rules: crate::core::rules::Rules,
+    /// The Rules tile was asked for: the app opens it
+    /// ([`Window::take_open_rules`]).
+    open_rules: bool,
+    /// When the Rules tile's edits are dry-run: 300 ms after the last.
+    rules_due: Option<Instant>,
+    /// The project's default unit (`project.info`), what a length typed
+    /// without one is read in.
+    pub unit: ryueda::units::Unit,
     /// What a headless test's detached link was sent.
     #[cfg(test)]
     test: Option<tests::Line>,
@@ -545,6 +571,10 @@ impl Window {
             board_active: false,
             comments: Default::default(),
             open_comments: false,
+            rules: Default::default(),
+            open_rules: false,
+            rules_due: None,
+            unit: ryueda::units::Unit::Mm,
             #[cfg(test)]
             test: None,
         }
@@ -556,6 +586,13 @@ impl Window {
 
     fn send(&mut self, r: Request, why: Why) -> u64 {
         let t = self.link.send(Call::from(r));
+        self.pending.insert(t, why);
+        t
+    }
+
+    /// Sends a request with its preview (a dry run).
+    fn send_call(&mut self, c: Call, why: Why) -> u64 {
+        let t = self.link.send(c);
         self.pending.insert(t, why);
         t
     }
@@ -695,6 +732,56 @@ impl Window {
     /// opens the Comments tile.
     pub fn take_open_comments(&mut self) -> bool {
         std::mem::take(&mut self.open_comments)
+    }
+
+    /// Opens the Rules tile and reads what it shows (ryueda 19.D): the
+    /// board's rules (the shown board's, else the first), the kinds and
+    /// the classes with their members.
+    pub fn open_rules(&mut self) {
+        self.open_rules = true;
+        self.send(req("board.rules.kinds", json!({})), Why::RuleKinds);
+        self.ask_rules();
+    }
+
+    /// Whether the Rules tile was asked for since the last call.
+    pub fn take_open_rules(&mut self) -> bool {
+        std::mem::take(&mut self.open_rules)
+    }
+
+    fn ask_rules(&mut self) {
+        let board = self
+            .board
+            .as_ref()
+            .map(|b| b.id.clone())
+            .or_else(|| self.nav.boards.first().map(|b| b.0.clone()));
+        if let Some(b) = board {
+            self.send(
+                req("board.rules.show", json!({"board": b})),
+                Why::BoardRules,
+            );
+        }
+        self.send(req("class.list", json!({"members": true})), Why::Classes);
+    }
+
+    /// A Rules tile edit: its dry run goes 300 ms after typing stops.
+    pub fn rules_edited(&mut self, now: Instant) {
+        self.rules.preview = None;
+        self.rules_due = Some(now + Duration::from_millis(300));
+    }
+
+    /// Sends the Rules tile's edits for real; the answer reads the rules
+    /// again and clears the edits.
+    pub fn apply_rules(&mut self) {
+        for (method, p) in self.rules.writes(false) {
+            self.send_call(call(method, p), Why::RulesWrite("Rules"));
+        }
+    }
+
+    /// One of the Rules tile's other writes (`net.edit`, `rail.edit`,
+    /// `class.add`, `erc.configure`, `lint.configure`, `board.rules.add`…),
+    /// with the project's or the board's revision expected by the caller.
+    pub fn rules_write(&mut self, method: &str, params: Value, title: &'static str) {
+        self.send_call(call(method, params), Why::RulesWrite(title));
     }
 
     /// Reads the merge's status again, aside.
@@ -1904,6 +1991,10 @@ impl Window {
                         self.scene_error = Some(e);
                     }
                     Why::Write(title) | Why::Comment(title) => self.toasts.error(title, &e, 0, now),
+                    Why::BoardRules => self.rules.error = Some(e),
+                    Why::RulesPreview(_) => self.rules.preview = None,
+                    Why::RulesWrite(title) => self.toasts.error(title, &e, 0, now),
+                    Why::Explain => self.toasts.error("Why?", &e, 0, now),
                     Why::Find(t) => self.find.answered(&t, Err(e)),
                     Why::FindSelect => self.toasts.error("Find", &e, 0, now),
                     Why::Act => self.chain_refused(&e),
@@ -2052,6 +2143,16 @@ impl Window {
             }
             Why::Activity => self.activity = lists::activity(&v),
             Why::Comments => self.comments.read(&v),
+            Why::BoardRules => self.rules.read(&v),
+            Why::RuleKinds => self.rules.read_kinds(&v),
+            Why::Classes => self.rules.read_classes(&v),
+            Why::RulesPreview(asked) => self.rules.previewed(asked, &v),
+            Why::RulesWrite(_) => {
+                self.rules.edits.clear();
+                self.rules.preview = None;
+                self.ask_rules();
+            }
+            Why::Explain => self.rules.explained = Some(v),
             Why::Comment(title) => {
                 // Posted: the draft goes and the new comment is chosen.
                 if title == "Comment" {
@@ -2138,6 +2239,9 @@ impl Window {
             }
             Why::MergeStatus => self.merge_now(Merge::answered(self.merge.as_ref(), Ok(v))),
             Why::ProjectInfo => {
+                if let Ok(u) = serde_json::from_value(v["default_unit"].clone()) {
+                    self.unit = u;
+                }
                 self.revisions = Revisions::read(&v);
                 self.revisions_read();
             }
@@ -2231,6 +2335,10 @@ impl Window {
                     .any(|k| k.as_str().is_some_and(|k| k.starts_with("board/")))
                 {
                     self.send(req("board.list", json!({})), Why::Boards);
+                }
+                // The Rules tile follows what moved (ryueda 19.D).
+                if self.rules.show.is_some() {
+                    self.ask_rules();
                 }
             }
             "participant.changed" => {
@@ -2438,6 +2546,14 @@ impl Window {
                 self.send(req("view.set", p), Why::Quiet);
             }
         }
+        if self.rules_due.is_some_and(|t| now >= t) {
+            self.rules_due = None;
+            let asked = self.rules.edits.clone();
+            for (method, p) in self.rules.writes(true) {
+                self.send_call(call(method, p), Why::RulesPreview(asked.clone()));
+            }
+        }
+        let rules = self.rules_due.map(|t| t.saturating_duration_since(now));
         let flash = self.flash.due().then_some(Duration::from_millis(33));
         let compare = self.blink.of.as_ref().map(|_| COMPARE_EVERY);
         let unloaded = self.unloaded.then_some(COMPARE_EVERY);
@@ -2447,6 +2563,7 @@ impl Window {
             flash,
             compare,
             unloaded,
+            rules,
         ]
         .into_iter()
         .flatten()
@@ -2707,6 +2824,13 @@ pub(crate) mod tests {
             self.board_moved(from_nm((centre, zoom)));
         }
 
+        /// Ticks at `d` from now and says what that sent.
+        pub fn tick_after_for_test(&mut self, d: Duration) -> Vec<Asked> {
+            self.sent_for_test();
+            self.tick(Instant::now() + d);
+            self.sent_for_test()
+        }
+
         /// Ticks as a frame would, well after the last, and says what
         /// that sent.
         pub fn tick_for_test(&mut self) -> Vec<Asked> {
@@ -2944,9 +3068,80 @@ pub(crate) mod tests {
                 json!({"board": "b", "planes": "binary", "rev": "HEAD"}),
             ),
             ("diff", json!({"from": "HEAD", "boards": true})),
+            // ryueda 19.D: the Rules tile's reads, dry runs and writes.
+            ("board.rules.kinds", json!({})),
+            ("board.rules.show", json!({"board": "b"})),
+            ("class.list", json!({"members": true})),
+            (
+                "board.rules.set",
+                json!({"board": "b", "set": ["clearance=0.1mm"], "expected_revision": "r", "dry_run": true}),
+            ),
+            (
+                "board.rules.unset",
+                json!({"board": "b", "class": "power", "keys": ["clearance"], "expected_revision": "r"}),
+            ),
+            (
+                "board.rules.explain",
+                json!({"board": "b", "refs": ["track/t1", "track/t2"]}),
+            ),
         ] {
-            assert!(Request::from_rpc(m, Some(p.clone())).is_ok(), "{m} {p}");
+            assert!(Call::from_rpc(m, Some(p.clone())).is_ok(), "{m} {p}");
         }
+    }
+
+    #[test]
+    fn the_rules_tile_asks_previews_and_applies() {
+        let mut w = Window::for_test();
+        w.answer_for_test(
+            "board.list",
+            json!({"boards": [{"id": "b1", "name": "buck"}]}),
+        );
+        w.sent_for_test();
+        w.open_rules();
+        let asked: Vec<String> = w.sent_for_test().into_iter().map(|a| a.method).collect();
+        assert!(asked.contains(&"board.rules.kinds".to_owned()), "{asked:?}");
+        assert!(asked.contains(&"board.rules.show".to_owned()), "{asked:?}");
+        assert!(asked.contains(&"class.list".to_owned()), "{asked:?}");
+        assert!(w.take_open_rules());
+        w.answer_for_test(
+            "board.rules.show",
+            json!({"board": "board/b1", "revision": "r1", "file": {"defaults": {}}, "rules": {"preset": "jlc-4l", "board": {}}, "floors": {"clearance_nm": 90000}}),
+        );
+        w.rules.choose(crate::core::rules::Node::Board);
+        w.rules.edits.insert("clearance".into(), "0.1mm".into());
+        w.rules_edited(Instant::now());
+        // Nothing yet: the dry run waits for typing to stop.
+        assert!(
+            w.sent_for_test()
+                .iter()
+                .all(|a| a.method != "board.rules.set")
+        );
+        let asked = w.tick_after_for_test(Duration::from_millis(400));
+        let set = asked
+            .iter()
+            .find(|a| a.method == "board.rules.set")
+            .expect("a dry run");
+        assert_eq!(set.params["dry_run"], json!(true));
+        assert_eq!(set.params["expected_revision"], json!("r1"));
+        w.answer_for_test(
+            "board.rules.set",
+            json!({"drc": {"added": [], "removed": ["f1"]}}),
+        );
+        assert_eq!(
+            w.rules.preview.as_ref().unwrap().1["removed"],
+            json!(["f1"])
+        );
+        w.apply_rules();
+        let set = w
+            .sent_for_test()
+            .into_iter()
+            .find(|a| a.method == "board.rules.set")
+            .unwrap();
+        assert!(set.params.get("dry_run").is_none());
+        // A refusal toasts and keeps the edit.
+        w.refuse_for_test("board.rules.set", Error::new(Code::Conflict, "moved"));
+        assert_eq!(w.rules.edits["clearance"], "0.1mm");
+        assert!(!w.toasts.shown().is_empty());
     }
 
     #[test]
