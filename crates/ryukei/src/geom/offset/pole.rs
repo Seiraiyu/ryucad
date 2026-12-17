@@ -25,7 +25,7 @@ use crate::geom::bound2::IVec3;
 use crate::geom::jet::{self, JVec, Jet, Num};
 use crate::geom::{
     Curve, Direction, Frame, KnotVector, NurbsCurve, NurbsSurface, Point3, Revolution, Surface,
-    Vector3,
+    UnitVector3, Vector3,
 };
 use crate::interval::Interval;
 use crate::tol::LINEAR_RESOLUTION;
@@ -99,6 +99,17 @@ impl Pole {
     /// unit vector: swapping the parameters turns the normal over.
     pub(crate) fn along(&self, d: f64) -> f64 {
         if self.swap { -d } else { d }
+    }
+
+    /// The base's natural unit normal at `(u, v)` within the span: `W'`'s,
+    /// turned over where the parameters are swapped. Defined on the row.
+    pub(crate) fn normal(&self, u: f64, v: f64) -> Option<UnitVector3> {
+        let [s, r] = self.local([[u, u], [v, v]]).map(|x| x[0]);
+        let e = self.h.eval(s, r);
+        let t = self.t_at(u, v);
+        let vv = e.point.to_vector() * self.sign + e.dv * t;
+        let n = e.du.cross(vv).normalize()?;
+        Some(if self.swap { -n } else { n })
     }
 
     /// Jets by `H`'s parameters as jets by the base's.

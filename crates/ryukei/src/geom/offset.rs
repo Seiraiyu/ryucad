@@ -575,6 +575,14 @@ impl Offset {
 
     /// The point's jets at `(u, v)`.
     pub(crate) fn jets_at(&self, u: f64, v: f64) -> JVec<f64> {
+        if let Some(p) = self.poles.iter().find(|p| p.holds_point(u, v)) {
+            let [s, r] = p.local([[u, u], [v, v]]).map(|x| x[0]);
+            let h = Sheet::of(&p.h)
+                .jets3_at(s, r)
+                .expect("a NURBS or a revolution");
+            let q = pole::pole_jets(h, p.t_at(u, v), p, p.along(self.distance));
+            return p.back(q.expect("a certified pole"));
+        }
         let d = Sheet::of(&self.base)
             .jets3_at(u, v)
             .expect("an offset's base has third derivatives");
@@ -609,6 +617,14 @@ impl Offset {
     /// The point's jets over a box, from the base's third-order
     /// enclosures there, the point cut to the base's grown by `|d|`.
     fn jets_over(&self, c: Cell) -> Option<JVec<Interval>> {
+        if let Some(p) = self.poles.iter().find(|p| p.holds(c)) {
+            let q = self.pole_jets_over(p, c)?;
+            return Some(within_reach(
+                q,
+                Sheet::of(&self.base).jet3_box(c)?[0],
+                self.distance,
+            ));
+        }
         let d = Sheet::of(&self.base).jet3_box(c)?;
         let q = offset_jets(d, self.distance)?;
         Some(within_reach(q, d[0], self.distance))
@@ -675,7 +691,10 @@ impl Offset {
     /// The base's normal, which is the offset's (see [`Offset::new`]),
     /// turned over where the offset is [`Offset::turned`].
     pub(crate) fn normal(&self, u: f64, v: f64) -> Option<UnitVector3> {
-        let n = self.base.normal(u, v)?;
+        let n = match self.poles.iter().find(|p| p.holds_point(u, v)) {
+            Some(p) => p.normal(u, v)?,
+            None => self.base.normal(u, v)?,
+        };
         Some(if self.turned() { -n } else { n })
     }
 

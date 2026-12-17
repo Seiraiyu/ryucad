@@ -590,3 +590,33 @@ fn derivative_bounds_halve_where_the_turn_is_loose() {
         "{once} bounded at once, {halved} halved, of {all}"
     );
 }
+
+/// On an offset through its poles, points, normals and derivative
+/// enclosures within a pole's span come from `H`: defined on the row,
+/// and equal to the sphere's own offset.
+#[test]
+fn an_offset_sphere_evaluates_at_its_poles() {
+    use super::pole::tests::{nurbs_sphere, tilted};
+    let f = tilted();
+    let n = nurbs_sphere(f);
+    let o = Offset::new(n.clone(), 0.1, n.domain()).unwrap();
+    let [_, rv] = n.domain();
+    for v in [rv[0], rv[0] + 1e-9, rv[0] + 0.3, 0.0, rv[1]] {
+        for u in [0.0, 1.0, 4.0] {
+            let p = o.point(u, v);
+            assert!(((p - f.origin()).length() - 1.1).abs() < 1e-12, "{u} {v}");
+            let m = o.normal(u, v).unwrap().get();
+            assert!(
+                (m - (p - f.origin()) * (1.0 / 1.1)).length() < 1e-9,
+                "{u} {v}"
+            );
+        }
+    }
+    // Enclosures over a box at the pole hold the points in it.
+    let b = [[0.5, 0.7], [rv[0], rv[0] + 0.05]];
+    let q = o.jet_box(b).unwrap();
+    let p = o.point(0.6, rv[0] + 0.01);
+    for (k, x) in [p.x, p.y, p.z].into_iter().enumerate() {
+        assert!(q[k].v.contains(x));
+    }
+}
