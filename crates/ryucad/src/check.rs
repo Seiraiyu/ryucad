@@ -31,7 +31,7 @@ use ryu_session::job::Phase;
 use serde_json::{Value, json};
 
 /// Every finding's code and severity: `doctor`'s issues keep their own.
-pub const CODES: [(&str, &str); 31] = [
+pub const CODES: [(&str, &str); 33] = [
     ("feature_failed", "error"),
     ("assembly_unsolved", "error"),
     ("mate_out_of_limits", "error"),
@@ -46,6 +46,8 @@ pub const CODES: [(&str, &str); 31] = [
     ("insert_obsolete", "warning"),
     ("insert_source_failed", "warning"),
     ("feature_no_effect", "warning"),
+    ("component_unsourced", "warning"),
+    ("fastener_part_changed", "warning"),
     ("instances_interfere", "warning"),
     ("reference_faces_unmeshed", "warning"),
     ("reference_faces_dropped", "warning"),
@@ -569,6 +571,19 @@ pub fn run(
         }
         findings.extend(unsolved(id, &fresh));
         findings.extend(limit_findings(id, &p));
+        if let Some((fid, c)) = crate::components::component_of(&p)
+            && c.supplier.is_none()
+        {
+            findings.push(finding(
+                "component_unsourced",
+                id,
+                fid,
+                format!(
+                    "{id} is a {} with no supplier part number: its BOM row says nothing to buy by; place it by its part number, or give its feature a supplier",
+                    c.family
+                ),
+            ));
+        }
         // The hole checks, only when asked (`--holes`), as interference.
         if let Some(opts) = holes {
             let (found, _) = crate::hole::check::check(session, id, None, opts, None)?;
@@ -914,6 +929,30 @@ mod tests {
     /// #1498: a capped pass's `cannot_check {reason: "budget"}` counts the
     /// pairs the cap left unmeasured, and only those; pairs measured and
     /// refused get the `cannot_check` an uncapped body gives them.
+    #[test]
+    fn a_component_with_no_part_number_is_unsourced() {
+        let (_dir, mut s) = crate::testing::fresh();
+        call(&mut s, "part.create", json!({"part": "foot"})).unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "foot", "type": "component", "id": "component",
+            "family": "rubber_mount", "ends": ["none", "none"],
+            "dimensions": {"diameter": "20 mm", "height": "10 mm"}}),
+        )
+        .unwrap();
+        let v = run(&mut s, Some("foot"), None, false, false, None).unwrap();
+        let f = v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["code"] == "component_unsourced")
+            .unwrap()
+            .clone();
+        assert_eq!(f["severity"], "warning");
+        assert_eq!(f["feature"], "component");
+    }
+
     #[test]
     fn a_capped_pass_counts_skipped_pairs_apart_from_refused_ones() {
         let (_dir, mut s) = fresh();
