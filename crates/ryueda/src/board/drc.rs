@@ -603,12 +603,12 @@ fn padless(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -> 
                 refs.clone(),
                 format!(
                     "net {} is open: {} {verb} none of its pads (an untied pour)",
-                    c.built.net_name(&net),
+                    c.built.net_name(net),
                     refs.join(", ")
                 ),
                 json!({
                     "net": net,
-                    "net_name": c.built.net_name(&net),
+                    "net_name": c.built.net_name(net),
                     "islands": parts,
                     "connections": next,
                     "at": at,
@@ -625,9 +625,9 @@ fn padless(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -> 
                 format!(
                     "{} of net {} {verb} none of its pads: route it to the net or delete it",
                     refs.join(", "),
-                    c.built.net_name(&net)
+                    c.built.net_name(net)
                 ),
-                json!({"net": net, "net_name": c.built.net_name(&net), "at": at, "layers": layers, "connections": next}),
+                json!({"net": net, "net_name": c.built.net_name(net), "at": at, "layers": layers, "connections": next}),
             ));
         }
     }
