@@ -21,3 +21,6 @@ ryukei-testkit = { path = "../ryukei-testkit" }
 # `field` fuzz target. Never on in a release.
 testing = []
 
+[[bench]]
+name = "field"
+harness = false
