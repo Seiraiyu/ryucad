@@ -215,7 +215,7 @@ pub fn put_items(
             Key::Track(t.id.to_string()),
             Item {
                 layer,
-                shape: std::sync::Arc::new(t.shape.clone()),
+                shape: t.shape.clone(),
                 net: Some(t.net.clone()),
             },
         );
@@ -247,7 +247,7 @@ pub fn put_pour(f: &PourInfo, items: &mut BTreeMap<Key, Item>) {
             },
             Item {
                 layer: f.layer,
-                shape: std::sync::Arc::new(r.clone()),
+                shape: r.clone(),
                 net: Some(f.net.clone()),
             },
         );

@@ -1006,7 +1006,7 @@ fn copper_by<'a>(
                 "track",
                 t.id.to_string(),
                 format!("{board}:track/{}", t.id),
-                &t.shape,
+                &*t.shape,
             ),
         )
     };
@@ -1017,7 +1017,7 @@ fn copper_by<'a>(
                 "via",
                 v.id.to_string(),
                 format!("{board}:via/{}", v.id),
-                &v.shape,
+                &*v.shape,
             ),
         )
     };
@@ -3188,9 +3188,9 @@ mod tests {
         let text =
             crate::board::text::centred("EDGE", [19 * MM, 9 * MM], 0, [MM, MM], 150 * UM).unwrap();
         let silk = s.layers.entry("silk.top".into()).or_default();
-        silk.push(("b:drawing/t1".into(), text.clone()));
+        silk.push(("b:drawing/t1".into(), std::sync::Arc::new(text.clone())));
         // A part's own art across the edge: an edge connector's, on purpose.
-        silk.push(("b:J1".into(), text));
+        silk.push(("b:J1".into(), std::sync::Arc::new(text)));
         let f = silk_edges(&s, "b", crate::board::drc::Scope::All);
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].refs, ["b:drawing/t1"]);
@@ -3280,8 +3280,10 @@ mod tests {
                 &[(2 * MM, y), (18 * MM, y)],
             );
             s.vias[0].diameter_nm = 320 * UM;
-            s.vias[0].shape =
-                crate::board::shapes::disc(ryu_board::geom::Point::new(10 * MM, 5 * MM), 320 * UM);
+            s.vias[0].shape = std::sync::Arc::new(crate::board::shapes::disc(
+                ryu_board::geom::Point::new(10 * MM, 5 * MM),
+                320 * UM,
+            ));
             let f = run(&s);
             assert_eq!(f.len(), found, "gap {gap}: {f:?}");
             if found == 1 {
@@ -3764,11 +3766,11 @@ mod tests {
             layer: 1,
             rules: Rules::plain(P).pour(&Pour::whole("gnd", CopperLayer::Inner(1))),
             polygons: Default::default(),
-            regions: vec![crate::board::testing::rect(
+            regions: vec![std::sync::Arc::new(crate::board::testing::rect(
                 ryu_board::geom::Point::new(15 * MM, 5 * MM),
                 4 * MM,
                 4 * MM,
-            )],
+            ))],
             places: vec![(0, 0, 0)],
             islands_removed: 0,
             uncertain: vec![],
@@ -3828,11 +3830,13 @@ mod tests {
         assert!(copper(&connect::connect("b", &s), false).is_empty());
         // A second piece of the now tied pour on its own: an island its fill
         // kept (`islands: keep`), isolated copper, not an open.
-        s.pours[0].regions.push(crate::board::testing::rect(
-            ryu_board::geom::Point::new(18 * MM, 8 * MM),
-            MM,
-            MM,
-        ));
+        s.pours[0]
+            .regions
+            .push(std::sync::Arc::new(crate::board::testing::rect(
+                ryu_board::geom::Point::new(18 * MM, 8 * MM),
+                MM,
+                MM,
+            )));
         s.pours[0].places.push((0, 0, 1));
         assert!(copper(&connect::connect("b", &s), false).is_empty());
         // A via in that piece, reaching nothing else: an open again (KiCad's
@@ -3988,11 +3992,11 @@ mod tests {
                     250 * UM,
                     &[(2 * MM, y), (8 * MM, y)],
                 );
-            s.pads[0].mask[0] = Some(crate::board::testing::rect(
+            s.pads[0].mask[0] = Some(std::sync::Arc::new(crate::board::testing::rect(
                 ryu_board::geom::Point::new(5 * MM, 5 * MM),
                 600 * UM + 2 * margin,
                 600 * UM + 2 * margin,
-            ));
+            )));
             mask_clearance(
                 &connect::connect("b", &s),
                 &s,
@@ -4355,7 +4359,7 @@ mod tests {
             // in1 thinner: a ring a nanometre under the via rule.
             let p = s.vias[0].at;
             s.vias[0].diameters[1] = thin;
-            s.vias[0].layers[1] = Some(crate::board::shapes::disc(p, thin));
+            s.vias[0].layers[1] = Some(std::sync::Arc::new(crate::board::shapes::disc(p, thin)));
             if !in2 {
                 s.vias[0].layers[2] = None;
             }

@@ -214,7 +214,7 @@ pub struct PourInfo {
     pub rules: PourRules,
     pub polygons: Polygons,
     /// Each kept polygon as a shape, in the polygons' order.
-    pub regions: Vec<Shape>,
+    pub regions: Vec<std::sync::Arc<Shape>>,
     /// Each region's tile corner and index in its tile (ryueda 7.E).
     pub places: Vec<(i64, i64, u32)>,
     pub islands_removed: usize,
@@ -673,7 +673,7 @@ fn fill_one(
         net: p.net.clone(),
         layer: l,
         rules: r,
-        regions,
+        regions: regions.into_iter().map(std::sync::Arc::new).collect(),
         places,
         islands_removed: t.islands_removed,
         uncertain,

@@ -34,7 +34,7 @@ pub(crate) fn part_copper(s: &BoardShapes, occurrence: &str) -> Shape {
         s.pads
             .iter()
             .filter(|p| p.occurrence == occurrence)
-            .map(|p| &p.copper),
+            .map(|p| &*p.copper),
     )
 }
 
@@ -56,14 +56,14 @@ pub(crate) fn target(s: &BoardShapes, board: &str, r: &str) -> Option<(String, S
         format!("{board}:{r}")
     };
     if let Some(p) = s.pads.iter().find(|p| p.reference == full) {
-        return Some((full, p.copper.clone()));
+        return Some((full, (*p.copper).clone()));
     }
     let prefix = format!("{full}/");
     let pads: Vec<&Shape> = s
         .pads
         .iter()
         .filter(|p| p.reference.starts_with(&prefix))
-        .map(|p| &p.copper)
+        .map(|p| &*p.copper)
         .collect();
     (!pads.is_empty()).then(|| (full, union(pads)))
 }
@@ -476,7 +476,7 @@ pub fn legal_sites(
     // The part's copper radius about its origin.
     let (pads0, _) =
         super::shapes::part(board, o, f, place_at(Point::new(0, 0)), preset, n, &fields);
-    let r_part = union(pads0.iter().map(|p| &p.copper))
+    let r_part = union(pads0.iter().map(|p| &*p.copper))
         .bounds()
         .map_or(0, |b| {
             [b.min.x, b.max.x, b.min.y, b.max.y]
@@ -545,7 +545,7 @@ pub fn legal_sites(
     let mut found: Vec<(Point, usize)> = Vec::new();
     for (tried, p) in cands.iter().enumerate() {
         let (pads, court) = super::shapes::part(board, o, f, place_at(*p), preset, n, &fields);
-        let copper = union(pads.iter().map(|x| &x.copper));
+        let copper = union(pads.iter().map(|x| &*x.copper));
         let body = court.map(|c| c.shape).unwrap_or_else(|| copper.clone());
         let cb = Body::of_shape(&copper, &opts);
         let ok = ask
@@ -647,7 +647,7 @@ mod tests {
         };
         let (pads, court) = placed(at[0], at[1]);
         let opts = BodyOptions::default();
-        let copper = Body::of_shape(&union(pads.iter().map(|p| &p.copper)), &opts);
+        let copper = Body::of_shape(&union(pads.iter().map(|p| &*p.copper)), &opts);
         let pad = Body::of_shape(&s.pads[0].copper, &opts);
         assert_eq!(measure::within(&copper, &pad, MM), Verdict::Yes);
         let theirs = Body::of_shape(&s.courtyards[0].shape, &opts);

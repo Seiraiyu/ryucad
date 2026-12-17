@@ -107,12 +107,12 @@ impl BoardShapes {
             bottom: false,
             inner: false,
             net: net.map(Into::into),
-            mask: [Some(copper.clone()), None],
+            mask: [Some(std::sync::Arc::new(copper.clone())), None],
             connect: None,
             thermal: None,
             layers: Vec::new(),
             unused: Default::default(),
-            copper,
+            copper: std::sync::Arc::new(copper),
         });
         self.relayer();
         self
@@ -142,12 +142,15 @@ impl BoardShapes {
             bottom: true,
             inner: true,
             net: net.map(Into::into),
-            mask: [Some(copper.clone()), Some(copper.clone())],
+            mask: [
+                Some(std::sync::Arc::new(copper.clone())),
+                Some(std::sync::Arc::new(copper.clone())),
+            ],
             connect: None,
             thermal: None,
             layers: Vec::new(),
             unused: Default::default(),
-            copper,
+            copper: std::sync::Arc::new(copper),
         });
         self.relayer();
         self.holes.push(HoleInfo {
@@ -185,7 +188,7 @@ impl BoardShapes {
             net: net.into(),
             layer,
             width_nm: width,
-            shape: shapes::track_shape(&t).expect("a test track has edges"),
+            shape: std::sync::Arc::new(shapes::track_shape(&t).expect("a test track has edges")),
             locked: false,
         });
         self
@@ -214,12 +217,12 @@ impl BoardShapes {
             bottom: false,
             inner: false,
             net: net.map(Into::into),
-            mask: [Some(copper.clone()), None],
+            mask: [Some(std::sync::Arc::new(copper.clone())), None],
             connect: None,
             thermal: None,
             layers: Vec::new(),
             unused: Default::default(),
-            copper,
+            copper: std::sync::Arc::new(copper),
         });
         self.relayer();
         self
@@ -255,7 +258,7 @@ impl BoardShapes {
             net: net.into(),
             layer,
             width_nm: width,
-            shape: shapes::track_shape(&t).expect("a test arc has an edge"),
+            shape: std::sync::Arc::new(shapes::track_shape(&t).expect("a test arc has an edge")),
             locked: false,
         });
         self
@@ -278,7 +281,7 @@ impl BoardShapes {
             at: p,
             drill_nm: drill,
             diameter_nm: diameter,
-            shape: shapes::disc(p, diameter),
+            shape: std::sync::Arc::new(shapes::disc(p, diameter)),
             locked: false,
             layers: Vec::new(),
             diameters: Vec::new(),

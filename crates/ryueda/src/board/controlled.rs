@@ -235,7 +235,7 @@ pub fn segments(
                 return (k, Some((m, z::mohm(z0), g.in_range(w, None))));
             }
             let this = TrackInfo {
-                shape: stroke(vec![*e], t.width_nm),
+                shape: std::sync::Arc::new(stroke(vec![*e], t.width_nm)),
                 ..t.clone()
             };
             let gap = rules.pair_on(net, l).gap.value;
@@ -881,9 +881,14 @@ pub(crate) mod tests {
             at: end,
             drill_nm: 300_000,
             diameter_nm: 600_000,
-            shape: super::super::shapes::disc(end, 600_000),
+            shape: std::sync::Arc::new(super::super::shapes::disc(end, 600_000)),
             locked: false,
-            layers: vec![Some(super::super::shapes::disc(end, 600_000)); 4],
+            layers: vec![
+                Some(std::sync::Arc::new(super::super::shapes::disc(
+                    end, 600_000
+                )));
+                4
+            ],
             diameters: vec![600_000; 4],
             unused: Default::default(),
         };
@@ -926,9 +931,9 @@ pub(crate) mod tests {
             at,
             drill_nm: 300_000,
             diameter_nm: 600_000,
-            shape: super::super::shapes::disc(at, 600_000),
+            shape: std::sync::Arc::new(super::super::shapes::disc(at, 600_000)),
             locked: false,
-            layers: vec![Some(super::super::shapes::disc(at, 600_000)); 4],
+            layers: vec![Some(std::sync::Arc::new(super::super::shapes::disc(at, 600_000))); 4],
             diameters: vec![600_000; 4],
             unused: Default::default(),
         };

@@ -414,7 +414,7 @@ fn designators(
         super::shapes::part(&board_s, o, f, frame, &preset, n, &Default::default());
     let own = court0
         .map(|c| c.shape)
-        .unwrap_or_else(|| super::place::union(pads0.iter().map(|x| &x.copper)));
+        .unwrap_or_else(|| super::place::union(pads0.iter().map(|x| &*x.copper)));
     let Some(bx) = own.bounds() else {
         return Err(invalid(
             format!("{} draws nothing", o.label()),

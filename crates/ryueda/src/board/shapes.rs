@@ -19,6 +19,7 @@ use ryu_board::shape::{Part, Piece, Shape};
 use ryu_copper::layout::HoleShape;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// One pad as an agent routes by it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,16 +39,16 @@ pub struct PadInfo {
     /// On every inner layer.
     pub inner: bool,
     pub net: Option<String>,
-    pub copper: Shape,
+    pub copper: Arc<Shape>,
     /// Its solder mask openings on the top and bottom, placed.
-    pub mask: [Option<Shape>; 2],
+    pub mask: [Option<Arc<Shape>>; 2],
     /// The footprint pad's own pour connection, when it sets one.
     pub connect: Option<crate::footprint::ZoneConnect>,
     /// The footprint pad's own thermal: (gap, spoke).
     pub thermal: Option<(i64, i64)>,
     /// Its copper per copper layer, by index: `None` where it has none
     /// (not on that side, or unused copper left out), placed.
-    pub layers: Vec<Option<Shape>>,
+    pub layers: Vec<Option<Arc<Shape>>>,
     pub unused: crate::footprint::Unused,
     /// `<occurrence>#<group>` for a pad in its footprint's jumper group
     /// (ryueda 22.C): joined inside the part.
@@ -141,7 +142,7 @@ pub struct TrackInfo {
     pub net: String,
     pub layer: super::file::CopperLayer,
     pub width_nm: i64,
-    pub shape: Shape,
+    pub shape: Arc<Shape>,
     /// Never moved by a shove (ryueda 8.B reads it).
     pub locked: bool,
 }
@@ -153,6 +154,7 @@ impl ViaInfo {
             .then(|| self.layers.get(l - self.from))
             .flatten()
             .and_then(Option::as_ref)
+            .map(|v| &**v)
     }
 
     /// Its diameter on layer `l` of its span (its own off the span).
@@ -185,12 +187,12 @@ pub struct ViaInfo {
     pub at: Point,
     pub drill_nm: i64,
     pub diameter_nm: i64,
-    pub shape: Shape,
+    pub shape: Arc<Shape>,
     /// Never moved by a shove (ryueda 8.B reads it).
     pub locked: bool,
     /// Its copper per layer of its span, by index from `from`: `None`
     /// where unused copper was left out (`flashed`), else its disc there.
-    pub layers: Vec<Option<Shape>>,
+    pub layers: Vec<Option<Arc<Shape>>>,
     /// Its diameter per layer of its span, by index from `from`.
     pub diameters: Vec<i64>,
     pub unused: crate::footprint::Unused,
@@ -225,7 +227,7 @@ pub fn disc(at: Point, d: i64) -> Shape {
 pub struct Reach {
     pub layer: usize,
     pub net: String,
-    pub shape: Shape,
+    pub shape: Arc<Shape>,
     /// The shape's box, grown by [`REACH_MARGIN_NM`]: copper outside it
     /// is never measured.
     bounds: Option<ryu_board::geom::Rect>,
@@ -236,7 +238,7 @@ pub struct Reach {
 const REACH_MARGIN_NM: i64 = 10_000;
 
 impl Reach {
-    pub fn new(layer: usize, net: String, shape: Shape) -> Reach {
+    pub fn new(layer: usize, net: String, shape: Arc<Shape>) -> Reach {
         let bounds = shape.bounds().map(|r| ryu_board::geom::Rect {
             min: r.min.offset(-REACH_MARGIN_NM, -REACH_MARGIN_NM),
             max: r.max.offset(REACH_MARGIN_NM, REACH_MARGIN_NM),
@@ -316,7 +318,7 @@ pub struct BoardShapes {
     /// By layer (`copper.top`, `mask.top`, `paste.top`, `silk.top`,
     /// `fab.top`, `courtyard.top`, the same `.bottom`, and the
     /// footprints' other layers by their names), each with its owner.
-    pub layers: BTreeMap<String, Vec<(String, Shape)>>,
+    pub layers: BTreeMap<String, Vec<(String, Arc<Shape>)>>,
     pub holes: Vec<HoleInfo>,
     pub pads: Vec<PadInfo>,
     pub tracks: Vec<TrackInfo>,
@@ -363,7 +365,7 @@ impl PadInfo {
 
     /// Its copper on layer `l` of `n`, placed, if it has copper there.
     pub fn copper_on(&self, l: usize, _n: usize) -> Option<&Shape> {
-        self.layers.get(l).and_then(Option::as_ref)
+        self.layers.get(l).and_then(Option::as_ref).map(|v| &**v)
     }
 }
 
@@ -631,7 +633,7 @@ pub enum Obj {
 /// What one object adds, in the order [`build`] adds it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ObjShapes {
-    pub layers: Vec<(String, String, Shape)>,
+    pub layers: Vec<(String, String, Arc<Shape>)>,
     pub holes: Vec<HoleInfo>,
     pub pads: Vec<PadInfo>,
     pub tracks: Vec<TrackInfo>,
@@ -731,7 +733,7 @@ fn one(
             out.layers.push((
                 layer.to_owned(),
                 owner.clone(),
-                s.placed(&place, Polarity::Positive),
+                Arc::new(s.placed(&place, Polarity::Positive)),
             ));
         }
     };
@@ -858,11 +860,11 @@ fn one(
             inner,
             net,
             joined: jumper.map(|g| format!("{}#{g}", o.reference)),
-            copper: placed,
-            mask,
+            copper: Arc::new(placed),
+            mask: mask.map(|m| m.map(Arc::new)),
             connect: p.margins.zone_connect,
             thermal: p.thermal.as_ref().map(|t| (t.gap_nm, t.spoke_nm)),
-            layers,
+            layers: layers.into_iter().map(|l| l.map(Arc::new)).collect(),
             unused: p.unused,
         });
     }
@@ -1220,7 +1222,7 @@ fn file_entry(
         let (g, piece) = prev?.by.get(k)?;
         (g == h).then(|| piece.clone())
     };
-    let made = |h: [u8; 32], piece: ObjShapes| Some((h, std::sync::Arc::new(piece)));
+    let made = |h: [u8; 32], piece: ObjShapes| Some((h, Arc::new(piece)));
     match k {
         Obj::Placement(_) => None,
         Obj::Track(tid) => {
@@ -1233,7 +1235,7 @@ fn file_entry(
             if let Some(piece) = kept(&h) {
                 return Some((h, piece));
             }
-            let shape = track_shape(track)?;
+            let shape = Arc::new(track_shape(track)?);
             made(
                 h,
                 ObjShapes {
@@ -1267,7 +1269,10 @@ fn file_entry(
             let at = Point::new(via.at[0], via.at[1]);
             let shape = disc(at, via.diameter_nm);
             let diameters: Vec<i64> = (from..=to).map(|l| via.diameter_on(l, n)).collect();
-            let layers: Vec<Option<Shape>> = diameters.iter().map(|d| Some(disc(at, *d))).collect();
+            let layers: Vec<Option<Arc<Shape>>> = diameters
+                .iter()
+                .map(|d| Some(Arc::new(disc(at, *d))))
+                .collect();
             let mut piece = ObjShapes::default();
             for (k, layer) in super::stackup::names(n)[from..=to].iter().enumerate() {
                 if let Some(s) = &layers[k] {
@@ -1294,7 +1299,7 @@ fn file_entry(
                 at,
                 drill_nm: via.drill_nm,
                 diameter_nm: via.diameter_nm,
-                shape,
+                shape: Arc::new(shape),
                 locked: via.locked,
                 layers,
                 diameters,
@@ -1380,9 +1385,11 @@ fn file_entry(
                     .with("drawing", did.as_str()),
                 );
             }
-            piece
-                .layers
-                .push((g.layer.clone(), format!("{board}:drawing/{did}"), shape));
+            piece.layers.push((
+                g.layer.clone(),
+                format!("{board}:drawing/{did}"),
+                Arc::new(shape),
+            ));
             made(h, piece)
         }
     }
@@ -1445,9 +1452,8 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
         .par_iter()
         .zip(&hashed)
         .map(|((o, place, fields), h)| {
-            kept(&Obj::Placement(o.reference.clone()), h).unwrap_or_else(|| {
-                std::sync::Arc::new(placement_piece(&board, o, *place, fields, &preset, n))
-            })
+            kept(&Obj::Placement(o.reference.clone()), h)
+                .unwrap_or_else(|| Arc::new(placement_piece(&board, o, *place, fields, &preset, n)))
         })
         .collect();
     let mut by: BTreeMap<Obj, ([u8; 32], std::sync::Arc<ObjShapes>)> = BTreeMap::new();
@@ -1534,7 +1540,7 @@ fn carried(
                         let h = placement_hash(&pr.base, o, &file, &footprint_hash(o));
                         let piece = match pr.by.get(&k) {
                             Some((g, piece)) if *g == h => piece.clone(),
-                            _ => std::sync::Arc::new(placement_piece(
+                            _ => Arc::new(placement_piece(
                                 board,
                                 o,
                                 place_of(pl),
@@ -1611,7 +1617,7 @@ fn flash_with(
             ))
         })
         .collect();
-    let mut gone: Vec<(String, String, Shape)> = Vec::new();
+    let mut gone: Vec<(String, String, Arc<Shape>)> = Vec::new();
     for v in out.vias.iter_mut().filter(|v| v.unused != Unused::Keep) {
         let (from, to) = (v.from, v.to);
         for (k, name) in names[from..=to].iter().enumerate() {
@@ -1732,7 +1738,7 @@ pub fn assemble(
         // and vias they connect show over them (#1174). Gerbers merge by
         // polarity, so the order changes no file's coverage.
         let names = super::stackup::names(n);
-        let mut under: BTreeMap<&str, Vec<(String, Shape)>> = BTreeMap::new();
+        let mut under: BTreeMap<&str, Vec<(String, Arc<Shape>)>> = BTreeMap::new();
         for f in &out.pours {
             let name = names[f.layer].as_str();
             for r in &f.regions {
@@ -1796,7 +1802,11 @@ pub(crate) mod tests {
             Reach::new(
                 layer,
                 net.to_owned(),
-                crate::board::testing::rect(Point::new(x, 5_000_000), 2_000_000, 200_000),
+                Arc::new(crate::board::testing::rect(
+                    Point::new(x, 5_000_000),
+                    2_000_000,
+                    200_000,
+                )),
             )
         };
         let tracks = vec![
@@ -2542,7 +2552,7 @@ pub(crate) mod tests {
                 .into_iter()
                 .flatten()
                 .filter(|(w, _)| *w == owner)
-                .map(|(_, sh)| sh.clone())
+                .map(|(_, sh)| (**sh).clone())
                 .collect()
         };
         let before = silk(&build(&p0, &p0.boards[&id]).unwrap());
