@@ -2394,7 +2394,7 @@ pub fn empty_layers(conn: &Connectivity, board: &str, incomplete: bool) -> Vec<F
 pub fn check_shapes(p: &Project, b: &BoardFiles, shapes: Arc<BoardShapes>) -> Result<BoardCheck> {
     let board = b.id.to_string();
     let conn = Arc::new(connect::connect(&board, &shapes));
-    check_with(p, b, shapes, conn, None)
+    check_with(p, b, shapes, conn, None, None)
 }
 
 /// A board checked from its shapes and its connectivity, both built
@@ -2406,19 +2406,28 @@ pub fn check_with(
     shapes: Arc<BoardShapes>,
     conn: Arc<Connectivity>,
     prev: Option<(&[Finding], &Dirty)>,
+    held: Option<(Arc<Preset>, Rules)>,
 ) -> Result<BoardCheck> {
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
     let ctxs = crate::profile::stage("check.ctx");
-    let preset =
-        preset::resolve(p, &file.preset).unwrap_or_else(|| Arc::new(preset::DEFAULT.clone()));
     let (netlist, occs) = occ::occurrences(p, &file.design)?;
     let stackup = super::stackup::of(file);
-    let rules = Rules::new(
-        preset.clone(),
-        b.rules.as_ref().and_then(|l| l.item.as_ref().ok()),
-        &netlist,
-    )
-    .with_stackup(&stackup);
+    // The preset and rules of the last check while `live::rules_key`
+    // held, which hashes all they are made of (ryueda 21.C).
+    let (preset, rules) = match held {
+        Some(h) => h,
+        None => {
+            let preset = preset::resolve(p, &file.preset)
+                .unwrap_or_else(|| Arc::new(preset::DEFAULT.clone()));
+            let rules = Rules::new(
+                preset.clone(),
+                b.rules.as_ref().and_then(|l| l.item.as_ref().ok()),
+                &netlist,
+            )
+            .with_stackup(&stackup);
+            (preset, rules)
+        }
+    };
     let board = b.id.to_string();
     let incomplete = shapes
         .notices

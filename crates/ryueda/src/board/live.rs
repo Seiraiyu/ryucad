@@ -157,6 +157,7 @@ impl Live {
                 old.shapes.clone(),
                 old.conn.clone(),
                 Some((old.raw.as_slice(), &dirty)),
+                Some((old.preset.clone(), old.rules.clone())),
             )?;
             let moved = c.findings != old.findings;
             self.check = Some(Arc::new(c));
@@ -166,11 +167,26 @@ impl Live {
         }
         let board = b.id.to_string();
         let old_shapes = self.check().shapes.clone();
-        // The copper is edited in place only when nothing else holds it.
+        // The copper is edited in place when nothing else holds it, else
+        // a copy of it (ryueda 21.C: a dry run edits the kept state, and a
+        // caller may still hold its check; never a rebuild for that).
         let old = self.check.take().expect("a live board has its check");
-        let taken = Arc::try_unwrap(old).ok().and_then(|c| {
-            let raw = c.raw;
-            Arc::try_unwrap(c.conn).ok().map(|conn| (conn, raw))
+        let taken = Some(match Arc::try_unwrap(old) {
+            Ok(c) => {
+                let conn = Arc::try_unwrap(c.conn).unwrap_or_else(|shared| {
+                    let _s = crate::profile::stage("live.copy");
+                    (*shared).clone()
+                });
+                (conn, c.raw, (c.preset, c.rules))
+            }
+            Err(shared) => {
+                let _s = crate::profile::stage("live.copy");
+                (
+                    (*shared.conn).clone(),
+                    shared.raw.clone(),
+                    (shared.preset.clone(), shared.rules.clone()),
+                )
+            }
         });
         let stage = crate::profile::stage("live.apply");
         let delta = super::connect::Delta {
@@ -183,12 +199,12 @@ impl Live {
         // a track's edit can flash another object's copper, and the
         // pieces hold it before `flash`.
         let delta = (!flashing(&s) && !flashing(&old_shapes)).then_some(&delta);
-        let applied = taken.and_then(|(mut conn, raw)| {
+        let applied = taken.and_then(|(mut conn, raw, held)| {
             conn.apply_delta(&board, &s, delta)
-                .map(|ch| (conn, raw, ch))
+                .map(|ch| (conn, raw, held, ch))
         });
         match applied {
-            Some((conn, raw, changed)) => {
+            Some((conn, raw, held, changed)) => {
                 drop(stage);
                 let stage = crate::profile::stage("live.dirty");
                 let dirty = dirty_of(
@@ -206,7 +222,14 @@ impl Live {
                 let prev = (!most).then_some((raw.as_slice(), &dirty));
                 drop(stage);
                 let _stage = crate::profile::stage("live.check");
-                self.check = Some(Arc::new(drc::check_with(p, b, s, Arc::new(conn), prev)?));
+                self.check = Some(Arc::new(drc::check_with(
+                    p,
+                    b,
+                    s,
+                    Arc::new(conn),
+                    prev,
+                    Some(held),
+                )?));
                 self.pieces = pieces;
                 self.dirty = Some(dirty);
                 Ok((Update::Edited, None))
