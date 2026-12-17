@@ -542,33 +542,45 @@ fn dry_design_writes_answer_the_erc_delta() {
 
 /// Every write ryueda has (`Request::mutates`), each run once with
 /// --dry-run against one fixture (ryueda 15.A): a write whose fixture is
-/// another test's names that test, which dry-runs it.
+/// another test's names that test, which dry-runs the write's own words
+/// (`lib pin … --dry-run`) in one statement.
 enum Dry {
     Run(&'static [&'static str]),
-    Covered(&'static str),
+    /// Another test, and the command words it dry-runs.
+    Covered(&'static str, &'static [&'static str]),
     /// No fixture here reaches it; why its dry run is safe anyway.
     Structural(&'static str),
 }
 
 const WRITES: &[(&str, Dry)] = &[
-    ("lib.add", Dry::Covered("lib_add_and_doctor_repair_run_dry")),
+    (
+        "lib.add",
+        Dry::Covered("lib_add_and_doctor_repair_run_dry", &["lib", "add"]),
+    ),
     (
         "lib.pin",
-        Dry::Covered("a_design_places_a_sibling_librarys_components_by_label"),
+        Dry::Covered(
+            "a_design_places_a_sibling_librarys_components_by_label",
+            &["lib", "pin"],
+        ),
     ),
     (
         "lib.update",
         Dry::Covered(
             "a_library_in_another_repository_is_fetched_pinned_updated_and_refused_when_rewritten",
+            &["lib", "update"],
         ),
     ),
     (
         "doctor.repair",
-        Dry::Covered("lib_add_and_doctor_repair_run_dry"),
+        Dry::Covered("lib_add_and_doctor_repair_run_dry", &["doctor", "--repair"]),
     ),
     (
         "merge.resolve",
-        Dry::Covered("merge_resolve_previews_its_boards_drc"),
+        Dry::Covered(
+            "merge_resolve_previews_its_boards_drc",
+            &["merge", "resolve"],
+        ),
     ),
     (
         "project.edit",
@@ -640,19 +652,34 @@ const WRITES: &[(&str, Dry)] = &[
         "libcomp.delete",
         Dry::Run(&["libcomp", "delete", "spare_lc"]),
     ),
-    ("import.kicad", Dry::Covered("kicad_import_from_the_cli")),
-    ("import.altium", Dry::Covered("altium_import_from_the_cli")),
+    (
+        "import.kicad",
+        Dry::Covered("kicad_import_from_the_cli", &["import", "kicad"]),
+    ),
+    (
+        "import.altium",
+        Dry::Covered("altium_import_from_the_cli", &["import", "altium"]),
+    ),
     (
         "import.forget",
-        Dry::Covered("importing_a_kicad_project_from_the_cli"),
+        Dry::Covered(
+            "importing_a_kicad_project_from_the_cli",
+            &["import", "forget"],
+        ),
     ),
     (
         "import.design",
-        Dry::Covered("importing_a_kicad_project_from_the_cli"),
+        Dry::Covered(
+            "importing_a_kicad_project_from_the_cli",
+            &["import", "design"],
+        ),
     ),
     (
         "import.update",
-        Dry::Covered("a_kicad_import_updates_keeping_our_edits"),
+        Dry::Covered(
+            "a_kicad_import_updates_keeping_our_edits",
+            &["import", "update"],
+        ),
     ),
     ("rail.add", Dry::Run(&["rail", "add", "SPARE"])),
     (
@@ -905,7 +932,10 @@ const WRITES: &[(&str, Dry)] = &[
     ),
     (
         "board.pair",
-        Dry::Covered("a_pair_is_routed_coupled_with_its_fan_outs"),
+        Dry::Covered(
+            "a_pair_is_routed_coupled_with_its_fan_outs",
+            &["board", "pair"],
+        ),
     ),
     (
         "board.tune",
@@ -1042,7 +1072,10 @@ const WRITES: &[(&str, Dry)] = &[
     ),
     (
         "release.propose",
-        Dry::Covered("a_design_releases_with_its_results"),
+        Dry::Covered(
+            "a_design_releases_with_its_results",
+            &["release", "propose"],
+        ),
     ),
     (
         "release.obsolete",
@@ -1451,23 +1484,31 @@ fn every_write_has_a_dry_run_entry() {
         .filter(|e| e.path().extension().is_some_and(|x| x == "rs"))
         .map(|e| fs::read_to_string(e.path()).unwrap())
         .collect();
+    let mut undry = Vec::new();
     for (m, d) in WRITES {
         if let Dry::Structural(why) = d {
             assert!(why.len() > 40, "{m}: say why its dry run is safe");
         }
-        if let Dry::Covered(t) = d {
+        if let Dry::Covered(t, words) = d {
             let at = tests
                 .find(&format!("fn {t}()"))
                 .unwrap_or_else(|| panic!("{m}: no test {t}"));
             let rest = &tests[at..];
             let end = rest[1..].find("\nfn ").map_or(rest.len(), |e| e + 1);
             let body = &rest[..end];
-            assert!(
-                body.contains("--dry-run") || body.contains("\"dry_run\""),
-                "{m}: {t} runs no dry run"
-            );
+            // The method's own words just before a --dry-run (#1730's
+            // review: any --dry-run in the body was taken before).
+            let dry = body.match_indices("--dry-run").any(|(i, _)| {
+                let before = &body[i.saturating_sub(400)..i];
+                let before = &before[before.rfind("\n\n").map_or(0, |j| j + 2)..];
+                words.iter().all(|w| before.contains(&format!("\"{w}\"")))
+            });
+            if !dry {
+                undry.push(format!("{m}: {t} doesn't dry-run {words:?}"));
+            }
         }
     }
+    assert!(undry.is_empty(), "{undry:#?}");
 }
 
 /// #1548: `footprint edit` and `libcomp edit` take --dry-run, answering
@@ -15804,7 +15845,18 @@ fn importing_a_kicad_project_from_the_cli() {
     );
     // Forgotten, the files stay; imported again under another name they
     // are refused (taken), and forgotten and deleted they come back the
-    // same.
+    // same. A dry run first writes nothing (ryueda 15.A).
+    let before = ryueda_files(&p.direct.join("board"));
+    let v = p.ok(&["import", "forget", "ryu_demo", "--dry-run"]);
+    assert_eq!(v["dry_run"], json!(true), "{v}");
+    assert_eq!(ryueda_files(&p.direct.join("board")), before);
+    assert_eq!(
+        p.ok(&["import", "list"])["imports"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     p.ok(&["import", "forget", "ryu_demo"]);
     assert_eq!(p.ok(&["import", "list"])["imports"], json!([]));
     p.fails(
@@ -16197,6 +16249,29 @@ fn a_height_keepout_at_its_edges() {
 /// which gives no εr; run once the stackup does, with a stub finding at a
 /// low enough band top, waived; written files; edits, refusals, deletes;
 /// and a Touchstone file bound, checked and refused.
+/// ryueda 15.A: a board with an SI channel deletes whole; the delete
+/// takes every file under its folder, whatever its kind (it was refused
+/// before, a channel left behind).
+#[test]
+fn a_board_with_an_si_channel_deletes_whole() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    p.ok(&[
+        "board", "si", "channel", "add", id, "--net", "sda", "--from", "U1/3", "--to", "J1/4",
+        "--id", "sda",
+    ]);
+    p.ok(&["board", "delete", id]);
+    for top in [&p.direct, &p.daemon] {
+        let dir = top.join("board/boards").join(id);
+        assert!(!dir.exists(), "{} is left", dir.display());
+    }
+    assert_eq!(p.ok(&["board", "list"])["boards"], json!([]));
+}
+
 #[test]
 fn channels_are_added_run_and_judged_from_the_cli() {
     let p = Pair::breakout();

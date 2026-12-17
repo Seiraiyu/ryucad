@@ -734,6 +734,17 @@ fn a_design_places_a_sibling_librarys_components_by_label() {
         );
         assert!(dry.to_string().contains("component_not_released"), "{dry}");
         let target = format!("passives/{comp}");
+        // A dry pin answers as the pin would and writes nothing (15.A).
+        let manifest = std::fs::read(board.join("ryueda.json")).unwrap();
+        let v = ok(
+            &board,
+            &run,
+            daemon,
+            &["lib", "pin", &target, "--latest", "--dry-run"],
+        );
+        assert_eq!(v["dry_run"], true, "{v}");
+        assert_eq!(v["pinned"][0]["to"], "A", "{v}");
+        assert_eq!(std::fs::read(board.join("ryueda.json")).unwrap(), manifest);
         let v = ok(&board, &run, daemon, &["lib", "pin", &target, "--latest"]);
         assert_eq!(v["pinned"][0]["to"], "A", "{v}");
         let dry = ok(
