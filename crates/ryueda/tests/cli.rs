@@ -9116,7 +9116,7 @@ fn the_rp2040_searched_board_is_routed_clean_and_exports() {
         }
     }
     assert!(searched >= 1, "no route searched");
-    let id = rp2040_board::BOARD;
+    let id = rp2040_searched::BOARD;
     let s = p.ok(&["board", "status", id]);
     assert_eq!(s["unplaced"], 0, "{s}");
     assert_eq!(s["nets"]["open"], 0, "{s}");

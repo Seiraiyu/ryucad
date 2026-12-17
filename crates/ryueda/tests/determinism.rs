@@ -1479,7 +1479,11 @@ fn rp2040_routed(golden: &mut Golden, at: &Path, key: &str, searched: bool) {
         BTreeMap<String, String>,
         Value,
     );
-    let id = rp2040_board::BOARD;
+    let id = if searched {
+        rp2040_searched::BOARD
+    } else {
+        rp2040_board::BOARD
+    };
     let mut first: Option<Got> = None;
     for threads in [1, 8] {
         let board = at.join(format!("t{threads}")).join("board");
