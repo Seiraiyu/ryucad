@@ -63,7 +63,22 @@ pub struct Resolved {
     pub text: BTreeMap<usize, Vec<(crate::layout::TextField, Side)>>,
     /// Each `paper` instruction's paper, by sheet ID or name: pinned.
     pub papers: BTreeMap<String, (String, Option<crate::layout::Orientation>)>,
+    /// Each `label` instruction (plan 18.B): its ID, net and ask, in
+    /// instruction ID order, a repeat left out.
+    pub labels: Vec<(String, usize, LabelAsk)>,
     pub notes: Vec<Note>,
+}
+
+/// Where a `label` instruction asks for its label (plan 18.B).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LabelAsk {
+    /// At a pin `(part, pin)`, pointing `side` where it can.
+    At {
+        pin: (usize, usize),
+        side: Option<Side>,
+    },
+    /// Within a region (`region:<id>`) or a sheet (its ID or name).
+    Within(String),
 }
 
 /// The parts a subject names: the part keyed so, or every unit of the
@@ -226,6 +241,16 @@ pub fn resolve(block: &Block) -> Result<Resolved, Refusal> {
             {
                 missing.push(net.clone())
             }
+            Instruction::Label { net, at, .. } => {
+                if block.net(net).is_none() {
+                    missing.push(net.clone());
+                }
+                if let Some(pin) = at
+                    && pin_named(block, pin).is_none()
+                {
+                    missing.push(pin.clone());
+                }
+            }
             _ => {}
         }
         if !missing.is_empty() {
@@ -286,7 +311,42 @@ pub fn resolve(block: &Block) -> Result<Resolved, Refusal> {
                     }
                 }
             }
-            Instruction::Label { .. } => {}
+            Instruction::Label {
+                net,
+                at,
+                side,
+                within,
+            } => {
+                let n = block.net(net).expect("resolved");
+                let ask = match (at, within) {
+                    (Some(pin), None) => {
+                        let (p, k) = pin_named(block, pin).expect("resolved");
+                        if !block.parts[p].pins[k].nets().contains(&n) {
+                            return Err(rule(
+                                &id,
+                                "label",
+                                format!("{pin} isn't on {}", block.nets[n].name),
+                            ));
+                        }
+                        LabelAsk::At {
+                            pin: (p, k),
+                            side: *side,
+                        }
+                    }
+                    (None, Some(w)) => LabelAsk::Within(w.clone()),
+                    _ => {
+                        return Err(rule(
+                            &id,
+                            "label",
+                            "a label is asked at a pin, or in a region or sheet: one of them"
+                                .into(),
+                        ));
+                    }
+                };
+                if !r.labels.iter().any(|(_, m, a)| *m == n && *a == ask) {
+                    r.labels.push((id.clone(), n, ask));
+                }
+            }
             Instruction::Note { on, text } => {
                 if text.trim().is_empty()
                     || text.chars().count() > crate::layout::NOTE_MAX
@@ -1613,5 +1673,98 @@ mod tests {
             );
             assert_eq!(resolve(&b).unwrap_err().code, "layout_rule");
         }
+    }
+
+    /// `label` resolves to its net and pin or place; a pin off the net
+    /// is refused, a gone pin is kept unresolved, a repeat is one ask;
+    /// a grouped bus is refused (plan 18.B).
+    #[test]
+    fn label_and_grouped_instructions_resolve() {
+        use crate::layout::{Instruction, NetStyle};
+        let mut b = crate::testing::seeded(7, 2);
+        let n = b.nets.iter().position(|x| x.key == "rail:gnd").unwrap();
+        let (p, k) = b
+            .parts
+            .iter()
+            .enumerate()
+            .find_map(|(p, x)| x.pins.iter().position(|q| q.net == Some(n)).map(|k| (p, k)))
+            .unwrap();
+        let pin = format!("{}/{}", b.parts[p].key, b.parts[p].pins[k].number);
+        let at = Instruction::Label {
+            net: "rail:gnd".into(),
+            at: Some(pin.clone()),
+            side: Some(Side::Left),
+            within: None,
+        };
+        b.instructions.insert("i1".into(), at.clone());
+        b.instructions.insert("i2".into(), at);
+        b.instructions.insert(
+            "i3".into(),
+            Instruction::Label {
+                net: "rail:gnd".into(),
+                at: None,
+                side: None,
+                within: Some("s1".into()),
+            },
+        );
+        b.instructions.insert(
+            "i4".into(),
+            Instruction::Net {
+                net: "rail:gnd".into(),
+                style: NetStyle::Grouped,
+            },
+        );
+        let r = resolve(&b).unwrap();
+        assert_eq!(
+            r.labels,
+            vec![
+                (
+                    "i1".to_owned(),
+                    n,
+                    LabelAsk::At {
+                        pin: (p, k),
+                        side: Some(Side::Left)
+                    }
+                ),
+                ("i3".to_owned(), n, LabelAsk::Within("s1".into())),
+            ]
+        );
+        assert_eq!(r.styles.get(&n), Some(&NetStyle::Grouped));
+        // A pin of another net is refused.
+        let other = b
+            .parts
+            .iter()
+            .flat_map(|x| x.pins.iter().map(move |q| (x, q)))
+            .find(|(_, q)| q.net.is_some() && q.net != Some(n))
+            .map(|(x, q)| format!("{}/{}", x.key, q.number))
+            .unwrap();
+        let mut bad = b.clone();
+        bad.instructions.insert(
+            "i5".into(),
+            Instruction::Label {
+                net: "rail:gnd".into(),
+                at: Some(other),
+                side: None,
+                within: None,
+            },
+        );
+        let e = resolve(&bad).unwrap_err();
+        assert_eq!(
+            (e.code, e.details["rule"].as_str()),
+            ("layout_rule", Some("label"))
+        );
+        // A pin that is gone is kept, unresolved.
+        let mut gone = b.clone();
+        gone.instructions.insert(
+            "i5".into(),
+            Instruction::Label {
+                net: "rail:gnd".into(),
+                at: Some("zz/1".into()),
+                side: None,
+                within: None,
+            },
+        );
+        let r = resolve(&gone).unwrap();
+        assert!(r.notes.iter().any(|x| x.code == "instruction_unresolved"));
     }
 }
