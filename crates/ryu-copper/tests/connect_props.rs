@@ -64,7 +64,7 @@ fn seeded(seed: u64, count: usize, positive: bool) -> Layout<u32> {
             k as u32,
             Item {
                 layer: k % 2,
-                shape: shape.clone(),
+                shape: std::sync::Arc::new(shape.clone()),
                 net: None,
             },
         );
@@ -232,7 +232,7 @@ fn traces_cut_by_holes_fall_into_their_count() {
             0,
             Item {
                 layer: 0,
-                shape: trace,
+                shape: std::sync::Arc::new(trace),
                 net: None,
             },
         );
@@ -304,14 +304,14 @@ fn planes_cut_by_strips_fall_into_their_count() {
                 key,
                 Item {
                     layer: 0,
-                    shape: plane.clone(),
+                    shape: std::sync::Arc::new(plane.clone()),
                     net: None,
                 },
             );
             for (h, s) in strips.iter().enumerate() {
                 let it = Item {
                     layer: 0,
-                    shape: s.clone(),
+                    shape: std::sync::Arc::new(s.clone()),
                     net: None,
                 };
                 l.items.insert(1 + h as u32, it);
@@ -938,8 +938,9 @@ fn the_carried_compare_is_the_compare() {
             let touched = islands
                 .iter()
                 .filter(|id| {
-                    c.island(&Node::Piece(id.0, id.1))
-                        .is_some_and(|i| i.items.iter().chain(&i.holes).any(|k| changed.contains(k)))
+                    c.island(&Node::Piece(id.0, id.1)).is_some_and(|i| {
+                        i.items.iter().chain(&i.holes).any(|k| changed.contains(k))
+                    })
                 })
                 .count();
             redone_total += touched;

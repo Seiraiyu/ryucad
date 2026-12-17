@@ -85,7 +85,7 @@ fn copper_near(layout: &Layout<Key>, l: usize, region: &Polygons, extra: &[Shape
         .items
         .values()
         .filter(|i| i.layer == l && i.shape.bounds().is_some_and(|x| meets(&x, &b)))
-        .map(|i| &i.shape)
+        .map(|i| &*i.shape)
         .chain(extra)
         .flat_map(|shape| flatten_shape(shape, &ryu_copper::fill::opts()))
         .collect();
@@ -766,7 +766,7 @@ pub(crate) mod tests {
                 Key::Track(format!("plane{k}")),
                 Item {
                     layer,
-                    shape,
+                    shape: std::sync::Arc::new(shape),
                     net: Some("rail:gnd".into()),
                 },
             );

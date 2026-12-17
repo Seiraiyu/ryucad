@@ -200,7 +200,7 @@ pub fn put_items(
                     },
                     Item {
                         layer: usize::from(layer),
-                        shape: shape.clone(),
+                        shape: std::sync::Arc::new(shape.clone()),
                         net: pd.net.clone(),
                     },
                 );
@@ -215,7 +215,7 @@ pub fn put_items(
             Key::Track(t.id.to_string()),
             Item {
                 layer,
-                shape: t.shape.clone(),
+                shape: std::sync::Arc::new(t.shape.clone()),
                 net: Some(t.net.clone()),
             },
         );
@@ -227,7 +227,7 @@ pub fn put_items(
                     Key::Via(v.id.to_string(), layer),
                     Item {
                         layer: usize::from(layer),
-                        shape: shape.clone(),
+                        shape: std::sync::Arc::new(shape.clone()),
                         net: Some(v.net.clone()),
                     },
                 );
@@ -247,7 +247,7 @@ pub fn put_pour(f: &PourInfo, items: &mut BTreeMap<Key, Item>) {
             },
             Item {
                 layer: f.layer,
-                shape: r.clone(),
+                shape: std::sync::Arc::new(r.clone()),
                 net: Some(f.net.clone()),
             },
         );
@@ -268,7 +268,7 @@ pub fn put_graphics(n: usize, graphics: &[CopperGraphicInfo], items: &mut BTreeM
             },
             Item {
                 layer: g.layer,
-                shape: g.shape.clone(),
+                shape: std::sync::Arc::new(g.shape.clone()),
                 net: None,
             },
         );

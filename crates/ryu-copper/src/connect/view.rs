@@ -35,7 +35,10 @@ impl<K: Ord + Hash + Clone + Send + Sync> IslandView<K> {
 
     fn put(&mut self, i: Island<K>) {
         for m in i.items.iter().chain(&i.holes) {
-            self.member.entry(m.clone()).or_default().insert(i.id.clone());
+            self.member
+                .entry(m.clone())
+                .or_default()
+                .insert(i.id.clone());
         }
         self.by.insert(i.id.clone(), Arc::new(i));
     }

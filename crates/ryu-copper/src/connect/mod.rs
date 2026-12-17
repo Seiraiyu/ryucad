@@ -1070,10 +1070,10 @@ mod tests {
             "p",
             Item {
                 layer: 0,
-                shape: Shape::regions(
+                shape: std::sync::Arc::new(Shape::regions(
                     Polarity::Positive,
                     [square(0, 0, 1_000, 1_000), square(5_000, 0, 6_000, 1_000)],
-                ),
+                )),
                 net: None,
             },
         );
