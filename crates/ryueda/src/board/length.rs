@@ -503,6 +503,7 @@ pub(crate) mod tests {
             layers: Vec::new(),
             diameters: Vec::new(),
             unused: Default::default(),
+            mask: Default::default(),
         }
     }
 

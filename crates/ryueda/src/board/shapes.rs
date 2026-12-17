@@ -206,6 +206,8 @@ pub struct ViaInfo {
     /// Its diameter per layer of its span, by index from `from`.
     pub diameters: Vec<i64>,
     pub unused: crate::footprint::Unused,
+    /// How it is covered (ryueda 16.B); `tented` without rules.
+    pub mask: super::rules::ViaMask,
 }
 
 /// A track's copper: its edges (a polyline's, repeated points skipped, or
@@ -1304,6 +1306,7 @@ fn file_entry(
     k: &Obj,
     file: &[u8; 32],
     prev: Option<&Pieces>,
+    open: Option<&super::rules::Rules>,
 ) -> Option<([u8; 32], std::sync::Arc<ObjShapes>)> {
     let hash = |kind: &[u8], f: &[Fault]| hash_of(&[kind, base, file, faults_of(f).as_bytes()]);
     let kept = |h: &[u8; 32]| -> Option<std::sync::Arc<ObjShapes>> {
@@ -1350,7 +1353,21 @@ fn file_entry(
                 return None;
             };
             let (from, to) = via.span(n)?;
-            let h = hash(b"via", &v.faults);
+            // ryueda 16.B: its tenting, by the rules (tented without any).
+            let mask = open.map_or(super::rules::ViaMask::Tented, |r| {
+                let mut s = r.subject_net(Some(&via.net));
+                s.kind = Some(crate::query::Kind::Via);
+                r.via_mask_of(&s).0
+            });
+            // Its tenting is in its hash, so a class change never reuses a
+            // stale piece.
+            let h = hash_of(&[
+                b"via",
+                base,
+                file,
+                faults_of(&v.faults).as_bytes(),
+                mask.name().as_bytes(),
+            ]);
             if let Some(piece) = kept(&h) {
                 return Some((h, piece));
             }
@@ -1364,6 +1381,19 @@ fn file_entry(
                     piece
                         .layers
                         .push((layer.clone(), format!("{board}:via/{vid}"), s.clone()));
+                }
+            }
+            if mask == super::rules::ViaMask::Untented {
+                let grow = open.map_or(0, |r| r.preset.mask_expansion_nm);
+                // Its outer sides only: a blind via's other end is inside.
+                for (side, l) in [("mask.top", 0usize), ("mask.bottom", n - 1)] {
+                    if (from..=to).contains(&l) {
+                        piece.layers.push((
+                            side.to_owned(),
+                            format!("{board}:via/{vid}"),
+                            disc(at, via.diameter_on(l, n) + 2 * grow),
+                        ));
+                    }
                 }
             }
             piece.holes.push(HoleInfo {
@@ -1389,6 +1419,7 @@ fn file_entry(
                 layers,
                 diameters,
                 unused: via.unused,
+                mask,
             });
             made(h, piece)
         }
@@ -1587,7 +1618,7 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
             Obj::Placement(_) => unreachable!("files only"),
         };
         let at = file_of(b, &mut key, folder, stem);
-        if let Some(e) = file_entry(&board, n, &base, b, &k, &at, prev) {
+        if let Some(e) = file_entry(&board, n, &base, b, &k, &at, prev, open.as_ref()) {
             by.insert(k, e);
         }
     }
@@ -1619,20 +1650,27 @@ fn carried(
     for rel in changed {
         let Some(k) = obj_of(&rel) else { continue };
         let file = b.hashes.get(rel.as_str()).copied().unwrap_or_default();
+        // ryueda 16.B: the rules openings are built through, read once and
+        // only when a placement or a via changed and the rules say anything
+        // of openings.
+        if matches!(k, Obj::Placement(_) | Obj::Via(_)) && open.is_none() {
+            let file_rules = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
+            open = Some(match file_rules.filter(|f| super::rules::has_openings(f)) {
+                Some(f) => {
+                    let design = &b.board.item.as_ref().map_err(Clone::clone)?.design;
+                    let (netlist, _) = occ::occurrences(p, design)?;
+                    opening_rules(Some(f), &std::sync::Arc::new(preset.clone()), &netlist)
+                }
+                None => None,
+            });
+        }
+        let open = open.as_ref().and_then(Option::as_ref);
         let entry = match &k {
             Obj::Placement(r) => {
                 if occs.is_none() {
                     let design = &b.board.item.as_ref().map_err(Clone::clone)?.design;
-                    let (netlist, o) = occ::occurrences(p, design)?;
-                    let file_rules = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
-                    open = Some(opening_rules(
-                        file_rules,
-                        &std::sync::Arc::new(preset.clone()),
-                        &netlist,
-                    ));
-                    occs = Some(o);
+                    occs = Some(occ::occurrences(p, design)?.1);
                 }
-                let open = open.as_ref().and_then(Option::as_ref);
                 let occs = occs.as_ref().expect("read");
                 let o = occs
                     .binary_search_by(|o| o.reference.as_str().cmp(r))
@@ -1659,7 +1697,7 @@ fn carried(
                     _ => None,
                 }
             }
-            _ => file_entry(board, n, &pr.base, b, &k, &file, Some(pr)),
+            _ => file_entry(board, n, &pr.base, b, &k, &file, Some(pr), open),
         };
         match entry {
             Some(e) => {
@@ -2858,6 +2896,50 @@ pub(crate) mod tests {
         );
         assert!(e.notices.is_empty(), "{:?}", e.notices);
         assert_eq!(region(&e).holes.len(), 1, "one hole, their union");
+    }
+
+    #[test]
+    fn an_untented_via_opens_the_mask_on_both_sides_and_others_dont() {
+        let (_d0, p0, _) = placed();
+        let net = a_net(&p0);
+        let via = (
+            "boards/b/vias/v1.json".to_owned(),
+            format!(
+                r#"{{"at":[30000000,30000000],"diameter_nm":600000,"drill_nm":300000,"format":1,"kind":"ryueda.via","net":"{net}"}}"#
+            ),
+        );
+        let with = |mask: &str| {
+            placed_with(&[
+                via.clone(),
+                (
+                    "boards/b/rules.json".into(),
+                    format!(
+                        r#"{{"defaults":{{"via_mask":"{mask}"}},"format":3,"kind":"ryueda.board-rules"}}"#
+                    ),
+                ),
+            ])
+        };
+        let (_d1, p1, id) = with("untented");
+        let s = build(&p1, &p1.boards[&id]).unwrap();
+        assert_eq!(s.vias[0].mask, crate::board::rules::ViaMask::Untented);
+        for side in ["mask.top", "mask.bottom"] {
+            let (_, sh) = s.layers[side]
+                .iter()
+                .find(|(o, _)| o == "b:via/v1")
+                .unwrap_or_else(|| panic!("an opening on {side}"));
+            let b = sh.bounds().unwrap();
+            assert_eq!(b.max.x - b.min.x, 600_000, "jlc-2l opens 1:1");
+        }
+        let (_d2, p2, _) = with("plugged");
+        let s = build(&p2, &p2.boards[&id]).unwrap();
+        assert_eq!(s.vias[0].mask, crate::board::rules::ViaMask::Plugged);
+        assert!(
+            s.layers
+                .get("mask.top")
+                .into_iter()
+                .flatten()
+                .all(|(o, _)| o != "b:via/v1")
+        );
     }
 
     /// ryueda 16.B: a scoped mask rule grows one part's openings,

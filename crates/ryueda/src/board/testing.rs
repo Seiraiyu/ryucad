@@ -295,6 +295,7 @@ impl BoardShapes {
             layers: Vec::new(),
             diameters: Vec::new(),
             unused: Default::default(),
+            mask: Default::default(),
         });
         self.relayer();
         self.holes.push(HoleInfo {

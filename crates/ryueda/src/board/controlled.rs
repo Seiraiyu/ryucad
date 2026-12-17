@@ -767,6 +767,7 @@ pub(crate) mod tests {
             layers: vec![Some(super::super::shapes::disc(end, 600_000)); 4],
             diameters: vec![600_000; 4],
             unused: Default::default(),
+            mask: Default::default(),
         };
         let judge_with = |hole: i64| {
             let s = BoardShapes {
@@ -812,6 +813,7 @@ pub(crate) mod tests {
             layers: vec![Some(super::super::shapes::disc(at, 600_000)); 4],
             diameters: vec![600_000; 4],
             unused: Default::default(),
+            mask: Default::default(),
         };
         let near = Point::new(2_500_000, 500_000);
         let s = BoardShapes {
