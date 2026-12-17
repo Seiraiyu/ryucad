@@ -715,6 +715,8 @@ pub fn footprints(
             f.pads.insert(
                 id("p", n),
                 Pad {
+                    stack: None,
+                    unused: Default::default(),
                     number: Some(number),
                     kind,
                     shape,

@@ -7,6 +7,7 @@ use core::f64::consts::PI;
 use ryukei::check::{check, check_intersections};
 use ryukei::geom::{Line2, Point2, Rigid, Vector3};
 use ryukei::mesh::{MeshParams, check_mesh, tessellate};
+use ryukei::name::Derive;
 use ryukei::name::{FaceRole, Name, OpKey, Role};
 use ryukei::offset::{OffsetSpec, offset_body};
 use ryukei::primitive;
@@ -471,4 +472,70 @@ fn an_elliptic_tube_rounded_at_its_rims_shrunk_past_them() {
     let perimeter: f64 = (0..n).map(|i| at(i).distance(at(i + 1))).sum();
     let want = (PI * a * b - perimeter * d + PI * d * d) * (h - 2.0 * d);
     near(volume(&o, 2e-4), want, 2e-4);
+}
+
+/// #421: a cylinder whose rims are spline circles, shrunk past its
+/// radius: the fills about its rims are pipes that fold past the rims'
+/// curvature, dropped untested as inverted fills are, and nothing is
+/// left, as of its analytic twin.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_spline_cylinder_shrunk_away_is_empty() {
+    use ryukei_testkit::prisms::spline_cylinder;
+    let s = spline_cylinder(K, 0.5, 1.0).unwrap();
+    assert_eq!(refusal(offset_body(OFF, &s, &by(-0.6))), OffsetError::Empty);
+    let (c, _) = primitive::cylinder(K, 0.5, 1.0, &Rigid::IDENTITY).unwrap();
+    assert_eq!(refusal(offset_body(OFF, &c, &by(-0.6))), OffsetError::Empty);
+}
+
+/// #421: a prism whose rounded corners are spline arcs, shrunk past the
+/// corners' radius: the corners' faces pass their focal surfaces whole,
+/// the fills about their rims fold and are dropped, and what is left is
+/// the inset box, sharp, as of the analytic twin.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_spline_cornered_prism_shrunk_past_its_corners_is_the_inset_box() {
+    use ryukei_testkit::prisms::rounded_prism;
+    let (a, b, h, q, d) = (1.0, 0.6, 0.5, 0.05, 0.08);
+    for spline in [false, true] {
+        let p = rounded_prism(K, a, b, h, q, spline).unwrap();
+        let (o, _) =
+            offset_body(OFF, &p, &by(-d)).unwrap_or_else(|e| panic!("spline {spline}: {e:?}"));
+        assert_eq!(o.counts().faces, 6, "spline {spline}");
+        near(
+            volume(&o, 2e-4),
+            (a - 2.0 * d) * (b - 2.0 * d) * (h - 2.0 * d),
+            1e-6,
+        );
+    }
+}
+
+/// Design 1448 (question 2013): cylinders grown past their radius, a
+/// thin pin and a thick one, and a rounded prism grown past its
+/// corners: the fills about the circles are bands of spindle tori, and
+/// each encloses Steiner's volume.
+#[test]
+fn pins_and_prisms_grown_past_their_radius() {
+    use core::f64::consts::PI;
+    use ryukei_testkit::prisms::{grown_volume, rounded_prism, rounded_section};
+    for (r, h, d) in [(0.04, 0.5, 0.05), (0.5, 1.0, 0.6)] {
+        let (c, _) = primitive::cylinder(K, r, h, &Rigid::IDENTITY).unwrap();
+        let (o, _) = offset_body(OFF, &c, &by(d)).unwrap_or_else(|e| panic!("r {r} by {d}: {e:?}"));
+        near(
+            volume(&o, 2e-4),
+            grown_volume(PI * r * r, 2.0 * PI * r, h, d),
+            2e-3,
+        );
+    }
+    let (a, b, h, q, d) = (1.0, 0.6, 0.5, 0.05, 0.08);
+    let p = rounded_prism(K, a, b, h, q, false).unwrap();
+    let (o, _) = offset_body(OFF, &p, &by(d)).unwrap();
+    let (area, perimeter) = rounded_section(a, b, q);
+    near(volume(&o, 2e-4), grown_volume(area, perimeter, h, d), 2e-3);
 }

@@ -520,14 +520,14 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
             .chain(
                 s.pads
                     .iter()
-                    .filter(|p| p.net.as_deref() == Some(net) && p.on(i, n))
-                    .map(|p| &p.copper),
+                    .filter(|p| p.net.as_deref() == Some(net))
+                    .filter_map(|p| p.copper_on(i, n)),
             )
             .chain(
                 s.vias
                     .iter()
-                    .filter(|v| v.net == net && v.from <= i && i <= v.to)
-                    .map(|v| &v.shape),
+                    .filter(|v| v.net == net)
+                    .filter_map(|v| v.copper_on(i, n)),
             )
             .collect()
     };
@@ -541,14 +541,8 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
     let on_layer = |i: usize| -> Vec<Shape> {
         s.pads
             .iter()
-            .filter(|p| p.on(i, n))
-            .map(|p| &p.copper)
-            .chain(
-                s.vias
-                    .iter()
-                    .filter(|v| v.from <= i && i <= v.to)
-                    .map(|v| &v.shape),
-            )
+            .filter_map(|p| p.copper_on(i, n))
+            .chain(s.vias.iter().filter_map(|v| v.copper_on(i, n)))
             .filter_map(|sh| edged(sh, pen))
             .collect()
     };

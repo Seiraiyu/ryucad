@@ -241,6 +241,7 @@ pub(crate) fn rails(plan: &Plan, meter: &Meter) -> Result<BTreeMap<EdgeId, NewCu
 mod tests {
     use super::*;
     use crate::geom::{Rigid, Vector3};
+    use crate::name::Derive;
     use crate::name::{FaceRole, Name, OpKey, Role};
     use crate::primitive;
     use crate::work::Meter;

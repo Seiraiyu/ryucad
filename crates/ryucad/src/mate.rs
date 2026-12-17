@@ -2135,6 +2135,55 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_connector_at_a_coordinate_system_takes_its_frame() {
+        let (_dir, mut s) = project();
+        // The bolt's system 4 mm up its z and turned a quarter about it.
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "bolt", "type": "coordinate_system", "id": "cs", "by": "offset",
+                   "from": "world", "translate": ["0 mm", "0 mm", "4 mm"],
+                   "rotate": [{"about": "z", "angle": "90 deg"}]}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "pair", "kind": "assembly"}),
+        )
+        .unwrap();
+        for (i, of, fixed) in [("base", "plate", true), ("pin", "bolt", false)] {
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": "pair", "type": "instance", "id": i, "of": of, "fixed": fixed}),
+            )
+            .unwrap();
+        }
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "pair", "type": "mate", "id": "m", "form": "fastened",
+                   "a": "pair/base", "b": "pair/pin/cs"}),
+        )
+        .unwrap();
+        // The system's frame on the base's origin: the bolt 4 mm down and
+        // turned back a quarter, its x along the world's -y.
+        near_pose(&mut s, "pair", "pin", [0.0, 0.0, -0.004]);
+        let r = s.rebuilt(&id("pair")).unwrap().clone();
+        let m = crate::assembly::Model::of_assembly(&r);
+        let o = m
+            .occurrences
+            .iter()
+            .find(|o| crate::assembly::path_text(&o.path) == "pin")
+            .unwrap();
+        let x = o
+            .pose
+            .apply_vector(ryukei::geom::Vector3::new(1.0, 0.0, 0.0));
+        near([x.x, x.y, x.z], [0.0, -1.0, 0.0]);
+    }
+
+    #[test]
     fn a_slider_along_x_moves_its_body_along_the_connectors_x() {
         let (_dir, mut s) = project();
         // The base turned a quarter about z: its x is the world's y.
@@ -3688,6 +3737,60 @@ pub(crate) mod current_tests {
         )
         .unwrap();
         assert!(v.get("assemblies").is_none());
+    }
+    #[test]
+    fn a_parameter_set_and_set_back_leaves_solved_poses_as_they_were() {
+        // #1448, #1461: a parameter swept and set back must leave the
+        // instance files byte for byte (v0.12.0 wrote 0.00730000000000001
+        // on the first solve and 0.0073 after a sweep: Git saw a change).
+        let (dir, mut s, a, b) = placed();
+        call(
+            &mut s,
+            "param.set",
+            json!({"scope": "project", "parameters": {"rear_in": "438.5 mm", "psu_d": "140 mm"}}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "frame", "type": "mate", "id": "m1", "form": "fastened", "a": a,
+                   "b": b, "a_offset": {"origin": ["7.3 mm", "rear_in - psu_d", 0]},
+                   "b_offset": {"flip": true}}),
+        )
+        .unwrap();
+        call(&mut s, "assembly.solve", json!({"part": "frame"})).unwrap();
+        let shown = call(
+            &mut s,
+            "feature.show",
+            json!({"part": "frame", "id": "pin"}),
+        )
+        .unwrap();
+        for x in shown["pose"]["origin_m"].as_array().unwrap() {
+            let x = x.as_f64().unwrap();
+            assert_eq!(
+                (x * 1e9).round() / 1e9,
+                x,
+                "a solved origin off a nanometre: {shown}"
+            );
+        }
+        let file = dir.path().join("parts/frame/features/pin.json");
+        let before = std::fs::read_to_string(&file).unwrap();
+        for v in ["200 mm", "3.7 mm", "77.1 mm", "411.3 mm"] {
+            for back in [v, "140 mm"] {
+                call(
+                    &mut s,
+                    "param.set",
+                    json!({"scope": "project", "parameters": {"psu_d": back}}),
+                )
+                .unwrap();
+                call(&mut s, "assembly.solve", json!({"part": "frame"})).unwrap();
+            }
+            assert_eq!(
+                std::fs::read_to_string(&file).unwrap(),
+                before,
+                "psu_d = {v} and back"
+            );
+        }
     }
 }
 

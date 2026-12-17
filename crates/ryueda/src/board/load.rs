@@ -459,6 +459,8 @@ fn read_route<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
         FORMAT
     } else if [HOLE_KIND, KEEPOUT_KIND].contains(&kind) {
         super::file::NEWEST_ITEM
+    } else if kind == VIA_KIND {
+        super::file::VIA_NEWEST
     } else {
         NEWEST
     };
@@ -518,6 +520,19 @@ fn judge_via(v: &mut Loaded<Via>, n: usize, path: &str) {
     if !missing && via.span(n).is_none() {
         v.faults
             .push(invalid("a via runs from a layer to one below it", "/from").with("path", path));
+    }
+    if let Some((f, t)) = via.span(n) {
+        for l in via.layers.keys() {
+            if !l.index(n).is_some_and(|i| f <= i && i <= t) {
+                v.faults.push(
+                    invalid(
+                        "a via's per-layer diameter names a copper layer outside its span",
+                        &format!("/layers/{}", l.short()),
+                    )
+                    .with("path", path),
+                );
+            }
+        }
     }
 }
 
@@ -703,6 +718,14 @@ fn via_faults(v: &Via) -> Vec<Fault> {
     if v.diameter_nm <= 0 {
         out.push(invalid("a via's diameter is positive", "/diameter_nm"));
     }
+    for (l, d) in &v.layers {
+        if *d <= 0 {
+            out.push(invalid(
+                "a via's diameter on a layer is positive",
+                &format!("/layers/{}", l.short()),
+            ));
+        }
+    }
     if out_of_range(&v.at) {
         out.push(range("/at"));
     }
@@ -839,6 +862,23 @@ impl BoardFiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_via_layer_outside_its_span_or_a_bad_diameter_is_a_fault() {
+        let via = r#"{"at":[1000000,1000000],"diameter_nm":600000,"drill_nm":300000,"format":3,"kind":"ryueda.via","layers":{"in1":0},"net":"a"}"#;
+        let (_d, p, id) = crate::board::shapes::tests::placed_with(&[(
+            "boards/b/vias/v1.json".into(),
+            via.into(),
+        )]);
+        let b = &p.boards[&id];
+        let faults = &b.vias[&crate::id::Id::parse("v1", "via").unwrap()].faults;
+        let ptrs: Vec<&str> = faults
+            .iter()
+            .filter_map(|f| f.error.details["pointer"].as_str())
+            .collect();
+        // A two-layer board has no in1, and 0 isn't positive.
+        assert_eq!(ptrs, ["/layers/in1", "/layers/in1"], "{faults:?}");
+    }
     use std::collections::BTreeMap as Files;
 
     fn files(list: &[(&str, &str)]) -> Files<String, Vec<u8>> {

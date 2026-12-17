@@ -1,0 +1,36 @@
+---
+name: ryucad-assemblies
+description: "Use when putting ryucad parts together into an assembly: inserting parts as instances, mates (fastened, revolute, cylindrical, slider), solving them, checking interference and clearance, a bill of materials, motion."
+---
+
+# Assemblies
+
+An assembly is a part whose features place other parts: `instance` features,
+held by `mate` features.
+
+```sh run=empty
+ryucad init --unit mm
+ryucad part create plate
+ryucad feature add plate box --id base --param x=60 --param y=40 --param z=8
+ryucad part create pin
+ryucad feature add pin cylinder --id rod --radius 3 --param height=20
+ryucad part create --assembly kit
+ryucad feature add kit instance --id p --of plate --fixed
+ryucad feature add kit instance --id q --of pin --origin 30,20,8
+ryucad assembly solve kit
+ryucad interference kit
+ryucad bom kit
+```
+
+- `--fixed` holds one instance still. Fix one in every assembly.
+- `assembly solve` solves the mates and writes nothing. `assembly move`
+  moves an instance.
+- `interference` lists pairs that share volume. `clearance` gives the gap
+  between two.
+- `bom` is the bill of materials. `ryucad export kit --out kit.step` writes
+  the whole assembly.
+
+| To | Read |
+|---|---|
+| Mates, and naming the faces they join | `references/mates.md` (`ryucad docs mates`) |
+| Interference, clearance and motion checks | `references/checks.md` (`ryucad docs checks`) |

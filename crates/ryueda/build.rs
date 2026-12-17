@@ -1,4 +1,5 @@
-//! Records the git commit and target triple for `ryueda version`.
+//! Records the git commit and target triple for `ryueda version`, and
+//! embeds the agent skills (ryueda 15.F).
 
 use std::process::Command;
 
@@ -45,4 +46,62 @@ fn main() {
     {
         println!("cargo:rerun-if-changed={packed}");
     }
+    skills();
+}
+
+/// The agent skills (ryueda 15.F): every Markdown file under skills/, as
+/// `FILES` (paths with `/`, sorted, `include_str!`) and `HASH`, the first
+/// 12 hex digits of SHA-256 over each path, a 0 byte, its bytes and a 0
+/// byte. ryucad's build.rs does the same (design 1436).
+fn skills() {
+    use sha2::{Digest, Sha256};
+    use std::path::{Path, PathBuf};
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for p in entries {
+            println!("cargo:rerun-if-changed={}", p.display());
+            if p.is_dir() {
+                walk(root, &p, out);
+            } else if p.extension().is_some_and(|e| e == "md") {
+                let rel: Vec<String> = p
+                    .strip_prefix(root)
+                    .unwrap()
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                out.push((rel.join("/"), p));
+            }
+        }
+    }
+    let root = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("skills");
+    println!("cargo:rerun-if-changed={}", root.display());
+    let mut files = Vec::new();
+    walk(&root, &root, &mut files);
+    files.sort();
+    let mut h = Sha256::new();
+    let mut src = String::from("pub static FILES: &[(&str, &str)] = &[\n");
+    for (rel, abs) in &files {
+        h.update(rel.as_bytes());
+        h.update([0]);
+        h.update(std::fs::read(abs).unwrap());
+        h.update([0]);
+        src += &format!(
+            "    ({rel:?}, include_str!({:?})),\n",
+            abs.to_str().unwrap()
+        );
+    }
+    src += "];\n";
+    let hex: String = h
+        .finalize()
+        .iter()
+        .take(6)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    src += &format!("pub const HASH: &str = {hex:?};\n");
+    let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join("skills.rs");
+    std::fs::write(out, src).unwrap();
 }

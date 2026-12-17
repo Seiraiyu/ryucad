@@ -14,10 +14,14 @@ test-support = []
 # Rust only: no C or assembly to build on any platform.
 blake3 = { version = "1", features = ["pure"] }
 rayon = "1"
+# The numeric policy's constants and portable tan, without the kernel.
+ryu-math = { path = "../ryu-math" }
+# Stable names in references, without the kernel.
+ryu-name = { path = "../ryu-name" }
 ryu-doc = { path = "../ryu-doc" }
+# Paper sizes, shared with every product's drawings (design 1357).
+ryu-draw = { path = "../ryu-draw" }
 ryu-standards = { path = "../ryu-standards" }
-ryukei = { path = "../ryukei" }
-ryusketch = { path = "../ryusketch" }
 serde = { version = "1", features = ["derive"] }
 # Correctly rounded float parsing: without it, a number read back can be
 # one ulp off what was written.

@@ -32,6 +32,7 @@ use super::walls::{Wall, ruled, same_plane, wall};
 use super::{edges, laminar, vertices};
 use crate::geom::{Curve, Line};
 use crate::layout::{self, Boundary, BuildError, Use};
+use crate::name::Derive;
 use crate::name::{Event, Journal, Name, OffsetRole, OpKey, Role, ThickenRole};
 use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, BodyKind, EdgeId, EntityId, FaceId, FinId, Sense, ShellId, VertexId};

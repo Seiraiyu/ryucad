@@ -190,7 +190,8 @@ mod tests {
         }
         // No standard drill falls within these sizes' limits, so the rule
         // gives the computed size: metric above 65 mm (the series' end),
-        // and unified fine pitches whose window is narrower than 1/64 in.
+        // UNC from 2 in (fractional drills stop at 1-3/4 in), and unified
+        // fine pitches whose window is narrower than 1/64 in.
         assert_eq!(
             computed,
             [
@@ -198,6 +199,15 @@ mod tests {
                 "iso_metric M80",
                 "iso_metric M90",
                 "iso_metric M100",
+                "unc 2",
+                "unc 2-1/4",
+                "unc 2-1/2",
+                "unc 2-3/4",
+                "unc 3",
+                "unc 3-1/4",
+                "unc 3-1/2",
+                "unc 3-3/4",
+                "unc 4",
                 "unf 9/16",
                 "unf 5/8",
                 "unef 9/16",
@@ -216,6 +226,25 @@ mod tests {
                 "unef 1-11/16",
             ]
         );
+    }
+
+    #[test]
+    fn past_one_and_three_quarters_the_drill_is_computed() {
+        // 2-4.5 UNC: no fractional drill (they stop at 1-3/4 in) lies in
+        // 2B's minor limits, so the rule's 75% target to 0.0001 in:
+        // 2 - 9√3/16 · (1/4.5) = 1.78349… in.
+        let t = lookup(Standard::Unc, "2", None, None).unwrap();
+        let d = rule(&t).unwrap();
+        assert_eq!(
+            (d.name.as_str(), d.nm, d.standard),
+            ("1.7835", 45_300_900, false)
+        );
+        let (lo, hi) = t.minor.map(|(a, b)| (a.value, b.value)).unwrap();
+        assert!(lo <= d.nm && d.nm <= hi);
+        for size in ["2-1/4", "2-1/2", "3", "4"] {
+            let t = lookup(Standard::Unc, size, None, None).unwrap();
+            assert!(!rule(&t).unwrap().standard, "{size}");
+        }
     }
 
     #[test]

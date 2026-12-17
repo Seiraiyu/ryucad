@@ -13,6 +13,7 @@ use crate::doc::id::Id;
 use crate::error::{Code, Error};
 use crate::feature::{BodyUse, Check, FeatureKind, Given, Write};
 use crate::rebuild::Built;
+use ryukei::name::Derive;
 use ryukei::name::Name;
 use ryukei::{FlangeSize, SheetMetalError as S};
 use serde_json::{Value, json};
@@ -276,7 +277,7 @@ pub fn refusal(
             mm_up(*setback_nm)
         )),
         S::FlangesMeet { vertex } => Some(format!(
-            "set back the flanges' ends at that vertex (--end-setback {}=2mm, past their bends' radius and thickness), or flange one of the edges alone",
+            "set back the flanges' ends at that vertex past their bends' radius and thickness plus their reliefs' width and depth (--end-setback {}=…), or flange one of the edges alone; every corner set back the same way meets alike",
             at(vertex)
         )),
         S::NotAFlangeEdge { .. } => Some("a flange's edge is a straight edge between a side of the sheet and a planar wall square to it: name an edge of the rim on the side the flange folds towards".to_owned()),

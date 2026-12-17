@@ -12,23 +12,28 @@
 //!   ASME B1.1 without restating them; its own printed limits (Appendix A,
 //!   Tables II.A.1 and II.A.2) fix the bounds and the rounding, and every
 //!   one of their 340 rows to 1-3/4 in is checked (`tests/h28_2b.rs`).
-//!   `PRINTED` holds the one value it prints otherwise.
-//! - Sizes above 1-3/4 in are not built in (from 2 in, UNC has 4.5
-//!   threads per inch); a project's table adds them.
+//!   `PRINTED` holds the two values it prints otherwise.
+//! - Sizes from 1-13/16 to 3-3/4 in (ryucad 46, #790) are those H28/2B's
+//!   Tables II.A.1 and II.A.2 print: UNC at 4.5 threads per inch for 2
+//!   and 2-1/4 in and 4 from 2-1/2 in, and the constant-pitch UN series.
+//!   Their printed limits check them as they check the rest
+//!   (`tests/h28_2b.rs`). 4 in UNC (4 threads per inch, a fact) is built
+//!   in too; H28/2B prints no row for it, so only the formulas give it.
 //!
 //! External classes (1A, 2A, 3A) arrive with ryucad 28.B.
 
 use crate::exact::{Big, isqrt, prod, round_div};
 use crate::{NM_PER_IN, Nm, Source, Valued};
 
-/// A unified size and the TPI of each series it is in.
+/// A unified size and the threads per inch of each series it is in, in
+/// tenths (`200` is 20 TPI, `45` is 4.5).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Size {
     pub name: &'static str,
     pub major: Nm,
-    pub unc: Option<u16>,
-    pub unf: Option<u16>,
-    pub unef: Option<u16>,
+    pub unc: Option<u32>,
+    pub unf: Option<u32>,
+    pub unef: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,13 +58,21 @@ const fn frac(num: i64, den: i64) -> Nm {
     NM_PER_IN * num / den
 }
 
+/// Whole threads per inch to tenths.
+const fn tenths(t: Option<u32>) -> Option<u32> {
+    match t {
+        Some(x) => Some(x * 10),
+        None => None,
+    }
+}
+
 macro_rules! s {
     ($name:expr, $major:expr, $c:expr, $f:expr, $e:expr) => {
-        Size { name: $name, major: $major, unc: $c, unf: $f, unef: $e }
+        Size { name: $name, major: $major, unc: tenths($c), unf: tenths($f), unef: tenths($e) }
     };
 }
 
-/// Every size to 1-3/4 in, by major diameter, as H28/2B's Tables II.A.1
+/// Every size to 4 in, by major diameter, as H28/2B's Tables II.A.1
 /// and II.A.2 list them (`tests/h28_2b.rs`).
 pub const SIZES: &[Size] = &[
     s!("#0", number(0), None, Some(80), None),
@@ -97,18 +110,49 @@ pub const SIZES: &[Size] = &[
     s!("1-5/8", frac(13, 8), None, None, Some(18)),
     s!("1-11/16", frac(27, 16), None, None, Some(18)),
     s!("1-3/4", frac(7, 4), Some(5), None, None),
-    // Larger sizes are not built in: from 2 in, UNC's 4.5 threads per inch
-    // is not a whole number. A project's table adds them.
+    s!("1-13/16", frac(29, 16), None, None, None),
+    s!("1-7/8", frac(15, 8), None, None, None),
+    s!("1-15/16", frac(31, 16), None, None, None),
+    Size {
+        name: "2",
+        major: frac(2, 1),
+        unc: Some(45),
+        unf: None,
+        unef: None,
+    },
+    s!("2-1/8", frac(17, 8), None, None, None),
+    Size {
+        name: "2-1/4",
+        major: frac(9, 4),
+        unc: Some(45),
+        unf: None,
+        unef: None,
+    },
+    s!("2-3/8", frac(19, 8), None, None, None),
+    s!("2-1/2", frac(5, 2), Some(4), None, None),
+    s!("2-5/8", frac(21, 8), None, None, None),
+    s!("2-3/4", frac(11, 4), Some(4), None, None),
+    s!("2-7/8", frac(23, 8), None, None, None),
+    s!("3", frac(3, 1), Some(4), None, None),
+    s!("3-1/4", frac(13, 4), Some(4), None, None),
+    s!("3-1/2", frac(7, 2), Some(4), None, None),
+    s!("3-3/4", frac(15, 4), Some(4), None, None),
+    s!("4", frac(4, 1), Some(4), None, None),
 ];
 
-/// The constant-pitch series' threads per inch.
-pub const UN_TPI: [u16; 8] = [4, 6, 8, 12, 16, 20, 28, 32];
+/// Sizes above this were built in by ryucad 46 (#790). A project table
+/// written before may define them, so `hole_standards` accepts an exact
+/// restatement of their values (design 1404).
+pub const WIDENED_ABOVE: Nm = frac(7, 4);
+
+/// The constant-pitch series' threads per inch, in tenths.
+pub const UN_TPI10: [u32; 8] = [40, 60, 80, 120, 160, 200, 280, 320];
 
 pub fn size(name: &str) -> Option<&'static Size> {
     SIZES.iter().find(|s| s.name == name)
 }
 
-pub fn tpi(series: Series, s: &Size) -> Option<u16> {
+pub fn tpi(series: Series, s: &Size) -> Option<u32> {
     match series {
         Series::Unc => s.unc,
         Series::Unf => s.unf,
@@ -149,14 +193,18 @@ impl Class {
 pub use crate::iso_metric_limits::{Limits, Which};
 
 /// H28/2B's printed values where the formulas round otherwise: size,
-/// threads per inch, class, which limit, the printed value, the table.
+/// threads per inch in tenths, class, which limit, the printed value,
+/// the table.
 /// 1-1/2-18 UNEF's maximum works out to 1.4399 + 0.0127 = 1.4526 in,
 /// printed 1.453 by the rule every other row follows; H28/2B prints
 /// 1.452 (and a percent of thread to match).
-pub const PRINTED: &[(&str, u16, &str, Which, Nm, &str)] = &[
+/// 2-3/8-6 UN's maximum works out to 2.1950 + 0.0300 = 2.2250 in; H28/2B
+/// prints 2.226 (and 68.8 percent of thread to match, where every other
+/// 6 UN size prints 69.3).
+pub const PRINTED: &[(&str, u32, &str, Which, Nm, &str)] = &[
     (
         "1-1/2",
-        18,
+        180,
         "1B",
         Which::MinorMax,
         36_880_800,
@@ -164,19 +212,36 @@ pub const PRINTED: &[(&str, u16, &str, Which, Nm, &str)] = &[
     ),
     (
         "1-1/2",
-        18,
+        180,
         "2B",
         Which::MinorMax,
         36_880_800,
         "FED-STD-H28/2B Table II.A.1",
     ),
+    (
+        "2-3/8",
+        60,
+        "1B",
+        Which::MinorMax,
+        56_540_400,
+        "FED-STD-H28/2B Table II.A.1",
+    ),
+    (
+        "2-3/8",
+        60,
+        "2B",
+        Which::MinorMax,
+        56_540_400,
+        "FED-STD-H28/2B Table II.A.1",
+    ),
 ];
 
-/// The basic minor diameter D − 5√3/8 · p, with p = 1/tpi in, to the
+/// The basic minor diameter D − 5√3/8 · p, with p = 10/tpi10 in, to the
 /// nanometre (the floor of an irrational number is never a tie).
-pub fn basic_minor(major: Nm, tpi: u16) -> Nm {
-    // 8 · 5√3/8 · p in thousandths of a nanometre: √(75 · (25.4·10^9)² / tpi²).
-    let x8 = isqrt(75 * (25_400_000_000u128).pow(2) / u128::from(tpi).pow(2)) as i128;
+pub fn basic_minor(major: Nm, tpi10: u32) -> Nm {
+    // 8 · 5√3/8 · p in thousandths of a nanometre:
+    // √(75 · (254·10^9)² / tpi10²), the same rational as with whole TPI.
+    let x8 = isqrt(75 * (254_000_000_000u128).pow(2) / u128::from(tpi10).pow(2)) as i128;
     round_div(i128::from(major) * 8_000 - x8, 8_000) as Nm
 }
 
@@ -187,17 +252,20 @@ const TENTH_MIL: Nm = 2_540;
 /// H28/2B states no formula of its own (it refers to ASME B1.1); the
 /// formulas here are the published ones, and their bounds are the ones
 /// H28/2B's printed limits (Tables II.A.1 and II.A.2) all agree with.
-fn minor_tolerance(major: Nm, tpi: u16, class: Class) -> i128 {
-    let n = i128::from(tpi);
+/// Threads per inch are in tenths here (n = tpi10 / 10); every formula is
+/// the whole-TPI one rewritten as the same rational.
+fn minor_tolerance(major: Nm, tpi10: u32, class: Class) -> i128 {
+    let n10 = i128::from(tpi10);
     let quarter = major >= NM_PER_IN / 4;
     match class {
         Class::B1 | Class::B2 if quarter => {
-            if tpi <= 4 {
-                // 0.15 p, in 0.0001 in: 1500 / n.
-                round_div(1_500, n)
+            if tpi10 <= 40 {
+                // 0.15 p, in 0.0001 in: 1500 / n = 15000 / n10.
+                round_div(15_000, n10)
             } else {
-                // 0.25 p - 0.40 p², in 0.0001 in: 2500/n - 4000/n².
-                round_div(2_500 * n - 4_000, n * n)
+                // 0.25 p - 0.40 p², in 0.0001 in: (2500 n - 4000) / n²
+                // = (25000 n10 - 400000) / n10².
+                round_div(25_000 * n10 - 400_000, n10 * n10)
             }
         }
         // Never more than 0.394 p (the printed limits of #0 to #2 hold the
@@ -205,32 +273,34 @@ fn minor_tolerance(major: Nm, tpi: u16, class: Class) -> i128 {
         // with), nor less than 0.23 p - 1.5 p² or 0.120 p, whichever is
         // greater (3B from 3/8 in: the first at 14 threads per inch and
         // finer, the second at 13 and coarser).
-        _ => small_tolerance(major, tpi)
-            .min(round_div(3_940, n))
-            .max(round_div(2_300 * n - 15_000, n * n))
-            .max(round_div(1_200, n)),
+        _ => small_tolerance(major, tpi10)
+            .min(round_div(39_400, n10))
+            .max(round_div(23_000 * n10 - 1_500_000, n10 * n10))
+            .max(round_div(12_000, n10)),
     }
 }
 
 /// 0.05 p^(2/3) + 0.03 p/D - 0.002 in, in 0.0001 in (nearest; the
-/// p^(2/3) term decided by cubing).
-fn small_tolerance(major: Nm, tpi: u16) -> i128 {
-    let n = u128::from(tpi);
+/// p^(2/3) term decided by cubing), over n = tpi10 / 10: both sides of
+/// the comparison are the whole-TPI ones times ten.
+fn small_tolerance(major: Nm, tpi10: u32) -> i128 {
+    let n10 = u128::from(tpi10);
     let d = major as u128; // nm; D in inches is d / 25.4e6.
     // Is the tolerance at least k/2 (half ten-thousandths)? Then the
     // nearest whole k is found by stepping.
     let at_least_half = |k2: i128| {
-        // 0.05 p^(2/3) >= R = k2/2e4 - 0.03·25.4e6/(n d) + 0.002.
-        // R = (k2·n·d + 40·n·d - 2·762_000·10^4... ) / (2e4·n·d):
-        let nd = (n * d) as i128;
-        let r_num = k2 * nd + 40 * nd - 2 * 762_000 * 10_000;
+        // 0.05 p^(2/3) >= R = k2/2e4 - 0.03·25.4e6/(n d) + 0.002, with
+        // numerator and denominator ten times the whole-TPI ones
+        // (n10 = 10 n).
+        let nd = (n10 * d) as i128;
+        let r_num = k2 * nd + 40 * nd - 2 * 762_000 * 100_000;
         let r_den = 20_000 * nd;
         if r_num <= 0 {
             return true;
         }
-        // (0.05)^3 p^2 = 1 / (8000 n^2) >= r_num^3 / r_den^3.
+        // (0.05)^3 p^2 = 1 / (80 n10^2) >= r_num^3 / r_den^3.
         let left: Big = prod(&[(r_den as u128, 3)]);
-        left >= prod(&[(8_000, 1), (n, 2), (r_num as u128, 3)])
+        left >= prod(&[(80, 1), (n10, 2), (r_num as u128, 3)])
     };
     let mut k = 0i128;
     while at_least_half(2 * k + 1) {
@@ -240,7 +310,7 @@ fn small_tolerance(major: Nm, tpi: u16) -> i128 {
 }
 
 /// The limits of `size` at `tpi` in `class`.
-pub fn internal_limits(size: &Size, tpi: u16, class: Class) -> Limits {
+pub fn internal_limits(size: &Size, tpi10: u32, class: Class) -> Limits {
     let formula = Source::Formula("FED-STD-H28/2B");
     // H28/2B's printed limits round so (each rule fixed by its rows):
     // - the minimum is the basic minor diameter to 0.0001 in, printed to
@@ -259,8 +329,8 @@ pub fn internal_limits(size: &Size, tpi: u16, class: Class) -> Limits {
             round_div(i128::from(nm), 25_400) as Nm * 25_400
         }
     };
-    let basic = basic_minor(size.major, tpi);
-    let tol = minor_tolerance(size.major, tpi, class) as Nm * TENTH_MIL;
+    let basic = basic_minor(size.major, tpi10);
+    let tol = minor_tolerance(size.major, tpi10, class) as Nm * TENTH_MIL;
     let min = tenth(basic);
     let max = match class {
         Class::B3 => tenth(basic + tol),
@@ -271,7 +341,7 @@ pub fn internal_limits(size: &Size, tpi: u16, class: Class) -> Limits {
         major_min: Valued::new(size.major, formula),
     };
     for &(name, t, c, which, value, table) in PRINTED {
-        if (name, t, c) == (size.name, tpi, class.text()) {
+        if (name, t, c) == (size.name, tpi10, class.text()) {
             let v = Valued::new(value, Source::Public(table));
             match which {
                 Which::MinorMin => out.minor.0 = v,
@@ -291,24 +361,48 @@ mod tests {
     fn sizes_and_series() {
         let q = size("1/4").unwrap();
         assert_eq!(q.major, NM_PER_IN / 4);
-        assert_eq!((q.unc, q.unf, q.unef), (Some(20), Some(28), Some(32)));
+        assert_eq!((q.unc, q.unf, q.unef), (Some(200), Some(280), Some(320)));
         assert_eq!(size("#10").unwrap().major, 4_826_000); // 0.190 in
         assert_eq!(size("#0").unwrap().unc, None);
-        assert_eq!(size("#0").unwrap().unf, Some(80));
-        assert_eq!(size("1-1/2").unwrap().unc, Some(6));
-        assert_eq!(tpi(Series::Unc, size("1/2").unwrap()), Some(13));
+        assert_eq!(size("#0").unwrap().unf, Some(800));
+        assert_eq!(size("1-1/2").unwrap().unc, Some(60));
+        assert_eq!(tpi(Series::Unc, size("1/2").unwrap()), Some(130));
         assert!(SIZES.windows(2).all(|w| w[0].major < w[1].major));
     }
 
     #[test]
     fn quarter_twenty_2b_by_hand() {
         // H28/2B: 1/4-20 UNC-2B minor 0.196 to 0.207, major at least 0.2500.
-        let l = internal_limits(size("1/4").unwrap(), 20, Class::B2);
+        let l = internal_limits(size("1/4").unwrap(), 200, Class::B2);
         assert_eq!(
             (l.minor.0.value, l.minor.1.value, l.major_min.value),
             (4_978_400, 5_257_800, 6_350_000)
         );
         assert_eq!(l.minor.1.source, crate::Source::Formula("FED-STD-H28/2B"));
+    }
+
+    #[test]
+    fn tenths_are_the_same_rationals() {
+        // basic_minor over tenths equals the whole-TPI formula's value.
+        assert_eq!(basic_minor(NM_PER_IN / 4, 200), 4_975_185);
+        // 4.5 TPI: 2 - 5√3/8 · (1/4.5) in.
+        assert_eq!(basic_minor(2 * NM_PER_IN, 45), 44_689_710);
+    }
+
+    #[test]
+    fn sizes_to_four_inches() {
+        let two = size("2").unwrap();
+        assert_eq!((two.major, two.unc), (2 * NM_PER_IN, Some(45)));
+        assert_eq!(size("2-1/4").unwrap().unc, Some(45));
+        assert_eq!(size("2-1/2").unwrap().unc, Some(40));
+        assert_eq!(size("4").unwrap().unc, Some(40));
+        assert_eq!(size("4").unwrap().major, 4 * NM_PER_IN);
+        // UNF and UNEF stop below 2 in; the UN series covers every size.
+        let wide = || SIZES.iter().filter(|s| s.major > WIDENED_ABOVE);
+        assert!(wide().all(|s| s.unf.is_none() && s.unef.is_none()));
+        assert_eq!(wide().count(), 16);
+        let l = internal_limits(two, 45, Class::B2);
+        assert!(l.minor.0.value < l.minor.1.value);
     }
 
     #[test]

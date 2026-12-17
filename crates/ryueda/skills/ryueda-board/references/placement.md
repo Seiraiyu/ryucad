@@ -1,0 +1,41 @@
+# Placement: where parts go on the board
+
+## Placing
+
+```sh run=divider
+ryueda board place main R3 --at 4.5,7 --rotation 90
+ryueda board place main R3 --at 4.5,7 --side bottom
+ryueda board place main R3 --at 4.5,6
+ryueda board place main R3 --near R1/1 --within 3mm
+ryueda board place main R3 --edge top --within 1mm
+```
+
+- **`--at X,Y`.** Puts the footprint's origin there, in the board's frame (x right, y up; bare numbers in the project's unit).
+- **`--rotation A`.** Degrees counterclockwise, seen from the top.
+- **`--side bottom`.** Mirrors the part about its own y axis, then turns it by `--rotation`.
+- **`--near REF --within D`.** The legaliser finds the nearest free spot on the placement grid. The constraint is kept, and checked on every later write.
+- **`--edge SIDE`.** Against a side of the board.
+- **Several at once.** `--ops` places several parts, all or nothing (`board place --help` gives the shape). Parts placed in one request don't see each other's new places, so place them in turn when they must not overlap.
+
+## How big a part is
+
+`ryueda footprint show <footprint>` answers `courtyard` (`top`, `bottom`: `box` and `open`) and `bbox` (`pads`, `all`), in the footprint's own frame. Use them to space parts. `board near main R1 --within 2mm` lists what is close to a part.
+
+## Groups, finding sites, measuring
+
+```sh run=divider
+ryueda board place main R3 --near R1/1 --within 3mm --group pair
+ryueda board group list main
+ryueda board find-site main --part R3 --near R1
+ryueda board find-site main --designator R3
+ryueda board measure main R1/1 R2/1
+ryueda board describe main
+```
+
+- **`find-site`.** Answers legal places, each judged by DRC, with the exact `--ops` that would write it. It writes nothing. `--designator REF` finds where a designator's silk fits.
+- **`board describe`.** Gives the board in words: each part with its neighbours.
+- **Taking a part off.** `board unplace main R3` takes it off the board (its tracks become ratsnest).
+
+## Designators on silk
+
+`silk_ref_overlap` (a warning) means two designators overlap, or one is under a part. Move one with `board place main R3 --ref-at X,Y`, and turn it with `--ref-rotation 90` (degrees). `--ref-at` is in the part's own frame, not the board's, and in `--ops` (and `find-site --designator`'s answers) `ref_rotation` is in millidegrees: see `ryueda-pitfalls`. Then render `--layer silk.top` and look.

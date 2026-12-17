@@ -400,6 +400,36 @@ pub fn context_menu(r: &egui::Response, w: &mut Window) {
             w.comment_on_area();
             ui.close();
         }
+        // Acting on the selection (ryueda 19.C).
+        ui.separator();
+        let sel = w.selection.clone();
+        let deletable = !crate::core::act::deletes(&sel).0.is_empty();
+        if ui
+            .add_enabled(deletable, egui::Button::new("Delete"))
+            .clicked()
+        {
+            w.act_delete();
+            ui.close();
+        }
+        let widths = !crate::core::act::widths(&sel, "0").is_empty();
+        if ui
+            .add_enabled(widths, egui::Button::new("Set width…"))
+            .clicked()
+        {
+            w.asking = Some(crate::core::act::Asking::Width("0.25mm".into()));
+            ui.close();
+        }
+        let nets = !crate::core::act::classes(&sel, "x", &|r| w.kind_of(r)).is_empty();
+        let r = ui.add_enabled(nets, egui::Button::new("Set net class…"));
+        let r = if nets {
+            r
+        } else {
+            r.on_disabled_hover_text("Set a net's class on its sheet")
+        };
+        if r.clicked() {
+            w.asking = Some(crate::core::act::Asking::Class(String::new()));
+            ui.close();
+        }
     });
 }
 

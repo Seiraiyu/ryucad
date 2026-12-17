@@ -5762,3 +5762,122 @@ fn a_cut_that_changes_nothing_warns_and_the_part_builds_on() {
     .unwrap();
     assert!(v.get("warnings").is_none(), "{v}");
 }
+
+/// #1661: an assembly placing a part of nested inserts (`c` inserts `b`,
+/// which inserts the box `a`) names its occurrence by the instance path
+/// alone, and the occurrence's solid by its key, `<insert>/<source key>`
+/// at every level: `inspect` and `mesh.get` agree, and the insert's own
+/// path inside the part (`c1/ib/ia`, what 0.12's window asked for) is no
+/// occurrence.
+#[test]
+fn nested_inserts_occurrences_are_named_by_instance_path() {
+    let (_dir, mut s) = fresh();
+    let mut must =
+        |m: &str, p: Value| call(&mut s, m, p.clone()).unwrap_or_else(|e| panic!("{m} {p}: {e:?}"));
+    must("part.create", json!({"part": "a"}));
+    must(
+        "feature.add",
+        json!({"part": "a", "type": "box", "id": "blk",
+               "params": {"x": "10 mm", "y": "10 mm", "z": "10 mm"}}),
+    );
+    for (part, id, of) in [("b", "ia", "a"), ("c", "ib", "b")] {
+        must("part.create", json!({"part": part}));
+        must(
+            "feature.add",
+            json!({"part": part, "type": "insert", "id": id, "of": of, "rev": "working",
+                   "placement": {"origin": ["0 mm", "0 mm", "5 mm"]}}),
+        );
+    }
+    must("part.create", json!({"part": "d", "kind": "assembly"}));
+    must(
+        "feature.add",
+        json!({"part": "d", "type": "instance", "id": "c1", "of": "c"}),
+    );
+    let d = must("inspect", json!({"part": "d"}));
+    let o = &d["occurrences"][0];
+    assert_eq!(
+        (o["path"].as_str(), o["solids"][0]["solid"].as_str()),
+        (Some("c1"), Some("ib/ia/blk")),
+        "{d}"
+    );
+    let v = must("mesh.get", json!({"part": "d", "features": ["c1"]}));
+    let labels: Vec<&str> = v["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["feature"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["c1/ib/ia/blk"], "{v}");
+    let e = call(
+        &mut s,
+        "mesh.get",
+        json!({"part": "d", "features": ["c1/ib/ia"]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, Code::NotFound);
+}
+
+#[test]
+fn renders_draw_coordinate_systems_as_triads_unless_told_not_to() {
+    use crate::render::{AXIS_Z, NOTE};
+    let (dir, mut s, _) = with_datums();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "coordinate_system", "id": "cs", "by": "offset",
+               "from": "world", "translate": ["10 mm", "5 mm", "5 mm"]}),
+    )
+    .unwrap();
+    drop(s);
+    let count = |params: Value, c: crate::render::Rgb| {
+        let px = c.map(|x| (x * 255.0 + 0.5) as u8);
+        let s = Session::open(dir.path()).unwrap();
+        render_pixels(dir.path(), s, params)
+            .into_iter()
+            .filter(|p| *p == px)
+            .count()
+    };
+    let base = json!({"part": "p", "view": "front", "width": 160, "height": 120});
+    let mut off = base.clone();
+    off["datums"] = json!(false);
+    // Its z in the origin's blue, more of it than with datums off.
+    assert!(count(base.clone(), AXIS_Z) > count(off, AXIS_Z) + 5);
+    let mut lit = base;
+    lit["highlight"] = json!(["p/cs"]);
+    assert!(count(lit, NOTE) > 5);
+}
+
+#[test]
+fn a_coordinate_system_is_inspected_and_measured_as_itself() {
+    let (_dir, mut s, top) = with_datums();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "coordinate_system", "id": "cs", "by": "offset",
+               "from": "world", "translate": ["0 mm", "0 mm", "2 mm"]}),
+    )
+    .unwrap();
+    // Inspect gives its frame; the model lists it with the datums.
+    let v = call(&mut s, "inspect", json!({"part": "p", "feature": "cs"})).unwrap();
+    let d = &v["datum"]["datum"];
+    assert_eq!(d["kind"], "coordinate_system", "{v}");
+    assert_eq!(d["origin_m"], json!([0.0, 0.0, 0.002]));
+    assert_eq!(d["y"], json!([0.0, 1.0, 0.0]));
+    let v = call(&mut s, "inspect", json!({"part": "p"})).unwrap();
+    assert_eq!(v["datums"].as_array().unwrap().len(), 4, "{v}");
+    // Alone it is its frame; with the top face, its origin.
+    let m = call(&mut s, "measure", json!({"entities": ["p/cs"]})).unwrap();
+    assert_eq!(m["kind"], "coordinate system", "{m}");
+    assert_eq!(m["z"], json!([0.0, 0.0, 1.0]));
+    assert_eq!(m["origin"]["m"], json!([0.0, 0.0, 0.002]));
+    let m = call(&mut s, "measure", json!({"entities": ["p/cs", top]})).unwrap();
+    assert_eq!(m["distance"]["m"], 0.003, "{m}");
+    assert_eq!(m["kinds"][0], "coordinate system");
+    // Hidden and highlighted as a datum is.
+    assert_eq!(crate::visibility::reach(&mut s, "p/cs").unwrap(), ["p/cs"]);
+    let r = crate::entity::EntityRef::parse("p/cs").unwrap();
+    assert_eq!(
+        r.resolve(&mut s).unwrap(),
+        crate::entity::Target::Datum("coordinate_system")
+    );
+}

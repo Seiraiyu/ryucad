@@ -341,6 +341,9 @@ pub struct Workspace {
     name: String,
     wake: Wake,
     retry: Option<Retry>,
+    /// The tree's rows, kept while what they are built from is unchanged
+    /// (`ui::tiles::tree::rows`, #1503).
+    pub(crate) tree_rows: std::sync::Mutex<crate::core::tree::Cached>,
 }
 
 impl Workspace {
@@ -391,6 +394,7 @@ impl Workspace {
             name: name.to_owned(),
             wake,
             retry: None,
+            tree_rows: Default::default(),
         };
         ws.load();
         Ok(ws)
@@ -1144,6 +1148,15 @@ impl Workspace {
         &self.daemon
     }
 
+    /// How many times the tree's rows were built (#1503): tests count
+    /// them to show an idle repaint builds none.
+    pub fn tree_builds(&self) -> u64 {
+        self.tree_rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .builds
+    }
+
     pub fn idle(&self) -> bool {
         self.pending.is_empty()
     }
@@ -1478,6 +1491,7 @@ impl Workspace {
             "merge.changed" => {
                 // A resolution in hand, and why the last one failed, outlast
                 // a status the files' moving made.
+                self.branches.merge_rev += 1;
                 self.branches.merge = match (params["merging"].as_bool(), params.get("status")) {
                     (Some(true), Some(s)) => {
                         Some(Merge::of(s.clone()).keeping(self.branches.merge.as_ref()))

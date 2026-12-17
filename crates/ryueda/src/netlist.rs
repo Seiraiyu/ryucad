@@ -893,6 +893,21 @@ pub(crate) mod tests {
         (dir, p)
     }
 
+    /// Adds `tag` to block `top`'s component `name` in the project at
+    /// `dir/board` (a component with tags is format 2), and loads it again.
+    pub fn tag(dir: &std::path::Path, name: &str, tag: &str) -> Project {
+        let board = dir.join("board");
+        let path = board.join(format!("blocks/top/components/{name}.json"));
+        let mut c: serde_json::Value =
+            crate::canonical::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut tags: Vec<serde_json::Value> = c["tags"].as_array().cloned().unwrap_or_default();
+        tags.push(json!(tag));
+        c["tags"] = serde_json::Value::Array(tags);
+        c["format"] = json!(2);
+        write_atomic(&path, crate::canonical::to_string(&c)).unwrap();
+        Project::load(&board).unwrap()
+    }
+
     #[test]
     fn nets_and_rails_carry_their_class() {
         let (_dir, p) = project(&[

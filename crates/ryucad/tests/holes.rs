@@ -153,6 +153,43 @@ fn house_fasteners() -> Value {
     })
 }
 
+/// #1518: an ISO 10642 countersunk hole and an ISO 4762 counterbored one
+/// built from common-practice values, in a project with no
+/// `hole_standards.json`.
+#[test]
+fn common_practice_fastener_holes_against_their_volumes() {
+    let (dir, mut s) = plate(&[[8.0, 8.0], [20.0, 15.0]]);
+    assert!(!dir.path().join("hole_standards.json").exists());
+    let plate = 40.0 * 30.0 * 10.0;
+    let k = must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "sketch": "s", "id": "k", "points": ["p1"],
+               "spec": "CSK ISO10642 M5 THRU"}),
+    );
+    let sizes = &k["feature"]["sizes"];
+    assert_eq!(sizes["drill"]["source"], "common_practice", "{k}");
+    assert!(
+        sizes["drill"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("not from the standard")
+    );
+    // A 5.5 mm bore under an 11.5 mm 90° countersink 3 mm deep.
+    let mut removed =
+        PI * 3.0 / 3.0 * (5.75 * 5.75 + 5.75 * 2.75 + 2.75 * 2.75) + PI * 2.75 * 2.75 * 7.0;
+    near(volume(&mut s), plate - removed);
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "sketch": "s", "id": "c", "points": ["p2"],
+               "spec": "CBORE ISO4762 M5 THRU"}),
+    );
+    // A 5.5 mm bore under a 9.5 × 5.4 mm counterbore.
+    removed += PI * 4.75 * 4.75 * 5.4 + PI * 2.75 * 2.75 * 4.6;
+    near(volume(&mut s), plate - removed);
+}
+
 #[test]
 fn tapped_fastener_and_fitted_holes_against_their_volumes() {
     let (dir, mut s) = plate(&[[8.0, 8.0], [20.0, 15.0], [32.0, 22.0]]);
@@ -564,4 +601,305 @@ fn a_dowel_skipped_from_a_fill_and_drilled_alone() {
         volume(&mut s),
         plate - 11.0 * PI * 1.25 * 1.25 * 10.0 - PI * 2.25 * 10.0,
     );
+}
+
+/// Part `p`: a block `b` 20 × 20 × `z` mm from the origin, a sketch
+/// `top` on its top face's plane and a sketch `bottom` on its bottom's,
+/// facing down, each with a fixed point `c` over the block's centre
+/// line (10, 10): holes from either end share one axis.
+fn block(z: f64) -> (tempfile::TempDir, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = Session::open(dir.path()).unwrap();
+    must(&mut s, "part.create", json!({"part": "p"}));
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "b", "params": {"x": 20, "y": 20, "z": z}}),
+    );
+    // The bottom sketch's y is the part's -y (x along x, z down).
+    for (id, placement, at) in [
+        ("top", json!({"origin": [0, 0, z]}), [10.0, 10.0]),
+        (
+            "bottom",
+            json!({"origin": [0, 0, 0], "x": [1, 0, 0], "z": [0, 0, -1]}),
+            [10.0, -10.0],
+        ),
+    ] {
+        must(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "sketch", "id": id, "placement": placement}),
+        );
+        must(
+            &mut s,
+            "sketch.edit",
+            json!({"part": "p", "sketch": id, "ops": [
+                {"op": "add", "id": "c", "type": "point", "at": at},
+                {"op": "add", "type": "fix", "a": "c"}]}),
+        );
+    }
+    (dir, s)
+}
+
+/// A cylinder cut `id` of radius `r` mm right through the block's centre
+/// line, as an extrusion's bore is.
+fn bore(s: &mut Session, id: &str, r: f64, z: f64) -> Value {
+    must(
+        s,
+        "feature.add",
+        json!({"part": "p", "type": "cylinder", "id": id, "operation": "cut", "targets": ["b"],
+               "params": {"radius": r, "height": z + 2.0}, "placement": {"origin": [10, 10, -1]}}),
+    )
+}
+
+/// Solid `b` after the part's last feature.
+fn solid_b(s: &mut Session) -> ryucad::rebuild::Built {
+    let part = Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap().clone();
+    let (_, last) = r.features.last().unwrap();
+    last.as_ref()
+        .unwrap()
+        .solid(&Id::parse("b", "feature").unwrap())
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn a_bodys_bores_coaxial_with_a_drill() {
+    let (_dir, mut s) = block(20.0);
+    bore(&mut s, "bore", 2.5, 20.0);
+    let b = solid_b(&mut s);
+    let cyl = ryucad::hole::bore::Cylinders::of(&b);
+    let down = ryukei::geom::Vector3::new(0.0, 0.0, -1.0);
+    let top = ryukei::geom::Point3::new(0.01, 0.01, 0.02);
+    // From the top, down the centre line: the bore, the whole 20 mm.
+    let found = cyl.coaxial(top, down, f64::INFINITY);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!((found[0].diameter - 0.005).abs() < 1e-12, "{found:?}");
+    assert!(found[0].span.0.abs() < 1e-9 && (found[0].span.1 - 0.02).abs() < 1e-9);
+    // Up from the bottom, the same bore; a drill 1 mm off the line, none.
+    let up = ryukei::geom::Point3::new(0.01, 0.01, 0.0);
+    assert_eq!(cyl.coaxial(up, -down, 0.005).len(), 1);
+    let off = ryukei::geom::Point3::new(0.011, 0.01, 0.02);
+    assert!(cyl.coaxial(off, down, f64::INFINITY).is_empty());
+    // A drill whose span ends above the block's top: nothing overlaps.
+    let above = ryukei::geom::Point3::new(0.01, 0.01, 0.03);
+    assert!(cyl.coaxial(above, down, 0.005).is_empty());
+}
+
+/// The block's volume less a bore of radius `r` mm right through it.
+fn bored(z: f64, r: f64) -> f64 {
+    20.0 * 20.0 * z - PI * r * r * z
+}
+
+/// Solid `b`'s volume in mm³ after the part's last feature, checked.
+fn volume_b(s: &mut Session) -> f64 {
+    let b = solid_b(s);
+    assert!(ryukei::check::check(&b.body).is_empty());
+    let m = ryukei::mesh::tessellate(&b.body, &ryukei::mesh::MeshParams::new(2e-6, 0.1)).unwrap();
+    ryukei_testkit::mesh::volume_and_area(&m).0 * 1e9
+}
+
+#[test]
+fn a_tapped_hole_threads_a_bore_already_there() {
+    // An extrusion's 5 mm bore, and one 5.1 mm across (inside M6's
+    // range): tapping either from the top drills nothing and warns of
+    // nothing (#1463).
+    for r in [2.5, 2.55] {
+        let (_dir, mut s) = block(20.0);
+        bore(&mut s, "bore", r, 20.0);
+        let v = must(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "hole", "id": "t", "sketch": "top",
+                   "points": ["c"], "spec": "M6x1.0-6H THRU"}),
+        );
+        assert!(v.get("warnings").is_none(), "{v}");
+        let part = Id::parse("p", "part").unwrap();
+        assert_eq!(
+            s.rebuilt(&part).unwrap().warnings(&part),
+            Vec::<Value>::new()
+        );
+        near(volume_b(&mut s), bored(20.0, r));
+        let r = s.rebuilt(&part).unwrap().clone();
+        let a = r
+            .output(&Id::parse("t", "feature").unwrap())
+            .unwrap()
+            .applied()
+            .unwrap();
+        assert_eq!(a.claimed, [0], "the place at c threads the bore");
+    }
+}
+
+#[test]
+fn a_bore_too_large_for_the_thread_is_still_no_effect() {
+    let (_dir, mut s) = block(20.0);
+    bore(&mut s, "bore", 3.0, 20.0);
+    let v = must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "id": "t", "sketch": "top",
+               "points": ["c"], "spec": "M6x1.0-6H THRU"}),
+    );
+    let w = &v["warnings"][0];
+    assert_eq!(
+        (&w["code"], &w["point"], &w["reason"]),
+        (
+            &json!("feature_no_effect"),
+            &json!("c"),
+            &json!("bore_too_large")
+        ),
+        "{v}"
+    );
+    assert!(
+        (w["diameter_m"].as_f64().unwrap() - 0.006).abs() < 1e-12,
+        "{w}"
+    );
+    let range: Vec<f64> = w["range_m"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_f64().unwrap())
+        .collect();
+    assert!((range[0] - 0.004817).abs() < 1e-12 && (range[1] - 0.005253).abs() < 1e-12);
+    assert!(
+        w["message"].as_str().unwrap().contains("6 mm across"),
+        "{w}"
+    );
+}
+
+/// `holes.list`'s row `reference`.
+fn row(s: &mut Session, reference: &str) -> Value {
+    let v = must(s, "holes.list", json!({"part": "p"}));
+    v["holes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["ref"] == reference)
+        .cloned()
+        .unwrap_or_else(|| panic!("no {reference} in {v}"))
+}
+
+/// A row's faces of `segment`, as a list.
+fn faces_of(r: &Value, segment: &str) -> Vec<String> {
+    match &r["faces"][segment] {
+        Value::String(x) => vec![x.clone()],
+        Value::Array(a) => a.iter().map(|x| x.as_str().unwrap().to_owned()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_bore_tapped_where_it_was_is_listed_with_its_thread() {
+    let (_dir, mut s) = block(20.0);
+    bore(&mut s, "bore", 2.5, 20.0);
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "id": "t", "sketch": "top",
+               "points": ["c"], "spec": "M6x1.0-6H THRU"}),
+    );
+    let v = must(&mut s, "holes.list", json!({"part": "p"}));
+    assert_eq!(v["gone"], json!([]), "{v}");
+    let t = row(&mut s, "p/t/c");
+    assert_eq!(faces_of(&t, "wall").len(), 1, "{t}");
+    assert!(
+        t.get("shared").is_none(),
+        "a hole alone writes no shared: {t}"
+    );
+    assert_eq!(t["thread"]["designation"], "M6x1.0-6H", "{t}");
+    // Through: its depths measured from the bore it threads.
+    assert!(
+        (t["depth"]["drill"].as_f64().unwrap() - 0.02).abs() < 1e-9,
+        "{t}"
+    );
+}
+
+#[test]
+fn a_clearance_hole_over_its_own_size_bore_is_listed() {
+    let (_dir, mut s) = block(20.0);
+    bore(&mut s, "bore", 3.3, 20.0);
+    let v = must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "id": "k", "sketch": "top",
+               "points": ["c"], "spec": "DIA 6.6 THRU"}),
+    );
+    assert!(v.get("warnings").is_none(), "{v}");
+    let k = row(&mut s, "p/k/c");
+    assert_eq!(faces_of(&k, "wall").len(), 1, "{k}");
+    assert_eq!(k["type"], "plain");
+}
+
+/// Two tapped M6 holes meeting in one bore, one blind from the bottom and
+/// one through from the top, added in either order: both stay in the
+/// hole list, each with its thread and the shared wall (#1463).
+#[test]
+fn coaxial_tapped_holes_from_both_ends_are_both_listed() {
+    for bottom_first in [true, false] {
+        let (_dir, mut s) = block(194.0);
+        let hb = json!({"part": "p", "type": "hole", "id": "hb", "sketch": "bottom",
+                        "points": ["c"], "spec": "M6x1.0-6H 15 DEEP", "depth": {"blind": 20}});
+        let ht = json!({"part": "p", "type": "hole", "id": "ht", "sketch": "top",
+                        "points": ["c"], "spec": "M6x1.0-6H 15 DEEP", "depth": "through_all"});
+        let order = if bottom_first { [hb, ht] } else { [ht, hb] };
+        for f in order {
+            let v = must(&mut s, "feature.add", f);
+            assert!(v.get("warnings").is_none(), "{v}");
+        }
+        let v = must(&mut s, "holes.list", json!({"part": "p"}));
+        assert_eq!(v["gone"], json!([]), "{v}");
+        let (b, t) = (row(&mut s, "p/hb/c"), row(&mut s, "p/ht/c"));
+        assert_eq!(b["thread"]["designation"], "M6x1.0-6H", "{b}");
+        assert_eq!(t["thread"]["designation"], "M6x1.0-6H", "{t}");
+        let (bw, tw) = (faces_of(&b, "wall"), faces_of(&t, "wall"));
+        assert!(
+            bw.iter().any(|f| tw.contains(f)),
+            "a shared wall: {bw:?} {tw:?}"
+        );
+        assert_eq!(b["shared"], json!(["p/ht/c"]), "{b}");
+        assert_eq!(t["shared"], json!(["p/hb/c"]), "{t}");
+    }
+}
+
+#[test]
+fn a_shared_wall_names_both_holes() {
+    let (_dir, mut s) = block(30.0);
+    for f in [
+        json!({"part": "p", "type": "hole", "id": "hb", "sketch": "bottom",
+               "points": ["c"], "spec": "M6x1.0-6H 10 DEEP", "depth": {"blind": 14}}),
+        json!({"part": "p", "type": "hole", "id": "ht", "sketch": "top",
+               "points": ["c"], "spec": "M6x1.0-6H THRU"}),
+    ] {
+        must(&mut s, "feature.add", f);
+    }
+    let b = row(&mut s, "p/hb/c");
+    let t = row(&mut s, "p/ht/c");
+    let wall = faces_of(&b, "wall")
+        .into_iter()
+        .find(|f| faces_of(&t, "wall").contains(f))
+        .expect("a shared wall");
+    let m = must(&mut s, "measure", json!({"entities": [wall]}));
+    assert_eq!(m["hole"]["ref"], "p/hb/c", "the first, as before: {m}");
+    let refs: Vec<&str> = m["holes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["ref"].as_str().unwrap())
+        .collect();
+    assert_eq!(refs, ["p/hb/c", "p/ht/c"], "{m}");
+    let i = must(&mut s, "inspect", json!({"part": "p", "entity": wall}));
+    assert_eq!(i["entity"]["holes"].as_array().unwrap().len(), 2, "{i}");
+    // A face of one hole only gives no `holes` (one in no segment of
+    // the other's: `hb`'s drill_wall may be `ht`'s wall too).
+    let hbs: Vec<String> = ["wall", "drill_wall", "tip"]
+        .iter()
+        .flat_map(|g| faces_of(&b, g))
+        .collect();
+    let alone = faces_of(&t, "wall").into_iter().find(|f| !hbs.contains(f));
+    if let Some(alone) = alone {
+        let m = must(&mut s, "measure", json!({"entities": [alone]}));
+        assert!(m.get("holes").is_none(), "{m}");
+    }
 }

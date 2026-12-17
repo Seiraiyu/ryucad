@@ -10,6 +10,8 @@ license.workspace = true
 num-bigint = "0.4"
 rayon = "1"
 ryu-math = { path = "../ryu-math" }
+# The stable name's value type, shared with the file formats (ryucad 48).
+ryu-name = { path = "../ryu-name" }
 
 [dev-dependencies]
 proptest = "1"

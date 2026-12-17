@@ -13,6 +13,7 @@ use super::reference::Reference;
 use crate::error::{Code, Error, Result};
 use crate::expr::Env;
 use crate::units::{Field, Quantity, Unit};
+use ryu_math::tol::SIZE_BOX_HALF;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -223,6 +224,10 @@ pub enum ConstraintType {
 /// The fields that name a constraint's entities, in order.
 pub const ENTITY_FIELDS: [&str; 3] = ["a", "b", "about"];
 
+/// The longest dimension a sketch may hold (metres): the width of the size
+/// box, as the solver takes it (`ryusketch::MAX_LENGTH`).
+const MAX_LENGTH: f64 = 2.0 * SIZE_BOX_HALF;
+
 impl ConstraintType {
     pub const ALL: [ConstraintType; 19] = [
         ConstraintType::Coincident,
@@ -355,6 +360,39 @@ impl Index {
 /// same bits.
 pub fn clean(x: f64) -> f64 {
     if x == 0.0 { 0.0 } else { x }
+}
+
+/// The fault of an ID a sketch names that isn't one of its entities, at
+/// the field `at` that names it.
+pub fn no_entity(id: &Id, at: String) -> Error {
+    Error::new(
+        Code::InvalidDocument,
+        format!("no entity {id} in the sketch"),
+    )
+    .with("entity", id)
+    .with("pointer", at)
+}
+
+/// The fault of entity `id`, `why` being one of the sketch rules' reasons.
+pub fn entity_fault(id: &Id, why: &str) -> Error {
+    Error::new(Code::InvalidDocument, format!("entity {id}: {why}"))
+        .with("entity", id)
+        .with("pointer", format!("/entities/{id}"))
+}
+
+/// The fault of constraint `id`. It is about its value (`invalid_param` at
+/// `/value`) when the reason speaks of a value or of a negative number, and
+/// about the constraint otherwise.
+pub fn constraint_fault(id: &Id, why: &str) -> Error {
+    let value = why.contains("value") || why.contains("negative");
+    let (code, at) = if value {
+        (Code::InvalidParam, format!("/constraints/{id}/value"))
+    } else {
+        (Code::InvalidDocument, format!("/constraints/{id}"))
+    };
+    Error::new(code, format!("constraint {id}: {why}"))
+        .with("constraint", id)
+        .with("pointer", at)
 }
 
 impl Sketch {
@@ -520,138 +558,122 @@ impl Sketch {
         out
     }
 
-    /// Checks that every reference names an entity of the right kind and
-    /// every value is in range, through the solver's own validation.
+    /// Checks that every ID it names is an entity of the kind its role
+    /// takes, and that every number is in range. These are the rules
+    /// `ryusketch::Sketch::validate` applies, with the errors ryucad has
+    /// always given, in the same order: every ID first (entities, then
+    /// constraints), then each entity, then each constraint. They are
+    /// checked here on the file's own types, so readers of projects need
+    /// no solver (ryucad 48). ryucad's `sketch::Bridge` checks again
+    /// through the solver, and a seeded test there holds the two to the
+    /// same answers.
     pub fn validate(&self) -> Result<()> {
-        self.solver().map(|_| ())
+        for (id, e) in &self.entities {
+            for (f, p) in e.geometry.points() {
+                if !self.entities.contains_key(p) {
+                    return Err(no_entity(p, format!("/entities/{id}/{f}")));
+                }
+            }
+        }
+        for (id, c) in &self.constraints {
+            for (e, f) in c.entities.iter().zip(ENTITY_FIELDS) {
+                if !self.entities.contains_key(e) {
+                    return Err(no_entity(e, format!("/constraints/{id}/{f}")));
+                }
+            }
+        }
+        for (id, e) in &self.entities {
+            self.check_entity(e).map_err(|why| entity_fault(id, why))?;
+        }
+        for (id, c) in &self.constraints {
+            self.check_constraint(c)
+                .map_err(|why| constraint_fault(id, why))?;
+        }
+        Ok(())
     }
 
-    /// The sketch as the solver takes it, with the IDs it uses.
-    pub fn solver(&self) -> Result<(ryusketch::Sketch, Index)> {
-        self.solver_fixing(&std::collections::BTreeSet::new())
+    /// Whether `id` is an entity of one of `kinds` (`Geometry::type_name`).
+    fn is(&self, id: &Id, kinds: &[&str]) -> bool {
+        self.entities
+            .get(id)
+            .is_some_and(|e| kinds.contains(&e.geometry.type_name()))
     }
 
-    /// [`Sketch::solver`], with the points and circles in `fixed` held
-    /// where they are.
-    pub fn solver_fixing(
-        &self,
-        fixed: &std::collections::BTreeSet<&Id>,
-    ) -> Result<(ryusketch::Sketch, Index)> {
-        let index = Index::of(self);
-        let mut out = ryusketch::Sketch::default();
-        let find = |id: &Id, at: String| {
-            index.entity(id).ok_or_else(|| {
-                Error::new(
-                    Code::InvalidDocument,
-                    format!("no entity {id} in the sketch"),
-                )
-                .with("entity", id)
-                .with("pointer", at)
-            })
+    fn check_entity(&self, e: &Entity) -> std::result::Result<(), &'static str> {
+        let pts: Vec<&Id> = e.geometry.points().into_iter().map(|(_, p)| p).collect();
+        if pts.iter().any(|p| !self.is(p, &["point"])) {
+            return Err("refers to an entity that isn't a point");
+        }
+        for (i, p) in pts.iter().enumerate() {
+            if pts[..i].contains(p) {
+                return Err("uses one point twice");
+            }
+        }
+        match e.geometry {
+            Geometry::Point { m } if !m.iter().all(|x| x.is_finite()) => {
+                Err("position is not finite")
+            }
+            Geometry::Point { m } if m.iter().any(|x| x.abs() > SIZE_BOX_HALF) => {
+                Err("position is outside the size box (±500 m)")
+            }
+            Geometry::Circle { r_m, .. } if !r_m.is_finite() || r_m < 0.0 => {
+                Err("radius must be finite and not negative")
+            }
+            Geometry::Circle { r_m, .. } if r_m > SIZE_BOX_HALF => {
+                Err("radius is larger than the size box allows (500 m)")
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn check_constraint(&self, c: &Constraint) -> std::result::Result<(), &'static str> {
+        use ConstraintType as T;
+        let e = &c.entities;
+        let is = |i: usize, kinds: &[&str]| self.is(&e[i], kinds);
+        let (point, line) = (&["point"][..], &["line"][..]);
+        let round = &["arc", "circle"][..];
+        let curve = &["line", "arc", "circle"][..];
+        let point_or_line = &["point", "line"][..];
+        let ok = match c.ty {
+            T::Coincident | T::DistanceX | T::DistanceY => {
+                is(0, point) && is(1, point) && e[0] != e[1]
+            }
+            T::Horizontal | T::Vertical | T::Length => is(0, line),
+            T::Parallel | T::Perpendicular | T::Angle => is(0, line) && is(1, line) && e[0] != e[1],
+            T::Tangent => {
+                e[0] != e[1]
+                    && ((is(0, line) && is(1, round))
+                        || (is(0, round) && is(1, line))
+                        || (is(0, round) && is(1, round)))
+            }
+            T::Equal => {
+                e[0] != e[1] && ((is(0, line) && is(1, line)) || (is(0, round) && is(1, round)))
+            }
+            T::Symmetric => is(0, point) && is(1, point) && e[0] != e[1] && is(2, line),
+            T::Midpoint => is(0, point) && is(1, line),
+            T::On => is(0, point) && is(1, curve),
+            T::Concentric => e[0] != e[1] && is(0, round) && is(1, round),
+            T::Fix => self.entities.contains_key(&e[0]),
+            T::Distance => e[0] != e[1] && (is(0, point) || is(0, line)) && is(1, point_or_line),
+            T::Radius | T::Diameter => is(0, round),
         };
-        for (i, (id, e)) in self.entities.iter().enumerate() {
-            let at = |f: &str| format!("/entities/{id}/{f}");
-            let construction = e.construction;
-            let solver = match &e.geometry {
-                Geometry::Point { m } => ryusketch::Entity::Point {
-                    at: *m,
-                    fixed: fixed.contains(id),
-                },
-                Geometry::Line { start, end } => ryusketch::Entity::Line {
-                    a: find(start, at("start"))?,
-                    b: find(end, at("end"))?,
-                    construction,
-                },
-                Geometry::Arc { center, start, end } => ryusketch::Entity::Arc {
-                    center: find(center, at("center"))?,
-                    start: find(start, at("start"))?,
-                    end: find(end, at("end"))?,
-                    construction,
-                },
-                Geometry::Circle { center, r_m } => ryusketch::Entity::Circle {
-                    center: find(center, at("center"))?,
-                    r: *r_m,
-                    fixed: fixed.contains(id),
-                    construction,
-                },
-            };
-            out.entities.insert(i as u32, solver);
+        if !ok {
+            return Err("refers to entities of the wrong kind, or missing ones");
         }
-        for (i, (id, c)) in self.constraints.iter().enumerate() {
-            let e: Vec<u32> = c
-                .entities
-                .iter()
-                .zip(ENTITY_FIELDS)
-                .map(|(e, f)| find(e, format!("/constraints/{id}/{f}")))
-                .collect::<Result<_>>()?;
-            let v = c.value.as_ref().map_or(0.0, si);
-            use ConstraintType as T;
-            use ryusketch::Constraint as S;
-            let solver = match c.ty {
-                T::Coincident => S::Coincident(e[0], e[1]),
-                T::Horizontal => S::Horizontal(e[0]),
-                T::Vertical => S::Vertical(e[0]),
-                T::Parallel => S::Parallel(e[0], e[1]),
-                T::Perpendicular => S::Perpendicular(e[0], e[1]),
-                T::Tangent => S::Tangent(e[0], e[1]),
-                T::Equal => S::Equal(e[0], e[1]),
-                T::Symmetric => S::Symmetric(e[0], e[1], e[2]),
-                T::Midpoint => S::Midpoint(e[0], e[1]),
-                T::On => S::On(e[0], e[1]),
-                T::Concentric => S::Concentric(e[0], e[1]),
-                T::Fix => S::Fix(e[0]),
-                T::Distance => S::Distance(e[0], e[1], v),
-                T::DistanceX => S::DistanceX(e[0], e[1], v),
-                T::DistanceY => S::DistanceY(e[0], e[1], v),
-                T::Length => S::Length(e[0], v),
-                T::Angle => S::Angle(e[0], e[1], v),
-                T::Radius => S::Radius(e[0], v),
-                T::Diameter => S::Diameter(e[0], v),
-            };
-            out.constraints.insert(i as u32, solver);
+        if c.ty.value().is_none() {
+            return Ok(());
         }
-        out.validate().map_err(|e| self.fault(&index, e))?;
-        Ok((out, index))
-    }
-
-    /// A solver's validation fault, in the file's terms.
-    fn fault(&self, index: &Index, e: ryusketch::SketchError) -> Error {
-        match e {
-            ryusketch::SketchError::BadEntity { entity, why } => {
-                let id = &index.entities[entity as usize];
-                Error::new(Code::InvalidDocument, format!("entity {id}: {why}"))
-                    .with("entity", id)
-                    .with("pointer", format!("/entities/{id}"))
-            }
-            ryusketch::SketchError::BadConstraint { constraint, why } => {
-                let id = &index.constraints[constraint as usize];
-                let value = why.contains("value") || why.contains("negative");
-                let (code, at) = if value {
-                    (Code::InvalidParam, format!("/constraints/{id}/value"))
-                } else {
-                    (Code::InvalidDocument, format!("/constraints/{id}"))
-                };
-                Error::new(code, format!("constraint {id}: {why}"))
-                    .with("constraint", id)
-                    .with("pointer", at)
-            }
+        let v = c.value.as_ref().map_or(0.0, si);
+        if !v.is_finite() {
+            return Err("value is not finite");
         }
-    }
-
-    /// Takes solved positions and radii from the solver's sketch, as clean
-    /// values.
-    pub fn take_positions(&mut self, solved: &ryusketch::Sketch, index: &Index) {
-        for (i, id) in index.entities.iter().enumerate() {
-            let e = self.entities.get_mut(id).expect("indexed");
-            match (&mut e.geometry, &solved.entities[&(i as u32)]) {
-                (Geometry::Point { m }, ryusketch::Entity::Point { at, .. }) => {
-                    *m = at.map(clean);
-                }
-                (Geometry::Circle { r_m, .. }, ryusketch::Entity::Circle { r, .. }) => {
-                    *r_m = clean(*r);
-                }
-                _ => {}
+        match c.ty {
+            T::Distance | T::Length | T::Radius | T::Diameter if v < 0.0 => {
+                Err("a distance, length or radius can't be negative")
             }
+            T::Angle => Ok(()),
+            _ if v.abs() > MAX_LENGTH => Err("value is longer than the size box allows (1000 m)"),
+            _ => Ok(()),
         }
     }
 
@@ -985,18 +1007,99 @@ pub(crate) mod tests {
             ["entities.l1", "entities.p3"]
         );
         assert_eq!(read(&Feature::Sketch(s.clone()).to_json()).unwrap(), s);
-        let fixed = [Id::parse("p1", "entity").unwrap()];
-        let (solver, index) = s.solver_fixing(&fixed.iter().collect()).unwrap();
-        let p1 = index.entity(&fixed[0]).unwrap();
-        assert!(matches!(
-            solver.entities[&p1],
-            ryusketch::Entity::Point { fixed: true, .. }
-        ));
         v["entities"]["l1"]["projected"] = json!("b");
         assert_eq!(
             read(&v).unwrap_err().details["pointer"],
             "/entities/l1/projected"
         );
+    }
+
+    /// Every rule a sketch is checked against, by its exact error. The
+    /// solver's checks wrote these errors before ryucad 48, and the
+    /// file's own checks write them after it.
+    #[test]
+    fn each_rule_has_its_error() {
+        let cases: [(&str, Value, Code, &str, &str); 9] = [
+            (
+                "/entities/l1/end",
+                json!("p1"),
+                Code::InvalidDocument,
+                "/entities/l1",
+                "entity l1: uses one point twice",
+            ),
+            (
+                "/entities/p1/m",
+                json!([600, 0]),
+                Code::InvalidDocument,
+                "/entities/p1",
+                "entity p1: position is outside the size box (±500 m)",
+            ),
+            (
+                "/entities/k1",
+                json!({"center": "p1", "r_m": 600, "type": "circle"}),
+                Code::InvalidDocument,
+                "/entities/k1",
+                "entity k1: radius is larger than the size box allows (500 m)",
+            ),
+            (
+                "/entities/k1",
+                json!({"center": "l1", "r_m": 1, "type": "circle"}),
+                Code::InvalidDocument,
+                "/entities/k1",
+                "entity k1: refers to an entity that isn't a point",
+            ),
+            (
+                "/constraints/c1",
+                json!({"a": "p1", "type": "horizontal"}),
+                Code::InvalidDocument,
+                "/constraints/c1",
+                "constraint c1: refers to entities of the wrong kind, or missing ones",
+            ),
+            (
+                "/constraints/c1",
+                json!({"a": "p1", "b": "p1", "type": "coincident"}),
+                Code::InvalidDocument,
+                "/constraints/c1",
+                "constraint c1: refers to entities of the wrong kind, or missing ones",
+            ),
+            (
+                "/constraints/d1/value",
+                json!("2000 m"),
+                Code::InvalidParam,
+                "/constraints/d1/value",
+                "constraint d1: value is longer than the size box allows (1000 m)",
+            ),
+            (
+                "/constraints/d1/value",
+                json!("-1 mm"),
+                Code::InvalidParam,
+                "/constraints/d1/value",
+                "constraint d1: a distance, length or radius can't be negative",
+            ),
+            (
+                "/constraints/c9",
+                json!({"a": "p1", "b": "p9", "type": "coincident"}),
+                Code::InvalidDocument,
+                "/constraints/c9/b",
+                "no entity p9 in the sketch",
+            ),
+        ];
+        for (path, value, code, pointer, message) in cases {
+            let mut v = rectangle();
+            let (parent, key) = path.rsplit_once('/').unwrap();
+            v.pointer_mut(parent).unwrap()[key] = value;
+            let e = read(&v).unwrap_err();
+            assert_eq!(
+                (e.code, e.details["pointer"].as_str()),
+                (code, Some(pointer)),
+                "{path}: {e}"
+            );
+            assert_eq!(e.message, message, "{path}");
+        }
+        // An angle of any size is a value the solver takes.
+        let mut v = rectangle();
+        v["constraints"]["c2"] = json!({"a": "l1", "b": "l2", "type": "angle", "value": "400 deg"});
+        assert!(read(&v).is_ok());
     }
 
     #[test]
@@ -1110,18 +1213,5 @@ pub(crate) mod tests {
         assert_eq!(feature_names(&v).into_iter().collect::<Vec<_>>(), ["width"]);
         assert!(rename_in_feature(&mut v, "width", "w"));
         assert_eq!(v["constraints"]["d1"]["value"], "w");
-    }
-
-    #[test]
-    fn the_solver_sees_ids_in_order() {
-        let s = read(&rectangle()).unwrap();
-        let (solver, index) = s.solver().unwrap();
-        assert_eq!(index.entities[0].as_str(), "l1");
-        assert_eq!(index.entity(&Id::parse("p1", "entity").unwrap()), Some(5));
-        assert_eq!(solver.entities.len(), 9);
-        assert_eq!(
-            solver.constraints[&2],
-            ryusketch::Constraint::Length(0, 0.02)
-        );
     }
 }

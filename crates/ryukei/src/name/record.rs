@@ -23,7 +23,7 @@ pub struct Derived {
     /// The stretch of `parents` the deriving site sorted by value (an
     /// edge's faces as a set, a piece's cutters): derived again under
     /// another key, it is sorted again there, as that key's run would
-    /// sort it ([`super::Name::derive_sorted`], plan 25.C).
+    /// sort it ([`super::derive_sorted`], plan 25.C).
     pub sorted: Option<std::ops::Range<usize>>,
 }
 
@@ -150,7 +150,7 @@ impl Derivations {
                     parents[r.clone()].sort();
                 }
                 // Noted again, so a name derived again can be again.
-                Name::derived(key, d.role, &parents, d.sorted.clone())
+                super::derived(key, d.role, &parents, d.sorted.clone())
             }
             None => n,
         };
@@ -198,6 +198,7 @@ impl Derivations {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::name::Derive;
 
     /// A chain through a name used as a key and a key made from bytes,
     /// derived again under another key, is the chain made under it.
@@ -247,7 +248,7 @@ mod tests {
             let b = Name::derive(k, Role::NewFace, &[Name::from_u128(2)]);
             let mut ps = [a, b];
             ps.sort();
-            Name::derive_sorted(k, Role::Merged, &ps, 0..2)
+            crate::name::derive_sorted(k, Role::Merged, &ps, 0..2)
         };
         let first_is_a = |k: OpKey| {
             Name::derive(k, Role::NewFace, &[Name::from_u128(1)])

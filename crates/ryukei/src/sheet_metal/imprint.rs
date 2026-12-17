@@ -22,6 +22,7 @@ use crate::SheetMetalError;
 use crate::euler::{Corner, mef, mekr, semv};
 use crate::geom::{Curve, Frame, Line, Plane, Point3, Surface, UnitVector3, Vector3};
 use crate::intersect::{CurveHit, Place, Side, curve_surface, point_in_face};
+use crate::name::Derive;
 use crate::name::{Journal, Name, OpKey, Role, SheetMetalRole};
 use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, EdgeId, FaceId, FinId, VertexId};

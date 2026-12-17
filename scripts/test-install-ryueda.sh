@@ -145,6 +145,9 @@ else
 fi
 check "nothing of ryucad's is touched" '[ ! -e "$work/home-fresh/.ryucad" ] && ! grep -q "ryucad installer" "$work/home-fresh/.profile"'
 check "app installed" '[ -x "$work/home-fresh/.ryueda/bin/ryueda-app" ]'
+skills="$work/home-fresh/.claude/skills"
+check "agent skills installed by default" '[ -f "$skills/ryueda-start/SKILL.md" ] && [ -f "$skills/ryueda-start/.ryueda-skill" ]'
+check "says where the skills went" 'grep -q "installed the ryueda skills in .*/.claude/skills" "$work/out"'
 desktop="$work/home-fresh/.local/share/applications/ryueda.desktop"
 case "$(uname -s)" in
     Linux)
@@ -179,6 +182,7 @@ check "RYUEDA_NO_APP registers nothing" '[ ! -e "$work/home-noapp/.local/share/a
 run fresh "$good"
 check "reinstall succeeds" '[ "$status" -eq 0 ]'
 check "reinstall adds no second PATH line" '[ "$(markers "$work/home-fresh/.profile")" = 1 ]'
+check "a reinstall keeps one copy of each skill" '[ "$(find "$work/home-fresh/.claude/skills" -name SKILL.md | grep -c ryueda-start)" -eq 1 ] && [ -z "$(find "$work/home-fresh/.claude/skills" -maxdepth 1 -name ".ryueda-*")" ]'
 check "a reinstall says the profile has the line already" 'grep -q "/.ryueda/bin is in your shell profile but not this shell'"'"'s PATH" "$work/out" && ! grep -q "added .* to PATH" "$work/out"'
 
 # Pinned versions, in each form a person might type.
@@ -210,6 +214,15 @@ check "RYUEDA_NO_MODIFY_PATH says the registration was left" 'grep -q "RYUEDA_NO
 check "RYUEDA_NO_MODIFY_PATH still installs the app" '[ -x "$work/elsewhere/bin/ryueda-app" ]'
 run nogit "$good" RYUEDA_NO_GIT_CONFIG=1
 check "RYUEDA_NO_GIT_CONFIG leaves Git's config alone, profiles still edited" '[ "$status" -eq 0 ] && [ ! -e "$work/home-nogit/.gitconfig" ] && [ "$(markers "$work/home-nogit/.profile")" = 1 ]'
+run noskills "$good" RYUEDA_NO_SKILLS=1
+check "RYUEDA_NO_SKILLS leaves the skills out" '[ "$status" -eq 0 ] && [ ! -e "$work/home-noskills/.claude" ] && grep -q "RYUEDA_NO_SKILLS=1" "$work/out"'
+check "RYUEDA_NO_MODIFY_PATH leaves the skills out" '[ ! -e "$work/home-custom/.claude" ]'
+mkdir -p "$work/home-foreign/.claude/skills/ryueda-start"
+echo mine >"$work/home-foreign/.claude/skills/ryueda-start/SKILL.md"
+run foreign "$good"
+check "a skill folder that isn't ryueda's is left alone" '[ "$status" -eq 0 ] && [ "$(cat "$work/home-foreign/.claude/skills/ryueda-start/SKILL.md")" = mine ] && grep -q "some skills were not installed" "$work/out"'
+run claudecfg "$good" CLAUDE_CONFIG_DIR="$work/claude-cfg"
+check "CLAUDE_CONFIG_DIR moves the skills" '[ -f "$work/claude-cfg/skills/ryueda-start/SKILL.md" ] && [ ! -e "$work/home-claudecfg/.claude" ]'
 run onpath "$good" PATH="$work/home-onpath/.ryueda/bin:/usr/bin:/bin"
 check "no PATH edit when already on PATH" '[ "$status" -eq 0 ] && [ ! -e "$work/home-onpath/.profile" ]'
 

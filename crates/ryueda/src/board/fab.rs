@@ -53,7 +53,12 @@ pub(crate) fn copper(board: &str, s: &BoardShapes, l: usize) -> Vec<Item> {
     let n = s.n();
     let prefix = format!("{board}:");
     let mut out = Vec::new();
-    for pd in s.pads.iter().filter(|p| p.on(l, n)) {
+    for pd in s.pads.iter() {
+        // Its copper on this layer, none where it was left out (ryueda
+        // 22.B); `through` names the pad's kind, not this layer's copper.
+        let Some(shape) = pd.copper_on(l, n) else {
+            continue;
+        };
         let local = pd.reference.strip_prefix(&prefix).unwrap_or(&pd.reference);
         let refdes = local
             .rsplit_once('/')
@@ -61,7 +66,7 @@ pub(crate) fn copper(board: &str, s: &BoardShapes, l: usize) -> Vec<Item> {
             .unwrap_or_else(|| local.to_owned());
         let through = pd.top && pd.bottom;
         out.push(Item {
-            shape: pd.copper.clone(),
+            shape: shape.clone(),
             function: Some(
                 if through {
                     "ComponentPad"
@@ -86,9 +91,12 @@ pub(crate) fn copper(board: &str, s: &BoardShapes, l: usize) -> Vec<Item> {
             ..Item::default()
         });
     }
-    for v in s.vias.iter().filter(|v| v.from <= l && l <= v.to) {
+    for v in s.vias.iter() {
+        let Some(shape) = v.copper_on(l, n) else {
+            continue;
+        };
         out.push(Item {
-            shape: v.shape.clone(),
+            shape: shape.clone(),
             function: Some("ViaPad".into()),
             net: Some(v.net.clone()),
             ..Item::default()
@@ -397,6 +405,29 @@ mod tests {
         ];
         let (_dir, p, id) = placed_with(&extra);
         build(&p, &p.boards[&id]).unwrap()
+    }
+
+    #[test]
+    fn each_layer_flashes_its_own_size_and_none_where_left_out() {
+        use crate::board::testing::{MM, UM, board};
+        use ryu_board::shape::Shape;
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .via("v0", "a", (5 * MM, 5 * MM), 300 * UM, 600 * UM);
+        let at = s.vias[0].at;
+        s.vias[0].diameters[1] = 450 * UM;
+        s.vias[0].layers[1] = Some(crate::board::shapes::disc(at, 450 * UM));
+        s.vias[0].layers[2] = None;
+        let vias = |l: usize| -> Vec<Shape> {
+            copper("b", &s, l)
+                .into_iter()
+                .filter(|i| i.function.as_deref() == Some("ViaPad"))
+                .map(|i| i.shape)
+                .collect()
+        };
+        assert_eq!(vias(0), vec![crate::board::shapes::disc(at, 600 * UM)]);
+        assert_eq!(vias(1), vec![crate::board::shapes::disc(at, 450 * UM)]);
+        assert!(vias(2).is_empty());
     }
 
     #[test]

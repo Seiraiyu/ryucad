@@ -1,8 +1,10 @@
 //! The local cache of documents' bytes (design 937): service-stored bytes
 //! by their BLAKE3, so a command reads them without the network once one
 //! has fetched or written them. Derived data, never committed: deleting it
-//! loses nothing the service holds. Written whole (a temporary file, then a
-//! rename) and read only after the hash is checked.
+//! loses nothing the service holds.
+//! Written whole (a temporary file, then a rename), and read only after
+//! the hash is checked or, copied out, renamed into place only once it is.
+//! Bytes go in and out in pieces, never held whole (#1059).
 
 use crate::error::{Code, Error, Result};
 use std::ffi::OsString;
@@ -56,6 +58,57 @@ fn hex_ok(h: &str) -> bool {
     h.len() == 64
         && h.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// What [`Cache::receive`] got when it wasn't the bytes asked for.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Mismatch {
+    pub size: u64,
+    pub blake3: String,
+}
+
+/// A writer that hashes and counts what passes into `inner`.
+struct Hashing<W> {
+    inner: W,
+    hash: blake3::Hasher,
+    size: u64,
+}
+
+impl<W> Hashing<W> {
+    fn new(inner: W) -> Hashing<W> {
+        Hashing {
+            inner,
+            hash: blake3::Hasher::new(),
+            size: 0,
+        }
+    }
+
+    /// Whether what passed is `size` bytes hashing to `blake3`, and if not
+    /// what it was.
+    fn judge(&self, blake3: &str, size: u64) -> std::result::Result<(), Mismatch> {
+        let got = self.hash.finalize().to_hex();
+        if self.size == size && got.as_str() == blake3 {
+            Ok(())
+        } else {
+            Err(Mismatch {
+                size: self.size,
+                blake3: got.to_string(),
+            })
+        }
+    }
+}
+
+impl<W: Write> Write for Hashing<W> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(b)?;
+        self.hash.update(&b[..n]);
+        self.size += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 impl Cache {
@@ -120,6 +173,35 @@ impl Cache {
         Ok((hex, size))
     }
 
+    /// The bytes of `blake3` (`size` bytes), which `fill` writes in
+    /// pieces, hashed and counted on the way into a temporary file in the
+    /// cache. They are kept (synced, then renamed over any entry there)
+    /// only when they are those bytes; otherwise nothing is kept and the
+    /// answer is what came. Nothing is kept when `fill` fails either.
+    /// Never holds them whole (#1059).
+    pub fn receive(
+        &self,
+        blake3: &str,
+        size: u64,
+        fill: impl FnOnce(&mut dyn Write) -> Result<u64>,
+    ) -> Result<std::result::Result<(), Mismatch>> {
+        let dir = self.root.join("documents");
+        std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, &e))?;
+        let tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| Error::io(&dir, &e))?;
+        let mut w = Hashing::new(tmp);
+        fill(&mut w)?;
+        if let Err(m) = w.judge(blake3, size) {
+            return Ok(Err(m));
+        }
+        let tmp = w.inner;
+        tmp.as_file()
+            .sync_all()
+            .map_err(|e| Error::io(tmp.path(), &e))?;
+        let at = self.path(blake3);
+        tmp.persist(&at).map_err(|e| Error::io(&at, &e.error))?;
+        Ok(Ok(()))
+    }
+
     /// Whether the entry of `blake3` is there and is `size` bytes hashing
     /// to it, read in pieces, never whole; a bad entry is removed.
     pub fn verify(&self, blake3: &str, size: u64) -> Result<bool> {
@@ -145,8 +227,50 @@ impl Cache {
         Ok(true)
     }
 
+    /// Copies the entry of `blake3` to `out` in pieces, never whole,
+    /// hashing on the way, as `write_atomic` writes: a temporary file
+    /// beside `out`, renamed into place only once the copy is `size`
+    /// bytes hashing to `blake3` (#1059). `false` when the entry isn't
+    /// there or isn't those bytes: a bad entry is removed, and `out` is
+    /// left as it was.
+    pub fn copy_to(&self, blake3: &str, size: u64, out: &Path) -> Result<bool> {
+        if !self.has(blake3, size) {
+            return Ok(false);
+        }
+        let at = self.path(blake3);
+        let mut f = std::fs::File::open(&at).map_err(|e| Error::io(&at, &e))?;
+        let mut bad = false;
+        let copied = crate::source::write_atomic_with(out, |w| {
+            let mut w = Hashing::new(w);
+            let mut piece = vec![0u8; 1 << 20];
+            loop {
+                let n = f.read(&mut piece)?;
+                if n == 0 {
+                    break;
+                }
+                w.write_all(&piece[..n])?;
+            }
+            if w.judge(blake3, size).is_err() {
+                bad = true;
+                return Err(std::io::Error::other("the cache's entry isn't its bytes"));
+            }
+            Ok(())
+        });
+        match copied {
+            Ok(()) => Ok(true),
+            Err(_) if bad => {
+                drop(f);
+                let _ = std::fs::remove_file(&at);
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// The bytes of `blake3`, `None` when they aren't there or aren't
-    /// `size` bytes hashing to it (a bad entry is removed).
+    /// `size` bytes hashing to it (a bad entry is removed). Read whole:
+    /// only for bytes Git will hold (at most `documents::TOO_LARGE`);
+    /// [`Cache::copy_to`] writes any size out.
     pub fn get(&self, blake3: &str, size: u64) -> Result<Option<Arc<[u8]>>> {
         if !self.has(blake3, size) {
             return Ok(None);
@@ -237,5 +361,79 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert!(names.iter().all(|n| n.len() == 64), "{names:?}");
+    }
+
+    #[test]
+    fn received_bytes_are_kept_only_when_they_are_the_ones_asked_for() {
+        let d = tempfile::tempdir().unwrap();
+        let c = Cache::at(d.path());
+        let give = |b: &'static [u8]| {
+            move |w: &mut dyn Write| -> Result<u64> {
+                w.write_all(b)
+                    .map_err(|e| Error::io(Path::new("link"), &e))?;
+                Ok(b.len() as u64)
+            }
+        };
+        let h = blake3::hash(b"%PDF one").to_hex().to_string();
+        // Short, long or other bytes: nothing kept, and what came said.
+        let short = c.receive(&h, 8, give(b"%PDF on")).unwrap();
+        assert_eq!(
+            short,
+            Err(Mismatch {
+                size: 7,
+                blake3: blake3::hash(b"%PDF on").to_hex().to_string()
+            })
+        );
+        assert!(c.receive(&h, 8, give(b"%PDF one!")).unwrap().is_err());
+        assert!(c.receive(&h, 8, give(b"%PDF onE")).unwrap().is_err());
+        assert!(!c.path(&h).exists());
+        // A fill that fails keeps nothing.
+        let e = c
+            .receive(&h, 8, |_: &mut dyn Write| -> Result<u64> {
+                Err(Error::new(Code::ReviewUnreachable, "dropped"))
+            })
+            .unwrap_err();
+        assert_eq!(e.code, Code::ReviewUnreachable);
+        assert!(!c.path(&h).exists());
+        // The bytes asked for are kept, over a bad entry of their length.
+        std::fs::write(c.path(&h), b"%PDF onE").unwrap();
+        assert_eq!(c.receive(&h, 8, give(b"%PDF one")).unwrap(), Ok(()));
+        assert!(c.verify(&h, 8).unwrap());
+        let names: Vec<String> = std::fs::read_dir(d.path().join("documents"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, [h]);
+    }
+
+    #[test]
+    fn an_entry_is_copied_out_in_pieces_and_only_when_its_hash_holds() {
+        let d = tempfile::tempdir().unwrap();
+        let c = Cache::at(d.path());
+        let h = c.put_bytes(b"%PDF one").unwrap();
+        let out = d.path().join("out").join("got.pdf");
+        assert!(c.copy_to(&h, 8, &out).unwrap());
+        assert_eq!(std::fs::read(&out).unwrap(), b"%PDF one");
+        // A bad entry of the right length: false, removed, and the
+        // earlier `out` left as it was.
+        std::fs::write(&out, b"earlier").unwrap();
+        std::fs::write(c.path(&h), b"%PDF onE").unwrap();
+        assert!(!c.copy_to(&h, 8, &out).unwrap());
+        assert!(!c.path(&h).exists());
+        assert_eq!(std::fs::read(&out).unwrap(), b"earlier");
+        // No entry, or one of another length: false, nothing touched.
+        assert!(!c.copy_to(&h, 8, &out).unwrap());
+        c.put_bytes(b"%PDF one").unwrap();
+        assert!(!c.copy_to(&h, 9, &out).unwrap());
+        assert!(
+            c.path(&h).exists(),
+            "the wrong size asked isn't the entry's fault"
+        );
+        // Nothing but `out` in its folder: no temporaries left.
+        let names: Vec<String> = std::fs::read_dir(d.path().join("out"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["got.pdf"]);
     }
 }

@@ -318,6 +318,7 @@ pub fn design_with(
         design: ask.design.clone(),
         board: ask.board.clone(),
         pcb,
+        scope: model.scope.clone(),
     };
     let mut planned = {
         let _s = crate::profile::stage("import.plan");
@@ -602,7 +603,10 @@ pub fn update_with(
     let rec = Record {
         source: r.source,
         files,
-        options: r.options.clone(),
+        options: Options {
+            scope: model.scope.clone(),
+            ..r.options.clone()
+        },
         ryueda: env!("CARGO_PKG_VERSION").to_owned(),
         written,
     };
@@ -1000,6 +1004,7 @@ mod tests {
                 design: None,
                 board: None,
                 pcb: None,
+                scope: None,
             },
             ryueda: "0.0.0".into(),
             written: Default::default(),

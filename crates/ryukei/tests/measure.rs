@@ -12,6 +12,7 @@ use ryukei::measure::{
     distance, mass, properties,
 };
 use ryukei::mesh::{MeshParams, tessellate};
+use ryukei::name::Derive;
 use ryukei::name::{FaceRole, Name, OpKey, Role};
 use ryukei::primitive;
 use ryukei::topo::Body;
