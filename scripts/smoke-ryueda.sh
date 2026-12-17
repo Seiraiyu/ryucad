@@ -226,7 +226,14 @@ run board via add main --net out --at 4.8,3 --id v2
 run board track add main --net out --layer in1 --path 4.2,3 4.8,3 --id t4
 has '"layer":"in1"' "a track on in1"
 run board drc main
-has '"findings":[]' "four layers, DRC finds nothing"
+# t1 (OUT on top, R1/2 to R2/1) runs over both vias away from their
+# centres, which DRC warns of since ryueda 22.B (#1664): Allegro connects
+# only at a via's centre. Nothing else is found.
+has '"errors":0' "four layers, DRC finds no errors"
+has '"counts":{"drc_connect_off_centre":1}' "four layers, DRC warns only of t1 off the vias' centres"
+has '"warnings":1}' "four layers, DRC finds one warning"
+has '"message":"track t1 touches main:via/v1 on top 690 ' "four layers, t1 off v1's centre"
+has '"message":"track t1 touches main:via/v2 on top 690 ' "four layers, t1 off v2's centre"
 run board export main --out fab4
 n=$(find fab4 -type f | wc -l | tr -d ' ')
 # Eleven Gerber layers, the plated drills, two BOMs, two pick and place
@@ -277,7 +284,7 @@ has '"open":2' "R3's two nets are open"
 run board export main --out fabb --allow-errors
 grep -q '^R3,.*,bottom$' fabb/main-pos.csv || { echo "FAIL R3's row isn't bottom: $(cat fabb/main-pos.csv)" && exit 1; }
 # And back on top, where its tracks meet it.
-run board place main R3 --at 4.5,6
+run board place main R3 --at 4.5,6 --side top
 run board status main
 has '"open":0' "R3 on top again, every net is routed"
 # Rules (ryueda 7.B): a board default over the preset, refused under it,
@@ -375,7 +382,13 @@ has '"source":"class' "the power class's rule"
 run board via add main --net rail:gnd --at 6.51,4.5 --id gv
 run board pour add main --net rail:gnd --layer in1 --whole --id gndplane
 run board drc main
-has '"findings":[]' "a ground plane on in1, DRC finds nothing"
+# t1 over v1 and v2 as before, and t3 (GND on top) over gv away from its
+# centre (#1664). Nothing else is found.
+has '"errors":0' "a ground plane on in1, DRC finds no errors"
+has '"counts":{"drc_connect_off_centre":2}' "a ground plane on in1, DRC warns only of tracks off vias' centres"
+has '"warnings":2}' "a ground plane on in1, DRC finds two warnings"
+has '"message":"track t1 touches main:via/v1 on top 690 ' "a ground plane on in1, t1 off v1's centre"
+has '"message":"track t3 touches main:via/gv on top 1500 ' "a ground plane on in1, t3 off gv's centre"
 run board export main --out fab7
 has '"allow_errors":false' "the board with its plane and class exports clean"
 [ -s fab7/main-copper-in1.g2 ] || { echo "FAIL no in1 copper file" && exit 1; }
