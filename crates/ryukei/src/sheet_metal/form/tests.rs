@@ -1122,3 +1122,51 @@ fn a_beads_ends_take_square_and_ramp_and_round_stays_the_default() {
     assert_ne!(ramp, BeadEnd::Square);
     assert_eq!(ramp, BeadEnd::Ramp { run: 0.003 });
 }
+
+/// A square end adds `4 A x̄` (Pappus, against a round cap's `π A x̄`):
+/// each end's side walls `2 ∫ |y| dA` and its end wall `2 ∫ x dA` over
+/// the half section.
+#[test]
+fn a_square_end_is_its_half_section_mitred_and_four_over_pi_a_round_cap() {
+    use super::super::BeadEnd::{Open, Square};
+    use super::super::BeadProfile::{Flat, Round};
+    let vol = |b: &Body| {
+        crate::measure::mass(b, 1.0, &crate::measure::MassOptions::default())
+            .unwrap()
+            .volume
+            .value()
+    };
+    for up in [true, false] {
+        for p in [Round, Flat] {
+            let s = open_bead_at(up, p, [Square, Square]);
+            let (piece, cut, _) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+            assert!(crate::check::check(&piece).is_empty(), "{up} {p:?}");
+            assert!(crate::check::check(&cut).is_empty(), "{up} {p:?}");
+            let o = open_bead_at(up, p, [Open, Open]);
+            let (open, _, _) = super::tools::tools(OpKey(3), OpKey(4), &o, T).unwrap();
+            let sign = if up { 1.0 } else { -1.0 };
+            let (_, half, _) = super::tools::bead_sections(&s, T, sign).unwrap();
+            let profile = crate::sweep::ValidProfile::new(crate::sweep::Profile {
+                frame: Frame::new(
+                    Point3::new(0.0, 0.0, 0.0),
+                    Vector3::new(0.0, -1.0, 0.0),
+                    Vector3::new(1.0, 0.0, 0.0),
+                )
+                .unwrap(),
+                loops: vec![crate::sweep::Loop {
+                    key: crate::sweep::LoopKey(1),
+                    segments: half,
+                }],
+            })
+            .unwrap();
+            let axis =
+                crate::geom::Axis::new(Point3::new(0.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0))
+                    .unwrap();
+            let (cap, _) =
+                crate::sweep::revolve(OpKey(5), &profile, axis, 0.0, core::f64::consts::PI)
+                    .unwrap();
+            let want = vol(&open) + 2.0 * 4.0 / core::f64::consts::PI * vol(&cap);
+            assert!(((vol(&piece) - want) / want).abs() < 1e-6, "{up} {p:?}");
+        }
+    }
+}
