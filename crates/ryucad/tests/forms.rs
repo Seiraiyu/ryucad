@@ -305,7 +305,7 @@ fn acceptance_1_ten_bridges_and_twenty_lances() {
 #[test]
 fn acceptance_3_a_bridge_pressed_down_clashes_with_what_is_under_it() {
     let (_dir, mut s) = project();
-    plate_with_points(&mut s, &[[70.0, 30.0]]);
+    plate_with_points(&mut s, &[[50.0, 30.0]]);
     add(
         &mut s,
         json!({"type": "form", "id": "b", "sketch": "t", "points": ["p1"], "shape": "lanced_bridge",
@@ -480,7 +480,7 @@ fn a_mirror_copy_keeps_its_forms() {
 #[test]
 fn an_extruded_hole_whose_pilot_closes_is_refused_as_its_height() {
     let (_dir, mut s) = project();
-    plate_with_points(&mut s, &[[70.0, 30.0]]);
+    plate_with_points(&mut s, &[[50.0, 30.0]]);
     add(
         &mut s,
         json!({"type": "form", "id": "h", "sketch": "t", "points": ["p1"],
