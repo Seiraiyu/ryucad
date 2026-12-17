@@ -30,3 +30,4 @@ pub mod mesh;
 pub mod testing;
 
 pub use mesh::FieldMesh;
+pub mod simplify;
