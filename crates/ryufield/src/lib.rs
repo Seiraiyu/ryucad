@@ -24,3 +24,6 @@ pub mod tape;
 mod tpms;
 
 pub use octree::{Classified, Field, Volume};
+
+#[cfg(feature = "testing")]
+pub mod testing;
