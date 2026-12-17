@@ -704,6 +704,15 @@ fn judge_8c(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault>
 
 /// Whether a rules file's JSON holds a fanout rule anywhere (format 3,
 /// ryueda 17.C): the defaults', a class's, or a class's layer's.
+/// Whether a rules file says anything of openings (ryueda 16.B): only then
+/// are a board's shapes built through its rules.
+pub fn has_openings(f: &RulesFile) -> bool {
+    std::iter::once(&f.defaults)
+        .chain(f.classes.values())
+        .chain(f.scoped.values().map(|r| &r.set))
+        .any(|s| s.mask.is_some() || s.paste.is_some() || s.via_mask.is_some())
+}
+
 pub fn has_fanout(v: &serde_json::Value) -> bool {
     let set = |s: &serde_json::Value| {
         s.get("fanout").is_some()
@@ -1933,6 +1942,62 @@ impl Rules {
         }
     }
 
+    /// The value of the highest rule level that sets a field: a scoped
+    /// rule's, the class's, else the board's (ryueda 16.B).
+    fn level_of<T>(
+        &self,
+        s: &crate::query::Subject,
+        get: impl Fn(&RuleSet) -> Option<T>,
+    ) -> Option<(T, String)> {
+        self.scoped_single(s, &get)
+            .or_else(|| {
+                self.class_set(s.net)
+                    .and_then(|(id, set)| get(set).map(|v| (v, format!("class:{id}"))))
+            })
+            .or_else(|| get(&self.file.defaults).map(|v| (v, "board".to_owned())))
+    }
+
+    /// A pad's mask expansion from the rules alone; `None` when no level
+    /// sets one (then the pad's, its footprint's or the preset's rules).
+    pub fn mask_expansion_of(&self, pad: &crate::query::Subject) -> Option<Resolved> {
+        self.level_of(pad, |s| s.mask.and_then(|m| m.expansion_nm))
+            .map(|(value, source)| Resolved { value, source })
+    }
+
+    /// Whether the rules take a pad's mask opening away.
+    pub fn mask_none_of(&self, pad: &crate::query::Subject) -> bool {
+        self.level_of(pad, |s| s.mask.and_then(|m| m.none))
+            .is_some_and(|(v, _)| v)
+    }
+
+    pub fn paste_margin_of(&self, pad: &crate::query::Subject) -> Option<Resolved> {
+        self.level_of(pad, |s| s.paste.and_then(|m| m.margin_nm))
+            .map(|(value, source)| Resolved { value, source })
+    }
+
+    pub fn paste_ratio_of(&self, pad: &crate::query::Subject) -> Option<Resolved> {
+        self.level_of(pad, |s| s.paste.and_then(|m| m.ratio_ppm))
+            .map(|(value, source)| Resolved { value, source })
+    }
+
+    pub fn paste_none_of(&self, pad: &crate::query::Subject) -> bool {
+        self.level_of(pad, |s| s.paste.and_then(|m| m.none))
+            .is_some_and(|(v, _)| v)
+    }
+
+    /// How a via is covered, and what said so; `tented` from ryueda.
+    pub fn via_mask_of(&self, via: &crate::query::Subject) -> (ViaMask, String) {
+        self.level_of(via, |s| s.via_mask)
+            .unwrap_or((ViaMask::Tented, "ryueda".to_owned()))
+    }
+
+    /// The least mask web beside an opening's owner: the rules', else the
+    /// preset's bridge (0: not judged).
+    pub fn mask_sliver_of(&self, owner: &crate::query::Subject) -> Resolved {
+        let p = &self.preset;
+        self.pick_for(owner, |s| s.mask_sliver_min_nm, p.mask_bridge_nm, p.mask_bridge_nm)
+    }
+
     /// Whether a via may sit in the SMD pad `pad`, and what said so
     /// (ryueda 16.A): a scoped rule, the class, the board, else the
     /// preset's offering.
@@ -2222,6 +2287,58 @@ impl Rules {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn openings_resolve_by_scope_then_class_then_board_then_preset() {
+        use super::*;
+        use crate::query::{Kind, Subject};
+        let file: RulesFile = serde_json::from_str(r#"{"defaults":{"mask":{"expansion_nm":20000},"via_mask":"untented"},"classes":{"power":{"paste":{"margin_nm":-30000}}},"scoped":{"j9":{"priority":3,"scope":{"part":"J9"},"set":{"paste":{"none":true},"mask":{"expansion_nm":-10000}}},"gnd":{"priority":1,"scope":{"net":"gnd"},"set":{"via_mask":"filled","mask_sliver_min_nm":150000}}}}"#).unwrap();
+        let rules = Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_2L),
+            Some(file),
+            [("vin".to_owned(), Id::parse("power", "class").unwrap())]
+                .into_iter()
+                .collect(),
+        );
+        let pad = |net: &'static str, part: &'static str| Subject {
+            kind: Some(Kind::SmdPad),
+            layer: Some("top"),
+            part: Some(part),
+            ..rules.subject_net(Some(net))
+        };
+        // J9's scoped rule wins over the board's.
+        let r = rules.mask_expansion_of(&pad("sig", "J9")).unwrap();
+        assert_eq!((r.value, r.source.as_str()), (-10_000, "rule:j9"));
+        let r = rules.mask_expansion_of(&pad("sig", "R1")).unwrap();
+        assert_eq!((r.value, r.source.as_str()), (20_000, "board"));
+        // No rule level says: the caller takes the footprint's or the preset's.
+        let plain = Rules::plain(&crate::board::preset::JLC_2L);
+        assert_eq!(plain.mask_expansion_of(&plain.subject_net(None)), None);
+        assert!(rules.paste_none_of(&pad("sig", "J9")));
+        assert!(!rules.paste_none_of(&pad("sig", "R1")));
+        assert!(!rules.mask_none_of(&pad("sig", "R1")));
+        let r = rules.paste_margin_of(&pad("vin", "R1")).unwrap();
+        assert_eq!((r.value, r.source.as_str()), (-30_000, "class:power"));
+        assert_eq!(rules.paste_ratio_of(&pad("vin", "R1")), None);
+        // Tenting: gnd's scoped rule, else the board's, else tented.
+        let via = |net: &'static str| Subject {
+            kind: Some(Kind::Via),
+            ..rules.subject_net(Some(net))
+        };
+        assert_eq!(rules.via_mask_of(&via("gnd")).0, ViaMask::Filled);
+        assert_eq!(rules.via_mask_of(&via("sig")), (ViaMask::Untented, "board".to_owned()));
+        assert_eq!(
+            plain.via_mask_of(&plain.subject_net(Some("sig"))),
+            (ViaMask::Tented, "ryueda".to_owned())
+        );
+        // The sliver: scoped, else the preset's bridge.
+        assert_eq!(rules.mask_sliver_of(&via("gnd")).value, 150_000);
+        let r = rules.mask_sliver_of(&pad("sig", "R1"));
+        assert_eq!((r.value, r.source.as_str()), (100_000, "preset:jlc-2l"));
+        // Whether the file says anything of openings.
+        assert!(has_openings(&rules.file));
+        assert!(!has_openings(&RulesFile::default()));
+    }
+
     #[test]
     fn mask_paste_and_tenting_read_write_and_are_judged() {
         use super::*;
