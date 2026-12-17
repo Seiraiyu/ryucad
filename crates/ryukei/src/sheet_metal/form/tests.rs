@@ -1337,3 +1337,23 @@ fn ramps_and_square_ends_out_of_size_are_refused_by_what_is_wrong() {
         Some(crate::FormSize::Width | crate::FormSize::Depth)
     ));
 }
+
+#[test]
+fn a_square_or_ramp_footprint_is_square_across_at_its_reach() {
+    use super::super::BeadEnd::{Ramp, Square};
+    use super::super::BeadProfile::Flat;
+    let run = 0.002;
+    let s = open_bead_at(true, Flat, [Square, Ramp { run }]);
+    let (pts, open) = super::form_footprint(&s, T).unwrap();
+    assert!(open.is_empty());
+    let (_, _, h) = super::tools::bead_sections(&s, T, 1.0).unwrap();
+    let lo = pts.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+    let hi = pts.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+    let reach = super::tools::ramp_kink(0.0015, run, T, true) + run + (0.0005 + T) + T;
+    assert!(
+        (lo + h).abs() < 1e-12 && (hi - 0.03 - reach).abs() < 1e-12,
+        "{lo} {hi}"
+    );
+    // Square: no point of a round cap past the corners.
+    assert!(pts.iter().all(|p| (p.y - 0.04).abs() <= h + 1e-12));
+}

@@ -228,7 +228,7 @@ fn footprint(s: &FormSpec, reach: f64, t: f64) -> Vec<Point3> {
                 .collect()
         }
         FormShape::Bead { .. } | FormShape::Offset { .. } | FormShape::FlangedCutout { .. } => {
-            path_outline(s, reach).0
+            path_outline(s, reach, t).0
         }
         FormShape::LancedBridge {
             width, kerf, open, ..
@@ -267,7 +267,7 @@ fn footprint(s: &FormSpec, reach: f64, t: f64) -> Vec<Point3> {
 /// `k` of its sides (`pts[k]` to `pts[k + 1]`, the last closing to the
 /// first) that lie on a wall the form runs out through (ryucad 45.A): a
 /// bead's open end straight across, an offset's open stretch's line.
-fn path_outline(s: &FormSpec, reach: f64) -> (Vec<Point3>, Vec<usize>) {
+fn path_outline(s: &FormSpec, reach: f64, t: f64) -> (Vec<Point3>, Vec<usize>) {
     use crate::geom::{Point2, Vector2};
     let none = (Vec::new(), Vec::new());
     let Some(fwd) = chain::forward(&s.chain) else {
@@ -310,19 +310,34 @@ fn path_outline(s: &FormSpec, reach: f64) -> (Vec<Point3>, Vec<usize>) {
         let left = |t: Vector2| Vector2::new(-t.y, t.x);
         let mut open = Vec::new();
         let mut pts = chain::sample(&l);
-        if ends[1] == super::BeadEnd::Open {
-            // Straight across the end, on its wall.
-            open.push(pts.len() - 1);
-        } else {
-            pts.extend(cap(chain::ends(last).1, left(t1)));
-        }
         let mut right = chain::sample(&r);
         right.reverse();
+        let (Some(&ls), Some(&le), Some(&rs), Some(&re)) =
+            (pts.first(), pts.last(), right.last(), right.first())
+        else {
+            return none;
+        };
+        match ends[1] {
+            // Straight across the end, on its wall.
+            super::BeadEnd::Open => open.push(pts.len() - 1),
+            super::BeadEnd::Round => pts.extend(cap(chain::ends(last).1, left(t1))),
+            e => {
+                // Square across at its reach (ryucad 45.B): the left
+                // offset's end run on, then the right's.
+                let d = tools::bead_end_reach(s, t, e, reach);
+                pts.push(le + t1 * d);
+                pts.push(re + t1 * d);
+            }
+        }
         pts.extend(right);
-        if ends[0] == super::BeadEnd::Open {
-            open.push(pts.len() - 1);
-        } else {
-            pts.extend(cap(chain::ends(first).0, left(t0) * -1.0));
+        match ends[0] {
+            super::BeadEnd::Open => open.push(pts.len() - 1),
+            super::BeadEnd::Round => pts.extend(cap(chain::ends(first).0, left(t0) * -1.0)),
+            e => {
+                let d = tools::bead_end_reach(s, t, e, reach);
+                pts.push(rs + t0 * -d);
+                pts.push(ls + t0 * -d);
+            }
         }
         return (pts.into_iter().map(world).collect(), open);
     }
@@ -414,7 +429,7 @@ pub fn form_footprint(s: &FormSpec, t: f64) -> Result<(Vec<Point3>, Vec<usize>),
     let reach = outline_reach(s, t)?;
     Ok(match s.shape {
         FormShape::Bead { .. } | FormShape::Offset { .. } | FormShape::FlangedCutout { .. } => {
-            path_outline(s, reach)
+            path_outline(s, reach, t)
         }
         _ => (footprint(s, reach, t), Vec::new()),
     })

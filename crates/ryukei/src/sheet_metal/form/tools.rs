@@ -832,6 +832,20 @@ fn ramp_end(
     Ok(boolean(k(9), BooleanOp::Intersect, &m, &tool(&bx))?.0)
 }
 
+/// How far a bead's end reaches past its path's end (ryucad 45.B): the
+/// half width `h` at a round or square end, the kink, run and lead at a
+/// ramp, nothing at an open one.
+pub(crate) fn bead_end_reach(s: &FormSpec, t: f64, end: BeadEnd, h: f64) -> f64 {
+    let FormShape::Bead { depth, .. } = s.shape else {
+        return h;
+    };
+    match end {
+        BeadEnd::Open => 0.0,
+        BeadEnd::Round | BeadEnd::Square => h,
+        BeadEnd::Ramp { run } => ramp_kink(depth, run, t, s.up) + run + (s.radius + t) + t,
+    }
+}
+
 /// The bend edges of a sharp bead (ryucad 45.B): every edge between two
 /// faces that aren't vertical (square to the sheet: section ends, the
 /// leads' sides), running level (a line square to `z` or a circle about
@@ -1011,8 +1025,7 @@ fn bead(
     let z = s.frame.z().get();
     let closed = bead_ends.map(|e| e != super::super::BeadEnd::Open);
     let up = sign > 0.0;
-    let lead = (s.radius + t) + t;
-    let ramp_reach = |run: f64| ramp_kink(depth, run, t, up) + run + lead;
+    let ramp_reach = |run: f64| bead_end_reach(s, t, BeadEnd::Ramp { run }, half);
     let close = |boxed: bool| {
         bead_ends.map(|e| match e {
             BeadEnd::Open => Close::Open,
