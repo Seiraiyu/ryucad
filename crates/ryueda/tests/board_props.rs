@@ -1028,6 +1028,86 @@ fn live_equals_a_rebuild_after_every_edit() {
         .unwrap_or(0);
     println!("updates: {how:?}");
     assert!(edited * 2 > 16 * 12, "{how:?}");
+
+    // Holes added, moved and deleted through clusters of overlapping ones
+    // (#1358): a cluster is judged whole, so a hole that bridges two
+    // clusters, leaves one or joins one changes findings that name only
+    // holes the edit never touched.
+    let hole = |files: &mut std::collections::BTreeMap<String, Vec<u8>>,
+                name: &str,
+                at: Option<(i64, i64)>| {
+        let rel = format!("boards/main/holes/{name}.json");
+        let Some((x, y)) = at else {
+            files.remove(&rel);
+            return;
+        };
+        let mut v = serde_json::json!({"at": [x, y], "drill_nm": 1_000_000});
+        v["format"] = serde_json::json!(ryueda::conn::format_of("ryueda.hole", &v));
+        v["kind"] = serde_json::json!("ryueda.hole");
+        files.insert(rel, ryueda::canonical::to_string(&v).into_bytes());
+    };
+    // In the outline's left margin, clear of every part's copper (the
+    // chain is of holes and holes alone; a hole cutting copper is #1745).
+    const MM: i64 = 1_000_000;
+    let at = |k: f64| Some((900_000, MM + (k * 800_000.0) as i64));
+    #[allow(clippy::type_complexity)]
+    let chain: &[&[(&str, Option<(i64, i64)>)]] = &[
+        // h1-h2-h3 one cluster, h2 the bridge; h5-h6 a second, apart.
+        &[("h1", at(0.0)), ("h2", at(1.0)), ("h3", at(2.0))],
+        &[("h5", at(5.0)), ("h6", at(6.0))],
+        // The bridge deleted: h1 and h3 are no longer one cluster.
+        &[("h2", None)],
+        // Put back, then moved off between the clusters, near both.
+        &[("h2", at(1.0))],
+        &[("h2", at(3.5))],
+        // A hole joining h3 and h2, and one growing the second cluster.
+        &[("h4", at(3.0))],
+        &[("h7", at(7.0))],
+        // A hole joining the two clusters, then h2 back as h1's bridge.
+        &[("h8", at(4.0))],
+        &[("h2", at(1.0))],
+        &[("h8", None), ("h4", None)],
+    ];
+    for seed in 0..4u64 {
+        let spec = board_gen::seeded_multilayer(seed);
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        let mut files = board_gen::files(d.path());
+        let load = |f: &std::collections::BTreeMap<String, Vec<u8>>| {
+            ryueda::project::Project::load_from(
+                d.path(),
+                f,
+                &Default::default(),
+                &ryueda::pin::NoPins,
+            )
+            .unwrap()
+        };
+        let p = load(&files);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        for (step, edits) in chain.iter().enumerate() {
+            for (name, at) in *edits {
+                hole(&mut files, name, *at);
+            }
+            let p = load(&files);
+            let b = &p.boards[&id];
+            live.update(&p, b).unwrap();
+            let fresh = ryueda::board::drc::check(&p, b).unwrap();
+            assert_eq!(
+                said(live.check()),
+                said(&fresh),
+                "holes: seed {seed} step {step}"
+            );
+            // Clear of copper: no chain hole's wall is near any.
+            assert!(
+                fresh
+                    .findings
+                    .iter()
+                    .filter(|f| f.code == Code::DrcHoleClearance)
+                    .all(|f| !f.refs.iter().any(|r| r.contains(":hole/h"))),
+                "seed {seed} step {step}: a chain hole is near copper"
+            );
+        }
+    }
 }
 
 /// The same seeded multilayer boards and edits, written to disk: after

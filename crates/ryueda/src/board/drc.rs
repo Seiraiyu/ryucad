@@ -1789,8 +1789,8 @@ pub struct BoardCheck {
 pub const CAP: usize = 1_000;
 
 /// A code's findings past [`CAP`]: how many, and how many of them are
-/// errors, warnings (not waived) and waived, which the check's totals
-/// still count.
+/// errors (not waived), warnings (waived or not, as the listed ones are
+/// counted) and waived, which the check's totals still count.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Truncated {
     pub count: usize,
@@ -1826,12 +1826,16 @@ pub fn cap(findings: &mut Vec<Finding>) -> BTreeMap<String, Truncated> {
             let f = &findings[i];
             let t = out.entry(code.to_owned()).or_default();
             t.count += 1;
+            // As the listed ones are counted: an error unless waived,
+            // a warning waived or not, and the waived of either.
             if f.is_error() {
                 t.errors += 1;
-            } else if f.waived.is_some() {
-                t.waived += 1;
-            } else if f.severity == Severity::Warning {
+            }
+            if f.severity == Severity::Warning {
                 t.warnings += 1;
+            }
+            if f.waived.is_some() {
+                t.waived += 1;
             }
         }
     }
@@ -1855,7 +1859,6 @@ const SCOPED: &[Code] = &[
     Code::DrcClearance,
     Code::DrcMaskClearance,
     Code::DrcViaInPad,
-    Code::DrcHoleSpacing,
     Code::DrcHoleClearance,
     Code::DrcCourtyardOpen,
     Code::DrcCourtyardOverlap,
@@ -1880,7 +1883,6 @@ impl BoardCheck {
             + self.truncated.values().map(|t| t.warnings).sum::<usize>()
     }
 
-    /// Errors a waiver holds.
     /// Its waived findings, those past the cap too (#1358).
     pub fn waived(&self) -> usize {
         self.findings.iter().filter(|f| f.waived.is_some()).count()
@@ -2121,7 +2123,10 @@ const RULES: [Rule; 23] = [
     |c| drills(c.shapes, c.board, c.preset, c.scope),
     |c| via_spans(c.shapes, c.board, c.preset, c.scope),
     |c| rings(c.conn, c.shapes, c.preset, c.scope),
-    |c| hole_spacing(c.shapes, c.board, c.preset, c.scope),
+    // Judged whole (#1358): a cluster of overlapping holes is one finding,
+    // so a hole bridging, leaving or joining one changes findings that
+    // name only holes an edit never touched.
+    |c| hole_spacing(c.shapes, c.board, c.preset, Scope::All),
     |c| hole_clearance(c.conn, c.shapes, c.rules, c.scope),
     |c| edges(c.conn, c.shapes, c.rules, c.scope),
     |c| courtyards(c.shapes, c.board, c.rules, c.scope),
@@ -4117,6 +4122,33 @@ mod tests {
         );
         assert!(f.windows(2).all(|w| w[0].refs < w[1].refs));
         assert_eq!(f.last().unwrap().refs, [format!("b:x/{:05}", CAP + 14)]);
+
+        // Waived warnings past the cap are warnings as listed ones are,
+        // and waived.
+        let mut w: Vec<Finding> = (0..CAP + 2)
+            .map(|i| {
+                let mut f = finding(
+                    Code::DrcDrill,
+                    Severity::Warning,
+                    "b",
+                    vec![format!("b:w/{i:05}")],
+                    "w".into(),
+                    Value::Null,
+                );
+                f.waived = Some(json!({"reason": "seeded"}));
+                f
+            })
+            .collect();
+        sort(&mut w);
+        assert_eq!(
+            cap(&mut w).get("drc_drill"),
+            Some(&Truncated {
+                count: 2,
+                errors: 0,
+                warnings: 2,
+                waived: 2
+            })
+        );
     }
 
     /// #1383: a plated hole's ring is judged as a through pad's, its
