@@ -2280,6 +2280,7 @@ mod tests {
         let before = m.spent();
         assert!(tangent_vertex_cover(&body, a, b, &failed, &m));
         assert!(m.spent() - before < COVER_UNITS, "{}", m.spent() - before);
+        // unmetered: a test, its fixture small and bounded
         assert_eq!(pair(&body, a, b, &Meter::free()), None);
     }
     /// CTC 02's body with its cylinder face (`b`) turned by `deg` about
