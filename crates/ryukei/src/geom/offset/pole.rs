@@ -72,10 +72,21 @@ impl Pole {
         r[0] >= self.span[0] && r[1] <= self.span[1]
     }
 
-    /// Whether a point lies within the row's first span.
+    /// Whether a point lies within the row's first span, or past the row
+    /// (outside the base's domain, where a runaway trace may ask: the
+    /// base reads it on the row, and so does [`Pole::clamped`]).
     pub(crate) fn holds_point(&self, u: f64, v: f64) -> bool {
         let r = [u, v][self.k()];
-        r >= self.span[0] && r <= self.span[1]
+        self.sign * (r - self.at) <= self.span[1] - self.span[0]
+    }
+
+    /// A point [`Pole::holds_point`] holds, its row's parameter cut to the
+    /// span.
+    pub(crate) fn clamped(&self, u: f64, v: f64) -> (f64, f64) {
+        let mut q = [u, v];
+        let k = self.k();
+        q[k] = q[k].clamp(self.span[0], self.span[1]);
+        (q[0], q[1])
     }
 
     /// `t` at the row's parameter `r` of a point `(u, v)`.
@@ -104,6 +115,7 @@ impl Pole {
     /// The base's natural unit normal at `(u, v)` within the span: `W'`'s,
     /// turned over where the parameters are swapped. Defined on the row.
     pub(crate) fn normal(&self, u: f64, v: f64) -> Option<UnitVector3> {
+        let (u, v) = self.clamped(u, v);
         let [s, r] = self.local([[u, u], [v, v]]).map(|x| x[0]);
         let e = self.h.eval(s, r);
         let t = self.t_at(u, v);

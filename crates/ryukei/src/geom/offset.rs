@@ -737,6 +737,7 @@ impl Offset {
     /// The point's jets at `(u, v)`.
     pub(crate) fn jets_at(&self, u: f64, v: f64) -> JVec<f64> {
         if let Some(p) = self.poles.iter().find(|p| p.holds_point(u, v)) {
+            let (u, v) = p.clamped(u, v);
             let [s, r] = p.local([[u, u], [v, v]]).map(|x| x[0]);
             let h = Sheet::of(&p.h)
                 .jets3_at(s, r)
