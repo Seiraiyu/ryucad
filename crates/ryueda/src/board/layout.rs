@@ -254,6 +254,49 @@ pub fn put_pour(f: &PourInfo, items: &mut BTreeMap<Key, Item>) {
     }
 }
 
+/// The items of a pour refilled from `was` to `now` (same id, net and
+/// layer) whose places changed: a place whose region is the same `Arc`
+/// in both is left out, the rest go into `before` and `after` as
+/// [`put_pour`] would put them (21.C).
+pub fn put_pour_changed(
+    was: &PourInfo,
+    now: &PourInfo,
+    before: &mut BTreeMap<Key, Item>,
+    after: &mut BTreeMap<Key, Item>,
+) {
+    let old: std::collections::HashMap<&(i64, i64, u32), &std::sync::Arc<ryu_board::shape::Shape>> =
+        was.places.iter().zip(&was.regions).collect();
+    let new: std::collections::HashMap<&(i64, i64, u32), &std::sync::Arc<ryu_board::shape::Shape>> =
+        now.places.iter().zip(&now.regions).collect();
+    let item =
+        |f: &PourInfo, (x, y, n): &(i64, i64, u32), r: &std::sync::Arc<ryu_board::shape::Shape>| {
+            (
+                Key::Pour {
+                    id: f.id.to_string(),
+                    tile: (*x, *y),
+                    n: *n,
+                },
+                Item {
+                    layer: f.layer,
+                    shape: r.clone(),
+                    net: Some(f.net.clone()),
+                },
+            )
+        };
+    for (place, r) in was.places.iter().zip(&was.regions) {
+        if new.get(place).is_none_or(|s| !std::sync::Arc::ptr_eq(s, r)) {
+            let (k, it) = item(was, place, r);
+            before.insert(k, it);
+        }
+    }
+    for (place, r) in now.places.iter().zip(&now.regions) {
+        if old.get(place).is_none_or(|s| !std::sync::Arc::ptr_eq(s, r)) {
+            let (k, it) = item(now, place, r);
+            after.insert(k, it);
+        }
+    }
+}
+
 /// A footprint's copper graphics (#1381) as items claiming no net: they
 /// join whatever copper they touch, and clearance holds their island
 /// apart from every other.

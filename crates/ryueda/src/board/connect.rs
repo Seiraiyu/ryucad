@@ -202,7 +202,14 @@ impl Connectivity {
                 for id in ids {
                     let a = was.get(id).map(|&i| &d.old_pours[i]);
                     let b = now.get(id).map(|&i| &s.pours[i]);
-                    if a == b {
+                    // The same pour refilled: only the places whose
+                    // region isn't the last fill's `Arc` (21.C). Another
+                    // net or layer changes every item: put whole.
+                    if let (Some(f), Some(g)) = (a, b)
+                        && f.net == g.net
+                        && f.layer == g.layer
+                    {
+                        layout::put_pour_changed(f, g, &mut before.items, &mut after.items);
                         continue;
                     }
                     if let Some(f) = a {
