@@ -134,7 +134,7 @@ def drawings(p):
 
 
 def build(p):
-    p.run("init", "--unit", "mm")
+    p.run("init", "--unit", "mm", "--no-agents-md")
     crankcase(p)
     for k in range(CYLINDERS):
         cylinder(p, k)
