@@ -2304,19 +2304,47 @@ pub fn connect_off_centre(
     out
 }
 
-/// Blind and buried vias where the preset makes only through vias.
-pub fn via_spans(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) -> Vec<Finding> {
-    if preset.blind_vias {
+/// Vias whose span the board may not make: with the stackup's spans
+/// (ryueda 19.D), any span but those; without them, any but through
+/// where the preset makes only through vias.
+pub fn via_spans(
+    s: &BoardShapes,
+    board: &str,
+    preset: &Preset,
+    spans: Option<&[super::stackup::Span]>,
+    scope: Scope,
+) -> Vec<Finding> {
+    if spans.is_none() && preset.blind_vias {
         return Vec::new();
     }
     let n = s.n();
     let name = |l: usize| super::file::CopperLayer::at(l, n).short();
+    let declared: Option<Vec<(usize, usize)>> = spans.map(|sp| {
+        sp.iter()
+            .filter_map(|x| Some((x.from.index(n)?, x.to.index(n)?)))
+            .collect()
+    });
+    let allowed = |v: &super::shapes::ViaInfo| match &declared {
+        Some(d) => d.contains(&(v.from, v.to)),
+        None => (v.from, v.to) == (0, n - 1),
+    };
+    let why = match spans {
+        Some(sp) if sp.is_empty() => "the stackup declares no spans".to_owned(),
+        Some(sp) => format!(
+            "the stackup's spans are {}",
+            sp.iter()
+                .map(|x| format!("{} ({}–{})", x.id, x.from.short(), x.to.short()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        None => format!("preset {} makes only through vias", preset.name),
+    };
     s.vias
         .iter()
         .filter(|v| scope.reference(&format!("{board}:via/{}", v.id)))
         .filter(|v| {
             scope.judging();
-            (v.from, v.to) != (0, n - 1)
+            !allowed(v)
         })
         .map(|v| {
             finding(
@@ -2325,11 +2353,10 @@ pub fn via_spans(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) ->
                 board,
                 vec![format!("{board}:via/{}", v.id)],
                 format!(
-                    "via {} runs from {} to {}; preset {} makes only through vias",
+                    "via {} runs from {} to {}; {why}",
                     v.id,
                     name(v.from),
-                    name(v.to),
-                    preset.name
+                    name(v.to)
                 ),
                 json!({"from": name(v.from), "to": name(v.to)}),
             )
@@ -2364,7 +2391,15 @@ const RULES: [Rule; 25] = [
     |c| via_in_pad(c.conn, c.shapes, c.rules, c.scope),
     |c| widths(c.shapes, c.board, c.rules, c.scope),
     |c| drills(c.shapes, c.board, c.preset, c.scope),
-    |c| via_spans(c.shapes, c.board, c.preset, c.scope),
+    |c| {
+        via_spans(
+            c.shapes,
+            c.board,
+            c.preset,
+            c.stackup.spans.as_deref(),
+            c.scope,
+        )
+    },
     |c| rings(c.conn, c.shapes, c.preset, c.scope),
     |c| hole_spacing(c.shapes, c.board, c.preset, c.scope),
     |c| hole_clearance(c.conn, c.shapes, c.rules, c.scope),
@@ -3215,7 +3250,7 @@ mod tests {
         s.vias[2].from = 1;
         s.vias[2].to = 2;
         s.holes[2].span = (1, 2);
-        let f = via_spans(&s, "b", &preset::JLC_2L, super::Scope::All);
+        let f = via_spans(&s, "b", &preset::JLC_2L, None, super::Scope::All);
         let refs: Vec<&str> = f.iter().map(|x| x.refs[0].as_str()).collect();
         assert_eq!(refs, ["b:via/v1", "b:via/v2"]);
         assert!(f.iter().all(|x| x.code == Code::DrcViaSpan && x.is_error()));
@@ -3225,7 +3260,31 @@ mod tests {
             blind_vias: true,
             ..preset::JLC_2L
         };
-        assert!(via_spans(&s, "b", &open, super::Scope::All).is_empty());
+        assert!(via_spans(&s, "b", &open, None, super::Scope::All).is_empty());
+        // Declared spans (ryueda 19.D) replace the preset's rule, either way.
+        use crate::board::file::CopperLayer::{Bottom, Inner, Top};
+        use crate::board::stackup::{Span, SpanKind};
+        let span = |id: &str, from, to, kind| Span {
+            id: id.into(),
+            from,
+            to,
+            kind,
+            drill_nm: None,
+            diameter_nm: None,
+        };
+        let spans = [
+            span("th", Top, Bottom, SpanKind::Through),
+            span("b1", Top, Inner(1), SpanKind::Micro),
+        ];
+        for p in [&preset::JLC_2L, &open] {
+            let f = via_spans(&s, "b", p, Some(&spans), super::Scope::All);
+            let refs: Vec<&str> = f.iter().map(|x| x.refs[0].as_str()).collect();
+            assert_eq!(refs, ["b:via/v2"], "only in1–in2 isn't declared");
+            assert!(
+                f[0].message
+                    .ends_with("the stackup's spans are th (top–bottom), b1 (top–in1)")
+            );
+        }
     }
 
     #[test]
