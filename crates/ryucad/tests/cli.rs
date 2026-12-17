@@ -12209,9 +12209,9 @@ fn components_are_placed_from_the_cli() {
     );
     assert_eq!(e["details"]["reason"], "needs_component_data");
     assert_eq!(e["details"]["file"], "components.json");
-    // A bare part number: both ways named.
+    // A part number no decoder reads: both ways named.
     p.fails(
-        &["components", "place", "EDLA-S1-M3-L8", "--into", "frame"],
+        &["components", "place", "DSBA-12-50", "--into", "frame"],
         "component_series_unsupported",
         1,
     );

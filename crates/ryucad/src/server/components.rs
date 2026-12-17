@@ -28,6 +28,20 @@ pub(crate) fn place(session: &mut crate::session::Session, p: Place) -> Result<V
     }
     let t = table(session)?;
     let r = resolve(t.as_ref(), &p.ask)?;
+    let mut r = r;
+    if let (Some(src), Some(code)) = (
+        r.fields["catalogue"]["source"].as_str(),
+        r.fields["catalogue"]["series"].as_str(),
+    ) && let Ok(root) = session.components_root()
+        && let Ok(Some(s)) = crate::components::cache::read_series(&root, src, code)
+    {
+        let (src, code) = (src.to_owned(), code.to_owned());
+        r.fields["catalogue"] = json!({"source": src, "series": code,
+                                       "fetched_at": ryueda_parts::time::rfc3339(s.fetched_at)});
+        if r.fields["supplier"].is_object() {
+            r.fields["supplier"]["url"] = json!(s.url);
+        }
+    }
     let pid = match (&p.part, &r.mpn) {
         (Some(x), _) => crate::part::part_id(x)?,
         (None, Some(m)) => part_from_mpn(m).ok_or_else(|| {
@@ -121,6 +135,7 @@ fn write_place(
             ends: f.get("ends").cloned(),
             supplier: f.get("supplier").cloned(),
             series: f.get("series").cloned(),
+            catalogue: f.get("catalogue").cloned(),
             note: f["note"].as_str().map(str::to_owned),
             ..FeatureFields::default()
         };

@@ -6039,6 +6039,77 @@ fn components_sync_fills_the_machines_cache_never_the_project() {
     assert_eq!(e.details["reason"], "unknown_series");
 }
 
+/// ryucad 46.E: a part number placed with no flags records its catalogue,
+/// with when the cache fetched it and the series' page.
+#[test]
+fn a_decoded_part_number_is_placed_and_records_its_catalogue() {
+    let (_d, mut s) = fresh();
+    let cache = tempfile::tempdir().unwrap();
+    s.set_components_root(cache.path().join("components"));
+    std::fs::write(
+        s.root().join("components.json"),
+        r#"{"format":1,"kind":"ryucad.components","series":{"HGYG":{"family":"rubber_mount","sizes":{"2015-M6":{"bore_depth":"6 mm"}}}}}"#,
+    )
+    .unwrap();
+    call(
+        &mut s,
+        "part.create",
+        json!({"part": "frame", "kind": "assembly"}),
+    )
+    .unwrap();
+    s.reload().unwrap();
+    // Not synced: it places all the same, with no fetched_at.
+    let v = call(
+        &mut s,
+        "components.place",
+        json!({"source": "HGYG-Z-2015-M6-L18", "into": "frame", "dry_run": true}),
+    )
+    .unwrap();
+    assert_eq!(
+        v["feature"]["catalogue"],
+        json!({"source": "jlcmc", "series": "HGYG"})
+    );
+    assert_eq!(v["sources"]["stud_length"], "part_number");
+    assert_eq!(v["sources"]["bore_depth"], "components.json");
+    let base = crate::testing::serve_site(crate::components::jlcmc::fixture_site());
+    call(
+        &mut s,
+        "components.sync",
+        json!({"series": ["HGYG"], "from": base}),
+    )
+    .unwrap();
+    let v = call(
+        &mut s,
+        "components.place",
+        json!({"source": "HGYG-Z-2015-M6-L18", "into": "frame"}),
+    )
+    .unwrap();
+    assert_eq!(v["part"], "hgyg-z-2015-m6-l18");
+    let f = call(
+        &mut s,
+        "feature.show",
+        json!({"part": "hgyg-z-2015-m6-l18", "id": "component"}),
+    )
+    .unwrap();
+    assert_eq!(f["catalogue"]["source"], "jlcmc");
+    // The sync's own time, written as RFC 3339.
+    assert!(
+        f["catalogue"]["fetched_at"]
+            .as_str()
+            .unwrap()
+            .ends_with('Z'),
+        "{f}"
+    );
+    assert!(
+        f["supplier"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://jlcmc.com/product/s/H04/HGYG/"),
+        "{f}"
+    );
+    assert_eq!(f["ends"], json!(["stud", "bore"]));
+}
+
 /// ryucad 46.D: components.update and components.families.
 #[test]
 fn a_component_updates_from_components_json_and_families_list_their_dimensions() {

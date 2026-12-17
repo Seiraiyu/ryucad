@@ -3,9 +3,8 @@
 //! numbers come from the project's `components.json` (by series and
 //! size) and what the request gives, the given winning; what is still
 //! missing is refused with the entry to add (`needs_component_data`).
-//! Part-number decoders are the catalogue's (ryucad 46.E): until then a
-//! bare part number places only with `--series`/`--size` or a family
-//! and its dimensions.
+//! A bare part number is read by the catalogue's decoders (ryucad 46.E):
+//! its series and size, and the dimensions it says.
 
 use crate::doc::components::{COMPONENTS, Components, skeleton};
 use crate::doc::id::Id;
@@ -44,7 +43,16 @@ pub struct Resolved {
 
 /// `needs_component_data`: what is missing and, for a series, the entry
 /// to add to components.json.
-pub fn needs_data(family: &str, at: Option<(&str, &str)>, missing: Vec<String>) -> Error {
+pub fn needs_data(
+    family: &str,
+    at: Option<(&str, &str)>,
+    missing: Vec<String>,
+    datasheet: Option<String>,
+) -> Error {
+    let pdf = datasheet
+        .as_ref()
+        .map(|d| format!(" ({d})"))
+        .unwrap_or_default();
     let what = match at {
         Some((s, z)) => format!("{s} {z}"),
         None => format!("this {family}"),
@@ -53,7 +61,7 @@ pub fn needs_data(family: &str, at: Option<(&str, &str)>, missing: Vec<String>) 
         Code::InvalidParam,
         format!(
             "{what} needs {}: ryucad ships each family's generator, never a supplier's dimension \
-             tables. Take the values from the part's datasheet or the supplier's catalogue page, \
+             tables. Take the values from the part's datasheet or the supplier's catalogue page{pdf}, \
              then add them to {COMPONENTS} once per series and size (the entry given) or give \
              them with --dimension NAME=VALUE.",
             missing.join(", ")
@@ -73,7 +81,31 @@ pub fn needs_data(family: &str, at: Option<(&str, &str)>, missing: Vec<String>) 
             .with("size", z)
             .with("entry", skeleton(s, family, z, &missing));
     }
+    if let Some(d) = datasheet {
+        e = e.with("datasheet", d);
+    }
     e
+}
+
+/// `component_series_unsupported`: a part number no decoder reads.
+fn unsupported(mpn: &str) -> Error {
+    let series = mpn.split('-').next().unwrap_or(mpn);
+    let decoded: Vec<&str> = CONNECTORS
+        .iter()
+        .flat_map(|c| c.decoded.iter().copied())
+        .collect();
+    Error::new(
+        Code::ComponentSeriesUnsupported,
+        format!(
+            "no decoder reads {mpn} (series {series}; ryucad reads {}): give --series and --size \
+             (its entry in {COMPONENTS}), or --family and each of its dimensions with --dimension NAME=VALUE",
+            decoded.join(", ")
+        ),
+    )
+    .with("mpn", mpn)
+    .with("series", series)
+    .with("decoded", &decoded)
+    .with("known", crate::doc::component::family_names())
 }
 
 /// The part ID a part number gives: lower-cased, every run of other
@@ -163,39 +195,43 @@ pub fn resolve(table: Option<&Components>, ask: &Ask) -> Result<Resolved> {
             ask.size.clone(),
         ),
     };
-    let entry = match (&series, &size) {
-        (Some(s), Some(z)) => match table.and_then(|t| t.series.get(s)) {
-            Some(e) => Some((s.as_str(), z.as_str(), e)),
-            None => {
-                let family = ask.family.clone().unwrap_or_else(|| "component".into());
-                return Err(needs_data(&family, Some((s, z)), vec!["family".into()]));
-            }
-        },
-        (None, None) if ask.family.is_some() => None,
+    // A part number alone: the catalogue's decoders read it (ryucad 46.E).
+    let decoded = match (&mpn, &series, &size, &ask.family) {
+        (Some(m), None, None, None) => Some(decode(m).ok_or_else(|| unsupported(m))?),
+        _ => None,
+    };
+    let (series, size) = match &decoded {
+        Some((_, d)) => (Some(d.series.clone()), Some(d.size.clone())),
+        None => (series, size),
+    };
+    let at = match (&series, &size) {
+        (Some(s), Some(z)) => Some((s.as_str(), z.as_str())),
         (Some(_), None) | (None, Some(_)) => {
             return Err(
                 Error::new(Code::InvalidParam, "give --series and --size together")
                     .with("param", if series.is_some() { "size" } else { "series" }),
             );
         }
-        (None, None) => {
-            return Err(Error::new(
-                Code::ComponentSeriesUnsupported,
-                format!(
-                    "no decoder reads {}'s series yet: give --series and --size (its entry in \
-                     {COMPONENTS}), or --family and each of its dimensions with --dimension NAME=VALUE",
-                    ask.source
-                ),
-            )
-            .with("mpn", &ask.source)
-            .with("known", crate::doc::component::family_names()));
-        }
+        // A family and its dimensions (a bare part number was read above).
+        (None, None) => None,
     };
+    let entry = at.and_then(|(s, z)| table.and_then(|t| t.series.get(s)).map(|e| (s, z, e)));
+    if let (Some((s, z)), None, None) = (at, entry, &decoded) {
+        let family = ask.family.clone().unwrap_or_else(|| "component".into());
+        return Err(needs_data(
+            &family,
+            Some((s, z)),
+            vec!["family".into()],
+            None,
+        ));
+    }
+    let datasheet = decoded.as_ref().map(|(c, d)| (c.datasheet)(&d.series));
     let family_name = ask
         .family
         .clone()
         .or_else(|| entry.map(|(_, _, e)| e.family.clone()))
-        .expect("a family or a series");
+        .or_else(|| decoded.as_ref().map(|(_, d)| d.family.to_owned()))
+        .expect("a family, a series or a decoded part number");
     let fam = crate::doc::component::family(&family_name).ok_or_else(|| {
         Error::new(
             Code::InvalidParam,
@@ -213,6 +249,12 @@ pub fn resolve(table: Option<&Components>, ask: &Ask) -> Result<Resolved> {
             sources.insert(k.clone(), json!(COMPONENTS));
         }
     }
+    if let Some((_, d)) = &decoded {
+        for (k, v) in &d.dimensions {
+            dims.insert(k.clone(), v.clone());
+            sources.insert(k.clone(), json!("part_number"));
+        }
+    }
     for (k, v) in &ask.dimensions {
         dims.insert(k.clone(), v.clone());
         sources.insert(k.clone(), json!("given"));
@@ -220,7 +262,12 @@ pub fn resolve(table: Option<&Components>, ask: &Ask) -> Result<Resolved> {
     let ends = ask
         .ends
         .clone()
-        .or_else(|| at_size.and_then(|z| z.ends.clone()));
+        .or_else(|| at_size.and_then(|z| z.ends.clone()))
+        .or_else(|| {
+            decoded
+                .as_ref()
+                .and_then(|(_, d)| d.ends.map(|e| e.iter().map(|x| x.to_string()).collect()))
+        });
     let ends_parsed = ends.as_ref().and_then(|e| {
         let v: Option<Vec<crate::doc::component::End>> = e
             .iter()
@@ -236,7 +283,8 @@ pub fn resolve(table: Option<&Components>, ask: &Ask) -> Result<Resolved> {
     let thread = ask
         .thread
         .clone()
-        .or_else(|| entry.and_then(|(_, z, e)| e.thread_of(z)));
+        .or_else(|| entry.and_then(|(_, z, e)| e.thread_of(z)))
+        .or_else(|| decoded.as_ref().and_then(|(_, d)| d.thread.clone()));
     if crate::doc::component::Component::takes_thread(fam, ends_parsed) && thread.is_none() {
         missing.push("thread".into());
     }
@@ -245,7 +293,7 @@ pub fn resolve(table: Option<&Components>, ask: &Ask) -> Result<Resolved> {
     }
     if !missing.is_empty() {
         missing.sort();
-        return Err(needs_data(fam.name, entry.map(|(s, z, _)| (s, z)), missing));
+        return Err(needs_data(fam.name, at, missing, datasheet));
     }
     let mut fields = json!({"family": fam.name, "dimensions": dims});
     if let Some(t) = &thread {
@@ -266,6 +314,7 @@ pub fn resolve(table: Option<&Components>, ask: &Ask) -> Result<Resolved> {
             .supplier
             .clone()
             .or_else(|| entry.and_then(|(_, _, e)| e.supplier.clone()))
+            .or_else(|| decoded.as_ref().map(|(c, _)| c.supplier.to_owned()))
             .ok_or_else(|| {
                 Error::new(
                     Code::InvalidParam,
@@ -277,16 +326,22 @@ pub fn resolve(table: Option<&Components>, ask: &Ask) -> Result<Resolved> {
             })?;
         fields["supplier"] = json!({"name": name, "mpn": m});
     }
-    if let Some((s, z, e)) = entry {
+    if let Some((s, z)) = at
+        && (entry.is_some() || decoded.is_some())
+    {
         fields["series"] = json!({"name": s, "size": z});
-        if let Some(n) = e
+    }
+    if let Some((_, z, e)) = entry
+        && let Some(n) = e
             .sizes
             .get(z)
             .and_then(|z| z.note.clone())
             .or_else(|| e.note.clone())
-        {
-            fields["note"] = json!(n);
-        }
+    {
+        fields["note"] = json!(n);
+    }
+    if let Some((c, d)) = &decoded {
+        fields["catalogue"] = json!({"source": c.name, "series": d.series});
     }
     Ok(Resolved {
         fields,
@@ -493,10 +548,96 @@ mod tests {
     }
 
     #[test]
-    fn a_part_number_alone_names_both_ways_to_place_it() {
+    fn a_decoded_part_number_places_with_no_flags_once_components_json_has_the_rest() {
+        // Nothing in components.json: the entry to add, with the datasheet.
         let e = resolve(None, &ask("EDLA-S1-M3-L8")).unwrap_err();
+        assert_eq!(e.details["reason"], "needs_component_data");
+        assert_eq!(
+            e.details["missing"],
+            json!([
+                "head_diameter",
+                "head_height",
+                "socket_across_flats",
+                "socket_depth"
+            ])
+        );
+        assert_eq!(
+            e.details["entry"]["series"]["EDLA"]["family"],
+            "socket_head_screw"
+        );
+        assert!(
+            e.details["datasheet"]
+                .as_str()
+                .unwrap()
+                .contains("serialCode=EDLA")
+        );
+        assert!(e.message.contains("serialCode=EDLA"), "{}", e.message);
+        let t =
+            crate::doc::components::from_json(&json!({"format": 1, "kind": "ryucad.components",
+            "series": {"EDLA": {"family": "socket_head_screw", "sizes": {"M3": {
+                "head_diameter": "5.5 mm", "head_height": "3 mm",
+                "socket_across_flats": "2.5 mm", "socket_depth": "1.3 mm"}}}}}))
+            .unwrap();
+        let r = resolve(Some(&t), &ask("EDLA-S1-M3-L8")).unwrap();
+        assert_eq!(r.fields["family"], "socket_head_screw");
+        assert_eq!(r.fields["dimensions"]["length"], "8 mm");
+        assert_eq!(r.sources["length"], "part_number");
+        assert_eq!(r.sources["head_diameter"], "components.json");
+        assert_eq!(
+            r.fields["thread"],
+            json!({"standard": "iso_metric", "size": "M3"})
+        );
+        assert_eq!(
+            r.fields["supplier"],
+            json!({"name": "JLCMC", "mpn": "EDLA-S1-M3-L8"})
+        );
+        assert_eq!(r.fields["series"], json!({"name": "EDLA", "size": "M3"}));
+        assert_eq!(
+            r.fields["catalogue"],
+            json!({"source": "jlcmc", "series": "EDLA"})
+        );
+        // What is given still wins.
+        let mut a = ask("EDLA-S1-M3-L8");
+        a.dimensions.insert("length".into(), json!("9 mm"));
+        let r = resolve(Some(&t), &a).unwrap();
+        assert_eq!(
+            (
+                r.fields["dimensions"]["length"].as_str(),
+                r.sources["length"].as_str()
+            ),
+            (Some("9 mm"), Some("given"))
+        );
+        // A rubber mount's ends and stud are in its number; its bore isn't.
+        let e = resolve(None, &ask("HGYG-Z-2015-M6-L18")).unwrap_err();
+        assert_eq!(e.details["missing"], json!(["bore_depth"]));
+        let mut a = ask("HGYG-Z-2015-M6-L18");
+        a.dimensions.insert("bore_depth".into(), json!("6 mm"));
+        let r = resolve(None, &a).unwrap();
+        assert_eq!(r.fields["ends"], json!(["stud", "bore"]));
+        assert_eq!(r.fields["dimensions"]["diameter"], "20 mm");
+        // A T-nut and a press-in nut need only components.json's numbers.
+        let e = resolve(None, &ask("TPAA-N-6-M3")).unwrap_err();
+        assert_eq!(
+            e.details["entry"]["series"]["TPAA"]["sizes"]["N-6-M3"]
+                .as_object()
+                .unwrap()
+                .len(),
+            e.details["missing"].as_array().unwrap().len()
+        );
+    }
+
+    #[test]
+    fn a_part_number_alone_names_both_ways_to_place_it() {
+        let e = resolve(None, &ask("DSBA-12-50")).unwrap_err();
         assert_eq!(e.code, crate::error::Code::ComponentSeriesUnsupported);
         assert!(e.message.contains("--series") && e.message.contains("--family"));
+        assert_eq!(e.details["series"], "DSBA");
+        assert!(
+            e.details["decoded"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("HGYG"))
+        );
         // A family and every dimension place it with no table; a part
         // number needs its supplier.
         let mut a = ask("EDLA-S1-M3-L8");
