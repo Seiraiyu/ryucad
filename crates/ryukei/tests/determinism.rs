@@ -4192,6 +4192,7 @@ sections! {
     ruled_pin => ruled_pin_section,
     released_pin => released_pin_section,
     partial_deletes => partial_deletes_section,
+    folding_fills => folding_fills_section,
 }
 
 /// Offsets past their focal surfaces (design 484, plan 17.A): a spline
@@ -5908,4 +5909,28 @@ fn closed_silhouettes_section(golden: &mut Golden) {
             s.str(&format!("{:?}", silhouettes(&rev, &v).unwrap()));
         });
     }
+}
+
+/// Fills past their edges' curvature (design 1448, plan 29.A): a prism
+/// whose corners are spline arcs shrunk past them (folding fills,
+/// dropped), a thin analytic pin grown past its radius (a spindle
+/// band), and a thin spline-circle pin grown past it (banded pipes).
+fn folding_fills_section(golden: &mut Golden) {
+    use ryukei::offset::{OffsetSpec, offset_body};
+    use ryukei_testkit::prisms::{rounded_prism, spline_cylinder};
+    let mut s = golden.section("folding_fills");
+    let by = |d: f64| OffsetSpec {
+        distance: d,
+        faces: Vec::new(),
+    };
+    let prism = rounded_prism(OpKey(0x666f_6c64), 1.0, 0.6, 0.5, 0.05, true).unwrap();
+    let (o, j) = offset_body(OpKey(0x666f_6c65), &prism, &by(-0.08)).unwrap();
+    hash_body(&mut s, &o, &j);
+    let (pin, _) =
+        ryukei::primitive::cylinder(OpKey(0x666f_6c66), 0.04, 0.5, &Rigid::IDENTITY).unwrap();
+    let (o, j) = offset_body(OpKey(0x666f_6c67), &pin, &by(0.05)).unwrap();
+    hash_body(&mut s, &o, &j);
+    let spin = spline_cylinder(OpKey(0x666f_6c68), 0.04, 0.5).unwrap();
+    let (o, j) = offset_body(OpKey(0x666f_6c69), &spin, &by(0.05)).unwrap();
+    hash_body(&mut s, &o, &j);
 }
