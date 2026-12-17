@@ -1017,6 +1017,25 @@ fn live_equals_a_rebuild_after_every_edit() {
                 .or_insert(0) += 1;
             let fresh = ryueda::board::drc::check(&p, b).unwrap();
             assert_eq!(said(live.check()), said(&fresh), "seed {seed} step {step}");
+            // ryueda 15.B: every fourth step, a via's or track's net
+            // changed alone (the claim-only path), on a stream of its own
+            // so the sequences above are as they were.
+            if step % 4 == 3 {
+                let before = files.clone();
+                let mut rn = r ^ 0x6e65_7473;
+                board_gen::edit(&mut files, &spec, 10, &mut rn);
+                history.push(files.clone());
+                let p = carry(&carried, &before, &files, &Default::default());
+                carried = p.clone();
+                let b = &p.boards[&id];
+                live.update(&p, b).unwrap();
+                let fresh = ryueda::board::drc::check(&p, b).unwrap();
+                assert_eq!(
+                    said(live.check()),
+                    said(&fresh),
+                    "seed {seed} step {step}: a net changed"
+                );
+            }
         }
     }
     // The property is of the edit path: most steps must take it.

@@ -78,6 +78,22 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         });
     }
 
+    /// Changes the net an item claims, and nothing else (ryueda 15.B):
+    /// connectivity is geometry alone, and a claim is read only as an
+    /// island's claims, so its pieces, contacts, holes' hardness and
+    /// landings stay as they are. False, with nothing changed, when the
+    /// item isn't here; an edit of its layer or shape is
+    /// [`Self::insert_item`]'s.
+    pub fn set_claim(&mut self, key: &K, net: Option<String>) -> bool {
+        match self.entries.get_mut(key) {
+            Some(e) => {
+                e.item.net = net;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Removes an item, giving it back.
     pub fn remove_item(&mut self, key: &K) -> Option<Item> {
         let e = self.entries.get(key)?;
@@ -618,6 +634,49 @@ mod tests {
         take(&mut l, &mut c, "t");
         undrill(&mut l, &mut c, "v");
         assert!(c.islands().is_empty() && c.uncertain().is_empty());
+    }
+
+    /// ryueda 15.B: a via's net changed is its pads' claims changed, and
+    /// nothing else: what building again gives, with nothing resolved
+    /// again, though the pads touch a hard hole in a resolved cluster.
+    #[test]
+    fn a_claim_changed_is_a_rebuild_resolving_nothing() {
+        let mut l = board(2);
+        let gnd = Some("rail:gnd");
+        l.items.insert("a.pad", pad(0, p(0, 0), 300_000, gnd));
+        l.items.insert("b.pad", pad(1, p(0, 0), 300_000, gnd));
+        l.items
+            .insert("t", trace(1, p(0, 0), p(3_000_000, 0), 100_000, gnd));
+        l.items.insert(
+            "u",
+            block(
+                1,
+                1_400_000,
+                -500_000,
+                1_600_000,
+                500_000,
+                Polarity::Negative,
+            ),
+        );
+        // A stub wholly inside the hole makes it hard.
+        l.items
+            .insert("s", trace(0, p(-20_000, 0), p(20_000, 0), 40_000, gnd));
+        l.holes.insert("v", via(p(0, 0), 200_000, (0, 1)));
+        let mut c = Copper::new(&l, BodyOptions::default());
+        assert!(c.is_resolved(&"t"));
+        assert_eq!(c.hard_holes(0), ["v"]);
+        let before = c.resolves();
+        for net in [Some("rail:mig"), None, Some("rail:gnd")] {
+            for k in ["a.pad", "b.pad"] {
+                let it = l.items.get_mut(k).unwrap();
+                it.net = net.map(str::to_owned);
+                assert!(c.set_claim(&k, it.net.clone()));
+            }
+            same(&c, &l);
+            assert_eq!(c.item(&"a.pad").unwrap().net.as_deref(), net);
+        }
+        assert_eq!(c.resolves(), before, "a claim changed resolved again");
+        assert!(!c.set_claim(&"nothing", None));
     }
 
     #[test]
