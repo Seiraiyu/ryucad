@@ -398,6 +398,7 @@ fn press(
             shape,
             radius,
             chain: Vec::new(),
+            open: Vec::new(),
         });
     }
     if specs.is_empty() {
@@ -421,7 +422,11 @@ fn press(
                 .collect();
             faces.sort();
             faces.dedup();
-            Form { name: s.key, faces }
+            Form {
+                name: s.key,
+                faces,
+                open: Vec::new(),
+            }
         })
         .collect();
     let model =

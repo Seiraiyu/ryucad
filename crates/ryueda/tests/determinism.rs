@@ -1118,8 +1118,15 @@ fn buck_queries(golden: &mut Golden, at: &Path) {
             threads,
             &["board", "swap", id, "C4", "--of", "c_4_7uf"],
         ));
+        let query = serde_json::json!({
+            "vias_gnd_in1": strip(ryueda(&board, threads, &["query", "kind=via net=rail:gnd layer=in1", "--board", id])),
+            "within_u1": strip(ryueda(&board, threads, &["query", "within=0.25mm:(kind=pad part=U1) !part=U1", "--board", id])),
+            "parts_c": strip(ryueda(&board, threads, &["query", "kind=part part=C#", "--board", id])),
+            "sheet_parts": strip(ryueda(&board, threads, &["query", "kind=part", "--block", "buck"])),
+            "parsed": strip(ryueda(&board, threads, &["query", "kind=track (net=rail:gnd | class=power) !tag=dnp", "--json"])),
+        });
         let got = serde_json::json!({"near": near, "overlaps": overlaps, "describe": describe,
-                                     "unroute": unroute, "swap": swap});
+                                     "unroute": unroute, "swap": swap, "query": query});
         match &first {
             None => first = Some(got),
             Some(one) => assert_eq!(&got, one, "one thread and eight"),
@@ -1131,6 +1138,11 @@ fn buck_queries(golden: &mut Golden, at: &Path) {
     golden.json("board.describe.buck", &v["describe"]);
     golden.json("board.unroute", &v["unroute"]);
     golden.json("board.swap", &v["swap"]);
+    golden.json("query.buck.vias_gnd_in1", &v["query"]["vias_gnd_in1"]);
+    golden.json("query.buck.within_u1", &v["query"]["within_u1"]);
+    golden.json("query.buck.parts_c", &v["query"]["parts_c"]);
+    golden.json("query.buck.sheet_parts", &v["query"]["sheet_parts"]);
+    golden.json("query.parsed", &v["query"]["parsed"]);
 }
 
 /// ryueda 17.B on the buck: buck_en's connection, opened, searched (a dry

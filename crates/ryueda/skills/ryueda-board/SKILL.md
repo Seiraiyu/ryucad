@@ -51,6 +51,10 @@ Open the PNGs. `--layer` draws only the layers you name (`copper.top`, `silk.top
 
 **`board track add`, `board via add` and `board hole add` don't refuse DRC errors yet** (see `ryueda-pitfalls`): give them `--dry-run` first, or run `board drc --brief` straight after.
 
+## Finding things on the board
+
+`ryueda query "kind=via net=rail:gnd" --board main` lists what matches: by kind, net, layer, class, value, tag, finding, or `within` a distance of other copper. `select --query` selects the same in a person's window. See [queries](references/query.md).
+
 ## Changing a net that is already routed
 
 Moving pins to another net or rail leaves the board's copper on the old one. See [moving copper to another net](references/renetting.md).

@@ -87,6 +87,17 @@ pub struct VersionInfo {
     pub commit: String,
     pub target: String,
     pub protocol: u32,
+    /// The agent skills this build ships (design 1436): how many, and
+    /// build.rs's hash of their files (empty from a ryucad before them).
+    #[serde(default)]
+    pub skills: SkillsInfo,
+}
+
+/// [`VersionInfo::skills`]: the same shape as ryueda's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillsInfo {
+    pub count: usize,
+    pub hash: String,
 }
 
 impl VersionInfo {
@@ -98,6 +109,10 @@ impl VersionInfo {
             commit: env!("RYUCAD_COMMIT").to_owned(),
             target: env!("RYUCAD_TARGET").to_owned(),
             protocol: PROTOCOL_VERSION,
+            skills: SkillsInfo {
+                count: crate::skills::shipped().skills().len(),
+                hash: crate::skills::HASH.to_owned(),
+            },
         }
     }
 }
@@ -697,6 +712,11 @@ pub struct FeatureFields {
     /// for round.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// An offset's loop entities that run along a flange's edge, no ramp
+    /// there (ryucad 45.A): a list, or text comma-separated; `""` or `[]`
+    /// for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_along: Option<Value>,
     /// A helix's hand: `right` (the default) or `left`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hand: Option<String>,
@@ -797,7 +817,9 @@ pub struct FeatureFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setback: Option<Value>,
     /// A flange's ends, each `{vertex, setback?, relief?}`, `[]` for none:
-    /// given, they replace them all.
+    /// given, they replace them all. A bead's ends (ryucad 45.A): one kind
+    /// for both or the start's and the end's, `round` or `open`, as text
+    /// comma-separated (`"open,round"`) or a list; `""` for round at both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends: Option<Value>,
     /// The side face each named edge of a flange folds towards, each

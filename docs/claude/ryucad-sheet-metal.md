@@ -156,3 +156,15 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
   | cox-worker-5, run 3, load 1.7 | 16.35 s | 14.88 s | 1.10 | 0.003 s |
 
   The cold time is measured on every run: a session opened in-process has no disk cache (only the daemon attaches one), so it rebuilds every feature. Its repeat to the hundredth is a deterministic one-thread workload; the bar now prints milliseconds.
+
+## Open ends (decided in ryucad 45.A, design 1386)
+
+- **The file.** A bead's `ends` (`[start, end]`, each `round` or `open`; written only when not round at both) and an offset's `open_along` (entities of its loops on a flange's edge; written only when it has some) are feature format 32 (`form::ENDS_FORMAT`; 43.C took 31); a form without them stays 29. `--ends KIND[,KIND]` (one kind for both) and `--open-along E5[,E6]`; `feature.add`/`edit` take `ends` and `open_along` as comma-separated text or a list. A bead's `ends` shares `FeatureFields.ends` with a flange's (a list of `{vertex, …}`): the form reads it as kinds.
+- **The spec.** `ends` maps to `BeadEnd`; the path's start is its first entity's free end. `open_along` maps to chain indices by entity key; an entity on none of the loops is `invalid_param` at `/open_along/<i>`.
+- **Origins.** An open face is `{feature, form_at, part: open_end}`; `site_refs` puts such faces in `Form.open`, the rest in `faces`, so every later feature recognizes the wall. Patterns' instances and mirrors' copies carry the part. Forms open on one wall share its face, which has one origin: the first place's, the others' keys in `also` (carried through the operation's splits and merges from the target's open faces), and `site_refs` gives the face to each of them.
+- **Fitting.** A form with open ends is fitted to its vertical axes and to each mouth's middle on its open faces (the path's end, or an open stretch's middle); a straight bead open at both ends has only its mouths.
+- **Marks.** `FormMark.open` lists the footprint's sides on the blank's edge, which the DXF, renders and `flat.get` (`open_sides`) leave undrawn; `flat.get` adds `ends` and `open_along` when not the defaults. The note is unchanged.
+- **`forms.list`** gives `ends` and `open` when not the defaults; `clearances_mm.edge` leaves out the outline's segments on the lines the form is open through (the flat's own open faces name them).
+- **Hints.** A closed end or ramped line lying on a wall square to the path is refused `form_off_flange` as before, its hint the flag that opens it (`--ends open,round`, `--open-along s1`). A strip drawn along the edge usually has square corners there, which the ramp can't turn: it is refused `path_not_g1` before the edge is reached, and that refusal gets the `--open-along` hint too.
+- **Git.** `ends` and `open_along` merge as one value each; renumbering follows `open_along`'s entities; textconv writes them as lists.
+- **Goldens.** ryukei's `open_ends` and ryucad's `open_flat` sections are new; nothing else moved.

@@ -44,6 +44,12 @@ struct Cli {
     /// document.
     #[arg(long, global = true)]
     progress: bool,
+    /// Print the request this command would send, as a batch op
+    /// ({"method", "params"}), and exit without sending it: paste it into
+    /// `ryucad batch`'s ops, or the Python client's ryucad.op(method,
+    /// **params).
+    #[arg(long, global = true)]
+    print_request: bool,
     /// Mark what this write assumed, a value you took from no source or
     /// measurement (an uncertainty mark, design 1087). Repeatable, each
     /// with its --confirm.
@@ -66,11 +72,15 @@ struct Cli {
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Command {
-    /// Create a project in this folder.
+    /// Create a project in this folder, with an AGENTS.md (and a CLAUDE.md
+    /// naming it) for the agents that work in it.
     Init {
         /// The unit for bare numbers.
         #[arg(long, value_parser = unit)]
         unit: Option<Unit>,
+        /// Write no AGENTS.md (and no CLAUDE.md pointing at it).
+        #[arg(long)]
+        no_agents_md: bool,
     },
     /// Create, delete or list parts.
     #[command(subcommand)]
@@ -1047,9 +1057,10 @@ enum Command {
     /// array of ops; the flags override it. An op is any model edit (what
     /// `annotations propose` takes: feature, sketch, param, assembly move,
     /// appearance, materials, props, bom renumber, views, explodes, motions,
-    /// drawings) or part.create or part.delete, with the params `--json`
-    /// help and the protocol name. Each op sees what the ones before it
-    /// wrote. The first refusal stops the batch and nothing is written
+    /// drawings) or part.create or part.delete, with its protocol name and
+    /// params, which --print-request prints for any command (`ryucad
+    /// --print-request feature add …`). Each op sees what the ones before
+    /// it wrote. The first refusal stops the batch and nothing is written
     /// (its error says which op, in details.op). The answer gives each op's
     /// own answer, each part's status (created, updated, unchanged or
     /// deleted, judged from the bytes) and revision, the files written,
@@ -1117,6 +1128,20 @@ enum Command {
     /// base in. Needs a GitHub token (RYUCAD_REVIEW_TOKEN, GH_TOKEN or gh).
     #[command(subcommand)]
     Review(ReviewCmd),
+    /// Print ryucad's guides for agents as Markdown: the workflow, recipes,
+    /// errors and pitfalls (the skills `ryucad skills install` installs).
+    /// With no TOPIC, the list. Needs no project or daemon.
+    Docs {
+        /// A skill (ryucad-parts, or parts), one of its references
+        /// (parts/holes), or a reference's own name when only one skill has
+        /// it (holes).
+        topic: Option<String>,
+    },
+    /// ryucad's agent skills: list them, or install them where Claude Code
+    /// finds them ($CLAUDE_CONFIG_DIR/skills, else ~/.claude/skills). The
+    /// installers install them; `ryucad docs` prints them.
+    #[command(subcommand)]
+    Skills(SkillsCmd),
     /// Print the ryucad, ryukei and protocol versions.
     Version,
     /// Every error code with its exit code, title and the detail keys it
@@ -1125,6 +1150,23 @@ enum Command {
     Errors {
         /// One code, such as not_found.
         code: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum SkillsCmd {
+    /// The skills this build ships, and whether each is installed in the
+    /// default folder: installed, stale (another version), missing, or
+    /// foreign (a folder of that name ryucad didn't write).
+    List,
+    /// Write the skills into the default folder, or --dir, replacing only
+    /// folders ryucad wrote (each carries .ryucad-skill); a folder of the
+    /// same name without it is left alone, with a warning.
+    Install {
+        /// The folder to install into, instead of ~/.claude/skills. (Its
+        /// own id: `dir` is -C's, a global.)
+        #[arg(long = "dir", id = "into", value_name = "DIR")]
+        into: Option<PathBuf>,
     },
 }
 
@@ -3827,6 +3869,14 @@ struct FieldArgs {
     /// A bead's cross-section: round (the default) or flat.
     #[arg(long, value_name = "PROFILE")]
     profile: Option<String>,
+    /// A bead's ends: round (the default) or open (running out through a flange's edge);
+    /// one kind for both, or the start's and the end's (open,round).
+    #[arg(long, value_name = "KIND[,KIND]")]
+    ends: Option<String>,
+    /// An offset's loop entities that run along a flange's edge, with no ramp there
+    /// (E5[,E6]; "" for none).
+    #[arg(long = "open-along", value_name = "ENTITY[,ENTITY]")]
+    open_along: Option<String>,
     /// A helix's hand: right (the default) or left.
     #[arg(long, value_name = "HAND")]
     hand: Option<String>,
@@ -4585,6 +4635,7 @@ impl FieldArgs {
             hole_diameter: self.hole_diameter.clone().map(Value::String),
             open_side: self.open_side.clone(),
             profile: self.profile.clone(),
+            open_along: self.open_along.clone().map(Value::String),
             // A helix's --hand, or a tapped hole's --left-hand/--right-hand.
             hand: if self.left_hand {
                 Some("left".into())
@@ -4680,6 +4731,8 @@ impl FieldArgs {
             },
             ends: if self.no_ends {
                 Some(json!([]))
+            } else if let Some(kinds) = &self.ends {
+                Some(json!(kinds))
             } else {
                 ends_json(&self.end_setbacks, &self.end_reliefs)
             },
@@ -5200,6 +5253,8 @@ fn request(cmd: &Command) -> Option<Request> {
     Some(match cmd {
         Command::Init { .. }
         | Command::Version
+        | Command::Docs { .. }
+        | Command::Skills(_)
         | Command::Errors { .. }
         | Command::Daemon(_)
         | Command::Session { .. }
@@ -6899,6 +6954,48 @@ fn batch_request(cmd: &Command, here: &Path) -> Result<Option<Request>> {
 }
 
 /// FILE's JSON, or stdin's for `-`; `usage` when it isn't JSON.
+/// `--print-request`: the op this command would send.
+fn print_request(cli: &Cli) -> Result<Value> {
+    let cmd = &cli.command;
+    let local = || {
+        Error::new(
+            Code::Usage,
+            "this command runs here and sends no request; --print-request prints a model command's",
+        )
+    };
+    if sends_none(cmd) {
+        return Err(local());
+    }
+    let here = here(cli)?;
+    if let Command::Annotations(c) = cmd {
+        annotations_usage(c)?;
+    }
+    if let Command::Drawing(d) = cmd {
+        drawing_request(d)?;
+    }
+    let req = built_request(cli, cmd, &here)?.ok_or_else(local)?;
+    let req = match cmd {
+        Command::Assume { .. } => req,
+        _ => assuming(cli, req)?,
+    };
+    serde_json::to_value(&req).map_err(|e| Error::new(Code::Internal, e.to_string()))
+}
+
+/// The request a command sends, before paths are made absolute and the
+/// author and marks are added; None for a command that sends none.
+fn built_request(cli: &Cli, cmd: &Command, here: &Path) -> Result<Option<Request>> {
+    Ok(match cmd {
+        Command::Assume { pins, comment } => Some(assume_request(cli, pins, comment)?),
+        _ => match batch_request(cmd, here)? {
+            Some(r) => Some(r),
+            None => match ensure_request(cmd, here)? {
+                Some(r) => Some(r),
+                None => request(cmd),
+            },
+        },
+    })
+}
+
 fn json_input(file: &str, here: &Path, what: &str) -> Result<Value> {
     let text = if file == "-" {
         let mut t = String::new();
@@ -7012,6 +7109,8 @@ fn sends_none(cmd: &Command) -> bool {
         cmd,
         Command::Init { .. }
             | Command::Version
+            | Command::Docs { .. }
+            | Command::Skills(_)
             | Command::Errors { .. }
             | Command::Daemon(_)
             | Command::Session { .. }
@@ -7109,8 +7208,18 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         Command::Errors { code } => ryucad::error::details::listing(code.as_deref()),
         // `main` serves a session before `run`.
         Command::Session { .. } => Err(Error::new(Code::Internal, "a session isn't a command")),
-        Command::Init { unit } => {
+        Command::Docs { .. } => Err(Error::new(Code::Internal, "docs print before run")),
+        Command::Skills(SkillsCmd::List) => Ok(ryucad::skills::list()),
+        Command::Skills(SkillsCmd::Install { into }) => {
+            let dir = into.as_deref().map(|d| here.join(d));
+            ryucad::skills::install(dir.as_deref(), warnings)
+        }
+        Command::Init { unit, no_agents_md } => {
             let mut v = server::init(&here, *unit)?;
+            // A guide for the agents that work here (design 1436).
+            let (agents, claude) = ryucad::skills::agents_md(&here, !no_agents_md)?;
+            v["agents_md"] = json!(agents);
+            v["claude_md"] = json!(claude);
             // In a repository, the clone is set up for ryucad too; the
             // project is made either way, and `doctor` says what's missing.
             if ryucad::git::Repo::open(&here)?.is_some() {
@@ -7352,16 +7461,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             }
             // The daemon's folder isn't the caller's: every path the
             // request names is made absolute against `here` (`-C`'s).
-            let req = match cmd {
-                Command::Assume { pins, comment } => assume_request(cli, pins, comment)?,
-                _ => match batch_request(cmd, &here)? {
-                    Some(r) => r,
-                    None => match ensure_request(cmd, &here)? {
-                        Some(r) => r,
-                        None => request(cmd).expect("every other command is a request"),
-                    },
-                },
-            };
+            let req = built_request(cli, cmd, &here)?.expect("every other command is a request");
             let req = client::absolute(req, &here)?;
             let root = find_root(&here)?;
             let me = participant(cli);
@@ -8046,14 +8146,98 @@ fn version_flag(args: &[String]) -> bool {
     !flags.is_empty() && rest.iter().all(|a| *a == "--pretty")
 }
 
+/// What the top-level help says to agents (design 1436; the owner's
+/// ruling: --help points an agent to the skills).
+const AGENT_HELP: &str = "Agents: start with `ryucad docs` (the workflow, recipes, errors and \
+pitfalls), or `ryucad docs <topic>`. `ryucad skills install` puts them in ~/.claude/skills as \
+agent skills (the installers do it for you). For a build of more than a few features, use the \
+Python client: `ryucad docs python`.";
+
+/// Each top-level command's guide, by name; every other is `start`'s.
+const HELP_TOPICS: &[(&str, &str)] = &[
+    ("part", "parts"),
+    ("feature", "parts"),
+    ("param", "parts"),
+    ("equations", "parts"),
+    ("sketch", "parts/sketches"),
+    ("path", "parts"),
+    ("sweep", "parts"),
+    ("hole", "parts/holes"),
+    ("holes", "parts/holes"),
+    ("standards", "parts/holes"),
+    ("forms", "parts/sheet-metal"),
+    ("sheet", "parts/sheet-metal"),
+    ("flat", "parts/sheet-metal"),
+    ("inspect", "parts/edges-and-faces"),
+    ("feature-faces", "parts/edges-and-faces"),
+    ("blends", "parts/blends"),
+    ("assembly", "assemblies"),
+    ("insert", "assemblies"),
+    ("motion", "assemblies"),
+    ("explode", "assemblies"),
+    ("bom", "assemblies"),
+    ("where-used", "assemblies"),
+    ("interference", "assemblies/checks"),
+    ("clearance", "assemblies/checks"),
+    ("export", "deliver/export"),
+    ("import", "deliver/export"),
+    ("drawing", "deliver/drawings"),
+    ("release", "deliver/git-and-releases"),
+    ("pdm", "deliver/git-and-releases"),
+    ("props", "deliver/git-and-releases"),
+    ("diff", "deliver/git-and-releases"),
+    ("merge", "deliver/git-and-releases"),
+    ("git", "deliver/git-and-releases"),
+    ("review", "deliver/git-and-releases"),
+    ("batch", "python"),
+    ("session", "python"),
+    ("render", "start/loop"),
+    ("check", "start/loop"),
+    ("rebuild", "start/loop"),
+    ("mass", "start/loop"),
+    ("measure", "start/loop"),
+    ("errors", "start/errors"),
+];
+
+/// `cmd` with its help ending in `line`, after what it had.
+fn append_help(cmd: clap::Command, line: &str) -> clap::Command {
+    let text = match cmd.get_after_help() {
+        Some(h) => format!("{h}\n\n{line}"),
+        None => line.to_owned(),
+    };
+    cmd.after_help(text)
+}
+
+/// Every command's help ends with `Guide: ryucad docs <topic>`, its
+/// top-level command's topic; the top level's with [`AGENT_HELP`].
+fn with_guides(cmd: clap::Command) -> clap::Command {
+    fn guide(cmd: &mut clap::Command, topic: &str) {
+        let c = std::mem::take(cmd);
+        *cmd = append_help(c, &format!("Guide: ryucad docs {topic}"));
+        for sub in cmd.get_subcommands_mut() {
+            guide(sub, topic);
+        }
+    }
+    let mut cmd = append_help(cmd, AGENT_HELP);
+    for sub in cmd.get_subcommands_mut() {
+        let name = sub.get_name().to_owned();
+        let topic = HELP_TOPICS
+            .iter()
+            .find(|(c, _)| *c == name)
+            .map_or("start", |(_, t)| t);
+        guide(sub, topic);
+    }
+    cmd
+}
+
 /// The command line, parsed as `Cli::try_parse` does, with `feature add
 /// --help` ending with the feature registry's types.
 fn parse_with_types() -> std::result::Result<Cli, clap::Error> {
     use clap::{CommandFactory, FromArgMatches};
     let types = crate::feature::type_list();
-    let mut cmd = Cli::command().mut_subcommand("feature", |f| {
+    let mut cmd = with_guides(Cli::command().mut_subcommand("feature", |f| {
         f.mut_subcommand("add", |a| a.after_help(types))
-    });
+    }));
     let mut matches = cmd.try_get_matches_from_mut(std::env::args_os())?;
     Cli::from_arg_matches_mut(&mut matches).map_err(|e| e.format(&mut cmd))
 }
@@ -8094,6 +8278,20 @@ pub fn main() -> ExitCode {
         && let Err(e) = read_in_order(&args, fields)
     {
         return finish(Err(e), Vec::new(), cli.pretty);
+    }
+    // Docs are for the agent to read: Markdown, not the envelope.
+    if let Command::Docs { topic } = &cli.command {
+        return match ryucad::skills::docs(topic.as_deref()) {
+            Ok(md) => {
+                use std::io::Write;
+                let _ = std::io::stdout().lock().write_all(md.as_bytes());
+                ExitCode::SUCCESS
+            }
+            Err(e) => finish(Err(e), Vec::new(), cli.pretty),
+        };
+    }
+    if cli.print_request {
+        return finish(print_request(&cli), Vec::new(), cli.pretty);
     }
     // Git reads a textconv's output as the file's text, not JSON.
     if let Command::Git(GitCmd::Textconv { file }) = &cli.command {
@@ -8144,6 +8342,14 @@ pub fn main() -> ExitCode {
     }
     let mut warnings = Vec::new();
     let outcome = run(&cli, &mut warnings);
+    // The agent's skills are the user's, not the project's: a warning,
+    // never an issue that makes the project unhealthy.
+    if outcome.is_ok()
+        && matches!(&cli.command, Command::Doctor { repairs, .. } if repairs.is_empty())
+        && let Some(w) = ryucad::skills::stale_warning()
+    {
+        warnings.push(w);
+    }
     finish(outcome, warnings, cli.pretty)
 }
 
@@ -8312,6 +8518,61 @@ mod tests {
             .expect("a thread")
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    }
+
+    #[test]
+    fn skills_parse_against_the_cli() {
+        on_cli_stack(|| {
+            use ryu_doc::skills::testing;
+            let mut n = 0;
+            for (path, text) in crate::skills::FILES {
+                for b in testing::blocks(text).iter().filter(|b| b.lang == "sh") {
+                    let cmds = testing::commands(&b.body, "ryucad")
+                        .unwrap_or_else(|e| panic!("{path}:{}: {e}", b.line));
+                    for args in cmds {
+                        n += 1;
+                        if let Err(e) = Cli::try_parse_from(&args) {
+                            panic!("{path}:{}: {args:?}: {e}", b.line);
+                        }
+                    }
+                }
+            }
+            assert!(n > 50, "only {n} commands in the skills");
+        });
+    }
+
+    #[test]
+    fn every_command_names_its_guide() {
+        on_cli_stack(|| {
+            use clap::CommandFactory;
+            let cmd = with_guides(Cli::command());
+            let top = cmd.get_after_help().unwrap().to_string();
+            assert!(
+                top.contains("`ryucad docs`") && top.contains("ryucad skills install"),
+                "{top}"
+            );
+            assert!(top.contains("ryucad docs python"), "{top}");
+            fn walk(c: &clap::Command, path: &str) {
+                for sub in c.get_subcommands() {
+                    let path = format!("{path} {}", sub.get_name());
+                    let help = sub
+                        .get_after_help()
+                        .map(|h| h.to_string())
+                        .unwrap_or_default();
+                    let last = help.lines().last().unwrap_or("");
+                    let topic = last
+                        .strip_prefix("Guide: ryucad docs ")
+                        .unwrap_or_else(|| panic!("{path}: no guide line in {help:?}"));
+                    let s = crate::skills::shipped();
+                    assert!(
+                        matches!(ryu_doc::skills::topic(&s, topic), Ok(Some(_))),
+                        "{path}: {topic} is no docs topic"
+                    );
+                    walk(sub, &path);
+                }
+            }
+            walk(&cmd, "ryucad");
+        });
     }
 
     #[test]
@@ -9257,6 +9518,52 @@ mod tests {
         .unwrap();
         let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
         assert_eq!(v["loops"], serde_json::json!(["l5"]));
+    }
+
+    #[test]
+    fn a_beads_ends_and_an_offsets_open_along_are_flags() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct W {
+            #[command(flatten)]
+            f: FieldArgs,
+        }
+        let w = W::try_parse_from([
+            "x",
+            "--shape",
+            "bead",
+            "--sketch",
+            "t",
+            "--path",
+            "l1",
+            "--width",
+            "6mm",
+            "--depth",
+            "2mm",
+            "--ends",
+            "open,round",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["ends"], "open,round");
+        let w = W::try_parse_from([
+            "x",
+            "--shape",
+            "offset",
+            "--sketch",
+            "t",
+            "--loop",
+            "r1",
+            "--height",
+            "3mm",
+            "--ramp-angle",
+            "45deg",
+            "--open-along",
+            "r1,r5",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["open_along"], "r1,r5");
     }
 
     #[test]

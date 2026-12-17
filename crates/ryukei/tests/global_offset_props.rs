@@ -206,3 +206,57 @@ fn spline_rings_shrunk_past_their_corners() {
         }
     }
 }
+
+/// Design 1448: seeded spline-circle cylinders and their analytic twins,
+/// shrunk past their radius (nothing left) and grown past it (Steiner's
+/// volume, banded fills).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn spline_cylinders_past_their_radius() {
+    use core::f64::consts::PI;
+    use ryukei::geom::Rigid;
+    use ryukei::mesh::{MeshParams, tessellate};
+    use ryukei_testkit::prisms::{grown_volume, spline_cylinder};
+    let mut rng = Lcg::new(0x29a1);
+    for seed in 0..6u64 {
+        let r = rng.next_f64(0.03, 0.3);
+        let h = rng.next_f64(0.3, 1.0);
+        let d = r * rng.next_f64(1.1, 1.6);
+        let key = OpKey(0x29a10 + u128::from(seed));
+        for spline in [false, true] {
+            let body = if spline {
+                spline_cylinder(key, r, h).unwrap()
+            } else {
+                ryukei::primitive::cylinder(key, r, h, &Rigid::IDENTITY)
+                    .unwrap()
+                    .0
+            };
+            let shrunk = |d: f64| OffsetSpec {
+                distance: d,
+                faces: Vec::new(),
+            };
+            let started = Instant::now();
+            match offset_body_with(OpKey(0x29af), &body, &shrunk(-d), &Work::unlimited()) {
+                Err(Error::InvalidOffset(ryukei::OffsetError::Empty)) => {}
+                other => panic!("seed {seed} spline {spline}: shrunk by {d}: {other:?}"),
+            }
+            let (o, _) = offset_body_with(OpKey(0x29af), &body, &shrunk(d), &Work::unlimited())
+                .unwrap_or_else(|e| panic!("seed {seed} spline {spline}: grown by {d}: {e:?}"));
+            println!(
+                "seed {seed} spline {spline}: r {r:.4} h {h:.4} by {d:.4}: {:.2} s",
+                started.elapsed().as_secs_f64()
+            );
+            assert_eq!(check(&o), [], "seed {seed}");
+            assert_eq!(check_intersections(&o), [], "seed {seed}");
+            let chord = 1e-4;
+            let m = tessellate(&o, &MeshParams::new(chord, 0.1)).unwrap();
+            assert_eq!(m.faults, [], "seed {seed}");
+            let (v, area) = ryukei_testkit::mesh::volume_and_area(&m);
+            let want = grown_volume(PI * r * r, 2.0 * PI * r, h, d);
+            assert!(
+                (v - want).abs() <= 2.0 * chord * area,
+                "seed {seed} spline {spline}: {v} against {want}"
+            );
+        }
+    }
+}

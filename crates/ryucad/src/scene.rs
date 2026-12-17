@@ -1238,7 +1238,29 @@ pub(crate) fn render_flat(session: &mut Session, ask: RenderAsk, solid: String) 
                 dash,
             });
         };
-        stroke(&m.mark.outline, true, r::FORM, true);
+        if m.mark.open.is_empty() {
+            stroke(&m.mark.outline, true, r::FORM, true);
+        } else {
+            // Open on the blank's edge (ryucad 45.A): one stroke per run
+            // of sides between the open ones.
+            let n = m.mark.outline.len();
+            let start = (m.mark.open[0] + 1) % n;
+            let mut run = vec![m.mark.outline[start]];
+            for i in 1..=n {
+                let k = (start + i - 1) % n;
+                if m.mark.open.contains(&k) {
+                    if run.len() > 1 {
+                        stroke(&run, false, r::FORM, true);
+                    }
+                    run = vec![m.mark.outline[(k + 1) % n]];
+                } else {
+                    run.push(m.mark.outline[(k + 1) % n]);
+                }
+            }
+            if run.len() > 1 {
+                stroke(&run, false, r::FORM, true);
+            }
+        }
         for l in &m.mark.lances {
             stroke(l, false, r::LANCE, false);
         }

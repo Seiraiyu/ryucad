@@ -90,6 +90,10 @@ pub(super) fn read(
         .iter()
         .flat_map(|x| x.faces.iter().filter_map(|n| by_name.get(n).copied()))
         .collect();
+    let open: BTreeSet<FaceId> = forms
+        .iter()
+        .flat_map(|x| x.open.iter().filter_map(|n| by_name.get(n).copied()))
+        .collect();
     conical(b, &aside)?;
     let found = bends::find(b, tol, &aside)?;
     let t = match piece_thickness(b, &found, tol)? {
@@ -108,7 +112,7 @@ pub(super) fn read(
         },
     };
     sharp(b, &found, t, tol, scale, &aside)?;
-    let layout = flanges::layout(b, &found, t, tol, scale, &aside)?;
+    let layout = flanges::layout(b, &found, t, tol, scale, &aside, &open)?;
     let groups = group(b, &found, &layout, tol);
     let group_name = |pieces: &[usize]| {
         pieces
@@ -282,10 +286,18 @@ pub(super) fn read(
         };
         let mut faces: Vec<Name> = own.iter().map(|&f| name(f)).collect();
         faces.sort_unstable();
+        let mut open: Vec<Name> = x
+            .open
+            .iter()
+            .copied()
+            .filter(|n| by_name.contains_key(n))
+            .collect();
+        open.sort_unstable();
         placed.push(FormIn {
             name: x.name,
             faces,
             flange,
+            open,
         });
     }
     placed.sort_by_key(|x| x.name);
