@@ -19,6 +19,29 @@ pub fn run(root: &Path, idle: Duration) -> Result<()> {
     ryu_session::daemon::run::<Eda>(root, idle)
 }
 
+/// `ryueda session --stdio` on the loop ryucad's runs on (ryueda 15.B).
+impl ryu_session::stdio::Script for Eda {
+    fn absolute(method: &str, params: &mut Value, here: &Path) {
+        crate::client::absolute_params(method, params, here);
+    }
+
+    fn find_root(here: &Path) -> Result<std::path::PathBuf> {
+        crate::project::find_root(here)
+    }
+
+    fn local(
+        slot: &mut Option<Session>,
+        me: Option<&str>,
+        root: &Path,
+        method: &str,
+        params: Option<Value>,
+        job: &ryu_session::job::Job,
+    ) -> Result<Answer> {
+        let call = Call::from_rpc(method, params)?;
+        crate::server::handle_call(slot, None, me, root, call, job)
+    }
+}
+
 impl ryu_session::Serve for Eda {
     const MANIFEST: &'static str = crate::project::MANIFEST;
     const IDLE_VAR: &'static str = "RYUEDA_IDLE_TIMEOUT";

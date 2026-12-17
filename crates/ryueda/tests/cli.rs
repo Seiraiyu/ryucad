@@ -1580,6 +1580,72 @@ fn print_request_prints_and_writes_nothing() {
     assert_eq!(ryueda_files(&p.direct.join("board")), before);
 }
 
+/// ryueda 15.B: a stdio session, through the daemon and in process: a
+/// few hundred requests on one connection, each answered with its id in
+/// order; a batch line too.
+#[test]
+fn a_stdio_session_answers_hundreds_of_requests_in_order() {
+    let p = Pair::breakout();
+    for top in [&p.daemon, &p.direct] {
+        let mut lines = String::new();
+        for i in 0..300 {
+            lines.push_str(&format!(
+                "{{\"jsonrpc\":\"2.0\",\"id\":{i},\"method\":\"net.add\",\"params\":{{\"block\":\"breakout\",\"name\":\"ST{i}\",\"id\":\"st{i}\"}}}}\n"
+            ));
+        }
+        lines.push('\n');
+        lines.push_str(r#"{"jsonrpc":"2.0","id":"b","method":"batch","params":{"ops":[{"method":"net.add","params":{"block":"breakout","name":"T","id":"t"}}]}}"#);
+        lines.push('\n');
+        lines.push_str(r#"{"jsonrpc":"2.0","id":"n","method":"netlist"}"#);
+        lines.push('\n');
+        let out = p
+            .command_in(top, "board", &["session", "--stdio"])
+            .write_stdin(lines)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let answers: Vec<Value> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(answers.len(), 302);
+        for (i, a) in answers.iter().take(300).enumerate() {
+            assert_eq!(a["id"], json!(i), "{a}");
+            assert!(a["result"].is_object(), "{a}");
+        }
+        assert_eq!(answers[300]["id"], "b");
+        assert_eq!(
+            answers[300]["result"]["ops"].as_array().map(Vec::len),
+            Some(1),
+            "{}",
+            answers[300]
+        );
+        assert!(answers[301]["result"].is_object(), "{}", answers[301]);
+    }
+}
+
+/// Outside a project: one refusal with a null id, the CLI's exit code.
+#[test]
+fn a_stdio_session_outside_a_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = ryueda(&dir.path().join("run"))
+        .current_dir(dir.path())
+        .args(["session", "--stdio"])
+        .write_stdin("")
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["id"], Value::Null);
+    assert_eq!(v["error"]["data"]["code"], "project_not_found", "{v}");
+    assert_ne!(out.status.code(), Some(0));
+}
+
 /// ryueda 15.B: every path the CLI makes absolute is one a batch or a
 /// stdio line gets made absolute too (client::PATH_PARAMS).
 #[test]

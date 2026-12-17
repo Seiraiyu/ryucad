@@ -123,6 +123,17 @@ enum Command {
         /// routing), or agents-md; the list when left out.
         topic: Option<String>,
     },
+    /// A JSON-lines session (ryueda 15.B): one JSON-RPC 2.0 request a
+    /// line on stdin, each answer on stdout with its id, in order, over
+    /// one daemon connection. Relative paths mean this folder; blank lines
+    /// are skipped; notifications come after the script's own subscribe;
+    /// Ctrl+C cancels the running request and exits 130; EOF exits 0.
+    /// --no-daemon answers in process.
+    Session {
+        /// Read requests from stdin (the only mode).
+        #[arg(long, required = true)]
+        stdio: bool,
+    },
     /// Agent skills: list them and what is installed, or install them for
     /// agents (into ~/.claude/skills, or --dir). The installers run `skills
     /// install` for you.
@@ -8008,6 +8019,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Version
         | Command::Errors { .. }
         | Command::Docs { .. }
+        | Command::Session { .. }
         | Command::Skills(_)
         | Command::Open { .. }
         | Command::Init { .. }
@@ -8078,6 +8090,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         Command::Version => Ok(json!(VersionInfo::current())),
         Command::Errors { code } => ryueda::error::details::listing(code.as_deref()),
         Command::Docs { .. } => unreachable!("main answers docs"),
+        Command::Session { .. } => unreachable!("main runs the session"),
         Command::Skills(cmd) => skills(cmd, &here, warnings),
         Command::Open { dir } => {
             let dir = dir.as_ref().map_or_else(|| here.clone(), |d| here.join(d));
@@ -9015,6 +9028,14 @@ pub fn main() -> ExitCode {
             None => std::env::current_dir().unwrap_or_default(),
         };
         return hook_check(&here);
+    }
+    // A session writes its own answers, one JSON-RPC line each.
+    if let Command::Session { .. } = &cli.command {
+        let here = match &cli.dir {
+            Some(d) => std::path::absolute(d).unwrap_or_else(|_| d.clone()),
+            None => std::env::current_dir().unwrap_or_default(),
+        };
+        return ryu_session::stdio::main::<ryueda::Eda>(here, participant(&cli), no_daemon(&cli));
     }
     let mut warnings = Vec::new();
     let outcome = run(&cli, &mut warnings);
