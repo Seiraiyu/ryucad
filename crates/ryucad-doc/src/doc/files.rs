@@ -94,7 +94,8 @@ pub const THIN_WALL: f64 = 1e-5;
 /// `pcba` usage (ryueda 9.B), 29 a form (ryucad 42.B), 30 a mate's axis or a
 /// connector's list of turns (ryucad 43.A), 31 a mirror that doesn't keep
 /// its source (ryucad 43.C), 32 a bead's ends or an offset's open_along
-/// (ryucad 45.A), 33 a coordinate system (ryucad 46.C). A
+/// (ryucad 45.A), 33 a coordinate system (ryucad 46.C), 34 a component or
+/// a hole's fastener part (ryucad 46.D). A
 /// feature is written at the lowest format that holds it, so one with
 /// only literals stays 1.
 pub const FEATURE_FORMAT: u64 = {
@@ -122,6 +123,7 @@ pub const FEATURE_FORMAT: u64 = {
         super::body::KEEP_FORMAT,
         super::form::ENDS_FORMAT,
         super::datum::SYSTEM_FORMAT,
+        super::component::FORMAT,
     ];
     let (mut max, mut i) = (0, 0);
     while i < all.len() {
@@ -244,6 +246,8 @@ pub enum Feature {
     Import(Import),
     /// The bare board of a PCBA document (ryueda 9.B), written by import.
     BoardBlank(super::blank::BoardBlank),
+    /// A bought part's generated solid (ryucad 46.D).
+    Component(Box<super::component::Component>),
     Datum(Box<Datum>),
     /// A path or a helix.
     Path(Box<PathFeature>),
@@ -697,6 +701,8 @@ fn expression_strings(v: &mut Value) -> Vec<&mut String> {
                 out.extend(super::path::expression_strings(k, x));
             }
             ("groups", g) => out.extend(super::blend::expression_strings(g)),
+            // A component's dimensions (ryucad 46.D).
+            (k @ "dimensions", x) => out.extend(super::component::expression_strings(k, x)),
             (k @ ("allowance" | "relief" | "ends" | "setback" | "length" | "bends"), x) => {
                 out.extend(super::sheet_metal::expression_strings(k, x));
             }
@@ -846,7 +852,12 @@ pub fn manifest_format(v: &Value) -> u64 {
 /// expression.
 pub fn feature_format(v: &Value) -> u64 {
     let ty = v.get("type").and_then(Value::as_str);
-    // Highest first: a coordinate system is 33 (ryucad 46.C).
+    // Highest first: a component, or a hole whose fastener names a
+    // component part, is 34 (ryucad 46.D).
+    if ty == Some("component") || (ty == Some("hole") && v.pointer("/fastener/part").is_some()) {
+        return super::component::FORMAT;
+    }
+    // Then a coordinate system is 33 (ryucad 46.C).
     if ty == Some("coordinate_system") {
         return super::datum::SYSTEM_FORMAT;
     }
@@ -1231,7 +1242,7 @@ pub fn rename_in_feature(v: &mut Value, from: &str, to: &str) -> bool {
 fn unknown_type(s: &str) -> Error {
     Error::new(
         Code::UnknownFeatureType,
-        format!("unknown feature type {s:?}; known: box, cylinder, cone, sphere, torus, sketch, extrude, revolve, boolean, fillet, chamfer, hole, pattern, instance, mate, instance_pattern, import, board_blank, insert, delete_body, plane, axis, point, coordinate_system, path, helix, sweep, loft, planar, shell, offset, mirror, split, base_flange, flange, unfold, refold, form, fill, extract, sew, thicken, move_face, replace_face, draft, delete_face, delete_blend, resize_blend, cosmetic_thread"),
+        format!("unknown feature type {s:?}; known: box, cylinder, cone, sphere, torus, sketch, extrude, revolve, boolean, fillet, chamfer, hole, pattern, instance, mate, instance_pattern, import, board_blank, component, insert, delete_body, plane, axis, point, coordinate_system, path, helix, sweep, loft, planar, shell, offset, mirror, split, base_flange, flange, unfold, refold, form, fill, extract, sew, thicken, move_face, replace_face, draft, delete_face, delete_blend, resize_blend, cosmetic_thread"),
     )
     .with("type", s)
 }
@@ -1257,6 +1268,7 @@ impl Feature {
             Feature::InstancePattern(_) => "instance_pattern",
             Feature::Import(_) => "import",
             Feature::BoardBlank(_) => "board_blank",
+            Feature::Component(_) => "component",
             Feature::Datum(d) => d.type_name(),
             Feature::Path(p) => p.type_name(),
             Feature::Sweep(_) => "sweep",
@@ -1320,6 +1332,9 @@ impl Feature {
     /// The lowest format that holds this feature.
     pub fn format(&self) -> u64 {
         // Highest first, as `feature_format`.
+        if matches!(self, Feature::Component(_)) {
+            return super::component::FORMAT;
+        }
         if let Feature::Datum(d) = self
             && matches!(**d, super::datum::Datum::System(_))
         {
@@ -1460,6 +1475,7 @@ impl Feature {
             Feature::Instance(_) | Feature::Mate(_) | Feature::InstancePattern(_) => 4,
             Feature::Import(i) => i.format(),
             Feature::BoardBlank(_) => super::blank::FORMAT,
+            Feature::Component(_) => super::component::FORMAT,
             Feature::Insert(_) | Feature::DeleteBody(_) => super::insert::FORMAT,
             Feature::CosmeticThread(_) => super::thread::FORMAT,
             Feature::Datum(_) => super::datum::FORMAT,
@@ -1509,6 +1525,7 @@ impl Feature {
             Feature::InstancePattern(p) => p.fields(),
             Feature::Import(i) => i.fields(),
             Feature::BoardBlank(b) => b.fields(),
+            Feature::Component(c) => c.fields(),
             Feature::Datum(d) => d.fields(),
             Feature::Path(p) => p.fields(),
             Feature::Sweep(w) => w.fields(),
@@ -1592,6 +1609,9 @@ impl Feature {
             )?)),
             "import" => Feature::Import(Import::from_fields(&mut o)?),
             "board_blank" => Feature::BoardBlank(super::blank::BoardBlank::from_fields(&mut o)?),
+            "component" => Feature::Component(Box::new(super::component::Component::from_fields(
+                &mut o, default, env,
+            )?)),
             "delete_body" => {
                 Feature::DeleteBody(Box::new(super::body::DeleteBody::from_fields(&mut o)?))
             }
@@ -1635,6 +1655,7 @@ impl Feature {
             // fill and an extract their own sheet.
             Feature::Import(_)
             | Feature::BoardBlank(_)
+            | Feature::Component(_)
             | Feature::Planar(_)
             | Feature::Fill(_)
             | Feature::Extract(_) => Some(&NEW),
@@ -1821,6 +1842,14 @@ impl Feature {
     pub fn hole(&self) -> Option<&Hole> {
         match self {
             Feature::Hole(h) => Some(h),
+            _ => None,
+        }
+    }
+
+    /// The component, if it is one (ryucad 46.D).
+    pub fn component(&self) -> Option<&super::component::Component> {
+        match self {
+            Feature::Component(c) => Some(c),
             _ => None,
         }
     }

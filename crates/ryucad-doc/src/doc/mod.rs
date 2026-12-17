@@ -8,6 +8,7 @@ pub mod assembly;
 pub mod blank;
 pub mod blend;
 pub mod body;
+pub mod component;
 pub mod datum;
 pub mod deps;
 pub mod drawing;
