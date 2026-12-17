@@ -8281,6 +8281,21 @@ mod tests {
         again.previous = Some(out.layout.clone());
         assert_eq!(lay_out(&again).unwrap().layout, out.layout);
         assert_eq!(out.layout.format(), 6);
+        for (id, ins) in &b.instructions {
+            assert!(crate::instr::achieved(&b, &out.layout, ins), "{id}");
+            assert_eq!(crate::instr::judge(&b, &out.layout, ins), Ok(()), "{id}");
+        }
+        let (found, scores) = crate::lint::lint(&b, &out);
+        let v = crate::describe::describe(&b, &out, &found, &scores);
+        let net = v["sheets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|s| s["nets"].as_array().unwrap())
+            .find(|x| x["net"] == key.as_str())
+            .unwrap();
+        assert!(net["wire_labels"].as_u64().unwrap() >= 1, "{net}");
+        assert_eq!(net["drawn"], "labels");
     }
 
     /// `net GND grouped` (#1586): each group of GND's pins on a sheet is

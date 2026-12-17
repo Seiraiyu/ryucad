@@ -943,6 +943,21 @@ pub fn judge(block: &Block, layout: &Layout, ins: &Instruction) -> Result<(), St
             }
             Ok(())
         }
+        Instruction::Label {
+            net, at, within, ..
+        } => {
+            if label_held(block, layout, ins) {
+                return Ok(());
+            }
+            let n = block
+                .net(net)
+                .map_or(net.clone(), |n| block.nets[n].name.clone());
+            Err(match (at, within) {
+                (Some(pin), _) => format!("{n} has no label at {pin} or on the wire leaving it"),
+                (_, Some(w)) => format!("{n} has no label in {w}"),
+                _ => format!("{n} has no label"),
+            })
+        }
         Instruction::Net { net, style } => {
             if achieved(block, layout, ins) {
                 return Ok(());
@@ -1223,6 +1238,64 @@ fn side_word(s: Side) -> &'static str {
     }
 }
 
+/// Whether `layout` has a label of `net` where `ins` asks for one (plan
+/// 18.B): at the pin or on the wire leaving it; in the region's frame
+/// or on the sheet.
+fn label_held(block: &Block, layout: &Layout, ins: &Instruction) -> bool {
+    let Instruction::Label {
+        net, at, within, ..
+    } = ins
+    else {
+        return false;
+    };
+    let Some(list) = layout.labels.get(net) else {
+        return false;
+    };
+    if let Some(pin) = at {
+        let Some((p, k)) = pin_named(block, pin) else {
+            return false;
+        };
+        let Some(x) = layout.placed.get(&block.parts[p].key) else {
+            return false;
+        };
+        let end = Shape::of(&block.parts[p], Place::new(x.at, x.rotation, x.mirror)).pins[k].end;
+        let leaving: BTreeSet<Point> = layout
+            .routes
+            .get(net)
+            .and_then(|by| by.get(&x.sheet))
+            .into_iter()
+            .flatten()
+            .filter(|r| r.first() == Some(&end) || r.last() == Some(&end))
+            .flat_map(|r| {
+                crate::route::expand(r)
+                    .into_iter()
+                    .map(crate::route::point_of)
+            })
+            .collect();
+        return list.iter().any(|l| {
+            l.on == *pin || (l.on_wire() && l.sheet == x.sheet && leaving.contains(&l.at))
+        });
+    }
+    let Some(w) = within else {
+        return false;
+    };
+    match w.strip_prefix("region:") {
+        Some(id) => layout.regions.get(id).is_some_and(|r| {
+            let f = r.frame_on_sheet();
+            list.iter()
+                .any(|l| l.sheet == r.sheet && f.contains(&crate::geom::Rect::new(l.at, l.at)))
+        }),
+        None => {
+            let sid = layout
+                .sheets
+                .iter()
+                .find(|(id, s)| *id == w || s.name == *w)
+                .map(|(id, _)| id.clone());
+            sid.is_some_and(|sid| list.iter().any(|l| l.sheet == sid))
+        }
+    }
+}
+
 /// Whether a laid out instruction holds: what `describe` reports.
 pub fn achieved(block: &Block, layout: &Layout, ins: &Instruction) -> bool {
     let shape = |p: usize| {
@@ -1243,7 +1316,7 @@ pub fn achieved(block: &Block, layout: &Layout, ins: &Instruction) -> bool {
     match ins {
         // Applied after the parts are placed, by ID.
         Instruction::Title { .. } => true,
-        Instruction::Label { .. } => false,
+        Instruction::Label { .. } => label_held(block, layout, ins),
         Instruction::Note { .. } => layout
             .instructions
             .iter()
@@ -1766,5 +1839,29 @@ mod tests {
         );
         let r = resolve(&gone).unwrap();
         assert!(r.notes.iter().any(|x| x.code == "instruction_unresolved"));
+    }
+
+    /// A `label` instruction on a layout with no label of its net is
+    /// neither achieved nor judged held (plan 18.B).
+    #[test]
+    fn a_label_never_drawn_is_judged_not_held() {
+        use crate::layout::Instruction;
+        let b = crate::testing::seeded(11, 2);
+        let l = crate::engine::lay_out(&b).unwrap().layout;
+        let key = l
+            .routes
+            .keys()
+            .find(|k| !l.labels.contains_key(*k))
+            .unwrap()
+            .clone();
+        let ins = Instruction::Label {
+            net: key.clone(),
+            at: None,
+            side: None,
+            within: Some("s1".into()),
+        };
+        assert!(!achieved(&b, &l, &ins));
+        let why = judge(&b, &l, &ins).unwrap_err();
+        assert!(why.contains("has no label in s1"), "{why}");
     }
 }

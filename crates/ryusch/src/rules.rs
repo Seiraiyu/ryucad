@@ -7,7 +7,10 @@
 //! orthogonal; text upright and at least the smallest size; each sheet's
 //! contents inside its area; symbols a step apart at least; regions apart
 //! (`region_overlap`), each holding its parts, their text and labels, and
-//! a part in one region at most (`region_holds`).
+//! a part in one region at most (`region_holds`); a label on a wire on a
+//! run of its own net, where its anchor says (`label_net`); and what a
+//! label says its net's or pin's name (`label_text`: a file a rename
+//! hasn't caught up with, as `connected` is).
 
 use crate::geom::{GRID, Place, Point, Rect, on_grid};
 use crate::input::{Block, PartKind};
@@ -152,6 +155,44 @@ pub fn check(block: &Block, layout: &Layout) -> Vec<Violation> {
                         format!("a label of {key} runs past its sheet"),
                         vec![key.clone()],
                     ));
+                }
+                // Plan 18.B: what a label says is its net's name (a pin's
+                // label its pin's, a stacked pin naming each layer) …
+                let want = match l.pin().and_then(|pin| crate::instr::pin_named(block, pin)) {
+                    Some((p, k)) => Some(block.label_text(p, k)),
+                    None => block.net(key).map(|n| block.nets[n].name.clone()),
+                };
+                if want.is_some_and(|w| w != l.text) {
+                    out.push(v(
+                        "label_text",
+                        format!(
+                            "a label of {key} at {} says {}, not its name now",
+                            l.on, l.text
+                        ),
+                        vec![key.clone()],
+                    ));
+                }
+                // … and one on a wire stands at the point its anchor names,
+                // on a run of its own net.
+                if l.on_wire() {
+                    let on_run = layout
+                        .routes
+                        .get(key)
+                        .and_then(|by| by.get(sid))
+                        .is_some_and(|runs| {
+                            runs.iter()
+                                .any(|r| route::expand(r).contains(&route::node_of(l.at)))
+                        });
+                    if l.on != crate::layout::wire_anchor(sid, l.at) || !on_run {
+                        out.push(v(
+                            "label_net",
+                            format!(
+                                "a label of {key} at {} isn't on a wire of {key} there",
+                                l.on
+                            ),
+                            vec![key.clone()],
+                        ));
+                    }
                 }
                 let on_wire = (l.kind == crate::layout::LabelKind::Net).then(|| {
                     let d = label::drawn(l.kind, name, l.at, l.side);
@@ -731,5 +772,48 @@ mod tests {
         ]);
         let broken = check(&b, &out.layout);
         assert!(broken.iter().any(|v| v.rule == "through"), "{broken:?}");
+    }
+
+    /// A label on a wire lies on a run of its own net, at the point its
+    /// anchor names (`label_net`); a label whose text isn't its net's or
+    /// pin's name now is `label_text`, which ryueda reads as stale; a
+    /// grouped layout keeps every rule (plan 18.B).
+    #[test]
+    fn labels_on_wires_are_held_to_their_runs() {
+        use crate::layout::{Instruction, NetStyle, wire_anchor};
+        let mut b = crate::testing::seeded(3, 3);
+        b.instructions.insert(
+            "i1".into(),
+            Instruction::Net {
+                net: "rail:gnd".into(),
+                style: NetStyle::Grouped,
+            },
+        );
+        let l = crate::engine::lay_out(&b).unwrap().layout;
+        assert_eq!(check(&b, &l), []);
+        let i = l.labels["rail:gnd"]
+            .iter()
+            .position(|x| x.on_wire())
+            .expect("a symbol on a wire");
+        // Moved off its run.
+        let mut off = l.clone();
+        let x = &mut off.labels.get_mut("rail:gnd").unwrap()[i];
+        x.at = [x.at[0] + 7 * GRID, x.at[1] + 7 * GRID];
+        x.on = wire_anchor(&x.sheet, x.at);
+        assert!(
+            check(&b, &off)
+                .iter()
+                .any(|v| v.rule == "label_net" && v.refs == ["rail:gnd"])
+        );
+        // Its anchor and its place disagree.
+        let mut skew = l.clone();
+        skew.labels.get_mut("rail:gnd").unwrap()[i].on = wire_anchor("s1", [0, 0]);
+        assert!(check(&b, &skew).iter().any(|v| v.rule == "label_net"));
+        // A stale name.
+        let mut stale = l.clone();
+        stale.labels.get_mut("rail:gnd").unwrap()[i].text = "OLD".into();
+        let broken = check(&b, &stale);
+        assert!(broken.iter().any(|v| v.rule == "label_text"), "{broken:?}");
+        assert!(broken.iter().all(|v| v.rule != "label_net"));
     }
 }

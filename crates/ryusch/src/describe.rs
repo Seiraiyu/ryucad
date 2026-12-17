@@ -235,6 +235,12 @@ pub fn describe(block: &Block, out: &Outcome, findings: &[Finding], scores: &[Sc
             if labels > 0 {
                 v["labels"] = json!(labels);
             }
+            let on_wires = layout.labels.get(&net.key).map_or(0, |l| {
+                l.iter().filter(|x| &x.sheet == sid && x.on_wire()).count()
+            });
+            if on_wires > 0 {
+                v["wire_labels"] = json!(on_wires);
+            }
             if fell_back {
                 v["why"] = json!("its wires would run too long or cross too many");
             }
