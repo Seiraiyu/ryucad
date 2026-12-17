@@ -1,5 +1,5 @@
 analytic 77486439ba83b83f
-bead_ends b4efd8296cf53f5a
+bead_ends 53ea0546f066571f
 beads_and_offsets 3557a2d78ba661aa
 bend_ends 6caf9355a17b870c
 bent e6534789b55ed891
@@ -29,7 +29,7 @@ forms 34bc9708a1b5aae4
 general 0e4416b7abdb509d
 general_booleans ca7baa6cf0a2bb8a
 geom 90cad8ca80df54df
-global_offsets 23255e45dfb40675
+global_offsets 599d745cc442299f
 heal 2bc4db53f06f7b54
 held_seams 41b243658818ede6
 helix faa69ae5dc869245
@@ -39,7 +39,7 @@ interval ceed4e3c202ab503
 inverted_offsets 37903436f975181d
 known_seams 8035231e647c230f
 lofts 64937bf887d4cde3
-louvres_and_collars b4057b831001f37e
+louvres_and_collars d061f29d10afc418
 math 48b722fd5e6bf4a3
 measure 99cff4d3c98871da
 meshes fbeebfd157b938fa
@@ -83,6 +83,6 @@ swept_sheets 1436f7b869acfe5e
 thicken 5c25a37d9c0fd6c8
 thin 03b6ebd89be08713
 tolerant_blends 6f6887b83602116f
-tolerant_booleans a3ef63af6d88b330
+tolerant_booleans ce2ebc49afdabc76
 tweaks fb0bb0dc250a2010
 work bc845a9832f2bf6e
