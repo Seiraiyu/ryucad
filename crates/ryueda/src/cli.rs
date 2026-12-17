@@ -2898,8 +2898,9 @@ enum BoardCmd {
     Hole(HoleCmd),
     /// The board's DRC findings; exits 1 when any is an error.
     ///
-    /// Two parts' designators on one silk layer are a warning
-    /// (`silk_ref_overlap`); `board place BOARD REF --ref-at X,Y` moves one.
+    /// Two owners' silk touching on one layer is a warning (`silk_overlap`;
+    /// `silk_ref_overlap`, its old name, still selects it);
+    /// `board place BOARD REF --ref-at X,Y` moves a designator.
     Drc {
         board: String,
         /// Only findings of this code; repeat for more.

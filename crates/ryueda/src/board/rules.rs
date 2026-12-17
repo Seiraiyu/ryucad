@@ -2248,6 +2248,15 @@ impl Rules {
     }
 }
 
+/// `silk_ref_overlap`, no longer raised, is read as `silk_overlap` in
+/// `--code`, `severity` and waivers through the ryueda 0.4 line (16.B).
+pub fn alias_of(code: Code) -> Option<Code> {
+    match code {
+        Code::SilkOverlap => Some(Code::SilkRefOverlap),
+        _ => None,
+    }
+}
+
 /// A board's severity overrides applied (ryueda 16.A): a code made an
 /// error or a warning, or dropped; the dropped codes, sorted.
 pub fn apply_severity(
@@ -2263,7 +2272,15 @@ pub fn apply_severity(
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        match sev.get(&name) {
+        let alias = alias_of(x.code).and_then(|a| serde_json::json!(a).as_str().map(str::to_owned));
+        let (name, set) = match sev.get(&name) {
+            Some(l) => (name, Some(l)),
+            None => {
+                let l = alias.as_ref().and_then(|a| sev.get(a));
+                (alias.clone().unwrap_or(name), l)
+            }
+        };
+        match set {
             Some(Level::Off) => {
                 off.insert(name);
                 false
@@ -2340,13 +2357,22 @@ pub fn apply_waivers(
 ) -> Vec<crate::board::drc::Finding> {
     let mut used = BTreeSet::new();
     for f in findings.iter_mut() {
-        let Some(w) = waivers.get(&f.id) else {
-            continue;
+        // A waiver written for the old code's ID holds (16.B's alias).
+        let old = alias_of(f.code).map(|a| super::drc::finding_id(a, board, &f.refs));
+        let (key, w) = match waivers.get(&f.id) {
+            Some(w) => (f.id.clone(), w),
+            None => match old
+                .as_ref()
+                .and_then(|o| waivers.get(o).map(|w| (o.clone(), w)))
+            {
+                Some(x) => x,
+                None => continue,
+            },
         };
         if NOT_WAIVABLE.contains(&f.code) {
             continue;
         }
-        used.insert(f.id.clone());
+        used.insert(key);
         let worse = match (w.limit, measurement(f.code, &f.details)) {
             (Some(limit), Some((now, larger_worse))) => {
                 if larger_worse {

@@ -2246,56 +2246,121 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
     out.into_values().collect()
 }
 
-/// Two parts' designators on one silk layer whose strokes touch (#1095,
-/// question 1349): a warning naming both, the second's `--ref-at` its fix.
-/// Judged through ryu-copper's bodies as courtyards are, never by boxes.
-pub fn designators(s: &BoardShapes, board: &str, scope: Scope) -> Vec<Finding> {
+/// Silk of two owners on one layer touching, or nearer than the larger of
+/// their `silk_to_silk_nm` (ryueda 16.B; #1095's `silk_ref_overlap`
+/// widened from designators to all silk). An owner's own art and fields
+/// are never judged against each other. A warning naming both, nearest
+/// piece's distance.
+pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> Vec<Finding> {
+    let items = silk_items(s);
+    if items.len() < 2 {
+        return Vec::new();
+    }
     let opts = BodyOptions::default();
-    let bodies: Vec<Body> = s
-        .designators
-        .iter()
-        .map(|d| Body::of_shape(&d.shape, &opts))
+    let bodies: Vec<Body> = items
+        .par_iter()
+        .map(|i| Body::of_shape(i.shape, &opts))
         .collect();
     let index = ryu_copper::index::Index::from_bodies(
-        1,
+        2,
         bodies
             .iter()
             .enumerate()
-            .map(|(i, b)| (i, 0, b.clone()))
+            .map(|(i, b)| (i, items[i].side, b.clone()))
             .collect(),
         opts,
     );
-    index
-        .pairs(0, 0)
-        .into_par_iter()
-        .filter_map(|p| {
-            let (a, b) = (&s.designators[p.a], &s.designators[p.b]);
-            if a.layer != b.layer || a.owner == b.owner {
-                return None;
+    let reach = rules.widest_silk();
+    let labels = rules.labels();
+    let mut best: BTreeMap<(String, String, &'static str), (i64, Finding)> = BTreeMap::new();
+    for side in 0..2 {
+        let got: Vec<((String, String, &'static str), (i64, Finding))> = index
+            .pairs(side, reach)
+            .into_par_iter()
+            .filter_map(|p| {
+                let (a, b) = (&items[p.a], &items[p.b]);
+                if a.owner == b.owner {
+                    return None;
+                }
+                if !scope.reference(a.owner) && !scope.reference(b.owner) {
+                    return None;
+                }
+                scope.judging();
+                let layer = a.layer;
+                let (x, y) = (
+                    rules.silk_to_silk_of(&rules.subject_part(
+                        a.owner,
+                        crate::query::Kind::Silk,
+                        layer,
+                        &labels,
+                    )),
+                    rules.silk_to_silk_of(&rules.subject_part(
+                        b.owner,
+                        crate::query::Kind::Silk,
+                        layer,
+                        &labels,
+                    )),
+                );
+                let need = if y.value > x.value { y } else { x };
+                let v = near_rule(&bodies[p.a], &bodies[p.b], need.value);
+                if v == Verdict::No {
+                    return None;
+                }
+                let d = measure::distance(&bodies[p.a], &bodies[p.b]).map_or(0, |d| d.nm);
+                let (a, b) = if a.owner <= b.owner { (a, b) } else { (b, a) };
+                let label = |o: &str| o.split_once(':').map_or(o, |x| x.1).to_owned();
+                let fix = if b.designator {
+                    format!(
+                        "; move one with `ryueda board place {board} {} --ref-at X,Y`",
+                        label(b.owner)
+                    )
+                } else {
+                    String::new()
+                };
+                Some((
+                    (a.owner.to_owned(), b.owner.to_owned(), layer),
+                    (
+                        d,
+                        finding(
+                            Code::SilkOverlap,
+                            Severity::Warning,
+                            board,
+                            vec![a.owner.to_owned(), b.owner.to_owned()],
+                            format!(
+                                "{} and {}'s silk {} on {layer} of {}{fix}",
+                                label(a.owner),
+                                label(b.owner),
+                                if d == 0 {
+                                    "overlap".to_owned()
+                                } else {
+                                    format!(
+                                        "are {d} nm apart, under {} nm ({})",
+                                        need.value, need.source
+                                    )
+                                },
+                                s.name
+                            ),
+                            json!({
+                                "layer": layer,
+                                "distance_nm": d,
+                                "rule_nm": need.value,
+                                "rule": need.source,
+                                "rule_kind": "silk_to_silk",
+                                "designators": [a.designator, b.designator],
+                                "uncertain": v == Verdict::Uncertain,
+                            }),
+                        ),
+                    ),
+                ))
+            })
+            .collect();
+        for (k, (d, f)) in got {
+            if best.get(&k).is_none_or(|(old, _)| d < *old) {
+                best.insert(k, (d, f));
             }
-            if !scope.reference(&a.owner) && !scope.reference(&b.owner) {
-                return None;
-            }
-            scope.judging();
-            let v = measure::touches(&bodies[p.a], &bodies[p.b]);
-            if v == Verdict::No {
-                return None;
-            }
-            let (a, b) = if a.refdes <= b.refdes { (a, b) } else { (b, a) };
-            Some(finding(
-                Code::SilkRefOverlap,
-                Severity::Warning,
-                board,
-                vec![a.owner.clone(), b.owner.clone()],
-                format!(
-                    "{} and {}'s designators overlap on {} of {}; move one with \
-                     `ryueda board place {board} {} --ref-at X,Y`",
-                    a.refdes, b.refdes, a.layer, s.name, b.refdes
-                ),
-                json!({"layer": a.layer, "uncertain": v == Verdict::Uncertain}),
-            ))
-        })
-        .collect()
+        }
+    }
+    best.into_values().map(|(_, f)| f).collect()
 }
 
 /// Board text and drawings, and designators, that cross the outline or
@@ -2387,6 +2452,9 @@ pub struct BoardCheck {
     pub(crate) raw: Vec<Finding>,
     /// Codes the board's severities turned off (ryueda 16.A).
     pub off: Vec<String>,
+    /// Notes on the rules: an old code's name read as its new one
+    /// (ryueda 16.B).
+    pub notes: Vec<String>,
 }
 
 /// The codes the scoped rules make (ryueda 7.E): an edit keeps a check's
@@ -2413,7 +2481,7 @@ const SCOPED: &[Code] = &[
     Code::DrcCourtyardOpen,
     Code::DrcCourtyardOverlap,
     Code::DrcKeepout,
-    Code::SilkRefOverlap,
+    Code::SilkOverlap,
     Code::SilkOffBoard,
 ];
 
@@ -2790,7 +2858,7 @@ const RULES: [Rule; 28] = [
     |c| hole_clearance(c.conn, c.shapes, c.rules, c.scope),
     |c| edges(c.conn, c.shapes, c.rules, c.scope),
     |c| courtyards(c.shapes, c.board, c.rules, c.scope),
-    |c| designators(c.shapes, c.board, c.scope),
+    |c| silk_overlap(c.shapes, c.board, c.rules, c.scope),
     |c| silk_edges(c.shapes, c.board, c.scope),
     |c| super::place::constraints(c.board, c.files, c.occs, c.shapes),
     |c| super::keepout::check(c.shapes, c.board, c.scope),
@@ -2902,6 +2970,19 @@ pub fn check_with(
     let unused = super::rules::apply_waivers(&mut findings, &rules.file.waivers, &board);
     findings.extend(unused);
     sort(&mut findings);
+    let mut notes = Vec::new();
+    let old = rules.file.severity.contains_key("silk_ref_overlap")
+        || rules
+            .file
+            .waivers
+            .values()
+            .any(|w| w.code == Code::SilkRefOverlap);
+    if old {
+        notes.push(
+            "silk_ref_overlap is silk_overlap now (ryueda 16.B); the old name is read as it through ryueda 0.4"
+                .to_owned(),
+        );
+    }
     Ok(BoardCheck {
         shapes: shapes.clone(),
         conn,
@@ -2911,6 +2992,7 @@ pub fn check_with(
         incomplete,
         raw,
         off,
+        notes,
     })
 }
 
@@ -3846,7 +3928,10 @@ mod tests {
                 Box::new(|sc| hole_clearance(&c, &s, &rules, sc)),
             ),
             ("courtyards", Box::new(|sc| courtyards(&s, "b", &rules, sc))),
-            ("designators", Box::new(|sc| designators(&s, "b", sc))),
+            (
+                "silk_overlap",
+                Box::new(|sc| silk_overlap(&s, "b", &rules, sc)),
+            ),
         ];
         for (name, rule) in &judged {
             let all = rule(Scope::All);
@@ -3941,6 +4026,65 @@ mod tests {
     }
 
     #[test]
+    fn silk_of_two_owners_touching_is_one_overlap() {
+        let mut s = board(30 * MM, 10 * MM);
+        // R1's designator over R2's art; R3's art 50 µm from R4's.
+        s.designator("R1", (5 * MM, 5 * MM), "silk.top")
+            .silk("b:R2", (5 * MM, 5 * MM), (2 * MM, 100 * UM), "silk.top")
+            .silk("b:R3", (15 * MM, 5 * MM), (MM, MM), "silk.top")
+            .silk("b:R4", (16 * MM + 50 * UM, 5 * MM), (MM, MM), "silk.top")
+            // A part's own art and designator never meet.
+            .silk("b:R1", (5 * MM, 5 * MM), (MM, 100 * UM), "silk.top");
+        let rules = Rules::plain(&preset::JLC_2L);
+        let f = silk_overlap(&s, "b", &rules, Scope::All);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].code, Code::SilkOverlap);
+        assert_eq!(f[0].refs, ["b:R1", "b:R2"]);
+        assert_eq!(f[0].severity, Severity::Warning);
+        // A 0.1 mm silk_to_silk finds R3 and R4 too.
+        let file: crate::board::rules::RulesFile =
+            serde_json::from_str(r#"{"defaults":{"silk_to_silk_nm":100000}}"#).unwrap();
+        let f = silk_overlap(&s, "b", &rules_with(file, &[]), Scope::All);
+        assert_eq!(f.len(), 2, "{f:#?}");
+    }
+
+    #[test]
+    fn silk_ref_overlap_still_names_silk_overlap() {
+        use crate::board::rules::{Level, Waiver, apply_severity, apply_waivers};
+        let mut s = board(20 * MM, 10 * MM);
+        s.designator("R1", (5 * MM, 5 * MM), "silk.top").designator(
+            "R2",
+            (5 * MM + 300 * UM, 5 * MM),
+            "silk.top",
+        );
+        let rules = Rules::plain(&preset::JLC_2L);
+        // Severity by the old name.
+        let sev: BTreeMap<String, Level> = [("silk_ref_overlap".to_owned(), Level::Error)].into();
+        let mut f = silk_overlap(&s, "b", &rules, Scope::All);
+        apply_severity(&mut f, &sev);
+        assert_eq!(f[0].severity, Severity::Error);
+        // A waiver written for the old finding's ID still holds, and isn't
+        // reported unused.
+        let refs = vec!["b:R1".to_owned(), "b:R2".to_owned()];
+        let old = finding_id(Code::SilkRefOverlap, "b", &refs);
+        let waivers: BTreeMap<String, Waiver> = [(
+            old,
+            Waiver {
+                code: Code::SilkRefOverlap,
+                refs,
+                reason: "kept from 0.3".into(),
+                by: "test".into(),
+                limit: None,
+            },
+        )]
+        .into();
+        let mut f = silk_overlap(&s, "b", &rules, Scope::All);
+        let unused = apply_waivers(&mut f, &waivers, "b");
+        assert!(f[0].waived.is_some(), "{f:#?}");
+        assert!(unused.is_empty(), "{unused:#?}");
+    }
+
+    #[test]
     fn designators_overlapping_on_one_layer_are_one_warning() {
         let mut s = board(20 * MM, 10 * MM);
         s.designator("R2", (5 * MM, 5 * MM), "silk.top").designator(
@@ -3948,9 +4092,9 @@ mod tests {
             (5 * MM + 300 * UM, 5 * MM),
             "silk.top",
         );
-        let f = designators(&s, "b", crate::board::drc::Scope::All);
+        let f = silk_overlap(&s, "b", &Rules::plain(&preset::JLC_2L), Scope::All);
         assert_eq!(f.len(), 1, "{f:?}");
-        assert_eq!(f[0].code, Code::SilkRefOverlap);
+        assert_eq!(f[0].code, Code::SilkOverlap);
         assert_eq!(f[0].severity, Severity::Warning);
         assert_eq!(f[0].refs, ["b:R1", "b:R2"]);
         assert!(f[0].message.contains("board place b R2 --ref-at"), "{f:?}");
@@ -3965,7 +4109,7 @@ mod tests {
             (5 * MM, 6 * MM),
             "silk.top",
         );
-        assert!(designators(&s, "b", crate::board::drc::Scope::All).is_empty());
+        assert!(silk_overlap(&s, "b", &Rules::plain(&preset::JLC_2L), Scope::All).is_empty());
     }
 
     #[test]
@@ -4011,7 +4155,7 @@ mod tests {
             (5 * MM, 5 * MM),
             "silk.bottom",
         );
-        assert!(designators(&s, "b", crate::board::drc::Scope::All).is_empty());
+        assert!(silk_overlap(&s, "b", &Rules::plain(&preset::JLC_2L), Scope::All).is_empty());
     }
 
     #[test]

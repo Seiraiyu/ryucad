@@ -294,7 +294,7 @@ fuzz_target!(|data: &[u8]| {
             }
         }
         const VIP: [&str; 3] = ["forbidden", "filled", "allowed"];
-        const SEVERE: [&str; 4] = ["silk_ref_overlap", "net_short", "drc_keepout", "drc_same_net_spacing"];
+        const SEVERE: [&str; 5] = ["silk_overlap", "silk_ref_overlap", "net_short", "drc_keepout", "drc_same_net_spacing"];
         for _ in 0..b.next() % 3 {
             let code = SEVERE[b.next() % SEVERE.len()];
             rules["severity"][code] = json!(["error", "warning", "off", "loud"][b.next() % 4]);

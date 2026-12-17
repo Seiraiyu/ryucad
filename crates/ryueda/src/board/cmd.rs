@@ -433,7 +433,12 @@ pub fn drc_of(
         .findings
         .iter()
         .chain(extra)
-        .filter(|f| wanted.is_empty() || wanted.contains(&f.code))
+        // ryueda 16.B: `--code silk_ref_overlap` lists `silk_overlap`'s.
+        .filter(|f| {
+            wanted.is_empty()
+                || wanted.contains(&f.code)
+                || super::rules::alias_of(f.code).is_some_and(|a| wanted.contains(&a))
+        })
         .collect();
     let errors = findings.iter().filter(|f| f.is_error()).count();
     let mut owned: Vec<super::drc::Finding> = findings.iter().map(|f| (*f).clone()).collect();
@@ -465,6 +470,10 @@ pub fn drc_of(
     // ryueda 16.A: codes the board's severities turned off, when any.
     if !c.off.is_empty() {
         v["off"] = json!(c.off);
+    }
+    // ryueda 16.B: notes on the rules (an old code's name), when any.
+    if !c.notes.is_empty() {
+        v["notes"] = json!(c.notes);
     }
     // ryueda 7.A's rules, shown for boards with a stackup of their own:
     // added to `rules` they would move every stage 5 answer.

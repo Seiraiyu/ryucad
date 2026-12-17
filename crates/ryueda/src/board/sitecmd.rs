@@ -536,7 +536,16 @@ fn designators(
         let silk = as_if(session, id, w, |after| {
             after.findings.iter().any(|x| {
                 !old.contains(&x.id)
-                    && matches!(x.code, Code::SilkRefOverlap | Code::SilkOffBoard)
+                    && matches!(
+                        x.code,
+                        Code::SilkOverlap
+                            | Code::SilkOffBoard
+                            | Code::SilkOverPad
+                            | Code::SilkOverVia
+                            | Code::DesignatorUnreadable
+                            | Code::DesignatorUnderPart
+                            | Code::SilkTextSmall
+                    )
                     && x.refs.iter().any(|r| r == &owner)
             })
         })?;
