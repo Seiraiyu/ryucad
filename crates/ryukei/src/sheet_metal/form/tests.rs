@@ -1170,3 +1170,28 @@ fn a_square_end_is_its_half_section_mitred_and_four_over_pi_a_round_cap() {
         }
     }
 }
+
+#[test]
+fn a_square_ends_cut_is_a_box_reaching_its_half_width_past_the_path() {
+    use super::super::BeadEnd::Square;
+    use super::super::BeadProfile::{Flat, Round};
+    for p in [Round, Flat] {
+        let s = open_bead_at(true, p, [Square, Square]);
+        let (_, cut, half) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+        let xs: Vec<f64> = cut
+            .vertices()
+            .map(|v| cut.vertex(v).unwrap().point.x)
+            .collect();
+        let lo = xs.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (lo + half).abs() < 1e-12 && (hi - 0.03 - half).abs() < 1e-12,
+            "{lo} {hi}"
+        );
+        // Planes only: a box swept on and its boxed ends.
+        assert!(cut.faces().all(|f| matches!(
+            cut.surface(cut.face(f).unwrap().surface),
+            Some(crate::geom::Surface::Plane(_))
+        )));
+    }
+}
