@@ -31,9 +31,7 @@ fuzz_target!(|data: &[u8]| {
             scale: None,
         };
         let layer = (next() as usize) % b.layers.len();
-        let refdes: String = (0..next() % 6)
-            .map(|_| char::from((next() % 128) as u8))
-            .collect();
+        let refdes: String = (0..next() % 6).map(|_| char::from((next() % 128) as u8)).collect();
         b.layers[layer].items.push(Item {
             shape: s.placed(&place, Polarity::Positive),
             usage: [Usage::Termination, Usage::Via, Usage::None][(next() % 3) as usize],

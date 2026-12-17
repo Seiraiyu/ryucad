@@ -129,7 +129,9 @@ fn edited(kind: usize, b: &Value, edits: &[u8]) -> Value {
                     _ => labels[key.as_str()] = locked(x / 2),
                 }
             }
-            (6 | 8, 0 | 1) => v["at"] = json!([i64::from(x) * 100_000, i64::from(x % 7) * 100_000]),
+            (6 | 8, 0 | 1) => {
+                v["at"] = json!([i64::from(x) * 100_000, i64::from(x % 7) * 100_000])
+            }
             (6, 2) => v["rotation_mdeg"] = json!(i64::from(x % 4) * 90_000),
             (6, 3) => {
                 if v["side"] == "bottom" {

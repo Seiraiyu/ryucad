@@ -37,131 +37,54 @@ impl Bytes<'_> {
 fn put(files: &mut BTreeMap<String, Vec<u8>>, path: &str, kind: &str, mut v: Value) {
     v["format"] = json!(ryueda::conn::format_of(kind, &v));
     v["kind"] = json!(kind);
-    files.insert(
-        path.to_owned(),
-        ryueda::canonical::to_string(&v).into_bytes(),
-    );
+    files.insert(path.to_owned(), ryueda::canonical::to_string(&v).into_bytes());
 }
 
 /// The design: four 0402 resistors in a chain from rail VIN to GND.
 fn design() -> BTreeMap<String, Vec<u8>> {
     let mut f = BTreeMap::new();
-    put(
-        &mut f,
-        "ryueda.json",
-        "ryueda.project",
-        json!({"project": "0123456789abcdef0123456789abcdef", "default_unit": "mm"}),
-    );
-    put(
-        &mut f,
-        "library/symbols/r.json",
-        "ryueda.symbol",
-        json!({"name": "R", "units": 1, "pins": {
+    put(&mut f, "ryueda.json", "ryueda.project", json!({"project": "0123456789abcdef0123456789abcdef", "default_unit": "mm"}));
+    put(&mut f, "library/symbols/r.json", "ryueda.symbol", json!({"name": "R", "units": 1, "pins": {
         "1": {"name": "~", "type": "passive", "at": [0, 3_810_000], "side": "down", "length_nm": 1_270_000},
-        "2": {"name": "~", "type": "passive", "at": [0, -3_810_000], "side": "up", "length_nm": 1_270_000}}}),
-    );
-    let pad = |n: &str, x: i64| {
-        json!({"number": n, "kind": "smd", "shape": {"type": "rect"}, "at": [x, 0],
-        "size": [560_000, 620_000], "layers": ["copper.top", "mask.top", "paste.top"]})
-    };
-    put(
-        &mut f,
-        "library/footprints/r_0402.json",
-        "ryueda.footprint",
-        json!({"name": "R_0402", "mount": "smd",
+        "2": {"name": "~", "type": "passive", "at": [0, -3_810_000], "side": "up", "length_nm": 1_270_000}}}));
+    let pad = |n: &str, x: i64| json!({"number": n, "kind": "smd", "shape": {"type": "rect"}, "at": [x, 0],
+        "size": [560_000, 620_000], "layers": ["copper.top", "mask.top", "paste.top"]});
+    put(&mut f, "library/footprints/r_0402.json", "ryueda.footprint", json!({"name": "R_0402", "mount": "smd",
         "pads": {"p1": pad("1", -480_000), "p2": pad("2", 480_000)},
-        "graphics": {"g1": {"layer": "courtyard.top", "type": "rect", "start": [-1_000_000, 500_000], "end": [1_000_000, -500_000], "width_nm": 50_000}}}),
-    );
-    put(
-        &mut f,
-        "library/components/r.json",
-        "ryueda.libcomp",
-        json!({"symbol": {"id": "r"}, "prefix": "R", "value": "1k",
-        "footprints": [{"footprint": {"id": "r_0402"}}]}),
-    );
-    put(
-        &mut f,
-        "rails/vin.json",
-        "ryueda.rail",
-        json!({"name": "VIN"}),
-    );
-    put(
-        &mut f,
-        "rails/gnd.json",
-        "ryueda.rail",
-        json!({"name": "GND"}),
-    );
-    put(
-        &mut f,
-        "blocks/top/block.json",
-        "ryueda.block",
-        json!({"name": "Top"}),
-    );
+        "graphics": {"g1": {"layer": "courtyard.top", "type": "rect", "start": [-1_000_000, 500_000], "end": [1_000_000, -500_000], "width_nm": 50_000}}}));
+    put(&mut f, "library/components/r.json", "ryueda.libcomp", json!({"symbol": {"id": "r"}, "prefix": "R", "value": "1k",
+        "footprints": [{"footprint": {"id": "r_0402"}}]}));
+    put(&mut f, "rails/vin.json", "ryueda.rail", json!({"name": "VIN"}));
+    put(&mut f, "rails/gnd.json", "ryueda.rail", json!({"name": "GND"}));
+    put(&mut f, "blocks/top/block.json", "ryueda.block", json!({"name": "Top"}));
     for i in 0..4 {
-        let one = if i == 0 {
-            json!({"rail": "vin"})
-        } else {
-            json!(format!("n{i}"))
-        };
-        let two = if i == 3 {
-            json!({"rail": "gnd"})
-        } else {
-            json!(format!("n{}", i + 1))
-        };
-        put(
-            &mut f,
-            &format!("blocks/top/components/r{i}.json"),
-            "ryueda.component",
-            json!({"of": {"id": "r"}, "refdes": format!("R{}", i + 1), "pins": {"1": one, "2": two}}),
-        );
+        let one = if i == 0 { json!({"rail": "vin"}) } else { json!(format!("n{i}")) };
+        let two = if i == 3 { json!({"rail": "gnd"}) } else { json!(format!("n{}", i + 1)) };
+        put(&mut f, &format!("blocks/top/components/r{i}.json"), "ryueda.component",
+            json!({"of": {"id": "r"}, "refdes": format!("R{}", i + 1), "pins": {"1": one, "2": two}}));
         if i > 0 {
             // N1 is a power net (ryueda 7.B): its class's rules apply.
             let mut net = json!({"name": format!("N{i}")});
             if i == 1 {
                 net["class"] = json!("power");
             }
-            put(
-                &mut f,
-                &format!("blocks/top/nets/n{i}.json"),
-                "ryueda.net",
-                net,
-            );
+            put(&mut f, &format!("blocks/top/nets/n{i}.json"), "ryueda.net", net);
         }
     }
-    put(
-        &mut f,
-        "designs/d.json",
-        "ryueda.design",
-        json!({"name": "D", "root": "top"}),
-    );
-    put(
-        &mut f,
-        "classes/power.json",
-        "ryueda.class",
-        json!({"name": "Power"}),
-    );
+    put(&mut f, "designs/d.json", "ryueda.design", json!({"name": "D", "root": "top"}));
+    put(&mut f, "classes/power.json", "ryueda.class", json!({"name": "Power"}));
     f
 }
 
 fn load(files: &BTreeMap<String, Vec<u8>>) -> Project {
-    Project::load_from(
-        std::path::Path::new("/fuzz"),
-        files,
-        &BTreeMap::new(),
-        &ryueda::pin::NoPins,
-    )
-    .expect("a project whose manifest reads loads")
+    Project::load_from(std::path::Path::new("/fuzz"), files, &BTreeMap::new(), &ryueda::pin::NoPins)
+        .expect("a project whose manifest reads loads")
 }
 
 fn pools() -> &'static (rayon::ThreadPool, rayon::ThreadPool) {
     static POOLS: OnceLock<(rayon::ThreadPool, rayon::ThreadPool)> = OnceLock::new();
     POOLS.get_or_init(|| {
-        let pool = |n| {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(n)
-                .build()
-                .unwrap()
-        };
+        let pool = |n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap();
         (pool(1), pool(8))
     })
 }
@@ -171,12 +94,8 @@ fn nets() -> &'static Vec<String> {
     NETS.get_or_init(|| {
         let p = load(&design());
         let d = ryueda::id::Id::parse("d", "design").unwrap();
-        let mut v: Vec<String> = ryueda::board::occ::occurrences(&p, &d)
-            .unwrap()
-            .1
-            .iter()
-            .flat_map(|o| o.nets.values().cloned())
-            .collect();
+        let mut v: Vec<String> = ryueda::board::occ::occurrences(&p, &d).unwrap().1
+            .iter().flat_map(|o| o.nets.values().cloned()).collect();
         v.sort();
         v.dedup();
         v.push("gone".into());
@@ -199,8 +118,7 @@ fuzz_target!(|data: &[u8]| {
     // 2, 4 or 6 copper layers (ryueda 7.A), now and then a 32-layer one.
     let layers = [2usize, 4, 6, 32][b.next() % 4];
     if layers > 2 {
-        let st =
-            ryueda::board::stackup::even(&ryueda::board::preset::JLC_2L, layers.min(6)).unwrap();
+        let st = ryueda::board::stackup::even(&ryueda::board::preset::JLC_2L, layers.min(6)).unwrap();
         board["stackup"] = if layers == 32 {
             let cu = json!({"kind": "copper", "thickness_nm": 10_000});
             let mut l = vec![cu.clone()];
@@ -218,15 +136,9 @@ fuzz_target!(|data: &[u8]| {
     // edge rect or circle, or a line that doesn't close, anywhere.
     if b.next() % 4 == 0 {
         let g = match b.next() % 3 {
-            0 => {
-                json!({"layer": "edge", "type": "rect", "start": [b.coord(), b.coord()], "end": [b.coord(), b.coord()], "width_nm": 50_000})
-            }
-            1 => {
-                json!({"layer": "edge", "type": "circle", "center": [b.coord(), b.coord()], "radius_nm": b.length(), "width_nm": 50_000})
-            }
-            _ => {
-                json!({"layer": "edge", "type": "line", "start": [b.coord(), b.coord()], "end": [b.coord(), b.coord()], "width_nm": 50_000})
-            }
+            0 => json!({"layer": "edge", "type": "rect", "start": [b.coord(), b.coord()], "end": [b.coord(), b.coord()], "width_nm": 50_000}),
+            1 => json!({"layer": "edge", "type": "circle", "center": [b.coord(), b.coord()], "radius_nm": b.length(), "width_nm": 50_000}),
+            _ => json!({"layer": "edge", "type": "line", "start": [b.coord(), b.coord()], "end": [b.coord(), b.coord()], "width_nm": 50_000}),
         };
         let path = "library/footprints/r_0402.json";
         let mut f: Value = serde_json::from_slice(&files[path]).unwrap();
@@ -275,26 +187,16 @@ fuzz_target!(|data: &[u8]| {
                 pl["fields"] = json!({"reference": {"at": [b.coord(), b.coord()], "rotation_mdeg": b.next() as i64 * 1_000,
                     "hidden": b.next() % 2 == 0, "size_nm": [b.length(), b.length()]}});
             }
-            put(
-                &mut files,
-                &format!("boards/f/placements/r{i}.json"),
-                "ryueda.placement",
-                pl,
-            );
+            put(&mut files, &format!("boards/f/placements/r{i}.json"), "ryueda.placement", pl);
         }
     }
     let nets = nets();
     for i in 0..b.next() % 8 {
         let n = b.next() % (b.next() % 6 + 2);
         let points: Vec<Value> = (0..n).map(|_| json!([b.coord(), b.coord()])).collect();
-        put(
-            &mut files,
-            &format!("boards/f/tracks/t{i}.json"),
-            "ryueda.track",
-            json!({
+        put(&mut files, &format!("boards/f/tracks/t{i}.json"), "ryueda.track", json!({
             "net": nets[b.next() % nets.len()], "layer": LAYERS[b.next() % LAYERS.len()],
-            "width_nm": b.length(), "points": points}),
-        );
+            "width_nm": b.length(), "points": points}));
     }
     for i in 0..b.next() % 4 {
         let mut via = json!({
@@ -306,20 +208,10 @@ fuzz_target!(|data: &[u8]| {
                 via[end] = json!(LAYERS[k]);
             }
         }
-        put(
-            &mut files,
-            &format!("boards/f/vias/v{i}.json"),
-            "ryueda.via",
-            via,
-        );
+        put(&mut files, &format!("boards/f/vias/v{i}.json"), "ryueda.via", via);
     }
     for i in 0..b.next() % 3 {
-        put(
-            &mut files,
-            &format!("boards/f/holes/h{i}.json"),
-            "ryueda.hole",
-            json!({"at": [b.coord(), b.coord()], "drill_nm": b.length()}),
-        );
+        put(&mut files, &format!("boards/f/holes/h{i}.json"), "ryueda.hole", json!({"at": [b.coord(), b.coord()], "drill_nm": b.length()}));
     }
     // The board's rules (ryueda 7.B): none, or defaults drawn around the
     // preset's floor (under it too), a class that exists and one that
@@ -327,19 +219,13 @@ fuzz_target!(|data: &[u8]| {
     if b.next() % 3 != 0 {
         let around = |b: &mut Bytes| 100_000 + (b.next() as i64 - 128) * 1_000;
         let mut rules = json!({"defaults": {}});
-        for key in [
-            "clearance_nm",
-            "track_width_nm",
-            "edge_clearance_nm",
-            "hole_clearance_nm",
-        ] {
+        for key in ["clearance_nm", "track_width_nm", "edge_clearance_nm", "hole_clearance_nm"] {
             if b.next() % 2 == 0 {
                 rules["defaults"][key] = json!(around(&mut b));
             }
         }
         if b.next() % 2 == 0 {
-            rules["classes"]["power"] =
-                json!({"track_width_nm": around(&mut b), "clearance_nm": around(&mut b)});
+            rules["classes"]["power"] = json!({"track_width_nm": around(&mut b), "clearance_nm": around(&mut b)});
         }
         if b.next() % 4 == 0 {
             rules["classes"]["ghost"] = json!({"clearance_nm": around(&mut b)});
@@ -353,23 +239,10 @@ fuzz_target!(|data: &[u8]| {
             }
             rules["waivers"][id] = w;
         }
-        put(
-            &mut files,
-            "boards/f/rules.json",
-            "ryueda.board-rules",
-            rules,
-        );
+        put(&mut files, "boards/f/rules.json", "ryueda.board-rules", rules);
     }
     // Keepouts and drawings (ryueda 7.C).
-    const KEEPS: [&str; 7] = [
-        "copper",
-        "tracks",
-        "vias",
-        "pads",
-        "pours",
-        "placements",
-        "holes",
-    ];
+    const KEEPS: [&str; 7] = ["copper", "tracks", "vias", "pads", "pours", "placements", "holes"];
     for i in 0..b.next() % 3 {
         let (x, y, w, h) = (b.coord(), b.coord(), b.length(), b.length());
         let contour = if b.next() % 5 == 0 {
@@ -379,70 +252,32 @@ fuzz_target!(|data: &[u8]| {
                 {"type": "line", "to": [x, y + h]}, {"type": "line", "to": [x, y]}]})
         };
         let layers: Vec<&str> = (0..1 + b.next() % 2)
-            .map(|_| {
-                if b.next() % 4 == 0 {
-                    "all"
-                } else {
-                    LAYERS[b.next() % LAYERS.len()]
-                }
-            })
+            .map(|_| if b.next() % 4 == 0 { "all" } else { LAYERS[b.next() % LAYERS.len()] })
             .collect();
-        let keeps: Vec<&str> = (0..b.next() % 3)
-            .map(|_| KEEPS[b.next() % KEEPS.len()])
-            .collect();
-        put(
-            &mut files,
-            &format!("boards/f/keepouts/k{i}.json"),
-            "ryueda.keepout",
-            json!({"contour": contour, "layers": layers, "keeps": keeps}),
-        );
+        let keeps: Vec<&str> = (0..b.next() % 3).map(|_| KEEPS[b.next() % KEEPS.len()]).collect();
+        put(&mut files, &format!("boards/f/keepouts/k{i}.json"), "ryueda.keepout",
+            json!({"contour": contour, "layers": layers, "keeps": keeps}));
     }
-    const DRAW_LAYERS: [&str; 8] = [
-        "silk.top",
-        "silk.bottom",
-        "fab.top",
-        "mask.bottom",
-        "comments",
-        "user.3",
-        "copper.top",
-        "edge",
-    ];
+    const DRAW_LAYERS: [&str; 8] = ["silk.top", "silk.bottom", "fab.top", "mask.bottom", "comments", "user.3", "copper.top", "edge"];
     for i in 0..b.next() % 3 {
         let layer = DRAW_LAYERS[b.next() % DRAW_LAYERS.len()];
         let d = match b.next() % 4 {
-            0 => {
-                json!({"layer": layer, "type": "line", "start": [b.coord(), b.coord()], "end": [b.coord(), b.coord()], "width_nm": b.length()})
-            }
-            1 => {
-                json!({"layer": layer, "type": "circle", "center": [b.coord(), b.coord()], "radius_nm": b.length(), "width_nm": b.length()})
-            }
-            2 => {
-                json!({"layer": layer, "type": "rect", "start": [b.coord(), b.coord()], "end": [b.coord(), b.coord()], "width_nm": b.length(), "fill": b.next() % 2 == 0})
-            }
+            0 => json!({"layer": layer, "type": "line", "start": [b.coord(), b.coord()], "end": [b.coord(), b.coord()], "width_nm": b.length()}),
+            1 => json!({"layer": layer, "type": "circle", "center": [b.coord(), b.coord()], "radius_nm": b.length(), "width_nm": b.length()}),
+            2 => json!({"layer": layer, "type": "rect", "start": [b.coord(), b.coord()], "end": [b.coord(), b.coord()], "width_nm": b.length(), "fill": b.next() % 2 == 0}),
             _ => {
-                let text: String = (0..b.next() % 6)
-                    .map(|_| char::from_u32(32 + (b.next() as u32 * 7) % 400).unwrap_or('?'))
-                    .collect();
+                let text: String = (0..b.next() % 6).map(|_| char::from_u32(32 + (b.next() as u32 * 7) % 400).unwrap_or('?')).collect();
                 json!({"layer": layer, "type": "text", "text": text, "at": [b.coord(), b.coord()], "rotation_mdeg": b.next() as i64 * 1_409,
                     "size_nm": [b.length(), b.length()], "thickness_nm": b.length()})
             }
         };
-        put(
-            &mut files,
-            &format!("boards/f/drawings/d{i}.json"),
-            "ryueda.board-drawing",
-            d,
-        );
+        put(&mut files, &format!("boards/f/drawings/d{i}.json"), "ryueda.board-drawing", d);
     }
     // Pours (ryueda 7.D): a net of the design or not, any layer, the
     // whole board, a rectangle or a contour that doesn't close, and drawn
     // settings.
     for i in 0..b.next() % 3 {
-        let net = if b.next() % 5 == 0 {
-            "nope".to_owned()
-        } else {
-            nets[b.next() % nets.len()].clone()
-        };
+        let net = if b.next() % 5 == 0 { "nope".to_owned() } else { nets[b.next() % nets.len()].clone() };
         let mut pour = json!({"net": net, "layer": LAYERS[b.next() % LAYERS.len()]});
         let (x, y, w, h) = (b.coord(), b.coord(), b.length(), b.length());
         match b.next() % 4 {
@@ -451,9 +286,7 @@ fuzz_target!(|data: &[u8]| {
                 pour["contour"] = json!({"start": [x, y], "edges": [{"type": "line", "to": [x + w, y]}, {"type": "line", "to": [x + w, y + h]},
                     {"type": "line", "to": [x, y + h]}, {"type": "line", "to": [x, y]}]})
             }
-            _ => {
-                pour["contour"] = json!({"start": [x, y], "edges": [{"type": "line", "to": [x + w, y]}, {"type": "line", "to": [x + w, y + h]}]})
-            }
+            _ => pour["contour"] = json!({"start": [x, y], "edges": [{"type": "line", "to": [x + w, y]}, {"type": "line", "to": [x + w, y + h]}]}),
         }
         if b.next() % 2 == 0 {
             pour["priority"] = json!(b.next() as i64 % 4 - 1);
@@ -473,12 +306,7 @@ fuzz_target!(|data: &[u8]| {
         if b.next() % 3 == 0 {
             pour["islands"] = json!("keep");
         }
-        put(
-            &mut files,
-            &format!("boards/f/pours/p{i}.json"),
-            "ryueda.pour",
-            pour,
-        );
+        put(&mut files, &format!("boards/f/pours/p{i}.json"), "ryueda.pour", pour);
     }
     let p = load(&files);
     let _ = p.faults();
@@ -489,16 +317,8 @@ fuzz_target!(|data: &[u8]| {
                 Ok(c) => {
                     // The package's fabrication files: a result or a
                     // typed refusal, never ryueda's own bug.
-                    let fab = match ryueda::board::export::fabrication(
-                        board.id.as_str(),
-                        board.id.as_str(),
-                        &c.shapes,
-                        "fuzz",
-                    ) {
-                        Ok(files) => files
-                            .into_iter()
-                            .map(|f| f.name + &f.text)
-                            .collect::<String>(),
+                    let fab = match ryueda::board::export::fabrication(board.id.as_str(), board.id.as_str(), &c.shapes, "fuzz") {
+                        Ok(files) => files.into_iter().map(|f| f.name + &f.text).collect::<String>(),
                         Err(e) => {
                             ryueda::error::details::check(&e);
                             assert_ne!(e.code, ryueda::error::Code::Internal, "{e:?}");
@@ -508,9 +328,7 @@ fuzz_target!(|data: &[u8]| {
                     let rows = board.board.item.as_ref().ok().and_then(|b| {
                         ryueda::board::occ::occurrences(&p, &b.design)
                             .ok()
-                            .map(|(_, occs)| {
-                                format!("{:?}", ryueda::board::assembly::rows(&occs, board))
-                            })
+                            .map(|(_, occs)| format!("{:?}", ryueda::board::assembly::rows(&occs, board)))
                     });
                     // The legaliser for the first part with a near or edge
                     // constraint: a place or a typed refusal.
@@ -530,21 +348,13 @@ fuzz_target!(|data: &[u8]| {
                             constraints: &pl.constraints,
                             now: Some(pl.at),
                         };
-                        Some(
-                            match ryueda::board::place::legalise(
-                                board.id.as_str(),
-                                &c.shapes,
-                                &c.rules,
-                                &c.preset,
-                                &ask,
-                            ) {
-                                Ok(v) => v.to_string(),
-                                Err(e) => {
-                                    assert_ne!(e.code, ryueda::error::Code::Internal, "{e:?}");
-                                    format!("{:?}", e.code)
-                                }
-                            },
-                        )
+                        Some(match ryueda::board::place::legalise(board.id.as_str(), &c.shapes, &c.rules, &c.preset, &ask) {
+                            Ok(v) => v.to_string(),
+                            Err(e) => {
+                                assert_ne!(e.code, ryueda::error::Code::Internal, "{e:?}");
+                                format!("{:?}", e.code)
+                            }
+                        })
                     });
                     // The board's scene: every owner and its hash, the
                     // same on one thread and eight (14.A).
@@ -564,10 +374,7 @@ fuzz_target!(|data: &[u8]| {
                         2_000_000,
                         &Default::default(),
                     ) {
-                        Ok(v) => v
-                            .iter()
-                            .map(|n| format!("{} {}\n", n.reference, n.distance_nm))
-                            .collect::<String>(),
+                        Ok(v) => v.iter().map(|n| format!("{} {}\n", n.reference, n.distance_nm)).collect::<String>(),
                         Err(e) => {
                             assert_ne!(e.code, ryueda::error::Code::Internal, "{e:?}");
                             format!("{:?}", e.code)
@@ -579,40 +386,15 @@ fuzz_target!(|data: &[u8]| {
                         ryueda::board::near::Overlap::ViaPad,
                     ]
                     .into_iter()
-                    .map(|k| {
-                        serde_json::to_string(&ryueda::board::near::overlaps(
-                            &c.conn, &c.shapes, &c.rules, k, None,
-                        ))
-                        .unwrap()
-                    })
+                    .map(|k| serde_json::to_string(&ryueda::board::near::overlaps(&c.conn, &c.shapes, &c.rules, k, None)).unwrap())
                     .collect::<String>();
-                    let described = serde_json::to_string(&ryueda::board::describe::parts(
-                        &c.conn,
-                        &c.shapes,
-                        &[],
-                    ))
-                    .unwrap();
+                    let described = serde_json::to_string(&ryueda::board::describe::parts(&c.conn, &c.shapes, &[])).unwrap();
                     let g = ryueda::board::unroute::Graph::of(&c.conn);
-                    let occs: Vec<String> = c
-                        .shapes
-                        .courtyards
-                        .iter()
-                        .map(|ct| ct.occurrence.clone())
-                        .collect();
+                    let occs: Vec<String> = c.shapes.courtyards.iter().map(|ct| ct.occurrence.clone()).collect();
                     let walked = g.from_parts(&occs, &Default::default());
-                    assert!(
-                        walked.iter().all(ryueda::board::unroute::Thing::routed),
-                        "{walked:?}"
-                    );
+                    assert!(walked.iter().all(ryueda::board::unroute::Thing::routed), "{walked:?}");
                     let queries = format!("{near}{over}{described}{walked:?}");
-                    Ok((
-                        serde_json::to_string(&c.findings).unwrap(),
-                        fab,
-                        rows,
-                        legal,
-                        scene,
-                        queries,
-                    ))
+                    Ok((serde_json::to_string(&c.findings).unwrap(), fab, rows, legal, scene, queries))
                 }
                 Err(e) => Err(e.code),
             })
@@ -630,8 +412,7 @@ fuzz_target!(|data: &[u8]| {
     };
     // The board before each edit, for its diff and compare (ryueda 14.B).
     let mut before = files.clone();
-    let mut then_owners =
-        ryueda::board::scene::owners(&live.check().shapes, &mut Default::default());
+    let mut then_owners = ryueda::board::scene::owners(&live.check().shapes, &mut Default::default());
     for step in 0..b.next() % 5 {
         edit(&mut files, &mut b, nets);
         let p = load(&files);
@@ -656,11 +437,7 @@ fuzz_target!(|data: &[u8]| {
                 assert_eq!(a.code, c.code, "step {step}");
                 return;
             }
-            (a, c) => panic!(
-                "step {step}: live {:?}, a check {:?}",
-                a.map(|_| ()),
-                c.map(|_| ())
-            ),
+            (a, c) => panic!("step {step}: live {:?}, a check {:?}", a.map(|_| ()), c.map(|_| ())),
         }
     }
 });
@@ -679,9 +456,7 @@ fn diffed(
 ) {
     use std::collections::BTreeSet;
     let shared = |m: &BTreeMap<String, Vec<u8>>| -> BTreeMap<String, std::sync::Arc<[u8]>> {
-        m.iter()
-            .map(|(k, v)| (k.clone(), v.clone().into()))
-            .collect()
+        m.iter().map(|(k, v)| (k.clone(), v.clone().into())).collect()
     };
     let (fa, fb) = (shared(before), shared(after));
     let objs = ryueda::board::diff::objects(&fa, &fb, "f", false);
@@ -705,22 +480,13 @@ fn diffed(
     let _ = ryueda::board::diff::counts(&objs);
     let (board, _) = ryueda::board::diff::board_files(&fa, &fb, "f", true);
     for old_fills in [false, true] {
-        let c =
-            ryueda::board::diff::compare("f", &objs, &labels, now, then, board.as_ref(), old_fills);
+        let c = ryueda::board::diff::compare("f", &objs, &labels, now, then, board.as_ref(), old_fills);
         let refs = |x: &[ryueda::board::scene::Owner]| -> BTreeSet<String> {
             x.iter().map(|o| o.reference.clone()).collect()
         };
         let (now_refs, then_refs) = (refs(now), refs(then));
-        assert!(
-            c.marks.keys().all(|r| now_refs.contains(r)),
-            "step {step}: {:?}",
-            c.marks
-        );
-        assert!(
-            c.ghosts.iter().all(|r| then_refs.contains(r)),
-            "step {step}: {:?}",
-            c.ghosts
-        );
+        assert!(c.marks.keys().all(|r| now_refs.contains(r)), "step {step}: {:?}", c.marks);
+        assert!(c.ghosts.iter().all(|r| then_refs.contains(r)), "step {step}: {:?}", c.ghosts);
         for o in then.iter().filter(|o| c.ghosts.contains(&o.reference)) {
             let _ = ryueda::board::diff::ghost_dashes(o);
         }
@@ -812,16 +578,10 @@ fn edit(files: &mut BTreeMap<String, Vec<u8>>, b: &mut Bytes, nets: &[String]) {
                 }
                 (None, _) => {
                     let n = 2 + b.next() % 3;
-                    let points: Vec<Value> =
-                        (0..n).map(|_| json!([b.coord(), b.coord()])).collect();
-                    put(
-                        files,
-                        &path,
-                        "ryueda.track",
-                        json!({
+                    let points: Vec<Value> = (0..n).map(|_| json!([b.coord(), b.coord()])).collect();
+                    put(files, &path, "ryueda.track", json!({
                         "net": nets[b.next() % nets.len()], "layer": LAYERS[b.next() % LAYERS.len()],
-                        "width_nm": b.length(), "points": points}),
-                    );
+                        "width_nm": b.length(), "points": points}));
                 }
             }
         }
@@ -840,14 +600,9 @@ fn edit(files: &mut BTreeMap<String, Vec<u8>>, b: &mut Bytes, nets: &[String]) {
         2 => {
             let path = format!("boards/f/vias/v{}.json", b.next() % 5);
             if files.remove(&path).is_none() {
-                put(
-                    files,
-                    &path,
-                    "ryueda.via",
-                    json!({
+                put(files, &path, "ryueda.via", json!({
                     "net": nets[b.next() % nets.len()], "at": [b.coord(), b.coord()],
-                    "drill_nm": b.length(), "diameter_nm": b.length()}),
-                );
+                    "drill_nm": b.length(), "diameter_nm": b.length()}));
             }
         }
         3 => {
@@ -860,12 +615,8 @@ fn edit(files: &mut BTreeMap<String, Vec<u8>>, b: &mut Bytes, nets: &[String]) {
         _ => {
             let path = "blocks/top/components/x0.json";
             if files.remove(path).is_none() {
-                put(
-                    files,
-                    path,
-                    "ryueda.component",
-                    json!({"of": {"id": "r"}, "refdes": "R9", "pins": {"1": "n1", "2": "n1"}}),
-                );
+                put(files, path, "ryueda.component",
+                    json!({"of": {"id": "r"}, "refdes": "R9", "pins": {"1": "n1", "2": "n1"}}));
             }
         }
     }
@@ -884,9 +635,7 @@ fn clashed(
 ) {
     use ryueda::board::clash;
     let shared = |m: &BTreeMap<String, Vec<u8>>| -> BTreeMap<String, std::sync::Arc<[u8]>> {
-        m.iter()
-            .map(|(k, v)| (k.clone(), v.clone().into()))
-            .collect()
+        m.iter().map(|(k, v)| (k.clone(), v.clone().into())).collect()
     };
     let (fa, fb) = (shared(before), shared(after));
     let board = ryueda::id::Id::parse("f", "board").unwrap();

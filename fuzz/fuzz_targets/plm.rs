@@ -23,29 +23,21 @@ use libfuzzer_sys::fuzz_target;
 use std::collections::BTreeMap;
 
 fuzz_target!(|data: &[u8]| {
-    let Some((&mode, rest)) = data.split_first() else {
-        return;
-    };
+    let Some((&mode, rest)) = data.split_first() else { return };
     let id = ryuplm::id::Id::parse("k3v9q2m8x4c1p", "item").unwrap();
     match mode % 24 {
         0 => {
             if let Ok(item) = ryuplm::item::Item::read(&id, rest) {
                 let text = item.to_text();
                 assert!(ryuplm::canonical::is_canonical(&text));
-                assert_eq!(
-                    ryuplm::item::Item::read(&id, text.as_bytes()).unwrap(),
-                    item
-                );
+                assert_eq!(ryuplm::item::Item::read(&id, text.as_bytes()).unwrap(), item);
                 let _ = ryuplm::aml::judge(&id, &item.aml);
                 let _ = ryuplm::pdm::content_of(&item);
             }
         }
         1 => {
             if let Ok(m) = ryuplm::catalogue::Manifest::read(rest) {
-                assert_eq!(
-                    ryuplm::catalogue::Manifest::read(m.to_text().as_bytes()).unwrap(),
-                    m
-                );
+                assert_eq!(ryuplm::catalogue::Manifest::read(m.to_text().as_bytes()).unwrap(), m);
             }
         }
         2 => {
@@ -89,10 +81,7 @@ fuzz_target!(|data: &[u8]| {
             if let Ok(m) = ryuplm::import::mapping::Mapping::read("fuzz", rest) {
                 let text = m.to_text();
                 assert!(ryuplm::canonical::is_canonical(&text));
-                assert_eq!(
-                    ryuplm::import::mapping::Mapping::read("fuzz", text.as_bytes()).unwrap(),
-                    m
-                );
+                assert_eq!(ryuplm::import::mapping::Mapping::read("fuzz", text.as_bytes()).unwrap(), m);
             }
         }
         7 => {
@@ -120,8 +109,7 @@ fuzz_target!(|data: &[u8]| {
                 && let Ok(t) = ryuplm::import::rows::Table::from_raw(raw, 1)
                 && let Ok(cat) = ryuplm::load::Catalogue::load(&files)
                 && let Ok(config) = ryupdm::config::Config::read_in(&files, "ryuplm")
-                && let Ok((rows, _)) =
-                    ryuplm::import::records::map(&t, &m, &config, cat.manifest.default_unit)
+                && let Ok((rows, _)) = ryuplm::import::records::map(&t, &m, &config, cat.manifest.default_unit)
             {
                 let _ = ryuplm::import::run::plan(&files, &cat, &config, &m, &rows, None, 10);
             }
@@ -131,21 +119,9 @@ fuzz_target!(|data: &[u8]| {
             // JSON Lines, and its survey: never a panic.
             use ryuplm::import::json::{self, Shape};
             for shape in [
-                Shape {
-                    records: "/items",
-                    children: Some("/c"),
-                    lines: false,
-                },
-                Shape {
-                    records: "",
-                    children: None,
-                    lines: false,
-                },
-                Shape {
-                    records: "",
-                    children: Some("/c"),
-                    lines: true,
-                },
+                Shape { records: "/items", children: Some("/c"), lines: false },
+                Shape { records: "", children: None, lines: false },
+                Shape { records: "", children: Some("/c"), lines: true },
             ] {
                 if let Ok(r) = json::read(rest, shape) {
                     let _ = ryuplm::import::rows::Table::from_records(r);
@@ -179,9 +155,7 @@ fuzz_target!(|data: &[u8]| {
             // A seeded history planned from any bytes, and any first line
             // read as a date pattern over the rest: never a panic.
             use ryuplm::import::transform::{DatePattern, Dates, read_date};
-            let Ok(s) = std::str::from_utf8(rest) else {
-                return;
-            };
+            let Ok(s) = std::str::from_utf8(rest) else { return };
             let (files, m, _) = ryuplm::testing::history_source("fuzz", 8);
             if let Ok(raw) = ryuplm::import::csv::parse(s, ',')
                 && let Ok(t) = ryuplm::import::rows::Table::from_raw(raw, 1)
@@ -206,10 +180,7 @@ fuzz_target!(|data: &[u8]| {
             if let Ok(d) = ryuplm::document::Document::read(&id, rest) {
                 let text = d.to_text();
                 assert!(ryuplm::canonical::is_canonical(&text));
-                assert_eq!(
-                    ryuplm::document::Document::read(&id, text.as_bytes()).unwrap(),
-                    d
-                );
+                assert_eq!(ryuplm::document::Document::read(&id, text.as_bytes()).unwrap(), d);
                 let _ = ryuplm::pdm::document_content(&d);
                 let _ = ryuplm::textconv::textconv(text.as_bytes());
             }
@@ -244,11 +215,7 @@ fuzz_target!(|data: &[u8]| {
             if let [b, o, t] = parts.as_slice() {
                 let (out, outcome) = ryuplm::merge::bytes(b, o, t);
                 let reads = |x: &[u8]| ryuplm::eco::Eco::read(&eid, x).is_ok();
-                if outcome == ryuplm::merge::Outcome::Clean
-                    && reads(o)
-                    && reads(t)
-                    && (b.is_empty() || reads(b))
-                {
+                if outcome == ryuplm::merge::Outcome::Clean && reads(o) && reads(t) && (b.is_empty() || reads(b)) {
                     ryuplm::eco::Eco::read(&eid, &out).expect("a clean merge of ECOs is an ECO");
                 }
                 let _ = ryuplm::textconv::textconv(o);
@@ -262,13 +229,8 @@ fuzz_target!(|data: &[u8]| {
             if let [b, o, t] = parts.as_slice() {
                 let (out, outcome) = ryuplm::merge::bytes(b, o, t);
                 let reads = |x: &[u8]| ryuplm::document::Document::read(&id, x).is_ok();
-                if outcome == ryuplm::merge::Outcome::Clean
-                    && reads(o)
-                    && reads(t)
-                    && (b.is_empty() || reads(b))
-                {
-                    ryuplm::document::Document::read(&id, &out)
-                        .expect("a clean merge of documents is a document");
+                if outcome == ryuplm::merge::Outcome::Clean && reads(o) && reads(t) && (b.is_empty() || reads(b)) {
+                    ryuplm::document::Document::read(&id, &out).expect("a clean merge of documents is a document");
                 }
             }
         }
@@ -283,18 +245,9 @@ fuzz_target!(|data: &[u8]| {
                 let w = ryuplm::rollup::World::alone(&c);
                 let r = ryuplm::rollup::of(&w, &mut reps, &ryuplm::reps::At::Working);
                 let _ = ryuplm::rollup::findings(&c, &r);
-                let _ = ryuplm::compliance::evidence(
-                    &c,
-                    &ryuplm::day::Day::parse("2026-06-15").unwrap(),
-                );
+                let _ = ryuplm::compliance::evidence(&c, &ryuplm::day::Day::parse("2026-06-15").unwrap());
                 if c.items.contains_key(&id) {
-                    let _ = ryuplm::complying::show_of(
-                        &w,
-                        &r,
-                        &id,
-                        None,
-                        &ryuplm::day::Day::parse("2026-06-15").unwrap(),
-                    );
+                    let _ = ryuplm::complying::show_of(&w, &r, &id, None, &ryuplm::day::Day::parse("2026-06-15").unwrap());
                 }
             }
         }
@@ -305,10 +258,7 @@ fuzz_target!(|data: &[u8]| {
                 if let Ok(v) = v
                     && let Ok(d) = ryuplm::compliance::Declaration::from_json(&v, "")
                 {
-                    assert_eq!(
-                        ryuplm::compliance::Declaration::from_json(&d.to_json(), "").unwrap(),
-                        d
-                    );
+                    assert_eq!(ryuplm::compliance::Declaration::from_json(&d.to_json(), "").unwrap(), d);
                 }
             }
             if let Ok(s) = std::str::from_utf8(rest)
@@ -324,10 +274,7 @@ fuzz_target!(|data: &[u8]| {
                 && let Ok(v) = v
             {
                 if let Ok(c) = ryuplm::cost::Cost::from_json(&v, "/cost") {
-                    assert_eq!(
-                        ryuplm::cost::Cost::from_json(&c.to_json(), "/cost").unwrap(),
-                        c
-                    );
+                    assert_eq!(ryuplm::cost::Cost::from_json(&c.to_json(), "/cost").unwrap(), c);
                     let _ = c.unit();
                     let _ = c.line();
                 }
@@ -341,21 +288,9 @@ fuzz_target!(|data: &[u8]| {
             // product and sum against num-bigint's integers, digit for
             // digit; a quotient that says it is exact is.
             use num_bigint::BigUint;
-            let Some(at) = rest.iter().position(|b| *b == 0xff) else {
-                return;
-            };
-            let (Ok(a), Ok(b)) = (
-                std::str::from_utf8(&rest[..at]),
-                std::str::from_utf8(&rest[at + 1..]),
-            ) else {
-                return;
-            };
-            let (Some(da), Some(db)) = (
-                ryuplm::decimal::Dec::parse(a),
-                ryuplm::decimal::Dec::parse(b),
-            ) else {
-                return;
-            };
+            let Some(at) = rest.iter().position(|b| *b == 0xff) else { return };
+            let (Ok(a), Ok(b)) = (std::str::from_utf8(&rest[..at]), std::str::from_utf8(&rest[at + 1..])) else { return };
+            let (Some(da), Some(db)) = (ryuplm::decimal::Dec::parse(a), ryuplm::decimal::Dec::parse(b)) else { return };
             let int = |s: &str| -> (BigUint, u32) {
                 let (i, f) = s.split_once('.').unwrap_or((s, ""));
                 (format!("{i}{f}").parse().unwrap(), f.len() as u32)
@@ -365,31 +300,15 @@ fuzz_target!(|data: &[u8]| {
             let shown = |n: &BigUint, scale: u32| -> String {
                 let d = n.to_string();
                 let s = scale as usize;
-                let d = if d.len() <= s {
-                    format!("{}{d}", "0".repeat(s + 1 - d.len()))
-                } else {
-                    d
-                };
+                let d = if d.len() <= s { format!("{}{d}", "0".repeat(s + 1 - d.len())) } else { d };
                 let (i, f) = d.split_at(d.len() - s);
                 let f = f.trim_end_matches('0');
-                if f.is_empty() {
-                    i.to_owned()
-                } else {
-                    format!("{i}.{f}")
-                }
+                if f.is_empty() { i.to_owned() } else { format!("{i}.{f}") }
             };
             let ((ia, sa), (ib, sb)) = (int(a), int(b));
-            assert_eq!(
-                da.mul(&db).to_string(),
-                shown(&(&ia * &ib), sa + sb),
-                "{a} × {b}"
-            );
+            assert_eq!(da.mul(&db).to_string(), shown(&(&ia * &ib), sa + sb), "{a} × {b}");
             let s = sa.max(sb);
-            assert_eq!(
-                da.add(&db).to_string(),
-                shown(&(&ia * ten(s - sa) + &ib * ten(s - sb)), s),
-                "{a} + {b}"
-            );
+            assert_eq!(da.add(&db).to_string(), shown(&(&ia * ten(s - sa) + &ib * ten(s - sb)), s), "{a} + {b}");
             if let Some((q, rounded)) = da.div_round(&db, ryuplm::decimal::PLACES)
                 && !rounded
             {
@@ -406,11 +325,7 @@ fuzz_target!(|data: &[u8]| {
                 let w = ryuplm::rollup::World::alone(&c);
                 let mut walk = ryuplm::costing::Walk::new(&w, true);
                 for k in c.items.keys() {
-                    let _ = walk.bom(
-                        &(c.manifest.project.clone(), k.clone()),
-                        &mut reps,
-                        &ryuplm::reps::At::Working,
-                    );
+                    let _ = walk.bom(&(c.manifest.project.clone(), k.clone()), &mut reps, &ryuplm::reps::At::Working);
                 }
             }
         }

@@ -37,10 +37,7 @@ fn operands(data: &[u8]) -> Option<(Rings, Rings, i64)> {
                 k += 1;
                 continue;
             }
-            let p = Point::new(
-                i64::from(bytes[k] % 64) * scale,
-                i64::from(bytes[k + 1] % 64) * scale,
-            );
+            let p = Point::new(i64::from(bytes[k] % 64) * scale, i64::from(bytes[k + 1] % 64) * scale);
             out.last_mut().unwrap().push(p);
             k += 2;
         }
@@ -137,10 +134,7 @@ fuzz_target!(|data: &[u8]| {
             })
     };
     let one = run(1);
-    for (op, out) in [Op::Union, Op::Intersection, Op::Difference, Op::Xor]
-        .iter()
-        .zip(&one)
-    {
+    for (op, out) in [Op::Union, Op::Intersection, Op::Difference, Op::Xor].iter().zip(&one) {
         let faults = poly::faults(out);
         assert!(faults.is_empty(), "{op:?}: {faults:?}");
         for i in 0..64 {
@@ -162,10 +156,7 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(one, run(8));
     let opts = FlattenOptions::default();
     let d = 3 * scale;
-    for p in [
-        poly::grow(&one[0], d, &opts),
-        poly::shrink(&one[0], d, &opts),
-    ] {
+    for p in [poly::grow(&one[0], d, &opts), poly::shrink(&one[0], d, &opts)] {
         let faults = poly::faults(&p);
         assert!(faults.is_empty(), "{faults:?}");
     }
@@ -199,10 +190,7 @@ fuzz_target!(|data: &[u8]| {
     let f = fill_on(1);
     let faults = poly::faults(&f.polygons);
     assert!(faults.is_empty(), "fill: {faults:?}");
-    assert!(
-        fill::outside(&f.polygons, &area).is_empty(),
-        "fill outside its area"
-    );
+    assert!(fill::outside(&f.polygons, &area).is_empty(), "fill outside its area");
     assert_eq!(f, fill_on(8));
     // Connectivity of the same rings.
     let l = layout_of(&a, &b, scale);
@@ -236,8 +224,5 @@ fuzz_target!(|data: &[u8]| {
         c.remove_item(k);
     }
     let fresh = Copper::new(&half, BodyOptions::default());
-    assert_eq!(
-        (c.islands(), c.uncertain()),
-        (fresh.islands(), fresh.uncertain())
-    );
+    assert_eq!((c.islands(), c.uncertain()), (fresh.islands(), fresh.uncertain()));
 });

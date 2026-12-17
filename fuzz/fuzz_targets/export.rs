@@ -287,10 +287,7 @@ fuzz_target!(|data: &[u8]| {
     let slack = 1e-5 * scale(&triangles) + 1e-12;
     let v = common::volume(&triangles);
     // A sheet encloses nothing: its triangles are counted, not measured.
-    assert!(
-        sheet || (v - exact).abs() <= slack,
-        "STL {v} against {exact}"
-    );
+    assert!(sheet || (v - exact).abs() <= slack, "STL {v} against {exact}");
 
     // 3MF: watertight objects, every component placed, the same volume.
     let opts = ryuformats::threemf::ThreeMf {
