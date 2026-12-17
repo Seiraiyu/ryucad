@@ -1234,10 +1234,16 @@ pub(crate) fn certify(
     before: &Before,
 ) -> Result<()> {
     // The certificate: the would-be write judged by DRC itself.
+    // Within a request staged dry (every write is, ryueda 15.A), the
+    // certificate is a dry run of its own inside it, so a refused write
+    // leaves nothing staged for a later candidate to keep.
     let was_dry = session.is_dry();
-    if !was_dry {
+    let outer = if was_dry {
+        Some(session.nest_dry())
+    } else {
         session.begin_dry();
-    }
+        None
+    };
     let certify = crate::profile::stage("route.certify");
     let judged = commit(session, what, w).and_then(|()| session.board_check(id));
     drop(certify);
@@ -1247,8 +1253,11 @@ pub(crate) fn certify(
     };
     // Refused: the session as it was. Certified: the dry run is the write
     // (below), its checked state kept rather than built again.
-    if !was_dry && (judged.is_err() || !violations.is_empty()) {
-        session.end_dry();
+    let refused = judged.is_err() || !violations.is_empty();
+    match outer {
+        Some(o) => session.unnest_dry(o, !refused),
+        None if refused => session.end_dry(),
+        None => {}
     }
     judged?;
     if let Some(first) = violations.first() {

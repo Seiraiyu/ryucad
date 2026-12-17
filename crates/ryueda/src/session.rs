@@ -701,6 +701,47 @@ impl Session {
         }
     }
 
+    /// Starts a dry run inside the one in progress (ryueda 15.A): a write
+    /// judged and perhaps refused within a request that is itself staged
+    /// dry (the route certificate, each of a search's candidates). Gives
+    /// back the outer dry run for [`Session::unnest_dry`]; the session
+    /// carries on from the outer run's staged state.
+    pub(crate) fn nest_dry(&mut self) -> Option<Option<Dry>> {
+        let outer = self.dry.take();
+        self.dry = Some(None);
+        outer
+    }
+
+    /// Ends what [`Session::nest_dry`] began: refused (`keep` false), the
+    /// session is put back to the outer run's staged state and the outer
+    /// run carries on; kept, the inner run's writes join the outer's, its
+    /// boards put aside where the outer put none aside, as a second
+    /// commit in one dry request does.
+    pub(crate) fn unnest_dry(&mut self, outer: Option<Option<Dry>>, keep: bool) {
+        if !keep {
+            self.end_dry();
+            self.dry = outer;
+            return;
+        }
+        let inner = self.dry.take().flatten();
+        self.dry = match (outer.flatten(), inner) {
+            (None, inner) => Some(inner),
+            (Some(o), None) => Some(Some(o)),
+            (Some(mut o), Some(i)) => {
+                for k in i.lives {
+                    if !o.lives.iter().any(|(id, _, _)| id == &k.0) {
+                        o.lives.push(k);
+                    }
+                }
+                o.touched.extend(i.touched);
+                o.writes.extend(i.writes);
+                // The inner run took the session's befores (none, the
+                // outer holds them); the outer's stand.
+                Some(Some(o))
+            }
+        };
+    }
+
     /// Whether a dry run is in progress.
     pub fn is_dry(&self) -> bool {
         self.dry.is_some()
