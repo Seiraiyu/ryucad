@@ -5881,3 +5881,161 @@ fn a_coordinate_system_is_inspected_and_measured_as_itself() {
         crate::entity::Target::Datum("coordinate_system")
     );
 }
+
+/// ryucad 46.D: a bought part placed in one call, placed again by its
+/// part, each place one undo, and refused into a part.
+#[test]
+fn a_component_is_placed_in_one_call_and_placed_again_by_its_part() {
+    let (dir, mut s) = fresh();
+    let mut live = Live::new();
+    fs::write(
+        dir.path().join("components.json"),
+        crate::doc::canonical::to_string(&json!({"format": 1, "kind": "ryucad.components",
+            "series": {"EDLA": {"family": "socket_head_screw", "supplier": "JLCMC",
+                "sizes": {"M3": {"head_diameter": "5.5 mm", "head_height": "3 mm",
+                                 "socket_across_flats": "2.5 mm", "socket_depth": "1.3 mm"}}}}})),
+    )
+    .unwrap();
+    call_live(
+        &mut s,
+        &mut live,
+        None,
+        "part.create",
+        json!({"part": "frame", "kind": "assembly"}),
+    )
+    .unwrap();
+    let place = json!({"source": "EDLA-S1-M3-L8", "into": "frame", "series": "EDLA",
+                       "size": "M3", "dimensions": {"length": "8 mm"},
+                       "placement": {"origin": [10, 0, 0]}});
+    // A dry run writes nothing, and says where each number came from.
+    let mut dry = place.clone();
+    dry["dry_run"] = json!(true);
+    let d = call_live(&mut s, &mut live, None, "components.place", dry).unwrap();
+    assert_eq!(d["part"], "edla-s1-m3-l8");
+    assert_eq!(d["created"], true);
+    assert_eq!(d["sources"]["length"], "given");
+    assert_eq!(d["sources"]["head_height"], "components.json");
+    assert!(!dir.path().join("parts/edla-s1-m3-l8").exists());
+    let v = call_live(&mut s, &mut live, None, "components.place", place.clone()).unwrap();
+    assert_eq!(v["part"], "edla-s1-m3-l8");
+    assert_eq!(v["created"], true);
+    let props = call(&mut s, "props.get", json!({"part": "edla-s1-m3-l8"})).unwrap();
+    let text = props.to_string();
+    assert!(text.contains("\"buy\""), "{props}");
+    assert!(text.contains("Socket head screw M3 x 8 mm"), "{props}");
+    // Placed again: the same part, a second instance.
+    let w = call_live(&mut s, &mut live, None, "components.place", place).unwrap();
+    assert_eq!(w["created"], false);
+    let frame = Id::parse("frame", "part").unwrap();
+    assert_eq!(s.rebuilt(&frame).unwrap().failed(), 0);
+    assert_eq!(s.project().part(&frame).unwrap().order().len(), 2);
+    // Each place is one undo: the second undone leaves one instance and
+    // the part; the first undone leaves neither.
+    call_live(&mut s, &mut live, None, "undo", json!({})).unwrap();
+    assert_eq!(s.project().part(&frame).unwrap().order().len(), 1);
+    assert!(dir.path().join("parts/edla-s1-m3-l8").exists());
+    call_live(&mut s, &mut live, None, "undo", json!({})).unwrap();
+    assert_eq!(s.project().part(&frame).unwrap().order().len(), 0);
+    assert!(!dir.path().join("parts/edla-s1-m3-l8").exists());
+    // Into a part: refused, with the hint to insert it.
+    call(&mut s, "part.create", json!({"part": "plate"})).unwrap();
+    let e = call(
+        &mut s,
+        "components.place",
+        json!({"source": "EDLA-S1-M3-L8", "into": "plate", "series": "EDLA", "size": "M3",
+               "dimensions": {"length": "8 mm"}}),
+    )
+    .unwrap_err();
+    assert_eq!(e.details["reason"], "not_an_assembly");
+    assert!(e.details["hint"].as_str().unwrap().contains("insert"));
+    // A part of that ID that isn't a component: refused.
+    call(&mut s, "part.create", json!({"part": "edla-s1-m3-l8"})).unwrap();
+    let e = call(
+        &mut s,
+        "components.place",
+        json!({"source": "EDLA-S1-M3-L8", "into": "frame", "series": "EDLA", "size": "M3",
+               "dimensions": {"length": "8 mm"}}),
+    )
+    .unwrap_err();
+    assert_eq!(e.details["reason"], "part_taken");
+}
+
+/// ryucad 46.D: components.update and components.families.
+#[test]
+fn a_component_updates_from_components_json_and_families_list_their_dimensions() {
+    let (dir, mut s) = crate::testing::fresh();
+    let write_table = |h: &str| {
+        std::fs::write(
+            dir.path().join("components.json"),
+            crate::doc::canonical::to_string(&json!({"format": 1, "kind": "ryucad.components",
+                "series": {"EDLA": {"family": "socket_head_screw", "supplier": "JLCMC",
+                    "sizes": {"M3": {"head_diameter": "5.5 mm", "head_height": h,
+                                     "socket_across_flats": "2.5 mm", "socket_depth": "1.3 mm"}}}}})),
+        )
+        .unwrap();
+    };
+    write_table("3 mm");
+    s.reload().unwrap();
+    call(
+        &mut s,
+        "part.create",
+        json!({"part": "frame", "kind": "assembly"}),
+    )
+    .unwrap();
+    call(
+        &mut s,
+        "components.place",
+        json!({"source": "EDLA-S1-M3-L8", "into": "frame",
+        "series": "EDLA", "size": "M3", "dimensions": {"length": "8 mm"}}),
+    )
+    .unwrap();
+    // components.json moving moves no placed part.
+    write_table("3.2 mm");
+    s.reload().unwrap();
+    let f = call(
+        &mut s,
+        "feature.show",
+        json!({"part": "edla-s1-m3-l8", "id": "component"}),
+    )
+    .unwrap();
+    assert_eq!(f["dimensions"]["head_height"], "3 mm");
+    // components.update reads it again; what it gives wins.
+    let v = call(
+        &mut s,
+        "components.update",
+        json!({"part": "edla-s1-m3-l8", "dimensions": {"length": "10 mm"}}),
+    )
+    .unwrap();
+    assert_eq!(v["changed"], json!(["head_height", "length"]));
+    let f = call(
+        &mut s,
+        "feature.show",
+        json!({"part": "edla-s1-m3-l8", "id": "component"}),
+    )
+    .unwrap();
+    assert_eq!(f["dimensions"]["head_height"], "3.2 mm");
+    assert_eq!(f["dimensions"]["length"], "10 mm");
+    // Every family, its dimensions and its thread.
+    let fams = call(&mut s, "components.families", json!({})).unwrap();
+    let names: Vec<&str> = fams["families"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["family"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "socket_head_screw",
+            "button_head_screw",
+            "countersunk_screw",
+            "slot_t_nut",
+            "press_in_nut",
+            "rubber_mount"
+        ]
+    );
+    assert_eq!(
+        fams["families"][5]["optional"],
+        json!(["stud_length", "bore_depth"])
+    );
+}

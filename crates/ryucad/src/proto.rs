@@ -1578,6 +1578,56 @@ pub enum Request {
     /// What the hole standards hold: `threads`, `fasteners` or `drills`,
     /// optionally one standard (or drill series) and size, each value
     /// with its source.
+    /// A bought part placed in an assembly in one call (ryucad 46.D): its
+    /// component part made the first time (from components.json and what
+    /// is given), then an instance of it. One undo.
+    #[serde(rename = "components.place")]
+    ComponentsPlace {
+        /// A part number, or `SERIES:SIZE`.
+        source: String,
+        into: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        series: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        family: Option<String>,
+        #[serde(default, skip_serializing_if = "Map::is_empty")]
+        dimensions: Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ends: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        supplier: Option<String>,
+        /// The instance's ID.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placement: Option<PlacementArg>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+    },
+    /// A component part's dimensions read again from components.json (its
+    /// series and size), what is given winning (ryucad 46.D).
+    #[serde(rename = "components.update")]
+    ComponentsUpdate {
+        part: String,
+        #[serde(default, skip_serializing_if = "Map::is_empty")]
+        dimensions: Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+    },
+    /// The component families: each one's dimensions, which are angles,
+    /// and its thread.
+    #[serde(rename = "components.families")]
+    ComponentsFamilies {},
     #[serde(rename = "standards.list")]
     StandardsList {
         table: String,
@@ -3191,6 +3241,8 @@ impl Request {
                 | Request::PdmNewId { .. }
                 | Request::PdmConfigure { .. }
                 | Request::PropsSet { .. }
+                | Request::ComponentsPlace { dry_run: false, .. }
+                | Request::ComponentsUpdate { dry_run: false, .. }
                 | Request::BomRenumber { .. }
                 | Request::MaterialsSet { .. }
                 | Request::MaterialsDelete { .. }

@@ -227,6 +227,77 @@ pub fn resolve(table: Option<&Components>, ask: &Ask) -> Result<Resolved> {
         sources,
     })
 }
+/// A `components.place`.
+pub struct Place {
+    pub ask: Ask,
+    pub into: String,
+    pub part: Option<String>,
+    pub id: Option<String>,
+    pub placement: Option<crate::proto::PlacementArg>,
+    pub expected: Option<String>,
+    pub dry_run: bool,
+}
+
+/// The project's components.json, if it has one. Nothing a rebuild does
+/// reads it, so it is read from the folder when a component is placed or
+/// updated.
+pub fn table(session: &crate::session::Session) -> Result<Option<Components>> {
+    let path = session.root().join(COMPONENTS);
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(Error::new(Code::Io, format!("{COMPONENTS}: {e}")).with("path", COMPONENTS));
+        }
+    };
+    let v: Value = serde_json::from_slice(&bytes).map_err(|e| {
+        Error::new(Code::InvalidJson, format!("{COMPONENTS}: {e}")).with("path", COMPONENTS)
+    })?;
+    crate::doc::components::from_json(&v)
+        .map(Some)
+        .map_err(|e| e.with("path", COMPONENTS))
+}
+
+/// Part `p`'s component feature, if it is a component part.
+pub fn component_of(
+    p: &crate::doc::project::Part,
+) -> Option<(&Id, &crate::doc::component::Component)> {
+    p.order().iter().find_map(|fid| {
+        let c = p.features.get(fid)?.as_ref().ok()?.component()?;
+        Some((fid, c))
+    })
+}
+
+/// A new component part's name: its family's title, thread and, for a
+/// screw, length: `Socket head screw M3 x 8 mm`.
+pub fn title(fields: &Value) -> String {
+    let fam = crate::doc::component::family(fields["family"].as_str().unwrap_or_default());
+    let mut s = fam.map_or("Component", |f| f.title).to_owned();
+    if let Some(z) = fields["thread"]["size"].as_str() {
+        s.push_str(&format!(" {z}"));
+    }
+    if fam.is_some_and(|f| f.fastener.is_some())
+        && let Some(l) = fields["dimensions"]["length"].as_str()
+    {
+        s.push_str(&format!(" x {l}"));
+    }
+    s
+}
+
+/// `components.families`.
+pub fn families() -> Value {
+    use crate::doc::component::{FAMILIES, Threaded};
+    json!({"families": FAMILIES.iter().map(|f| json!({
+        "family": f.name, "title": f.title, "required": f.required, "optional": f.optional,
+        "angles": f.angles, "fastener": f.fastener,
+        "thread": match f.threaded {
+            Threaded::External => "external",
+            Threaded::Internal => "internal",
+            Threaded::Ends => "ends",
+        },
+    })).collect::<Vec<_>>()})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
