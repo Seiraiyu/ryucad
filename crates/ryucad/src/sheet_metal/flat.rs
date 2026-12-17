@@ -495,10 +495,21 @@ pub fn get(
                 })
             })
             .map(|mut v| {
-                if let Some(m) = f.marks.iter().find(|m| v["ref"] == m.reference.as_str())
-                    && !m.mark.path.is_empty()
-                {
-                    v["path_mm"] = pts(&m.mark.path);
+                if let Some(m) = f.marks.iter().find(|m| v["ref"] == m.reference.as_str()) {
+                    if !m.mark.path.is_empty() {
+                        v["path_mm"] = pts(&m.mark.path);
+                    }
+                    // Open ends (ryucad 45.A): the outline's sides on the
+                    // blank's edge, and the file's choices.
+                    if !m.mark.open.is_empty() {
+                        v["open_sides"] = json!(m.mark.open);
+                    }
+                    if let Some(e) = m.ends {
+                        v["ends"] = json!(e);
+                    }
+                    if !m.open_along.is_empty() {
+                        v["open_along"] = json!(m.open_along);
+                    }
                 }
                 v
             })

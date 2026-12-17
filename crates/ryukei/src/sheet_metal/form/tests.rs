@@ -117,6 +117,7 @@ fn boss_form(b: &Body) -> Form {
     Form {
         name: Name::from_u128(77),
         faces: boss_faces(b),
+        open: Vec::new(),
     }
 }
 
@@ -179,6 +180,7 @@ fn at(x: f64, y: f64, up: bool, shape: FormShape) -> FormSpec {
         shape,
         radius: 0.0005,
         chain: Vec::new(),
+        open: Vec::new(),
     }
 }
 
@@ -654,6 +656,7 @@ fn a_path_form_without_its_path_is_refused_as_its_length() {
             width: 0.006,
             depth: 0.0015,
             profile: super::super::BeadProfile::Round,
+            ends: [super::super::BeadEnd::Round; 2],
         },
     );
     assert!(matches!(
@@ -690,6 +693,7 @@ fn bead_at(up: bool, width: f64, profile: super::super::BeadProfile) -> FormSpec
                 width,
                 depth: 0.0015,
                 profile,
+                ends: [super::super::BeadEnd::Round; 2],
             },
         )
     }
@@ -894,4 +898,218 @@ fn a_path_forms_outline_reaches_as_its_tools_do() {
             );
         }
     }
+}
+
+#[test]
+fn a_model_of_closed_forms_reads_as_before_and_open_faces_show_when_held() {
+    let mut x = super::super::FormIn {
+        name: Name::from_u128(7),
+        faces: vec![Name::from_u128(8)],
+        flange: 0,
+        open: Vec::new(),
+    };
+    assert_eq!(
+        format!("{x:?}"),
+        format!(
+            "FormIn {{ name: {:?}, faces: [{:?}], flange: 0 }}",
+            x.name, x.faces[0]
+        )
+    );
+    x.open.push(Name::from_u128(9));
+    assert!(format!("{x:?}").ends_with(&format!("open: [{:?}] }}", x.open[0])));
+    assert_eq!(
+        super::super::BeadEnd::default(),
+        super::super::BeadEnd::Round
+    );
+}
+
+/// A straight 30 mm bead from the frame's origin along its x, its ends
+/// `ends`.
+fn open_bead_at(
+    up: bool,
+    profile: super::super::BeadProfile,
+    ends: [super::super::BeadEnd; 2],
+) -> FormSpec {
+    use super::section::line;
+    let width = match profile {
+        super::super::BeadProfile::Round => 0.005,
+        super::super::BeadProfile::Flat => 0.010,
+    };
+    FormSpec {
+        chain: vec![line(1, Point2::new(0.0, 0.0), Point2::new(0.03, 0.0)).unwrap()],
+        ..at(
+            0.0,
+            0.04,
+            up,
+            FormShape::Bead {
+                width,
+                depth: 0.0015,
+                profile,
+                ends,
+            },
+        )
+    }
+}
+
+#[test]
+fn a_bead_open_at_both_ends_is_its_sweep_and_its_cut_runs_past_both() {
+    use super::super::BeadEnd::Open;
+    use super::super::BeadProfile::{Flat, Round};
+    for up in [true, false] {
+        for p in [Round, Flat] {
+            let s = open_bead_at(up, p, [Open, Open]);
+            let (piece, cut, half) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+            assert!(crate::check::check(&piece).is_empty(), "{up} {p:?}");
+            assert!(crate::check::check(&cut).is_empty(), "{up} {p:?}");
+            // The piece spans the path exactly; the cut `2t` past each end.
+            let span = |b: &Body| {
+                b.vertices()
+                    .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], v| {
+                        let x = b.vertex(v).unwrap().point.x;
+                        [lo.min(x), hi.max(x)]
+                    })
+            };
+            let [lo, hi] = span(&piece);
+            assert!(lo.abs() < 1e-12 && (hi - 0.03).abs() < 1e-12, "{lo} {hi}");
+            let [lo, hi] = span(&cut);
+            assert!(
+                (lo + 2.0 * T).abs() < 1e-12 && (hi - 0.03 - 2.0 * T).abs() < 1e-12,
+                "{lo} {hi}"
+            );
+            assert!(half > 0.0025);
+        }
+    }
+}
+
+/// A flat bead too narrow for a round end (its end's torus would be a
+/// spindle) is no trouble open at both ends.
+#[test]
+fn a_narrow_flat_bead_open_at_both_ends_builds() {
+    use super::super::BeadEnd::Open;
+    let mut s = open_bead_at(true, super::super::BeadProfile::Flat, [Open, Open]);
+    if let FormShape::Bead { width, .. } = &mut s.shape {
+        *width = 0.005;
+    }
+    super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+}
+
+/// A strip along the sheet's `y = 0` edge: from (40, 0) along the edge
+/// to (80, 0) (open), up the side to a 5 mm corner, across at y = 20 and
+/// down again, counterclockwise, keys 10-15, `open` its first line.
+fn edge_strip(up: bool) -> FormSpec {
+    use super::section::{arc, line};
+    let p = Point2::new;
+    let (x0, x1, h, rc) = (0.04, 0.08, 0.02, 0.005);
+    FormSpec {
+        chain: vec![
+            line(10, p(x0, 0.0), p(x1, 0.0)).unwrap(),
+            line(11, p(x1, 0.0), p(x1, h - rc)).unwrap(),
+            arc(
+                12,
+                p(x1 - rc, h - rc),
+                rc,
+                p(x1, h - rc),
+                p(x1 - rc, h),
+                true,
+            )
+            .unwrap(),
+            line(13, p(x1 - rc, h), p(x0 + rc, h)).unwrap(),
+            arc(
+                14,
+                p(x0 + rc, h - rc),
+                rc,
+                p(x0 + rc, h),
+                p(x0, h - rc),
+                true,
+            )
+            .unwrap(),
+            line(15, p(x0, h - rc), p(x0, 0.0)).unwrap(),
+        ],
+        open: vec![0],
+        ..at(
+            0.0,
+            0.0,
+            up,
+            FormShape::Offset {
+                height: 0.002,
+                run: 0.002,
+            },
+        )
+    }
+}
+
+#[test]
+fn an_offset_open_along_an_edge_has_no_ramp_there_and_its_cut_runs_past_it() {
+    for up in [true, false] {
+        let s = edge_strip(up);
+        let (piece, cut, reach) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+        assert!(crate::check::check(&piece).is_empty(), "{up}");
+        assert!(crate::check::check(&cut).is_empty(), "{up}");
+        let lo_y = |b: &Body| {
+            b.vertices()
+                .map(|v| b.vertex(v).unwrap().point.y)
+                .fold(f64::INFINITY, f64::min)
+        };
+        // The piece stops in the wall's plane; the cut `2t` past it.
+        assert!(lo_y(&piece).abs() < 1e-12, "{}", lo_y(&piece));
+        assert!((lo_y(&cut) + 2.0 * T).abs() < 1e-12, "{}", lo_y(&cut));
+        assert!((reach - (0.002 + (0.0005 + T) + T)).abs() < 1e-15);
+    }
+}
+
+#[test]
+fn an_open_stretch_must_be_a_lone_line_and_not_the_whole_loop() {
+    let width = |s: &FormSpec| {
+        matches!(
+            super::tools::tools(OpKey(3), OpKey(4), s, T),
+            Err(crate::Error::InvalidSheetMetal(
+                SheetMetalError::BadFormSize {
+                    what: crate::FormSize::Width,
+                    ..
+                }
+            ))
+        )
+    };
+    // An arc.
+    assert!(width(&FormSpec {
+        open: vec![2],
+        ..edge_strip(true)
+    }));
+    // Two neighbours.
+    assert!(width(&FormSpec {
+        open: vec![0, 1],
+        ..edge_strip(true)
+    }));
+    // Out of range.
+    assert!(width(&FormSpec {
+        open: vec![6],
+        ..edge_strip(true)
+    }));
+}
+
+#[test]
+fn an_open_footprint_ends_on_its_wall_and_names_its_open_sides() {
+    use super::super::BeadEnd::{Open, Round};
+    use super::super::BeadProfile::Round as R;
+    // A bead open at its start (x = 0 in the frame: the sheet's x = 0).
+    let s = open_bead_at(true, R, [Open, Round]);
+    let (pts, open) = super::form_footprint(&s, T).unwrap();
+    assert!(pts.iter().all(|p| p.x >= -1e-12), "{pts:?}");
+    assert_eq!(open.len(), 1);
+    let k = open[0];
+    let (a, b) = (pts[k], pts[(k + 1) % pts.len()]);
+    assert!(a.x.abs() < 1e-12 && b.x.abs() < 1e-12, "{a:?} {b:?}");
+    // Open at both ends: two open sides, the polygon all between.
+    let (pts, open) = super::form_footprint(&open_bead_at(true, R, [Open, Open]), T).unwrap();
+    assert_eq!(open.len(), 2);
+    assert!(pts.iter().all(|p| p.x >= -1e-12 && p.x <= 0.03 + 1e-12));
+    // A strip: its one open side on y = 0, nothing below it.
+    let (pts, open) = super::form_footprint(&edge_strip(true), T).unwrap();
+    assert!(pts.iter().all(|p| p.y >= -1e-12));
+    assert_eq!(open.len(), 1);
+    let k = open[0];
+    assert!(pts[k].y.abs() < 1e-12 && pts[(k + 1) % pts.len()].y.abs() < 1e-12);
+    // A closed form has none.
+    let (_, open) = super::form_footprint(&open_bead_at(true, R, [Round, Round]), T).unwrap();
+    assert!(open.is_empty());
 }

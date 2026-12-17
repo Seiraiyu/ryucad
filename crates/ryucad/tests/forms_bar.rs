@@ -66,6 +66,7 @@ fn specs(places: &[[f64; 2]], shape: FormShape, up: bool, base: u128) -> Vec<For
             shape,
             radius: 0.001,
             chain: Vec::new(),
+            open: Vec::new(),
         })
         .collect()
 }
@@ -207,6 +208,7 @@ fn the_forms_bar() {
                 Form {
                     name: sp.key,
                     faces,
+                    open: Vec::new(),
                 }
             })
             .collect();

@@ -237,9 +237,10 @@ fn feature(walk: &mut Walk, base: Option<&Value>, ours: &Value, theirs: &Value) 
             &["thread", "fastener", "fit", "tolerance", "near", "far"],
         ),
         // A form's ramp is one value: its angle and its run are one
-        // choice (ryucad 42.B).
+        // choice (ryucad 42.B); a bead's ends and an offset's open_along
+        // are one value each (ryucad 45.A).
         Some(b) if same_type && ty(b).0 == Some(json!("form")) => {
-            atomic(walk, b, ours, theirs, &["ramp"])
+            atomic(walk, b, ours, theirs, &["ramp", "ends", "open_along"])
         }
         // A cosmetic thread's thread is one value, as a hole's is, and so is
         // its start.
@@ -1339,6 +1340,34 @@ mod tests {
             &bead(json!(["l1", "l2"])),
         );
         assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/path"]);
+    }
+
+    #[test]
+    fn a_beads_ends_and_an_offsets_open_along_are_one_value_each() {
+        let bead = |ends: Value| {
+            json!({"format": 32, "kind": "ryucad.feature", "type": "form",
+                   "target": "plate", "sketch": "t", "path": ["l1"],
+                   "shape": "bead", "width": "6 mm", "depth": "2 mm",
+                   "ends": ends})
+        };
+        let m = merge(
+            Some(&bead(json!(["round", "open"]))),
+            &bead(json!(["open", "open"])),
+            &bead(json!(["round", "round"])),
+        );
+        assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/ends"]);
+        let offset = |along: Value| {
+            json!({"format": 32, "kind": "ryucad.feature", "type": "form",
+                   "target": "plate", "sketch": "t", "loops": ["r1"],
+                   "shape": "offset", "height": "3 mm",
+                   "ramp": {"angle": "45 deg"}, "open_along": along})
+        };
+        let m = merge(
+            Some(&offset(json!(["r1"]))),
+            &offset(json!(["r1", "r5"])),
+            &offset(json!(["r5"])),
+        );
+        assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/open_along"]);
     }
 
     #[test]
