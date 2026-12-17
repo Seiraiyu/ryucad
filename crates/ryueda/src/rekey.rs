@@ -45,6 +45,157 @@ pub(crate) fn commit(
     Ok(touched)
 }
 
+/// The writes that move every user of rail `rail` onto the net `target`
+/// (`<block>/<net>`), the rail's file deleted, and the layout's power
+/// ports dropped (named in the second value). Refused when a pin or port
+/// on the rail is in another block, or when a board's design holds the
+/// block other than once.
+pub(crate) fn onto_net(
+    session: &Session,
+    rail: &crate::id::Id,
+    target: &str,
+) -> crate::error::Result<(Writes, Vec<String>)> {
+    use crate::error::{Code, Error};
+    let p = session.project();
+    let (b, net, _) = crate::partcmd::net(p, target)?;
+    let block = b.id.to_string();
+    let using = crate::write::users(p, &crate::conn::Node::Rail(rail.clone()), None);
+    let others: std::collections::BTreeSet<&str> = using
+        .iter()
+        .filter(|u| !u.starts_with("board/"))
+        .filter_map(|u| u.split('/').next())
+        .filter(|ub| *ub != block)
+        .collect();
+    if !others.is_empty() {
+        let list: Vec<&str> = others.iter().copied().collect();
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!(
+                "rail {rail} is used in {} as well as {block}: reassign it to a rail, or move those first",
+                list.join(", ")
+            ),
+        )
+        .with("param", "reassign")
+        .with("blocks", &list));
+    }
+    let f = files(session);
+    let mut w = Writes::default();
+    let mut dropped = Vec::new();
+    let key = format!("rail:{rail}");
+    for (path, bytes) in &f {
+        let Some(mut v) = json_of(bytes) else {
+            continue;
+        };
+        let seg: Vec<&str> = path.trim_end_matches(".json").split('/').collect();
+        let mut hit = false;
+        match seg.as_slice() {
+            ["blocks", bb, "components" | "instances", _] if *bb == block => {
+                for k in ["pins", "ports"] {
+                    for x in v
+                        .get_mut(k)
+                        .and_then(Value::as_object_mut)
+                        .into_iter()
+                        .flat_map(|m| m.values_mut())
+                    {
+                        if x.get("rail").and_then(Value::as_str) == Some(rail.as_str()) {
+                            *x = json!(net.to_string());
+                            hit = true;
+                        }
+                    }
+                }
+            }
+            ["blocks", bb, "layout"] if *bb == block => {
+                let mut gone = false;
+                for k in ["placed", "text"] {
+                    if let Some(m) = v.get_mut(k).and_then(Value::as_object_mut)
+                        && m.remove(&key).is_some()
+                    {
+                        gone = true;
+                    }
+                }
+                if let Some(m) = v.get_mut("labels").and_then(Value::as_object_mut)
+                    && let Some(x) = m.remove(&key)
+                {
+                    m.insert(net.to_string(), x);
+                    hit = true;
+                }
+                if gone {
+                    dropped.push(format!("{block}/{key}"));
+                }
+                hit |= gone;
+            }
+            ["boards", board, "tracks" | "vias" | "pours" | "channels", _]
+                if v.get("net").and_then(Value::as_str) == Some(key.as_str()) =>
+            {
+                v["net"] = json!(local_of_block(&f, board, &block, net.as_str())?);
+                hit = true;
+            }
+            _ => {}
+        }
+        if hit {
+            w.0.push((path.clone(), Some(crate::canonical::to_string(&v))));
+        }
+    }
+    w.delete(crate::topcmd::rail_path(rail));
+    Ok((w, dropped))
+}
+
+/// The local ref of net `net` of `block` on board `board`: `net` when the
+/// block is the board's design's root, `<path>/<net>` at its one
+/// occurrence; refused when it occurs other than once.
+fn local_of_block(
+    files: &Files,
+    board: &str,
+    block: &str,
+    net: &str,
+) -> crate::error::Result<String> {
+    use crate::error::{Code, Error};
+    let read = |p: String, k: &str| {
+        files
+            .get(&p)
+            .and_then(|b| json_of(b))
+            .and_then(|v| v[k].as_str().map(str::to_owned))
+            .unwrap_or_default()
+    };
+    let design = read(format!("boards/{board}/board.json"), "design");
+    let root = read(format!("designs/{design}.json"), "root");
+    let mut found = Vec::new();
+    let mut stack = vec![(root, String::new())];
+    while let Some((at, path)) = stack.pop() {
+        if at == block {
+            found.push(path.clone());
+        }
+        let prefix = format!("blocks/{at}/instances/");
+        for (p, b) in files.range(prefix.clone()..) {
+            let Some(rest) = p.strip_prefix(&prefix) else {
+                break;
+            };
+            let Some(iid) = rest.strip_suffix(".json") else {
+                continue;
+            };
+            if let Some(of) = json_of(b).and_then(|v| v["of"].as_str().map(str::to_owned)) {
+                let at = match path.as_str() {
+                    "" => iid.to_owned(),
+                    p => format!("{p}/{iid}"),
+                };
+                stack.push((of, at));
+            }
+        }
+    }
+    match found.as_slice() {
+        [one] if one.is_empty() => Ok(net.to_owned()),
+        [one] => Ok(format!("{one}/{net}")),
+        _ => Err(Error::new(
+            Code::InvalidParam,
+            format!(
+                "board {board}'s design holds block {block} {} times: its copper on the rail can't go to one net; reassign to a rail",
+                found.len()
+            ),
+        )
+        .with("param", "reassign")),
+    }
+}
+
 /// The object's own file under its ID `id`.
 fn own(what: &Renamed, id: &str) -> String {
     match what {

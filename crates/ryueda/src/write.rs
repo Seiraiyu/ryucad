@@ -536,6 +536,26 @@ pub fn users(p: &Project, node: &Node, within: Option<&Id>) -> Vec<String> {
             }
         }
     }
+    // A rail's copper on the boards too (ryueda 15.B, #1592: pins moved,
+    // tracks left).
+    if let (Node::Rail(r), None) = (node, within) {
+        let net = format!("rail:{r}");
+        for (board, b) in &p.boards {
+            let tracks = b.tracks.iter().filter_map(|(i, l)| {
+                let t = l.item.as_ref().ok()?;
+                (t.net == net).then(|| format!("board/{board}/tracks/{i}"))
+            });
+            let vias = b.vias.iter().filter_map(|(i, l)| {
+                let v = l.item.as_ref().ok()?;
+                (v.net == net).then(|| format!("board/{board}/vias/{i}"))
+            });
+            let pours = b.pours.iter().filter_map(|(i, l)| {
+                let x = l.item.as_ref().ok()?;
+                (x.net == net).then(|| format!("board/{board}/pours/{i}"))
+            });
+            out.extend(tracks.chain(vias).chain(pours));
+        }
+    }
     out
 }
 

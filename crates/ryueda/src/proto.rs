@@ -882,6 +882,10 @@ pub enum Request {
     #[serde(rename = "rail.delete")]
     RailDelete {
         rail: String,
+        /// Where everything on the rail goes first (ryueda 15.B): a rail
+        /// or `<block>/<net>`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reassign: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },

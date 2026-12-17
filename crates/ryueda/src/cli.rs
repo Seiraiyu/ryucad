@@ -2242,9 +2242,15 @@ enum RailCmd {
         #[command(flatten)]
         expect: Expect,
     },
-    /// Delete a rail no pin or port names.
+    /// Delete a rail no pin, port or board item names, or reassign what
+    /// does.
     Delete {
         rail: String,
+        /// Move everything on the rail (pins, ports, tracks, vias, pours,
+        /// channels, power ports) to TARGET first: a rail (rail:<name>)
+        /// or a net of the one block that uses it (<block>/<net>).
+        #[arg(long, value_name = "TARGET")]
+        reassign: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -6849,8 +6855,13 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             intent: intent.args(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Rail(RailCmd::Delete { rail, expect }) => Request::RailDelete {
+        Command::Rail(RailCmd::Delete {
+            rail,
+            reassign,
+            expect,
+        }) => Request::RailDelete {
             rail: rail.clone(),
+            reassign: reassign.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Rail(RailCmd::List) => Request::RailList {},

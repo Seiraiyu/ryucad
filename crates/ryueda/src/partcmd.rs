@@ -465,7 +465,7 @@ fn port_named(p: &Project, b: &BlockFiles, reference: &str) -> String {
 
 /// The net a request names (`<block>/<net>`, the net by ID or name), as
 /// read.
-fn net<'a>(p: &'a Project, text: &str) -> Result<(&'a BlockFiles, Id, conn::Net)> {
+pub(crate) fn net<'a>(p: &'a Project, text: &str) -> Result<(&'a BlockFiles, Id, conn::Net)> {
     let Some((block, name)) = text.split_once('/') else {
         return Err(
             Error::new(Code::InvalidParam, "name a net as <block>/<net>").with("reference", text),

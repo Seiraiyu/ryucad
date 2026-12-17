@@ -2617,8 +2617,14 @@ fn dispatch(
         ),
         Request::RailDelete {
             rail,
+            reassign,
             expected_revision,
-        } => topcmd::rail_delete(session, &rail, expected_revision.as_deref()),
+        } => topcmd::rail_delete(
+            session,
+            &rail,
+            reassign.as_deref(),
+            expected_revision.as_deref(),
+        ),
         Request::Annotate {
             design,
             order,

@@ -1839,6 +1839,68 @@ fn via_and_pour_edit_take_a_net() {
     );
 }
 
+/// ryueda 15.B (#1592): a rail still named by tracks is refused, naming
+/// --reassign; with it, everything moves to the target and the rail
+/// goes, one change, one undo.
+#[test]
+fn rail_delete_reassign_moves_everything_and_deletes_the_rail() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    p.ok(&["rail", "add", "3V3B", "--id", "v3b"]);
+    let e = p.fails(&["rail", "delete", "3V3"], "has_dependents", 1);
+    assert!(e["message"].as_str().unwrap().contains("--reassign"), "{e}");
+    let before = ryueda_files(&p.daemon.join("board"));
+    let v = p.ok(&["rail", "delete", "3V3", "--reassign", "rail:3V3B"]);
+    assert_eq!(v["deleted"], "rail/v3v3", "{v}");
+    let files = ryueda_files(&p.daemon.join("board"));
+    assert!(!files.contains_key("rails/v3v3.json"));
+    assert!(files.contains_key("rails/v3b.json"));
+    for (k, b) in &files {
+        assert!(
+            !String::from_utf8_lossy(b).contains("v3v3"),
+            "{k} still names v3v3"
+        );
+    }
+    assert_eq!(
+        p.ok(&["board", "status", breakout_board::BOARD])["nets"]["open"],
+        0
+    );
+    assert_eq!(p.run_in(&p.daemon, "board", &["undo"]).0, 0);
+    assert_eq!(ryueda_files(&p.daemon.join("board")), before);
+}
+
+/// Onto a net of the one block that uses the rail: its pins move to the
+/// net; onto a net of a block the rail's other users aren't in, refused.
+#[test]
+fn rail_delete_reassign_onto_a_net() {
+    let p = Pair::breakout();
+    p.ok(&["rail", "add", "AUX", "--id", "auxa"]);
+    p.ok(&["disconnect", "breakout/r1/1"]);
+    p.ok(&["connect", "breakout/r1/1", "rail:AUX"]);
+    p.ok(&["net", "add", "breakout", "AUXN", "--id", "auxn"]);
+    let v = p.ok(&["rail", "delete", "AUX", "--reassign", "breakout/auxn"]);
+    assert_eq!(v["deleted"], "rail/auxa", "{v}");
+    for top in [&p.direct, &p.daemon] {
+        let r1 = fs::read_to_string(top.join("board/blocks/breakout/components/r1.json")).unwrap();
+        assert!(r1.contains("\"auxn\""), "{r1}");
+        assert!(!top.join("board/rails/auxa.json").exists());
+    }
+    p.ok(&["rail", "add", "AUX2", "--id", "auxb"]);
+    p.ok(&["disconnect", "sensor/c1/1"]);
+    p.ok(&["connect", "sensor/c1/1", "rail:AUX2"]);
+    p.ok(&["disconnect", "breakout/r2/1"]);
+    p.ok(&["connect", "breakout/r2/1", "rail:AUX2"]);
+    let e = p.fails(
+        &["rail", "delete", "AUX2", "--reassign", "breakout/auxn"],
+        "invalid_param",
+        1,
+    );
+    assert!(e["message"].as_str().unwrap().contains("sensor"), "{e}");
+}
+
 /// ryueda 15.B: every path the CLI makes absolute is one a batch or a
 /// stdio line gets made absolute too (client::PATH_PARAMS).
 #[test]
