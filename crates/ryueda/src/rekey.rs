@@ -198,9 +198,175 @@ pub(crate) fn more(v: &mut Value, path: &str, what: &Renamed, files: &Files) -> 
             }
         }
         ["boards", board, "rules"] => hit |= waivers(v, board, what, files),
+        ["sims", _] => {
+            let mut fix = |x: &mut Value| {
+                if let Some(t) = x.as_str().map(str::to_owned)
+                    && let Some(m) = local(files, &t, what)
+                {
+                    *x = json!(m);
+                    hit = true;
+                }
+            };
+            if let Some(g) = v.get_mut("ground") {
+                fix(g);
+            }
+            for k in ["sources", "loads"] {
+                for x in v
+                    .get_mut(k)
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(at) = x.get_mut("at").and_then(Value::as_array_mut)
+                        && at.len() > 2
+                    {
+                        fix(&mut at[2]);
+                    }
+                }
+            }
+            for x in v
+                .get_mut("probes")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(n) = x.get_mut("net") {
+                    fix(n);
+                }
+            }
+        }
+        // `suggest.params` is a request's params as asked then, left alone:
+        // applying it goes through the request's own checks.
+        ["comments", _] => {
+            for pin in v
+                .get_mut("pins")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                let Some(r) = pin.get("ref").and_then(Value::as_str).map(str::to_owned) else {
+                    continue;
+                };
+                if let Some(m) = comment_ref(files, &r, what) {
+                    pin["ref"] = json!(m);
+                    hit = true;
+                }
+            }
+        }
+        ["review", _] => hit |= review(v, what, files),
         _ => {}
     }
     hit
+}
+
+/// A comment's pinned ref (`<block>/<net>`, `<block>/rail:<id>` or
+/// `<board>:net:<local ref>`) renamed with `what`, when it names it.
+fn comment_ref(files: &Files, r: &str, what: &Renamed) -> Option<String> {
+    match what {
+        Renamed::Net { block, old, to } if r == format!("{block}/{old}") => {
+            return Some(format!("{block}/{to}"));
+        }
+        Renamed::Rail { old, to } => {
+            if let Some(b) = r.strip_suffix(&format!("/rail:{old}")) {
+                return Some(format!("{b}/rail:{to}"));
+            }
+        }
+        _ => {}
+    }
+    let (b, n) = r.split_once(":net:")?;
+    local(files, n, what).map(|m| format!("{b}:net:{m}"))
+}
+
+/// A review record's flattened refs (`<design>:<local>`) renamed with
+/// `what` (`follow` moved its `<block>/<net>` ones), and every finding
+/// keyed again as the checks key it (`erc::finding_id` over its code, the
+/// record's design and its refs), so it still matches its finding.
+fn review(v: &mut Value, what: &Renamed, files: &Files) -> bool {
+    let design = v
+        .get("design")
+        .and_then(Value::as_str)
+        .and_then(|d| crate::id::Id::parse(d, "design").ok());
+    let Some(m) = v.get_mut("findings").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let mut hit = false;
+    let all: Vec<(String, Value)> = std::mem::take(m).into_iter().collect();
+    for (k, mut f) in all {
+        let mut moved = false;
+        for r in f
+            .get_mut("refs")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(s) = r.as_str().map(str::to_owned)
+                && s.contains(':')
+                && let Some(n) = local(files, &s, what)
+            {
+                *r = json!(n);
+                moved = true;
+            }
+        }
+        let key = match (
+            moved,
+            serde_json::from_value::<crate::error::Code>(f["code"].clone()),
+            &design,
+        ) {
+            (true, Ok(code), Some(d)) => {
+                let refs: Vec<String> = f["refs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|r| r.as_str().map(str::to_owned))
+                    .collect();
+                crate::erc::finding_id(code, d, &refs)
+            }
+            _ => k,
+        };
+        hit |= moved;
+        m.insert(key, f);
+    }
+    hit
+}
+
+/// `erc.json`'s waivers moved with `what` (Q2065): each waived finding
+/// before the write whose refs name the old key, keyed by the ID its
+/// renamed refs give. The waiver keeps only its reason and author, so the
+/// findings now are what say which refs it covered; a waiver whose
+/// finding isn't found (already stale) stays as it is.
+pub(crate) fn erc_waivers(
+    session: &Session,
+    what: &Renamed,
+    files: &Files,
+    w: &mut Writes,
+) -> crate::error::Result<()> {
+    let path = crate::project::ERC;
+    let Some(mut v) = files.get(path).and_then(|b| json_of(b)) else {
+        return Ok(());
+    };
+    let Some(ws) = v.get_mut("waivers").and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+    if ws.is_empty() {
+        return Ok(());
+    }
+    let mut moved = false;
+    for f in crate::erc::findings_now(session.project()) {
+        let Some(x) = ws.remove(&f.id) else { continue };
+        let refs: Vec<String> = f
+            .refs
+            .iter()
+            .map(|r| local(files, r, what).unwrap_or_else(|| r.clone()))
+            .collect();
+        let id = crate::erc::finding_id(f.code, &f.design, &refs);
+        moved |= id != f.id;
+        ws.insert(id, x);
+    }
+    if moved {
+        w.0.retain(|(p, _)| p != path);
+        w.0.push((path.to_owned(), Some(crate::canonical::to_string(&v))));
+    }
+    Ok(())
 }
 
 /// `text` (a board's net reference as typed: a local ref, perhaps after
@@ -408,6 +574,57 @@ mod tests {
             crate::board::drc::finding_id(code, "m", &["m:net:i2c_sda".into(), "R1/1".into()]);
         assert!(v["waivers"].get(&want).is_some(), "{v}");
         assert!(v["waivers"].get(&id).is_none(), "{v}");
+    }
+
+    #[test]
+    fn sims_reviews_and_comments_follow_a_net() {
+        let code = crate::error::Code::NetSinglePin;
+        let main = crate::id::Id::parse("main", "design").unwrap();
+        let key = crate::erc::finding_id(code, &main, &["main:sda".into()]);
+        let f = files(&[
+            ("blocks/main/nets/sda.json", json!({"name": "SDA"})),
+            ("designs/main.json", json!({"root": "main"})),
+            (
+                "sims/s1.json",
+                json!({"ground": "rail:gnd", "probes": [{"net": "sda"}],
+                       "sources": [{"at": ["R1/1", "R1/2", "sda"]}]}),
+            ),
+            (
+                "comments/c1.json",
+                json!({"pins": [{"ref": "main/sda"}, {"ref": "m:net:sda"}]}),
+            ),
+            (
+                "review/r1.json",
+                json!({"design": "main", "findings": {key.clone(): {"code": code,
+                    "severity": "warning", "refs": ["main:sda"], "message": "m",
+                    "status": "open"}}}),
+            ),
+        ]);
+        let w = writes_over(
+            &f,
+            &Renamed::Net {
+                block: "main".into(),
+                old: "sda".into(),
+                to: "i2c_sda".into(),
+            },
+        );
+        for p in ["sims/s1.json", "comments/c1.json", "review/r1.json"] {
+            let t =
+                w.0.iter()
+                    .find(|(q, _)| q == p)
+                    .unwrap_or_else(|| panic!("{p}"))
+                    .1
+                    .clone()
+                    .unwrap();
+            assert!(
+                !t.contains("\"sda\"") && !t.contains("/sda\"") && !t.contains(":sda\""),
+                "{p}: {t}"
+            );
+        }
+        let r = &written(&w)["review/r1.json"];
+        let want = crate::erc::finding_id(code, &main, &["main:i2c_sda".into()]);
+        assert!(r["findings"].get(&want).is_some(), "{r}");
+        assert!(r["findings"].get(&key).is_none(), "{r}");
     }
 
     #[test]
