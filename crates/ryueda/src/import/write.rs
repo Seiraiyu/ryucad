@@ -379,8 +379,26 @@ fn plan_boards(
                 None => dropped(k, "pour"),
             }
         }
-        for (k, h) in &b.holes {
-            routes.push((k, bf::HOLES, crate::board::file::value(h, bf::HOLE_KIND)));
+        for (k, (r, h)) in &b.holes {
+            // A plated hole's net (#1383): one no pad or rail is on leaves
+            // its ring of no net.
+            let net = r.as_ref().and_then(&net_of);
+            if r.is_some() && net.is_none() {
+                out.notes.push(
+                    Note::warning(
+                        Code::ImportDropped,
+                        &bk.key,
+                        &k.key,
+                        "a plated hole on a net no pad or rail of the design is on: its ring kept, of no net",
+                    )
+                    .with("reason", "no_net"),
+                );
+            }
+            routes.push((
+                k,
+                bf::HOLES,
+                crate::board::file::value(&bf::Hole { net, ..h.clone() }, bf::HOLE_KIND),
+            ));
         }
         for (k, x) in &b.keepouts {
             routes.push((

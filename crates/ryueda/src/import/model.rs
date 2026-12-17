@@ -185,7 +185,8 @@ pub struct Board {
     pub placements: BTreeMap<Vec<Key>, crate::board::file::Placement>,
     pub tracks: BTreeMap<Key, (NetRef, crate::board::file::Track)>,
     pub vias: BTreeMap<Key, (NetRef, crate::board::file::Via)>,
-    pub holes: BTreeMap<Key, crate::board::file::Hole>,
+    /// Holes, a plated one's net with it (#1383).
+    pub holes: BTreeMap<Key, (Option<NetRef>, crate::board::file::Hole)>,
     pub pours: BTreeMap<Key, (NetRef, crate::board::pour::Pour)>,
     pub keepouts: BTreeMap<Key, crate::board::keepout::Keepout>,
     pub drawings: BTreeMap<Key, crate::footprint::Graphic>,

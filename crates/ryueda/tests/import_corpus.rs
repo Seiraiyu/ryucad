@@ -388,10 +388,8 @@ const KNOWN_GERBER: &[(&str, &str, &str)] = &[
     // osm-l-bmc-som's inner rings (#1382) are gone: ryueda 22.B reads
     // its vias' remove_unused_layers, and In2/In4/In5/In7 differ by 28,
     // 226, 384 and 2 pixels, under FEW_PX.
-    // The plated mounting holes' rings.
-    ("lpddr4-test-board", "F.Cu", "#1383"),
-    ("lpddr4-test-board", "B.Cu", "#1383"),
-    ("lpddr4-test-board", "In2.Cu", "#1383"),
+    // lpddr4-test-board's plated mounting holes (#1383) have their rings:
+    // its board-only plated pads import as plated holes.
 ];
 
 /// Differing pixels too few to judge a layer's share by (about a square
