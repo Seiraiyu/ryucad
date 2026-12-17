@@ -7,7 +7,7 @@ use super::pour::PourInfo;
 use super::shapes::{BoardShapes, Obj, ObjShapes, Pieces};
 use rayon::prelude::*;
 use ryu_board::geom::{Point, Rect};
-use ryu_copper::connect::{Copper, IslandId, Landing, Node, Placement};
+use ryu_copper::connect::{Copper, IslandId, IslandView, Landing, Node, Placement};
 use ryu_copper::layout::{Hole, Item, NetPoint};
 use ryu_copper::measure::{Body, BodyOptions, Distance};
 use ryu_copper::netlist::{self, Open, Report};
@@ -35,6 +35,11 @@ pub struct Connectivity {
     /// Where each of the layout's points landed, in the points' order.
     pub placed: Vec<Placement<Key>>,
     pub report: Report<Key>,
+    /// The compare kept for the next edit (ryueda 21.C, #1129).
+    pub(crate) compare: netlist::Compare<Key>,
+    /// Every island, kept across edits (ryueda 21.C, #1127): what the
+    /// check's rules read instead of building `Copper::islands` again.
+    pub view: IslandView<Key>,
 }
 
 /// An unrouted connection: the nearest pair of pieces between two islands
@@ -57,13 +62,23 @@ pub fn connect(board: &str, s: &BoardShapes) -> Connectivity {
         .map(|p| copper.land(p.at, p.side))
         .collect();
     let placed: Vec<Placement<Key>> = landed.iter().map(|l| copper.placement_of(l)).collect();
-    let report = netlist::compare_placed(&copper, &built.layout.points, &placed);
+    let mut compare = netlist::Compare::default();
+    let view = IslandView::new(&copper);
+    let report = compare.apply(
+        &view,
+        &copper,
+        &built.layout.points,
+        &placed,
+        &BTreeSet::new(),
+    );
     Connectivity {
         built,
         copper,
         landed,
         placed,
         report,
+        compare,
+        view,
     }
 }
 
@@ -323,6 +338,7 @@ impl Connectivity {
             }
         }
         let marks = self.copper.take_marks();
+        let changed = self.copper.take_changed();
         drop(stage);
         let stage = crate::profile::stage("apply.read");
         let new = &self.built.layout;
@@ -367,8 +383,13 @@ impl Connectivity {
         self.placed = landed.iter().map(|l| copper.placement_of(l)).collect();
         self.landed = landed;
         drop(stage);
+        let stage = crate::profile::stage("apply.view");
+        let redone = self.view.apply(&self.copper, &changed);
+        drop(stage);
         let _stage = crate::profile::stage("apply.compare");
-        self.report = netlist::compare_placed(&self.copper, &new.points, &self.placed);
+        self.report = self
+            .compare
+            .apply(&self.view, &self.copper, &new.points, &self.placed, &redone);
         Some(Changed { keys, refs })
     }
 
