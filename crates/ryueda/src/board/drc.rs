@@ -131,10 +131,35 @@ pub fn unique(f: Vec<Finding>) -> Vec<Finding> {
 
 /// By code, then references.
 pub fn sort(f: &mut [Finding]) {
-    f.sort_by(|a, b| {
-        (json!(a.code).as_str().unwrap_or_default(), &a.refs)
-            .cmp(&(json!(b.code).as_str().unwrap_or_default(), &b.refs))
-    });
+    f.sort_by(order);
+}
+
+/// The findings' order: by code's name, then references. A code's name is
+/// printed only when two codes differ (ryueda 21.C: printing it every
+/// comparison was most of the merge).
+fn order(a: &Finding, b: &Finding) -> std::cmp::Ordering {
+    if a.code == b.code {
+        return a.refs.cmp(&b.refs);
+    }
+    (json!(a.code).as_str().unwrap_or_default(), &a.refs)
+        .cmp(&(json!(b.code).as_str().unwrap_or_default(), &b.refs))
+}
+
+/// Two sorted runs as one, as a stable sort of `a` then `b` orders them:
+/// on a tie, `a`'s first.
+fn merge_sorted(a: Vec<Finding>, b: Vec<Finding>) -> Vec<Finding> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut a, mut b) = (a.into_iter().peekable(), b.into_iter().peekable());
+    loop {
+        let take_a = match (a.peek(), b.peek()) {
+            (Some(x), Some(y)) => order(x, y) != std::cmp::Ordering::Greater,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        out.extend(if take_a { a.next() } else { b.next() });
+    }
+    out
 }
 
 /// The board's notices (5.A) as findings, and the placements: every
@@ -2483,28 +2508,31 @@ pub fn check_with(
         })
         .collect();
     let merge = crate::profile::stage("check.merge");
-    if let Some((old, d)) = prev {
-        // The scoped rules' findings that name nothing dirty stand.
-        let scope = Scope::Dirty(d);
-        raw.extend(
-            old.iter()
-                .filter(|f| {
-                    (SCOPED.contains(&f.code) && !scope.any(&f.refs) && kept_off_centre(f, scope))
-                        // Controlled impedance's findings of the nets not
-                        // judged again (ryueda 21.C).
-                        || (super::controlled::CODES.contains(&f.code)
-                            && ctx.impedance.as_ref().is_some_and(|n| {
-                                !f.details["net"].as_str().is_some_and(|x| n.contains(x))
-                            }))
-                })
-                .cloned(),
-        );
-    }
     sort(&mut raw);
+    if let Some((old, d)) = prev {
+        // The scoped rules' findings that name nothing dirty stand. The
+        // old ones are sorted already, so the two runs merge (ryueda
+        // 21.C), as sorting them together would order them.
+        let scope = Scope::Dirty(d);
+        let kept: Vec<Finding> = old
+            .iter()
+            .filter(|f| {
+                (SCOPED.contains(&f.code) && !scope.any(&f.refs) && kept_off_centre(f, scope))
+                    // Controlled impedance's findings of the nets not
+                    // judged again (ryueda 21.C).
+                    || (super::controlled::CODES.contains(&f.code)
+                        && ctx.impedance.as_ref().is_some_and(|n| {
+                            !f.details["net"].as_str().is_some_and(|x| n.contains(x))
+                        }))
+            })
+            .cloned()
+            .collect();
+        raw = merge_sorted(raw, kept);
+    }
     let mut findings = unique(raw.clone());
-    let unused = super::rules::apply_waivers(&mut findings, &rules.file.waivers, &board);
-    findings.extend(unused);
-    sort(&mut findings);
+    let mut unused = super::rules::apply_waivers(&mut findings, &rules.file.waivers, &board);
+    sort(&mut unused);
+    let findings = merge_sorted(findings, unused);
     drop(merge);
     Ok(BoardCheck {
         shapes: shapes.clone(),
@@ -2991,6 +3019,46 @@ mod tests {
                 }
             }
             assert_eq!(rule(Scope::Dirty(&d)), all, "{name}");
+        }
+    }
+
+    /// The merge of two sorted runs (ryueda 21.C) is the stable sort of
+    /// the first then the second: the order `sort` gave every check.
+    #[test]
+    fn two_sorted_runs_merge_as_a_stable_sort_orders_them() {
+        let codes = [
+            Code::DrcClearance,
+            Code::DrcMaskClearance,
+            Code::DrcHoleSpacing,
+            Code::DrcConnectOffCentre,
+        ];
+        let mut g = ryu_board::testing::Lcg::new(0x6d65_7267);
+        let mut run = |n: usize, tag: &str| -> Vec<Finding> {
+            let mut v: Vec<Finding> = (0..n)
+                .map(|i| {
+                    let code = codes[g.range(0, 3) as usize];
+                    let r = format!("b:track/t{}", g.range(0, 5));
+                    let mut f = finding(
+                        code,
+                        Severity::Error,
+                        "b",
+                        vec![r],
+                        String::new(),
+                        json!({}),
+                    );
+                    f.message = format!("{tag}{i}");
+                    f
+                })
+                .collect();
+            sort(&mut v);
+            v
+        };
+        for _ in 0..50 {
+            let (a, b) = (run(20, "a"), run(15, "b"));
+            let mut both = a.clone();
+            both.extend(b.iter().cloned());
+            sort(&mut both);
+            assert_eq!(merge_sorted(a, b), both);
         }
     }
 
