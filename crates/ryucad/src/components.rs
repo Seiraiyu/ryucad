@@ -16,6 +16,7 @@ pub mod cache;
 pub mod jlcmc;
 pub mod net;
 pub mod nuxt;
+pub mod sync;
 
 /// What a place or an update asks for.
 #[derive(Clone, Debug, Default)]
@@ -119,6 +120,16 @@ pub struct Connector {
     pub decode: fn(&str) -> Option<Decoded>,
     /// A series' catalogue PDF.
     pub datasheet: fn(&str) -> String,
+    /// Every series its site lists, read from `base`.
+    pub index: fn(&dyn ryueda_parts::fetch::Fetch, &str, &sync::Pace) -> Result<cache::Index>,
+    /// One series read from `base`: its pages, whole.
+    pub series: fn(
+        &dyn ryueda_parts::fetch::Fetch,
+        &str,
+        &sync::Pace,
+        &str,
+        &cache::Listed,
+    ) -> Result<cache::Series>,
 }
 
 /// Every catalogue source.

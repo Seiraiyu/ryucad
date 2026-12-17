@@ -8,8 +8,12 @@
 //! It records each series' catalogue PDF and never parses it. A page that
 //! doesn't read as expected is `components_source_refused`, never a guess.
 
-use super::cache::{Break, Listed, Model};
+use super::cache::{Break, Index, Listed, Model, Series};
+use super::sync::Pace;
 use crate::error::{Code, Error, Result};
+#[cfg(test)]
+use ryueda_parts::fetch::Method;
+use ryueda_parts::fetch::{Fetch, Request, unreachable};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
@@ -222,6 +226,124 @@ pub fn datasheet(series: &str) -> String {
         "{SITE}/api/overseasFaPlatform/product/downloadPDF?serialCode={series}&productCode=&modelNumber="
     )
 }
+/// The most pages a series may have: EDLA, the largest seen, has 16.
+pub const MAX_PAGES: u64 = 200;
+
+/// A fetch's failure as the catalogue's: the URL and status kept, with
+/// what to do. A cancel stays a cancel.
+fn reach(e: Error) -> Error {
+    if e.code != Code::PartsSourceUnreachable {
+        return e;
+    }
+    let mut out = Error::new(
+        Code::ComponentsSourceUnreachable,
+        format!(
+            "JLCMC didn't answer ({}): the cache is as it was; try again later",
+            e.message
+        ),
+    )
+    .with("source", "jlcmc")
+    .with("url", e.details["url"].clone());
+    if let Some(s) = e.details.get("status") {
+        out = out.with("status", s.clone());
+    }
+    out
+}
+
+fn get(fetch: &dyn Fetch, url: &str, pace: &Pace) -> Result<String> {
+    pace.wait()?;
+    let body = fetch.get(url, &pace.call()).map_err(reach)?;
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+/// Every series the site lists: its sitemap index, then each products
+/// sitemap it names, read at `base`.
+pub fn index(fetch: &dyn Fetch, base: &str, pace: &Pace) -> Result<Index> {
+    let top = format!("{base}/sitemap-index.xml");
+    let mut series = BTreeMap::new();
+    for loc in locs(&get(fetch, &top, pace)?) {
+        let Some(path) = path_of(&loc).filter(|p| p.starts_with("/products/")) else {
+            continue;
+        };
+        for l in locs(&get(fetch, &format!("{base}{path}"), pace)?) {
+            if let Some((code, listed)) = listed(&l) {
+                series.insert(code, listed);
+            }
+        }
+    }
+    if series.is_empty() {
+        return Err(refused(
+            "index",
+            &top,
+            "shape",
+            "its sitemaps list no series",
+        ));
+    }
+    Ok(Index {
+        source: CONNECTOR.name.into(),
+        fetched_at: pace.now,
+        series,
+    })
+}
+
+/// Series `code` read from `base`: its page, then each further page by
+/// the page's own request.
+pub fn series(
+    fetch: &dyn Fetch,
+    base: &str,
+    pace: &Pace,
+    code: &str,
+    l: &Listed,
+) -> Result<Series> {
+    let html = get(
+        fetch,
+        &format!("{base}{}", path_of(&l.url).unwrap_or("/")),
+        pace,
+    )?;
+    let p = page(&html, code, &l.url)?;
+    if p.pages > MAX_PAGES {
+        return Err(refused(
+            code,
+            &l.url,
+            "shape",
+            &format!("{} pages", p.pages),
+        ));
+    }
+    let mut models = p.models;
+    let more = format!("{base}{PAGES}");
+    for n in 2..=p.pages {
+        pace.wait()?;
+        let req =
+            Request::post(&more, page_request(code, n)).header("Content-Type", "application/json");
+        let r = fetch.send(&req, &pace.call()).map_err(reach)?;
+        if !r.ok() {
+            return Err(reach(
+                unreachable(&more, &format!("answered {}", r.status)).with("status", r.status),
+            ));
+        }
+        models.extend(page_answer(&r.body, code, &l.url)?);
+    }
+    // A model the site lists twice (pages shifting under the sync) once.
+    let mut seen = std::collections::BTreeSet::new();
+    models.retain(|m| seen.insert(m.mpn.clone()));
+    Ok(Series {
+        source: CONNECTOR.name.into(),
+        series: code.into(),
+        title: p.title,
+        category: if p.category.is_empty() {
+            l.category.clone()
+        } else {
+            p.category
+        },
+        url: l.url.clone(),
+        datasheet: datasheet(code),
+        currency: CURRENCY.into(),
+        fetched_at: pace.now,
+        attributes: p.attributes,
+        models,
+    })
+}
+
 /// JLCMC as a catalogue source.
 pub const CONNECTOR: super::Connector = super::Connector {
     name: "jlcmc",
@@ -230,6 +352,8 @@ pub const CONNECTOR: super::Connector = super::Connector {
     decoded: &["EDLA", "EDLG", "EDLJ", "TPAA", "EMJM", "HGYG"],
     decode,
     datasheet,
+    index,
+    series,
 };
 
 /// The decoded series and their families: ryucad's generators for each,
@@ -319,6 +443,68 @@ pub fn decode(mpn: &str) -> Option<super::Decoded> {
         thread,
         ends,
     })
+}
+
+/// The committed fixture pages, as the site serves them: method, path
+/// and body (tests only).
+#[cfg(test)]
+pub(crate) fn fixture_site() -> Vec<(Method, String, Vec<u8>)> {
+    let products = include_str!("../../tests/data/jlcmc/products-sitemap1.xml");
+    let at = |code: &str| {
+        let l = locs(products)
+            .iter()
+            .filter_map(|l| listed(l))
+            .find(|(c, _)| c == code)
+            .expect("in the fixture sitemap")
+            .1;
+        path_of(&l.url).unwrap().to_owned()
+    };
+    let b = |s: &str| s.as_bytes().to_vec();
+    vec![
+        (
+            Method::Get,
+            "/sitemap-index.xml".into(),
+            b(include_str!("../../tests/data/jlcmc/sitemap-index.xml")),
+        ),
+        (Method::Get, "/products/sitemap1.xml".into(), b(products)),
+        (
+            Method::Get,
+            at("EDLA"),
+            b(include_str!("../../tests/data/jlcmc/edla.html")),
+        ),
+        (
+            Method::Get,
+            at("HGYG"),
+            b(include_str!("../../tests/data/jlcmc/hgyg.html")),
+        ),
+        (
+            Method::Get,
+            at("TPAA"),
+            b(include_str!("../../tests/data/jlcmc/tpaa.html")),
+        ),
+        (
+            Method::Post,
+            PAGES.into(),
+            b(include_str!("../../tests/data/jlcmc/edla-page2.json")),
+        ),
+    ]
+}
+
+/// [`fixture_site`] as a [`Fake`] at `base`.
+#[cfg(test)]
+pub(crate) fn fixture_fake(base: &str) -> ryueda_parts::fetch::Fake {
+    let mut f = ryueda_parts::fetch::Fake::default();
+    for (m, path, body) in fixture_site() {
+        match m {
+            Method::Get => f.put(&format!("{base}{path}"), body),
+            Method::Post => f.answer(
+                Method::Post,
+                &format!("{base}{path}"),
+                ryueda_parts::fetch::Response::new(200, body),
+            ),
+        }
+    }
+    f
 }
 
 #[cfg(test)]
