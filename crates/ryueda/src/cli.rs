@@ -4156,6 +4156,12 @@ enum NetCmd {
         /// Unpair the net.
         #[arg(long = "no-pair", conflicts_with = "pair_with")]
         no_pair: bool,
+        /// A new ID for the net, renamed everywhere it is named: pins,
+        /// ports, buses, pairs, layouts, every board's tracks, vias, pours,
+        /// channels and waivers, sims, review records, comments and ERC
+        /// waivers (one change, one undo).
+        #[arg(long)]
+        id: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -6222,8 +6228,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             pair_with,
             polarity,
             no_pair,
+            id,
             expect,
         }) => Request::NetEdit {
+            id: id.clone(),
             net: net.clone(),
             intent: intent.args(),
             pair_with: if *no_pair {

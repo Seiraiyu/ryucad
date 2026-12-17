@@ -2220,6 +2220,9 @@ pub enum Request {
         pair_with: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         polarity: Option<crate::conn::Polarity>,
+        /// A new ID, renamed everywhere (ryueda 15.B).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },

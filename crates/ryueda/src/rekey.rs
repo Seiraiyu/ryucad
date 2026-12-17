@@ -29,6 +29,22 @@ pub(crate) fn files(session: &Session) -> Files {
     f
 }
 
+/// Renames `what` everywhere, as one commit: the files that name it, its
+/// own file moved, and `erc.json`'s waivers of its findings. Answers the
+/// paths touched, in order.
+pub(crate) fn commit(
+    session: &mut Session,
+    label: &str,
+    what: &Renamed,
+) -> crate::error::Result<Vec<String>> {
+    let f = files(session);
+    let mut w = writes_over(&f, what);
+    erc_waivers(session, what, &f, &mut w)?;
+    let touched: Vec<String> = w.paths().iter().map(|p| (*p).to_owned()).collect();
+    crate::write::commit(session, label, w)?;
+    Ok(touched)
+}
+
 /// The object's own file under its ID `id`.
 fn own(what: &Renamed, id: &str) -> String {
     match what {
@@ -526,7 +542,11 @@ mod tests {
                 to: "vss".into(),
             },
         );
-        let get = |p: &str| w.0.iter().find(|(q, _)| q == p).and_then(|(_, t)| t.clone());
+        let get = |p: &str| {
+            w.0.iter()
+                .find(|(q, _)| q == p)
+                .and_then(|(_, t)| t.clone())
+        };
         assert!(
             get("boards/m/channels/c1.json")
                 .unwrap()
@@ -542,7 +562,9 @@ mod tests {
             "a name still resolves"
         );
         assert!(
-            get("boards/m/vias/v1.json").unwrap().contains("\"rail:vss\""),
+            get("boards/m/vias/v1.json")
+                .unwrap()
+                .contains("\"rail:vss\""),
             "clash::follow's part"
         );
     }
@@ -662,7 +684,10 @@ mod tests {
         );
         let paths: Vec<&str> = w.paths();
         assert!(paths.contains(&"blocks/b/nets/i2c_sda.json"), "{paths:?}");
-        let del = w.0.iter().find(|(p, _)| p == "blocks/b/nets/sda.json").unwrap();
+        let del =
+            w.0.iter()
+                .find(|(p, _)| p == "blocks/b/nets/sda.json")
+                .unwrap();
         assert!(del.1.is_none(), "the old file goes");
         for p in [
             "blocks/b/components/r1.json",

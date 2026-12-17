@@ -3483,6 +3483,7 @@ fn dispatch(
             intent,
             pair_with,
             polarity,
+            id,
             expected_revision,
         } => partcmd::net_edit(
             session,
@@ -3490,6 +3491,7 @@ fn dispatch(
             &intent,
             pair_with.as_deref(),
             polarity,
+            id.as_deref(),
             expected_revision.as_deref(),
         ),
         Request::NetRename {

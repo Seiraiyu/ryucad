@@ -1646,6 +1646,106 @@ fn a_stdio_session_outside_a_project() {
     assert_ne!(out.status.code(), Some(0));
 }
 
+/// ryueda 15.B (#1592): `net edit --id` renames a net's ID everywhere it
+/// is named, the board's tracks included; one change, one undo; a taken
+/// ID is refused.
+#[test]
+fn net_edit_id_rekeys_the_net_everywhere() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let before = ryueda_files(&p.daemon.join("board"));
+    let v = p.ok(&["net", "edit", "breakout/sda", "--id", "i2c_sda"]);
+    let touched: Vec<&str> = v["touched"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap())
+        .collect();
+    assert!(
+        touched.contains(&"blocks/breakout/nets/i2c_sda.json"),
+        "{v}"
+    );
+    assert!(touched.iter().any(|t| t.contains("/tracks/")), "{v}");
+    let files = ryueda_files(&p.daemon.join("board"));
+    assert!(!files.keys().any(|k| k.ends_with("/nets/sda.json")));
+    for (k, b) in &files {
+        let t = String::from_utf8_lossy(b);
+        assert!(
+            !t.contains("\"net\": \"sda\"") && !t.contains("\"net\":\"sda\""),
+            "{k} still names sda"
+        );
+    }
+    let s = p.ok(&["board", "status", breakout_board::BOARD]);
+    assert_eq!(s["nets"]["open"], 0, "the board stays routed: {s}");
+    p.fails(
+        &["net", "edit", "breakout/i2c_sda", "--id", "scl"],
+        "duplicate_id",
+        1,
+    );
+    assert_eq!(p.run_in(&p.daemon, "board", &["undo"]).0, 0);
+    assert_eq!(ryueda_files(&p.daemon.join("board")), before);
+}
+
+/// ryueda 15.B (Q2065): an ERC waiver moves with the net it names, so the
+/// finding stays waived after `net edit --id`.
+#[test]
+fn an_erc_waiver_follows_net_edit_id() {
+    let p = Pair::breakout();
+    // A pin moved to a net of its own: a net with one pin.
+    p.ok_in("board", &["disconnect", "breakout/r2/1"]);
+    p.ok_in("board", &["net", "add", "breakout", "SOLO", "--id", "solo"]);
+    p.ok_in("board", &["connect", "breakout/r2/1", "solo"]);
+    let single = |v: &Value| -> Vec<Value> {
+        v["designs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|d| d["findings"].as_array().unwrap().clone())
+            .filter(|f| f["code"] == "net_single_pin")
+            .collect()
+    };
+    let (_, e) = p.both_in("board", &["erc"]);
+    let report = if e["ok"] == true {
+        e["result"].clone()
+    } else {
+        e["error"]["details"]["report"].clone()
+    };
+    let f = single(&report)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("no single-pin net: {report}"));
+    let id = f["id"].as_str().unwrap().to_owned();
+    // A ref is `<design>:<net>` for a net of the root block.
+    let net = f["refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r.as_str()?.split_once(':').map(|x| x.1.to_owned()))
+        .find(|n| !n.contains('/') && !n.starts_with("rail:"))
+        .unwrap_or_else(|| panic!("{f}"));
+    p.ok_in("board", &["erc", "waive", &id, "--reason", "known"]);
+    p.ok_in(
+        "board",
+        &["net", "edit", &format!("breakout/{net}"), "--id", "lone"],
+    );
+    let (_, e) = p.both_in("board", &["erc"]);
+    let report = if e["ok"] == true {
+        e["result"].clone()
+    } else {
+        e["error"]["details"]["report"].clone()
+    };
+    let after = single(&report);
+    assert_eq!(after.len(), 1, "{report}");
+    assert!(after[0]["refs"].to_string().contains(":lone"), "{report}");
+    assert!(
+        after[0]["waived"].is_object(),
+        "the waiver followed: {report}"
+    );
+}
+
 /// ryueda 15.B: every path the CLI makes absolute is one a batch or a
 /// stdio line gets made absolute too (client::PATH_PARAMS).
 #[test]
