@@ -424,7 +424,6 @@ pub(crate) fn crossings_in(
 /// circle or an ellipse are met in closed form ([`line_conic`]) where it
 /// can place them, the subdivision deciding the rest. Only views take it:
 /// booleans' pcurves keep the subdivision's bits.
-#[allow(dead_code)]
 pub(crate) fn view_crossings_in(
     a: (&Curve2, [f64; 2]),
     b: (&Curve2, [f64; 2]),
