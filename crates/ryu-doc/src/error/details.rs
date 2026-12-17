@@ -848,6 +848,7 @@ details! {
         key("chain", Arr, "The shoves that led to the blocker, from the first item pushed, by board reference."),
         key("at", Arr, "Where the route can't be made, [x, y] nm."),
         key("fix", Str, "What would let the route through."),
+        key("searched", Obj, "When the search ran and found nothing: how far, `{tried, expanded, windows, pitch_nm}`."),
     ],
     RouteAmbiguous => [
         key("by", Str, "The obstacle, by its board reference."),

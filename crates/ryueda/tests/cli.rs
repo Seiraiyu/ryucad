@@ -12787,7 +12787,6 @@ fn keepouts_block_only_what_they_keep() {
             .sum()
     };
     let (free, _) = route();
-    eprintln!("DBG free {free:?}");
     assert!(free.len() >= 2, "{free:?}");
     let leg = free
         .windows(2)
@@ -12808,7 +12807,6 @@ fn keepouts_block_only_what_they_keep() {
     let (past, v) = route();
     assert_eq!(past, free, "a vias-only keepout makes no detour: {v}");
     p.ok(&["board", "keepout", "delete", id, "kv"]);
-    eprintln!("DBG rect {rect}");
     p.ok(&[
         "board", "keepout", "add", id, "--rect", &rect, "--keep", "tracks", "--id", "kt",
     ]);

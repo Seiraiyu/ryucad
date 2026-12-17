@@ -496,7 +496,11 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
                 p.pth_hole_clearance_nm
             }),
             Kind::Npth => hole(p.npth_hole_clearance_nm),
-            Kind::Keepout => 0,
+            // Must not be touched at all: closer than 1 nm. A need of 0
+            // asked `measure::closer` for nothing (it answers No for any
+            // distance under 0), so the walkaround walked straight through
+            // a tracks keepout and only DRC refused the route.
+            Kind::Keepout => 1,
             Kind::Edge => rules.edge_clearance(mine).value,
         }
     }

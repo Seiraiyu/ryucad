@@ -737,6 +737,7 @@ route_blocked exit 1 "Route blocked"
   chain arr The shoves that led to the blocker, from the first item pushed, by board reference.
   at arr Where the route can't be made, [x, y] nm.
   fix str What would let the route through.
+  searched obj When the search ran and found nothing: how far, `{tried, expanded, windows, pitch_nm}`.
 
 route_ambiguous exit 1 "Route ambiguous"
   by str The obstacle, by its board reference.
