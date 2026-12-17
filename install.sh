@@ -247,7 +247,8 @@ main() {
     # a failed install: the binary works without them.
     if [ "${RYUCAD_NO_SKILLS:-0}" = 1 ] || [ "${RYUCAD_NO_MODIFY_PATH:-0}" = 1 ]; then
         say "agent skills left out (RYUCAD_NO_SKILLS=1 or RYUCAD_NO_MODIFY_PATH=1); install them later with: $bin/ryucad skills install"
-    elif skills=$("$bin/ryucad" skills install 2>/dev/null); then
+    elif skills=$("$bin/ryucad" skills install 2>/dev/null) &&
+        case "$skills" in *'"ok":true'*) true ;; *) false ;; esac; then
         where=$(printf '%s' "$skills" | sed -n 's/.*"dir":"\([^"]*\)".*/\1/p')
         names=$(printf '%s' "$skills" | sed -n 's/.*"installed":\[\([^]]*\)\].*/\1/p' | sed 's/"//g; s/,/, /g')
         say "installed the ryucad skills in ${where:-$HOME/.claude/skills} ($names); ryucad docs prints them too"

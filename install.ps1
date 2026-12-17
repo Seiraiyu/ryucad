@@ -233,18 +233,24 @@ function Install-Ryucad {
         if ($env:RYUCAD_NO_SKILLS -eq '1' -or $env:RYUCAD_NO_MODIFY_PATH -eq '1') {
             Write-Host "ryucad-install: agent skills left out (RYUCAD_NO_SKILLS=1 or RYUCAD_NO_MODIFY_PATH=1); install them later with: $exe skills install"
         } else {
-            # Its stderr is dropped, never an error record (Windows
-            # PowerShell 5.1 throws on one under 'Stop').
-            $skills = & $exe skills install 2> $null | Out-String
-            if ($LASTEXITCODE -eq 0) {
-                $answer = ($skills | ConvertFrom-Json).result
-                Write-Host "ryucad-install: installed the ryucad skills in $($answer.dir) ($(@($answer.installed) -join ', ')); ryucad docs prints them too"
-                if (@($answer.skipped).Count -gt 0) {
-                    Write-Host 'ryucad-install: warning: some ryucad skills were not installed: a folder of the same name isn''t ryucad''s (it has no .ryucad-skill); move it aside, then run: ryucad skills install'
+            # Guarded like the daemon stop above: under 'Stop', Windows
+            # PowerShell 5.1 can throw on a native command's stderr, and
+            # ConvertFrom-Json throws on what isn't JSON. Either is a warning.
+            try {
+                $skills = & $exe skills install 2> $null | Out-String
+                if ($LASTEXITCODE -eq 0) {
+                    $answer = ($skills | ConvertFrom-Json).result
+                    if (-not $answer.dir) { throw 'no skills answer' }
+                    Write-Host "ryucad-install: installed the ryucad skills in $($answer.dir) ($(@($answer.installed) -join ', ')); ryucad docs prints them too"
+                    if (@($answer.skipped).Count -gt 0) {
+                        Write-Host 'ryucad-install: warning: some ryucad skills were not installed: a folder of the same name isn''t ryucad''s (it has no .ryucad-skill); move it aside, then run: ryucad skills install'
+                    }
+                } elseif ($skills -match 'unrecognized subcommand') {
+                    Write-Host "ryucad-install: ryucad $version ships no agent skills; a newer ryucad installs them"
+                } else {
+                    Write-Host 'ryucad-install: warning: couldn''t install the agent skills; run: ryucad skills install'
                 }
-            } elseif ($skills -match 'unrecognized subcommand') {
-                Write-Host "ryucad-install: ryucad $version ships no agent skills; a newer ryucad installs them"
-            } else {
+            } catch {
                 Write-Host 'ryucad-install: warning: couldn''t install the agent skills; run: ryucad skills install'
             }
         }

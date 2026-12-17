@@ -94,6 +94,20 @@ OLDER
 chmod 755 "$work/older-ryucad"
 older="$work/older"
 release "$older" "$work/older-ryucad"
+# A ryucad whose `skills` goes wrong in a way no ryucad means to: noise on
+# stderr and an answer that isn't JSON, with a zero exit.
+cat >"$work/broken-ryucad" <<BROKEN
+#!/bin/sh
+if [ "\$1" = skills ]; then
+    echo "ryucad: something went wrong" >&2
+    echo "not json"
+    exit 0
+fi
+exec "$binary" "\$@"
+BROKEN
+chmod 755 "$work/broken-ryucad"
+broken="$work/broken"
+release "$broken" "$work/broken-ryucad"
 
 # run NAME BASE [VAR=VALUE...]: run the installer in a fresh HOME (kept
 # across runs of the same NAME), capturing output and status.
@@ -260,6 +274,9 @@ check "CLAUDE_CONFIG_DIR moves the skills" '[ -f "$work/claude-cfg/skills/ryucad
 run older "$older"
 check "a ryucad without skills still installs" '[ "$status" -eq 0 ] && [ -x "$work/home-older/.ryucad/bin/ryucad" ]'
 check "and says it ships none" 'grep -q "ryucad 0.1.0 ships no agent skills" "$work/out" && [ ! -e "$work/home-older/.claude" ]'
+run broken "$broken"
+check "a skills step that fails still installs" '[ "$status" -eq 0 ] && [ -x "$work/home-broken/.ryucad/bin/ryucad" ]'
+check "and warns to run ryucad skills install" 'grep -q "warning: couldn.t install the agent skills; run: ryucad skills install" "$work/out" && ! grep -q "installed the ryucad skills" "$work/out"'
 run onpath "$good" PATH="$work/home-onpath/.ryucad/bin:/usr/bin:/bin"
 check "no PATH edit when already on PATH" '[ "$status" -eq 0 ] && [ ! -e "$work/home-onpath/.profile" ]'
 
