@@ -474,7 +474,7 @@ pub enum Code {
     /// Import: a footprint a symbol names, or a model a footprint names,
     /// that isn't where the import was told to look (a warning).
     ImportUnresolved,
-    /// Import: a KiCad file in a format newer than KiCad 9's, read as far
+    /// Import: a KiCad file in a format newer than KiCad 10's, read as far
     /// as ryueda knows it (a warning).
     ImportVersionNewer,
     /// Import: an import of that name is already recorded (`import

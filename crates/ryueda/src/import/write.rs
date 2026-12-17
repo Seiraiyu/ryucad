@@ -115,7 +115,15 @@ pub fn plan_over(
     if let Some(d) = &m.design {
         {
             let _s = crate::profile::stage("import.plan.design");
-            plan_design(p, name, d, &m.footprint_names, opts, &mut out)?;
+            plan_design(
+                p,
+                session.project(),
+                name,
+                d,
+                &m.footprint_names,
+                opts,
+                &mut out,
+            )?;
         }
         {
             let _s = crate::profile::stage("import.plan.layouts");
@@ -431,7 +439,24 @@ fn taken(id: &Id, key: &Key, path: &str) -> Error {
 
 /// The one footprint named `want` in the project's own library or a
 /// library it names, as a reference; `None` when none or several are.
-fn footprint_by_name(p: &Project, want: &str) -> Option<LibRef> {
+/// `held`, what the component names now (an update's), wins while it
+/// still names a footprint called `want` (ryueda 22.C, #1426), so a
+/// second footprint of that name appearing changes nothing.
+fn footprint_by_name(p: &Project, want: &str, held: Option<&LibRef>) -> Option<LibRef> {
+    let names = |r: &LibRef| {
+        let alias = r
+            .library
+            .as_ref()
+            .map_or(crate::project::SELF, |l| l.as_str());
+        p.libraries
+            .get(alias)
+            .and_then(|l| l.as_ref().ok())
+            .and_then(|l| l.footprints.get(&r.id))
+            .is_some_and(|f| f.item.as_ref().is_ok_and(|f| f.name == want))
+    };
+    if let Some(h) = held.filter(|h| names(h)) {
+        return Some(h.clone());
+    }
     let mut found = Vec::new();
     for (alias, lib) in p.libraries.iter() {
         let Ok(lib) = lib else { continue };
@@ -454,8 +479,17 @@ fn footprint_by_name(p: &Project, want: &str) -> Option<LibRef> {
     }
 }
 
+/// The footprint the component file at `path` names now, if any.
+fn held_footprint(p: &Project, path: &str) -> Option<LibRef> {
+    let bytes = std::fs::read(p.root.join(path)).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    serde_json::from_value(v.get("footprint")?.clone()).ok()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn plan_design(
     p: &Project,
+    held: &Project,
     name: &Id,
     d: &model::Design,
     names: &BTreeMap<(Key, Key), (String, String)>,
@@ -688,7 +722,8 @@ fn plan_design(
                 )?)),
                 None => match names.get(&(bk.clone(), k.clone())) {
                     Some((want, source)) => {
-                        let found = footprint_by_name(p, want);
+                        let now = held_footprint(held, &part_path(&bid, Part::Component, &of(k)));
+                        let found = footprint_by_name(p, want, now.as_ref());
                         if found.is_none() {
                             out.notes.push(
                                 Note::warning(
@@ -901,6 +936,85 @@ fn plan_library(lib: &Library, m: &Import, out: &mut Planned) -> Result<()> {
         out.blobs.push((join(&models_dir, &file), bytes));
     }
     out.models.0.sort();
+    // SPICE files (ryueda 22.C): each kept by its name, or, where the
+    // project's library holds that name with other bytes, the next `-n`
+    // free, every binding naming it renamed. A file another one includes
+    // keeps its name, as the library import keeps it (the `.include` names
+    // it): where that name is taken, every binding reaching it is dropped
+    // with `name_taken`, and only what the bindings kept reach is written.
+    let spice = &m.library.spice;
+    let includes: BTreeMap<&str, Vec<String>> = spice
+        .iter()
+        .map(|(name, bytes)| {
+            let d = ryu_spice::deck::read(bytes);
+            let inc = d
+                .includes
+                .into_iter()
+                .map(|i| i.path)
+                .filter(|n| spice.contains_key(n))
+                .collect();
+            (name.as_str(), inc)
+        })
+        .collect();
+    let differs = |name: &str, bytes: &[u8]| {
+        lib.spice
+            .get(name)
+            .is_some_and(|f| f.blake3 != blake3::hash(bytes).to_hex().as_str())
+    };
+    // A model file and every file it includes, transitively.
+    let reach = |root: &str| -> BTreeSet<String> {
+        let mut seen = BTreeSet::from([root.to_owned()]);
+        let mut todo = vec![root.to_owned()];
+        while let Some(f) = todo.pop() {
+            for n in includes.get(f.as_str()).into_iter().flatten() {
+                if seen.insert(n.clone()) {
+                    todo.push(n.clone());
+                }
+            }
+        }
+        seen
+    };
+    let mut dropped: BTreeMap<String, String> = BTreeMap::new();
+    let mut needed: BTreeSet<String> = BTreeSet::new();
+    for (key, spec) in &m.library.components {
+        let Some(model) = spec.fields.sim.as_ref().and_then(|s| s.model.as_ref()) else {
+            continue;
+        };
+        if !spice.contains_key(&model.file) {
+            continue;
+        }
+        let files = reach(&model.file);
+        let taken = files
+            .iter()
+            .filter(|n| **n != model.file && differs(n, &spice[n.as_str()]))
+            .min();
+        match taken {
+            Some(n) => {
+                dropped.insert(key.clone(), n.clone());
+            }
+            None => needed.extend(files),
+        }
+    }
+    let spice_dir = join(&join(&lib.base, library::DIR), library::SPICE);
+    let mut renamed: BTreeMap<String, String> = BTreeMap::new();
+    for name in &needed {
+        let bytes = &spice[name];
+        let file = if differs(name, bytes) {
+            let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "lib"));
+            (2u64..)
+                .map(|n| format!("{stem}-{n}.{ext}"))
+                .find(|n| !lib.spice.contains_key(n) && !spice.contains_key(n))
+                .expect("a free name")
+        } else {
+            name.clone()
+        };
+        if !lib.spice.contains_key(name) || file != *name {
+            out.blobs.push((join(&spice_dir, &file), bytes.clone()));
+        }
+        if file != *name {
+            renamed.insert(name.clone(), file);
+        }
+    }
     // Library components, their symbol and footprints by the IDs above.
     let mut comps = Vec::new();
     for (key, spec) in &m.library.components {
@@ -911,6 +1025,26 @@ fn plan_library(lib: &Library, m: &Import, out: &mut Planned) -> Result<()> {
             )
         })?;
         let mut c = spec.fields.clone();
+        if let Some(taken) = dropped.get(key) {
+            c.sim = None;
+            out.notes.push(
+                Note::warning(
+                    Code::ImportSimModelDropped,
+                    "library",
+                    key,
+                    &format!(
+                        "its simulation model isn't imported: {taken} is taken by another file in library/spice/"
+                    ),
+                )
+                .with("field", "Sim.Library")
+                .with("reason", "name_taken"),
+            );
+        }
+        if let Some(model) = c.sim.as_mut().and_then(|s| s.model.as_mut())
+            && let Some(to) = renamed.get(&model.file)
+        {
+            model.file = to.clone();
+        }
         c.symbol = LibRef::local(sym.clone());
         c.footprints = spec
             .footprints
@@ -930,22 +1064,35 @@ fn plan_library(lib: &Library, m: &Import, out: &mut Planned) -> Result<()> {
     Ok(())
 }
 
-/// The `.gitattributes` line that keeps model files byte for byte, if the
-/// plan stores models and the project lacks it.
+/// The `.gitattributes` text with the lines the plan's blobs need (models
+/// binary, SPICE files byte for byte: ryueda 22.C), if the project lacks
+/// any of them.
 pub fn models_line(attributes: Option<&str>, out: &Planned) -> Option<String> {
-    if out.blobs.is_empty() {
-        return None;
-    }
+    let under = |dir: &str| {
+        out.blobs
+            .iter()
+            .any(|(p, _)| p.split('/').any(|x| x == dir) && p.contains("library/"))
+    };
     let now = attributes.unwrap_or_default();
-    if now.lines().any(|l| l.trim() == MODELS_LINE) {
+    let missing: Vec<&str> = [
+        (under(library::MODELS), MODELS_LINE),
+        (under(library::SPICE), crate::kicad::import::SPICE_LINE),
+    ]
+    .into_iter()
+    .filter(|(want, line)| *want && !now.lines().any(|l| l.trim() == *line))
+    .map(|(_, l)| l)
+    .collect();
+    if missing.is_empty() {
         return None;
     }
     let mut text = now.to_owned();
-    if !text.is_empty() && !text.ends_with('\n') {
+    for line in missing {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(line);
         text.push('\n');
     }
-    text.push_str(MODELS_LINE);
-    text.push('\n');
     Some(text)
 }
 
@@ -1345,6 +1492,7 @@ pub(crate) mod tests {
         let first = plan(&s, &id("demo"), &m, &Options::default()).unwrap();
         crate::write::commit_with(&mut s, "t", first.writes.clone(), first.blobs.clone()).unwrap();
         let rec = crate::import::record::Record {
+            findings: None,
             source: crate::import::record::SourceKind::Kicad,
             files: Default::default(),
             options: Options::default(),

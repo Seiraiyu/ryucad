@@ -99,7 +99,9 @@ WRITES = [
     # one circuit change the briefs ask for, a part's footprint.
     ("import", "design"), ("import", "update"),
     ("libcomp", "create"), ("libcomp", "edit"), ("component", "edit"),
-    # Stage 17 (design 1358): fanout, and the swap and unroute of 17.A.
+    # Stage 17 (design 1358): fanout, and the swap and unroute of 17.A,
+    # which ryueda 22.C's gate round (gate-altium-3) also used: the
+    # footprint swapped on the board, and a part's connections taken off.
     ("board", "fanout"), ("board", "unroute"), ("board", "swap"),
 ]
 # What stands for the round's source folder in an `import design` (ryueda
@@ -120,7 +122,8 @@ GATE_HEADER = """//! The gate's {project} migration (design 1145, plan 11.F): th
 //! `--id` gives, the import's source as `{{{{source}}}}`). Replayed into an
 //! empty project with `{{{{source}}}}` the fetched {source}
 //! (`tests/import/pinned.txt`), the import checks clean, {part} is 0805,
-//! `board drc` finds no error and the fabrication package exports
+//! `board drc` finds no error (waivers only the import's own, `board waive
+//! --from-import`, ryueda 22.C) and the fabrication package exports
 //! (`import_corpus.rs`, `the_gate_rounds_replay`). Change it by running a
 //! round again, not by hand.
 

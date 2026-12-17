@@ -9,6 +9,7 @@
 
 use super::Notes;
 use super::footprint::{self as kfp, ModelRef};
+use super::spice::{SpiceStore, bind_from_file, sim_dropped};
 use super::symbol::{self as ksym, Item};
 use crate::doc;
 use crate::error::{Code, Error, Result};
@@ -17,7 +18,7 @@ use crate::footprint::{self, Footprint, Model, Placed, StepModel};
 use crate::id::Id;
 use crate::libcomp::{self, LibComp, LibRef, Offer, Use};
 pub(crate) use crate::libimport::{Planned, Stored, refusal, store_model};
-use crate::library::{self, Library, ObjKind};
+use crate::library::ObjKind;
 use crate::name;
 use crate::project::SELF;
 use crate::server::check_revision;
@@ -40,14 +41,16 @@ pub const GITATTRIBUTES: &str = crate::project::ATTRIBUTES;
 /// What an import is asked to read, every path absolute.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
-    /// `.kicad_sym` files, `.pretty` folders (or `.kicad_mod` files in
+    /// `.kicad_sym` files and `.kicad_symdir` folders (KiCad 10), `.pretty`
+    /// folders (or `.kicad_mod` files in
     /// one) and `.3dshapes` folders.
     pub paths: Vec<PathBuf>,
     /// Where to look for footprints symbols name: folders holding
     /// `<library>.pretty` folders, or a `.pretty` folder itself.
     pub footprints: Vec<PathBuf>,
-    /// What KiCad's model variables (`${KICAD9_3DMODEL_DIR}`,
-    /// `${KIPRJMOD}`, …) stand for, tried in turn.
+    /// Where KiCad's model variables (`${KICAD10_3DMODEL_DIR}`, …) point,
+    /// tried first; [`import`] then tries the environment, KiCad's
+    /// `kicad_common.json` and its default folders (`kicad::vars`).
     pub models: Vec<PathBuf>,
     /// What `Sim.Library` paths' variables stand for, and where relative
     /// ones are also looked for, after the symbol file's own folder.
@@ -126,7 +129,7 @@ fn classify(paths: &[PathBuf]) -> Result<Sources> {
             );
         }
         match (ext.as_deref(), p.is_dir()) {
-            (Some("kicad_sym"), false) => s.symbols.push(p.clone()),
+            (Some("kicad_sym"), false) | (Some("kicad_symdir"), true) => s.symbols.push(p.clone()),
             (Some("pretty"), true) => {
                 s.footprints.extend(pretty(p)?);
                 s.pretties.push(p.clone());
@@ -155,7 +158,7 @@ fn classify(paths: &[PathBuf]) -> Result<Sources> {
                 return Err(Error::new(
                     Code::InvalidParam,
                     format!(
-                        "{} isn't a .kicad_sym file, a .pretty or .3dshapes folder or a .kicad_mod file",
+                        "{} isn't a .kicad_sym file, a .kicad_symdir, .pretty or .3dshapes folder or a .kicad_mod file",
                         p.display()
                     ),
                 )
@@ -313,285 +316,69 @@ pub(crate) fn component(
     c
 }
 
-/// Where a `Sim.Library` file is: a variable (`${…}` or `$(…)`) stands
-/// for each `--spice` folder, then the symbol file's folder; a relative
-/// path is the symbol file's folder's, then each `--spice` folder's; an
-/// absolute path is itself.
-fn find_spice(written: &str, sym_dir: &Path, dirs: &[PathBuf]) -> Option<PathBuf> {
-    let var_end = if written.starts_with("${") {
-        written.find('}').map(|i| i + 1)
-    } else if written.starts_with("$(") {
-        written.find(')').map(|i| i + 1)
-    } else {
-        None
-    };
-    let candidates: Vec<PathBuf> = match var_end {
-        Some(end) => {
-            let rest = written[end..].trim_start_matches(['/', '\\']);
-            dirs.iter()
-                .map(PathBuf::as_path)
-                .chain(std::iter::once(sym_dir))
-                .map(|d| d.join(rest))
-                .collect()
-        }
-        None if Path::new(written).is_absolute() => vec![PathBuf::from(written)],
-        None => std::iter::once(sym_dir.join(written))
-            .chain(dirs.iter().map(|d| d.join(written)))
-            .collect(),
-    };
-    candidates.into_iter().find(|p| p.is_file())
+/// Where a model was found, or every place tried.
+enum Found {
+    /// The file, where it came from and the variable its path names.
+    At(PathBuf, crate::kicad::vars::From, Option<String>),
+    /// Not STEP, and no STEP file beside it.
+    NotStep,
+    Nowhere {
+        variable: Option<String>,
+        tried: Vec<crate::kicad::vars::Place>,
+    },
 }
 
-/// SPICE files an import writes into `library/spice/`, each stored once by
-/// its bytes.
-#[derive(Clone)]
-struct SpiceStore {
-    /// The library's files, BLAKE3 to name.
-    existing: BTreeMap<String, String>,
-    /// Names taken, in the library or by this import.
-    names: BTreeSet<String>,
-    /// This import's files, BLAKE3 to (name, bytes).
-    written: BTreeMap<String, (String, Arc<[u8]>)>,
-    added: Vec<String>,
-    /// Library files these bytes already were, by name.
-    reused: BTreeSet<String>,
-}
-
-impl SpiceStore {
-    fn new(lib: &Library) -> SpiceStore {
-        SpiceStore {
-            existing: lib
-                .spice
-                .iter()
-                .map(|(n, f)| (f.blake3.clone(), n.clone()))
-                .collect(),
-            names: lib.spice.keys().cloned().collect(),
-            written: BTreeMap::new(),
-            added: Vec::new(),
-            reused: BTreeSet::new(),
-        }
-    }
-
-    /// The name `bytes` are stored under: the library's file with these
-    /// bytes, else `want` when free (or the next `-n` with `fixed` false).
-    /// `None` when `fixed` (an included file must keep its name) and the
-    /// name holds other bytes.
-    fn store(&mut self, want: &str, bytes: Arc<[u8]>, fixed: bool) -> Option<String> {
-        let blake3 = blake3::hash(&bytes).to_hex().to_string();
-        if let Some(n) = self.existing.get(&blake3)
-            && (!fixed || n == want)
-        {
-            self.reused.insert(n.clone());
-            return Some(n.clone());
-        }
-        if let Some((n, _)) = self.written.get(&blake3)
-            && (!fixed || n == want)
-        {
-            return Some(n.clone());
-        }
-        let (stem, ext) = want.rsplit_once('.').unwrap_or((want, "lib"));
-        let name = if fixed {
-            if self.names.contains(want) {
-                return None;
-            }
-            want.to_owned()
-        } else {
-            std::iter::once(want.to_owned())
-                .chain((2u64..).map(|n| format!("{stem}-{n}.{ext}")))
-                .find(|n| !self.names.contains(n))
-                .expect("some name is free")
-        };
-        self.names.insert(name.clone());
-        self.added.push(name.clone());
-        self.written.insert(blake3, (name.clone(), bytes));
-        Some(name)
-    }
-}
-
-/// The name a source SPICE file is stored under: its own when it is one
-/// `library/spice/` takes, else its readable form with its extension
-/// lower-cased; `None` when its extension isn't a SPICE one.
-fn spice_file_name(source: &Path) -> Option<String> {
-    let name = source.file_name()?.to_str()?;
-    if library::spice_name(name) {
-        return Some(name.to_owned());
-    }
-    let (stem, ext) = name.rsplit_once('.')?;
-    let ext = ext.to_ascii_lowercase();
-    library::SPICE_EXTENSIONS
-        .contains(&ext.as_str())
-        .then(|| format!("{}.{ext}", name::readable(stem)))
-}
-
-/// A simulation model the import couldn't map, as a notice.
-/// `reason` is a word agents branch on (`kicad::sim::REASONS`), `why`
-/// the same in a sentence.
-fn sim_dropped(path: &Path, item: &str, field: &str, reason: &str, why: &str) -> Fault {
-    let p = shown(path);
-    Fault::warning(
-        Code::ImportSimModelDropped,
-        format!("{p}: {item}'s simulation model isn't imported: {why}"),
-    )
-    .with("path", &p)
-    .with("item", item)
-    .with("field", field)
-    .with("reason", reason)
-    .with("source", &p)
-}
-
-/// Stores a `Sim.Library` file and the files it includes (breadth first,
-/// each beside the one including it, under its own name), and binds the
-/// model: the binding, or a notice saying why there is none.
-fn bind_from_file(
-    f: &crate::kicad::sim::FileModel,
-    path: &Path,
-    item: &str,
-    opts: &Options,
-    store: &mut SpiceStore,
-    notices: &mut Vec<Fault>,
-) -> Result<Option<libcomp::Sim>> {
-    let sym_dir = path.parent().unwrap_or(Path::new("."));
-    let Some(source) = find_spice(&f.library, sym_dir, &opts.spice) else {
-        let p = shown(path);
-        notices.push(
-            Fault::warning(
-                Code::ImportUnresolved,
-                format!(
-                    "{p}: {item}'s Sim.Library {} isn't where the import looked (--spice)",
-                    f.library
-                ),
-            )
-            .with("path", &p)
-            .with("kind", "spice")
-            .with("files", [&f.library]),
-        );
-        return Ok(None);
-    };
-    let Some(want) = spice_file_name(&source) else {
-        notices.push(sim_dropped(
-            path,
-            item,
-            "Sim.Library",
-            "extension",
-            "not a SPICE file extension",
-        ));
-        return Ok(None);
-    };
-    let bytes: Arc<[u8]> = std::fs::read(&source)
-        .map_err(|e| Error::io(&source, &e))?
-        .into();
-    let deck = ryu_spice::deck::read(&bytes);
-    // Everything the file includes, found beside it, kept under its name.
-    let mut includes: Vec<(String, PathBuf)> = Vec::new();
-    let mut seen: BTreeSet<PathBuf> = BTreeSet::from([source.clone()]);
-    let mut todo: std::collections::VecDeque<(PathBuf, ryu_spice::deck::Deck)> =
-        std::collections::VecDeque::from([(source.clone(), deck.clone())]);
-    while let Some((file, d)) = todo.pop_front() {
-        let dir = file.parent().unwrap_or(Path::new("."));
-        for inc in &d.includes {
-            if inc.path.contains(['/', '\\', ':']) || !library::spice_name(&inc.path) {
-                continue;
-            }
-            let at = dir.join(&inc.path);
-            if !seen.insert(at.clone()) {
-                continue;
-            }
-            if !at.is_file() {
-                let p = shown(path);
-                notices.push(
-                    Fault::warning(
-                        Code::ImportUnresolved,
-                        format!(
-                            "{p}: {} includes {}, which isn't beside it",
-                            shown(&file),
-                            inc.path
-                        ),
-                    )
-                    .with("path", &p)
-                    .with("kind", "spice")
-                    .with("files", [&inc.path]),
-                );
-                continue;
-            }
-            let b = std::fs::read(&at).map_err(|e| Error::io(&at, &e))?;
-            todo.push_back((at.clone(), ryu_spice::deck::read(&b)));
-            includes.push((inc.path.clone(), at));
-        }
-    }
-    let sim = match f.finish(&deck, &want) {
-        Ok(s) => s,
-        Err((reason, why)) => {
-            notices.push(sim_dropped(path, item, "Sim.Name", reason, &why));
-            return Ok(None);
-        }
-    };
-    // Included files keep their names: a name holding other bytes drops
-    // the binding, and nothing of it is written.
-    let mut trial = store.clone();
-    let stored = trial
-        .store(&want, bytes, false)
-        .expect("an unfixed name is always found");
-    for (name, at) in &includes {
-        let b: Arc<[u8]> = std::fs::read(at).map_err(|e| Error::io(at, &e))?.into();
-        if trial.store(name, b, true).is_none() {
-            notices.push(sim_dropped(
-                path,
-                item,
-                "Sim.Library",
-                "name_taken",
-                &format!("{name} is taken by another file in library/spice/"),
-            ));
-            return Ok(None);
-        }
-    }
-    *store = trial;
-    let mut sim = sim;
-    if let Some(m) = &mut sim.model {
-        m.file = stored;
-    }
-    Ok(Some(sim))
-}
-
-/// Where a model's file is, by KiCad's path, or why it isn't there:
-/// `Err(true)` when it isn't STEP and has no STEP file beside it.
+/// Where a model's file is, by KiCad's path: a `${NAME}` path under each
+/// place `vars` gives the name (ryueda 22.C), a relative one beside the
+/// `.pretty` folder then each given folder, an absolute one itself; and
+/// `<Lib>.3dshapes/<file>` in a `.3dshapes` folder given itself.
 fn find_model(
     m: &ModelRef,
     pretty_dir: Option<&Path>,
     s: &Sources,
-    dirs: &[PathBuf],
-) -> std::result::Result<PathBuf, bool> {
+    vars: &crate::kicad::vars::Vars,
+) -> Found {
+    use crate::kicad::vars::{From, Place, split};
     let path = m.path.replace('\\', "/");
-    let rest = ["${", "$("].iter().find_map(|open| {
-        let inner = path.strip_prefix(open)?;
-        let close = if *open == "${" { '}' } else { ')' };
-        let (_, rest) = inner.split_once(close)?;
-        Some(rest.trim_start_matches('/').to_owned())
-    });
-    let mut bases: Vec<PathBuf> = Vec::new();
-    let rel = match rest {
-        Some(r) => r,
-        None if Path::new(&path).is_absolute() => {
-            bases.push(PathBuf::new());
-            path.clone()
-        }
+    let (variable, rel, mut places): (Option<String>, String, Vec<Place>) = match split(&path) {
+        Some((name, rest)) => (Some(name.to_owned()), rest.to_owned(), vars.places(name)),
+        None if Path::new(&path).is_absolute() => (
+            None,
+            path.clone(),
+            vec![Place {
+                from: From::Given,
+                dir: PathBuf::new(),
+            }],
+        ),
         None => {
-            if let Some(d) = pretty_dir.and_then(Path::parent) {
-                bases.push(d.to_path_buf());
-            }
-            path.clone()
+            let mut v: Vec<Place> = pretty_dir
+                .and_then(Path::parent)
+                .map(|d| Place {
+                    from: From::Project,
+                    dir: d.to_path_buf(),
+                })
+                .into_iter()
+                .collect();
+            v.extend(vars.given.iter().map(|d| Place {
+                from: From::Given,
+                dir: d.clone(),
+            }));
+            (None, path.clone(), v)
         }
     };
-    bases.extend(dirs.iter().cloned());
-    let mut candidates: Vec<PathBuf> = bases
+    let mut candidates: Vec<(PathBuf, From)> = places
         .iter()
-        .map(|b| rel.split('/').fold(b.clone(), |p, x| p.join(x)))
+        .map(|p| (rel.split('/').fold(p.dir.clone(), |a, x| a.join(x)), p.from))
         .collect();
-    // `<Lib>.3dshapes/<file>` in a `.3dshapes` folder given itself.
     if let Some((folder, file)) = rel.rsplit_once('/') {
         let folder = folder.rsplit('/').next().unwrap_or(folder);
         for sh in &s.shapes {
             if sh.file_name().is_some_and(|n| n == folder) {
-                candidates.push(sh.join(file));
+                candidates.push((sh.join(file), From::Given));
+                places.push(Place {
+                    from: From::Given,
+                    dir: sh.clone(),
+                });
             }
         }
     }
@@ -600,22 +387,28 @@ fn find_model(
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("step") || e.eq_ignore_ascii_case("stp"))
     };
-    let step = is_step(Path::new(&rel));
-    for c in &candidates {
+    for (c, from) in &candidates {
         if is_step(c) {
             if c.is_file() {
-                return Ok(c.clone());
+                return Found::At(c.clone(), *from, variable);
             }
             continue;
         }
         for ext in ["step", "stp", "STEP", "STP"] {
             let sibling = c.with_extension(ext);
             if sibling.is_file() {
-                return Ok(sibling);
+                return Found::At(sibling, *from, variable);
             }
         }
     }
-    Err(!step)
+    if is_step(Path::new(&rel)) {
+        Found::Nowhere {
+            variable,
+            tried: places,
+        }
+    } else {
+        Found::NotStep
+    }
 }
 
 /// Every fault an import found reading, for one file.
@@ -653,16 +446,37 @@ fn notes_for(path: &Path, notes: &Notes, power: &[String], demorgan: &[String]) 
 
 /// `import.kicad`: [`plan`], then the write.
 pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> Result<Value> {
+    let vars = crate::kicad::vars::Vars::of_machine(None, &opts.models);
+    import_with(session, opts, &vars, expected)
+}
+
+/// [`import`], KiCad's path variables as `vars` says (ryueda 22.C).
+pub fn import_with(
+    session: &mut Session,
+    opts: &Options,
+    vars: &crate::kicad::vars::Vars,
+    expected: Option<&str>,
+) -> Result<Value> {
     let alias = opts.into.clone().unwrap_or_else(|| SELF.to_owned());
     let lib = session.project().library(&alias)?;
     check_revision(&format!("library {alias}"), &lib.revision, expected)?;
-    let plan = plan(session, opts)?;
+    let plan = plan_with(session, opts, vars)?;
     crate::libimport::finish(session, plan, opts.dry_run, &crate::libimport::Gate::Write)
 }
 
 /// What an import of `opts` would write, read and checked, writing
 /// nothing (`libcomp create --from` plans one footprint so, #1593).
 pub fn plan(session: &mut Session, opts: &Options) -> Result<crate::libimport::Plan> {
+    let vars = crate::kicad::vars::Vars::of_machine(None, &opts.models);
+    plan_with(session, opts, &vars)
+}
+
+/// [`plan`], KiCad's path variables as `vars` says (ryueda 22.C).
+pub fn plan_with(
+    session: &mut Session,
+    opts: &Options,
+    vars: &crate::kicad::vars::Vars,
+) -> Result<crate::libimport::Plan> {
     let p = session.project();
     let alias = opts.into.clone().unwrap_or_else(|| SELF.to_owned());
     let lib = p.library(&alias)?;
@@ -675,8 +489,7 @@ pub fn plan(session: &mut Session, opts: &Options) -> Result<crate::libimport::P
         .symbols
         .par_iter()
         .map(|path| {
-            let text = read_text(path)?;
-            ksym::read(&text)
+            ksym::read_path(path)
                 .map(|l| (path.clone(), l))
                 .map_err(|e| e.with("path", path))
         })
@@ -749,12 +562,15 @@ pub fn plan(session: &mut Session, opts: &Options) -> Result<crate::libimport::P
     let mut model_names: BTreeSet<String> = lib.models.keys().cloned().collect();
     let mut models_added: Vec<String> = Vec::new();
     let mut models_reused = 0usize;
+    let mut models_found: Vec<Value> = Vec::new();
     let mut planned: Vec<Planned> = Vec::new();
     let mut footprint_ok: BTreeSet<Id> = BTreeSet::new();
     for (s, notes, r) in read_fps {
         let id = fp_ids[&(s.lib.clone(), s.name.clone())].clone();
         let mut skipped = Vec::new();
         let mut unresolved = Vec::new();
+        let mut vars_missing: BTreeSet<String> = BTreeSet::new();
+        let mut tried_places: Vec<Value> = Vec::new();
         let read = match r {
             Ok(r) => r,
             Err(e) => {
@@ -774,15 +590,29 @@ pub fn plan(session: &mut Session, opts: &Options) -> Result<crate::libimport::P
             continue;
         }
         for m in &read.models {
-            let found = find_model(m, s.file.parent(), &src, &opts.models);
-            let file = match found {
-                Ok(file) => file,
-                Err(true) => {
+            let file = match find_model(m, s.file.parent(), &src, vars) {
+                Found::At(file, from, variable) => {
+                    models_found.push(serde_json::json!({
+                        "model": m.path,
+                        "from": from,
+                        "variable": variable,
+                        "path": shown(&file),
+                    }));
+                    file
+                }
+                Found::NotStep => {
                     skipped.push(m.path.clone());
                     continue;
                 }
-                Err(false) => {
+                Found::Nowhere { variable, tried } => {
                     unresolved.push(m.path.clone());
+                    vars_missing.extend(variable);
+                    for t in tried {
+                        let place = serde_json::json!({"from": t.from, "dir": shown(&t.dir)});
+                        if !tried_places.contains(&place) {
+                            tried_places.push(place);
+                        }
+                    }
                     continue;
                 }
             };
@@ -831,13 +661,21 @@ pub fn plan(session: &mut Session, opts: &Options) -> Result<crate::libimport::P
                 Fault::warning(
                     Code::ImportUnresolved,
                     format!(
-                        "{p_str}: models {} aren't where the import looked (--models)",
-                        unresolved.join(", ")
+                        "{p_str}: models {} aren't anywhere {} points ({} places tried); give their folder with --models, or set the variable",
+                        unresolved.join(", "),
+                        if vars_missing.is_empty() {
+                            "their paths".to_owned()
+                        } else {
+                            vars_missing.iter().cloned().collect::<Vec<_>>().join(", ")
+                        },
+                        tried_places.len()
                     ),
                 )
                 .with("path", &p_str)
                 .with("kind", "model")
-                .with("models", &unresolved),
+                .with("models", &unresolved)
+                .with("variables", &vars_missing)
+                .with("tried", &tried_places),
             );
         }
         footprint_ok.insert(id.clone());
@@ -851,7 +689,7 @@ pub fn plan(session: &mut Session, opts: &Options) -> Result<crate::libimport::P
     // Symbols and their library components.
     let mut sym_items: Vec<(String, String, &PathBuf, &Result<Item>)> = Vec::new();
     for (path, l) in &symbol_libs {
-        let klib = stem(path, ".kicad_sym").unwrap_or_default().to_owned();
+        let klib = ksym::library_name(path).to_owned();
         for (n, it) in &l.items {
             sym_items.push((klib.clone(), n.clone(), path, it));
         }
@@ -914,6 +752,10 @@ pub fn plan(session: &mut Session, opts: &Options) -> Result<crate::libimport::P
         });
     }
     let mut spice = SpiceStore::new(lib);
+    let spice_vars = crate::kicad::vars::Vars {
+        given: opts.spice.clone(),
+        ..crate::kicad::vars::Vars::of_machine(None, &opts.spice)
+    };
     for (klib, n, path, it) in &sym_items {
         let it = match it {
             Ok(it) => it,
@@ -1018,7 +860,7 @@ pub fn plan(session: &mut Session, opts: &Options) -> Result<crate::libimport::P
                 notices.push(sim_dropped(path, n, &field, reason, &why))
             }
             crate::kicad::sim::Plan::File(f) => {
-                c.sim = bind_from_file(&f, path, n, opts, &mut spice, &mut notices)?;
+                c.sim = bind_from_file(&f, path, n, &spice_vars, &mut spice, &mut notices)?;
             }
         }
         let cid = id_for(klib, n, &mut comp_taken);
@@ -1062,6 +904,7 @@ pub fn plan(session: &mut Session, opts: &Options) -> Result<crate::libimport::P
         model_files,
         models_added,
         models_reused,
+        models_found,
         spice: Some(crate::libimport::SpiceWrites {
             written: spice.written,
             added: spice.added,
@@ -1118,33 +961,6 @@ mod vocabulary_tests {
         );
         assert!(!c.parameters.contains_key("Voltage Rating"));
         assert_eq!(crate::libcomp::format_of(&c), 1);
-    }
-}
-
-#[cfg(test)]
-mod spice_tests {
-    use super::*;
-
-    #[test]
-    fn spice_paths_resolve_like_kicads() {
-        let dir = tempfile::tempdir().unwrap();
-        let syms = dir.path().join("syms");
-        let other = dir.path().join("spice");
-        std::fs::create_dir_all(&syms).unwrap();
-        std::fs::create_dir_all(&other).unwrap();
-        std::fs::write(syms.join("a.lib"), "x").unwrap();
-        std::fs::write(other.join("b.sp"), "y").unwrap();
-        let dirs = vec![other.clone()];
-        assert_eq!(find_spice("a.lib", &syms, &dirs), Some(syms.join("a.lib")));
-        assert_eq!(
-            find_spice("${KICAD9_SYMBOL_DIR}/b.sp", &syms, &dirs),
-            Some(other.join("b.sp"))
-        );
-        assert_eq!(
-            find_spice("$(X)/a.lib", &syms, &dirs),
-            Some(syms.join("a.lib"))
-        );
-        assert_eq!(find_spice("nope.lib", &syms, &dirs), None);
     }
 }
 

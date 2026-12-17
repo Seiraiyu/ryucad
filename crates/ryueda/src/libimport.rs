@@ -142,6 +142,9 @@ pub struct Plan {
     pub model_files: BTreeMap<String, (String, Arc<[u8]>)>,
     pub models_added: Vec<String>,
     pub models_reused: usize,
+    /// Each model found, where and through which variable (ryueda 22.C):
+    /// `{model, from, variable, path}`, in the order found.
+    pub models_found: Vec<Value>,
     /// SPICE files for `library/spice/` (KiCad's `Sim.Library`, ryueda
     /// 12.A); `None` for an importer that reads none, whose answer then
     /// has no `spice`.
@@ -181,6 +184,7 @@ pub fn finish(session: &mut Session, plan: Plan, dry_run: bool, gate: &Gate) -> 
         model_files,
         mut models_added,
         models_reused,
+        mut models_found,
         spice,
         mut notices,
         refused,
@@ -298,6 +302,10 @@ pub fn finish(session: &mut Session, plan: Plan, dry_run: bool, gate: &Gate) -> 
     });
     if let Some(s) = spice {
         out["spice"] = json!({"added": s.added, "reused": s.reused});
+    }
+    if !models_found.is_empty() {
+        models_found.sort_by(|a, b| a["model"].to_string().cmp(&b["model"].to_string()));
+        out["models"]["found"] = json!(models_found);
     }
     Ok(out)
 }
