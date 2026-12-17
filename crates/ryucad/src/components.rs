@@ -12,6 +12,7 @@ use crate::doc::id::Id;
 use crate::error::{Code, Error, Result};
 use serde_json::{Map, Value, json};
 
+pub mod cache;
 pub mod net;
 pub mod nuxt;
 
