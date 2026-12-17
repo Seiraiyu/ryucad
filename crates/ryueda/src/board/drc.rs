@@ -3718,4 +3718,59 @@ mod tests {
         let ids: BTreeSet<&str> = f.iter().map(|x| x.id.as_str()).collect();
         assert_eq!(ids.len(), f.len());
     }
+
+    /// #1358: #1357's fuzz input made 2,028 holes of 3.5 mm on a 0.2 mm
+    /// pitch, about a million overlapping pairs; they are one finding.
+    #[test]
+    fn thousands_of_overlapping_holes_are_one_finding() {
+        let mut s = board(40 * MM, 30 * MM);
+        for i in 0..2_028_i64 {
+            s.hole(
+                &format!("h{i}"),
+                (5 * MM + (i % 52) * 200 * UM, 5 * MM + (i / 52) * 200 * UM),
+                3_500 * UM,
+            );
+        }
+        let f = hole_spacing(&s, "b", P, super::Scope::All);
+        assert_eq!(codes(&f), [Code::DrcHoleSpacing]);
+        assert_eq!(f[0].refs.len(), 2_028);
+        assert_eq!(f[0].details["overlapping"], 2_028);
+        assert!(
+            f[0].message.starts_with("2028 holes overlap: b:hole/h0, "),
+            "{}",
+            f[0].message
+        );
+        assert!(f[0].message.ends_with(" and 2025 more"), "{}", f[0].message);
+    }
+
+    /// Two clusters and a pair under the rule: a finding each, the
+    /// overlapping pair's as before (#1358).
+    #[test]
+    fn overlapping_holes_cluster_and_a_near_pair_stays_a_pair() {
+        let mut s = board(40 * MM, 30 * MM);
+        s.hole("a1", (5 * MM, 5 * MM), MM)
+            .hole("a2", (5 * MM + 500 * UM, 5 * MM), MM)
+            .hole("a3", (5 * MM + MM, 5 * MM), MM)
+            .hole("b1", (20 * MM, 5 * MM), MM)
+            .hole("b2", (20 * MM + 500 * UM, 5 * MM), MM)
+            .hole("c1", (30 * MM, 5 * MM), MM)
+            .hole("c2", (30 * MM + MM + P.hole_spacing_nm - 1, 5 * MM), MM);
+        let mut f = hole_spacing(&s, "b", P, super::Scope::All);
+        sort(&mut f);
+        let refs: Vec<&[String]> = f.iter().map(|x| x.refs.as_slice()).collect();
+        assert_eq!(
+            refs,
+            [
+                &["b:hole/a1", "b:hole/a2", "b:hole/a3"][..],
+                &["b:hole/b1", "b:hole/b2"][..],
+                &["b:hole/c1", "b:hole/c2"][..],
+            ]
+        );
+        assert_eq!(
+            f[0].message,
+            "3 holes overlap: b:hole/a1, b:hole/a2, b:hole/a3"
+        );
+        assert_eq!(f[1].details["distance_nm"], 0);
+        assert_eq!(f[2].details["distance_nm"], json!(P.hole_spacing_nm - 1));
+    }
 }
