@@ -128,7 +128,9 @@ fn spacing_faults_give_exactly_their_findings() {
                     );
                     let e = f.iter().find(|x| x.code == code).unwrap();
                     if code == Code::DrcViaInPad {
-                        assert_eq!(e.details["placement"], "in", "{f:?}");
+                        // The default via (600 µm) is wider than the
+                        // generated pad (560 µm): on its centre it is across.
+                        assert_eq!(e.details["placement"], "across", "{f:?}");
                     } else {
                         assert_eq!(e.details["distance_nm"], 60_000, "{f:?}");
                     }

@@ -456,6 +456,9 @@ pub fn write(dir: &Path, s: &Spec) {
                 );
             }
         }
+        // A via on its pad's centre (ViaInPad) meets the pad without a
+        // leg: a track of one point isn't a track.
+        legs.retain(|(_, x, y)| x != y);
         let mut j = 0;
         for (layer, x, y) in legs {
             for (p, q) in split(x, y, s.pieces) {
