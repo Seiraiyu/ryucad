@@ -419,6 +419,8 @@ pub fn type_icon(ty: &str, op: Option<&str>, form: Option<&str>) -> &'static str
         "planar" => "planar-face",
         "insert" => "arrow-square-in",
         "delete_body" => "trash",
+        // A bought part's solid (ryucad 46.D).
+        "component" => "package",
         _ => "question",
     }
 }
@@ -3122,6 +3124,11 @@ mod tests {
     }
 
     #[test]
+    fn a_component_shows_a_package() {
+        assert_eq!(type_icon("component", None, None), "package");
+    }
+
+    #[test]
     fn every_feature_type_has_an_icon_the_window_draws() {
         let names: Vec<&str> = crate::ui::icon::Icon::all().map(|i| i.name()).collect();
         let no = |_: &str| false;
@@ -3146,6 +3153,7 @@ mod tests {
             "axis",
             "point",
             "coordinate_system",
+            "component",
             "path",
             "helix",
             "sweep",

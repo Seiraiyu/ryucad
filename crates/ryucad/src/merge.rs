@@ -91,6 +91,7 @@ pub fn newest(kind: &str) -> Option<u64> {
         FEATURE_KIND => Some(FEATURE_FORMAT),
         crate::doc::materials::KIND => Some(crate::doc::materials::FORMAT),
         crate::doc::hole_standards::KIND => Some(crate::doc::hole_standards::FORMAT),
+        crate::doc::components::KIND => Some(crate::doc::components::FORMAT),
         crate::doc::views::KIND => Some(crate::doc::views::FORMAT),
         crate::doc::appearance::KIND => Some(crate::doc::appearance::FORMAT),
         crate::doc::lock::KIND => Some(crate::doc::lock::FORMAT),
@@ -998,6 +999,7 @@ pub fn driven(path: &str) -> bool {
             | "ryupdm.json"
             | "materials.json"
             | "hole_standards.json"
+            | "components.json"
             | "parameters.json"
             | crate::doc::lock::LOCK
     ) || (path.ends_with(".json") && (path.starts_with("parts/") || path.starts_with("releases/")))
@@ -3062,6 +3064,23 @@ mod tests {
             bytes(&canonical(&base), &canonical(&newer), &canonical(&theirs)).1,
             Outcome::Text(_)
         ));
+    }
+
+    #[test]
+    fn components_merge_by_series_size_and_field() {
+        let base = json!({"format": 1, "kind": "ryucad.components",
+            "series": {"EDLA": {"family": "socket_head_screw",
+                "sizes": {"M3": {"head_diameter": "5.5 mm"}}}}});
+        let mut ours = base.clone();
+        ours["series"]["EDLA"]["sizes"]["M3"]["head_height"] = json!("3 mm");
+        let mut theirs = base.clone();
+        theirs["series"]["EDLA"]["sizes"]["M4"] = json!({"head_diameter": "7 mm"});
+        let (out, o) = bytes(&canonical(&base), &canonical(&ours), &canonical(&theirs));
+        assert_eq!(o, Outcome::Clean);
+        let mut both = ours.clone();
+        both["series"]["EDLA"]["sizes"]["M4"] = json!({"head_diameter": "7 mm"});
+        assert_eq!(out, canonical(&both));
+        assert!(driven("components.json"));
     }
 
     #[test]

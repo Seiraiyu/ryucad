@@ -15,6 +15,8 @@ invalid_document exit 1 "Invalid document"
 
 invalid_param exit 1 "Invalid param"
   param str The parameter at fault, by its name in the request or the file.
+  family str A component's family.
+  series str A component series in components.json.
   parameter str An older spelling of `param`, carried beside it.
   field str An older spelling of `param`, carried beside it.
   value any The value given.
@@ -899,6 +901,29 @@ item_number_mismatch exit 1 "Item number mismatch"
   project str The project ID of the representation.
   part str The representation's part.
   number str The number the representation says.
+
+component_unsourced exit 1 "Component unsourced"
+  part str The component part.
+  feature str Its component feature.
+
+component_series_unsupported exit 1 "Component series unsupported"
+  mpn str The part number given.
+  known arr The families a component can be.
+
+fastener_part_changed exit 1 "Fastener part changed"
+  part str The part holding the hole.
+  feature str The hole.
+  fastener_part str The component part its fastener names.
+  pinned any The head the hole pinned.
+  now any The head the part has now, or null when it is gone.
+
+aml_component_missing exit 1 "Aml component missing"
+  item str The item whose AML lacks it.
+  product str The product the link is to.
+  project str The project ID the link names.
+  part str The component part the link names.
+  manufacturer str The component's supplier.
+  mpn str The component's part number.
 
 bom_unlinked exit 1 "BOM unlinked"
   item str The item whose BOM it is.

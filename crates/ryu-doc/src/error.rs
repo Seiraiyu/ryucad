@@ -1509,6 +1509,19 @@ pub enum Code {
     /// ryuplm check finding (a warning): a linked representation's
     /// `number` property isn't its item's number.
     ItemNumberMismatch,
+    /// ryucad check finding (a warning): a component part with no
+    /// supplier part number (ryucad 46.D), so its BOM row says nothing
+    /// to buy by.
+    ComponentUnsourced,
+    /// `components place` of a part number no decoder reads, with no
+    /// `--series`/`--size` or `--family` and dimensions to go by.
+    ComponentSeriesUnsupported,
+    /// ryucad check finding (a warning): a hole's fastener part's head
+    /// isn't the one the hole pinned, or the part is gone.
+    FastenerPartChanged,
+    /// ryuplm check finding (a warning): a linked ryucad component's
+    /// part number is in no entry of its item's AML.
+    AmlComponentMissing,
     /// ryuplm check finding (a warning): lines of an item's
     /// representations name parts no item links; `details.unlinked` lists
     /// them.
@@ -2392,6 +2405,10 @@ impl Code {
         Code::ItemLinkDuplicate,
         Code::ItemLinkUnresolved,
         Code::ItemNumberMismatch,
+        Code::ComponentUnsourced,
+        Code::ComponentSeriesUnsupported,
+        Code::FastenerPartChanged,
+        Code::AmlComponentMissing,
         Code::BomUnlinked,
         Code::BomLineTwice,
         Code::BomCycle,
@@ -2585,6 +2602,23 @@ pub type Result<T, E = Error> = core::result::Result<T, E>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn component_parts_codes_are_declared() {
+        for (c, name) in [
+            (Code::ComponentUnsourced, "component_unsourced"),
+            (
+                Code::ComponentSeriesUnsupported,
+                "component_series_unsupported",
+            ),
+            (Code::FastenerPartChanged, "fastener_part_changed"),
+            (Code::AmlComponentMissing, "aml_component_missing"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1);
+            assert!(c.keys().is_some(), "{name} declares its details");
+        }
+    }
 
     #[test]
     fn board_codes() {
@@ -2803,6 +2837,13 @@ mod tests {
             (Code::ItemLinkDuplicate, "item_link_duplicate"),
             (Code::ItemLinkUnresolved, "item_link_unresolved"),
             (Code::ItemNumberMismatch, "item_number_mismatch"),
+            (Code::ComponentUnsourced, "component_unsourced"),
+            (
+                Code::ComponentSeriesUnsupported,
+                "component_series_unsupported",
+            ),
+            (Code::FastenerPartChanged, "fastener_part_changed"),
+            (Code::AmlComponentMissing, "aml_component_missing"),
             (Code::BomUnlinked, "bom_unlinked"),
             (Code::BomLineTwice, "bom_line_twice"),
             (Code::BomCycle, "bom_cycle"),

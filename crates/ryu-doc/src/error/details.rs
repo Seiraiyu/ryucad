@@ -157,6 +157,8 @@ details! {
     ],
     InvalidParam => [
         key("param", Str, "The parameter at fault, by its name in the request or the file."),
+        key("family", Str, "A component's family."),
+        key("series", Str, "A component series in components.json."),
         alias("parameter", "param"),
         alias("field", "param"),
         key("value", Any, "The value given."),
@@ -513,6 +515,29 @@ details! {
         key("project", Str, "The project ID of the representation."),
         key("part", Str, "The representation's part."),
         key("number", Str, "The number the representation says."),
+    ],
+    ComponentUnsourced => [
+        key("part", Str, "The component part."),
+        key("feature", Str, "Its component feature."),
+    ],
+    ComponentSeriesUnsupported => [
+        key("mpn", Str, "The part number given."),
+        key("known", Arr, "The families a component can be."),
+    ],
+    FastenerPartChanged => [
+        key("part", Str, "The part holding the hole."),
+        key("feature", Str, "The hole."),
+        key("fastener_part", Str, "The component part its fastener names."),
+        key("pinned", Any, "The head the hole pinned."),
+        key("now", Any, "The head the part has now, or null when it is gone."),
+    ],
+    AmlComponentMissing => [
+        key("item", Str, "The item whose AML lacks it."),
+        key("product", Str, "The product the link is to."),
+        key("project", Str, "The project ID the link names."),
+        key("part", Str, "The component part the link names."),
+        key("manufacturer", Str, "The component's supplier."),
+        key("mpn", Str, "The component's part number."),
     ],
     BomUnlinked => [
         key("item", Str, "The item whose BOM it is."),
