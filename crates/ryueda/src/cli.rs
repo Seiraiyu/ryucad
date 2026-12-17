@@ -4250,7 +4250,7 @@ enum StandardsCmd {
 #[derive(Subcommand)]
 enum LintCmd {
     /// Set rules' weights (CODE=N) and severities (CODE=error|warning|off),
-    /// and preferred styles (resistor=us|iec, local_nets=wires|labels);
+    /// and preferred styles (resistor=us|iec, local_nets=wires|labels|grouped);
     /// `default` for a value puts it back; repeat each.
     Configure {
         #[arg(long = "weight", value_parser = pair, value_name = "CODE=N")]

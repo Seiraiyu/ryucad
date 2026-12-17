@@ -60,7 +60,12 @@ fn kind_in(p: &Project, b: &BlockFiles, rest: &str) -> Option<Kind> {
     let block = b.block.item.as_ref().ok();
     let layout = b.layout.as_ref().and_then(|l| l.as_ref().ok());
     if let Some(l) = rest.strip_prefix("label:") {
-        let (net, on) = l.rsplit_once('@')?;
+        // The net up to the first `@`: an anchor on a wire,
+        // `wire:<sheet>@<x>,<y>`, holds one of its own (plan 18.B).
+        let (net, on) = l.split_once('@')?;
+        if on.starts_with(ryusch::layout::WIRE) {
+            return net_in(p, b, net).then_some(Kind::Label);
+        }
         let (component, _) = on.rsplit_once('/')?;
         return (net_in(p, b, net) && has(&b.components, component)).then_some(Kind::Label);
     }
@@ -228,6 +233,12 @@ mod tests {
             ("top/rail:gnd", Kind::Rail, "top/rail:gnd"),
             ("top/instance:ch_a", Kind::Instance, "top/instance:ch_a"),
             ("top/label:sda@r1/1", Kind::Label, "top/label:sda@r1/1"),
+            // A label on a wire, by its anchor (plan 18.B).
+            (
+                "top/label:sda@wire:s1@1270000,2540000",
+                Kind::Label,
+                "top/label:sda@wire:s1@1270000,2540000",
+            ),
         ] {
             let got = resolve(&p, r).unwrap_or_else(|e| panic!("{r}: {e:?}"));
             assert_eq!(

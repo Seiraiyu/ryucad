@@ -19,14 +19,15 @@ use std::collections::BTreeMap;
 /// A block's layout file, in its folder.
 pub const LAYOUT: &str = "layout.json";
 pub const LAYOUT_KIND: &str = "ryueda.layout";
-/// The newest layout format this build reads: 5 holds a region titled by
-/// its ID (plan 3.A); 4 holds off-sheet
+/// The newest layout format this build reads: 6 holds labels on wires,
+/// `label` instructions and grouped nets (plan 18.B); 5 holds a region
+/// titled by its ID (plan 3.A); 4 holds off-sheet
 /// connectors, drawn buses and notes (plan 2.C); 3 holds regions, with each
 /// region's parts placed relative to its origin, sheets' own papers and
 /// the region and paper instructions (plan 2.A); 2 a lasting pin-level
 /// `align` (plan 1.D); every other layout is written at 1. A layout of
 /// format 1 or 2 reads as one with no regions, at the project's paper.
-pub const LAYOUT_FORMAT: u64 = 5;
+pub const LAYOUT_FORMAT: u64 = 6;
 /// What the PDF's border takes on every side of the paper.
 pub const BORDER: Nm = 10_000_000;
 /// The band at the foot of a page under the built-in title block (plan
@@ -91,8 +92,12 @@ pub(crate) fn part_of(key: &str) -> &str {
 /// `data-ref` and stage 3's scene all name things so.
 pub fn ref_path(block: &Id, key: &str) -> String {
     if let Some(rest) = key.strip_prefix("label:")
-        && let Some((net, on)) = rest.rsplit_once('@')
+        && let Some((net, on)) = rest.split_once('@')
     {
+        // A label on a wire (plan 18.B): by its anchor.
+        if on.starts_with(ryusch::layout::WIRE) {
+            return format!("{block}/label:{net}@{on}");
+        }
         let (part, pin) = on.rsplit_once('/').unwrap_or((on, ""));
         return format!("{block}/label:{net}@{}/{pin}", part_of(part));
     }
@@ -1060,10 +1065,11 @@ pub fn lay_restoring(
     if let Some(l) = &stored {
         built.input.instructions = l.instructions.clone();
         // A pin the file doesn't draw joined is connectivity the file
-        // hasn't caught up with (stale), not a broken file.
+        // hasn't caught up with (stale), not a broken file; nor a label
+        // saying a net's or pin's old name (`label_text`, plan 18.B).
         let broken: Vec<_> = ryusch::rules::check(&built.input, l)
             .into_iter()
-            .filter(|v| v.rule != "connected")
+            .filter(|v| !matches!(v.rule, "connected" | "label_text"))
             .collect();
         if let Some(v) = broken.first() {
             invalid = Some(
@@ -1323,6 +1329,10 @@ mod tests {
             ("sda", "breakout/sda"),
             ("label:sda@u1:2/5", "breakout/label:sda@u1/5"),
             ("label:rail:gnd@r1/2", "breakout/label:rail:gnd@r1/2"),
+            (
+                "label:rail:gnd@wire:s1@1270000,2540000",
+                "breakout/label:rail:gnd@wire:s1@1270000,2540000",
+            ),
         ] {
             assert_eq!(ref_path(&b, key), path, "{key}");
         }
@@ -1578,6 +1588,62 @@ mod tests {
         assert_eq!(one.outcome, two.outcome);
     }
 
+    /// A net renamed after its labels were drawn is a file a rename
+    /// hasn't caught up with (`label_text`), not a broken one: nothing
+    /// is laid out again from nothing, and the labels are redrawn saying
+    /// the new name (plan 18.B).
+    #[test]
+    fn a_renamed_nets_labels_are_stale_not_invalid() {
+        let (dir, p) = project(&[]);
+        let board = dir.path().join("board");
+        let top = Id::parse("top", "block").unwrap();
+        let first = lay(
+            &p,
+            &p.conn.blocks[&top],
+            None,
+            &[],
+            ryusch::input::Relayout::None,
+        )
+        .unwrap()
+        .outcome
+        .layout;
+        crate::source::write_atomic(&board.join(layout_path(&top)), layout_text(&first)).unwrap();
+        // A labelled net's file: a rail's, or the block's own net's.
+        let file = |k: &str| match k.strip_prefix("rail:") {
+            Some(id) => board.join(format!("rails/{id}.json")),
+            None => board.join(format!("blocks/top/nets/{k}.json")),
+        };
+        let key = first
+            .labels
+            .keys()
+            .find(|k| file(k).exists())
+            .expect("a labelled net")
+            .clone();
+        let path = file(&key);
+        let mut net: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        net["name"] = serde_json::json!("RENAMED");
+        crate::source::write_atomic(&path, crate::canonical::to_string(&net)).unwrap();
+        let p = Project::load(&board).unwrap();
+        let again = lay(
+            &p,
+            &p.conn.blocks[&top],
+            None,
+            &[],
+            ryusch::input::Relayout::None,
+        )
+        .unwrap();
+        assert_eq!(again.invalid.as_ref().map(|e| e.code), None);
+        assert!(
+            again.outcome.layout.labels[&key]
+                .iter()
+                .all(|l| l.text == "RENAMED"),
+            "{:?}",
+            again.outcome.layout.labels[&key]
+        );
+        assert_eq!(again.outcome.layout.placed, first.placed);
+    }
+
     #[test]
     fn a_broken_layout_seeds_the_next_less_what_its_rule_names() {
         let (dir, p) = project(&[]);
@@ -1627,7 +1693,7 @@ mod tests {
         let named: std::collections::BTreeSet<String> =
             ryusch::rules::check(&again.built.input, &stored)
                 .into_iter()
-                .filter(|x| x.rule != "connected")
+                .filter(|x| !matches!(x.rule, "connected" | "label_text"))
                 .flat_map(|x| x.refs)
                 .collect();
         assert!(named.contains(&key));
