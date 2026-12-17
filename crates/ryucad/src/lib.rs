@@ -79,6 +79,7 @@ pub mod clearance;
 pub mod cli;
 pub mod client;
 pub mod component;
+pub mod components;
 pub mod config;
 pub mod connector;
 pub mod daemon;
