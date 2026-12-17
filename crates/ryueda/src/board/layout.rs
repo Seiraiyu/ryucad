@@ -124,7 +124,7 @@ pub fn put_items(
 ) {
     for pd in pads {
         for layer in 0..n as u8 {
-            if pd.on(usize::from(layer), n) {
+            if let Some(shape) = pd.copper_on(usize::from(layer), n) {
                 items.insert(
                     Key::Pad {
                         occ: pd.occurrence.clone(),
@@ -133,7 +133,7 @@ pub fn put_items(
                     },
                     Item {
                         layer: usize::from(layer),
-                        shape: pd.copper.clone(),
+                        shape: shape.clone(),
                         net: pd.net.clone(),
                     },
                 );
@@ -155,14 +155,16 @@ pub fn put_items(
     }
     for v in vias {
         for layer in v.from as u8..=v.to.min(n - 1) as u8 {
-            items.insert(
-                Key::Via(v.id.to_string(), layer),
-                Item {
-                    layer: usize::from(layer),
-                    shape: v.shape.clone(),
-                    net: Some(v.net.clone()),
-                },
-            );
+            if let Some(shape) = v.copper_on(usize::from(layer), n) {
+                items.insert(
+                    Key::Via(v.id.to_string(), layer),
+                    Item {
+                        layer: usize::from(layer),
+                        shape: shape.clone(),
+                        net: Some(v.net.clone()),
+                    },
+                );
+            }
         }
     }
 }

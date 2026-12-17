@@ -352,21 +352,39 @@ fn rules_raise_exactly_the_findings_they_should() {
         assert_eq!(wide.findings.len(), tracks_of(&spec), "seed {seed}");
 
         // Every gap waived at its own distance: no errors, none unused.
-        let waivers: serde_json::Map<String, serde_json::Value> = c
-            .findings
-            .iter()
-            .map(|f| {
-                (
+        // Past the cap (#1358) a code lists its first thousand, unwaived
+        // ones first, so the waivers are written in rounds, as an agent
+        // would: each round waives what the check lists, and the next
+        // lists the gaps still unwaived.
+        let total = c.findings.len() + c.truncated.values().map(|t| t.count).sum::<usize>();
+        let mut waivers = serde_json::Map::new();
+        let mut rules = serde_json::json!({"defaults": {"clearance_nm": gap + 1}});
+        let mut last: Option<drc::BoardCheck> = None;
+        for round in 0.. {
+            assert!(round < 10, "seed {seed}: waivers don't converge");
+            let before = waivers.len();
+            let listed = last.as_ref().unwrap_or(&c);
+            for f in listed.findings.iter().filter(|f| f.waived.is_none()) {
+                waivers.insert(
                     f.id.clone(),
                     serde_json::json!({"code": f.code, "refs": f.refs, "reason": "seeded",
                         "by": "agent", "limit": f.details["distance_nm"]}),
-                )
-            })
-            .collect();
-        let rules = serde_json::json!({"defaults": {"clearance_nm": gap + 1}, "waivers": waivers});
-        let waived = check_all(&ruled(rules.clone()));
-        assert_eq!(waived.errors(), 0, "seed {seed}");
-        assert_eq!(waived.waived(), c.findings.len(), "seed {seed}");
+                );
+            }
+            rules = serde_json::json!({"defaults": {"clearance_nm": gap + 1}, "waivers": waivers});
+            assert!(
+                waivers.len() > before,
+                "seed {seed}: round {round} waived nothing"
+            );
+            let now = check_all(&ruled(rules.clone()));
+            let done = now.errors() == 0;
+            last = Some(now);
+            if done {
+                break;
+            }
+        }
+        let waived = last.unwrap();
+        assert_eq!(waived.waived(), total, "seed {seed}");
         assert!(
             waived.findings.iter().all(|f| f.code != Code::WaiverUnused),
             "seed {seed}"
@@ -1010,6 +1028,86 @@ fn live_equals_a_rebuild_after_every_edit() {
         .unwrap_or(0);
     println!("updates: {how:?}");
     assert!(edited * 2 > 16 * 12, "{how:?}");
+
+    // Holes added, moved and deleted through clusters of overlapping ones
+    // (#1358): a cluster is judged whole, so a hole that bridges two
+    // clusters, leaves one or joins one changes findings that name only
+    // holes the edit never touched.
+    let hole = |files: &mut std::collections::BTreeMap<String, Vec<u8>>,
+                name: &str,
+                at: Option<(i64, i64)>| {
+        let rel = format!("boards/main/holes/{name}.json");
+        let Some((x, y)) = at else {
+            files.remove(&rel);
+            return;
+        };
+        let mut v = serde_json::json!({"at": [x, y], "drill_nm": 1_000_000});
+        v["format"] = serde_json::json!(ryueda::conn::format_of("ryueda.hole", &v));
+        v["kind"] = serde_json::json!("ryueda.hole");
+        files.insert(rel, ryueda::canonical::to_string(&v).into_bytes());
+    };
+    // In the outline's left margin, clear of every part's copper (the
+    // chain is of holes and holes alone; a hole cutting copper is #1745).
+    const MM: i64 = 1_000_000;
+    let at = |k: f64| Some((900_000, MM + (k * 800_000.0) as i64));
+    #[allow(clippy::type_complexity)]
+    let chain: &[&[(&str, Option<(i64, i64)>)]] = &[
+        // h1-h2-h3 one cluster, h2 the bridge; h5-h6 a second, apart.
+        &[("h1", at(0.0)), ("h2", at(1.0)), ("h3", at(2.0))],
+        &[("h5", at(5.0)), ("h6", at(6.0))],
+        // The bridge deleted: h1 and h3 are no longer one cluster.
+        &[("h2", None)],
+        // Put back, then moved off between the clusters, near both.
+        &[("h2", at(1.0))],
+        &[("h2", at(3.5))],
+        // A hole joining h3 and h2, and one growing the second cluster.
+        &[("h4", at(3.0))],
+        &[("h7", at(7.0))],
+        // A hole joining the two clusters, then h2 back as h1's bridge.
+        &[("h8", at(4.0))],
+        &[("h2", at(1.0))],
+        &[("h8", None), ("h4", None)],
+    ];
+    for seed in 0..4u64 {
+        let spec = board_gen::seeded_multilayer(seed);
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        let mut files = board_gen::files(d.path());
+        let load = |f: &std::collections::BTreeMap<String, Vec<u8>>| {
+            ryueda::project::Project::load_from(
+                d.path(),
+                f,
+                &Default::default(),
+                &ryueda::pin::NoPins,
+            )
+            .unwrap()
+        };
+        let p = load(&files);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        for (step, edits) in chain.iter().enumerate() {
+            for (name, at) in *edits {
+                hole(&mut files, name, *at);
+            }
+            let p = load(&files);
+            let b = &p.boards[&id];
+            live.update(&p, b).unwrap();
+            let fresh = ryueda::board::drc::check(&p, b).unwrap();
+            assert_eq!(
+                said(live.check()),
+                said(&fresh),
+                "holes: seed {seed} step {step}"
+            );
+            // Clear of copper: no chain hole's wall is near any.
+            assert!(
+                fresh
+                    .findings
+                    .iter()
+                    .filter(|f| f.code == Code::DrcHoleClearance)
+                    .all(|f| !f.refs.iter().any(|r| r.contains(":hole/h"))),
+                "seed {seed} step {step}: a chain hole is near copper"
+            );
+        }
+    }
 }
 
 /// The same seeded multilayer boards and edits, written to disk: after

@@ -385,6 +385,9 @@ mod tests {
             mask: [None, None],
             connect: None,
             thermal: None,
+            layers: Vec::new(),
+            unused: Default::default(),
+            hole: None,
         }
     }
 
@@ -403,6 +406,9 @@ mod tests {
             diameter_nm: 600_000,
             shape: ryu_board::shape::Shape::default(),
             locked: false,
+            layers: Vec::new(),
+            diameters: Vec::new(),
+            unused: Default::default(),
         }
     }
 
@@ -411,13 +417,15 @@ mod tests {
         tracks: Vec<crate::board::shapes::TrackInfo>,
         vias: Vec<ViaInfo>,
     ) -> BoardShapes {
-        BoardShapes {
+        let mut s = BoardShapes {
             pads,
             tracks,
             vias,
             copper_layers: 4,
             ..Default::default()
-        }
+        };
+        s.relayer();
+        s
     }
 
     fn st() -> Stackup {

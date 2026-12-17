@@ -118,6 +118,20 @@ pub fn copper(p: &Pad) -> Result<Shape, ShapeError> {
         .placed(&pad_place(p), Polarity::Positive))
 }
 
+/// The pad's copper on copper layer `l` (the footprint's own side) in
+/// the footprint's frame: its stack's shape there, else its own.
+pub fn copper_of(p: &Pad, l: crate::board::file::CopperLayer) -> Result<Shape, ShapeError> {
+    let (shape, size) = p.layer_pad(l);
+    if size == p.size && *shape == p.shape {
+        return copper(p);
+    }
+    let mut q = p.clone();
+    q.shape = shape.clone();
+    q.size = size;
+    q.stack = None;
+    copper(&q)
+}
+
 /// Which copper layers the pad is on: (top, bottom, every inner layer).
 /// A through pad, and a pad on `copper.all`, is on every layer. An
 /// unplated pad its hole takes whole (`drilled_away`) is on none.

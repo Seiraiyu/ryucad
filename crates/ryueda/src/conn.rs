@@ -72,6 +72,9 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
         NET_KIND | RAIL_KIND => v.get("tags").is_some(),
         crate::board::BOARD_KIND if v.get("mcad").is_some() => return 3,
         crate::board::BOARD_KIND => v.get("stackup").is_some(),
+        crate::board::HOLE_KIND if v.get("plated").is_some() || v.get("unused").is_some() => {
+            return 3;
+        }
         crate::board::HOLE_KIND => v.get("mcad").is_some(),
         crate::board::file::KEEPOUT_KIND => ["mcad", "max_height_nm", "side"]
             .iter()
@@ -83,6 +86,9 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
             v["layer"].as_str().is_some_and(|l| l.starts_with("in"))
                 || v.get("path").is_some()
                 || v.get("locked").is_some()
+        }
+        crate::board::VIA_KIND if v.get("layers").is_some() || v.get("unused").is_some() => {
+            return 3;
         }
         crate::board::VIA_KIND => {
             v.get("from").is_some() || v.get("to").is_some() || v.get("locked").is_some()

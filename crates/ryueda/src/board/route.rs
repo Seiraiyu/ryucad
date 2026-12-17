@@ -80,6 +80,93 @@ pub(crate) fn positive(v: &Value, unit: Unit, param: &str) -> Result<i64> {
     Ok(n)
 }
 
+/// `LAYER=SIZE` pairs (or an object of layer to size, as `--ops` gives
+/// them) as pairs of text.
+fn pairs_of(v: Option<&Value>) -> Result<Vec<String>> {
+    match v {
+        None => Ok(Vec::new()),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|x| {
+                x.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| invalid("--diameter-on takes LAYER=SIZE", "diameter-on"))
+            })
+            .collect(),
+        Some(Value::Object(o)) => Ok(o
+            .iter()
+            .map(|(l, v)| match v {
+                Value::String(t) => format!("{l}={t}"),
+                Value::Null => format!("{l}="),
+                other => format!("{l}={other}"),
+            })
+            .collect()),
+        Some(_) => Err(invalid(
+            "diameter_on is LAYER=SIZE pairs or an object of layer to size",
+            "diameter-on",
+        )),
+    }
+}
+
+/// `LAYER=SIZE` pairs into a via's per-layer diameters (ryueda 22.B); an
+/// empty SIZE takes a layer's out (edit only).
+fn diameters_on(
+    pairs: &[String],
+    unit: Unit,
+    n: usize,
+    into: &mut std::collections::BTreeMap<CopperLayer, i64>,
+) -> Result<()> {
+    for p in pairs {
+        let (layer, size) = p.split_once('=').ok_or_else(|| {
+            invalid(
+                format!("--diameter-on takes LAYER=SIZE, not {p}"),
+                "diameter-on",
+            )
+        })?;
+        let l = named_layer(layer, n, "diameter-on")?;
+        if size.is_empty() {
+            into.remove(&l);
+        } else {
+            let v = match size.parse::<i64>() {
+                Ok(nm) => Value::from(nm),
+                Err(_) => Value::String(size.into()),
+            };
+            into.insert(l, positive(&v, unit, "diameter-on")?);
+        }
+    }
+    Ok(())
+}
+
+/// `--unused`: keep, remove or remove_keep_ends (ryueda 22.B).
+fn unused_of(v: Option<&str>) -> Result<Option<crate::footprint::Unused>> {
+    v.map(|t| {
+        crate::footprint::Unused::parse(t).ok_or_else(|| {
+            invalid(
+                format!("--unused is keep, remove or remove_keep_ends, not {t}"),
+                "unused",
+            )
+        })
+    })
+    .transpose()
+}
+
+/// A via's per-layer diameters all on its span.
+fn stack_on_span(v: &Via, n: usize) -> Result<()> {
+    let Some((f, t)) = v.span(n) else {
+        return Ok(());
+    };
+    if v.layers
+        .keys()
+        .any(|l| !l.index(n).is_some_and(|i| f <= i && i <= t))
+    {
+        return Err(invalid(
+            "--diameter-on names a layer outside the via's span",
+            "diameter-on",
+        ));
+    }
+    Ok(())
+}
+
 /// Whether any ask names a point by reference: then the shapes are needed.
 fn by_reference(asks: &[Value], key: &str) -> bool {
     asks.iter().any(|a| match field(a, key) {
@@ -407,16 +494,23 @@ pub fn track_delete(
     delete(session, board, TRACKS, "track", ids, expected)
 }
 
-/// `board via edit`: a via locked against shoves, or unlocked (ryueda 8.A).
+/// `board via edit`: a via locked against shoves, or unlocked (ryueda
+/// 8.A); its per-layer diameters and unused rule (ryueda 22.B).
+#[allow(clippy::too_many_arguments)]
 pub fn via_edit(
     session: &mut Session,
     board: &str,
     via: &str,
     lock: Option<bool>,
+    diameter_on: &[String],
+    unused: Option<&str>,
     expected: Option<&str>,
 ) -> Result<Value> {
     let (id, before) = start(session, board, expected)?;
-    let b = &session.project().boards[&id];
+    let p = session.project();
+    let unit = p.manifest.default_unit;
+    let b = &p.boards[&id];
+    let n = super::stackup::copper_count(board_of(b)?);
     let vid = Id::parse(via, "via")?;
     let mut v = b
         .vias
@@ -426,10 +520,21 @@ pub fn via_edit(
         })?
         .item
         .clone()?;
-    match lock {
-        Some(l) => v.locked = l,
-        None => return Err(invalid("give --lock or --unlock", "lock")),
+    let unused = unused_of(unused)?;
+    if lock.is_none() && diameter_on.is_empty() && unused.is_none() {
+        return Err(invalid(
+            "give --lock, --unlock, --diameter-on or --unused",
+            "lock",
+        ));
     }
+    if let Some(l) = lock {
+        v.locked = l;
+    }
+    diameters_on(diameter_on, unit, n, &mut v.layers)?;
+    if let Some(u) = unused {
+        v.unused = u;
+    }
+    stack_on_span(&v, n)?;
     let mut w = Writes::default();
     w.put(route_path(&id, VIAS, &vid), &v, VIA_KIND);
     commit(session, &format!("board {id} via {vid}"), w)?;
@@ -518,7 +623,9 @@ pub fn via_add(
                 })
                 .transpose()
         };
-        let v = Via {
+        let mut v = Via {
+            layers: Default::default(),
+            unused: Default::default(),
             net,
             at,
             drill_nm: drill,
@@ -530,6 +637,12 @@ pub fn via_add(
         if v.span(n).is_none() {
             return Err(invalid("--from lies above --to", "from"));
         }
+        // Its stack and unused rule (ryueda 22.B).
+        diameters_on(&pairs_of(field(a, "diameter_on"))?, unit, n, &mut v.layers)?;
+        if let Some(u) = unused_of(field(a, "unused").and_then(Value::as_str))? {
+            v.unused = u;
+        }
+        stack_on_span(&v, n)?;
         w.put(route_path(&id, VIAS, &vid), &v, VIA_KIND);
         made.push(json!({"id": vid, "reference": format!("{id}:via/{vid}"), "via": super::file::value(&v, VIA_KIND)}));
     }
@@ -561,6 +674,8 @@ pub fn hole_add(
     let p = session.project();
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
+    let file = board_of(b)?;
+    let nets = nets(p, &file.design)?;
     let mut taken: BTreeSet<String> = b.holes.keys().map(ToString::to_string).collect();
     let mut w = Writes::default();
     let mut made = Vec::new();
@@ -575,6 +690,58 @@ pub fn hole_add(
             unit,
             "drill",
         )?;
+        // #1383: plated, with a ring and perhaps a net.
+        let plated = field(a, "plated").and_then(Value::as_bool).unwrap_or(false);
+        let pad = field(a, "pad")
+            .filter(|v| !v.is_null())
+            .map(|v| positive(v, unit, "pad"))
+            .transpose()?;
+        let net = field(a, "net")
+            .and_then(Value::as_str)
+            .map(|n| net_of(&nets, &file.design, n))
+            .transpose()?;
+        match (plated, pad) {
+            (true, None) => {
+                return Err(invalid(
+                    format!("hole {i} is plated: give --pad, its ring's diameter"),
+                    "pad",
+                ));
+            }
+            (false, Some(_)) => {
+                return Err(invalid(
+                    format!("hole {i}: --pad is a plated hole's (add --plated)"),
+                    "pad",
+                ));
+            }
+            (true, Some(d)) if d <= drill => {
+                return Err(invalid(
+                    format!("hole {i}'s --pad is wider than its --drill"),
+                    "pad",
+                ));
+            }
+            _ => {}
+        }
+        if net.is_some() && !plated {
+            return Err(invalid(
+                format!("hole {i}: --net is a plated hole's (add --plated)"),
+                "net",
+            ));
+        }
+        let unused = match field(a, "unused").and_then(Value::as_str) {
+            None => crate::footprint::Unused::Keep,
+            Some(text) => crate::footprint::Unused::parse(text).ok_or_else(|| {
+                invalid(
+                    format!("--unused is keep, remove or remove_keep_ends, not {text}"),
+                    "unused",
+                )
+            })?,
+        };
+        if !unused.is_keep() && !plated {
+            return Err(invalid(
+                format!("hole {i}: --unused is a plated hole's (add --plated)"),
+                "unused",
+            ));
+        }
         let hid = new_id(field(a, "id").and_then(Value::as_str), "hole", |s| {
             taken.contains(s)
         })?;
@@ -584,6 +751,10 @@ pub fn hole_add(
             mcad: None,
             at,
             drill_nm: drill,
+            plated,
+            pad_nm: pad,
+            net,
+            unused,
         };
         w.put(route_path(&id, HOLES, &hid), &h, HOLE_KIND);
         made.push(json!({"id": hid, "reference": format!("{id}:hole/{hid}"), "hole": super::file::value(&h, HOLE_KIND)}));

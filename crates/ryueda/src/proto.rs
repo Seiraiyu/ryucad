@@ -1247,12 +1247,20 @@ pub enum Request {
         to: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// Diameters on given copper layers, `LAYER=SIZE` (ryueda 22.B).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        diameter_on: Vec<String>,
+        /// Its copper where nothing of its net connects: `keep`,
+        /// `remove` or `remove_keep_ends` (ryueda 22.B).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unused: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ops: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
-    /// A via locked against shoves, or unlocked (ryueda 8.A).
+    /// A via locked against shoves, or unlocked (ryueda 8.A); its
+    /// per-layer diameters and unused rule (ryueda 22.B).
     #[serde(rename = "board.via.edit")]
     BoardViaEdit {
         /// Judge and check the write without writing it (ryueda 8.A).
@@ -1265,6 +1273,11 @@ pub enum Request {
         via: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lock: Option<bool>,
+        /// `LAYER=SIZE`; an empty SIZE takes a layer's diameter out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        diameter_on: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unused: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -1299,6 +1312,17 @@ pub enum Request {
         at: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         drill: Option<String>,
+        /// Plated, with a ring `pad` wide (#1383).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        plated: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pad: Option<String>,
+        /// A plated hole's net (#1383).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        net: Option<String>,
+        /// A plated hole's ring where nothing of its net connects (#1382).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unused: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

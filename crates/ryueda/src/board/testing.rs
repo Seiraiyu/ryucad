@@ -109,8 +109,12 @@ impl BoardShapes {
             mask: [Some(copper.clone()), None],
             connect: None,
             thermal: None,
+            layers: Vec::new(),
+            unused: Default::default(),
+            hole: None,
             copper,
         });
+        self.relayer();
         self
     }
 
@@ -140,8 +144,12 @@ impl BoardShapes {
             mask: [Some(copper.clone()), Some(copper.clone())],
             connect: None,
             thermal: None,
+            layers: Vec::new(),
+            unused: Default::default(),
+            hole: None,
             copper,
         });
+        self.relayer();
         self.holes.push(HoleInfo {
             owner: format!("b:{occ}/{pad}"),
             shape: HoleShape::Round {
@@ -208,8 +216,12 @@ impl BoardShapes {
             mask: [Some(copper.clone()), None],
             connect: None,
             thermal: None,
+            layers: Vec::new(),
+            unused: Default::default(),
+            hole: None,
             copper,
         });
+        self.relayer();
         self
     }
 
@@ -268,7 +280,11 @@ impl BoardShapes {
             diameter_nm: diameter,
             shape: shapes::disc(p, diameter),
             locked: false,
+            layers: Vec::new(),
+            diameters: Vec::new(),
+            unused: Default::default(),
         });
+        self.relayer();
         self.holes.push(HoleInfo {
             owner: format!("b:via/{vid}"),
             shape: HoleShape::Round { at: p, d: drill },
@@ -276,6 +292,35 @@ impl BoardShapes {
             of: HoleOf::Via(id(vid, "via")),
             span: (0, self.n() - 1),
         });
+        self
+    }
+
+    /// A plated hole of no part (#1383): a ring `pad` wide on every
+    /// layer, of net `net` or none, its mask the ring itself.
+    pub fn plated_hole(
+        &mut self,
+        hid: &str,
+        at: (i64, i64),
+        drill: i64,
+        pad: i64,
+        net: Option<&str>,
+    ) -> &mut Self {
+        let h = super::file::Hole {
+            at: [at.0, at.1],
+            drill_nm: drill,
+            plated: true,
+            pad_nm: Some(pad),
+            net: net.map(Into::into),
+            unused: Default::default(),
+            mcad: None,
+        };
+        let n = self.n();
+        let (hole, ring, layers) = shapes::board_hole("b", &id(hid, "hole"), &h, 0, n);
+        self.holes.push(hole);
+        self.pads.extend(ring);
+        for (l, owner, s) in layers {
+            self.layers.entry(l).or_default().push((owner, s));
+        }
         self
     }
 
@@ -304,6 +349,33 @@ impl BoardShapes {
             v.from = 0;
             v.to = n - 1;
         }
+        self.relayer();
+        self
+    }
+
+    /// Each pad's and via's per-layer copper made again from its sides,
+    /// span and diameter (ryueda 22.B), all of it there.
+    pub fn relayer(&mut self) -> &mut Self {
+        let n = self.n();
+        for p in &mut self.pads {
+            p.layers = (0..n)
+                .map(|l| {
+                    let on = if l == 0 {
+                        p.top
+                    } else if l + 1 == n {
+                        p.bottom
+                    } else {
+                        p.inner
+                    };
+                    on.then(|| p.copper.clone())
+                })
+                .collect();
+        }
+        for v in &mut self.vias {
+            let k = v.to + 1 - v.from;
+            v.diameters = vec![v.diameter_nm; k];
+            v.layers = vec![Some(v.shape.clone()); k];
+        }
         self
     }
 
@@ -322,6 +394,7 @@ impl BoardShapes {
         v.from = span.0;
         v.to = span.1;
         self.holes.last_mut().unwrap().span = span;
+        self.relayer();
         self
     }
 

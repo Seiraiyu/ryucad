@@ -8,6 +8,7 @@ use crate::id::Id;
 use crate::source::join;
 use crate::symbol::Point;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const BOARDS: &str = "boards";
 pub const BOARD_FILE: &str = "board.json";
@@ -25,6 +26,12 @@ pub const BOARD_NEWEST: u64 = 3;
 /// The newest hole and keepout format read: 2 when an envelope wrote the
 /// item (`mcad`), or a keepout has a height or side (ryueda 9.C).
 pub const NEWEST_ITEM: u64 = 2;
+/// The newest via format read: 3 when it holds a stack (`layers`) or an
+/// `unused` rule (ryueda 22.B), else as `NEWEST` says.
+pub const VIA_NEWEST: u64 = 3;
+/// The newest hole format read: 3 when the hole is plated (#1383), else
+/// as `NEWEST_ITEM` says.
+pub const HOLE_NEWEST: u64 = 3;
 pub const TRACKS: &str = "tracks";
 pub const VIAS: &str = "vias";
 pub const HOLES: &str = "holes";
@@ -247,9 +254,24 @@ pub struct Via {
     /// Never moved by a shove (ryueda 8.A).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
+    /// Diameters other than `diameter_nm` on given copper layers of its
+    /// span (ryueda 22.B, #1402).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layers: BTreeMap<CopperLayer, i64>,
+    /// Its copper on layers where nothing of its net connects.
+    #[serde(default, skip_serializing_if = "crate::footprint::Unused::is_keep")]
+    pub unused: crate::footprint::Unused,
 }
 
 impl Via {
+    /// Its diameter on copper layer `l` of `n`.
+    pub fn diameter_on(&self, l: usize, n: usize) -> i64 {
+        self.layers
+            .get(&CopperLayer::at(l, n))
+            .copied()
+            .unwrap_or(self.diameter_nm)
+    }
+
     /// Its span as layer indices of `n`, if both layers exist and `from`
     /// lies above `to`.
     pub fn span(&self, n: usize) -> Option<(usize, usize)> {
@@ -259,12 +281,27 @@ impl Via {
     }
 }
 
-/// An unplated drilled hole.
+/// A drilled hole of no part: unplated, or plated with a ring of copper
+/// on every copper layer and, if given, a net (#1383: a stitched mounting
+/// hole).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hole {
     pub at: Point,
     pub drill_nm: i64,
+    /// Plated through, with a ring of `pad_nm` (#1383).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plated: bool,
+    /// A plated hole's ring diameter: its copper on every layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad_nm: Option<i64>,
+    /// A plated hole's net, by ID; none for copper of no net.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<String>,
+    /// A plated hole's ring where nothing of its net connects, as a via's
+    /// (#1382).
+    #[serde(default, skip_serializing_if = "crate::footprint::Unused::is_keep")]
+    pub unused: crate::footprint::Unused,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcad: Option<McadItem>,
 }
@@ -559,7 +596,72 @@ pub fn route_path(board: &Id, folder: &str, id: &Id) -> String {
 mod tests {
     use super::*;
     use crate::doc;
+    use crate::error::Code;
+    use crate::footprint::Unused;
     use serde_json::json;
+
+    /// #1383: a plated hole is format 3; an unplated one writes the
+    /// bytes it always did.
+    #[test]
+    fn a_plated_hole_is_format_3_and_an_unplated_one_keeps_its_bytes() {
+        let plain = Hole {
+            at: [0, 0],
+            drill_nm: 3_200_000,
+            plated: false,
+            pad_nm: None,
+            net: None,
+            unused: Unused::Keep,
+            mcad: None,
+        };
+        let v = serde_json::to_value(&plain).unwrap();
+        assert_eq!(crate::conn::format_of(HOLE_KIND, &v), 1);
+        assert_eq!(v, json!({"at": [0, 0], "drill_nm": 3_200_000}));
+        let p = Hole {
+            plated: true,
+            pad_nm: Some(6_000_000),
+            net: Some("rail:gnd".into()),
+            unused: Unused::RemoveKeepEnds,
+            ..plain
+        };
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(crate::conn::format_of(HOLE_KIND, &v), 3);
+        assert_eq!(v["unused"], "remove_keep_ends");
+        let text = doc::to_string(&v, HOLE_KIND, 3);
+        let back: Hole = doc::read(text.as_bytes(), "h.json", HOLE_KIND, HOLE_NEWEST).unwrap();
+        assert_eq!(back, p);
+        let e = doc::read::<Hole>(text.as_bytes(), "h.json", HOLE_KIND, NEWEST_ITEM).unwrap_err();
+        assert_eq!(e.code, Code::FormatTooNew);
+    }
+
+    #[test]
+    fn a_via_with_a_stack_is_format_3_and_one_without_keeps_its_bytes() {
+        let plain = Via {
+            net: "a".into(),
+            at: [0, 0],
+            drill_nm: 300_000,
+            diameter_nm: 600_000,
+            from: None,
+            to: None,
+            locked: false,
+            layers: BTreeMap::new(),
+            unused: Unused::Keep,
+        };
+        let v = serde_json::to_value(&plain).unwrap();
+        assert_eq!(crate::conn::format_of(VIA_KIND, &v), 1);
+        assert!(v.get("layers").is_none() && v.get("unused").is_none());
+        let mut s = plain.clone();
+        s.layers.insert(CopperLayer::Inner(1), 450_000);
+        s.unused = Unused::RemoveKeepEnds;
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(crate::conn::format_of(VIA_KIND, &v), 3);
+        assert_eq!(v["layers"], serde_json::json!({"in1": 450_000}));
+        assert_eq!(v["unused"], "remove_keep_ends");
+        let text = doc::to_string(&v, VIA_KIND, 3);
+        let back: Via = doc::read(text.as_bytes(), "v.json", VIA_KIND, VIA_NEWEST).unwrap();
+        assert_eq!(back, s);
+        let e = doc::read::<Via>(text.as_bytes(), "v.json", VIA_KIND, NEWEST).unwrap_err();
+        assert_eq!(e.code, Code::FormatTooNew);
+    }
 
     #[test]
     fn a_board_reads_and_writes_canonically() {
@@ -658,7 +760,7 @@ mod tests {
             1
         );
         assert_eq!(crate::merge::newest(BOARD_KIND), Some(3));
-        assert_eq!(crate::merge::newest(HOLE_KIND), Some(2));
+        assert_eq!(crate::merge::newest(HOLE_KIND), Some(HOLE_NEWEST));
         assert_eq!(crate::merge::newest(KEEPOUT_KIND), Some(2));
     }
 

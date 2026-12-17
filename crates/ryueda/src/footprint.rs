@@ -15,12 +15,19 @@ use std::collections::BTreeMap;
 
 pub const KIND: &str = "ryueda.footprint";
 /// The newest format read; a footprint is written in [`format_of`]'s.
-pub const FORMAT: u64 = 2;
+pub const FORMAT: u64 = 3;
 
-/// The format a footprint is written in: 2 when a model is a ryucad part
-/// (ryueda 9.B), else 1, so an older ryueda reads every footprint written
-/// without one.
+/// The format a footprint is written in: 3 when a pad has a stack or an
+/// unused rule (ryueda 22.B), 2 when a model is a ryucad part (ryueda
+/// 9.B), else 1, so an older ryueda reads every footprint written
+/// without them.
 pub fn format_of(f: &Footprint) -> u64 {
+    if f.pads
+        .values()
+        .any(|p| p.stack.is_some() || !p.unused.is_keep())
+    {
+        return 3;
+    }
     // A stated height is format 2 as well (ryueda 9.C, question 1656).
     if f.height_nm.is_some() || f.models.iter().any(|m| matches!(m.model, Model::Ryucad(_))) {
         2
@@ -159,6 +166,32 @@ pub struct Pad {
     /// The length of the bond inside the package, for length matching.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub die_length_nm: Option<i64>,
+    /// Its copper per layer where it differs from the top's (a through
+    /// pad only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<PadStack>,
+    /// Its copper on layers where nothing of its net connects.
+    #[serde(default, skip_serializing_if = "Unused::is_keep")]
+    pub unused: Unused,
+}
+
+impl Pad {
+    /// Its shape and size on copper layer `l`, in the footprint's frame
+    /// (unflipped: `Bottom` is the footprint's own bottom).
+    pub fn layer_pad(&self, l: crate::board::file::CopperLayer) -> (&PadShape, [i64; 2]) {
+        use crate::board::file::CopperLayer;
+        let s = self.stack.as_ref();
+        let named = s.and_then(|s| s.layers.get(&l));
+        let side = match l {
+            CopperLayer::Top => None,
+            CopperLayer::Bottom => s.and_then(|s| s.bottom.as_ref()),
+            CopperLayer::Inner(_) => s.and_then(|s| s.inner.as_ref()),
+        };
+        match named.or(side) {
+            Some(lp) => (&lp.shape, lp.size),
+            None => (&self.shape, self.size),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +204,59 @@ pub enum PadKind {
     Connector,
     /// A non-plated hole.
     Npth,
+}
+
+/// What happens to a via's or through pad's copper on a layer where
+/// nothing of its net connects (ryueda 22.B, #1402; Altium's unused pad
+/// removal, KiCad's `remove_unused_layers` and `keep_end_layers`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unused {
+    /// Copper on every layer it spans.
+    #[default]
+    Keep,
+    /// None on an unconnected layer.
+    Remove,
+    /// None on an unconnected layer but its span's first and last.
+    RemoveKeepEnds,
+}
+
+impl Unused {
+    pub fn is_keep(&self) -> bool {
+        *self == Unused::Keep
+    }
+
+    /// `keep`, `remove`, `remove_keep_ends`.
+    pub fn parse(text: &str) -> Option<Unused> {
+        match text {
+            "keep" => Some(Unused::Keep),
+            "remove" => Some(Unused::Remove),
+            "remove_keep_ends" => Some(Unused::RemoveKeepEnds),
+            _ => None,
+        }
+    }
+}
+
+/// A pad's shape and size on one copper layer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayerPad {
+    pub shape: PadShape,
+    pub size: [i64; 2],
+}
+
+/// A through pad's copper where it differs from its top (`shape` and
+/// `size`): every inner layer, the bottom, or named layers (ryueda 22.B,
+/// #1402). A named layer wins over `inner` and `bottom`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PadStack {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inner: Option<LayerPad>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottom: Option<LayerPad>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layers: BTreeMap<crate::board::file::CopperLayer, LayerPad>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -615,6 +701,15 @@ fn unmakeable(p: &Pad) -> Option<String> {
         }
         (None, false) => {}
     }
+    if (p.stack.is_some() || !p.unused.is_keep()) && !matches!(p.kind, PadKind::Through) {
+        return Some("only a through pad has a stack or an unused rule".into());
+    }
+    if let Some(st) = &p.stack {
+        let mut sizes = st.inner.iter().chain(&st.bottom).chain(st.layers.values());
+        if sizes.any(|lp| lp.size[0] <= 0 || lp.size[1] <= 0) {
+            return Some("a stack's sizes are positive".into());
+        }
+    }
     if p.layers.is_empty() {
         return Some("it is on no layer".into());
     }
@@ -881,6 +976,61 @@ pub(crate) mod tests {
             "models": [{"model": {"step": {"path": "library/models/r_0402_1005metric.step", "blake3": "0".repeat(64)}}}]
         });
         doc::from_value(v, "library/footprints/r_0402_1005metric.json", KIND, FORMAT).unwrap()
+    }
+
+    /// r0402 with its first pad a plated through pad.
+    fn through() -> Footprint {
+        let mut f = r0402();
+        let p = f.pads.values_mut().next().unwrap();
+        p.kind = PadKind::Through;
+        p.drill = Some(Drill::Round {
+            diameter_nm: 300_000,
+            offset: [0, 0],
+        });
+        p.layers = vec!["copper.top".into(), "copper.bottom".into()];
+        f
+    }
+
+    #[test]
+    fn a_pad_stack_is_format_3_and_names_its_layers_copper() {
+        let mut f = through();
+        assert_eq!(format_of(&f), 1);
+        let (id, p) = f
+            .pads
+            .iter_mut()
+            .find(|(_, p)| matches!(p.kind, PadKind::Through))
+            .map(|(i, p)| (i.clone(), p))
+            .expect("the test footprint has a through pad");
+        p.stack = Some(PadStack {
+            inner: Some(LayerPad {
+                shape: PadShape::Circle,
+                size: [900_000, 900_000],
+            }),
+            bottom: None,
+            layers: BTreeMap::new(),
+        });
+        p.unused = Unused::Remove;
+        let p = f.pads[&id].clone();
+        assert_eq!(format_of(&f), 3);
+        assert_eq!(
+            p.layer_pad(crate::board::file::CopperLayer::Inner(2)).1,
+            [900_000, 900_000]
+        );
+        assert_eq!(
+            p.layer_pad(crate::board::file::CopperLayer::Bottom).1,
+            p.size
+        );
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["stack"]["inner"]["size"], json!([900_000, 900_000]));
+        assert_eq!(v["unused"], "remove");
+        let back: Pad = serde_json::from_value(v).unwrap();
+        assert_eq!(back, p);
+        assert_eq!(unmakeable(&p), None);
+        // A stack on an SMD pad is refused.
+        let mut smd = p.clone();
+        smd.kind = PadKind::Smd;
+        smd.drill = None;
+        assert!(unmakeable(&smd).is_some_and(|m| m.contains("stack")));
     }
 
     #[test]

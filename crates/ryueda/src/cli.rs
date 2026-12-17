@@ -1053,6 +1053,9 @@ enum FootprintCmd {
     },
     /// Apply a batch of ops (add, remove, set, move on pads, graphics,
     /// keepouts, fields and models) all or nothing, and set its fields.
+    /// A through pad also takes "stack": {"inner": {"shape", "size"},
+    /// "bottom": {...}, "layers": {"in1": {...}}} and "unused": keep,
+    /// remove or remove_keep_ends (ryueda 22.B).
     /// The answer gives each board placing it its DRC delta.
     Edit {
         footprint: String,
@@ -2642,10 +2645,16 @@ enum ViaCmd {
         to: Option<String>,
         #[arg(long)]
         id: Option<String>,
-        /// JSON: [{net, at, drill?, diameter?, from?, to?, id?}]; integers are
-        /// nanometres, strings lengths.
+        /// A diameter on one copper layer, LAYER=SIZE (in1=0.45mm); repeat it.
+        #[arg(long = "diameter-on", value_name = "LAYER=SIZE")]
+        diameter_on: Vec<String>,
+        /// Its copper where nothing of its net connects: keep (default), remove, remove_keep_ends.
+        #[arg(long)]
+        unused: Option<String>,
+        /// JSON: [{net, at, drill?, diameter?, from?, to?, id?, diameter_on?: {layer: size}, unused?}];
+        /// integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id"])]
+        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id", "diameter_on", "unused"])]
         ops: Option<String>,
         /// Write even if the write adds DRC errors; without it, such a
         /// write is refused with route_blocked and the findings, as route's.
@@ -2674,16 +2683,23 @@ enum ViaCmd {
         #[command(flatten)]
         expect: Expect,
     },
-    /// Lock a via against shoves (--lock), or unlock it (--unlock).
+    /// Lock a via against shoves (--lock), or unlock it (--unlock); set its
+    /// per-layer diameters (--diameter-on) or unused rule (--unused).
     Edit {
         board: String,
         via: String,
         /// Lock it: a shove never moves it.
-        #[arg(long, conflicts_with = "unlock", required_unless_present = "unlock")]
+        #[arg(long, conflicts_with = "unlock")]
         lock: bool,
         /// Unlock it.
         #[arg(long)]
         unlock: bool,
+        /// A diameter on one copper layer, LAYER=SIZE; LAYER= takes it out. Repeat it.
+        #[arg(long = "diameter-on", value_name = "LAYER=SIZE")]
+        diameter_on: Vec<String>,
+        /// keep, remove or remove_keep_ends.
+        #[arg(long)]
+        unused: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2699,18 +2715,30 @@ enum ViaCmd {
 
 #[derive(Subcommand)]
 enum HoleCmd {
-    /// An unplated hole: --at and --drill, or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
+    /// A hole of no part: --at and --drill, unplated, or --plated with --pad (its ring) and an optional --net (a stitched mounting hole); or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
     Add {
         board: String,
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         at: Option<String>,
         #[arg(long)]
         drill: Option<String>,
+        /// Plated through, with a ring of --pad on every copper layer.
+        #[arg(long, requires = "pad")]
+        plated: bool,
+        /// The ring's diameter: a plated hole's copper (with --plated).
+        #[arg(long, requires = "plated")]
+        pad: Option<String>,
+        /// The plated hole's net (with --plated); none for copper of no net.
+        #[arg(long, requires = "plated")]
+        net: Option<String>,
+        /// Its ring where nothing of its net connects (with --plated): keep (default), remove, remove_keep_ends.
+        #[arg(long, requires = "plated")]
+        unused: Option<String>,
         #[arg(long)]
         id: Option<String>,
-        /// JSON: [{at, drill, id?}]; integers are nanometres, strings lengths.
+        /// JSON: [{at, drill, plated?, pad?, net?, unused?, id?}]; integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["at", "drill", "id"])]
+        #[arg(long, value_name = "OPS", conflicts_with_all = ["at", "drill", "plated", "pad", "net", "unused", "id"])]
         ops: Option<String>,
         /// Write even if the write adds DRC errors; without it, such a
         /// write is refused with route_blocked and the findings, as route's.
@@ -5548,7 +5576,9 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             tracks: tracks.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, ops, allow_errors, expect })) => Request::BoardViaAdd { dry_run: false, brief: false, allow_errors: *allow_errors,
+        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, diameter_on, unused, ops, allow_errors, expect })) => Request::BoardViaAdd { dry_run: false, brief: false, allow_errors: *allow_errors,
+            diameter_on: diameter_on.clone(),
+            unused: unused.clone(),
             board: board.clone(),
             net: net.clone(),
             at: at.as_deref().map(|a| point_arg("--at", a)).transpose()?,
@@ -5560,10 +5590,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, expect })) => Request::BoardViaEdit { dry_run: false, brief: false,
+        Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, diameter_on, unused, expect })) => Request::BoardViaEdit { dry_run: false, brief: false,
             board: board.clone(),
             via: via.clone(),
             lock: lock_arg(*lock, *unlock),
+            diameter_on: diameter_on.clone(),
+            unused: unused.clone(),
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Via(ViaCmd::Delete { board, vias, expect })) => Request::BoardViaDelete { dry_run: false, brief: false,
@@ -5571,10 +5603,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             vias: vias.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, id, ops, allow_errors, expect })) => Request::BoardHoleAdd { dry_run: false, brief: false, allow_errors: *allow_errors,
+        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, plated, pad, net, unused, id, ops, allow_errors, expect })) => Request::BoardHoleAdd { dry_run: false, brief: false, allow_errors: *allow_errors,
             board: board.clone(),
             at: at.as_deref().map(|a| point_arg("--at", a)).transpose()?,
             drill: drill.clone(),
+            plated: *plated,
+            pad: pad.clone(),
+            net: net.clone(),
+            unused: unused.clone(),
             id: id.clone(),
             ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
