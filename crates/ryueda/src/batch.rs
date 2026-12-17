@@ -362,6 +362,43 @@ mod tests {
         assert_eq!(on_disk(dir.path()), before);
     }
 
+    /// A write that fails part way answers `io` and is still logged, so
+    /// undo takes back what it wrote (ryucad 31.B's rule).
+    #[cfg(unix)]
+    #[test]
+    fn a_write_that_fails_part_way_is_logged_and_undone() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, mut s, mut live) = project();
+        let before = on_disk(dir.path());
+        let rails = dir.path().join("rails");
+        std::fs::set_permissions(&rails, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if std::fs::write(rails.join("probe"), b"").is_ok() {
+            std::fs::remove_file(rails.join("probe")).unwrap();
+            std::fs::set_permissions(&rails, std::fs::Permissions::from_mode(0o755)).unwrap();
+            eprintln!("skipped: this user writes into a read-only folder");
+            return;
+        }
+        // The net's file is written first (content), then the rail's fails.
+        let e = call(
+            &mut s,
+            &mut live,
+            dir.path(),
+            "batch",
+            json!({"ops": [
+                {"method": "net.add", "params": {"block": "b", "name": "SDA", "id": "sda"}},
+                {"method": "rail.add", "params": {"name": "3V3", "id": "v3v3"}}
+            ]}),
+        )
+        .unwrap_err();
+        std::fs::set_permissions(&rails, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(e.code, Code::Io, "{e:?}");
+        assert!(dir.path().join("blocks/b/nets/sda.json").is_file());
+        let log = entries(&mut s, &mut live, dir.path());
+        assert_eq!(log.last().unwrap()["method"], "batch", "{log:?}");
+        call(&mut s, &mut live, dir.path(), "undo", json!({})).unwrap();
+        assert_eq!(on_disk(dir.path()), before);
+    }
+
     #[test]
     fn a_batch_that_changes_nothing_records_nothing() {
         let (dir, mut s, mut live) = project();

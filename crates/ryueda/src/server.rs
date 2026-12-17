@@ -504,8 +504,9 @@ pub fn answer(
     let found = files_before
         .as_ref()
         .map(|_| ryu_session::activity::take_found(session.root()));
-    if let (Some(l), Some(files_before), true) = (live.as_deref_mut(), files_before, result.is_ok())
-    {
+    // A refused write wrote nothing, so its diff is empty; a write that
+    // failed part way (ryueda 15.B) is logged, so undo takes it back.
+    if let (Some(l), Some(files_before)) = (live.as_deref_mut(), files_before) {
         let _s = crate::profile::stage("record");
         let after = session.files();
         let files_before = ryu_session::activity::as_found(
