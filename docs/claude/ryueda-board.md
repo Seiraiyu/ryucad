@@ -734,6 +734,41 @@ The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; th
   - **`board_fanout_never_joins_its_nets_copper`** (cli): a GND track laid over U3/19's pattern site on the placed RP2040; the fanout keeps U3/19 and the track apart (`board measure`'s `same_island`), and without the guard it joins them.
   - **The `fanout` fuzz target**: 1,546,019 runs in 300 s on cox-worker-5 (`nice -n 19`, one worker), no finding.
 
+## The searched round (decided in ryueda 17.D)
+
+The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; this is its gate, plan 17.D (document 1411). No autorouter, now or later (question 1886): the round routes with search, candidates, fanout, find-site and the queries.
+
+- **The board.** The RP2040 placed with its planes and no copper (`rp2040_board::placed()`), plus J11, KiCad 9.0.9's `Connector:Tag-Connect_TC2030-IDC-FP_2x03_P1.27mm_Vertical` (`rp2040_parts::tag_connect_footprint`: six contact pads, four 2375 µm leg holes, three 991 µm alignment holes, KiCad's keepout of vias and pours over the pads). It is wired as Tag-Connect's Cortex pinout (+3V3, SWDIO, RUN, SWCLK, GND, pin 6 open) and placed on the bottom at (16, 8.5) mm, rotated 180°, its holes among U1's and U3's QSPI pads (`tag_connect_placed`, which moves U1 and seven parts to make room). `round_projects` writes it as `rp2040-searched`. J11 is added after 8.D's scripts, so `board.rp2040.*`'s board and the schematic corpus don't move.
+- **`board fanout --id P`.** Each fanned pad's stub tracks are `P-<pad>-0`, `-1` … and its via `P-<pad>-v0`, the pad written as an ID (`U3/57` as `u3-57`). They're named by the pad, not by order, so a pad dropped in certification shifts no other name. `fixture.py` pins `--id f<N>` and renames fanout's answered copper, as it does routes'.
+- **The kit.** `fixture.py` keeps `board fanout`, `unroute` and `swap`, and treats `board route --candidates` (by flag or in `--ops`) as a read. The brief is `brief-rp2040-searched.md`: it names fanout, route's search and candidates, find-site, pair and the reads, and lets the round move any part but J11 and the edge connectors.
+- **The rounds.** Plan 1411 allows two.
+  - **Round 1** (`rp2040-searched-1`) didn't finish: 67 min, 505 calls, 70 refused, 29 nets left open.
+  - **Round 2** (`rp2040-searched-2`, after round 1's fixes) finished: DRC clean, no waiver, exported without `--allow-errors`. It took 141 min, 785 calls and 856,937 output tokens (102 refused: `route_blocked` 48, `invalid_param` 27).
+  - **Round 2's work.** Of 257 route asks, 46 were refused and 134 gave waypoints, all in strict mode. Of the 186 routes written, 94 had waypoints and 1 was searched. It made 26 `--candidates` asks and 52 find-site calls, and its 7 fanouts fanned 74 pads (7 left); it added no via by hand.
+  - **Against earlier rounds.** 8.D's round 2 took 95 min and 9,070 calls. #1591 had 9 of 17 nets fail a plain route, 10 needing 3–4 waypoints, and 37 pads fanned by hand.
+  - **Waypoints count as routing by intent** (the coxswain's reading): every write is still certified by DRC, but the path is the agent's.
+- **Fixed from the rounds**, each test first:
+  - **Search keeps off planes.** Search and `--candidates` stay off an inner layer another net's pour holds, unless the route starts there or can end nowhere else (`routecmd::search_layers`).
+  - **An empty `--candidates` answer says why**: the route as asked's refusal, or its first DRC error, with a next step. `route_blocked`'s fix points at `board near`, which reads unplated pads by the router's name (`J11/@p5`).
+  - **`drc_reference_void` names the vias** whose holes made it (`details.by`, `controlled::voiding_vias`).
+  - **The certificate refuses a reference void the write's own vias make** (`routecmd::voided_by`). A void under a track the write merely lays over is still not legality (8.C's rule).
+  - **`board pair` widens its via pitch.** When the pitch is ryueda's default (via plus gap), pair widens it a quarter via at a time, up to `VIA_PITCH_STEPS` (8), until its vias void no reference; the answer gives `via_pitch_nm: {value, widened_from}`. Round 2's USB pair went from 758 to 1058 µm. A pitch the rules set (`pair.via_pitch`) is kept, and refused if it voids.
+  - **Route and `--candidates` search to an end on another layer** by vias, rather than refusing "add a via step" up front. With `--search off`, `--mode strict` or given steps, it's refused as before.
+  - **Unplated holes are seen in renders**: each hole's edge is drawn over its cut in the drill layer (`drill:edge`, `HOLE_EDGE`).
+  - **`board place` keeps a moved part's side** unless `--side` is given.
+  - **CLI forms.** An `--ops` end may be a bare `"X,Y"`. `ratsnest --net` repeats. `board describe B REF` works. `find-site --part --near X,Y` is explained.
+- **The fixture.** `tests/support/rp2040_searched.rs` holds round 2's writes. `the_rp2040_searched_board_is_routed_clean_and_exports` replays them both ways, and `the_rp2040_searched_board_is_bit_exact` holds `board.rp2040-searched.*` in `golden/rp2040-searched.txt`. Both are release only, as 8.D's are; `rp2040_routed` writes both boards' sections.
+- **Goldens that moved** (approved by the coxswain):
+  - **Render hashes** for the drill layer's hole edges: debug altium, cadence, kicad import, buck, breakout, four, notch and buck compare, and `pdm.buck.package.board` through its render files. Release: `board.rp2040` top PNG and bottom SVG, and `review.rp2040`'s files and brief.
+  - **`board.route.search`** (`searched.expanded` 1449 → 1088, same route) and **`board.route.candidates`** (third candidate off the GND plane, `["in1","top"]` → `["in2","top"]`), both by search keeping off planes.
+- **What waits.**
+  - #1704: `route_blocked` carrying the shortfall. It needs the walker to keep its narrowest gap.
+  - #1705: hole and keepout clearances readable.
+  - #1706: `fanout --net` as a comma list.
+  - #1707: `--through` after `--via` kept in order.
+  - #1708: a lane or bus mode and board-scale search (design work).
+  - Declined: autorouting (question 1886).
+
 ## The plate's thickness (decided in ryueda 20.A)
 
 The design is document 1357 in the Coxswain planning project `ryucad-ryukei`; this is its phase 1, plan 20.A (doc 1365, issue #1380).
