@@ -310,11 +310,30 @@ pub fn fastener_of(
         .as_ref()
         .map(|t| t.size.clone())
         .ok_or_else(|| refuse("has no thread"))?;
-    let d = c.fields()["dimensions"].clone();
+    // Each head size as the hole pins it: its text when a literal, else
+    // its value as the component's part evaluates it (an expression there
+    // names that part's parameters, which the hole's part hasn't).
+    let pinned = |name: &str| -> Option<Value> {
+        let q = c.dimensions.get(name)?;
+        if q.is_literal() {
+            return Some(json!(q.text()));
+        }
+        Some(json!(if c.family().angles.contains(&name) {
+            let deg = q.radians() * 180.0 / core::f64::consts::PI;
+            format!("{} deg", (deg * 1e9).round() / 1e9)
+        } else {
+            format!(
+                "{} mm",
+                ryu_standards::mm_decimal((q.meters() * 1e9).round() as i64)
+            )
+        }))
+    };
     let head = match counterbore {
-        true if !d["head_height"].is_null() => json!({"height": d["head_height"]}),
-        false if !d["head_angle"].is_null() => {
-            json!({"sink": {"diameter": d["head_diameter"], "angle": d["head_angle"]}})
+        true if c.dimensions.contains_key("head_height") => {
+            json!({"height": pinned("head_height")})
+        }
+        false if c.dimensions.contains_key("head_angle") => {
+            json!({"sink": {"diameter": pinned("head_diameter"), "angle": pinned("head_angle")}})
         }
         true => return Err(refuse("has no head height to counterbore by")),
         false => return Err(refuse("has no head angle to countersink by")),

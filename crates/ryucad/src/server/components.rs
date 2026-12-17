@@ -10,8 +10,6 @@ use serde_json::{Map, Value, json};
 /// `components.place`.
 pub(crate) fn place(session: &mut crate::session::Session, p: Place) -> Result<Value> {
     use crate::doc::files::PartKind;
-    use crate::feature::Given;
-    use crate::proto::{FeatureFields, Position};
     let asm = crate::part::part_id(&p.into)?;
     let a = session.project().part(&asm)?;
     if !a.file.as_ref().is_ok_and(|f| f.kind == PartKind::Assembly) {
@@ -72,6 +70,47 @@ pub(crate) fn place(session: &mut crate::session::Session, p: Place) -> Result<V
         return Ok(json!({"part": pid, "created": created, "into": asm,
                          "feature": r.fields, "sources": r.sources}));
     }
+    // All or nothing: a place whose instance is refused (a stale
+    // revision, a taken ID, a bad placement) leaves the files as they were.
+    let before = session.files();
+    let placed = write_place(session, &p, &asm, &pid, &r, created);
+    if placed.is_err() && !session.captures() {
+        put_back(session, &before)?;
+    }
+    placed
+}
+
+/// The files as `before` holds them again: what a failed place wrote is
+/// taken out, what it changed written back.
+fn put_back(session: &mut crate::session::Session, before: &crate::activity::Files) -> Result<()> {
+    let after = session.snapshot();
+    let at = |root: &std::path::Path, rel: &str| {
+        rel.split('/').fold(root.to_path_buf(), |p, s| p.join(s))
+    };
+    let root = session.root().to_path_buf();
+    for rel in after.keys().filter(|k| !before.contains_key(*k)) {
+        session.remove_file(&at(&root, rel))?;
+    }
+    for (rel, bytes) in before {
+        if after.get(rel) != Some(bytes) {
+            session.write_bytes(&at(&root, rel), bytes)?;
+        }
+    }
+    session.reload()
+}
+
+/// What a place writes: the component part the first time, then the
+/// instance.
+fn write_place(
+    session: &mut crate::session::Session,
+    p: &Place,
+    asm: &crate::doc::id::Id,
+    pid: &crate::doc::id::Id,
+    r: &crate::components::Resolved,
+    created: bool,
+) -> Result<Value> {
+    use crate::feature::Given;
+    use crate::proto::{FeatureFields, Position};
     if created {
         super::part::part_create(session, pid.as_str(), None)?;
         let f = &r.fields;
@@ -117,7 +156,7 @@ pub(crate) fn place(session: &mut crate::session::Session, p: Place) -> Result<V
         "instance",
         Given {
             params: Map::new(),
-            placement: p.placement,
+            placement: p.placement.clone(),
             fields: FeatureFields {
                 of: Some(pid.to_string()),
                 ..FeatureFields::default()
@@ -155,10 +194,24 @@ pub(crate) fn update(
         .unwrap_or_default();
     if let Some(s) = c.series.clone() {
         let t = table(session)?;
+        // What the table gives is read again; what it doesn't (a length
+        // given when placed) is kept, and what is given now wins.
+        let from_table: Vec<String> = t
+            .as_ref()
+            .and_then(|t| t.series.get(&s.name))
+            .and_then(|e| e.sizes.get(&s.size))
+            .map(|z| z.dimensions.keys().cloned().collect())
+            .unwrap_or_default();
+        let mut asked: Map<String, Value> = dims
+            .iter()
+            .filter(|(k, _)| !from_table.contains(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        asked.extend(given.clone());
         let ask = Ask {
             source: format!("{}:{}", s.name, s.size),
             family: Some(c.family.clone()),
-            dimensions: given.clone(),
+            dimensions: asked,
             ends: current["ends"].as_array().map(|a| {
                 a.iter()
                     .filter_map(|x| x.as_str().map(str::to_owned))

@@ -5958,6 +5958,39 @@ fn a_component_is_placed_in_one_call_and_placed_again_by_its_part() {
     )
     .unwrap_err();
     assert_eq!(e.details["reason"], "part_taken");
+    // A place whose instance is refused writes nothing, the new part
+    // included: an instance ID taken, or a stale revision.
+    let ok = json!({"source": "EDLA-S1-M3-L10", "into": "frame", "series": "EDLA",
+                    "size": "M3", "dimensions": {"length": "10 mm"}, "part": "l10"});
+    let mut first = ok.clone();
+    first["part"] = json!("l10-first");
+    first["id"] = json!("s1");
+    first["source"] = json!("EDLA-S1-M3-L12");
+    call_live(&mut s, &mut live, None, "components.place", first).unwrap();
+    let files = crate::activity::snapshot(dir.path()).unwrap();
+    let undos = call_live(&mut s, &mut live, None, "activity.log", json!({})).unwrap();
+    for bad in [json!({"id": "s1"}), json!({"expected_revision": "0123"})] {
+        let mut p = ok.clone();
+        for (k, v) in bad.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        call_live(&mut s, &mut live, None, "components.place", p).unwrap_err();
+        assert!(!dir.path().join("parts/l10").exists(), "{bad}");
+        assert_eq!(
+            crate::activity::snapshot(dir.path()).unwrap(),
+            files,
+            "{bad}"
+        );
+        assert!(
+            !s.project()
+                .parts
+                .contains_key(&Id::parse("l10", "part").unwrap())
+        );
+        let log = call_live(&mut s, &mut live, None, "activity.log", json!({})).unwrap();
+        assert_eq!(log, undos, "{bad}: nothing logged");
+    }
+    call_live(&mut s, &mut live, None, "components.place", ok).unwrap();
+    assert!(dir.path().join("parts/l10").exists());
 }
 
 /// ryucad 46.D: components.update and components.families.
@@ -5999,6 +6032,16 @@ fn a_component_updates_from_components_json_and_families_list_their_dimensions()
     )
     .unwrap();
     assert_eq!(f["dimensions"]["head_height"], "3 mm");
+    // An update giving nothing reads the table again and keeps what was
+    // given when placed (length isn't the table's).
+    let v = call(
+        &mut s,
+        "components.update",
+        json!({"part": "edla-s1-m3-l8", "dry_run": true}),
+    )
+    .unwrap();
+    assert_eq!(v["changed"], json!(["head_height"]), "{v}");
+    assert_eq!(v["dimensions"]["length"], "8 mm");
     // components.update reads it again; what it gives wins.
     let v = call(
         &mut s,

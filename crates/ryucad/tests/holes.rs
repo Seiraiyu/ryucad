@@ -947,6 +947,33 @@ fn a_hole_takes_its_head_from_a_component_part() {
     assert_eq!(depth["source"], "component", "{v}");
     assert_eq!(depth["note"], "head of component part shcs");
     assert_ne!(f["sizes"]["drill"]["source"], "component");
+    // A head given by an expression is pinned as its value: the hole's
+    // part hasn't the screw's parameters.
+    must(&mut s, "part.create", json!({"part": "param-screw"}));
+    must(
+        &mut s,
+        "param.set",
+        json!({"part": "param-screw", "parameters": {"hh": "2.5 mm"}}),
+    );
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "param-screw", "type": "component", "id": "component",
+               "family": "socket_head_screw", "thread": {"standard": "iso_metric", "size": "M3"},
+               "dimensions": {"length": "8 mm", "head_diameter": "5.5 mm", "head_height": "hh + 0.5 mm",
+                              "socket_across_flats": "2.5 mm", "socket_depth": "1.3 mm"}}),
+    );
+    let v = must(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "sketch": "s", "id": "e", "points": ["p2"],
+               "form": "counterbore", "counterbore": {}, "fastener_part": "param-screw",
+               "depth": "through_all", "dry_run": true}),
+    );
+    assert_eq!(
+        v["feature"]["fastener"]["part"]["head"]["height"], "3 mm",
+        "{v}"
+    );
     // A countersink takes the head's diameter and angle.
     let v = must(
         &mut s,

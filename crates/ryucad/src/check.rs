@@ -995,9 +995,8 @@ mod tests {
         assert_eq!(parts, ["p", "q"], "{v}");
     }
 
-    /// #1498: a capped pass's `cannot_check {reason: "budget"}` counts the
-    /// pairs the cap left unmeasured, and only those; pairs measured and
-    /// refused get the `cannot_check` an uncapped body gives them.
+    /// ryucad 46.D: a hole pinning a component part's head is warned
+    /// when the part's head moves.
     #[test]
     fn a_hole_whose_component_head_moved_is_warned() {
         let (_dir, mut s) = crate::testing::fresh();
@@ -1089,6 +1088,9 @@ mod tests {
         assert_eq!(f["feature"], "component");
     }
 
+    /// #1498: a capped pass's `cannot_check {reason: "budget"}` counts the
+    /// pairs the cap left unmeasured, and only those; pairs measured and
+    /// refused get the `cannot_check` an uncapped body gives them.
     #[test]
     fn a_capped_pass_counts_skipped_pairs_apart_from_refused_ones() {
         let (_dir, mut s) = fresh();
