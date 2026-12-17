@@ -225,13 +225,13 @@ fn a_formed_plates_forms_are_edited_and_their_places_painted() {
         .find(|(k, _)| k == "depth")
         .unwrap()
         .1
-        .text = "3 mm".into();
+        .text = "2.2 mm".into();
     x.toggle_place("p5");
     save(&mut ws, f);
     let shown = p.ok(&["feature", "show", "p", "d"]);
     assert_eq!(
         (shown["depth"].clone(), shown["points"].clone()),
-        (json!("3 mm"), json!(["p1"])),
+        (json!("2.2 mm"), json!(["p1"])),
         "{shown}"
     );
     // A louvre lanced on its other side.
@@ -242,6 +242,12 @@ fn a_formed_plates_forms_are_edited_and_their_places_painted() {
     x.open_side.as_mut().unwrap().chosen = "right".into();
     save(&mut ws, f);
     assert_eq!(p.ok(&["feature", "show", "p", "l"])["open_side"], "right");
+    // Every form still builds (a dimple 8 across refuses 2 mm or 3 mm deep).
+    let listed = p.ok(&["feature", "list", "p"]);
+    assert!(
+        listed["features"].as_array().unwrap().iter().all(|f| f["ok"] == true),
+        "{listed}"
+    );
     // Choosing the dimple reads its faces by place: p1's, and none of p5.
     ws.choose(Some(key("d")));
     assert!(ws.wait_until(WAIT, |ws| {
