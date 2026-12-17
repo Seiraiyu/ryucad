@@ -17,14 +17,16 @@ fuzz_target!(|data: &[u8]| {
     let res = b.within(1e-4, 1e-3);
     let tree = node(&mut b, 3);
     let Ok(f) = Field::new(&tree, res) else { return };
-    // A few million cells at most, refused whole beyond.
-    let w = Work::unlimited().with_budget(2_000_000);
+    // Fifty thousand cells at most, refused whole beyond: enough for
+    // every node at a coarse resolution, small enough that an input runs
+    // in milliseconds (two million made a one-byte input take seconds).
+    let w = Work::unlimited().with_budget(50_000);
     let Ok(c) = f.classify(&w) else { return };
     let m = f.mesh(&c, &w).expect("meshing takes no budget");
     m.check().expect("closed, oriented and manifold");
     let v = f.volume(&c);
     assert!((m.volume() - v.value).abs() <= v.bound * (1.0 + 1e-9) + 1e-18);
-    if m.triangles.len() < 200_000 {
+    if m.triangles.len() < 20_000 {
         let s = m.simplify(&f, res / 10.0, &w).expect("no cancel");
         s.check().expect("simplified, still closed");
     }

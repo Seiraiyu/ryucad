@@ -5302,6 +5302,7 @@ dependencies = [
  "divan",
  "rayon",
  "ryucad",
+ "ryufield",
  "ryuformats",
  "ryukei",
  "ryukei-testkit",
