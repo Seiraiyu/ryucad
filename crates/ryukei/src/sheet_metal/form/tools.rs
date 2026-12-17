@@ -725,36 +725,28 @@ fn ramp_back(s: &FormSpec, t: f64, run: f64) -> f64 {
 /// never tangent to its tori. Lines keyed 93 (before the start) and 94
 /// (after the end). Any other spec as it is.
 pub(crate) fn bead_lead_out(s: &FormSpec, t: f64) -> FormSpec {
-    let FormShape::Bead { ends, .. } = s.shape else {
-        return s.clone();
-    };
     let Some(mut c) = chain::forward(&s.chain) else {
         return s.clone();
     };
     if c.is_empty() {
         return s.clone();
     }
-    let run_on = |e: BeadEnd| match e {
-        BeadEnd::Square => Some(t),
-        BeadEnd::Ramp { run } => Some(t + ramp_back(s, t, run)),
-        _ => None,
-    };
-    let arc = |g: &Segment| !matches!(g.curve, crate::geom::Curve2::Line2(_));
+    let [e0, e1] = lead_outs(s, t);
     let last = c.len() - 1;
-    if let (true, Some(e)) = (arc(&c[last]), run_on(ends[1])) {
+    if e1 > 0.0 {
         let g = &c[last];
         let b = chain::ends(g).1;
         if let Some(l) =
-            chain::tangent(g, g.t1).and_then(|tb| super::section::line(94, b, b + tb * e))
+            chain::tangent(g, g.t1).and_then(|tb| super::section::line(94, b, b + tb * e1))
         {
             c.push(l);
         }
     }
-    if let (true, Some(e)) = (arc(&c[0]), run_on(ends[0])) {
+    if e0 > 0.0 {
         let g = &c[0];
         let a = chain::ends(g).0;
         if let Some(l) =
-            chain::tangent(g, g.t0).and_then(|ta| super::section::line(93, a - ta * e, a))
+            chain::tangent(g, g.t0).and_then(|ta| super::section::line(93, a - ta * e0, a))
         {
             c.insert(0, l);
         }
@@ -763,6 +755,30 @@ pub(crate) fn bead_lead_out(s: &FormSpec, t: f64) -> FormSpec {
         chain: c,
         ..s.clone()
     }
+}
+
+/// How far [`bead_lead_out`] runs each end of a bead's path on: a
+/// sheet's thickness at a square end after an arc, and a ramp's
+/// [`ramp_back`] besides at a ramp end after one; nothing otherwise.
+pub(crate) fn lead_outs(s: &FormSpec, t: f64) -> [f64; 2] {
+    let FormShape::Bead { ends, .. } = s.shape else {
+        return [0.0; 2];
+    };
+    let Some(c) = chain::forward(&s.chain).filter(|c| !c.is_empty()) else {
+        return [0.0; 2];
+    };
+    let arc = |g: &Segment| !matches!(g.curve, crate::geom::Curve2::Line2(_));
+    let at = [&c[0], &c[c.len() - 1]];
+    [0, 1].map(|k| {
+        if !arc(at[k]) {
+            return 0.0;
+        }
+        match ends[k] {
+            BeadEnd::Square => t,
+            BeadEnd::Ramp { run } => t + ramp_back(s, t, run),
+            _ => 0.0,
+        }
+    })
 }
 
 /// The region under a chain running right to left (ryucad 45.B): the

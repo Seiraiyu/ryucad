@@ -694,7 +694,7 @@ fn path_mark(
         Point2::new(l.x, l.y)
     };
     let home = home_spec(part, &f.body, site, x, before, t)?;
-    let fit = motion_of(&f.body.body, &site.faces, &site.open, &home, n)?;
+    let fit = motion_of(&f.body.body, &site.faces, &site.open, &home, n, t)?;
     // Standing towards the flat's viewer: the side's normal carried.
     let o = home.frame.origin();
     let up_dir = fit.apply(o + home.frame.z().get() * 1e-3) - fit.apply(o);
@@ -1564,9 +1564,11 @@ impl Fit {
 }
 
 /// The points a path or region form's faces turn about (in the world, on
-/// its spec's side): a bead's path's ends and its arcs' centres, a loop's
-/// arcs' centres, each once.
-fn turned_about(spec: &FormSpec) -> Vec<ryukei::geom::Point3> {
+/// its spec's side): a bead's path's round or open ends and its arcs'
+/// centres, a loop's arcs' centres, each once; and past a square or ramp
+/// end, where its level end bends' middles lie on the path's line
+/// (ryucad 45.B; `t` the sheet's thickness).
+fn turned_about(spec: &FormSpec, t: f64) -> Vec<ryukei::geom::Point3> {
     use ryukei::geom::Curve2;
     let f = spec.frame;
     let mut out: Vec<ryukei::geom::Point3> = Vec::new();
@@ -1579,8 +1581,32 @@ fn turned_about(spec: &FormSpec) -> Vec<ryukei::geom::Point3> {
     if let (FormShape::Bead { .. }, Some(first), Some(last)) =
         (spec.shape, spec.chain.first(), spec.chain.last())
     {
-        put(first.curve.point(first.t0));
-        put(last.curve.point(last.t1));
+        use ryukei::sheet_metal::BeadEnd;
+        let FormShape::Bead { ends, .. } = spec.shape else {
+            unreachable!("a bead");
+        };
+        let axes = ryukei::sheet_metal::bead_end_axes(spec, t).unwrap_or_default();
+        let at = [
+            (
+                first.curve.point(first.t0),
+                first.curve.tangent(first.t0),
+                -1.0,
+            ),
+            (last.curve.point(last.t1), last.curve.tangent(last.t1), 1.0),
+        ];
+        for k in 0..2 {
+            let (p, d, sign) = at[k];
+            match ends[k] {
+                BeadEnd::Round | BeadEnd::Open => put(p),
+                _ => {
+                    if let Some(d) = d {
+                        for c in &axes[k] {
+                            put(p + d * (sign * c));
+                        }
+                    }
+                }
+            }
+        }
     }
     // An offset's open stretches' middles (ryucad 45.A), where its mouths
     // lie on the walls.
@@ -1618,10 +1644,17 @@ pub(crate) fn motion_of(
     open: &[Name],
     spec: &FormSpec,
     n: Vector3,
+    t: f64,
 ) -> Option<Fit> {
     use ryukei::geom::{Point3, Surface};
     let n = n.normalize()?.get();
     let mut lines: Vec<Point3> = Vec::new();
+    let vertical = |lines: &[Point3], m: Point3| {
+        lines.iter().any(|q| {
+            let d = m - *q;
+            (d - n * d.dot(n)).length() <= 1e-9
+        })
+    };
     for f in b.faces() {
         let face = b.face(f)?;
         if !faces.contains(&face.name) {
@@ -1635,7 +1668,28 @@ pub(crate) fn motion_of(
             continue;
         }
         let fr = s.frame()?;
-        if fr.z().get().cross(n).length() > 1e-9 {
+        let axis = fr.z().get();
+        // A level bend (ryucad 45.B): a square or ramp end's, symmetric
+        // about the path, so its extent's middle along its axis is on
+        // the path's line. A vertical line there.
+        if matches!(s, Surface::Cylinder(_)) && axis.dot(n).abs() <= 1e-9 {
+            let o = fr.origin();
+            let along: Vec<f64> = b
+                .face_loops(f)
+                .flat_map(|l| b.loop_fins(l).collect::<Vec<_>>())
+                .filter_map(|fin| b.vertex(b.fin_start(fin)?).map(|v| (v.point - o).dot(axis)))
+                .collect();
+            let lo = along.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = along.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            if lo.is_finite() && hi.is_finite() {
+                let m = o + axis * (0.5 * (lo + hi));
+                if !vertical(&lines, m) {
+                    lines.push(m);
+                }
+            }
+            continue;
+        }
+        if axis.cross(n).length() > 1e-9 {
             continue;
         }
         let o = fr.origin();
@@ -1661,7 +1715,7 @@ pub(crate) fn motion_of(
         let d = p - o;
         (d - n * d.dot(n)).length()
     };
-    let want = turned_about(spec);
+    let want = turned_about(spec, t);
     let e0 = *want.first()?;
     let z = spec.frame.z().get();
     let fits = |fit: &Fit| {
@@ -2183,7 +2237,7 @@ pub fn request(
             // centred on a bead's path's middle or its outline's centre.
             let n = side.frame().z().get();
             let home = home_spec(&p, &built, site, x, &r, t)?;
-            let fit = motion_of(&built.body, &site.faces, &site.open, &home, n)?;
+            let fit = motion_of(&built.body, &site.faces, &site.open, &home, n, t)?;
             let on = |q: ryukei::geom::Point3| {
                 let o = side.frame().origin();
                 q - n * (q - o).dot(n)
@@ -2610,12 +2664,12 @@ mod tests {
                     .unwrap(),
                 ..spec.clone()
             };
-            let m = motion_of(&body, &faces, &[], &home, z).unwrap();
+            let m = motion_of(&body, &faces, &[], &home, z, t).unwrap();
             // The form's own points land on the pressed form's (a shape
             // the same turned, as a rounded rectangle half a turn, may fit
             // either way: its marks are the same).
-            let pressed = turned_about(&spec);
-            for p in turned_about(&home) {
+            let pressed = turned_about(&spec, t);
+            for p in turned_about(&home, t) {
                 let got = m.apply(p);
                 assert!(
                     pressed.iter().any(|q| (got - *q).cross(z).length() < 1e-9),
@@ -2725,6 +2779,69 @@ mod tests {
         );
     }
 
+    /// A straight flat bead square at one end and ramped at the other has
+    /// no vertical axis: it is fitted from its end bends' middles. Built
+    /// turned, the fit carries the file's placement onto it (ryucad 45.B).
+    #[test]
+    fn a_square_and_ramp_ended_bead_is_fitted_from_its_end_bends() {
+        use ryukei::sheet_metal::{BeadEnd, BeadProfile, form, forms_made};
+        let t = 0.001;
+        let line = |a: (f64, f64), b: (f64, f64)| {
+            let (a, b) = (
+                ryukei::geom::Point2::new(a.0, a.1),
+                ryukei::geom::Point2::new(b.0, b.1),
+            );
+            ryukei::sweep::Segment {
+                key: ryukei::sweep::SegmentKey(1),
+                curve: ryukei::geom::Curve2::Line2(ryukei::geom::Line2::through(a, b).unwrap()),
+                t0: 0.0,
+                t1: a.distance(b),
+            }
+        };
+        let z = Vector3::new(0.0, 0.0, 1.0);
+        let spec_at = |place: &Rigid, up: bool| FormSpec {
+            key: Name::from_u128(5),
+            frame: Frame::new(
+                place.apply_point(Point3::new(0.0, 0.02, t)),
+                z,
+                place.apply_vector(Vector3::new(1.0, 0.0, 0.0)),
+            )
+            .unwrap(),
+            up,
+            shape: FormShape::Bead {
+                width: 0.010,
+                depth: 0.0015,
+                profile: BeadProfile::Flat,
+                ends: [BeadEnd::Square, BeadEnd::Ramp { run: 0.003 }],
+            },
+            radius: 0.0005,
+            chain: vec![line((0.015, 0.0), (0.045, 0.0))],
+            open: Vec::new(),
+        };
+        let turn = Rigid::rotation(z.normalize().unwrap(), 0.4);
+        for up in [true, false] {
+            let home = spec_at(&Rigid::IDENTITY, up);
+            for place in [Rigid::IDENTITY, turn] {
+                let plate = ryukei::primitive::block(OpKey(1), 0.06, 0.04, t, &place)
+                    .unwrap()
+                    .0;
+                let specs = [spec_at(&place, up)];
+                let (out, j) =
+                    form(OpKey(9), &plate, &specs, &SheetOptions::default(), &[]).unwrap();
+                let f = forms_made(&out, &j, &specs).remove(0);
+                let fit = motion_of(&out, &f.faces, &f.open, &home, z, t)
+                    .unwrap_or_else(|| panic!("{up} {place:?}"));
+                // The path's middle lands where the turned bead's is, on
+                // the side's plane (a fit's height follows the axis it
+                // found; its callers project, as here).
+                let p = Point3::new(0.03, 0.02, t);
+                let (got, want) = (fit.apply(p), place.apply_point(p));
+                let flat = |q: Point3| Point3::new(q.x, q.y, 0.0);
+                assert!(flat(got).distance(flat(want)) < 1e-7, "{up} {got:?}");
+            }
+        }
+    }
+
     /// A straight bead open at both ends has no vertical axis: it is fitted
     /// from its mouths on the walls, and found again when the plate is
     /// turned (ryucad 45.A).
@@ -2769,7 +2886,15 @@ mod tests {
         let specs = [spec.clone()];
         let (out, j) = form(OpKey(9), &plate, &specs, &SheetOptions::default(), &[]).unwrap();
         let f = forms_made(&out, &j, &specs).remove(0);
-        let fit = motion_of(&out, &f.faces, &f.open, &spec, Vector3::new(0.0, 0.0, 1.0)).unwrap();
+        let fit = motion_of(
+            &out,
+            &f.faces,
+            &f.open,
+            &spec,
+            Vector3::new(0.0, 0.0, 1.0),
+            t,
+        )
+        .unwrap();
         let p = Point3::new(0.03, 0.02, t);
         assert!(fit.apply(p).distance(p) < 1e-7, "{:?}", fit.apply(p));
     }

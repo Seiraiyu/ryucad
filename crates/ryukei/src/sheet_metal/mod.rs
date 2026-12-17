@@ -56,8 +56,8 @@ pub(crate) mod tests;
 
 pub use flange::{bend_ends, flange, flange_with, notch_key};
 pub use form::{
-    CouldOpen, could_open, cut_key, form, form_footprint, form_loop, form_outline, form_renamed,
-    form_tools, forms_made, pilot_radius,
+    CouldOpen, bead_end_axes, could_open, cut_key, form, form_footprint, form_loop, form_outline,
+    form_renamed, form_tools, forms_made, pilot_radius,
 };
 
 pub use pattern::{BendLine, FlatPattern, PatternLoop, PatternSegment, redraw, redraw_with};
