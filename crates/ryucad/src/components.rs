@@ -13,6 +13,7 @@ use crate::error::{Code, Error, Result};
 use serde_json::{Map, Value, json};
 
 pub mod cache;
+pub mod catalogue;
 pub mod jlcmc;
 pub mod net;
 pub mod nuxt;

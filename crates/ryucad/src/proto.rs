@@ -1643,6 +1643,9 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
     },
+    /// The catalogue sources, and what this machine's cache holds of each.
+    #[serde(rename = "components.sources")]
+    ComponentsSources {},
     #[serde(rename = "standards.list")]
     StandardsList {
         table: String,

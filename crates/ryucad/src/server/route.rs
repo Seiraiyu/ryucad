@@ -376,6 +376,11 @@ pub(crate) fn dispatch(
                 crate::components::sync::sync(&root, &series, from.as_deref(), session.job())
             }
         },
+        Request::ComponentsSources {} => crate::components::catalogue::sources(
+            &session.components_root()?,
+            crate::components::sync::now(),
+            crate::components::catalogue::max_age(),
+        ),
         Request::StandardsList {
             table,
             standard,
