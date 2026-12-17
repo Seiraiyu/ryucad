@@ -77,6 +77,10 @@ pub struct Rim {
     pub range: [f64; 2],
     /// Where its middle lies against the other face.
     pub place: Place,
+    /// The tolerance each end is known to: its vertex's, where it ends
+    /// the edge, or the crossing edge's, where the other face's boundary
+    /// cuts it (#585).
+    pub ends: [f64; 2],
 }
 
 /// How two faces meet.
@@ -1445,8 +1449,9 @@ fn coincident_by(
     for k in 0..2 {
         let other = 1 - k;
         for (e, c2, map, interval) in &chains[k] {
-            let mut cuts: Vec<f64> = Vec::new();
+            let mut cuts: Vec<(f64, f64)> = Vec::new();
             for (d, d2, dmap, dint) in &chains[other] {
+                let dtol = faces[other].0.edges[*d].tolerance.get();
                 // An edge both faces use meets itself all along: its only
                 // cuts are its own ends, which bound its pieces anyway. Its
                 // two fins' pcurves, fitted apart (healing's along a
@@ -1464,21 +1469,28 @@ fn coincident_by(
                     for m in found {
                         let back = |s: f64| (s - map[0]) / map[1];
                         match m {
-                            Meet2::Point { ta, .. } => cuts.push(back(ta)),
-                            Meet2::Overlap { ta, .. } => cuts.extend(ta.map(back)),
+                            Meet2::Point { ta, .. } => cuts.push((back(ta), dtol)),
+                            Meet2::Overlap { ta, .. } => cuts.extend(ta.map(|t| (back(t), dtol))),
                         }
                     }
                 }
             }
             let [t0, t1] = *interval;
-            let mut ends = vec![t0];
-            let mut inner: Vec<f64> = cuts.into_iter().filter(|&t| t > t0 && t < t1).collect();
-            inner.sort_by(f64::total_cmp);
-            ends.extend(inner);
-            ends.push(t1);
             let (body, _) = faces[k];
-            let curve = &body.curves[body.edges[*e].curve];
-            for w in ends.windows(2) {
+            let x = &body.edges[*e];
+            // Each end with the tolerance it is known to.
+            let mut ends = vec![(t0, body.vertices[x.start].tolerance.get())];
+            let mut inner: Vec<(f64, f64)> = cuts
+                .into_iter()
+                .filter(|&(t, _)| t > t0 && t < t1)
+                .collect();
+            inner.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            ends.extend(inner);
+            ends.push((t1, body.vertices[x.end].tolerance.get()));
+            let curve = &body.curves[x.curve];
+            for pair in ends.windows(2) {
+                let w = [pair[0].0, pair[1].0];
+                let tols = [pair[0].1, pair[1].1];
                 let mid = curve.point((w[0] + w[1]) / 2.0);
                 // A piece whose ends meet is empty unless it goes round:
                 // a closed edge no cut divides is a rim all round.
@@ -1496,6 +1508,7 @@ fn coincident_by(
                         edge: *e,
                         range: [w[0], w[1]],
                         place,
+                        ends: tols,
                     });
                 }
             }

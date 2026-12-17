@@ -1679,6 +1679,7 @@ mod tests {
                 edge: e,
                 range: [0.0, 1.0],
                 place,
+                ends: [0.0; 2],
             }],
             whole: false,
         };
