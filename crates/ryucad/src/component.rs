@@ -709,7 +709,7 @@ pub(crate) mod tests {
         let b = build(&p, &f, &screw("socket_head_screw", ("head_height", "3 mm"))).unwrap();
         let (rs, rh) = (0.0015, 0.00275);
         let want =
-            PI * rs * rs * 0.008 + PI * rh * rh * 0.003 - ROOT3 / 2.0 * 0.0025f64.powi(2) * 0.0013;
+            PI * rs * rs * 0.008 + PI * rh * rh * 0.003 - ROOT3 / 2.0 * 0.0025 * 0.0025 * 0.0013;
         close(volume(&b), want);
         // The shank's faces are named by their segment.
         let shank = b
@@ -732,7 +732,7 @@ pub(crate) mod tests {
         let (rs, rh) = (0.0015, 0.003);
         let hc = rh - rs; // a 90 deg head: as deep as it is wide over the shank
         let want = PI * hc * (rh * rh + rh * rs + rs * rs) / 3.0 + PI * rs * rs * (0.010 - hc)
-            - ROOT3 / 2.0 * 0.002f64.powi(2) * 0.0015;
+            - ROOT3 / 2.0 * 0.002 * 0.002 * 0.0015;
         close(volume(&b), want);
     }
 
@@ -753,7 +753,8 @@ pub(crate) mod tests {
         // in polar coordinates over the hexagon, twelve wedges of 30 deg.
         let floor = k - t;
         let inner = |rho: f64| {
-            (zc - floor) * rho * rho / 2.0 - (r * r - rho * rho).powf(1.5) / 3.0 + r.powi(3) / 3.0
+            (zc - floor) * rho * rho / 2.0 - ryukei::math::pow(r * r - rho * rho, 1.5) / 3.0
+                + r * r * r / 3.0
         };
         let n = 2000;
         let mut socket = 0.0;
@@ -766,7 +767,7 @@ pub(crate) mod tests {
             } else {
                 2.0
             };
-            socket += w * inner(s / 2.0 / th.cos());
+            socket += w * inner(s / 2.0 / ryukei::math::cos(th));
         }
         socket *= 12.0 * (PI / 6.0) / (3.0 * n as f64);
         let want = PI * rs * rs * 0.008 + cap - socket;
@@ -808,8 +809,8 @@ pub(crate) mod tests {
             "thread": {"standard": "iso_metric", "size": "M3"}}));
         let b = build(&p, &f, &c).unwrap();
         let rb = 0.0025 / 2.0; // M3's 2.5 mm tap drill
-        let want = PI * (0.0032f64.powi(2) - rb * rb) * 0.0015
-            + PI * (0.0021f64.powi(2) - rb * rb) * 0.001;
+        let want =
+            PI * (0.0032 * 0.0032 - rb * rb) * 0.0015 + PI * (0.0021 * 0.0021 - rb * rb) * 0.001;
         close(volume(&b), want);
     }
 

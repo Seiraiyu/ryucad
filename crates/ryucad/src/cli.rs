@@ -2125,6 +2125,7 @@ enum DepsCmd {
     },
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum ComponentsCmd {
     /// Place a bought part in an assembly: its part number, or SERIES:SIZE from
