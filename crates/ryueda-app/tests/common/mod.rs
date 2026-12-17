@@ -19,7 +19,7 @@ pub mod draw;
 #[path = "../../../ryueda/tests/support/rp2040.rs"]
 pub mod rp2040;
 
-use ryueda::proto::Request;
+use ryueda::proto::{Call, Request};
 use ryueda_app::core::link::Daemon;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -327,7 +327,9 @@ pub fn agent(root: &Path, method: &str, params: Value) -> Value {
         participant: None,
     };
     conn.call(&hello).unwrap().unwrap();
-    let req = Request::from_rpc(method, Some(params)).unwrap();
+    // A `Call`, so preview flags (`allow_errors`, `dry_run`, `brief`) ride
+    // beside the request's own params (ryueda 15.A).
+    let req = Call::from_rpc(method, Some(params)).unwrap();
     conn.call(&req).unwrap().unwrap()
 }
 
