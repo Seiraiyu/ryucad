@@ -977,11 +977,6 @@ pub fn islands_of(c: &Connectivity, k: &Key) -> BTreeSet<IslandId<Key>> {
         .collect()
 }
 
-/// Whether a track's copper and a pad's copper share an island.
-fn same_island(c: &Connectivity, a: &Key, b: &Key) -> bool {
-    !islands_of(c, a).is_disjoint(&islands_of(c, b))
-}
-
 /// Whether an item's copper lies wholly inside other items' (#1475: a
 /// stub from a via to its pad's centre, inside both): the copper boolean
 /// leaves it no piece of its own, so it has no island and adds no copper
@@ -1230,76 +1225,84 @@ pub fn pad_openings(s: &BoardShapes, board: &str, scope: Scope) -> Vec<Finding> 
         .collect()
 }
 
-/// Tracks and vias closer than the preset's mask rule to a mask opening
-/// on their side whose pad is on another island.
-pub fn mask_clearance(
-    c: &Connectivity,
-    s: &BoardShapes,
-    preset: &Preset,
-    scope: Scope,
-) -> Vec<Finding> {
+/// Copper under the mask closer than the preset's mask rule to an
+/// opening on its side (ryueda 16.B, #1567): tracks, tented vias, pours,
+/// copper graphics and pads without an opening there, against pads' and
+/// untented vias' openings, of either net. An item touching the
+/// opening's owner's copper is its own connection and isn't judged.
+pub fn mask_clearance(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope: Scope) -> Vec<Finding> {
     let board = c.built.board.as_str();
     let rule = preset.mask_trace_clearance_nm;
     let opts = BodyOptions::default();
-    let mut out = Vec::new();
+    let bodies = c.copper.bodies();
     let n = s.n();
-    // The mask's two sides over the outer copper layers.
+    let mut out = Vec::new();
     for (side, layer) in [(0usize, 0usize), (1, n - 1)] {
-        let masks: Vec<(usize, Body)> = s
-            .pads
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| Some((i, Body::of_shape(p.mask[side].as_ref()?, &opts))))
-            .collect();
-        if masks.is_empty() {
+        let ops = openings_on(s, board, side, layer);
+        if ops.is_empty() {
             continue;
         }
+        let obodies: Vec<Body> = ops.iter().map(|o| Body::of_shape(&o.shape, &opts)).collect();
         let index = ryu_copper::index::Index::from_bodies(
             1,
-            masks.iter().map(|(i, b)| (*i, 0, b.clone())).collect(),
+            obodies.iter().enumerate().map(|(i, b)| (i, 0, b.clone())).collect(),
             opts,
         );
-        let found: Vec<Finding> = s
-            .tracks
+        let opened: BTreeSet<&Key> = ops.iter().map(|o| &o.key).collect();
+        let items: Vec<(Key, Option<String>)> = c
+            .copper
+            .items()
+            .filter(|(k, it)| {
+                it.layer == layer
+                    && !opened.contains(k)
+                    && matches!(k, Key::Track(_) | Key::Via(..) | Key::Pour { .. } | Key::Graphic { .. } | Key::Pad { .. })
+            })
+            .map(|(k, it)| (k.clone(), it.net.clone()))
+            .collect();
+        let found: Vec<Finding> = items
             .par_iter()
-            .filter(|t| t.layer.index(n) == Some(layer))
-            .flat_map_iter(|t| {
-                let tk = Key::Track(t.id.to_string());
+            .flat_map_iter(|(k, net)| {
                 let mut f = Vec::new();
-                if covered(c, &tk) {
+                if covered(c, k) {
                     return f;
                 }
-                let body = Body::of_shape(&t.shape, &opts);
-                for n in index.near_body(0, &body, rule) {
-                    let pd = &s.pads[n.key];
-                    if !scope.reference(&c.built.reference(&tk)) && !scope.reference(&pd.reference)
-                    {
+                let Some(body) = bodies.body(k) else { return f };
+                let kref = c.built.reference(k);
+                for hit in index.near_body(0, body, rule) {
+                    let o = &ops[hit.key];
+                    if !scope.reference(&kref) && !scope.reference(&o.reference) && !scope.key(k) {
                         continue;
                     }
                     scope.judging();
-                    let pk = Key::Pad {
-                        occ: pd.occurrence.clone(),
-                        pad: pd.pad.clone(),
-                        layer: layer as u8,
-                    };
-                    if same_island(c, &tk, &pk) {
+                    // A pour keeps the clearance from other nets' copper: an
+                    // opening that grows less than the clearance less the rule
+                    // can't come within it.
+                    if matches!(k, Key::Pour { .. })
+                        && o.net.as_ref() != net.as_ref()
+                        && o.change_nm + rule <= preset.clearance_nm
+                    {
                         continue;
                     }
-                    let mbody = &masks.iter().find(|(i, _)| *i == n.key).unwrap().1;
-                    let v = measure::closer(&body, mbody, rule);
+                    // Its own connection: it touches the opening's copper.
+                    if bodies.body(&o.key).is_some_and(|ob| measure::touches(body, ob) != Verdict::No) {
+                        continue;
+                    }
+                    let v = measure::closer(body, &obodies[hit.key], rule);
                     if v == Verdict::No {
                         continue;
                     }
-                    let d = measure::distance(&body, mbody);
+                    let d = measure::distance(body, &obodies[hit.key]);
+                    let what = match k {
+                        Key::Track(id) => format!("track {id}"),
+                        Key::Via(id, _) => format!("via {id}"),
+                        _ => kref.clone(),
+                    };
                     f.push(finding(
                         Code::DrcMaskClearance,
                         Severity::Error,
                         board,
-                        vec![c.built.reference(&tk), pd.reference.clone()],
-                        format!(
-                            "track {} is under {rule} nm from {}'s mask opening",
-                            t.id, pd.reference
-                        ),
+                        vec![kref.clone(), o.reference.clone()],
+                        format!("{what} is under {rule} nm from {}'s mask opening", o.reference),
                         json!({
                             "layer": c.built.layer_name(layer),
                             "distance_nm": d.map(|d| d.nm),
@@ -1312,61 +1315,6 @@ pub fn mask_clearance(
             })
             .collect();
         out.extend(found);
-        // Vias, as tracks are (#1475): an untented via by another island's
-        // opening takes its solder.
-        let vias: Vec<Finding> = s
-            .vias
-            .par_iter()
-            .filter(|v| (v.from..=v.to).contains(&layer))
-            .flat_map_iter(|v| {
-                let vk = Key::Via(v.id.to_string(), layer as u8);
-                let vref = format!("{board}:via/{}", v.id);
-                let mut f = Vec::new();
-                if covered(c, &vk) {
-                    return f;
-                }
-                let body = Body::of_shape(&v.shape, &opts);
-                for n in index.near_body(0, &body, rule) {
-                    let pd = &s.pads[n.key];
-                    if !scope.reference(&vref) && !scope.reference(&pd.reference) {
-                        continue;
-                    }
-                    scope.judging();
-                    let pk = Key::Pad {
-                        occ: pd.occurrence.clone(),
-                        pad: pd.pad.clone(),
-                        layer: layer as u8,
-                    };
-                    if same_island(c, &vk, &pk) {
-                        continue;
-                    }
-                    let mbody = &masks.iter().find(|(i, _)| *i == n.key).unwrap().1;
-                    let verdict = measure::closer(&body, mbody, rule);
-                    if verdict == Verdict::No {
-                        continue;
-                    }
-                    let d = measure::distance(&body, mbody);
-                    f.push(finding(
-                        Code::DrcMaskClearance,
-                        Severity::Error,
-                        board,
-                        vec![vref.clone(), pd.reference.clone()],
-                        format!(
-                            "via {} is under {rule} nm from {}'s mask opening",
-                            v.id, pd.reference
-                        ),
-                        json!({
-                            "layer": c.built.layer_name(layer),
-                            "distance_nm": d.map(|d| d.nm),
-                            "uncertain": verdict == Verdict::Uncertain,
-                            "rule_nm": rule,
-                        }),
-                    ));
-                }
-                f
-            })
-            .collect();
-        out.extend(vias);
     }
     out
 }
@@ -3078,6 +3026,41 @@ mod tests {
     }
 
     use super::*;
+    /// ryueda 16.B (#1567's note): a same-net via near, not on, its pad's
+    /// opening is judged; a track into its own pad isn't; an untented via's
+    /// opening is judged against another net's track; a pad with no opening
+    /// of its own is copper under the mask.
+    #[test]
+    fn mask_clearance_judges_every_item_against_every_opening_of_either_net() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("c1", "1", (3 * MM, 5 * MM), (600 * UM, 600 * UM), Some("gnd"))
+            // 50 µm off c1/1's opening, same net, not touching it.
+            .via("near", "gnd", (3 * MM + 300 * UM + 50 * UM + 300 * UM, 5 * MM), 300 * UM, 600 * UM)
+            // Into c1/1: its own connection.
+            .track("into", "gnd", CopperLayer::Top, 200 * UM, &[(3 * MM, 5 * MM), (3 * MM, 8 * MM)])
+            .via("open", "sig", (12 * MM, 5 * MM), 300 * UM, 600 * UM)
+            // 50 µm off the untented via's opening.
+            .track("by", "other", CopperLayer::Top, 200 * UM, &[(12 * MM + 300 * UM + 150 * UM, 3 * MM), (12 * MM + 300 * UM + 150 * UM, 7 * MM)]);
+        // The via `open` untented: its opening on both sides, as shapes draws it.
+        let v = s.vias.iter().position(|v| v.id.as_str() == "open").unwrap();
+        s.vias[v].mask = crate::board::rules::ViaMask::Untented;
+        for layer in ["mask.top", "mask.bottom"] {
+            s.layers.entry(layer.into()).or_default().push(("b:via/open".into(), crate::board::shapes::disc(ryu_board::geom::Point::new(12 * MM, 5 * MM), 600 * UM)));
+        }
+        let c = connect::connect("b", &s);
+        let f = mask_clearance(&c, &s, &preset::JLC_2L, Scope::All);
+        let mut refs: Vec<Vec<String>> = f.iter().map(|x| x.refs.clone()).collect();
+        refs.sort();
+        assert_eq!(
+            refs,
+            [
+                vec!["b:c1/1".to_owned(), "b:via/near".to_owned()],
+                vec!["b:track/by".to_owned(), "b:via/open".to_owned()],
+            ],
+            "{f:#?}"
+        );
+    }
+
 
     #[test]
     fn a_track_added_dirties_it_its_island_and_nothing_else() {
