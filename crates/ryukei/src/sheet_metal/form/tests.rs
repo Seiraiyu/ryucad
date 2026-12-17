@@ -1113,3 +1113,12 @@ fn an_open_footprint_ends_on_its_wall_and_names_its_open_sides() {
     let (_, open) = super::form_footprint(&open_bead_at(true, R, [Round, Round]), T).unwrap();
     assert!(open.is_empty());
 }
+
+#[test]
+fn a_beads_ends_take_square_and_ramp_and_round_stays_the_default() {
+    use super::super::BeadEnd;
+    assert_eq!(BeadEnd::default(), BeadEnd::Round);
+    let ramp = BeadEnd::Ramp { run: 0.003 };
+    assert_ne!(ramp, BeadEnd::Square);
+    assert_eq!(ramp, BeadEnd::Ramp { run: 0.003 });
+}

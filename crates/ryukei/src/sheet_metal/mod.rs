@@ -439,8 +439,8 @@ pub enum OpenSide {
     Right,
 }
 
-/// How a bead's end is closed (ryucad 45.A).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// How a bead's end is closed (ryucad 45.A, 45.B).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum BeadEnd {
     /// Its half section turned half a turn about the path's end (42.D).
     #[default]
@@ -448,6 +448,14 @@ pub enum BeadEnd {
     /// No end: the path's end lies on a flange's thickness wall, square
     /// to it, and the bead runs out through that wall.
     Open,
+    /// Square in plan (ryucad 45.B): the half section turned a quarter
+    /// turn, extruded across the end and mitred to the side walls on the
+    /// two vertical planes at 45 deg through the path's end.
+    Square,
+    /// A flat bead's floor rising to the sheet up an inclined plane over
+    /// `run` along the path (ryucad 45.B), its side walls running on to
+    /// meet it in straight creases.
+    Ramp { run: f64 },
 }
 
 /// A bead's cross-section (ryucad 42.D).
