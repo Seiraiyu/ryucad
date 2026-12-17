@@ -8573,7 +8573,16 @@ fn a_jumper_between_two_nets_is_a_short_inside_the_part() {
     p.ok(&[
         "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
     ]);
-    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    // 15.A: the short is the point, so the write takes --allow-errors.
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R1",
+        "--at",
+        "10,10",
+        "--allow-errors",
+    ]);
     let (_, drc) = p.both_in("board", &["board", "drc", "main"]);
     let report = &drc["error"]["details"]["report"];
     let shorts: Vec<&Value> = report["findings"]
