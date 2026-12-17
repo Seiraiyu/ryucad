@@ -136,6 +136,19 @@ pub enum Head {
     Sink { diameter: Quantity, angle: Quantity },
 }
 
+impl Head {
+    /// As a hole's file writes it: `{"height"}` or `{"sink": {"diameter",
+    /// "angle"}}`.
+    pub fn to_json(&self) -> Value {
+        match self {
+            Head::Height(h) => json!({"height": h.text()}),
+            Head::Sink { diameter, angle } => {
+                json!({"sink": {"diameter": diameter.text(), "angle": angle.text()}})
+            }
+        }
+    }
+}
+
 /// The feature format that holds a fastener part.
 pub const PART_FORMAT: u64 = 34;
 
@@ -329,11 +342,7 @@ impl Fastener {
             v["fit"] = json!(self.fit.key());
         }
         if let Some(p) = &self.part {
-            v["part"] = json!({"part": p.part, "head": match &p.head {
-                Head::Height(h) => json!({"height": h.text()}),
-                Head::Sink { diameter, angle } =>
-                    json!({"sink": {"diameter": diameter.text(), "angle": angle.text()}}),
-            }});
+            v["part"] = json!({"part": p.part, "head": p.head.to_json()});
         }
         v
     }

@@ -575,10 +575,16 @@ pub fn needs_table(kind: Kind, standard: &str, size: &str, missing: Vec<String>)
          built-in set works this way.",
         missing.join(", ")
     );
-    let hint = format!(
+    let mut hint = format!(
         "add `entry` to {HOLE_STANDARDS} with values from {from}, and a \"note\" naming where \
          they came from (a noted file is \"format\": 2)"
     );
+    if kind == Kind::Fastener {
+        hint.push_str(
+            "; or size the head from a placed component part: \
+             `ryucad feature add <part> hole --fastener-part <component part>`",
+        );
+    }
     let built_in: Vec<Value> = ryu_standards::common_practice::FASTENERS
         .iter()
         .map(|f| json!({"standard": f.key, "name": f.name, "sizes": f.size_names()}))
@@ -1490,6 +1496,25 @@ pub(crate) mod tests {
                             "form": "counterbore", "counterbore": {"depth": "6 mm"}}));
         let (_, depth) = derive(&h, Some(&t)).unwrap().counterbore.unwrap();
         assert_eq!(depth.source, Source::Override);
+    }
+
+    #[test]
+    fn the_paid_standard_hint_names_the_fastener_part() {
+        let e = needs_table(Kind::Fastener, "iso4762", "M30", vec!["counterbore".into()]);
+        assert!(
+            e.details["hint"]
+                .as_str()
+                .unwrap()
+                .contains("--fastener-part"),
+            "{e:?}"
+        );
+        let e = needs_table(Kind::Thread, "iso_metric", "M99", vec!["drill".into()]);
+        assert!(
+            !e.details["hint"]
+                .as_str()
+                .unwrap()
+                .contains("--fastener-part")
+        );
     }
 
     #[test]

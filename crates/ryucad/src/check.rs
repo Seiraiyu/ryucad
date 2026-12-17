@@ -111,6 +111,74 @@ fn limit_findings(id: &Id, p: &crate::doc::project::Part) -> Vec<Value> {
         .collect()
 }
 
+/// `fastener_part_changed` for each hole of `p` whose fastener part's
+/// head, as the hole pinned it, isn't the part's head now, or whose part
+/// is gone or no longer a component (ryucad 46.D). A hole never follows
+/// its part (question 2035): this is how the drift shows.
+fn fastener_part_findings(
+    project: &crate::doc::project::Project,
+    id: &Id,
+    p: &crate::doc::project::Part,
+) -> Vec<Value> {
+    use crate::doc::hole::Head;
+    use ryukei::tol::{ANGULAR_RESOLUTION, LINEAR_RESOLUTION};
+    let mut out = Vec::new();
+    for fid in p.order() {
+        let Some(Ok(f)) = p.features.get(fid) else {
+            continue;
+        };
+        let Some(fp) = f
+            .hole()
+            .and_then(|h| h.fastener.as_ref())
+            .and_then(|f| f.part.as_ref())
+        else {
+            continue;
+        };
+        let now = crate::part::part_id(&fp.part)
+            .ok()
+            .and_then(|cid| project.parts.get(&cid))
+            .and_then(|q| crate::components::component_of(q))
+            .map(|(_, c)| c);
+        let same = |name: &str, q: &crate::units::Quantity, angle: bool| {
+            now.and_then(|c| c.si(name)).is_some_and(|v| {
+                let (pinned, res) = match angle {
+                    true => (q.radians(), ANGULAR_RESOLUTION),
+                    false => (q.meters(), LINEAR_RESOLUTION),
+                };
+                (v - pinned).abs() <= res
+            })
+        };
+        let (changed, head_now) = match &fp.head {
+            Head::Height(h) => (
+                !same("head_height", h, false),
+                now.map(|c| json!({"height": c.fields()["dimensions"]["head_height"]})),
+            ),
+            Head::Sink { diameter, angle } => (
+                !same("head_diameter", diameter, false) || !same("head_angle", angle, true),
+                now.map(|c| {
+                    let d = &c.fields()["dimensions"];
+                    json!({"sink": {"diameter": d["head_diameter"], "angle": d["head_angle"]}})
+                }),
+            ),
+        };
+        if changed {
+            let mut f = finding(
+                "fastener_part_changed",
+                id,
+                fid,
+                format!(
+                    "hole {fid} pinned {}'s head, which has changed since (or is gone): the hole doesn't follow the part; give --fastener-part again to take its head now",
+                    fp.part
+                ),
+            );
+            f["details"] = json!({"part": id, "feature": fid, "fastener_part": fp.part,
+                                  "pinned": fp.head.to_json(), "now": head_now});
+            out.push(f);
+        }
+    }
+    out
+}
+
 /// One check's thin-wall reports by shape hash and threshold (#1496): a
 /// body identical but for its names, in any part, is measured once.
 type ThinMemo =
@@ -571,6 +639,7 @@ pub fn run(
         }
         findings.extend(unsolved(id, &fresh));
         findings.extend(limit_findings(id, &p));
+        findings.extend(fastener_part_findings(session.project(), id, &p));
         if let Some((fid, c)) = crate::components::component_of(&p)
             && c.supplier.is_none()
         {
@@ -929,6 +998,73 @@ mod tests {
     /// #1498: a capped pass's `cannot_check {reason: "budget"}` counts the
     /// pairs the cap left unmeasured, and only those; pairs measured and
     /// refused get the `cannot_check` an uncapped body gives them.
+    #[test]
+    fn a_hole_whose_component_head_moved_is_warned() {
+        let (_dir, mut s) = crate::testing::fresh();
+        call(&mut s, "part.create", json!({"part": "screw"})).unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "screw", "type": "component", "id": "component",
+            "family": "socket_head_screw", "thread": {"standard": "iso_metric", "size": "M3"},
+            "dimensions": {"length": "8 mm", "head_diameter": "5.5 mm", "head_height": "3 mm",
+                           "socket_across_flats": "2.5 mm", "socket_depth": "1.3 mm"}}),
+        )
+        .unwrap();
+        call(&mut s, "part.create", json!({"part": "plate"})).unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "plate", "type": "box", "id": "b",
+            "params": {"x": 20, "y": 20, "z": 10}}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "plate", "type": "sketch", "id": "t",
+            "placement": {"origin": [0, 0, 10]}}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "sketch.edit",
+            json!({"part": "plate", "sketch": "t", "ops": [
+            {"op": "add", "type": "point", "at": [10, 10]},
+            {"op": "add", "type": "fix", "a": "p1"}]}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "plate", "type": "hole", "id": "h",
+            "sketch": "t", "form": "counterbore", "counterbore": {}, "fastener_part": "screw",
+            "depth": "through_all", "targets": ["b"]}),
+        )
+        .unwrap();
+        let v = run(&mut s, Some("plate"), None, false, false, None).unwrap();
+        assert!(!v.to_string().contains("fastener_part_changed"), "{v}");
+        call(
+            &mut s,
+            "components.update",
+            json!({"part": "screw",
+            "dimensions": {"head_height": "3.2 mm"}}),
+        )
+        .unwrap();
+        let v = run(&mut s, Some("plate"), None, false, false, None).unwrap();
+        let f = v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["code"] == "fastener_part_changed")
+            .unwrap()
+            .clone();
+        assert_eq!(f["severity"], "warning");
+        assert_eq!(f["feature"], "h");
+        assert_eq!(f["details"]["pinned"]["height"], "3 mm");
+        assert_eq!(f["details"]["now"]["height"], "3.2 mm");
+    }
+
     #[test]
     fn a_component_with_no_part_number_is_unsourced() {
         let (_dir, mut s) = crate::testing::fresh();
