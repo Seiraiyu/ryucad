@@ -1479,7 +1479,16 @@ fn library_writes_preview_their_boards_drc() {
         "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
     ]);
     p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
-    p.ok(&["board", "place", "main", "R2", "--at", "11.5,10"]);
+    // 15.A: R2 beside R1, courtyards touching (drc_courtyard_overlap)
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "11.5,10",
+        "--allow-errors",
+    ]);
     let before = ryueda_files(&p.direct.join("board"));
     // R_0402's pads grown into the neighbour's: DRC finds it.
     let grow = r#"[{"op": "set", "pad": "p1", "size": ["1.2mm", "1.2mm"]}, {"op": "set", "pad": "p2", "size": ["1.2mm", "1.2mm"]}]"#;
@@ -8370,6 +8379,7 @@ fn parts_are_placed_moved_and_unplaced() {
         json!({"occurrence": "s1/u1", "refdes": "U1", "at": [10_000_000, 10_000_000], "rotation_mdeg": 90_000})
     );
     p.ok(&["board", "place", "main", "s1/c1", "--at", "12.5,10"]);
+    // 15.A: J1 too near the edge, on purpose (drc_edge_clearance)
     p.ok(&[
         "board",
         "place",
@@ -8379,6 +8389,7 @@ fn parts_are_placed_moved_and_unplaced() {
         "2,10",
         "--rotation",
         "-90",
+        "--allow-errors",
     ]);
     let s = p.ok(&["board", "show", "main"]);
     assert_eq!(s["unplaced"], 5);
@@ -8399,8 +8410,9 @@ fn parts_are_placed_moved_and_unplaced() {
     p.fails(&["board", "place", "main", "--ops", ops], "not_found", 1);
     assert_eq!(p.ok(&["board", "show", "main"])["unplaced"], 5);
     let ops = r#"[{"ref":"R1","at":["5","5"]},{"ref":"R2","at":["6 mm","5 mm"],"rotation":"180"}]"#;
+    // 15.A: R2 beside R1, courtyards touching (drc_courtyard_overlap)
     assert_eq!(
-        p.ok(&["board", "place", "main", "--ops", ops])["placed"]
+        p.ok(&["board", "place", "main", "--ops", ops, "--allow-errors"])["placed"]
             .as_array()
             .unwrap()
             .len(),
@@ -8451,7 +8463,16 @@ fn a_designator_two_occurrences_share_is_ambiguous() {
         "board_ref_ambiguous",
         1,
     );
-    p.ok(&["board", "place", "main", "s2/u1", "--at", "1,1"]);
+    // 15.A: placed at the corner, too near the edge, on purpose (drc_edge_clearance)
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "s2/u1",
+        "--at",
+        "1,1",
+        "--allow-errors",
+    ]);
 }
 
 #[test]
@@ -8484,6 +8505,7 @@ fn boards_render_to_png_and_svg() {
         "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
     ]);
     p.ok(&["board", "place", "main", "U1", "--at", "10,10"]);
+    // 15.A: J1 hangs off the edge on purpose (drc_edge_clearance)
     p.ok(&[
         "board",
         "place",
@@ -8493,6 +8515,7 @@ fn boards_render_to_png_and_svg() {
         "3,10",
         "--rotation",
         "90",
+        "--allow-errors",
     ]);
     let r = p.ok(&[
         "board", "render", "main", "--out", "top.png", "--size", "800",
@@ -9530,8 +9553,29 @@ fn a_board_place_dry_run_answers_its_overlaps_as_the_write_does() {
         .map(|f| f["code"].as_str().unwrap())
         .collect();
     assert!(codes.contains(&"drc_courtyard_overlap"), "{codes:?}");
-    let real = p.ok(&["board", "place", "main", "R2", "--at", "10.5,10"]);
+    // 15.A: writes the overlap its dry run answered (drc_courtyard_overlap)
+    let real = p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "10.5,10",
+        "--allow-errors",
+    ]);
     dry.as_object_mut().unwrap().remove("dry_run");
+    // The write lists what --allow-errors let through; the dry run, which
+    // is never refused, doesn't (15.A).
+    let mut real = real;
+    let allowed = real.as_object_mut().unwrap().remove("allowed").unwrap();
+    assert!(
+        allowed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "drc_courtyard_overlap"),
+        "{allowed}"
+    );
     // A dry run adds the ERC delta a write leaves out (15.A).
     dry["checks"].as_object_mut().unwrap().remove("erc");
     assert_eq!(dry, real);
@@ -10007,6 +10051,57 @@ fn a_placement_that_adds_an_error_is_refused() {
         .map(|f| f["code"].as_str().unwrap())
         .collect();
     assert_eq!(allowed, codes, "{v}");
+}
+
+/// ryueda 15.A: design and library writes that break a board are
+/// refused; one that only leaves work to do (a component added, so a
+/// part unplaced) isn't; rules writes report without refusing.
+#[test]
+fn design_and_library_writes_are_guarded_by_the_boards() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    // 15.A: R2 beside R1, courtyards touching (drc_courtyard_overlap)
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "11.5,10",
+        "--allow-errors",
+    ]);
+    // Completeness: a component added leaves it unplaced; written.
+    p.ok(&["component", "add", "breakout", "--of", "r_4k7"]);
+    // A footprint grown into its neighbour: refused, then allowed.
+    let grow = r#"[{"op": "set", "pad": "p1", "size": ["1.2mm", "1.2mm"]}, {"op": "set", "pad": "p2", "size": ["1.2mm", "1.2mm"]}]"#;
+    let e = p.fails(
+        &["footprint", "edit", "r_0402", "--ops", grow],
+        "route_blocked",
+        1,
+    );
+    assert_eq!(e["details"]["board"], json!("board/main"), "{e}");
+    let v = p.ok(&[
+        "footprint",
+        "edit",
+        "r_0402",
+        "--ops",
+        grow,
+        "--allow-errors",
+    ]);
+    assert!(!v["allowed"].as_array().unwrap().is_empty(), "{v}");
+    // The let-through is in the activity entry's params.
+    let (_, h) = p.run_in(&p.daemon, "board", &["history"]);
+    assert!(h.to_string().contains("\"allow_errors\":true"), "{h}");
+    // A rule tightened reports what it finds and is written.
+    let r = p.ok(&["board", "rules", "set", "main", "clearance=10mm"]);
+    assert!(r.get("allowed").is_none(), "{r}");
+    assert!(
+        r["checks"]["boards"][0]["drc"]["errors"].as_u64().unwrap() > 0,
+        "{r}"
+    );
 }
 
 /// #1565: board writes refuse a write that adds a DRC error, as `route`
@@ -12520,7 +12615,18 @@ fn parts_on_the_bottom_from_the_cli() {
         format!("{}.{:06}", n / 1_000_000, n % 1_000_000)
     };
     let xy = format!("{},{}", mm(&at[0]), mm(&at[1]));
-    let placed = p.ok(&["board", "place", id, &r, "--at", &xy, "--side", "bottom"]);
+    // 15.A: the bottom-side part joins copper of another net, on purpose (net_short)
+    let placed = p.ok(&[
+        "board",
+        "place",
+        id,
+        &r,
+        "--at",
+        &xy,
+        "--side",
+        "bottom",
+        "--allow-errors",
+    ]);
     assert_eq!(placed["placed"][0]["side"], "bottom", "{placed}");
     // Its pads left the top: whatever was routed to them is open now.
     assert!(
@@ -13039,7 +13145,8 @@ fn parts_placed_by_constraint_from_the_cli() {
     // Moved 5 mm away by hand: the promise is broken, and said so.
     let x = at[0].as_i64().unwrap() + 5_000_000;
     let ops = json!([{"ref": "R2", "at": [x, at[1]]}]).to_string();
-    let m = p.ok(&["board", "place", "main", "--ops", &ops]);
+    // 15.A: moved away from its constraint, on purpose (placement_constraint_unmet)
+    let m = p.ok(&["board", "place", "main", "--ops", &ops, "--allow-errors"]);
     let unmet = m["drc"]["added"]
         .as_array()
         .unwrap()
@@ -13122,7 +13229,8 @@ fn a_placed_part_keeps_its_place_where_its_constraint_holds() {
     // answer, brief too, says from where.
     let off = json!([at[0].as_i64().unwrap() + 5_000_000, at[1].clone()]);
     let hand = json!([{"ref": "R2", "at": off.clone()}]).to_string();
-    p.ok(&["board", "place", "main", "--ops", &hand]);
+    // 15.A: moved by hand away from its constraint, on purpose (placement_constraint_unmet)
+    p.ok(&["board", "place", "main", "--ops", &hand, "--allow-errors"]);
     let m = p.ok(&["board", "place", "main", "--ops", &ops, "--brief"]);
     assert!(m["drc"]["by_code"].is_object(), "a brief answer: {m}");
     let e = &m["placed"][0];
@@ -13240,8 +13348,19 @@ fn keepouts_from_the_cli() {
     }
     let id = breakout_board::BOARD;
     // The round's ground via g_u2 sits at (4.85, 2.0).
+    // 15.A: the keepout covers via g_u2 on purpose (drc_keepout)
     let k = p.ok(&[
-        "board", "keepout", "add", id, "--rect", "4,1,6,3", "--keep", "vias", "--id", "k1",
+        "board",
+        "keepout",
+        "add",
+        id,
+        "--rect",
+        "4,1,6,3",
+        "--keep",
+        "vias",
+        "--id",
+        "k1",
+        "--allow-errors",
     ]);
     assert_eq!(
         k["keepouts"][0]["reference"],
@@ -13296,8 +13415,19 @@ fn a_board_with_keepouts_pours_drawings_and_rules_deletes_whole() {
         p.ok(&args);
     }
     let id = breakout_board::BOARD;
+    // 15.A: the keepout covers via g_u2 on purpose (drc_keepout)
     p.ok(&[
-        "board", "keepout", "add", id, "--rect", "4,1,6,3", "--keep", "vias", "--id", "k1",
+        "board",
+        "keepout",
+        "add",
+        id,
+        "--rect",
+        "4,1,6,3",
+        "--keep",
+        "vias",
+        "--id",
+        "k1",
+        "--allow-errors",
     ]);
     p.ok(&[
         "board", "pour", "add", id, "--net", "rail:gnd", "--layer", "bottom", "--whole", "--id",
@@ -13932,11 +14062,13 @@ fn a_footprint_is_edited_and_its_boards_are_checked_again() {
     let shown = p.ok(&["footprint", "show", "r_0402"]);
     let rev = shown["revision"].as_str().unwrap().to_owned();
     // Pads grown into each other: the boards placing R_0402 hear of it.
+    // 15.A: pads grown into each other on purpose (net_short)
     let e = p.ok(&[
         "footprint", "edit", "r_0402", "--expect", &rev, "--description", "grown",
         "--tag", "resistor", "--tag", "0402", "--flag", "exclude_from_bom",
         "--ops", r#"[{"op": "set", "pad": "p1", "size": ["1.2", "0.62"]}, {"op": "set", "pad": "p2", "size": ["1.2", "0.62"]}]"#,
-    ]);
+"--allow-errors",
+]);
     assert_eq!(e["footprint"]["description"], "grown", "{e}");
     assert_eq!(e["footprint"]["tags"], json!(["resistor", "0402"]));
     assert_eq!(e["footprint"]["flags"], json!(["exclude_from_bom"]));
@@ -14118,6 +14250,7 @@ fn a_pad_rotation_past_a_turn_leaves_the_project_usable() {
     p.ok(&[
         "board", "place", id, "R1", "--at", "3,3", "--side", "bottom",
     ]);
+    // 15.A: R2 touches C2's courtyard here, on purpose (drc_courtyard_overlap)
     p.ok(&[
         "board",
         "place",
@@ -14127,6 +14260,7 @@ fn a_pad_rotation_past_a_turn_leaves_the_project_usable() {
         "6,3",
         "--rotation",
         "90",
+        "--allow-errors",
     ]);
     p.ok(&["board", "show", id, "--pads"]);
     let _ = p.run_in(&p.direct, "board", &["board", "drc", id]);
@@ -15198,7 +15332,8 @@ fn a_component_is_named_by_its_designator() {
     let after = p.ok(&["component", "show", &id]);
     assert_eq!(after["component"]["value"], "2k2", "{after}");
     // A pin by designator too.
-    p.ok(&["disconnect", &format!("{root}/R1/1")]);
+    // 15.A: the pin leaves copper joining it to its old net, on purpose (net_short)
+    p.ok(&["disconnect", &format!("{root}/R1/1"), "--allow-errors"]);
     p.fails(
         &["component", "show", &format!("{root}/R99")],
         "not_found",
@@ -15383,7 +15518,12 @@ fn import_check_compares_the_project_with_its_source() {
         .unwrap()
         .to_owned();
     let comp_pin = pin.split_once(':').unwrap().1.to_owned();
-    p.ok(&["disconnect", &format!("{root}/{comp_pin}")]);
+    // 15.A: the pin leaves copper joining it to its old net, on purpose (net_short)
+    p.ok(&[
+        "disconnect",
+        &format!("{root}/{comp_pin}"),
+        "--allow-errors",
+    ]);
     let e = p.fails(&["import", "check", "ryu_demo"], "check_failed", 1);
     let differs = e["details"]["report"]["netlist"]["differs"]
         .as_array()
@@ -15757,7 +15897,15 @@ fn a_height_keepout_judges_parts_by_their_footprints_height() {
     );
     assert!(codes(&drc, "drc_keepout_height").is_empty());
     // The 0402s 1 mm tall: over the keepout.
-    p.ok(&["footprint", "edit", "r_0402", "--height", "1mm"]);
+    // 15.A: writes the fault on purpose (drc_keepout_height)
+    p.ok(&[
+        "footprint",
+        "edit",
+        "r_0402",
+        "--height",
+        "1mm",
+        "--allow-errors",
+    ]);
     // An error fails the check; its report holds the findings.
     let drc = p.fails(&["board", "drc", id], "check_failed", 1)["details"]["report"].clone();
     let over = codes(&drc, "drc_keepout_height");
@@ -15985,6 +16133,7 @@ fn a_height_keepout_at_its_edges() {
     p.ok(&[
         "board", "place", id, "R1", "--at", "9,8", "--side", "bottom",
     ]);
+    // 15.A: writes the fault on purpose (drc_keepout_height)
     p.ok(&[
         "board",
         "keepout",
@@ -15993,6 +16142,7 @@ fn a_height_keepout_at_its_edges() {
         "lid",
         "--max-height",
         "0.5mm",
+        "--allow-errors",
     ]);
     let v = report(&p);
     let over: Vec<String> = of(&v, "drc_keepout_height")
@@ -16008,7 +16158,17 @@ fn a_height_keepout_at_its_edges() {
         "{v}"
     );
     // A height of 0: every top part there, with a height or not.
-    p.ok(&["board", "keepout", "edit", id, "lid", "--max-height", "0"]);
+    // 15.A: writes the fault on purpose (drc_keepout_height)
+    p.ok(&[
+        "board",
+        "keepout",
+        "edit",
+        id,
+        "lid",
+        "--max-height",
+        "0",
+        "--allow-errors",
+    ]);
     let v = report(&p);
     let over: Vec<String> = of(&v, "drc_keepout_height")
         .into_iter()
@@ -17471,7 +17631,16 @@ fn board_swap_keeps_what_still_reaches_and_answers_the_rest_as_ratsnest() {
     let p = Pair::buck_board();
     let id = buck_board::BOARD;
     p.fails(&["board", "swap", id, "C4"], "invalid_param", 1);
-    let v = p.ok(&["board", "swap", id, "C4", "--of", "c_4_7uf"]);
+    // 15.A: swapped to a footprint whose courtyard touches R22's (drc_courtyard_overlap)
+    let v = p.ok(&[
+        "board",
+        "swap",
+        id,
+        "C4",
+        "--of",
+        "c_4_7uf",
+        "--allow-errors",
+    ]);
     println!("swap: {v}");
     assert_eq!(
         v["swapped"]["occurrences"].as_array().unwrap().len(),
@@ -17546,7 +17715,15 @@ fn component_edit_names_copper_it_strands_and_the_swap() {
     // A value strands nothing: no key.
     let v = p.ok(&["component", "edit", "buck/c4", "--value", "220nF"]);
     assert!(v.get("stranded").is_none(), "{v}");
-    let v = p.ok(&["component", "edit", "buck/c4", "--of", "c_47uf"]);
+    // 15.A: the larger part's courtyard touches R22's (drc_courtyard_overlap)
+    let v = p.ok(&[
+        "component",
+        "edit",
+        "buck/c4",
+        "--of",
+        "c_47uf",
+        "--allow-errors",
+    ]);
     let s = v["stranded"].as_array().unwrap();
     assert_eq!(s.len(), 1, "{v}");
     assert_eq!(s[0]["board"], id, "{v}");
@@ -17576,7 +17753,16 @@ fn board_swap_removes_what_no_longer_reaches() {
         "--ops",
         r#"[{"net":"ss","layer":"top","width":"0.1mm","path":[["8.8mm","6.2mm"],["8.8mm","5.0mm"]],"id":"stubsabcde"}]"#,
     ]);
-    let v = p.ok(&["board", "swap", id, "C4", "--of", "c_47uf"]);
+    // 15.A: swapped to a footprint whose courtyard touches R22's (drc_courtyard_overlap)
+    let v = p.ok(&[
+        "board",
+        "swap",
+        id,
+        "C4",
+        "--of",
+        "c_47uf",
+        "--allow-errors",
+    ]);
     assert_eq!(
         v["removed"]["tracks"],
         json!([format!("{id}:track/stubsabcde")]),
@@ -17605,7 +17791,16 @@ fn board_swap_keeps_locked_copper_and_names_it_stranded() {
         r#"[{"net":"ss","layer":"top","width":"0.1mm","path":[["8.8mm","6.2mm"],["8.8mm","5.0mm"]],"id":"stubsabcde"}]"#,
     ]);
     p.ok(&["board", "track", "edit", id, "stubsabcde", "--lock"]);
-    let v = p.ok(&["board", "swap", id, "C4", "--of", "c_47uf"]);
+    // 15.A: swapped to a footprint whose courtyard touches R22's (drc_courtyard_overlap)
+    let v = p.ok(&[
+        "board",
+        "swap",
+        id,
+        "C4",
+        "--of",
+        "c_47uf",
+        "--allow-errors",
+    ]);
     let stub = format!("{id}:track/stubsabcde");
     assert_eq!(v["removed"]["tracks"], json!([]), "{v}");
     assert_eq!(v["stranded"]["tracks"], json!([stub]), "{v}");

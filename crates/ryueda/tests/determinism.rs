@@ -1114,7 +1114,16 @@ fn buck_queries(golden: &mut Golden, at: &Path) {
         let swap = strip(ryueda(
             &board,
             threads,
-            &["board", "swap", id, "C4", "--of", "c_4_7uf"],
+            // 15.A: swapped to a footprint whose courtyard touches R22's (drc_courtyard_overlap)
+            &[
+                "board",
+                "swap",
+                id,
+                "C4",
+                "--of",
+                "c_4_7uf",
+                "--allow-errors",
+            ],
         ));
         let query = serde_json::json!({
             "vias_gnd_in1": strip(ryueda(&board, threads, &["query", "kind=via net=rail:gnd layer=in1", "--board", id])),

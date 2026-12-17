@@ -195,7 +195,16 @@ pub fn script() -> Vec<Vec<String>> {
 /// an agent's command; [`pour_net_edit`] is the one edit no command makes.
 pub fn edits() -> Vec<Vec<String>> {
     let commands: &[&[&str]] = &[
-        &["board", "place", BOARD, "TP3", "--at", "4.5,2.5"],
+        // 15.A: via 2gpn6wvatz in TP3/1 until TP3 moves on (drc_via_in_pad)
+        &[
+            "board",
+            "place",
+            BOARD,
+            "TP3",
+            "--at",
+            "4.5,2.5",
+            "--allow-errors",
+        ],
         &[
             "board",
             "track",

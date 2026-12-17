@@ -15,9 +15,10 @@ const COMPLETENESS: [Code; 2] = [Code::BoardUnplaced, Code::BoardPlacementOrphan
 
 /// Methods the guard doesn't judge (plan 15.A, question 1920): undo and
 /// redo; writes whose point is the judgement (rules, waivers, presets,
-/// configuration); imports and library updates (what they bring is the
-/// source's); repairs and merges; and the route family, which certifies
-/// itself.
+/// configuration); imports, library updates and envelopes applied (what
+/// they bring is the source's: an enclosure's outline may leave a part
+/// too near the new edge, which `board drc` then reports); repairs and
+/// merges; and the route family, which certifies itself.
 pub const SKIPS: &[&str] = &[
     "undo",
     "redo",
@@ -36,6 +37,7 @@ pub const SKIPS: &[&str] = &[
     "import.design",
     "import.update",
     "import.forget",
+    "board.envelope.apply",
     "lib.add",
     "lib.pin",
     "lib.update",

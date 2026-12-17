@@ -1227,7 +1227,16 @@ fn a_boards_readiness_is_its_drc_and_its_properties() {
         &board,
         &run,
         false,
-        &["board", "place", b, "TP3", "--at", "4.5,2.5"],
+        // 15.A: via 2gpn6wvatz in TP3/1 (drc_via_in_pad); the readiness is the point
+        &[
+            "board",
+            "place",
+            b,
+            "TP3",
+            "--at",
+            "4.5,2.5",
+            "--allow-errors",
+        ],
     );
     let found = problems(&board);
     // TP3's: the theirs side's stub track is a board_drc_error of its own
@@ -1578,7 +1587,16 @@ fn a_board_edit_revises_the_board_and_its_design() {
         &board,
         &run,
         false,
-        &["board", "place", b, "TP3", "--at", "3.5,2.5"],
+        // 15.A: via 2gpn6wvatz in TP3/1 (drc_via_in_pad); the revision is the point
+        &[
+            "board",
+            "place",
+            b,
+            "TP3",
+            "--at",
+            "3.5,2.5",
+            "--allow-errors",
+        ],
     );
     for part in [b, "supply"] {
         let v = ok(&board, &run, false, &["release", "list", part]);
@@ -1946,7 +1964,16 @@ fn packages_built_twice_alike_from_the_official_commit() {
         &board,
         &run,
         false,
-        &["board", "place", b, "TP3", "--at", "3.5,2.5"],
+        // 15.A: via 2gpn6wvatz in TP3/1 (drc_via_in_pad); the revision is the point
+        &[
+            "board",
+            "place",
+            b,
+            "TP3",
+            "--at",
+            "3.5,2.5",
+            "--allow-errors",
+        ],
     );
     for (part, (_, z)) in &zips {
         for daemon in [false, true] {

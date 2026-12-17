@@ -123,9 +123,12 @@ pub fn faults(board: &str) -> Vec<Vec<String>> {
         // 1.
         s(&["net", "add", "mitayi", "I2C0_SDA", "--id", "i2c0_sda"]),
         s(&["net", "add", "mitayi", "I2C0_SCL", "--id", "i2c0_scl"]),
-        s(&["connect", "mitayi/u3/6", "I2C0_SDA"]),
-        s(&["connect", "mitayi/j3/5", "I2C0_SDA"]),
-        s(&["connect", "mitayi/u3/7", "I2C0_SCL"]),
+        // 15.A: a seeded fault: the pin joins copper of another net (net_short)
+        s(&["connect", "mitayi/u3/6", "I2C0_SDA", "--allow-errors"]),
+        // 15.A: a seeded fault (net_claim_mismatch)
+        s(&["connect", "mitayi/j3/5", "I2C0_SDA", "--allow-errors"]),
+        // 15.A: a seeded fault (net_short)
+        s(&["connect", "mitayi/u3/7", "I2C0_SCL", "--allow-errors"]),
         s(&["connect", "mitayi/j3/6", "I2C0_SCL"]),
         s(&[
             "component",
@@ -229,6 +232,15 @@ pub fn faults(board: &str) -> Vec<Vec<String>> {
         s(&["connect", "mitayi/r22/1", "N_C16_1"]),
         s(&["connect", "mitayi/r22/2", "rail:GND"]),
         // 8.
-        s(&["board", "place", board, "C11", "--at", "50,20"]),
+        // 15.A: a seeded fault: C11 on J4 (drc_courtyard_overlap)
+        s(&[
+            "board",
+            "place",
+            board,
+            "C11",
+            "--at",
+            "50,20",
+            "--allow-errors",
+        ]),
     ]
 }

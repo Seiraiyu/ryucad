@@ -2718,7 +2718,19 @@ fn the_bucks_queries_and_swap_are_within_their_bars() {
     };
     let near = time(&["board", "near", id, "C4/2", "--within", "1mm"], false);
     let describe = time(&["board", "describe", id], false);
-    let swap = time(&["board", "swap", id, "C4", "--of", "c_4_7uf"], true);
+    // 15.A: swapped to a footprint whose courtyard touches R22's (drc_courtyard_overlap)
+    let swap = time(
+        &[
+            "board",
+            "swap",
+            id,
+            "C4",
+            "--of",
+            "c_4_7uf",
+            "--allow-errors",
+        ],
+        true,
+    );
     println!("buck near {near:?}, describe {describe:?}, swap {swap:?}, worst of five");
     assert!(near < bar(Duration::from_millis(20)), "{near:?}");
     assert!(describe < bar(Duration::from_millis(150)), "{describe:?}");

@@ -1086,7 +1086,16 @@ fn board_files_merge_by_value_and_two_moves_of_one_part_conflict() {
     ok(&[
         "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
     ]);
-    ok(&["board", "place", "main", "J1", "--at", "1,10"]);
+    // 15.A: J1 too near the edge (drc_edge_clearance); the merge is the point
+    ok(&[
+        "board",
+        "place",
+        "main",
+        "J1",
+        "--at",
+        "1,10",
+        "--allow-errors",
+    ]);
     git(&top, &["add", "-A"]);
     git(&top, &["commit", "-qm", "board"]);
     git(&top, &["branch", "theirs"]);
@@ -1097,7 +1106,16 @@ fn board_files_merge_by_value_and_two_moves_of_one_part_conflict() {
     git(&top, &["commit", "-qm", "ours"]);
     git(&top, &["checkout", "-q", "theirs"]);
     ok(&["board", "place", "main", "C1", "--at", "12,10"]);
-    ok(&["board", "place", "main", "J1", "--at", "3,10"]);
+    // 15.A: J1 too near the edge (drc_edge_clearance); the merge is the point
+    ok(&[
+        "board",
+        "place",
+        "main",
+        "J1",
+        "--at",
+        "3,10",
+        "--allow-errors",
+    ]);
     git(&top, &["add", "-A"]);
     git(&top, &["commit", "-qm", "theirs"]);
     git(&top, &["checkout", "-q", "main"]);
