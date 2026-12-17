@@ -1139,6 +1139,10 @@ const WRITES: &[(&str, Dry)] = &[
             "--assume marks a write made, so --assume with --dry-run is refused by design (cli::assuming); the write it wraps dry-runs on its own, and in a real write its probe and marks run inside the staged dry run",
         ),
     ),
+    (
+        "batch",
+        Dry::Covered("a_batch_is_one_entry_and_one_undo", &["batch"]),
+    ),
     ("undo", Dry::Run(&["undo"])),
     ("redo", Dry::Run(&["redo"])),
 ];

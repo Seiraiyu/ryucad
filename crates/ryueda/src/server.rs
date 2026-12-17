@@ -3784,6 +3784,8 @@ fn dispatch(
             let entries = live.map_or_else(Vec::new, |l| l.log.page(limit.unwrap_or(50), before));
             Ok(json!({ "entries": entries }))
         }
+        // Task 3 runs it (ryueda 15.B).
+        Request::Batch { .. } => Err(Error::new(Code::Internal, "batch isn't answered here")),
         Request::Undo { entry } => {
             let live = live.ok_or_else(|| live::no_live_session("undo"))?;
             let who = live.caller(me);

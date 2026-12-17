@@ -46,6 +46,8 @@ impl ryu_session::Serve for Eda {
         "release.package",
         "release.package.verify",
         "sim.run",
+        // ryueda 15.B: cancelled between its ops.
+        "batch",
     ];
 
     fn version() -> VersionInfo {

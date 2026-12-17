@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 pub use ryu_session::rpc::Answer;
 
 /// The protocol version. A CLI and a daemon talk only when theirs match.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// 2: `batch` (ryueda 15.B).
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// What `ryueda version` reports. Its `ryueda` key is how a client tells
 /// a ryueda daemon from another product's.
@@ -2775,6 +2776,18 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<u64>,
     },
+    /// Many writes as one change (ryueda 15.B): each op a request by
+    /// method and params, run in order in one dry session, judged once on
+    /// the end state, written once, one activity entry and one undo.
+    /// `expect` is `batch::revision` of the project the batch was written
+    /// against. `dry_run`, `brief` and `allow_errors` are the batch's
+    /// preview (`Call`).
+    #[serde(rename = "batch")]
+    Batch {
+        ops: Vec<BatchOp>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<String>,
+    },
     #[serde(rename = "undo")]
     Undo {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3140,6 +3153,7 @@ impl Request {
                 | Request::ReleaseObsolete { .. }
                 | Request::Layout { .. }
                 | Request::LayoutPlace { .. }
+                | Request::Batch { .. }
                 | Request::Undo { .. }
                 | Request::Redo { .. }
         )
@@ -3185,6 +3199,7 @@ pub struct Call {
 /// by method. `batch::batchable` reads it, since a method alone can't be
 /// asked; `writes_are_the_requests_that_mutate` keeps the two the same.
 pub const WRITES: &[&str] = &[
+    "batch",
     "lib.add",
     "lib.pin",
     "lib.update",
@@ -3479,6 +3494,32 @@ impl ryu_session::client::Call for Request {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_batch_is_a_long_write_of_protocol_two() {
+        assert_eq!(PROTOCOL_VERSION, 2);
+        let c = Call::from_rpc(
+            "batch",
+            Some(json!({
+                "ops": [{"method": "net.add", "params": {"block": "b", "name": "N"}}],
+                "expect": "abc", "dry_run": true, "allow_errors": true
+            })),
+        )
+        .unwrap();
+        assert!(c.preview.dry_run && c.preview.allow_errors);
+        match &c.req {
+            Request::Batch { ops, expect } => {
+                assert_eq!(ops.len(), 1);
+                assert_eq!(expect.as_deref(), Some("abc"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(c.req.mutates());
+        assert!(WRITES.contains(&"batch"));
+        assert!(!crate::batch::batchable("batch"));
+        assert!(<crate::Eda as ryu_session::Serve>::LONG.contains(&"batch"));
+    }
+
     /// Each variant `mutates()` lists, by its serde rename, is in
     /// [`super::WRITES`], and nothing else is.
     #[test]
@@ -3641,7 +3682,8 @@ mod tests {
                 "import.check",
                 "release.package",
                 "release.package.verify",
-                "sim.run"
+                "sim.run",
+                "batch"
             ]
         );
         let r = Request::from_rpc(
