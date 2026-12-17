@@ -137,10 +137,13 @@ pub fn brief(
             .and_then(|r| r.item.as_ref().ok())
             .map(|r| r.waivers.clone())
             .unwrap_or_default();
+        // ryueda 22.C: what each import's source carried, marked.
+        let mut drc = check.findings.clone();
+        crate::import::carried::mark(p, bid, &mut drc);
         out["board"] = json!({
             "board": format!("board/{bid}"),
             "revision": p.boards[bid].revision,
-            "drc": check.findings,
+            "drc": drc,
             "si": si,
             "pi": pi,
             "waivers": waivers,

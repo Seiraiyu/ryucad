@@ -216,6 +216,7 @@ pub fn layout(b: &Board) -> Built {
         }
         for (pi, c) in n.cad.iter().enumerate() {
             layout.points.push(NetPoint {
+                joined: None,
                 net: n.name.clone(),
                 at: c.at,
                 side: point_side(c.side),
@@ -232,6 +233,7 @@ pub fn layout(b: &Board) -> Built {
             for (pi, p) in c.pins.iter().enumerate() {
                 if let Some(net) = net_name(p.net) {
                     layout.points.push(NetPoint {
+                        joined: None,
                         net,
                         at: p.at,
                         side: point_side(Some(c.side)),

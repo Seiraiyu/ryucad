@@ -1252,6 +1252,9 @@ details! {
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The source item left out."),
         key("reason", Str, "Why, as a word agents branch on."),
+        key("member", Num, "`bus_member_out_of_range`: the member's index (ryueda 22.C)."),
+        key("size", Num, "`bus_member_out_of_range`: how many members the array has."),
+        key("port", Str, "`bus_member_out_of_range`: the array port's name."),
     ],
     ImportRuleDropped => [
         key("source", Str, "The source file, as the import names it."),
@@ -1337,7 +1340,9 @@ details! {
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The source item the model or field belongs to."),
         key("field", Str, "The field or model dropped (`Sim.Device`)."),
-        key("reason", Str, "Why, as a word agents branch on: `no_binding` (a design import), `sim_model` (Altium), or a KiCad library import's `spice6`, `no_device`, `kicad_builtin`, `unreadable`, `waveform`, `pin_map`, `no_library`, `unsupported`, `not_defined`, `kind_mismatch`, `extension`, `name_taken`."),
+        key("reason", Str, "Why, as a word agents branch on: `no_model_file` (Altium's, kept in a model file the project doesn't list), or a KiCad import's `spice6`, `no_device`, `kicad_builtin`, `unreadable`, `waveform`, `pin_map`, `no_library`, `unsupported`, `not_defined`, `kind_mismatch`, `extension`, `name_taken`."),
+        key("model", Str, "An Altium design import's: the models' names, `, `-joined (ryueda 22.C)."),
+        key("models", Arr, "An Altium library import's: each component with its models' names (ryueda 22.C)."),
     ],
     // Simulation models (ryueda 12.A, design 1144). `path` and `pointer`
     // (common keys) name the component's file and the binding's field.

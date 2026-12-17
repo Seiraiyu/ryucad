@@ -1026,6 +1026,7 @@ fn live_equals_a_rebuild_after_every_edit() {
         };
         let p = load(&files);
         let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let mut carried = p.clone();
         let mut history = vec![files.clone()];
         let mut r = seed;
         for step in 0..12u32 {
@@ -1050,6 +1051,7 @@ fn live_equals_a_rebuild_after_every_edit() {
                 assert_eq!(said(live.check()), before, "seed {seed} step {step}: kept");
                 assert_eq!(files, kept, "seed {seed} step {step}: files");
             }
+            let before = files.clone();
             // Kinds 8 and 9 are what a shove, a drag and a via move write
             // (ryueda 8.B).
             match board_gen::next(&mut r) % 11 {
@@ -1062,7 +1064,15 @@ fn live_equals_a_rebuild_after_every_edit() {
                     history.push(files.clone());
                 }
             }
-            let p = load(&files);
+            // Carried as a session carries it (ryueda 21.B), so the kept
+            // pieces take their carried path.
+            let p = carry(&carried, &before, &files, &Default::default());
+            assert_eq!(
+                format!("{p:#?}"),
+                format!("{:#?}", load(&files)),
+                "seed {seed} step {step}: carried"
+            );
+            carried = p.clone();
             let b = &p.boards[&id];
             *how.entry(format!("{:?}", live.update(&p, b).unwrap()))
                 .or_insert(0) += 1;
@@ -1140,8 +1150,9 @@ fn the_scene_equals_a_rebuild_after_every_edit() {
 }
 
 /// Design 924's scale board (ryueda 7.E) at a tenth of its parts: its
-/// planes and pours fill, and nothing is found but starved thermals and
-/// empty fills.
+/// planes and pours fill, and nothing is found but starved thermals,
+/// empty fills, and tracks that meet a pad or via off its centre (22.B's
+/// interchange warning: the generator ends its tracks at pad edges).
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -1154,14 +1165,10 @@ fn scale_boards_are_clean_at_a_tenth() {
     };
     let c = check_all(&spec);
     assert!(
-        c.findings
-            .iter()
-            // drc_connect_off_centre (ryueda 22.B): the generator's
-            // tracks in pieces meet vias and pads off their centres.
-            .all(|f| matches!(
-                f.code,
-                Code::PourThermalStarved | Code::PourEmpty | Code::DrcConnectOffCentre
-            )),
+        c.findings.iter().all(|f| matches!(
+            f.code,
+            Code::PourThermalStarved | Code::PourEmpty | Code::DrcConnectOffCentre
+        )),
         "{:?}",
         &c.findings[..c.findings.len().min(5)]
     );
@@ -2177,4 +2184,143 @@ fn unroutes_remove_only_copper_and_queries_are_deterministic() {
     println!("unroute properties: {boards} boards, {unrouted} parts unrouted");
     assert_eq!(boards, 16);
     assert!(unrouted >= 8, "{unrouted}");
+}
+
+/// `Project::with_writes` (ryueda 21.B, #1126) gives the project
+/// `load_from` reads from the same files: the same items, faults,
+/// revisions and boards, through seeded edits of generated boards and
+/// their undos, a second board created and deleted, a file outside any
+/// board's folder, and a manifest write (read whole).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded edit sequences")]
+fn with_writes_equals_load_from() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut carried_steps = 0;
+    let mut steps = 0;
+    for seed in 0..8u64 {
+        let spec = board_gen::seeded_multilayer(seed);
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        let mut files = board_gen::files(d.path());
+        let load = |f: &BTreeMap<String, Vec<u8>>| {
+            ryueda::project::Project::load_from(
+                d.path(),
+                f,
+                &Default::default(),
+                &ryueda::pin::NoPins,
+            )
+            .unwrap()
+        };
+        let mut p = load(&files);
+        let mut history = vec![files.clone()];
+        let mut r = seed;
+        for step in 0..16u32 {
+            let mut next = files.clone();
+            let mut written: BTreeSet<String> = BTreeSet::new();
+            match board_gen::next(&mut r) % 15 {
+                10 if history.len() > 1 => {
+                    history.pop();
+                    next = history.last().unwrap().clone();
+                }
+                11 => {
+                    // A second board, main's files copied.
+                    let copy: Vec<(String, Vec<u8>)> = next
+                        .iter()
+                        .filter(|(k, _)| k.starts_with("boards/main/"))
+                        .map(|(k, v)| (k.replacen("boards/main/", "boards/second/", 1), v.clone()))
+                        .collect();
+                    next.extend(copy);
+                }
+                12 => next.retain(|k, _| !k.starts_with("boards/second/")),
+                13 => {
+                    // A file in `boards/` that is no board's, and one in a
+                    // board's folder that is none of its kinds.
+                    next.insert("boards/notes.txt".into(), b"x".to_vec());
+                    next.insert("boards/main/tracks/Bad Name.json".into(), b"{}".to_vec());
+                    // And a track naming a net its design lacks, then
+                    // that track fixed: its fault comes and goes alone.
+                    let bad = |net: &str| {
+                        format!(
+                            r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[2000000,1000000]],"width_nm":250000}}"#
+                        )
+                        .into_bytes()
+                    };
+                    let key = format!("boards/main/tracks/zz{step}.json");
+                    next.insert(key.clone(), bad("no-such-net"));
+                    let fixed = carry(&p, &files, &next, &written);
+                    assert_eq!(
+                        format!("{fixed:#?}"),
+                        format!("{:#?}", load(&next)),
+                        "seed {seed} step {step}: a bad net"
+                    );
+                    assert!(
+                        fixed
+                            .board_faults
+                            .iter()
+                            .any(|f| f.error.code == ryueda::error::Code::BoardNetNotFound),
+                        "seed {seed} step {step}"
+                    );
+                }
+                14 => {
+                    written.insert(ryueda::project::MANIFEST.to_owned());
+                }
+                k => {
+                    board_gen::edit(&mut next, &spec, k.min(9), &mut r);
+                    history.push(next.clone());
+                }
+            }
+            let carried = carry(&p, &files, &next, &written);
+            let fresh = load(&next);
+            assert_eq!(
+                format!("{carried:#?}"),
+                format!("{fresh:#?}"),
+                "seed {seed} step {step}: {written:?}"
+            );
+            steps += 1;
+            if carried.shares_design(&p) {
+                carried_steps += 1;
+            }
+            p = carried;
+            files = next;
+        }
+    }
+    // The property is of the carried path: most steps must take it.
+    println!("carried {carried_steps} of {steps}");
+    assert!(carried_steps * 2 > steps, "{carried_steps} of {steps}");
+}
+
+/// `p`, read from `before`, carried to `after` by
+/// [`ryueda::project::Project::with_writes`]: the paths whose bytes
+/// differ, and `also`, written.
+fn carry(
+    p: &ryueda::project::Project,
+    before: &std::collections::BTreeMap<String, Vec<u8>>,
+    after: &std::collections::BTreeMap<String, Vec<u8>>,
+    also: &std::collections::BTreeSet<String>,
+) -> ryueda::project::Project {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+    let mut written: BTreeSet<&String> = also.iter().collect();
+    written.extend(
+        after
+            .iter()
+            .filter(|(k, v)| before.get(*k) != Some(*v))
+            .map(|(k, _)| k),
+    );
+    written.extend(before.keys().filter(|k| !after.contains_key(*k)));
+    let base: BTreeMap<String, Arc<[u8]>> = before
+        .iter()
+        .map(|(k, v)| (k.clone(), Arc::from(v.as_slice())))
+        .collect();
+    let over: BTreeMap<String, Option<Arc<[u8]>>> = written
+        .iter()
+        .map(|k| ((*k).clone(), after.get(*k).map(|v| Arc::from(v.as_slice()))))
+        .collect();
+    let src = ryueda::source::Overlay {
+        base: &base,
+        over: &over,
+    };
+    let paths: Vec<&str> = written.iter().map(|k| k.as_str()).collect();
+    p.with_writes(&src, &paths, &Default::default(), &ryueda::pin::NoPins)
+        .unwrap()
 }

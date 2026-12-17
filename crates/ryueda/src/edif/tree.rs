@@ -97,6 +97,52 @@ pub fn name(s: &Sexpr) -> Result<Name> {
     }
 }
 
+/// An array port's members (`(array nameDef size)`, one dimension;
+/// ryueda 22.C, #1535): each its ID `<id>[<i>]`, which no EDIF identifier
+/// can take, and its text from the rename's range (`D[7:0]`, `D[0:7]`)
+/// where the range has `size` members, else `<text>[<i>]`. `None` for a
+/// scalar; an array of no members or more than 1,024 is refused.
+pub fn array_members(s: &Sexpr) -> Result<Option<Vec<Name>>> {
+    if !is(s, "array") {
+        return Ok(None);
+    }
+    let base = name(s)?;
+    let size = s
+        .items()
+        .get(1)
+        .map(int)
+        .transpose()?
+        .ok_or_else(|| bad(s.pos(), "an array with no size"))?;
+    if !(1..=1024).contains(&size) {
+        return Err(bad(s.pos(), format!("an array of {size} members")));
+    }
+    let range = base.text.rsplit_once('[').and_then(|(stem, r)| {
+        let (a, b) = r.strip_suffix(']')?.split_once(':')?;
+        Some((
+            stem.to_owned(),
+            a.trim().parse::<i64>().ok()?,
+            b.trim().parse::<i64>().ok()?,
+        ))
+    });
+    Ok(Some(
+        (0..size)
+            .map(|i| {
+                let text = match &range {
+                    Some((stem, a, b)) if (a - b).abs() + 1 == size => {
+                        let at = if a <= b { a + i } else { a - i };
+                        format!("{stem}[{at}]")
+                    }
+                    _ => format!("{}[{i}]", base.text),
+                };
+                Name {
+                    id: format!("{}[{i}]", base.id),
+                    text,
+                }
+            })
+            .collect(),
+    ))
+}
+
 fn first_string_or_self(s: &Sexpr) -> Option<&str> {
     match s {
         Sexpr::Str(t, _) => Some(t),
@@ -232,6 +278,33 @@ mod tests {
             let e = unit_nm(Some(&sx(t))).unwrap_err();
             assert_eq!(e.details["reason"], "scale", "{t}: {e:?}");
         }
+    }
+
+    #[test]
+    fn an_array_ports_members_take_the_renames_range() {
+        let m = array_members(&sx(r#"(array (rename D "D[7:0]") 8)"#))
+            .unwrap()
+            .unwrap();
+        assert_eq!(m.len(), 8);
+        assert_eq!((m[0].id.as_str(), m[0].text.as_str()), ("D[0]", "D[7]"));
+        assert_eq!((m[7].id.as_str(), m[7].text.as_str()), ("D[7]", "D[0]"));
+        let up = array_members(&sx(r#"(array (rename D "D[0:7]") 8)"#))
+            .unwrap()
+            .unwrap();
+        assert_eq!(up[3].text, "D[3]");
+        let plain = array_members(&sx("(array A 3)")).unwrap().unwrap();
+        assert_eq!(
+            plain.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(),
+            ["A[0]", "A[1]", "A[2]"]
+        );
+        // A range that doesn't match the size: members by index.
+        let odd = array_members(&sx(r#"(array (rename Q "Q[0:3]") 2)"#))
+            .unwrap()
+            .unwrap();
+        assert_eq!(odd[1].text, "Q[0:3][1]");
+        assert!(array_members(&sx("(rename A \"A\")")).unwrap().is_none());
+        assert!(array_members(&sx("(array A 0)")).is_err());
+        assert!(array_members(&sx("(array A 100000)")).is_err());
     }
 
     #[test]

@@ -40,6 +40,14 @@ pub struct Finding {
     /// The waiver that waives it (`rules.json`'s), when it holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waived: Option<Value>,
+    /// Whether an import's source carried it (ryueda 22.C, #1552): `true`
+    /// when a record holds it no worse, `false` when it got worse. Marked
+    /// on read (`import::carried::mark`), never cached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_source: Option<bool>,
+    /// The recorded measurement of a carried finding that got worse.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was: Option<i64>,
 }
 
 impl Finding {
@@ -86,6 +94,8 @@ pub fn finding(
         message,
         details,
         waived: None,
+        from_source: None,
+        was: None,
     }
 }
 
@@ -2282,7 +2292,7 @@ pub fn connect_off_centre(
                 board,
                 vec![track.clone()],
                 format!(
-                    "track {} touches {to} on {name} {} µm from its centre; Allegro connects only at the centre",
+                    "track {} touches {to} on {name} {} µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
                     t.id,
                     off_nm / 1_000
                 ),
@@ -2544,9 +2554,16 @@ pub fn brief(full: &Value) -> Value {
                 .map(|a| a
                     .iter()
                     .take(5)
-                    .map(|f| json!({
-                        "id": f["id"], "code": f["code"], "refs": f["refs"], "message": f["message"],
-                    }))
+                    .map(|f| {
+                        let mut x = json!({
+                            "id": f["id"], "code": f["code"], "refs": f["refs"], "message": f["message"],
+                        });
+                        // ryueda 22.C: what the source carried, said.
+                        if !f["from_source"].is_null() {
+                            x["from_source"] = f["from_source"].clone();
+                        }
+                        x
+                    })
                     .collect::<Vec<_>>())
                 .unwrap_or_default()
         )
@@ -2597,10 +2614,13 @@ pub fn section(p: &Project) -> Vec<Value> {
         .iter()
         .map(|(id, b)| match check(p, b) {
             Ok(c) => {
+                // ryueda 22.C: what each import's source carried, marked.
+                let mut findings = c.findings.clone();
+                crate::import::carried::mark(p, id, &mut findings);
                 let mut v = json!({
                     "board": format!("board/{id}"),
                     "revision": b.revision,
-                    "findings": c.findings,
+                    "findings": findings,
                     "errors": c.errors(),
                     "warnings": c.warnings(),
                 });

@@ -66,8 +66,11 @@ fn footprint_of<'a>(p: &'a Project, o: &Occurrence) -> Option<Result<&'a Footpri
 /// The design flattened and each occurrence as the board sees it, sorted
 /// by reference. A design that doesn't flatten refuses with its faults,
 /// as `netlist` does.
-pub fn occurrences<'a>(p: &'a Project, design: &Id) -> Result<(Netlist, Vec<Occ<'a>>)> {
-    let n = crate::netlist::flatten(p, design)?;
+pub fn occurrences<'a>(
+    p: &'a Project,
+    design: &Id,
+) -> Result<(std::sync::Arc<Netlist>, Vec<Occ<'a>>)> {
+    let n = crate::netlist::flattened(p, design)?;
     let mut out = Vec::with_capacity(n.occurrences.len());
     for o in &n.occurrences {
         let mut nets = BTreeMap::new();
