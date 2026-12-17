@@ -3388,6 +3388,20 @@ mod tests {
     }
 
     #[test]
+    fn a_beads_square_and_ramp_ends_and_its_ramp_textconv() {
+        let v = json!({"format": 32, "kind": "ryucad.feature", "type": "form", "target": "plate",
+                       "sketch": "t", "path": ["l1"], "shape": "bead", "profile": "flat",
+                       "width": "10 mm", "depth": "3 mm", "ends": ["ramp", "open"],
+                       "ramp": {"angle": "30 deg"}});
+        let t = text(v);
+        assert!(
+            t.contains("ends = ramp, open") || t.contains("ends = [ramp, open]"),
+            "{t}"
+        );
+        assert!(t.contains("ramp.angle = 30 deg"), "{t}");
+    }
+
+    #[test]
     fn a_beads_ends_and_an_offsets_open_along_textconv() {
         let v = json!({"format": 32, "kind": "ryucad.feature", "type": "form", "target": "plate",
                        "sketch": "t", "path": ["l1"], "shape": "bead", "width": "6 mm",
