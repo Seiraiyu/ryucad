@@ -1232,12 +1232,59 @@ pub fn rings(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope: Scope) -
     out
 }
 
+/// Holes joined by overlap, as sets (#1358): a union-find over hole
+/// indices, path-halving, the lesser index the root, so the same holes
+/// make the same sets whatever order their overlaps are found in.
+#[derive(Clone)]
+struct Clusters(Vec<u32>);
+
+impl Clusters {
+    fn new(n: usize) -> Clusters {
+        Clusters((0..n as u32).collect())
+    }
+
+    fn find(&mut self, mut i: usize) -> usize {
+        while self.0[i] as usize != i {
+            let up = self.0[self.0[i] as usize];
+            self.0[i] = up;
+            i = up as usize;
+        }
+        i
+    }
+
+    fn union(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.find(a), self.find(b));
+        if a != b {
+            let (lo, hi) = (a.min(b), a.max(b));
+            self.0[hi] = lo as u32;
+        }
+    }
+
+    /// `other`'s sets joined into these.
+    fn merge(mut self, mut other: Clusters) -> Clusters {
+        for i in 0..self.0.len() {
+            let r = other.find(i);
+            if r != i {
+                self.union(i, r);
+            }
+        }
+        self
+    }
+}
+
 /// Two holes' walls closer than the rule: the via rule when both are
-/// vias', the general one otherwise.
+/// vias', the general one otherwise, one finding a pair. Holes that
+/// overlap (walls under a nanometre apart) are joined into clusters
+/// first (#1358), a union-find over each hole's neighbours in the index:
+/// a cluster of three or more is one finding naming every hole in it,
+/// and holes of one cluster aren't judged again as pairs, so thousands of
+/// overlapping holes make one finding, never a list of their million
+/// pairs. Two that overlap alone are the pair's finding, as before.
 pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) -> Vec<Finding> {
     let wide = preset.hole_spacing_nm.max(preset.via_hole_spacing_nm);
     let is_via = |h: &super::shapes::HoleInfo| matches!(h.of, super::shapes::HoleOf::Via(_));
     let opts = BodyOptions::default();
+    let n = s.holes.len();
     let index = ryu_copper::index::Index::from_bodies(
         1,
         s.holes
@@ -1247,39 +1294,117 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
             .collect(),
         opts,
     );
-    index
-        .pairs(0, wide)
+    let pair = |a: &super::shapes::HoleInfo,
+                b: &super::shapes::HoleInfo,
+                rule: Nm,
+                d: Option<Nm>,
+                uncertain: bool| {
+        finding(
+            Code::DrcHoleSpacing,
+            Severity::Error,
+            board,
+            vec![a.owner.clone(), b.owner.clone()],
+            format!(
+                "{} and {}'s holes are under {rule} nm apart",
+                a.owner, b.owner
+            ),
+            json!({"distance_nm": d, "uncertain": uncertain, "rule_nm": rule}),
+        )
+    };
+    // First the overlaps, joined: each hole against its neighbours of
+    // greater index.
+    let mut sets = (0..n)
         .into_par_iter()
-        .filter_map(|p| {
-            let (a, b) = (&s.holes[p.a], &s.holes[p.b]);
-            if !scope.reference(&a.owner) && !scope.reference(&b.owner) {
-                return None;
-            }
-            scope.judging();
+        .fold(
+            || Clusters::new(n),
+            |mut sets, i| {
+                let ba = s.holes[i].shape.body();
+                for near in index.near(&i, 1) {
+                    let j = near.key;
+                    if j > i && measure::closer(&ba, &s.holes[j].shape.body(), 1) == Verdict::Yes {
+                        sets.union(i, j);
+                    }
+                }
+                sets
+            },
+        )
+        .reduce(|| Clusters::new(n), Clusters::merge);
+    let root: Vec<usize> = (0..n).map(|i| sets.find(i)).collect();
+    // Then the rule, between holes of different clusters only: a cluster's
+    // own holes are its finding.
+    let mut out: Vec<Finding> = (0..n)
+        .into_par_iter()
+        .flat_map_iter(|i| {
+            let a = &s.holes[i];
+            let ba = a.shape.body();
+            index
+                .near(&i, wide)
+                .into_iter()
+                .filter(|near| near.key > i && root[near.key] != root[i])
+                .filter_map(|near| {
+                    let b = &s.holes[near.key];
+                    if !scope.reference(&a.owner) && !scope.reference(&b.owner) {
+                        return None;
+                    }
+                    scope.judging();
+                    let rule = if is_via(a) && is_via(b) {
+                        preset.via_hole_spacing_nm
+                    } else {
+                        preset.hole_spacing_nm
+                    };
+                    let bb = b.shape.body();
+                    let v = measure::closer(&ba, &bb, rule);
+                    if v == Verdict::No {
+                        return None;
+                    }
+                    let d = measure::distance(&ba, &bb).map(|d| d.nm);
+                    Some(pair(a, b, rule, d, v == Verdict::Uncertain))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut members: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, r) in root.iter().enumerate() {
+        members.entry(*r).or_default().push(i);
+    }
+    for list in members.into_values().filter(|l| l.len() > 1) {
+        let holes: Vec<&super::shapes::HoleInfo> = list.iter().map(|&i| &s.holes[i]).collect();
+        if !holes.iter().any(|h| scope.reference(&h.owner)) {
+            continue;
+        }
+        scope.judging();
+        if let [a, b] = holes[..] {
             let rule = if is_via(a) && is_via(b) {
                 preset.via_hole_spacing_nm
             } else {
                 preset.hole_spacing_nm
             };
-            let (ba, bb) = (a.shape.body(), b.shape.body());
-            let v = measure::closer(&ba, &bb, rule);
-            if v == Verdict::No {
-                return None;
-            }
-            let d = measure::distance(&ba, &bb).map(|d| d.nm);
-            Some(finding(
-                Code::DrcHoleSpacing,
-                Severity::Error,
-                board,
-                vec![a.owner.clone(), b.owner.clone()],
+            let d = measure::distance(&a.shape.body(), &b.shape.body()).map(|d| d.nm);
+            out.push(pair(a, b, rule, d, false));
+            continue;
+        }
+        let mut refs: Vec<String> = holes.iter().map(|h| h.owner.clone()).collect();
+        refs.sort();
+        let shown: Vec<&str> = refs.iter().take(3).map(String::as_str).collect();
+        out.push(finding(
+            Code::DrcHoleSpacing,
+            Severity::Error,
+            board,
+            refs.clone(),
+            if refs.len() > shown.len() {
                 format!(
-                    "{} and {}'s holes are under {rule} nm apart",
-                    a.owner, b.owner
-                ),
-                json!({"distance_nm": d, "uncertain": v == Verdict::Uncertain, "rule_nm": rule}),
-            ))
-        })
-        .collect()
+                    "{} holes overlap: {} and {} more",
+                    refs.len(),
+                    shown.join(", "),
+                    refs.len() - shown.len()
+                )
+            } else {
+                format!("{} holes overlap: {}", refs.len(), shown.join(", "))
+            },
+            json!({"overlapping": refs.len(), "distance_nm": 0, "rule_nm": preset.hole_spacing_nm}),
+        ));
+    }
+    out
 }
 
 /// Copper and holes closer to the outline or a cutout than the rule, or
