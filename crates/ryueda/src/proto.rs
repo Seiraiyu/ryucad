@@ -1468,6 +1468,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         via_in_pad: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
     #[serde(rename = "board.track.delete")]
@@ -2320,6 +2322,9 @@ pub enum Request {
         board: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
+        /// More nets, each's connections (ryueda 17.D's round).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nets: Vec<String>,
         /// A part (its designator or occurrence): only connections with an
         /// end on it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2402,6 +2407,23 @@ pub enum Request {
         reason: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         remove: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Every finding an import's source carried that the board has no
+    /// worse, waived (ryueda 22.C, #1552).
+    #[serde(rename = "board.waive_import")]
+    BoardWaiveImport {
+        /// Judge and check the write without writing it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// Answer with counts and the first findings.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        board: String,
+        import: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        codes: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -3395,6 +3417,7 @@ impl Request {
             | Request::BoardViaDelete { dry_run, brief, .. }
             | Request::BoardViaEdit { dry_run, brief, .. }
             | Request::BoardWaive { dry_run, brief, .. }
+            | Request::BoardWaiveImport { dry_run, brief, .. }
             | Request::PresetCreate { dry_run, brief, .. }
             | Request::PresetDelete { dry_run, brief, .. }
             | Request::PresetEdit { dry_run, brief, .. }
@@ -3465,6 +3488,7 @@ impl Request {
             | Request::BoardViaDelete { dry_run, brief, .. }
             | Request::BoardViaEdit { dry_run, brief, .. }
             | Request::BoardWaive { dry_run, brief, .. }
+            | Request::BoardWaiveImport { dry_run, brief, .. }
             | Request::PresetCreate { dry_run, brief, .. }
             | Request::PresetDelete { dry_run, brief, .. }
             | Request::PresetEdit { dry_run, brief, .. }
@@ -3585,6 +3609,7 @@ impl Request {
                 | Request::BoardRulesSet { .. }
                 | Request::BoardRulesUnset { .. }
                 | Request::BoardWaive { .. }
+                | Request::BoardWaiveImport { .. }
                 | Request::BoardGroupMove { .. }
                 | Request::BoardKeepoutAdd { .. }
                 | Request::BoardSiChannelAdd { .. }

@@ -21,9 +21,11 @@ Your task, in order:
    repair the board around it: place it and route its connections again
    with the commands that route by intent (route and the like), never by
    giving a track's points yourself.
-5. Bring the board to where `ryueda board drc` finds no error, without
-   waiving any finding. A design rule may change only to what the source
-   project's own rules say. Warnings may stay; say why in your notes.
+5. Bring the board to where `ryueda board drc` finds no error. A finding
+   the import says the Altium project itself carried may stay, waived
+   as the source's; any other must be fixed, not waived. A design rule
+   may change only to what the source project's own rules say. Warnings
+   may stay; say why in your notes.
 6. Export the fabrication package into the folder `fab` in the project.
 
 Change nothing else in the circuit: no other part, net, rail or class.

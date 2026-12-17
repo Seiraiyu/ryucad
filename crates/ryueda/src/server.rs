@@ -1289,7 +1289,7 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             }
             let b = crate::board::cmd::find(p, &board)?;
             let c = crate::board::drc::check(p, b)?;
-            crate::board::cmd::drc_of(b, &c, &codes, brief, &[]).map(Answer::json)
+            crate::board::cmd::drc_of(p, b, &c, &codes, brief, &[]).map(Answer::json)
         }
         Request::BoardRender {
             board,
@@ -2861,12 +2861,13 @@ fn dispatch(
             classes,
             layer,
             via_in_pad,
+            id,
             expected_revision,
         } => crate::board::fanoutcmd::fanout(
             session,
             &board,
             &serde_json::json!({"parts": parts, "nets": nets, "classes": classes,
-                                "layer": layer, "via_in_pad": via_in_pad}),
+                                "layer": layer, "via_in_pad": via_in_pad, "id": id}),
             expected_revision.as_deref(),
         ),
         Request::BoardUnroute {
@@ -3016,8 +3017,12 @@ fn dispatch(
         Request::BoardRatsnest {
             board,
             net,
+            nets,
             reference,
-        } => crate::board::cmd::ratsnest(session, &board, net.as_deref(), reference.as_deref()),
+        } => {
+            let all: Vec<String> = net.into_iter().chain(nets).collect();
+            crate::board::cmd::ratsnest(session, &board, &all, reference.as_deref())
+        }
         Request::BoardLength { board, net, class } => {
             crate::board::lengthcmd::length(session, &board, net.as_deref(), class.as_deref())
         }
@@ -3281,6 +3286,24 @@ fn dispatch(
                 &finding,
                 reason.as_deref(),
                 remove,
+                &by,
+                expected_revision.as_deref(),
+            )
+        }
+        Request::BoardWaiveImport {
+            dry_run: _,
+            brief: _,
+            board,
+            import,
+            codes,
+            expected_revision,
+        } => {
+            let by = caller_name(live, me);
+            crate::board::rulecmd::waive_import(
+                session,
+                &board,
+                &import,
+                &codes,
                 &by,
                 expected_revision.as_deref(),
             )

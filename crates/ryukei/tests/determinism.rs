@@ -4195,6 +4195,7 @@ sections! {
     released_pin => released_pin_section,
     partial_deletes => partial_deletes_section,
     folding_fills => folding_fills_section,
+    pole_offsets => pole_offsets_section,
 }
 
 /// Offsets past their focal surfaces (design 484, plan 17.A): a spline
@@ -6198,4 +6199,45 @@ fn folding_fills_section(golden: &mut Golden) {
     let spin = spline_cylinder(OpKey(0x666f_6c68), 0.04, 0.5).unwrap();
     let (o, j) = offset_body(OpKey(0x666f_6c69), &spin, &by(0.05)).unwrap();
     hash_body(&mut s, &o, &j);
+}
+
+/// Offsets at poles and near the focal surface (design 1448, plan
+/// 29.B): a spline sphere grown through its poles, a spline dome shrunk,
+/// the spline torus shell grown past its cavity, and a NURBS sphere's
+/// offset inverted past its centre, its points and normals on and
+/// beside its poles.
+fn pole_offsets_section(golden: &mut Golden) {
+    use ryukei::offset::{OffsetSpec, offset_body};
+    use ryukei_testkit::domes::{dome, sphere, torus_shell};
+    let mut s = golden.section("pole_offsets");
+    let by = |d: f64| OffsetSpec {
+        distance: d,
+        faces: Vec::new(),
+    };
+    let b = sphere(OpKey(0x706f_6c31), 0.3, true).unwrap();
+    let (o, j) = offset_body(OpKey(0x706f_6c32), &b, &by(0.1)).unwrap();
+    hash_body(&mut s, &o, &j);
+    let b = dome(OpKey(0x706f_6c33), 0.3, true).unwrap();
+    let (o, j) = offset_body(OpKey(0x706f_6c34), &b, &by(-0.1)).unwrap();
+    hash_body(&mut s, &o, &j);
+    let b = torus_shell(OpKey(0x706f_6c35), 3.0, 1.0, 0.7, true).unwrap();
+    let (o, j) = offset_body(OpKey(0x706f_6c36), &b, &by(0.75)).unwrap();
+    hash_body(&mut s, &o, &j);
+    let ball = Surface::Sphere(Sphere::new(Frame::WORLD, 1.0).unwrap());
+    let (n, _) = ball.to_nurbs([[0.0; 2]; 2]).unwrap();
+    let base = Surface::Nurbs(std::sync::Arc::new(n));
+    let Some(Ok(made)) = base.offset_through(-1.4) else {
+        panic!("an offset past its centre")
+    };
+    let [ru, rv] = base.domain();
+    for i in 0..8 {
+        for v in [rv[0], rv[0] + 1e-3, 0.1, rv[1] - 1e-3, rv[1]] {
+            let u = ru[0] + (ru[1] - ru[0]) * f64::from(i) / 8.0;
+            let p = made.point(u, v);
+            let n = made.normal(u, v).unwrap().get();
+            for x in [p.x, p.y, p.z, n.x, n.y, n.z] {
+                s.f64(x);
+            }
+        }
+    }
 }

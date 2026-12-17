@@ -351,14 +351,76 @@ pub fn tiles_filled() -> usize {
     TILES_FILLED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// A rectangle as polygons: what [`poly::simplify`] makes of its ring,
+/// built directly (ryueda 21.B: twice per tile, every fill, 14,743
+/// booleans on the scale board's track write). The ring as `simplify`
+/// gives it: counter-clockwise from its least corner; nothing when the
+/// rectangle has no area. Its bound is a boolean's, a nanometre.
 fn rect_polys(r: &Rect) -> Polygons {
-    let ring = vec![
+    // A boolean's bound: its snap rounding's nanometre.
+    if r.min.x >= r.max.x || r.min.y >= r.max.y {
+        return Polygons {
+            polygons: Vec::new(),
+            bound: 1,
+        };
+    }
+    let outer = vec![
         r.min,
         Point::new(r.max.x, r.min.y),
         r.max,
         Point::new(r.min.x, r.max.y),
     ];
-    poly::simplify(&Rings::new(vec![ring], 0), FillRule::NonZero)
+    Polygons {
+        polygons: vec![poly::Polygon {
+            outer,
+            holes: Vec::new(),
+        }],
+        bound: 1,
+    }
+}
+
+#[cfg(test)]
+mod rect_tests {
+    use super::*;
+
+    /// The direct rectangle is the general path's, bit for bit, at every
+    /// scale, degenerate ones included.
+    #[test]
+    fn rect_polys_are_simplifys() {
+        let general = |r: &Rect| {
+            let ring = vec![
+                r.min,
+                Point::new(r.max.x, r.min.y),
+                r.max,
+                Point::new(r.min.x, r.max.y),
+            ];
+            poly::simplify(&Rings::new(vec![ring], 0), FillRule::NonZero)
+        };
+        let mut s = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |m: i64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s % (2 * m as u64 + 1)) as i64 - m
+        };
+        let mut rects = vec![
+            Rect::new(Point::new(0, 0), Point::new(0, 0)),
+            Rect::new(Point::new(0, 0), Point::new(5, 0)),
+            Rect::new(Point::new(0, 0), Point::new(0, 5)),
+            Rect::new(Point::new(-1, -1), Point::new(1, 1)),
+            Rect::new(Point::new(0, 0), Point::new(8_000_000, 8_000_000)),
+        ];
+        for scale in [3, 1_000, 1_000_000, 1_000_000_000] {
+            for _ in 0..200 {
+                let (x, y) = (next(scale), next(scale));
+                let (w, h) = (next(scale).abs(), next(scale).abs());
+                rects.push(Rect::new(Point::new(x, y), Point::new(x + w, y + h)));
+            }
+        }
+        for r in &rects {
+            assert_eq!(rect_polys(r), general(r), "{r:?}");
+        }
+    }
 }
 
 /// A 128-bit fingerprint of a tile's inputs: two independent 64-bit

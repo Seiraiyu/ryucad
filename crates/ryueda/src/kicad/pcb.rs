@@ -10,8 +10,8 @@ use super::sexpr::{self, Sexpr, unreadable};
 use crate::error::{Code, Error, Result};
 use std::collections::BTreeMap;
 
-/// The newest board format read as KiCad 9 writes it.
-pub const BOARD_VERSION: u64 = 20241229;
+/// The newest board format read, as KiCad 10.0.9 writes it.
+pub const BOARD_VERSION: u64 = 20260206;
 
 pub type Point = [i64; 2];
 

@@ -694,6 +694,12 @@ impl Session {
         self.dry.is_some()
     }
 
+    /// Whether a dry run has taken a project the files don't hold
+    /// ([`Session::preview`]): the session's project isn't the files'.
+    pub(crate) fn previewed(&self) -> bool {
+        matches!(self.dry, Some(Some(_)))
+    }
+
     /// Takes `after` as the project without touching disk; each board the
     /// write touches keeps its state aside and checks on a fork of it.
     pub(crate) fn preview(

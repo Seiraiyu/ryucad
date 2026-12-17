@@ -287,6 +287,7 @@ pub fn points_of(n: usize, pads: &[PadInfo], holes: &[HoleInfo]) -> Vec<NetPoint
             None => continue,
         };
         points.push(NetPoint {
+            joined: pd.joined.clone(),
             net: net.clone(),
             at,
             side,

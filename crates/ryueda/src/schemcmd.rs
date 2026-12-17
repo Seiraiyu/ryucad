@@ -1408,6 +1408,11 @@ pub fn keep_current(
     written: &std::collections::BTreeSet<&str>,
 ) -> Vec<(String, Option<String>)> {
     let mut out = Vec::new();
+    // A board write carries the design whole: no drawing changes (ryueda
+    // 21.B).
+    if after.shares_design(before) {
+        return out;
+    }
     for (id, b) in &after.conn.blocks {
         if written.contains(schem::layout_path(id).as_str()) {
             continue;

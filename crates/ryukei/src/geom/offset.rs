@@ -10,12 +10,42 @@ use super::{
 };
 use crate::Error;
 use crate::interval::Interval;
+use std::sync::Arc;
 
 /// The deepest a cell is halved while certifying an offset regular.
 const MAX_DEPTH: u32 = 16;
 
 /// The most cells certifying an offset looks at before it gives up.
 const MAX_CELLS: usize = 1 << 14;
+
+/// Which certificate [`Offset::certify`] runs (design 1448). `Plain` is
+/// 17.A's, but for cells touching a pole. `Centred` runs only where
+/// `Plain` ran out of cells or depth, so that every offset `Plain`
+/// certifies keeps its cells and bits: where 17.A's test can't tell a
+/// cell, it also tries the centred forms ([`pole::centred`],
+/// [`pole::centred_pole`]), which decide regular too, with up to
+/// [`CENTRED_CELLS`] cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pass {
+    Plain,
+    Centred,
+}
+
+/// Why certifying stopped short of a way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stop {
+    /// Two ways, or (for [`Offset::new`]) one that isn't regular: a fold.
+    Fold,
+    /// Out of cells or depth, at the cell given, or no cell certified.
+    Unsettled(Option<Cell>),
+}
+
+/// The most cells the second pass looks at: near the focal surface the
+/// centred form settles cells about the cancellation's size, and a
+/// spline torus 7 % from its core circle took more than `1 << 14`
+/// (plan 29.B: its shell grown past the cavity). Decided, question 2038:
+/// `1 << 17`, in the second pass only.
+const CENTRED_CELLS: usize = 1 << 17;
 
 /// How many times [`Offset::jet_box`] halves a part of a box.
 const ENCLOSE_DEPTH: u32 = 6;
@@ -52,6 +82,9 @@ pub struct Offset {
     /// The base's own cells cut to the box: certifying, bounds and
     /// searches start from them.
     cells: Vec<Cell>,
+    /// The base's smooth poles on rows the box reaches (design 1448):
+    /// their cells are read by the pole form.
+    poles: Arc<[pole::Pole]>,
     bounds: Box3,
 }
 
@@ -75,9 +108,42 @@ pub(crate) enum Turn {
     Turned,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The second pass's centred tries and the cells they certified, on
+    /// this thread since [`reset_centred_counts`].
+    static CENTRED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+fn count_centred(certified: bool) {
+    CENTRED.with(|c| {
+        let (t, k) = c.get();
+        c.set((t + 1, k + usize::from(certified)));
+    });
+}
+
+#[cfg(test)]
+fn reset_centred_counts() {
+    CENTRED.with(|c| c.set((0, 0)));
+}
+
+#[cfg(test)]
+fn centred_counts() -> (usize, usize) {
+    CENTRED.with(|c| c.get())
+}
+
+/// The base's smooth poles on rows the box `domain` reaches.
+fn poles_within(base: &Surface, domain: Cell) -> Arc<[pole::Pole]> {
+    pole::poles(base)
+        .into_iter()
+        .filter(|p| p.local(domain)[1].contains(&p.at))
+        .collect()
+}
+
 /// What [`turn_over`] finds over a cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Over {
+pub(crate) enum Over {
     /// One sign over the whole cell, certified.
     Is(Turn),
     /// Rounding can't tell: halve the cell.
@@ -179,7 +245,7 @@ fn icross(a: IVec3, b: IVec3) -> IVec3 {
 /// eigenvalues: `det M < 0` is one negative (turned), `det M > 0` with
 /// `M₁₁ < 0` both (inverted). Each entry of `M` is one difference, so it
 /// certifies where the expanded form can't.
-fn turn_over(d: &[IVec3; 10], distance: f64) -> Over {
+fn turn_over(d: &[IVec3; 10], distance: f64, pass: Pass) -> Over {
     let (su, sv) = (d[1], d[2]);
     let w = icross(su, sv);
     let a = idot(w, w);
@@ -191,6 +257,29 @@ fn turn_over(d: &[IVec3; 10], distance: f64) -> Over {
     };
     let (e, f, g) = (idot(su, su), idot(su, sv), idot(sv, sv));
     let (l, m, n) = (idot(d[3], w), idot(d[4], w), idot(d[5], w));
+    decide(a, root, e, f, g, l, m, n, distance, pass)
+}
+
+/// [`turn_over`]'s decision from the forms: `I = (e, f, g)` with `a =
+/// det I`, `II'` = `(l, m, n)` against a normal of length `√a`. The pole
+/// form ([`pole::turn_over_pole`]) gives it the same forms read from
+/// `(T, S_v)`, which are congruent. The second pass ([`Pass::Centred`])
+/// also takes `M`'s own regular verdict, `det M > 0` with `M₁₁ > 0`
+/// beyond its margins: near the focal surface the expanded product
+/// cancels where `M`'s entries, each one difference, don't.
+#[allow(clippy::too_many_arguments)]
+fn decide(
+    a: Interval,
+    root: Interval,
+    e: Interval,
+    f: Interval,
+    g: Interval,
+    l: Interval,
+    m: Interval,
+    n: Interval,
+    distance: f64,
+    pass: Pass,
+) -> Over {
     let k = Interval::point(distance);
     let t = e * n - Interval::point(2.0) * f * m + g * l;
     let product = a * a - k * t * root + k * k * (l * n - m * m);
@@ -209,6 +298,8 @@ fn turn_over(d: &[IVec3; 10], distance: f64) -> Over {
         Over::Is(Turn::Turned)
     } else if det.lo() > det_margin && m11.hi() < -m11_margin {
         Over::Is(Turn::Inverted)
+    } else if pass == Pass::Centred && det.lo() > det_margin && m11.lo() > m11_margin {
+        Over::Is(Turn::Regular)
     } else {
         Over::Unsure
     }
@@ -325,15 +416,28 @@ impl Offset {
         if cells.is_empty() {
             return Err(Error::Degenerate);
         }
+        let poles = poles_within(&base, domain);
         let mut s = Self {
             base,
             distance,
             domain,
             turn: Turn::Regular,
             cells,
+            poles,
             bounds: crate::tol::size_box(),
         };
-        let (bounds, turn) = s.certify(any)?;
+        let (bounds, turn) = match s.certify(any, Pass::Plain, None) {
+            Ok(x) => x,
+            // The second pass reads first the way down to the cell where
+            // the first stopped: where it can't settle that either, it
+            // stops there at once. A certificate doesn't depend on the
+            // order its cells are read in (one way, bounds by min and
+            // max), and the first pass's order is its own.
+            Err(Stop::Unsettled(at)) => s
+                .certify(any, Pass::Centred, at)
+                .map_err(|_| Error::Degenerate)?,
+            Err(Stop::Fold) => return Err(Error::Degenerate),
+        };
         if !any && turn != Turn::Regular {
             return Err(Error::Degenerate);
         }
@@ -388,25 +492,78 @@ impl Offset {
     /// Certifies the offset one way over its box, regular, inverted or
     /// turned ([`Turn`]), and returns the box its cells' enclosures fill
     /// with that way. A cell whose way differs from another's folds:
-    /// `Degenerate`; so is any way but regular unless `any`.
-    fn certify(&self, any: bool) -> Result<(Box3, Turn), Error> {
+    /// [`Stop::Fold`]; so is any way but regular unless `any`. Out of
+    /// cells or depth, or with no cell certified, it is
+    /// [`Stop::Unsettled`], and [`Offset::build`] runs the second pass.
+    /// The cells holding `first`, if any, are read first.
+    fn certify(&self, any: bool, pass: Pass, first: Option<Cell>) -> Result<(Box3, Turn), Stop> {
+        let cap = match pass {
+            Pass::Plain => MAX_CELLS,
+            Pass::Centred => CENTRED_CELLS,
+        };
         let sheet = Sheet::of(&self.base);
         let mut stack: Vec<(Cell, u32)> = self.cells.iter().map(|&c| (c, 0)).collect();
+        // The stack is read from its end.
+        let holds = |c: &Cell, f: &Cell| (0..2).all(|k| c[k][0] <= f[k][0] && f[k][1] <= c[k][1]);
+        if let Some(f) = first
+            && let Some(i) = stack.iter().position(|(c, _)| holds(c, &f))
+        {
+            let c = stack.remove(i);
+            stack.push(c);
+        }
         let mut seen = 0usize;
         let mut bounds: Option<Box3> = None;
         let mut way: Option<Turn> = None;
         while let Some((cell, depth)) = stack.pop() {
             seen += 1;
-            if seen > MAX_CELLS {
-                return Err(Error::Degenerate);
+            if seen > cap {
+                return Err(Stop::Unsettled(Some(cell)));
             }
-            let d = sheet.jet3_box(cell);
-            if let Some(Over::Is(t)) = self.local_box(cell).map(|d| turn_over(&d, self.distance)) {
+            let pole = self.poles.iter().find(|p| p.touches(cell));
+            let d = match pole {
+                // Halving reads `H`'s derivatives here: `S_u` vanishes.
+                Some(p) => self.pole_box(p, cell),
+                None => sheet.jet3_box(cell),
+            };
+            // The pole whose terms give the cell's jets: the one it
+            // touches, or the one whose centred form certified it.
+            let mut by = pole;
+            let read = match pole {
+                Some(p) => d.as_ref().map(|h| {
+                    pole::turn_over_pole(h, p.t_over(cell), p.sign, p.along(self.distance), pass)
+                }),
+                None => {
+                    let plain = self
+                        .local_box(cell)
+                        .map(|d| turn_over(&d, self.distance, pass));
+                    match plain {
+                        Some(Over::Is(t)) => Some(Over::Is(t)),
+                        _ if pass == Pass::Centred => {
+                            let o = match self.centred_pole(cell) {
+                                Some((o, p)) => {
+                                    by = Some(p);
+                                    Some(o)
+                                }
+                                None => self.centred(cell),
+                            };
+                            #[cfg(test)]
+                            count_centred(o.is_some());
+                            o.or(plain)
+                        }
+                        _ => plain,
+                    }
+                }
+            };
+            if let Some(Over::Is(t)) = read {
                 // A fold, or (for [`Offset::new`]) not regular.
                 if way.is_some_and(|w| w != t) || (!any && t != Turn::Regular) {
-                    return Err(Error::Degenerate);
+                    return Err(Stop::Fold);
                 }
-                if let Some(q) = d.and_then(|d| offset_jets(d, self.distance)) {
+                let q = match by {
+                    Some(p) => self.pole_jets_over(p, cell),
+                    None => d.and_then(|d| offset_jets(d, self.distance)),
+                };
+                if let Some(q) = q {
                     way = Some(t);
                     let b = point_box(&q);
                     bounds = Some(bounds.map_or(b, |o| o.union(&b)));
@@ -414,17 +571,21 @@ impl Offset {
                 }
             }
             if depth == MAX_DEPTH {
-                return Err(Error::Degenerate);
+                return Err(Stop::Unsettled(Some(cell)));
             }
             // Halve across the longer side in model space; never along a
             // direction the curvatures don't depend on.
+            let speed = |k: usize| match pole {
+                Some(p) if p.swap => 1 - k,
+                _ => k,
+            };
             let len = |k: usize| {
                 if self.invariant() == Some(k) {
                     return 0.0;
                 }
                 let w = cell[k][1] - cell[k][0];
                 d.as_ref().map_or(w, |d| {
-                    let v = d[1 + k];
+                    let v = d[1 + speed(k)];
                     w * crate::math::sqrt(idot(v, v).hi())
                 })
             };
@@ -433,12 +594,117 @@ impl Offset {
             let (mut a, mut b) = (cell, cell);
             a[k][1] = m;
             b[k][0] = m;
-            stack.push((a, depth + 1));
-            stack.push((b, depth + 1));
+            // Towards `first` first: `b` is read before `a` unless only
+            // `a` holds it.
+            if first.is_some_and(|f| holds(&a, &f) && !holds(&b, &f)) {
+                stack.push((b, depth + 1));
+                stack.push((a, depth + 1));
+            } else {
+                stack.push((a, depth + 1));
+                stack.push((b, depth + 1));
+            }
         }
-        let b = bounds.ok_or(Error::Degenerate)?;
-        let way = way.ok_or(Error::Degenerate)?;
+        let b = bounds.ok_or(Stop::Unsettled(None))?;
+        let way = way.ok_or(Stop::Unsettled(None))?;
         Ok((b.grow(1e-12 * (1.0 + b.max().to_vector().length())), way))
+    }
+
+    /// `H`'s derivative enclosures over a cell of a pole, in the frame of
+    /// the base's tangent plane at the cell's middle (a rotation only:
+    /// `H` is a difference of points), cut to a line across the direction
+    /// the curvatures don't depend on, as [`Offset::local_box`] does.
+    fn pole_box(&self, p: &pole::Pole, cell: Cell) -> Option<[IVec3; 10]> {
+        let (u, v) = (
+            (cell[0][0] + cell[0][1]) / 2.0,
+            (cell[1][0] + cell[1][1]) / 2.0,
+        );
+        let cell = match self.invariant() {
+            Some(0) => [[u, u], cell[1]],
+            Some(_) => [cell[0], [v, v]],
+            None => cell,
+        };
+        let [s, r] = p.local([[u, u], [v, v]]).map(|x| x[0]);
+        let e = p.h.eval(s, r);
+        let n = self.base.normal(u, v)?;
+        let f = Frame::new(Point3::ORIGIN, n.get(), e.du).ok()?;
+        let turn = Rigid::from_frame(&f).inverse();
+        Sheet::of(&p.h.transformed(&turn)).jet3_box(p.local(cell))
+    }
+
+    /// The point's jets over a cell of a pole, by the base's parameters,
+    /// from `H`'s enclosures in world axes.
+    fn pole_jets_over(&self, p: &pole::Pole, cell: Cell) -> Option<JVec<Interval>> {
+        let h = Sheet::of(&p.h).jet3_box(p.local(cell))?;
+        let q = pole::pole_jets(h, p.t_over(cell), p, p.along(self.distance))?;
+        Some(p.back(q))
+    }
+
+    /// The centred form's verdict over a cell: `M` at the cell's middle,
+    /// in interval arithmetic on the point's derivatives, plus `∇M` over
+    /// the cell times the cell's reach about its middle (the mean value
+    /// theorem), in the frame of [`Offset::local_box`]. `None` where it
+    /// can't tell.
+    fn centred(&self, cell: Cell) -> Option<Over> {
+        let (u, v) = (
+            (cell[0][0] + cell[0][1]) / 2.0,
+            (cell[1][0] + cell[1][1]) / 2.0,
+        );
+        let cell = match self.invariant() {
+            Some(0) => [[u, u], cell[1]],
+            Some(_) => [cell[0], [v, v]],
+            None => cell,
+        };
+        let e = self.base.eval(u, v);
+        let n = self.base.normal(u, v)?;
+        let f = Frame::new(e.point, n.get(), e.du).ok()?;
+        let r = Rigid::from_frame(&f).inverse();
+        let moved = match &self.base {
+            Surface::Sweep(w) => Surface::Sweep(std::sync::Arc::new(w.moved(&r))),
+            b => b.transformed(&r),
+        };
+        let sheet = Sheet::of(&moved);
+        let o = pole::centred(
+            &sheet.jet3_box(cell)?,
+            &sheet.jets3_at(u, v)?,
+            cell,
+            [u, v],
+            self.distance,
+        );
+        matches!(o, Over::Is(_)).then_some(o)
+    }
+
+    /// The centred pole form's verdict on a cell of a pole's span that
+    /// doesn't touch the row, `H` in the tangent frame at its middle,
+    /// with the pole: the cell's jets are then the pole's.
+    fn centred_pole(&self, cell: Cell) -> Option<(Over, &pole::Pole)> {
+        // Only cells that touch no row come here (`certify` reads those
+        // by the pole they touch).
+        let p = self.pole_over(cell)?;
+        if p.touches(cell) {
+            return None;
+        }
+        let (u, v) = (
+            (cell[0][0] + cell[0][1]) / 2.0,
+            (cell[1][0] + cell[1][1]) / 2.0,
+        );
+        let [s, r] = p.local([[u, u], [v, v]]).map(|x| x[0]);
+        let e = p.h.eval(s, r);
+        let n = self.base.normal(u, v)?;
+        let f = Frame::new(Point3::ORIGIN, n.get(), e.du).ok()?;
+        let h = p.h.transformed(&Rigid::from_frame(&f).inverse());
+        let sheet = Sheet::of(&h);
+        let local = p.local(cell);
+        let o = pole::centred_pole(
+            &sheet.jet3_box(local)?,
+            &sheet.jets3_at(s, r)?,
+            local,
+            [s, r],
+            p.t_at(u, v),
+            p.t_over(cell),
+            p.sign,
+            p.along(self.distance),
+        );
+        matches!(o, Over::Is(_)).then_some((o, p))
     }
 
     /// The direction along which the base's fundamental forms don't
@@ -491,8 +757,41 @@ impl Offset {
         out
     }
 
+    /// The pole a point is read through: of those whose span holds it,
+    /// the one whose row is nearest. Where one span reaches from a row to
+    /// the other (a profile of one piece between two poles), each pole's
+    /// `H` has `H_s = 0` on the other's row, so the nearest is the one
+    /// that's defined there (review of #1739).
+    fn pole_at(&self, u: f64, v: f64) -> Option<&pole::Pole> {
+        self.poles
+            .iter()
+            .filter(|p| p.holds_point(u, v))
+            .min_by(|a, b| a.t_at(u, v).total_cmp(&b.t_at(u, v)))
+    }
+
+    /// The pole a cell is read through: of those whose span holds it, one
+    /// it touches, else the one whose row is nearest, so that no pole is
+    /// read at the other's row inside the cell. A cell that touches both
+    /// rows can't be enclosed by either, and is halved.
+    fn pole_over(&self, c: Cell) -> Option<&pole::Pole> {
+        self.poles.iter().filter(|p| p.holds(c)).min_by(|a, b| {
+            b.touches(c)
+                .cmp(&a.touches(c))
+                .then(a.t_over(c).lo().total_cmp(&b.t_over(c).lo()))
+        })
+    }
+
     /// The point's jets at `(u, v)`.
     pub(crate) fn jets_at(&self, u: f64, v: f64) -> JVec<f64> {
+        if let Some(p) = self.pole_at(u, v) {
+            let (u, v) = p.clamped(u, v);
+            let [s, r] = p.local([[u, u], [v, v]]).map(|x| x[0]);
+            let h = Sheet::of(&p.h)
+                .jets3_at(s, r)
+                .expect("a NURBS or a revolution");
+            let q = pole::pole_jets(h, p.t_at(u, v), p, p.along(self.distance));
+            return p.back(q.expect("a certified pole"));
+        }
         let d = Sheet::of(&self.base)
             .jets3_at(u, v)
             .expect("an offset's base has third derivatives");
@@ -527,6 +826,14 @@ impl Offset {
     /// The point's jets over a box, from the base's third-order
     /// enclosures there, the point cut to the base's grown by `|d|`.
     fn jets_over(&self, c: Cell) -> Option<JVec<Interval>> {
+        if let Some(p) = self.pole_over(c) {
+            let q = self.pole_jets_over(p, c)?;
+            return Some(within_reach(
+                q,
+                Sheet::of(&self.base).jet3_box(c)?[0],
+                self.distance,
+            ));
+        }
         let d = Sheet::of(&self.base).jet3_box(c)?;
         let q = offset_jets(d, self.distance)?;
         Some(within_reach(q, d[0], self.distance))
@@ -593,7 +900,10 @@ impl Offset {
     /// The base's normal, which is the offset's (see [`Offset::new`]),
     /// turned over where the offset is [`Offset::turned`].
     pub(crate) fn normal(&self, u: f64, v: f64) -> Option<UnitVector3> {
-        let n = self.base.normal(u, v)?;
+        let n = match self.pole_at(u, v) {
+            Some(p) => p.normal(u, v)?,
+            None => self.base.normal(u, v)?,
+        };
         Some(if self.turned() { -n } else { n })
     }
 
@@ -636,6 +946,7 @@ impl Offset {
             domain: self.domain,
             turn: self.turn,
             cells: self.cells.clone(),
+            poles: poles_within(&self.base.transformed(r), self.domain),
             bounds: moved_box(&self.bounds, |p| r.apply_point(p)),
         }
     }
@@ -659,13 +970,16 @@ impl Offset {
         };
         let mut cells: Vec<Cell> = self.cells.iter().map(|&c| map(c)).collect();
         cells.reverse();
+        let domain = map(self.domain);
+        let poles = poles_within(&base, domain);
         Ok((
             Self {
                 base,
                 distance,
-                domain: map(self.domain),
+                domain,
                 turn: self.turn,
                 cells,
+                poles,
                 bounds: moved_box(&self.bounds, |p| m.apply_point(p)),
             },
             flip,
@@ -788,6 +1102,7 @@ pub(super) fn moved_box(b: &Box3, f: impl Fn(Point3) -> Point3) -> Box3 {
 }
 
 pub(crate) mod fit;
+pub(crate) mod pole;
 
 #[cfg(test)]
 pub(crate) mod tests;
