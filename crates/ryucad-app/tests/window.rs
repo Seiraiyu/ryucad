@@ -215,6 +215,121 @@ fn loaded(app: &App) -> bool {
     }
 }
 
+/// The tree's rows and shown rows and the activity feed, as built so
+/// far.
+fn tile_builds(h: &Harness<'static, App>) -> (u64, u64, u64) {
+    let o = h.state().opened();
+    (
+        o.ws.tree_builds(),
+        o.view.tree_shown.builds,
+        o.ws.activity.feed_builds,
+    )
+}
+
+#[test]
+fn an_idle_repaint_builds_no_tile_again() {
+    // #1503, #1504: a repaint with nothing changed builds neither the
+    // tree's rows, nor what it shows, nor the activity feed; a change
+    // builds each again.
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    show_tab(&mut h, "activity");
+    h.run_steps(3);
+    let idle = tile_builds(&h);
+    h.run_steps(30);
+    assert_eq!(tile_builds(&h), idle, "an idle repaint built a tile");
+    let entries = h.state().opened().ws.activity.entries.len();
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "lid", "--param", "x=1", "--param", "y=1", "--param",
+        "z=1",
+    ]);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle()
+            && ws.activity.entries.len() > entries
+            && ryucad_app::ui::tiles::tree::rows(ws)
+                .0
+                .iter()
+                .any(|r| r.text.starts_with("lid"))
+    });
+    h.run_steps(3);
+    let changed = tile_builds(&h);
+    assert!(
+        changed.0 > idle.0 && changed.1 > idle.1 && changed.2 > idle.2,
+        "a change built {changed:?}, from {idle:?}"
+    );
+    h.run_steps(30);
+    assert_eq!(tile_builds(&h), changed, "an idle repaint built a tile");
+}
+
+#[test]
+fn every_tree_row_is_twenty_points_high() {
+    // #1503: the tree draws only the rows in view, each at its place, so
+    // every row is exactly `ROW` high, an instance's with its Show box
+    // too (that box once made its row 23 points).
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    common::expand_all(&mut h);
+    let o = h.state().opened();
+    let rows = ryucad_app::ui::tiles::tree::rows(&o.ws).0;
+    let shown = o.view.tree.shown(&rows, &|_, _| false);
+    assert!(shown.iter().any(|s| rows[s.index].hideable));
+    let tops: Vec<f32> = shown
+        .iter()
+        .map(|s| h.get_by_label(&rows[s.index].text).rect().top())
+        .collect();
+    for (k, w) in tops.windows(2).enumerate() {
+        assert_eq!(
+            w[1] - w[0],
+            ryucad_app::ui::tiles::tree::ROW,
+            "{} to {}",
+            rows[shown[k].index].text,
+            rows[shown[k + 1].index].text
+        );
+    }
+}
+
+#[test]
+fn an_activity_entry_shows_eight_chips_and_the_rest_on_asking() {
+    // #1504: an entry draws at most eight chips; `+ N more` lists every
+    // one, each shown by a click as before.
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    show_tab(&mut h, "activity");
+    let files: Vec<serde_json::Value> = (0..12)
+        .map(|i| serde_json::json!({"path": format!("parts/p/features/f{i}.json")}))
+        .collect();
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .activity
+        .appended(&serde_json::json!({
+        "seq": 9999, "time_ms": 0, "kind": "change", "method": "feature.edit",
+        "undone_by": null, "files": files,
+        "participant": {"id": "p-x", "kind": "agent", "name": "bot"}}));
+    h.run_steps(2);
+    h.get_by_label("p/f7");
+    assert!(h.query_by_label("p/f8").is_none());
+    h.get_by_label("+ 4 more").click();
+    h.run_steps(2);
+    h.get_by_label("p/f11");
+}
+
 #[test]
 fn the_tree_lists_features_and_frames_a_chosen_one() {
     let _one = one_at_a_time();

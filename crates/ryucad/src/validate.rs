@@ -526,8 +526,10 @@ fn side(session: &mut Session, commit: Option<&str>) -> Result<Side> {
             misplaced: misplaced_in(s),
             out_of_step: out_of_step(s),
         }),
-        // A commit with no project here has nothing of it.
-        Err(e) if e.code == Code::NotFound => Ok(Side {
+        // A commit with no project here has nothing of it: no folder
+        // (`not_found`), or a folder with no `ryucad.json`, a plain folder
+        // that became a project (`project_not_found`, #1455, #1512).
+        Err(e) if matches!(e.code, Code::NotFound | Code::ProjectNotFound) => Ok(Side {
             files: Default::default(),
             parts: BTreeMap::new(),
             misplaced: Default::default(),
@@ -2061,6 +2063,42 @@ pub(crate) mod tests {
         assert_eq!(v["step"], "merge");
         assert_eq!(v["clean"], true, "{v}");
         assert_eq!(v["unstaged"], json!([]));
+    }
+
+    #[test]
+    fn a_side_holding_the_folder_without_a_project_is_empty() {
+        // #1455, #1512: the base and theirs hold `cad/probe` as a plain
+        // folder; ours made it a project. The merge has nothing to settle.
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path();
+        let probe = top.join("cad/probe");
+        std::fs::create_dir_all(&probe).unwrap();
+        std::fs::write(probe.join("notes.txt"), "plain\n").unwrap();
+        git(top, &["init", "-q", "-b", "main"]);
+        git(top, &["add", "-A"]);
+        git(top, &["commit", "-q", "-m", "a plain folder"]);
+        git(top, &["checkout", "-q", "-b", "theirs"]);
+        std::fs::write(top.join("README.md"), "theirs\n").unwrap();
+        git(top, &["add", "-A"]);
+        git(top, &["commit", "-q", "-m", "theirs"]);
+        git(top, &["checkout", "-q", "main"]);
+        crate::server::init(&probe, None).unwrap();
+        let mut s = Session::open(&probe).unwrap();
+        call(&mut s, "part.create", json!({"part": "p"})).unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "box", "id": "b",
+                   "params": {"x": 10, "y": 20, "z": 5}}),
+        )
+        .unwrap();
+        git(top, &["add", "-A"]);
+        git(top, &["commit", "-q", "-m", "a project"]);
+        assert!(try_git(top, &["merge", "--no-commit", "--no-ff", "theirs"]));
+        s.reload().unwrap();
+        let v = call(&mut s, "merge.status", json!({})).unwrap();
+        assert_eq!(v["step"], "merge");
+        assert_eq!(v["clean"], true, "{v}");
     }
 
     #[test]

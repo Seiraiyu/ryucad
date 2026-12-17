@@ -532,6 +532,11 @@ pub enum Code {
     /// connection point exactly between two grid places, or a placement
     /// the source joins twice (details `source`, `item`, `reason`).
     ImportConnectionAmbiguous,
+    /// Import: an Altium project with Automatic net scope whose top
+    /// sheets would resolve it differently (one has sheet entries,
+    /// another none); the project's first sheet decides (a warning;
+    /// details `source`, `item`, `tops`, `resolved`; ryueda 22.B, #1396).
+    ImportScopeAmbiguous,
     /// Import: a copper shape taken as a pour of its net (a note; details
     /// `source`, `item`, `net`, `layer`).
     ImportShapeAsPour,
@@ -1362,6 +1367,13 @@ pub enum Code {
     /// ryueda DRC finding (an error): a blind or buried via on a board
     /// whose preset makes only through vias.
     DrcViaSpan,
+    /// ryueda DRC finding (a warning, ryueda 22.B, question 1962): a track
+    /// whose copper touches a via or pad of its net on a layer with none of
+    /// its vertices at that via's or pad's centre. ryueda counts it
+    /// connected, as Altium does; Allegro connects only at the origin, so
+    /// it reads the track as dangling (`details.to`, `details.layer`,
+    /// `details.at`, `details.off_nm`).
+    DrcConnectOffCentre,
     /// ryueda DRC finding (an error): copper closer to a hole's wall than
     /// the preset allows, on a layer where the hole doesn't join it.
     DrcHoleClearance,
@@ -2063,6 +2075,7 @@ impl Code {
         Code::ImportUnreadable,
         Code::ImportCodepageAssumed,
         Code::ImportConnectionAmbiguous,
+        Code::ImportScopeAmbiguous,
         Code::ImportShapeAsPour,
         Code::ImportFeatureDropped,
         Code::ImportJoinMissing,
@@ -2326,6 +2339,7 @@ impl Code {
         Code::BoardStackupInvalid,
         Code::BoardLayerNotFound,
         Code::DrcViaSpan,
+        Code::DrcConnectOffCentre,
         Code::DrcHoleClearance,
         Code::BoardClassNotFound,
         Code::BoardPresetNotFound,
@@ -2828,6 +2842,7 @@ mod tests {
             (Code::BoardStackupInvalid, "board_stackup_invalid"),
             (Code::BoardLayerNotFound, "board_layer_not_found"),
             (Code::DrcViaSpan, "drc_via_span"),
+            (Code::DrcConnectOffCentre, "drc_connect_off_centre"),
             (Code::DrcHoleClearance, "drc_hole_clearance"),
         ] {
             assert_eq!(json!(c), json!(s));
@@ -3718,6 +3733,7 @@ mod tests {
             (Code::ImportShapeAsPour, "import_shape_as_pour"),
             (Code::ImportFeatureDropped, "import_feature_dropped"),
             (Code::ImportJoinMissing, "import_join_missing"),
+            (Code::ImportScopeAmbiguous, "import_scope_ambiguous"),
         ] {
             assert_eq!(serde_json::to_value(c).unwrap(), text);
             // The agent can act on each: forget, rename, or accept.

@@ -134,6 +134,9 @@ pub struct BomTab {
     /// or why it couldn't be read.
     pub diff: Option<Value>,
     pub diff_error: Option<Error>,
+    /// Bumped whenever the lines or columns change: the tree's search
+    /// words come from them (#1503).
+    pub rev: u64,
 }
 
 /// A JSON value as a cell shows it: text as written, nothing for null.
@@ -328,6 +331,7 @@ impl BomTab {
         self.flat_lines.clear();
         self.root = None;
         self.error = Some(e);
+        self.rev += 1;
     }
 
     /// What the tab shows now.
@@ -463,6 +467,7 @@ impl BomTab {
     /// Marks the lines by the diff, removed lines put back where they
     /// were: under their parent in the indented BOM, last in the flat one.
     fn mark(&mut self) {
+        self.rev += 1;
         self.tree.retain(|l| l.mark != Some(Mark::Removed));
         self.flat_lines.retain(|l| l.mark != Some(Mark::Removed));
         for l in self.tree.iter_mut().chain(self.flat_lines.iter_mut()) {
@@ -701,6 +706,25 @@ pub(crate) mod tests {
         let mut t = BomTab::default();
         t.take(&answer());
         t
+    }
+
+    #[test]
+    fn every_change_of_the_lines_moves_the_revision() {
+        // The tree's search words come from the lines (#1503).
+        let mut t = BomTab::default();
+        let mut at = t.rev;
+        let mut moved = |t: &BomTab, what: &str| {
+            assert!(t.rev > at, "{what} kept the revision");
+            at = t.rev;
+        };
+        t.take(&answer());
+        moved(&t, "take");
+        t.take_diff(Some(&json!({"summary": {}})));
+        moved(&t, "take_diff");
+        t.diff_failed(Error::new(Code::Internal, "no"));
+        moved(&t, "diff_failed");
+        t.failed(Error::new(Code::Internal, "no"));
+        moved(&t, "failed");
     }
 
     #[test]

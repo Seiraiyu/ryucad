@@ -113,6 +113,7 @@ pub(crate) fn wrapped<T>(
 mod tests {
     use super::*;
     use crate::geom::Rigid;
+    use crate::name::Derive;
     use crate::name::Role;
     use crate::primitive;
 

@@ -502,3 +502,42 @@ fn a_part_a_revision_lacks_is_empty_there_not_broken() {
     // In the working files, a part that isn't there is still a failure.
     assert!(report(None, &working).get("error").is_some());
 }
+
+/// #1661: a batch of meshes the daemon refuses (one occurrence it can't
+/// find) is asked again a body at a time, so the rest still come; a
+/// body asked for alone that fails is the failure.
+#[test]
+fn a_failed_batch_of_meshes_is_asked_again_a_body_at_a_time() {
+    let gone = || {
+        Err(Error::new(
+            Code::NotFound,
+            "no occurrence c1/brkt/b in assembly d",
+        ))
+    };
+    let key = |s: &str| ("d".to_owned(), s.to_owned());
+    let asked = vec![
+        (key("c1/brkt/b/blade"), "h1".to_owned()),
+        (key("c2/blk"), "h2".to_owned()),
+    ];
+    let mut model = Model::default();
+    let mut fx = Effects::default();
+    model.answer(
+        model::Asked::Meshes(asked.clone()),
+        gone(),
+        Some(None),
+        &mut fx,
+    );
+    assert!(
+        matches!(fx.recorded(), [Effect::Then(Then::FetchAlone(a))] if *a == asked),
+        "{:?}",
+        fx.recorded()
+    );
+    let mut fx = Effects::default();
+    let (k, h) = asked[0].clone();
+    model.answer(model::Asked::Mesh(k, h), gone(), Some(None), &mut fx);
+    assert!(
+        matches!(fx.recorded(), [Effect::Fail(e)] if e.code == Code::NotFound),
+        "{:?}",
+        fx.recorded()
+    );
+}

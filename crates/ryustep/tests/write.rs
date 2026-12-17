@@ -4,6 +4,7 @@
 
 use ryukei::check::check;
 use ryukei::geom::{Rigid, Vector3};
+use ryukei::name::Derive;
 use ryukei::name::OpKey;
 use ryukei::primitive;
 use ryukei::topo::Body;

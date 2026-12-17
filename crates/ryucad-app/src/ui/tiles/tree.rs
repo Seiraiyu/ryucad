@@ -4,13 +4,14 @@
 //! focus.
 
 use crate::core::model::BodyKey;
-use crate::core::tree::{Act, Key, Row, Shown, Source, Tint};
+use crate::core::tree::{Act, Inputs, Key, Row, Shown, Source, Tint};
 pub use crate::core::tree::{assembly_text, mark_text, part_text, row_of, row_text};
 use crate::core::workspace::Workspace;
 use crate::ui::icon::{self, Icon};
 use crate::ui::style::{self, Palette};
 use crate::ui::view::View;
 use eframe::egui::{self, Color32, Sense, text::LayoutJob};
+use std::sync::Arc;
 
 /// A row's height at `ui.scale` 1.0.
 pub const ROW: f32 = 20.0;
@@ -227,24 +228,44 @@ struct Did {
 
 /// The tree's rows from what the window holds, and whether the project is
 /// small enough to load whole (at most `LOAD_WHOLE` parts), so Expand all
-/// may load what it opens.
-pub fn rows(ws: &Workspace) -> (Vec<Row>, bool) {
-    let pdm = crate::core::palette::pdm_names(&ws.pdm.bom);
+/// may load what it opens. Built again only when one of their inputs'
+/// revisions moves (`core::tree::Inputs`, #1503); the tile, the tree's
+/// saving and its commands share them.
+pub fn rows(ws: &Workspace) -> (Arc<Vec<Row>>, bool) {
     let whole = ws.model.listed.len() <= crate::core::workspace::LOAD_WHOLE;
     let shown: Vec<String> = ws.model.shown().into_iter().map(str::to_owned).collect();
-    let assumed = ws.annotations.assumed();
-    let src = Source {
-        model: &ws.model,
-        compare: ws.comparing.compare.as_ref(),
-        states: &ws.pdm.states,
-        doctor: ws.session.doctor.as_ref(),
-        merge: ws.branches.merge.as_ref().map(|m| &m.status),
-        pdm: &pdm,
-        shown: &shown,
-        drawings: &ws.drawings.drawing_rows,
-        assumed: &assumed,
+    let inputs = Inputs {
+        model: ws.model.generation,
+        compare: ws.comparing.compare.as_ref().map(|c| c.generation),
+        states: ws.pdm.states.generation,
+        doctor: ws.session.doctor_rev,
+        merge: ws.branches.merge_rev,
+        bom: ws.pdm.bom.rev,
+        drawings: ws.drawings.rows_rev,
+        annotations: ws.annotations.generation,
+        shown: shown.clone(),
     };
-    (crate::core::tree::rows(&src), whole)
+    let mut cached = ws
+        .tree_rows
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let rows = cached.rows(inputs, || {
+        let pdm = crate::core::palette::pdm_names(&ws.pdm.bom);
+        let assumed = ws.annotations.assumed();
+        let src = Source {
+            model: &ws.model,
+            compare: ws.comparing.compare.as_ref(),
+            states: &ws.pdm.states,
+            doctor: ws.session.doctor.as_ref(),
+            merge: ws.branches.merge.as_ref().map(|m| &m.status),
+            pdm: &pdm,
+            shown: &shown,
+            drawings: &ws.drawings.drawing_rows,
+            assumed: &assumed,
+        };
+        crate::core::tree::rows(&src)
+    });
+    (rows, whole)
 }
 
 /// Draws one row.
@@ -351,7 +372,9 @@ fn row_ui(
             egui::Rect::from_min_size(egui::pos2(x, rect.min.y + 1.0), egui::vec2(18.0, ROW - 2.0));
         let mut shown_now = !row.hidden;
         let label = format!("Show {reference}");
-        let cb = ui.put(b, egui::Checkbox::without_text(&mut shown_now));
+        // Placed, not put: the row stays `ROW` high (`put` moved the
+        // cursor past the box, so a row with one was 23 points).
+        let cb = ui.place(b, egui::Checkbox::without_text(&mut shown_now));
         cb.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::CheckBox, true, shown_now, &label)
         });
@@ -551,7 +574,9 @@ pub fn tree(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
         .tree_reveal
         .take()
         .filter(|id| view.tree.reveal(&rows, id));
-    let shown = view.tree.shown(&rows, &|b, q| names(ws, b, q));
+    let shown = view
+        .tree_shown
+        .shown(&view.tree, &rows, &|b, q| names(ws, b, q));
     let narrowed_by =
         |t: &crate::core::tree::Tree| (t.query.clone(), t.failing, t.changed, t.hidden);
     let before = narrowed_by(&view.tree);
@@ -585,79 +610,109 @@ pub fn tree(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
     if renarrowed {
         area = area.vertical_scroll_offset(0.0);
     }
-    let scroll = area.show(ui, |ui| {
+    // Only the rows in view are drawn (#1503): each is `ROW` high, so the
+    // scroll area's content is sized for every row, and the rows the
+    // viewport meets are laid out at their place.
+    let scroll = area.show_viewport(ui, |ui, viewport| {
         // Names are IDs: never broken across lines.
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         ui.spacing_mut().item_spacing.y = 0.0;
-        let top = ui.cursor().min.y;
-        let focused = ui.memory(|m| m.has_focus(id));
-        for s in &shown {
-            let row = &rows[s.index];
-            let open = narrowing || view.tree.is_open(row);
-            if reveal.as_deref() == Some(row.id.as_str()) {
-                ui.scroll_to_cursor(Some(egui::Align::Center));
-            }
-            let did = row_ui(ui, ws, view, row, s, open, narrowing, focused);
-            if did.caret || (did.clicked && row.choose.is_none() && row.children && !narrowing) {
-                toggled.push((row.id.clone(), !view.tree.is_open(row)));
-            }
-            if did.clicked || did.caret {
-                view.tree.cursor = Some(row.id.clone());
-                view.tree_take_focus = true;
-            }
-            if did.clicked
-                && let Some((p, d)) = &row.drawing
-            {
-                acts.push(Act::Drawing(p.clone(), d.clone()));
-            }
-            if did.clicked
-                && let Some(k) = &row.choose
-            {
-                let chosen = view.chosen.as_ref() == Some(k);
-                // The release's own modifiers, as egui's clicks are
-                // judged at it.
-                let command = ui.input(|i| {
-                    i.modifiers.command
-                        || i.events.iter().any(|e| {
-                            matches!(e, egui::Event::PointerButton { pressed: false, modifiers, .. }
-                                    if modifiers.command)
-                        })
-                });
-                match (chosen, command) {
-                    (true, true) => acts.push(Act::Choose {
-                        key: (String::new(), String::new()),
-                        gone: false,
-                    }),
-                    (true, false) => {}
-                    (false, _) => acts.push(Act::Choose {
-                        key: k.clone(),
-                        gone: row.gone,
-                    }),
-                }
-            }
-            if let Some(a) = did.act {
-                acts.push(a);
-            }
-            if did.run.is_some() {
-                run = did.run;
-            }
-            if let Some(open) = did.keyed {
-                view.tree_menu_opening = false;
-                if !open {
-                    view.tree_menu = None;
-                }
-            }
-            // A part or subassembly opened by hand loads; one a search
-            // or filter shows doesn't.
-            if let Some(l) = view.tree.loads(row) {
-                ws.want(l);
-            }
-        }
+        let top = ui.max_rect().top();
+        let height = shown.len() as f32 * ROW;
         // The space under the rows: the whole tree's commands. Measured
         // from the rows, not the screen: from the screen it grew with
         // the scroll offset, so the offset never clamped (#736).
-        let room = (ui.clip_rect().height() - (ui.cursor().min.y - top)).max(ROW);
-        let (_, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), room), Sense::click());
+        let room = (viewport.height() - height).max(ROW);
+        ui.set_height(height + room);
+        let first = ((viewport.min.y / ROW).floor().max(0.0) as usize).min(shown.len());
+        let last = ((viewport.max.y / ROW).ceil().max(0.0) as usize + 1).min(shown.len());
+        // A row the palette went to: scrolled to by its place, drawn or
+        // not.
+        if let Some(at) = reveal
+            .as_deref()
+            .and_then(|id| shown.iter().position(|s| rows[s.index].id == id))
+        {
+            let y = top + at as f32 * ROW;
+            let r = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), y..=y + ROW);
+            ui.scroll_to_rect(r, Some(egui::Align::Center));
+        }
+        let focused = ui.memory(|m| m.has_focus(id));
+        let band = egui::Rect::from_x_y_ranges(
+            ui.max_rect().x_range(),
+            top + first as f32 * ROW..=top + last as f32 * ROW,
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(band), |ui| {
+            // Rows touch: each is exactly `ROW` below the last, as the
+            // band's place assumes (a child doesn't take the spacing set
+            // above).
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for s in &shown[first..last] {
+                let row = &rows[s.index];
+                let open = narrowing || view.tree.is_open(row);
+                let did = row_ui(ui, ws, view, row, s, open, narrowing, focused);
+                if did.caret || (did.clicked && row.choose.is_none() && row.children && !narrowing)
+                {
+                    toggled.push((row.id.clone(), !view.tree.is_open(row)));
+                }
+                if did.clicked || did.caret {
+                    view.tree.cursor = Some(row.id.clone());
+                    view.tree_take_focus = true;
+                }
+                if did.clicked
+                    && let Some((p, d)) = &row.drawing
+                {
+                    acts.push(Act::Drawing(p.clone(), d.clone()));
+                }
+                if did.clicked
+                    && let Some(k) = &row.choose
+                {
+                    let chosen = view.chosen.as_ref() == Some(k);
+                    // The release's own modifiers, as egui's clicks are
+                    // judged at it.
+                    let command = ui.input(|i| {
+                        i.modifiers.command || i.events.iter().any(|e| {
+                            matches!(e, egui::Event::PointerButton { pressed: false, modifiers, .. }
+                                    if modifiers.command)
+                        })
+                    });
+                    match (chosen, command) {
+                        (true, true) => acts.push(Act::Choose {
+                            key: (String::new(), String::new()),
+                            gone: false,
+                        }),
+                        (true, false) => {}
+                        (false, _) => acts.push(Act::Choose {
+                            key: k.clone(),
+                            gone: row.gone,
+                        }),
+                    }
+                }
+                if let Some(a) = did.act {
+                    acts.push(a);
+                }
+                if did.run.is_some() {
+                    run = did.run;
+                }
+                if let Some(open) = did.keyed {
+                    view.tree_menu_opening = false;
+                    if !open {
+                        view.tree_menu = None;
+                    }
+                }
+            }
+        });
+        // A part or subassembly opened by hand loads, drawn or not; one a
+        // search or filter shows doesn't.
+        for s in shown.iter() {
+            if let Some(l) = view.tree.loads(&rows[s.index]) {
+                ws.want(l);
+            }
+        }
+        let under = egui::Rect::from_min_size(
+            egui::pos2(ui.max_rect().left(), top + height),
+            egui::vec2(ui.max_rect().width(), room),
+        );
+        let r = ui.interact(under, ui.scope_id().with("under the rows"), Sense::click());
         r.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Pane, true, "Space under the tree's rows")
         });

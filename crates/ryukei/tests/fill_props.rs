@@ -21,6 +21,7 @@ use ryukei::fill::{FillBoundary, FillOptions, FillReport, FillSide, fill};
 use ryukei::geom::{Curve, Cylinder, Frame, KnotVector, NurbsCurve, Point3, Surface, Vector3};
 use ryukei::math;
 use ryukei::mesh::{MeshParams, check_mesh, tessellate};
+use ryukei::name::Derive;
 use ryukei::name::{Name, OpKey, Role, SheetRole};
 use ryukei::topo::{Body, EdgeId, FinId, Sense};
 use ryukei_testkit::Lcg;

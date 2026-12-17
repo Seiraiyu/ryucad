@@ -10,6 +10,7 @@ use crate::geom::Box3;
 use crate::geom::Vector2;
 use crate::intersect::{Seam, SeamKind, Seams};
 use crate::layout::{self, Boundary, Layout};
+use crate::name::Derive;
 use crate::name::{BooleanRole, EditRole, Name, OpKey, Role};
 use crate::topo::{Body, EdgeId, EntityId, FaceId, Sense};
 use crate::{Error, TweakError};

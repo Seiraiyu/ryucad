@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 pub struct Spec {
     pub channels: u32,
     pub parts: u32,
-    /// `HierarchyMode`: 0, 2 or 3.
+    /// `HierarchyMode`: 0, 1, 2 or 3.
     pub scope: u8,
     pub board: bool,
     /// Every resistor's value (`1k` in the fixture).
@@ -54,10 +54,12 @@ pub fn des(j: u32, k: u32) -> String {
 }
 
 /// The child sheet: `IN` port, `parts` resistors in series, `OUT` port.
-fn chan(parts: u32, value: &str) -> Vec<u8> {
+fn chan(parts: u32, value: &str, ports: bool) -> Vec<u8> {
     let mut r: Vec<String> = vec!["|RECORD=31|SheetStyle=1|FontIdCount=1|Size1=10".into()];
     let last = 200 + (i64::from(parts) - 1) * 100 + 40;
-    r.push("|RECORD=18|Location.X=100|Location.Y=500|Width=50|Name=IN|IOType=2".into());
+    if ports {
+        r.push("|RECORD=18|Location.X=100|Location.Y=500|Width=50|Name=IN|IOType=2".into());
+    }
     r.push("|RECORD=27|LocationCount=2|X1=150|Y1=500|X2=200|Y2=500".into());
     for j in 1..=parts {
         let x0 = 200 + (i64::from(j) - 1) * 100;
@@ -90,10 +92,12 @@ fn chan(parts: u32, value: &str) -> Vec<u8> {
         "|RECORD=27|LocationCount=2|X1={last}|Y1=500|X2={}|Y2=500",
         last + 60
     ));
-    r.push(format!(
-        "|RECORD=18|Location.X={}|Location.Y=500|Width=50|Name=OUT|IOType=1",
-        last + 60
-    ));
+    if ports {
+        r.push(format!(
+            "|RECORD=18|Location.X={}|Location.Y=500|Width=50|Name=OUT|IOType=1",
+            last + 60
+        ));
+    }
     // A class directive on IN's wire.
     let i = r.len();
     r.push("|RECORD=43|Location.X=175|Location.Y=500".into());
@@ -103,7 +107,7 @@ fn chan(parts: u32, value: &str) -> Vec<u8> {
 
 /// The top sheet: the channels' sheet symbols chained from `+3V3` to
 /// `GND`.
-fn top(channels: u32) -> Vec<u8> {
+fn top(channels: u32, entries: bool) -> Vec<u8> {
     let mut r: Vec<String> = vec!["|RECORD=31|SheetStyle=1|FontIdCount=1|Size1=10".into()];
     for k in 1..=channels {
         let x = 200 * i64::from(k);
@@ -113,12 +117,14 @@ fn top(channels: u32) -> Vec<u8> {
         ));
         r.push(format!("|RECORD=32|OwnerIndex={i}|Text=S{k}"));
         r.push(format!("|RECORD=33|OwnerIndex={i}|Text=chan.SchDoc"));
-        r.push(format!(
-            "|RECORD=16|OwnerIndex={i}|Name=IN|DistanceFromTop=2|IOType=2"
-        ));
-        r.push(format!(
-            "|RECORD=16|OwnerIndex={i}|Name=OUT|Side=1|DistanceFromTop=2|IOType=1"
-        ));
+        if entries {
+            r.push(format!(
+                "|RECORD=16|OwnerIndex={i}|Name=IN|DistanceFromTop=2|IOType=2"
+            ));
+            r.push(format!(
+                "|RECORD=16|OwnerIndex={i}|Name=OUT|Side=1|DistanceFromTop=2|IOType=1"
+            ));
+        }
         let from = if k == 1 { x - 50 } else { x - 100 };
         r.push(format!(
             "|RECORD=27|LocationCount=2|X1={from}|Y1=980|X2={x}|Y2=980"
@@ -388,12 +394,42 @@ fn board(spec: &Spec, step: &[u8]) -> Vec<u8> {
     b.build()
 }
 
+/// What the top sheet and the child carry, so each Automatic resolution
+/// can be written (ryueda 22.B): sheet entries on the top's symbols and
+/// ports on the child (hierarchical); ports only (flat); neither
+/// (global).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Entries,
+    PortsOnly,
+    Neither,
+}
+
 /// Writes `<dir>/gen.PrjPcb`, `top.SchDoc`, `chan.SchDoc` and (with a
 /// board) `gen.PcbDoc`; gives the project's path and the netlist.
 pub fn write(dir: &Path, spec: &Spec) -> (PathBuf, BTreeSet<BTreeSet<String>>) {
+    write_shaped(dir, spec, Shape::Entries)
+}
+
+/// [`write`], its sheets carrying what `shape` says. The netlist given
+/// is the hierarchical one's.
+pub fn write_shaped(
+    dir: &Path,
+    spec: &Spec,
+    shape: Shape,
+) -> (PathBuf, BTreeSet<BTreeSet<String>>) {
     std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join("top.SchDoc"), top(spec.channels)).unwrap();
-    std::fs::write(dir.join("chan.SchDoc"), chan(spec.parts, spec.value)).unwrap();
+    std::fs::write(
+        dir.join("top.SchDoc"),
+        top(spec.channels, shape == Shape::Entries),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("chan.SchDoc"),
+        chan(spec.parts, spec.value, shape != Shape::Neither),
+    )
+    .unwrap();
     let mut prj = format!(
         "[Design]\r\nVersion=1.0\r\nHierarchyMode={}\r\nChannelDesignatorFormatString=$Component_$RoomName\r\nChannelRoomLevelSeperator=_\r\n\r\n[Document1]\r\nDocumentPath=top.SchDoc\r\n\r\n[Document2]\r\nDocumentPath=chan.SchDoc\r\n",
         spec.scope

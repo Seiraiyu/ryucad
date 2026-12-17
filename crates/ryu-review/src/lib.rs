@@ -201,6 +201,18 @@ impl Client {
 
     /// [`Client::download`] of at most `limit` bytes.
     pub fn download_up_to(&self, url: &str, limit: u64) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.download_to(url, limit, &mut out)?;
+        Ok(out)
+    }
+
+    /// The bytes at `url` (as [`Client::download`] takes it) written into
+    /// `to` in pieces, never held whole: how many were written. ureq's
+    /// limit is exclusive, so a body of `limit` bytes or more is
+    /// `review_failed` with `details.limit`, the bytes' fault rather than
+    /// the network's. What `to` refuses is `io`.
+    pub fn download_to(&self, url: &str, limit: u64, to: &mut dyn std::io::Write) -> Result<u64> {
+        use std::io::Read;
         let full = if url.starts_with('/') {
             format!("{}{url}", self.base)
         } else {
@@ -219,20 +231,39 @@ impl Client {
                 &serde_json::from_str(&text).unwrap_or(Value::Null),
             ));
         }
-        resp.body_mut()
-            .with_config()
-            .limit(limit)
-            .read_to_vec()
-            .map_err(|e| match e {
-                // A body longer than asked is the bytes' fault, not the
-                // network's: callers checking bytes read `details.limit`.
-                ureq::Error::BodyExceedsLimit(_) => Error::new(
-                    Code::ReviewFailed,
-                    format!("{full} answered more than {limit} bytes"),
-                )
-                .with("limit", limit),
-                e => self.unreachable(&e),
-            })
+        let mut body = resp.body_mut().with_config().limit(limit).reader();
+        let mut piece = vec![0u8; 64 << 10];
+        let mut written = 0u64;
+        loop {
+            let n = match body.read(&mut piece) {
+                Ok(0) => return Ok(written),
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    let over = e
+                        .get_ref()
+                        .and_then(|x| x.downcast_ref::<ureq::Error>())
+                        .is_some_and(|x| matches!(x, ureq::Error::BodyExceedsLimit(_)));
+                    return Err(if over {
+                        // A body longer than asked is the bytes' fault, not
+                        // the network's: callers checking bytes read
+                        // `details.limit`.
+                        Error::new(
+                            Code::ReviewFailed,
+                            format!("{full} answered more than {limit} bytes"),
+                        )
+                        .with("limit", limit)
+                    } else {
+                        self.unreachable(&e)
+                    });
+                }
+            };
+            to.write_all(&piece[..n]).map_err(|e| {
+                Error::new(Code::Io, format!("can't keep what {full} answered: {e}"))
+                    .with("url", &full)
+            })?;
+            written += n as u64;
+        }
     }
 
     fn answer(

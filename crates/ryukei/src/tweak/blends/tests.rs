@@ -5,6 +5,7 @@ use super::remake::{close, follow};
 use super::*;
 use crate::blend::{Chamfer, EdgeBlend, blend};
 use crate::geom::{Circle, Curve, Frame, Point3, Rigid, Vector3};
+use crate::name::Derive;
 use crate::name::{Event, FaceRole, Role};
 use crate::primitive;
 use crate::topo::EntityId;

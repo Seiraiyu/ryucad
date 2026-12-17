@@ -5,6 +5,7 @@ use crate::error::Error;
 use crate::geom::{Curve, Direction, NurbsSurface, Point3, Surface};
 use crate::heal::seamed::iso2;
 use crate::layout::{self, Boundary, Layout, Use};
+use crate::name::Derive;
 use crate::name::{Event, FillRole, Journal, Name, OpKey, Role};
 use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, EntityId, Sense};

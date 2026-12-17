@@ -7,6 +7,7 @@ use super::vertices::{FillEnd, Part, VUse, VertexGeo};
 use crate::check::{Fault, check, check_intersections_in};
 use crate::geom::{Curve, Curve2, Surface};
 use crate::layout::{self, Boundary, BuildError, Layout, Use};
+use crate::name::Derive;
 use crate::name::{Event, Journal, Name, OffsetRole, OpKey, Role};
 use crate::tol::{LINEAR_RESOLUTION, Tolerance};
 use crate::topo::{Body, BodyKind, EdgeId, EntityId, FaceId, Pcurve, RegionKind, Sense, VertexId};
