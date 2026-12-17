@@ -6358,6 +6358,40 @@ fn the_motion_list_follows_the_shown_part() {
 }
 
 #[test]
+fn the_status_line_says_a_motion_plays_and_stops_it() {
+    // #1515: a motion an agent left playing is named in the status line,
+    // with Stop, whether or not the Motion tile is open.
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    p.ok(&[
+        "motion",
+        "save",
+        "frame",
+        "slam",
+        "--steps",
+        "11",
+        "--drives",
+        r#"[{"instances": ["b2"], "translate": {"direction": [-1, 0, 0], "from": "0 mm", "to": "40 mm"}}]"#,
+    ]);
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    assert!(h.query_by_label("Playing slam").is_none());
+    p.ok(&["motion", "show", "slam", "--part", "frame", "--play"]);
+    frames(&mut h, |a| a.opened().ws.assembly.motions.playing());
+    h.run_steps(2);
+    h.get_by_label("Playing slam");
+    h.get_by_label("Stop").click();
+    frames(&mut h, |a| !a.opened().ws.assembly.motions.playing());
+    h.run_steps(2);
+    assert!(h.query_by_label("Playing slam").is_none());
+    // It stays shown where it stopped.
+    assert!(h.state().opened().ws.assembly.motions.shown.is_some());
+}
+
+#[test]
 fn the_motion_tile_scrubs_plays_sweeps_and_shows_a_collision() {
     let _one = one_at_a_time();
     if !gpu() {
