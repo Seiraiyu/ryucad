@@ -39,7 +39,14 @@ pub fn offset_case(data: &[u8]) -> Option<OffsetCase> {
 /// [`offset_case`] at distances past most bodies' curvature, where faces
 /// pass their focal surfaces whole or in part.
 pub fn offset_case_past(data: &[u8]) -> Option<OffsetCase> {
-    case_with(data, &PAST)
+    let mut case = case_with(data, &PAST)?;
+    // Design 1448: past their curvature, bodies whose edges are splines
+    // too (their fills fold or are banded), where the first byte's bit 1
+    // is set.
+    if data.first().is_some_and(|&b| b & 0b10 != 0) {
+        crate::nurbs::convert_body(&mut case.body).ok()?;
+    }
+    Some(case)
 }
 
 fn case_with(data: &[u8], grid: &[f64]) -> Option<OffsetCase> {

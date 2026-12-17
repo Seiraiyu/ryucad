@@ -227,17 +227,19 @@ fn a_cylinders_rims_fill_with_tori() {
         assert!(matches!(fill, Surface::Torus(_)));
         assert!(rails.iter().all(|r| matches!(r.curve, Curve::Circle(_))));
     }
-    // A rim of a cylinder thinner than the distance can't roll a ring.
+    // A rim of a cylinder thinner than the distance rolls the band of a
+    // spindle torus between its rails: an arc turned about the axis.
     let (thin, _) = primitive::cylinder(K, 0.04, 0.5, &Rigid::IDENTITY).unwrap();
     let plan = Plan::new(&thin, &by(0.05)).unwrap();
-    assert!(matches!(
-        // unmetered: a test
-        edges::curves(&plan, &crate::work::Meter::free()).err(),
-        Some(crate::Error::InvalidOffset(OffsetError::Unsupported {
-            case: OffsetCase::Fill,
-            ..
-        }))
-    ));
+    // unmetered: a test
+    let geo = edges::curves(&plan, &crate::work::Meter::free()).unwrap();
+    for g in geo.values() {
+        let EdgeGeo::Open { fill, spindle, .. } = g else {
+            panic!("an opening rim");
+        };
+        assert!(matches!(fill, Surface::Revolution(_)));
+        assert!(spindle.is_none());
+    }
 }
 
 #[test]

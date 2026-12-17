@@ -23,6 +23,7 @@ use ryukei::sweep::{
 use ryukei::topo::Body;
 use ryukei_testkit::mesh::volume_and_area;
 use ryukei_testkit::nurbs::convert_body;
+use ryukei_testkit::prisms::{grown_volume, rounded_prism, rounded_section};
 use std::sync::Arc;
 
 const K: OpKey = OpKey(0xd0);
@@ -245,66 +246,10 @@ fn a_sweep_along_a_path_offsets() {
     near(volume(&shrunk, 2e-4), w * w * (l - 2.0 * d), 2e-3);
 }
 
-/// The rectangle `[0, a] × [0, b]` with its corners rounded to `q`,
-/// extruded `h` along `z`; with `spline` its arcs are their exact NURBS
-/// forms (#1688; 29.A's `ryukei_testkit::prisms::rounded_prism`).
-fn rounded_prism(a: f64, b: f64, h: f64, q: f64, spline: bool) -> Body {
-    use core::f64::consts::FRAC_PI_2;
-    let arc = |c: (f64, f64), a0: f64, a1: f64| {
-        let f = Frame2::new(Point2::new(c.0, c.1), Vector2::new(1.0, 0.0), true).unwrap();
-        let circle = Curve2::Circle2(Circle2::new(f, q).unwrap());
-        if !spline {
-            return (circle, a0, a1);
-        }
-        let (n, m) = circle.to_nurbs([a0, a1]).unwrap();
-        (Curve2::Nurbs2(Arc::new(n)), m.to_nurbs(a0), m.to_nurbs(a1))
-    };
-    let line = |p: (f64, f64), s: (f64, f64)| {
-        let (p, s) = (Point2::new(p.0, p.1), Point2::new(s.0, s.1));
-        (
-            Curve2::Line2(Line2::through(p, s).unwrap()),
-            0.0,
-            p.distance(s),
-        )
-    };
-    let parts = [
-        line((q, 0.0), (a - q, 0.0)),
-        arc((a - q, q), -FRAC_PI_2, 0.0),
-        line((a, q), (a, b - q)),
-        arc((a - q, b - q), 0.0, FRAC_PI_2),
-        line((a - q, b), (q, b)),
-        arc((q, b - q), FRAC_PI_2, PI),
-        line((0.0, b - q), (0.0, q)),
-        arc((q, q), PI, PI + FRAC_PI_2),
-    ];
-    let segments = parts
-        .into_iter()
-        .enumerate()
-        .map(|(i, (curve, t0, t1))| Segment {
-            key: SegmentKey(i as u128 + 1),
-            curve,
-            t0,
-            t1,
-        })
-        .collect();
-    let profile = ValidProfile::new(Profile {
-        frame: Frame::WORLD,
-        loops: vec![Loop {
-            key: LoopKey(1),
-            segments,
-        }],
-    })
-    .unwrap();
-    extrude(K, &profile, Vector3::new(0.0, 0.0, 1.0), 0.0, h)
-        .unwrap()
-        .0
-}
-
-/// That prism grown by `d` ([`grown_prism`]: every section convex).
+/// The rounded prism grown by `d` (Steiner's formula; every section convex).
 fn grown_rounded(a: f64, b: f64, h: f64, q: f64, d: f64) -> f64 {
-    let area = a * b - (4.0 - PI) * q * q;
-    let per = 2.0 * (a + b) - 8.0 * q + 2.0 * PI * q;
-    grown_prism(area, per, h, d)
+    let (area, per) = rounded_section(a, b, q);
+    grown_volume(area, per, h, d)
 }
 
 /// #1688: a prism with spline-arc corners grown by 0.02 refused
@@ -321,10 +266,10 @@ fn grown_rounded(a: f64, b: f64, h: f64, q: f64, d: f64) -> f64 {
 fn the_spline_cornered_prism_grows_as_its_twin() {
     let (a, b, h, q, d) = (1.0, 0.6, 0.5, 0.05, 0.02);
     let want = grown_rounded(a, b, h, q, d);
-    let twin = offset_body(OFF, &rounded_prism(a, b, h, q, false), &by(d))
+    let twin = offset_body(OFF, &rounded_prism(K, a, b, h, q, false).unwrap(), &by(d))
         .unwrap()
         .0;
-    let grown = offset_body(OFF, &rounded_prism(a, b, h, q, true), &by(d))
+    let grown = offset_body(OFF, &rounded_prism(K, a, b, h, q, true).unwrap(), &by(d))
         .unwrap()
         .0;
     assert_eq!(grown.counts().faces, twin.counts().faces);
@@ -340,14 +285,44 @@ fn the_spline_cornered_prism_grows_as_its_twin() {
 }
 
 /// #1688's second row: grown past the corner radius (0.08 > 0.05) the
-/// rims need 29.A's fill; once it is on main the corners settle as at
-/// 0.02.
+/// rims take 29.A's fills, and the corners settle as at 0.02.
 #[test]
-#[ignore = "#1688: grown 0.08 needs ryukei 29.A's fill (Unsupported { case: Fill } on main)"]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
 fn the_spline_cornered_prism_grows_past_its_corners() {
     let (a, b, h, q, d) = (1.0, 0.6, 0.5, 0.05, 0.08);
-    let grown = offset_body(OFF, &rounded_prism(a, b, h, q, true), &by(d))
+    let grown = offset_body(OFF, &rounded_prism(K, a, b, h, q, true).unwrap(), &by(d))
         .unwrap()
         .0;
     near(volume(&grown, 2e-3), grown_rounded(a, b, h, q, d), 1e-3);
+}
+
+/// Design 1448 (question 2013): spline-circle cylinders grown past their
+/// radius, a thin pin and a thick one. The fills about their rims are
+/// pipes certified over the band between their rails, whose whole turns
+/// fold; each encloses Steiner's volume, as its analytic twin does.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn spline_cylinders_grown_past_their_radius() {
+    use ryukei_testkit::prisms::{grown_volume, spline_cylinder};
+    for (r, h, d) in [(0.04, 0.5, 0.05), (0.5, 1.0, 0.6)] {
+        let s = spline_cylinder(K, r, h).unwrap();
+        let started = std::time::Instant::now();
+        let (o, _) = offset_body(OFF, &s, &by(d)).unwrap_or_else(|e| panic!("r {r} by {d}: {e:?}"));
+        println!("r {r} by {d}: {:.2} s", started.elapsed().as_secs_f64());
+        assert!(o.faces().any(|f| matches!(
+            o.surface(o.face(f).unwrap().surface),
+            Some(Surface::Pipe(_))
+        )));
+        near(
+            volume(&o, 2e-4),
+            grown_volume(PI * r * r, 2.0 * PI * r, h, d),
+            2e-3,
+        );
+    }
 }

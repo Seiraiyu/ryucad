@@ -185,6 +185,15 @@ pub(crate) fn global_in(
             .any(crate::check::inside_out),
         "a resolved offset is inside out"
     );
+    // Folding pipes are the envelope's inverted faces, every piece of
+    // which is dropped (design 1448).
+    debug_assert!(
+        out.faces().all(|f| !matches!(
+            &out.surfaces[out.faces[f].surface],
+            crate::geom::Surface::Pipe(p) if p.folds()
+        )),
+        "a folding pipe survived the global offset"
+    );
     if let Some((at, needed)) = past_cap(&out) {
         return Err(OffsetError::ToleranceTooLarge { at, needed }.into());
     }

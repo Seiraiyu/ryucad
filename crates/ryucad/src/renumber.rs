@@ -352,8 +352,9 @@ fn transform(
             if sweeps_it && pointer == "/axis" && node.as_str() == Some(from) {
                 return Some(json!(to));
             }
-            // A bead's path is a list of entities too (ryucad 42.D).
-            if sweeps_it && matches!(pointer, "/loops" | "/points" | "/path") {
+            // A bead's path is a list of entities too (ryucad 42.D), and an
+            // offset's open_along (45.A).
+            if sweeps_it && matches!(pointer, "/loops" | "/points" | "/path" | "/open_along") {
                 let list: Vec<Value> = node
                     .as_array()?
                     .iter()
@@ -1390,9 +1391,9 @@ mod tests {
             "width": "6 mm", "depth": "2 mm",
         });
         let offset = json!({
-            "format": 29, "kind": "ryucad.feature", "type": "form", "target": "plate",
+            "format": 32, "kind": "ryucad.feature", "type": "form", "target": "plate",
             "sketch": "t", "loops": ["l1"], "shape": "offset",
-            "height": "3 mm", "ramp": {"angle": "45 deg"},
+            "height": "3 mm", "ramp": {"angle": "45 deg"}, "open_along": ["l1"],
         });
         let f = files(&[
             ("parts/a/features/b.json", bead),
@@ -1416,6 +1417,10 @@ mod tests {
         );
         assert_eq!(
             read(&out, "parts/a/features/o.json")["loops"],
+            json!(["l1-1"])
+        );
+        assert_eq!(
+            read(&out, "parts/a/features/o.json")["open_along"],
             json!(["l1-1"])
         );
     }
