@@ -345,13 +345,13 @@ fn dirty_of(
     // Every layout key a dirty reference names: a pair rule asks the
     // copper about all of a reference's keys (a pad on each layer, a via
     // on each of its span).
-    let scope = drc::Scope::Dirty(&d);
-    let widen: Vec<super::layout::Key> = built
-        .layout
-        .items
-        .keys()
-        .chain(built.layout.holes.keys())
-        .filter(|k| !d.keys.contains(*k) && scope.reference(&built.reference(k)))
+    // Found by reference (ryueda 21.C): `keys_named` holds each key under
+    // its reference and its `#` owner, as `Scope::reference` matches them.
+    let widen: Vec<super::layout::Key> = d
+        .refs
+        .iter()
+        .flat_map(|r| built.keys_named(r))
+        .filter(|k| !d.keys.contains(*k))
         .cloned()
         .collect();
     d.keys.extend(widen);

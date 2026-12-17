@@ -58,9 +58,76 @@ pub struct Built {
     /// The copper layers' names, by index (`copper.top`, `copper.in1`,
     /// …, `copper.bottom`).
     pub layers: Vec<String>,
+    /// Every item's and hole's key by its reference, and by the owner
+    /// before a `#` in it (`<label>#graphic/<g>` under `<label>`): the
+    /// keys a dirty scope's references name, found without printing every
+    /// key's reference (ryueda 21.C).
+    pub by_ref: std::collections::HashMap<String, std::collections::BTreeSet<Key>>,
 }
 
 impl Built {
+    /// The keys `r` names, as [`crate::board::drc::Scope::reference`]
+    /// matches them: those whose reference is `r` or is `r#…`.
+    pub fn keys_named(&self, r: &str) -> impl Iterator<Item = &Key> {
+        self.by_ref.get(r).into_iter().flatten()
+    }
+
+    fn names(&self, k: &Key) -> (String, Option<String>) {
+        let r = self.reference(k);
+        let owner = r.split_once('#').map(|(a, _)| a.to_owned());
+        (r, owner)
+    }
+
+    /// Indexes a key of the layout by its reference now.
+    pub(crate) fn index_key(&mut self, k: &Key) {
+        let (r, owner) = self.names(k);
+        for n in std::iter::once(r).chain(owner) {
+            self.by_ref.entry(n).or_default().insert(k.clone());
+        }
+    }
+
+    /// Takes a key out of the index, by its reference now.
+    pub(crate) fn unindex_key(&mut self, k: &Key) {
+        let (r, owner) = self.names(k);
+        for n in std::iter::once(r).chain(owner) {
+            if let Some(ks) = self.by_ref.get_mut(&n) {
+                ks.remove(k);
+                if ks.is_empty() {
+                    self.by_ref.remove(&n);
+                }
+            }
+        }
+    }
+
+    /// Every key of a pad by occurrence and pad name: its copper on each
+    /// layer and its drill.
+    pub(crate) fn pad_keys(&self, occ: &str, pad: &str) -> Vec<Key> {
+        let lo = Key::Pad {
+            occ: occ.to_owned(),
+            pad: pad.to_owned(),
+            layer: 0,
+        };
+        let hi = Key::Pad {
+            occ: occ.to_owned(),
+            pad: pad.to_owned(),
+            layer: u8::MAX,
+        };
+        let drill = Key::PadDrill {
+            occ: occ.to_owned(),
+            pad: pad.to_owned(),
+        };
+        let mut out: Vec<Key> = self
+            .layout
+            .items
+            .range(lo..=hi)
+            .map(|(k, _)| k.clone())
+            .collect();
+        if self.layout.holes.contains_key(&drill) {
+            out.push(drill);
+        }
+        out
+    }
+
     /// The reference a key prints as: a pad's (its drill's too),
     /// `<board>:track/<id>`, `<board>:via/<id>`, `<board>:hole/<id>`.
     pub fn reference(&self, k: &Key) -> String {
@@ -315,12 +382,24 @@ pub fn build(board: &str, s: &BoardShapes) -> Built {
             )
         })
         .collect();
-    Built {
+    let mut b = Built {
         board: board.to_owned(),
         layout,
         pads,
         layers: names,
+        by_ref: Default::default(),
+    };
+    let keys: Vec<Key> = b
+        .layout
+        .items
+        .keys()
+        .chain(b.layout.holes.keys())
+        .cloned()
+        .collect();
+    for k in &keys {
+        b.index_key(k);
     }
+    b
 }
 
 #[cfg(test)]

@@ -314,6 +314,17 @@ impl Connectivity {
             None => {
                 self.pads.edit(&pads_gone, pad_infos);
                 self.courtyards.edit(yards_gone, yards_new);
+                // The keys whose reference may change: those edited, and
+                // the pads whose reference the pads' map renames. Out of
+                // the reference index now, back in once edited.
+                let mut renamed: BTreeSet<Key> =
+                    items.keys().chain(holes.keys()).cloned().collect();
+                for (occ, pad) in pads_gone.iter().chain(pads_new.iter().map(|(k, _)| k)) {
+                    renamed.extend(self.built.pad_keys(occ, pad));
+                }
+                for k in &renamed {
+                    self.built.unindex_key(k);
+                }
                 let l = &mut self.built.layout;
                 for (k, (_, b)) in &items {
                     match b {
@@ -331,8 +342,28 @@ impl Connectivity {
                     self.built.pads.remove(k);
                 }
                 self.built.pads.extend(pads_new);
+                let renamed_board = self.built.board != board;
                 self.built.board = board.to_owned();
                 self.built.layers = names;
+                if renamed_board {
+                    // Every reference names the board.
+                    self.built.by_ref.clear();
+                    renamed = self
+                        .built
+                        .layout
+                        .items
+                        .keys()
+                        .chain(self.built.layout.holes.keys())
+                        .cloned()
+                        .collect();
+                }
+                for k in &renamed {
+                    if self.built.layout.items.contains_key(k)
+                        || self.built.layout.holes.contains_key(k)
+                    {
+                        self.built.index_key(k);
+                    }
+                }
                 std::mem::replace(
                     &mut self.built.layout.points,
                     layout::points_of(n, &s.pads, &s.holes),
