@@ -23,6 +23,7 @@ pub mod activity;
 pub mod altium;
 pub mod anchor;
 pub mod annotate;
+pub mod batch;
 pub mod board;
 pub mod cascade;
 pub mod checks;

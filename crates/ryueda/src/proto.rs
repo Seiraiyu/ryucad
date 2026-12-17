@@ -69,6 +69,16 @@ impl VersionInfo {
     }
 }
 
+/// One op of a `batch` (ryueda 15.B): a request by its JSON-RPC method
+/// and params, as a line of `session --stdio` would send it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BatchOp {
+    pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
+}
+
 /// One conflict settled by `merge.resolve`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3171,6 +3181,146 @@ pub struct Call {
     pub preview: Preview,
 }
 
+/// Every write's method (ryueda 15.B): what [`Request::mutates`] lists,
+/// by method. `batch::batchable` reads it, since a method alone can't be
+/// asked; `writes_are_the_requests_that_mutate` keeps the two the same.
+pub const WRITES: &[&str] = &[
+    "lib.add",
+    "lib.pin",
+    "lib.update",
+    "doctor.repair",
+    "merge.resolve",
+    "project.edit",
+    "symbol.create",
+    "symbol.edit",
+    "symbol.delete",
+    "footprint.create",
+    "footprint.edit",
+    "footprint.delete",
+    "libcomp.create",
+    "libcomp.edit",
+    "libcomp.sim.set",
+    "libcomp.sim.clear",
+    "libcomp.si.set",
+    "libcomp.si.clear",
+    "libcomp.delete",
+    "import.kicad",
+    "import.altium",
+    "import.forget",
+    "import.design",
+    "import.update",
+    "rail.add",
+    "rail.edit",
+    "tag",
+    "annotate",
+    "annotate.lock",
+    "annotate.unlock",
+    "style.set",
+    "style.unset",
+    "style.rule",
+    "style.palette",
+    "rail.delete",
+    "class.add",
+    "class.edit",
+    "class.delete",
+    "design.create",
+    "design.edit",
+    "design.delete",
+    "preset.create",
+    "preset.edit",
+    "preset.delete",
+    "sim.create",
+    "sim.edit",
+    "sim.delete",
+    "review.record.add",
+    "review.record.finding",
+    "review.record.close",
+    "comment.add",
+    "comment.reply",
+    "comment.claim",
+    "comment.resolve",
+    "comment.reject",
+    "comment.reopen",
+    "comment.edit",
+    "comment.delete",
+    "comment.apply",
+    "assuming",
+    "board.create",
+    "board.rules.set",
+    "board.rules.unset",
+    "board.waive",
+    "board.waive_import",
+    "board.group.move",
+    "board.keepout.add",
+    "board.si.channel.add",
+    "board.si.channel.edit",
+    "board.si.channel.delete",
+    "board.text.add",
+    "board.drawing.add",
+    "board.drawing.edit",
+    "board.drawing.delete",
+    "board.keepout.edit",
+    "board.keepout.delete",
+    "board.pour.add",
+    "board.pour.edit",
+    "board.pour.delete",
+    "board.group.flip",
+    "board.edit",
+    "board.envelope.apply",
+    "board.envelope.detach",
+    "board.delete",
+    "board.place",
+    "board.unplace",
+    "board.route",
+    "board.pair",
+    "board.tune",
+    "board.track.drag",
+    "board.via.move",
+    "board.track.add",
+    "board.track.edit",
+    "board.track.delete",
+    "board.unroute",
+    "board.fanout",
+    "board.swap",
+    "board.via.add",
+    "board.via.edit",
+    "board.via.delete",
+    "board.hole.add",
+    "board.hole.delete",
+    "block.create",
+    "block.edit",
+    "block.delete",
+    "component.add",
+    "component.edit",
+    "component.delete",
+    "connect",
+    "disconnect",
+    "nc",
+    "net.add",
+    "net.edit",
+    "net.rename",
+    "net.join",
+    "net.delete",
+    "instance.add",
+    "instance.edit",
+    "instance.delete",
+    "erc.waive",
+    "erc.configure",
+    "lint.configure",
+    "standards.set",
+    "parts.configure",
+    "pdm.init",
+    "pdm.new_id",
+    "pdm.configure",
+    "props.set",
+    "release.propose",
+    "release.obsolete",
+    "layout",
+    "layout.place",
+    "undo",
+    "redo",
+];
+
 /// Requests whose own `dry_run` field is theirs (each runs its dry run
 /// itself): the key stays in their params.
 pub const OWN_DRY: [&str; 11] = [
@@ -3329,6 +3479,39 @@ impl ryu_session::client::Call for Request {
 
 #[cfg(test)]
 mod tests {
+    /// Each variant `mutates()` lists, by its serde rename, is in
+    /// [`super::WRITES`], and nothing else is.
+    #[test]
+    fn writes_are_the_requests_that_mutate() {
+        let text = include_str!("proto.rs");
+        let body = text
+            .split("pub fn mutates(&self) -> bool {")
+            .nth(1)
+            .unwrap()
+            .split("pub fn mutates_ignoring_dry")
+            .next()
+            .unwrap();
+        let mut want: Vec<String> = Vec::new();
+        for s in body.split("Request::").skip(1) {
+            let v: String = s
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            let at = [" {", ",", "{"]
+                .iter()
+                .find_map(|end| text.find(&format!("\n    {v}{end}")));
+            let Some(at) = at else { continue };
+            let head = &text[..at];
+            let r = head.rfind("rename = \"").unwrap();
+            want.push(head[r + 10..].split('"').next().unwrap().to_owned());
+        }
+        want.sort();
+        want.dedup();
+        let mut got: Vec<String> = super::WRITES.iter().map(|s| (*s).to_owned()).collect();
+        got.sort();
+        assert_eq!(got, want, "WRITES must list every method mutates() does");
+    }
+
     use super::*;
 
     /// ryueda 15.A: `OWN_DRY` names exactly the requests with a `dry_run`
