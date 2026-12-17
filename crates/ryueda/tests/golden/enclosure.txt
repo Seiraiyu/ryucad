@@ -1,5 +1,5 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
-board.enclosure.drc 030b683c716ce7831f2ad802d6aec802
+board.enclosure.drc 0694762689b5b3dfa44048dac5dc919b
 board.enclosure.ipc2581 3ee7974bca967bed15a165db5376e98a
 board.enclosure.mcad 9cc42095cfba97a2bea27098cc16a078
 board.enclosure.show c003a6788683bf1c5f108967e563c3d7

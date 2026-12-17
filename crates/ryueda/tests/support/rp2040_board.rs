@@ -14,8 +14,12 @@
 //! by hand for ryueda-release 3p2.A (#1475, #1565): writes the round made
 //! that added an error a later write settled take `--allow-errors`; r144's
 //! via sits straight below U3/13; vsys1, vd22 and vxout move off their own
-//! nets' pads; and U3/57's nine thermal vias are waived (drc_via_in_pad,
-//! "thermal vias in EP, intended").
+//! nets' pads (ryueda 16.A moved gy1, vsys1, vd22 and vxout again, and
+//! v3c14, gc14, vbus6 and ven1, off their pads by its 0.10 mm same-net
+//! spacing); and U3/57's nine thermal
+//! vias were waived (drc_via_in_pad,
+//! "thermal vias in EP, intended") until ryueda 16.A, whose `filled`
+//! default on jlc-4l lets vias wholly in a pad in, so the waivers went.
 
 #![allow(dead_code)]
 
@@ -4205,6 +4209,9 @@ pub fn script() -> Vec<Vec<String>> {
             "--mode",
             "strict",
         ],
+        // By hand for ryueda 16.A: the round put gy1 at 33.75,11.75, 0.05 mm
+        // from Y1/4's copper, under the 0.10 mm smd_pad/via same-net spacing
+        // (drc_same_net_spacing), so it goes 0.1 mm further from the pad.
         &[
             "board",
             "via",
@@ -4212,7 +4219,7 @@ pub fn script() -> Vec<Vec<String>> {
             "pico",
             "gy1",
             "--to",
-            "33.75,11.75",
+            "33.85,11.75",
             "--mode",
             "strict",
         ],
@@ -5207,11 +5214,23 @@ pub fn script() -> Vec<Vec<String>> {
         &["board", "place", "pico", "J3", "--ref-at", "1.8,0"],
         &["board", "place", "pico", "J4", "--ref-at", "-1.8,0"],
         &["board", "place", "pico", "J5", "--ref-at", "1.7,-1.3"],
-        // #1475: the via off C13/1 and JP4/1, its pads' own net (drc_via_in_pad).
+        // #1475: the via off C13/1 and JP4/1, its pads' own net (drc_via_in_pad);
+        // ryueda 16.A: from 9.1,17.5 (0.025 mm from C13/1, under the 0.10 mm
+        // smd_pad/via same-net spacing) to `board find-site`'s nearest site.
         &[
-            "board", "via", "move", "pico", "vsys1", "--to", "9.1,17.5", "--mode", "strict",
+            "board",
+            "via",
+            "move",
+            "pico",
+            "vsys1",
+            "--to",
+            "9.55,17.3",
+            "--mode",
+            "strict",
         ],
-        // #1475: the via off D2/2, its pads' own net (drc_via_in_pad).
+        // #1475: the via off D2/2, its pads' own net (drc_via_in_pad); ryueda
+        // 16.A: from 43.5,15.35 (0.025 mm from D2/2, under the same-net
+        // spacing) to `board find-site`'s nearest site.
         &[
             "board",
             "via",
@@ -5219,11 +5238,13 @@ pub fn script() -> Vec<Vec<String>> {
             "pico",
             "vd22",
             "--to",
-            "43.5,15.35",
+            "43.0,15.15",
             "--mode",
             "strict",
         ],
-        // #1475: the via off R10/1, its pads' own net (drc_via_in_pad).
+        // #1475: the via off R10/1, its pads' own net (drc_via_in_pad); ryueda
+        // 16.A: from 28.2,10.75 (0.013 mm from R10/1 on the bottom, under the
+        // same-net spacing) to the nearest point clear of R10/1 by it.
         &[
             "board",
             "via",
@@ -5231,91 +5252,61 @@ pub fn script() -> Vec<Vec<String>> {
             "pico",
             "vxout",
             "--to",
-            "28.2,10.75",
+            "28.275,10.675",
             "--mode",
             "strict",
         ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        // By hand for ryueda 16.A: four vias the round's routes placed by
+        // 3p2.A's 0.09 mm floor lie 0.075 to 0.0995 mm from a pad of their
+        // own net, under the 0.10 mm smd_pad/via same-net spacing; each
+        // moves 0.025 mm off its pad.
         &[
             "board",
-            "waive",
+            "via",
+            "move",
             "pico",
-            "1360ab8bfad8ddf9",
-            "--reason",
-            "thermal vias in EP, intended",
+            "v3c14",
+            "--to",
+            "17.625,13.6",
+            "--mode",
+            "strict",
         ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
         &[
             "board",
-            "waive",
+            "via",
+            "move",
             "pico",
-            "fe07bcafdb0da666",
-            "--reason",
-            "thermal vias in EP, intended",
+            "gc14",
+            "--to",
+            "14.375,13.6",
+            "--mode",
+            "strict",
         ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
         &[
             "board",
-            "waive",
+            "via",
+            "move",
             "pico",
-            "43c3942b612ce8cc",
-            "--reason",
-            "thermal vias in EP, intended",
+            "vbus6",
+            "--to",
+            "49.025,9.7",
+            "--mode",
+            "strict",
         ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
         &[
             "board",
-            "waive",
+            "via",
+            "move",
             "pico",
-            "6680f283d16573da",
-            "--reason",
-            "thermal vias in EP, intended",
+            "ven1",
+            "--to",
+            "11.275,15.9",
+            "--mode",
+            "strict",
         ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "pico",
-            "eb8b28808ce53052",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "pico",
-            "edbbfe12ea456c83",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "pico",
-            "57515d1ad04dc69f",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "pico",
-            "2f3e0169a55a39ac",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
-        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
-        &[
-            "board",
-            "waive",
-            "pico",
-            "f67f9b120388e6a1",
-            "--reason",
-            "thermal vias in EP, intended",
-        ],
+        // U3/57's thermal vias lie wholly in the exposed pad, which jlc-4l
+        // fills and caps (ryueda 16.A's `via_in_pad` rule, `filled`): no
+        // finding, nothing to waive; the export's manifest lists them.
     ];
     commands
         .iter()
@@ -5325,8 +5316,8 @@ pub fn script() -> Vec<Vec<String>> {
 
 /// The board placed, poured and ruled, with none of its copper (ryueda
 /// 17.C's fanout and 17.D's round start here): [`script`] without its
-/// routes, pairs, tunes, tracks and vias, and the waivers of its thermal
-/// vias' findings (#1475), which waive nothing without them.
+/// routes, pairs, tunes, tracks and vias (and any waiver, which would
+/// waive nothing without them).
 pub fn placed() -> Vec<Vec<String>> {
     script()
         .into_iter()

@@ -1454,6 +1454,62 @@ pub enum Request {
     },
     #[serde(rename = "board.rules.explain")]
     BoardRulesExplain { board: String, refs: Vec<String> },
+    /// The rule catalogue (ryueda 16.A).
+    #[serde(rename = "board.rules.kinds")]
+    BoardRulesKinds {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        only: Option<String>,
+    },
+    /// A scoped rule (ryueda 16.A).
+    #[serde(rename = "board.rules.add")]
+    BoardRulesAdd {
+        board: String,
+        id: String,
+        scope: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope2: Option<serde_json::Value>,
+        priority: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        set: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "board.rules.edit")]
+    BoardRulesEdit {
+        board: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope2: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_scope2: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        set: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unset: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "board.rules.remove")]
+    BoardRulesRemove {
+        board: String,
+        ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    #[serde(rename = "board.rules.severity")]
+    BoardRulesSeverity {
+        board: String,
+        set: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
     /// Text on a non-copper layer, centred on `at`, mirrored on a bottom layer.
     #[serde(rename = "board.text.add")]
     BoardTextAdd {
@@ -3061,6 +3117,10 @@ impl Request {
                 | Request::BoardCreate { .. }
                 | Request::BoardRulesSet { .. }
                 | Request::BoardRulesUnset { .. }
+                | Request::BoardRulesAdd { .. }
+                | Request::BoardRulesEdit { .. }
+                | Request::BoardRulesRemove { .. }
+                | Request::BoardRulesSeverity { .. }
                 | Request::BoardWaive { .. }
                 | Request::BoardWaiveImport { .. }
                 | Request::BoardGroupMove { .. }
