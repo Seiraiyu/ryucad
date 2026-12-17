@@ -1156,7 +1156,7 @@ mod tests {
         );
         let f = Feature::from_json(&v, Unit::Mm, &Env::new(&p)).unwrap();
         assert_eq!(f.format(), SYSTEM_FORMAT);
-        assert!(SYSTEM_FORMAT <= crate::doc::files::FEATURE_FORMAT);
+        const { assert!(SYSTEM_FORMAT <= crate::doc::files::FEATURE_FORMAT) };
         let names = crate::doc::files::feature_names(&v);
         assert!(names.contains("w") && names.contains("turn"), "{names:?}");
         let mut renamed = v.clone();
