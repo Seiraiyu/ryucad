@@ -25,5 +25,8 @@ mod tpms;
 
 pub use octree::{Classified, Field, Volume};
 
+pub mod mesh;
 #[cfg(feature = "testing")]
 pub mod testing;
+
+pub use mesh::FieldMesh;
