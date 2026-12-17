@@ -430,6 +430,17 @@ pub fn context_menu(r: &egui::Response, w: &mut Window) {
             w.asking = Some(crate::core::act::Asking::Class(String::new()));
             ui.close();
         }
+        // The rules between two board items (ryueda 19.D).
+        let two = w.board.as_ref().is_some_and(|b| {
+            sel.len() == 2 && sel.iter().all(|r| r.starts_with(&format!("{}:", b.id)))
+        });
+        if ui
+            .add_enabled(two, egui::Button::new("Why? (rules between these two)"))
+            .clicked()
+        {
+            w.explain_selection();
+            ui.close();
+        }
     });
 }
 

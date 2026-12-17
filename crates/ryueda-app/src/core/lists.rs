@@ -802,6 +802,7 @@ mod tests {
             refs: refs.iter().map(|r| r.to_string()).collect(),
             at: None,
             waived,
+            rule: None,
         };
         let b = crate::core::board::Board {
             id: "b".into(),

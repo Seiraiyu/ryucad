@@ -46,6 +46,7 @@ fn tree(ui: &mut egui::Ui, w: &mut Window) {
 }
 
 fn page(ui: &mut egui::Ui, w: &mut Window) {
+    why(ui, w);
     let Some(n) = w.rules.chosen.clone() else {
         ui.weak("Choose rules on the left");
         return;
@@ -524,4 +525,61 @@ fn lint(ui: &mut egui::Ui, w: &mut Window) {
             "Lint",
         );
     }
+}
+
+/// Why?: `board rules explain`'s answer for the two items asked, each
+/// rule between them with its value and source, and the scoped rules
+/// that matched.
+fn why(ui: &mut egui::Ui, w: &mut Window) {
+    let Some(v) = w.rules.explained.clone() else {
+        return;
+    };
+    let mut close = false;
+    egui::CollapsingHeader::new("Why?")
+        .default_open(true)
+        .show(ui, |ui| {
+            // A value is a bare number or {value, source}.
+            let shown = |r: &serde_json::Value| {
+                let nm = r["value"].as_i64().or(r.as_i64());
+                let src = r["source"]
+                    .as_str()
+                    .map(|s| format!(" ({s})"))
+                    .unwrap_or_default();
+                nm.map(|n| format!("{}{src}", mm(n)))
+            };
+            if let Some(pair) = v.get("pair")
+                && let Some(c) = shown(&pair["clearance_nm"])
+            {
+                ui.label(format!("Clearance between them {c}"));
+            }
+            for item in v["items"].as_array().into_iter().flatten() {
+                ui.strong(format!(
+                    "{} (net {}, class {})",
+                    item["reference"].as_str().unwrap_or("?"),
+                    item["net"].as_str().unwrap_or("—"),
+                    item["class"].as_str().unwrap_or("—")
+                ));
+                for (k, r) in item.as_object().into_iter().flatten() {
+                    if let (Some(key), Some(x)) = (k.strip_suffix("_nm"), shown(r)) {
+                        ui.label(format!("{} {x}", key.replace('_', " ")));
+                    }
+                }
+                for s in item["scoped"].as_array().into_iter().flatten() {
+                    ui.weak(format!(
+                        "rule {} {}",
+                        s["id"].as_str().unwrap_or("?"),
+                        if s["applies"] == true {
+                            "applies"
+                        } else {
+                            "doesn't apply"
+                        }
+                    ));
+                }
+            }
+            close = ui.button("Close").clicked();
+        });
+    if close {
+        w.rules.explained = None;
+    }
+    ui.separator();
 }

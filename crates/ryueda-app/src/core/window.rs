@@ -750,6 +750,44 @@ impl Window {
         self.ask_rules();
     }
 
+    /// Opens the Rules tile at the rule that judged `f` (ryueda 19.D):
+    /// 16.A's `details.rule` is `{id?, kind, source}` or a source string
+    /// (`rule:u1`, `class:power`, `board`, `preset:jlc-4l`).
+    pub fn show_rule_of(&mut self, f: &crate::core::board::Finding) {
+        use crate::core::rules::Node;
+        let Some(r) = &f.rule else { return };
+        let source = r["source"].as_str().or(r.as_str()).unwrap_or_default();
+        let node = match (r["id"].as_str(), source.split_once(':')) {
+            (Some(id), _) => Node::Scoped(id.to_owned()),
+            (None, Some(("rule", id))) => Node::Scoped(id.to_owned()),
+            (None, Some(("class", id))) => Node::Class(id.to_owned()),
+            (None, Some(("preset", _))) => Node::Preset,
+            _ => Node::Board,
+        };
+        self.open_rules();
+        self.rules.choose(node);
+    }
+
+    /// `board.rules.explain` of the two selected board items: each rule
+    /// between them, its value and its source.
+    pub fn explain_selection(&mut self) {
+        let Some(b) = self.board.as_ref().map(|b| b.id.clone()) else {
+            return;
+        };
+        let refs: Vec<String> = self
+            .selection
+            .iter()
+            .filter_map(|r| r.strip_prefix(&format!("{b}:")).map(str::to_owned))
+            .collect();
+        if refs.len() == 2 {
+            self.open_rules();
+            self.send(
+                req("board.rules.explain", json!({"board": b, "refs": refs})),
+                Why::Explain,
+            );
+        }
+    }
+
     /// The preset page's "Change the board's preset…": the Stackup tile
     /// opens at Change preset (ryueda 19.D, Task 21 fills it in).
     pub fn open_stackup_at_preset(&mut self) {}
@@ -3133,6 +3171,46 @@ pub(crate) mod tests {
         ] {
             assert!(Call::from_rpc(m, Some(p.clone())).is_ok(), "{m} {p}");
         }
+    }
+
+    #[test]
+    fn a_findings_rule_opens_its_page_and_two_items_explain() {
+        let mut w = Window::for_test();
+        let f = crate::core::board::Finding {
+            id: "f1".into(),
+            code: "drc_clearance".into(),
+            severity: "error".into(),
+            message: "too close".into(),
+            refs: vec!["b1:track/t1".into(), "b1:track/t2".into()],
+            at: None,
+            waived: false,
+            rule: Some(json!({"id": "u1", "kind": "clearance", "source": "rule:u1"})),
+        };
+        w.show_rule_of(&f);
+        assert_eq!(
+            w.rules.chosen,
+            Some(crate::core::rules::Node::Scoped("u1".into()))
+        );
+        assert!(w.take_open_rules());
+        let g = crate::core::board::Finding {
+            rule: Some(json!("class:power")),
+            ..f.clone()
+        };
+        w.show_rule_of(&g);
+        assert_eq!(
+            w.rules.chosen,
+            Some(crate::core::rules::Node::Class("power".into()))
+        );
+        w.show_board("b1");
+        w.selection = vec!["b1:track/t1".into(), "b1:track/t2".into()];
+        w.sent_for_test();
+        w.explain_selection();
+        let ex = w
+            .sent_for_test()
+            .into_iter()
+            .find(|a| a.method == "board.rules.explain")
+            .unwrap();
+        assert_eq!(ex.params["refs"], json!(["track/t1", "track/t2"]));
     }
 
     #[test]

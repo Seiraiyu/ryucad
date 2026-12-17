@@ -692,6 +692,15 @@ fn findings(ui: &mut egui::Ui, w: &mut Window) {
                                 if b.on_hover_text(&f.code).clicked() {
                                     w.show_board_finding(f);
                                 }
+                                // The rule that judged it (ryueda 19.D).
+                                if f.rule.is_some()
+                                    && ui
+                                        .add(egui::Button::new("Rule").small())
+                                        .on_hover_text("Open the rule that judged it")
+                                        .clicked()
+                                {
+                                    w.show_rule_of(f);
+                                }
                                 ui.strong(head);
                                 ui.label(&f.message);
                             });
