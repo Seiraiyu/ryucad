@@ -855,3 +855,170 @@ fn a_painted_edge_hides_behind_faces_in_front_of_it() {
     assert_eq!(at(&under, mid.0, mid.1), at(&plain, mid.0, mid.1));
     assert!(close(&at(&under, side.0, side.1), srgb(hover), 3));
 }
+
+/// A model of `n` occurrences (`c0/s`, `c1/s`, …) of one body, `mesh`, 2 cm
+/// apart along x, each drawn as `looks` says by its index (`None`: plain).
+fn placed_bodies(
+    mesh: ryucad::mesh::WireMesh,
+    looks: &[Option<ryucad_app::core::appearance::Look>],
+) -> ryucad_app::core::model::Model {
+    use ryucad_app::core::model::Model;
+    use serde_json::json;
+    let occurrences: Vec<serde_json::Value> = (0..looks.len())
+        .map(|i| {
+            json!({"path": format!("c{i}"), "part": "body",
+                   "solids": [{"solid": "s", "hash": "h"}],
+                   "pose": {"origin_m": [i as f64 * 0.02, 0, 0], "z": [0, 0, 1], "x": [1, 0, 0]}})
+        })
+        .collect();
+    let mut model = Model::default();
+    let want = model.apply_part(&json!({"part": "row", "revision": "r", "kind": "assembly",
+        "features": [], "solids": [], "occurrences": occurrences}));
+    assert_eq!(want.len(), looks.len());
+    let body = ryucad::mesh::WireBody {
+        feature: "c0/s".into(),
+        hash: "h".into(),
+        mesh: Ok(mesh),
+    };
+    assert!(model.take_mesh("row", body));
+    let mut by_key = std::collections::BTreeMap::new();
+    for (i, l) in looks.iter().enumerate() {
+        if let Some(l) = l {
+            by_key.insert(("row".to_owned(), format!("c{i}/s")), Arc::new(l.clone()));
+        }
+    }
+    model.looks = Arc::new(by_key);
+    model
+}
+
+/// A look of one colour, with the faces named in `glass` half opaque.
+fn look(id: u64, rgb: [f32; 3], glass: &[[u8; 16]]) -> ryucad_app::core::appearance::Look {
+    use ryucad_app::core::appearance::{Face, Look};
+    let base = Face {
+        colour: Some(rgb),
+        opacity: 1.0,
+        file: false,
+    };
+    let faces = glass
+        .iter()
+        .map(|n| {
+            (
+                ryucad::mesh::name_hex(n),
+                Face {
+                    opacity: 0.5,
+                    ..base
+                },
+            )
+        })
+        .collect();
+    Look { id, base, faces }
+}
+
+/// #1694: a coloured body of more triangles than the device's largest
+/// buffer holds at 120 bytes each (2.24 million at wgpu's 256 MiB)
+/// uploads without a validation error, which crashed the window.
+/// The triangles are one triangle repeated, so the mesh itself is small.
+#[test]
+fn a_coloured_body_past_the_largest_buffer_uploads() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    use ryucad::mesh::{WireFace, WireMesh};
+    let limit = device.limits().max_buffer_size;
+    let n = u32::try_from(limit / 120 + 1000).unwrap();
+    let mesh = WireMesh {
+        origin: [0.0; 3],
+        chord: 0.0,
+        angle: 0.0,
+        positions: vec![[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [0.0, 0.01, 0.0]],
+        corners: vec![
+            (0, [0.0, 0.0, 1.0]),
+            (1, [0.0, 0.0, 1.0]),
+            (2, [0.0, 0.0, 1.0]),
+        ],
+        triangles: vec![[0, 1, 2]; n as usize],
+        faces: vec![WireFace {
+            name: [1; 16],
+            corners: (0, 3),
+            triangles: (0, n),
+        }],
+        edges: Vec::new(),
+        vertices: Vec::new(),
+        faults: Vec::new(),
+    };
+    let model = placed_bodies(mesh, &[Some(look(1, [1.0, 0.0, 0.0], &[]))]);
+    let mut scene = Scene::new(&device, &adapter);
+    let scope = device.push_error_scope(eframe::wgpu::ErrorFilter::Validation);
+    scene.sync(&device, &model, [0.0; 3]);
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "{error:?}");
+    queue.submit([]);
+}
+
+/// The same scene drawn with every buffer cut small (a few triangles
+/// each) is the same pixels as drawn whole: plain, coloured and
+/// translucent faces, edges and a painted face (#1694).
+#[test]
+fn bodies_cut_into_small_buffers_draw_as_whole_ones() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    let model = placed_bodies(
+        cube(0.01),
+        &[
+            None,
+            Some(look(1, [1.0, 0.0, 0.0], &[])),
+            Some(look(2, [0.0, 0.0, 1.0], &[[5; 16]])),
+        ],
+    );
+    let picker = Picker::new(&model);
+    let (lo, hi) = picker.bounds().unwrap();
+    let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+    let camera = view::frame(lo, hi, StandardView::Iso, view::DEFAULT_PROJECTION);
+    let pr = Projector::new(&camera, 1.0, centre, 0.02);
+    let painted = [(
+        ("row".to_owned(), "c1/s".to_owned()),
+        2usize,
+        linear(theme::NOTE),
+    )];
+    let size = 200u32;
+    let draw = |max: Option<u64>| {
+        let mut scene = Scene::new(&device, &adapter);
+        if let Some(m) = max {
+            scene.set_max_buffer(&device, m);
+        }
+        scene.sync(&device, &model, centre);
+        let list = DrawList {
+            reference: centre,
+            matrix: pr.matrix(centre),
+            perspective: pr.line_pull(),
+            light: scene::light(&camera),
+            edges: true,
+            faces: &painted,
+            background: theme::BACKGROUND,
+            overlay: &[],
+            glass: &[],
+        };
+        scene.render(&device, &queue, [size, size], &list);
+        (
+            scene.buffers(),
+            scene.read_pixels(&device, &queue).unwrap().2,
+        )
+    };
+    let (whole_buffers, whole) = draw(None);
+    // 160 bytes: four vertices, so one triangle (three) a buffer; the
+    // plain cube's 24 corners don't fit one, so it is drawn unindexed.
+    let (cut_buffers, cut) = draw(Some(160));
+    assert!(
+        cut_buffers >= whole_buffers + 25,
+        "{cut_buffers} buffers cut, {whole_buffers} whole"
+    );
+    let lit = whole
+        .chunks(4)
+        .filter(|c| !close(&c[..3], srgb(theme::BACKGROUND), 8))
+        .count();
+    assert!(lit > 2000, "drew {lit} pixels");
+    assert!(whole == cut, "the cut scene's pixels differ");
+}
