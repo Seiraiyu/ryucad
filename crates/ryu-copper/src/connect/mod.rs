@@ -520,6 +520,11 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         &self.bodies
     }
 
+    /// The index of holes' drills, all on its one layer.
+    pub fn drills(&self) -> &Index<K> {
+        &self.drills
+    }
+
     /// An item's pieces' bodies, by piece: a plain item's own solids
     /// (exact), a resolved item's polygons as bodies (with their bound).
     pub fn piece_bodies(&self, key: &K) -> Vec<(u32, Body)> {

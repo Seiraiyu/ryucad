@@ -208,7 +208,7 @@ pub fn put_graphics(n: usize, graphics: &[CopperGraphicInfo], items: &mut BTreeM
     }
 }
 
-fn hole_key(h: &HoleInfo) -> Key {
+pub(crate) fn hole_key(h: &HoleInfo) -> Key {
     match &h.of {
         HoleOf::Pad { occ, pad } => Key::PadDrill {
             occ: occ.clone(),

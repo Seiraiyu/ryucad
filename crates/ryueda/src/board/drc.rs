@@ -1388,24 +1388,60 @@ pub fn rings(c: &Connectivity, s: &BoardShapes, preset: &Preset, scope: Scope) -
 
 /// Two holes' walls closer than the rule: the via rule when both are
 /// vias', the general one otherwise.
-pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) -> Vec<Finding> {
+pub fn hole_spacing(
+    c: &Connectivity,
+    s: &BoardShapes,
+    board: &str,
+    preset: &Preset,
+    scope: Scope,
+) -> Vec<Finding> {
     let wide = preset.hole_spacing_nm.max(preset.via_hole_spacing_nm);
     let is_via = |h: &super::shapes::HoleInfo| matches!(h.of, super::shapes::HoleOf::Via(_));
     let opts = BodyOptions::default();
-    let index = ryu_copper::index::Index::from_bodies(
-        1,
-        s.holes
-            .iter()
-            .enumerate()
-            .map(|(i, h)| (i, 0, h.shape.body()))
-            .collect(),
-        opts,
-    );
-    index
+    // The pairs judged, each lesser index first: every pair near enough,
+    // or in a dirty scope each dirty hole's, found by the copper's drills
+    // (ryueda 21.C), which are these holes' bodies by layout key.
+    let pairs: Vec<(usize, usize)> = match scope {
+        Scope::All => ryu_copper::index::Index::from_bodies(
+            1,
+            s.holes
+                .iter()
+                .enumerate()
+                .map(|(i, h)| (i, 0, h.shape.body()))
+                .collect(),
+            opts,
+        )
         .pairs(0, wide)
+        .into_iter()
+        .map(|p| (p.a, p.b))
+        .collect(),
+        Scope::Dirty(_) => {
+            let at: HashMap<Key, usize> = s
+                .holes
+                .iter()
+                .enumerate()
+                .map(|(i, h)| (super::layout::hole_key(h), i))
+                .collect();
+            let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+            for (i, h) in s.holes.iter().enumerate() {
+                if !scope.reference(&h.owner) {
+                    continue;
+                }
+                for n in c.copper.drills().near_body(0, &h.shape.body(), wide) {
+                    if let Some(&j) = at.get(&n.key)
+                        && j != i
+                    {
+                        pairs.insert((i.min(j), i.max(j)));
+                    }
+                }
+            }
+            pairs.into_iter().collect()
+        }
+    };
+    pairs
         .into_par_iter()
-        .filter_map(|p| {
-            let (a, b) = (&s.holes[p.a], &s.holes[p.b]);
+        .filter_map(|(pa, pb)| {
+            let (a, b) = (&s.holes[pa], &s.holes[pb]);
             if !scope.reference(&a.owner) && !scope.reference(&b.owner) {
                 return None;
             }
@@ -1511,7 +1547,13 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
 }
 
 /// Courtyards touching, and courtyards judged by their box.
-pub fn courtyards(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> Vec<Finding> {
+pub fn courtyards(
+    c: &Connectivity,
+    s: &BoardShapes,
+    board: &str,
+    rules: &Rules,
+    scope: Scope,
+) -> Vec<Finding> {
     let gap = rules.courtyard_clearance().value;
     let opts = BodyOptions::default();
     let mut out: Vec<Finding> = s
@@ -1529,24 +1571,63 @@ pub fn courtyards(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> 
             )
         })
         .collect();
-    let bodies: Vec<Body> = s
-        .courtyards
-        .iter()
-        .map(|c| Body::of_shape(&c.shape, &opts))
-        .collect();
-    let index = ryu_copper::index::Index::from_bodies(
-        1,
-        bodies
-            .iter()
-            .enumerate()
-            .map(|(i, b)| (i, 0, b.clone()))
-            .collect(),
-        opts,
-    );
-    let found: Vec<Finding> = index
-        .pairs(0, gap)
+    // The pairs judged, each lesser index first, with their bodies: every
+    // pair near enough, or in a dirty scope each dirty courtyard's, found
+    // in the kept index (ryueda 21.C), which holds each side on a layer.
+    let keys = super::kept::Courtyards::keys(&s.courtyards);
+    let index = &c.courtyards.index;
+    let body = |i: usize| index.body(&keys[i]).cloned().unwrap_or_else(|| Body::of_shape(&s.courtyards[i].shape, &opts));
+    let pairs: Vec<(usize, usize)> = match scope {
+        Scope::All => {
+            let bodies: Vec<Body> = s
+                .courtyards
+                .iter()
+                .map(|c| Body::of_shape(&c.shape, &opts))
+                .collect();
+            ryu_copper::index::Index::from_bodies(
+                1,
+                bodies
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, b)| (i, 0, b))
+                    .collect(),
+                opts,
+            )
+            .pairs(0, gap)
+            .into_iter()
+            .map(|p| (p.a, p.b))
+            .collect()
+        }
+        Scope::Dirty(_) => {
+            let at: HashMap<&super::kept::CourtyardKey, usize> =
+                keys.iter().enumerate().map(|(i, k)| (k, i)).collect();
+            let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+            for (i, x) in s.courtyards.iter().enumerate() {
+                if !scope.reference(&x.owner) {
+                    continue;
+                }
+                let Some(b) = index.body(&keys[i]) else {
+                    continue;
+                };
+                for n in index.near_body(usize::from(x.bottom), b, gap) {
+                    if let Some(&j) = at.get(&n.key)
+                        && j != i
+                    {
+                        pairs.insert((i.min(j), i.max(j)));
+                    }
+                }
+            }
+            pairs.into_iter().collect()
+        }
+    };
+    let found: Vec<Finding> = pairs
         .into_par_iter()
-        .filter_map(|p| {
+        .filter_map(|(pa, pb)| {
+            struct Pair {
+                a: usize,
+                b: usize,
+            }
+            let p = Pair { a: pa, b: pb };
             // Courtyards only meet on one side.
             if s.courtyards[p.a].bottom != s.courtyards[p.b].bottom {
                 return None;
@@ -1557,10 +1638,11 @@ pub fn courtyards(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> 
                 return None;
             }
             scope.judging();
+            let (ba, bb) = (body(p.a), body(p.b));
             let v = if gap == 0 {
-                measure::touches(&bodies[p.a], &bodies[p.b])
+                measure::touches(&ba, &bb)
             } else {
-                measure::closer(&bodies[p.a], &bodies[p.b], gap)
+                measure::closer(&ba, &bb, gap)
             };
             if v == Verdict::No {
                 return None;
@@ -2226,10 +2308,10 @@ const RULES: [Rule; 24] = [
     |c| drills(c.shapes, c.board, c.preset, c.scope),
     |c| via_spans(c.shapes, c.board, c.preset, c.scope),
     |c| rings(c.conn, c.shapes, c.preset, c.scope),
-    |c| hole_spacing(c.shapes, c.board, c.preset, c.scope),
+    |c| hole_spacing(c.conn, c.shapes, c.board, c.preset, c.scope),
     |c| hole_clearance(c.conn, c.shapes, c.rules, c.scope),
     |c| edges(c.conn, c.shapes, c.rules, c.scope),
-    |c| courtyards(c.shapes, c.board, c.rules, c.scope),
+    |c| courtyards(c.conn, c.shapes, c.board, c.rules, c.scope),
     |c| designators(c.shapes, c.board, c.scope),
     |c| silk_edges(c.shapes, c.board, c.scope),
     |c| super::place::constraints(c.board, c.files, c.occs, c.shapes),
@@ -2830,13 +2912,13 @@ mod tests {
             ),
             (
                 "hole_spacing",
-                Box::new(|sc| hole_spacing(&s, "b", &preset::JLC_2L, sc)),
+                Box::new(|sc| hole_spacing(&c, &s, "b", &preset::JLC_2L, sc)),
             ),
             (
                 "hole_clearance",
                 Box::new(|sc| hole_clearance(&c, &s, &rules, sc)),
             ),
-            ("courtyards", Box::new(|sc| courtyards(&s, "b", &rules, sc))),
+            ("courtyards", Box::new(|sc| courtyards(&c, &s, "b", &rules, sc))),
             ("designators", Box::new(|sc| designators(&s, "b", sc))),
         ];
         for (name, rule) in &judged {
@@ -3011,14 +3093,14 @@ mod tests {
         s.courtyard("u1", (5 * MM, 5 * MM), (4 * MM, 4 * MM), false)
             .courtyard("u2", (6 * MM, 5 * MM), (4 * MM, 4 * MM), false);
         assert_eq!(
-            courtyards(&s, "b", &Rules::plain(P), crate::board::drc::Scope::All).len(),
+            courtyards(&connect::connect("b", &s), &s, "b", &Rules::plain(P), crate::board::drc::Scope::All).len(),
             1
         );
         s.courtyards[1].bottom = true;
-        assert!(courtyards(&s, "b", &Rules::plain(P), crate::board::drc::Scope::All).is_empty());
+        assert!(courtyards(&connect::connect("b", &s), &s, "b", &Rules::plain(P), crate::board::drc::Scope::All).is_empty());
         s.courtyards[0].bottom = true;
         assert_eq!(
-            courtyards(&s, "b", &Rules::plain(P), crate::board::drc::Scope::All).len(),
+            courtyards(&connect::connect("b", &s), &s, "b", &Rules::plain(P), crate::board::drc::Scope::All).len(),
             1
         );
     }
@@ -3228,7 +3310,7 @@ mod tests {
         let w = widths(&s, "b", &r, super::Scope::All);
         assert_eq!(w.len(), 1);
         assert_eq!(w[0].details["rule_nm"], 200 * UM);
-        let c = courtyards(&s, "b", &r, crate::board::drc::Scope::All);
+        let c = courtyards(&connect::connect("b", &s), &s, "b", &r, crate::board::drc::Scope::All);
         assert_eq!(
             c.iter()
                 .filter(|x| x.code == Code::DrcCourtyardOverlap)
@@ -3239,6 +3321,7 @@ mod tests {
         // 100 µm apart and no rule: no overlap, as today.
         assert!(
             courtyards(
+                &connect::connect("b", &s),
                 &s,
                 "b",
                 &rules_with(super::super::rules::RulesFile::default(), &[]),
@@ -3869,7 +3952,13 @@ mod tests {
             let mut s = board(20 * MM, 10 * MM);
             s.hole("h1", (5 * MM, 5 * MM), 1000 * UM)
                 .hole("h2", (5 * MM + sep, 5 * MM), 1000 * UM);
-            hole_spacing(&s, "b", P, crate::board::drc::Scope::All)
+            hole_spacing(
+                &connect::connect("b", &s),
+                &s,
+                "b",
+                P,
+                crate::board::drc::Scope::All,
+            )
         };
         assert!(holes(1000 * UM + P.hole_spacing_nm).is_empty());
         let f = holes(1000 * UM + P.hole_spacing_nm - 1);
@@ -3885,7 +3974,13 @@ mod tests {
                 300 * UM,
                 600 * UM,
             );
-            hole_spacing(&s, "b", P, crate::board::drc::Scope::All)
+            hole_spacing(
+                &connect::connect("b", &s),
+                &s,
+                "b",
+                P,
+                crate::board::drc::Scope::All,
+            )
         };
         assert!(vias(300 * UM + P.via_hole_spacing_nm).is_empty());
         let f = vias(300 * UM + P.via_hole_spacing_nm - 1);
@@ -3957,7 +4052,7 @@ mod tests {
             let mut s = board(20 * MM, 10 * MM);
             s.courtyard("r1", (5 * MM, 5 * MM), (2 * MM, MM), false)
                 .courtyard("r2", (7 * MM + gap, 5 * MM), (2 * MM, MM), false);
-            courtyards(&s, "b", &Rules::plain(P), crate::board::drc::Scope::All)
+            courtyards(&connect::connect("b", &s), &s, "b", &Rules::plain(P), crate::board::drc::Scope::All)
         };
         assert!(two(1).is_empty());
         let f = two(0);
@@ -3965,7 +4060,7 @@ mod tests {
         assert_eq!(f[0].refs, ["b:r1", "b:r2"]);
         let mut s = board(20 * MM, 10 * MM);
         s.courtyard("r1", (5 * MM, 5 * MM), (2 * MM, MM), true);
-        let f = courtyards(&s, "b", &Rules::plain(P), crate::board::drc::Scope::All);
+        let f = courtyards(&connect::connect("b", &s), &s, "b", &Rules::plain(P), crate::board::drc::Scope::All);
         assert_eq!(codes(&f), [Code::DrcCourtyardOpen]);
         assert_eq!(f[0].severity, Severity::Warning);
     }
