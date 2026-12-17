@@ -161,6 +161,9 @@ pub fn faults(board: &str) -> Vec<Vec<String>> {
             "13,11.470996",
             "--id",
             "stubv",
+            // A seeded fault: the via sits by the pair's other half and
+            // JP6, errors #1565's guard refuses without this.
+            "--allow-errors",
         ]),
         s(&[
             "board",
@@ -176,6 +179,7 @@ pub fn faults(board: &str) -> Vec<Vec<String>> {
             "13,15.5",
             "--id",
             "stub",
+            "--allow-errors",
         ]),
         // 7.
         s(&[

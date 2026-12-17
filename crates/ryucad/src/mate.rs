@@ -2135,6 +2135,55 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_connector_at_a_coordinate_system_takes_its_frame() {
+        let (_dir, mut s) = project();
+        // The bolt's system 4 mm up its z and turned a quarter about it.
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "bolt", "type": "coordinate_system", "id": "cs", "by": "offset",
+                   "from": "world", "translate": ["0 mm", "0 mm", "4 mm"],
+                   "rotate": [{"about": "z", "angle": "90 deg"}]}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "pair", "kind": "assembly"}),
+        )
+        .unwrap();
+        for (i, of, fixed) in [("base", "plate", true), ("pin", "bolt", false)] {
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": "pair", "type": "instance", "id": i, "of": of, "fixed": fixed}),
+            )
+            .unwrap();
+        }
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "pair", "type": "mate", "id": "m", "form": "fastened",
+                   "a": "pair/base", "b": "pair/pin/cs"}),
+        )
+        .unwrap();
+        // The system's frame on the base's origin: the bolt 4 mm down and
+        // turned back a quarter, its x along the world's -y.
+        near_pose(&mut s, "pair", "pin", [0.0, 0.0, -0.004]);
+        let r = s.rebuilt(&id("pair")).unwrap().clone();
+        let m = crate::assembly::Model::of_assembly(&r);
+        let o = m
+            .occurrences
+            .iter()
+            .find(|o| crate::assembly::path_text(&o.path) == "pin")
+            .unwrap();
+        let x = o
+            .pose
+            .apply_vector(ryukei::geom::Vector3::new(1.0, 0.0, 0.0));
+        near([x.x, x.y, x.z], [0.0, -1.0, 0.0]);
+    }
+
+    #[test]
     fn a_slider_along_x_moves_its_body_along_the_connectors_x() {
         let (_dir, mut s) = project();
         // The base turned a quarter about z: its x is the world's y.

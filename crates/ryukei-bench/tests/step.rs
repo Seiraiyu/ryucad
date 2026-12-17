@@ -723,15 +723,10 @@ fn pinned_bodies(name: &str, tighten: bool) -> Vec<(u64, Body)> {
 /// edge both faces use isn't crossed with itself), `nist_ftc_07`'s (planes
 /// tangent to fillet tori at saddles of their tubes, traced outside the
 /// vertex's cube) and `nist_ctc_02`'s cone halves (a section plane through
-/// both shared lines) in ryukei 16.A. Left: `nist_ctc_02`'s cylinder and
-/// cone (faces 605 and 614), tangent at the one vertex they share beside
-/// a fillet whose edges carry 3–5 µm tolerances, so they lie only about
-/// 5 µm apart at the vertex's cube and its trace fails there (#264: a
-/// certificate of a tangent contact at a vertex is a later stage's).
-const PINNED_UNCHECKED: &[(&str, &str)] = &[(
-    "NIST-PMI-STEP-Files/nist_ctc_02_asme1_ap242-e2.stp",
-    "03fb1a8c5bb71be1bd31f756f6eb7ec3 a6571fb65f4e1ff5d03edcaaa985a9bd",
-)];
+/// both shared lines) in ryukei 16.A, and `nist_ctc_02`'s cylinder and
+/// cone (faces 605 and 614, a saddle at their shared vertex beside 3–5 µm
+/// fillet edges) by the tangent-vertex cover in ryukei 30.A. None is left.
+const PINNED_UNCHECKED: &[(&str, &str)] = &[];
 
 /// The faults' faces by name, each pair in name order.
 fn named(body: &Body, faults: &[ryukei::check::Fault]) -> Vec<(String, String)> {

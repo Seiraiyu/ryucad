@@ -1385,3 +1385,232 @@ fn a_bead_open_at_the_edge_and_round_inside_lists_and_marks() {
     assert_eq!(outer_loops(&f), 1, "{f}");
     assert_eq!(f["forms"][0]["ends"], json!(["open", "round"]), "{f}");
 }
+
+/// A fixed line `m1` from (30, 30) to (70, 30) mm in sketch `t`, inside
+/// the plate (ryucad 45.B).
+fn inner_path(s: &mut Session) {
+    let mut ops = Vec::new();
+    for (id, at) in [("k5", [30.0, 30.0]), ("k6", [70.0, 30.0])] {
+        ops.push(json!({"op": "add", "id": id, "type": "point", "at": at}));
+        ops.push(json!({"op": "add", "type": "fix", "a": id}));
+    }
+    ops.push(json!({"op": "add", "id": "m1", "type": "line", "start": "k5", "end": "k6"}));
+    must(
+        s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "t", "ops": ops}),
+    );
+}
+
+#[test]
+fn a_square_and_ramp_ended_bead_lists_marks_and_flattens_square() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    inner_path(&mut s);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "m1", "shape": "bead",
+               "profile": "flat", "width": "10 mm", "depth": "3 mm",
+               "ends": ["square", "ramp"], "ramp": {"angle": "45 deg"}}),
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(outer_loops(&f), 1, "{f}");
+    let b = &f["forms"][0];
+    assert_eq!(b["ends"], json!(["square", "ramp"]), "{b}");
+    // Its outline is square across both ends: two corners at its far x,
+    // two at its near.
+    let fp = b["outline_mm"].as_array().unwrap();
+    let xs: Vec<f64> = fp.iter().map(|p| p[0].as_f64().unwrap()).collect();
+    let (lo, hi) = xs
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+    assert_eq!(
+        xs.iter().filter(|x| (*x - hi).abs() < 1e-6).count(),
+        2,
+        "{b}"
+    );
+    assert_eq!(
+        xs.iter().filter(|x| (*x - lo).abs() < 1e-6).count(),
+        2,
+        "{b}"
+    );
+    let v = must(&mut s, "forms.list", json!({"part": "p"}));
+    assert_eq!(v["forms"][0]["ends"], json!(["square", "ramp"]), "{v}");
+}
+
+/// A fixed line `id` from `a` to `b` (mm) in sketch `t`, its points
+/// `{id}a` and `{id}b`.
+fn fixed_line(s: &mut Session, id: &str, a: [f64; 2], b: [f64; 2]) {
+    let (pa, pb) = (format!("{id}a"), format!("{id}b"));
+    let ops = json!([
+        {"op": "add", "id": pa, "type": "point", "at": a},
+        {"op": "add", "type": "fix", "a": pa},
+        {"op": "add", "id": pb, "type": "point", "at": b},
+        {"op": "add", "type": "fix", "a": pb},
+        {"op": "add", "id": id, "type": "line", "start": pa, "end": pb},
+    ]);
+    must(
+        s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "t", "ops": ops}),
+    );
+}
+
+/// #1509: a flat bead ramped at 30 deg at its start and square at its
+/// end, and a round bead square at both, given as the CLI gives them
+/// (`--ends ramp,square --ramp-angle 30deg`); the plate flattens to one
+/// outline with no hole, its DXF carries both notes, forms.list gives
+/// their ends, and deleting both restores the plate bit for bit.
+#[test]
+fn issue_1509_ramped_and_square_beads_flatten_to_the_blank() {
+    let (dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    fixed_line(&mut s, "m1", [30.0, 40.0], [70.0, 40.0]);
+    fixed_line(&mut s, "m2", [30.0, 15.0], [70.0, 15.0]);
+    let before = plate_hash(&mut s);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "m1", "shape": "bead",
+               "profile": "flat", "width": "10mm", "depth": "3mm",
+               "ends": "ramp,square", "ramp": {"angle": "30deg"}}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "c", "sketch": "t", "path": "m2", "shape": "bead",
+               "width": "6mm", "depth": "2mm", "ends": "square"}),
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(outer_loops(&f), 1, "{f}");
+    let out = dir.path().join("plate.dxf");
+    must(
+        &mut s,
+        "export",
+        json!({"part": "p", "out": out, "format": "dxf"}),
+    );
+    let text = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).into_owned();
+    assert!(text.contains("BEAD 6×2 R"), "{text}");
+    assert!(text.contains("BEAD 10×3"), "{text}");
+    let v = must(&mut s, "forms.list", json!({"part": "p"}));
+    let ends: Vec<Value> = v["forms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["ends"].clone())
+        .collect();
+    assert!(ends.contains(&json!(["ramp", "square"])), "{v}");
+    assert!(ends.contains(&json!(["square", "square"])), "{v}");
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "c"}));
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "b"}));
+    assert_eq!(plate_hash(&mut s), before);
+}
+
+/// A square- and ramp-ended bead patterned three times down the plate,
+/// each instance closed, the flat one outline with three such marks;
+/// a mirror copy keeps its ends, start and end in place (ryucad 45.B).
+#[test]
+fn a_square_and_ramp_ended_bead_patterned_and_mirrored() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    fixed_line(&mut s, "m3", [30.0, 48.0], [70.0, 48.0]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "m3", "shape": "bead",
+               "profile": "flat", "width": "8 mm", "depth": "2.5 mm",
+               "ends": ["square", "ramp"], "ramp": {"angle": "45 deg"}}),
+    );
+    add(
+        &mut s,
+        json!({"type": "pattern", "id": "pb", "form": "linear", "features": ["b"],
+               "direction": "y", "spacing": "19 mm", "count": 3, "reverse": true}),
+    );
+    let sites = ryucad::form::site_refs(&plate_built(&mut s));
+    assert_eq!(sites.len(), 3, "{sites:?}");
+    assert!(sites.iter().all(|(_, f)| f.open.is_empty()), "{sites:?}");
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(outer_loops(&f), 1, "{f}");
+    let forms = f["forms"].as_array().unwrap();
+    assert_eq!(forms.len(), 3, "{f}");
+    assert!(
+        forms.iter().all(|x| x["ends"] == json!(["square", "ramp"])),
+        "{f}"
+    );
+    add(
+        &mut s,
+        json!({"type": "mirror", "id": "m", "solid": "plate", "plane": "yz", "operation": "new"}),
+    );
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "m"}));
+    assert_eq!(outer_loops(&f), 1, "{f}");
+    let forms = f["forms"].as_array().unwrap();
+    assert_eq!(forms.len(), 3, "{f}");
+    assert!(
+        forms.iter().all(|x| x["ends"] == json!(["square", "ramp"])),
+        "{f}"
+    );
+}
+
+/// A square end after an arc is refused as the form's length, its hint
+/// to end the path in a line (ryucad 45.B, question 2034).
+#[test]
+fn a_square_end_after_an_arc_is_refused_with_a_line_to_end_in() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    edge_chains(&mut s);
+    // s2 up from the y = 0 edge, then the arc s3: open at the edge,
+    // square after the arc.
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "s2,s3", "shape": "bead",
+               "width": "4 mm", "depth": "1.5 mm", "ends": ["open", "square"]}),
+    );
+    let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap();
+    let (_, out) = r.features.iter().find(|(i, _)| i.as_str() == "b").unwrap();
+    let e = out.as_ref().unwrap_err();
+    assert_eq!(e.details["reason"], "bad_form_size", "{e:?}");
+    assert_eq!(e.details["what"], "length", "{e:?}");
+    assert!(
+        e.details["hint"]
+            .as_str()
+            .unwrap()
+            .contains("end the path in a line"),
+        "{e:?}"
+    );
+}
+
+/// Only a bead's square or ramp end after an arc is told to end its path
+/// in a line: other forms' `length` refusals, and a bead's ramp on a line
+/// too short for it, don't carry that hint (review of PR #1719).
+#[test]
+fn a_length_refusal_away_from_an_arc_has_no_line_hint() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[70.0, 30.0]]);
+    fixed_line(&mut s, "m1", [40.0, 30.0], [42.0, 30.0]);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "m1", "shape": "bead",
+               "profile": "flat", "width": "10mm", "depth": "3mm",
+               "ends": "ramp", "ramp": {"angle": "30deg"}}),
+    );
+    let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
+    let no_hint = |s: &mut Session, id: &str| {
+        let r = s.rebuilt(&part).unwrap();
+        let (_, out) = r.features.iter().find(|(i, _)| i.as_str() == id).unwrap();
+        let e = out.as_ref().unwrap_err();
+        assert_eq!(e.details["what"], "length", "{id}: {e:?}");
+        assert!(
+            !e.details["hint"]
+                .as_str()
+                .unwrap_or("")
+                .contains("end the path in a line"),
+            "{id}: {e:?}"
+        );
+    };
+    no_hint(&mut s, "b");
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "b"}));
+    add(
+        &mut s,
+        json!({"type": "form", "id": "g", "sketch": "t", "points": ["p1"], "shape": "lanced_bridge",
+               "length": "4 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    no_hint(&mut s, "g");
+}

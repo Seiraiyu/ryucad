@@ -1699,3 +1699,85 @@ fn one_ends_kind_renames_nothing_at_the_other_or_along_the_sweep() {
     assert_eq!(rr_far, or_far);
     assert_eq!(rr_along, or_along);
 }
+
+/// Presses `s` (a bead closed at both ends, inside the plate) into the
+/// 120 × 80 plate; recognizes one flange with its form, unfolds to the
+/// blank's one outline (9600 mm²) and refolds to the same shape.
+fn press_closed_refold(s: FormSpec) {
+    let b = big_plate();
+    let specs = [s];
+    let (out, j) = form(K, &b, &specs, &SheetOptions::default(), &[])
+        .unwrap_or_else(|e| panic!("{:?}: {e:?}", specs[0].shape));
+    assert!(
+        ryukei::check::check(&out).is_empty(),
+        "{:?}",
+        specs[0].shape
+    );
+    let forms = made(&j, &specs, &out);
+    assert!(forms[0].open.is_empty());
+    let m = recognize_with(&out, &SheetOptions::default(), &forms).unwrap();
+    assert_eq!((m.flanges.len(), m.forms.len()), (1, 1));
+    let u = unfold(K, &out, &m, &UnfoldSpec::all(Allowance::KFactor(0.44))).unwrap();
+    assert_eq!(u.pattern.loops.len(), 1, "{:?}", specs[0].shape);
+    assert!((u.pattern.loops[0].area() - 0.12 * 0.08).abs() < 1e-12);
+    let (back, _) = refold(K, &u.body, &u.map, &RefoldSpec::default()).unwrap();
+    same_shape(&back, &out, 1e-9);
+}
+
+/// #1509 in the kernel: a flat bead square at its start and ramped at
+/// 45 deg at its end, standing up and down, and a round bead square at
+/// both; each recognized as one flange with its form, unfolded to one
+/// outline with no hole, and refolded to itself.
+#[test]
+fn square_and_ramp_ended_beads_recognize_unfold_and_refold() {
+    use BeadEnd::{Ramp, Square};
+    use ryukei::sheet_metal::BeadProfile::{Flat, Round};
+    let run = 0.0015;
+    for (p, ends, up) in [
+        (Flat, [Square, Ramp { run }], true),
+        (Flat, [Square, Ramp { run }], false),
+        (Round, [Square, Square], true),
+    ] {
+        press_closed_refold(edge_bead(
+            p,
+            ends,
+            up,
+            vec![seg_line(1, (0.03, 0.0), (0.09, 0.0))],
+        ));
+    }
+}
+
+/// Changing a bead's end from square to ramp renames no face of its
+/// square start.
+#[test]
+fn one_ends_kind_changed_renames_nothing_at_the_square_start() {
+    use BeadEnd::{Ramp, Square};
+    use ryukei::sheet_metal::BeadProfile::Flat;
+    use std::collections::BTreeSet;
+    let names = |ends| {
+        let s = edge_bead(
+            Flat,
+            ends,
+            true,
+            vec![seg_line(1, (0.03, 0.0), (0.06, 0.0))],
+        );
+        let (piece, _, _) = ryukei::sheet_metal::form_tools(&s, T).unwrap();
+        let mut start = BTreeSet::new();
+        for f in piece.faces() {
+            let face = piece.face(f).unwrap();
+            let at_start = piece
+                .face_loops(f)
+                .flat_map(|l| piece.loop_fins(l).collect::<Vec<_>>())
+                .map(|fin| piece.vertex(piece.fin_start(fin).unwrap()).unwrap().point)
+                .all(|p| p.x <= 0.03 + 1e-9);
+            if at_start {
+                start.insert(face.name);
+            }
+        }
+        start
+    };
+    let a = names([Square, Square]);
+    let b = names([Square, Ramp { run: 0.0015 }]);
+    assert!(a.len() >= 4, "{a:?}");
+    assert_eq!(a, b);
+}

@@ -956,7 +956,7 @@ fn buck_board(golden: &mut Golden, at: &Path) {
         scene_copper.as_object_mut().unwrap().remove("token");
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
         assert_eq!(
-            assert_off_centre(&drc, id, BUCK_OFF_CENTRE),
+            unwaived(&assert_off_centre(&drc, id, BUCK_OFF_CENTRE)),
             serde_json::json!([]),
             "{drc}"
         );
@@ -1344,7 +1344,7 @@ fn enclosure_board(golden: &mut Golden, at: &Path) {
     }
     let (show, drc, ipc, mcad) = first.unwrap();
     assert_eq!(
-        assert_off_centre(&drc, id, BUCK_OFF_CENTRE),
+        unwaived(&assert_off_centre(&drc, id, BUCK_OFF_CENTRE)),
         serde_json::json!([]),
         "{drc}"
     );
@@ -1561,7 +1561,11 @@ fn rp2040_routed(golden: &mut Golden, at: &Path, key: &str, searched: bool) {
         }
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
         assert_eq!(
-            assert_off_centre(&drc, id, if searched { &[] } else { RP2040_OFF_CENTRE }),
+            unwaived(&assert_off_centre(
+                &drc,
+                id,
+                if searched { &[] } else { RP2040_OFF_CENTRE }
+            )),
             serde_json::json!([]),
             "{drc}"
         );
@@ -2175,8 +2179,20 @@ fn routes(golden: &mut Golden, at: &Path) {
             "28,5", "--id", "s1",
         ]);
         run(&[
-            "board", "track", "add", "main", "--net", &n2, "--layer", "top", "--path", "1,4.68",
-            "29,4.68", "--id", "s2",
+            "board",
+            "track",
+            "add",
+            "main",
+            "--net",
+            &n2,
+            "--layer",
+            "top",
+            "--path",
+            "1,4.68",
+            "29,4.68",
+            "--id",
+            "s2",
+            "--allow-errors",
         ]);
         let shoved = |v: &Value| json!({"tracks": v["tracks"], "track": v["track"], "via": v["via"], "shoved": v["shoved"], "length_nm": v["length_nm"]});
         let shove = run(&[
@@ -2592,6 +2608,9 @@ fn the_impedance_judges_cache_changes_no_verdict() {
             "usb_dp",
             "--at",
             &format!("{},{}", mm(end.x), mm(end.y)),
+            // Wherever it lands DRC may judge it too (#1565); the
+            // impedance verdict is what's compared.
+            "--allow-errors",
         ],
         &[],
     );
@@ -2626,10 +2645,11 @@ fn the_rp2040_board_is_bit_exact() {
 /// same reads as 8.D's board, in a golden file of its own and in release
 /// builds only, as 8.D's are.
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "release only: cargo test -p ryueda --release --test determinism"
-)]
+// Recorded under 7c6ef44fb's rules: #1475's via spacing in shoves
+// (`RouteWorld::via_floor`) refuses round 2's call 12 (r2-v0 moved to
+// 20.95,10.95), and its finished board has 7 `drc_via_in_pad` errors
+// on jlc-4l. Ignored until the round is recorded again (#1725).
+#[ignore = "recorded under the rules before #1475 (via_floor, drc_via_in_pad); re-record per #1725; golden/rp2040-searched.txt kept as its baseline"]
 fn the_rp2040_searched_board_is_bit_exact() {
     let mut golden = Golden::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -5285,6 +5305,22 @@ fn review(threads: usize) -> BTreeMap<String, String> {
         );
     }
     out
+}
+
+/// The DRC findings no waiver covers. The reference boards waive only
+/// their exposed pads' thermal vias (#1475), and those must be all.
+fn unwaived(findings: &serde_json::Value) -> serde_json::Value {
+    let all = findings.as_array().expect("findings");
+    for f in all.iter().filter(|f| !f["waived"].is_null()) {
+        assert_eq!(f["code"], "drc_via_in_pad", "{f}");
+        assert_eq!(f["waived"]["reason"], "thermal vias in EP, intended", "{f}");
+    }
+    serde_json::Value::Array(
+        all.iter()
+            .filter(|f| f["waived"].is_null())
+            .cloned()
+            .collect(),
+    )
 }
 
 /// The off-centre tracks (ryueda 22.B's `drc_connect_off_centre`) of

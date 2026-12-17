@@ -94,7 +94,7 @@ pub const THIN_WALL: f64 = 1e-5;
 /// `pcba` usage (ryueda 9.B), 29 a form (ryucad 42.B), 30 a mate's axis or a
 /// connector's list of turns (ryucad 43.A), 31 a mirror that doesn't keep
 /// its source (ryucad 43.C), 32 a bead's ends or an offset's open_along
-/// (ryucad 45.A). A
+/// (ryucad 45.A), 33 a coordinate system (ryucad 46.C). A
 /// feature is written at the lowest format that holds it, so one with
 /// only literals stays 1.
 pub const FEATURE_FORMAT: u64 = {
@@ -121,6 +121,7 @@ pub const FEATURE_FORMAT: u64 = {
         super::mate::TURNS_FORMAT,
         super::body::KEEP_FORMAT,
         super::form::ENDS_FORMAT,
+        super::datum::SYSTEM_FORMAT,
     ];
     let (mut max, mut i) = (0, 0);
     while i < all.len() {
@@ -683,7 +684,9 @@ fn expression_strings(v: &mut Value) -> Vec<&mut String> {
                 }
             }
             ("constraints", c) => out.extend(Sketch::expression_strings(c)),
-            (k @ ("fraction" | "at"), x) => out.extend(super::datum::expression_strings(k, x)),
+            (k @ ("fraction" | "at" | "translate" | "rotate"), x) => {
+                out.extend(super::datum::expression_strings(k, x))
+            }
             ("twist" | "scale", Value::String(s)) => out.push(s),
             ("start_tangent" | "end_tangent", Value::Object(t)) => {
                 if let Some(Value::String(s)) = t.get_mut("weight") {
@@ -843,8 +846,11 @@ pub fn manifest_format(v: &Value) -> u64 {
 /// expression.
 pub fn feature_format(v: &Value) -> u64 {
     let ty = v.get("type").and_then(Value::as_str);
-    // Highest first: a bead's ends or an offset's open_along are 32
-    // (ryucad 45.A).
+    // Highest first: a coordinate system is 33 (ryucad 46.C).
+    if ty == Some("coordinate_system") {
+        return super::datum::SYSTEM_FORMAT;
+    }
+    // Then a bead's ends or an offset's open_along are 32 (ryucad 45.A).
     if super::form::json_needs_ends(v) {
         return super::form::ENDS_FORMAT;
     }
@@ -1225,7 +1231,7 @@ pub fn rename_in_feature(v: &mut Value, from: &str, to: &str) -> bool {
 fn unknown_type(s: &str) -> Error {
     Error::new(
         Code::UnknownFeatureType,
-        format!("unknown feature type {s:?}; known: box, cylinder, cone, sphere, torus, sketch, extrude, revolve, boolean, fillet, chamfer, hole, pattern, instance, mate, instance_pattern, import, board_blank, insert, delete_body, plane, axis, point, path, helix, sweep, loft, planar, shell, offset, mirror, split, base_flange, flange, unfold, refold, form, fill, extract, sew, thicken, move_face, replace_face, draft, delete_face, delete_blend, resize_blend, cosmetic_thread"),
+        format!("unknown feature type {s:?}; known: box, cylinder, cone, sphere, torus, sketch, extrude, revolve, boolean, fillet, chamfer, hole, pattern, instance, mate, instance_pattern, import, board_blank, insert, delete_body, plane, axis, point, coordinate_system, path, helix, sweep, loft, planar, shell, offset, mirror, split, base_flange, flange, unfold, refold, form, fill, extract, sew, thicken, move_face, replace_face, draft, delete_face, delete_blend, resize_blend, cosmetic_thread"),
     )
     .with("type", s)
 }
@@ -1314,6 +1320,11 @@ impl Feature {
     /// The lowest format that holds this feature.
     pub fn format(&self) -> u64 {
         // Highest first, as `feature_format`.
+        if let Feature::Datum(d) = self
+            && matches!(**d, super::datum::Datum::System(_))
+        {
+            return super::datum::SYSTEM_FORMAT;
+        }
         if let Feature::Form(x) = self
             && (!x.open_along.is_empty()
                 || matches!(&x.shape, super::form::Shape::Bead { ends, .. }
@@ -1584,7 +1595,7 @@ impl Feature {
             "delete_body" => {
                 Feature::DeleteBody(Box::new(super::body::DeleteBody::from_fields(&mut o)?))
             }
-            "plane" | "axis" | "point" => {
+            "plane" | "axis" | "point" | "coordinate_system" => {
                 Feature::Datum(Box::new(Datum::from_fields(ty, &mut o, default, env)?))
             }
             "path" | "helix" => Feature::Path(Box::new(PathFeature::from_fields(

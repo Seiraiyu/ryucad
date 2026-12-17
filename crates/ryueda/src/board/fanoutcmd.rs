@@ -427,10 +427,21 @@ fn fan_each(
             base: &base,
             added: &added,
         };
+        // In its own pad (`--via-in-pad`), the pad neither blocks the via
+        // nor keeps its floor from it (#1475).
         let fits = |q: Point, allowed: Option<&str>| {
+            let skip = |k: &RouteKey| allowed.is_some_and(|a| base.reference(k) == a);
             rule.ok(q, allowed)
-                && ryu_route::via::via_blocker(q, via.diameter_nm, &span, rnet, &world, &base)
-                    .is_none()
+                && ryu_route::via::via_blocker_except(
+                    q,
+                    via.diameter_nm,
+                    &span,
+                    rnet,
+                    &world,
+                    &base,
+                    &skip,
+                )
+                .is_none()
         };
         let mut cands: Vec<(Point, &'static str)> = Vec::new();
         if pk.in_pad && fits(pd.at, Some(&pd.reference)) {

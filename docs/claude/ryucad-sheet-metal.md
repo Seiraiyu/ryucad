@@ -168,3 +168,13 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
 - **Hints.** A closed end or ramped line lying on a wall square to the path is refused `form_off_flange` as before, its hint the flag that opens it (`--ends open,round`, `--open-along s1`). A strip drawn along the edge usually has square corners there, which the ramp can't turn: it is refused `path_not_g1` before the edge is reached, and that refusal gets the `--open-along` hint too.
 - **Git.** `ends` and `open_along` merge as one value each; renumbering follows `open_along`'s entities; textconv writes them as lists.
 - **Goldens.** ryukei's `open_ends` and ryucad's `open_flat` sections are new; nothing else moved.
+
+## Square and ramp ends (decided in ryucad 45.B, design 1386)
+
+- **The file.** `End` gains `square` and `ramp`; a bead's `ramp` (`{angle}` or `{length}`, as an offset's) is there exactly when an end is a ramp, else `invalid_param` at `/ramp`. Still feature format 32 (`ENDS_FORMAT`): no release held 45.A's format when 45.B merged, so its kinds needed none of their own.
+- **The spec.** A ramp's run is the depth over the angle's tangent, or its length; an angle of 90 deg or more runs no way and the kernel refuses it as the form's ramp.
+- **The CLI.** `--ends KIND[,KIND]` takes round, open, square or ramp; a ramp end takes `--ramp-angle` or `--ramp-length`. Editing a bead's ends to hold no ramp drops its `ramp`, and an empty `--ramp-angle` or `--ramp-length` (`{"angle": ""}`) clears it. A square or ramp end after an arc is `bad_form_size` `what: length`, its hint (`form::arc_end_hint`, that refusal's alone) to end the path in a line; no other `length` refusal carries it.
+- **Fitting.** A square or ramp end has no vertical axis: `turned_about` names the points past it where its level end bends' middles lie (`ryukei::sheet_metal::bead_end_axes`), and `motion_of` puts a vertical line through each level cylinder's middle along its axis. A fit's height follows the axis it found; callers project onto the side.
+- **Marks, lists and Git.** `flat.get`, `forms.list` and marks write the new kinds as they write `open`; the outline is square across the end. `ends` and `ramp` merge as one value each; textconv writes `ends = ramp, open` and `ramp.angle = 30 deg`.
+- **Goldens.** ryucad's `bead_ends_flat` section is new; nothing else moved.
+

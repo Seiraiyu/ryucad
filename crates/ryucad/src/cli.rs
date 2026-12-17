@@ -439,7 +439,8 @@ enum Command {
         /// projected: the distance in the plane square to --onto (two points).
         #[arg(long)]
         in_plane: bool,
-        /// The components' frame: world, a datum plane, a planar face, or view:<name>.
+        /// The components' frame: world, a coordinate system (a point's coordinates
+        /// too), a datum plane, a planar face, or view:<name>.
         #[arg(long)]
         frame: Option<String>,
         /// The text's unit (mm, in, …); SI numbers are unchanged.
@@ -1723,7 +1724,8 @@ enum FeatureCmd {
     /// with --length --width --height --open-side [--kerf], --shape dimple
     /// with --diameter --depth [--angle] [--hole-diameter], --shape
     /// extruded_hole with --diameter --height, --shape bead with --path
-    /// E1,E2 --width --depth [--profile flat], --shape offset with --loop
+    /// E1,E2 --width --depth [--profile flat] [--ends] [--ramp-angle or
+    /// --ramp-length for ramp ends], --shape offset with --loop
     /// (repeated) --height --ramp-angle or --ramp-length, or --shape
     /// flanged_cutout with --loop --height; [--rotation]
     /// [--direction down] [--radius]) pressed into one; a fill (--edge, --curve in
@@ -3782,6 +3784,26 @@ struct FieldArgs {
     /// What a projection point is projected onto: a plane or an axis.
     #[arg(long, value_name = "REFERENCE")]
     onto: Option<String>,
+    /// A points coordinate system's point its x runs towards.
+    #[arg(long = "on-x", value_name = "POINT")]
+    on_x: Option<String>,
+    /// A points coordinate system's point on its y's side.
+    #[arg(long = "in-xy", value_name = "POINT")]
+    in_xy: Option<String>,
+    /// An offset coordinate system's move along its from's axes: 0,0,10mm.
+    #[arg(long, value_name = "X,Y,Z", value_parser = triple, allow_hyphen_values = true)]
+    translate: Option<[String; 3]>,
+    /// Take an offset coordinate system's translate away.
+    #[arg(long, conflicts_with = "translate")]
+    no_translate: bool,
+    /// An offset coordinate system's turn about its own (moving) axis:
+    /// AXIS=ANGLE, x=90deg; repeat for each, in order (given, they replace
+    /// its turns).
+    #[arg(long = "rotate", value_name = "AXIS=ANGLE", value_parser = param)]
+    rotate: Vec<(String, String)>,
+    /// Take an offset coordinate system's turns away.
+    #[arg(long, conflicts_with = "rotate")]
+    no_rotate: bool,
     /// Turn a datum plane's normal, or a datum axis's direction (or --flip false); a
     /// split's plane, turned: the target keeps the side behind it. A draft's: a face it
     /// drafts against its pull, <part>/<solid>/<name>; repeat for each (given, they
@@ -3846,14 +3868,16 @@ struct FieldArgs {
     /// A bridge's lances' kerf (0.1 mm unless given).
     #[arg(long, value_name = "QUANTITY")]
     kerf: Option<String>,
-    /// A bridge's ramps' angle from the sheet.
+    /// The ramps' angle from the sheet: a bridge's, an offset's, or a
+    /// flat bead's ramp ends' ("" clears a bead's ramp).
     #[arg(
         long = "ramp-angle",
         value_name = "ANGLE",
         conflicts_with = "ramp_length"
     )]
     ramp_angle: Option<String>,
-    /// A bridge's ramps' run along the sheet.
+    /// The ramps' run along the sheet: a bridge's, an offset's, or a flat
+    /// bead's ramp ends' ("" clears a bead's ramp).
     #[arg(long = "ramp-length", value_name = "QUANTITY")]
     ramp_length: Option<String>,
     /// How far a form's length turns from its sketch's x.
@@ -3869,8 +3893,10 @@ struct FieldArgs {
     /// A bead's cross-section: round (the default) or flat.
     #[arg(long, value_name = "PROFILE")]
     profile: Option<String>,
-    /// A bead's ends: round (the default) or open (running out through a flange's edge);
-    /// one kind for both, or the start's and the end's (open,round).
+    /// A bead's ends: round (the default), open (running out through a flange's edge),
+    /// square (its section mitred across the end) or ramp (a flat bead's floor rising to
+    /// the sheet, at --ramp-angle or over --ramp-length); one kind for both, or the
+    /// start's and the end's (open,round).
     #[arg(long, value_name = "KIND[,KIND]")]
     ends: Option<String>,
     /// An offset's loop entities that run along a flange's edge, with no ramp there
@@ -4605,6 +4631,26 @@ impl FieldArgs {
             onto: self.onto.clone(),
             origin: None,
             x: None,
+            z: None,
+            on_x: self.on_x.clone(),
+            in_xy: self.in_xy.clone(),
+            translate: if self.no_translate {
+                Some(Vec::new())
+            } else {
+                self.translate
+                    .clone()
+                    .map(|t| t.into_iter().map(Value::String).collect())
+            },
+            rotate: if self.no_rotate {
+                Some(Vec::new())
+            } else {
+                (!self.rotate.is_empty()).then(|| {
+                    self.rotate
+                        .iter()
+                        .map(|(a, q)| json!({"about": a, "angle": q}))
+                        .collect()
+                })
+            },
             flip: flip_of(&self.flip, self.no_flip),
             segments: (!self.segments.is_empty()).then(|| {
                 self.segments
@@ -4758,14 +4804,16 @@ impl FieldArgs {
 struct PlacementArgs {
     /// The local origin, three quantities: 0,0,10mm. A datum plane's frame origin
     /// instead, as a point it projects: <part>/<feature>/<name>, <part>/<datum> (""
-    /// for its own).
+    /// for its own); a coordinate system's origin, a point.
     #[arg(long, value_name = "X,Y,Z", value_parser = triple_or_ref, allow_hyphen_values = true)]
     origin: Option<OrRef<[String; 3]>>,
-    /// The local z axis: 0,0,1.
-    #[arg(long, value_name = "X,Y,Z", value_parser = vector, allow_hyphen_values = true)]
-    z: Option<[f64; 3]>,
+    /// The local z axis: 0,0,1. A coordinate system's z instead, as an axis or a
+    /// plane's normal: x, y, z, <part>/<feature>/<name>, <part>/<datum>.
+    #[arg(long, value_name = "X,Y,Z", value_parser = vector_or_ref, allow_hyphen_values = true)]
+    z: Option<OrRef<[f64; 3]>>,
     /// The local x direction: 1,0,0. A datum plane's frame x instead, as an axis it
-    /// projects: x, y, z, <part>/<feature>/<name>, <part>/<datum> ("" for its own).
+    /// projects: x, y, z, <part>/<feature>/<name>, <part>/<datum> ("" for its own); a
+    /// coordinate system's x, an axis.
     #[arg(long, value_name = "X,Y,Z", value_parser = vector_or_ref, allow_hyphen_values = true)]
     x: Option<OrRef<[f64; 3]>>,
 }
@@ -5216,7 +5264,10 @@ impl PlacementArgs {
                 Some(OrRef::Value(o)) => Some(o.clone().map(Value::String)),
                 _ => None,
             },
-            z: self.z,
+            z: match &self.z {
+                Some(OrRef::Value(z)) => Some(*z),
+                _ => None,
+            },
             x: match &self.x {
                 Some(OrRef::Value(x)) => Some(*x),
                 _ => None,
@@ -5225,9 +5276,12 @@ impl PlacementArgs {
         (arg != PlacementArg::default()).then_some(arg)
     }
 
-    /// `fields` with a datum plane's frame origin and x, where they were
-    /// given as references.
+    /// `fields` with a datum plane's frame origin and x, and a coordinate
+    /// system's z, where they were given as references.
     fn frame(&self, mut fields: FeatureFields) -> FeatureFields {
+        if let Some(OrRef::Ref(r)) = &self.z {
+            fields.z = Some(r.clone());
+        }
         if let Some(OrRef::Ref(r)) = &self.origin {
             fields.origin = Some(r.clone());
         }
@@ -9518,6 +9572,39 @@ mod tests {
         .unwrap();
         let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
         assert_eq!(v["loops"], serde_json::json!(["l5"]));
+    }
+
+    #[test]
+    fn a_beads_square_and_ramp_ends_and_its_ramp_are_flags() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct W {
+            #[command(flatten)]
+            f: FieldArgs,
+        }
+        let w = W::try_parse_from([
+            "x",
+            "--shape",
+            "bead",
+            "--sketch",
+            "t",
+            "--path",
+            "l1",
+            "--width",
+            "10mm",
+            "--depth",
+            "3mm",
+            "--profile",
+            "flat",
+            "--ends",
+            "ramp,square",
+            "--ramp-angle",
+            "30deg",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["ends"], "ramp,square");
+        assert_eq!(v["ramp"], serde_json::json!({"angle": "30deg"}));
     }
 
     #[test]

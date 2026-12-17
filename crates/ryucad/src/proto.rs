@@ -608,13 +608,30 @@ pub struct FeatureFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onto: Option<String>,
     /// A datum plane's frame origin: a point, projected; `""` for the
-    /// construction's own.
+    /// construction's own; a coordinate system's origin (a point).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
     /// A datum plane's frame `x`: an axis, projected; `""` for the
-    /// construction's own.
+    /// construction's own; a coordinate system's x (an axis).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<String>,
+    /// A coordinate system's z (`axes`): an axis, or a plane's normal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z: Option<String>,
+    /// The point a `points` coordinate system's x runs towards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_x: Option<String>,
+    /// A point on the side a `points` coordinate system's y runs towards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_xy: Option<String>,
+    /// An `offset` coordinate system's move along its `from`'s axes: three
+    /// lengths (`[]` for none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translate: Option<Vec<Value>>,
+    /// An `offset` coordinate system's turns in order, each `{about: x|y|z,
+    /// angle}` about its own moving axes (`[]` for none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate: Option<Vec<Value>>,
     /// A datum plane's normal, or a datum axis's direction, turned; a
     /// split's plane turned: `true` or `false`. A draft's faces drafted
     /// against its pull: a list of faces, each `<part>/<solid>/<name>`,
@@ -817,9 +834,10 @@ pub struct FeatureFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setback: Option<Value>,
     /// A flange's ends, each `{vertex, setback?, relief?}`, `[]` for none:
-    /// given, they replace them all. A bead's ends (ryucad 45.A): one kind
-    /// for both or the start's and the end's, `round` or `open`, as text
-    /// comma-separated (`"open,round"`) or a list; `""` for round at both.
+    /// given, they replace them all. A bead's ends (ryucad 45.A, 45.B): one
+    /// kind for both or the start's and the end's, `round`, `open`, `square`
+    /// or `ramp` (a ramp end takes `ramp`), as text comma-separated
+    /// (`"open,round"`) or a list; `""` for round at both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends: Option<Value>,
     /// The side face each named edge of a flange folds towards, each

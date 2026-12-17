@@ -887,6 +887,7 @@ mod tests {
             ("plane", None, Never),
             ("axis", None, Never),
             ("point", None, Never),
+            ("coordinate_system", None, Never),
             ("cosmetic_thread", None, Never),
             ("path", None, Never),
             ("helix", None, Never),

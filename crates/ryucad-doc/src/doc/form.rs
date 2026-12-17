@@ -34,12 +34,16 @@ pub fn json_needs_ends(v: &Value) -> bool {
         && (v.get("ends").is_some() || v.get("open_along").is_some())
 }
 
-/// How a bead's end is closed (ryucad 45.A): `round` (42.D's) or `open`
-/// (running out through a flange's edge).
+/// How a bead's end is closed: `round` (42.D's), `open` (running out
+/// through a flange's edge, ryucad 45.A), `square` (its section mitred
+/// across the end) or `ramp` (a flat bead's floor rising to the sheet,
+/// its slope the bead's `ramp`; ryucad 45.B).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
     Round,
     Open,
+    Square,
+    Ramp,
 }
 
 impl End {
@@ -47,6 +51,8 @@ impl End {
         match self {
             End::Round => "round",
             End::Open => "open",
+            End::Square => "square",
+            End::Ramp => "ramp",
         }
     }
 
@@ -54,6 +60,8 @@ impl End {
         match s {
             "round" => Some(End::Round),
             "open" => Some(End::Open),
+            "square" => Some(End::Square),
+            "ramp" => Some(End::Ramp),
             _ => None,
         }
     }
@@ -121,6 +129,9 @@ pub enum Shape {
         flat: bool,
         /// Its path's start's end and its end's (ryucad 45.A).
         ends: [End; 2],
+        /// Its ramp ends' slope (ryucad 45.B): there exactly when an end
+        /// is a ramp.
+        ramp: Option<Ramp>,
     },
     /// Round each of `loops` (ryucad 42.D).
     Offset { height: Quantity, ramp: Ramp },
@@ -285,6 +296,7 @@ impl Form {
                 depth,
                 flat,
                 ends,
+                ramp,
             } => {
                 v["width"] = json!(width.text());
                 v["depth"] = json!(depth.text());
@@ -293,6 +305,11 @@ impl Form {
                 }
                 if *ends != [End::Round; 2] {
                     v["ends"] = json!([ends[0].as_str(), ends[1].as_str()]);
+                }
+                match ramp {
+                    Some(Ramp::Angle(a)) => v["ramp"] = json!({"angle": a.text()}),
+                    Some(Ramp::Length(l)) => v["ramp"] = json!({"length": l.text()}),
+                    None => {}
                 }
             }
             Shape::Offset { height, ramp } => {
@@ -469,6 +486,11 @@ impl Form {
                     None => [End::Round; 2],
                     Some(v) => ends(&v)?,
                 },
+                ramp: if o.has("ramp") {
+                    Some(ramp(o, default, env)?)
+                } else {
+                    None
+                },
             },
             Some("offset") => Shape::Offset {
                 height: positive(
@@ -496,6 +518,14 @@ impl Form {
                 ));
             }
         };
+        if let Shape::Bead { ends, ramp, .. } = &shape
+            && ends.contains(&End::Ramp) != ramp.is_some()
+        {
+            return Err(invalid(
+                "/ramp",
+                "a bead's ramp ends take ramp {angle} or {length}, and only they",
+            ));
+        }
         let (mut points_, mut path, mut loops) = (Vec::new(), Vec::new(), Vec::new());
         match &shape {
             Shape::Bead { .. } => path = entities(o.take("path")?, "/path", "path")?,
@@ -560,14 +590,19 @@ impl Form {
 
 /// A bead's `ends`: two kinds, the path's start's and its end's.
 fn ends(v: &Value) -> Result<[End; 2]> {
-    let a = v
-        .as_array()
-        .filter(|a| a.len() == 2)
-        .ok_or_else(|| invalid("/ends", "ends is [start, end], each round or open"))?;
+    let a = v.as_array().filter(|a| a.len() == 2).ok_or_else(|| {
+        invalid(
+            "/ends",
+            "ends is [start, end], each round, square, ramp or open",
+        )
+    })?;
     let kind = |i: usize| {
-        a[i].as_str()
-            .and_then(End::parse)
-            .ok_or_else(|| invalid(&format!("/ends/{i}"), "an end is round or open"))
+        a[i].as_str().and_then(End::parse).ok_or_else(|| {
+            invalid(
+                &format!("/ends/{i}"),
+                "an end is round, square, ramp or open",
+            )
+        })
     };
     Ok([kind(0)?, kind(1)?])
 }
@@ -653,6 +688,33 @@ mod tests {
         let o = read(offset.clone()).unwrap();
         assert_eq!(o.open_along, vec![Id::parse("r1", "entity").unwrap()]);
         assert_eq!(o.fields(), offset);
+    }
+
+    #[test]
+    fn a_beads_square_and_ramp_ends_round_trip_with_its_ramp() {
+        let at = |v: Value| read(v).unwrap_err().details["pointer"].clone();
+        let v = json!({"target": "plate", "sketch": "t", "shape": "bead", "path": ["l1"],
+                       "profile": "flat", "width": "10 mm", "depth": "3 mm",
+                       "ends": ["ramp", "square"], "ramp": {"angle": "30 deg"}});
+        let b = read(v.clone()).unwrap();
+        let Shape::Bead { ends, ramp, .. } = &b.shape else {
+            panic!("{:?}", b.shape)
+        };
+        assert_eq!(*ends, [End::Ramp, End::Square]);
+        assert!(matches!(ramp, Some(Ramp::Angle(_))));
+        assert_eq!(b.fields()["ends"], json!(["ramp", "square"]));
+        assert_eq!(b.fields()["ramp"], json!({"angle": "30 deg"}));
+        // A ramp end needs a ramp; a ramp needs a ramp end.
+        let mut no_ramp = v.clone();
+        no_ramp.as_object_mut().unwrap().remove("ramp");
+        assert_eq!(at(no_ramp), "/ramp");
+        let mut stray = v.clone();
+        stray["ends"] = json!(["square", "square"]);
+        assert_eq!(at(stray), "/ramp");
+        // Unknown kinds are named at their place.
+        let mut bad = v;
+        bad["ends"] = json!(["ramp", "mitre"]);
+        assert_eq!(at(bad), "/ends/1");
     }
 
     #[test]
