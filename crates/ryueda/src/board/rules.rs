@@ -1991,6 +1991,17 @@ impl Rules {
             .unwrap_or((ViaMask::Tented, "ryueda".to_owned()))
     }
 
+    /// The widest mask sliver any opening can ask (ryueda 16.B).
+    pub fn widest_mask_sliver(&self) -> i64 {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .filter_map(|s| s.mask_sliver_min_nm)
+            .chain(std::iter::once(self.preset.mask_bridge_nm))
+            .max()
+            .unwrap_or(0)
+    }
+
     /// The least mask web beside an opening's owner: the rules', else the
     /// preset's bridge (0: not judged).
     pub fn mask_sliver_of(&self, owner: &crate::query::Subject) -> Resolved {
@@ -2110,7 +2121,7 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
         | Code::DrcHoleClearance
         | Code::DrcEdgeClearance
         | Code::DrcHoleSpacing => Some((get("distance_nm")?, false)),
-        Code::DrcTrackWidth => Some((get("width_nm")?, false)),
+        Code::DrcTrackWidth | Code::DrcMaskSliver => Some((get("width_nm")?, false)),
         // 8.C's: worse is past the bound broken, further off the gap or
         // target, or more skew or uncoupled length.
         Code::DrcLength => Some((get("length_nm")?, details["bound"] == "max")),

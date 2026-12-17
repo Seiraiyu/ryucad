@@ -210,6 +210,15 @@ pub struct ViaInfo {
     pub mask: super::rules::ViaMask,
 }
 
+impl ViaInfo {
+    /// Its diameter on board copper layer `l` (its own where it has one).
+    pub fn diameter_on_board(&self, l: usize) -> i64 {
+        l.checked_sub(self.from)
+            .and_then(|k| self.diameters.get(k).copied())
+            .unwrap_or(self.diameter_nm)
+    }
+}
+
 /// A track's copper: its edges (a polyline's, repeated points skipped, or
 /// a path's lines and arcs) drawn with a round pen of its width; `None`
 /// when the file can't give edges, which the loader faults.

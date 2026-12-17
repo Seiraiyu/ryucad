@@ -990,6 +990,182 @@ fn covered(c: &Connectivity, k: &Key) -> bool {
     c.copper.is_resolved(k) && c.copper.pieces(k) == 0
 }
 
+/// A solder mask opening on one side (ryueda 16.B): a pad's or an
+/// untented via's, its owner's reference, its owner's copper key there,
+/// its net and its change from the copper.
+pub(crate) struct Opening {
+    pub reference: String,
+    pub key: Key,
+    pub shape: Shape,
+    pub net: Option<String>,
+    pub change_nm: i64,
+    pub pad: Option<usize>,
+}
+
+/// Every opening on board side `side` (0 top, 1 bottom), whose copper
+/// layer is `layer`: pads' first, then untented vias', each in its
+/// shapes' order.
+pub(crate) fn openings_on(s: &BoardShapes, board: &str, side: usize, layer: usize) -> Vec<Opening> {
+    let mut v: Vec<Opening> = s
+        .pads
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            Some(Opening {
+                reference: p.reference.clone(),
+                key: Key::Pad {
+                    occ: p.occurrence.clone(),
+                    pad: p.pad.clone(),
+                    layer: layer as u8,
+                },
+                shape: p.mask[side].clone()?,
+                net: p.net.clone(),
+                change_nm: p.openings.mask[side].as_ref().map_or(0, |c| c.change_nm),
+                pad: Some(i),
+            })
+        })
+        .collect();
+    let mask = ["mask.top", "mask.bottom"][side];
+    let by: BTreeMap<&str, &Shape> = s
+        .layers
+        .get(mask)
+        .into_iter()
+        .flatten()
+        .filter(|(o, _)| o.contains(":via/"))
+        .map(|(o, sh)| (o.as_str(), sh))
+        .collect();
+    if by.is_empty() {
+        return v;
+    }
+    for via in &s.vias {
+        let r = format!("{board}:via/{}", via.id);
+        if let Some(sh) = by.get(r.as_str()) {
+            let d = via.diameter_on_board(layer);
+            let b = sh.bounds().map_or(d, |b| b.max.x - b.min.x);
+            v.push(Opening {
+                key: Key::Via(via.id.to_string(), layer as u8),
+                reference: r,
+                shape: (*sh).clone(),
+                net: Some(via.net.clone()),
+                change_nm: (b - d) / 2,
+                pad: None,
+            });
+        }
+    }
+    v
+}
+
+/// What an opening's owner is to a rule's query, on copper `layer`.
+fn owner_subject<'a>(
+    rules: &'a Rules,
+    s: &'a BoardShapes,
+    o: &'a Opening,
+    layer: &'a str,
+) -> crate::query::Subject<'a> {
+    match o.pad {
+        Some(i) => {
+            let pd = &s.pads[i];
+            let mut x = pad_subject(rules, pd, layer);
+            if pd.inner || (pd.top && pd.bottom) {
+                x.kind = Some(crate::query::Kind::ThPad);
+            }
+            x
+        }
+        None => {
+            let mut x = rules.subject_net(o.net.as_deref());
+            x.kind = Some(crate::query::Kind::Via);
+            x.layer = layer.strip_prefix("copper.");
+            x
+        }
+    }
+}
+
+/// Solder mask between two openings narrower than the larger of their
+/// owners' `mask_sliver_min_nm`, and not nothing (ryueda 16.B): openings
+/// that touch are one opening. One finding per pair, per side.
+pub fn mask_slivers(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> Vec<Finding> {
+    let widest = rules.widest_mask_sliver();
+    if widest <= 0 {
+        return Vec::new();
+    }
+    let opts = BodyOptions::default();
+    let n = s.n();
+    let mut out = Vec::new();
+    for (side, layer) in [(0usize, 0usize), (1, n - 1)] {
+        let ops = openings_on(s, board, side, layer);
+        if ops.len() < 2 {
+            continue;
+        }
+        let copper = ["copper.top", "copper.bottom"][side];
+        let mask = ["mask.top", "mask.bottom"][side];
+        let bodies: Vec<Body> = ops
+            .par_iter()
+            .map(|o| Body::of_shape(&o.shape, &opts))
+            .collect();
+        let index = ryu_copper::index::Index::from_bodies(
+            1,
+            bodies
+                .iter()
+                .enumerate()
+                .map(|(i, b)| (i, 0, b.clone()))
+                .collect(),
+            opts,
+        );
+        let found: Vec<Finding> = index
+            .pairs(0, widest)
+            .into_par_iter()
+            .filter_map(|p| {
+                let (a, b) = (&ops[p.a], &ops[p.b]);
+                if a.reference == b.reference {
+                    return None;
+                }
+                if !scope.reference(&a.reference) && !scope.reference(&b.reference) {
+                    return None;
+                }
+                scope.judging();
+                if measure::touches(&bodies[p.a], &bodies[p.b]) != Verdict::No {
+                    return None;
+                }
+                let (x, y) = (
+                    rules.mask_sliver_of(&owner_subject(rules, s, a, copper)),
+                    rules.mask_sliver_of(&owner_subject(rules, s, b, copper)),
+                );
+                let need = if y.value > x.value { y } else { x };
+                if need.value <= 0 {
+                    return None;
+                }
+                let d = measure::distance(&bodies[p.a], &bodies[p.b])?;
+                let v = under(&d, need.value);
+                if v == Verdict::No {
+                    return None;
+                }
+                let (a, b) = if a.reference <= b.reference { (a, b) } else { (b, a) };
+                Some(finding(
+                    Code::DrcMaskSliver,
+                    Severity::Error,
+                    board,
+                    vec![a.reference.clone(), b.reference.clone()],
+                    format!(
+                        "the mask between {} and {}'s openings on {mask} is {} nm, under the {} nm sliver ({})",
+                        a.reference, b.reference, d.nm, need.value, need.source
+                    ),
+                    json!({
+                        "layer": mask,
+                        "width_nm": d.nm,
+                        "rule_nm": need.value,
+                        "rule": need.source,
+                        "rule_kind": "mask_sliver_min",
+                        "at": [[d.a.x, d.a.y], [d.b.x, d.b.y]],
+                        "uncertain": v == Verdict::Uncertain,
+                    }),
+                ))
+            })
+            .collect();
+        out.extend(found);
+    }
+    out
+}
+
 /// Tracks and vias closer than the preset's mask rule to a mask opening
 /// on their side whose pad is on another island.
 pub fn mask_clearance(
@@ -1989,6 +2165,7 @@ const SCOPED: &[Code] = &[
     Code::DrcEdgeClearance,
     Code::DrcClearance,
     Code::DrcMaskClearance,
+    Code::DrcMaskSliver,
     Code::DrcSameNetSpacing,
     Code::DrcViaInPad,
     Code::DrcHoleSpacing,
@@ -2355,11 +2532,12 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 25] = [
+const RULES: [Rule; 26] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
     |c| mask_clearance(c.conn, c.shapes, c.preset, c.scope),
+    |c| mask_slivers(c.shapes, c.board, c.rules, c.scope),
     |c| same_net(c.conn, c.rules, c.scope),
     |c| via_in_pad(c.conn, c.shapes, c.rules, c.scope),
     |c| widths(c.shapes, c.board, c.rules, c.scope),
@@ -2863,6 +3041,51 @@ mod tests {
     use crate::board::file::CopperLayer;
     use crate::board::preset;
     use crate::board::testing::{MM, UM, board};
+
+    /// ryueda 16.B: mask between two openings narrower than the sliver,
+    /// and wider than nothing, is an error; touching openings are one.
+    #[test]
+    fn mask_between_openings_narrower_than_the_sliver_is_an_error() {
+        let mut s = board(20 * MM, 10 * MM);
+        // u1's pads 80 µm apart edge to edge; u2's 150 µm; u3's touching.
+        s.smd("u1", "1", (2 * MM, 5 * MM), (500 * UM, 800 * UM), Some("a"))
+            .smd("u1", "2", (2 * MM + 580 * UM, 5 * MM), (500 * UM, 800 * UM), Some("b"))
+            .smd("u2", "1", (8 * MM, 5 * MM), (500 * UM, 800 * UM), Some("a"))
+            .smd("u2", "2", (8 * MM + 650 * UM, 5 * MM), (500 * UM, 800 * UM), Some("b"))
+            .smd("u3", "1", (14 * MM, 5 * MM), (500 * UM, 800 * UM), Some("a"))
+            .smd("u3", "2", (14 * MM + 500 * UM, 5 * MM), (500 * UM, 800 * UM), Some("a"));
+        let rules = Rules::plain(&preset::JLC_2L);
+        let f = mask_slivers(&s, "b", &rules, Scope::All);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].code, Code::DrcMaskSliver);
+        assert_eq!(f[0].severity, Severity::Error);
+        assert_eq!(f[0].refs, ["b:u1/1", "b:u1/2"]);
+        assert_eq!(f[0].details["width_nm"], 80_000);
+        assert_eq!(f[0].details["rule_nm"], 100_000);
+        assert_eq!(f[0].details["rule"], "preset:jlc-2l");
+        assert_eq!(f[0].details["layer"], "mask.top");
+        // A scoped rule asks 0.2 mm of u2: now it is one too.
+        let file: crate::board::rules::RulesFile = serde_json::from_str(
+            r#"{"scoped":{"u2":{"priority":1,"scope":{"part":"u2"},"set":{"mask_sliver_min_nm":200000}}}}"#,
+        )
+        .unwrap();
+        let mut rules = rules_with(file, &[]);
+        rules.parts.insert(
+            "u2".into(),
+            crate::board::rules::PartFacts {
+                refdes: Some("u2".into()),
+                footprint: None,
+            },
+        );
+        let f = mask_slivers(&s, "b", &rules, Scope::All);
+        assert_eq!(f.len(), 2, "{f:#?}");
+        // Waived with a limit, a narrower web exceeds it.
+        let u1 = f.iter().find(|x| x.refs[0] == "b:u1/1").unwrap();
+        assert_eq!(
+            crate::board::rules::measurement(Code::DrcMaskSliver, &u1.details),
+            Some((80_000, false))
+        );
+    }
 
     /// #1475: a via and its stub lying inside their own pad touch it,
     /// proved, never "within 77 nm of touching".
