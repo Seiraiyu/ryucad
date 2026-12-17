@@ -1403,27 +1403,42 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
     }
     // Each thing with its rule: its net's edge clearance (a hole's is the
     // board's).
-    let mut things: BTreeMap<String, (Body, Nm)> = BTreeMap::new();
-    for (k, it) in c.copper.items() {
-        if let Some(b) = c.copper.bodies().body(k) {
+    // In a dirty scope only the dirty keys, which hold every key of a
+    // dirty reference (`live::dirty_of` widens them), so each reference's
+    // least key is among them, as in a whole check (ryueda 21.C).
+    let keys: Box<dyn Iterator<Item = &Key>> = match scope {
+        Scope::All => Box::new(c.copper.items().map(|(k, _)| k)),
+        Scope::Dirty(d) => Box::new(d.keys.iter()),
+    };
+    let mut things: BTreeMap<String, (std::borrow::Cow<Body>, Nm)> = BTreeMap::new();
+    for k in keys {
+        if let Some(it) = c.copper.item(k)
+            && let Some(b) = c.copper.bodies().body(k)
+        {
             let rule = rules.edge_clearance(it.net.as_deref()).value;
             things
                 .entry(c.built.reference(k))
-                .or_insert_with(|| (b.clone(), rule));
+                .or_insert_with(|| (std::borrow::Cow::Borrowed(b), rule));
         }
     }
     let hole_rule = rules.edge_clearance(None).value;
     for h in &s.holes {
         // A through pad's drill shares its pad's reference: `#hole` keeps
         // the two findings' IDs apart.
+        if !scope.reference(&h.owner)
+            && !matches!(scope, Scope::Dirty(d) if d.refs.contains(&format!("{}#hole", h.owner)))
+        {
+            continue;
+        }
         things
             .entry(format!("{}#hole", h.owner))
-            .or_insert_with(|| (h.shape.body(), hole_rule));
+            .or_insert_with(|| (std::borrow::Cow::Owned(h.shape.body()), hole_rule));
     }
     things
         .par_iter()
         .filter(|(r, _)| scope.reference(r))
         .filter_map(|(r, (b, rule))| {
+            let b: &Body = b;
             scope.judging();
             let rule = *rule;
             let v = measure::closer(b, &edge, rule);
@@ -1755,7 +1770,17 @@ const SCOPED: &[Code] = &[
     Code::DrcKeepout,
     Code::SilkRefOverlap,
     Code::SilkOffBoard,
+    Code::DrcConnectOffCentre,
 ];
+
+/// Whether an off-centre finding outside the dirty refs stands: not when
+/// the via or pad it names is dirty, whose tracks
+/// [`connect_off_centre`] judges again (ryueda 21.C). Every other code
+/// stands.
+fn kept_off_centre(f: &Finding, scope: Scope) -> bool {
+    f.code != Code::DrcConnectOffCentre
+        || !f.details["to"].as_str().is_some_and(|t| scope.reference(t))
+}
 
 impl BoardCheck {
     pub fn errors(&self) -> usize {
@@ -1980,19 +2005,51 @@ pub fn connect_off_centre(
     scope: Scope,
 ) -> Vec<Finding> {
     let n = s.n();
-    let vias: BTreeMap<String, &super::shapes::ViaInfo> =
-        s.vias.iter().map(|v| (v.id.to_string(), v)).collect();
-    let pads: BTreeMap<(&str, &str), &super::shapes::PadInfo> = s
+    let vias: HashMap<&str, &super::shapes::ViaInfo> =
+        s.vias.iter().map(|v| (v.id.as_str(), v)).collect();
+    let pads: HashMap<(&str, &str), &super::shapes::PadInfo> = s
         .pads
         .iter()
         .map(|p| ((p.occurrence.as_str(), p.pad.as_str()), p))
         .collect();
-    let mut out = Vec::new();
-    for t in &s.tracks {
-        let track = format!("{board}:track/{}", t.id);
-        if !scope.reference(&track) {
-            continue;
+    let tracks: HashMap<&str, &super::shapes::TrackInfo> =
+        s.tracks.iter().map(|t| (t.id.as_str(), t)).collect();
+    // The tracks judged (ryueda 21.C): in a dirty scope, the dirty ones
+    // and those touching a dirty via or pad, each pair judged when the
+    // track or the via or pad is dirty. The merge keeps a finding only
+    // when neither is (`kept_off_centre`), so each pair is judged once.
+    let judged: Vec<&super::shapes::TrackInfo> = match scope {
+        Scope::All => s.tracks.iter().collect(),
+        Scope::Dirty(d) => {
+            let mut ids: BTreeSet<&str> = BTreeSet::new();
+            for k in &d.keys {
+                match k {
+                    Key::Track(id) => {
+                        ids.insert(id.as_str());
+                    }
+                    Key::Via(..) | Key::Pad { .. } => {
+                        for i in 0..c.copper.pieces(k) {
+                            for node in c.copper.contacts(&Node::Piece(k.clone(), i)) {
+                                if let Node::Piece(Key::Track(id), _) = node
+                                    && let Some(t) = tracks.get(id.as_str())
+                                {
+                                    ids.insert(t.id.as_str());
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            ids.into_iter()
+                .filter_map(|id| tracks.get(id).copied())
+                .collect()
         }
+    };
+    let mut out = Vec::new();
+    for t in judged {
+        let track = format!("{board}:track/{}", t.id);
+        let whole = scope.reference(&track);
         scope.judging();
         let key = Key::Track(t.id.to_string());
         let ends = vertices(&t.shape);
@@ -2024,7 +2081,9 @@ pub fn connect_off_centre(
                     }
                     _ => continue,
                 };
-                met.insert((to, layer, (at.x, at.y)));
+                if whole || scope.reference(&to) {
+                    met.insert((to, layer, (at.x, at.y)));
+                }
             }
         }
         for (to, layer, (x, y)) in met {
@@ -2136,9 +2195,7 @@ const RULES: [Rule; 24] = [
     |c| super::pairs::judge(c.shapes, c.board, c.rules),
     |c| super::controlled::judge(c.shapes, &c.conn.built.layout, c.board, c.rules),
     |c| super::length::judge(c.shapes, &c.stackup, c.board, c.rules),
-    // Every track each time: a finding turns on the via or pad a track
-    // touches as much as on the track, so no dirty set scopes it.
-    |c| connect_off_centre(c.conn, c.shapes, c.board, Scope::All),
+    |c| connect_off_centre(c.conn, c.shapes, c.board, c.scope),
 ];
 
 /// `board_layer_empty` (ryueda 8.A, a warning): each copper layer with
@@ -2264,7 +2321,9 @@ pub fn check_with(
         let scope = Scope::Dirty(d);
         raw.extend(
             old.iter()
-                .filter(|f| SCOPED.contains(&f.code) && !scope.any(&f.refs))
+                .filter(|f| {
+                    SCOPED.contains(&f.code) && !scope.any(&f.refs) && kept_off_centre(f, scope)
+                })
                 .cloned(),
         );
     }
@@ -2658,6 +2717,10 @@ mod tests {
             for f in &all {
                 d.refs.extend(f.refs.iter().cloned());
             }
+            // The keys those references name, as an update widens them
+            // (edges judges the dirty keys, ryueda 21.C).
+            let refs: Vec<&str> = d.refs.iter().map(String::as_str).collect();
+            let d = dirty_named(&c, &refs);
             assert_eq!(rule(Scope::Dirty(&d)), all, "{name}");
         }
     }
@@ -4018,6 +4081,76 @@ mod tests {
             on_v0(&stacked(true)),
             "with its copper on in2, the track is too close"
         );
+    }
+
+    /// A dirty set naming `refs`, widened to the keys they name as an
+    /// update widens them.
+    fn dirty_named(c: &Connectivity, refs: &[&str]) -> Dirty {
+        let mut d = Dirty::default();
+        d.refs.extend(refs.iter().map(|r| r.to_string()));
+        for k in c
+            .built
+            .layout
+            .items
+            .keys()
+            .chain(c.built.layout.holes.keys())
+        {
+            if Scope::Dirty(&d).reference(&c.built.reference(k)) {
+                d.keys.insert(k.clone());
+            }
+        }
+        d
+    }
+
+    /// Off-centre judged in a dirty scope (ryueda 21.C): a pair is judged
+    /// when its track or its via or pad is dirty, and never otherwise; and
+    /// the merge drops an old finding whose via or pad is dirty
+    /// (`kept_off_centre`), so each pair is judged once.
+    #[test]
+    fn off_centre_is_judged_when_its_track_or_its_via_is_dirty() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.via("v1", "a", (10 * MM, 5 * MM), 300 * UM, 600 * UM).via(
+            "v2",
+            "b",
+            (16 * MM, 8 * MM),
+            300 * UM,
+            600 * UM,
+        );
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM), (10 * MM - 100 * UM, 5 * MM)],
+        );
+        let c = connect::connect("b", &s);
+        let all = connect_off_centre(&c, &s, "b", Scope::All);
+        assert_eq!(codes(&all), [Code::DrcConnectOffCentre], "{all:?}");
+        for dirty in [
+            &["b:track/t1"][..],
+            &["b:via/v1"],
+            &["b:track/t1", "b:via/v1"],
+        ] {
+            let d = dirty_named(&c, dirty);
+            assert_eq!(
+                connect_off_centre(&c, &s, "b", Scope::Dirty(&d)),
+                all,
+                "{dirty:?}"
+            );
+        }
+        for dirty in [&[][..], &["b:via/v2"]] {
+            let d = dirty_named(&c, dirty);
+            assert!(
+                connect_off_centre(&c, &s, "b", Scope::Dirty(&d)).is_empty(),
+                "{dirty:?}"
+            );
+        }
+        // The old finding stands unless its track (by its refs) or its
+        // via (by `to`) is dirty.
+        let d = dirty_named(&c, &["b:via/v1"]);
+        assert!(!kept_off_centre(&all[0], Scope::Dirty(&d)));
+        let d = dirty_named(&c, &["b:via/v2"]);
+        assert!(kept_off_centre(&all[0], Scope::Dirty(&d)));
     }
 
     #[test]

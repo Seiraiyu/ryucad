@@ -387,9 +387,9 @@ impl Connectivity {
         let redone = self.view.apply(&self.copper, &changed);
         drop(stage);
         let _stage = crate::profile::stage("apply.compare");
-        self.report = self
-            .compare
-            .apply(&self.view, &self.copper, &new.points, &self.placed, &redone);
+        self.report =
+            self.compare
+                .apply(&self.view, &self.copper, &new.points, &self.placed, &redone);
         Some(Changed { keys, refs })
     }
 
