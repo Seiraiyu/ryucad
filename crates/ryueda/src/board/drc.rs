@@ -2707,7 +2707,13 @@ mod tests {
             150 * UM,
             &[(2 * MM, 5 * MM), (8 * MM, 5 * MM)],
         );
-        s.smd("r1", "1", (300 * UM + 100 * UM, 5 * MM), (600 * UM, 600 * UM), None);
+        s.smd(
+            "r1",
+            "1",
+            (300 * UM + 100 * UM, 5 * MM),
+            (600 * UM, 600 * UM),
+            None,
+        );
         let c = connect::connect("b", &s);
         let f: super::super::rules::RulesFile = serde_json::from_value(json!({
             "defaults": {"track_width_nm": 200000, "edge_clearance_nm": 300000}
@@ -2740,7 +2746,10 @@ mod tests {
         assert!(w[0].details.get("rule").is_none() && w[0].details.get("rule_kind").is_none());
         let e = edges(&c, &s, &plain, Scope::All);
         assert!(!e.is_empty(), "{e:?}");
-        assert!(e.iter().all(|x| x.details.get("rule").is_none() && x.details.get("rule_kind").is_none()));
+        assert!(
+            e.iter()
+                .all(|x| x.details.get("rule").is_none() && x.details.get("rule_kind").is_none())
+        );
     }
 
     #[test]
