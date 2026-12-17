@@ -12,6 +12,8 @@ use crate::doc::id::Id;
 use crate::error::{Code, Error, Result};
 use serde_json::{Map, Value, json};
 
+pub mod net;
+
 /// What a place or an update asks for.
 #[derive(Clone, Debug, Default)]
 pub struct Ask {
