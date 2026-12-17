@@ -337,7 +337,7 @@ pub fn search(root: &Path, q: &Query, now: u64, max_age: u64) -> Result<Value> {
 
 /// The synced series whose code begins `mpn` (the longest), for a part
 /// number no decoder reads.
-fn among(root: &Path, mpn: &str) -> Result<Option<(&'static Connector, String)>> {
+pub(crate) fn among(root: &Path, mpn: &str) -> Result<Option<(&'static Connector, String)>> {
     let mut best: Option<(&'static Connector, String)> = None;
     for c in &CONNECTORS {
         for code in cache::synced(root, c.name)? {
@@ -433,7 +433,7 @@ pub fn show(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::components::{jlcmc, sync};
     use ryu_session::job::Job;

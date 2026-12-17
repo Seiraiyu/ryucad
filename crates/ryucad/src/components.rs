@@ -16,6 +16,7 @@ pub mod catalogue;
 pub mod jlcmc;
 pub mod net;
 pub mod nuxt;
+pub mod prices;
 pub mod sync;
 
 /// What a place or an update asks for.
