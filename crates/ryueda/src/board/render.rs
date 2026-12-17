@@ -78,6 +78,11 @@ const DIM: Ink = Ink::Paint {
     colour: [80, 80, 80],
     alpha: 200,
 };
+/// A hole's edge in the drill layer (ryueda 17.D's round).
+const HOLE_EDGE: Ink = Ink::Paint {
+    colour: [150, 150, 160],
+    alpha: 255,
+};
 const HIGHLIGHT: Ink = Ink::Paint {
     colour: [255, 230, 40],
     alpha: 255,
@@ -144,8 +149,21 @@ pub struct Ask<'a> {
     pub ratsnest: &'a [(ryu_board::geom::Point, ryu_board::geom::Point)],
     /// Each finding's place, marked over the layers.
     pub findings: &'a [ryu_board::geom::Point],
+    /// Each open comment's pins, numbered (ryueda 19.A).
+    pub comments: &'a [Pinned],
     /// A compare drawn over the layers (plan 14.B).
     pub compare: Option<&'a Compared<'a>>,
+}
+
+/// An open comment's pin as a render marks it (ryueda 19.A): a ring at
+/// `at` with the comment's number beside it, or an area's outline; an
+/// assumption's in amber.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pinned {
+    pub at: ryu_board::geom::Point,
+    pub number: u64,
+    pub assumption: bool,
+    pub area: Option<Rect>,
 }
 
 /// A compare to draw over the layers (plan 14.B): the working owners and
@@ -282,6 +300,56 @@ fn stroke(path: Vec<ryu_board::geom::Edge>, w: i64) -> Shape {
     }
 }
 
+/// Comments' marks: blue rings; assumptions' amber.
+const COMMENT: Ink = Ink::Paint {
+    colour: [64, 196, 255],
+    alpha: 255,
+};
+const ASSUMPTION: Ink = Ink::Paint {
+    colour: [255, 179, 0],
+    alpha: 255,
+};
+
+/// Comments' and assumptions' marks (ryueda 19.A): each pin a 0.6 mm
+/// ring 0.12 mm wide, its comment's number 0.9 mm high above its right,
+/// an area's outline 0.1 mm wide.
+fn comment_marks(pins: &[Pinned]) -> (Vec<Shape>, Vec<Shape>) {
+    use ryu_board::geom::Edge;
+    let (mut comments, mut assumptions) = (Vec::new(), Vec::new());
+    for p in pins {
+        let out = if p.assumption {
+            &mut assumptions
+        } else {
+            &mut comments
+        };
+        if let Some(r) = p.area {
+            let c = [
+                r.min,
+                ryu_board::geom::Point::new(r.max.x, r.min.y),
+                r.max,
+                ryu_board::geom::Point::new(r.min.x, r.max.y),
+            ];
+            out.push(stroke(
+                (0..4).map(|k| Edge::line(c[k], c[(k + 1) % 4])).collect(),
+                100_000,
+            ));
+        }
+        if let Ok(k) = ryu_board::shape::circle(p.at, 600_000) {
+            out.push(stroke(k.edges().to_vec(), 120_000));
+        }
+        if let Ok(t) = super::text::centred(
+            &p.number.to_string(),
+            [p.at.x + 1_100_000, p.at.y + 1_000_000],
+            0,
+            [700_000, 900_000],
+            120_000,
+        ) {
+            out.push(t);
+        }
+    }
+    (comments, assumptions)
+}
+
 /// The ratsnest's lines and the findings' rings, as shapes.
 fn overlays(ask: &Ask) -> (Vec<Shape>, Vec<Shape>) {
     let lines = ask
@@ -402,10 +470,16 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
     }
     if let Some(n) = ask.net
         && !s.pads.iter().any(|p| p.net.as_deref() == Some(n))
+        && !s.tracks.iter().any(|t| t.net == n)
+        && !s.vias.iter().any(|v| v.net == n)
         && !s.pours.iter().any(|f| f.net == n && !f.regions.is_empty())
     {
         return Err(
-            Error::new(Code::NotFound, format!("no placed pad is on net {n}")).with("net", n),
+            Error::new(
+                Code::NotFound,
+                format!("no placed pad, track or via, nor any pour, is on net {n}: `ryueda netlist` lists the design's nets, `rail:<name>` names a rail"),
+            )
+            .with("net", n),
         );
     }
     // A side view draws only the holes that reach its side: a blind via's
@@ -417,41 +491,63 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
         .filter(|h| h.span.0 <= side && side <= h.span.1)
         .map(|h| hole_shape(&h.shape))
         .collect();
+    // Each copper layer's holes, those whose span takes it in: cut
+    // whether `drill` is asked or not, so a via in its own net's pour is
+    // seen as its hole on every copper layer (#1174).
+    let spanned: Vec<Vec<Shape>> = (0..s.n())
+        .map(|i| {
+            s.holes
+                .iter()
+                .filter(|h| h.span.0 <= i && i <= h.span.1)
+                .map(|h| hole_shape(&h.shape))
+                .collect()
+        })
+        .collect();
     let outline = outline_drawn(s);
-    // The net's pads' copper, per copper layer.
+    // The net's copper, per copper layer: its pads', pours', tracks' and
+    // vias' (#1557).
     let n = s.n();
     let names = super::stackup::names(n);
     let net_copper = |index: Option<usize>| -> Vec<&Shape> {
-        s.pads
+        let Some((net, i)) = ask.net.zip(index) else {
+            return Vec::new();
+        };
+        s.pours
             .iter()
-            .filter(|p| ask.net.is_some() && p.net.as_deref() == ask.net)
-            .filter(|p| index.is_some_and(|i| p.on(i, n)))
-            .map(|p| &p.copper)
+            .filter(|f| f.net == net && f.layer == i)
+            .flat_map(|f| f.regions.iter())
             .chain(
-                s.pours
+                s.tracks
                     .iter()
-                    .filter(|f| ask.net == Some(f.net.as_str()) && index == Some(f.layer))
-                    .flat_map(|f| f.regions.iter()),
+                    .filter(|t| t.net == net && t.layer.index(n) == Some(i))
+                    .map(|t| &t.shape),
+            )
+            .chain(
+                s.pads
+                    .iter()
+                    .filter(|p| p.net.as_deref() == Some(net))
+                    .filter_map(|p| p.copper_on(i, n)),
+            )
+            .chain(
+                s.vias
+                    .iter()
+                    .filter(|v| v.net == net)
+                    .filter_map(|v| v.copper_on(i, n)),
             )
             .collect()
     };
     let window = ask.window.unwrap_or_else(|| default_window(s));
     let view = View::fitting(window, ask.size, ask.bottom);
     let (lines, rings) = overlays(ask);
+    let (comment_shapes, assumption_shapes) = comment_marks(ask.comments);
     // Every pad's and via's edge on copper layer `i`, in a lighter tone of
     // its ink, so copper of one net still shows its pads (#1174).
     let pen = EDGE_NM.max(2 * nm_per_pixel(&view));
     let on_layer = |i: usize| -> Vec<Shape> {
         s.pads
             .iter()
-            .filter(|p| p.on(i, n))
-            .map(|p| &p.copper)
-            .chain(
-                s.vias
-                    .iter()
-                    .filter(|v| v.from <= i && i <= v.to)
-                    .map(|v| &v.shape),
-            )
+            .filter_map(|p| p.copper_on(i, n))
+            .chain(s.vias.iter().filter_map(|v| v.copper_on(i, n)))
             .filter_map(|sh| edged(sh, pen))
             .collect()
     };
@@ -464,6 +560,7 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
             edges.insert(l, (lighter(colour), on_layer(i)));
         }
     }
+    let hole_edges: Vec<Shape> = holes.iter().filter_map(|h| edged(h, pen)).collect();
     let mut scene_layers = Vec::new();
     for l in &layers {
         let shapes: Vec<&Shape> = match l.as_str() {
@@ -487,6 +584,33 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
             ink,
             shapes,
         });
+        // The net's copper, then the layer's holes, then its pads' and
+        // vias' edges: a highlighted pour shows its vias' rings (#1557).
+        let index = names.iter().position(|x| x == l);
+        if ask.net.is_some() && copper {
+            scene_layers.push(Layer {
+                name: format!("{l}:net"),
+                ink: HIGHLIGHT,
+                shapes: net_copper(index),
+            });
+        }
+        if let Some(holes) = index.and_then(|i| spanned.get(i)).filter(|h| !h.is_empty()) {
+            scene_layers.push(Layer {
+                name: format!("{l}:holes"),
+                ink: Ink::Cut,
+                shapes: holes.iter().collect(),
+            });
+        }
+        // Each hole's edge over its cut (ryueda 17.D's round): a cut is
+        // the background's colour, so a hole off copper (an unplated leg)
+        // is seen only by its edge.
+        if l == "drill" && !hole_edges.is_empty() {
+            scene_layers.push(Layer {
+                name: "drill:edge".into(),
+                ink: HOLE_EDGE,
+                shapes: hole_edges.iter().collect(),
+            });
+        }
         if let Some((colour, shapes)) = edges.get(l).filter(|e| !e.1.is_empty()) {
             scene_layers.push(Layer {
                 name: format!("{l}:edge"),
@@ -495,13 +619,6 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
                     alpha: 255,
                 },
                 shapes: shapes.iter().collect(),
-            });
-        }
-        if ask.net.is_some() && copper {
-            scene_layers.push(Layer {
-                name: format!("{l}:net"),
-                ink: HIGHLIGHT,
-                shapes: net_copper(names.iter().position(|x| x == l)),
             });
         }
     }
@@ -533,6 +650,18 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
             ink: FINDING,
             shapes: rings.iter().collect(),
         });
+    }
+    for (name, ink, shapes) in [
+        ("comments", COMMENT, &comment_shapes),
+        ("assumptions", ASSUMPTION, &assumption_shapes),
+    ] {
+        if !shapes.is_empty() {
+            scene_layers.push(Layer {
+                name: name.into(),
+                ink,
+                shapes: shapes.iter().collect(),
+            });
+        }
     }
     let scene = Scene {
         view,
@@ -578,6 +707,7 @@ mod tests {
                 svg: true,
                 ratsnest: &[],
                 findings: &[],
+                comments: &[],
                 compare: None,
             },
         )
@@ -629,6 +759,7 @@ mod tests {
                     svg: true,
                     ratsnest: &[],
                     findings: &[],
+                    comments: &[],
                     compare: None,
                 },
             )
@@ -667,6 +798,7 @@ mod tests {
                     svg: true,
                     ratsnest: &[],
                     findings: &[],
+                    comments: &[],
                     compare: None,
                 },
             )
@@ -685,6 +817,167 @@ mod tests {
             drawn(true),
             1,
             "seen from the bottom: the through via's alone"
+        );
+    }
+
+    /// ryueda 17.D's round (finding 5): an unplated hole with no copper
+    /// round it (a TC2030's leg) is seen in the drill layer: its edge is
+    /// drawn in a light ink over its cut, which alone is the background's
+    /// colour and so can't be seen off copper.
+    #[test]
+    fn an_unplated_hole_off_copper_is_seen() {
+        use crate::board::testing::{MM, UM, board};
+        let mut s = board(10 * MM, 5 * MM);
+        s.layers(4).hole("h1", (5 * MM, 2 * MM), 2_375 * UM);
+        let layers = vec!["drill".to_owned()];
+        let (_, _, svg) = render(
+            "b",
+            &s,
+            &Ask {
+                layers: &layers,
+                bottom: false,
+                net: None,
+                window: None,
+                size: 200,
+                svg: true,
+                ratsnest: &[],
+                findings: &[],
+                comments: &[],
+                compare: None,
+            },
+        )
+        .unwrap();
+        let svg = String::from_utf8(svg).unwrap();
+        assert_eq!(group_paths(&svg, "drill:edge"), 1, "{svg}");
+        let edge = svg.split("<g data-layer=\"drill:edge\"").nth(1).unwrap();
+        assert!(
+            !edge[..edge.find("</g>").unwrap()].contains("#101418"),
+            "{svg}"
+        );
+    }
+
+    /// The paths an SVG's group `layer` draws.
+    fn group_paths(svg: &str, layer: &str) -> usize {
+        svg.split(&format!("<g data-layer=\"{layer}\""))
+            .nth(1)
+            .map_or(0, |g| g[..g.find("</g>").unwrap()].matches("<path").count())
+    }
+
+    #[test]
+    fn a_nets_highlight_holds_its_tracks_and_vias() {
+        use crate::board::file::CopperLayer;
+        use crate::board::testing::{MM, UM, board};
+        // A net of a track on top and a through via, no pad (#1557).
+        let mut s = board(10 * MM, 5 * MM);
+        s.layers(4)
+            .track(
+                "t1",
+                "a",
+                CopperLayer::Top,
+                250 * UM,
+                &[(MM, MM), (5 * MM, MM)],
+            )
+            .via("v1", "a", (5 * MM, MM), 300 * UM, 600 * UM)
+            .track(
+                "t2",
+                "b",
+                CopperLayer::Top,
+                250 * UM,
+                &[(MM, 3 * MM), (5 * MM, 3 * MM)],
+            );
+        let draw = |layer: &str, net: &str| {
+            let layers = vec![layer.to_owned()];
+            render(
+                "b",
+                &s,
+                &Ask {
+                    layers: &layers,
+                    bottom: false,
+                    net: Some(net),
+                    window: None,
+                    size: 200,
+                    svg: true,
+                    ratsnest: &[],
+                    findings: &[],
+                    comments: &[],
+                    compare: None,
+                },
+            )
+            .map(|(_, _, svg)| String::from_utf8(svg).unwrap())
+        };
+        let top = draw("copper.top", "a").expect("a net of tracks and vias is found");
+        assert_eq!(
+            group_paths(&top, "copper.top:net"),
+            2,
+            "its track and its via"
+        );
+        let inner = draw("copper.in1", "a").unwrap();
+        assert_eq!(
+            group_paths(&inner, "copper.in1:net"),
+            1,
+            "the via spans in1"
+        );
+        let other = draw("copper.top", "b").unwrap();
+        assert_eq!(group_paths(&other, "copper.top:net"), 1, "b's track alone");
+        let e = draw("copper.top", "c").unwrap_err();
+        assert_eq!(e.code, Code::NotFound);
+        assert!(e.message.contains("track or via"), "{}", e.message);
+    }
+
+    #[test]
+    fn copper_layers_cut_their_holes_under_the_edges_over_the_net() {
+        use crate::board::testing::{MM, UM, board};
+        // A through via and a blind one, top to in1, on a net, with no
+        // drill asked (#1174).
+        let mut s = board(10 * MM, 5 * MM);
+        s.layers(4)
+            .via("v1", "a", (3 * MM, 2 * MM), 300 * UM, 600 * UM)
+            .blind("v2", "a", (7 * MM, 2 * MM), 300 * UM, 600 * UM, (0, 1));
+        let draw = |layer: &str| {
+            let layers = vec![layer.to_owned()];
+            let (_, _, svg) = render(
+                "b",
+                &s,
+                &Ask {
+                    layers: &layers,
+                    bottom: false,
+                    net: Some("a"),
+                    window: None,
+                    size: 200,
+                    svg: true,
+                    ratsnest: &[],
+                    findings: &[],
+                    comments: &[],
+                    compare: None,
+                },
+            )
+            .unwrap();
+            String::from_utf8(svg).unwrap()
+        };
+        let top = draw("copper.top");
+        assert_eq!(
+            group_paths(&top, "copper.top:holes"),
+            2,
+            "both holes reach top"
+        );
+        let at = |l: &str| top.find(&format!("data-layer=\"{l}\"")).unwrap();
+        assert!(
+            at("copper.top:net") < at("copper.top:holes")
+                && at("copper.top:holes") < at("copper.top:edge"),
+            "the net, then the holes, then the edges"
+        );
+        assert_eq!(
+            group_paths(&draw("copper.in2"), "copper.in2:holes"),
+            1,
+            "the through via's"
+        );
+        assert_eq!(
+            group_paths(&draw("copper.bottom"), "copper.bottom:holes"),
+            1
+        );
+        assert!(
+            !top.contains("data-layer=\"drill\""),
+            "no drill layer was asked"
         );
     }
 
@@ -717,6 +1010,7 @@ mod tests {
                     svg: true,
                     ratsnest: &[],
                     findings: &[],
+                    comments: &[],
                     compare: None,
                 },
             )
@@ -768,6 +1062,7 @@ mod tests {
                     svg: true,
                     ratsnest: &[],
                     findings: &[],
+                    comments: &[],
                     compare: None,
                 },
             )
@@ -814,6 +1109,7 @@ mod tests {
             svg: false,
             ratsnest: &[],
             findings: &[],
+            comments: &[],
             compare: None,
         };
         let run = |n| {
@@ -854,6 +1150,7 @@ mod tests {
                     svg: true,
                     ratsnest: lines,
                     findings: marks,
+                    comments: &[],
                     compare: None,
                 },
             )
@@ -898,6 +1195,7 @@ mod tests {
             svg: true,
             ratsnest: &[],
             findings: &[],
+            comments: &[],
             compare,
         };
         let (_, _, bytes) = render("b", &c.shapes, &ask(Some(&drawn))).unwrap();

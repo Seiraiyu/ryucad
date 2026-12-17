@@ -352,7 +352,9 @@ fn transform(
             if sweeps_it && pointer == "/axis" && node.as_str() == Some(from) {
                 return Some(json!(to));
             }
-            if sweeps_it && matches!(pointer, "/loops" | "/points") {
+            // A bead's path is a list of entities too (ryucad 42.D), and an
+            // offset's open_along (45.A).
+            if sweeps_it && matches!(pointer, "/loops" | "/points" | "/path" | "/open_along") {
                 let list: Vec<Value> = node
                     .as_array()?
                     .iter()
@@ -1336,6 +1338,94 @@ mod tests {
     }
 
     #[test]
+    fn a_form_follows_its_sketch_its_points_and_its_solid() {
+        let form = json!({
+            "format": 29, "kind": "ryucad.feature", "type": "form", "target": "plate",
+            "sketch": "t", "points": ["p1", "p2"], "shape": "dimple",
+            "diameter": "8 mm", "depth": "1.5 mm",
+        });
+        let f = files(&[("parts/a/features/d.json", form)]);
+        let none = BTreeMap::new();
+        let read = |out: &Files, p: &str| serde_json::from_slice::<Value>(&out[p]).unwrap();
+        let out = renumbered(
+            &f,
+            &Rename::Feature {
+                part: "a".into(),
+                from: "t".into(),
+                to: "t-1".into(),
+            },
+            &none,
+        );
+        assert_eq!(read(&out, "parts/a/features/d.json")["sketch"], "t-1");
+        let out = renumbered(
+            &f,
+            &Rename::Feature {
+                part: "a".into(),
+                from: "plate".into(),
+                to: "plate-1".into(),
+            },
+            &none,
+        );
+        assert_eq!(read(&out, "parts/a/features/d.json")["target"], "plate-1");
+        let out = renumbered(
+            &f,
+            &Rename::Entity {
+                part: "a".into(),
+                sketch: "t".into(),
+                from: "p1".into(),
+                to: "p1-1".into(),
+            },
+            &none,
+        );
+        assert_eq!(
+            read(&out, "parts/a/features/d.json")["points"],
+            json!(["p1-1", "p2"])
+        );
+    }
+
+    #[test]
+    fn a_beads_path_and_an_offsets_loops_follow_their_entities() {
+        let bead = json!({
+            "format": 29, "kind": "ryucad.feature", "type": "form", "target": "plate",
+            "sketch": "t", "path": ["l1", "a1"], "shape": "bead",
+            "width": "6 mm", "depth": "2 mm",
+        });
+        let offset = json!({
+            "format": 32, "kind": "ryucad.feature", "type": "form", "target": "plate",
+            "sketch": "t", "loops": ["l1"], "shape": "offset",
+            "height": "3 mm", "ramp": {"angle": "45 deg"}, "open_along": ["l1"],
+        });
+        let f = files(&[
+            ("parts/a/features/b.json", bead),
+            ("parts/a/features/o.json", offset),
+        ]);
+        let none = BTreeMap::new();
+        let read = |out: &Files, p: &str| serde_json::from_slice::<Value>(&out[p]).unwrap();
+        let out = renumbered(
+            &f,
+            &Rename::Entity {
+                part: "a".into(),
+                sketch: "t".into(),
+                from: "l1".into(),
+                to: "l1-1".into(),
+            },
+            &none,
+        );
+        assert_eq!(
+            read(&out, "parts/a/features/b.json")["path"],
+            json!(["l1-1", "a1"])
+        );
+        assert_eq!(
+            read(&out, "parts/a/features/o.json")["loops"],
+            json!(["l1-1"])
+        );
+        assert_eq!(
+            read(&out, "parts/a/features/o.json")["open_along"],
+            json!(["l1-1"])
+        );
+    }
+
+    #[test]
     fn base_flanges_and_flanges_follow_their_sketch_and_solid() {
         let old = |k: u8| format!("{k:032x}");
         let new = |k: u8| format!("{:032x}", k + 100);
@@ -1822,6 +1912,40 @@ mod tests {
             json!({"feature": "b-1", "name": new, "propagate": true})
         );
         assert_eq!(read(&out)["segments"][2], json!({"feature": "h1"}));
+    }
+
+    #[test]
+    fn a_coordinate_system_follows_what_it_reads() {
+        let cs = json!({"format": 33, "kind": "ryucad.feature", "type": "coordinate_system",
+            "by": "points", "origin": {"feature": "s", "entity": "p1"},
+            "on_x": {"feature": "q1"}, "in_xy": "origin"});
+        let off = json!({"format": 33, "kind": "ryucad.feature", "type": "coordinate_system",
+            "by": "offset", "from": {"feature": "cs1"}});
+        let f = files(&[
+            ("parts/a/features/cs1.json", cs),
+            ("parts/a/features/cs2.json", off),
+        ]);
+        let read = |o: &Files, p: &str| serde_json::from_slice::<Value>(&o[p]).unwrap();
+        let r = Rename::Feature {
+            part: "a".into(),
+            from: "s".into(),
+            to: "s-1".into(),
+        };
+        let out = renumbered(&f, &r, &BTreeMap::new());
+        assert_eq!(
+            read(&out, "parts/a/features/cs1.json")["origin"],
+            json!({"feature": "s-1", "entity": "p1"})
+        );
+        let r = Rename::Feature {
+            part: "a".into(),
+            from: "cs1".into(),
+            to: "cs9".into(),
+        };
+        let out = renumbered(&f, &r, &BTreeMap::new());
+        assert_eq!(
+            read(&out, "parts/a/features/cs2.json")["from"],
+            json!({"feature": "cs9"})
+        );
     }
 
     #[test]

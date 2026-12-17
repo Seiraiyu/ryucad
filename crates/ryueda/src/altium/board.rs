@@ -61,6 +61,7 @@ fn dielectric(subs: &[Sub]) -> StackLayer {
         material: subs.iter().find_map(|s| s.1.clone()),
         er_ppm: weighted(|s| s.2),
         loss_ppm: weighted(|s| s.3),
+        er_at_hz: None,
     }
 }
 
@@ -230,7 +231,10 @@ pub fn layers(
             }
         }
     }
-    let s = Stackup { layers };
+    let s = Stackup {
+        layers,
+        ..Default::default()
+    };
     if crate::board::stackup::judge(&s).is_empty() {
         out.stackup = Some(s);
     } else if order.len() > 2 {
@@ -1356,14 +1360,14 @@ pub fn footprints(
 
 /// Counts of copper left out, by reason, for one note each.
 #[derive(Default)]
-struct Left(BTreeMap<&'static str, usize>);
+pub(crate) struct Left(BTreeMap<&'static str, usize>);
 
 impl Left {
-    fn add(&mut self, reason: &'static str) {
+    pub(crate) fn add(&mut self, reason: &'static str) {
         *self.0.entry(reason).or_default() += 1;
     }
 
-    fn notes(self, source: &str, what: &str, notes: &mut Vec<Note>) {
+    pub(crate) fn notes(self, source: &str, what: &str, notes: &mut Vec<Note>) {
         for (reason, n) in self.0 {
             let why = match reason {
                 "no_net" => "on no net",
@@ -1379,6 +1383,7 @@ impl Left {
                 "cutout" => "board cutouts crossing themselves or the outline",
                 "open_keepout" => "keep-out lines that don't close",
                 "region_kind" => "regions of a kind ryueda doesn't read",
+                "via_without_drill" => "with no drill hole at them",
                 _ => reason,
             };
             notes.push(
@@ -1427,6 +1432,40 @@ fn net_refs(
         }
     }
     out
+}
+
+/// A via's stack read into ryueda's (ryueda 22.B, #1402): its diameter
+/// on each copper layer `layer` names that differs from `own` (stack
+/// mode 1 or 2 only), and its unused rule from Altium's per-layer
+/// removal flags. Altium's flags are per layer, ryueda's rule the via's:
+/// a via whose outer layers are never removed keeps its ends.
+pub fn via_stack(
+    stack: &super::pcblib::ViaStack,
+    own: i64,
+    layer: &dyn Fn(u8) -> Option<CopperLayer>,
+    r: &mut Rounding,
+) -> (BTreeMap<CopperLayer, i64>, crate::footprint::Unused) {
+    use crate::footprint::Unused;
+    let mut by = BTreeMap::new();
+    if stack.mode != 0 {
+        for (k, d) in stack.diameters.iter().enumerate() {
+            let Some(l) = layer((k + 1) as u8) else {
+                continue;
+            };
+            let d = units::nm(i64::from(*d), r);
+            if d > 0 && d != own {
+                by.insert(l, d);
+            }
+        }
+    }
+    let unused = if !stack.removed.iter().any(|x| *x) {
+        Unused::Keep
+    } else if !stack.removed[0] && !stack.removed[31] {
+        Unused::RemoveKeepEnds
+    } else {
+        Unused::Remove
+    };
+    (by, unused)
 }
 
 /// The board's free tracks, arcs and vias, each on its net by a pad it
@@ -1595,6 +1634,7 @@ fn free_copper(
                 diameter,
                 hole,
                 span,
+                stack,
             } => {
                 let Some(n) = pre.net else {
                     vias.add("no_net");
@@ -1610,10 +1650,17 @@ fn free_copper(
                     continue;
                 };
                 let through = matches!(from, CopperLayer::Top) && matches!(to, CopperLayer::Bottom);
+                // The stack's mode only when it isn't simple, so existing
+                // keys keep their bytes.
+                let mode = if stack.mode != 0 {
+                    format!(":m{}", stack.mode)
+                } else {
+                    String::new()
+                };
                 let key = Key::new(
                     "via",
                     format!(
-                        "{}:{},{}:{hole}:{diameter}:{}-{}",
+                        "{}:{},{}:{hole}:{diameter}:{}-{}{mode}",
                         net_name(n),
                         c[0],
                         c[1],
@@ -1621,11 +1668,25 @@ fn free_copper(
                         span[1]
                     ),
                 );
+                let diameter_nm = nm(*diameter, r);
+                // Its stack: only layers of its span hold a diameter.
+                let (fi, ti) = (
+                    layers.copper.values().filter(|l| **l < *from).count(),
+                    layers.copper.values().filter(|l| **l <= *to).count(),
+                );
+                let span_of = |id: u8| {
+                    let l = *layers.copper.get(&id)?;
+                    let i = layers.copper.values().filter(|x| **x < l).count();
+                    (fi <= i && i < ti).then_some(l)
+                };
+                let (by, unused) = via_stack(stack, diameter_nm, &span_of, r);
                 let v = Via {
+                    layers: by,
+                    unused,
                     net: String::new(),
                     at: [nm(c[0], r), nm(c[1], r)],
                     drill_nm: nm(*hole, r),
-                    diameter_nm: nm(*diameter, r),
+                    diameter_nm,
                     from: (!through).then_some(*from),
                     to: (!through).then_some(*to),
                     locked: false,
@@ -1681,7 +1742,17 @@ fn pours(
     use crate::board::pour::{Connect, Islands, Pour};
     let mut left = Left::default();
     let mut hatched = 0;
-    let count = doc.polygons.len() as i64;
+    // Altium pours the lowest POURINDEX first, so it wins: priorities by
+    // the indices' rank, not their values (gbpp's run 42 to 47 and, taken
+    // from the polygon count, all came out 0: ryueda 11.F, round
+    // gate-altium-1).
+    let indices: std::collections::BTreeSet<i64> = doc
+        .polygons
+        .iter()
+        .map(|p| p.int("POURINDEX").max(0))
+        .collect();
+    let count = indices.len() as i64;
+    let rank = |pi: i64| indices.iter().position(|&x| x == pi.max(0)).unwrap_or(0) as i64;
     let mut split_layers: std::collections::BTreeSet<u8> = std::collections::BTreeSet::new();
     for (i, p) in doc.polygons.iter().enumerate() {
         let kind = p
@@ -1734,7 +1805,7 @@ fn pours(
         let priority = if split {
             1
         } else {
-            count - p.int("POURINDEX").clamp(0, count)
+            count - rank(p.int("POURINDEX"))
         };
         b.pours.insert(
             Key::new("pour", key),
@@ -2317,11 +2388,8 @@ pub fn model_of(doc: &PcbDoc, id: &str, source: &str) -> Option<Result<(Vec<u8>,
 }
 
 /// The board's components no schematic part is, made parts of the
-/// design's root (design 1145's board-only imports): each a component of
-/// a generated symbol (a box, a pin per pad number, as 11.A's), its
-/// library component of its footprint, its pins on the board's nets
-/// (a rail's when the design has one of the name, else the root's net
-/// of the name, made when missing). Their occurrences by index.
+/// design's root through [`crate::import::board_only::add`], each pad's
+/// net by its number. Their occurrences by index.
 #[allow(clippy::too_many_arguments)]
 fn board_only(
     doc: &PcbDoc,
@@ -2333,11 +2401,10 @@ fn board_only(
     source: &str,
     notes: &mut Vec<Note>,
 ) -> BTreeMap<usize, Vec<Key>> {
-    use crate::import::model::{Component, LibCompSpec, Net, To};
+    use crate::import::board_only::{Part, add};
     let des = designators(doc);
-    let root = design.root.clone();
-    let rails: std::collections::BTreeSet<String> = design.rails.clone();
-    let mut out = BTreeMap::new();
+    let mut parts = Vec::new();
+    let mut index = Vec::new();
     for &ci in unlinked {
         let c = &doc.components[ci];
         let Some((fk, _)) = keys.get(&ci) else {
@@ -2354,36 +2421,7 @@ fn board_only(
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
-        let sk = fk.clone();
-        generated
-            .symbols
-            .entry(sk.clone())
-            .or_insert_with(|| crate::kicad::board::generated_symbol(&fp.name, &numbers));
-        let refdes = des.get(&ci).cloned().unwrap_or_default();
-        let props = vec![
-            ("Reference".to_owned(), refdes.clone()),
-            (
-                "Value".to_owned(),
-                c.get("COMMENT").unwrap_or("").to_owned(),
-            ),
-        ];
-        let placeholder = crate::id::Id::parse("x", "placeholder").expect("an ID");
-        let fields = crate::kicad::import::component(
-            &props,
-            crate::libcomp::LibRef::local(placeholder),
-            Vec::new(),
-        );
-        generated
-            .components
-            .entry(sk.clone())
-            .or_insert(LibCompSpec {
-                symbol: sk.clone(),
-                footprints: vec![fk.clone()],
-                fields,
-            });
-        // Pads' nets, by number.
-        let mut pins = BTreeMap::new();
-        let block = design.blocks.get_mut(&root).expect("the root");
+        let mut nets = BTreeMap::new();
         for (_, _, pre, p) in &doc.prims {
             let (super::pcblib::Prim::Pad(pd), Some(n)) = (p, pre.net) else {
                 continue;
@@ -2394,71 +2432,26 @@ fn board_only(
             let Some(name) = doc.nets.get(usize::from(n)).and_then(|x| x.get("NAME")) else {
                 continue;
             };
-            let up = name.to_uppercase();
-            let to = if rails.contains(&up) {
-                To::Rail(up)
-            } else if let Some((k, _)) = block
-                .nets
-                .iter()
-                .find(|(_, x)| x.name.eq_ignore_ascii_case(name))
-            {
-                To::Net(k.clone())
-            } else {
-                let k = Key::new("net", format!("/:board:{up}"));
-                block.nets.entry(k.clone()).or_insert(Net {
-                    name: crate::kicad::names::sanitize(&up),
-                    ..Default::default()
-                });
-                To::Net(k)
-            };
-            pins.insert(pd.name.clone(), to);
+            nets.insert(pd.name.clone(), name.to_owned());
         }
-        let refdes = if crate::conn::refdes_ok(&refdes) {
-            refdes
-        } else {
-            "U?".into()
-        };
-        let uid = c
-            .get("UNIQUEID")
-            .filter(|u| !u.is_empty())
-            .map_or_else(|| format!("c{ci}"), str::to_owned);
-        let ck = Key::new("component", format!("board:{uid}"));
-        block.components.insert(
-            ck.clone(),
-            Component {
-                of: sk.clone(),
-                refdes,
-                footprint: Some(fk.clone()),
-                value: c
-                    .get("COMMENT")
-                    .map(str::to_owned)
-                    .filter(|v| !v.is_empty()),
-                parameters: BTreeMap::new(),
-                tags: Default::default(),
-                pins,
-            },
-        );
-        out.insert(ci, vec![ck]);
+        parts.push(Part {
+            uid: c
+                .get("UNIQUEID")
+                .filter(|u| !u.is_empty())
+                .map_or_else(|| format!("c{ci}"), str::to_owned),
+            refdes: des.get(&ci).cloned().unwrap_or_default(),
+            value: c.get("COMMENT").unwrap_or("").to_owned(),
+            footprint: fk.clone(),
+            footprint_name: fp.name.clone(),
+            numbers,
+            nets,
+        });
+        index.push(ci);
     }
-    if !out.is_empty() {
-        notes.push(
-            Note::warning(
-                Code::ImportDropped,
-                source,
-                "board-only parts",
-                &format!(
-                    "{} board parts with no schematic part: parts of the root with generated symbols",
-                    out.len()
-                ),
-            )
-            .with("reason", "generated_symbol")
-            .with("count", out.len()),
-        );
-        if let Some(b) = design.blocks.get_mut(&root) {
-            crate::kicad::names::unique(source, b, notes);
-        }
-    }
-    out
+    index
+        .into_iter()
+        .zip(add(&parts, design, generated, source, notes))
+        .collect()
 }
 
 /// A board mapped: the model's board, its footprints in library form
@@ -2529,7 +2522,31 @@ pub fn map(
     free_copper(doc, &layers, &refs, &mut b, source, notes, r);
     pours(doc, &layers, &refs, &mut b, source, notes, r);
     shapes(doc, &layers, &refs, mech, &mut b, source, notes, r);
-    super::rules::apply(doc, design, &mut b, &refs, source, notes, r);
+    let ring_rule = super::rules::apply(doc, design, &mut b, &refs, source, notes, r);
+    // A source that states no MinimumAnnularRing rule: the preset is no
+    // stricter than the source's own plated pads, and the import says so
+    // (ryueda 11.F, round gate-altium-1 and the review of PR #1598).
+    if !ring_rule
+        && let Some(ring) = footprints
+            .values()
+            .filter_map(|(f, _)| super::pcblib::least_ring(f))
+            .min()
+        && ring < b.preset.annular_ring_min_nm
+    {
+        notes.push(
+            Note::warning(
+                Code::ImportRuleDropped,
+                source,
+                "MinimumAnnularRing",
+                &format!(
+                    "the source states no pad annular-ring rule: the preset's pad ring is its own plated pads' least, {ring} nm, not {} nm",
+                    b.preset.annular_ring_min_nm
+                ),
+            )
+            .with("constraint", "pad ring"),
+        );
+        b.preset.annular_ring_min_nm = ring;
+    }
     // Shapes ryueda's boards refuse (Altium draws pours that touch
     // themselves, cutouts past the outline): left out, counted.
     let mut left = Left::default();

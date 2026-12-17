@@ -20,6 +20,10 @@ use std::sync::Arc;
 pub enum SourceKind {
     Kicad,
     Altium,
+    /// An IPC-2581 board, from any writer (Allegro's, OrCAD X's, Zuken's).
+    Ipc2581,
+    /// An EDIF 2 0 0 schematic (Capture's cap2edif).
+    Edif,
 }
 
 /// A source item's own identity: what it is and the source's key for it
@@ -47,6 +51,10 @@ pub struct Library {
     pub footprints: BTreeMap<String, LibFootprint>,
     /// By the group key [`crate::kicad`]'s grouping makes.
     pub components: BTreeMap<String, LibCompSpec>,
+    /// SPICE files the library components' bindings name, by file name
+    /// (a design import's `Sim.Library` files, ryueda 22.C): the writer
+    /// stores them in `library/spice/`.
+    pub spice: BTreeMap<String, std::sync::Arc<[u8]>>,
 }
 
 /// A footprint and the bytes of the models it places, in the order of
@@ -88,6 +96,9 @@ pub struct Block {
     pub components: BTreeMap<Key, Component>,
     pub instances: BTreeMap<Key, Instance>,
     pub drawing: Option<Drawing>,
+    /// Properties the source's sheet sets (its title block's fields,
+    /// plan 18.A): the root block's.
+    pub properties: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -226,6 +237,13 @@ pub struct Import {
     pub design: Option<Design>,
     pub boards: BTreeMap<Key, Board>,
     pub notes: Vec<Note>,
+    /// Footprints the source names that the import doesn't hold, by
+    /// (block, component): each its name and the source naming it. The
+    /// writer finds each by name in the project's libraries (EDIF's
+    /// `PCB Footprint`, ryueda 11.E), else says it is missing.
+    pub footprint_names: BTreeMap<(Key, Key), (String, String)>,
+    /// An Altium design's resolved net scope (ryueda 22.B).
+    pub scope: Option<crate::import::record::NetScope>,
 }
 
 impl Import {
@@ -236,6 +254,8 @@ impl Import {
             design: None,
             boards: BTreeMap::new(),
             notes: Vec::new(),
+            footprint_names: BTreeMap::new(),
+            scope: None,
         }
     }
 

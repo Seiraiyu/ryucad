@@ -332,6 +332,13 @@ impl FeatureKind for Patterns {
         let Feature::Pattern(p) = f else {
             unreachable!("a pattern")
         };
+        // A pattern of forms presses its instances in one kernel call.
+        let first = p.features.first().and_then(|s| cx.part.features.get(s));
+        if let Some(Ok(Feature::Form(_))) = first {
+            return super::made(crate::form::build_pattern(
+                cx.part, cx.solids, cx.id, p, cx.before, cx.run,
+            ));
+        }
         super::made(build_pattern(
             cx.part, cx.solids, cx.id, f, p, cx.before, cx.run,
         ))

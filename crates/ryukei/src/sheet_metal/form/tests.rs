@@ -1,0 +1,1370 @@
+use super::section::bent;
+use crate::geom::Point2;
+use core::f64::consts::FRAC_PI_4;
+
+fn closes(s: &[crate::sweep::Segment]) {
+    for (a, b) in s.iter().zip(s.iter().cycle().skip(1)) {
+        let (p, q) = (a.curve.point(a.t1), b.curve.point(b.t0));
+        assert!(p.distance(q) < 1e-12, "{p:?} {q:?}");
+    }
+}
+
+#[test]
+fn a_straight_section_is_a_rectangle() {
+    let s = bent(
+        &[Point2::new(0.0, 0.0), Point2::new(0.01, 0.0)],
+        0.001,
+        0.001,
+        false,
+    )
+    .unwrap();
+    assert_eq!(s.len(), 4);
+    closes(&s);
+}
+
+#[test]
+fn each_corner_takes_two_arcs_about_one_centre() {
+    // Flat, down 45 deg, flat: the material on the right (below).
+    let d = 0.002;
+    let pts = [
+        Point2::new(0.0, 0.0),
+        Point2::new(0.005, 0.0),
+        Point2::new(0.005 + d, -d),
+        Point2::new(0.012, -d),
+    ];
+    let s = bent(&pts, 0.001, 0.0005, false).unwrap();
+    // 3 lines and 2 arcs a side, two end caps.
+    assert_eq!(s.len(), 12);
+    closes(&s);
+    let arcs: Vec<_> = s
+        .iter()
+        .filter_map(|x| match &x.curve {
+            crate::geom::Curve2::Circle2(c) => Some((c.radius(), x.t1 - x.t0)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(arcs.len(), 4);
+    for (r, a) in arcs {
+        assert!((a - FRAC_PI_4).abs() < 1e-12, "{a}");
+        assert!(
+            (r - 0.0005).abs() < 1e-15 || (r - 0.0015).abs() < 1e-15,
+            "{r}"
+        );
+    }
+}
+
+#[test]
+fn a_corner_that_eats_a_line_is_refused() {
+    let pts = [
+        Point2::new(0.0, 0.0),
+        Point2::new(0.0001, 0.0),
+        Point2::new(0.0002, -0.01),
+    ];
+    assert!(bent(&pts, 0.001, 0.001, false).is_none());
+}
+
+use super::super::{Form, SheetOptions, recognize, recognize_with};
+use crate::boolean::{BooleanOp, Tool, boolean};
+use crate::geom::{Rigid, Vector3};
+use crate::name::{Name, OpKey, ToolKey};
+use crate::topo::Body;
+
+const T: f64 = 0.001;
+
+/// A 30 × 20 × 1 mm plate with a 4 × 4 mm boss 2 mm tall on its top,
+/// clear of its edges: the boss stands for a form.
+fn bossed() -> Body {
+    let plate = crate::primitive::block(OpKey(1), 0.03, 0.02, T, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let boss = crate::primitive::block(
+        OpKey(2),
+        0.004,
+        0.004,
+        2.0 * T,
+        &Rigid::translation(Vector3::new(0.013, 0.008, T)),
+    )
+    .unwrap()
+    .0;
+    let tools = [Tool {
+        key: ToolKey(3),
+        body: &boss,
+        place: Rigid::IDENTITY,
+    }];
+    boolean(OpKey(4), BooleanOp::Unite, &plate, &tools)
+        .unwrap()
+        .0
+}
+
+/// The faces of `b` reaching above the plate's top.
+fn boss_faces(b: &Body) -> Vec<Name> {
+    let mut out: Vec<Name> = b
+        .faces()
+        .filter(|&f| {
+            super::super::shape::edges_of(b, f).iter().any(|&e| {
+                super::super::shape::ends(b, e)
+                    .iter()
+                    .any(|p| p.z > T + 1e-9)
+            })
+        })
+        .map(|f| b.faces[f].name)
+        .collect();
+    out.sort();
+    out
+}
+
+fn boss_form(b: &Body) -> Form {
+    Form {
+        name: Name::from_u128(77),
+        faces: boss_faces(b),
+        open: Vec::new(),
+    }
+}
+
+#[test]
+fn a_forms_faces_are_set_aside_and_it_joins_its_flange() {
+    let b = bossed();
+    assert!(recognize(&b, &SheetOptions::default()).is_err());
+    let form = boss_form(&b);
+    assert_eq!(form.faces.len(), 5);
+    let m = recognize_with(&b, &SheetOptions::default(), std::slice::from_ref(&form)).unwrap();
+    assert_eq!(m.flanges.len(), 1);
+    assert_eq!(m.forms.len(), 1);
+    assert_eq!(m.forms[0].flange, 0);
+    assert_eq!(m.forms[0].name, form.name);
+    assert!((m.thickness - T).abs() < 1e-15);
+    // With no forms, the model's Debug text has no `forms`.
+    let plate = crate::primitive::block(OpKey(1), 0.03, 0.02, T, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let m = recognize(&plate, &SheetOptions::default()).unwrap();
+    assert!(!format!("{m:?}").contains("forms"));
+}
+
+#[test]
+fn a_form_unfolds_with_its_flange_and_its_rim_is_no_hole() {
+    let b = bossed();
+    let m = recognize_with(&b, &SheetOptions::default(), &[boss_form(&b)]).unwrap();
+    let spec = super::super::UnfoldSpec::all(super::super::Allowance::KFactor(0.5));
+    let u = super::super::unfold(OpKey(5), &b, &m, &spec).unwrap();
+    assert!(crate::check::check(&u.body).is_empty());
+    // The plate's outline only: the boss's rim isn't a hole.
+    assert_eq!(u.pattern.loops.len(), 1, "{:?}", u.pattern.loops.len());
+}
+
+#[test]
+fn a_flat_with_a_form_redraws_without_its_rim() {
+    let b = bossed();
+    let form = boss_form(&b);
+    let m = recognize_with(&b, &SheetOptions::default(), std::slice::from_ref(&form)).unwrap();
+    let spec = super::super::UnfoldSpec::all(super::super::Allowance::KFactor(0.5));
+    let u = super::super::unfold(OpKey(5), &b, &m, &spec).unwrap();
+    let again =
+        super::super::redraw_with(&u.body, &u.pattern, &SheetOptions::default(), &[form]).unwrap();
+    assert_eq!(again, u.pattern);
+}
+
+use super::super::{FormShape, FormSpec};
+use crate::geom::{Frame, Point3};
+
+fn at(x: f64, y: f64, up: bool, shape: FormShape) -> FormSpec {
+    FormSpec {
+        key: Name::from_u128(9),
+        frame: Frame::new(
+            Point3::new(x, y, T),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        up,
+        shape,
+        radius: 0.0005,
+        chain: Vec::new(),
+        open: Vec::new(),
+    }
+}
+
+const DIMPLE: FormShape = FormShape::Dimple {
+    diameter: 0.008,
+    depth: 0.0015,
+    angle: core::f64::consts::FRAC_PI_2,
+    hole: None,
+};
+
+#[test]
+fn a_dimples_piece_is_sound_and_meets_its_cut_at_its_rim() {
+    for up in [true, false] {
+        let s = at(0.015, 0.02, up, DIMPLE);
+        let (piece, cut, rim) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+        assert!(crate::check::check(&piece).is_empty(), "{up}");
+        assert!(crate::check::check(&cut).is_empty(), "{up}");
+        // The rim: the mouth's radius, the larger bend's trim and a
+        // thickness, whichever way the dimple stands.
+        let trim = (0.0005 + T) * crate::math::tan(0.25 * core::f64::consts::FRAC_PI_2);
+        assert!((rim - (0.004 + trim + T)).abs() < 1e-12, "{up}: {rim}");
+    }
+    let holed = FormShape::Dimple {
+        diameter: 0.008,
+        depth: 0.0015,
+        angle: core::f64::consts::FRAC_PI_2,
+        hole: Some(0.002),
+    };
+    let (piece, _, _) =
+        super::tools::tools(OpKey(3), OpKey(4), &at(0.015, 0.02, false, holed), T).unwrap();
+    assert!(crate::check::check(&piece).is_empty());
+}
+
+#[test]
+fn a_dimples_sizes_out_of_range_are_refused() {
+    let bad = FormShape::Dimple {
+        diameter: 0.008,
+        depth: 0.0,
+        angle: 1.0,
+        hole: None,
+    };
+    assert!(matches!(
+        super::tools::tools(OpKey(3), OpKey(4), &at(0.0, 0.0, true, bad), T),
+        Err(crate::Error::InvalidSheetMetal(
+            SheetMetalError::BadFormSize {
+                what: crate::FormSize::Depth,
+                ..
+            }
+        ))
+    ));
+}
+
+use crate::SheetMetalError;
+
+const BRIDGE: FormShape = FormShape::LancedBridge {
+    length: 0.025,
+    width: 0.006,
+    height: 0.005,
+    run: 0.005,
+    kerf: 0.0001,
+    open: None,
+};
+
+#[test]
+fn a_bridges_piece_is_sound_and_its_cut_is_its_footprint() {
+    for up in [true, false] {
+        let s = at(0.04, 0.02, up, BRIDGE);
+        let (piece, cut, half) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+        assert!(crate::check::check(&piece).is_empty(), "{up}");
+        assert!(crate::check::check(&cut).is_empty(), "{up}");
+        assert!(half > 0.0125, "{half}");
+    }
+    let narrow = FormShape::LancedBridge {
+        length: 0.025,
+        width: 0.006,
+        height: 0.005,
+        run: 0.005,
+        kerf: 0.0,
+        open: None,
+    };
+    assert!(matches!(
+        super::tools::tools(OpKey(3), OpKey(4), &at(0.04, 0.02, true, narrow), T),
+        Err(crate::Error::InvalidSheetMetal(
+            SheetMetalError::BadFormSize {
+                what: crate::FormSize::Kerf,
+                ..
+            }
+        ))
+    ));
+}
+
+use super::super::OpenSide as Side;
+
+#[test]
+fn a_bridge_open_on_both_sides_is_the_one_42b_built() {
+    // `open: None` is 42.B's bridge, bit for bit: the same piece.
+    let s = at(0.04, 0.02, true, BRIDGE);
+    let (piece, cut, half) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+    assert!(crate::check::check(&piece).is_empty() && crate::check::check(&cut).is_empty());
+    assert!(half > 0.0125);
+    assert_ne!(Side::Left, Side::Right);
+}
+
+#[test]
+fn a_cheek_closes_under_its_section_either_way() {
+    use crate::geom::{Frame, Point3, Vector3};
+    use crate::sweep::{Loop, LoopKey, Profile, ValidProfile};
+    let t = 0.001;
+    // A straight section: its cheek is the strip it stands on, `t` deep.
+    for up in [true, false] {
+        let sec = bent(
+            &[Point2::new(0.0, 0.0), Point2::new(0.01, 0.0)],
+            t,
+            0.0005,
+            false,
+        )
+        .unwrap();
+        let c = super::section::cheek(&sec, up, t, 0.01).unwrap();
+        assert_eq!(c.len(), 4, "{up}");
+        closes(&c);
+    }
+    // A hood: lead, a bend, an incline; out past its tip.
+    for (up, sign) in [(true, 1.0), (false, -1.0)] {
+        let pts = [
+            Point2::new(-0.01, 0.0),
+            Point2::new(-0.003, 0.0),
+            Point2::new(0.003, sign * 0.003),
+        ];
+        let sec = bent(&pts, t, 0.0005, false).unwrap();
+        let c = super::section::cheek(&sec, up, t, 0.0045).unwrap();
+        closes(&c);
+        for k in [502, 503, 504] {
+            assert!(c.iter().any(|s| s.key.0 == k), "{up}: {k}");
+        }
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        ValidProfile::new(Profile {
+            frame,
+            loops: vec![Loop {
+                key: LoopKey(1),
+                segments: c,
+            }],
+        })
+        .unwrap();
+    }
+}
+
+fn louvre(open: Side) -> FormShape {
+    FormShape::Louvre {
+        length: 0.02,
+        width: 0.006,
+        height: 0.003,
+        kerf: 0.0001,
+        open,
+    }
+}
+
+#[test]
+fn a_louvres_piece_is_one_sound_body_and_its_cut_reaches_its_cheeks() {
+    for open in [Side::Left, Side::Right] {
+        for up in [true, false] {
+            let s = at(0.04, 0.02, up, louvre(open));
+            let (piece, cut, half) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+            assert!(crate::check::check(&piece).is_empty(), "{open:?} {up}");
+            assert!(crate::check::check(&cut).is_empty(), "{open:?} {up}");
+            // Its length and a cheek each side.
+            assert!((half - (0.01 + T)).abs() < 1e-15, "{half}");
+        }
+    }
+}
+
+#[test]
+fn a_louvres_sizes_out_of_range_are_refused() {
+    let size =
+        |shape| match super::tools::tools(OpKey(3), OpKey(4), &at(0.04, 0.02, true, shape), T) {
+            Err(crate::Error::InvalidSheetMetal(SheetMetalError::BadFormSize { what, .. })) => {
+                Some(what)
+            }
+            _ => None,
+        };
+    let l = |length, width, height, kerf| FormShape::Louvre {
+        length,
+        width,
+        height,
+        kerf,
+        open: Side::Left,
+    };
+    assert_eq!(
+        size(l(0.02, 0.006, T, 0.0001)),
+        Some(crate::FormSize::Height)
+    );
+    assert_eq!(
+        size(l(0.02, 0.006, 0.003, 0.0)),
+        Some(crate::FormSize::Kerf)
+    );
+    assert_eq!(
+        size(l(0.0, 0.006, 0.003, 0.0001)),
+        Some(crate::FormSize::Length)
+    );
+    assert_eq!(
+        size(l(0.02, 0.0005, 0.003, 0.0001)),
+        Some(crate::FormSize::Width)
+    );
+}
+
+#[test]
+fn a_one_sided_bridges_piece_takes_a_cheek_and_its_cut_takes_room_for_it() {
+    let bridge = |open| FormShape::LancedBridge {
+        length: 0.012,
+        width: 0.006,
+        height: 0.003,
+        run: 0.003,
+        kerf: 0.0001,
+        open,
+    };
+    let vol = |b: &Body| {
+        crate::measure::mass(b, 1.0, &crate::measure::MassOptions::default())
+            .unwrap()
+            .volume
+            .value()
+    };
+    for open in [Side::Left, Side::Right] {
+        for up in [true, false] {
+            let s = at(0.04, 0.02, up, bridge(Some(open)));
+            let (piece, cut, _) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+            assert!(crate::check::check(&piece).is_empty(), "{open:?} {up}");
+            // The cut: the strip, a kerf on the open side and a thickness
+            // on the closed one.
+            let both = at(0.04, 0.02, up, bridge(None));
+            let (_, cut2, _) = super::tools::tools(OpKey(3), OpKey(4), &both, T).unwrap();
+            let grew = (vol(&cut) - vol(&cut2)) / (3.0 * T);
+            let half = 0.006 + (0.0005 + T) + T;
+            assert!(
+                (grew - 2.0 * half * (T - 0.0001)).abs() < 1e-12,
+                "{open:?} {up}: {grew}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_extruded_holes_piece_is_a_collar_and_its_rim_clears_its_bend() {
+    for up in [true, false] {
+        let s = at(
+            0.04,
+            0.02,
+            up,
+            FormShape::ExtrudedHole {
+                diameter: 0.006,
+                height: 0.003,
+            },
+        );
+        let (piece, cut, rim) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+        assert!(crate::check::check(&piece).is_empty(), "{up}");
+        assert!(crate::check::check(&cut).is_empty(), "{up}");
+        // Hole, collar, bend, a thickness past it.
+        assert!(
+            (rim - (0.003 + T + 0.0005 + T)).abs() < 1e-15,
+            "{up}: {rim}"
+        );
+    }
+    let size =
+        |shape| match super::tools::tools(OpKey(3), OpKey(4), &at(0.04, 0.02, true, shape), T) {
+            Err(crate::Error::InvalidSheetMetal(SheetMetalError::BadFormSize { what, .. })) => {
+                Some(what)
+            }
+            _ => None,
+        };
+    assert_eq!(
+        size(FormShape::ExtrudedHole {
+            diameter: 0.0,
+            height: 0.003
+        }),
+        Some(crate::FormSize::Diameter)
+    );
+    assert_eq!(
+        size(FormShape::ExtrudedHole {
+            diameter: 0.006,
+            height: T
+        }),
+        Some(crate::FormSize::Height)
+    );
+}
+
+#[test]
+fn a_pilot_is_the_plate_edge_less_the_bend_and_the_collar() {
+    let (t, r) = (0.002, 0.001);
+    let ba = core::f64::consts::FRAC_PI_2 * (r + 0.44 * t);
+    // Up: the collar outside the hole, its bend's drawn side r.
+    let up = super::pilot_radius(0.008, 0.004, true, t, r, ba);
+    assert!(
+        (up - (0.004 + t + r - ba - (0.004 - r))).abs() < 1e-15,
+        "{up}"
+    );
+    // Down: the collar at the hole, its bend's drawn side r + t.
+    let down = super::pilot_radius(0.008, 0.004, false, t, r, ba);
+    assert!(
+        (down - (0.004 + r + t - ba - (0.004 - r - t))).abs() < 1e-15,
+        "{down}"
+    );
+}
+
+#[test]
+fn louvres_whose_cheeks_meet_are_refused_and_apart_they_are_not() {
+    let l = FormShape::Louvre {
+        length: 0.01,
+        width: 0.004,
+        height: 0.002,
+        kerf: 0.0001,
+        open: Side::Left,
+    };
+    let two = |dx: f64| {
+        let mut b = at(0.02 + dx, 0.02, true, l);
+        b.key = Name::from_u128(10);
+        [at(0.02, 0.02, true, l), b]
+    };
+    // Each reaches 6 mm along: its length's half and a cheek.
+    let reach = [0.006, 0.006];
+    let refs = |s: &[FormSpec; 2]| [s[0].clone(), s[1].clone()];
+    let meets = |s: [FormSpec; 2], r: &[f64]| super::meets(&[&s[0], &s[1]], r, T);
+    assert!(matches!(
+        meets(refs(&two(0.0115)), &reach),
+        Err(crate::Error::InvalidSheetMetal(
+            SheetMetalError::FormsMeet { .. }
+        ))
+    ));
+    assert!(meets(refs(&two(0.0125)), &reach).is_ok());
+    // A one-sided bridge's cheek side reaches a thickness, its open side
+    // a kerf: side by side across, closed sides facing, they meet sooner.
+    let b = |open| FormShape::LancedBridge {
+        length: 0.012,
+        width: 0.004,
+        height: 0.002,
+        run: 0.002,
+        kerf: 0.0001,
+        open: Some(open),
+    };
+    let pair = |dy: f64, lo: Side, hi: Side| {
+        let mut q = at(0.02, 0.02 + dy, true, b(hi));
+        q.key = Name::from_u128(10);
+        [at(0.02, 0.02, true, b(lo)), q]
+    };
+    let r = [0.0085, 0.0085];
+    // Closed sides facing: 2 + 1 + 1 + 2 mm, so 6.05 mm apart is clear.
+    assert!(meets(pair(0.00605, Side::Right, Side::Left), &r).is_ok());
+    assert!(meets(pair(0.00595, Side::Right, Side::Left), &r).is_err());
+}
+
+#[test]
+fn a_section_along_a_crown_closes_and_offsets_its_arcs() {
+    use super::chain::{round_drawn, section_of};
+    for up in [true, false] {
+        let (drawn, half) = round_drawn(0.005, 0.0015, T, 0.0005, up, false).unwrap();
+        assert!(half > 0.0025, "{half}");
+        let sec = section_of(&drawn, T, false).unwrap();
+        closes(&sec);
+        // Each drawn arc and its offset share a centre, `t` apart.
+        let arcs: Vec<_> = sec
+            .iter()
+            .filter_map(|s| match &s.curve {
+                crate::geom::Curve2::Circle2(c) => Some((s.key.0, c.frame().origin(), c.radius())),
+                _ => None,
+            })
+            .collect();
+        for (k, c, r) in arcs.iter().filter(|a| (100..200).contains(&a.0)) {
+            let (_, c2, r2) = arcs.iter().find(|a| a.0 == k + 100).unwrap();
+            assert!(
+                c.distance(*c2) < 1e-15 && ((r - r2).abs() - T).abs() < 1e-15,
+                "{up} {k}"
+            );
+        }
+        // The half-section starts on the axis, at the crown.
+        let (h, _) = round_drawn(0.005, 0.0015, T, 0.0005, up, true).unwrap();
+        assert!(h[0].curve.point(h[0].t0).x.abs() < 1e-15);
+    }
+}
+
+fn rounded_rect(
+    cx: f64,
+    cy: f64,
+    w: f64,
+    h: f64,
+    rc: f64,
+    ccw: bool,
+) -> Vec<crate::sweep::Segment> {
+    use super::section::{arc, line};
+    let (x0, x1, y0, y1) = (cx - 0.5 * w, cx + 0.5 * w, cy - 0.5 * h, cy + 0.5 * h);
+    let p = Point2::new;
+    let lp = vec![
+        line(10, p(x0 + rc, y0), p(x1 - rc, y0)).unwrap(),
+        arc(
+            11,
+            p(x1 - rc, y0 + rc),
+            rc,
+            p(x1 - rc, y0),
+            p(x1, y0 + rc),
+            true,
+        )
+        .unwrap(),
+        line(12, p(x1, y0 + rc), p(x1, y1 - rc)).unwrap(),
+        arc(
+            13,
+            p(x1 - rc, y1 - rc),
+            rc,
+            p(x1, y1 - rc),
+            p(x1 - rc, y1),
+            true,
+        )
+        .unwrap(),
+        line(14, p(x1 - rc, y1), p(x0 + rc, y1)).unwrap(),
+        arc(
+            15,
+            p(x0 + rc, y1 - rc),
+            rc,
+            p(x0 + rc, y1),
+            p(x0, y1 - rc),
+            true,
+        )
+        .unwrap(),
+        line(16, p(x0, y1 - rc), p(x0, y0 + rc)).unwrap(),
+        arc(
+            17,
+            p(x0 + rc, y0 + rc),
+            rc,
+            p(x0, y0 + rc),
+            p(x0 + rc, y0),
+            true,
+        )
+        .unwrap(),
+    ];
+    if ccw {
+        lp
+    } else {
+        lp.iter()
+            .rev()
+            .enumerate()
+            .map(|(k, s)| super::chain::reversed(s, 20 + k as u128).unwrap())
+            .collect()
+    }
+}
+
+#[test]
+fn a_loop_offset_in_and_out_keeps_its_corners_concentric() {
+    use super::chain::{area2, counterclockwise, offset, sample};
+    for ccw in [true, false] {
+        let lp = counterclockwise(&rounded_rect(0.06, 0.04, 0.03, 0.02, 0.005, ccw), 10).unwrap();
+        assert!(area2(&sample(&lp)) > 0.0, "{ccw}");
+        closes(&lp);
+        // Inward 2 mm (left of a counterclockwise loop): 26 × 16 with 3 mm corners.
+        let inner = offset(&lp, 0.002, 30).unwrap();
+        closes(&inner);
+        let want = 0.026 * 0.016 - (4.0 - core::f64::consts::PI) * 0.003 * 0.003;
+        assert!((0.5 * area2(&sample(&inner)) - want).abs() < 2e-7, "{ccw}");
+        // Inward past the corners' radius: refused.
+        assert!(offset(&lp, 0.006, 30).is_none());
+        // Outward 2 mm: 34 × 24 with 7 mm corners.
+        let outer = offset(&lp, -0.002, 30).unwrap();
+        closes(&outer);
+    }
+}
+
+#[test]
+fn a_path_form_without_its_path_is_refused_as_its_length() {
+    let s = at(
+        0.04,
+        0.02,
+        true,
+        FormShape::Bead {
+            width: 0.006,
+            depth: 0.0015,
+            profile: super::super::BeadProfile::Round,
+            ends: [super::super::BeadEnd::Round; 2],
+        },
+    );
+    assert!(matches!(
+        super::tools::tools(OpKey(3), OpKey(4), &s, T),
+        Err(crate::Error::InvalidSheetMetal(
+            SheetMetalError::BadFormSize {
+                what: crate::FormSize::Length,
+                ..
+            }
+        ))
+    ));
+}
+
+/// A 30 mm line, a 20 mm-radius left turn and a 20 mm line, from the
+/// frame's origin along its x.
+fn bend_chain() -> Vec<crate::sweep::Segment> {
+    use super::section::{arc, line};
+    let p = Point2::new;
+    vec![
+        line(1, p(0.0, 0.0), p(0.03, 0.0)).unwrap(),
+        arc(2, p(0.03, 0.02), 0.02, p(0.03, 0.0), p(0.05, 0.02), true).unwrap(),
+        line(3, p(0.05, 0.02), p(0.05, 0.04)).unwrap(),
+    ]
+}
+
+fn bead_at(up: bool, width: f64, profile: super::super::BeadProfile) -> FormSpec {
+    FormSpec {
+        chain: bend_chain(),
+        ..at(
+            0.03,
+            0.02,
+            up,
+            FormShape::Bead {
+                width,
+                depth: 0.0015,
+                profile,
+                ends: [super::super::BeadEnd::Round; 2],
+            },
+        )
+    }
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a bead's tools: minutes in debug (#1541)")]
+fn a_beads_piece_is_one_sound_body_round_or_flat() {
+    use super::super::BeadProfile::{Flat, Round};
+    for up in [true, false] {
+        for (w, p) in [(0.005, Round), (0.010, Flat)] {
+            let (piece, cut, half) =
+                super::tools::tools(OpKey(3), OpKey(4), &bead_at(up, w, p), T).unwrap();
+            assert!(crate::check::check(&piece).is_empty(), "{up} {p:?}");
+            assert!(crate::check::check(&cut).is_empty(), "{up} {p:?}");
+            assert!(half > 0.5 * w, "{half}");
+        }
+    }
+}
+
+#[test]
+fn a_flat_bead_too_narrow_for_its_ends_is_refused_as_its_width() {
+    let s = bead_at(true, 0.005, super::super::BeadProfile::Flat);
+    assert!(matches!(
+        super::tools::tools(OpKey(3), OpKey(4), &s, T),
+        Err(crate::Error::InvalidSheetMetal(
+            SheetMetalError::BadFormSize {
+                what: crate::FormSize::Width,
+                ..
+            }
+        ))
+    ));
+}
+
+fn region_at(up: bool, shape: FormShape) -> FormSpec {
+    FormSpec {
+        chain: rounded_rect(0.0, 0.0, 0.03, 0.02, 0.005, true),
+        ..at(0.06, 0.04, up, shape)
+    }
+}
+
+#[test]
+fn an_offsets_piece_is_a_ramp_round_a_raised_plate() {
+    for up in [true, false] {
+        let s = region_at(
+            up,
+            FormShape::Offset {
+                height: 0.002,
+                run: 0.002,
+            },
+        );
+        let (piece, cut, reach) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+        assert!(crate::check::check(&piece).is_empty(), "{up}");
+        assert!(crate::check::check(&cut).is_empty(), "{up}");
+        assert!(
+            (reach - (0.002 + (0.0005 + T) + T)).abs() < 1e-15,
+            "{reach}"
+        );
+    }
+    // A region too tight for the plate inside its ramp.
+    let tight = FormSpec {
+        chain: rounded_rect(0.0, 0.0, 0.004, 0.004, 0.0015, true),
+        ..region_at(
+            true,
+            FormShape::Offset {
+                height: 0.002,
+                run: 0.002,
+            },
+        )
+    };
+    assert!(super::tools::tools(OpKey(3), OpKey(4), &tight, T).is_err());
+}
+
+#[test]
+fn a_flanged_cutouts_piece_is_a_collar_round_its_loop() {
+    for up in [true, false] {
+        let s = region_at(up, FormShape::FlangedCutout { height: 0.003 });
+        let (piece, cut, rim) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+        assert!(crate::check::check(&piece).is_empty(), "{up}");
+        assert!(crate::check::check(&cut).is_empty(), "{up}");
+        let want = T + 0.0005 + T;
+        assert!((rim - want).abs() < 1e-15, "{up}: {rim}");
+    }
+}
+
+/// A sketch's circle: one segment, a whole turn from `start`, walked
+/// backwards when `back` (`t0 > t1`, as a profile's clockwise loop holds
+/// it). From 2.96, `start + 2π − start` misses 2π by a rounding.
+fn whole_circle(r: f64, back: bool, start: f64) -> Vec<crate::sweep::Segment> {
+    let (a, b) = (start, start + core::f64::consts::TAU);
+    let frame = crate::geom::Frame2::new(
+        Point2::new(0.0, 0.0),
+        crate::geom::Vector2::new(1.0, 0.0),
+        true,
+    )
+    .unwrap();
+    vec![crate::sweep::Segment {
+        key: crate::sweep::SegmentKey(1),
+        curve: crate::geom::Curve2::Circle2(crate::geom::Circle2::new(frame, r).unwrap()),
+        t0: if back { b } else { a },
+        t1: if back { a } else { b },
+    }]
+}
+
+#[test]
+fn an_offset_and_a_flanged_cutout_go_round_a_whole_circle() {
+    for (up, back, start) in [
+        (true, false, 0.0),
+        (false, false, 0.0),
+        (true, true, 0.0),
+        (false, true, 0.0),
+        (true, false, 2.96),
+        (false, true, 2.96),
+    ] {
+        for shape in [
+            FormShape::Offset {
+                height: 0.002,
+                run: 0.002,
+            },
+            FormShape::FlangedCutout { height: 0.003 },
+        ] {
+            let s = FormSpec {
+                chain: whole_circle(0.009, back, start),
+                ..at(0.06, 0.04, up, shape)
+            };
+            let (piece, cut, _) = super::tools::tools(OpKey(3), OpKey(4), &s, T)
+                .unwrap_or_else(|e| panic!("{up} {back} {start} {shape:?}: {e}"));
+            assert!(crate::check::check(&piece).is_empty(), "{up} {shape:?}");
+            assert!(crate::check::check(&cut).is_empty(), "{up} {shape:?}");
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a bead's tools: minutes in debug (#1541)")]
+fn a_bead_and_a_dimple_meet_by_their_outlines() {
+    let mut b = bead_at(true, 0.005, super::super::BeadProfile::Round);
+    b.key = Name::from_u128(10);
+    // The bead's first leg runs along y = 20 mm from x = 30 mm; its
+    // footprint reaches about 5.3 mm either side.
+    let half = super::tools::tools(OpKey(3), OpKey(4), &b, T).unwrap().2;
+    let rim = super::tools::tools(OpKey(3), OpKey(4), &at(0.04, 0.0, true, DIMPLE), T)
+        .unwrap()
+        .2;
+    let gap = |y: f64| {
+        let d = at(0.04, y, true, DIMPLE);
+        super::meets(&[&b, &d], &[half, rim], T)
+    };
+    assert!(gap(0.02 - half - rim - 0.0005).is_ok());
+    assert!(gap(0.02 - half - rim + 0.0005).is_err());
+}
+
+#[test]
+fn a_chain_walked_backwards_is_made_forward() {
+    use super::chain::{ends, forward};
+    let back: Vec<crate::sweep::Segment> = bend_chain()
+        .iter()
+        .rev()
+        .map(|s| crate::sweep::Segment {
+            t0: s.t1,
+            t1: s.t0,
+            ..s.clone()
+        })
+        .collect();
+    let f = forward(&back).unwrap();
+    for w in f.windows(2) {
+        assert!(ends(&w[0]).1.distance(ends(&w[1]).0) < 1e-15);
+    }
+    for (a, b) in f.iter().zip(&back) {
+        assert!(a.t0 < a.t1);
+        let (p, q) = (ends(a), ends(b));
+        assert!(p.0.distance(q.0) < 1e-15 && p.1.distance(q.1) < 1e-15);
+    }
+}
+
+#[test]
+fn a_path_forms_outline_reaches_as_its_tools_do() {
+    use super::super::BeadProfile::{Flat, Round};
+    for up in [true, false] {
+        let mut specs = vec![
+            region_at(
+                up,
+                FormShape::Offset {
+                    height: 0.002,
+                    run: 0.002,
+                },
+            ),
+            region_at(up, FormShape::FlangedCutout { height: 0.003 }),
+        ];
+        // A bead's tools take minutes in a debug build (#1541).
+        if !cfg!(debug_assertions) {
+            specs.push(bead_at(up, 0.005, Round));
+            specs.push(bead_at(up, 0.010, Flat));
+        }
+        for s in specs {
+            let reach = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap().2;
+            assert_eq!(
+                super::form_outline(&s, T).unwrap(),
+                super::footprint(&s, reach, T),
+                "{:?} {up}",
+                s.shape
+            );
+        }
+    }
+}
+
+#[test]
+fn a_model_of_closed_forms_reads_as_before_and_open_faces_show_when_held() {
+    let mut x = super::super::FormIn {
+        name: Name::from_u128(7),
+        faces: vec![Name::from_u128(8)],
+        flange: 0,
+        open: Vec::new(),
+    };
+    assert_eq!(
+        format!("{x:?}"),
+        format!(
+            "FormIn {{ name: {:?}, faces: [{:?}], flange: 0 }}",
+            x.name, x.faces[0]
+        )
+    );
+    x.open.push(Name::from_u128(9));
+    assert!(format!("{x:?}").ends_with(&format!("open: [{:?}] }}", x.open[0])));
+    assert_eq!(
+        super::super::BeadEnd::default(),
+        super::super::BeadEnd::Round
+    );
+}
+
+/// A straight 30 mm bead from the frame's origin along its x, its ends
+/// `ends`.
+fn open_bead_at(
+    up: bool,
+    profile: super::super::BeadProfile,
+    ends: [super::super::BeadEnd; 2],
+) -> FormSpec {
+    use super::section::line;
+    let width = match profile {
+        super::super::BeadProfile::Round => 0.005,
+        super::super::BeadProfile::Flat => 0.010,
+    };
+    FormSpec {
+        chain: vec![line(1, Point2::new(0.0, 0.0), Point2::new(0.03, 0.0)).unwrap()],
+        ..at(
+            0.0,
+            0.04,
+            up,
+            FormShape::Bead {
+                width,
+                depth: 0.0015,
+                profile,
+                ends,
+            },
+        )
+    }
+}
+
+#[test]
+fn a_bead_open_at_both_ends_is_its_sweep_and_its_cut_runs_past_both() {
+    use super::super::BeadEnd::Open;
+    use super::super::BeadProfile::{Flat, Round};
+    for up in [true, false] {
+        for p in [Round, Flat] {
+            let s = open_bead_at(up, p, [Open, Open]);
+            let (piece, cut, half) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+            assert!(crate::check::check(&piece).is_empty(), "{up} {p:?}");
+            assert!(crate::check::check(&cut).is_empty(), "{up} {p:?}");
+            // The piece spans the path exactly; the cut `2t` past each end.
+            let span = |b: &Body| {
+                b.vertices()
+                    .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], v| {
+                        let x = b.vertex(v).unwrap().point.x;
+                        [lo.min(x), hi.max(x)]
+                    })
+            };
+            let [lo, hi] = span(&piece);
+            assert!(lo.abs() < 1e-12 && (hi - 0.03).abs() < 1e-12, "{lo} {hi}");
+            let [lo, hi] = span(&cut);
+            assert!(
+                (lo + 2.0 * T).abs() < 1e-12 && (hi - 0.03 - 2.0 * T).abs() < 1e-12,
+                "{lo} {hi}"
+            );
+            assert!(half > 0.0025);
+        }
+    }
+}
+
+/// A flat bead too narrow for a round end (its end's torus would be a
+/// spindle) is no trouble open at both ends.
+#[test]
+fn a_narrow_flat_bead_open_at_both_ends_builds() {
+    use super::super::BeadEnd::Open;
+    let mut s = open_bead_at(true, super::super::BeadProfile::Flat, [Open, Open]);
+    if let FormShape::Bead { width, .. } = &mut s.shape {
+        *width = 0.005;
+    }
+    super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+}
+
+/// A strip along the sheet's `y = 0` edge: from (40, 0) along the edge
+/// to (80, 0) (open), up the side to a 5 mm corner, across at y = 20 and
+/// down again, counterclockwise, keys 10-15, `open` its first line.
+fn edge_strip(up: bool) -> FormSpec {
+    use super::section::{arc, line};
+    let p = Point2::new;
+    let (x0, x1, h, rc) = (0.04, 0.08, 0.02, 0.005);
+    FormSpec {
+        chain: vec![
+            line(10, p(x0, 0.0), p(x1, 0.0)).unwrap(),
+            line(11, p(x1, 0.0), p(x1, h - rc)).unwrap(),
+            arc(
+                12,
+                p(x1 - rc, h - rc),
+                rc,
+                p(x1, h - rc),
+                p(x1 - rc, h),
+                true,
+            )
+            .unwrap(),
+            line(13, p(x1 - rc, h), p(x0 + rc, h)).unwrap(),
+            arc(
+                14,
+                p(x0 + rc, h - rc),
+                rc,
+                p(x0 + rc, h),
+                p(x0, h - rc),
+                true,
+            )
+            .unwrap(),
+            line(15, p(x0, h - rc), p(x0, 0.0)).unwrap(),
+        ],
+        open: vec![0],
+        ..at(
+            0.0,
+            0.0,
+            up,
+            FormShape::Offset {
+                height: 0.002,
+                run: 0.002,
+            },
+        )
+    }
+}
+
+#[test]
+fn an_offset_open_along_an_edge_has_no_ramp_there_and_its_cut_runs_past_it() {
+    for up in [true, false] {
+        let s = edge_strip(up);
+        let (piece, cut, reach) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+        assert!(crate::check::check(&piece).is_empty(), "{up}");
+        assert!(crate::check::check(&cut).is_empty(), "{up}");
+        let lo_y = |b: &Body| {
+            b.vertices()
+                .map(|v| b.vertex(v).unwrap().point.y)
+                .fold(f64::INFINITY, f64::min)
+        };
+        // The piece stops in the wall's plane; the cut `2t` past it.
+        assert!(lo_y(&piece).abs() < 1e-12, "{}", lo_y(&piece));
+        assert!((lo_y(&cut) + 2.0 * T).abs() < 1e-12, "{}", lo_y(&cut));
+        assert!((reach - (0.002 + (0.0005 + T) + T)).abs() < 1e-15);
+    }
+}
+
+#[test]
+fn an_open_stretch_must_be_a_lone_line_and_not_the_whole_loop() {
+    let width = |s: &FormSpec| {
+        matches!(
+            super::tools::tools(OpKey(3), OpKey(4), s, T),
+            Err(crate::Error::InvalidSheetMetal(
+                SheetMetalError::BadFormSize {
+                    what: crate::FormSize::Width,
+                    ..
+                }
+            ))
+        )
+    };
+    // An arc.
+    assert!(width(&FormSpec {
+        open: vec![2],
+        ..edge_strip(true)
+    }));
+    // Two neighbours.
+    assert!(width(&FormSpec {
+        open: vec![0, 1],
+        ..edge_strip(true)
+    }));
+    // Out of range.
+    assert!(width(&FormSpec {
+        open: vec![6],
+        ..edge_strip(true)
+    }));
+}
+
+#[test]
+fn an_open_footprint_ends_on_its_wall_and_names_its_open_sides() {
+    use super::super::BeadEnd::{Open, Round};
+    use super::super::BeadProfile::Round as R;
+    // A bead open at its start (x = 0 in the frame: the sheet's x = 0).
+    let s = open_bead_at(true, R, [Open, Round]);
+    let (pts, open) = super::form_footprint(&s, T).unwrap();
+    assert!(pts.iter().all(|p| p.x >= -1e-12), "{pts:?}");
+    assert_eq!(open.len(), 1);
+    let k = open[0];
+    let (a, b) = (pts[k], pts[(k + 1) % pts.len()]);
+    assert!(a.x.abs() < 1e-12 && b.x.abs() < 1e-12, "{a:?} {b:?}");
+    // Open at both ends: two open sides, the polygon all between.
+    let (pts, open) = super::form_footprint(&open_bead_at(true, R, [Open, Open]), T).unwrap();
+    assert_eq!(open.len(), 2);
+    assert!(pts.iter().all(|p| p.x >= -1e-12 && p.x <= 0.03 + 1e-12));
+    // A strip: its one open side on y = 0, nothing below it.
+    let (pts, open) = super::form_footprint(&edge_strip(true), T).unwrap();
+    assert!(pts.iter().all(|p| p.y >= -1e-12));
+    assert_eq!(open.len(), 1);
+    let k = open[0];
+    assert!(pts[k].y.abs() < 1e-12 && pts[(k + 1) % pts.len()].y.abs() < 1e-12);
+    // A closed form has none.
+    let (_, open) = super::form_footprint(&open_bead_at(true, R, [Round, Round]), T).unwrap();
+    assert!(open.is_empty());
+}
+
+#[test]
+fn a_beads_ends_take_square_and_ramp_and_round_stays_the_default() {
+    use super::super::BeadEnd;
+    assert_eq!(BeadEnd::default(), BeadEnd::Round);
+    let ramp = BeadEnd::Ramp { run: 0.003 };
+    assert_ne!(ramp, BeadEnd::Square);
+    assert_eq!(ramp, BeadEnd::Ramp { run: 0.003 });
+}
+
+/// A square end adds `4 A x̄` (Pappus, against a round cap's `π A x̄`):
+/// each end's side walls `2 ∫ |y| dA` and its end wall `2 ∫ x dA` over
+/// the half section.
+#[test]
+fn a_square_end_is_its_half_section_mitred_and_four_over_pi_a_round_cap() {
+    use super::super::BeadEnd::{Open, Square};
+    use super::super::BeadProfile::{Flat, Round};
+    let vol = |b: &Body| {
+        crate::measure::mass(b, 1.0, &crate::measure::MassOptions::default())
+            .unwrap()
+            .volume
+            .value()
+    };
+    for up in [true, false] {
+        for p in [Round, Flat] {
+            let s = open_bead_at(up, p, [Square, Square]);
+            let (piece, cut, _) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+            assert!(crate::check::check(&piece).is_empty(), "{up} {p:?}");
+            assert!(crate::check::check(&cut).is_empty(), "{up} {p:?}");
+            let o = open_bead_at(up, p, [Open, Open]);
+            let (open, _, _) = super::tools::tools(OpKey(3), OpKey(4), &o, T).unwrap();
+            let sign = if up { 1.0 } else { -1.0 };
+            let (_, half, _) = super::tools::bead_sections(&s, T, sign).unwrap();
+            let profile = crate::sweep::ValidProfile::new(crate::sweep::Profile {
+                frame: Frame::new(
+                    Point3::new(0.0, 0.0, 0.0),
+                    Vector3::new(0.0, -1.0, 0.0),
+                    Vector3::new(1.0, 0.0, 0.0),
+                )
+                .unwrap(),
+                loops: vec![crate::sweep::Loop {
+                    key: crate::sweep::LoopKey(1),
+                    segments: half,
+                }],
+            })
+            .unwrap();
+            let axis =
+                crate::geom::Axis::new(Point3::new(0.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0))
+                    .unwrap();
+            let (cap, _) =
+                crate::sweep::revolve(OpKey(5), &profile, axis, 0.0, core::f64::consts::PI)
+                    .unwrap();
+            let want = vol(&open) + 2.0 * 4.0 / core::f64::consts::PI * vol(&cap);
+            assert!(((vol(&piece) - want) / want).abs() < 1e-6, "{up} {p:?}");
+        }
+    }
+}
+
+#[test]
+fn a_square_ends_cut_is_a_box_reaching_its_half_width_past_the_path() {
+    use super::super::BeadEnd::Square;
+    use super::super::BeadProfile::{Flat, Round};
+    for p in [Round, Flat] {
+        let s = open_bead_at(true, p, [Square, Square]);
+        let (_, cut, half) = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+        let xs: Vec<f64> = cut
+            .vertices()
+            .map(|v| cut.vertex(v).unwrap().point.x)
+            .collect();
+        let lo = xs.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (lo + half).abs() < 1e-12 && (hi - 0.03 - half).abs() < 1e-12,
+            "{lo} {hi}"
+        );
+        // Planes only: a box swept on and its boxed ends.
+        assert!(cut.faces().all(|f| matches!(
+            cut.surface(cut.face(f).unwrap().surface),
+            Some(crate::geom::Surface::Plane(_))
+        )));
+    }
+}
+
+/// Ramp ends on a straight flat bead, up and down, at 35 and 45 deg: one
+/// sound body reaching the kink, the run and the lead past the end, the
+/// other (open) end where it was.
+/// A ramp end's bends are drawn, not blended (ryucad 45.B, #1711): the
+/// same ramp builds whatever the form's name, standing up or down, at
+/// either end or both, steep or shallow; it reaches its kink, run and
+/// lead past the path's end, and its middle lies on the line from the
+/// floor at the kink down to the sheet.
+#[test]
+fn a_ramp_ended_flat_bead_builds_for_any_name_up_or_down_steep_or_shallow() {
+    use super::super::BeadEnd::{Open, Ramp};
+    use super::super::BeadProfile::Flat;
+    use crate::intersect::{Inclusion, point_in_body};
+    let xs = |b: &Body| {
+        b.vertices()
+            .map(|v| b.vertex(v).unwrap().point.x)
+            .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], x| {
+                [lo.min(x), hi.max(x)]
+            })
+    };
+    let depth = 0.0015;
+    for deg in [45.0_f64, 15.0] {
+        let run = depth / crate::math::tan(deg.to_radians());
+        let r = Ramp { run };
+        for up in [true, false] {
+            for ends in [[Open, r], [r, Open], [r, r]] {
+                // 2 and 6 failed when the ramp was blended (#1711).
+                for key in [2u128, 6] {
+                    let mut s = open_bead_at(up, Flat, ends);
+                    s.key = Name::from_u128(key);
+                    let what = format!("{deg} {up} {ends:?} {key}");
+                    let (piece, cut, _) = super::tools::tools(OpKey(3), OpKey(4), &s, T)
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert!(crate::check::check(&piece).is_empty(), "{what}");
+                    assert!(crate::check::check(&cut).is_empty(), "{what}");
+                    let kink = super::tools::ramp_kink(depth, run, T, up);
+                    let reach = kink + run + (0.0005 + T) + T;
+                    let [lo, hi] = xs(&piece);
+                    let lo_want = if ends[0] == Open { 0.0 } else { -reach };
+                    assert!((lo - lo_want).abs() < 1e-9, "{what} {lo}");
+                    let hi_want = 0.03 + if ends[1] == Open { 0.0 } else { reach };
+                    assert!((hi - hi_want).abs() < 1e-9, "{what} {hi}");
+                    // The drawn surface halfway down a ramp, on the axis.
+                    let sd = if up { depth } else { -depth };
+                    let x = if ends[1] == Open {
+                        -(kink + 0.5 * run)
+                    } else {
+                        0.03 + kink + 0.5 * run
+                    };
+                    let at = |dz: f64| {
+                        let p = Point3::new(x, 0.04, T + 0.5 * sd + dz);
+                        point_in_body(&piece, p).unwrap()
+                    };
+                    assert_eq!(at(0.1 * T), Inclusion::Outside, "{what}");
+                    assert_eq!(at(-0.5 * T), Inclusion::Inside, "{what}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ramps_and_square_ends_out_of_size_are_refused_by_what_is_wrong() {
+    use super::super::BeadEnd::{Open, Ramp, Square};
+    use super::super::BeadProfile::{Flat, Round};
+    let what = |s: &FormSpec| match super::tools::tools(OpKey(3), OpKey(4), s, T) {
+        Err(crate::Error::InvalidSheetMetal(SheetMetalError::BadFormSize { what, .. })) => {
+            Some(what)
+        }
+        _ => None,
+    };
+    // A ramp on a round bead (question 1940).
+    assert_eq!(
+        what(&open_bead_at(true, Round, [Open, Ramp { run: 0.003 }])),
+        Some(crate::FormSize::Ramp)
+    );
+    // No run, or a run too short for its two bends: (2r + t) tan(φ/2)
+    // past the ramp's slope.
+    for run in [0.0, -0.001, f64::NAN, 0.0001] {
+        assert_eq!(
+            what(&open_bead_at(true, Flat, [Open, Ramp { run }])),
+            Some(crate::FormSize::Ramp),
+            "{run}"
+        );
+    }
+    // A flat bead too narrow for a square end: its half section's inner
+    // run longer than its reach crosses the other half at the mitre.
+    let mut s = open_bead_at(true, Flat, [Square, Open]);
+    if let FormShape::Bead { width, .. } = &mut s.shape {
+        *width = 0.0031;
+    }
+    assert!(matches!(
+        what(&s),
+        Some(crate::FormSize::Width | crate::FormSize::Depth)
+    ));
+}
+
+#[test]
+fn a_square_or_ramp_footprint_is_square_across_at_its_reach() {
+    use super::super::BeadEnd::{Ramp, Square};
+    use super::super::BeadProfile::Flat;
+    let run = 0.002;
+    let s = open_bead_at(true, Flat, [Square, Ramp { run }]);
+    let (pts, open) = super::form_footprint(&s, T).unwrap();
+    assert!(open.is_empty());
+    let (_, _, h) = super::tools::bead_sections(&s, T, 1.0).unwrap();
+    let lo = pts.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+    let hi = pts.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+    let reach = super::tools::ramp_kink(0.0015, run, T, true) + run + (0.0005 + T) + T;
+    assert!(
+        (lo + h).abs() < 1e-12 && (hi - 0.03 - reach).abs() < 1e-12,
+        "{lo} {hi}"
+    );
+    // Square: no point of a round cap past the corners.
+    assert!(pts.iter().all(|p| (p.y - 0.04).abs() <= h + 1e-12));
+}
+
+/// A 20 mm line then a 15 mm-radius left turn, ending in the arc.
+fn arc_ending_chain() -> Vec<crate::sweep::Segment> {
+    use super::section::{arc, line};
+    let p = Point2::new;
+    vec![
+        line(1, p(0.0, 0.0), p(0.02, 0.0)).unwrap(),
+        arc(
+            2,
+            p(0.02, 0.015),
+            0.015,
+            p(0.02, 0.0),
+            p(0.035, 0.015),
+            true,
+        )
+        .unwrap(),
+    ]
+}
+
+/// A square or ramp end after an arc is refused as the form's length
+/// (question 2034): its pieces would meet the sweep's tori tangent along
+/// the section, which the union can't settle. At either end, round or
+/// flat, up or down; a round end there still builds elsewhere.
+#[test]
+fn square_and_ramp_ends_after_an_arc_are_refused_as_the_length() {
+    use super::super::BeadEnd::{Open, Ramp, Square};
+    use super::super::BeadProfile::{Flat, Round};
+    let run = 0.0015;
+    for up in [true, false] {
+        for (p, end) in [(Round, Square), (Flat, Square), (Flat, Ramp { run })] {
+            for ends in [[Open, end], [end, Open]] {
+                let mut chain = arc_ending_chain();
+                if ends[0] != Open {
+                    // The arc first: the same path run the other way.
+                    chain = chain
+                        .iter()
+                        .rev()
+                        .map(|g| super::chain::reversed(g, g.key.0).unwrap())
+                        .collect();
+                }
+                let s = FormSpec {
+                    chain,
+                    ..open_bead_at(up, p, ends)
+                };
+                let what = match super::tools::tools(OpKey(3), OpKey(4), &s, T) {
+                    Err(crate::Error::InvalidSheetMetal(SheetMetalError::BadFormSize {
+                        what,
+                        ..
+                    })) => Some(what),
+                    _ => None,
+                };
+                assert_eq!(what, Some(crate::FormSize::Length), "{up} {p:?} {ends:?}");
+            }
+        }
+    }
+}

@@ -116,3 +116,47 @@ altium-project limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a1
 altium-ref gbpp marshallh/gbpp 2aa972bf83e98fc7a51883871083fc8d2f710924 gbpp-001_rev0_20210808_gerber.zip MIT 954dc41299b4e7ed590279ee50b902ee7aae1de876012ca4d1d900abe9f47d55 gerber-zip
 altium-ref limesdr-usb myriadrf/LimeSDR-USB c6ea7cea27b90e94625b8e49b71ee2a10a5345bb hardware/plug/1v4/LimeSDR-USB_1v4_DB_DFMr9_LMS031pad.zip CC-BY-3.0 95062e8e92ed5117ac70d90a41c51524a59ec91e36108a4c4b4b45ea7d3bc20c gerber-zip
 altium-ref us-plus-cpm antmicro/ultrascale-plus-processing-module 8e71dc712335f34c49cdd4c68274371a19d75aa1 PCB/Documentation/US-Plus-CPM-pnp.csv Apache-2.0 7630bb57904ba4108e9a23c181a200f63c34f0c189be1c2391f7b85dfe56ba99 pnp
+#
+# Cadence boards and designs (ryueda 11.E), fetched to <dir>/cadence/<set>/,
+# never committed; tests/import_corpus.rs imports each set against
+# tests/import/ipc2581-manifest.txt and tests/import/edif-manifest.txt:
+#
+#   ipc2581 <set> <repo> <commit> <path> <licence> <sha256>
+#       an IPC-2581 file from GitHub at a commit, as altium lines are.
+#       sjgallagher2/ipc2581's two are the IPC-2581 Consortium's test
+#       cases byte for byte (the repo's MIT is its author's own).
+#   ipc2581-zip <set> <url> <zip-sha256> <member> <member-sha256> <terms>
+#       a member of a zip the IPC-2581 Consortium publishes (question
+#       1725, the owner: fetched for tests, pinned, never committed): the
+#       zip fetched once into <dir>/cadence/zips/ and checked, the member
+#       extracted (unzip, else Python's zipfile) and checked; <terms> is
+#       consortium-test-case (the pages publish none).
+#   edif <set> <repo> <commit> <path> <licence> <sha256>
+#       a Capture EDIF export and the files beside it.
+#   kicad-pair <set> <repo> <commit> <path> <licence> <sha256>
+#       a KiCad board and the IPC-2581 KiCad exported from it, committed
+#       side by side.
+ipc2581 testcase10 sjgallagher2/ipc2581 befdfb020e1d20ebebd9de6895ddcb0f14e63574 examples/testcase10-Rev%20C%20data/testcase10-RevC-Full.xml MIT 6c10fea08943ca7261505bd531a8724bc1dffe8f9fec9e53a2f22d52bc83d347
+ipc2581 beaglebone sjgallagher2/ipc2581 befdfb020e1d20ebebd9de6895ddcb0f14e63574 examples/BeagleBone_Black_RevB6_nologo174-AllegroOut/BeagleBone_Black_RevB6_nologo174.xml MIT c51c884fc5416f6dbc8bf985ba69d7b49fd26c3ac04a8ebd158d5175aedb3595
+ipc2581 proiect-tcad IonGigi970/proiect-tcad 1020623c307a8a19619b158141e3bfda6a15f3c5 proiect-tcad/allegro/PROIECT%20TCAD.xml MIT 6ed13b3b19e35eda7b8bb6cff1b544440de75b8adf57b8e6c0e669fa90f2163e
+ipc2581-zip testcase3-a https://www.ipc2581.com/wp-content/uploads/2017/12/IPC2581_T3_Sample.zip 80cd5a503e2360ca425592555dd98b30ea67742f8140a9b905175d078341dbad t3_test_data/IPC-2581A/testcase3.xml 11c98c496aec557aad559a9b785b3c0548160c86c3320fa7ad247043d8bd9a8d consortium-test-case
+ipc2581-zip testcase3-b https://www.ipc2581.com/wp-content/uploads/2017/12/IPC2581_Testcase-3_IPC-2581B.zip 9c2f23925ed76a3fbde21ffe2401d8efc37188341048fbac5676ca4a55f461f7 REVB/test-3_r2.xml 9a31f3ab1288a3a99741f534907f9d427c8958fb9e8203fffad9f2e9ddb8838b consortium-test-case
+ipc2581-zip testcase3-c https://www.ipc2581.com/wp-content/uploads/2021/03/Testcase3_RevC-March2021.zip f2d8390e39bb75c997a67588620542f23896ff46c44010c5c3a8afbbe0938722 testcase3_2581REVC/testcase3-RevC-full.xml 8d19d1150f03c4e0a63d50ebdc603e3ebd293ff5b5e9aee2be53c18ef04db70e consortium-test-case
+ipc2581-zip testcase5-a https://www.ipc2581.com/wp-content/uploads/2017/12/IPC-2581_T5_Sample.zip 8abb0eb4ee65a3e194f53c6ac28a1efc6f7251ea52be0a302d163de6d8614b0b testcase_5_data/IPC-2581A/testcase5.xml 3e6e8b9bf15e8c9c2f48c90a7185d3b3c440d3f7e8be40f9872160826bbfa5da consortium-test-case
+ipc2581-zip testcase5-b https://www.ipc2581.com/wp-content/uploads/2017/12/IPC2581_Testcase-5_IPC-2581B.zip 5af52d51a4eb3c58963f901df9de014b52f3225f9a85b482b6a7a2a7937d27e7 IPC-2581B/testcase5.xml 8b03a57b926aee7ec9c1747014d39059f351610b28347eb83f1f91a85d8d49b7 consortium-test-case
+ipc2581-zip testcase5-c https://www.ipc2581.com/wp-content/uploads/2021/08/CDNS_testcase5-revC-Data.zip 90030c433dbd9aaf9ad9964d70fc019a7b224fff444286c9d03d93850ec143cd testcase5-revC-Data/testcase5-RevC-Full.xml c8965fe5bc9e86a9c074f1ce14d921e421f0bf0389f6637abf6dc34308cf51df consortium-test-case
+ipc2581-zip testcase9 https://www.ipc2581.com/wp-content/uploads/2021/08/CDNS_testcase9-RevC-data.zip 0edc9a4591c965d1ea7f92f322709adc798662315396644c189cbf52e181d926 testcase9-RevC-data/testcase9-RevC-Full.xml 5371a964887debce8a749b1dea66da9c0446500ca62f48a56caf772f26f9309e consortium-test-case
+ipc2581-zip testcase11 https://www.ipc2581.com/wp-content/uploads/2021/08/CDNS_testcase11-RevC.zip 3653ce53cc4b686e54bd9c29451710fb04b7792a1f30403da94b4ab4d2c32481 testcase11-RevC/testcase11-rdgflx-RevC-full.xml 8d45fc79d5fef18c0bede8b2d244ab9de3c7326168b1a0b965ec0a237279f02d consortium-test-case
+ipc2581-zip testcase12 https://www.ipc2581.com/wp-content/uploads/2021/08/CDNS_testcase12-RevC.zip 41c41b59eb5def20d9385451f3d35cb4e57aa72f20a07be2f2581f40a004e61c testcase12-RevC/testcase12-rdgflx-full.xml 2c52dffd687181933a01f79728fc9dae33b0d597daccd70c87ae331814ff3d73 consortium-test-case
+ipc2581-zip parallella https://www.ipc2581.com/wp-content/uploads/2021/01/CDNS-parallella_layout17p4-1.zip b482acf4bc242cb43c8c147665ad80741f4b33a80a40779ddfa4c1561b4a20ae parallella_layout17p4.xml 63cf304124811bbb48fe327a62d7df6e466a3e0a2bcef4997635589055983e9c consortium-test-case
+ipc2581-zip zuken-t4 https://www.ipc2581.com/wp-content/uploads/2017/12/IPC2581_T4_Sample.zip 50d739ee828f8433aea548dbbfa5cca97c92080e1cec604e2873f52d78a8875a t4_test_data/IPC2581/Board.cvg 071588ab077f934e8c8e576e3d83c2a7c6f5b11951e8683c67606eb4422d4f2f consortium-test-case
+ipc2581-zip testcase1 https://www.ipc2581.com/wp-content/uploads/2021/03/Testcase1-RevC-March2021.zip a815e8308293863baa1357741df391aae7a64af79419b9cc60ea44f41ce654f7 Testcase1-RevC/testcase1-RevC-full.xml 1f8ec0ae87776bd99ca62d815f7713aa42debb62cb72c9115d866807ef4133ce consortium-test-case
+kicad-pair arc-track erelezhava/PDNLab 35d30d4bb1e16f74cd632348132af63496e1b16f tests/fixtures/arc_track/arc_track.xml Apache-2.0 869bce695ac8b88f6c396756058ac8708ad254d320e5bbf7df92e2acd6485bb7
+kicad-pair arc-track erelezhava/PDNLab 35d30d4bb1e16f74cd632348132af63496e1b16f tests/fixtures/arc_track/arc_brd.kicad_pcb Apache-2.0 4c7cf0a355ac529e9a3adf7b9389c557db42854b892cc713fb6d10ab7142c03c
+kicad-pair pad-shapes erelezhava/PDNLab 35d30d4bb1e16f74cd632348132af63496e1b16f tests/fixtures/pad_shapes/pad_shapes.xml Apache-2.0 9b5d8454bcc19f210fa92793de87414babe419ce2a14c1e25888bf795fd80aa9
+kicad-pair pad-shapes erelezhava/PDNLab 35d30d4bb1e16f74cd632348132af63496e1b16f tests/fixtures/pad_shapes/pad_shapes.kicad_pcb Apache-2.0 21961e53f1462b37fd3b83ce4f0bab1e7ba1d4c688a250f565434e7fdf88a560
+kicad-pair thermal-relief erelezhava/PDNLab 35d30d4bb1e16f74cd632348132af63496e1b16f tests/fixtures/thermal_relief/thermal_relief.xml Apache-2.0 60677361b232f6e8f31a894665ee134ff253daf8ed9d6c3801908fdea59f12e8
+kicad-pair thermal-relief erelezhava/PDNLab 35d30d4bb1e16f74cd632348132af63496e1b16f tests/fixtures/thermal_relief/thermal_relief.kicad_pcb Apache-2.0 8a2151527f808a542f2254ca77c704c5741c57c6cc880b959b90ff02716165ff
+edif clay ah-cog/Clay 31a84237d09eb93affb9b2587ff1d5b9a2b8c6a6 Circuit/R6_1/CLAYR6.EDF MIT 7aaf34747a7e6a271003df27db68c86dbfaedd8f6e0692e9202c36e36e32b0b8
+edif clay ah-cog/Clay 31a84237d09eb93affb9b2587ff1d5b9a2b8c6a6 Circuit/R6_1/allegro/pstxnet.dat MIT 1f7f16121d76ff483cb945a7faa24be3db2fabb06238424315c23cb78f361461
+edif clay ah-cog/Clay 31a84237d09eb93affb9b2587ff1d5b9a2b8c6a6 Circuit/R6_1/allegro/pstxprt.dat MIT bddc5078278a2e195bc00d98b63cbc4d4f66a2425eb50e4e928b3249227eb5b9

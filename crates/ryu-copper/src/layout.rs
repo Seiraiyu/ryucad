@@ -74,6 +74,9 @@ pub struct NetPoint<K> {
     /// `None` for a point at a hole, reached through its plating.
     pub side: Option<PointSide>,
     pub key: K,
+    /// Points of one key are joined inside a part (a jumper's pads,
+    /// ryueda 22.C): the copper needn't join them.
+    pub joined: Option<String>,
 }
 
 /// Everything the engine measures and connects.

@@ -99,8 +99,22 @@ fn kicads_files_import_exactly() {
         ])
     );
     assert_eq!(
-        r["models"],
-        json!({"added": ["every_pad.step", "r_0402.step"], "reused": 0})
+        (&r["models"]["added"], &r["models"]["reused"]),
+        (&json!(["every_pad.step", "r_0402.step"]), &json!(0))
+    );
+    // Each found in the folder given, through the variable its path names.
+    let found: Vec<(&str, &str)> = r["models"]["found"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["from"].as_str().unwrap(), f["variable"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("given", "KICAD9_3DMODEL_DIR"),
+            ("given", "KICAD9_3DMODEL_DIR")
+        ]
     );
     let mut notices = codes(&r);
     notices.sort();
@@ -254,7 +268,10 @@ fn kicads_files_import_exactly() {
     let again = import(&mut s, &everything(), None).unwrap();
     assert_eq!(again["files"], json!([]));
     assert_eq!(again["symbols"]["unchanged"], 3);
-    assert_eq!(again["models"], json!({"added": [], "reused": 2}));
+    assert_eq!(
+        (&again["models"]["added"], &again["models"]["reused"]),
+        (&json!([]), &json!(2))
+    );
     assert_eq!(again["revision"], r["revision"]);
 }
 
@@ -394,4 +411,207 @@ fn an_authored_footprint_is_the_imported_one_as_shapes() {
     assert_eq!(format!("{:?}", a.courtyards), format!("{:?}", b.courtyards));
     assert_eq!(format!("{:?}", a.holes), format!("{:?}", b.holes));
     assert!(ryueda::fplint::lint(&authored).is_empty());
+}
+
+/// KiCad's Sim.* fields (ryueda 12.A): bindings written, SPICE files
+/// stored byte for byte with what they include, what can't map dropped
+/// with its field, and the library judging them clean.
+#[test]
+fn kicads_simulation_fields_become_bindings() {
+    let (dir, mut s) = project();
+    let root = dir.path();
+    let d = data();
+    let opts = Options {
+        paths: vec![d.join("symbols/Ryu_Sim.kicad_sym")],
+        spice: vec![d.join("spice")],
+        ..Options::default()
+    };
+    let r = import(&mut s, &opts, None).unwrap();
+    assert_eq!(r["refused"], json!([]), "{r}");
+    assert_eq!(
+        r["spice"]["added"],
+        json!(["ryu_opamp_parts.lib", "ryu_opamp.lib"]),
+        "{r}"
+    );
+    let c = |id: &str| -> LibComp { read(root, &format!("library/components/{id}.json")) };
+    let sim = |id: &str| serde_json::to_value(c(id).sim).unwrap();
+    assert_eq!(
+        sim("ryu_sim_r_sim"),
+        json!({"builtin": "r", "pins": ["1", "2"]})
+    );
+    assert_eq!(
+        sim("ryu_sim_d_sim"),
+        json!({"model": {"file": "ryu_opamp_parts.lib", "name": "RYU_DIODE"}, "pins": ["2", "1"]})
+    );
+    assert_eq!(
+        sim("ryu_sim_opamp_sim"),
+        json!({"model": {"file": "ryu_opamp.lib", "name": "RYU_OPAMP"}, "pins": ["3", "2", "5", "4", "1"]})
+    );
+    assert_eq!(sim("ryu_sim_mh_sim"), json!({"exclude": true}));
+    assert_eq!(sim("ryu_sim_vsin_sim"), Value::Null);
+    assert!(
+        !c("ryu_sim_vsin_sim")
+            .parameters
+            .keys()
+            .any(|k| k.starts_with("Sim."))
+    );
+    let dropped: Vec<&Value> = r["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["code"] == "import_sim_model_dropped")
+        .collect();
+    assert_eq!(dropped.len(), 1, "{r}");
+    assert_eq!(dropped[0]["details"]["item"], "VSIN_SIM");
+    assert_eq!(dropped[0]["details"]["field"], "Sim.Type");
+    // A word agents branch on, the sentence in the message (#1484).
+    assert_eq!(dropped[0]["details"]["reason"], "waveform");
+    assert!(
+        dropped[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("testbench"),
+        "{r}"
+    );
+    // Byte for byte, and Git told so.
+    assert_eq!(
+        std::fs::read(root.join("library/spice/ryu_opamp.lib")).unwrap(),
+        std::fs::read(d.join("spice/ryu_opamp.lib")).unwrap()
+    );
+    assert!(
+        std::fs::read_to_string(root.join(".gitattributes"))
+            .unwrap()
+            .lines()
+            .any(|l| l == "library/spice/** -text")
+    );
+    assert_eq!(r["faults"], json!([]), "{r}");
+    // Importing again changes nothing.
+    let again = import(&mut s, &opts, None).unwrap();
+    assert_eq!(again["spice"], json!({"added": [], "reused": 2}));
+    assert_eq!(again["components"]["added"], json!([]));
+    assert_eq!(again["components"]["updated"], json!([]));
+}
+
+/// KiCad 10's symbol libraries are folders, one `.kicad_sym` per symbol
+/// (`Device.kicad_symdir/R.kicad_sym`): one is read as one library, its
+/// name the folder's, a derived symbol finding its parent in another
+/// file of it (ryueda 22.C, #1575).
+#[test]
+fn a_kicad_10_symbol_folder_imports_as_one_library() {
+    let (_dir, mut s) = project();
+    let opts = Options {
+        paths: vec![data().join("symbols/Ryu_Dir.kicad_symdir")],
+        ..Options::default()
+    };
+    let r = import(&mut s, &opts, None).unwrap();
+    assert_eq!(r["refused"], json!([]), "{r}");
+    assert_eq!(
+        r["symbols"]["added"],
+        json!(["lib/self/symbol/ryu_dir_r"]),
+        "{r}"
+    );
+    assert_eq!(
+        r["components"]["added"],
+        json!([
+            "lib/self/libcomp/ryu_dir_r",
+            "lib/self/libcomp/ryu_dir_r_10k"
+        ]),
+        "{r}"
+    );
+    let codes: Vec<&str> = r["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["code"].as_str().unwrap())
+        .collect();
+    assert!(!codes.contains(&"import_version_newer"), "{r}");
+}
+
+/// A KiCad 10 footprint's `${KICAD10_3DMODEL_DIR}` model is found where
+/// the variable points, and the answer says where; one found nowhere
+/// names the variable and every place tried (ryueda 22.C, #1575).
+#[test]
+fn a_kicad_10_model_is_found_through_its_variable_and_says_where() {
+    use ryueda::kicad::vars::Vars;
+    let tmp = tempfile::tempdir().unwrap();
+    let pretty = tmp.path().join("Ryu.pretty");
+    std::fs::create_dir_all(&pretty).unwrap();
+    std::fs::write(
+        pretty.join("R.kicad_mod"),
+        r#"(footprint "R" (version 20260206) (generator "pcbnew")
+  (layer "F.Cu")
+  (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu"))
+  (model "${KICAD10_3DMODEL_DIR}/Ryu.3dshapes/R.step"))"#,
+    )
+    .unwrap();
+    let models = tmp.path().join("models");
+    std::fs::create_dir_all(models.join("Ryu.3dshapes")).unwrap();
+    std::fs::copy(
+        data().join("3dmodels/Ryu_Test.3dshapes/R_0402.step"),
+        models.join("Ryu.3dshapes/R.step"),
+    )
+    .unwrap();
+    let opts = Options {
+        paths: vec![pretty.clone()],
+        ..Options::default()
+    };
+    let codes = |r: &Value| -> Vec<String> {
+        r["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["code"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // Not given: found by the variable alone.
+    let (_dir, mut s) = project();
+    let vars = Vars {
+        env: [(
+            "KICAD10_3DMODEL_DIR".to_owned(),
+            models.display().to_string(),
+        )]
+        .into(),
+        ..Default::default()
+    };
+    let r = ryueda::kicad::import::import_with(&mut s, &opts, &vars, None).unwrap();
+    assert_eq!(r["models"]["added"], json!(["r.step"]), "{r}");
+    assert_eq!(r["models"]["found"][0]["from"], "environment", "{r}");
+    assert_eq!(
+        r["models"]["found"][0]["variable"], "KICAD10_3DMODEL_DIR",
+        "{r}"
+    );
+    assert!(
+        !codes(&r).contains(&"import_version_newer".to_owned()),
+        "{r}"
+    );
+    assert!(!codes(&r).contains(&"import_unresolved".to_owned()), "{r}");
+
+    // Nowhere: the warning names the variable and every place tried.
+    let (_dir2, mut s2) = project();
+    let none = Vars {
+        given: vec![tmp.path().join("nowhere")],
+        installs: vec![tmp.path().join("no-kicad")],
+        ..Default::default()
+    };
+    let r = ryueda::kicad::import::import_with(&mut s2, &opts, &none, None).unwrap();
+    let n = r["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["code"] == "import_unresolved")
+        .unwrap();
+    assert_eq!(
+        n["details"]["variables"],
+        json!(["KICAD10_3DMODEL_DIR"]),
+        "{n}"
+    );
+    let tried: Vec<&str> = n["details"]["tried"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["from"].as_str().unwrap())
+        .collect();
+    assert_eq!(tried, ["given", "default"], "{n}");
+    assert!(r["models"].get("found").is_none(), "{r}");
 }

@@ -1,0 +1,1 @@
+{"format":33,"kind":"ryucad.feature","type":"coordinate_system","by":"offset","from":"world","translate":["wall","0 mm","gap"],"rotate":[{"about":"x","angle":"90 deg"},{"about":"z","angle":"30 deg"}]}

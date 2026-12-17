@@ -100,6 +100,7 @@ pub use seamed::{Origins, seamed, seamed_with_origins, seamed_with_origins_unpin
 pub use sewing::{SewOptions, sew, sew_with};
 
 use crate::geom::{Curve, Curve2, Point3, Surface};
+use crate::name::Derive;
 use crate::name::{Event, Journal, Name, OpKey};
 use crate::topo::{Body, Sense};
 use crate::work::{Meter, Work};

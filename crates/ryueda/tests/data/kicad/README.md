@@ -13,3 +13,9 @@ writes; none is copied from KiCad's libraries, which are never committed
   equivalent of, and models found, found beside their `.wrl`, and not
   found.
 - `3dmodels/Ryu_Test.3dshapes`: the smallest STEP files that parse.
+- `symbols/Ryu_Sim.kicad_sym`: KiCad 9 `Sim.*` fields (ryueda 12.A) — a
+  built-in resistor, a diode from a `.model`, an op-amp subcircuit
+  through a path variable, a sine source (dropped: its waveform is a
+  testbench's), and a mounting hole excluded from simulation.
+- `spice/`: the SPICE files those symbols name, written for ryueda's tests:
+  a single-pole op-amp macromodel and the parts file it includes.

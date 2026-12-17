@@ -1,0 +1,206 @@
+//! The review brief (design 1144, ryueda 12.F): in one answer, what a
+//! reviewer needs of a design: its blocks; each component with its part
+//! data and datasheet link; each net with its intent, class and pair; the
+//! findings of ERC, the testbenches, and with a board its DRC, channels
+//! and rails, with their waivers; the checklists' findings and coverage;
+//! the reviews already recorded; the open comments, requests and
+//! assumptions (ryueda 19.A); and, with `files`, each block's canvas
+//! and the board drawn as SVG. The same project gives the same brief,
+//! byte for byte.
+
+use crate::error::Result;
+use crate::id::Id;
+use crate::session::Session;
+use serde_json::{Value, json};
+
+/// `review.brief`: a design's brief (the project's only design unless
+/// named), its board's when `board` is given.
+pub fn brief(
+    session: &mut Session,
+    design: Option<&str>,
+    board: Option<&str>,
+    files: bool,
+) -> Result<Value> {
+    let d = crate::netlist::one_design(session.project(), design)?;
+    let nl = session.netlist(&d)?;
+    let bid: Option<Id> = match board {
+        Some(b) => Some(crate::board::cmd::find(session.project(), b)?.id.clone()),
+        None => None,
+    };
+    let p = session.project();
+    let m = super::model::Model::new(p, &nl);
+    let dfile = p.conn.designs.get(&d).and_then(|x| x.item.as_ref().ok());
+    let blocks: Vec<Value> = {
+        let mut ids: Vec<&Id> = nl.occurrences.iter().map(|o| &o.block).collect();
+        ids.push(&nl.root);
+        ids.sort();
+        ids.dedup();
+        ids.into_iter()
+            .filter_map(|b| {
+                let blk = p.conn.blocks.get(b)?.block.item.as_ref().ok()?;
+                Some(
+                    json!({"block": b, "name": blk.name, "description": blk.description,
+                            "properties": blk.properties, "root": *b == nl.root}),
+                )
+            })
+            .collect()
+    };
+    let components: Vec<Value> = nl
+        .occurrences
+        .iter()
+        .enumerate()
+        .map(|(c, o)| {
+            let lc = crate::erc::placed_libcomp(p, &o.of).and_then(|l| l.item.as_ref().ok());
+            let pins: Vec<Value> = o
+                .pins
+                .iter()
+                .map(|pin| {
+                    json!({"number": pin.number, "name": pin.name, "type": pin.ty,
+                           "net": pin.net.map(|n| &nl.nets[n].name), "nc": pin.nc})
+                })
+                .collect();
+            json!({
+                "refdes": m.comps[c].refdes,
+                "reference": o.reference,
+                "of": o.of,
+                "category": m.comps[c].category.map(|x| x.as_str()),
+                "value": o.value,
+                "parameters": m.comps[c].params,
+                "description": lc.map(|l| l.description.as_str()),
+                "datasheet": lc.map(|l| l.datasheet.as_str()).filter(|s| !s.is_empty()),
+                "manufacturer": lc.map(|l| l.manufacturer.as_str()).filter(|s| !s.is_empty()),
+                "mpn": lc.map(|l| l.mpn.as_str()).filter(|s| !s.is_empty()),
+                "dnp": m.comps[c].dnp,
+                "pins": pins,
+            })
+        })
+        .collect();
+    let nets: Vec<Value> = nl
+        .nets
+        .iter()
+        .enumerate()
+        .map(|(n, net)| {
+            json!({"id": net.id, "name": net.name, "rail": net.rail,
+                   "volts": m.nets[n].volts, "ground": m.nets[n].ground,
+                   "class": net.class, "pair": net.pair, "impedance": net.impedance,
+                   "pins": m.on[n].len()})
+        })
+        .collect();
+    let erc = crate::erc::erc(p, Some(d.as_str()))?;
+    let (findings, coverage) = super::checklists(p, &d, &nl);
+    let reviews: Vec<Value> = p
+        .reviews
+        .iter()
+        .filter(|(_, l)| l.item.as_ref().is_ok_and(|r| r.design == d))
+        .filter_map(|(id, _)| super::record::show(p, id.as_str()).ok())
+        .collect();
+    let mut out = json!({
+        "design": d,
+        "name": dfile.map(|x| x.name.as_str()),
+        "revision": p.revision,
+        "blocks": blocks,
+        "components": components,
+        "nets": nets,
+        "erc": erc,
+        "checklists": {"findings": findings, "coverage": coverage},
+        "reviews": reviews,
+    });
+    // The testbenches' findings, each run (from the caches when fresh).
+    let job = ryu_session::job::Job::default();
+    let sims: Vec<Value> = crate::sim::run::blocking(session, Some(&d), &job)?
+        .into_iter()
+        .map(|(_, f)| f)
+        .collect();
+    out["sims"] = json!(sims);
+    // Open comments, requests and assumptions (ryueda 19.A), when there
+    // are any: what people asked and what nobody has confirmed.
+    let open = crate::comment::list(
+        session,
+        &crate::comment::Filter {
+            open: true,
+            ..Default::default()
+        },
+    )?;
+    if open["comments"].as_array().is_some_and(|c| !c.is_empty()) {
+        out["comments"] = open["comments"].clone();
+    }
+    let mut written: Vec<Value> = Vec::new();
+    if let Some(bid) = &bid {
+        let check = session.board_check(bid)?;
+        let si = crate::si::cmd::findings(session, bid)?;
+        let pi = crate::board::picmd::findings(session, bid)?;
+        let p = session.project();
+        let waivers = p
+            .boards
+            .get(bid)
+            .and_then(|b| b.rules.as_ref())
+            .and_then(|r| r.item.as_ref().ok())
+            .map(|r| r.waivers.clone())
+            .unwrap_or_default();
+        // ryueda 22.C: what each import's source carried, marked.
+        let mut drc = check.findings.clone();
+        crate::import::carried::mark(p, bid, &mut drc);
+        out["board"] = json!({
+            "board": format!("board/{bid}"),
+            "revision": p.boards[bid].revision,
+            "drc": drc,
+            "si": si,
+            "pi": pi,
+            "waivers": waivers,
+        });
+    }
+    if files {
+        let p = session.project();
+        let mut ids: Vec<&Id> = nl.occurrences.iter().map(|o| &o.block).collect();
+        ids.sort();
+        ids.dedup();
+        for b in ids {
+            let a = crate::schemcmd::render(
+                p,
+                Some(d.as_str()),
+                Some(b.as_str()),
+                None,
+                None,
+                crate::schemcmd::Format::Svg,
+                None,
+                false,
+                ryusch::style::Theme::Light,
+                &[],
+                false,
+                Some(false),
+                &Default::default(),
+            )?;
+            if let Some(bytes) = a.binary {
+                written.push(json!({"name": format!("sheets-{b}.svg"),
+                                    "text": String::from_utf8_lossy(&bytes)}));
+            }
+        }
+        if let Some(bid) = &bid {
+            let a = crate::board::cmd::render(
+                session,
+                bid.as_str(),
+                &crate::board::cmd::RenderAsk {
+                    layers: &[],
+                    side: None,
+                    net: None,
+                    window: None,
+                    size: None,
+                    format: "svg",
+                    marks: crate::board::cmd::Marks {
+                        ratsnest: false,
+                        findings: true,
+                        comments: false,
+                    },
+                    compare: None,
+                    frame: None,
+                },
+            )?;
+            if let Some(bytes) = a.binary {
+                written.push(json!({"name": format!("board-{bid}.svg"),
+                                    "text": String::from_utf8_lossy(&bytes)}));
+            }
+        }
+        out["files"] = json!(written);
+    }
+    Ok(out)
+}

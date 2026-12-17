@@ -124,6 +124,11 @@ pub fn check(part: &Part, id: &Id, f: &Feature, results: &dyn Results) -> Result
             if let Some(by) = solids.consumed_by(&m.solid, id) {
                 return Err(crate::rebuild::consumed(id, &m.solid, by));
             }
+            // Deleted before it, by a delete or a mirror that didn't keep
+            // it (its own `keep: false` is at its own place, never before).
+            if let Some(by) = solids.deleted_by(&m.solid, id) {
+                return Err(crate::rebuild::deleted(id, &m.solid, by));
+            }
             if !solids.is_solid(&m.solid) {
                 return Err(crate::rebuild::not_a_solid(
                     part, &solids, id, "solid", &m.solid,
@@ -555,6 +560,7 @@ pub fn report(part: &Id, f: &Feature) -> Value {
         Feature::Mirror(m) => {
             let mut v = m.fields();
             v["plane"] = json!(m.plane.text(part));
+            v["keep"] = json!(m.keep);
             return v;
         }
         Feature::Split(s) => {
@@ -663,10 +669,38 @@ fn mirror_or_split(
             o.insert("operation".into(), json!(op));
             if op == "new" {
                 o.remove("targets");
+            } else {
+                // A combining copy has no source to drop: it is kept again.
+                o.remove("keep");
             }
         }
         if let Some(ts) = &f.targets {
             o.insert("targets".into(), json!(ts));
+        }
+        match f
+            .keep
+            .as_ref()
+            .map(crate::proto::Keep::source)
+            .transpose()?
+        {
+            Some(false) => {
+                o.insert("keep".into(), json!(false));
+            }
+            Some(true) => {
+                o.remove("keep");
+            }
+            None => {}
+        }
+        // keep: false on a copy that combines is the request's fault.
+        if v.get("keep") == Some(&Value::Bool(false))
+            && v.get("operation").and_then(Value::as_str) != Some("new")
+        {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "keep: false drops a mirror's source, which only a new copy can: a join, cut or intersect already combines it",
+            )
+            .with("param", "keep")
+            .with("pointer", "/keep"));
         }
         let mut r = Obj::new(&v, "")?;
         let m = crate::doc::body::Mirror::from_fields(&mut r)?;
@@ -695,7 +729,7 @@ fn mirror_or_split(
         o.insert("flip".into(), json!(flip));
     }
     if let Some(k) = &f.keep {
-        o.insert("keep".into(), json!(k));
+        o.insert("keep".into(), json!(k.sides()?));
     }
     let mut r = Obj::new(&v, "")?;
     let s = crate::doc::body::Split::from_fields(&mut r)?;
@@ -809,7 +843,14 @@ pub fn mirror_copy(
         .into_iter()
         .map(|n| {
             let n = n.to_string();
-            let o = json!({"feature": id, "mirror_of": n});
+            let mut o = json!({"feature": id, "mirror_of": n});
+            // A form's face carries its form's origin (ryucad 42.B), so the
+            // copy holds the form too, under the mirror.
+            if let Some(src) = source.origins.get(&n)
+                && crate::form::form_origin(src).is_some()
+            {
+                o["form"] = (*src).clone();
+            }
             (n, o)
         })
         .collect();

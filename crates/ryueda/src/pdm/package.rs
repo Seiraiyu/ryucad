@@ -522,6 +522,7 @@ fn board_files(
                 marks: crate::board::cmd::Marks {
                     ratsnest: false,
                     findings: false,
+                    comments: false,
                 },
                 compare: None,
                 frame: None,
@@ -624,6 +625,7 @@ fn design_files(
             at.session().project(),
             Some(part.as_str()),
             crate::output::Layers::default(),
+            &Default::default(),
         ) {
             Ok((_, pdf)) => files.push((file, pdf)),
             Err(e) => failures.push(failure(&file, &e)),

@@ -341,6 +341,7 @@ mod tests {
     use super::*;
     use crate::check::{check, check_intersections};
     use crate::geom::{Cone, Cylinder, Plane, Sphere, Torus};
+    use crate::name::Derive;
     use crate::topo::BodyKind;
     use core::f64::consts::{FRAC_PI_2, PI, TAU};
 

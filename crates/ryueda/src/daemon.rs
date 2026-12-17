@@ -29,12 +29,14 @@ impl ryu_session::Serve for Eda {
     /// packages (phase `package`), and fetches of
     /// libraries in other repositories: progress in phase `fetch`,
     /// cancelled between files, calls and repositories, their work done
-    /// with the lock released.
+    /// with the lock released. Testbench runs (phase `simulate`),
+    /// cancelled between analyses and within one.
     const LONG: &'static [&'static str] = &[
         "parts.sync",
         "parts.refresh",
         "parts.search",
         "parts.show",
+        "libcomp.create",
         "lib.add",
         "lib.fetch",
         "lib.update",
@@ -43,6 +45,7 @@ impl ryu_session::Serve for Eda {
         "import.check",
         "release.package",
         "release.package.verify",
+        "sim.run",
     ];
 
     fn version() -> VersionInfo {

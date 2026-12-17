@@ -201,6 +201,12 @@ pub enum ChangesPart {
 /// Why a request was sent: what to do with its answer.
 #[derive(Clone, Debug)]
 enum Why {
+    /// Find's `query`, for the text asked (ryueda 19.C).
+    Find(String),
+    /// Find's Enter: `selection.set {query}`.
+    FindSelect,
+    /// One write of a selection action's chain.
+    Act,
     Scene,
     OtherSheet,
     Designs,
@@ -249,6 +255,10 @@ enum Why {
         of: String,
         from: String,
     },
+    /// `comment.list`, for the Comments tile and the pins (ryueda 19.A).
+    Comments,
+    /// A comment's write: its failure toasts; posted, the draft goes.
+    Comment(&'static str),
     Quiet,
 }
 
@@ -256,6 +266,14 @@ struct Retry {
     at: Instant,
     delay: Duration,
     trying: Option<Receiver<Result<Link>>>,
+}
+
+/// How a box or a query changes the selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Replace,
+    Add,
+    Remove,
 }
 
 /// What the window shows: a block's sheet, as one of its layers.
@@ -300,6 +318,21 @@ pub struct Window {
     sent: Sent,
     pub following: Option<String>,
     pub follow_shows: bool,
+    /// The person's looks for the board's layers (`ui.board_layers`,
+    /// ryueda 19.B).
+    pub board_looks: crate::core::board::Looks,
+    /// What a click, hover or box picks, per canvas (`ui.select_filter`,
+    /// ryueda 19.C).
+    pub filter: crate::core::filter::Filter,
+    /// Find (Mod+F, ryueda 19.C).
+    pub find: crate::core::find::Find,
+    /// The person's recent queries, newest first (`ui.recent_queries`).
+    pub recent_queries: Vec<String>,
+    /// The writes acting on the selection, sent one at a time, and the
+    /// action's title.
+    pub chain: Option<(crate::core::act::Chain, &'static str)>,
+    /// A value Set width or Set net class asks for.
+    pub asking: Option<crate::core::act::Asking>,
     pub flash: Flash,
     pub flash_on: bool,
     /// Frames, notes, intent, pin numbers: `ryusch::paint::Layer::ALL`'s
@@ -349,6 +382,11 @@ pub struct Window {
     /// The Board tile is the centre's active tab: the view sent is the
     /// board's ([`Window::board_active`]).
     board_active: bool,
+    /// Comments, requests and assumptions (ryueda 19.A).
+    pub comments: crate::core::comments::Comments,
+    /// A comment was chosen or made: the app opens the Comments tile
+    /// ([`Window::take_open_comments`]).
+    open_comments: bool,
     /// What a headless test's detached link was sent.
     #[cfg(test)]
     test: Option<tests::Line>,
@@ -371,6 +409,9 @@ pub struct BoardShown {
     pub side: BoardSide,
     /// The layers drawn (a preset, less those hidden).
     pub layers: Layers,
+    /// Edges and pour outlines cut for the frame, kept while their
+    /// layer's fans are (ryueda 19.B).
+    pub strokes: crate::core::board::Strokes,
     /// Whether the pointer was over the board at the last frame: `B`
     /// there flips the board's side even while comparing a sheet.
     pub hovered: bool,
@@ -459,6 +500,23 @@ impl Window {
             sent: Sent::default(),
             following: None,
             follow_shows: crate::core::prefs::flag("ui.follow_shows"),
+            board_looks: crate::core::board::Looks::from_json(&crate::core::prefs::get(
+                "ui.board_layers",
+            )),
+            filter: crate::core::filter::Filter::from_json(&crate::core::prefs::get(
+                "ui.select_filter",
+            )),
+            find: crate::core::find::Find::default(),
+            recent_queries: crate::core::prefs::get("ui.recent_queries")
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|q| q.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            chain: None,
+            asking: None,
             flash: Flash::default(),
             flash_on: crate::core::prefs::flag("ui.flash_changes"),
             layers: [true; 4],
@@ -485,6 +543,8 @@ impl Window {
             board: None,
             open_board: false,
             board_active: false,
+            comments: Default::default(),
+            open_comments: false,
             #[cfg(test)]
             test: None,
         }
@@ -520,6 +580,121 @@ impl Window {
         self.ask_history();
         self.ask_merge();
         self.send(req("project.info", json!({})), Why::ProjectInfo);
+        self.ask_comments();
+    }
+
+    /// Reads the comments again (ryueda 19.A).
+    fn ask_comments(&mut self) {
+        self.send(req("comment.list", json!({})), Why::Comments);
+    }
+
+    /// The daemon's build: the status line's and About's (ryueda 19.B).
+    pub fn daemon_version(&self) -> &ryueda::proto::VersionInfo {
+        &self.daemon.version
+    }
+
+    /// The window's person's participant name, as comments name their
+    /// authors.
+    pub fn my_name(&self) -> String {
+        self.people
+            .get(self.me())
+            .map_or_else(|| self.name.clone(), |p| p.name.clone())
+    }
+
+    /// The view a comment is made from: the board's when the Board tile
+    /// is active, else the sheet's.
+    fn comment_view(&self) -> Value {
+        let v = self.view_now();
+        match &v.board {
+            Some(b) => json!({"board": {"id": b.id, "side": b.side.name()}}),
+            None => json!({"design": v.design, "block": v.block, "sheet": v.sheet}),
+        }
+    }
+
+    /// Starts a comment of `kind` pinned to the selection (none: the
+    /// draft waits for an area or pins).
+    pub fn comment_on_selection(&mut self, kind: crate::core::comments::Type) {
+        self.comments.draft = Some(crate::core::comments::Draft::on(kind, &self.selection));
+        self.open_comments = true;
+    }
+
+    /// Starts a comment whose pin is the next area dragged out on the
+    /// sheet or the board.
+    pub fn comment_on_area(&mut self) {
+        let mut d = self.comments.draft.take().unwrap_or_default();
+        d.arming = true;
+        self.comments.draft = Some(d);
+        self.open_comments = true;
+    }
+
+    /// Sends the draft as `comment.add`; a draft that lacks something
+    /// says so as a toast and stays.
+    pub fn post_comment(&mut self) {
+        let Some(d) = self.comments.draft.clone() else {
+            return;
+        };
+        match d.params(Some(self.comment_view())) {
+            Ok(p) => {
+                self.send(req("comment.add", p), Why::Comment("Comment"));
+            }
+            Err(why) => self
+                .toasts
+                .note(&format!("Comment: {why}"), true, Instant::now()),
+        }
+    }
+
+    /// One of a comment's writes (`comment.reply`, `claim`, `resolve`,
+    /// `reject`, `reopen`, `delete`, `apply`), its failure toasted under
+    /// `title`; the list is read again when its answer comes.
+    pub fn comment_write(&mut self, method: &str, params: Value, title: &'static str) {
+        self.send(req(method, params), Why::Comment(title));
+    }
+
+    /// Chooses comment `id` and shows its first pin: a reference is
+    /// selected and shown, an area framed on its board or sheet.
+    pub fn show_comment(&mut self, id: &str) {
+        self.comments.chosen = Some(id.to_owned());
+        self.open_comments = true;
+        let Some(c) = self.comments.get(id).cloned() else {
+            return;
+        };
+        let refs = c.refs();
+        if let Some(first) = refs.first() {
+            self.go_to(first);
+            self.selection = refs.clone();
+            return;
+        }
+        let Some(p) = c.pins.iter().find(|p| p.stands) else {
+            return;
+        };
+        let Some([[x0, y0], [x1, y1]]) = p.bbox else {
+            return;
+        };
+        if let Some(b) = &p.board {
+            self.show_board(b);
+            if let Some(shown) = self.board.as_mut() {
+                shown.frame = Some([x0, y0, x1, y1]);
+            }
+        } else if let (Some(block), Some(sheet)) = (&p.block, &p.sheet) {
+            self.show(
+                Some(block.clone()),
+                Some(sheet.clone()),
+                self.shown.layer.clone(),
+            );
+            let mm = |v: i64| v as f64 / 1e6;
+            self.frame = Some([[mm(x0), mm(y0)], [mm(x1), mm(y1)]]);
+        }
+    }
+
+    /// Asks the app to open the Comments tile (the View menu's Comments).
+    pub fn open_comments(&mut self) {
+        self.open_comments = true;
+    }
+
+    /// Whether a comment was chosen or made since the last call: the app
+    /// opens the Comments tile.
+    pub fn take_open_comments(&mut self) -> bool {
+        std::mem::take(&mut self.open_comments)
     }
 
     /// Reads the merge's status again, aside.
@@ -579,6 +754,40 @@ impl Window {
     pub fn flip_board(&mut self) {
         if let Some(b) = self.board.as_mut() {
             b.side = b.side.flipped();
+            self.view.due();
+        }
+    }
+
+    /// `+` and `-`: the board's current layer `by` copper layers on, round
+    /// the stack (ryueda 19.B, #1582). Redrawn from the held cut, nothing
+    /// asked of the daemon but the view sent.
+    pub fn step_layer(&mut self, by: i64) {
+        if let Some(b) = self.board.as_mut()
+            && let Some(sc) = b.scene.as_ref()
+        {
+            b.layers.step(sc, b.side, by);
+            self.view.due();
+        }
+    }
+
+    /// Sets the person's look for a board layer or kind (a swatch's
+    /// menu), kept in `ui.board_layers`; a failure to keep it toasts.
+    pub fn set_board_look(&mut self, key: &str, look: crate::core::board::Look) {
+        self.board_looks.set(key, look);
+        if let Err(e) = crate::core::prefs::set("ui.board_layers", self.board_looks.to_json()) {
+            self.toasts.note(
+                &format!("Layer colours: {}", e.message),
+                true,
+                Instant::now(),
+            );
+        }
+    }
+
+    /// Shift+S: single-layer mode's next state (off, others dimmed,
+    /// others hidden).
+    pub fn single_layer(&mut self) {
+        if let Some(b) = self.board.as_mut() {
+            b.layers.single = b.layers.single.next();
             self.view.due();
         }
     }
@@ -1170,6 +1379,192 @@ impl Window {
         );
     }
 
+    /// What Find and a query selection run over: the board when the
+    /// Board tile is the centre's active tab, else the shown sheet's block.
+    pub fn query_scope(&self) -> Option<Value> {
+        if self.board_active
+            && let Some(b) = &self.board
+        {
+            return Some(json!({"board": b.id}));
+        }
+        let block = self
+            .scene
+            .as_ref()
+            .map(|s| s.block.clone())
+            .or_else(|| self.shown.block.clone())?;
+        Some(json!({"block": block}))
+    }
+
+    /// Enter in Find: every match selected through the daemon
+    /// (`selection.set {query}`, so the 10,000-reference listing never
+    /// caps it), the query remembered, the box closed.
+    pub fn find_select(&mut self) {
+        let text = self.find.text.trim().to_owned();
+        let Some(mut params) = self.query_scope() else {
+            return;
+        };
+        if text.is_empty() || self.find.shown().is_none() {
+            return;
+        }
+        params["query"] = json!(text);
+        self.send(req("selection.set", params), Why::FindSelect);
+        crate::core::find::remember(&mut self.recent_queries, &text);
+        // A test's window keeps them for itself: never the person's file.
+        #[cfg(not(test))]
+        if let Err(e) = crate::core::prefs::set("ui.recent_queries", json!(self.recent_queries)) {
+            self.toasts.note(
+                &format!("Recent queries: {}", e.message),
+                true,
+                Instant::now(),
+            );
+        }
+        self.find.close();
+    }
+
+    /// Delete (ryueda 19.C): the selection's tracks, vias, drawings and
+    /// keepouts, one write a board and kind; what it can't delete is said.
+    pub fn act_delete(&mut self) {
+        let (writes, left) = crate::core::act::deletes(&self.selection);
+        if !left.is_empty() {
+            self.toasts.note(
+                &format!(
+                    "Delete takes tracks, vias, drawings and keepouts: {} not deleted ({})",
+                    left.len(),
+                    left.join(", ")
+                ),
+                false,
+                Instant::now(),
+            );
+        }
+        self.start_chain(writes, "Delete");
+    }
+
+    pub fn act_width(&mut self, width: &str) {
+        let w = crate::core::act::widths(&self.selection, width);
+        self.start_chain(w, "Set width");
+    }
+
+    pub fn act_class(&mut self, class: &str) {
+        let sel = self.selection.clone();
+        let w = crate::core::act::classes(&sel, class, &|r| self.kind_of(r));
+        self.start_chain(w, "Set net class");
+    }
+
+    fn start_chain(&mut self, writes: Vec<crate::core::act::Write>, title: &'static str) {
+        if writes.is_empty() {
+            self.toasts.note(
+                &format!("{title}: nothing selected it applies to"),
+                false,
+                Instant::now(),
+            );
+            return;
+        }
+        if self.board_read_only() || self.blink.read_only() {
+            self.toasts.note(
+                &format!("{title}: a revision is read only"),
+                true,
+                Instant::now(),
+            );
+            return;
+        }
+        self.chain = Some((crate::core::act::Chain::new(writes), title));
+        self.next_in_chain();
+    }
+
+    fn next_in_chain(&mut self) {
+        let Some((ch, _)) = self.chain.as_mut() else {
+            return;
+        };
+        let known = ch
+            .next_scope()
+            .and_then(|s| self.revisions.of(s))
+            .map(str::to_owned);
+        if let Some(w) = ch.next(known.as_deref()) {
+            self.send(req(w.method, w.params), Why::Act);
+        }
+    }
+
+    /// The chain's write in flight answered: the next sent, or the
+    /// action said done.
+    fn chain_answered(&mut self, v: &Value) {
+        let Some((ch, title)) = self.chain.as_mut() else {
+            return;
+        };
+        ch.answered(v);
+        if ch.is_done() {
+            let (done, title) = (ch.done, *title);
+            self.chain = None;
+            let text = if done > 1 {
+                format!(
+                    "{title}: {done} writes, {done} undo steps (one batch once ryueda has batches)"
+                )
+            } else {
+                format!("{title}: done")
+            };
+            self.toasts.note(&text, false, Instant::now());
+        } else {
+            self.next_in_chain();
+        }
+    }
+
+    /// The chain's write in flight refused: the rest aren't sent.
+    fn chain_refused(&mut self, e: &Error) {
+        let Some((mut ch, title)) = self.chain.take() else {
+            return;
+        };
+        ch.refused();
+        self.toasts.note(
+            &format!(
+                "{title}: {} ({}); {} of {} written",
+                e.message,
+                crate::core::scene::code_word(e.code),
+                ch.done,
+                ch.total
+            ),
+            true,
+            Instant::now(),
+        );
+    }
+
+    /// The person's box or query chose `refs` (ryueda 19.C): the
+    /// selection replaced, added to or taken from, in order, once each.
+    pub fn select_refs(&mut self, refs: Vec<String>, mode: Mode) {
+        self.described = None;
+        match mode {
+            Mode::Replace => {
+                self.selection.clear();
+                for r in refs {
+                    if !self.selection.contains(&r) {
+                        self.selection.push(r);
+                    }
+                }
+            }
+            Mode::Add => {
+                for r in refs {
+                    if !self.selection.contains(&r) {
+                        self.selection.push(r);
+                    }
+                }
+            }
+            Mode::Remove => self.selection.retain(|r| !refs.contains(r)),
+        }
+        self.select.due();
+        self.ask_props();
+    }
+
+    /// The person's filter, kept in their preferences; a failure to keep
+    /// it is a toast, and the filter holds for this window anyway.
+    pub fn set_filter(&mut self, f: crate::core::filter::Filter) {
+        if let Err(e) = crate::core::prefs::set("ui.select_filter", f.to_json()) {
+            self.toasts.note(
+                &format!("Selection filter: {}", e.message),
+                true,
+                Instant::now(),
+            );
+        }
+        self.filter = f;
+    }
+
     /// The person picked `reference` (or nothing): one, or with `add`
     /// added or taken out.
     pub fn pick(&mut self, reference: Option<String>, add: bool) {
@@ -1508,7 +1903,10 @@ impl Window {
                         self.unloaded = crate::core::merge::manifest_record(&e);
                         self.scene_error = Some(e);
                     }
-                    Why::Write(title) => self.toasts.error(title, &e, 0, now),
+                    Why::Write(title) | Why::Comment(title) => self.toasts.error(title, &e, 0, now),
+                    Why::Find(t) => self.find.answered(&t, Err(e)),
+                    Why::FindSelect => self.toasts.error("Find", &e, 0, now),
+                    Why::Act => self.chain_refused(&e),
                     Why::GoTo(_) => self.toasts.error("Show", &e, 0, now),
                     Why::Check => self.checked = None,
                     Why::Changes { .. } => self.changes_read(),
@@ -1653,6 +2051,17 @@ impl Window {
                 }
             }
             Why::Activity => self.activity = lists::activity(&v),
+            Why::Comments => self.comments.read(&v),
+            Why::Comment(title) => {
+                // Posted: the draft goes and the new comment is chosen.
+                if title == "Comment" {
+                    self.comments.draft = None;
+                    if let Some(id) = v["comment"].as_str() {
+                        self.comments.chosen = Some(id.to_owned());
+                    }
+                }
+                self.ask_comments();
+            }
             Why::Component(r) => {
                 if let Some(p) = self.props.as_mut().filter(|p| p.reference == r) {
                     p.component(&v);
@@ -1742,6 +2151,21 @@ impl Window {
                 }
             }
             Why::Write(_) | Why::Quiet => {}
+            Why::Find(t) => self.find.answered(&t, Ok(v)),
+            Why::FindSelect => {
+                // The daemon set it: kept, not sent again.
+                self.selection = v["selection"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|r| r.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.described = None;
+                self.ask_props();
+            }
+            Why::Act => self.chain_answered(&v),
         }
     }
 
@@ -1778,6 +2202,10 @@ impl Window {
                 self.send(req("design.list", json!({})), Why::Designs);
                 self.send(req("erc", json!({})), Why::Erc);
                 self.send(req("project.info", json!({})), Why::ProjectInfo);
+                // Pins follow what moved (ryueda 19.A).
+                if !self.comments.list.is_empty() {
+                    self.ask_comments();
+                }
                 if self.blink.of.is_some() {
                     self.ask_changes();
                 }
@@ -1847,6 +2275,21 @@ impl Window {
                 self.merge_now(Merge::noted(self.merge.as_ref(), params));
             }
             "board.checked" => self.board_checked(params),
+            "comment.changed" => {
+                let me = self.my_name();
+                let id = params["comment"].as_str().unwrap_or_default().to_owned();
+                if let Some((who, text)) =
+                    crate::core::comments::toast_of(params, self.comments.get(&id), &me)
+                {
+                    let detail = self
+                        .comments
+                        .get(&id)
+                        .map(|c| c.text.clone())
+                        .unwrap_or_default();
+                    self.toasts.annotation(&who, true, &text, &detail, &id, now);
+                }
+                self.ask_comments();
+            }
             "resync" => {
                 self.send(req("participant.list", json!({})), Why::People);
                 self.ask_all();
@@ -1957,11 +2400,21 @@ impl Window {
             let refs = self.selection.clone();
             self.send(req("selection.set", json!({"refs": refs})), Why::Quiet);
         }
+        if self.find.is_open()
+            && let Some(text) = self.find.ask()
+            && let Some(mut params) = self.query_scope()
+        {
+            params["query"] = json!(text);
+            self.send(req("query", params), Why::Find(text));
+        }
         if self.view.ready(now) && self.following.is_none() {
             let v = self.view_now();
             let mut p = json!({});
             if let Some(b) = &v.board {
                 p["board"] = json!({"id": b.id, "side": b.side.name(), "layers": b.layers});
+                if let Some(l) = &b.layer {
+                    p["board"]["layer"] = json!(l);
+                }
                 if let Some((centre, zoom)) = b.camera {
                     p["board"]["camera"] = json!({"centre_nm": centre, "zoom_nm_per_pt": zoom});
                 }
@@ -2027,6 +2480,11 @@ impl Window {
                         .collect(),
                     _ => Vec::new(),
                 },
+                layer: b
+                    .scene
+                    .as_ref()
+                    .and_then(|sc| b.layers.current(sc, b.side))
+                    .map(str::to_owned),
                 camera: b.camera.as_ref().map(nm),
             });
         SheetView {
@@ -2310,6 +2768,97 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_box_replaces_adds_to_or_takes_from_the_selection() {
+        let mut w = Window::for_test();
+        w.select_refs(vec!["top/r1".into(), "top/r2".into()], Mode::Replace);
+        assert_eq!(w.selection, ["top/r1", "top/r2"]);
+        w.select_refs(vec!["top/r3".into(), "top/r1".into()], Mode::Add);
+        assert_eq!(w.selection, ["top/r1", "top/r2", "top/r3"]);
+        w.select_refs(vec!["top/r2".into()], Mode::Remove);
+        assert_eq!(w.selection, ["top/r1", "top/r3"]);
+        let sent = w.tick_for_test();
+        let set = sent
+            .iter()
+            .find(|a| a.method == "selection.set")
+            .expect("the selection was shared");
+        assert_eq!(set.params["refs"], serde_json::json!(["top/r1", "top/r3"]));
+    }
+
+    #[test]
+    fn find_asks_the_query_and_enter_selects_through_the_daemon() {
+        let mut w = Window::for_test();
+        w.shown.block = Some("top".into());
+        w.find.open();
+        w.find.typed("kind=part");
+        let sent = w.tick_for_test();
+        let q = sent.iter().find(|a| a.method == "query").expect("asked");
+        assert_eq!(
+            q.params,
+            serde_json::json!({"query": "kind=part", "block": "top"})
+        );
+        w.answer_for_test("query", serde_json::json!({"text": "kind=part", "count": 2, "kinds": {"part": 2}, "refs": ["top/r1", "top/r2"]}));
+        w.find_select();
+        let sent = w.sent_for_test();
+        let s = sent
+            .iter()
+            .find(|a| a.method == "selection.set")
+            .expect("selected");
+        assert_eq!(s.params["query"], "kind=part");
+        w.answer_for_test(
+            "selection.set",
+            serde_json::json!({"participant": "p", "selection": ["top/r1", "top/r2"]}),
+        );
+        assert_eq!(w.selection, ["top/r1", "top/r2"]);
+        assert_eq!(w.recent_queries[0], "kind=part");
+        assert!(!w.find.is_open());
+    }
+
+    #[test]
+    fn delete_sends_each_write_guarded_and_says_how_many_undo_steps() {
+        let mut w = Window::for_test();
+        w.revisions.boards.insert("b".into(), "r0".into());
+        w.selection = vec!["b:track/t1".into(), "b:via/v1".into(), "b:R1/1".into()];
+        w.act_delete();
+        let sent = w.sent_for_test();
+        let first = sent
+            .iter()
+            .find(|a| a.method == "board.track.delete")
+            .expect("tracks first");
+        assert_eq!(first.params["expected_revision"], "r0");
+        assert!(
+            !sent.iter().any(|a| a.method == "board.via.delete"),
+            "one write in flight"
+        );
+        w.answer_for_test(
+            "board.track.delete",
+            serde_json::json!({"revision": "r1", "deleted": ["b:track/t1"]}),
+        );
+        let sent = w.sent_for_test();
+        let second = sent
+            .iter()
+            .find(|a| a.method == "board.via.delete")
+            .expect("then vias");
+        assert_eq!(second.params["expected_revision"], "r1");
+        w.answer_for_test(
+            "board.via.delete",
+            serde_json::json!({"revision": "r2", "deleted": ["b:via/v1"]}),
+        );
+        let notes: Vec<String> = w.toasts.shown().iter().map(|t| t.text.clone()).collect();
+        assert!(
+            notes
+                .iter()
+                .any(|t| t.contains("2 writes") && t.contains("2 undo steps")),
+            "{notes:?}"
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|t| t.contains("R1/1") || t.contains("1 not deleted")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
     fn every_request_the_window_sends_parses() {
         for (m, p) in [
             ("design.list", json!({})),
@@ -2336,6 +2885,28 @@ pub(crate) mod tests {
                 json!({"block": "top", "sheet": "s1", "theme": "dark"}),
             ),
             ("selection.set", json!({"refs": ["top/r1"]})),
+            // ryueda 19.C: Find, its Enter, and acting on a selection.
+            ("query", json!({"query": "kind=via", "board": "b"})),
+            ("query", json!({"query": "kind=part", "block": "top"})),
+            ("selection.set", json!({"query": "kind=via", "board": "b"})),
+            (
+                "board.track.delete",
+                json!({"board": "b", "tracks": ["t1"], "expected_revision": "r"}),
+            ),
+            ("board.via.delete", json!({"board": "b", "vias": ["v1"]})),
+            (
+                "board.drawing.delete",
+                json!({"board": "b", "drawings": ["d"]}),
+            ),
+            (
+                "board.keepout.delete",
+                json!({"board": "b", "keepouts": ["k"]}),
+            ),
+            (
+                "board.track.edit",
+                json!({"board": "b", "track": "t1", "width": "0.3mm"}),
+            ),
+            ("net.edit", json!({"net": "top/sda", "class": "power"})),
             (
                 "view.set",
                 json!({"block": "top", "sheet": "s1", "camera": {"centre_nm": [0, 0], "zoom_nm_per_pt": 10000}}),
@@ -2376,6 +2947,40 @@ pub(crate) mod tests {
         ] {
             assert!(Request::from_rpc(m, Some(p.clone())).is_ok(), "{m} {p}");
         }
+    }
+
+    #[test]
+    fn plus_and_minus_step_the_current_layer_and_shift_s_cycles_single_layer_mode() {
+        let mut w = Window::for_test();
+        w.show_board("b");
+        w.board.as_mut().unwrap().scene = Some(Board {
+            copper: ["copper.top", "copper.in1", "copper.in2", "copper.bottom"]
+                .map(String::from)
+                .to_vec(),
+            ..Default::default()
+        });
+        let current = |w: &Window| {
+            let b = w.board.as_ref().unwrap();
+            b.layers
+                .current(b.scene.as_ref().unwrap(), b.side)
+                .map(str::to_owned)
+        };
+        assert_eq!(current(&w).as_deref(), Some("copper.top"));
+        w.step_layer(1);
+        assert_eq!(current(&w).as_deref(), Some("copper.in1"));
+        w.step_layer(-2);
+        assert_eq!(current(&w).as_deref(), Some("copper.bottom"));
+        let single = |w: &Window| w.board.as_ref().unwrap().layers.single;
+        w.single_layer();
+        assert_eq!(single(&w), crate::core::board::Single::Dim);
+        w.single_layer();
+        w.single_layer();
+        assert_eq!(single(&w), crate::core::board::Single::Off);
+        // No board: nothing to step.
+        let mut none = Window::for_test();
+        none.step_layer(1);
+        none.single_layer();
+        assert!(none.board.is_none());
     }
 
     #[test]

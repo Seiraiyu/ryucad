@@ -223,6 +223,7 @@ pub(crate) fn part_report(
                 let seed = part.features.get(x.features.first()?)?.as_ref().ok()?;
                 let op = match seed {
                     Feature::Hole(_) => "cut",
+                    Feature::Form(_) => "form",
                     f => f.combine()?.operation.as_str(),
                 };
                 Some((fid.clone(), (op, Vec::new())))

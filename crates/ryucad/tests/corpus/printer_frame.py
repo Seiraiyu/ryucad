@@ -141,7 +141,7 @@ def drawings(p):
 
 
 def build(p):
-    p.run("init", "--unit", "mm")
+    p.run("init", "--unit", "mm", "--no-agents-md")
     for pid, length in RAILS.items():
         rail(p, pid, length)
     bracket(p)

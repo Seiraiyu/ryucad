@@ -247,6 +247,7 @@ mod tests {
     use super::*;
     use crate::check::{check, check_intersections};
     use crate::geom::Rigid;
+    use crate::name::Derive;
     use crate::name::FaceRole;
     use crate::primitive;
     use crate::topo::BodyKind;

@@ -4934,6 +4934,7 @@ dependencies = [
 name = "ryu-ipc2581"
 version = "0.0.0"
 dependencies = [
+ "roxmltree 0.21.2",
  "ryu-board",
  "ryu-ipc2581",
 ]
@@ -4956,6 +4957,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "ryu-name"
+version = "0.0.0"
 
 [[package]]
 name = "ryu-part21"
@@ -5008,6 +5013,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryu-si"
+version = "0.0.0"
+dependencies = [
+ "rayon",
+ "ryu-board",
+ "ryu-math",
+]
+
+[[package]]
+name = "ryu-spice"
+version = "0.0.0"
+dependencies = [
+ "divan",
+ "rayon",
+ "ryu-math",
+]
+
+[[package]]
 name = "ryu-standards"
 version = "0.0.0"
 
@@ -5034,6 +5057,7 @@ dependencies = [
  "proptest",
  "rayon",
  "resvg",
+ "ryu-doc",
  "ryu-draw",
  "ryu-git",
  "ryu-math",
@@ -5051,6 +5075,7 @@ dependencies = [
  "ryustep",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "ureq",
  "widestring",
@@ -5098,9 +5123,10 @@ dependencies = [
  "blake3",
  "rayon",
  "ryu-doc",
+ "ryu-draw",
+ "ryu-math",
+ "ryu-name",
  "ryu-standards",
- "ryukei",
- "ryusketch",
  "serde",
  "serde_json",
  "tempfile",
@@ -5149,6 +5175,7 @@ dependencies = [
  "proptest",
  "rayon",
  "resvg",
+ "roxmltree 0.21.2",
  "ryu-board",
  "ryu-cfb",
  "ryu-copper",
@@ -5163,6 +5190,8 @@ dependencies = [
  "ryu-review",
  "ryu-route",
  "ryu-session",
+ "ryu-si",
+ "ryu-spice",
  "ryueda-parts",
  "ryupdm",
  "ryusch",
@@ -5183,6 +5212,7 @@ dependencies = [
  "egui_kittest",
  "egui_tiles",
  "image",
+ "png",
  "pollster 0.4.0",
  "rfd",
  "ryu-app",
@@ -5197,6 +5227,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryueda-bench"
+version = "0.0.0"
+dependencies = [
+ "ryu-board",
+ "ryu-math",
+ "ryu-si",
+ "ryu-spice",
+ "ryueda",
+ "ryueda-parts",
+ "ryusch",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "ryueda-parts"
 version = "0.0.0"
 dependencies = [
@@ -5206,6 +5251,8 @@ dependencies = [
  "ryu-doc",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
+ "tar",
  "tempfile",
 ]
 
@@ -5230,6 +5277,7 @@ dependencies = [
  "proptest",
  "rayon",
  "ryu-math",
+ "ryu-name",
  "ryukei-testkit",
 ]
 

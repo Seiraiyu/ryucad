@@ -172,11 +172,44 @@ fn readiness_in(session: &mut Session, part: &Id, shared: &Shared) -> Result<Rea
 /// A board's DRC problems (design 1035, plan 14.D): each error not waived
 /// as `board_unplaced`, `board_footprint_unsupported` (a warning too:
 /// its pads are left out) or `board_drc_error`, with the board and the
-/// finding; the board's own error when it doesn't check.
+/// finding; the board's own error when it doesn't check. Its channels'
+/// and rails' unwaived errors too (ryueda 12.F), each a `board_drc_error`
+/// holding the SI or PI finding.
 pub(crate) fn board_problems(session: &mut Session, part: &Id, out: &mut Vec<Value>) {
     let Ok(bid) = Id::parse(part.as_str(), "board") else {
         return;
     };
+    // The board's channels and rails (ryueda 12.F): their unwaived errors.
+    let waivers = session
+        .project()
+        .boards
+        .get(&bid)
+        .and_then(|b| b.rules.as_ref())
+        .and_then(|r| r.item.as_ref().ok())
+        .map(|r| r.waivers.clone())
+        .unwrap_or_default();
+    for got in [
+        crate::si::cmd::findings(session, &bid),
+        crate::board::picmd::findings(session, &bid),
+    ] {
+        match got {
+            Err(e) => out.push(json!(e)),
+            Ok(mut fs) => {
+                drop(crate::board::rules::apply_waivers(
+                    &mut fs,
+                    &waivers,
+                    bid.as_str(),
+                ));
+                for f in fs.iter().filter(|f| f.is_error() && f.waived.is_none()) {
+                    out.push(json!(
+                        Error::new(Code::BoardDrcError, format!("board {part}: {}", f.message))
+                            .with("board", part)
+                            .with("finding", f)
+                    ));
+                }
+            }
+        }
+    }
     match session.board_check(&bid) {
         Err(e) => out.push(json!(e)),
         Ok(c) => {
@@ -202,7 +235,9 @@ pub(crate) fn board_problems(session: &mut Session, part: &Id, out: &mut Vec<Val
 /// errors for it, waivers applied; another project's component placed
 /// at `working`; every populated occurrence whose component has no maker
 /// part number (raw `part_unidentified`, whatever severity it is given);
-/// supply findings `parts.json` raises to `error`.
+/// supply findings `parts.json` raises to `error`; its testbenches'
+/// unwaived `sim_measure` and `sim_failed` errors, each run (12.C); its
+/// recorded reviews' open findings of severity error (12.F).
 fn design_problems(session: &mut Session, part: &Id, r: &mut Readiness) -> Result<()> {
     use crate::fault::Fault;
     let cats = session.catalogues()?;
@@ -215,6 +250,9 @@ fn design_problems(session: &mut Session, part: &Id, r: &mut Readiness) -> Resul
             .collect()
     };
     r.problems.extend(errors(p.faults()));
+    // Its recorded reviews' open errors (ryueda 12.F).
+    r.problems
+        .extend(errors(crate::dreview::record::check_faults(p, Some(part))));
     r.problems.extend(errors(
         crate::doctor::diagnose(&root, p)
             .iter()
@@ -340,6 +378,10 @@ fn design_problems(session: &mut Session, part: &Id, r: &mut Readiness) -> Resul
         })
         .filter_map(|(id, _)| Id::parse(id.as_str(), "part").ok())
         .collect();
+    let job = ryu_session::job::Job::default();
+    for (_, f) in crate::sim::run::blocking(session, Some(part), &job)? {
+        r.problems.push(f);
+    }
     if boards.is_empty() {
         return Ok(());
     }
@@ -398,9 +440,11 @@ fn hex(v: &Value) -> String {
 }
 
 /// A release's `results` (evidence, not identity): for a design,
-/// `netlist`, BLAKE3 of the flattened netlist's canonical JSON, and
-/// `erc`, of its configured findings; none for a component. Worked out
-/// over `src` (a part's files, [`part_source`]), the project at `root`.
+/// `netlist`, BLAKE3 of the flattened netlist's canonical JSON, `erc`, of
+/// its configured findings, and `sim_<testbench>` for each of its
+/// testbenches (12.C, `crate::sim::run::results`); none for a
+/// component. Worked out over `src` (a part's files, [`part_source`]),
+/// the project at `root`.
 pub fn results(
     root: &std::path::Path,
     src: &dyn crate::source::Source,
@@ -422,6 +466,11 @@ pub fn results(
             "erc".to_owned(),
             hex(&json!(crate::erc::check_design(&p, part)?)),
         );
+        out.extend(crate::sim::run::results(
+            &p,
+            part,
+            &ryu_session::job::Job::default(),
+        )?);
         // Each board of the design (plan 14.D), by flat names.
         for (bid, b) in &p.boards {
             if b.board
@@ -647,7 +696,17 @@ pub fn propose(
             );
         }
         out.sort_by(|a, b| a["part"].as_str().cmp(&b["part"].as_str()));
-        return Ok(json!({"parts": out, "supply": supply, "notices": notices}));
+        let mut v = json!({"parts": out, "supply": supply, "notices": notices});
+        // Open assumptions (ryueda 19.A) are listed, never refused for.
+        let assumptions: Vec<Value> = crate::comment::check_faults(session.project())
+            .iter()
+            .filter(|f| f.error.code == Code::AssumptionOpen)
+            .map(crate::fault::Fault::to_json)
+            .collect();
+        if !assumptions.is_empty() {
+            v["assumptions"] = json!(assumptions);
+        }
+        return Ok(v);
     }
     if ready.is_empty() && !refused.is_empty() && !all {
         let first = refused.remove(0).1;
@@ -906,10 +965,28 @@ pub fn findings(session: &mut Session, again: bool) -> Result<Vec<Value>> {
         .collect())
 }
 
-/// `release.check`: the release checks alone, reported as `check`
-/// reports; fails with `check_failed` when any finding is an error.
+/// `release.check`: the release checks, reported as `check` reports,
+/// and every testbench run (12.C): an unwaived `sim_measure` or
+/// `sim_failed` error, or a testbench that makes no circuit, is a
+/// finding of its design. Fails with `check_failed` when any finding is
+/// an error.
 pub fn check(session: &mut Session, again: bool) -> Result<Value> {
-    let findings = findings(session, again)?;
+    let mut findings = findings(session, again)?;
+    let job = ryu_session::job::Job::default();
+    for (design, mut f) in crate::sim::run::blocking(session, None, &job)? {
+        f["severity"] = json!("error");
+        f["source"] = json!("release");
+        f["part"] = json!(design);
+        findings.push(f);
+    }
+    // Open assumptions (ryueda 19.A): listed, never refused for.
+    for f in crate::comment::check_faults(session.project()) {
+        if f.error.code == Code::AssumptionOpen {
+            let mut v = f.to_json();
+            v["source"] = json!("comments");
+            findings.push(v);
+        }
+    }
     let errors = findings.iter().filter(|f| f["severity"] == "error").count();
     let report = json!({
         "schema": ryupdm::check::SCHEMA,
@@ -1101,6 +1178,116 @@ mod tests {
         );
     }
 
+    /// Testbench `pull` of design `d` (12.C): 3.3 V on its rail, and the
+    /// pull-up's `sda` at the operating point (1.1 V, the sensors' parts
+    /// loading it) measured against `min`.
+    fn pull_bench(s: &mut Session, min: f64) {
+        let b = json!({"kind": "ryueda.sim", "format": 1, "name": "Pull-up", "design": "d",
+            "ground": "rail:gnd",
+            "sources": [{"id": "v33", "kind": "v", "at": ["rail:v3v3", "rail:gnd"], "dc": "3.3 V"}],
+            "analyses": [{"id": "op", "kind": "op"}],
+            "probes": [{"id": "sda", "net": "sda"}],
+            "measures": [{"id": "v", "of": "sda", "what": "value_at", "analysis": "op",
+                          "unit": "V", "limits": {"min": min}}]});
+        crate::source::write_atomic(
+            &s.root().join("sims/pull.json"),
+            crate::canonical::to_string(&b),
+        )
+        .unwrap();
+        s.reload().unwrap();
+    }
+
+    #[test]
+    fn a_failing_testbench_stops_a_release_until_fixed_or_waived() {
+        let (_d, mut s) = session(ProjectKind::Design);
+        crate::pdm::cmd::init(&mut s).unwrap();
+        in_git(&mut s);
+        let sim = |s: &mut Session| -> Vec<Value> {
+            readiness(s, &id("d"))
+                .unwrap()
+                .problems
+                .into_iter()
+                .filter(|p| p["code"] == "sim_measure")
+                .collect()
+        };
+        assert_eq!(check(&mut s, false).unwrap()["passed"], true);
+        pull_bench(&mut s, 2.5);
+        let found = sim(&mut s);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0]["id"], "sim:pull:v");
+        // A proposal is refused with it among its problems.
+        let dry = propose(&mut s, "agent", &one("d"), false, None, None, true).unwrap();
+        let problems = dry["parts"][0]["problems"].as_array().unwrap();
+        assert!(problems.iter().any(|p| p["id"] == "sim:pull:v"), "{dry}");
+        assert_eq!(
+            propose(&mut s, "agent", &one("d"), false, None, None, false)
+                .unwrap_err()
+                .code,
+            Code::ReleaseNotReady
+        );
+        // `release check` runs it too, and names it.
+        let e = check(&mut s, false).unwrap_err();
+        assert_eq!(e.code, Code::CheckFailed);
+        let f = &e.details["findings"][0];
+        assert_eq!(
+            (&f["code"], &f["id"], &f["part"], &f["source"]),
+            (
+                &json!("sim_measure"),
+                &json!("sim:pull:v"),
+                &json!("d"),
+                &json!("release")
+            )
+        );
+        // Waived: no longer.
+        let erc = json!({"kind": "ryueda.erc", "format": 1,
+            "waivers": {"sim:pull:v": {"reason": "the sensors load it", "by": "agent"}}});
+        let at = s.root().join("erc.json");
+        crate::source::write_atomic(&at, crate::canonical::to_string(&erc)).unwrap();
+        s.reload().unwrap();
+        assert_eq!(sim(&mut s), Vec::<Value>::new());
+        assert_eq!(check(&mut s, false).unwrap()["passed"], true);
+        // Fixed, the waiver gone: no longer either.
+        std::fs::remove_file(&at).unwrap();
+        pull_bench(&mut s, 1.0);
+        assert_eq!(sim(&mut s), Vec::<Value>::new());
+        assert_eq!(check(&mut s, false).unwrap()["passed"], true);
+    }
+
+    #[test]
+    fn a_designs_results_cover_its_testbenches_by_their_verdicts() {
+        let (_d, mut s) = session(ProjectKind::Design);
+        let before = results(s.root(), &s.snapshot(), &id("d"), &*s.pins).unwrap();
+        pull_bench(&mut s, 1.0);
+        let files = s.snapshot();
+        let r = results(s.root(), &files, &id("d"), &*s.pins).unwrap();
+        assert_eq!(r.keys().collect::<Vec<_>>(), ["erc", "netlist", "sim_pull"]);
+        assert_eq!(
+            (&r["erc"], &r["netlist"]),
+            (&before["erc"], &before["netlist"])
+        );
+        assert_eq!(
+            results(s.root(), &files, &id("d"), &*s.pins).unwrap(),
+            r,
+            "deterministic"
+        );
+        // A part's own files hold its testbenches.
+        let own = part_source(&files, &id("d"));
+        assert!(own.contains_key("sims/pull.json"));
+        assert_eq!(results(s.root(), &own, &id("d"), &*s.pins).unwrap(), r);
+        // A verdict moved moves it; a name doesn't. (A file of another
+        // size: the session sees it at once.)
+        pull_bench(&mut s, 2.5);
+        let failed = results(s.root(), &s.snapshot(), &id("d"), &*s.pins).unwrap();
+        assert_ne!(failed["sim_pull"], r["sim_pull"]);
+        let path = s.root().join("sims/pull.json");
+        let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        v["name"] = json!("Pull-up, renamed");
+        crate::source::write_atomic(&path, crate::canonical::to_string(&v)).unwrap();
+        s.reload().unwrap();
+        let renamed = results(s.root(), &s.snapshot(), &id("d"), &*s.pins).unwrap();
+        assert_eq!(renamed, failed);
+    }
+
     pub(crate) fn in_git(s: &mut Session) {
         let g = |args: &[&str]| crate::git::tests::git(s.root(), args);
         g(&["init", "-q", "-b", "main"]);
@@ -1231,7 +1418,7 @@ mod tests {
         // ryueda check reports nothing of releases while none is wrong.
         let cats = s.catalogues().unwrap();
         let f = findings(&mut s, false).unwrap();
-        let v = crate::erc::check_project(s.project(), &cats, &[], &f, &[], &[]).unwrap();
+        let v = crate::erc::check_project(s.project(), &cats, &[], &f, &[], &[], None).unwrap();
         assert!(v.get("release").is_none(), "{v}");
         let at = s.root().join("library/components/r_100k.json");
         let mut v: Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
@@ -1249,7 +1436,7 @@ mod tests {
         assert!(codes.contains(&"release_stale"), "{codes:?}");
         // `ryueda check` reports them as its `release` section.
         let f = findings(&mut s, false).unwrap();
-        let e = crate::erc::check_project(s.project(), &cats, &[], &f, &[], &[]).unwrap_err();
+        let e = crate::erc::check_project(s.project(), &cats, &[], &f, &[], &[], None).unwrap_err();
         assert!(
             e.details["report"]["release"]
                 .as_array()

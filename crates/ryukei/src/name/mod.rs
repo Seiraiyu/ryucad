@@ -16,9 +16,10 @@ pub use journal::{Event, Journal};
 use core::fmt;
 use hash::{NAME_KEY, siphash128};
 
-/// A stable 128-bit name. Compared only by value; see [`Name::derive`].
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Name(u128);
+/// A stable 128-bit name, compared only by value. This is `ryu-name`'s
+/// type, so files that store names need no kernel (ryucad 48). The kernel
+/// derives names through [`Derive`].
+pub use ryu_name::Name;
 
 /// The caller's key for one operation. ryucad passes its feature ID; the
 /// kernel never invents one. Reusing a key for two operations on the same
@@ -232,6 +233,14 @@ pub enum SheetMetalRole {
     /// Likewise for its cut: the base trimmed back for its position, with
     /// its reliefs. With no parent, the key of the boolean that cuts.
     Cut,
+    /// A form's piece (ryucad 42.B): its section revolved or extruded. A
+    /// piece is keyed by the form's own key, which the caller gives; this
+    /// role marks names derived for it.
+    Form,
+    /// A stand-in for the key of a form's cut (its footprint through the
+    /// sheet), derived from the form's own key; with no parent, the key
+    /// of the boolean that cuts every footprint.
+    FormCut,
 }
 
 /// The entities of a boolean (see [`crate::boolean`]).
@@ -441,6 +450,8 @@ impl fmt::Display for Role {
                 SheetMetalRole::Bend => "flange-bend",
                 SheetMetalRole::Flange => "flange",
                 SheetMetalRole::Cut => "flange-cut",
+                SheetMetalRole::Form => "form",
+                SheetMetalRole::FormCut => "form-cut",
             }),
             Self::Thicken(r) => f.write_str(match r {
                 ThickenRole::Front => "thicken-front",
@@ -466,7 +477,10 @@ impl fmt::Display for Role {
     }
 }
 
-impl Name {
+/// How the kernel names an entity. This is a trait because [`Name`] is
+/// `ryu-name`'s type. Call it as before, `Name::derive(key, role,
+/// &parents)`, with this trait in scope.
+pub trait Derive {
     /// The name of the entity playing `role` in operation `key`, made from
     /// `parents` in the given order. Callers sort parents whose order means
     /// nothing.
@@ -474,65 +488,46 @@ impl Name {
     /// The hash input is `"RKN1"`, the key (16 bytes, little-endian), the
     /// role code (2 bytes), the parent count (4 bytes, little-endian) and
     /// each parent (16 bytes, little-endian).
-    pub fn derive(key: OpKey, role: Role, parents: &[Name]) -> Self {
-        Self::derived(key, role, parents, None)
-    }
+    fn derive(key: OpKey, role: Role, parents: &[Name]) -> Name;
+}
 
-    /// [`Name::derive`], where the caller sorted `parents[sorted]` by
-    /// value (plan 25.C): the same name, and a recording notes the stretch
-    /// so a name derived again under another key sorts it again there.
-    pub(crate) fn derive_sorted(
-        key: OpKey,
-        role: Role,
-        parents: &[Name],
-        sorted: std::ops::Range<usize>,
-    ) -> Self {
-        debug_assert!(parents[sorted.clone()].windows(2).all(|w| w[0] <= w[1]));
-        Self::derived(key, role, parents, Some(sorted))
-    }
-
-    fn derived(
-        key: OpKey,
-        role: Role,
-        parents: &[Name],
-        sorted: Option<std::ops::Range<usize>>,
-    ) -> Self {
-        let mut bytes = Vec::with_capacity(26 + 16 * parents.len());
-        bytes.extend_from_slice(b"RKN1");
-        bytes.extend_from_slice(&key.0.to_le_bytes());
-        bytes.extend_from_slice(&role.code());
-        bytes.extend_from_slice(&(parents.len() as u32).to_le_bytes());
-        for p in parents {
-            bytes.extend_from_slice(&p.0.to_le_bytes());
-        }
-        let name = Self(siphash128(&NAME_KEY, &bytes));
-        record::name(name, key, role, parents, sorted);
-        name
-    }
-
-    pub fn to_u128(self) -> u128 {
-        self.0
-    }
-
-    /// A caller's 128-bit key (or an ordinal) as a name, to serve as a
-    /// parent. Sweeps name their entities from the caller's segment and
-    /// loop keys this way, so a caller can derive the same names to tell
-    /// which key an entity came from.
-    pub fn from_u128(x: u128) -> Self {
-        Self(x)
+impl Derive for Name {
+    fn derive(key: OpKey, role: Role, parents: &[Name]) -> Name {
+        derived(key, role, parents, None)
     }
 }
 
-impl fmt::Debug for Name {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Name({:032x})", self.0)
-    }
+/// [`Derive::derive`], where the caller sorted `parents[sorted]` by
+/// value (plan 25.C). It gives the same name, and a recording notes the
+/// stretch, so a name derived again under another key sorts it again
+/// there.
+pub(crate) fn derive_sorted(
+    key: OpKey,
+    role: Role,
+    parents: &[Name],
+    sorted: std::ops::Range<usize>,
+) -> Name {
+    debug_assert!(parents[sorted.clone()].windows(2).all(|w| w[0] <= w[1]));
+    derived(key, role, parents, Some(sorted))
 }
 
-impl fmt::Display for Name {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:032x}", self.0)
+fn derived(
+    key: OpKey,
+    role: Role,
+    parents: &[Name],
+    sorted: Option<std::ops::Range<usize>>,
+) -> Name {
+    let mut bytes = Vec::with_capacity(26 + 16 * parents.len());
+    bytes.extend_from_slice(b"RKN1");
+    bytes.extend_from_slice(&key.0.to_le_bytes());
+    bytes.extend_from_slice(&role.code());
+    bytes.extend_from_slice(&(parents.len() as u32).to_le_bytes());
+    for p in parents {
+        bytes.extend_from_slice(&p.to_u128().to_le_bytes());
     }
+    let name = Name::from_u128(siphash128(&NAME_KEY, &bytes));
+    record::name(name, key, role, parents, sorted);
+    name
 }
 
 /// The readable recipe of a derived name, e.g. `box#2a/+Z` or
@@ -548,6 +543,13 @@ pub(crate) fn recipe(kind: &str, key: OpKey, role: Role, parents: &[&str]) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_are_ryu_names() {
+        let n: ryu_name::Name = Name::derive(OpKey(0x2a), Role::Face(FaceRole::PlusZ), &[]);
+        let m = <Name as Derive>::derive(OpKey(7), Role::Part(1), &[n]);
+        assert_eq!(format!("{m:?}"), "Name(230a95de0113977e565e67b9356eeaf5)");
+    }
 
     #[test]
     fn edit_roles_read_well_and_collide_with_nothing() {
@@ -719,6 +721,8 @@ mod tests {
             SheetMetalRole::Bend,
             SheetMetalRole::Flange,
             SheetMetalRole::Cut,
+            SheetMetalRole::Form,
+            SheetMetalRole::FormCut,
         ] {
             roles.push(Role::SheetMetal(r));
         }
@@ -755,6 +759,17 @@ mod tests {
         assert_eq!(
             recipe("blend", OpKey(5), Role::Blend(BlendRole::Rail), &["a", "b"]),
             "blend#5(a,b)/rail"
+        );
+    }
+
+    #[test]
+    fn form_roles_follow_the_flange_roles() {
+        assert_eq!(Role::SheetMetal(SheetMetalRole::Form).code(), [15, 4]);
+        assert_eq!(Role::SheetMetal(SheetMetalRole::FormCut).code(), [15, 5]);
+        assert_eq!(Role::SheetMetal(SheetMetalRole::Form).to_string(), "form");
+        assert_eq!(
+            Role::SheetMetal(SheetMetalRole::FormCut).to_string(),
+            "form-cut"
         );
     }
 }

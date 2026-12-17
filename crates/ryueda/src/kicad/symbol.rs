@@ -1,4 +1,6 @@
-//! `.kicad_sym` symbol libraries (KiCad 6 to 9). Each symbol becomes a
+//! `.kicad_sym` symbol libraries (KiCad 6 to 10), and KiCad 10's
+//! `.kicad_symdir` folders of them, one file a symbol, read as one
+//! library (ryueda 22.C). Each symbol becomes a
 //! ryueda symbol and its properties; a derived symbol (`extends`) keeps
 //! only its properties and draws its parent. KiCad's symbol y axis
 //! already points up. Sub-symbols `<name>_<unit>_<style>` give units
@@ -30,6 +32,9 @@ pub struct Item {
     /// net its name gives, as KiCad joins it (a schematic's import reads
     /// this; libraries don't).
     pub hidden: std::collections::BTreeSet<String>,
+    /// KiCad's `exclude_from_sim yes`: the component is left out of
+    /// simulation (ryueda 12.A).
+    pub exclude_from_sim: bool,
 }
 
 /// A library file, read: each symbol by name (or why it can't be read),
@@ -73,6 +78,63 @@ pub fn read(text: &str) -> Result<Library> {
         }
     }
     Ok(Library { items, notes })
+}
+
+/// Whether `path` is a KiCad 10 symbol library folder (`<lib>.kicad_symdir`).
+pub fn is_symdir(path: &std::path::Path) -> bool {
+    path.is_dir()
+        && path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("kicad_symdir"))
+}
+
+/// A library's name: its file's or folder's stem.
+pub fn library_name(path: &std::path::Path) -> &str {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+}
+
+/// The files a library is read from: a `.kicad_sym` itself, or a
+/// `.kicad_symdir` folder's `.kicad_sym` files, sorted by name.
+pub fn files_of(path: &std::path::Path) -> Result<Vec<std::path::PathBuf>> {
+    if !is_symdir(path) {
+        return Ok(vec![path.to_path_buf()]);
+    }
+    let mut out: Vec<std::path::PathBuf> = std::fs::read_dir(path)
+        .map_err(|e| Error::io(path, &e))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("kicad_sym"))
+        })
+        .collect();
+    out.sort();
+    Ok(out)
+}
+
+/// Reads a `.kicad_sym` file, or a `.kicad_symdir` folder as one library:
+/// its files' symbols in file order, their notes together. A file of the
+/// folder that isn't a symbol library fails the whole, naming it.
+pub fn read_path(path: &std::path::Path) -> Result<Library> {
+    let mut out = Library {
+        items: Vec::new(),
+        notes: Notes::default(),
+    };
+    for file in files_of(path)? {
+        let bytes = std::fs::read(&file).map_err(|e| Error::io(&file, &e))?;
+        let text = String::from_utf8(bytes).map_err(|_| {
+            Error::new(
+                Code::KicadUnreadable,
+                format!("{} isn't UTF-8", file.display()),
+            )
+        })?;
+        let l = read(&text).map_err(|e| e.with("path", &file))?;
+        out.items.extend(l.items);
+        out.notes.absorb(l.notes);
+    }
+    Ok(out)
 }
 
 fn pin_type(node: &Sexpr, t: &str) -> Result<PinType> {
@@ -197,6 +259,7 @@ pub(crate) fn item(node: &Sexpr, notes: &mut Notes) -> Result<Item> {
         symbol: None,
         properties: Vec::new(),
         hidden: Default::default(),
+        exclude_from_sim: false,
     };
     let mut pins: BTreeMap<String, Pin> = BTreeMap::new();
     let mut graphics: BTreeMap<Id, Graphic> = BTreeMap::new();
@@ -233,8 +296,10 @@ pub(crate) fn item(node: &Sexpr, notes: &mut Notes) -> Result<Item> {
             // Look, and KiCad's bookkeeping: the style's, not data.
             Some("pin_names" | "pin_numbers" | "embedded_fonts") => {}
             // KiCad's flags at their defaults say nothing.
-            Some("in_bom" | "on_board") if yes(child) => {}
-            Some("exclude_from_sim") if !yes(child) => {}
+            Some("in_bom" | "on_board" | "in_pos_files") if yes(child) => {}
+            // KiCad 10's: pins sharing a number aren't jumpers.
+            Some("duplicate_pin_numbers_are_jumpers") if !yes(child) => {}
+            Some("exclude_from_sim") => it.exclude_from_sim = yes(child),
             Some(h) => notes.ignore(format!("symbol.{h}")),
             None => return Err(unreadable(child.pos(), "a list was expected")),
         }
@@ -680,6 +745,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn excluded_from_simulation_is_kept() {
+        let text = r#"(kicad_symbol_lib (version 20241209) (generator "t")
+  (symbol "MH" (exclude_from_sim yes) (in_bom no) (on_board yes)
+    (property "Reference" "H" (at 0 0 0))
+    (symbol "MH_1_1" (pin passive line (at 0 0 0) (length 1) (name "1") (number "1")))))"#;
+        let lib = read(text).unwrap();
+        let it = lib.items[0].1.as_ref().unwrap();
+        assert!(it.exclude_from_sim);
+        assert!(
+            !lib.notes.ignored.contains("symbol.exclude_from_sim"),
+            "{:?}",
+            lib.notes
+        );
+    }
+
+    #[test]
     fn files_that_arent_libraries_are_refused() {
         let legacy = "EESchema-LIBRARY Version 2.4\n#encoding utf-8\n";
         assert_eq!(read(legacy).unwrap_err().code, Code::KicadLegacyUnsupported);
@@ -693,6 +774,37 @@ pub(crate) mod tests {
         );
         let newer = read("(kicad_symbol_lib (version 20260101))").unwrap();
         assert_eq!(newer.notes.newer, Some(20260101));
+    }
+
+    #[test]
+    fn kicad_10s_flags_at_their_defaults_say_nothing() {
+        let lib = read(
+            r#"(kicad_symbol_lib (version 20251024)
+  (symbol "R" (exclude_from_sim no) (in_bom yes) (on_board yes) (in_pos_files yes)
+    (duplicate_pin_numbers_are_jumpers no)
+    (property "Reference" "R") (property "Value" "R")
+    (symbol "R_1_1" (pin passive line (at 0 0 0) (length 2.54) (name "~") (number "1")))))"#,
+        )
+        .unwrap();
+        assert!(lib.notes.ignored.is_empty(), "{:?}", lib.notes.ignored);
+        let jumpers = read(
+            r#"(kicad_symbol_lib (version 20251024)
+  (symbol "J" (in_pos_files no) (duplicate_pin_numbers_are_jumpers yes)
+    (property "Reference" "J") (property "Value" "J")))"#,
+        )
+        .unwrap();
+        assert_eq!(
+            jumpers
+                .notes
+                .ignored
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [
+                "symbol.duplicate_pin_numbers_are_jumpers",
+                "symbol.in_pos_files"
+            ]
+        );
     }
 
     const STACKED: &str = r##"(lib_symbols (symbol "J:RJ" (property "Reference" "J") (property "Value" "RJ")
@@ -781,5 +893,26 @@ pub(crate) mod tests {
         let sym = got[0].1.as_ref().unwrap().symbol.as_ref().unwrap();
         assert!(sym.graphics.is_empty());
         assert!(project.ignored.contains("symbol.text (empty)"));
+    }
+
+    #[test]
+    fn the_parts_fixture_reads() {
+        let text = include_str!("../../tests/data/kicad-lib/symbols/Ryu_Parts.kicad_sym");
+        let l = read(text).unwrap();
+        let names: Vec<&str> = l.items.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["TPS7A20xxPDBV", "LMV358"]);
+        let tps = l.items[0].1.as_ref().unwrap().symbol.as_ref().unwrap();
+        assert_eq!(tps.pins.len(), 5);
+        assert_eq!(tps.pins["4"].ty, PinType::NoConnect);
+        let lmv = l.items[1].1.as_ref().unwrap().symbol.as_ref().unwrap();
+        assert_eq!(
+            (
+                lmv.units,
+                lmv.pins["8"].unit,
+                lmv.pins["1"].unit,
+                lmv.pins["7"].unit
+            ),
+            (2, None, Some(1), Some(2))
+        );
     }
 }

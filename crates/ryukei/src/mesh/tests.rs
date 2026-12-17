@@ -1,5 +1,6 @@
 use super::*;
 use crate::geom::{Cylinder, Frame, Rigid, Surface, Vector3};
+use crate::name::Derive;
 use crate::name::OpKey;
 use crate::primitive;
 use crate::topo::Sense;
@@ -850,4 +851,58 @@ fn a_backward_face_range_is_out_of_range() {
         check_mesh(&b, &t),
         Err(vec![MeshCheckFault::IndexOutOfRange])
     );
+}
+
+/// The triangles of face `f` in `m`, each as its three corners' points.
+fn face_triangles(m: &BodyMesh, f: FaceId) -> Vec<[Point3; 3]> {
+    let Some(fm) = m.faces.iter().find(|x| x.face == f) else {
+        return Vec::new();
+    };
+    m.triangles[fm.triangles.start as usize..fm.triangles.end as usize]
+        .iter()
+        .map(|t| t.map(|k| m.positions[m.corners[k as usize].position as usize]))
+        .collect()
+}
+
+/// #1498: a face meshed alone ([`tessellate_faces_in`]) is the whole
+/// body's mesh of that face, triangle for triangle, where no face asks
+/// its edges for more samples: its edges are sampled from the geometry
+/// of every face they bound, as the whole mesh samples them. A cylinder
+/// cut by a ball (a curved neighbour on each side of the shared edges),
+/// at two chords.
+#[test]
+fn a_face_meshed_alone_is_the_whole_meshs_face() {
+    let key = OpKey::from_bytes(b"alone");
+    let rod = primitive::cylinder(key, 1.0, 4.0, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let ball = primitive::sphere(key, 0.8, &Rigid::translation(Vector3::new(0.9, 0.0, 4.0)))
+        .unwrap()
+        .0;
+    let tool = crate::boolean::Tool {
+        key: crate::boolean::ToolKey(1),
+        body: &ball,
+        place: Rigid::IDENTITY,
+    };
+    let b = crate::boolean::boolean(key, crate::boolean::BooleanOp::Subtract, &rod, &[tool])
+        .unwrap()
+        .0;
+    for chord in [1e-2, 1e-3] {
+        let params = MeshParams::new(chord, 0.3);
+        let whole = tessellate(&b, &params).unwrap();
+        assert_eq!(whole.faults, []);
+        for f in b.faces() {
+            let alone = crate::work::run(&Work::unlimited(), |m| {
+                tessellate_faces_in(&b, &[f], &params, m)
+            })
+            .unwrap();
+            assert_eq!(alone.faults, [], "{f:?}");
+            assert_eq!(alone.faces.len(), 1);
+            assert_eq!(
+                face_triangles(&alone, f),
+                face_triangles(&whole, f),
+                "{f:?} at {chord}"
+            );
+        }
+    }
 }

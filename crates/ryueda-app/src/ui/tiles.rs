@@ -10,7 +10,7 @@ use ryu_app::layout::{Dir, Home, Node, Spec, tabs};
 use ryu_app::shell::Pane;
 use std::time::Instant;
 
-const TILES: [(&str, &str); 10] = [
+const TILES: [(&str, &str); 11] = [
     ("navigator", "Navigator"),
     ("canvas", "Sheet"),
     ("board", "Board"),
@@ -21,13 +21,14 @@ const TILES: [(&str, &str); 10] = [
     ("changes", "Changes"),
     ("history", "History"),
     ("conflicts", "Conflicts"),
+    ("comments", "Comments"),
 ];
 
 fn home(id: &str) -> Home {
     match id {
         "navigator" => Home::Left,
         "canvas" | "board" => Home::Centre,
-        "properties" | "conflicts" => Home::Right,
+        "properties" | "conflicts" | "comments" => Home::Right,
         _ => Home::Bottom,
     }
 }
@@ -100,9 +101,29 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
                 "changes" => changes(ui, self.w),
                 "history" => history(ui, self.w, self.copy),
                 "conflicts" => conflicts(ui, self.w, self.local, self.copy),
+                "comments" => crate::ui::comments::show(ui, self.w),
                 _ => {}
             });
         egui_tiles::UiResponse::None
+    }
+
+    /// The selection filter's menu (ryueda 19.C) at the right of the tab
+    /// bar over the sheet or the board, whichever tab is showing: there,
+    /// it takes no room from the canvas.
+    fn top_bar_right_ui(
+        &mut self,
+        tiles: &egui_tiles::Tiles<Pane>,
+        ui: &mut egui::Ui,
+        _: TileId,
+        tabs: &egui_tiles::Tabs,
+        _: &mut f32,
+    ) {
+        let canvas = match tabs.active.and_then(|t| tiles.get(t)) {
+            Some(egui_tiles::Tile::Pane(p)) if *p == "canvas" => crate::core::filter::Canvas::Sheet,
+            Some(egui_tiles::Tile::Pane(p)) if *p == "board" => crate::core::filter::Canvas::Board,
+            _ => return,
+        };
+        crate::ui::filter::strip(ui, self.w, canvas);
     }
 
     fn tab_title_for_pane(&mut self, pane: &Pane) -> egui::WidgetText {
@@ -438,6 +459,26 @@ fn properties(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
         ui.strong("Instructions naming it");
         for t in &p.naming {
             ui.label(t);
+        }
+    }
+    // Open assumptions and comments on it (ryueda 19.A).
+    let assumed = w.comments.assumed(&p.reference);
+    let commented = w.comments.on_reference(&p.reference);
+    if !assumed.is_empty() || !commented.is_empty() {
+        ui.separator();
+        for (text, confirm, field) in &assumed {
+            let what = field.as_deref().map_or(String::new(), |f| format!("{f}: "));
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("? {what}{text} (unconfirmed)"))
+                        .color(crate::ui::comments::AMBER),
+                )
+                .wrap(),
+            )
+            .on_hover_text(format!("Would be confirmed by: {confirm}"));
+        }
+        for (n, text) in &commented {
+            ui.add(egui::Label::new(format!("#{n} {text}")).wrap());
         }
     }
     if let Some(c) = &w.changes {
@@ -926,16 +967,22 @@ fn finish(ui: &mut egui::Ui, m: &crate::core::merge::Merge, copy: &mut Option<St
             ui.monospace(*f);
         }
     }
-    for (title, key) in [
-        ("Failing on a side already", "already_failing"),
-        ("Warnings", "warnings"),
-    ] {
-        let list = m.status[key].as_array().cloned().unwrap_or_default();
-        if !list.is_empty() {
-            ui.strong(title);
-            for x in &list {
-                ui.label(line(x));
-            }
+    // Grouped by code (ryueda 22.A): one line a code.
+    let failing = m.status["already_failing"]["by_code"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if !failing.is_empty() {
+        ui.strong("Failing on a side already");
+        for g in &failing {
+            ui.label(g["line"].as_str().unwrap_or_default());
+        }
+    }
+    let warned = m.status["warnings"].as_array().cloned().unwrap_or_default();
+    if !warned.is_empty() {
+        ui.strong("Warnings");
+        for x in &warned {
+            ui.label(line(x));
         }
     }
     ui.separator();

@@ -1,7 +1,9 @@
 //! The Help menu's windows (design 199, Command registry > Help menu):
 //! About ryucad (versions, commit, the adapter, and where preferences and
-//! the cache live) and Driving ryucad from an agent (the lines to copy for
-//! this project). Keyboard shortcuts is the Shortcuts tile's.
+//! the cache live; `ryu_app::about`'s window, shared with ryueda-app and
+//! ryuplm-app since ryueda 19.B) and Driving ryucad from an agent (the
+//! lines to copy for this project). Keyboard shortcuts is the Shortcuts
+//! tile's.
 
 use crate::ui::dialogs::window;
 use eframe::egui;
@@ -45,25 +47,24 @@ pub fn agent_lines(root: &Path) -> String {
 }
 
 pub fn about(ctx: &egui::Context, open: &mut bool, view: egui::Rect, spacemouse: &str) {
-    window("About ryucad", view)
-        .open(open)
-        .resizable(false)
-        .show(ctx, |ui| {
-            ui.label("CAD for agents to drive, and people to watch, point at and judge.");
-            egui::Grid::new("about").num_columns(2).show(ui, |ui| {
-                for (what, value) in about_lines(spacemouse) {
-                    ui.weak(what);
-                    ui.monospace(value);
-                    ui.end_row();
-                }
-            });
-            ui.weak(
+    let lines = about_lines(spacemouse);
+    ryu_app::about::show(
+        ctx,
+        open,
+        view.center_top() + egui::vec2(0.0, 16.0),
+        &ryu_app::about::About {
+            title: "About ryucad",
+            blurb: "CAD for agents to drive, and people to watch, point at and judge.",
+            lines: &lines,
+            links: &[],
+            note: Some(
                 "Its text faces, Inter and JetBrains Mono, are under the SIL Open Font License 1.1, \
                  and its icons, Phosphor, under MIT: their texts are in the release archive's \
                  licenses folder. On Windows and macOS a SpaceMouse is read through hidapi-rs \
                  (MIT) and HIDAPI (BSD), whose texts are there too.",
-            );
-        });
+            ),
+        },
+    );
 }
 
 /// What the agents window says above its lines: how agents drive

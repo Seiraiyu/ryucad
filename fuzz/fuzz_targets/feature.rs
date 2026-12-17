@@ -22,7 +22,9 @@
 //! bends a corner), and its flanges bend and flange `b`'s
 //! edges, and its unfolds and refolds lay flat and fold back `w`, a bent
 //! section of `u` (its unfolds of the box `b`, which no base flange
-//! founded, give their allowance or are refused), and seeds fill `s`'s
+//! founded, give their allowance or are refused), its forms press
+//! dimples, bridges, louvres and extruded holes into `w` at `t`'s point
+//! (ryucad 42.B and 42.C), and seeds fill `s`'s
 //! loop of lines, extract `b`'s faces, sew sheets, and thicken a sheet (as
 //! new) and `b`'s face (joined to `b`):
 //! building must succeed or give a structured error, every body it leaves
@@ -36,7 +38,8 @@
 //! A mate may carry limits: what settles is within them unless driven.
 //! Features read the project's parameters `wall` (3 mm) and `gap`
 //! (`wall / 2`), as a part reads its project's. A datum built must be
-//! finite; seeds build datums on `s`, `t` and `b`'s edges, and a sketch
+//! finite; seeds build datums on `s`, `t` and `b`'s edges, coordinate
+//! systems by each construction on `t`'s point, `s`'s lines and `b`, and a sketch
 //! on `s`'s plane projecting a point of `t`. A path or helix built must be
 //! finite and pass ryukei's path checks as it was built (closed or not
 //! alike); seeds build helices about z and `b`'s edge, and paths of
@@ -496,7 +499,7 @@ fn assemble(written: &str, after_instances: bool, job: &Job) {
         // a pair interference finds sharing a volume at 0 when measured.
         let unit = ryucad::units::Unit::Mm;
         let near = |cache: &mut ryucad::clearance::Cache| {
-            ryucad::clearance::find(&part, &model, &[], None, unit, cache).expect("clearance")
+            ryucad::clearance::find(&part, &model, &[], &[], None, unit, cache).expect("clearance")
         };
         let mut cache = ryucad::clearance::Cache::default();
         let c = near(&mut cache);
@@ -819,7 +822,7 @@ fn one(data: &[u8], case: &FuzzCase, job: &Job) {
         // A datum is finite.
         Some(Output::Datum(d)) => {
             let r = d.report();
-            for k in ["origin_m", "normal", "direction", "x"] {
+            for k in ["origin_m", "normal", "direction", "x", "y", "z"] {
                 if let Some(a) = r[k].as_array() {
                     assert!(
                         a.iter().all(|x| x.as_f64().is_some_and(f64::is_finite)),

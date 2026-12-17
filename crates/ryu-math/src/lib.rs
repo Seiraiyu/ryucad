@@ -8,6 +8,8 @@
 //! The std versions (`f64::sin` etc.) are banned workspace-wide by
 //! `clippy.toml`; they may lower to platform libm calls that differ by OS.
 
+pub mod tol;
+
 #[inline]
 pub fn sqrt(x: f64) -> f64 {
     x.sqrt()
@@ -157,5 +159,12 @@ mod tests {
                 prop_assert!(within_ulps(atan2(y, x), y.atan2(x), 2));
             }
         }
+    }
+
+    #[test]
+    fn the_numeric_policys_constants() {
+        assert_eq!(crate::tol::LINEAR_RESOLUTION.to_bits(), 1e-8f64.to_bits());
+        assert_eq!(crate::tol::ANGULAR_RESOLUTION.to_bits(), 1e-11f64.to_bits());
+        assert_eq!(crate::tol::SIZE_BOX_HALF.to_bits(), 500f64.to_bits());
     }
 }

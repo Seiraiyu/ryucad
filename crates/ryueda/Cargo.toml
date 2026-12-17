@@ -44,6 +44,8 @@ ryu-mcad = { path = "../ryu-mcad" }
 # Offsets of custom pads' openings; stage 5.B's copper and DRC.
 ryu-copper = { path = "../ryu-copper" }
 ryu-route = { path = "../ryu-route" }
+ryu-spice = { path = "../ryu-spice" }
+ryu-si = { path = "../ryu-si" }
 # Fabrication outputs (design 732): Gerber X2 and Excellon, product-neutral.
 ryu-gerber = { path = "../ryu-gerber" }
 # Product data management (design 629): ryupdm's core only. Its `cad`
@@ -71,6 +73,8 @@ ryu-board = { path = "../ryu-board", features = ["testing"] }
 ryu-mcad = { path = "../ryu-mcad", features = ["testing"] }
 # Its reader of its own IPC-2581, for the export's tests.
 ryu-ipc2581 = { path = "../ryu-ipc2581", features = ["testing"] }
+# IPC-2581 files' PhyNets read for the pinned boards' oracle (ryueda 11.E).
+roxmltree = "0.21"
 ryu-review = { path = "../ryu-review", features = ["testing"] }
 # Attestations signed with the test key, for approvals verified offline.
 ryupdm = { path = "../ryupdm", default-features = false, features = ["testing"] }
@@ -89,6 +93,10 @@ tempfile = "3"
 gix = { version = "0.89", default-features = false, features = ["sha1"] }
 # The merge's properties (tests/merge_props.rs), as ryucad's.
 proptest = "1"
+
+[build-dependencies]
+# The skills' hash (ryueda 15.F): build time only, never in the binary's code.
+sha2 = "0.11"
 
 [[bench]]
 name = "eda"

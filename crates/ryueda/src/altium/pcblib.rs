@@ -10,17 +10,55 @@
 //! prefix (layer, flags, net, polygon, component; 1021–1033); fields are
 //! read by offset (1042–1993) and bound-checked. Lengths are i32 in
 //! 1/10,000 mil; layer ids are `PcbLibWriter.cs` 1676–1710's.
+//!
+//! A via's stack (ryueda 22.B, #1402), past its span (bytes 29, 30):
+//! byte 74 its diameter stack mode (0 simple, 1 top-middle-bottom, 2
+//! full), an i32 diameter per Altium copper layer id 1–32 from byte 75,
+//! and a byte per layer id 1–32 from byte 209, 1 where its pad on that
+//! layer was removed as unused. Confirmed on LimeSDR-USB's 2,099 vias
+//! (12 layers, ids 1–11 and 32): the diameters repeat the via's own on
+//! every layer at mode 0, and the flags are set only on inner layer ids,
+//! on 1,401 of them. A block too short for them is a simple via.
 
 use super::records::{Cursor, Props, Text};
 use super::units::{self, Rounding};
 use super::{Bad, inflate, stream};
 use crate::error::{Code, Error};
 use crate::footprint::{
-    Corner, Drill, Field, Footprint, Graphic, Keep, Keepout, Margins, Mount, Pad, PadKind,
-    PadShape, Shape,
+    Corner, Drill, Field, Footprint, Graphic, Keep, Keepout, LayerPad, Margins, Mount, Pad,
+    PadKind, PadShape, PadStack, Shape,
 };
 use crate::id::Id;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// A via's copper stack (ryueda 22.B): the mode (0 simple, 1 top-mid-
+/// bottom, 2 full), each Altium copper layer's diameter (index layer id
+/// - 1) and whether its pad there was removed as unused.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct ViaStack {
+    pub mode: u8,
+    pub diameters: [i32; 32],
+    pub removed: [bool; 32],
+}
+
+impl ViaStack {
+    /// The stack of a via block `b`, if it is long enough to hold one.
+    fn of(b: &[u8]) -> ViaStack {
+        if b.len() < 209 + 32 {
+            return ViaStack::default();
+        }
+        let mut s = ViaStack {
+            mode: b[74],
+            ..ViaStack::default()
+        };
+        for k in 0..32 {
+            let at = 75 + 4 * k;
+            s.diameters[k] = i32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+            s.removed[k] = b[209 + k] != 0;
+        }
+        s
+    }
+}
 
 /// The largest model inflated (design 1145: a model by 512 MiB).
 pub const MODEL_LIMIT: usize = 512 << 20;
@@ -44,6 +82,8 @@ pub enum Prim {
         /// The first and last copper layers it joins (bytes 29, 30; top
         /// and bottom when the block is too short to say).
         span: [u8; 2],
+        /// Its copper stack (ryueda 22.B).
+        stack: ViaStack,
     },
     Track {
         layer: u8,
@@ -113,6 +153,11 @@ pub struct Sr6 {
     pub rounded: bool,
     pub shape: u8,
     pub radius_pct: u8,
+    /// A full stack's mid layers 1–29 (ryueda 22.B): each one's size
+    /// (x from byte 0, y from 116) and shape (from 232). Confirmed on
+    /// titan's two full-stack pads, whose entries all repeat the pad's
+    /// own mid size.
+    pub mids: Vec<([i32; 2], u8)>,
 }
 
 /// One footprint, as read.
@@ -259,6 +304,7 @@ pub fn prim(
                 b.get(29).copied().unwrap_or(1),
                 b.get(30).copied().unwrap_or(32),
             ],
+            stack: ViaStack::of(b),
         },
         4 => Prim::Track {
             layer: blk.layer()?,
@@ -359,6 +405,14 @@ fn pad6(c: &mut Cursor<'_>) -> Result<(Pad6, Prefix), Bad> {
             rounded: sr.u8(531, "rounded")? != 0,
             shape: sr.u8(532, "shape")?,
             radius_pct: sr.u8(564, "corner radius")?,
+            mids: (0..29)
+                .map(|k| {
+                    Ok((
+                        [sr.i32(4 * k, "mid size")?, sr.i32(116 + 4 * k, "mid size")?],
+                        sr.u8(232 + k, "mid shape")?,
+                    ))
+                })
+                .collect::<Result<_, Bad>>()?,
         })
     } else {
         None
@@ -662,6 +716,56 @@ fn unsupported(name: &str, reason: &str, what: String) -> Error {
         .with("reason", reason)
 }
 
+/// A footprint's numberless plated holes (Altium's vias in a footprint)
+/// that lie in one numbered pad's copper take its number, so its net, as
+/// Altium joins them (ryueda 11.F: gbpp's U2 had three thermal vias in its
+/// exposed pad, netless and shorted to GND). A hole in no numbered pad, or
+/// in pads of two numbers, keeps none.
+fn in_numbered_pads(f: &mut Footprint) {
+    let numbered: Vec<(String, [i64; 2], [i64; 2], i64)> = f
+        .pads
+        .values()
+        .filter_map(|p| Some((p.number.clone()?, p.at, p.size, p.rotation_mdeg)))
+        .collect();
+    for p in f.pads.values_mut() {
+        if p.number.is_some() || p.kind != PadKind::Through {
+            continue;
+        }
+        let mut found: Option<&String> = None;
+        let mut two = false;
+        for (n, at, size, rot) in &numbered {
+            let local = turn([p.at[0] - at[0], p.at[1] - at[1]], -rot);
+            if 2 * local[0].abs() <= size[0] && 2 * local[1].abs() <= size[1] {
+                match found {
+                    Some(m) if m != n => two = true,
+                    _ => found = Some(n),
+                }
+            }
+        }
+        if !two && let Some(n) = found {
+            p.number = Some(n.clone());
+        }
+    }
+}
+
+/// The smallest ring a footprint's plated round holes leave: the pad's
+/// lesser side less the drill, halved. Altium states no pad-ring rule, so
+/// an import's preset is no stricter than the source's own pads (ryueda
+/// 11.F: gbpp's U2 thermal vias, 0.1016 mm, against the preset's 0.15).
+pub fn least_ring(f: &Footprint) -> Option<i64> {
+    f.pads
+        .values()
+        .filter(|p| p.kind == PadKind::Through)
+        .filter_map(|p| match p.drill {
+            Some(Drill::Round { diameter_nm, .. }) => {
+                Some((p.size[0].min(p.size[1]) - diameter_nm) / 2)
+            }
+            _ => None,
+        })
+        .filter(|r| *r > 0)
+        .min()
+}
+
 /// `p` turned by `mdeg` about the origin, rounded half to even.
 fn turn(p: [i64; 2], mdeg: i64) -> [i64; 2] {
     if mdeg.rem_euclid(360_000) == 0 {
@@ -723,38 +827,88 @@ impl Pad6 {
             Some(s) if s.rounded => (s.shape, s.radius_pct),
             _ => (self.shapes[0], 0),
         };
-        let shape = match code {
-            1 if size[0] == size[1] => PadShape::Circle,
-            1 => PadShape::Oval,
-            2 => PadShape::Rect,
-            // An octagon: each corner cut by (1 − 1/√2) of the
-            // smaller side, 29.2893 %.
-            3 => PadShape::Chamfered {
-                ratio_ppm: 292_893,
-                corners: vec![
-                    Corner::TopLeft,
-                    Corner::TopRight,
-                    Corner::BottomLeft,
-                    Corner::BottomRight,
-                ],
-                round_ratio_ppm: 0,
-            },
-            // The corner radius in percent of the smaller side: 50 % is a
-            // full round (Celeron's override of a round pad, observed).
-            9 => PadShape::Roundrect {
-                ratio_ppm: (i64::from(pct) * 10_000).min(500_000),
-            },
-            other => {
-                return Err(unsupported(
-                    fp,
-                    "pad_shape",
-                    format!("pad {} has shape {other}", self.name),
-                ));
+        let shape_code = |code: u8, size: [i64; 2], pct: u8| -> Option<PadShape> {
+            Some(match code {
+                1 if size[0] == size[1] => PadShape::Circle,
+                1 => PadShape::Oval,
+                2 => PadShape::Rect,
+                // An octagon: each corner cut by (1 − 1/√2) of the
+                // smaller side, 29.2893 %.
+                3 => PadShape::Chamfered {
+                    ratio_ppm: 292_893,
+                    corners: vec![
+                        Corner::TopLeft,
+                        Corner::TopRight,
+                        Corner::BottomLeft,
+                        Corner::BottomRight,
+                    ],
+                    round_ratio_ppm: 0,
+                },
+                // The corner radius in percent of the smaller side: 50 %
+                // is a full round (Celeron's override of a round pad,
+                // observed).
+                9 => PadShape::Roundrect {
+                    ratio_ppm: (i64::from(pct) * 10_000).min(500_000),
+                },
+                _ => return None,
+            })
+        };
+        let Some(shape) = shape_code(code, size, pct) else {
+            return Err(unsupported(
+                fp,
+                "pad_shape",
+                format!("pad {} has shape {code}", self.name),
+            ));
+        };
+        // Its mid and bottom (ryueda 22.B, #1402): a through pad's stack
+        // where they differ from its top; an SMD pad has one layer. A 0
+        // size says none was given (us-plus-cpm's mode 1 pads): the top's. A
+        // full stack (mode 2) names each mid layer in the size-and-shape
+        // block: one size on every mid is its inner pad; sizes that
+        // differ by layer are noted, its mid size kept.
+        let stack = match (self.stack, kind) {
+            (0, _) => None,
+            (mode, PadKind::Through) => {
+                let mut mid = (self.mid, self.shapes[1]);
+                if mode == 2
+                    && let Some(sr) = &self.sr6
+                {
+                    let given: BTreeSet<([i32; 2], u8)> = sr
+                        .mids
+                        .iter()
+                        .filter(|(sz, _)| sz[0] > 0 && sz[1] > 0)
+                        .copied()
+                        .collect();
+                    match given.len() {
+                        0 => {}
+                        1 => mid = *given.first().expect("one"),
+                        _ => {
+                            noted.ignored.insert("pad.stack.full".into());
+                        }
+                    }
+                }
+                let mut side = |sz: [i32; 2], code: u8| {
+                    if sz[0] <= 0 || sz[1] <= 0 {
+                        return None;
+                    }
+                    let at = [nm(sz[0], r), nm(sz[1], r)];
+                    let s = shape_code(code, at, pct).unwrap_or_else(|| shape.clone());
+                    (at != size || s != shape).then_some(LayerPad { shape: s, size: at })
+                };
+                let st = PadStack {
+                    inner: side(mid.0, mid.1),
+                    bottom: side(self.bottom, self.shapes[2]),
+                    layers: BTreeMap::new(),
+                };
+                (st.inner.is_some() || st.bottom.is_some()).then_some(st)
+            }
+            _ => {
+                if self.mid != self.top || self.bottom != self.top {
+                    noted.ignored.insert("pad.stack".into());
+                }
+                None
             }
         };
-        if self.stack != 0 && (self.mid != self.top || self.bottom != self.top) {
-            noted.ignored.insert("pad.stack".into());
-        }
         let rotation_mdeg = units::mdeg(self.rotation, r);
         let off = self
             .sr6
@@ -825,6 +979,8 @@ impl Pad6 {
             margins.paste_margin_nm = Some(nm(self.paste, r));
         }
         Ok(Pad {
+            stack,
+            unused: Default::default(),
             number: (!self.name.is_empty()).then(|| self.name.clone()),
             kind,
             shape,
@@ -867,6 +1023,7 @@ pub fn to_footprint(
             .get("HEIGHT")
             .and_then(|h| length_text(h, r))
             .filter(|&h| h > 0),
+        jumpers: Vec::new(),
     };
     let id = |k: &str, n: usize| Id::parse(&format!("{k}{n}"), "footprint object").expect("an ID");
     let mut bodies = Vec::new();
@@ -896,13 +1053,43 @@ pub fn to_footprint(
                 f.pads.insert(id("p", n), pad);
             }
             Prim::Via {
-                c, diameter, hole, ..
+                c,
+                diameter,
+                hole,
+                stack,
+                ..
             } => {
                 let d = nm(*diameter, r);
                 let n = f.pads.len() + 1;
+                // A library knows no board's layers: Altium's ids name
+                // them (1 top, 2–31 its mid layers, 32 bottom).
+                let by_id = |id: u8| match id {
+                    1 => Some(crate::board::file::CopperLayer::Top),
+                    32 => Some(crate::board::file::CopperLayer::Bottom),
+                    2..=31 => Some(crate::board::file::CopperLayer::Inner(id - 1)),
+                    _ => None,
+                };
+                let (by, unused) = super::board::via_stack(stack, d, &by_id, r);
+                let stack = (!by.is_empty()).then(|| crate::footprint::PadStack {
+                    layers: by
+                        .into_iter()
+                        .map(|(l, d)| {
+                            (
+                                l,
+                                crate::footprint::LayerPad {
+                                    shape: PadShape::Circle,
+                                    size: [d, d],
+                                },
+                            )
+                        })
+                        .collect(),
+                    ..Default::default()
+                });
                 f.pads.insert(
                     id("p", n),
                     Pad {
+                        stack,
+                        unused,
                         number: None,
                         kind: PadKind::Through,
                         shape: PadShape::Circle,
@@ -1148,6 +1335,7 @@ pub fn to_footprint(
     if f.height_nm.is_none() {
         f.height_nm = bodies.iter().filter_map(|b| b.overall_height_nm).max();
     }
+    in_numbered_pads(&mut f);
     Ok((f, bodies))
 }
 
@@ -1368,6 +1556,42 @@ pub(crate) mod tests {
             .unwrap()
     }
 
+    /// A plated through pad: 1.6 mm round top and bottom, 1.2 mm mid,
+    /// stack mode 1 (top-middle-bottom): its stack, not ignored (ryueda
+    /// 22.B, #1402).
+    #[test]
+    fn a_pads_mid_and_bottom_sizes_are_its_stack_not_ignored() {
+        let data = [
+            string_block("F"),
+            pad("1", 74, [0, 0], [629_921, 629_921], 393_700, 1, true, None),
+        ]
+        .concat();
+        let (_, prims) = prims("F/Data", &data, &mut Text::default()).unwrap();
+        let Prim::Pad(pd) = &prims[0] else { panic!() };
+        let mut p = (**pd).clone();
+        p.mid = [472_441, 472_441];
+        p.stack = 1;
+        let mut noted = Noted::default();
+        let pad = p.pad("F", &mut Rounding::default(), &mut noted).unwrap();
+        assert!(!noted.ignored.contains("pad.stack"), "{:?}", noted.ignored);
+        let s = pad.stack.unwrap();
+        assert_eq!(
+            s.inner,
+            Some(LayerPad {
+                shape: PadShape::Circle,
+                size: [1_200_000, 1_200_000]
+            })
+        );
+        assert!(s.bottom.is_none(), "the bottom is the top's");
+        // A 0 mid and bottom say none was given: no stack.
+        p.mid = [0, 0];
+        p.bottom = [0, 0];
+        let pad = p
+            .pad("F", &mut Rounding::default(), &mut Noted::default())
+            .unwrap();
+        assert!(pad.stack.is_none());
+    }
+
     #[test]
     fn pads_map_their_layer_shape_and_hole() {
         let smd = one(pad("1", 1, [0, 0], [157_480, 236_220], 0, 2, true, None));
@@ -1460,6 +1684,46 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(e.code, Code::ImportUnsupported);
         assert_eq!(e.details["reason"], "square_hole");
+    }
+
+    #[test]
+    fn a_via_in_a_numbered_pad_takes_its_number() {
+        // gbpp's U2 (WSON-10): three vias in the exposed pad 11, which
+        // Altium joins to the pad's net. Numberless, they were netless
+        // copper shorted to GND (ryueda 11.F, round gate-altium-1). One
+        // outside every pad stays numberless.
+        let data = [
+            string_block("WSON"),
+            pad("1", 1, [-60_000, 0], [10_000, 30_000], 0, 2, true, None),
+            pad("11", 1, [0, 0], [40_000, 90_000], 0, 2, true, None),
+            via([0, 20_000], 21_000, 13_000),
+            via([0, -20_000], 21_000, 13_000),
+            via([200_000, 0], 21_000, 13_000),
+        ]
+        .concat();
+        let (name, p) = prims("WSON/Data", &data, &mut Text::default()).unwrap();
+        let raw = Raw {
+            name,
+            params: Props::default(),
+            wide: Vec::new(),
+            prims: p,
+        };
+        let (f, _) = to_footprint(
+            &raw,
+            &Mechanical::new(),
+            &mut Rounding::default(),
+            &mut Noted::default(),
+        )
+        .unwrap();
+        let vias: Vec<Option<&str>> = f
+            .pads
+            .values()
+            .filter(|p| p.kind == PadKind::Through)
+            .map(|p| p.number.as_deref())
+            .collect();
+        assert_eq!(vias, [Some("11"), Some("11"), None]);
+        // Their ring, (21,000 - 13,000) / 2 tenths of a µil, is the least.
+        assert_eq!(least_ring(&f), Some(10_160));
     }
 
     #[test]

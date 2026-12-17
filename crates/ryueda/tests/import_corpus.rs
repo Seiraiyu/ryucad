@@ -13,6 +13,10 @@
 
 #[path = "support/d356.rs"]
 mod d356;
+#[path = "support/gate_altium.rs"]
+mod gate_altium;
+#[path = "support/gate_kicad.rs"]
+mod gate_kicad;
 #[path = "support/gerbv.rs"]
 mod gerbv_support;
 
@@ -210,8 +214,9 @@ const KNOWN_ALTIUM: &[(&str, usize, &str)] = &[
     (
         "titan",
         64,
-        "Automatic scope with ports and no sheet entries is Altium's Flat, and its harness ports' \
-         members are in .Harness files the import doesn't read (#1396)",
+        "Automatic, resolved hierarchical (22.B: the top sheet's symbols carry 34 sheet \
+         entries; read as Flat, 284 pins differ), and the rest are pins only harnesses reach: \
+         harness ports' members are in .Harness files (#1396, 18.C)",
     ),
 ];
 
@@ -560,6 +565,1126 @@ fn altium_project_lines() -> Vec<(String, String, String)> {
 
 /// Each pinned Altium project set has one `.PrjPcb`, and (once fetched)
 /// every sheet and board it names is pinned too (ryueda 11.D).
+/// The Cadence lines (ryueda 11.E): kind, set, and the rest.
+fn cadence_lines() -> Vec<(String, String, Vec<String>)> {
+    std::fs::read_to_string(here().join("tests/import/pinned.txt"))
+        .unwrap()
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            let kind = w.next()?;
+            ["ipc2581", "ipc2581-zip", "edif", "kicad-pair"]
+                .contains(&kind)
+                .then(|| {
+                    (
+                        kind.to_owned(),
+                        w.next().unwrap_or("").to_owned(),
+                        w.map(str::to_owned).collect(),
+                    )
+                })
+        })
+        .collect()
+}
+
+#[test]
+fn cadence_lines_are_whole() {
+    let lines = cadence_lines();
+    let hex = |s: &str| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    };
+    let commit = |s: &str| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    for (kind, set, rest) in &lines {
+        assert!(!set.is_empty(), "{kind}: no set");
+        match kind.as_str() {
+            "ipc2581-zip" => {
+                let [url, zhash, member, mhash, terms] = &rest[..] else {
+                    panic!("{kind} {set}: {rest:?}")
+                };
+                assert!(
+                    url.starts_with("https://www.ipc2581.com/wp-content/uploads/")
+                        && url.ends_with(".zip"),
+                    "{set}: {url}"
+                );
+                assert!(hex(zhash) && hex(mhash) && !member.is_empty(), "{set}");
+                assert_eq!(terms, "consortium-test-case", "{set}");
+            }
+            _ => {
+                let [repo, sha, path, licence, hash] = &rest[..] else {
+                    panic!("{kind} {set}: {rest:?}")
+                };
+                assert!(
+                    repo.contains('/') && commit(sha) && hex(hash),
+                    "{kind} {set}"
+                );
+                assert!(
+                    !path.contains(' ') && !licence.is_empty(),
+                    "{kind} {set}: {path}"
+                );
+            }
+        }
+    }
+    let sets = |k: &str| {
+        lines
+            .iter()
+            .filter(|l| l.0 == k)
+            .map(|l| l.1.clone())
+            .collect::<BTreeSet<_>>()
+    };
+    assert!(sets("ipc2581").len() + sets("ipc2581-zip").len() >= 12);
+    // A KiCad pair is a board and its IPC-2581, each set.
+    for s in sets("kicad-pair") {
+        let paths: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.0 == "kicad-pair" && l.1 == s)
+            .map(|l| &l.2[2])
+            .collect();
+        assert!(
+            paths.iter().any(|p| p.ends_with(".kicad_pcb"))
+                && paths.iter().any(|p| p.ends_with(".xml")),
+            "{s}"
+        );
+    }
+    assert!(sets("edif").contains("clay"));
+}
+
+/// A pinned Cadence set's file: where the fetch put it.
+fn cadence_file(set: &str, path: &str) -> PathBuf {
+    let name = Path::new(path)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .replace("%20", " ");
+    corpus().join("cadence").join(set).join(name)
+}
+
+/// The IPC-2581 sets the manifest covers, each with its file (testcase1
+/// is the bars' alone).
+fn ipc2581_sets() -> Vec<(String, PathBuf)> {
+    cadence_lines()
+        .into_iter()
+        .filter_map(|(kind, set, rest)| match kind.as_str() {
+            "ipc2581" => Some((set.clone(), cadence_file(&set, &rest[2]))),
+            "ipc2581-zip" if set != "testcase1" => {
+                Some((set.clone(), cadence_file(&set, &rest[2])))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A board's model read by the library: each designator's place, side
+/// and turn, and its pins' partition (pins as `designator.pin`).
+#[allow(clippy::type_complexity)]
+fn ipc_model(
+    file: &Path,
+) -> (
+    BTreeMap<String, ([i64; 2], bool, i64)>,
+    BTreeSet<BTreeSet<String>>,
+) {
+    let (m, _) = ryueda::ipc2581::read(file, &ryu_session::job::Job::default()).unwrap();
+    let d = m.design.as_ref().unwrap();
+    let root = &d.blocks[&d.root];
+    let b = m.boards.values().next().unwrap();
+    let mut places = BTreeMap::new();
+    let mut nets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (k, c) in &root.components {
+        if let Some(pl) = b.placements.get(&vec![k.clone()]) {
+            places.insert(
+                c.refdes.clone(),
+                (pl.at, pl.side.is_top(), pl.rotation_mdeg),
+            );
+        }
+        for (pin, to) in &c.pins {
+            if matches!(to, ryueda::import::model::To::Nc) {
+                continue;
+            }
+            nets.entry(format!("{to:?}"))
+                .or_default()
+                .insert(format!("{}.{pin}", c.refdes));
+        }
+    }
+    (places, nets.into_values().collect())
+}
+
+/// IPC-2581 boards whose `PhyNet`s and import differ, each with how many
+/// pins may differ and why.
+const KNOWN_IPC2581: &[(&str, usize, &str)] = &[];
+
+/// The file's own physical netlist: each `PhyNet`'s pins (`designator.pin`),
+/// a pin being one whose pad (a set's pad naming it) lies within half a
+/// mil of one of the net's `PhyNetPoint`s on the point's layer. `None`
+/// when the file writes no `PhyNet` (Zuken's, KiCad's).
+fn phy_netlist(text: &str) -> Option<Vec<BTreeSet<String>>> {
+    use ryu_ipc2581::parse::{Units, length};
+    let doc = ryu_ipc2581::parse::parse(text).unwrap();
+    if doc.step.phy_nets == 0 {
+        return None;
+    }
+    let xml = roxmltree::Document::parse_with_options(
+        text,
+        roxmltree::ParsingOptions {
+            nodes_limit: u32::MAX,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let units = xml
+        .descendants()
+        .find(|n| n.has_tag_name("CadHeader"))
+        .and_then(|n| n.attribute("units"))
+        .and_then(Units::from_attr)
+        .unwrap_or(Units::Millimeter);
+    // Each layer's pin pads by a coarse grid cell.
+    const NEAR: i64 = 12_701;
+    let cell = |p: [i64; 2]| (p[0].div_euclid(NEAR), p[1].div_euclid(NEAR));
+    type Cells = BTreeMap<(String, (i64, i64)), Vec<([i64; 2], String)>>;
+    let mut pads: Cells = BTreeMap::new();
+    for f in &doc.step.features {
+        for s in &f.sets {
+            for p in &s.pads {
+                if let Some((c, pin)) = &p.pin
+                    && !c.is_empty()
+                {
+                    pads.entry((f.layer.clone(), cell(p.at)))
+                        .or_default()
+                        .push((p.at, format!("{c}.{pin}")));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for net in xml.descendants().filter(|n| n.has_tag_name("PhyNet")) {
+        let mut pins = BTreeSet::new();
+        for pt in net.children().filter(|n| n.has_tag_name("PhyNetPoint")) {
+            let mut r = (0, 0);
+            let (Some(x), Some(y), Some(layer)) = (
+                pt.attribute("x")
+                    .and_then(|v| length(v, units, &mut r).ok()),
+                pt.attribute("y")
+                    .and_then(|v| length(v, units, &mut r).ok()),
+                pt.attribute("layerRef"),
+            ) else {
+                continue;
+            };
+            let (cx, cy) = cell([x, y]);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for (at, pin) in pads
+                        .get(&(layer.to_owned(), (cx + dx, cy + dy)))
+                        .into_iter()
+                        .flatten()
+                    {
+                        if (at[0] - x).abs() <= NEAR && (at[1] - y).abs() <= NEAR {
+                            pins.insert(pin.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if !pins.is_empty() {
+            out.push(pins);
+        }
+    }
+    Some(out)
+}
+
+/// Revisions of one board known to differ: the set, the designator
+/// prefix of the parts it leaves out, and why.
+const KNOWN_REVISIONS: &[(&str, &str, &str)] = &[
+    (
+        "testcase3-c",
+        "OR",
+        "revision C writes no part-less mechanical symbol (OR1, the SHIELD); A and B do",
+    ),
+    (
+        "testcase5-c",
+        "OR",
+        "revision C writes no part-less mechanical symbol (OR1 to OR7, the WEEE marks and logos); A and B do",
+    ),
+];
+
+/// The pinned IPC-2581 boards (ryueda 11.E): each imported with its check
+/// clean and an update writing nothing, against
+/// tests/import/ipc2581-manifest.txt; and testcase3's and testcase5's
+/// revisions A, B and C read alike (designators' places within inch
+/// rounding, sides, turns, and pin partitions).
+#[test]
+#[ignore = "needs scripts/fetch-import-corpus.sh: run in release once fetched"]
+fn pinned_ipc2581_boards_import_check_and_update_clean() {
+    let mut got = String::new();
+    let mut failed = Vec::new();
+    let only = std::env::var("RYUEDA_IPC2581_SET").ok();
+    for (set, file) in ipc2581_sets() {
+        if only.as_ref().is_some_and(|o| *o != set) {
+            continue;
+        }
+        if !file.is_file() {
+            if std::env::var_os("RYUEDA_REQUIRE_IPC2581").is_some() {
+                panic!("no {}: run scripts/fetch-import-corpus.sh", file.display());
+            }
+            println!("{set}: not fetched, skipped");
+            continue;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        ok(&root, &["init"]);
+        let t = std::time::Instant::now();
+        let a = ok(&root, &["import", "design", file.to_str().unwrap()]);
+        println!("{set}: imported in {:?}", t.elapsed());
+        let iname = a["name"].as_str().unwrap().to_owned();
+        let board = a["boards"][0].as_str().unwrap().to_owned();
+        got.push_str(&block_of(
+            &format!("ipc2581 {set}"),
+            &a,
+            drc_counts(&root, &board),
+        ));
+        let codes = drc_codes(&root, &board);
+        println!(
+            "{set}: board check by code: {}",
+            codes
+                .iter()
+                .map(|(c, n)| format!("{c}={n}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        let (code, c) = ryueda(&root, &["import", "check", &iname]);
+        if code != 0 {
+            failed.push(format!("{set}: import check: {c}"));
+        }
+        let u = ok(&root, &["import", "update", &iname]);
+        if u["revision"] != a["revision"] {
+            failed.push(format!(
+                "{set}: an update of the unchanged source wrote: {u}"
+            ));
+        }
+        // The oracle: the file's PhyNets against the import's nets.
+        match phy_netlist(&std::fs::read_to_string(&file).unwrap()) {
+            None => println!("{set}: no PhyNet: its nets go unchecked"),
+            Some(phy) => {
+                let ours: Vec<BTreeSet<String>> = ipc_model(&file).1.into_iter().collect();
+                let theirs = partition(&phy);
+                let shared = partition(&ours)
+                    .keys()
+                    .filter(|k| theirs.contains_key(*k))
+                    .count();
+                let d = netlist_differs(&ours, &phy);
+                println!(
+                    "{set}: {} PhyNets, {shared} pins on both sides, {} differ",
+                    phy.len(),
+                    d.len()
+                );
+                for p in d.iter().take(8) {
+                    println!("  {p}: ours {:?}", partition(&ours).get(p));
+                }
+                let allowed = KNOWN_IPC2581.iter().find(|k| k.0 == set).map_or(0, |k| k.1);
+                if shared == 0 || d.len() > allowed {
+                    failed.push(format!(
+                        "{set}: {} of {shared} pins' nets differ from its PhyNets",
+                        d.len()
+                    ));
+                }
+            }
+        }
+    }
+    if only.is_none() {
+        for board in ["testcase3", "testcase5"] {
+            let files: Vec<(String, PathBuf)> = ["a", "b", "c"]
+                .iter()
+                .map(|r| {
+                    let set = format!("{board}-{r}");
+                    let f = ipc2581_sets().into_iter().find(|s| s.0 == set).unwrap().1;
+                    (set, f)
+                })
+                .filter(|(_, f)| f.is_file())
+                .collect();
+            if files.len() < 3 {
+                continue;
+            }
+            let models: Vec<_> = files.iter().map(|(_, f)| ipc_model(f)).collect();
+            for (i, (set, _)) in files.iter().enumerate().skip(1) {
+                let (want, got_) = (&models[0], &models[i]);
+                let mut moved = Vec::new();
+                let left_out = KNOWN_REVISIONS
+                    .iter()
+                    .find(|k| k.0 == set.as_str())
+                    .map(|k| k.1);
+                for (r, (at, top, rot)) in &want.0 {
+                    match got_.0.get(r) {
+                        None if left_out.is_some_and(|p| r.starts_with(p)) => {}
+                        Some((a, t, ro))
+                            if (a[0] - at[0]).abs() <= 25_400
+                                && (a[1] - at[1]).abs() <= 25_400
+                                && t == top
+                                && ro == rot => {}
+                        other => moved.push(format!("{r}: {:?} against {other:?}", (at, top, rot))),
+                    }
+                }
+                // Pins compared on both sides, so a part one revision
+                // leaves out doesn't count twice.
+                let (w, g): (Vec<_>, Vec<_>) = (
+                    want.1.iter().cloned().collect(),
+                    got_.1.iter().cloned().collect(),
+                );
+                let parts = (want.1.len(), got_.1.len(), netlist_differs(&w, &g).len());
+                println!(
+                    "{set} against {}: {} parts differ, nets {} and {}, {} pins' nets differ",
+                    files[0].0,
+                    moved.len(),
+                    parts.0,
+                    parts.1,
+                    parts.2
+                );
+                for m in moved.iter().take(5) {
+                    println!("  {m}");
+                }
+                if !moved.is_empty() || parts.2 > 0 {
+                    failed.push(format!(
+                        "{set}: {} parts and {} pins' nets differ from {}",
+                        moved.len(),
+                        parts.2,
+                        files[0].0
+                    ));
+                }
+            }
+        }
+    }
+    let path = here().join("tests/import/ipc2581-manifest.txt");
+    let head = "# ryueda's IPC-2581 corpus (tests/import_corpus.rs,\n\
+                # pinned_ipc2581_boards_import_check_and_update_clean): a block per\n\
+                # set, written by `UPDATE_MANIFEST=1`: the files the import wrote by\n\
+                # kind, its notes by code, and its board's DRC counts.\n\n";
+    if only.is_none() {
+        if std::env::var_os("UPDATE_MANIFEST").is_some() {
+            std::fs::write(&path, format!("{head}{got}")).unwrap();
+        } else {
+            let want = std::fs::read_to_string(&path).unwrap_or_default();
+            let want = want.strip_prefix(head).unwrap_or(&want);
+            assert_eq!(
+                got, want,
+                "tests/import/ipc2581-manifest.txt is out of step: UPDATE_MANIFEST=1 and review"
+            );
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A board read through the import model, for comparing two reads of
+/// one board: each designator's place, side and turn; its pins'
+/// partition; per copper layer its tracks' count and summed length; its
+/// vias by place and drill; its pours by layer and the pins of their net.
+#[derive(Debug, Default)]
+struct Summary {
+    places: BTreeMap<String, ([i64; 2], bool, i64)>,
+    nets: Vec<BTreeSet<String>>,
+    tracks: BTreeMap<String, (usize, f64)>,
+    vias: BTreeSet<([i64; 2], i64)>,
+    pours: BTreeSet<(String, BTreeSet<String>)>,
+}
+
+fn summary(m: &ryueda::import::model::Import) -> Summary {
+    use ryueda::board::file::Op;
+    use ryueda::import::model::{NetRef, To};
+    let d = m.design.as_ref().unwrap();
+    let b = m.boards.values().next().unwrap();
+    let mut s = Summary::default();
+    let mut refdes = BTreeMap::new();
+    let mut nets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // Every occurrence: its path from the root (instances, then the
+    // component), its designator (the root-most instance's override, else
+    // its own) and each pin's net resolved up through instance ports to
+    // the net or rail it is at the root (a net by its block's path).
+    #[allow(clippy::too_many_arguments)]
+    fn walk(
+        d: &ryueda::import::model::Design,
+        block: &ryueda::import::model::Key,
+        path: &[ryueda::import::model::Key],
+        ports: &BTreeMap<ryueda::import::model::Key, Option<String>>,
+        overrides: &[(usize, &BTreeMap<Vec<ryueda::import::model::Key>, String>)],
+        refdes: &mut BTreeMap<Vec<ryueda::import::model::Key>, String>,
+        nets: &mut BTreeMap<String, BTreeSet<String>>,
+    ) {
+        let b = &d.blocks[block];
+        let node = |to: &To| -> Option<String> {
+            match to {
+                To::Net(k) => Some(format!("{path:?}/{k:?}")),
+                To::Rail(r) => Some(format!("rail {r}")),
+                To::Port(p) => ports.get(p).cloned().flatten(),
+                To::Nc => None,
+            }
+        };
+        for (k, c) in &b.components {
+            let mut full = path.to_vec();
+            full.push(k.clone());
+            let r = overrides
+                .iter()
+                .find_map(|(at, o)| o.get(&full[*at..]).cloned())
+                .unwrap_or_else(|| c.refdes.clone());
+            for (pin, to) in &c.pins {
+                if let Some(n) = node(to) {
+                    nets.entry(n).or_default().insert(format!("{r}.{pin}"));
+                }
+            }
+            refdes.insert(full, r);
+        }
+        for (k, i) in &b.instances {
+            let mut full = path.to_vec();
+            full.push(k.clone());
+            let inner = i
+                .ports
+                .iter()
+                .map(|(p, to)| (p.clone(), node(to)))
+                .collect();
+            let mut o = overrides.to_vec();
+            o.push((full.len(), &i.overrides));
+            walk(d, &i.of, &full, &inner, &o, refdes, nets);
+        }
+    }
+    walk(
+        d,
+        &d.root,
+        &[],
+        &BTreeMap::new(),
+        &[],
+        &mut refdes,
+        &mut nets,
+    );
+    for (path, pl) in &b.placements {
+        if let Some(r) = refdes.get(path) {
+            s.places.insert(
+                r.clone(),
+                (
+                    pl.at,
+                    pl.side.is_top(),
+                    pl.rotation_mdeg.rem_euclid(360_000),
+                ),
+            );
+        }
+    }
+    // A net reference as the pins of its net (a rail's own name when it
+    // holds none).
+    let pins_of = |n: &NetRef| -> BTreeSet<String> {
+        match n {
+            NetRef::Pad(path, pin) => {
+                let r = refdes.get(path).cloned().unwrap_or_default();
+                let p = format!("{r}.{pin}");
+                nets.values()
+                    .find(|v| v.contains(&p))
+                    .cloned()
+                    .unwrap_or_else(|| BTreeSet::from([p]))
+            }
+            NetRef::Rail(r) => nets
+                .get(&format!("rail {r}"))
+                .cloned()
+                .unwrap_or_else(|| BTreeSet::from([format!("rail {r}")])),
+        }
+    };
+    let dist =
+        |a: [i64; 2], b: [i64; 2]| ryu_math::hypot((a[0] - b[0]) as f64, (a[1] - b[1]) as f64);
+    for (_, t) in b.tracks.values() {
+        let mut len = 0.0;
+        for w in t.points.windows(2) {
+            len += dist(w[0], w[1]);
+        }
+        if let Some(p) = &t.path {
+            let mut at = p.start;
+            for e in &p.edges {
+                match e {
+                    Op::Line { to } => {
+                        len += dist(at, *to);
+                        at = *to;
+                    }
+                    Op::Arc { mid, to } => {
+                        // The arc through three points: its angle about
+                        // the circle's centre times its radius.
+                        let (a, m_, c) = (at, *mid, *to);
+                        let (ax, ay, bx, by, cx, cy) = (
+                            a[0] as f64,
+                            a[1] as f64,
+                            m_[0] as f64,
+                            m_[1] as f64,
+                            c[0] as f64,
+                            c[1] as f64,
+                        );
+                        let dd = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+                        if dd.abs() < 1e-6 {
+                            len += dist(a, c);
+                        } else {
+                            let sq = |x: f64, y: f64| x * x + y * y;
+                            let ux = (sq(ax, ay) * (by - cy)
+                                + sq(bx, by) * (cy - ay)
+                                + sq(cx, cy) * (ay - by))
+                                / dd;
+                            let uy = (sq(ax, ay) * (cx - bx)
+                                + sq(bx, by) * (ax - cx)
+                                + sq(cx, cy) * (bx - ax))
+                                / dd;
+                            let r = ryu_math::hypot(ax - ux, ay - uy);
+                            let ang = |x: f64, y: f64| ryu_math::atan2(y - uy, x - ux);
+                            let tau = std::f64::consts::TAU;
+                            let (t0, t1, t2) = (ang(ax, ay), ang(bx, by), ang(cx, cy));
+                            let ccw = |from: f64, to: f64| (to - from).rem_euclid(tau);
+                            let sweep = if ccw(t0, t1) <= ccw(t0, t2) {
+                                ccw(t0, t2)
+                            } else {
+                                tau - ccw(t0, t2)
+                            };
+                            len += r * sweep;
+                        }
+                        at = *to;
+                    }
+                }
+            }
+        }
+        let e = s.tracks.entry(format!("{:?}", t.layer)).or_default();
+        e.0 += 1;
+        e.1 += len;
+    }
+    for (_, v) in b.vias.values() {
+        s.vias.insert((v.at, v.drill_nm));
+    }
+    for (n, p) in b.pours.values() {
+        s.pours.insert((format!("{:?}", p.layer), pins_of(n)));
+    }
+    s.nets = nets.into_values().collect();
+    s
+}
+
+/// What a KiCad board read directly and through its IPC-2581 export
+/// differ in, each named.
+fn summaries_differ(kicad: &Summary, ipc: &Summary) -> Vec<String> {
+    let mut out = Vec::new();
+    for (r, (at, top, rot)) in &kicad.places {
+        match ipc.places.get(r) {
+            Some((a, t, ro))
+                if (a[0] - at[0]).abs() <= 1_000
+                    && (a[1] - at[1]).abs() <= 1_000
+                    && t == top
+                    && ro == rot => {}
+            other => out.push(format!(
+                "{r}: placed {:?}, through IPC-2581 {other:?}",
+                (at, top, rot)
+            )),
+        }
+    }
+    for r in ipc.places.keys().filter(|r| !kicad.places.contains_key(*r)) {
+        out.push(format!("{r}: only through IPC-2581"));
+    }
+    for p in netlist_differs(&kicad.nets, &ipc.nets) {
+        out.push(format!("pin {p}: its net differs"));
+    }
+    let layers: BTreeSet<&String> = kicad.tracks.keys().chain(ipc.tracks.keys()).collect();
+    for l in layers {
+        let (a, b) = (
+            kicad.tracks.get(l).copied().unwrap_or_default(),
+            ipc.tracks.get(l).copied().unwrap_or_default(),
+        );
+        if a.0 != b.0 || (a.1 - b.1).abs() > 1_000.0 * a.0.max(1) as f64 {
+            out.push(format!(
+                "{l}: {} tracks of {:.0} nm, through IPC-2581 {} of {:.0} nm",
+                a.0, a.1, b.0, b.1
+            ));
+        }
+    }
+    let side = |direct: bool| {
+        if direct {
+            "only read directly"
+        } else {
+            "only through IPC-2581"
+        }
+    };
+    for v in kicad.vias.symmetric_difference(&ipc.vias) {
+        let s = side(kicad.vias.contains(v));
+        out.push(format!("via at {:?} drill {}: {s}", v.0, v.1));
+    }
+    for p in kicad.pours.symmetric_difference(&ipc.pours) {
+        let s = side(kicad.pours.contains(p));
+        out.push(format!("pour on {} of {:?}: {s}", p.0, p.1));
+    }
+    out
+}
+
+/// KiCad boards whose two reads differ, each difference's start and why.
+const KNOWN_KICAD_IPC: &[(&str, &str, &str)] = &[
+    ("vna-se-probe", "U?: only through IPC-2581", PLACEHOLDER_REF),
+    (
+        "osm-l-bmc-som",
+        "U?: only through IPC-2581",
+        PLACEHOLDER_REF,
+    ),
+    (
+        "lpddr4-test-board",
+        "U?: only through IPC-2581",
+        PLACEHOLDER_REF,
+    ),
+    (
+        "osm-l-bmc-som",
+        "pin R45.2:",
+        "#1384: JTAG_{IN}.TDO, one net on the board, two in the direct import",
+    ),
+    (
+        "osm-l-bmc-som",
+        "pin R48.2:",
+        "#1384: JTAG_{IN}.TDO, one net on the board, two in the direct import",
+    ),
+    (
+        "osm-l-bmc-som",
+        "pin U19.R17:",
+        "#1384: JTAG_{IN}.TDO, one net on the board, two in the direct import",
+    ),
+    (
+        "osm-l-bmc-som",
+        "pin U19.AA18:",
+        "#1386: stacked V_BAT pins, two nets on the board, joined by the direct import",
+    ),
+    (
+        "osm-l-bmc-som",
+        "pin U19.AB18:",
+        "#1386: stacked V_BAT pins, two nets on the board, joined by the direct import",
+    ),
+    ("osm-l-bmc-som", "pour on Bottom of {\"C144.2\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Bottom of {\"C158.2\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Bottom of {\"C159.2\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"C142.2\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"C143.2\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"C144.2\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"C158.2\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"C159.2\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"C87.2\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"L1.1\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"L2.1\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"L3.1\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"L4.1\"", SMALL_ZONE),
+    ("osm-l-bmc-som", "pour on Top of {\"L5.1\"", SMALL_ZONE),
+    (
+        "lpddr4-test-board",
+        "pour on Inner(5) of {\"C133.1\"",
+        SMALL_ZONE,
+    ),
+    (
+        "lpddr4-test-board",
+        "pour on Top of {\"C100.1\"",
+        SMALL_ZONE,
+    ),
+    (
+        "lpddr4-test-board",
+        "MH",
+        "MH1 to MH4 are board_only mounting holes: the direct import keeps them as holes \
+         (11.A), kicad-cli writes them as components",
+    ),
+];
+
+/// Why a zone with a small fill on a layer is a pour only read directly.
+const SMALL_ZONE: &str = "#1534: the zone's fill on this layer is at most 3 mm a side, which \
+     the small_area rule (made for Zuken's pad copper) counts rather than pours";
+
+/// Why a footprint named by a placeholder is a part only through IPC-2581.
+const PLACEHOLDER_REF: &str = "a graphic footprint with a placeholder reference (G***, REF**, \
+     kibuzzard-*): kicad-cli writes it as a component U?, the direct import keeps it as drawings";
+
+/// The bottom parts of an IPC-2581 file whose own pads are drawn half a
+/// turn from their rotation: each pin of the part's package placed by
+/// Mx·R(rot + 180°) lies within 10 µm of the pad the file draws for it,
+/// and placed by Mx·R(rot) doesn't. A part with no pad drawn is left be.
+fn turned_half(doc: &ryu_ipc2581::parse::Doc) -> BTreeSet<String> {
+    use ryu_ipc2581::parse::geom::{Xform, place};
+    let mut drawn: BTreeMap<(String, String), Vec<[i64; 2]>> = BTreeMap::new();
+    for f in &doc.step.features {
+        for s in &f.sets {
+            for p in &s.pads {
+                if let Some((c, pin)) = &p.pin {
+                    drawn
+                        .entry((c.clone(), pin.clone()))
+                        .or_default()
+                        .push(p.at);
+                }
+            }
+        }
+    }
+    let near =
+        |a: [i64; 2], b: [i64; 2]| (a[0] - b[0]).abs() <= 10_000 && (a[1] - b[1]).abs() <= 10_000;
+    let mut out = BTreeSet::new();
+    for c in doc.step.components.iter().filter(|c| c.xform.mirror) {
+        let Some(pkg) = doc.step.packages.get(&c.package) else {
+            continue;
+        };
+        let at = |extra: i64, local: [i64; 2]| {
+            let x = Xform {
+                offset: c.at,
+                rotation_mdeg: c.xform.rotation_mdeg + extra,
+                ..c.xform
+            };
+            place(local, &x)
+        };
+        let (mut plain, mut half, mut seen) = (0, 0, 0);
+        for pin in &pkg.pins {
+            let Some(pads) = drawn.get(&(c.refdes.clone(), pin.number.clone())) else {
+                continue;
+            };
+            seen += 1;
+            if pads.iter().any(|&q| near(q, at(0, pin.at))) {
+                plain += 1;
+            }
+            if pads.iter().any(|&q| near(q, at(180_000, pin.at))) {
+                half += 1;
+            }
+        }
+        if seen > 0 && half == seen && plain < seen {
+            out.insert(c.refdes.clone());
+        }
+    }
+    out
+}
+
+/// What KiCad's IPC-2581 export does to a board, undone before the two
+/// reads are compared, each as KiCad does it:
+/// - it makes every name in the file unique across kinds, appending
+///   `_<n>` to a designator or pin name another name already took
+///   (osm-l-bmc-som's C10 becomes C10_1 beside U2's BGA pin C10, and U2's
+///   C18 becomes C18_1): a name that ends so, which the direct read
+///   doesn't have and whose stem it has and the export doesn't, is taken
+///   back to its stem;
+/// - some KiCad 9 builds write a bottom part's rotation half a turn from
+///   where they draw its pads (9.0.8, the devcontainer's, and 9.0.9 draw
+///   them at Mx·R(rot + 180°); 9.0.6 and KiCad 10 at Mx·R(rot), as
+///   Allegro does): the parts in `turned`, found by `turned_half`, are
+///   turned back.
+fn undo_kicad_export(ipc: &mut Summary, direct: &Summary, turned: &BTreeSet<String>) {
+    let stem = |n: &str| -> Option<String> {
+        let (b, k) = n.rsplit_once('_')?;
+        (!b.is_empty() && !k.is_empty() && k.bytes().all(|c| c.is_ascii_digit()))
+            .then(|| b.to_owned())
+    };
+    let direct_pins: BTreeSet<&String> = direct.nets.iter().flatten().collect();
+    let ipc_refs: BTreeSet<String> = ipc.places.keys().cloned().collect();
+    let refdes = |r: &str| -> String {
+        match stem(r) {
+            Some(b)
+                if !direct.places.contains_key(r)
+                    && direct.places.contains_key(&b)
+                    && !ipc_refs.contains(&b) =>
+            {
+                b
+            }
+            _ => r.to_owned(),
+        }
+    };
+    let pin = |p: &str| -> String {
+        let Some((r, n)) = p.split_once('.') else {
+            return p.to_owned();
+        };
+        let r = refdes(r);
+        let whole = format!("{r}.{n}");
+        match stem(n) {
+            Some(b)
+                if !direct_pins.contains(&whole) && direct_pins.contains(&format!("{r}.{b}")) =>
+            {
+                format!("{r}.{b}")
+            }
+            _ => whole,
+        }
+    };
+    ipc.places = std::mem::take(&mut ipc.places)
+        .into_iter()
+        .map(|(r, (at, top, rot))| {
+            let rot = if !top && turned.contains(&r) {
+                (rot + 180_000).rem_euclid(360_000)
+            } else {
+                rot
+            };
+            (refdes(&r), (at, top, rot))
+        })
+        .collect();
+    ipc.nets = std::mem::take(&mut ipc.nets)
+        .into_iter()
+        .map(|n| n.iter().map(|p| pin(p)).collect())
+        .collect();
+    ipc.pours = std::mem::take(&mut ipc.pours)
+        .into_iter()
+        .map(|(l, n)| (l, n.iter().map(|p| pin(p)).collect()))
+        .collect();
+}
+
+#[test]
+fn kicads_unique_names_and_half_turned_bottom_parts_are_undone() {
+    let set = |v: &[&str]| {
+        v.iter()
+            .map(|x| x.to_string())
+            .collect::<BTreeSet<String>>()
+    };
+    let direct = Summary {
+        places: [
+            ("C10".to_owned(), ([0, 0], true, 0)),
+            ("R1".to_owned(), ([5, 5], false, 90_000)),
+            ("C10_2".to_owned(), ([9, 9], true, 0)),
+        ]
+        .into_iter()
+        .collect(),
+        nets: vec![set(&["C10.1", "U2.C10"]), set(&["R1.2", "C10_2.1"])],
+        ..Summary::default()
+    };
+    let mut ipc = Summary {
+        places: [
+            ("C10_1".to_owned(), ([0, 0], true, 0)),
+            ("R1".to_owned(), ([5, 5], false, 270_000)),
+            ("C10_2".to_owned(), ([9, 9], true, 0)),
+        ]
+        .into_iter()
+        .collect(),
+        nets: vec![set(&["C10_1.1", "U2.C10_1"]), set(&["R1.2", "C10_2.1"])],
+        ..Summary::default()
+    };
+    undo_kicad_export(&mut ipc, &direct, &BTreeSet::from(["R1".to_owned()]));
+    assert_eq!(
+        ipc.places, direct.places,
+        "names back, a half-turned bottom part turned back"
+    );
+    assert_eq!(ipc.nets, direct.nets);
+    assert!(summaries_differ(&direct, &ipc).is_empty());
+    // A part its pads don't show turned is taken as written.
+    let mut ten = Summary {
+        places: [("R1".to_owned(), ([5, 5], false, 270_000))]
+            .into_iter()
+            .collect(),
+        ..Summary::default()
+    };
+    undo_kicad_export(&mut ten, &direct, &BTreeSet::new());
+    assert_eq!(ten.places["R1"].2, 270_000);
+}
+
+/// Each KiCad board read two ways (ryueda 11.E): directly, and through
+/// the IPC-2581 KiCad wrote of it (PDNLab's committed pairs; in the
+/// devcontainer, `kicad-cli`'s export of each pinned KiCad project). The
+/// components at the same places within a micrometre, sides and turns;
+/// the same pin partition; per copper layer the same track count and
+/// lengths within a micrometre a track; the same vias by place and
+/// drill; pours by layer and net.
+#[test]
+#[ignore = "needs scripts/fetch-import-corpus.sh: run in release once fetched"]
+fn kicad_boards_through_ipc2581_match_their_direct_import() {
+    let job = ryu_session::job::Job::default();
+    let mut pairs: Vec<(String, PathBuf, PathBuf)> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (kind, set, rest) in cadence_lines() {
+        if kind == "kicad-pair" && seen.insert(set.clone()) {
+            let files: Vec<PathBuf> = cadence_lines()
+                .into_iter()
+                .filter(|l| l.0 == "kicad-pair" && l.1 == set)
+                .map(|l| cadence_file(&set, &l.2[2]))
+                .collect();
+            let pcb = files
+                .iter()
+                .find(|f| f.extension().is_some_and(|e| e == "kicad_pcb"));
+            let xml = files
+                .iter()
+                .find(|f| f.extension().is_some_and(|e| e == "xml"));
+            if let (Some(p), Some(x)) = (pcb, xml) {
+                pairs.push((set.clone(), p.clone(), x.clone()));
+            }
+            let _ = rest;
+        }
+    }
+    // kicad-cli's exports beside the pinned KiCad projects, when the
+    // devcontainer's fetch made them.
+    for name in pinned() {
+        let dir = corpus().join(&name);
+        let xml = dir.join("ipc2581.xml");
+        // The fetch records the project's .kicad_pro in PROJECT.
+        let pro = std::fs::read_to_string(dir.join("PROJECT"))
+            .ok()
+            .map(|p| PathBuf::from(p.trim()));
+        if let (true, Some(pro)) = (xml.is_file(), pro) {
+            pairs.push((name, pro, xml));
+        } else if std::env::var_os("RYUEDA_REQUIRE_KICAD_CLI").is_some() {
+            panic!(
+                "no {}: run scripts/fetch-import-corpus.sh in the devcontainer",
+                xml.display()
+            );
+        }
+    }
+    let mut failed = Vec::new();
+    let mut compared = 0;
+    for (set, pcb, xml) in &pairs {
+        if !pcb.is_file() || !xml.is_file() {
+            if std::env::var_os("RYUEDA_REQUIRE_IPC2581").is_some() {
+                panic!("no {}: run scripts/fetch-import-corpus.sh", xml.display());
+            }
+            println!("{set}: not fetched, skipped");
+            continue;
+        }
+        // A read that fails is a difference, so one run shows every set's.
+        let (k, i) = match (
+            ryueda::kicad::project::read_project(pcb, &job),
+            ryueda::ipc2581::read(xml, &job),
+        ) {
+            (Ok((k, _)), Ok((i, _))) => (k, i),
+            (k, i) => {
+                for e in [k.err(), i.err()].into_iter().flatten() {
+                    println!("{set}: unreadable: {e}");
+                    failed.push(format!("{set}: unreadable: {e}"));
+                }
+                continue;
+            }
+        };
+        let turned = std::fs::read_to_string(xml)
+            .ok()
+            .and_then(|t| ryu_ipc2581::parse::parse(&t).ok())
+            .map(|d| turned_half(&d))
+            .unwrap_or_default();
+        if !turned.is_empty() {
+            println!(
+                "{set}: {} bottom parts drawn half a turn from their rotation",
+                turned.len()
+            );
+        }
+        let direct = summary(&k);
+        let mut through = summary(&i);
+        undo_kicad_export(&mut through, &direct, &turned);
+        let d = summaries_differ(&direct, &through);
+        compared += 1;
+        println!("{set}: {} differences", d.len());
+        if !d.is_empty() {
+            // What the IPC-2581 read left out, and each differing pin's net
+            // both ways, so a run in CI says why.
+            for n in &i.notes {
+                println!("  ipc2581 note: {}", n.0.error.message);
+            }
+            let (a, b) = (partition(&direct.nets), partition(&through.nets));
+            for x in &d {
+                if let Some(p) = x.strip_prefix("pin ").and_then(|x| x.split(':').next()) {
+                    println!(
+                        "  {p}: directly {:?}, through IPC-2581 {:?}",
+                        a.get(p),
+                        b.get(p)
+                    );
+                }
+            }
+        }
+        for x in &d {
+            println!("  {x}");
+            let known = KNOWN_KICAD_IPC
+                .iter()
+                .find(|(s, start, _)| s == set && x.starts_with(start));
+            if known.is_none() {
+                failed.push(format!("{set}: {x}"));
+            }
+        }
+    }
+    if std::env::var_os("RYUEDA_REQUIRE_IPC2581").is_some() {
+        assert!(compared > 0, "no pair compared");
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Allegro's expanded netlist (`pstxnet.dat`): each `NET_NAME`'s
+/// `NODE_NAME` lines' pins as `designator.pin`. A test-only reader of
+/// only those lines.
+fn pstxnet(text: &str) -> Vec<BTreeSet<String>> {
+    let mut out: Vec<BTreeSet<String>> = Vec::new();
+    for line in text.lines() {
+        if line.starts_with("NET_NAME") {
+            out.push(BTreeSet::new());
+        } else if let Some(rest) = line.strip_prefix("NODE_NAME") {
+            let mut w = rest.split_whitespace();
+            if let (Some(r), Some(pin), Some(net)) = (w.next(), w.next(), out.last_mut()) {
+                net.insert(format!("{r}.{pin}"));
+            }
+        }
+    }
+    out.retain(|n| !n.is_empty());
+    out
+}
+
+/// The pinned Capture design (ryueda 11.E): Clay R6, the one licensed
+/// Capture export found (a search of 2026-12-07 found no other: every
+/// other public Capture EDIF is in a repository with no licence),
+/// imported with its check clean and an update writing nothing, against
+/// tests/import/edif-manifest.txt; its structure as planning found it.
+#[test]
+#[ignore = "needs scripts/fetch-import-corpus.sh: run in release once fetched"]
+fn pinned_capture_designs_import() {
+    let edf = cadence_file("clay", "CLAYR6.EDF");
+    if !edf.is_file() {
+        if std::env::var_os("RYUEDA_REQUIRE_EDIF").is_some() {
+            panic!("no {}: run scripts/fetch-import-corpus.sh", edf.display());
+        }
+        println!("clay: not fetched, skipped");
+        return;
+    }
+    // Its structure, read by the library.
+    let (m, _) = ryueda::edif::read(&edf, &ryu_session::job::Job::default()).unwrap();
+    let d = m.design.as_ref().unwrap();
+    let root = &d.blocks[&d.root];
+    assert_eq!(root.components.len(), 18);
+    assert_eq!(root.instances.len(), 10);
+    let rails: Vec<&str> = d.rails.iter().map(String::as_str).collect();
+    assert_eq!(rails, ["GND", "GND_EARTH", "VBAT", "VCC"]);
+    let reason = |r: &str| {
+        m.notes
+            .iter()
+            .filter(|n| n.0.error.details["reason"] == r)
+            .count()
+    };
+    assert_eq!(reason("block_without_pages"), 10);
+    let empty = m
+        .notes
+        .iter()
+        .find(|n| n.0.error.details["reason"] == "empty_net")
+        .unwrap();
+    assert_eq!(empty.0.error.details["count"], 24);
+    // Through the CLI.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("p");
+    std::fs::create_dir_all(&root).unwrap();
+    ok(&root, &["init"]);
+    let a = ok(&root, &["import", "design", edf.to_str().unwrap()]);
+    let iname = a["name"].as_str().unwrap().to_owned();
+    let got = block_of("edif clay", &a, (0, 0));
+    let (code, c) = ryueda(&root, &["import", "check", &iname]);
+    assert_eq!(code, 0, "import check: {c}");
+    let u = ok(&root, &["import", "update", &iname]);
+    assert_eq!(
+        u["revision"], a["revision"],
+        "an update of the unchanged source wrote: {u}"
+    );
+    // Allegro's netlist beside it is four weeks newer than the EDIF: the
+    // pins both hold are compared and printed, not asserted.
+    let dat = cadence_file("clay", "pstxnet.dat");
+    if dat.is_file() {
+        let design = a["design"].as_str().unwrap();
+        let ours = design_netlist(&ok(&root, &["netlist", design]));
+        let theirs = pstxnet(&std::fs::read_to_string(&dat).unwrap());
+        let (po, pt) = (partition(&ours), partition(&theirs));
+        let shared = po.keys().filter(|k| pt.contains_key(*k)).count();
+        let d = netlist_differs(&ours, &theirs);
+        println!(
+            "clay: {} nets in pstxnet.dat, {shared} pins on both sides, {} differ (the netlist is newer)",
+            theirs.len(),
+            d.len()
+        );
+        for p in &d {
+            println!("  {p}: EDIF {:?}, pstxnet {:?}", po.get(p), pt.get(p));
+        }
+    }
+    let path = here().join("tests/import/edif-manifest.txt");
+    let head = "# ryueda's Capture EDIF corpus (tests/import_corpus.rs,\n\
+                # pinned_capture_designs_import): a block per design, written by\n\
+                # `UPDATE_MANIFEST=1`: the files the import wrote by kind and its\n\
+                # notes by code.\n\n";
+    if std::env::var_os("UPDATE_MANIFEST").is_some() {
+        std::fs::write(&path, format!("{head}{got}")).unwrap();
+    } else {
+        let want = std::fs::read_to_string(&path).unwrap_or_default();
+        let want = want.strip_prefix(head).unwrap_or(&want);
+        assert_eq!(
+            got, want,
+            "tests/import/edif-manifest.txt is out of step: UPDATE_MANIFEST=1 and review"
+        );
+    }
+}
+
 #[test]
 fn altium_project_lines_are_whole() {
     let lines = altium_project_lines();
@@ -692,11 +1817,9 @@ fn kicad_drc(report: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
 /// Copper layers whose Gerber differs from KiCad's for a known reason,
 /// printed rather than asserted: (project, KiCad layer, the issues).
 const KNOWN_GERBER: &[(&str, &str, &str)] = &[
-    // Inner rings KiCad removes (remove_unused_layers).
-    ("osm-l-bmc-som", "In2.Cu", "#1382"),
-    ("osm-l-bmc-som", "In4.Cu", "#1382"),
-    ("osm-l-bmc-som", "In5.Cu", "#1382"),
-    ("osm-l-bmc-som", "In7.Cu", "#1382"),
+    // osm-l-bmc-som's inner rings (#1382) are gone: ryueda 22.B reads
+    // its vias' remove_unused_layers, and In2/In4/In5/In7 differ by 28,
+    // 226, 384 and 2 pixels, under FEW_PX.
     // The plated mounting holes' rings.
     ("lpddr4-test-board", "F.Cu", "#1383"),
     ("lpddr4-test-board", "B.Cu", "#1383"),
@@ -1190,28 +2313,30 @@ const KNOWN_ALTIUM_PNP: &[(&str, &str, &str)] = &[];
 /// Copper layers of the Altium projects whose Gerber differs from ours
 /// where it may not: (set, our layer, the most pixels of ours that may
 /// lack Altium's copper, why). The ceiling sits a little over what the
-/// difference is (LimeSDR's 42,481 to 47,937), so a regression still
-/// fails.
+/// difference is (LimeSDR's 12,867 to 16,763 since 22.B read its vias'
+/// removed pads, 42,481 to 47,937 before), so a regression still fails.
 const KNOWN_ALTIUM_GERBER: &[(&str, &str, usize, &str)] = &[
-    ("limesdr-usb", "in1", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in2", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in3", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in4", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in5", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in6", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in7", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in8", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in9", 50_000, UNUSED_INNER_PADS),
-    ("limesdr-usb", "in10", 50_000, UNUSED_INNER_PADS),
+    ("limesdr-usb", "in1", 18_500, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in2", 17_500, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in3", 18_000, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in4", 14_500, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in5", 18_000, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in6", 18_500, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in7", 17_000, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in8", 17_500, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in9", 18_500, OUTPUT_LEFT_OUT),
+    ("limesdr-usb", "in10", 18_500, OUTPUT_LEFT_OUT),
 ];
 
-/// LimeSDR's Gerbers leave out inner pads that connect to nothing (about
-/// 900 flashes an inner layer against 4,000 on the outer ones, where its
-/// board has 2,041 vias), as Altium's per-layer via and pad sizes say;
-/// ryueda's vias and through pads have one size on every layer they span
-/// (per-layer via diameters wait: #1402).
-const UNUSED_INNER_PADS: &str =
-    "Altium left out unconnected inner pads; ryueda's vias have one size on every layer (#1402)";
+/// What LimeSDR's Gerbers still leave out that its PcbDoc doesn't say
+/// (ryueda 22.B, #1402): on every inner layer, about 14 through pads
+/// (J13–J21, LEDS1 and LEDS2) and vias with no removal flag that connect
+/// to nothing there, which Altium's output removed (its CAM's
+/// unconnected mid-layer pads option; no Pads6 field or other stream
+/// says so). The vias' own flags (1,401 vias) are read, and `flashed`
+/// judges the rest; checked by matching ours' flashes against Altium's.
+const OUTPUT_LEFT_OUT: &str =
+    "Altium's output removed unconnected inner pads its PcbDoc doesn't record (#1402)";
 
 /// The pinned Altium projects against the outputs their repositories
 /// publish (ryueda 11.D): each pick-and-place row (gbpp's and LimeSDR's
@@ -1616,4 +2741,185 @@ fn altium_gerbers(
             }
         }
     }
+}
+
+/// The gate (design 1145, plan 11.F): each agent round's writes
+/// (`tests/support/gate_kicad.rs`, `gate_altium.rs`) replayed into an
+/// empty project, `{source}` the fetched copy of its pinned source. The
+/// import checks clean against its source, the part the brief swapped is
+/// an 0805, no finding was waived, `board drc` finds no error, and the
+/// fabrication package exports without `--allow-errors`.
+#[test]
+#[ignore = "needs the fetched import corpus: scripts/fetch-import-corpus.sh --no-kicad"]
+fn the_gate_rounds_replay() {
+    let require = std::env::var("RYUEDA_REQUIRE_ALTIUM").is_ok_and(|v| v == "1");
+    let kicad = std::fs::read_to_string(corpus().join("gb-cart256k-a/PROJECT"))
+        .ok()
+        .and_then(|p| Path::new(p.trim()).parent().map(Path::to_path_buf));
+    let gbpp = Some(corpus().join("altium-projects/gbpp/001"));
+    let cases = [
+        ("gate-kicad", kicad, gate_kicad::script(), "C4"),
+        ("gate-altium", gbpp, gate_altium::script(), "C8"),
+    ];
+    for (name, source, script, swapped) in cases {
+        let Some(source) = source.filter(|p| p.is_dir()) else {
+            assert!(
+                !require,
+                "{name}: no source: run scripts/fetch-import-corpus.sh"
+            );
+            println!("{name}: not fetched, skipped");
+            continue;
+        };
+        assert!(
+            !script.iter().any(|a| a.len() > 1
+                && a[0] == "board"
+                && a[1] == "waive"
+                && !a.iter().any(|x| x == "--from-import")),
+            "{name}: the round waived a finding of its own making"
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        ok(&root, &["init"]);
+        let src = source.to_str().unwrap();
+        for args in &script {
+            let args: Vec<String> = args.iter().map(|a| a.replace("{source}", src)).collect();
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ok(&root, &args);
+        }
+        let imports = ok(&root, &["import", "list"]);
+        let import = imports["imports"][0]["name"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: no import: {imports}"))
+            .to_owned();
+        let check = ok(&root, &["import", "check", &import]);
+        assert_eq!(check["ok"], true, "{name}: {check}");
+        let boards = ok(&root, &["board", "list"]);
+        let board = boards["boards"][0]["id"]
+            .as_str()
+            .expect("a board")
+            .to_owned();
+        let show = ok(&root, &["board", "show", &board]);
+        let fp = show["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["refdes"] == swapped)
+            .and_then(|o| o["footprint"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        assert!(fp.contains("0805"), "{name}: {swapped} is {fp}");
+        let (code, drc) = ryueda(&root, &["board", "drc", &board, "--brief"]);
+        assert_eq!(code, 0, "{name}: {drc}");
+        assert_eq!(drc["result"]["errors"], 0, "{name}: {drc}");
+        // Every waiver the round wrote is the import's (ryueda 22.C,
+        // question 1928): its finding is one the source carried.
+        let full = ok(&root, &["board", "drc", &board]);
+        for f in full["findings"].as_array().unwrap() {
+            if !f["waived"].is_null() {
+                assert_eq!(
+                    f["from_source"], true,
+                    "{name}: a waived finding the source didn't carry: {f}"
+                );
+            }
+        }
+        let fab = tmp.path().join("fab");
+        let export = ok(
+            &root,
+            &["board", "export", &board, "--out", fab.to_str().unwrap()],
+        );
+        assert_eq!(export["allow_errors"], false, "{name}: {export}");
+        println!(
+            "{name}: {} writes replayed; {import} checks clean, {swapped} {fp}, DRC {} warnings, exported",
+            script.len(),
+            drc["result"]["warnings"]
+        );
+    }
+}
+
+/// LimeSDR-USB's vias as its PcbDoc stores them (ryueda 22.B, #1402's
+/// oracle): how many say each stack mode, and how many left some of
+/// their pads out as unused. Its inner Gerbers flash far fewer pads than
+/// its vias span; the flags say which.
+#[test]
+#[ignore]
+fn pinned_limesdr_vias_say_their_stacks() {
+    let pcb =
+        corpus().join("altium-projects/limesdr-usb/hardware/plug/1v4/PCB/LimeSDR-USB_1v4.PcbDoc");
+    if !pcb.exists() {
+        assert!(
+            std::env::var_os("RYUEDA_REQUIRE_ALTIUM").is_none(),
+            "{} isn't fetched: sh scripts/fetch-import-corpus.sh",
+            pcb.display()
+        );
+        return;
+    }
+    let d = ryueda::altium::pcb::read(&std::fs::read(&pcb).unwrap()).unwrap();
+    let mut modes: BTreeMap<u8, usize> = BTreeMap::new();
+    let (mut removed, mut ends) = (0, 0);
+    for (_, _, _, p) in &d.prims {
+        if let ryueda::altium::pcblib::Prim::Via {
+            stack, diameter, ..
+        } = p
+        {
+            *modes.entry(stack.mode).or_default() += 1;
+            removed += usize::from(stack.removed.iter().any(|r| *r));
+            ends += usize::from(stack.removed[0] || stack.removed[31]);
+            if stack.mode == 0 {
+                assert!(stack.diameters[..11].iter().all(|x| x == diameter));
+            }
+        }
+    }
+    println!("limesdr vias by stack mode {modes:?}, {removed} with removed pads");
+    assert_eq!(modes, BTreeMap::from([(0, 2_099)]));
+    assert_eq!((removed, ends), (1_401, 0), "inner pads only");
+}
+
+/// The pinned Altium boards' pads by stack mode (ryueda 22.B): mode 1
+/// (top-middle-bottom) and mode 2 (a full stack, its mid layers' sizes in
+/// the size-and-shape block) become a through pad's stack.
+#[test]
+#[ignore]
+fn pinned_altium_pad_stacks() {
+    let dir = corpus().join("altium-projects");
+    if !dir.exists() {
+        assert!(
+            std::env::var_os("RYUEDA_REQUIRE_ALTIUM").is_none(),
+            "{} isn't fetched: sh scripts/fetch-import-corpus.sh",
+            dir.display()
+        );
+        return;
+    }
+    let mut files = Vec::new();
+    let mut todo = vec![dir];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else if p
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("pcbdoc"))
+            {
+                files.push(p);
+            }
+        }
+    }
+    files.sort();
+    let mut modes: BTreeMap<u8, usize> = BTreeMap::new();
+    for f in &files {
+        let d = ryueda::altium::pcb::read(&std::fs::read(f).unwrap()).unwrap();
+        for (_, _, _, p) in &d.prims {
+            if let ryueda::altium::pcblib::Prim::Pad(pd) = p {
+                *modes.entry(pd.stack).or_default() += 1;
+            }
+        }
+    }
+    println!("{} boards' pads by stack mode {modes:?}", files.len());
+    // titan's two full stacks and one top-middle-bottom (a square top on
+    // a round mid), us-plus-cpm's four top-middle-bottom ones of no mid
+    // or bottom size, and cf2loco's one full stack of no size
+    // (`pcblib::Pad6::pad` reads them all).
+    assert_eq!(modes.get(&1), Some(&5), "{modes:?}");
+    assert_eq!(modes.get(&2), Some(&3), "{modes:?}");
 }

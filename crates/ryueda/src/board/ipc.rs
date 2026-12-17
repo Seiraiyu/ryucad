@@ -183,6 +183,9 @@ fn packages(placed: &[Placed]) -> Vec<ipc::Package> {
         .filter_map(|(name, f)| {
             let mut pins = Vec::new();
             for pad in f.pads.values() {
+                // A package's pin is its footprint's land, its top's
+                // shape; a stack's copper per layer is in the layers'
+                // features (ryueda 22.B: no PadStackDef, question 1961).
                 let (Some(number), Ok(copper)) = (&pad.number, super::pad::copper(pad)) else {
                     continue;
                 };
@@ -324,6 +327,7 @@ fn stackup(st: &super::stackup::Stackup, names: &[String]) -> Vec<ipc::StackLaye
                 material,
                 er_ppm,
                 loss_ppm,
+                ..
             } => {
                 k += 1;
                 ipc::StackLayer::Dielectric {

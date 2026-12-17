@@ -362,7 +362,39 @@ fuzz_target!(|data: &[u8]| {
                         .into_iter()
                         .map(|o| format!("{} {}\n", o.reference, o.hash))
                         .collect::<String>();
-                    Ok((serde_json::to_string(&c.findings).unwrap(), fab, rows, legal, scene))
+                    // ryueda 17.A: near from the board's middle, the
+                    // overlaps, describe, and the unroute walk from every
+                    // part: answers or typed refusals, only tracks and vias
+                    // walked, the same on one thread and eight.
+                    let mid = ryu_board::geom::Point::new(20_000_000, 20_000_000);
+                    let near = match ryueda::board::near::within(
+                        &c.conn,
+                        &c.shapes,
+                        &ryueda::board::near::From::Point(mid),
+                        2_000_000,
+                        &Default::default(),
+                    ) {
+                        Ok(v) => v.iter().map(|n| format!("{} {}\n", n.reference, n.distance_nm)).collect::<String>(),
+                        Err(e) => {
+                            assert_ne!(e.code, ryueda::error::Code::Internal, "{e:?}");
+                            format!("{:?}", e.code)
+                        }
+                    };
+                    let over = [
+                        ryueda::board::near::Overlap::SilkMask,
+                        ryueda::board::near::Overlap::TrackCourtyard,
+                        ryueda::board::near::Overlap::ViaPad,
+                    ]
+                    .into_iter()
+                    .map(|k| serde_json::to_string(&ryueda::board::near::overlaps(&c.conn, &c.shapes, &c.rules, k, None)).unwrap())
+                    .collect::<String>();
+                    let described = serde_json::to_string(&ryueda::board::describe::parts(&c.conn, &c.shapes, &[])).unwrap();
+                    let g = ryueda::board::unroute::Graph::of(&c.conn);
+                    let occs: Vec<String> = c.shapes.courtyards.iter().map(|ct| ct.occurrence.clone()).collect();
+                    let walked = g.from_parts(&occs, &Default::default());
+                    assert!(walked.iter().all(ryueda::board::unroute::Thing::routed), "{walked:?}");
+                    let queries = format!("{near}{over}{described}{walked:?}");
+                    Ok((serde_json::to_string(&c.findings).unwrap(), fab, rows, legal, scene, queries))
                 }
                 Err(e) => Err(e.code),
             })

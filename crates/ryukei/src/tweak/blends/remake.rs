@@ -8,6 +8,7 @@
 use super::recognise::{self, size};
 use super::{DeleteBlends, RecogniseOptions, Recognised, Recognition};
 use crate::blend::{BlendKind, Chamfer, EdgeBlend};
+use crate::name::Derive;
 use crate::name::{Event, Journal, Name, OpKey};
 use crate::topo::{Body, EntityId, FaceId};
 use crate::tweak::delete::{DeleteSpec, Heal, delete_faces_in};

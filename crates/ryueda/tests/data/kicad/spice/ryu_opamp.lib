@@ -1,0 +1,8 @@
+* RYU_OPAMP: a single-pole macromodel written for ryueda's tests
+.include ryu_opamp_parts.lib
+.SUBCKT RYU_OPAMP in+ in- vcc vee out PARAMS: GAIN=1e5
+E1 mid 0 in+ in- {GAIN}
+R1 mid out 100
+D1 out vcc DLIM
+D2 vee out DLIM
+.ENDS RYU_OPAMP

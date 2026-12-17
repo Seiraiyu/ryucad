@@ -79,12 +79,28 @@ pub struct Session {
     /// most recently used first: dropped whenever the project is read
     /// again ([`Session::set_project`]).
     netlists: Vec<(crate::id::Id, std::sync::Arc<crate::netlist::Netlist>)>,
+    /// The last [`crate::sim::cache::SESSION`] testbench runs, by key,
+    /// most recently used first (12.C): a key names every input, so
+    /// nothing drops them but newer runs.
+    pub(crate) sims: crate::sim::cache::Memo,
+    /// The last [`crate::si::cache::SESSION`] channel networks, by key,
+    /// most recently used first (ryueda 12.D).
+    pub(crate) channels: crate::si::cache::Memo,
     /// What the request's writes spent by phase (#1050), taken by the
     /// daemon into its timings.
     phases: Vec<(&'static str, std::time::Duration)>,
     /// Each of the last [`BOARDS`] boards' flattened shapes (ryueda
     /// 14.A): those its last scene drew, most recently used first.
     flattened: Vec<(crate::id::Id, crate::board::scene::Flattened)>,
+    /// Each of the last [`BOARDS`] boards' scene owners with the key
+    /// ([`Session::board_key`]) they were built at (ryueda 19.C): a query
+    /// of an unchanged board reuses them rather than gathering 60,000
+    /// owners again.
+    owners_kept: Vec<(
+        crate::id::Id,
+        String,
+        std::sync::Arc<Vec<crate::board::scene::Owner>>,
+    )>,
     /// Each of the last [`BOARDS`] boards' scene tokens (ryueda 14.A, the
     /// owner's choice (a)): the owners' hashes of the last few scenes
     /// answered, so a window's `since` gets only what moved. At any
@@ -168,6 +184,13 @@ pub fn tracks(rel: &str) -> bool {
     use crate::import::record::IMPORTS;
     use crate::library::DIR as LIBRARY;
     use crate::pdm::{PROPERTIES, RELEASES};
+    use crate::sim::bench::SIMS;
+    // Recorded reviews and their checklists (12.F) and comments (19.A):
+    // without them here, a file event read the project again without
+    // them, and a write after it made one over an ID already taken.
+    use crate::comment::COMMENTS;
+    use crate::dreview::checklist::CHECKLISTS_DIR;
+    use crate::dreview::record::REVIEW;
     let p: Vec<&str> = rel.split('/').collect();
     if p.iter().any(|s| s.is_empty() || *s == "..") {
         return false;
@@ -175,9 +198,11 @@ pub fn tracks(rel: &str) -> bool {
     match p.as_slice() {
         [f] => crate::project::ROOT_FILES.contains(f),
         [d, _] => [
-            DESIGNS, RAILS, CLASSES, PRESETS, IMPORTS, PROPERTIES, LIBRARY, BLOCKS, BOARDS,
+            DESIGNS, RAILS, CLASSES, PRESETS, IMPORTS, SIMS, PROPERTIES, LIBRARY, BLOCKS, BOARDS,
+            REVIEW, COMMENTS,
         ]
         .contains(d),
+        [d, c, _] if *d == REVIEW => *c == CHECKLISTS_DIR,
         [d, _, _] => [RELEASES, BLOCKS, BOARDS, LIBRARY].contains(d),
         [d, _, _, _] => [BLOCKS, BOARDS].contains(d),
         _ => false,
@@ -201,10 +226,7 @@ impl ryu_session::fresh::Tracked for crate::Eda {
 
     fn keep(rel: &str) -> bool {
         let first = rel.split('/').next().unwrap_or_default();
-        crate::project::ROOT_FILES.contains(&rel)
-            || crate::git::FOLDERS.contains(&first)
-            || first == crate::board::preset::PRESETS
-            || first == crate::import::record::IMPORTS
+        crate::project::ROOT_FILES.contains(&rel) || crate::git::FOLDERS.contains(&first)
     }
 
     fn listed_at(root: &Path, rel: &str) -> Result<Vec<(PathBuf, std::fs::Metadata)>> {
@@ -311,12 +333,15 @@ impl Session {
             fetched: None,
             lives: Vec::new(),
             flattened: Vec::new(),
+            owners_kept: Vec::new(),
             scene_tokens: Vec::new(),
             boards_at: Vec::new(),
             befores: Vec::new(),
             dry: None,
             brief: false,
             netlists: Vec::new(),
+            sims: Vec::new(),
+            channels: Vec::new(),
             phases: Vec::new(),
         })
     }
@@ -428,6 +453,28 @@ impl Session {
         let owners = crate::board::scene::owners_with(&shapes, &mut from, &mut used);
         self.flattened.insert(0, (board.clone(), used));
         self.flattened.truncate(BOARDS);
+        Ok(owners)
+    }
+
+    /// [`Session::board_scene_owners`], kept while the board, the project,
+    /// its libraries and its blocks are unchanged (ryueda 19.C's queries).
+    pub fn board_scene_owners_kept(
+        &mut self,
+        board: &crate::id::Id,
+    ) -> Result<std::sync::Arc<Vec<crate::board::scene::Owner>>> {
+        let key = self.board_key(board)?;
+        if let Some(i) = self.owners_kept.iter().position(|(b, _, _)| b == board) {
+            let hit = self.owners_kept.remove(i);
+            if hit.1 == key {
+                let o = hit.2.clone();
+                self.owners_kept.insert(0, hit);
+                return Ok(o);
+            }
+        }
+        let owners = std::sync::Arc::new(self.board_scene_owners(board)?);
+        self.owners_kept
+            .insert(0, (board.clone(), key, owners.clone()));
+        self.owners_kept.truncate(BOARDS);
         Ok(owners)
     }
 
@@ -645,6 +692,12 @@ impl Session {
     /// Whether a dry run is in progress.
     pub fn is_dry(&self) -> bool {
         self.dry.is_some()
+    }
+
+    /// Whether a dry run has taken a project the files don't hold
+    /// ([`Session::preview`]): the session's project isn't the files'.
+    pub(crate) fn previewed(&self) -> bool {
+        matches!(self.dry, Some(Some(_)))
     }
 
     /// Takes `after` as the project without touching disk; each board the
@@ -993,12 +1046,23 @@ mod tests {
         let a = s.board_check(&id).unwrap();
         let b = s.board_check(&id).unwrap();
         assert!(std::sync::Arc::ptr_eq(&a, &b), "kept");
-        crate::board::cmd::edit(&mut s, "b", Some("C"), None, None, None, None, None).unwrap();
+        crate::board::cmd::edit(&mut s, "b", Some("C"), None, None, None, None, None, None)
+            .unwrap();
         // --layers and --stackup together (the protocol allows it; the
         // CLI's flags conflict) are refused, not one quietly winning.
         let both = serde_json::json!({"layers": []});
-        let e = crate::board::cmd::edit(&mut s, "b", None, None, None, Some(4), Some(&both), None)
-            .unwrap_err();
+        let e = crate::board::cmd::edit(
+            &mut s,
+            "b",
+            None,
+            None,
+            None,
+            Some(4),
+            Some(&both),
+            None,
+            None,
+        )
+        .unwrap_err();
         assert_eq!(e.code, crate::error::Code::InvalidParam);
         let c = s.board_check(&id).unwrap();
         assert!(
@@ -1031,7 +1095,8 @@ mod tests {
         let file = root.join("boards/b/board.json");
         let original = std::fs::read(&file).unwrap();
         // The board file changed: a rebuild, and the state before kept.
-        crate::board::cmd::edit(&mut s, "b", Some("C"), None, None, None, None, None).unwrap();
+        crate::board::cmd::edit(&mut s, "b", Some("C"), None, None, None, None, None, None)
+            .unwrap();
         let changed = std::sync::Arc::as_ptr(&s.board_check(&id).unwrap());
         assert_ne!(first, changed);
         assert_eq!(s.befores.len(), 1);
@@ -1182,12 +1247,16 @@ mod tests {
             "boards/b/placements/s1.u1.json",
             "boards/b/notes.json",
             "boards/stray",
+            "review/r1.json",
+            "review/checklists/power.json",
+            "comments/c1.json",
             // Not listed.
             "README.md",
             "designs/x/d.json",
             "releases/d.json",
             "library/a/b/c.json",
             "boards/b/a/b/c.json",
+            "review/notes/x.json",
             "other/z.json",
         ] {
             let p = path_of(&board, rel);
@@ -1215,6 +1284,7 @@ mod tests {
             "README.md",
             "designs/x/d.json",
             "boards/b/a/b/c.json",
+            "review/notes/x.json",
             "other/z.json",
         ] {
             assert!(!rels.contains(&f.to_owned()), "{f}: {rels:?}");

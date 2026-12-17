@@ -27,24 +27,85 @@ pub(crate) fn field<'a>(a: &'a Value, k: &str) -> Option<&'a Value> {
     a.get(k).filter(|v| !v.is_null())
 }
 
-/// The design's nets as the board names them.
-pub fn nets(p: &Project, design: &Id) -> Result<BTreeSet<String>> {
-    let n = crate::netlist::flatten(p, design)?;
-    Ok(n.nets
-        .iter()
-        .map(|x| super::occ::local(design, &x.id))
-        .collect())
+/// The design's nets as the board names them, and the names an agent may
+/// give them by: a rail's name (`rail:GND`, `rail:+5V`, any case) and a
+/// net's own name, where no other net has it (ryueda 11.F: an imported
+/// project's rails and nets have derived IDs, and round gate-kicad-1
+/// had to find `rail:i5wsvrhnoy` for `rail:+5V`).
+#[derive(Clone, Debug, Default)]
+pub struct Nets {
+    ids: BTreeSet<String>,
+    /// Lower-cased name to ID; `None` where two nets share the name.
+    names: std::collections::BTreeMap<String, Option<String>>,
 }
 
-/// The net `text` names (with or without the design's prefix).
-pub fn net_of(nets: &BTreeSet<String>, design: &Id, text: &str) -> Result<String> {
+impl Nets {
+    /// The nets `(id, name, rail?)` give, IDs as the board names them.
+    pub fn new<'a>(nets: impl IntoIterator<Item = (String, &'a str, bool)>) -> Nets {
+        let mut out = Nets::default();
+        for (id, name, rail) in nets {
+            let key = if rail {
+                format!("rail:{}", name.to_lowercase())
+            } else {
+                name.to_lowercase()
+            };
+            out.names
+                .entry(key)
+                .and_modify(|e| {
+                    if e.as_deref() != Some(id.as_str()) {
+                        *e = None;
+                    }
+                })
+                .or_insert_with(|| Some(id.clone()));
+            out.ids.insert(id);
+        }
+        out
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.ids.contains(id)
+    }
+}
+
+/// The design's nets as the board names them.
+pub fn nets(p: &Project, design: &Id) -> Result<Nets> {
+    let n = crate::netlist::flatten(p, design)?;
+    Ok(Nets::new(n.nets.iter().map(|x| {
+        (
+            super::occ::local(design, &x.id),
+            x.name.as_str(),
+            x.rail.is_some(),
+        )
+    })))
+}
+
+/// The net `text` names, as `net_of` takes it: `None` when it names
+/// none, refused when it names more than one.
+pub fn net_named(nets: &Nets, design: &Id, text: &str) -> Result<Option<String>> {
     let local = super::occ::local(design, text);
     if nets.contains(&local) {
-        return Ok(local);
+        return Ok(Some(local));
+    }
+    match nets.names.get(&local.to_lowercase()) {
+        Some(Some(id)) => Ok(Some(id.clone())),
+        Some(None) => Err(Error::new(
+            Code::BoardNetNotFound,
+            format!("design {design} has more than one net named {text}: give its ID; `ryueda netlist` lists them"),
+        )
+        .with("net", text)),
+        None => Ok(None),
+    }
+}
+
+/// The net `text` names: its ID (with or without the design's prefix),
+/// else a rail's name after `rail:` or a net's own name, in any case.
+pub fn net_of(nets: &Nets, design: &Id, text: &str) -> Result<String> {
+    if let Some(id) = net_named(nets, design, text)? {
+        return Ok(id);
     }
     Err(Error::new(
         Code::BoardNetNotFound,
-        format!("design {design} has no net {text}; `ryueda netlist` lists its nets and `ryueda board show B --pads` each pad's"),
+        format!("design {design} has no net {text}; `ryueda netlist` lists its nets (a rail by `rail:<name>` or `rail:<id>`) and `ryueda board show B --pads` each pad's"),
     )
     .with("net", text))
 }
@@ -78,6 +139,93 @@ pub(crate) fn positive(v: &Value, unit: Unit, param: &str) -> Result<i64> {
         return Err(invalid(format!("--{param} is a positive length"), param));
     }
     Ok(n)
+}
+
+/// `LAYER=SIZE` pairs (or an object of layer to size, as `--ops` gives
+/// them) as pairs of text.
+fn pairs_of(v: Option<&Value>) -> Result<Vec<String>> {
+    match v {
+        None => Ok(Vec::new()),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|x| {
+                x.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| invalid("--diameter-on takes LAYER=SIZE", "diameter-on"))
+            })
+            .collect(),
+        Some(Value::Object(o)) => Ok(o
+            .iter()
+            .map(|(l, v)| match v {
+                Value::String(t) => format!("{l}={t}"),
+                Value::Null => format!("{l}="),
+                other => format!("{l}={other}"),
+            })
+            .collect()),
+        Some(_) => Err(invalid(
+            "diameter_on is LAYER=SIZE pairs or an object of layer to size",
+            "diameter-on",
+        )),
+    }
+}
+
+/// `LAYER=SIZE` pairs into a via's per-layer diameters (ryueda 22.B); an
+/// empty SIZE takes a layer's out (edit only).
+fn diameters_on(
+    pairs: &[String],
+    unit: Unit,
+    n: usize,
+    into: &mut std::collections::BTreeMap<CopperLayer, i64>,
+) -> Result<()> {
+    for p in pairs {
+        let (layer, size) = p.split_once('=').ok_or_else(|| {
+            invalid(
+                format!("--diameter-on takes LAYER=SIZE, not {p}"),
+                "diameter-on",
+            )
+        })?;
+        let l = named_layer(layer, n, "diameter-on")?;
+        if size.is_empty() {
+            into.remove(&l);
+        } else {
+            let v = match size.parse::<i64>() {
+                Ok(nm) => Value::from(nm),
+                Err(_) => Value::String(size.into()),
+            };
+            into.insert(l, positive(&v, unit, "diameter-on")?);
+        }
+    }
+    Ok(())
+}
+
+/// `--unused`: keep, remove or remove_keep_ends (ryueda 22.B).
+fn unused_of(v: Option<&str>) -> Result<Option<crate::footprint::Unused>> {
+    v.map(|t| {
+        crate::footprint::Unused::parse(t).ok_or_else(|| {
+            invalid(
+                format!("--unused is keep, remove or remove_keep_ends, not {t}"),
+                "unused",
+            )
+        })
+    })
+    .transpose()
+}
+
+/// A via's per-layer diameters all on its span.
+fn stack_on_span(v: &Via, n: usize) -> Result<()> {
+    let Some((f, t)) = v.span(n) else {
+        return Ok(());
+    };
+    if v.layers
+        .keys()
+        .any(|l| !l.index(n).is_some_and(|i| f <= i && i <= t))
+    {
+        return Err(invalid(
+            "--diameter-on names a layer outside the via's span",
+            "diameter-on",
+        ));
+    }
+    Ok(())
 }
 
 /// Whether any ask names a point by reference: then the shapes are needed.
@@ -155,12 +303,32 @@ pub(crate) fn answer(session: &mut Session, id: &Id, made: Value, before: Before
     v
 }
 
+/// A board write that may add no DRC error unless `allow_errors` (#1565):
+/// certified as `route` is (refused with `route_blocked` and the findings
+/// when it adds an error naming what it wrote), else written as it is.
+fn guarded(
+    session: &mut Session,
+    id: &Id,
+    what: &str,
+    w: Writes,
+    ours: BTreeSet<String>,
+    before: &Before,
+    allow_errors: bool,
+) -> Result<()> {
+    if allow_errors {
+        commit(session, what, w)
+    } else {
+        super::routecmd::certify(session, id, what, w, &ours, before)
+    }
+}
+
 /// `board track add`: one track or several (all or nothing).
 pub fn track_add(
     session: &mut Session,
     board: &str,
     asks: Vec<Value>,
     expected: Option<&str>,
+    allow_errors: bool,
 ) -> Result<Value> {
     let (id, before) = start(session, board, expected)?;
     if asks.is_empty() {
@@ -180,6 +348,7 @@ pub fn track_add(
     let mut taken: BTreeSet<String> = b.tracks.keys().map(ToString::to_string).collect();
     let mut w = Writes::default();
     let mut made = Vec::new();
+    let mut ours = BTreeSet::new();
     for (i, a) in asks.iter().enumerate() {
         let net = field(a, "net")
             .and_then(Value::as_str)
@@ -213,12 +382,22 @@ pub fn track_add(
             taken.contains(s)
         })?;
         taken.insert(tid.to_string());
+        ours.insert(format!("{id}:track/{tid}"));
         let mut t = Track::straight(net, layer, width, points);
         t.path = contour;
         w.put(route_path(&id, TRACKS, &tid), &t, TRACK_KIND);
         made.push(json!({"id": tid, "reference": format!("{id}:track/{tid}"), "track": super::file::value(&t, TRACK_KIND)}));
     }
-    commit(session, &format!("board {id} track"), w)?;
+    drop(shapes);
+    guarded(
+        session,
+        &id,
+        &format!("board {id} track"),
+        w,
+        ours,
+        &before,
+        allow_errors,
+    )?;
     Ok(answer(session, &id, json!({"tracks": made}), before))
 }
 
@@ -234,6 +413,7 @@ pub fn track_edit(
     path: Option<&Value>,
     lock: Option<bool>,
     expected: Option<&str>,
+    allow_errors: bool,
 ) -> Result<Value> {
     let (id, before) = start(session, board, expected)?;
     let refs = path
@@ -292,7 +472,16 @@ pub fn track_edit(
     }
     let mut w = Writes::default();
     w.put(route_path(&id, TRACKS, &tid), &t, TRACK_KIND);
-    commit(session, &format!("board {id} track {tid}"), w)?;
+    let ours = BTreeSet::from([format!("{id}:track/{tid}")]);
+    guarded(
+        session,
+        &id,
+        &format!("board {id} track {tid}"),
+        w,
+        ours,
+        &before,
+        allow_errors,
+    )?;
     let made = json!({"tracks": [{"id": tid, "reference": format!("{id}:track/{tid}"), "track": super::file::value(&t, TRACK_KIND)}]});
     Ok(answer(session, &id, made, before))
 }
@@ -320,6 +509,7 @@ pub(crate) fn delete(
             KEEPOUTS => b.keepouts.contains_key(&rid),
             DRAWINGS => b.drawings.contains_key(&rid),
             super::file::POURS => b.pours.contains_key(&rid),
+            crate::si::channel::CHANNELS => b.channels.contains_key(&rid),
             _ => b.holes.contains_key(&rid),
         };
         if !held {
@@ -366,16 +556,23 @@ pub fn track_delete(
     delete(session, board, TRACKS, "track", ids, expected)
 }
 
-/// `board via edit`: a via locked against shoves, or unlocked (ryueda 8.A).
+/// `board via edit`: a via locked against shoves, or unlocked (ryueda
+/// 8.A); its per-layer diameters and unused rule (ryueda 22.B).
+#[allow(clippy::too_many_arguments)]
 pub fn via_edit(
     session: &mut Session,
     board: &str,
     via: &str,
     lock: Option<bool>,
+    diameter_on: &[String],
+    unused: Option<&str>,
     expected: Option<&str>,
 ) -> Result<Value> {
     let (id, before) = start(session, board, expected)?;
-    let b = &session.project().boards[&id];
+    let p = session.project();
+    let unit = p.manifest.default_unit;
+    let b = &p.boards[&id];
+    let n = super::stackup::copper_count(board_of(b)?);
     let vid = Id::parse(via, "via")?;
     let mut v = b
         .vias
@@ -385,10 +582,21 @@ pub fn via_edit(
         })?
         .item
         .clone()?;
-    match lock {
-        Some(l) => v.locked = l,
-        None => return Err(invalid("give --lock or --unlock", "lock")),
+    let unused = unused_of(unused)?;
+    if lock.is_none() && diameter_on.is_empty() && unused.is_none() {
+        return Err(invalid(
+            "give --lock, --unlock, --diameter-on or --unused",
+            "lock",
+        ));
     }
+    if let Some(l) = lock {
+        v.locked = l;
+    }
+    diameters_on(diameter_on, unit, n, &mut v.layers)?;
+    if let Some(u) = unused {
+        v.unused = u;
+    }
+    stack_on_span(&v, n)?;
     let mut w = Writes::default();
     w.put(route_path(&id, VIAS, &vid), &v, VIA_KIND);
     commit(session, &format!("board {id} via {vid}"), w)?;
@@ -420,6 +628,7 @@ pub fn via_add(
     board: &str,
     asks: Vec<Value>,
     expected: Option<&str>,
+    allow_errors: bool,
 ) -> Result<Value> {
     let (id, before) = start(session, board, expected)?;
     if asks.is_empty() {
@@ -439,6 +648,7 @@ pub fn via_add(
     let mut taken: BTreeSet<String> = b.vias.keys().map(ToString::to_string).collect();
     let mut w = Writes::default();
     let mut made = Vec::new();
+    let mut ours = BTreeSet::new();
     for (i, a) in asks.iter().enumerate() {
         let net = field(a, "net")
             .and_then(Value::as_str)
@@ -463,6 +673,7 @@ pub fn via_add(
             taken.contains(s)
         })?;
         taken.insert(vid.to_string());
+        ours.insert(format!("{id}:via/{vid}"));
         let n = super::stackup::copper_count(file);
         let end = |param: &str| -> Result<Option<CopperLayer>> {
             field(a, param)
@@ -474,7 +685,9 @@ pub fn via_add(
                 })
                 .transpose()
         };
-        let v = Via {
+        let mut v = Via {
+            layers: Default::default(),
+            unused: Default::default(),
             net,
             at,
             drill_nm: drill,
@@ -486,10 +699,25 @@ pub fn via_add(
         if v.span(n).is_none() {
             return Err(invalid("--from lies above --to", "from"));
         }
+        // Its stack and unused rule (ryueda 22.B).
+        diameters_on(&pairs_of(field(a, "diameter_on"))?, unit, n, &mut v.layers)?;
+        if let Some(u) = unused_of(field(a, "unused").and_then(Value::as_str))? {
+            v.unused = u;
+        }
+        stack_on_span(&v, n)?;
         w.put(route_path(&id, VIAS, &vid), &v, VIA_KIND);
         made.push(json!({"id": vid, "reference": format!("{id}:via/{vid}"), "via": super::file::value(&v, VIA_KIND)}));
     }
-    commit(session, &format!("board {id} via"), w)?;
+    drop(shapes);
+    guarded(
+        session,
+        &id,
+        &format!("board {id} via"),
+        w,
+        ours,
+        &before,
+        allow_errors,
+    )?;
     Ok(answer(session, &id, json!({"vias": made}), before))
 }
 
@@ -499,6 +727,7 @@ pub fn hole_add(
     board: &str,
     asks: Vec<Value>,
     expected: Option<&str>,
+    allow_errors: bool,
 ) -> Result<Value> {
     let (id, before) = start(session, board, expected)?;
     if asks.is_empty() {
@@ -510,6 +739,7 @@ pub fn hole_add(
     let mut taken: BTreeSet<String> = b.holes.keys().map(ToString::to_string).collect();
     let mut w = Writes::default();
     let mut made = Vec::new();
+    let mut ours = BTreeSet::new();
     for (i, a) in asks.iter().enumerate() {
         let at = coord::point(
             field(a, "at").ok_or_else(|| invalid(format!("hole {i} needs --at"), "at"))?,
@@ -524,6 +754,7 @@ pub fn hole_add(
             taken.contains(s)
         })?;
         taken.insert(hid.to_string());
+        ours.insert(format!("{id}:hole/{hid}"));
         let h = Hole {
             mcad: None,
             at,
@@ -532,7 +763,15 @@ pub fn hole_add(
         w.put(route_path(&id, HOLES, &hid), &h, HOLE_KIND);
         made.push(json!({"id": hid, "reference": format!("{id}:hole/{hid}"), "hole": super::file::value(&h, HOLE_KIND)}));
     }
-    commit(session, &format!("board {id} hole"), w)?;
+    guarded(
+        session,
+        &id,
+        &format!("board {id} hole"),
+        w,
+        ours,
+        &before,
+        allow_errors,
+    )?;
     Ok(answer(session, &id, json!({"holes": made}), before))
 }
 
@@ -545,5 +784,61 @@ pub fn asks(ops: Option<Value>, one: Value) -> Result<Vec<Value>> {
             "--ops is a JSON list of one or more objects",
             "ops",
         )),
+    }
+}
+
+#[cfg(test)]
+mod net_tests {
+    use super::*;
+
+    fn nets() -> Nets {
+        Nets::new([
+            ("rail:i5wsvrhnoy".to_owned(), "+5V", true),
+            ("rail:vutgvrxr72".to_owned(), "GND", true),
+            ("j6qwo25f7w".to_owned(), "A0", false),
+            ("s1/k2".to_owned(), "SDA", false),
+            ("s2/k2".to_owned(), "SDA", false),
+        ])
+    }
+
+    #[test]
+    fn a_net_is_named_by_its_id_a_rail_by_its_name() {
+        // gate-kicad-1: `--net rail:+5V` and `rail:GND` were refused.
+        let d = Id::parse("ch7buwfeyl", "design").unwrap();
+        let n = nets();
+        assert_eq!(
+            net_of(&n, &d, "rail:i5wsvrhnoy").unwrap(),
+            "rail:i5wsvrhnoy"
+        );
+        assert_eq!(net_of(&n, &d, "rail:+5V").unwrap(), "rail:i5wsvrhnoy");
+        assert_eq!(net_of(&n, &d, "rail:gnd").unwrap(), "rail:vutgvrxr72");
+        assert_eq!(
+            net_of(&n, &d, "ch7buwfeyl:rail:GND").unwrap(),
+            "rail:vutgvrxr72"
+        );
+        assert_eq!(net_of(&n, &d, "a0").unwrap(), "j6qwo25f7w");
+        // A rail's name isn't a net's, nor a net's a rail's.
+        assert!(net_of(&n, &d, "GND").is_err());
+        assert!(net_of(&n, &d, "rail:A0").is_err());
+    }
+
+    #[test]
+    fn a_name_two_nets_share_is_refused_by_name() {
+        let d = Id::parse("ch7buwfeyl", "design").unwrap();
+        let e = net_of(&nets(), &d, "SDA").unwrap_err();
+        assert_eq!(e.code, Code::BoardNetNotFound);
+        assert!(e.message.contains("more than one"), "{}", e.message);
+        assert_eq!(net_of(&nets(), &d, "s1/k2").unwrap(), "s1/k2");
+        // As `board render --net` takes it: unknown is None (its own
+        // refusal follows), a shared name refused (review of PR #1598).
+        assert_eq!(net_named(&nets(), &d, "nope").unwrap(), None);
+        assert_eq!(
+            net_named(&nets(), &d, "SDA").unwrap_err().code,
+            Code::BoardNetNotFound
+        );
+        assert_eq!(
+            net_named(&nets(), &d, "rail:gnd").unwrap().as_deref(),
+            Some("rail:vutgvrxr72")
+        );
     }
 }

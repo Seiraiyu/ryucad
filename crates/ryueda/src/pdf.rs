@@ -11,7 +11,7 @@ use ryusch::font::Anchor;
 use ryusch::geom::{Nm, Point};
 use ryusch::paint::{DASH, Item, LINE};
 use ryusch::style::Rgb;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use ryu_draw::pdf::Mark;
 
@@ -32,7 +32,10 @@ pub struct Link {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Page {
     pub paper: [Nm; 2],
-    pub title: TitleBlock,
+    /// What the page draws round its sheet, in the paper's frame: the
+    /// zone marks and the title block (`title_block::under`), the border
+    /// aside (the PDF strokes it itself).
+    pub under: Vec<Item>,
     /// The sheet's lower left corner on the paper.
     pub origin: Point,
     pub items: Vec<Item>,
@@ -168,9 +171,8 @@ pub fn zone_items(paper: [Nm; 2]) -> Vec<Item> {
 }
 
 /// What a window draws round a sheet (plan 3.B), in `look`: the border
-/// the PDF strokes at [`FRAME`], the zone marks and the title block, in
-/// the paper's frame.
-pub fn paper_items(paper: [Nm; 2], t: &TitleBlock, look: &ryusch::style::Look) -> Vec<Item> {
+/// at [`FRAME`], then `under` (the zone marks and the title block).
+pub fn paper_items(paper: [Nm; 2], under: Vec<Item>, look: &ryusch::style::Look) -> Vec<Item> {
     let (x0, y0, x1, y1) = (FRAME, FRAME, paper[0] - FRAME, paper[1] - FRAME);
     let mut out = vec![Item::Polyline {
         points: vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]],
@@ -179,8 +181,7 @@ pub fn paper_items(paper: [Nm; 2], t: &TitleBlock, look: &ryusch::style::Look) -
         width: LINE,
         dash: false,
     }];
-    out.extend(zone_items_in(paper, look));
-    out.extend(title_items_in(paper, t, look));
+    out.extend(under);
     out
 }
 
@@ -257,11 +258,7 @@ fn chars(pages: &[Page]) -> (BTreeSet<char>, BTreeSet<char>) {
     let mut regular: BTreeSet<char> = BTreeSet::new();
     let mut bold: BTreeSet<char> = BTreeSet::new();
     for p in pages {
-        let extra: Vec<Item> = zone_items(p.paper)
-            .into_iter()
-            .chain(title_items(p.paper, &p.title))
-            .collect();
-        for it in extra.iter().chain(&p.items) {
+        for it in p.under.iter().chain(&p.items) {
             if let Item::Text { text, bold: b, .. } = it {
                 if *b {
                     bold.extend(text.chars());
@@ -295,7 +292,7 @@ fn colour(c: Rgb) -> Colour {
 }
 
 /// Draws one item at `origin` on the page.
-fn draw(c: &mut Canvas, origin: Point, it: &Item) {
+fn draw(c: &mut Canvas, origin: Point, it: &Item, images: &BTreeMap<[u8; 32], usize>) {
     let at = |q: Point| on(origin, q);
     let atf = |q: [f64; 2]| [origin[0] as f64 + q[0], origin[1] as f64 + q[1]];
     let stroke = |c: &mut Canvas, s: Rgb, w: Nm| {
@@ -493,9 +490,55 @@ fn draw(c: &mut Canvas, origin: Point, it: &Item) {
                 c.text(text, at([px, py]), *size as f64, dir);
             }
         }
+        Item::Image { rect, png } => {
+            if let Some(i) = images.get(blake3::hash(png).as_bytes()) {
+                c.image(
+                    *i,
+                    at(rect.min),
+                    [rect.width() as f64, rect.height() as f64],
+                );
+            }
+        }
         Item::Begin(l) => c.begin_layer(l.index()),
         Item::End => c.end_layer(),
     }
+}
+
+/// Each distinct PNG the pages draw, in first-drawn order, decoded for
+/// the PDF: its RGB and its alpha (dropped when opaque).
+fn images(pages: &[Page]) -> (Vec<ryu_draw::pdf::Image>, BTreeMap<[u8; 32], usize>) {
+    let mut list = Vec::new();
+    let mut index = BTreeMap::new();
+    for p in pages {
+        for it in p.under.iter().chain(&p.items) {
+            let Item::Image { png, .. } = it else {
+                continue;
+            };
+            let key = *blake3::hash(png).as_bytes();
+            if index.contains_key(&key) {
+                continue;
+            }
+            let Ok(px) = resvg::tiny_skia::Pixmap::decode_png(png) else {
+                continue;
+            };
+            let mut rgb = Vec::with_capacity(px.pixels().len() * 3);
+            let mut alpha = Vec::with_capacity(px.pixels().len());
+            for c in px.pixels() {
+                let c = c.demultiply();
+                rgb.extend([c.red(), c.green(), c.blue()]);
+                alpha.push(c.alpha());
+            }
+            let opaque = alpha.iter().all(|a| *a == 255);
+            index.insert(key, list.len());
+            list.push(ryu_draw::pdf::Image {
+                width: px.width(),
+                height: px.height(),
+                rgb,
+                alpha: (!opaque).then_some(alpha),
+            });
+        }
+    }
+    (list, index)
 }
 
 /// The PDF of `pages`, with `marks` as its bookmarks and `title` its
@@ -508,7 +551,9 @@ pub fn write(title: &str, pages: &[Page], marks: &[Mark]) -> Vec<u8> {
         pt: PT,
         chars: regular,
     };
+    let (images, index) = images(pages);
     let extras = ryu_draw::pdf::Extras {
+        images,
         bold_chars: bold,
         layers: ryusch::paint::Layer::ALL
             .iter()
@@ -546,14 +591,11 @@ pub fn write(title: &str, pages: &[Page], marks: &[Mark]) -> Vec<u8> {
             ],
         );
         c.stroke();
-        for it in zone_items(page.paper) {
-            draw(c, [0, 0], &it);
-        }
-        for it in title_items(page.paper, &page.title) {
-            draw(c, [0, 0], &it);
+        for it in &page.under {
+            draw(c, [0, 0], it, &index);
         }
         for it in &page.items {
-            draw(c, page.origin, it);
+            draw(c, page.origin, it, &index);
         }
     })
 }
@@ -561,6 +603,26 @@ pub fn write(title: &str, pages: &[Page], marks: &[Mark]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pages_logo_is_drawn_once_however_many_pages_show_it() {
+        let png: std::sync::Arc<[u8]> = crate::library::tests::tiny_png().into();
+        let logo = Item::Image {
+            rect: ryusch::geom::Rect::new([0, 0], [1_000_000, 1_000_000]),
+            png: png.clone(),
+        };
+        let page = |items: Vec<Item>| Page {
+            paper: [210_000_000, 297_000_000],
+            under: vec![logo.clone()],
+            origin: [0, 0],
+            items,
+            links: vec![],
+        };
+        let bytes = write("t", &[page(vec![]), page(vec![])], &[]);
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!(text.matches("/Subtype /Image").count(), 1, "one XObject");
+        assert_eq!(text.matches("/Im1 Do").count(), 2);
+    }
 
     #[test]
     fn the_paper_in_a_look_is_the_pdfs_in_the_default_one() {
@@ -579,7 +641,9 @@ mod tests {
         // In the dark look every line and text takes the dark colours.
         let dark = Look::builtin(Theme::Dark);
         let ink = [dark.role(Role::Text), dark.role(Role::Name)];
-        let items = paper_items(a3, &t, &dark);
+        let mut under = zone_items_in(a3, &dark);
+        under.extend(title_items_in(a3, &t, &dark));
+        let items = paper_items(a3, under, &dark);
         assert_eq!(
             items.len(),
             1 + zone_items(a3).len() + title_items(a3, &t).len()
@@ -598,17 +662,26 @@ mod tests {
         assert_eq!(points[0], [FRAME, FRAME]);
     }
 
+    fn title_of(text: &str) -> TitleBlock {
+        TitleBlock {
+            title: "Sensor board".into(),
+            number: "SB-1".into(),
+            organisation: "Seiraiyu".into(),
+            design_block: format!("design · top · {text}"),
+            revision: "B".into(),
+            date: "2026-11-11".into(),
+            sheet: "1/2".into(),
+        }
+    }
+
     fn page(text: &str, links: Vec<Link>) -> Page {
         Page {
             paper: [420_000_000, 297_000_000],
-            title: TitleBlock {
-                title: "Sensor board".into(),
-                number: "SB-1".into(),
-                organisation: "Seiraiyu".into(),
-                design_block: format!("design · top · {text}"),
-                revision: "B".into(),
-                date: "2026-11-11".into(),
-                sheet: "1/2".into(),
+            under: {
+                let paper = [420_000_000, 297_000_000];
+                let mut u = zone_items(paper);
+                u.extend(title_items(paper, &title_of(text)));
+                u
             },
             origin: [10_000_000, 10_000_000],
             items: vec![
@@ -679,7 +752,7 @@ mod tests {
         assert!(text.contains("/ToUnicode"));
         assert!(text.contains("/Title (Sheet 2)"));
         assert!(!text.contains("/CreationDate") && !text.contains("/ID"));
-        let items = title_items([420_000_000, 297_000_000], &pages[0].title);
+        let items = title_items([420_000_000, 297_000_000], &title_of("A"));
         let texts: Vec<&str> = items
             .iter()
             .filter_map(|i| match i {

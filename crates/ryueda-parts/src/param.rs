@@ -30,7 +30,7 @@ pub enum Kind {
 
 /// The vocabulary: each name, its kind and an example of its values.
 /// Later stages add names; these never change.
-pub const VOCABULARY: [(&str, Kind, &str); 13] = [
+pub const VOCABULARY: [(&str, Kind, &str); 16] = [
     ("resistance", Kind::Quantity(Dim::RESISTANCE), "4.7 kOhm"),
     ("capacitance", Kind::Quantity(Dim::CAPACITANCE), "100 nF"),
     ("inductance", Kind::Quantity(Dim::INDUCTANCE), "2.2 uH"),
@@ -52,6 +52,15 @@ pub const VOCABULARY: [(&str, Kind, &str); 13] = [
         "-55 °C to 125 °C",
     ),
     ("mounting", Kind::Mounting, "smd"),
+    // Design review (ryueda 12.F): a crystal's load, an LED's forward
+    // voltage, a regulator's feedback reference.
+    (
+        "load_capacitance",
+        Kind::Quantity(Dim::CAPACITANCE),
+        "20 pF",
+    ),
+    ("forward_voltage", Kind::Quantity(Dim::VOLTAGE), "2 V"),
+    ("reference_voltage", Kind::Quantity(Dim::VOLTAGE), "0.8 V"),
 ];
 
 /// How sources spell each vocabulary name, letters and digits only in
@@ -59,7 +68,7 @@ pub const VOCABULARY: [(&str, Kind, &str); 13] = [
 /// import and every adapter, so a part from any source has the same
 /// names. Bare `voltage`, `current` and `power` are left out: on a
 /// regulator they mean its output, not a rating.
-const SPELLINGS: [(&str, &[&str]); 13] = [
+const SPELLINGS: [(&str, &[&str]); 16] = [
     ("resistance", &["resistance"]),
     ("capacitance", &["capacitance"]),
     ("inductance", &["inductance"]),
@@ -104,6 +113,15 @@ const SPELLINGS: [(&str, &[&str]); 13] = [
         ],
     ),
     ("mounting", &["mounting", "mountingtype"]),
+    ("load_capacitance", &["loadcapacitance"]),
+    (
+        "forward_voltage",
+        &["forwardvoltage", "voltageforward", "voltageforwardvfmax"],
+    ),
+    (
+        "reference_voltage",
+        &["referencevoltage", "feedbackvoltage", "voltagereference"],
+    ),
 ];
 
 /// The vocabulary name a source's parameter name stands for, if any.
@@ -178,7 +196,7 @@ pub fn quantity(text: &str, dim: Dim) -> Option<Dec> {
 }
 
 /// An SI value of `dim` as the text [`quantity`] reads back to the same
-/// value: the float's shortest decimal, then the prefix that leaves 1 to
+/// value: the float rounded to 15 significant digits (#1485), then the prefix that leaves 1 to
 /// 999 before the point (`1e-7` F is `100 nF`), `p` and `G` at the ends.
 /// `None` for a value that isn't finite or a dimension that isn't
 /// electrical.
@@ -186,9 +204,21 @@ pub fn si_text(si: f64, dim: Dim) -> Option<String> {
     if !si.is_finite() {
         return None;
     }
+    dec_text(decimal(si)?, dim)
+}
+
+/// The digits a float's text is rounded to (#1485): every f64 holds 15.
+const FLOAT_DIGITS: u32 = 15;
+
+/// A float as an exact decimal of [`FLOAT_DIGITS`], so `1e-7 × (1 + ε)`
+/// is `1e-7`.
+fn decimal(x: f64) -> Option<Dec> {
+    Some(Dec::parse(&format!("{x:e}"))?.round(FLOAT_DIGITS))
+}
+
+/// An exact SI value of `dim` as [`si_text`] writes it.
+fn dec_text(v: Dec, dim: Dim) -> Option<String> {
     let (_, _, symbol) = Dim::ELECTRICAL.iter().find(|(_, d, _)| *d == dim)?;
-    // Rust writes an f64 as the shortest text that reads back to it.
-    let v = Dec::parse(&format!("{si}"))?;
     if v == Dec::ZERO {
         return Some(format!("0 {symbol}"));
     }
@@ -207,15 +237,27 @@ pub fn si_text(si: f64, dim: Dim) -> Option<String> {
     Some(format!("{} {prefix}{symbol}", v.shift(-by)?))
 }
 
+/// A vocabulary quantity's text as [`si_text`] writes it, when stored text
+/// differs (#1485: caches synced before ryueda 0.3.2 hold
+/// `100.00000000000001 nF`). `None` when there's nothing to tidy.
+pub fn tidy(name: &str, text: &str) -> Option<String> {
+    let Kind::Quantity(dim) = kind_of(name)? else {
+        return None;
+    };
+    let exact = quantity(text, dim)?;
+    let round = exact.round(FLOAT_DIGITS);
+    if round == exact {
+        return None;
+    }
+    dec_text(round, dim)
+}
+
 /// A fraction as a percentage (`0.01` is `1%`).
 pub fn percent_text(fraction: f64) -> Option<String> {
     if !fraction.is_finite() {
         return None;
     }
-    Some(format!(
-        "{}%",
-        Dec::parse(&format!("{fraction}"))?.shift(2)?
-    ))
+    Some(format!("{}%", decimal(fraction)?.shift(2)?))
 }
 
 /// A range in °C as the vocabulary writes it.
@@ -223,10 +265,7 @@ pub fn range_text(low: f64, high: f64) -> Option<String> {
     if !(low.is_finite() && high.is_finite()) {
         return None;
     }
-    let (a, b) = (
-        Dec::parse(&format!("{low}"))?,
-        Dec::parse(&format!("{high}"))?,
-    );
+    let (a, b) = (decimal(low)?, decimal(high)?);
     (a <= b).then(|| format!("{a} °C to {b} °C"))
 }
 
@@ -266,7 +305,9 @@ pub fn read_kind(kind: Kind, text: &str) -> Option<Value> {
     match kind {
         Kind::Quantity(dim) => Some(Value::Quantity {
             dim,
-            si: quantity(t, dim)?,
+            // Text a cache stored with a float's error (#1485) reads as
+            // the value it stands for.
+            si: quantity(t, dim)?.round(FLOAT_DIGITS),
         }),
         Kind::Tolerance => tolerance(t),
         Kind::TemperatureCoefficient => per_kelvin(t),
@@ -373,6 +414,31 @@ mod tests {
             .unwrap_or_else(|e| panic!("{name}={text}: {e}"))
     }
 
+    /// #1485: a float with its rounding error is written as the value it
+    /// stands for, and stored text with the error reads as that value.
+    #[test]
+    fn floats_and_stored_text_carry_no_rounding_error() {
+        let c = Dim::CAPACITANCE;
+        for (si, text) in [
+            (1.0000000000000001e-7, "100 nF"),
+            (9.999999999999999e-6, "10 uF"),
+            (9.999999999999999e-5, "100 uF"),
+            (2.2000000000000003e-9, "2.2 nF"),
+            (4.700000000000001e-9, "4.7 nF"),
+        ] {
+            assert_eq!(si_text(si, c).as_deref(), Some(text), "{si}");
+        }
+        let have = read_kind(Kind::Quantity(c), "100.00000000000001 nF").unwrap();
+        let asked = read_kind(Kind::Quantity(c), "100nF").unwrap();
+        assert_eq!(have, asked);
+        assert_eq!(
+            tidy("capacitance", "100.00000000000001 nF").as_deref(),
+            Some("100 nF")
+        );
+        assert_eq!(tidy("capacitance", "100 nF"), None);
+        assert_eq!(tidy("package", "0402"), None);
+    }
+
     #[test]
     fn values_read_by_value_not_text() {
         assert_eq!(v("capacitance", "100nF"), v("capacitance", "0.1 uF"));
@@ -415,6 +481,31 @@ mod tests {
         assert_eq!(v("mounting", "SMD"), Value::Mounting(Mounting::Smd));
         assert!(read("colour", "red").is_none());
         assert_eq!(names().len(), VOCABULARY.len());
+    }
+
+    #[test]
+    fn design_reviews_names_read_as_quantities() {
+        assert_eq!(
+            v("load_capacitance", "20 pF"),
+            v("load_capacitance", "0.02 nF")
+        );
+        assert!(matches!(
+            v("forward_voltage", "2.1 V"),
+            Value::Quantity {
+                dim: Dim::VOLTAGE,
+                ..
+            }
+        ));
+        assert_eq!(
+            v("reference_voltage", "800 mV"),
+            v("reference_voltage", "0.8 V")
+        );
+        assert_eq!(name_for("Load Capacitance"), Some("load_capacitance"));
+        assert_eq!(
+            name_for("Voltage - Forward (Vf) (Max)"),
+            Some("forward_voltage")
+        );
+        assert_eq!(name_for("Voltage - Reference"), Some("reference_voltage"));
     }
 
     #[test]

@@ -243,12 +243,18 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
                 placed: BTreeMap::new(),
             },
             join: super::connect::Join::Global,
+            scope: crate::import::record::NetScope {
+                mode: "automatic".into(),
+                resolved: "global".into(),
+                because: "no schematic".into(),
+            },
             translated: BTreeMap::new(),
         }
     } else {
         design::join(&stem, &project, &sheets, &mut notes)?
     };
     let mut design = joined.built.design.clone();
+    m.scope = (!sheets.is_empty()).then(|| joined.scope.clone());
     // The board.
     let mut board_fps: BTreeMap<String, LibFootprint> = BTreeMap::new();
     let mut board_fp_of: BTreeMap<Key, String> = BTreeMap::new();
@@ -483,16 +489,20 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
     };
     let (components, per) = parts::components(&devices, footprint_of);
     for d in &devices {
-        if d.drawn.dropped.sim > 0 {
+        if !d.drawn.dropped.sim.is_empty() {
+            let models = d.drawn.dropped.sim.join(", ");
             notes.push(
                 Note::warning(
                     Code::ImportSimModelDropped,
                     "library",
                     &d.symbol,
-                    "a simulation model: ryueda holds no simulation data yet",
+                    &format!(
+                        "simulation model {models} isn't imported: Altium keeps it in a model file the project doesn't list"
+                    ),
                 )
                 .with("field", "SIM")
-                .with("reason", "no_binding"),
+                .with("model", &models)
+                .with("reason", "no_model_file"),
             );
         }
         if footprint_of(d).is_none()
@@ -616,10 +626,23 @@ pub(crate) mod tests {
     /// `small`'s project with a board placing R1 at (1000, 500) mil,
     /// turned 90°, on the bottom, its designator text `des`.
     pub fn with_board(dir: &Path, des: &str, uid: &str) -> PathBuf {
-        use crate::altium::pcb::tests::{board6, props_data, text, track, via};
+        use crate::altium::pcb::tests::{board6, via};
+        with_board_vias(
+            dir,
+            des,
+            uid,
+            &board6(2000, 1000),
+            &via(1, [500_000, 500_000], 240_000, 120_000, [1, 32]),
+        )
+    }
+
+    /// [`with_board`] with its board's `Board6` record and its vias given
+    /// (ryueda 22.B).
+    pub fn with_board_vias(dir: &Path, des: &str, uid: &str, board: &str, vias: &[u8]) -> PathBuf {
+        use crate::altium::pcb::tests::{props_data, text, track};
         let p = small(dir);
         let mut b = ryu_cfb::testing::Builder::default();
-        b.stream("Board6/Data", &props_data(&[&board6(2000, 1000)]));
+        b.stream("Board6/Data", &props_data(&[board]));
         b.stream("Nets6/Data", &props_data(&["|NAME=+5V", "|NAME=GND"]));
         b.stream(
             "Components6/Data",
@@ -632,16 +655,13 @@ pub(crate) mod tests {
         tracks.extend(track(1, 0xFFFF, [0, 0], [0, 1_000_000], 100_000));
         tracks.extend(track(1, 0, [0, 0], [1_000_000, 0], 100_000));
         b.stream("Tracks6/Data", &tracks);
-        b.stream(
-            "Vias6/Data",
-            &via(1, [500_000, 500_000], 240_000, 120_000, [1, 32]),
-        );
+        b.stream("Vias6/Data", vias);
         let square = "|KIND0=0|VX0=0mil|VY0=0mil|KIND1=0|VX1=500mil|VY1=0mil|KIND2=0|VX2=500mil|VY2=500mil|KIND3=0|VX3=0mil|VY3=500mil";
         b.stream(
             "Polygons6/Data",
             &props_data(&[
-                &format!("|LAYER=TOP|NET=1|POLYGONTYPE=Polygon|HATCHSTYLE=Solid|POURINDEX=1|REMOVEDEAD=FALSE|MINPRIMLENGTH=3mil|UNIQUEID=PA{square}"),
-                &format!("|LAYER=TOP|NET=0|POLYGONTYPE=Polygon|HATCHSTYLE=Solid|POURINDEX=0|UNIQUEID=PB{square}"),
+                &format!("|LAYER=TOP|NET=1|POLYGONTYPE=Polygon|HATCHSTYLE=Solid|POURINDEX=46|REMOVEDEAD=FALSE|MINPRIMLENGTH=3mil|UNIQUEID=PA{square}"),
+                &format!("|LAYER=TOP|NET=0|POLYGONTYPE=Polygon|HATCHSTYLE=Solid|POURINDEX=45|UNIQUEID=PB{square}"),
                 &format!("|LAYER=TOPSOLDER|NET=1|POLYGONTYPE=Polygon|UNIQUEID=PC{square}"),
             ]),
         );
@@ -651,6 +671,44 @@ pub(crate) mod tests {
         t.push_str("\r\n[Document2]\r\nDocumentPath=PCB\\b.PcbDoc\r\n");
         std::fs::write(&p, t).unwrap();
         p
+    }
+
+    /// A four-layer board's via of stack mode 2: a smaller pad on Altium's
+    /// first mid layer (the board's in1) and its pad on the second
+    /// removed as unused (ryueda 22.B, #1402).
+    #[test]
+    fn a_stacked_via_keeps_its_inner_diameters_and_removed_pads() {
+        use crate::altium::pcb::tests::{board6, via_stacked};
+        use crate::board::file::CopperLayer;
+        let dir = tempfile::tempdir().unwrap();
+        let four = board6(2000, 1000)
+            .replace("|LAYER1NEXT=32", "|LAYER1NEXT=2|LAYER2NEXT=3|LAYER3NEXT=32");
+        let mut ds = [240_000; 32];
+        ds[1] = 180_000;
+        let mut removed = [false; 32];
+        removed[2] = true;
+        let p = with_board_vias(
+            dir.path(),
+            "R7",
+            "\\RU",
+            &four,
+            &via_stacked(
+                1,
+                [500_000, 500_000],
+                240_000,
+                120_000,
+                [1, 32],
+                2,
+                ds,
+                removed,
+            ),
+        );
+        let (m, _) = read(&p, &Job::default()).unwrap();
+        let b = &m.boards[&Key::new("board", "PCB/b.PcbDoc")];
+        let (_, v) = b.vias.values().next().unwrap();
+        assert_eq!(v.diameter_nm, 609_600);
+        assert_eq!(v.layers, BTreeMap::from([(CopperLayer::Inner(1), 457_200)]));
+        assert_eq!(v.unused, crate::footprint::Unused::RemoveKeepEnds);
     }
 
     #[test]
@@ -691,7 +749,9 @@ pub(crate) mod tests {
             .map(|n| &n.0.error.details["reason"])
             .collect();
         assert_eq!(reasons, ["duplicate", "no_net"]);
-        // Pours: POURINDEX 0 pours first (higher), the mask's left out.
+        // Pours: the lower POURINDEX pours first (higher), whatever its
+        // size (gbpp's run 42 to 47: ryueda 11.F, round gate-altium-1), the
+        // mask's left out.
         let pa = &b.pours[&Key::new("pour", "PA")];
         let pb = &b.pours[&Key::new("pour", "PB")];
         assert_eq!(pa.0, NetRef::Rail("GND".into()));

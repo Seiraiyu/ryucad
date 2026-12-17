@@ -391,12 +391,49 @@ pub enum DatumShape {
         direction: [f64; 3],
     },
     Point([f64; 3]),
+    /// A coordinate system: its origin and unit axes.
+    System {
+        origin: [f64; 3],
+        x: [f64; 3],
+        y: [f64; 3],
+        z: [f64; 3],
+    },
 }
 
 impl DatumShape {
+    /// The shape of datum `m`, from its geometry's own bits (a plane's `y`
+    /// its frame's); `None` for a curve.
+    pub fn of(m: &crate::datum::Made) -> Option<DatumShape> {
+        use crate::geometry::Geom;
+        let a = |p: ryukei::geom::Point3| [p.x, p.y, p.z];
+        let v = |p: ryukei::geom::Vector3| [p.x, p.y, p.z];
+        if let Some(f) = m.frame() {
+            return Some(DatumShape::System {
+                origin: a(f.origin()),
+                x: v(f.x().get()),
+                y: v(f.y().get()),
+                z: v(f.z().get()),
+            });
+        }
+        Some(match &m.geom {
+            Geom::Plane(p) => DatumShape::Plane {
+                origin: a(p.frame.origin()),
+                normal: v(p.frame.z().get()),
+                x: v(p.frame.x().get()),
+                y: v(p.frame.y().get()),
+            },
+            Geom::Axis(l) => DatumShape::Axis {
+                origin: a(l.origin),
+                direction: v(l.dir.get()),
+            },
+            Geom::Point(q) => DatumShape::Point(a(*q)),
+            Geom::Curve(_) => return None,
+        })
+    }
+
     /// From a datum's report (`{kind, origin_m, normal, x}`, `{kind,
-    /// origin_m, direction}`, `{kind, origin_m}`): a plane's `y` is its
-    /// normal across `x`.
+    /// origin_m, direction}`, `{kind, origin_m}`, `{kind, origin_m, x, y,
+    /// z}`): a plane's `y` is its normal across `x`.
     pub fn from_report(v: &serde_json::Value) -> Option<DatumShape> {
         let triple = |v: &serde_json::Value| -> Option<[f64; 3]> {
             Some([v[0].as_f64()?, v[1].as_f64()?, v[2].as_f64()?])
@@ -421,6 +458,12 @@ impl DatumShape {
                 direction: triple(&v["direction"])?,
             },
             "point" => DatumShape::Point(origin),
+            "coordinate_system" => DatumShape::System {
+                origin,
+                x: triple(&v["x"])?,
+                y: triple(&v["y"])?,
+                z: triple(&v["z"])?,
+            },
             _ => return None,
         })
     }
@@ -434,13 +477,18 @@ pub struct DatumLines {
     pub lines: Vec<(Vec<[f64; 3]>, bool)>,
     pub square: Option<[[f64; 3]; 4]>,
     pub label: [f64; 3],
+    /// Whether its three lines are a coordinate system's x, y and z, drawn
+    /// in [`AXIS_X`], [`AXIS_Y`] and [`AXIS_Z`] unless a highlight paints them.
+    pub axes: bool,
 }
 
 /// A plane a square about its origin as wide as the box's diagonal
 /// projected onto it (10 mm at least), outlined; an axis a dashed line
 /// across the box, half its diagonal each way of the foot of its middle
 /// (5 mm at least); a point a cross a fortieth of the diagonal each way
-/// (1 mm at least). Renders and the app draw datums through it.
+/// (1 mm at least); a coordinate system three lines from its origin, a
+/// tenth of the diagonal long (5 mm at least), labelled at z's tip.
+/// Renders and the app draw datums through it.
 pub fn datum_lines(shape: &DatumShape, (lo, hi): ([f64; 3], [f64; 3])) -> DatumLines {
     let diag = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     let len = |d: [f64; 3]| ryukei::math::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
@@ -481,6 +529,7 @@ pub fn datum_lines(shape: &DatumShape, (lo, hi): ([f64; 3], [f64; 3])) -> DatumL
                 lines: vec![(vec![c[0], c[1], c[2], c[3], c[0]], false)],
                 square: Some(c),
                 label: add(origin, x, h, y, h),
+                axes: false,
             }
         }
         DatumShape::Axis { origin, direction } => {
@@ -491,6 +540,7 @@ pub fn datum_lines(shape: &DatumShape, (lo, hi): ([f64; 3], [f64; 3])) -> DatumL
                 lines: vec![(vec![at(o, d, t - h), at(o, d, t + h)], true)],
                 square: None,
                 label: at(o, d, t + h),
+                axes: false,
             }
         }
         DatumShape::Point(q) => {
@@ -512,6 +562,21 @@ pub fn datum_lines(shape: &DatumShape, (lo, hi): ([f64; 3], [f64; 3])) -> DatumL
                 lines,
                 square: None,
                 label: [q[0] + h, q[1] + h, q[2] + h],
+                axes: false,
+            }
+        }
+        DatumShape::System { origin, x, y, z } => {
+            let h = (0.1 * span).max(0.005);
+            let tip = |d: [f64; 3]| at(origin, d, h);
+            DatumLines {
+                lines: vec![
+                    (vec![origin, tip(x)], false),
+                    (vec![origin, tip(y)], false),
+                    (vec![origin, tip(z)], false),
+                ],
+                square: None,
+                label: tip(z),
+                axes: true,
             }
         }
     }
@@ -521,36 +586,28 @@ impl Geometry {
     /// Adds datum `id` (`<part>/<datum>`), sized to `lo`..`hi`, the box of
     /// what its part draws, as [`datum_lines`] lays it out: a plane's
     /// square translucent, its outline and an axis's or point's lines
-    /// solid or dashed. Its ID is written beside it. `color` paints it (a
-    /// highlight), else [`DATUM`].
+    /// solid or dashed, a coordinate system's in the origin's colours. Its
+    /// ID is written beside it. `color` paints it (a highlight), else
+    /// [`DATUM`].
     pub fn add_datum(
         &mut self,
         id: &str,
-        geom: &crate::geometry::Geom,
+        made: &crate::datum::Made,
         bounds: ([f64; 3], [f64; 3]),
         color: Option<Rgb>,
     ) {
-        use crate::geometry::Geom;
-        let a = |p: ryukei::geom::Point3| [p.x, p.y, p.z];
-        let v = |p: ryukei::geom::Vector3| [p.x, p.y, p.z];
-        let shape = match geom {
-            Geom::Plane(p) => DatumShape::Plane {
-                origin: a(p.frame.origin()),
-                normal: v(p.frame.z().get()),
-                x: v(p.frame.x().get()),
-                y: v(p.frame.y().get()),
-            },
-            Geom::Axis(l) => DatumShape::Axis {
-                origin: a(l.origin),
-                direction: v(l.dir.get()),
-            },
-            Geom::Point(q) => DatumShape::Point(a(*q)),
-            Geom::Curve(_) => return,
+        let Some(shape) = DatumShape::of(made) else {
+            return;
         };
-        let d = datum_lines(&shape, bounds);
+        let DatumLines {
+            lines,
+            square,
+            label,
+            axes,
+        } = datum_lines(&shape, bounds);
         let color_of = color.unwrap_or(DATUM);
         let width = if color.is_some() { 3.0 } else { 1.5 };
-        if let (Some(c), DatumShape::Plane { normal: n, .. }) = (d.square, shape) {
+        if let (Some(c), DatumShape::Plane { normal: n, .. }) = (square, shape) {
             let base = self.positions.len() as u32;
             self.positions.extend(c);
             let nf = [n[0] as f32, n[1] as f32, n[2] as f32];
@@ -569,20 +626,24 @@ impl Geometry {
                 dash: false,
             });
         } else {
-            for (points, dash) in d.lines {
+            for (i, (points, dash)) in lines.into_iter().enumerate() {
                 let base = self.positions.len() as u32;
                 let n = points.len() as u32;
                 self.positions.extend(points);
+                let tint = match (color, axes) {
+                    (None, true) => [AXIS_X, AXIS_Y, AXIS_Z][i],
+                    _ => color_of,
+                };
                 self.lines.push(Line {
                     points: (base..base + n).collect(),
-                    color: color_of,
+                    color: tint,
                     width,
                     dash,
                 });
             }
         }
         self.labels.push(Label {
-            at: d.label,
+            at: label,
             text: id.to_owned(),
         });
     }
@@ -669,6 +730,10 @@ pub const DASH: [f32; 2] = [6.0, 4.0];
 pub const BEND_UP: Rgb = [0.85, 0.65, 0.0];
 /// A bend line folding down (DXF's cyan).
 pub const BEND_DOWN: Rgb = [0.0, 0.6, 0.75];
+/// A form's outline in a flat render (ryucad 42.B).
+pub const FORM: Rgb = [0.55, 0.35, 0.75];
+/// A lance cut in a flat render.
+pub const LANCE: Rgb = [0.8, 0.1, 0.1];
 
 /// A sketch's colour for an entity in `state`.
 pub fn sketch_color(state: crate::sketch_view::EntityState) -> Rgb {
@@ -3097,5 +3162,24 @@ pub(crate) mod tests {
         let a = one.install(|| render(&g, &ortho, 120, 90, Options::default()).unwrap());
         let b = many.install(|| render(&g, &ortho, 120, 90, Options::default()).unwrap());
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_coordinate_system_is_a_triad_a_tenth_of_the_box() {
+        let shape = DatumShape::from_report(&serde_json::json!({
+            "kind": "coordinate_system", "origin_m": [0.01, 0.0, 0.0],
+            "x": [0.0, 1.0, 0.0], "y": [-1.0, 0.0, 0.0], "z": [0.0, 0.0, 1.0]}))
+        .unwrap();
+        let d = datum_lines(&shape, ([0.0; 3], [0.3, 0.4, 0.0]));
+        assert!(d.axes && d.square.is_none());
+        assert_eq!(d.lines.len(), 3);
+        // Half a metre across: 50 mm each way.
+        assert_eq!(d.lines[0].0, vec![[0.01, 0.0, 0.0], [0.01, 0.05, 0.0]]);
+        assert_eq!(d.lines[2].0[1], [0.01, 0.0, 0.05]);
+        assert_eq!(d.label, [0.01, 0.0, 0.05]);
+        assert!(d.lines.iter().all(|(_, dash)| !dash));
+        // A tiny box still draws it 5 mm long.
+        let d = datum_lines(&shape, ([0.0; 3], [0.001, 0.0, 0.0]));
+        assert_eq!(d.lines[1].0[1], [0.005, 0.0, 0.0]);
     }
 }

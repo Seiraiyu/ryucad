@@ -1,5 +1,6 @@
 use super::*;
 use crate::geom::{Curve, Rigid, Surface, Vector3};
+use crate::name::Derive;
 use crate::name::{Event, Role};
 use crate::primitive;
 use crate::topo::{FaceId, Sense, ShellId};

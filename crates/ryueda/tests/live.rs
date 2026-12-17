@@ -39,6 +39,11 @@ fn breakout_then(dir: &Path, more: Vec<Vec<String>>) -> PathBuf {
         for v in ryueda_parts::distributor::env_vars() {
             cmd.env_remove(v);
         }
+        // No KiCad of this machine's: a scenario sets its own.
+        for v in ryueda_parts::kicad::env_vars() {
+            cmd.env_remove(v);
+        }
+        cmd.env(ryueda_parts::kicad::INSTALLS_VAR, "");
         let out = cmd.args(args).output().unwrap();
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(v["ok"], true, "{args:?}: {v}");

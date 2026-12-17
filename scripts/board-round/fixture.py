@@ -2,7 +2,9 @@
 """Turns a board round's call log into the committed fixture:
 
     python3 -I scripts/board-round/fixture.py <calls.jsonl> <round> \
-        [breakout|buck|rp2040|enclosure] > crates/ryueda/tests/support/<circuit>_board.rs
+        [breakout|buck|rp2040|rp2040-searched|enclosure|gate-kicad|gate-altium] \
+        [<project folder>] \
+        > crates/ryueda/tests/support/<circuit>_board.rs   (gate_kicad.rs, gate_altium.rs)
     python3 -I scripts/board-round/fixture.py --ryucad <calls-ryucad.jsonl> \
         <round> > crates/ryucad/tests/common/enclosure_round.rs
 
@@ -10,6 +12,17 @@ The enclosure round (ryueda 9.D) writes `board envelope apply` too, its
 file named `{envelope}`; `--ryucad` takes ryucad's writes from the same
 round's ryucad log (imports, parts, features, sketches, moves), the PCBA
 document named `{pcba}/<file>`, and its last `envelope` call.
+
+An import round (ryueda 11.F) keeps `import design` (its path as
+`{source}/<path in the round's source folder>`, so give the round's
+project folder as the fourth argument), `import update`, `libcomp create`,
+`libcomp edit` and `component edit`; its fixture (`gate-kicad`, `gate-altium`) names no
+board.
+
+The searched round (ryueda 17.D) keeps stage 17's `board fanout`
+(pinned `--id f<N>`, its pads' vias and stubs renamed to the IDs that
+makes), `board unroute` and `board swap`; `board route --candidates`,
+`find-site`, `near`, `overlaps` and `describe` write nothing.
 
 Keeps every call that succeeded and wrote the board (`board create`,
 `edit`, `delete`, `place`, `unplace`, `track|via|hole add|edit|delete`,
@@ -48,6 +61,17 @@ VALUED = {
     "--amplitude", "--spacing", "--exit",
     # Stage 9 (design 1037).
     "--keepout", "--face", "--x-axis", "--check", "--again",
+    # Design import (design 1145): `import design`, `import update`, and
+    # the gate's footprint change (`libcomp edit`, `component edit`).
+    "--board", "--layout", "--init", "--take", "--into", "--pcb", "--token",
+    "--footprint", "--footprints", "--of", "--refdes", "--value", "--param",
+    "--unset-param", "--category", "--description",
+    # Stage 17 (design 1358).
+    "--search", "--candidates", "--count", "--for", "--span", "--stub-max",
+    "--designator", "--part", "--kind", "--via-in-pad", "--ref", "--query",
+    # `libcomp create` (ryueda 11.F, round gate-kicad-1).
+    "--symbol", "--prefix", "--alternate", "--alternate-offer", "--datasheet",
+    "--manufacturer", "--mpn", "--offer", "--remove-alternate",
 }
 # Flags left out of the fixture: how many values each takes.
 DROPPED = {"-C": 1, "--as": 1, "--expect": 1, "--pretty": 0, "--no-daemon": 0,
@@ -71,7 +95,18 @@ WRITES = [
     ("board", "track", "drag"), ("board", "via", "move"), ("board", "via", "edit"),
     # Stage 9 (design 1037).
     ("board", "envelope", "apply"), ("board", "envelope", "detach"),
+    # The gate (design 1145, plan 11.F): the import, its update, and the
+    # one circuit change the briefs ask for, a part's footprint.
+    ("import", "design"), ("import", "update"),
+    ("libcomp", "create"), ("libcomp", "edit"), ("component", "edit"),
+    # Stage 17 (design 1358): fanout, and the swap and unroute of 17.A,
+    # which ryueda 22.C's gate round (gate-altium-3) also used: the
+    # footprint swapped on the board, and a part's connections taken off.
+    ("board", "fanout"), ("board", "unroute"), ("board", "swap"),
 ]
+# What stands for the round's source folder in an `import design` (ryueda
+# 11.F): the replay names the fetched corpus's copy.
+SOURCE = "{source}"
 # What stands for the envelope's path in an `envelope apply` (ryueda 9.D):
 # the replay names the committed copy,
 # `tests/data/envelope/enclosure.envelope.json`.
@@ -79,7 +114,25 @@ ENVELOPE = "{envelope}"
 # What an add's answer lists its made objects under, where it isn't the
 # noun's plural.
 MADE = {"text": "drawings"}
+GATE_HEADER = """//! The gate's {project} migration (design 1145, plan 11.F): the writes
+//! agent round `{{round}}` gave through the CLI, in order, as
+//! `scripts/board-round/fixture.py` took them from its call log (undone
+//! writes and dry runs left out, every ID the round was answered pinned
+//! with `--id`, routed tracks and vias renamed to the IDs their pinned
+//! `--id` gives, the import's source as `{{{{source}}}}`). Replayed into an
+//! empty project with `{{{{source}}}}` the fetched {source}
+//! (`tests/import/pinned.txt`), the import checks clean, {part} is 0805,
+//! `board drc` finds no error (waivers only the import's own, `board waive
+//! --from-import`, ryueda 22.C) and the fabrication package exports
+//! (`import_corpus.rs`, `the_gate_rounds_replay`). Change it by running a
+//! round again, not by hand.
+
+#![allow(dead_code)]
+
+"""
 HEADERS = {
+    "gate-kicad": GATE_HEADER.format(project="KiCad", source="GB-CART256K-A", part="C4"),
+    "gate-altium": GATE_HEADER.format(project="Altium", source="gbpp", part="C8"),
     "rp2040": """//! The RP2040's board (design 1036, plan 8.D): the board writes agent
 //! round `{round}` gave through the CLI, in order, as
 //! `scripts/board-round/fixture.py` took them from its call log (undone
@@ -91,6 +144,24 @@ HEADERS = {
 //! exports. Change it by running a round again, not by hand.
 
 #![allow(dead_code)]
+
+""",
+    "rp2040-searched": """//! The RP2040 with its Tag-Connect, routed (design 1358, plan 17.D): the
+//! board writes agent round `{round}` gave through the CLI, in order, as
+//! `scripts/board-round/fixture.py` took them from its call log (undone
+//! writes and dry runs left out, every ID the round was answered pinned
+//! with `--id`, routed and fanned tracks and vias renamed to the IDs
+//! their pinned `--id` gives). Replayed after `rp2040::script()`,
+//! `rp2040_parts::script()`, `rp2040_parts::tag_connect()`,
+//! `rp2040_board::placed()` and `rp2040_parts::tag_connect_placed()`, the
+//! board is routed by `board fanout`, `route` (searching), `pair` and
+//! `tune`, DRC clean with no waiver, and exports. Change it by running a
+//! round again, not by hand.
+
+#![allow(dead_code)]
+
+/// The RP2040's board, which the round routed.
+pub use super::rp2040_board::BOARD;
 
 """,
     "enclosure": """//! The buck fitted to its enclosure (design 1037, plan 9.D): the board
@@ -170,6 +241,13 @@ def command(args):
         return None
     if any(split(a)[0] == "--check" for a in args):
         return None
+    # `board route --candidates K` answers routes and writes none (17.B).
+    if words[:2] == ["board", "route"]:
+        ops = value(args, "--ops")
+        asked = json.loads(ops) if ops is not None and not ops.startswith("@") else {}
+        if value(args, "--candidates") is not None or (
+                isinstance(asked, dict) and asked.get("candidates") is not None):
+            return None
     for w in WRITES:
         if tuple(words[: len(w)]) == w:
             return w
@@ -338,6 +416,45 @@ def routed(cmd, args, answer, n, ids):
     return args
 
 
+FANOUT = ("board", "fanout")
+
+
+def slug(pad):
+    """A pad's name as `board fanout --id` writes it into an ID (17.D):
+    `U3/57` as `u3-57`."""
+    out = []
+    for c in pad:
+        if c in "abcdefghijklmnopqrstuvwxyz0123456789_-":
+            out.append(c)
+        elif "A" <= c <= "Z":
+            out.append(c.lower())
+        else:
+            out.append("-")
+    return "".join(out)
+
+
+def fanned(args, answer, n, ids):
+    """A fanout pinned with `--id f<n>` unless it gave one, and each pad's
+    answered via and stub tracks added to `ids` under the names that
+    `--id` makes: `<id>-<pad>-v0` and `<id>-<pad>-<i>`."""
+    result = (answer or {}).get("result") or {}
+    pads = result.get("fanned")
+    if not isinstance(pads, list):
+        raise SystemExit(" ".join(args) + ": its answer lists no pads; run without --brief")
+    prefix = value(args, "--id")
+    if prefix is None:
+        prefix = f"f{n}"
+        args = args + ["--id", prefix]
+    for f in pads:
+        name = f"{prefix}-{slug(f['pad'])}"
+        via = (f.get("via") or {}).get("id")
+        if via:
+            ids[via] = f"{name}-v0"
+        for i, t in enumerate((f.get("stub") or {}).get("tracks") or []):
+            ids[t] = f"{name}-{i}"
+    return args
+
+
 def via_ops(answer):
     """A `via add`'s --ops rebuilt from the vias its answer made."""
     out = []
@@ -383,6 +500,26 @@ def inlined(cmd, args, entry, base):
     return args
 
 
+def sourced(args, base):
+    """An `import design`'s path as `{source}` and its path within the
+    round's source folder (ryueda 11.F). The round's source is `source`
+    beside its project folder, `base`; a path outside it is refused, since
+    the replay couldn't find it."""
+    pos = positionals(args)
+    if len(pos) < 3:
+        return args
+    path = pos[2]
+    project = base or "."
+    full = os.path.normpath(path if os.path.isabs(path) else os.path.join(project, path))
+    source = os.path.normpath(os.path.join(project, os.pardir, "source"))
+    rel = os.path.relpath(full, source)
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep):
+        raise SystemExit(" ".join(args) + f": {path} is not in the round's source folder")
+    new = SOURCE if rel == os.curdir else SOURCE + "/" + rel.replace(os.sep, "/")
+    i = args.index(path)
+    return args[:i] + [new] + args[i + 1:]
+
+
 def fixture(lines, base=None):
     """The writes a log's lines leave applied, as (command, args), and the
     other calls that succeeded. A dry run is neither: it wrote nothing.
@@ -408,6 +545,8 @@ def fixture(lines, base=None):
                 kept.append(undone.pop())
         else:
             args = inlined(cmd, stripped(e["args"]), e, base)
+            if cmd == ("import", "design"):
+                args = sourced(args, base)
             if cmd == ("board", "envelope", "apply"):
                 pos = positionals(args)
                 args = [ENVELOPE if a == pos[-1] else a for a in args]
@@ -421,6 +560,9 @@ def fixture(lines, base=None):
         if cmd in ROUTED:
             n[cmd] = n.get(cmd, 0) + 1
             args = routed(cmd, args, answer, n[cmd], ids)
+        elif cmd == FANOUT:
+            n[cmd] = n.get(cmd, 0) + 1
+            args = fanned(args, answer, n[cmd], ids)
         else:
             args = pinned(cmd, args, answer)
         applied.append((cmd, args))
@@ -446,12 +588,15 @@ def render(applied, round_name, circuit="breakout"):
     """The fixture's Rust source."""
     boards = [value(a, "--id") for c, a in applied if c == ("board", "create")]
     out = [HEADERS[circuit].format(round=round_name)]
-    if circuit != "enclosure":
+    if circuit not in ("enclosure", "rp2040-searched") and not circuit.startswith("gate-"):
         if not boards:
             raise SystemExit("the round created no board")
         out.append("/// The board's ID.\n")
         out.append(f"pub const BOARD: &str = {rust_str(boards[-1])};\n\n")
-    out.append("/// The board's commands, in the order the round gave them.\n")
+    if circuit.startswith("gate-"):
+        out.append("/// The round's writes, in the order it gave them.\n")
+    else:
+        out.append("/// The board's commands, in the order the round gave them.\n")
     out.append("pub fn script() -> Vec<Vec<String>> {\n")
     out.append("    let commands: &[&[&str]] = &[\n")
     for _, args in applied:
@@ -607,7 +752,7 @@ def main():
         sys.stdout.write(render_ryucad(applied, envelope, sys.argv[3]))
         return
     if len(sys.argv) not in (3, 4, 5):
-        sys.exit("usage: fixture.py <calls.jsonl> <round name> [breakout|buck|rp2040|enclosure] [<project folder>]\n"
+        sys.exit("usage: fixture.py <calls.jsonl> <round name> [breakout|buck|rp2040|rp2040-searched|enclosure|gate-kicad|gate-altium] [<project folder>]\n"
                  "       fixture.py --ryucad <calls-ryucad.jsonl> <round name>")
     circuit = sys.argv[3] if len(sys.argv) >= 4 else "breakout"
     base = sys.argv[4] if len(sys.argv) == 5 else None

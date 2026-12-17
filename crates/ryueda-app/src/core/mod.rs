@@ -1,12 +1,17 @@
 //! The app without a window: what it knows and how it learns it.
 
+pub mod act;
 pub mod activity;
 pub mod board;
 pub mod changes;
 pub mod command;
+pub mod comments;
 pub mod compare;
+pub mod filter;
+pub mod find;
 pub mod flash;
 pub mod geom;
+pub mod help;
 pub mod history;
 pub mod keys;
 pub mod link;
@@ -14,6 +19,8 @@ pub mod lists;
 pub mod merge;
 pub mod nav;
 pub mod paint;
+#[cfg(test)]
+mod palette_search;
 pub mod people;
 pub mod pick;
 pub mod prefs;

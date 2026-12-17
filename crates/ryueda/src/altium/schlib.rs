@@ -354,8 +354,9 @@ pub struct Dropped {
     pub display_modes: usize,
     /// Fields with no place (`pin.hidden` …).
     pub ignored: BTreeSet<String>,
-    /// `SIM` and `SI` models.
-    pub sim: usize,
+    /// `SIM` and `SI` models, by their names (ryueda 22.C: said, not
+    /// counted).
+    pub sim: Vec<String>,
 }
 
 /// A component mapped: its symbol, prefix, properties as stage 0's
@@ -642,7 +643,9 @@ pub fn symbol_of(
                         footprints.push((name.to_owned(), BTreeMap::new(), p.yes("IsCurrent")));
                     }
                 }
-                Some("SIM" | "SI") => dropped.sim += 1,
+                Some("SIM" | "SI") => dropped
+                    .sim
+                    .push(p.get("ModelName").unwrap_or_default().to_owned()),
                 _ => {}
             },
             47 => {
@@ -880,7 +883,7 @@ pub(crate) mod tests {
         let names: Vec<&str> = d.footprints.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["SOIC-8", "DIP-8"], "the current one first");
         assert_eq!(d.footprints[0].1["4"], ["EP"]);
-        assert_eq!(d.dropped.sim, 1);
+        assert_eq!(d.dropped.sim, vec!["OPAMP".to_owned()]);
         assert_eq!(d.dropped.display_modes, 1);
         assert_eq!(d.dropped.graphics.get("pie"), Some(&1));
         assert_eq!(d.symbol.pins["1"].unit, Some(1));

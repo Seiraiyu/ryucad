@@ -8,8 +8,8 @@ use super::sexpr::{self, Sexpr, unreadable};
 use super::{Notes, yes};
 use crate::error::{Code, Error, Result};
 
-/// The newest schematic format read as KiCad 9 writes it.
-pub const SCHEMATIC_VERSION: u64 = 20250114;
+/// The newest schematic format read, as KiCad 10.0.9 writes it.
+pub const SCHEMATIC_VERSION: u64 = 20260306;
 /// KiCad 8's first schematic format: from it on, a power symbol's net is
 /// its value; before, its hidden pin's name.
 pub const POWER_BY_VALUE: u64 = 20231120;
@@ -149,6 +149,10 @@ pub struct Sheet {
     pub bus_aliases: Vec<(String, Vec<String>)>,
     /// KiCad 6's `symbol_instances`, in the root.
     pub root_instances: Vec<InstanceRef>,
+    /// Its title block's fields as properties (plan 18.A): `title`,
+    /// `date`, `rev`, `organisation` (KiCad's company), `comment<n>`; an
+    /// Altium sheet's parameters likewise.
+    pub title: std::collections::BTreeMap<String, String>,
 }
 
 fn point(node: &Sexpr, notes: &mut Notes) -> Result<Point> {
@@ -449,8 +453,25 @@ pub fn read(text: &str) -> Result<(Sheet, Notes)> {
                 }
             }
             // Bookkeeping and the drawing's look.
-            "version" | "generator" | "generator_version" | "uuid" | "title_block"
-            | "sheet_instances" | "embedded_fonts" => {}
+            "title_block" => {
+                for f in node.items() {
+                    let Some(h) = f.head() else { continue };
+                    let (key, value) = match h {
+                        "title" | "date" | "rev" => (h.to_owned(), f.arg(0, h)?),
+                        "company" => ("organisation".to_owned(), f.arg(0, h)?),
+                        "comment" => (
+                            format!("comment{}", f.arg(0, "the comment's number")?),
+                            f.arg(1, "the comment")?,
+                        ),
+                        _ => continue,
+                    };
+                    if !value.is_empty() && crate::props::name_ok(&key) {
+                        s.title.insert(key, value.to_owned());
+                    }
+                }
+            }
+            "version" | "generator" | "generator_version" | "uuid" | "sheet_instances"
+            | "embedded_fonts" => {}
             "text" | "text_box" | "image" | "polyline" | "rectangle" | "circle" | "arc"
             | "bezier" | "netclass_flag" | "directive_label" | "rule_area" | "table" | "group"
             | "embedded_files" => notes.ignore(head),
@@ -463,6 +484,20 @@ pub fn read(text: &str) -> Result<(Sheet, Notes)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sheets_title_block_reads_into_properties() {
+        let (s, _) = read(
+            r#"(kicad_sch (version 20250114) (generator "eeschema") (uuid "0001") (paper "A4")
+  (title_block (title "Sensor board") (date "2026-12-15") (rev "B") (company "Acme") (comment 1 "Checked: DS")))"#,
+        )
+        .unwrap();
+        assert_eq!(s.title["title"], "Sensor board");
+        assert_eq!(s.title["rev"], "B");
+        assert_eq!(s.title["date"], "2026-12-15");
+        assert_eq!(s.title["organisation"], "Acme");
+        assert_eq!(s.title["comment1"], "Checked: DS");
+    }
 
     #[test]
     fn a_sheet_reads_its_items() {

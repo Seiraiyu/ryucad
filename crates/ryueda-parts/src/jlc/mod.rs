@@ -43,6 +43,7 @@ pub const CONNECTOR: crate::catalogue::Connector = crate::catalogue::Connector {
     name: NAME,
     suppliers: &["lcsc", "jlcpcb", "jlc"],
     attribution: ATTRIBUTION,
+    holds: crate::catalogue::Holds::Parts,
     base,
     open,
     fetched_at: |root| Some(index::read(root).ok()??.meta.fetched_at),

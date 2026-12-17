@@ -28,6 +28,7 @@ UPDATE_GOLDEN=1 cargo test -p ryucad --test determinism   # the same for ryucad'
 UPDATE_GOLDEN=1 cargo test -p ryusketch --test determinism   # and for the sketch solver's
 UPDATE_GOLDEN=1 cargo test -p ryumate --test determinism   # and for the mate solver's
 UPDATE_GOLDEN=1 cargo test -p ryustep --test determinism   # and for STEP's bodies and bytes
+UPDATE_GOLDEN=1 cargo test -p ryu-si --test determinism   # and for ryu-si's networks, Touchstone bytes and TDRs
 ryucad cache stats                                          # what the disk cache holds (RYUCAD_CACHE_DIR moves it)
 cargo bench -p ryukei-bench
 cargo bench -p ryusketch
@@ -87,20 +88,26 @@ ryucad export <part> --out <file.stl|file.3mf> [--chord 0.01mm] [--angle 15deg] 
 ryucad export <part> --out <file.usda> [--no-brep|--no-mesh] [--pipe-tolerance 0.0001mm]  # as USD: omniSolid BrepArrays and meshes, instanced
 cargo test -p ryukei-bench --features occt,formats --release --test formats -- --nocapture   # STL read by OCCT, 3MF by lib3mf; devcontainer only
 cargo test -p ryukei-bench --features usd --release --test usd -- --nocapture   # USD opened by OpenUSD, validated and imported into SMLib by usd-brep; devcontainer only
-cd fuzz && cargo +nightly fuzz run predicates               # needs nightly + cargo-fuzz (targets also: interval, euler, nurbs, mesh, feature, sweep, intersect, general, boolean, blend, expr, sketch, mate, merge, pdm, step, heal, tolerant, self_union, codec, eda, eda_pdm, footprint, ipc2581, kicad, kicad_project, import_write, cfb, altium, odb, shapes, hole_spec, batch, copper, plm; run offset with ASAN_OPTIONS=quarantine_size_mb=64, #746)
+cd fuzz && cargo +nightly fuzz run predicates               # needs nightly + cargo-fuzz (targets also: interval, euler, nurbs, mesh, feature, sweep, intersect, general, boolean, blend, expr, sketch, mate, merge, pdm, step, heal, tolerant, self_union, codec, eda, eda_pdm, footprint, ipc2581, kicad, kicad_project, import_write, cfb, altium, odb, shapes, hole_spec, batch, copper, plm, ipc2581_read, edif, sim, touchstone, title_block, query; run offset with ASAN_OPTIONS=quarantine_size_mb=64, #746)
 sh scripts/test-install.sh target/release/ryucad          # install.sh against a fake release
 sh scripts/smoke.sh target/release/ryucad target/release/ryucad-app   # an agent session, then the app's offscreen frame
 cargo run -p ryueda -- <command>                          # the ryueda CLI (`ryueda --help`); run in a ryueda project folder, or with -C <dir>
 cargo run -p ryueda -- import design <project.kicad_pro>   # a KiCad project imported: library, design, drawing and board, recorded in imports/<name>.json
 cargo run -p ryueda -- import altium <files.SchLib|.PcbLib|.IntLib…> [--into ALIAS] [--mechanical N=courtyard|fab|edge]   # Altium libraries into the library, with their embedded STEP models
 cargo run -p ryueda -- import design <project.PrjPcb>      # an Altium project imported: library, design, drawing and board, recorded in imports/<name>.json
+cargo run -p ryueda -- import design <board.xml|design.edf> [--pcb board.xml]   # an Allegro board through IPC-2581, a Capture design through EDIF 2 0 0 (with its board by --pcb)
 sh scripts/fetch-import-corpus.sh [--no-kicad]            # ryueda's pinned KiCad projects into target/import-corpus, checked by SHA-256, with kicad-cli's exports (devcontainer)
 cargo test -p ryueda --release --test import_corpus -- --ignored   # the pinned projects imported, checked and updated, to their manifest (UPDATE_MANIFEST=1 after a deliberate change)
 RYUEDA_REQUIRE_ALTIUM=1 cargo test -p ryueda --release --test import_corpus -- --ignored pinned_altium   # the pinned Altium libraries and projects, after the fetch, against their manifests and their own boards' netlists
+RYUEDA_REQUIRE_ALTIUM=1 cargo test -p ryueda --release --test import_corpus -- --ignored the_gate_rounds_replay --nocapture   # the gate's two agent rounds (11.F) replayed over the fetched corpus
+RYUEDA_REQUIRE_IPC2581=1 RYUEDA_REQUIRE_EDIF=1 cargo test -p ryueda --release --test import_corpus -- --ignored pinned_ipc2581 kicad_boards_through_ipc2581 pinned_capture --test-threads=1   # the pinned IPC-2581 boards against their PhyNets and revisions, KiCad's both ways, and Clay, after the fetch (about 30 minutes)
 RYUEDA_REQUIRE_KICAD_CLI=1 cargo test -p ryueda --release --test import_kicad_cli -- --ignored --nocapture   # the import fixture read by kicad-cli, its nets and pads against ryueda's; devcontainer only
 UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism   # after a deliberate change to ryueda's netlists, ERC or imports
+cargo test -p ryueda --release --test design_review        # design review on the RP2040: its review data clean, then the review round's eight seeded faults in its brief
 RYUEDA_BARS=1 cargo test -p ryueda --release --test bar -- --nocapture   # design 157's bars: 10,000 occurrences loaded, flattened and checked, and a warm daemon's write (ten times looser without RYUEDA_BARS)
 RYUEDA_REQUIRE_GERBV=1 cargo test -p ryueda --release --test gerbv -- --ignored --nocapture   # ryueda's fabrication packages read by gerbv, its rasters against ryu-board's; devcontainer only
+cargo build -p ryueda --release && RYUEDA_EXE=target/release/ryueda RYUEDA_REQUIRE_NGSPICE=1 cargo test -p ryueda-bench --features ngspice --release --test ngspice -- --nocapture   # ryu-spice's circuits and the corpus's testbenches against ngspice, every margin printed; devcontainer only
+RYUEDA_REQUIRE_SKRF=1 cargo test -p ryueda-bench --features skrf --release --test skrf -- --nocapture   # ryu-si against scikit-rf: Touchstone, cascade, connect, renormalize, mixed mode, singular values, a TDR; devcontainer only
 sh scripts/fetch-ipc2581.sh                                # the IPC-2581C schema into target/ipc2581, checked by SHA-256 (curl)
 RYUEDA_REQUIRE_XMLLINT=1 cargo test -p ryueda --release --test ipc2581 -- --ignored --nocapture   # ryueda's IPC-2581 against the schema; devcontainer only (xmllint)
 UPDATE_GOLDEN=1 cargo test -p ryu-ipc2581 --test determinism   # after a deliberate change to IPC-2581's bytes
@@ -140,7 +147,8 @@ The product targets Windows, macOS, and Linux natively, not just WSL. CI (`.gith
 
 ## Layout
 
-- `crates/ryu-math`: deterministic scalar math (library): `libm` and `sqrt`, the same bits everywhere. `ryukei` re-exports it as `ryukei::math`, which kernel code uses.
+- `crates/ryu-math`: deterministic scalar math (library): `libm` and `sqrt`, the same bits everywhere. `ryukei` re-exports it as `ryukei::math`, which kernel code uses. Its `tol` holds the numeric policy's constants (`LINEAR_RESOLUTION`, `ANGULAR_RESOLUTION`, `SIZE_BOX_HALF`), which `ryukei::tol` re-exports.
+- `crates/ryu-name`: the stable name's value type (library): `Name`, its text and nothing else; `ryukei::name` re-exports it and derives names through its `Derive` trait. It depends on nothing.
 - `crates/ryukei`: the B-rep geometry kernel (library).
 - `crates/ryusketch`: the 2D constraint solver for sketches (library), and `ryusketch::core`, the solver apart from sketches. It depends on `ryukei` only for `math`.
 - `crates/ryumate`: the rigid-body mate solver for assemblies (library), over `ryusketch::core`. It depends on `ryukei` only for `math`, and never reads files, documents or sessions.
@@ -153,10 +161,12 @@ The product targets Windows, macOS, and Linux natively, not just WSL. CI (`.gith
 - `crates/ryustep`: STEP files (library): Part 21 exchange structures, the AP203/AP214/AP242 entities, units and the product tree, and bodies read and written. `tests/data/occt` holds files OCCT wrote, with the `gen.cpp` that made them; `tests/corpus` holds public domain NIST test models, byte for byte, with `manifest.txt` and the pinned corpus's `pinned.txt`.
 - `crates/ryuformats`: the formats ryucad writes besides STEP (library): STL and 3MF from ryukei's meshes, a deterministic zip writer, and USD (a layer model, usda, omniSolid BrepArrays from ryukei's bodies), pure Rust over `ryukei`, `miniz_oxide` and `rayon`. It never depends on ryucad or `ryustep`, and ryukei never depends on it.
 - `crates/ryucad`: the application layer and binary. It imports ryueda's PCBA documents through `ryu-mcad`, and never depends on `ryueda`, not even as a dev-dependency.
-- `crates/ryueda`: electronics CAD (library and binary): projects and library projects of canonical JSON, symbols, footprints, models and library components, connectivity, the flattened netlist, ERC, `check` and KiCad library import, boards (placement, routes, DRC through `ryu-copper`, fabrication packages through `ryu-gerber`), behind a CLI and a daemon. It depends on `ryu-doc`, `ryu-session`, `ryu-part21`, `ryu-board`, `ryu-copper`, `ryu-gerber`, `ryu-ipc2581` and `ryu-mcad` (and the schematic, parts, PDM and review crates), never on the kernel, `ryustep`, `ryucad` or `ryudfm`. `tests/data/kicad` holds KiCad-format files written for its tests, and `tests/kicad/pinned.txt` the pinned KiCad libraries.
+- `crates/ryueda`: electronics CAD (library and binary): projects and library projects of canonical JSON, symbols, footprints, models and library components, connectivity, the flattened netlist, ERC, `check` and KiCad library import, boards (placement, routes, DRC through `ryu-copper`, fabrication packages through `ryu-gerber`), behind a CLI and a daemon. It depends on `ryu-doc`, `ryu-session`, `ryu-part21`, `ryu-board`, `ryu-copper`, `ryu-gerber`, `ryu-ipc2581`, `ryu-mcad`, `ryu-spice` and `ryu-si` (and the schematic, parts, PDM and review crates), never on the kernel, `ryustep`, `ryucad` or `ryudfm`. `tests/data/kicad` holds KiCad-format files written for its tests, and `tests/kicad/pinned.txt` the pinned KiCad libraries.
+- `crates/ryu-si`: signal integrity, product-neutral (library): complex networks of S-parameters with per-port references, Touchstone 1.1 and 2.0 read and written, connection, cascade and mixed mode, passivity and causality, its own FFT, the time domain (TDR, TDT), lines from `ryu-board`'s impedance models with loss, vias, and channels. It depends on `ryu-math`, `ryu-board` and `rayon` only.
+- `crates/ryueda-bench`: ryueda's simulators against their references (`publish = false`): behind its `ngspice` feature, ngspice run as a process in batch mode on the netlists ryu-spice and `ryueda sim netlist` run, its raw files read and compared per analysis; the corpus's testbenches through the ryueda binary `RYUEDA_EXE` names. Behind its `skrf` feature, scikit-rf run as a Python process on Touchstone files ryu-si writes. The devcontainer installs ngspice and scikit-rf; nothing else needs them.
 - `crates/ryu-board`: the board model every ryu product's boards are read into (library): integer nanometre geometry, exact decimals, placements, ODB++'s standard and user symbols, exact shapes of features and stroke text, layers, steps, components, nets, drills and the stackup with capabilities and notices, and the PNG and SVG renderer. It depends on `ryu-math`, `rayon` and `png` only; its `testing` feature holds seeded symbols and features and the golden hashes.
 - `crates/ryu-gerber`: Gerber X2 and Excellon written from `ryu-board` shapes (library), and a test-only reader; product-neutral, it depends on `ryu-board` only.
-- `crates/ryu-ipc2581`: IPC-2581 revision C written from `ryu-board` shapes (library), and a test-only reader; product-neutral, it depends on `ryu-board` only.
+- `crates/ryu-ipc2581`: IPC-2581 revision C written from `ryu-board` shapes and any revision read from any writer's file (`parse`, library), and a test-only reader over it; product-neutral, it depends on `ryu-board` and `roxmltree`.
 - `crates/ryu-mcad`: the PCBA and envelope documents exchanged between ryueda and ryucad, and the one meaning of a footprint's model transform (library); product-neutral, over `ryu-doc`.
 - `crates/ryudfm`: design for manufacturing of boards (library and binary): the ODB++ reader (`odb`: folders and archives into `ryu-board`'s model, faults and warnings), projects of canonical JSON holding boards as committed inputs, import and update, `inspect`, renders and `check`, behind a CLI and a daemon. It depends on `ryu-board`, `ryu-doc` and `ryu-session`, never on the kernel or another product. `tests/corpus` holds the committed ODB++ boards with `manifest.txt` and the pinned boards' `pinned.txt`.
 - `crates/ryuplm`: product lifecycle management (library and binary): catalogues of items in canonical JSON (`ryuplm.json`, `items/<ab>/<id>.json`), part numbers and numbering schemes, AMLs, classes, `check`, releases through ryupdm's core, merge driver and textconv, links to ryucad and ryueda representations, BOMs, where-used, imports from CSV and XLSX through committed mappings (`imports/<name>.json`), behind a CLI and a daemon. It depends on `ryu-doc`, `ryu-session`, `ryu-git`, `ryueda-parts` and `ryupdm` (its `cad` feature behind ryuplm's own default `cad`, for linked ryucad assemblies' lines), never on the kernel directly or another product.
@@ -232,6 +242,7 @@ What each phase decided is recorded per area under `docs/claude/`. Read the guid
 - `docs/claude/ryucad-drawings.md` — drawings: ryu-draw, drawing and template files, views through ryukei's projection, layout, PDF, SVG and PNG
 - `docs/claude/ryucad-scripting.md` — scripting: `ryucad session --stdio`, paths made absolute, the in-process fallback, cancel
 - `docs/claude/ryucad-python.md` — the Python client: finding ryucad, the session, errors, tests and publishing
+- `docs/claude/ryucad-agents.md` — ryucad for agents: the skills in the binary, `ryucad docs`, `skills install`, the help pointer, AGENTS.md, `--print-request`, the drift tests
 - `docs/claude/ryupdm.md` — the PDM data model and local PDM
 - `docs/claude/ryupdm-review.md` — hosted review
 - `docs/claude/shared-crates.md` — ryu-math, ryu-doc, ryu-session
@@ -245,7 +256,9 @@ What each phase decided is recorded per area under `docs/claude/`. Read the guid
 - `docs/claude/ryueda-pdm.md` — ryueda PDM: parts, properties, content hashes, releases, the guard and Git
 - `docs/claude/ryueda-app.md` — the ryueda window: the scene drawn, picking, marks, follow, the lists, `ryueda open`, shipping the app
 - `docs/claude/ryueda-board.md` — ryueda boards: board files, placements, shapes, the stroke font, renders, routes and DRC, fabrication outputs, the breakout, the buck, routing, pairs and impedance, the RP2040
-- `docs/claude/ryueda-import.md` — ryueda design import: the import model and writer, KiCad projects, updates and checks, Altium, Cadence
+- `docs/claude/ryueda-sim.md` — ryueda simulation: models on library components, SPICE files, testbenches, SI and PI, design review
+- `docs/claude/ryueda-import.md` — ryueda design import: the import model and writer, KiCad projects, updates and checks, Altium, Cadence, the gate
+- `docs/claude/ryueda-agents.md` — ryueda for agents: skills, `ryueda docs`, `skills install`, the help pointer, the drift tests
 
 When a plan records what it decided, it edits or adds only its area's file under `docs/claude/`. It doesn't touch CLAUDE.md, except to add one import line here for a new area, and it never writes project status anywhere in the repo.
 

@@ -575,3 +575,136 @@ fn an_agents_board_track_write_is_drawn_within_300ms() {
     );
     assert!(drawn <= bar(Duration::from_millis(300)), "{drawn:?}");
 }
+
+/// Design 1361's comment bar (ryueda 19.A): a person's comment posted in
+/// one window is listed by the agent and drawn in another window within
+/// 200 ms, and an agent's reply reaches the first window within 200 ms,
+/// over the buck's board.
+#[test]
+#[ignore = "release: cargo test -p ryueda-app --release --test frames -- --ignored --nocapture"]
+fn a_comment_reaches_the_agent_and_another_window_within_200_ms() {
+    let _one = common::one_at_a_time();
+    if !gpu() {
+        assert!(!strict(), "no adapter");
+        return;
+    }
+    let root = common::buck_board("comment-round-trip");
+    let (mut a, info) = window_on(&root, egui::vec2(1200.0, 800.0));
+    on_hardware(&info);
+    let mut b = window(&root, egui::vec2(1200.0, 800.0));
+    loaded(&mut a, "buck", Duration::from_secs(60));
+    loaded(&mut b, "buck", Duration::from_secs(60));
+    let c7 = format!("{}:C7", common::buck_board::BOARD);
+    {
+        let w = a.state_mut().opened_mut().unwrap();
+        w.selection = vec![c7];
+        w.comment_on_selection(ryueda_app::core::comments::Type::Request);
+        w.comments.draft.as_mut().unwrap().text = "move C7 nearer U1".into();
+    }
+    let start = Instant::now();
+    a.state_mut().opened_mut().unwrap().post_comment();
+    let (mut seen_b, mut seen_agent) = (None, None);
+    while seen_b.is_none() || seen_agent.is_none() {
+        assert!(start.elapsed() < Duration::from_secs(5), "never seen");
+        a.step();
+        b.step();
+        if seen_b.is_none() && !b.state().opened().unwrap().comments.list.is_empty() {
+            seen_b = Some(start.elapsed());
+        }
+        if seen_agent.is_none() && agent(&root, "comment.list", json!({}))["open"] == 1 {
+            seen_agent = Some(start.elapsed());
+        }
+    }
+    let id = b.state().opened().unwrap().comments.list[0].id.clone();
+    let start = Instant::now();
+    agent(
+        &root,
+        "comment.reply",
+        json!({"comment": id, "text": "moving it"}),
+    );
+    let answered = start.elapsed();
+    let mut seen_a = None;
+    while seen_a.is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the reply never came"
+        );
+        a.step();
+        if a.state()
+            .opened()
+            .unwrap()
+            .comments
+            .get(&id)
+            .is_some_and(|c| !c.replies.is_empty())
+        {
+            seen_a = Some(start.elapsed());
+        }
+    }
+    let (sb, sa, sr) = (seen_b.unwrap(), seen_agent.unwrap(), seen_a.unwrap());
+    println!(
+        "{} ({:?}): a comment seen by another window in {sb:?}, by the agent in {sa:?}; the agent's reply in the first window {sr:?} ({answered:?} of it the reply's answer) (load {})",
+        info.name,
+        info.backend,
+        load().trim()
+    );
+    let within = bar(Duration::from_millis(200));
+    assert!(sb <= within && sa <= within && sr <= within);
+}
+
+/// Design 1361's bar (ryueda 19.B, #1582): on the scale board, a layer
+/// stepped (`+`, `-`) or single-layer mode toggled (Shift+S) redraws in
+/// one frame (16.7 ms, the median; ten times looser without
+/// RYUEDA_BARS) from the held cut, asking the daemon for no scene. The
+/// worst frame, a layer's edges first cut, is reported.
+#[test]
+#[ignore = "release, hardware adapters: cargo test -p ryueda-app --release --test frames -- --ignored --nocapture"]
+fn a_layer_step_on_the_scale_board_is_one_frame() {
+    let _one = common::one_at_a_time();
+    if !gpu() {
+        assert!(!strict(), "no adapter");
+        return;
+    }
+    let root = scale_board("scale-board-layers");
+    let (mut h, info) = window_on(&root, egui::vec2(1280.0, 800.0));
+    on_hardware(&info);
+    scale_opened(&mut h);
+    let asked = |h: &Harness<'static, App>| {
+        h.state()
+            .opened()
+            .unwrap()
+            .board
+            .as_ref()
+            .unwrap()
+            .asked
+            .clone()
+    };
+    let before = asked(&h);
+    let owners = board_of(&h).unwrap().owners.len();
+    let mut times = Vec::new();
+    for f in 0..48 {
+        match f % 6 {
+            0 => h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::S),
+            1 | 2 => h.key_press(egui::Key::Plus),
+            _ => h.key_press(egui::Key::Minus),
+        }
+        let begin = Instant::now();
+        h.step();
+        let _ = h.render();
+        times.push(begin.elapsed().as_secs_f64() * 1e3);
+    }
+    assert_eq!(asked(&h), before, "a scene was asked");
+    let mut sorted = times.clone();
+    sorted.sort_by(f64::total_cmp);
+    let median = sorted[sorted.len() / 2];
+    let worst = sorted[sorted.len() - 1];
+    println!(
+        "{} ({:?}): the scale board's layers stepped, {owners} owners, median {median:.1} ms, worst {worst:.1} ms (load {})",
+        info.name,
+        info.backend,
+        load().trim()
+    );
+    assert!(
+        median <= bar(Duration::from_micros(16_700)).as_secs_f64() * 1e3,
+        "median {median:.1} ms"
+    );
+}

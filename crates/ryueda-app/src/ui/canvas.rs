@@ -3,9 +3,9 @@
 
 use crate::core::geom::{Cut, band, fit};
 use crate::core::paint::marks;
-use crate::core::pick::{pick, pick_ghost};
+use crate::core::pick::{pick, pick_ghost, pick_kept};
 use crate::core::scene::{Anchor, P, Shape};
-use crate::core::window::Window;
+use crate::core::window::{Mode, Window};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke};
 use ryu_app::canvas::{Camera, navigate, visible};
 use std::time::Instant;
@@ -21,6 +21,33 @@ pub const LAYERS: [&str; 4] = ["frames", "notes", "intent", "pin_numbers"];
 pub struct Kept {
     key: Option<(String, i32)>,
     cut: Option<Cut>,
+    /// Logos' textures by their bytes' hash (plan 18.A).
+    textures: std::collections::HashMap<u64, egui::TextureHandle>,
+}
+
+/// A PNG as 8-bit RGBA rows, whatever its colour type (plan 18.A).
+fn rgba_of(bytes: &[u8]) -> Option<([usize; 2], Vec<u8>)> {
+    let mut d = png::Decoder::new(std::io::Cursor::new(bytes));
+    d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut r = d.read_info().ok()?;
+    let mut buf = vec![0; r.output_buffer_size()?];
+    let info = r.next_frame(&mut buf).ok()?;
+    buf.truncate(info.buffer_size());
+    let n = (info.width as usize) * (info.height as usize);
+    let rgba: Vec<u8> = match info.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::Rgb => buf
+            .chunks(3)
+            .flat_map(|c| [c[0], c[1], c[2], 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => buf
+            .chunks(2)
+            .flat_map(|c| [c[0], c[0], c[0], c[1]])
+            .collect(),
+        png::ColorType::Grayscale => buf.iter().flat_map(|g| [*g, *g, *g, 255]).collect(),
+        png::ColorType::Indexed => return None,
+    };
+    (rgba.len() == n * 4).then_some(([info.width as usize, info.height as usize], rgba))
 }
 
 fn layer_on(w: &Window, layer: Option<&str>) -> bool {
@@ -39,6 +66,10 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
         let bar = sheet_bar(w, &rev);
         compare_bar(ui, w, &rev, bar);
     }
+    // The selection filter (ryueda 19.C): what a click, hover or box
+    // picks.
+    let filter = w.filter.clone();
+    let keep = |k: &str| filter.sheet(k);
     let size = ui.available_size();
     let (rect, r) = ui.allocate_exact_size(size, Sense::click_and_drag());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Schematic sheet"));
@@ -80,7 +111,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
     let read_only = sc.read_only();
     let hovered_any = r.hover_pos().and_then(|p| {
         let at = to_sheet(&cam, p);
-        pick(sc, at, reach, alt)
+        pick_kept(sc, at, reach, alt, &keep)
             .map(|x| (x, false))
             .or_else(|| pick_ghost(sc, at, reach).map(|x| (x, true)))
     });
@@ -101,7 +132,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
     } else if r.clicked() {
         let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
         let p = r.interact_pointer_pos().map(|p| to_sheet(&cam, p));
-        let working = p.and_then(|p| pick(sc, p, reach, alt));
+        let working = p.and_then(|p| pick_kept(sc, p, reach, alt, &keep));
         let ghost = match &working {
             Some(_) => None,
             None => p.and_then(|p| pick_ghost(sc, p, reach)),
@@ -111,6 +142,12 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
             None => (working, add, false),
         });
     }
+    let right = if r.secondary_clicked() && !read_only {
+        r.interact_pointer_pos()
+            .and_then(|p| pick_kept(sc, to_sheet(&cam, p), reach, alt, &keep))
+    } else {
+        None
+    };
     let rev = w.blink.of.clone().unwrap_or_else(|| "the revision".into());
     if let Some((h, ghost)) = &hovered_any {
         let tip = sc.tip(h, *ghost, read_only, &rev);
@@ -223,11 +260,17 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
                 if let Some(f) = fill
                     && pts.len() >= 3
                 {
-                    painter.add(egui::Shape::convex_polygon(
-                        pts.clone(),
-                        over.map_or(*f, |c| tint(*f, c)),
-                        Stroke::NONE,
-                    ));
+                    // A concave fill (a logo's letter, plan 18.A) as
+                    // triangles: egui fills convex polygons only.
+                    let colour = over.map_or(*f, |c| tint(*f, c));
+                    let mut mesh = egui::Mesh::default();
+                    for p in &pts {
+                        mesh.colored_vertex(*p, colour);
+                    }
+                    for [a, b, c] in crate::core::geom::triangulate(&cut.lines[i]) {
+                        mesh.add_triangle(a as u32, b as u32, c as u32);
+                    }
+                    painter.add(egui::Shape::mesh(mesh));
                 }
                 if *dash {
                     painter.extend(egui::Shape::dashed_line(
@@ -283,6 +326,29 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
                     painter.rect_filled(tab, 0.0, *paper);
                     painter.rect_stroke(tab, 0.0, pen(*stroke, *width), egui::StrokeKind::Inside);
                 }
+            }
+            Shape::Image { rect: r, png } => {
+                let key = {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    png.hash(&mut h);
+                    h.finish()
+                };
+                let ctx = ui.ctx().clone();
+                let tex = kept.textures.entry(key).or_insert_with(|| {
+                    let (size, rgba) = rgba_of(png).unwrap_or(([1, 1], vec![0, 0, 0, 0]));
+                    ctx.load_texture(
+                        format!("logo-{key:x}"),
+                        egui::ColorImage::from_rgba_unmultiplied(size, &rgba),
+                        egui::TextureOptions::LINEAR,
+                    )
+                });
+                painter.image(
+                    tex.id(),
+                    Rect::from_two_pos(screen(r[0]), screen(r[1])),
+                    Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
             }
             Shape::Text {
                 text,
@@ -352,6 +418,108 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
         let at = screen(sc.pins[*k].at);
         painter.circle_stroke(at, (0.6 * zoom).max(4.0), Stroke::new(2.0, *c));
     }
+    // Comments' and assumptions' pins on this sheet (ryueda 19.A).
+    let nm = |p: [i64; 2]| screen([p[0] as f64 / 1e6, p[1] as f64 / 1e6]);
+    crate::ui::comments::paint_markers(
+        &painter,
+        &w.comments.on_sheet(&sc.block, &sc.sheet),
+        sc.paper.canvas,
+        nm,
+    );
+    // An area being dragged out for a comment.
+    if crate::ui::comments::arming(w) {
+        let start = ui.make_persistent_id("comment area start");
+        if r.drag_started_by(egui::PointerButton::Primary)
+            // Where the button went down: the drag starts past egui's
+            // threshold, a few points on.
+            && let Some(p) = ui.input(|i| i.pointer.press_origin())
+        {
+            ui.data_mut(|d| d.insert_temp(start, p));
+        }
+        let from: Option<Pos2> = ui.data(|d| d.get_temp(start));
+        if let (Some(a), Some(b)) = (from, r.interact_pointer_pos().or(r.hover_pos())) {
+            painter.rect_stroke(
+                egui::Rect::from_two_pos(a, b),
+                0.0,
+                Stroke::new(1.5, crate::ui::comments::AMBER),
+                egui::StrokeKind::Inside,
+            );
+            if r.drag_stopped() {
+                ui.data_mut(|d| d.remove::<Pos2>(start));
+                let to_nm = |p: Pos2| {
+                    let q = to_sheet(&cam, p);
+                    [(q[0] * 1e6).round() as i64, (q[1] * 1e6).round() as i64]
+                };
+                let (block, sheet) = (sc.block.clone(), sc.sheet.clone());
+                if let Some(d) = w.comments.draft.as_mut() {
+                    d.sheet_area(&block, &sheet, to_nm(a), to_nm(b));
+                }
+            }
+        }
+    }
+    // A box dragged from empty space (ryueda 19.C): left to right holds
+    // what is inside it, right to left what it touches; Shift adds, Ctrl
+    // or Cmd takes away.
+    let mut boxed: Option<(Vec<String>, Mode)> = None;
+    if !crate::ui::comments::arming(w) {
+        let start = ui.make_persistent_id("sheet box start");
+        if r.drag_started_by(egui::PointerButton::Primary)
+            && let Some(p) = ui.input(|i| i.pointer.press_origin())
+        {
+            ui.data_mut(|d| d.insert_temp(start, p));
+        }
+        let from: Option<Pos2> = ui.data(|d| d.get_temp(start));
+        if let (Some(a), Some(z)) = (from, r.interact_pointer_pos().or(r.hover_pos())) {
+            let touching = z.x < a.x;
+            let colour = if touching {
+                Color32::from_rgb(80, 200, 120)
+            } else {
+                Color32::from_rgb(80, 140, 240)
+            };
+            let area = Rect::from_two_pos(a, z);
+            painter.rect_filled(area, 0.0, colour.gamma_multiply(0.12));
+            if touching {
+                let ring = [
+                    area.left_top(),
+                    area.right_top(),
+                    area.right_bottom(),
+                    area.left_bottom(),
+                    area.left_top(),
+                ];
+                painter.extend(egui::Shape::dashed_line(
+                    &ring,
+                    Stroke::new(1.0, colour),
+                    5.0,
+                    3.0,
+                ));
+            } else {
+                painter.rect_stroke(
+                    area,
+                    0.0,
+                    Stroke::new(1.0, colour),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if r.drag_stopped() {
+                ui.data_mut(|d| d.remove::<Pos2>(start));
+                let mods = ui.input(|i| i.modifiers);
+                let mode = if mods.command {
+                    Mode::Remove
+                } else if mods.shift {
+                    Mode::Add
+                } else {
+                    Mode::Replace
+                };
+                let held = crate::core::pick::in_box(
+                    sc,
+                    &keep,
+                    [to_sheet(&cam, a), to_sheet(&cam, z)],
+                    touching,
+                );
+                boxed = Some((held, mode));
+            }
+        }
+    }
     // A scene that couldn't be drawn again: greyed, the error over it.
     if let Some(e) = &w.scene_error {
         painter.rect_filled(rect, 0.0, Color32::from_black_alpha(96));
@@ -368,6 +536,17 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
         w.hover = hover;
     }
     w.moved(cam);
+    if let Some((refs, mode)) = boxed {
+        if read_only {
+            w.toasts.note(
+                "A revision's sheet is read only: boxes select on the working sheet",
+                false,
+                Instant::now(),
+            );
+        } else {
+            w.select_refs(refs, mode);
+        }
+    }
     if let Some((picked, add, ghost)) = clicked {
         if ghost || read_only {
             w.describe(picked, ghost);
@@ -375,6 +554,14 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
             w.pick(picked, add);
         }
     }
+    // A right click picks what is under it for the context menu (ryueda
+    // 19.A), unless it is selected already.
+    if let Some(u) = right
+        && !w.selection.contains(&u)
+    {
+        w.pick(Some(u), false);
+    }
+    crate::ui::comments::context_menu(&r, w);
     if let Some(net) = link {
         w.follow_link(&net);
     }

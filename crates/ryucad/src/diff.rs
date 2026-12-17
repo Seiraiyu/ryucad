@@ -382,6 +382,19 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
                 }
             }
         }
+        // A coordinate system's turns on one line, as a merge takes them
+        // (ryucad 46.C): `rotate = [z 90 deg, x 15 deg]`.
+        Some("ryucad.feature")
+            if o.get("type").and_then(Value::as_str) == Some("coordinate_system") =>
+        {
+            if let Some(Value::Array(turns)) = rest.remove("rotate") {
+                let items: Vec<String> = turns
+                    .iter()
+                    .map(|t| format!("{} {}", scalar(&t["about"]), scalar(&t["angle"])))
+                    .collect();
+                lines.push(format!("rotate = [{}]", items.join(", ")));
+            }
+        }
         // A split's tool on one line: `tool = body parting`, or
         // `tool = faces k/<hex>, k/<hex>`.
         Some("ryucad.feature") if o.get("type").and_then(Value::as_str) == Some("split") => {
@@ -638,7 +651,8 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
                 }
             }
         }
-        // One line per size: its fields, flattened, in key order.
+        // One line per size: its fields, flattened, in key order, a noted
+        // value as `5.6 mm (note: …)`; a standard's note on a line of its own.
         Some(crate::doc::hole_standards::KIND) => {
             for table in ["fasteners", "threads"] {
                 let Some(Value::Object(standards)) = rest.remove(table) else {
@@ -649,8 +663,12 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
                         continue;
                     };
                     for (size, entry) in sizes {
+                        if size == "note" {
+                            lines.push(format!("{table}.{std}.note = {}", scalar(entry)));
+                            continue;
+                        }
                         let mut flat = Vec::new();
-                        flatten("", entry, &mut flat);
+                        flatten("", &unnoted(entry), &mut flat);
                         let fields: Vec<String> =
                             flat.iter().map(|l| l.replacen(" = ", " ", 1)).collect();
                         lines.push(format!("{table}.{std}.{size} = {}", fields.join(", ")));
@@ -1313,6 +1331,23 @@ fn resize_head(g: &Value) -> String {
     head
 }
 
+/// A hole-standards entry with each `{"value", "note"}` as one text,
+/// `5.6 mm (note: ISO 273 medium)`, so a noted value is one field.
+fn unnoted(v: &Value) -> Value {
+    match v {
+        Value::Object(o) if o.len() == 2 && o.contains_key("value") && o.contains_key("note") => {
+            json!(format!(
+                "{} (note: {})",
+                scalar(&o["value"]),
+                scalar(&o["note"])
+            ))
+        }
+        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), unnoted(x))).collect()),
+        Value::Array(a) => Value::Array(a.iter().map(unnoted).collect()),
+        x => x.clone(),
+    }
+}
+
 fn scalar(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -1591,7 +1626,8 @@ fn moved(a: &Value, b: &Value) -> Vec<Value> {
 }
 
 /// A connector as one line: `base : slab/<name>`, `pin : origin`, then
-/// `offset origin 0 mm, 0 mm, 2 mm rotate 90 deg flip` for what it has.
+/// `offset origin 0 mm, 0 mm, 2 mm rotate 90 deg flip` for what it has;
+/// a list of turns as `rotate 90 deg about y, 45 deg about z`.
 fn connector(c: &Value) -> String {
     let path: Vec<&str> = c["instance"]
         .as_array()
@@ -1612,8 +1648,16 @@ fn connector(c: &Value) -> String {
             let parts: Vec<String> = a.iter().map(scalar).collect();
             out.push_str(&format!(" origin {}", parts.join(", ")));
         }
-        if let Some(r) = o.get("rotate") {
-            out.push_str(&format!(" rotate {}", scalar(r)));
+        match o.get("rotate") {
+            Some(Value::Array(turns)) => {
+                let each: Vec<String> = turns
+                    .iter()
+                    .map(|t| format!("{} about {}", scalar(&t["angle"]), scalar(&t["about"])))
+                    .collect();
+                out.push_str(&format!(" rotate {}", each.join(", ")));
+            }
+            Some(r) => out.push_str(&format!(" rotate {}", scalar(r))),
+            None => {}
         }
         if o["flip"] == true {
             out.push_str(" flip");
@@ -3297,6 +3341,21 @@ mod tests {
         );
     }
 
+    /// #1517: a mirror that drops its source says so in a line.
+    #[test]
+    fn a_mirror_that_drops_its_source_reads_keep_false() {
+        let v = json!({"format": 31, "kind": "ryucad.feature", "type": "mirror",
+                       "solid": "b/plate", "plane": "yz", "operation": "new", "keep": false});
+        assert_eq!(
+            text(v),
+            "ryucad.feature mirror (format 31)\n\
+             keep = false\n\
+             operation = new\n\
+             plane = yz\n\
+             solid = b/plate\n"
+        );
+    }
+
     #[test]
     fn a_splits_tool_is_one_line() {
         let n = "0123456789abcdef0123456789abcdef";
@@ -3311,6 +3370,87 @@ mod tests {
                                   {"feature": "k", "name": n}, {"feature": "k", "name": m}]}});
         let t = text(by_faces);
         assert!(t.contains(&format!("tool = faces k/{n}, k/{m}\n")), "{t}");
+    }
+
+    #[test]
+    fn a_bead_textconvs_its_path() {
+        let v = json!({"format": 29, "kind": "ryucad.feature", "type": "form", "target": "plate",
+                       "sketch": "t", "path": ["l1", "a1", "l2"], "shape": "bead",
+                       "width": "6 mm", "depth": "2 mm", "profile": "flat"});
+        let t = text(v);
+        for line in ["shape = bead", "profile = flat", "width = 6 mm"] {
+            assert!(t.contains(line), "{line}: {t}");
+        }
+        assert!(
+            t.contains("path = l1, a1, l2") || t.contains("path = [l1, a1, l2]"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn a_beads_square_and_ramp_ends_and_its_ramp_textconv() {
+        let v = json!({"format": 32, "kind": "ryucad.feature", "type": "form", "target": "plate",
+                       "sketch": "t", "path": ["l1"], "shape": "bead", "profile": "flat",
+                       "width": "10 mm", "depth": "3 mm", "ends": ["ramp", "open"],
+                       "ramp": {"angle": "30 deg"}});
+        let t = text(v);
+        assert!(
+            t.contains("ends = ramp, open") || t.contains("ends = [ramp, open]"),
+            "{t}"
+        );
+        assert!(t.contains("ramp.angle = 30 deg"), "{t}");
+    }
+
+    #[test]
+    fn a_beads_ends_and_an_offsets_open_along_textconv() {
+        let v = json!({"format": 32, "kind": "ryucad.feature", "type": "form", "target": "plate",
+                       "sketch": "t", "path": ["l1"], "shape": "bead", "width": "6 mm",
+                       "depth": "2 mm", "ends": ["round", "open"]});
+        let t = text(v);
+        assert!(
+            t.contains("ends = round, open") || t.contains("ends = [round, open]"),
+            "{t}"
+        );
+        let v = json!({"format": 32, "kind": "ryucad.feature", "type": "form", "target": "plate",
+                       "sketch": "t", "loops": ["r1"], "shape": "offset", "height": "3 mm",
+                       "ramp": {"angle": "45 deg"}, "open_along": ["r5"]});
+        let t = text(v);
+        assert!(
+            t.contains("open_along = r5") || t.contains("open_along = [r5]"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn a_louvre_textconvs_its_open_side() {
+        let v = json!({"format": 29, "kind": "ryucad.feature", "type": "form", "target": "plate",
+                       "sketch": "t", "points": ["p1"], "shape": "louvre", "length": "20 mm",
+                       "width": "6 mm", "height": "3 mm", "open_side": "left"});
+        let t = text(v);
+        for line in ["shape = louvre", "open_side = left", "height = 3 mm"] {
+            assert!(t.contains(line), "{line}: {t}");
+        }
+    }
+
+    #[test]
+    fn a_form_textconvs_one_line_a_field() {
+        let v = json!({"format": 29, "kind": "ryucad.feature", "type": "form", "target": "plate",
+                       "sketch": "t", "points": ["p1", "p2"], "shape": "lanced_bridge",
+                       "length": "25 mm", "width": "6 mm", "height": "5 mm",
+                       "ramp": {"angle": "45 deg"}, "direction": "down"});
+        let t = text(v);
+        for line in [
+            "shape = lanced_bridge",
+            "ramp.angle = 45 deg",
+            "direction = down",
+            "width = 6 mm",
+        ] {
+            assert!(t.contains(line), "{line}: {t}");
+        }
+        assert!(
+            t.contains("points = p1, p2") || t.contains("points = [p1, p2]"),
+            "{t}"
+        );
     }
 
     #[test]
@@ -3688,6 +3828,21 @@ mod tests {
     }
 
     #[test]
+    fn a_coordinate_system_reads_one_line_per_field() {
+        let v = json!({"format": 33, "kind": "ryucad.feature", "type": "coordinate_system",
+            "by": "offset", "from": {"feature": "cs1"}, "translate": ["0 mm", "0 mm", "5 mm"],
+            "rotate": [{"about": "z", "angle": "90 deg"}, {"about": "x", "angle": "tilt"}]});
+        assert_eq!(
+            text(v),
+            "ryucad.feature coordinate_system (format 33)\n\
+             by = offset\n\
+             from = cs1\n\
+             rotate = [z 90 deg, x tilt]\n\
+             translate = [0 mm, 0 mm, 5 mm]\n"
+        );
+    }
+
+    #[test]
     fn a_loft_reads_a_line_per_section_in_order() {
         let n = "0123456789abcdef0123456789abcdef";
         let v = json!({"format": 8, "kind": "ryucad.feature", "type": "loft",
@@ -3961,6 +4116,20 @@ mod tests {
     }
 
     #[test]
+    fn a_connectors_turns_read_in_order() {
+        let v = json!({"format": 30, "kind": "ryucad.feature", "type": "mate", "form": "slider",
+                       "a": {"instance": ["rail"], "at": "origin",
+                             "offset": {"rotate": [{"about": "y", "angle": "90 deg"},
+                                                   {"about": "z", "angle": "45 deg"}]}},
+                       "b": {"instance": ["car"], "at": "origin"}});
+        let t = text(v);
+        assert!(
+            t.contains("\na = rail : origin offset rotate 90 deg about y, 45 deg about z\n"),
+            "{t}"
+        );
+    }
+
+    #[test]
     fn a_mate_reads_as_text_with_a_connector_a_line() {
         let n = "0".repeat(32);
         let v = json!({"format": 4, "kind": "ryucad.feature", "type": "mate", "form": "revolute",
@@ -4207,6 +4376,24 @@ mod tests {
             "{t}"
         );
         assert!(t.contains("threads.npt.1/8 = tap_drill 8.7 mm\n"), "{t}");
+    }
+
+    #[test]
+    fn hole_standards_notes_are_on_their_lines() {
+        let t = text(crate::doc::fixtures::noted_standards());
+        assert!(
+            t.contains("fasteners.house_cap.note = HS-12 table 4\n"),
+            "{t}"
+        );
+        assert!(
+            t.contains(
+                "fasteners.house_cap.M5 = clearance.close 5.4 mm, clearance.loose 6.1 mm, \
+                 clearance.normal 5.6 mm (note: ISO 273 medium), counterbore.depth 5.3 mm, \
+                 counterbore.diameter 9.7 mm, note HS-12 table 4, the M5 row\n"
+            ),
+            "{t}"
+        );
+        assert!(t.contains("note = house standard HS-12, rev C\n"), "{t}");
     }
 
     #[test]

@@ -50,12 +50,32 @@ pub static COMMANDS: &[Command<Here>] = &[
     // `B` too, through `view.blink` (`Window::flip_key`): two commands
     // can't share a viewport key.
     cmd("view.flip_board", "Flip board side", Category::View),
+    // The board's layers (ryueda 19.B, #1582), Altium's keys.
+    cmd("view.single_layer", "Single layer mode", Category::View)
+        .keys(&["Shift+S"])
+        .viewport(),
+    cmd("view.next_layer", "Next layer", Category::View)
+        .keys(&["Plus", "Equals"])
+        .viewport(),
+    cmd("view.previous_layer", "Previous layer", Category::View)
+        .keys(&["Minus"])
+        .viewport(),
     cmd("edit.copy_ref", "Copy reference", Category::Edit)
         .keys(&["Mod+Shift+C"])
         .context(&[Here::Canvas, Here::Row]),
     cmd("edit.clear_selection", "Clear selection", Category::Edit)
         .keys(&["Escape"])
         .viewport(),
+    // Find and acting on a selection (ryueda 19.C, #1584).
+    cmd("edit.find", "Find…", Category::Edit)
+        .icon("magnifying-glass-plus")
+        .keys(&["Mod+F"]),
+    cmd("edit.delete", "Delete", Category::Edit)
+        .keys(&["Delete"])
+        .viewport()
+        .context(&[Here::Canvas]),
+    cmd("edit.set_width", "Set width…", Category::Edit).context(&[Here::Canvas]),
+    cmd("edit.set_class", "Set net class…", Category::Edit).context(&[Here::Canvas]),
     cmd("edit.undo", "Undo", Category::Edit)
         .icon("arrow-u-up-left")
         .keys(&["Mod+Z"])
@@ -70,6 +90,28 @@ pub static COMMANDS: &[Command<Here>] = &[
         .keys(&["Mod+K"])
         .in_text(),
     cmd("tools.check", "Run check", Category::Tools).icon("check-circle"),
+    // Comments, requests and assumptions (ryueda 19.A): never
+    // "annotations", which in EDA number designators.
+    cmd(
+        "comment.on_selection",
+        "Comment on selection…",
+        Category::Edit,
+    )
+    .icon("chat-circle")
+    .keys(&["Mod+Alt+M"])
+    .context(&[Here::Canvas, Here::Row]),
+    cmd("comment.request", "Request…", Category::Edit).context(&[Here::Canvas, Here::Row]),
+    cmd("comment.assume", "Assume…", Category::Edit).context(&[Here::Canvas, Here::Row]),
+    cmd("comment.area", "Comment on area…", Category::Edit),
+    cmd("view.comments", "Comments", Category::View).icon("chats"),
+    // Help (ryueda 19.B, #1578).
+    cmd("help.about", "About ryueda", Category::Help).icon("info"),
+    cmd("help.shortcuts", "Keyboard shortcuts", Category::Help),
+    cmd(
+        "help.agents",
+        "Driving ryueda from an agent",
+        Category::Help,
+    ),
 ];
 
 /// A place the palette's `@` offers.
@@ -180,6 +222,45 @@ mod tests {
             "tools.check",
         ] {
             assert!(ryu_app::command::get(COMMANDS, want).is_some(), "{want}");
+        }
+    }
+
+    #[test]
+    fn shift_s_and_plus_and_minus_drive_the_board_s_layers() {
+        let km = Keymap::new((), &serde_json::Value::Null);
+        assert_eq!(km.chords("view.single_layer")[0].text(), "Shift+S");
+        let next: Vec<String> = km
+            .chords("view.next_layer")
+            .iter()
+            .map(|k| k.text())
+            .collect();
+        assert_eq!(next, ["Plus", "Equals"]);
+        assert_eq!(km.chords("view.previous_layer")[0].text(), "Minus");
+        for id in [
+            "view.single_layer",
+            "view.next_layer",
+            "view.previous_layer",
+        ] {
+            let c = ryu_app::command::get(COMMANDS, id).unwrap();
+            assert_eq!(c.category, Category::View, "{id}");
+        }
+    }
+
+    #[test]
+    fn mod_f_finds() {
+        let km = Keymap::new((), &serde_json::Value::Null);
+        assert_eq!(km.chords("edit.find")[0].text(), "Mod+F");
+        for id in [
+            "edit.find",
+            "edit.delete",
+            "edit.set_width",
+            "edit.set_class",
+        ] {
+            assert_eq!(
+                ryu_app::command::get(COMMANDS, id).unwrap().category,
+                Category::Edit,
+                "{id}"
+            );
         }
     }
 

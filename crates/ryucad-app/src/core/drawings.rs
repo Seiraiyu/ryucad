@@ -248,6 +248,7 @@ impl Note {
             "ordinate",
             "chamfer",
             "hole_callout",
+            "form_callout",
         ]
         .contains(&self.kind.as_str())
     }
@@ -794,6 +795,8 @@ pub struct Tile {
     /// Every part's drawings, for the tree: ID, name, and whether its
     /// file doesn't read (`drawing.list` of the project).
     pub drawing_rows: BTreeMap<String, Vec<(String, String, bool)>>,
+    /// Bumped whenever `drawing_rows` changes (#1503).
+    pub rows_rev: u64,
     /// A reading of every part's drawings, and one of this tile's list,
     /// on its way; and whether another was wanted meanwhile (#849).
     pub(crate) drawn_waiting: bool,
@@ -879,6 +882,24 @@ mod tests {
                 ]
             }]
         })
+    }
+
+    #[test]
+    fn a_form_callout_is_a_dimension() {
+        let n = |kind: &str| Note {
+            annotation: "d1".into(),
+            kind: kind.into(),
+            view: Some("v1".into()),
+            text: String::new(),
+            at: [0.0, 0.0],
+            offset: None,
+            normal: None,
+            items: 0..0,
+            entities: Vec::new(),
+            error: None,
+        };
+        assert!(n("form_callout").is_dimension());
+        assert!(!n("note").is_dimension());
     }
 
     #[test]

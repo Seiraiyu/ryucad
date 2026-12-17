@@ -8,10 +8,12 @@
 
 use super::sexpr::{self, Sexpr, unreadable};
 use super::{Notes, hidden, yes};
+use crate::board::file::CopperLayer;
 use crate::error::{Code, Error, Result};
 use crate::footprint::{
-    Anchor, Corner, Drill, Field, Fields, Flag, Footprint, Graphic, Keep, Keepout, Margins, Mount,
-    Pad, PadKind, PadProperty, PadShape, Shape, Thermal, ZoneConnect,
+    Anchor, Corner, Drill, Field, Fields, Flag, Footprint, Graphic, Keep, Keepout, LayerPad,
+    Margins, Mount, Pad, PadKind, PadProperty, PadShape, PadStack, Shape, Thermal, Unused,
+    ZoneConnect,
 };
 use crate::id::Id;
 use crate::symbol::Point;
@@ -323,6 +325,7 @@ pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read>
     }
     let mut f = Footprint {
         height_nm: None,
+        jumpers: Vec::new(),
         name: top.arg(0, "the footprint's name")?.to_owned(),
         description: String::new(),
         tags: Vec::new(),
@@ -336,6 +339,9 @@ pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read>
         models: Vec::new(),
     };
     let mut models = Vec::new();
+    // KiCad 10's jumpered pads (ryueda 22.C), joined once the pads are read.
+    let mut jumper_groups: Vec<Vec<String>> = Vec::new();
+    let mut duplicate_jumpers = false;
     for node in top.items().iter().skip(1) {
         let Some(head) = node.head() else {
             // KiCad 6 writes `locked` and `placed` bare.
@@ -451,9 +457,28 @@ pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read>
             "version" | "generator" | "generator_version" | "uuid" | "tstamp" | "tedit"
             | "locked" | "placed" => {}
             "embedded_fonts" if !yes(node) => {}
+            "jumper_pad_groups" => {
+                for g in node.items() {
+                    // `("1" "2")`: a list with no head, every element a number.
+                    let all: &[Sexpr] = match g {
+                        Sexpr::List(all, _) => all,
+                        _ => &[],
+                    };
+                    let group: Vec<String> = all
+                        .iter()
+                        .filter_map(Sexpr::text)
+                        .map(str::to_owned)
+                        .collect();
+                    if !group.is_empty() {
+                        jumper_groups.push(group);
+                    }
+                }
+            }
+            "duplicate_pad_numbers_are_jumpers" => duplicate_jumpers = yes(node),
             h => notes.ignore(h),
         }
     }
+    jumpers(&mut f, jumper_groups, duplicate_jumpers, notes);
     if embedded {
         // A board's pads carry their nets and pins: board data, not the
         // footprint's.
@@ -473,6 +498,43 @@ pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read>
         models,
         board: embedded.then_some(board),
     })
+}
+
+/// The footprint's jumper groups: each of KiCad's `jumper_pad_groups`
+/// with the numbers its pads have (a number it lacks said, a group left
+/// with fewer than two left out), and with `duplicate_pad_numbers_are_jumpers`
+/// a group of one number for every number two pads share.
+fn jumpers(f: &mut Footprint, groups: Vec<Vec<String>>, duplicates: bool, notes: &mut Notes) {
+    let numbers: std::collections::BTreeSet<String> =
+        f.pads.values().filter_map(|p| p.number.clone()).collect();
+    for g in groups {
+        let (kept, gone): (Vec<String>, Vec<String>) =
+            g.into_iter().partition(|n| numbers.contains(n));
+        for n in gone {
+            notes.ignore(format!("jumper_pad_groups.{n}"));
+        }
+        if kept.len() >= 2 {
+            f.jumpers.push(kept);
+        }
+    }
+    if duplicates {
+        let mut count: BTreeMap<&str, usize> = BTreeMap::new();
+        for p in f.pads.values() {
+            if let Some(n) = p.number.as_deref() {
+                *count.entry(n).or_default() += 1;
+            }
+        }
+        let shared: Vec<String> = count
+            .into_iter()
+            .filter(|(_, c)| *c >= 2)
+            .map(|(n, _)| n.to_owned())
+            .collect();
+        for n in shared {
+            if f.jumper_of(&n).is_none() {
+                f.jumpers.push(vec![n]);
+            }
+        }
+    }
 }
 
 fn attributes(f: &mut Footprint, node: &Sexpr, notes: &mut Notes) {
@@ -543,6 +605,8 @@ fn pad(node: &Sexpr, notes: &mut Notes) -> Result<Pad> {
         .child("size")
         .ok_or_else(|| unreadable(node.pos(), "(size …) is missing"))?;
     let mut p = Pad {
+        stack: None,
+        unused: Default::default(),
         number: (!number.is_empty()).then(|| number.to_owned()),
         kind,
         shape: PadShape::Rect,
@@ -635,6 +699,7 @@ fn pad(node: &Sexpr, notes: &mut Notes) -> Result<Pad> {
         }
     };
     let (mut spoke, mut gap, mut turn) = (None, None, None);
+    let mut keep_ends = false;
     for c in node.items().iter().skip(3) {
         if margin(&mut p.margins, c, notes)? {
             continue;
@@ -690,7 +755,19 @@ fn pad(node: &Sexpr, notes: &mut Notes) -> Result<Pad> {
                     notes.ignore("pad.options.clearance");
                 }
             }
-            Some("remove_unused_layers") if !yes(c) => {}
+            // Its copper where nothing of its net connects (ryueda 22.B).
+            // Only a through pad has copper on more than one layer.
+            Some("remove_unused_layers") => {
+                if yes(c) && kind == PadKind::Through && p.unused.is_keep() {
+                    p.unused = Unused::Remove;
+                }
+            }
+            Some("keep_end_layers") => keep_ends = yes(c),
+            // KiCad's record of where zones meet the pad: ryueda judges
+            // that again from the pours (`board::shapes::flashed`).
+            Some("zone_layer_connections") => {}
+            Some("padstack") if kind == PadKind::Through => p.stack = padstack(c, notes)?,
+            Some("padstack") => notes.ignore("pad.padstack"),
             Some(h) => notes.ignore(format!("pad.{h}")),
             None => {
                 if c.text() != Some("locked") {
@@ -698,6 +775,9 @@ fn pad(node: &Sexpr, notes: &mut Notes) -> Result<Pad> {
                 }
             }
         }
+    }
+    if keep_ends && p.unused == Unused::Remove {
+        p.unused = Unused::RemoveKeepEnds;
     }
     if spoke.is_some() || gap.is_some() || turn.is_some() {
         p.thermal = Some(Thermal {
@@ -707,6 +787,61 @@ fn pad(node: &Sexpr, notes: &mut Notes) -> Result<Pad> {
         });
     }
     Ok(p)
+}
+
+/// KiCad 9's `padstack` (ryueda 22.B, #1402): `front_inner_back`'s
+/// `Inner` and `B.Cu`, or `custom`'s named layers, each `(shape …)
+/// (size w h)`, a roundrect's `(roundrect_rratio r)` beside them.
+fn padstack(node: &Sexpr, notes: &mut Notes) -> Result<Option<PadStack>> {
+    let mut s = PadStack::default();
+    for l in node.items().iter().filter(|c| c.head() == Some("layer")) {
+        let Some(name) = l.items().first().and_then(Sexpr::text) else {
+            continue;
+        };
+        let Some(size) = l.child("size") else {
+            continue;
+        };
+        let size = [
+            notes.mm_at(size, 0, "the width")?,
+            notes.mm_at(size, 1, "the height")?,
+        ];
+        let shape = match l
+            .child("shape")
+            .and_then(|x| x.items().first())
+            .and_then(Sexpr::text)
+        {
+            Some("circle") if size[0] == size[1] => PadShape::Circle,
+            Some("circle" | "oval") => PadShape::Oval,
+            Some("rect") => PadShape::Rect,
+            Some("roundrect") => PadShape::Roundrect {
+                ratio_ppm: match l.child("roundrect_rratio").and_then(|r| r.items().first()) {
+                    Some(r) => notes.scaled(r, 1_000_000)?,
+                    None => 0,
+                },
+            },
+            Some(other) => {
+                notes.ignore(format!("pad.padstack.shape.{other}"));
+                PadShape::Rect
+            }
+            None => PadShape::Circle,
+        };
+        let lp = LayerPad { shape, size };
+        match name {
+            "Inner" => s.inner = Some(lp),
+            "B.Cu" => s.bottom = Some(lp),
+            "F.Cu" => {}
+            n => match n
+                .strip_suffix(".Cu")
+                .and_then(|k| CopperLayer::parse(&k.to_ascii_lowercase()))
+            {
+                Some(cl) => {
+                    s.layers.insert(cl, lp);
+                }
+                None => notes.ignore(format!("pad.padstack.layer.{n}")),
+            },
+        }
+    }
+    Ok((s.inner.is_some() || s.bottom.is_some() || !s.layers.is_empty()).then_some(s))
 }
 
 /// `(drill D)`, `(drill oval W H)`, each with an optional `(offset x y)`.
@@ -820,6 +955,53 @@ fn model(node: &Sexpr, notes: &mut Notes) -> Result<ModelRef> {
 pub(crate) mod tests {
     use super::*;
 
+    #[test]
+    fn kicad_10s_jumpered_pads_are_read() {
+        let text = r#"(footprint "SJ" (version 20260206)
+  (layer "F.Cu")
+  (jumper_pad_groups ("1" "2") ("2" "9"))
+  (duplicate_pad_numbers_are_jumpers yes)
+  (pad "1" smd rect (at -1 0) (size 1 1) (layers "F.Cu"))
+  (pad "2" smd rect (at 1 0) (size 1 1) (layers "F.Cu"))
+  (pad "3" smd rect (at 0 2) (size 1 1) (layers "F.Cu"))
+  (pad "3" smd rect (at 0 4) (size 1 1) (layers "F.Cu")))"#;
+        let mut notes = Notes::default();
+        let r = read(text, &mut notes).unwrap();
+        assert_eq!(
+            r.footprint.jumpers,
+            vec![vec!["1".to_owned(), "2".to_owned()], vec!["3".to_owned()]]
+        );
+        // A group naming a pad the footprint lacks: said, the rest kept
+        // only while two pads remain.
+        assert_eq!(
+            notes.ignored.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["jumper_pad_groups.9"]
+        );
+        assert_eq!(notes.newer, None);
+        // "no": only the explicit group.
+        let mut notes = Notes::default();
+        let off = read(
+            &text.replace(
+                "(duplicate_pad_numbers_are_jumpers yes)",
+                "(duplicate_pad_numbers_are_jumpers no)",
+            ),
+            &mut notes,
+        )
+        .unwrap();
+        assert_eq!(
+            off.footprint.jumpers,
+            vec![vec!["1".to_owned(), "2".to_owned()]]
+        );
+        assert_eq!(
+            off.footprint
+                .check()
+                .iter()
+                .filter(|f| f.is_error())
+                .count(),
+            0
+        );
+    }
+
     /// A footprint of our own, written as KiCad 6 writes them: every pad
     /// kind and shape, a keepout, user text, and a model named the
     /// KiCad 6 way.
@@ -849,6 +1031,47 @@ pub(crate) mod tests {
   (model "${KICAD6_3DMODEL_DIR}/Test.3dshapes/Every_Pad.wrl" (offset (xyz 0 0 0.1)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 -90)))
 )
 "#;
+
+    /// KiCad 9's padstack and unused layers on a pad (ryueda 22.B).
+    #[test]
+    fn a_pads_padstack_and_unused_layers_are_read_not_ignored() {
+        let text = r#"(footprint "x" (version 20241229) (layer "F.Cu")
+          (pad "1" thru_hole circle (at 0 0) (size 1.7 1.7) (drill 1) (layers "*.Cu" "*.Mask")
+            (remove_unused_layers yes) (keep_end_layers yes) (zone_layer_connections "In1.Cu")
+            (padstack (mode front_inner_back)
+              (layer "Inner" (shape circle) (size 1.2 1.2))
+              (layer "B.Cu" (shape rect) (size 1.7 1.7))))
+          (pad "2" thru_hole circle (at 3 0) (size 1.7 1.7) (drill 1) (layers "*.Cu" "*.Mask")
+            (remove_unused_layers yes)
+            (padstack (mode custom) (layer "In2.Cu" (shape circle) (size 1.0 1.0)))))"#;
+        let mut notes = Notes::default();
+        let f = read(text, &mut notes).unwrap().footprint;
+        let pad = |n: &str| {
+            f.pads
+                .values()
+                .find(|p| p.number.as_deref() == Some(n))
+                .unwrap()
+        };
+        let p1 = pad("1");
+        assert_eq!(p1.unused, Unused::RemoveKeepEnds);
+        let s = p1.stack.as_ref().unwrap();
+        assert_eq!(s.inner.as_ref().unwrap().size, [1_200_000, 1_200_000]);
+        assert_eq!(s.bottom.as_ref().unwrap().shape, PadShape::Rect);
+        let p2 = pad("2");
+        assert_eq!(p2.unused, Unused::Remove);
+        assert_eq!(
+            p2.stack.as_ref().unwrap().layers[&CopperLayer::Inner(2)].size,
+            [1_000_000, 1_000_000]
+        );
+        assert!(
+            !notes.ignored.iter().any(|i| i.starts_with("pad.padstack")
+                || i.starts_with("pad.remove_unused_layers")
+                || i.starts_with("pad.keep_end_layers")
+                || i.starts_with("pad.zone_layer_connections")),
+            "{:?}",
+            notes.ignored
+        );
+    }
 
     #[test]
     fn a_kicad_6_footprint_reads_with_y_up() {

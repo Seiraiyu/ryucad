@@ -217,6 +217,7 @@ pub fn symbol_create(
     class: Option<&str>,
     template: Option<&str>,
     pins: &[crate::template::PinSpec],
+    pin_table: &[crate::template::PinSpec],
     ops: &[Value],
     expected: Option<&str>,
 ) -> Result<Value> {
@@ -245,28 +246,53 @@ pub fn symbol_create(
         .with("param", "pins"));
     }
     let class = class.map(|c| class_param(c, false)).transpose()?.flatten();
-    let mut s = match template {
-        Some(t) => {
-            let Some(tc) = class_param(t, false)? else {
-                unreachable!("none is refused")
-            };
-            if class.is_some_and(|c| c != tc) {
-                return Err(Error::new(
-                    Code::InvalidParam,
-                    format!("a {t} template draws a symbol of class {t}"),
-                )
-                .with("param", "template"));
-            }
-            let (st, _) = p.standards_for(SELF)?;
-            crate::template::template_units(name, tc, units.unwrap_or(1), pins, &st)?
+    if !pin_table.is_empty() && (template.is_some() || !pins.is_empty()) {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "a pin table is drawn alone: no --template or --pins",
+        )
+        .with("param", "pin_table"));
+    }
+    let mut s = if !pin_table.is_empty() {
+        let (st, _) = p.standards_for(SELF)?;
+        let s = crate::template::from_pins(
+            name,
+            class.unwrap_or(crate::standards::Class::Ic),
+            pin_table,
+            &st,
+        )?;
+        if units.is_some_and(|u| u != s.units) {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "a pin table's units are its pins' units; give no --units",
+            )
+            .with("param", "units"));
         }
-        None => Symbol {
-            name: name.to_owned(),
-            units: units.unwrap_or(1),
-            class,
-            pins: Default::default(),
-            graphics: Default::default(),
-        },
+        s
+    } else {
+        match template {
+            Some(t) => {
+                let Some(tc) = class_param(t, false)? else {
+                    unreachable!("none is refused")
+                };
+                if class.is_some_and(|c| c != tc) {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        format!("a {t} template draws a symbol of class {t}"),
+                    )
+                    .with("param", "template"));
+                }
+                let (st, _) = p.standards_for(SELF)?;
+                crate::template::template_units(name, tc, units.unwrap_or(1), pins, &st)?
+            }
+            None => Symbol {
+                name: name.to_owned(),
+                units: units.unwrap_or(1),
+                class,
+                pins: Default::default(),
+                graphics: Default::default(),
+            },
+        }
     };
     let applied = edit::apply(&mut s, ops, p.manifest.default_unit)?;
     let errors = added_errors(&[], &s.check());
@@ -874,6 +900,7 @@ pub fn footprint_render(
         svg: crate::board::cmd::svg_param(format)?,
         ratsnest: &[],
         findings: &[],
+        comments: &[],
         compare: None,
     };
     let (mut v, mime, bytes) = crate::board::render::render("footprint", &s, &ask)?;
@@ -1098,6 +1125,18 @@ fn comp_faults(p: &Project, c: &crate::libcomp::LibComp) -> Vec<Fault> {
         .collect();
     let mut out = c.check(p.symbol(SELF, &c.symbol), &footprints);
     out.extend(c.check_data());
+    if let Ok(lib) = p.library(SELF) {
+        out.extend(crate::sim::check::check(
+            c,
+            p.symbol(SELF, &c.symbol).ok(),
+            lib,
+        ));
+        out.extend(crate::si::binding::check(
+            c,
+            p.symbol(SELF, &c.symbol).ok(),
+            lib,
+        ));
+    }
     out
 }
 
@@ -1242,7 +1281,7 @@ fn proposed(
     let mut symbols: BTreeMap<String, usize> = BTreeMap::new();
     let mut footprints: BTreeMap<String, usize> = BTreeMap::new();
     let mut prefixes: BTreeMap<String, usize> = BTreeMap::new();
-    for (alias, lib) in &p.libraries {
+    for (alias, lib) in p.libraries.iter() {
         let Ok(lib) = lib else { continue };
         for l in lib.components.values() {
             let Ok(c) = &l.item else { continue };
@@ -1379,6 +1418,8 @@ pub fn libcomp_create(
         category: None,
         alternates: Vec::new(),
         footprints: Vec::new(),
+        sim: None,
+        si: None,
     };
     fill(&mut c, fields)?;
     let errors = added_errors(&[], &comp_faults(p, &c));
@@ -1407,6 +1448,287 @@ pub fn libcomp_create(
             Vec::new()
         });
     }
+    Ok(v)
+}
+
+/// What `libcomp create --from` makes besides the component (#1593).
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
+pub struct Make {
+    #[serde(flatten)]
+    pub ask: crate::partmake::Ask,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_findings: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
+}
+
+/// `libcomp.create` with `from` and making: the record's symbol,
+/// footprint and model made from this machine's KiCad (`libs`), the
+/// component tying them, all checked and linted in memory and written as
+/// one change (or shown, on a dry run). Refused with the written objects'
+/// `faults` when they would hold a library error, and with `findings`
+/// when the new symbol has a lint finding, unless `allow_findings`.
+#[allow(clippy::too_many_arguments)]
+pub fn libcomp_create_made(
+    session: &mut Session,
+    name: &str,
+    id: Option<&str>,
+    fields: &CompFields,
+    expected: Option<&str>,
+    cats: &crate::parts::Catalogues,
+    make: &Make,
+    libs: &crate::kicadlib::Libraries,
+) -> Result<Value> {
+    use crate::partmake::{ModelPlan, SymbolPlan};
+    let key = fields.from.as_deref().ok_or_else(|| {
+        Error::new(Code::InvalidParam, "making a part takes --from").with("param", "from")
+    })?;
+    let p = session.project();
+    let lib = writable(p, SELF)?;
+    check_revision("library self", &lib.revision, expected)?;
+    if let Some(t) = id
+        && lib.has(ObjKind::Libcomp, t)
+    {
+        return Err(Error::new(
+            Code::DuplicateId,
+            format!("the library already has libcomp {t}"),
+        )
+        .with(
+            "reference",
+            ref_text(SELF, ObjKind::Libcomp, &Id::parse(t, "libcomp")?),
+        ));
+    }
+    let mut r = record_from(p, key, cats)?;
+    if let Some(m) = &fields.mpn {
+        r.mpn = m.clone();
+    }
+    let d = crate::partmake::decide(&r, &make.ask, libs)?;
+    let review = serde_json::to_value(&d.needs_review).expect("reviews serialize");
+    let mut f = from_record(fields, &r);
+    let mut made = serde_json::Map::new();
+    let mut plan = crate::libimport::Plan {
+        alias: SELF.to_owned(),
+        planned: Vec::new(),
+        model_files: Default::default(),
+        models_added: Vec::new(),
+        models_reused: 0,
+        models_found: Vec::new(),
+        spice: None,
+        notices: Vec::new(),
+        refused: Vec::new(),
+    };
+    // The footprint and its model, through the KiCad import's own plan.
+    if let Some(fp) = &d.footprint {
+        let file = libs
+            .footprint_file(&fp.lib, &fp.name)
+            .expect("decide checked it");
+        let mut models: Vec<std::path::PathBuf> = libs.models.iter().cloned().collect();
+        models.extend(libs.cache.as_ref().map(|c| c.join("models")));
+        let opts = crate::kicad::import::Options {
+            paths: vec![file.clone()],
+            models: if make.ask.model { models } else { Vec::new() },
+            ..Default::default()
+        };
+        // Only the folders found here: a model the caller didn't ask for
+        // isn't looked for anywhere else (ryueda 22.C's variables).
+        let vars = crate::kicad::vars::Vars {
+            given: opts.models.clone(),
+            ..Default::default()
+        };
+        let fplan = crate::kicad::import::plan_with(session, &opts, &vars)?;
+        if !fplan.refused.is_empty() {
+            return Err(Error::new(
+                Code::InvalidDocument,
+                format!("KiCad's {}:{} doesn't import", fp.lib, fp.name),
+            )
+            .with("path", file.display().to_string()));
+        }
+        let mut fplan = fplan;
+        // Without a model asked for, no models folder is given, so the
+        // footprint is planned without its model.
+        let planned = fplan.planned.remove(0);
+        let fid = planned.id.clone();
+        let path = session
+            .project()
+            .library(SELF)?
+            .path(ObjKind::Footprint, &fid);
+        let have = session.snapshot().get(&path).cloned();
+        let source = match have {
+            // The library's own, kept (plan decision 5).
+            Some(b) if *b != *planned.text.as_bytes() => "library",
+            _ => {
+                plan.planned.push(planned);
+                plan.model_files = fplan.model_files;
+                plan.models_added = fplan.models_added;
+                plan.models_reused = fplan.models_reused;
+                plan.notices = fplan.notices;
+                "kicad"
+            }
+        };
+        made.insert(
+            "footprint".into(),
+            json!({
+                "from": source,
+                "name": format!("{}:{}", fp.lib, fp.name),
+                "reference": ref_text(SELF, ObjKind::Footprint, &fid),
+            }),
+        );
+        let stored = !plan.models_added.is_empty() || plan.models_reused > 0;
+        made.insert(
+            "model".into(),
+            match (&d.model, stored, source) {
+                (ModelPlan::None, _, _) => json!({"state": "none"}),
+                (_, _, "library") => json!({"state": "library"}),
+                (_, true, _) => json!({"state": "stored"}),
+                (_, false, _) => json!({"state": "missing"}),
+            },
+        );
+        if f.footprints.is_none() {
+            f.footprints = Some(vec![FootprintArg {
+                footprint: fid.to_string(),
+                pins: Default::default(),
+            }]);
+        }
+    }
+    // The symbol.
+    let (st, from) = session.project().standards_for(SELF)?;
+    let mut new_symbol = None;
+    match &d.symbol {
+        _ if f.symbol.is_some() => {}
+        SymbolPlan::None => {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "no symbol to make for this part; give --symbol, or --pins from the datasheet",
+            )
+            .with("param", "symbol")
+            .with("needs_review", review));
+        }
+        SymbolPlan::Template(class) => {
+            let pr = proposed(
+                session.project(),
+                r.category,
+                r.parameters.get("package").map(String::as_str),
+            );
+            match pr.symbol {
+                Some((sym, uses)) => {
+                    made.insert(
+                        "symbol".into(),
+                        json!({"from": "library", "reference": sym, "uses": uses}),
+                    );
+                    f.symbol = Some(sym);
+                }
+                None => {
+                    let sid = Id::parse(class.as_str(), "symbol")?;
+                    let lib = session.project().library(SELF)?;
+                    if !lib.has(ObjKind::Symbol, sid.as_str()) {
+                        let s = crate::template::template(class.as_str(), *class, &[], &st)?;
+                        new_symbol = Some((sid.clone(), s));
+                    }
+                    made.insert(
+                        "symbol".into(),
+                        json!({
+                            "from": "template",
+                            "class": class.as_str(),
+                            "reference": ref_text(SELF, ObjKind::Symbol, &sid),
+                        }),
+                    );
+                    f.symbol = Some(sid.to_string());
+                }
+            }
+        }
+        SymbolPlan::Pins {
+            name: sname,
+            class,
+            from: pins_from,
+            pins,
+        } => {
+            let s = crate::template::from_pins(sname, *class, pins, &st)?;
+            let lib = session.project().library(SELF)?;
+            let sid = name::free(sname, |x| lib.has(ObjKind::Symbol, x));
+            let mut v = serde_json::to_value(pins_from).expect("serializes");
+            v["name"] = json!(sname);
+            v["reference"] = json!(ref_text(SELF, ObjKind::Symbol, &sid));
+            made.insert("symbol".into(), v);
+            f.symbol = Some(sid.to_string());
+            new_symbol = Some((sid, s));
+        }
+    }
+    // The new symbol's lint, before anything is written.
+    if let Some((sid, s)) = &new_symbol {
+        let prefs = crate::lint::prefs(session.project());
+        let cx = crate::symlint::Context {
+            standards: &st,
+            prefs: &prefs,
+            from: &from,
+        };
+        let findings = crate::symlint::lint(s, s.class, &cx);
+        if !findings.is_empty() && !make.allow_findings {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!(
+                    "the drawn symbol has {} lint finding(s); --allow-findings writes it anyway",
+                    findings.len()
+                ),
+            )
+            .with("param", "allow_findings")
+            .with("reference", ref_text(SELF, ObjKind::Symbol, sid))
+            .with("findings", findings));
+        }
+        plan.planned.push(crate::libimport::Planned {
+            kind: ObjKind::Symbol,
+            id: sid.clone(),
+            text: doc::to_string(s, symbol::KIND, symbol::format_of(s)),
+        });
+    }
+    if f.prefix.is_none() {
+        f.prefix = Some(crate::partmake::prefix_for(r.category).to_owned());
+    }
+    // The component.
+    let lib = session.project().library(SELF)?;
+    let cid = match id {
+        Some(t) => Id::parse(t, "libcomp")?,
+        None => name::free(name, |x| lib.has(ObjKind::Libcomp, x)),
+    };
+    let mut c = crate::libcomp::LibComp {
+        symbol: lib_ref(f.symbol.as_deref().expect("set above"), ObjKind::Symbol)?,
+        prefix: String::new(),
+        value: String::new(),
+        description: String::new(),
+        datasheet: String::new(),
+        parameters: Default::default(),
+        manufacturer: String::new(),
+        mpn: String::new(),
+        offers: Vec::new(),
+        category: None,
+        alternates: Vec::new(),
+        footprints: Vec::new(),
+        sim: None,
+        si: None,
+    };
+    fill(&mut c, &f)?;
+    plan.planned.push(crate::libimport::Planned {
+        kind: ObjKind::Libcomp,
+        id: cid.clone(),
+        text: doc::to_string(&c, crate::libcomp::KIND, crate::libcomp::format_of(&c)),
+    });
+    let gate = if make.allow_findings {
+        crate::libimport::Gate::Write
+    } else {
+        crate::libimport::Gate::RefuseErrors
+    };
+    let written = crate::libimport::finish(session, plan, make.dry_run, &gate)?;
+    let mut v = if make.dry_run {
+        json!({"libcomp": c, "reference": ref_text(SELF, ObjKind::Libcomp, &cid)})
+    } else {
+        comp_json(session.project().library(SELF)?, &cid)?
+    };
+    v["from"] = from_json(&r);
+    v["made"] = Value::Object(made);
+    v["needs_review"] = review;
+    v["dry_run"] = json!(make.dry_run);
+    v["files"] = written["files"].clone();
+    v["faults"] = written["faults"].clone();
+    v["revision"] = written["revision"].clone();
     Ok(v)
 }
 
@@ -1582,7 +1904,7 @@ pub fn libcomp_delete(
 }
 
 #[cfg(test)]
-mod part_data_tests {
+pub(crate) mod part_data_tests {
     use super::*;
     use crate::libcomp::Category;
 
@@ -1694,6 +2016,156 @@ mod part_data_tests {
         crate::parts::tests::synced(dir.path());
         let cats = crate::parts::Catalogues::at(dir.path(), 5_000, crate::parts::MAX_AGE);
         (dir, cats)
+    }
+
+    fn kicad_fixture() -> crate::kicadlib::Libraries {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad-lib");
+        crate::kicadlib::Libraries::find(&|_: &str| None, &[root], None).unwrap()
+    }
+
+    fn session_comp(s: &Session, id: &str) -> crate::libcomp::LibComp {
+        let lib = s.project().library(SELF).unwrap();
+        let l = &lib.components[&Id::parse(id, "libcomp").unwrap()];
+        l.item.as_ref().unwrap().clone()
+    }
+
+    fn make() -> Make {
+        Make {
+            ask: crate::partmake::Ask::default(),
+            allow_findings: false,
+            dry_run: false,
+        }
+    }
+
+    #[test]
+    fn a_regulator_is_made_in_one_call() {
+        let (_c, cats) = synced_catalogue();
+        let (_d, mut s) = session_with_capacitor();
+        let before = s.snapshot();
+        let from = fields(json!({"from": "lcsc:C5446"}));
+        let v = libcomp_create_made(
+            &mut s,
+            "ldo",
+            None,
+            &from,
+            None,
+            &cats,
+            &make(),
+            &kicad_fixture(),
+        )
+        .unwrap();
+        assert_eq!(v["made"]["symbol"]["from"], "kicad", "{v}");
+        assert_eq!(v["made"]["symbol"]["name"], "TPS7A20xxPDBV");
+        assert_eq!(
+            v["made"]["symbol"]["reference"],
+            "lib/self/symbol/tps7a20xxpdbv"
+        );
+        assert_eq!(
+            v["made"]["footprint"]["name"],
+            "Package_TO_SOT_SMD:SOT-23-5"
+        );
+        assert_eq!(v["made"]["footprint"]["from"], "kicad");
+        assert_eq!(v["made"]["model"]["state"], "stored");
+        assert_eq!(v["dry_run"], false);
+        let reasons: Vec<&str> = v["needs_review"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["reason"].as_str().unwrap())
+            .collect();
+        assert_eq!(reasons, ["pins_from_family", "land_pattern_unchecked"]);
+        let c = &session_comp(&s, "ldo");
+        assert_eq!(c.mpn, "TPS7A2033PDBVR");
+        assert_eq!(c.prefix, "U");
+        assert_eq!(
+            c.footprints[0].footprint.id.as_str(),
+            "package_to_sot_smd_sot-23-5"
+        );
+        // Four new files: the symbol, the footprint, its model and the
+        // component (`.gitattributes` may gain its models line too).
+        let added: Vec<String> = s
+            .snapshot()
+            .keys()
+            .filter(|k| !before.contains_key(*k) && !k.ends_with(".gitattributes"))
+            .cloned()
+            .collect();
+        assert_eq!(added.len(), 4, "{added:?}");
+        // A dry run of another writes nothing.
+        let dry = Make {
+            dry_run: true,
+            ..make()
+        };
+        let snap = s.snapshot();
+        let v = libcomp_create_made(
+            &mut s,
+            "ldo2",
+            None,
+            &from,
+            None,
+            &cats,
+            &dry,
+            &kicad_fixture(),
+        )
+        .unwrap();
+        assert_eq!(v["dry_run"], true);
+        // The footprint and model are the library's already.
+        assert_eq!(v["made"]["footprint"]["from"], "kicad");
+        assert_eq!(s.snapshot(), snap);
+    }
+
+    #[test]
+    fn a_capacitor_takes_the_librarys_symbol_and_kicads_footprint() {
+        let (_c, cats) = synced_catalogue();
+        let (_d, mut s) = session_with_capacitor();
+        let from = fields(json!({"from": "lcsc:C1525", "parameters": {"capacitance": "100 nF"}}));
+        let v = libcomp_create_made(
+            &mut s,
+            "100n",
+            None,
+            &from,
+            None,
+            &cats,
+            &make(),
+            &kicad_fixture(),
+        )
+        .unwrap();
+        assert_eq!(v["made"]["symbol"]["from"], "library", "{v}");
+        assert_eq!(
+            v["made"]["footprint"]["name"],
+            "Capacitor_SMD:C_0402_1005Metric"
+        );
+    }
+
+    #[test]
+    fn a_part_with_no_pin_source_is_refused_with_what_to_do() {
+        let (_c, cats) = synced_catalogue();
+        let (_d, mut s) = session_with_capacitor();
+        let mut f = fields(json!({"from": "lcsc:C5446"}));
+        f.mpn = Some("NOPE9000".into());
+        let e = libcomp_create_made(
+            &mut s,
+            "x",
+            None,
+            &f,
+            None,
+            &cats,
+            &make(),
+            &kicad_fixture(),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
+        assert_eq!(e.details["needs_review"][0]["reason"], "no_pin_source");
+        // With a pin table it is made.
+        let mut m = make();
+        m.ask.pins = Some(
+            crate::pintable::read(
+                "number,name,type\n1,IN,pwr\n2,GND,pwr\n3,EN,in\n4,NC,nc\n5,OUT,power_out\n",
+            )
+            .unwrap(),
+        );
+        let v =
+            libcomp_create_made(&mut s, "x", None, &f, None, &cats, &m, &kicad_fixture()).unwrap();
+        assert_eq!(v["made"]["symbol"]["from"], "pin_table", "{v}");
     }
 
     #[test]
@@ -1895,5 +2367,476 @@ mod part_data_tests {
             (r.mpn.as_str(), r.offers[0].supplier.as_str()),
             ("CL05B104KO5NNNC", "DigiKey")
         );
+    }
+}
+
+/// What `libcomp.sim.set` asks for: exactly one of `builtin`, `model`
+/// (`FILE:NAME`) or `exclude` (ryueda 12.A).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SimFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclude: bool,
+    /// Symbol pins in the model's node order; the symbol's pins in
+    /// natural order when left out and their count fits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pins: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
+}
+
+impl SimFields {
+    /// The binding asked for, its pins as given (or none yet).
+    pub fn binding(&self) -> Result<crate::libcomp::Sim> {
+        use crate::libcomp::{Builtin, ModelRef, Sim};
+        let asked = usize::from(self.builtin.is_some())
+            + usize::from(self.model.is_some())
+            + usize::from(self.exclude);
+        if asked != 1 {
+            return Err(Error::new(
+                Code::Usage,
+                "give exactly one of --builtin, --model or --exclude",
+            ));
+        }
+        let builtin = match &self.builtin {
+            None => None,
+            Some(b) => Some(Builtin::parse(b).ok_or_else(|| {
+                Error::new(Code::InvalidParam, format!("{b:?} isn't a built-in model"))
+                    .with("param", "builtin")
+                    .with("value", b)
+                    .with("known", Builtin::ALL.map(Builtin::as_str))
+            })?),
+        };
+        let model = match &self.model {
+            None => None,
+            Some(m) => {
+                let (file, name) = m
+                    .split_once(':')
+                    .filter(|(f, n)| !f.is_empty() && !n.is_empty())
+                    .ok_or_else(|| {
+                        Error::new(Code::InvalidParam, format!("{m:?} isn't FILE:NAME"))
+                            .with("param", "model")
+                    })?;
+                Some(ModelRef {
+                    file: file.to_owned(),
+                    name: name.to_owned(),
+                })
+            }
+        };
+        Ok(Sim {
+            builtin,
+            model,
+            exclude: self.exclude,
+            pins: self.pins.clone().unwrap_or_default(),
+            params: self.params.clone(),
+        })
+    }
+}
+
+/// Pin numbers in natural order: numbers by value, then the rest by text.
+pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(x), Ok(y)) => x.cmp(&y).then_with(|| a.cmp(b)),
+        (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+        (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+        _ => a.cmp(b),
+    }
+}
+
+/// A component's binding as `libcomp.sim.show` answers it.
+fn sim_json(lib: &Library, c: &crate::libcomp::LibComp) -> Value {
+    let Some(sim) = &c.sim else {
+        return json!({"sim": null});
+    };
+    let mut v = json!({"sim": sim});
+    match crate::sim::check::nodes(sim, lib) {
+        Ok(Some(n)) => {
+            let map: Vec<Value> = n
+                .names
+                .iter()
+                .enumerate()
+                .map(|(i, node)| json!({"node": node, "pin": sim.pins.get(i)}))
+                .collect();
+            v["nodes"] = json!(map);
+        }
+        Ok(None) => {}
+        Err(f) => v["unresolved"] = f.to_json(),
+    }
+    if let Some(m) = &sim.model {
+        v["files"] = json!(crate::sim::resolve::reached(lib, &m.file));
+        if let Ok(found) = crate::sim::resolve::find(lib, &m.file, &m.name) {
+            v["defined_in"] = json!(found.file);
+            v["definition"] = json!(match found.def {
+                crate::sim::resolve::Def::Subckt(_) => "subckt",
+                crate::sim::resolve::Def::Model(_) => "model",
+            });
+        }
+    }
+    v
+}
+
+/// `libcomp.sim.set`: writes the binding, refused if it adds an error.
+pub fn libcomp_sim_set(
+    session: &mut Session,
+    target: &str,
+    fields: &SimFields,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let p = session.project();
+    let (alias, id) = self::target(target, ObjKind::Libcomp)?;
+    let lib = writable(p, &alias)?;
+    check_revision("library self", &lib.revision, expected)?;
+    let at = ref_text(SELF, ObjKind::Libcomp, &id);
+    let loaded = lib.components.get(&id).ok_or_else(|| {
+        Error::new(Code::NotFound, format!("{at} isn't in the library")).with("reference", &at)
+    })?;
+    let mut c = loaded.item.clone().map_err(|e| e.with("reference", &at))?;
+    let mut sim = fields.binding()?;
+    if fields.pins.is_none() && !sim.exclude {
+        let mut pins: Vec<String> = p
+            .symbol(SELF, &c.symbol)
+            .map(|s| s.pins.keys().cloned().collect())
+            .unwrap_or_default();
+        pins.sort_by(|a, b| natural(a, b));
+        // The model's own fault first: a missing file isn't a pin map
+        // (#1484). A card the engine doesn't take has no node order to
+        // fill pins in, so it asks for them.
+        let fits = match crate::sim::check::nodes(&sim, lib) {
+            Ok(Some(n)) => n.counts.contains(&pins.len()),
+            Ok(None) => false,
+            Err(f) if f.error.code == Code::SimModelUnsupported => {
+                let mut e = f.error;
+                e.message.push_str(": give --pins to bind it anyway");
+                return Err(e);
+            }
+            Err(f) => return Err(f.error),
+        };
+        if !fits {
+            return Err(Error::new(
+                Code::SimPinMap,
+                "the symbol's pins don't fit the model's nodes in order: give --pins",
+            )
+            .with("pins", &pins));
+        }
+        sim.pins = pins;
+    }
+    c.sim = Some(sim);
+    let errors = added_errors(&loaded.faults, &comp_faults(p, &c));
+    if !errors.is_empty() {
+        return Err(refused(&format!("libcomp {id}"), &errors));
+    }
+    let path = lib.path(ObjKind::Libcomp, &id);
+    save(
+        session,
+        &path,
+        &c,
+        crate::libcomp::KIND,
+        crate::libcomp::format_of(&c),
+    )?;
+    libcomp_sim_show(session.project(), &at)
+}
+
+/// `libcomp.sim.clear`: removes the binding (a no-op answer when none).
+pub fn libcomp_sim_clear(
+    session: &mut Session,
+    target: &str,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let p = session.project();
+    let (alias, id) = self::target(target, ObjKind::Libcomp)?;
+    let lib = writable(p, &alias)?;
+    check_revision("library self", &lib.revision, expected)?;
+    let at = ref_text(SELF, ObjKind::Libcomp, &id);
+    let loaded = lib.components.get(&id).ok_or_else(|| {
+        Error::new(Code::NotFound, format!("{at} isn't in the library")).with("reference", &at)
+    })?;
+    let mut c = loaded.item.clone().map_err(|e| e.with("reference", &at))?;
+    if c.sim.take().is_some() {
+        let path = lib.path(ObjKind::Libcomp, &id);
+        save(
+            session,
+            &path,
+            &c,
+            crate::libcomp::KIND,
+            crate::libcomp::format_of(&c),
+        )?;
+    }
+    libcomp_sim_show(session.project(), &at)
+}
+
+/// One SPICE file as `sim model check` reads it.
+fn spice_json(lib: &Library, name: &str, f: &crate::library::SpiceFile) -> Value {
+    let d = &f.deck;
+    let subckts: Vec<Value> = d
+        .subckts
+        .iter()
+        .map(|s| {
+            let mut v = json!({"name": s.name, "ports": s.ports, "line": s.line});
+            if let Some(sec) = &s.section {
+                v["section"] = json!(sec);
+            }
+            v
+        })
+        .collect();
+    let models: Vec<Value> = d
+        .models
+        .iter()
+        .map(|m| {
+            let mut v = json!({
+                "name": m.name, "kind": m.kind, "line": m.line,
+                "supported": crate::sim::check::card_nodes(&m.kind).is_some(),
+            });
+            if let Some(sec) = &m.section {
+                v["section"] = json!(sec);
+            }
+            v
+        })
+        .collect();
+    let includes: Vec<Value> = d
+        .includes
+        .iter()
+        .map(|i| {
+            let plain = !i.path.contains(['/', '\\', ':']);
+            let mut v = json!({
+                "path": i.path, "line": i.line,
+                "found": plain && lib.spice.contains_key(&i.path), "plain": plain,
+            });
+            if let Some(sec) = &i.section {
+                v["section"] = json!(sec);
+            }
+            v
+        })
+        .collect();
+    let problems: Vec<Value> = d
+        .problems
+        .iter()
+        .map(|p| json!({"line": p.line, "message": p.message}))
+        .collect();
+    let dir = crate::source::join(&lib.base, crate::library::DIR);
+    let mut v = json!({
+        "file": name,
+        "path": crate::source::join(&crate::source::join(&dir, crate::library::SPICE), name),
+        "blake3": f.blake3,
+        "bytes": f.len,
+        "subckts": subckts,
+        "models": models,
+        "includes": includes,
+        "problems": problems,
+    });
+    if let Some(line) = d.encrypted {
+        v["encrypted_at"] = json!(line);
+    }
+    v
+}
+
+/// `sim.model.check`: what each SPICE file of a library defines,
+/// includes and lacks (one file with `file`: a name, or
+/// `lib/<alias>/spice/<name>`).
+pub fn sim_model_check(p: &Project, file: Option<&str>, library: Option<&str>) -> Result<Value> {
+    let (alias, one) = match file {
+        Some(f) => match f.strip_prefix("lib/").and_then(|r| r.split_once("/spice/")) {
+            Some((a, n)) => (a.to_owned(), Some(n.to_owned())),
+            None => (library.unwrap_or(SELF).to_owned(), Some(f.to_owned())),
+        },
+        None => (library.unwrap_or(SELF).to_owned(), None),
+    };
+    let lib = p.library(&alias)?;
+    let files: Vec<Value> = match &one {
+        Some(n) => {
+            let f = lib.spice.get(n).ok_or_else(|| {
+                Error::new(
+                    Code::NotFound,
+                    format!("{n} isn't in {alias}'s library/spice/"),
+                )
+                .with("path", format!("library/spice/{n}"))
+            })?;
+            vec![spice_json(lib, n, f)]
+        }
+        None => lib
+            .spice
+            .iter()
+            .map(|(n, f)| spice_json(lib, n, f))
+            .collect(),
+    };
+    Ok(json!({"library": lib.alias, "revision": lib.revision, "files": files}))
+}
+
+/// `libcomp.sim.show`: the binding, its nodes and pins, the files it
+/// reaches and its faults.
+pub fn libcomp_sim_show(p: &Project, target: &str) -> Result<Value> {
+    let (alias, id) = self::target(target, ObjKind::Libcomp)?;
+    let lib = p.library(&alias)?;
+    let mut v = comp_json(lib, &id)?;
+    let c = lib.components[&id].item.as_ref().map_err(Clone::clone)?;
+    if let Some(s) = sim_json(lib, c).as_object() {
+        for (k, x) in s {
+            v[k] = x.clone();
+        }
+    }
+    if let Some(o) = v.as_object_mut() {
+        o.remove("libcomp");
+    }
+    Ok(v)
+}
+
+/// The binding `libcomp.si.set` asks for: a Touchstone file's name and
+/// its ports in order, each `PIN:a` or `PIN:b`.
+pub fn si_binding(file: &str, ports: &[String]) -> Result<crate::libcomp::Si> {
+    use crate::libcomp::{Si, SiPort, Side};
+    let ports = ports
+        .iter()
+        .map(|p| {
+            let (pin, side) = p
+                .rsplit_once(':')
+                .filter(|(pin, _)| !pin.is_empty())
+                .ok_or_else(|| {
+                    Error::new(Code::InvalidParam, format!("{p:?} isn't PIN:a or PIN:b"))
+                        .with("param", "port")
+                })?;
+            let side = match side {
+                "a" => Side::A,
+                "b" => Side::B,
+                _ => {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        format!("{p:?}: a port faces side a or b"),
+                    )
+                    .with("param", "port"));
+                }
+            };
+            Ok(SiPort {
+                pin: pin.to_owned(),
+                side,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Si {
+        file: file.to_owned(),
+        ports,
+    })
+}
+
+/// `libcomp.si.set` (ryueda 12.D): binds a component to a Touchstone file
+/// of its library, each port at a pin and a side; refused when the
+/// binding finds an error (`si_port_map`, a file that doesn't read).
+pub fn libcomp_si_set(
+    session: &mut Session,
+    target: &str,
+    file: &str,
+    ports: &[String],
+    expected: Option<&str>,
+) -> Result<Value> {
+    let p = session.project();
+    let (alias, id) = self::target(target, ObjKind::Libcomp)?;
+    let lib = writable(p, &alias)?;
+    check_revision("library self", &lib.revision, expected)?;
+    let at = ref_text(SELF, ObjKind::Libcomp, &id);
+    let loaded = lib.components.get(&id).ok_or_else(|| {
+        Error::new(Code::NotFound, format!("{at} isn't in the library")).with("reference", &at)
+    })?;
+    let mut c = loaded.item.clone().map_err(|e| e.with("reference", &at))?;
+    c.si = Some(si_binding(file, ports)?);
+    let errors = added_errors(&loaded.faults, &comp_faults(p, &c));
+    if !errors.is_empty() {
+        return Err(refused(&format!("libcomp {id}"), &errors));
+    }
+    let path = lib.path(ObjKind::Libcomp, &id);
+    save(
+        session,
+        &path,
+        &c,
+        crate::libcomp::KIND,
+        crate::libcomp::format_of(&c),
+    )?;
+    libcomp_si_show(session.project(), &at)
+}
+
+/// `libcomp.si.clear`: removes the binding (a no-op answer when none).
+pub fn libcomp_si_clear(
+    session: &mut Session,
+    target: &str,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let p = session.project();
+    let (alias, id) = self::target(target, ObjKind::Libcomp)?;
+    let lib = writable(p, &alias)?;
+    check_revision("library self", &lib.revision, expected)?;
+    let at = ref_text(SELF, ObjKind::Libcomp, &id);
+    let loaded = lib.components.get(&id).ok_or_else(|| {
+        Error::new(Code::NotFound, format!("{at} isn't in the library")).with("reference", &at)
+    })?;
+    let mut c = loaded.item.clone().map_err(|e| e.with("reference", &at))?;
+    if c.si.take().is_some() {
+        let path = lib.path(ObjKind::Libcomp, &id);
+        save(
+            session,
+            &path,
+            &c,
+            crate::libcomp::KIND,
+            crate::libcomp::format_of(&c),
+        )?;
+    }
+    libcomp_si_show(session.project(), &at)
+}
+
+/// A component's `si` binding (or `null`) and what it finds.
+pub fn libcomp_si_show(p: &Project, target: &str) -> Result<Value> {
+    let (alias, id) = self::target(target, ObjKind::Libcomp)?;
+    let lib = p.library(&alias)?;
+    let mut v = comp_json(lib, &id)?;
+    let c = lib.components[&id].item.as_ref().map_err(Clone::clone)?;
+    let faults = crate::si::binding::check(c, p.symbol(&alias, &c.symbol).ok(), lib);
+    v["si"] = json!(c.si);
+    v["si_faults"] = json!(
+        faults
+            .iter()
+            .map(|f| json!({"severity": f.severity, "error": f.error}))
+            .collect::<Vec<_>>()
+    );
+    if let Some(o) = v.as_object_mut() {
+        o.remove("libcomp");
+    }
+    Ok(v)
+}
+
+#[cfg(test)]
+mod sim_tests {
+    use super::*;
+
+    #[test]
+    fn pins_sort_naturally_and_fields_build_a_binding() {
+        let mut pins = vec!["10".to_owned(), "2".into(), "A".into(), "1".into()];
+        pins.sort_by(|a, b| natural(a, b));
+        assert_eq!(pins, ["1", "2", "10", "A"]);
+        let f = SimFields {
+            model: Some("opamp.lib:OP".into()),
+            ..SimFields::default()
+        };
+        let s = f.binding().unwrap();
+        assert_eq!(s.model.unwrap().name, "OP");
+        assert_eq!(
+            SimFields::default().binding().unwrap_err().code,
+            Code::Usage
+        );
+        let two = SimFields {
+            builtin: Some("r".into()),
+            exclude: true,
+            ..SimFields::default()
+        };
+        assert_eq!(two.binding().unwrap_err().code, Code::Usage);
+        let bad = SimFields {
+            builtin: Some("q".into()),
+            ..SimFields::default()
+        };
+        assert_eq!(bad.binding().unwrap_err().code, Code::InvalidParam);
+        let nameless = SimFields {
+            model: Some("opamp.lib".into()),
+            ..SimFields::default()
+        };
+        assert_eq!(nameless.binding().unwrap_err().code, Code::InvalidParam);
     }
 }

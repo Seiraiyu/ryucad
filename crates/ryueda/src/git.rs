@@ -11,8 +11,9 @@ use ryu_session::fresh::Files;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// The folders a project is made of, below its root.
-pub const FOLDERS: [&str; 8] = [
+/// The folders a project is made of, below its root: what a revision
+/// read from Git holds (`check --rev`, `diff --from`, release results).
+pub const FOLDERS: [&str; 13] = [
     crate::conn::DESIGNS,
     crate::conn::RAILS,
     crate::conn::CLASSES,
@@ -21,6 +22,11 @@ pub const FOLDERS: [&str; 8] = [
     crate::pdm::PROPERTIES,
     crate::pdm::RELEASES,
     crate::board::BOARDS,
+    crate::board::preset::PRESETS,
+    crate::import::record::IMPORTS,
+    crate::sim::bench::SIMS,
+    crate::dreview::record::REVIEW,
+    crate::comment::COMMENTS,
 ];
 
 impl ryu_git::Layout for crate::Eda {
@@ -58,8 +64,14 @@ pub fn project_file(rel: &str) -> bool {
             crate::pdm::PROPERTIES,
             crate::board::preset::PRESETS,
             crate::import::record::IMPORTS,
+            crate::sim::bench::SIMS,
+            crate::dreview::record::REVIEW,
+            crate::comment::COMMENTS,
         ]
         .contains(d),
+        [d, c, _] if *d == crate::dreview::record::REVIEW => {
+            *c == crate::dreview::checklist::CHECKLISTS_DIR
+        }
         [d, _, f] if *d == crate::board::BOARDS => {
             *f == crate::board::BOARD_FILE || *f == crate::board::RULES_FILE
         }
@@ -71,6 +83,7 @@ pub fn project_file(rel: &str) -> bool {
             crate::board::file::KEEPOUTS,
             crate::board::file::DRAWINGS,
             crate::board::file::POURS,
+            crate::si::channel::CHANNELS,
         ]
         .contains(p),
         [d, _, _] => *d == crate::conn::BLOCKS || *d == library::DIR || *d == crate::pdm::RELEASES,
@@ -231,6 +244,38 @@ pub fn revision(root: &Path, rev: &str) -> Result<Revision> {
     })
 }
 
+/// The date of the last commit that touched the project at `root`, as
+/// an ISO date in UTC; empty outside Git, before the first commit, or
+/// when `files` (the session's) differ from `HEAD` (plan 18.A).
+pub fn commit_date(root: &Path, files: &Files) -> String {
+    let Ok(repo) = ryu_git::repo::repo(root) else {
+        return String::new();
+    };
+    let repo: Repo = repo;
+    if repo.uncommitted(files).map_or(true, |u| !u.is_empty()) {
+        return String::new();
+    }
+    let Ok(log) = repo.log(None, 1) else {
+        return String::new();
+    };
+    log.first()
+        .and_then(|c| c["time"].as_i64())
+        .map(|t| crate::title_block::civil(t.div_euclid(86_400)))
+        .unwrap_or_default()
+}
+
+/// The date of `commit` (`YYYY-MM-DD`, UTC), for `{commit_date}` at a
+/// revision; empty when it can't be read.
+pub fn commit_date_at(root: &Path, commit: &str) -> String {
+    let Ok(repo) = ryu_git::repo::repo(root) else {
+        return String::new();
+    };
+    let repo: Repo = repo;
+    repo.commit_time(commit)
+        .map(|t| crate::title_block::civil(t.div_euclid(86_400)))
+        .unwrap_or_default()
+}
+
 /// `history.log` (plan 13.A): up to `limit` commits that changed the
 /// project at `root`, newest first (`id`, `author`, `time`, `subject`,
 /// `files`), and `uncommitted`, what `files` (the session's) holds that
@@ -253,9 +298,15 @@ pub(crate) mod tests {
             "boards/b/placements/r1.json",
             "boards/b/rules.json",
             "presets/acme-2l.json",
+            "imports/kicad.json",
+            "sims/i2c.json",
+            "review/r1.json",
+            "review/checklists/power.json",
+            "comments/c1.json",
         ] {
             assert!(super::project_file(f), "{f}");
         }
+        assert!(!super::project_file("review/notes/x.json"));
         assert!(!super::project_file("boards/b/notes/x.json"));
     }
 
@@ -393,6 +444,7 @@ pub(crate) mod tests {
             "boards/b/keepouts/k1.json",
             "boards/b/drawings/d1.json",
             "boards/b/pours/p1.json",
+            "boards/b/channels/usb.json",
         ] {
             assert!(project_file(f), "{f}");
         }

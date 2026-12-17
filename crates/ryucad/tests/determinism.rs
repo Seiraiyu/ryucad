@@ -795,6 +795,126 @@ fn datums_section(golden: &mut Golden) {
     );
 }
 
+/// A part `cs`: a box, a coordinate system by each construction on it, an
+/// offset from one, a sketch on one extruded, a datum point of one's
+/// origin; each datum's report and every solid's hash, rebuilt on one
+/// thread and on four; and renders with the triads, one highlighted, and
+/// without them (ryucad 46.C).
+fn coordinate_systems_section(golden: &mut Golden) {
+    use serde_json::json;
+    let mut s = golden.section("coordinate_systems");
+    let call = |s: &mut ryucad::session::Session, m: &str, p: serde_json::Value| {
+        ryucad::server::handle(s, ryucad::proto::Request::from_rpc(m, Some(p)).unwrap())
+            .unwrap_or_else(|e| panic!("{m}: {e}"))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut session = ryucad::session::Session::open(dir.path()).unwrap();
+    call(&mut session, "part.create", json!({"part": "cs"}));
+    let add = |s: &mut ryucad::session::Session, f: serde_json::Value| {
+        let mut f = f;
+        f["part"] = json!("cs");
+        call(s, "feature.add", f);
+    };
+    add(
+        &mut session,
+        json!({"type": "box", "id": "b", "params": {"x": 30, "y": 20, "z": 8}}),
+    );
+    let top = format!(
+        "cs/b/{}",
+        face_along(&mut session, "cs", "b", [0.0, 0.0, 1.0])
+    );
+    let body = call(
+        &mut session,
+        "inspect",
+        json!({"part": "cs", "feature": "b"}),
+    )["bodies"][0]
+        .clone();
+    let corner = |p: [f64; 3]| {
+        let v = body["vertices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| (0..3).all(|k| (v["point"][k].as_f64().unwrap() - p[k]).abs() < 1e-12))
+            .unwrap();
+        format!("cs/b/{}", v["name"].as_str().unwrap())
+    };
+    for f in [
+        json!({"type": "coordinate_system", "id": "ax", "by": "axes",
+               "origin": corner([0.03, 0.0, 0.008]), "z": top, "x": "y"}),
+        json!({"type": "coordinate_system", "id": "pl", "by": "plane", "plane": top,
+               "origin": corner([0.03, 0.02, 0.008])}),
+        json!({"type": "coordinate_system", "id": "pt", "by": "points",
+               "origin": corner([0.0, 0.0, 0.0]), "on_x": corner([0.03, 0.02, 0.0]),
+               "in_xy": corner([0.0, 0.0, 0.008])}),
+        json!({"type": "coordinate_system", "id": "of", "by": "offset", "from": "cs/pt",
+               "translate": ["2.5 mm", "1.25 mm", "3 mm"],
+               "rotate": [{"about": "z", "angle": "17 deg"}, {"about": "x", "angle": "90 deg"}]}),
+        json!({"type": "point", "id": "q", "by": "of", "point": "cs/of"}),
+        json!({"type": "sketch", "id": "s", "plane": "cs/of"}),
+    ] {
+        add(&mut session, f);
+    }
+    let mut ops: Vec<serde_json::Value> = Vec::new();
+    for (i, p) in [[1.0, 1.0], [5.0, 1.0], [5.0, 4.0], [1.0, 4.0]]
+        .into_iter()
+        .enumerate()
+    {
+        ops.push(json!({"op": "add", "id": format!("p{}", i + 1), "type": "point", "at": p}));
+        ops.push(json!({"op": "add", "type": "fix", "a": format!("p{}", i + 1)}));
+    }
+    for i in 1..=4 {
+        ops.push(json!({"op": "add", "id": format!("l{i}"), "type": "line",
+                        "start": format!("p{i}"), "end": format!("p{}", i % 4 + 1)}));
+    }
+    call(
+        &mut session,
+        "sketch.edit",
+        json!({"part": "cs", "sketch": "s", "ops": ops}),
+    );
+    add(
+        &mut session,
+        json!({"type": "extrude", "id": "e", "sketch": "s", "extent": {"length": 2}}),
+    );
+    let part = Id::parse("cs", "part").unwrap();
+    let p = session.project().part(&part).unwrap().clone();
+    let mut answers = Vec::new();
+    for threads in [1, 4] {
+        let r = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| rebuild_part(&p));
+        assert_eq!(r.failed(), 0, "{:?}", r.features);
+        let lines: Vec<String> = r
+            .features
+            .iter()
+            .map(|(id, o)| {
+                let o = o.as_ref().unwrap();
+                match o.datum() {
+                    Some(d) => format!("{id} {}", ryucad::doc::canonical::to_string(&d.report())),
+                    None => format!("{id} {}", o.hash()),
+                }
+            })
+            .collect();
+        answers.push(lines);
+    }
+    assert_eq!(answers[0], answers[1], "one thread and four");
+    for l in &answers[0] {
+        s.str(l);
+    }
+    renders(
+        &mut s,
+        dir.path(),
+        session,
+        vec![
+            json!({"part": "cs", "view": "iso"}),
+            json!({"part": "cs", "view": "front", "highlight": ["cs/of"]}),
+            json!({"part": "cs", "view": "iso", "datums": false}),
+        ],
+    );
+}
+
 /// Paths and helices (plan 13.B): a filleted box's rim from one edge
 /// propagated, a path of sketch curves across two sketches, helices right
 /// and left, tapered and from a start point, a path along one, and datums
@@ -3555,6 +3675,285 @@ fn sheet_metal_flat_section(golden: &mut Golden) {
     s.str(&format!("{:x}", md(&buf[..info.buffer_size()])));
 }
 
+/// A formed plate (ryucad 42.B): a 2 mm plate with a pierced dimple
+/// pressed down and a lanced bridge patterned to three, rebuilt on one
+/// thread and four alike; its sheet report, flat (marks and lances),
+/// forms list, CSV and DXF answered on one thread and four alike, each a
+/// fresh session.
+fn formed_flat_section(golden: &mut Golden) {
+    use serde_json::json;
+    flat_of_forms(
+        golden,
+        "formed_flat",
+        "fm",
+        &[("p1", [80, 30]), ("p2", [25, 10])],
+        &[],
+        &[
+            json!({"type": "form", "id": "d", "sketch": "t", "points": ["p1"], "shape": "dimple",
+                   "diameter": "12 mm", "depth": "2.5 mm", "hole_diameter": "3 mm", "direction": "down"}),
+            json!({"type": "form", "id": "b", "sketch": "t", "points": ["p2"], "shape": "lanced_bridge",
+                   "length": "25 mm", "width": "6 mm", "height": "5 mm", "ramp": {"angle": "45 deg"}}),
+            json!({"type": "pattern", "id": "row", "form": "linear", "features": ["b"],
+                   "direction": "y", "spacing": "20 mm", "count": 3}),
+        ],
+    );
+}
+
+/// A 100 × 60 × 2 mm plate (sketch `s`, base flange `plate`, sketch `t`
+/// on its top with fixed `points`) in part `part`, `forms` added in
+/// order; rebuilt on one thread and four alike; its sheet report, flat,
+/// forms list, CSV and DXF answered on one thread and four alike, each a
+/// fresh session, into section `section`.
+fn flat_of_forms(
+    golden: &mut Golden,
+    section: &str,
+    part: &str,
+    points: &[(&str, [i64; 2])],
+    extra: &[serde_json::Value],
+    forms: &[serde_json::Value],
+) {
+    use serde_json::json;
+    let mut s = golden.section(section);
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut session = ryucad::session::Session::open(dir.path()).unwrap();
+    let call = |s: &mut ryucad::session::Session, m: &str, p: serde_json::Value| {
+        ryucad::server::handle(s, ryucad::proto::Request::from_rpc(m, Some(p)).unwrap())
+            .unwrap_or_else(|e| panic!("{m}: {e}"))
+    };
+    let add = |s: &mut ryucad::session::Session, f: serde_json::Value| {
+        let mut f = f;
+        f["part"] = json!(part);
+        call(s, "feature.add", f);
+    };
+    let fixed = |pts: &[(&str, [i64; 2])]| {
+        let mut ops = Vec::new();
+        for (id, at) in pts {
+            ops.push(json!({"op": "add", "id": id, "type": "point", "at": at}));
+            ops.push(json!({"op": "add", "type": "fix", "a": id}));
+        }
+        ops
+    };
+    call(&mut session, "part.create", json!({"part": part}));
+    add(
+        &mut session,
+        json!({"type": "sketch", "id": "s", "plane": "xy"}),
+    );
+    let mut ops = fixed(&[
+        ("q1", [0, 0]),
+        ("q2", [100, 0]),
+        ("q3", [100, 60]),
+        ("q4", [0, 60]),
+    ]);
+    for i in 1..=4 {
+        ops.push(json!({"op": "add", "id": format!("l{i}"), "type": "line",
+                        "start": format!("q{i}"), "end": format!("q{}", i % 4 + 1)}));
+    }
+    call(
+        &mut session,
+        "sketch.edit",
+        json!({"part": part, "sketch": "s", "ops": ops}),
+    );
+    add(
+        &mut session,
+        json!({"type": "base_flange", "id": "plate", "sketch": "s", "thickness": "2 mm",
+               "radius": "1 mm", "allowance": {"k_factor": "0.44"}}),
+    );
+    add(
+        &mut session,
+        json!({"type": "sketch", "id": "t", "placement": {"origin": [0, 0, 2]}}),
+    );
+    let mut all = fixed(points);
+    all.extend(extra.iter().cloned());
+    call(
+        &mut session,
+        "sketch.edit",
+        json!({"part": part, "sketch": "t", "ops": all}),
+    );
+    for f in forms {
+        add(&mut session, f.clone());
+    }
+    let p = session
+        .project()
+        .part(&Id::parse(part, "part").unwrap())
+        .unwrap()
+        .clone();
+    let on = |n: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap()
+            .install(|| ryucad::rebuild::rebuild_part(&p))
+    };
+    let (one, four) = (on(1), on(4));
+    assert_eq!(one.failed(), 0, "{:?}", one.features);
+    assert_eq!(one.hash, four.hash);
+    for (id, o) in &one.features {
+        let o = o.as_ref().unwrap();
+        s.str(id.as_str());
+        for (solid, b) in o.solids() {
+            s.str(solid.as_str());
+            s.str(&b.body.dump());
+        }
+        if o.solids().is_empty() {
+            s.str(o.hash());
+        }
+    }
+    s.str(&one.hash);
+    let mut session = Some(session);
+    let mut answer = |threads: usize, m: &str, params: serde_json::Value| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let req = ryucad::proto::Request::from_rpc(m, Some(params)).unwrap();
+        let a = pool
+            .install(|| ryucad::server::answer_live(session.as_mut().unwrap(), None, None, req))
+            .unwrap_or_else(|e| panic!("{m}: {e}"));
+        // A fresh session for the next question, so nothing is cached.
+        session = Some(ryucad::session::Session::open(dir.path()).unwrap());
+        a
+    };
+    for (m, params) in [
+        ("sheet.get", json!({"part": part, "solid": "plate"})),
+        ("flat.get", json!({"part": part, "solid": "plate"})),
+        ("forms.list", json!({"part": part})),
+        ("forms.list", json!({"part": part, "csv": true})),
+    ] {
+        let (a, b) = (answer(1, m, params.clone()), answer(4, m, params));
+        assert_eq!(a.result, b.result, "{m}: one thread and four");
+        s.str(&ryucad::doc::canonical::to_string(&a.result));
+    }
+    let params = json!({"part": part, "solid": "plate", "format": "dxf"});
+    let (a, b) = (
+        answer(1, "export", params.clone()),
+        answer(4, "export", params),
+    );
+    let (a, b) = (a.binary.unwrap(), b.binary.unwrap());
+    assert_eq!(a, b, "DXF: one thread and four");
+    assert!(String::from_utf8_lossy(&a).contains("LANCE"));
+    s.str(&format!("{:x}", md(&a)));
+}
+
+/// Louvres, a one-sided bridge and a collar (ryucad 42.C): a louvre
+/// patterned to two, a bridge open on the right, an extruded hole down
+/// with its pilot; built and answered on one thread and four alike.
+fn louvred_flat_section(golden: &mut Golden) {
+    use serde_json::json;
+    flat_of_forms(
+        golden,
+        "louvred_flat",
+        "lv",
+        &[("p1", [25, 15]), ("p2", [70, 15]), ("p3", [70, 45])],
+        &[],
+        &[
+            json!({"type": "form", "id": "l", "sketch": "t", "points": ["p1"], "shape": "louvre",
+                   "length": "20 mm", "width": "6 mm", "height": "3 mm", "open_side": "left"}),
+            json!({"type": "form", "id": "b", "sketch": "t", "points": ["p2"], "shape": "lanced_bridge",
+                   "length": "20 mm", "width": "6 mm", "height": "4 mm", "ramp": {"angle": "45 deg"},
+                   "open_side": "right"}),
+            json!({"type": "form", "id": "h", "sketch": "t", "points": ["p3"], "shape": "extruded_hole",
+                   "diameter": "8 mm", "height": "4 mm", "direction": "down"}),
+            json!({"type": "pattern", "id": "row", "form": "linear", "features": ["l"],
+                   "direction": "y", "spacing": "20 mm", "count": 2}),
+        ],
+    );
+}
+
+/// Offsets and flanged cut-outs (ryucad 42.D): an offset down round a
+/// circle and a flanged cut-out round another; built and answered on one
+/// thread and four alike. Beads are left to ryukei's `beads_and_offsets`:
+/// a bead's end caps take seconds to unite even in release, and this
+/// section builds its part once an answer.
+fn beaded_flat_section(golden: &mut Golden) {
+    use serde_json::json;
+    flat_of_forms(
+        golden,
+        "beaded_flat",
+        "bf",
+        &[("e3", [30, 30]), ("e4", [75, 30])],
+        &[
+            json!({"op": "add", "id": "o1", "type": "circle", "center": "e3", "r": "9 mm"}),
+            json!({"op": "add", "id": "o2", "type": "circle", "center": "e4", "r": "5 mm"}),
+        ],
+        &[
+            json!({"type": "form", "id": "o", "sketch": "t", "loops": ["o1"], "shape": "offset",
+                   "height": "3 mm", "ramp": {"angle": "45 deg"}, "direction": "down"}),
+            json!({"type": "form", "id": "c", "sketch": "t", "loops": ["o2"],
+                   "shape": "flanged_cutout", "height": "3 mm"}),
+        ],
+    );
+}
+
+/// Open ends (ryucad 45.A): a round bead across the plate open at both
+/// ends, and an offset strip open along its y = 0 edge, pressed down.
+fn open_flat_section(golden: &mut Golden) {
+    use serde_json::json;
+    flat_of_forms(
+        golden,
+        "open_flat",
+        "of",
+        &[
+            ("e8", [0, 45]),
+            ("e9", [100, 45]),
+            ("g1", [40, 0]),
+            ("g2", [80, 0]),
+            ("g3", [80, 17]),
+            ("g5", [48, 25]),
+            ("k1", [72, 17]),
+            ("k2", [48, 17]),
+        ],
+        &[
+            json!({"op": "add", "id": "l9", "type": "line", "start": "e8", "end": "e9"}),
+            json!({"op": "add", "id": "g4", "type": "point", "at": [72, 25]}),
+            json!({"op": "add", "id": "g6", "type": "point", "at": [40, 17]}),
+            json!({"op": "add", "id": "s1", "type": "line", "start": "g1", "end": "g2"}),
+            json!({"op": "add", "id": "s2", "type": "line", "start": "g2", "end": "g3"}),
+            json!({"op": "add", "id": "s3", "type": "arc", "center": "k1", "start": "g3", "end": "g4"}),
+            json!({"op": "add", "id": "s4", "type": "line", "start": "g4", "end": "g5"}),
+            json!({"op": "add", "id": "s5", "type": "arc", "center": "k2", "start": "g5", "end": "g6"}),
+            json!({"op": "add", "id": "s6", "type": "line", "start": "g6", "end": "g1"}),
+        ],
+        &[
+            json!({"type": "form", "id": "b", "sketch": "t", "path": "l9", "shape": "bead",
+                   "width": "6 mm", "depth": "2 mm", "ends": ["open", "open"]}),
+            json!({"type": "form", "id": "o", "sketch": "t", "loops": ["s1"], "shape": "offset",
+                   "height": "3 mm", "ramp": {"length": "3 mm"}, "open_along": ["s1"],
+                   "direction": "down"}),
+        ],
+    );
+}
+
+/// Square and ramp ends (ryucad 45.B): a flat bead ramped at 30 deg at
+/// its start and square at its end, and a round one standing down square
+/// at both, flattened.
+fn bead_ends_flat_section(golden: &mut Golden) {
+    use serde_json::json;
+    flat_of_forms(
+        golden,
+        "bead_ends_flat",
+        "bf",
+        &[
+            ("k5", [30, 40]),
+            ("k6", [70, 40]),
+            ("k7", [30, 15]),
+            ("k8", [70, 15]),
+        ],
+        &[
+            json!({"op": "add", "id": "m1", "type": "line", "start": "k5", "end": "k6"}),
+            json!({"op": "add", "id": "m2", "type": "line", "start": "k7", "end": "k8"}),
+        ],
+        &[
+            json!({"type": "form", "id": "b", "sketch": "t", "path": "m1", "shape": "bead",
+                   "profile": "flat", "width": "10 mm", "depth": "3 mm",
+                   "ends": ["ramp", "square"], "ramp": {"angle": "30 deg"}}),
+            json!({"type": "form", "id": "c", "sketch": "t", "path": "m2", "shape": "bead",
+                   "width": "6 mm", "depth": "2 mm", "ends": ["square", "square"],
+                   "direction": "down"}),
+        ],
+    );
+}
+
 /// How the swept part's sketch is drawn: `sketch.get` at each quality,
 /// and renders with its dimensions labelled and an entity highlighted.
 fn sketch_drawing_section(golden: &mut Golden) {
@@ -5152,6 +5551,55 @@ fn mates_section(golden: &mut Golden) {
         }
     }
     for f in ["pin", "cap", "slide"] {
+        let path = dir.path().join(format!("parts/frame/features/{f}.json"));
+        s.str(&std::fs::read_to_string(path).unwrap());
+    }
+    s.str(&model.hash);
+    s.str(&r.hash);
+}
+
+/// The mated assembly with its planar block made a slider along the
+/// plate's x, and its cap stood on its side by a quarter turn about y
+/// then 15° about z (ryucad 43.A): the solve's report, every occurrence's
+/// pose bits, the two mates' files as stored, and the hashes.
+fn mate_frames_section(golden: &mut Golden) {
+    use ryucad::doc::assembly::Rev;
+    use serde_json::json;
+    let mut s = golden.section("mate_frames");
+    let (dir, mut session) = mated();
+    let call = |s: &mut ryucad::session::Session, m: &str, p: serde_json::Value| {
+        ryucad::server::handle(s, ryucad::proto::Request::from_rpc(m, Some(p)).unwrap())
+            .unwrap_or_else(|e| panic!("{m}: {e}"))
+    };
+    call(
+        &mut session,
+        "feature.edit",
+        json!({"part": "frame", "id": "m3", "form": "slider", "axis": "x",
+               "distance": "7.5 mm"}),
+    );
+    call(
+        &mut session,
+        "feature.edit",
+        json!({"part": "frame", "id": "m2",
+               "a_offset": {"origin": ["0 mm", "0 mm", "23.9 mm"],
+                            "rotate": [{"about": "y", "angle": "90 deg"},
+                                       {"about": "z", "angle": "15 deg"}]}}),
+    );
+    let frame = Id::parse("frame", "part").unwrap();
+    let r = session.rebuilt(&frame).unwrap().clone();
+    assert_eq!(r.failed(), 0, "{:?}", r.features);
+    let solve = r.solve.as_ref().unwrap();
+    assert!(solve.report.converged);
+    s.str(&solve.to_json().to_string());
+    let model = session.model(&frame, &Rev::Working).unwrap();
+    for o in &model.occurrences {
+        s.str(&ryucad::assembly::path_text(&o.path));
+        let p = ryucad::assembly::rigid_pose(&o.pose);
+        for x in p.origin_m.iter().chain(&p.z).chain(&p.x) {
+            s.str(&format!("{:016x}", x.to_bits()));
+        }
+    }
+    for f in ["m2", "m3"] {
         let path = dir.path().join(format!("parts/frame/features/{f}.json"));
         s.str(&std::fs::read_to_string(path).unwrap());
     }
@@ -7188,6 +7636,45 @@ fn body_deletes_section(golden: &mut Golden) {
     }
 }
 
+/// Mirrors that drop their source (#1517): pcb inserted, its board
+/// mirrored about yz as a new copy that doesn't keep it, and a founder
+/// `a` mirrored about zx likewise; the shown keys (u1, and the two
+/// copies), their dumps and the part's hash, on 1 and 4 threads.
+fn mirror_drops_section(golden: &mut Golden) {
+    use serde_json::json;
+    let mut s = golden.section("mirror_drops");
+    let make = |s: &mut ryucad::session::Session| {
+        pcb(s);
+        must_call(s, "part.create", json!({"part": "p"}));
+        must_call(
+            s,
+            "feature.add",
+            json!({"part": "p", "type": "box", "id": "a",
+                   "params": {"x": "5 mm", "y": "5 mm", "z": "5 mm"},
+                   "placement": {"origin": ["0 mm", "40 mm", "0 mm"]}}),
+        );
+        must_call(
+            s,
+            "feature.add",
+            json!({"part": "p", "type": "insert", "id": "i", "of": "pcb", "rev": "working"}),
+        );
+        for (id, solid, plane) in [("rb", "i/board", "yz"), ("ra", "a", "zx")] {
+            must_call(
+                s,
+                "feature.add",
+                json!({"part": "p", "type": "mirror", "id": id, "solid": solid,
+                       "plane": plane, "operation": "new", "keep": false}),
+            );
+        }
+    };
+    let one = inserted_lines(1, &["p"], make);
+    let four = inserted_lines(4, &["p"], make);
+    assert_eq!(one, four, "1 thread vs 4");
+    for l in &one {
+        s.str(l);
+    }
+}
+
 /// One test per section (`section::<name>`), each checking only its own
 /// line of the golden file, so no one test runs long and they run in
 /// parallel (issue #441); `section::listed` keeps the file to these
@@ -7798,10 +8285,16 @@ sections! {
     partial_blend_delete => partial_blend_delete_section(&mut golden),
     draft_reports => draft_reports_section(&mut golden),
     mirrors => mirrors_section(&mut golden),
+    mirror_drops => mirror_drops_section(&mut golden),
     splits => splits_section(&mut golden),
     sheet_metal => sheet_metal_section(&mut golden),
     sheet_metal_report => sheet_metal_report_section(&mut golden),
     sheet_metal_flat => sheet_metal_flat_section(&mut golden),
+    formed_flat => formed_flat_section(&mut golden),
+    louvred_flat => louvred_flat_section(&mut golden),
+    beaded_flat => beaded_flat_section(&mut golden),
+    open_flat => open_flat_section(&mut golden),
+    bead_ends_flat => bead_ends_flat_section(&mut golden),
     holes => drilled_section(&mut golden, "holes", true),
     patterns => drilled_section(&mut golden, "patterns", false),
     hole_specs => hole_specs_section(&mut golden),
@@ -7818,6 +8311,7 @@ sections! {
     assemblies => assemblies_section(&mut golden),
     mates => mates_section(&mut golden),
     limits => limits_section(&mut golden),
+    mate_frames => mate_frames_section(&mut golden),
     motions => motions_section(&mut golden),
     motion_renders => motion_renders_section(&mut golden),
     instance_patterns => instance_patterns_section(&mut golden),
@@ -7843,6 +8337,7 @@ sections! {
     packages => packages_section(&mut golden),
     deps_structure => deps_structure_section(&mut golden),
     datums => datums_section(&mut golden),
+    coordinate_systems => coordinate_systems_section(&mut golden),
     paths => paths_section(&mut golden),
     sweeps_along => sweeps_along_section(&mut golden),
     lofts => lofts_section(&mut golden),

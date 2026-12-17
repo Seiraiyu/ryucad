@@ -163,7 +163,21 @@ pub(super) fn pattern(
             drawn.insert(f);
         }
     }
-    let (loops, bounds) = draw(b, &frame, &drawn, &fallback)?;
+    let mut aside: BTreeSet<FaceId> = BTreeSet::new();
+    let mut open: BTreeSet<FaceId> = BTreeSet::new();
+    for x in &model.forms {
+        for &n in &x.faces {
+            if let Some(EntityId::Face(f)) = b.by_name(n) {
+                aside.insert(f);
+            }
+        }
+        for &n in &x.open {
+            if let Some(EntityId::Face(f)) = b.by_name(n) {
+                open.insert(f);
+            }
+        }
+    }
+    let (loops, bounds) = draw(b, &frame, &drawn, &aside, &open, &fallback)?;
     let bend_lines = p
         .walk
         .order
@@ -247,6 +261,32 @@ pub fn redraw(
     earlier: &FlatPattern,
     options: &super::SheetOptions,
 ) -> Result<FlatPattern, crate::Error> {
+    redraw_with(body, earlier, options, &[])
+}
+
+/// [`redraw`] of a flat holding `forms` (ryucad 42.B): their faces are
+/// never drawn (a dimple's floor lies parallel to the plane), and a loop
+/// any of whose edges borders them is their rim, not a hole.
+pub fn redraw_with(
+    body: &Body,
+    earlier: &FlatPattern,
+    options: &super::SheetOptions,
+    forms: &[super::Form],
+) -> Result<FlatPattern, crate::Error> {
+    let mut aside: BTreeSet<FaceId> = BTreeSet::new();
+    let mut open: BTreeSet<FaceId> = BTreeSet::new();
+    for x in forms {
+        for &n in &x.faces {
+            if let Some(EntityId::Face(f)) = body.by_name(n) {
+                aside.insert(f);
+            }
+        }
+        for &n in &x.open {
+            if let Some(EntityId::Face(f)) = body.by_name(n) {
+                open.insert(f);
+            }
+        }
+    }
     if !options.tolerance.is_finite() {
         return Err(SheetMetalError::BadTolerance.into());
     }
@@ -257,7 +297,7 @@ pub fn redraw(
         at: least.unwrap_or(Name::from_u128(0)),
     };
     let mut drawn: BTreeSet<FaceId> = BTreeSet::new();
-    for f in body.faces() {
+    for f in body.faces().filter(|f| !aside.contains(f)) {
         let Some(fl) = shape::flat(body, f) else {
             continue;
         };
@@ -272,7 +312,7 @@ pub fn redraw(
     if drawn.is_empty() {
         return Err(fallback.into());
     }
-    let (loops, bounds) = draw(body, &frame, &drawn, &fallback)?;
+    let (loops, bounds) = draw(body, &frame, &drawn, &aside, &open, &fallback)?;
     let bend_lines = earlier
         .bend_lines
         .iter()
@@ -303,6 +343,8 @@ fn draw(
     b: &Body,
     frame: &Frame,
     drawn: &BTreeSet<FaceId>,
+    aside: &BTreeSet<FaceId>,
+    open: &BTreeSet<FaceId>,
     fallback: &SheetMetalError,
 ) -> Result<(Vec<PatternLoop>, Box2), SheetMetalError> {
     // Boundary fins, each from its start vertex.
@@ -320,14 +362,25 @@ fn draw(
     let mut all: Vec<FinId> = from.values().flatten().copied().collect();
     all.sort_by_key(|&fin| b.edges[b.fins[fin].edge].name);
     let mut loops = Vec::new();
+    let mut open_chains: Vec<Chain> = Vec::new();
     for start in all {
         if used.contains(&start) {
             continue;
         }
         let mut segments = Vec::new();
+        // What each segment borders: a form's face, or an open one.
+        let mut borders: Vec<Border> = Vec::new();
         let mut fin = start;
         loop {
             used.insert(fin);
+            let e = b.fins[fin].edge;
+            let f = shape::face_of(b, fin);
+            let g = shape::across(b, e, f);
+            borders.push(match g {
+                Some(g) if aside.contains(&g) => Border::Form,
+                Some(g) if open.contains(&g) => Border::Open(b.faces[g].name),
+                _ => Border::Plain,
+            });
             segments.push(segment(b, frame, fin).ok_or(fallback.clone())?);
             let next = from
                 .get(&b.end_of(fin))
@@ -340,8 +393,23 @@ fn draw(
         if b.end_of(fin) != b.start_of(start) {
             return Err(fallback.clone());
         }
+        // A form's rim (a loop touching its faces: a dimple's all round,
+        // a bridge's at its ends, its lances' kerf between) is no hole:
+        // its lances are drawn as marks.
+        if borders.contains(&Border::Form) {
+            // A form's rim is no hole; where the form runs out through
+            // its wall (ryucad 45.A), the pieces between are kept, to be
+            // joined across its mouths.
+            if let Some(cs) = chains(&segments, &borders) {
+                open_chains.extend(cs);
+            }
+            continue;
+        }
         let outer = area(&segments) > 0.0;
         loops.push(PatternLoop { outer, segments });
+    }
+    if !open_chains.is_empty() {
+        loops.extend(joined(open_chains).ok_or(fallback.clone())?);
     }
     loops.sort_by_key(|l| {
         (
@@ -360,6 +428,118 @@ fn draw(
         loops,
         bounds.unwrap_or_else(|| Box2::from_point(Point2::ORIGIN)),
     ))
+}
+
+/// What a pattern segment's edge borders beyond the drawn faces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Border {
+    Plain,
+    /// A form's face.
+    Form,
+    /// A form's open face, by name.
+    Open(Name),
+}
+
+/// A piece of a rim loop between two runs bordering a form (ryucad
+/// 45.A): its segments, and the open faces its first segment follows and
+/// its last precedes.
+struct Chain {
+    segments: Vec<PatternSegment>,
+    from: Name,
+    to: Name,
+}
+
+/// A rim loop's pieces between its runs bordering a form, each run
+/// bounded by open faces; `None` where a run isn't (a closed form's rim)
+/// or the loop is all rim.
+fn chains(segments: &[PatternSegment], borders: &[Border]) -> Option<Vec<Chain>> {
+    let n = segments.len();
+    // Start just after a segment that borders a form.
+    let last = (0..n).rev().find(|&k| borders[k] == Border::Form)?;
+    let order: Vec<usize> = (1..=n).map(|k| (last + k) % n).collect();
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < n {
+        if borders[order[k]] == Border::Form {
+            k += 1;
+            continue;
+        }
+        let mut j = k;
+        while j < n && borders[order[j]] != Border::Form {
+            j += 1;
+        }
+        let (Border::Open(from), Border::Open(to)) = (borders[order[k]], borders[order[j - 1]])
+        else {
+            return None;
+        };
+        out.push(Chain {
+            segments: order[k..j].iter().map(|&i| segments[i].clone()).collect(),
+            from,
+            to,
+        });
+        k = j;
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The chains joined into loops (ryucad 45.A): each chain's end to the
+/// nearest unjoined start on the same open face by the straight segment
+/// between them, the blank's edge across a form's mouth, naming that
+/// face. `None` where an end finds no start.
+fn joined(chains: Vec<Chain>) -> Option<Vec<PatternLoop>> {
+    let start = |c: &Chain| {
+        let s = &c.segments[0];
+        s.curve.point(s.t0)
+    };
+    let end = |c: &Chain| {
+        let s = &c.segments[c.segments.len() - 1];
+        s.curve.point(s.t1)
+    };
+    let mut next: Vec<Option<usize>> = vec![None; chains.len()];
+    let mut taken = vec![false; chains.len()];
+    for (i, c) in chains.iter().enumerate() {
+        let q = end(c);
+        let j = (0..chains.len())
+            .filter(|&j| !taken[j] && chains[j].from == c.to)
+            .min_by(|&a, &b| {
+                q.distance(start(&chains[a]))
+                    .total_cmp(&q.distance(start(&chains[b])))
+                    .then(a.cmp(&b))
+            })?;
+        taken[j] = true;
+        next[i] = Some(j);
+    }
+    let mut seen = vec![false; chains.len()];
+    let mut loops = Vec::new();
+    for first in 0..chains.len() {
+        if seen[first] {
+            continue;
+        }
+        let mut segments = Vec::new();
+        let mut i = first;
+        while !seen[i] {
+            seen[i] = true;
+            let c = &chains[i];
+            segments.extend(c.segments.iter().cloned());
+            let j = next[i]?;
+            let (p, q) = (end(c), start(&chains[j]));
+            if let Ok(line) = crate::geom::Line2::through(p, q) {
+                segments.push(PatternSegment {
+                    edge: c.to,
+                    curve: Curve2::Line2(line),
+                    t0: 0.0,
+                    t1: p.distance(q),
+                });
+            }
+            i = j;
+        }
+        if i != first {
+            return None;
+        }
+        let outer = area(&segments) > 0.0;
+        loops.push(PatternLoop { outer, segments });
+    }
+    Some(loops)
 }
 
 /// A boundary fin as a pattern segment: its pcurve on its face, carried

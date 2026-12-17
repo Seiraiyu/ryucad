@@ -29,11 +29,18 @@ fn lerp(a: f64, b: f64, s: f64) -> f64 {
     (1.0 - s) * a + s * b
 }
 
-/// The curves agree at 41 samples of `[a, b]`.
+/// The curves agree at 41 samples of `[a, b]`, within 1e-12 of the larger
+/// of 1 and `c`'s size (its control points' greatest distance from the
+/// origin): rounding in a periodic curve's shifted knots is relative to
+/// its size, and random curves reach 9 (#1434).
 fn same_curve(c: &NurbsCurve, d: &NurbsCurve, [a, b]: [f64; 2]) -> bool {
+    let size = c
+        .control_points()
+        .map(|p| p.to_vector().length())
+        .fold(1.0f64, f64::max);
     (0..=40).all(|i| {
         let t = lerp(a, b, f64::from(i) / 40.0);
-        near(c.point(t), d.point(t))
+        c.point(t).distance(d.point(t)) <= 1e-12 * size
     })
 }
 
@@ -103,18 +110,7 @@ proptest! {
 
     #[test]
     fn curve_refinement_clamping_and_splitting_are_invisible(seed: u64) {
-        let mut g = Lcg::new(seed);
-        let c = any_curve(&mut g);
-        let d = c.domain();
-        prop_assert!(same_curve(&c, &c.to_clamped(), d));
-        let extra: Vec<f64> = (0..3).map(|_| param(&mut g, d)).collect();
-        if let Ok(r) = c.refine(&extra) {
-            prop_assert!(same_curve(&c, &r, d));
-        }
-        let t = param(&mut g, [d[0] + 0.01, d[1] - 0.01]);
-        let (a, b) = c.split(t).unwrap();
-        prop_assert!(same_curve(&c, &a, [d[0], t]));
-        prop_assert!(same_curve(&c, &b, [t, d[1]]));
+        refinement_clamping_and_splitting(seed)?;
     }
 
     #[test]
@@ -195,6 +191,32 @@ fn query(g: &mut Lcg) -> Point3 {
         g.next_f64(-8.0, 8.0),
         g.next_f64(-8.0, 8.0),
     )
+}
+
+/// [`curve_refinement_clamping_and_splitting_are_invisible`] for one seed.
+fn refinement_clamping_and_splitting(seed: u64) -> Result<(), TestCaseError> {
+    let mut g = Lcg::new(seed);
+    let c = any_curve(&mut g);
+    let d = c.domain();
+    prop_assert!(same_curve(&c, &c.to_clamped(), d));
+    let extra: Vec<f64> = (0..3).map(|_| param(&mut g, d)).collect();
+    if let Ok(r) = c.refine(&extra) {
+        prop_assert!(same_curve(&c, &r, d));
+    }
+    let t = param(&mut g, [d[0] + 0.01, d[1] - 0.01]);
+    let (a, b) = c.split(t).unwrap();
+    prop_assert!(same_curve(&c, &a, [d[0], t]));
+    prop_assert!(same_curve(&c, &b, [t, d[1]]));
+    Ok(())
+}
+
+/// #1434: a rational periodic quartic whose own evaluation, 4e-4 past a
+/// knot, differs from its clamped form's by 1.376e-12 at control points
+/// 7.53 from the origin (the rounding of its shifted knots). Its clamped
+/// form, its part and its split agree with each other exactly.
+#[test]
+fn clamping_a_periodic_quartic_is_invisible() {
+    refinement_clamping_and_splitting(16824293198315030226).unwrap();
 }
 
 /// The projection of a random point onto a random curve is a point of the

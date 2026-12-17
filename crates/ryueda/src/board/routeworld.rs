@@ -114,6 +114,16 @@ impl<'a> RouteWorld<'a> {
         })
     }
 
+    /// Whether a pad is a surface pad: on one outer side only (#1475).
+    pub fn surface(&self, occ: &str, pad: &str) -> bool {
+        self.check
+            .shapes
+            .pads
+            .iter()
+            .find(|x| x.occurrence == occ && x.pad == pad)
+            .is_some_and(|x| !x.inner && x.top != x.bottom)
+    }
+
     fn track_info(&self, id: &str) -> Option<&super::shapes::TrackInfo> {
         self.ids().0.get(id).map(|&i| &self.check.shapes.tracks[i])
     }
@@ -371,6 +381,17 @@ impl Obstacles<RouteKey> for RouteWorld<'_> {
                     diameter: v.diameter_nm,
                     drill: v.drill_nm,
                     span: (v.from, v.to),
+                    // Its copper per layer, 0 where it was left out
+                    // (ryueda 22.B).
+                    diameters: (v.from..=v.to)
+                        .map(|l| {
+                            if v.copper_on(l, 0).is_some() {
+                                v.diameter_on(l)
+                            } else {
+                                0
+                            }
+                        })
+                        .collect(),
                 })
             }
             _ => None,
@@ -412,14 +433,18 @@ impl Obstacles<RouteKey> for RouteWorld<'_> {
                 };
                 let mut out = Vec::new();
                 for l in span.0..=span.1 {
-                    out.push(Item {
-                        key: RouteKey::Copper(Key::Via(id.clone(), l as u8)),
-                        net: Some(*net),
-                        layer: l,
-                        body: m.body(l).expect("a via is on its span"),
-                        fixed: false,
-                        blocks: Blocks::All,
-                    });
+                    // Its copper where it has some (ryueda 22.B); its
+                    // drill on every layer.
+                    if let Some(body) = m.body(l) {
+                        out.push(Item {
+                            key: RouteKey::Copper(Key::Via(id.clone(), l as u8)),
+                            net: Some(*net),
+                            layer: l,
+                            body,
+                            fixed: false,
+                            blocks: Blocks::All,
+                        });
+                    }
                     out.push(Item {
                         key: key.clone(),
                         net: Some(*net),
@@ -470,10 +495,31 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
         }
     }
 
+    fn via_floor(&self, net: u32, other: &Item<RouteKey>, _layer: usize) -> Option<Nm> {
+        let p = &self.check.preset;
+        match &other.key {
+            // Hole to hole, measured from the via's copper, which never lies
+            // inside its drill: a disc this far off is a drill at least this
+            // far off (#1475's J1/1).
+            RouteKey::Copper(Key::ViaDrill(_)) => Some(p.via_hole_spacing_nm),
+            RouteKey::Copper(Key::PadDrill { .. } | Key::Hole(_)) => Some(p.hole_spacing_nm),
+            // A surface pad's mask opening and the gap a via keeps from it;
+            // from its own net's only where the process can't fill vias.
+            RouteKey::Copper(Key::Pad { occ, pad, .. }) if self.surface(occ, pad) => {
+                (other.net != Some(net) || !p.via_in_pad)
+                    .then_some(p.mask_expansion_nm + p.mask_trace_clearance_nm)
+            }
+            _ => None,
+        }
+    }
+
     fn reach(&self) -> Nm {
         let p = &self.check.preset;
         [
             self.check.rules.widest_clearance(),
+            p.hole_spacing_nm,
+            p.via_hole_spacing_nm,
+            p.mask_expansion_nm + p.mask_trace_clearance_nm,
             p.via_hole_clearance_nm,
             p.pth_hole_clearance_nm,
             p.npth_hole_clearance_nm,
@@ -599,5 +645,32 @@ mod tests {
             w.reference(m.key()),
             format!("{}:via/v1", check.conn.built.board)
         );
+    }
+
+    /// A via removing unused copper, a track of its net on the top only:
+    /// its copper item on the top, none on the bottom (ryueda 22.B).
+    #[test]
+    fn a_vias_left_out_copper_is_no_item() {
+        let (_d, p0, _) = placed();
+        let net = a_net(&p0);
+        let via = format!(
+            r#"{{"at":[4000000,1000000],"diameter_nm":600000,"drill_nm":300000,"format":3,"kind":"ryueda.via","net":"{net}","unused":"remove"}}"#
+        );
+        let (_d, p, id) = placed_with(&[
+            ("boards/b/vias/v1.json".into(), via),
+            (
+                "boards/b/tracks/t1.json".into(),
+                track(&net, 1_000_000, false),
+            ),
+        ]);
+        let check = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let w = RouteWorld::new(&check).shoving(true);
+        let m = w
+            .movable(&RouteKey::Copper(Key::Via("v1".into(), 0)))
+            .expect("the via moves");
+        let keys: Vec<RouteKey> = w.items_of(&m).into_iter().map(|i| i.key).collect();
+        assert!(keys.contains(&RouteKey::Copper(Key::Via("v1".into(), 0))));
+        assert!(!keys.contains(&RouteKey::Copper(Key::Via("v1".into(), 1))));
+        assert!(keys.contains(&RouteKey::Copper(Key::ViaDrill("v1".into()))));
     }
 }

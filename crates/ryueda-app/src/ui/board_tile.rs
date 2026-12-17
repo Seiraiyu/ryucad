@@ -3,10 +3,10 @@
 //! viewport (`ui/view.rs`): registered once as a native texture, updated
 //! after. Without a wgpu state (`--smoke`) it says boards need a GPU.
 
-use crate::core::board::{Board, Preset, Side, alt_pick, pick};
+use crate::core::board::{Board, Look, Looks, Preset, Side, Single, alt_pick};
 use crate::core::paint::board_marks;
 use crate::core::window::BoardShown;
-use crate::core::window::Window;
+use crate::core::window::{Mode, Window};
 use crate::ui::board::{Frame, Gpu};
 use crate::ui::canvas::REACH;
 use eframe::egui;
@@ -77,6 +77,139 @@ fn strip(ui: &mut egui::Ui, b: &mut BoardShown) {
     });
 }
 
+/// A layer's word on the layer bar: `top`, `in1`, `bottom`; any other
+/// layer by its name.
+pub fn short(name: &str) -> &str {
+    name.strip_prefix("copper.").unwrap_or(name)
+}
+
+/// A layer's swatch, in `colour` (sRGB) at `alpha`: a click opens its
+/// menu, which sets the person's look for it (colour, transparency and,
+/// for copper, pours as outlines) or puts back the daemon's. What was set
+/// comes back, to keep in `ui.board_layers`.
+fn swatch(
+    ui: &mut egui::Ui,
+    name: &str,
+    colour: [u8; 3],
+    alpha: u8,
+    look: Look,
+) -> Option<(String, Look)> {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} colour")));
+    let [red, green, blue] = colour;
+    ui.painter().rect_filled(
+        rect,
+        2.0,
+        egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha.max(40)),
+    );
+    let r = r.on_hover_text(format!("{name}: colour and transparency"));
+    let mut out = None;
+    egui::Popup::menu(&r).show(|ui| {
+        let mut c = colour;
+        if egui::color_picker::color_edit_button_srgb(ui, &mut c).changed() {
+            out = Some(Look {
+                colour: Some(c),
+                ..look
+            });
+        }
+        let mut a = alpha;
+        if ui
+            .add(egui::Slider::new(&mut a, 0..=255).text("Opacity"))
+            .changed()
+        {
+            out = Some(Look {
+                alpha: Some(a),
+                ..look
+            });
+        }
+        if name.starts_with("copper.") {
+            let mut o = look.outlined;
+            if ui.checkbox(&mut o, "Pours as outlines").changed() {
+                out = Some(Look {
+                    outlined: o,
+                    ..look
+                });
+            }
+        }
+        if ui.button("Board render's colour").clicked() {
+            out = Some(Look::default());
+        }
+    });
+    out.map(|l| (name.to_owned(), l))
+}
+
+/// The layer bar (ryueda 19.B, #1582): each copper layer in stack order
+/// with its swatch, the current one chosen by a click (`+` and `-` step
+/// it); single-layer mode's state (Shift+S); and More, every other layer
+/// shown or hidden with its swatch. A swatch's change comes back.
+fn layer_bar(ui: &mut egui::Ui, b: &mut BoardShown, looks: &Looks) -> Option<(String, Look)> {
+    let scene = b.scene.as_ref()?;
+    let current = b.layers.current(scene, b.side).map(str::to_owned);
+    let mut changed = None;
+    let mut chosen = None;
+    let mut single = b.layers.single;
+    let mut shows: Vec<(String, bool)> = Vec::new();
+    ui.horizontal(|ui| {
+        for name in &scene.copper {
+            let Some(l) = scene.layers.iter().find(|l| &l.name == name) else {
+                continue;
+            };
+            let look = looks.of(name);
+            let colour = look.colour.unwrap_or(l.colour);
+            if let Some(c) = swatch(ui, name, colour, look.alpha.unwrap_or(l.alpha), look) {
+                changed = Some(c);
+            }
+            if ui
+                .selectable_label(current.as_deref() == Some(name.as_str()), short(name))
+                .on_hover_text(format!("Make {name} the current layer (+ and - step)"))
+                .clicked()
+            {
+                chosen = Some(name.clone());
+            }
+        }
+        ui.separator();
+        if ui
+            .selectable_label(single != Single::Off, single.title())
+            .on_hover_text(
+                "Single layer mode (Shift+S): every layer, the others dimmed, or the others hidden",
+            )
+            .clicked()
+        {
+            single = single.next();
+        }
+        ui.menu_button("More", |ui| {
+            for l in scene
+                .layers
+                .iter()
+                .filter(|l| !scene.copper.contains(&l.name))
+            {
+                ui.horizontal(|ui| {
+                    let look = looks.of(&l.name);
+                    let colour = look.colour.unwrap_or(l.colour);
+                    if !l.cut
+                        && let Some(c) =
+                            swatch(ui, &l.name, colour, look.alpha.unwrap_or(l.alpha), look)
+                    {
+                        changed = Some(c);
+                    }
+                    let mut on = b.layers.shows(l, b.side);
+                    if ui.checkbox(&mut on, &l.name).changed() {
+                        shows.push((l.name.clone(), on));
+                    }
+                });
+            }
+        });
+    });
+    if let Some(c) = chosen {
+        b.layers.current = Some(c);
+    }
+    b.layers.single = single;
+    for (name, on) in shows {
+        b.layers.set(&name, on);
+    }
+    changed
+}
+
 /// The board's compare bar: its compare's counts and colours, and why
 /// the revision's board doesn't check when it doesn't (plan 14.B).
 fn board_bar(w: &Window, rev: &str) -> crate::ui::canvas::Bar {
@@ -118,9 +251,18 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
         let bar = board_bar(w, &rev);
         crate::ui::canvas::compare_bar(ui, w, &rev, bar);
     }
+    let mut look = None;
     if let Some(b) = w.board.as_mut() {
         strip(ui, b);
+        look = layer_bar(ui, b, &w.board_looks);
     }
+    if let Some((layer, l)) = look {
+        w.set_board_look(&layer, l);
+    }
+    // The selection filter (ryueda 19.C): what a click, hover or box
+    // picks.
+    let filter = w.filter.clone();
+    let keep = |k: &str| filter.board(k);
     let size = ui.available_size();
     let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Board"));
@@ -134,6 +276,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
     b.hovered = r.hovered();
     let mut drawn = false;
     let mut clicked: Option<(Option<String>, bool)> = None;
+    let mut boxed: Option<(Vec<String>, Mode)> = None;
     if let (Some(scene), Some(cut)) = (b.scene.as_ref(), b.cut.as_ref()) {
         let mut cam = b.camera.unwrap_or_else(|| fit(scene, px));
         if let Some(f) = b.frame.take() {
@@ -174,9 +317,17 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
             .iter()
             .map(|l| l.name.clone())
             .collect();
+        let current = b.layers.current(scene, b.side).map(str::to_owned);
         let under = |q: egui::Pos2| {
-            pick(scene, &visible, to_board(q), reach)
-                .map(|x| if alt { alt_pick(scene, x) } else { x })
+            crate::core::board::pick_kept(
+                scene,
+                &visible,
+                current.as_deref(),
+                to_board(q),
+                reach,
+                &keep,
+            )
+            .map(|x| if alt { alt_pick(scene, x) } else { x })
         };
         let hovered = r.hover_pos().and_then(under);
         if let Some(h) = hovered.clone() {
@@ -201,6 +352,14 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
             let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
             clicked = Some((r.interact_pointer_pos().and_then(under), add));
         }
+        // A right click picks what is under it for the context menu
+        // (ryueda 19.A), unless it is selected already.
+        if r.secondary_clicked()
+            && let Some(u) = r.interact_pointer_pos().and_then(under)
+            && !w.selection.contains(&u)
+        {
+            clicked = Some((Some(u), false));
+        }
         if let Some(rs) = gpu {
             let marks = board_marks(
                 scene,
@@ -213,10 +372,15 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
             .into_iter()
             .map(|(o, c)| (o, [c.r(), c.g(), c.b()]))
             .collect();
+            let drawing = b
+                .layers
+                .frame(scene, b.side, &w.board_looks, cut, &mut b.strokes);
             let frame = Frame {
                 cut,
                 background: scene.background,
-                layers: Frame::shown(&b.layers, scene, b.side),
+                layers: drawing.layers,
+                extra: drawing.extra,
+                only: drawing.only,
                 camera: cam,
                 screen: px,
                 mirror,
@@ -258,10 +422,137 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
                 .image(id, rect, uv, egui::Color32::WHITE);
             drawn = true;
         }
+        // Comments' and assumptions' pins on this board (ryueda 19.A),
+        // and an area being dragged out for a comment.
+        let to_screen = |p: [i64; 2]| {
+            let mut x = p[0] as f64 / 1e6;
+            if mirror {
+                x = 2.0 * cam.centre[0] - x;
+            }
+            let q = cam.to_screen([x, p[1] as f64 / 1e6], px);
+            egui::Pos2::new(rect.left() + q[0] as f32, rect.top() + q[1] as f32)
+        };
+        let background = egui::Color32::from_rgb(
+            scene.background[0],
+            scene.background[1],
+            scene.background[2],
+        );
+        let painter = ui.painter_at(rect);
+        crate::ui::comments::paint_markers(
+            &painter,
+            &w.comments.on_board(&b.id),
+            background,
+            to_screen,
+        );
+        if w.comments.draft.as_ref().is_some_and(|d| d.arming) {
+            let start = ui.make_persistent_id("comment board area start");
+            if r.drag_started_by(egui::PointerButton::Primary)
+                // Where the button went down: the drag starts past egui's
+            // threshold, a few points on.
+            && let Some(p) = ui.input(|i| i.pointer.press_origin())
+            {
+                ui.data_mut(|d| d.insert_temp(start, p));
+            }
+            let from: Option<egui::Pos2> = ui.data(|d| d.get_temp(start));
+            if let (Some(a), Some(z)) = (from, r.interact_pointer_pos().or(r.hover_pos())) {
+                painter.rect_stroke(
+                    egui::Rect::from_two_pos(a, z),
+                    0.0,
+                    egui::Stroke::new(1.5, crate::ui::comments::AMBER),
+                    egui::StrokeKind::Inside,
+                );
+                if r.drag_stopped() {
+                    ui.data_mut(|d| d.remove::<egui::Pos2>(start));
+                    let id = b.id.clone();
+                    if let Some(d) = w.comments.draft.as_mut() {
+                        d.board_area(&id, to_board(a), to_board(z));
+                    }
+                }
+            }
+        }
+        // A box dragged from empty space (ryueda 19.C): left to right
+        // holds what is inside it, right to left what it touches; Shift
+        // adds, Ctrl or Cmd takes away.
+        let arming = w.comments.draft.as_ref().is_some_and(|d| d.arming);
+        if !arming {
+            let start = ui.make_persistent_id("board box start");
+            if r.drag_started_by(egui::PointerButton::Primary)
+                && let Some(p) = ui.input(|i| i.pointer.press_origin())
+            {
+                ui.data_mut(|d| d.insert_temp(start, p));
+            }
+            let from: Option<egui::Pos2> = ui.data(|d| d.get_temp(start));
+            if let (Some(a), Some(z)) = (from, r.interact_pointer_pos().or(r.hover_pos())) {
+                let touching = z.x < a.x;
+                let colour = if touching {
+                    egui::Color32::from_rgb(80, 200, 120)
+                } else {
+                    egui::Color32::from_rgb(80, 140, 240)
+                };
+                let rect = egui::Rect::from_two_pos(a, z);
+                painter.rect_filled(rect, 0.0, colour.gamma_multiply(0.12));
+                if touching {
+                    let ring = [
+                        rect.left_top(),
+                        rect.right_top(),
+                        rect.right_bottom(),
+                        rect.left_bottom(),
+                        rect.left_top(),
+                    ];
+                    painter.extend(egui::Shape::dashed_line(
+                        &ring,
+                        egui::Stroke::new(1.0, colour),
+                        5.0,
+                        3.0,
+                    ));
+                } else {
+                    painter.rect_stroke(
+                        rect,
+                        0.0,
+                        egui::Stroke::new(1.0, colour),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if r.drag_stopped() {
+                    ui.data_mut(|d| d.remove::<egui::Pos2>(start));
+                    let (p, q) = (to_board(a), to_board(z));
+                    let bx = [
+                        p[0].min(q[0]),
+                        p[1].min(q[1]),
+                        p[0].max(q[0]),
+                        p[1].max(q[1]),
+                    ];
+                    let mods = ui.input(|i| i.modifiers);
+                    let mode = if mods.command {
+                        Mode::Remove
+                    } else if mods.shift {
+                        Mode::Add
+                    } else {
+                        Mode::Replace
+                    };
+                    boxed = Some((
+                        crate::core::board::in_box(scene, &visible, &keep, bx, touching),
+                        mode,
+                    ));
+                }
+            }
+        }
     }
     if let Some((reference, add)) = clicked {
         w.board_click(reference, add);
     }
+    if let Some((refs, mode)) = boxed {
+        if w.board_read_only() {
+            w.toasts.note(
+                "A revision's board is read only: boxes select on the working board",
+                false,
+                std::time::Instant::now(),
+            );
+        } else {
+            w.select_refs(refs, mode);
+        }
+    }
+    crate::ui::comments::context_menu(&r, w);
     if view(w) != before {
         w.board_view_changed();
     }

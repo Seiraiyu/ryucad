@@ -95,6 +95,7 @@ impl BoardShapes {
     ) -> &mut Self {
         let copper = rect(Point::new(at.0, at.1), size.0, size.1);
         self.pads.push(PadInfo {
+            joined: None,
             reference: format!("b:{occ}/{pad}"),
             occurrence: occ.into(),
             number: Some(pad.into()),
@@ -109,8 +110,11 @@ impl BoardShapes {
             mask: [Some(copper.clone()), None],
             connect: None,
             thermal: None,
+            layers: Vec::new(),
+            unused: Default::default(),
             copper,
         });
+        self.relayer();
         self
     }
 
@@ -126,6 +130,7 @@ impl BoardShapes {
     ) -> &mut Self {
         let copper = rect(Point::new(at.0, at.1), side, side);
         self.pads.push(PadInfo {
+            joined: None,
             reference: format!("b:{occ}/{pad}"),
             occurrence: occ.into(),
             number: Some(pad.into()),
@@ -140,8 +145,11 @@ impl BoardShapes {
             mask: [Some(copper.clone()), Some(copper.clone())],
             connect: None,
             thermal: None,
+            layers: Vec::new(),
+            unused: Default::default(),
             copper,
         });
+        self.relayer();
         self.holes.push(HoleInfo {
             owner: format!("b:{occ}/{pad}"),
             shape: HoleShape::Round {
@@ -194,6 +202,7 @@ impl BoardShapes {
     ) -> &mut Self {
         let copper = shapes::disc(Point::new(at.0, at.1), d);
         self.pads.push(PadInfo {
+            joined: None,
             reference: format!("b:{occ}/{pad}"),
             occurrence: occ.into(),
             number: Some(pad.into()),
@@ -208,8 +217,11 @@ impl BoardShapes {
             mask: [Some(copper.clone()), None],
             connect: None,
             thermal: None,
+            layers: Vec::new(),
+            unused: Default::default(),
             copper,
         });
+        self.relayer();
         self
     }
 
@@ -268,7 +280,11 @@ impl BoardShapes {
             diameter_nm: diameter,
             shape: shapes::disc(p, diameter),
             locked: false,
+            layers: Vec::new(),
+            diameters: Vec::new(),
+            unused: Default::default(),
         });
+        self.relayer();
         self.holes.push(HoleInfo {
             owner: format!("b:via/{vid}"),
             shape: HoleShape::Round { at: p, d: drill },
@@ -304,6 +320,33 @@ impl BoardShapes {
             v.from = 0;
             v.to = n - 1;
         }
+        self.relayer();
+        self
+    }
+
+    /// Each pad's and via's per-layer copper made again from its sides,
+    /// span and diameter (ryueda 22.B), all of it there.
+    pub fn relayer(&mut self) -> &mut Self {
+        let n = self.n();
+        for p in &mut self.pads {
+            p.layers = (0..n)
+                .map(|l| {
+                    let on = if l == 0 {
+                        p.top
+                    } else if l + 1 == n {
+                        p.bottom
+                    } else {
+                        p.inner
+                    };
+                    on.then(|| p.copper.clone())
+                })
+                .collect();
+        }
+        for v in &mut self.vias {
+            let k = v.to + 1 - v.from;
+            v.diameters = vec![v.diameter_nm; k];
+            v.layers = vec![Some(v.shape.clone()); k];
+        }
         self
     }
 
@@ -322,6 +365,7 @@ impl BoardShapes {
         v.from = span.0;
         v.to = span.1;
         self.holes.last_mut().unwrap().span = span;
+        self.relayer();
         self
     }
 

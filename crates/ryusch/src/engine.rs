@@ -247,6 +247,12 @@ fn row(block: &Block, parts: &[&Cluster]) -> Cluster {
 
 /// Lays `block` out, or refuses when its instructions can't hold.
 pub fn lay_out(block: &Block) -> Result<Outcome, instr::Refusal> {
+    lay_out_with(block, true)
+}
+
+/// [`lay_out`], its spreads tried at once (`at_once`) or one after
+/// another: the same outcome either way (`spreads_at_once_are_spreads_in_turn`).
+pub(crate) fn lay_out_with(block: &Block, at_once: bool) -> Result<Outcome, instr::Refusal> {
     let r = instr::resolve(block)?;
     let fresh = block.previous.is_none() || block.relayout == Relayout::Block;
     let mut out = attempt(block, &r, 0, &BTreeSet::new());
@@ -255,24 +261,14 @@ pub fn lay_out(block: &Block) -> Result<Outcome, instr::Refusal> {
     // found no place where it stands (its label grew: a stack's new layer,
     // a longer name) is placed again, into free space near its neighbours.
     if fresh {
-        for spread in [4 * GRID, 8 * GRID, 12 * GRID] {
-            if crate::rules::check(block, &out.layout).is_empty() {
-                break;
-            }
-            out = attempt(block, &r, spread, &BTreeSet::new());
-        }
+        out = spread_until_kept(block, &r, out, at_once);
         // A fitted paper too tight to keep the hard rules: every sheet on
         // the project's paper, as with fit off.
         if !block.papers.is_empty() && !crate::rules::check(block, &out.layout).is_empty() {
             let mut whole = block.clone();
             whole.papers.clear();
-            let mut again = attempt(&whole, &r, 0, &BTreeSet::new());
-            for spread in [4 * GRID, 8 * GRID, 12 * GRID] {
-                if crate::rules::check(&whole, &again.layout).is_empty() {
-                    break;
-                }
-                again = attempt(&whole, &r, spread, &BTreeSet::new());
-            }
+            let first = attempt(&whole, &r, 0, &BTreeSet::new());
+            let again = spread_until_kept(&whole, &r, first, at_once);
             // Judged under the block's own papers: a sheet a `paper`
             // instruction pins keeps its size there (#665).
             if crate::rules::check(block, &again.layout).is_empty() {
@@ -675,6 +671,50 @@ fn restore(st: &mut State, idioms: &[idiom::Idiom], prev: Option<&Layout>) {
             }
         }
     }
+}
+
+/// The columns' spreads a lay-out from nothing tries, in turn.
+const SPREADS: [Nm; 3] = [4 * GRID, 8 * GRID, 12 * GRID];
+
+/// `first` if it keeps every hard rule, else the first of its spreads
+/// that does, else the widest: what trying them one after another gives.
+/// `at_once` tries the three at the same time, each on a thread of its
+/// own with room for the engine's recursion (ryueda 21.A, #802: a 500-part
+/// block tried them in turn, about 4.3 s each on cox-worker-4).
+fn spread_until_kept(block: &Block, r: &instr::Resolved, first: Outcome, at_once: bool) -> Outcome {
+    if crate::rules::check(block, &first.layout).is_empty() {
+        return first;
+    }
+    if !at_once {
+        let mut out = first;
+        for spread in SPREADS {
+            if crate::rules::check(block, &out.layout).is_empty() {
+                break;
+            }
+            out = attempt(block, r, spread, &BTreeSet::new());
+        }
+        return out;
+    }
+    let mut tried: Vec<Outcome> = std::thread::scope(|s| {
+        let running: Vec<_> = SPREADS
+            .iter()
+            .map(|&spread| {
+                std::thread::Builder::new()
+                    .stack_size(64 << 20)
+                    .spawn_scoped(s, move || attempt(block, r, spread, &BTreeSet::new()))
+                    .expect("a thread for a spread")
+            })
+            .collect();
+        running
+            .into_iter()
+            .map(|h| h.join().expect("a spread's attempt"))
+            .collect()
+    });
+    let widest = tried.pop().expect("three spreads");
+    tried
+        .into_iter()
+        .find(|o| crate::rules::check(block, &o.layout).is_empty())
+        .unwrap_or(widest)
 }
 
 /// One layout of `block` under `r`, its columns spread by `spread`.
@@ -5530,6 +5570,39 @@ mod tests {
     use super::*;
 
     use crate::testing::seeded;
+
+    /// Spreads tried at once give what trying them one after another gave
+    /// (ryueda 21.A): the same outcome, bit for bit, over seeded inputs
+    /// and the blocks too tight for their paper, which spread.
+    #[test]
+    fn spreads_at_once_are_spreads_in_turn() {
+        fn input(seed: u64) -> Vec<u8> {
+            let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03;
+            (0..128)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    (x >> 24) as u8
+                })
+                .collect()
+        }
+        let seeds = if cfg!(debug_assertions) { 30 } else { 200 };
+        for seed in 0..seeds {
+            let b = crate::testing::block_of(&input(seed));
+            assert_eq!(
+                lay_out_with(&b, true).ok(),
+                lay_out_with(&b, false).ok(),
+                "seed {seed}"
+            );
+        }
+        for b in [
+            crate::testing::dense_block(true),
+            crate::testing::dense_block(false),
+        ] {
+            assert_eq!(lay_out_with(&b, true).ok(), lay_out_with(&b, false).ok());
+        }
+    }
 
     fn lay(b: &Block) -> Outcome {
         lay_out(b).unwrap()

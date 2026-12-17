@@ -127,6 +127,7 @@ pub fn distance(shape: &Shape, p: P) -> f64 {
             width,
             ..
         } => box_distance(p, text_box(*at, *size, *width, *anchor, *vertical)),
+        Shape::Image { rect, .. } => box_distance(p, *rect),
     }
 }
 
@@ -152,6 +153,19 @@ pub fn pick_ghost(scene: &Scene, p: P, reach: f64) -> Option<String> {
 /// The reference under `p`, frontmost first and nearest within a rank,
 /// within `reach`; with `alt`, a pin's net instead of the pin.
 pub fn pick(scene: &Scene, p: P, reach: f64, alt: bool) -> Option<String> {
+    pick_kept(scene, p, reach, alt, &|_| true)
+}
+
+/// [`pick`], owners of kinds `keep` refuses passed over: the selection
+/// filter (ryueda 19.C). `keep` takes a kind as the scene writes it
+/// (`component`, `net`, `label`, …; `pin` for pins).
+pub fn pick_kept(
+    scene: &Scene,
+    p: P,
+    reach: f64,
+    alt: bool,
+    keep: &dyn Fn(&str) -> bool,
+) -> Option<String> {
     let mut best: Option<((u8, f64), String)> = None;
     let mut offer = |key: (u8, f64), r: &str| {
         if key.1 <= reach
@@ -162,7 +176,8 @@ pub fn pick(scene: &Scene, p: P, reach: f64, alt: bool) -> Option<String> {
             best = Some((key, r.to_owned()));
         }
     };
-    for pin in &scene.pins {
+    let pins: &[crate::core::scene::Pin] = if keep("pin") { &scene.pins } else { &[] };
+    for pin in pins {
         let d = segment_distance(p, pin.base, pin.at);
         let r = match (&pin.net, alt) {
             (Some(net), true) => net.as_str(),
@@ -182,6 +197,9 @@ pub fn pick(scene: &Scene, p: P, reach: f64, alt: bool) -> Option<String> {
         let Some(o) = it.owner.and_then(|i| scene.owners.get(i)) else {
             continue;
         };
+        if !keep(&o.kind) {
+            continue;
+        }
         if let Some(b) = o.boxed
             && !inside(p, b, reach)
         {
@@ -190,6 +208,57 @@ pub fn pick(scene: &Scene, p: P, reach: f64, alt: bool) -> Option<String> {
         offer((rank(&o.kind), distance(&it.shape, p)), &o.reference);
     }
     best.map(|(_, r)| r)
+}
+
+/// What a box `b` (sheet millimetres) holds (ryueda 19.C, Altium's
+/// rule): owners by their boxes, pins by their two points; with
+/// `touching`, what meets the box, else what is wholly inside it. Kinds
+/// `keep` refuses are left out. Pins first, then owners, each by
+/// reference.
+pub fn in_box(
+    scene: &Scene,
+    keep: &dyn Fn(&str) -> bool,
+    b: [P; 2],
+    touching: bool,
+) -> Vec<String> {
+    let lo = [b[0][0].min(b[1][0]), b[0][1].min(b[1][1])];
+    let hi = [b[0][0].max(b[1][0]), b[0][1].max(b[1][1])];
+    let pt_in = |p: P| p[0] >= lo[0] && p[0] <= hi[0] && p[1] >= lo[1] && p[1] <= hi[1];
+    let mut out: Vec<String> = Vec::new();
+    if keep("pin") {
+        let mut pins: Vec<&str> = scene
+            .pins
+            .iter()
+            .filter(|p| {
+                if touching {
+                    pt_in(p.at) || pt_in(p.base)
+                } else {
+                    pt_in(p.at) && pt_in(p.base)
+                }
+            })
+            .map(|p| p.reference.as_str())
+            .collect();
+        pins.sort_unstable();
+        out.extend(pins.into_iter().map(str::to_owned));
+    }
+    let mut owners: Vec<&str> = scene
+        .owners
+        .iter()
+        .filter(|o| keep(&o.kind))
+        .filter(|o| {
+            o.boxed.is_some_and(|x| {
+                if touching {
+                    x[0][0] <= hi[0] && x[1][0] >= lo[0] && x[0][1] <= hi[1] && x[1][1] >= lo[1]
+                } else {
+                    pt_in(x[0]) && pt_in(x[1])
+                }
+            })
+        })
+        .map(|o| o.reference.as_str())
+        .collect();
+    owners.sort_unstable();
+    out.extend(owners.into_iter().map(str::to_owned));
+    out
 }
 
 #[cfg(test)]
@@ -280,5 +349,46 @@ mod tests {
             Some("top/c3")
         );
         assert_eq!(pick_ghost(&s, [100.0, 100.0], 0.5), None);
+    }
+
+    #[test]
+    fn the_filter_passes_over_kinds_it_leaves_out_on_a_sheet() {
+        let s = Scene::from_json(&small()).unwrap();
+        let reach = 0.5;
+        assert_eq!(
+            pick_kept(&s, [0.0, 0.0], reach, false, &|_| true).as_deref(),
+            Some("top/r1/1")
+        );
+        // Pins off: the wire under the pin's end.
+        assert_eq!(
+            pick_kept(&s, [0.0, 0.0], reach, false, &|k| k != "pin").as_deref(),
+            Some("top/sda")
+        );
+        // Parts off: nothing inside the body.
+        assert_eq!(
+            pick_kept(&s, [5.0, 0.0], reach, false, &|k| k != "component"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_sheet_box_holds_owners_by_their_boxes_and_pins_by_their_points() {
+        let s = Scene::from_json(&small()).unwrap();
+        let all = |_: &str| true;
+        let r1 = s.owners[s.owner("top/r1").unwrap()].boxed.unwrap();
+        let around = [
+            [r1[0][0] - 0.1, r1[0][1] - 0.1],
+            [r1[1][0] + 0.1, r1[1][1] + 0.1],
+        ];
+        let inside = in_box(&s, &all, around, false);
+        assert!(inside.contains(&"top/r1".to_owned()), "{inside:?}");
+        // Half the part: touching takes it, inside doesn't.
+        let half = [
+            [r1[0][0] - 0.1, r1[0][1] - 0.1],
+            [(r1[0][0] + r1[1][0]) / 2.0, r1[1][1] + 0.1],
+        ];
+        assert!(!in_box(&s, &all, half, false).contains(&"top/r1".to_owned()));
+        assert!(in_box(&s, &all, half, true).contains(&"top/r1".to_owned()));
+        assert!(!in_box(&s, &|k| k != "component", around, true).contains(&"top/r1".to_owned()));
     }
 }

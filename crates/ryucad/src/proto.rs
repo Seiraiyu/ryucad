@@ -87,6 +87,17 @@ pub struct VersionInfo {
     pub commit: String,
     pub target: String,
     pub protocol: u32,
+    /// The agent skills this build ships (design 1436): how many, and
+    /// build.rs's hash of their files (empty from a ryucad before them).
+    #[serde(default)]
+    pub skills: SkillsInfo,
+}
+
+/// [`VersionInfo::skills`]: the same shape as ryueda's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillsInfo {
+    pub count: usize,
+    pub hash: String,
 }
 
 impl VersionInfo {
@@ -98,6 +109,10 @@ impl VersionInfo {
             commit: env!("RYUCAD_COMMIT").to_owned(),
             target: env!("RYUCAD_TARGET").to_owned(),
             protocol: PROTOCOL_VERSION,
+            skills: SkillsInfo {
+                count: crate::skills::shipped().skills().len(),
+                hash: crate::skills::HASH.to_owned(),
+            },
         }
     }
 }
@@ -201,6 +216,63 @@ impl From<bool> for Flip {
     }
 }
 
+/// A request's `keep`: which sides a split keeps (`both` or `behind`), or
+/// whether a mirror whose copy is new keeps its source (`true` or
+/// `false`, the strings too, as the CLI's `--keep` sends them).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Keep {
+    Source(bool),
+    Sides(String),
+}
+
+impl Keep {
+    /// A split's sides: `invalid_param` at `keep` for true or false.
+    pub fn sides(&self) -> crate::error::Result<&str> {
+        match self {
+            Keep::Sides(s) => Ok(s),
+            Keep::Source(_) => Err(crate::error::Error::new(
+                crate::error::Code::InvalidParam,
+                "a split keeps both or behind; true or false is a mirror's",
+            )
+            .with("param", "keep")),
+        }
+    }
+
+    /// Whether a mirror keeps its source: `invalid_param` at `keep` for
+    /// anything but true or false.
+    pub fn source(&self) -> crate::error::Result<bool> {
+        match self {
+            Keep::Source(b) => Ok(*b),
+            Keep::Sides(s) if s == "true" => Ok(true),
+            Keep::Sides(s) if s == "false" => Ok(false),
+            Keep::Sides(s) => Err(crate::error::Error::new(
+                crate::error::Code::InvalidParam,
+                format!("a mirror keeps its source or not: true or false, not {s}"),
+            )
+            .with("param", "keep")),
+        }
+    }
+}
+
+impl From<bool> for Keep {
+    fn from(b: bool) -> Keep {
+        Keep::Source(b)
+    }
+}
+
+impl From<String> for Keep {
+    fn from(s: String) -> Keep {
+        Keep::Sides(s)
+    }
+}
+
+impl From<&str> for Keep {
+    fn from(s: &str) -> Keep {
+        Keep::Sides(s.to_owned())
+    }
+}
+
 /// The fields of a feature that only some types take: a sketch's plane,
 /// what an extrude or revolve sweeps and how far. Each is left out unless
 /// given.
@@ -266,7 +338,9 @@ pub struct FeatureFields {
     /// A revolve's axis: a line of its sketch, or a straight edge as
     /// `<part>/<feature>/<name>`. A circular pattern's: `x`, `y`, `z`, or
     /// an edge or face as `<part>/<feature>/<name>`. A move_face's
-    /// (rotate): any axis.
+    /// (rotate): any axis. A mate's (revolute, slider, cylindrical,
+    /// planar): `x`, `y` or `z` of its connectors' frames, the one it works
+    /// along (`z`, or `""`, for the default; ryucad 43.A).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axis: Option<String>,
     /// A revolve's angle, or `"full"`; a chamfer's angle to its face; a
@@ -534,13 +608,30 @@ pub struct FeatureFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onto: Option<String>,
     /// A datum plane's frame origin: a point, projected; `""` for the
-    /// construction's own.
+    /// construction's own; a coordinate system's origin (a point).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
     /// A datum plane's frame `x`: an axis, projected; `""` for the
-    /// construction's own.
+    /// construction's own; a coordinate system's x (an axis).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<String>,
+    /// A coordinate system's z (`axes`): an axis, or a plane's normal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z: Option<String>,
+    /// The point a `points` coordinate system's x runs towards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_x: Option<String>,
+    /// A point on the side a `points` coordinate system's y runs towards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_xy: Option<String>,
+    /// An `offset` coordinate system's move along its `from`'s axes: three
+    /// lengths (`[]` for none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translate: Option<Vec<Value>>,
+    /// An `offset` coordinate system's turns in order, each `{about: x|y|z,
+    /// angle}` about its own moving axes (`[]` for none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate: Option<Vec<Value>>,
     /// A datum plane's normal, or a datum axis's direction, turned; a
     /// split's plane turned: `true` or `false`. A draft's faces drafted
     /// against its pull: a list of faces, each `<part>/<solid>/<name>`,
@@ -607,9 +698,42 @@ pub struct FeatureFields {
     /// A helix's number of turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turns: Option<Value>,
-    /// A helix's height along its axis.
+    /// A helix's height along its axis; a form's height (a bridge's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<Value>,
+    /// A form's shape: `lanced_bridge`, `dimple`, `louvre` or
+    /// `extruded_hole`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
+    /// A form's width (a bridge's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<Value>,
+    /// A bridge's lances' kerf.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kerf: Option<Value>,
+    /// A bridge's ramp: `{angle}` or `{length}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ramp: Option<Value>,
+    /// How far a form's length turns from its sketch's x.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Value>,
+    /// A dimple's pierced hole's diameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hole_diameter: Option<Value>,
+    /// The side a louvre or one-sided bridge is lanced open on: `left` or
+    /// `right` of its length, seen from its sketch's side; `""` for both
+    /// (a bridge's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_side: Option<String>,
+    /// A bead's cross-section: `round` (the default) or `flat`; `""`
+    /// for round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// An offset's loop entities that run along a flange's edge, no ramp
+    /// there (ryucad 45.A): a list, or text comma-separated; `""` or `[]`
+    /// for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_along: Option<Value>,
     /// A helix's hand: `right` (the default) or `left`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hand: Option<String>,
@@ -681,9 +805,11 @@ pub struct FeatureFields {
     /// solid it founded), replacing them all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solids: Option<Vec<String>>,
-    /// Which sides a split keeps: `both` (the default) or `behind`.
+    /// Which sides a split keeps: `both` (the default) or `behind`. Whether
+    /// a mirror whose copy is new keeps its source: `true` (the default)
+    /// or `false` (#1517).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub keep: Option<String>,
+    pub keep: Option<Keep>,
     /// A base flange's or unfold's bend allowance: `{"k_factor": n}`,
     /// `{"deduction": length}` or (an unfold's) `{"allowance": length}`;
     /// `""` drops an unfold's own.
@@ -708,7 +834,10 @@ pub struct FeatureFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setback: Option<Value>,
     /// A flange's ends, each `{vertex, setback?, relief?}`, `[]` for none:
-    /// given, they replace them all.
+    /// given, they replace them all. A bead's ends (ryucad 45.A, 45.B): one
+    /// kind for both or the start's and the end's, `round`, `open`, `square`
+    /// or `ramp` (a ramp end takes `ramp`), as text comma-separated
+    /// (`"open,round"`) or a list; `""` for round at both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends: Option<Value>,
     /// The side face each named edge of a flange folds towards, each
@@ -1331,8 +1460,11 @@ pub enum Request {
     /// `steps`, or one mate's angle (a slider's distance) from `from` to
     /// `to`. Each step solved from the last; with `interference` what
     /// collides that doesn't at rest, refined `refine` times (10 by
-    /// default); with `clearance` the closest moving pair within `below`;
-    /// with `poses` each step's moved instances' poses.
+    /// default); with `clearance` each step's smallest real gap within
+    /// `below`: between moving pairs that no mate joins (unless `mated`),
+    /// and that `exclude` doesn't name, contacts listed apart; and
+    /// `min_clearance`, the sweep's smallest; with `poses` each step's
+    /// moved instances' poses.
     #[serde(rename = "assembly.sweep")]
     AssemblySweep {
         part: String,
@@ -1354,6 +1486,10 @@ pub enum Request {
         clearance: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         below: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        exclude: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mated: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         poses: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1372,6 +1508,20 @@ pub enum Request {
         path: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         depth: Option<u32>,
+    },
+    /// Every form of a part's sheet-metal solid (`forms`, ryucad 42.B):
+    /// its shape, sizes, direction, centre, flange, faces and clearances
+    /// in the flat; or as CSV.
+    #[serde(rename = "forms.list")]
+    FormsList {
+        part: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        solid: Option<String>,
+        /// One row per form as CSV text, in `csv`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        csv: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
     },
     /// Every hole of a part (`holes`): each place of each hole feature,
     /// with patterns and mirrors expanded, in a fixed order; or one by its
@@ -1533,12 +1683,16 @@ pub enum Request {
     /// different occurrences whose boxes come within `below` (a length;
     /// by default a hundredth of the assembly's diagonal), closest first,
     /// with the nearest points; with `instances`, the pairs with a side
-    /// under those instance paths. Pairs at 0 touch or interfere.
+    /// under those instance paths. Pairs at 0 touch or interfere. With
+    /// `exclude`, pairs with a side under one of those instance paths are
+    /// left out: a camera's field cone, a cable envelope.
     #[serde(rename = "clearance")]
     Clearance {
         part: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         instances: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        exclude: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         below: Option<String>,
     },
@@ -3150,6 +3304,35 @@ pub fn parse_rpc_request(line: &str) -> (Value, Result<Request>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A request's keep: a split's sides as a string, a mirror's source as
+    /// a bool (or the CLI's "true"/"false"); each refuses the other's.
+    #[test]
+    fn keep_is_a_splits_sides_or_a_mirrors_source() {
+        let read = |v: Value| -> FeatureFields { serde_json::from_value(v).unwrap() };
+        let k = read(json!({"keep": false})).keep.unwrap();
+        assert_eq!(
+            (k.clone(), k.source().unwrap()),
+            (Keep::Source(false), false)
+        );
+        assert_eq!(k.sides().unwrap_err().code, Code::InvalidParam);
+        let k = read(json!({"keep": "behind"})).keep.unwrap();
+        assert_eq!(k.sides().unwrap(), "behind");
+        assert_eq!(k.source().unwrap_err().details["param"], "keep");
+        assert!(
+            !read(json!({"keep": "false"}))
+                .keep
+                .unwrap()
+                .source()
+                .unwrap()
+        );
+        // On the wire as given.
+        let f = FeatureFields {
+            keep: Some(true.into()),
+            ..Default::default()
+        };
+        assert_eq!(serde_json::to_value(&f).unwrap(), json!({"keep": true}));
+    }
 
     #[test]
     fn assume_rides_on_a_request_and_goes_back_on_the_wire() {

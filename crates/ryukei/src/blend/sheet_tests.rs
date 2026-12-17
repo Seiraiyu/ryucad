@@ -5,6 +5,7 @@ use super::*;
 use crate::check::{check, check_intersections};
 use crate::geom::{Frame, Plane, Surface, Vector3};
 use crate::measure::{Entity, Properties, properties};
+use crate::name::Derive;
 use crate::name::{Event, FaceRole};
 use crate::topo::BodyKind;
 use core::f64::consts::{FRAC_PI_2, PI};

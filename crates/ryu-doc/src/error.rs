@@ -474,7 +474,7 @@ pub enum Code {
     /// Import: a footprint a symbol names, or a model a footprint names,
     /// that isn't where the import was told to look (a warning).
     ImportUnresolved,
-    /// Import: a KiCad file in a format newer than KiCad 9's, read as far
+    /// Import: a KiCad file in a format newer than KiCad 10's, read as far
     /// as ryueda knows it (a warning).
     ImportVersionNewer,
     /// Import: an import of that name is already recorded (`import
@@ -529,9 +529,23 @@ pub enum Code {
     /// connection point exactly between two grid places, or a placement
     /// the source joins twice (details `source`, `item`, `reason`).
     ImportConnectionAmbiguous,
+    /// Import: an Altium project with Automatic net scope whose top
+    /// sheets would resolve it differently (one has sheet entries,
+    /// another none); the project's first sheet decides (a warning;
+    /// details `source`, `item`, `tops`, `resolved`; ryueda 22.B, #1396).
+    ImportScopeAmbiguous,
     /// Import: a copper shape taken as a pour of its net (a note; details
     /// `source`, `item`, `net`, `layer`).
     ImportShapeAsPour,
+    /// Import: IPC-2581 copper that is neither a pad, a track, a via nor a
+    /// pour (a teardrop, text on copper, thieving, a slot), left out and
+    /// counted (a warning; details `source`, `item`, `layer`, `reason`,
+    /// `count`).
+    ImportFeatureDropped,
+    /// Import: an EDIF design and its IPC-2581 board disagree: a part with
+    /// no component of its designator, or a component with no part (a
+    /// warning; details `source`, `item`, `side`: `design` or `board`).
+    ImportJoinMissing,
     /// A warning: a daemon can't watch its project folder for file events
     /// (a filesystem without them, a watch limit reached), so it checks
     /// every file on every request. Why is in the details.
@@ -932,6 +946,18 @@ pub enum Code {
     /// ryueda supply: a placed part a source says is not recommended for
     /// new designs, at last time buy, or obsolete (a warning).
     PartLifecycle,
+    /// ryueda: a record's package maps to several KiCad footprints and
+    /// none was chosen (`candidates`; `libcomp create --from … --footprint
+    /// kicad:<lib>:<name>` picks one).
+    PartsFootprintAmbiguous,
+    /// ryueda: a record's package maps to no KiCad footprint (`package`).
+    PartsPackageUnmapped,
+    /// ryueda: a pin table that doesn't read: a number twice, an unknown
+    /// type or side, a unit on some pins only (`pointer`).
+    SymbolPinsInvalid,
+    /// ryueda: no KiCad library on this machine: no install found and
+    /// none synced (`command`: `ryueda parts sync kicad`).
+    KicadLibraryMissing,
     /// The kernel refused a sheet metal feature: a body that isn't sheet
     /// metal (recognition's refusal), or an edge flange it can't make.
     /// Its `reason` (the kernel's refusal in snake case), the kernel's
@@ -1076,6 +1102,10 @@ pub enum Code {
     /// ryueda symbol lint: a pin on a side its class's standards don't
     /// put its role on (a power pin off the top, an output on the left).
     SymPinSide,
+    /// ryueda symbol lint: a pin pointing into its own body (its end on
+    /// the body's side of where it meets the body), which no wire can
+    /// leave without crossing the body (ryueda 21.A, #802).
+    SymPinInward,
     /// ryueda symbol lint: a function's pins (I2C, SPI, GPIO…) split up,
     /// or a numbered group out of order.
     SymPinGroup,
@@ -1091,6 +1121,11 @@ pub enum Code {
     /// ryueda symbol lint: a unit with more pins than its class draws in
     /// one unit.
     SymUnits,
+    /// ryueda symbol lint: a pin's name marks active low another way
+    /// than the standards' `active_low` says (`PB#`, `nPB` or `PB_N`
+    /// where the standard is the overline `~{PB}`, or the reverse;
+    /// plan 18.A).
+    SymActiveLow,
     /// ryueda: a style file (`style.json`, a project's or an
     /// organisation's) whose values its checks refuse; its `path` and a
     /// JSON `pointer` are in the details (plan 2.E).
@@ -1099,6 +1134,14 @@ pub enum Code {
     /// the organisation's style locks; the `lock` and the organisation's
     /// `path` are in the details.
     StyleLocked,
+    /// ryueda: a title-block template (`library/title_blocks/<id>.json`)
+    /// whose values its checks refuse, or an image it names that
+    /// doesn't read; its `path` and a JSON `pointer` are in the details
+    /// (plan 18.A).
+    TitleBlockInvalid,
+    /// ryueda import: an image in an Altium sheet template that isn't
+    /// PNG or BMP, left out of the template (plan 18.A).
+    TitleBlockImageUnsupported,
     /// ryueda style lint: a colour under 3:1 against the paper, a body or
     /// a port's flag it is drawn on, in either theme.
     SchContrast,
@@ -1155,6 +1198,20 @@ pub enum Code {
     /// read, or its design doesn't flatten) though each side's could;
     /// `merge status`'s kind, blocking as a record does.
     BoardUnchecked,
+    /// ryueda: a block's whole layout from one side, offered beside its
+    /// conflicting areas (#995, design 1380); `merge status`'s kind.
+    LayoutWhole,
+    /// ryueda: copper both sides of a merge added for the same job: two
+    /// chains of tracks between the same two items, or vias of one net
+    /// crowded together (#1362, design 1380); `merge status`'s kind,
+    /// listed under `warnings` with the repairs `drop_ours` and
+    /// `drop_theirs`. It never blocks the commit.
+    BoardRedundant,
+    /// ryueda: the same part both sides of a merge added under their own
+    /// IDs (one library component, value and nets; ryueda 22.A, report
+    /// 1392); `merge status`'s kind, listed under `warnings` with the
+    /// repairs `drop_ours` and `drop_theirs`. It never blocks the commit.
+    ComponentRedundant,
     /// ryueda: a design's board has no official release whose content is
     /// its current content (design 1035); a problem of
     /// `release_not_ready`, never a `check` fault.
@@ -1199,6 +1256,13 @@ pub enum Code {
     /// A board reference (`<board>:U1/1`) that names nothing the board
     /// draws.
     BoardReferenceNotFound,
+    /// `board swap` on a part the board doesn't place (ryueda 17.A).
+    SwapNotPlaced,
+    /// `board find-site` found no legal place (ryueda 17.B).
+    SiteNone,
+    /// `board fanout` had nothing to fan out: no pad named needs a via,
+    /// or none could take one (ryueda 17.C).
+    FanoutNone,
     /// A placed footprint the board can't build yet: an `edge` graphic
     /// that doesn't close (ryueda 9.A), a pad shape it can't draw.
     BoardFootprintUnsupported,
@@ -1241,6 +1305,10 @@ pub enum Code {
     McadOwned,
     /// A board isn't what applying an envelope would make it (`board envelope apply --check`, ryueda 9.C): `differs` names the items.
     EnvelopeUnapplied,
+    /// An envelope's face has no single thickness behind it (a warning, ryueda 20.A): `reason` `not_prismatic` or `not_one_solid`.
+    EnvelopeThicknessUnknown,
+    /// A board's stackup isn't as thick as its envelope's plate (a warning, ryueda 20.A, #1380).
+    EnvelopeThicknessDiffers,
     /// ryueda DRC finding (an error): a part taller than a height keepout it meets, on the keepout's side (ryueda 9.C).
     DrcKeepoutHeight,
     /// ryueda DRC finding (a warning): a part with no footprint height meets a height keepout (ryueda 9.C).
@@ -1261,6 +1329,9 @@ pub enum Code {
     /// ryueda DRC finding (an error): a track closer to another island's
     /// solder mask opening than the preset allows.
     DrcMaskClearance,
+    /// ryueda DRC finding (an error): a via in a surface pad of its own
+    /// net, on a preset that doesn't fill and cap vias in pads (#1475).
+    DrcViaInPad,
     /// ryueda DRC finding (an error): a track narrower than the preset's
     /// minimum.
     DrcTrackWidth,
@@ -1293,6 +1364,13 @@ pub enum Code {
     /// ryueda DRC finding (an error): a blind or buried via on a board
     /// whose preset makes only through vias.
     DrcViaSpan,
+    /// ryueda DRC finding (a warning, ryueda 22.B, question 1962): a track
+    /// whose copper touches a via or pad of its net on a layer with none of
+    /// its vertices at that via's or pad's centre. ryueda counts it
+    /// connected, as Altium does; Allegro connects only at the origin, so
+    /// it reads the track as dangling (`details.to`, `details.layer`,
+    /// `details.at`, `details.off_nm`).
+    DrcConnectOffCentre,
     /// ryueda DRC finding (an error): copper closer to a hole's wall than
     /// the preset allows, on a layer where the hole doesn't join it.
     DrcHoleClearance,
@@ -1300,6 +1378,9 @@ pub enum Code {
     BoardClassNotFound,
     /// A board names a preset that is neither built in nor the project's.
     BoardPresetNotFound,
+    /// ryueda board edit warning: a board's copper layers aren't its
+    /// preset's (#1487); the presets of that count are named.
+    PresetLayersMismatch,
     /// A board's rule is under its preset's floor.
     RuleBelowPreset,
     /// The detail on a finding that has got worse than its waiver's limit:
@@ -1599,6 +1680,209 @@ pub enum Code {
     /// island holding none of its pads, while the net's pads lie elsewhere
     /// (`details.net`, `details.at`, `details.layers`, `details.connections`).
     CopperDangling,
+    /// A simulation binding names a SPICE file that isn't in its library's
+    /// `library/spice/`, or a model or subcircuit no file it reaches
+    /// defines (ryueda 12.A). `details.file`, `details.name`.
+    SimModelNotFound,
+    /// The name a binding names is defined more than once among the files
+    /// it reaches (`details.defined`).
+    SimModelAmbiguous,
+    /// A binding's file or an include in one that isn't a plain name in
+    /// `library/spice/`: a folder, `..` or an absolute path.
+    SimModelPath,
+    /// A binding reaches an encrypted model (`details.file`,
+    /// `details.line`); ryueda never decrypts one.
+    SimModelEncrypted,
+    /// A model ryueda's engine doesn't simulate (a warning):
+    /// `details.kind`.
+    SimModelUnsupported,
+    /// A binding's pins don't map the model's nodes: a pin the symbol
+    /// lacks, a pin twice, or the wrong count (`details.expected`).
+    SimPinMap,
+    /// A built-in model's value doesn't read in its unit
+    /// (`details.value`, `details.unit`).
+    SimValueInvalid,
+    /// A line of a testbench's circuit, or of a model file it includes,
+    /// that doesn't read (ryueda 12.C): `details.line`, `details.file`.
+    SimParse,
+    /// A name nothing defines in a testbench's circuit: a model, a
+    /// subcircuit, a parameter, a file (`details.what`, `details.name`,
+    /// `details.line`, `details.file`).
+    SimUndefined,
+    /// Newton didn't converge after every continuation tried
+    /// (`details.analysis`, `details.node`, `details.device`,
+    /// `details.time`).
+    SimNoConvergence,
+    /// A transient's time step fell below its floor (`details.time`,
+    /// `details.step`, `details.device`).
+    SimTimestepTooSmall,
+    /// A testbench's circuit has no usable pivot for an unknown: a
+    /// floating net, a loop of voltage sources (`details.unknown`,
+    /// `details.net`).
+    SimSingular,
+    /// A run passed one of its caps (`details.cap`, `details.limit`).
+    SimCapExceeded,
+    /// ryueda finding (an error, waivable): a testbench's measure outside
+    /// its limits (`details.value`, `details.min`, `details.max`,
+    /// `details.unit`, `details.analysis`).
+    SimMeasure,
+    /// ryueda finding (an error): a testbench whose run was refused
+    /// (`details.cause`, the refusal's code, and `details.error`).
+    SimFailed,
+    /// ryueda finding (a warning): a placed part a testbench reaches has
+    /// no simulation binding and isn't an R, C or L that can be inferred,
+    /// so it was left out of the circuit (`details.component`,
+    /// `details.refdes`).
+    SimModelMissing,
+    /// A testbench's net reference names no net of its design
+    /// (`details.net`, `details.sim`).
+    SimNetNotFound,
+    /// A Touchstone file that doesn't read (ryueda 12.D): `details.line`,
+    /// `details.file`.
+    SiTouchstoneParse,
+    /// A Touchstone keyword or option ryueda doesn't read: G and H
+    /// parameters, mixed-mode data, version 2.1's keywords
+    /// (`details.line`, `details.what`, `details.file`).
+    SiTouchstoneUnsupported,
+    /// A network or a channel that can't be built: grids that differ, a
+    /// port out of range, a band that isn't one (`details.channel`,
+    /// `details.reason`).
+    SiNetworkInvalid,
+    /// A channel's connection with no solution at a frequency
+    /// (`details.channel`, `details.freq_hz`).
+    SiSingular,
+    /// A channel's run passed one of its caps (`details.cap`,
+    /// `details.limit`).
+    SiCapExceeded,
+    /// A library component's `si` binding that doesn't fit its Touchstone
+    /// file or its symbol: a port count, a pin, a side
+    /// (`details.pointer`, `details.file`, `details.ports`).
+    SiPortMap,
+    /// ryueda finding (an error, waivable): a stretch of a channel's TDR
+    /// off its target by more than the tolerance and longer than the
+    /// rise time resolves (`details.channel`, `details.at_nm`,
+    /// `details.length_nm`, `details.ohms`, `details.target_ohms`).
+    SiImpedance,
+    /// ryueda finding (an error, waivable): a channel's return loss under
+    /// its limit at a frequency (`details.channel`, `details.freq_hz`,
+    /// `details.db`, `details.limit_db`).
+    SiReturnLoss,
+    /// ryueda finding (an error, waivable): a channel's insertion loss
+    /// past its limit at a frequency (`details.channel`,
+    /// `details.freq_hz`, `details.db`, `details.limit_db`).
+    SiInsertionLoss,
+    /// ryueda finding (an error, waivable): a stub whose quarter-wave
+    /// resonance lies in a channel's band (`details.channel`,
+    /// `details.resonance_hz`, `details.length_nm`).
+    SiStub,
+    /// ryueda finding (an error, waivable): a pair's TDT skew past its
+    /// rule (`details.channel`, `details.skew_ps`, `details.max_ps`).
+    SiSkew,
+    /// ryueda finding (an error): a channel's net not routed from end to
+    /// end, so it isn't simulated (`details.channel`, `details.net`).
+    SiOpen,
+    /// ryueda finding (a warning): a segment outside its model's stated
+    /// range; the channel ran with it flagged (`details.channel`,
+    /// `details.segment`, `details.model`, `details.range`).
+    SiOutOfRange,
+    /// ryueda finding (a warning): a Touchstone file whose largest
+    /// singular value passes 1 (`details.file`, `details.freq_hz`,
+    /// `details.value`).
+    SiNotPassive,
+    /// ryueda finding (a warning): a Touchstone file whose Kramers-Kronig
+    /// residual passes its tolerance (`details.file`, `details.freq_hz`,
+    /// `details.residual`, `details.entry`).
+    SiNotCausal,
+    /// ryueda finding (an error, waivable): a load pin of a rail below the
+    /// rail's voltage less its allowed drop (`details.rail`, `details.pad`,
+    /// `details.volts`, `details.drop_mv`, `details.limit_mv`).
+    PiIrDrop,
+    /// ryueda finding (a warning, waivable): a track or via carrying more
+    /// than its capacity for the rule's temperature rise (`details.rail`,
+    /// `details.item`, `details.amps`, `details.capacity_amps`).
+    PiCurrentDensity,
+    /// ryueda finding (a warning, waivable): a decoupling capacitor whose
+    /// loop to the power pin it serves is longer than the rule
+    /// (`details.capacitor`, `details.pin`, `details.loop_nm`,
+    /// `details.limit_nm`).
+    PiDecouplingFar,
+    /// ryueda finding (a warning): a rail that can't be solved: no
+    /// voltage, no source on it, no load or no current (`details.rail`,
+    /// `details.reason`).
+    PiNoData,
+    /// ryueda finding (an error): a rail's solve that didn't settle under
+    /// its caps (`details.rail`, `details.reason`).
+    PiUnconverged,
+    /// ryueda checklist finding (design 1144, ryueda 12.F): an I²C line with no
+    /// pull-up to a rail, or with two (`details.net`, `details.reason`,
+    /// `details.pullups`).
+    ReviewBusPullup,
+    /// ryueda checklist finding: a reset or enable input with no defined
+    /// state: nothing drives it and nothing pulls it to a rail
+    /// (`details.pin`, `details.net`).
+    ReviewResetFloating,
+    /// ryueda checklist finding: a regulator's input or output with no
+    /// capacitor to ground (`details.regulator`, `details.side`,
+    /// `details.pin`).
+    ReviewRegulatorCaps,
+    /// ryueda checklist finding: a crystal's load capacitors, in series with
+    /// the stated stray, off its load capacitance (`details.crystal`,
+    /// `details.load_pf`, `details.required_pf`).
+    ReviewCrystalLoad,
+    /// ryueda checklist finding: a USB-C CC pin without its 5.1 kΩ pull-down
+    /// (`details.connector`, `details.pin`, `details.reason`).
+    ReviewUsbCCc,
+    /// ryueda checklist finding: an external connector's signal with no
+    /// protection diode on its net (`details.connector`, `details.pin`,
+    /// `details.net`).
+    ReviewConnectorEsd,
+    /// ryueda checklist finding: an IC's input pin left open
+    /// (`details.pin`).
+    ReviewUnusedInput,
+    /// ryueda checklist finding: an LED's current from its resistor and rail
+    /// past its rating (`details.led`, `details.amps`,
+    /// `details.rating_amps`).
+    ReviewLedCurrent,
+    /// ryueda checklist finding: a feedback divider whose set voltage is off
+    /// its rail's intent (`details.regulator`, `details.set_volts`,
+    /// `details.rail_volts`).
+    ReviewDividerRatio,
+    /// ryueda checklist finding: a check of a checklist file that doesn't
+    /// hold (`details.checklist`, `details.check`).
+    ReviewChecklist,
+    /// A recorded review finding of a reviewer's own (ryueda 12.F), not a
+    /// checklist's (`details.review`).
+    ReviewNote,
+    /// ryueda `check` warning: a recorded review finding whose references
+    /// no longer resolve (`details.review`, `details.finding`,
+    /// `details.refs`).
+    ReviewStale,
+    /// A recorded review or finding that doesn't exist (ryueda 12.F,
+    /// `details.review`, `details.finding`).
+    ReviewRecordNotFound,
+    /// No comment by that ID in `comments/` (ryueda 19.A,
+    /// `details.comment`).
+    CommentNotFound,
+    /// A comment the request can't act on in its state: resolved or
+    /// rejected where it must be open, claimed by someone else, or (for
+    /// `edit` and `delete`) no longer its author's to change
+    /// (`details.comment`, `details.status`, `details.claimed_by`).
+    CommentNotOpen,
+    /// A request's suggested write that no longer applies: a revision it
+    /// was made at has moved (`details.comment`, `details.revisions`:
+    /// `{scope: {was, now}}`).
+    CommentStale,
+    /// ryueda `check` warning: an open comment whose pin no longer
+    /// resolves (`details.comment`, `details.pins`).
+    CommentOutdated,
+    /// ryueda `check` warning: an open assumption, a value marked
+    /// unconfirmed (`details.comment`, `details.pins`, `details.confirm`).
+    AssumptionOpen,
+    /// A query (ryueda 19.C, `ryueda query`, `select --query`) that
+    /// doesn't read: an unknown key, kind or operator, an empty pattern,
+    /// a term a canvas can't answer (`details.term`, `details.keys`,
+    /// `details.kinds`, `details.at`).
+    QueryInvalid,
 }
 
 impl Code {
@@ -1795,7 +2079,10 @@ impl Code {
         Code::ImportUnreadable,
         Code::ImportCodepageAssumed,
         Code::ImportConnectionAmbiguous,
+        Code::ImportScopeAmbiguous,
         Code::ImportShapeAsPour,
+        Code::ImportFeatureDropped,
+        Code::ImportJoinMissing,
         Code::WatchUnavailable,
         Code::MemoryBudgetTooSmall,
         Code::ExportMeshFaults,
@@ -1922,6 +2209,10 @@ impl Code {
         Code::PartNoData,
         Code::PartsRateLimited,
         Code::PartLifecycle,
+        Code::PartsFootprintAmbiguous,
+        Code::PartsPackageUnmapped,
+        Code::SymbolPinsInvalid,
+        Code::KicadLibraryMissing,
         Code::SheetMetalFailed,
         Code::FillFailed,
         Code::ExtractFailed,
@@ -1960,13 +2251,17 @@ impl Code {
         Code::StandardsInvalid,
         Code::SymPinOffGrid,
         Code::SymPinSide,
+        Code::SymPinInward,
         Code::SymPinGroup,
         Code::SymPinLength,
         Code::SymShape,
         Code::SymBodyMargin,
         Code::SymUnits,
+        Code::SymActiveLow,
         Code::StyleInvalid,
         Code::StyleLocked,
+        Code::TitleBlockInvalid,
+        Code::TitleBlockImageUnsupported,
         Code::SchContrast,
         Code::SchOverrideUnused,
         Code::AnnotateConflict,
@@ -1986,6 +2281,9 @@ impl Code {
         Code::MergeFaults,
         Code::BoardClash,
         Code::BoardUnchecked,
+        Code::LayoutWhole,
+        Code::BoardRedundant,
+        Code::ComponentRedundant,
         Code::BoardNotReleased,
         Code::BoardDrcError,
         Code::ComponentNotReleased,
@@ -2000,6 +2298,9 @@ impl Code {
         Code::BoardOutOfRange,
         Code::BoardRefAmbiguous,
         Code::BoardReferenceNotFound,
+        Code::SwapNotPlaced,
+        Code::SiteNone,
+        Code::FanoutNone,
         Code::BoardFootprintUnsupported,
         Code::BoardEdgeCutOutside,
         Code::McadStale,
@@ -2020,6 +2321,8 @@ impl Code {
         Code::EnvelopeFormatTooNew,
         Code::McadOwned,
         Code::EnvelopeUnapplied,
+        Code::EnvelopeThicknessUnknown,
+        Code::EnvelopeThicknessDiffers,
         Code::DrcKeepoutHeight,
         Code::KeepoutHeightUnknown,
         Code::BoardTextMissingGlyph,
@@ -2028,6 +2331,7 @@ impl Code {
         Code::BoardPlacementOrphan,
         Code::DrcClearance,
         Code::DrcMaskClearance,
+        Code::DrcViaInPad,
         Code::DrcTrackWidth,
         Code::DrcDrill,
         Code::DrcAnnularRing,
@@ -2039,9 +2343,11 @@ impl Code {
         Code::BoardStackupInvalid,
         Code::BoardLayerNotFound,
         Code::DrcViaSpan,
+        Code::DrcConnectOffCentre,
         Code::DrcHoleClearance,
         Code::BoardClassNotFound,
         Code::BoardPresetNotFound,
+        Code::PresetLayersMismatch,
         Code::RuleBelowPreset,
         Code::WaiverExceeded,
         Code::FindingNotFound,
@@ -2136,6 +2442,62 @@ impl Code {
         Code::UndoReleased,
         Code::RequestTemplateDiffers,
         Code::CopperDangling,
+        Code::SimModelNotFound,
+        Code::SimModelAmbiguous,
+        Code::SimModelPath,
+        Code::SimModelEncrypted,
+        Code::SimModelUnsupported,
+        Code::SimPinMap,
+        Code::SimValueInvalid,
+        Code::SimParse,
+        Code::SimUndefined,
+        Code::SimNoConvergence,
+        Code::SimTimestepTooSmall,
+        Code::SimSingular,
+        Code::SimCapExceeded,
+        Code::SimMeasure,
+        Code::SimFailed,
+        Code::SimModelMissing,
+        Code::SimNetNotFound,
+        Code::SiTouchstoneParse,
+        Code::SiTouchstoneUnsupported,
+        Code::SiNetworkInvalid,
+        Code::SiSingular,
+        Code::SiCapExceeded,
+        Code::SiPortMap,
+        Code::SiImpedance,
+        Code::SiReturnLoss,
+        Code::SiInsertionLoss,
+        Code::SiStub,
+        Code::SiSkew,
+        Code::SiOpen,
+        Code::SiOutOfRange,
+        Code::SiNotPassive,
+        Code::SiNotCausal,
+        Code::PiIrDrop,
+        Code::PiCurrentDensity,
+        Code::PiDecouplingFar,
+        Code::PiNoData,
+        Code::PiUnconverged,
+        Code::ReviewBusPullup,
+        Code::ReviewResetFloating,
+        Code::ReviewRegulatorCaps,
+        Code::ReviewCrystalLoad,
+        Code::ReviewUsbCCc,
+        Code::ReviewConnectorEsd,
+        Code::ReviewUnusedInput,
+        Code::ReviewLedCurrent,
+        Code::ReviewDividerRatio,
+        Code::ReviewChecklist,
+        Code::ReviewNote,
+        Code::ReviewStale,
+        Code::ReviewRecordNotFound,
+        Code::CommentNotFound,
+        Code::CommentNotOpen,
+        Code::CommentStale,
+        Code::CommentOutdated,
+        Code::AssumptionOpen,
+        Code::QueryInvalid,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2234,6 +2596,9 @@ mod tests {
             (Code::BoardOutOfRange, "board_out_of_range"),
             (Code::BoardRefAmbiguous, "board_ref_ambiguous"),
             (Code::BoardReferenceNotFound, "board_reference_not_found"),
+            (Code::SwapNotPlaced, "swap_not_placed"),
+            (Code::SiteNone, "site_none"),
+            (Code::FanoutNone, "fanout_none"),
             (
                 Code::BoardFootprintUnsupported,
                 "board_footprint_unsupported",
@@ -2261,6 +2626,8 @@ mod tests {
             (Code::EnvelopeFormatTooNew, "envelope_format_too_new"),
             (Code::McadOwned, "mcad_owned"),
             (Code::EnvelopeUnapplied, "envelope_unapplied"),
+            (Code::EnvelopeThicknessUnknown, "envelope_thickness_unknown"),
+            (Code::EnvelopeThicknessDiffers, "envelope_thickness_differs"),
             (Code::DrcKeepoutHeight, "drc_keepout_height"),
             (Code::KeepoutHeightUnknown, "keepout_height_unknown"),
         ] {
@@ -2460,6 +2827,7 @@ mod tests {
             (Code::BoardPlacementOrphan, "board_placement_orphan"),
             (Code::DrcClearance, "drc_clearance"),
             (Code::DrcMaskClearance, "drc_mask_clearance"),
+            (Code::DrcViaInPad, "drc_via_in_pad"),
             (Code::DrcTrackWidth, "drc_track_width"),
             (Code::DrcDrill, "drc_drill"),
             (Code::DrcAnnularRing, "drc_annular_ring"),
@@ -2481,6 +2849,7 @@ mod tests {
             (Code::BoardStackupInvalid, "board_stackup_invalid"),
             (Code::BoardLayerNotFound, "board_layer_not_found"),
             (Code::DrcViaSpan, "drc_via_span"),
+            (Code::DrcConnectOffCentre, "drc_connect_off_centre"),
             (Code::DrcHoleClearance, "drc_hole_clearance"),
         ] {
             assert_eq!(json!(c), json!(s));
@@ -2494,6 +2863,7 @@ mod tests {
         for (c, s) in [
             (Code::BoardClassNotFound, "board_class_not_found"),
             (Code::BoardPresetNotFound, "board_preset_not_found"),
+            (Code::PresetLayersMismatch, "preset_layers_mismatch"),
             (Code::RuleBelowPreset, "rule_below_preset"),
             (Code::WaiverExceeded, "waiver_exceeded"),
             (Code::FindingNotFound, "finding_not_found"),
@@ -2558,6 +2928,189 @@ mod tests {
             keys.iter().any(|k| k.name == "chain"),
             "route_blocked names its chain"
         );
+    }
+
+    #[test]
+    fn simulation_model_codes() {
+        for (c, s) in [
+            (Code::SimModelNotFound, "sim_model_not_found"),
+            (Code::SimModelAmbiguous, "sim_model_ambiguous"),
+            (Code::SimModelPath, "sim_model_path"),
+            (Code::SimModelEncrypted, "sim_model_encrypted"),
+            (Code::SimModelUnsupported, "sim_model_unsupported"),
+            (Code::SimPinMap, "sim_pin_map"),
+            (Code::SimValueInvalid, "sim_value_invalid"),
+            (Code::ImportSimModelDropped, "import_sim_model_dropped"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+    }
+
+    #[test]
+    fn design_review_codes() {
+        for (c, s) in [
+            (Code::ReviewBusPullup, "review_bus_pullup"),
+            (Code::ReviewResetFloating, "review_reset_floating"),
+            (Code::ReviewRegulatorCaps, "review_regulator_caps"),
+            (Code::ReviewCrystalLoad, "review_crystal_load"),
+            (Code::ReviewUsbCCc, "review_usb_c_cc"),
+            (Code::ReviewConnectorEsd, "review_connector_esd"),
+            (Code::ReviewUnusedInput, "review_unused_input"),
+            (Code::ReviewLedCurrent, "review_led_current"),
+            (Code::ReviewDividerRatio, "review_divider_ratio"),
+            (Code::ReviewChecklist, "review_checklist"),
+            (Code::ReviewNote, "review_note"),
+            (Code::ReviewStale, "review_stale"),
+            (Code::ReviewRecordNotFound, "review_record_not_found"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+    }
+
+    #[test]
+    fn query_codes() {
+        let c = Code::QueryInvalid;
+        assert_eq!(json!(c), json!("query_invalid"));
+        assert_eq!(c.exit_code(), 1);
+        assert!(Code::ALL.contains(&c), "in ALL");
+        assert!(c.keys().is_some(), "declares its details");
+    }
+
+    #[test]
+    fn comment_codes() {
+        for (c, s) in [
+            (Code::CommentNotFound, "comment_not_found"),
+            (Code::CommentNotOpen, "comment_not_open"),
+            (Code::CommentStale, "comment_stale"),
+            (Code::CommentOutdated, "comment_outdated"),
+            (Code::AssumptionOpen, "assumption_open"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+    }
+
+    #[test]
+    fn power_integrity_codes() {
+        for (c, s) in [
+            (Code::PiIrDrop, "pi_ir_drop"),
+            (Code::PiCurrentDensity, "pi_current_density"),
+            (Code::PiDecouplingFar, "pi_decoupling_far"),
+            (Code::PiNoData, "pi_no_data"),
+            (Code::PiUnconverged, "pi_unconverged"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+        let has = |c: Code, k: &str| c.keys().unwrap().iter().any(|x| x.name == k);
+        for c in [
+            Code::PiIrDrop,
+            Code::PiCurrentDensity,
+            Code::PiNoData,
+            Code::PiUnconverged,
+        ] {
+            assert!(has(c, "rail"), "{c:?} names its rail");
+        }
+    }
+
+    #[test]
+    fn signal_integrity_codes() {
+        for (c, s) in [
+            (Code::SiTouchstoneParse, "si_touchstone_parse"),
+            (Code::SiTouchstoneUnsupported, "si_touchstone_unsupported"),
+            (Code::SiNetworkInvalid, "si_network_invalid"),
+            (Code::SiSingular, "si_singular"),
+            (Code::SiCapExceeded, "si_cap_exceeded"),
+            (Code::SiPortMap, "si_port_map"),
+            (Code::SiImpedance, "si_impedance"),
+            (Code::SiReturnLoss, "si_return_loss"),
+            (Code::SiInsertionLoss, "si_insertion_loss"),
+            (Code::SiStub, "si_stub"),
+            (Code::SiSkew, "si_skew"),
+            (Code::SiOpen, "si_open"),
+            (Code::SiOutOfRange, "si_out_of_range"),
+            (Code::SiNotPassive, "si_not_passive"),
+            (Code::SiNotCausal, "si_not_causal"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+        let has = |c: Code, k: &str| c.keys().unwrap().iter().any(|x| x.name == k);
+        for c in [
+            Code::SiImpedance,
+            Code::SiReturnLoss,
+            Code::SiInsertionLoss,
+            Code::SiStub,
+            Code::SiSkew,
+            Code::SiOpen,
+            Code::SiOutOfRange,
+        ] {
+            assert!(has(c, "channel"), "{c:?} names its channel");
+        }
+        for c in [
+            Code::SiTouchstoneParse,
+            Code::SiNotPassive,
+            Code::SiNotCausal,
+        ] {
+            assert!(has(c, "file"), "{c:?} names its file");
+        }
+    }
+
+    #[test]
+    fn simulation_run_codes() {
+        for (c, s) in [
+            (Code::SimParse, "sim_parse"),
+            (Code::SimUndefined, "sim_undefined"),
+            (Code::SimNoConvergence, "sim_no_convergence"),
+            (Code::SimTimestepTooSmall, "sim_timestep_too_small"),
+            (Code::SimSingular, "sim_singular"),
+            (Code::SimCapExceeded, "sim_cap_exceeded"),
+            (Code::SimMeasure, "sim_measure"),
+            (Code::SimFailed, "sim_failed"),
+            (Code::SimModelMissing, "sim_model_missing"),
+            (Code::SimNetNotFound, "sim_net_not_found"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
+        let has = |c: Code, k: &str| c.keys().unwrap().iter().any(|x| x.name == k);
+        for k in [
+            "value", "min", "max", "unit", "analysis", "sim", "measure", "reason",
+        ] {
+            assert!(has(Code::SimMeasure, k), "sim_measure declares {k}");
+        }
+        for k in ["cause", "error", "sim"] {
+            assert!(has(Code::SimFailed, k), "sim_failed declares {k}");
+        }
+        for k in ["component", "refdes", "sim"] {
+            assert!(
+                has(Code::SimModelMissing, k),
+                "sim_model_missing declares {k}"
+            );
+        }
+        assert!(has(Code::SimNetNotFound, "net"));
+        // A refusal inside an included model file names it.
+        for c in [
+            Code::SimParse,
+            Code::SimUndefined,
+            Code::SimModelUnsupported,
+        ] {
+            assert!(has(c, "file") && has(c, "line"), "{c:?} names its file");
+        }
     }
 
     #[test]
@@ -2642,6 +3195,14 @@ mod tests {
             (Code::PartNoData, "part_no_data", 1),
             (Code::PartsRateLimited, "parts_rate_limited", 4),
             (Code::PartLifecycle, "part_lifecycle", 1),
+            (
+                Code::PartsFootprintAmbiguous,
+                "parts_footprint_ambiguous",
+                1,
+            ),
+            (Code::PartsPackageUnmapped, "parts_package_unmapped", 1),
+            (Code::SymbolPinsInvalid, "symbol_pins_invalid", 1),
+            (Code::KicadLibraryMissing, "kicad_library_missing", 1),
         ] {
             assert_eq!(json!(code), json!(name));
             assert_eq!(code.exit_code(), exit, "{name}");
@@ -2963,6 +3524,7 @@ mod tests {
         assert_eq!(json!(Code::StandardsInvalid), json!("standards_invalid"));
         assert_eq!(json!(Code::SymPinOffGrid), json!("sym_pin_off_grid"));
         assert_eq!(json!(Code::SymPinSide), json!("sym_pin_side"));
+        assert_eq!(json!(Code::SymPinInward), json!("sym_pin_inward"));
         assert_eq!(json!(Code::SymPinGroup), json!("sym_pin_group"));
         assert_eq!(json!(Code::SymPinLength), json!("sym_pin_length"));
         assert_eq!(json!(Code::SymShape), json!("sym_shape"));
@@ -3059,6 +3621,23 @@ mod tests {
     }
 
     #[test]
+    fn ryuedas_paper_and_name_codes_read_as_snake_case() {
+        assert_eq!(json!(Code::TitleBlockInvalid), json!("title_block_invalid"));
+        assert_eq!(
+            json!(Code::TitleBlockImageUnsupported),
+            json!("title_block_image_unsupported")
+        );
+        assert_eq!(json!(Code::SymActiveLow), json!("sym_active_low"));
+        for c in [
+            Code::TitleBlockInvalid,
+            Code::TitleBlockImageUnsupported,
+            Code::SymActiveLow,
+        ] {
+            assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");
+        }
+    }
+
+    #[test]
     fn eda_doctor_codes() {
         for (c, s) in [
             (Code::GitattributesMissing, "gitattributes_missing"),
@@ -3097,6 +3676,9 @@ mod tests {
             (Code::MergeFaults, "merge_faults"),
             (Code::BoardClash, "board_clash"),
             (Code::BoardUnchecked, "board_unchecked"),
+            (Code::LayoutWhole, "layout_whole"),
+            (Code::BoardRedundant, "board_redundant"),
+            (Code::ComponentRedundant, "component_redundant"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
@@ -3156,6 +3738,9 @@ mod tests {
                 "import_connection_ambiguous",
             ),
             (Code::ImportShapeAsPour, "import_shape_as_pour"),
+            (Code::ImportFeatureDropped, "import_feature_dropped"),
+            (Code::ImportJoinMissing, "import_join_missing"),
+            (Code::ImportScopeAmbiguous, "import_scope_ambiguous"),
         ] {
             assert_eq!(serde_json::to_value(c).unwrap(), text);
             // The agent can act on each: forget, rename, or accept.

@@ -302,3 +302,94 @@ fn mirrors_say_what_they_cant_do() {
         "{e}"
     );
 }
+
+/// #1517: a right-hand part from a left-hand one in one feature. Half a
+/// bracket inserted from part `left` and mirrored about yz as a new copy
+/// that doesn't keep its source: the model shows the copy alone, its
+/// volume the source's and its box the source's reflected. What names the
+/// source after the mirror is `body_deleted` by it, as after a delete;
+/// what named it before reads it as before. Kept again, both are back.
+#[test]
+fn issue_1517_a_mirror_that_drops_its_source_is_a_right_hand_part() {
+    let (_dir, mut s) = project();
+    must(&mut s, "part.create", json!({"part": "left"}));
+    for f in [
+        json!({"type": "box", "id": "half", "params": {"x": 20, "y": 10, "z": 5}}),
+        json!({"type": "box", "id": "up", "operation": "join", "targets": ["half"],
+               "params": {"x": 5, "y": 10, "z": 15}, "placement": {"origin": [0, 0, 5]}}),
+    ] {
+        let mut f = f;
+        f["part"] = json!("left");
+        must(&mut s, "feature.add", f);
+    }
+    add(
+        &mut s,
+        json!({"type": "insert", "id": "b", "of": "left", "rev": "working"}),
+    );
+    let v = add(
+        &mut s,
+        json!({"type": "mirror", "id": "m", "solid": "b/half", "plane": "yz",
+               "operation": "new", "keep": false}),
+    );
+    assert_eq!(v["feature"]["keep"], false, "{v}");
+    assert_eq!(solids(&mut s), ["m"]);
+    near(volume(&mut s, "m", "m"), 1750.0, 1e-9);
+    let mass = must(&mut s, "mass", json!({"of": "p"}));
+    near(mass["volume"]["m3"].as_f64().unwrap() * 1e9, 1750.0, 1e-6);
+    // The source spans x 0 to 20 mm; its image -20 to 0.
+    let bx = must(&mut s, "inspect", json!({"part": "p"}))["bodies"][0]["bounds"].clone();
+    assert_eq!(bx["min"], json!([-0.02, 0.0, 0.0]), "{bx}");
+    assert_eq!(bx["max"], json!([0.0, 0.01, 0.02]), "{bx}");
+    // After the mirror the source is gone, as after a delete.
+    let e = call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "j", "operation": "join",
+               "targets": ["b/half"], "params": {"x": 1, "y": 1, "z": 1}}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        (e.code, e.details["by"].as_str()),
+        (Code::BodyDeleted, Some("m")),
+        "{e:?}"
+    );
+    let e = call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "delete_body", "solids": ["b/half"]}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, Code::BodyDeleted, "{e:?}");
+    // A second mirror of the gone source is refused at write too.
+    let e = call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "mirror", "solid": "b/half", "plane": "zx",
+               "operation": "new"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, Code::BodyDeleted, "{e:?}");
+    // The insert can't be deleted while the mirror reads its solid.
+    let e = call(&mut s, "feature.delete", json!({"part": "p", "id": "b"})).unwrap_err();
+    assert_eq!(e.code, Code::HasDependents, "{e:?}");
+    // keep: false on a copy that combines is the request's fault.
+    let e = call(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "m", "operation": "join", "targets": ["m"], "keep": false}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        (e.code, e.details["pointer"].as_str()),
+        (Code::InvalidParam, Some("/keep")),
+        "{e:?}"
+    );
+    // Kept again: both solids.
+    let v = must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "m", "keep": true}),
+    );
+    assert_eq!(v["feature"]["keep"], true, "{v}");
+    assert_eq!(solids(&mut s).len(), 2);
+}

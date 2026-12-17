@@ -166,9 +166,14 @@ fn coaxial(a: &Round, c: &Round, eps: f64) -> bool {
 /// and an inner face with a partner whose angle passes half a turn
 /// (`NotSheet`). A pair whose lines don't reach both ends is no piece:
 /// its faces are judged as a flange's.
-pub(super) fn find(b: &Body, tol: f64) -> Result<Found, SheetMetalError> {
+pub(super) fn find(
+    b: &Body,
+    tol: f64,
+    aside: &std::collections::BTreeSet<FaceId>,
+) -> Result<Found, SheetMetalError> {
     let cylinders: Vec<(FaceId, Round)> = b
         .faces()
+        .filter(|f| !aside.contains(f))
         .filter_map(|f| round(b, f).map(|r| (f, r)))
         .collect();
     let boxes: Vec<(Box3, usize)> = cylinders

@@ -3,6 +3,7 @@
 //! line and toasts, over a [`Window`].
 
 use crate::core::command::{COMMANDS, places};
+use crate::core::comments::Type;
 use crate::core::keys::{Keymap, consume};
 use crate::core::link::Daemon;
 use crate::core::prefs;
@@ -41,6 +42,20 @@ pub struct App {
     merging: Option<bool>,
     /// The title last set.
     titled: Option<String>,
+    /// Which of the Help menu's windows are open: About, the keyboard
+    /// shortcuts, and Driving ryueda from an agent (ryueda 19.B).
+    pub help: Help,
+    /// The adapter the window draws with (`name (backend)`), for About;
+    /// empty without one.
+    adapter: String,
+}
+
+/// The Help menu's windows, open or not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Help {
+    pub about: bool,
+    pub shortcuts: bool,
+    pub agents: bool,
 }
 
 impl App {
@@ -78,6 +93,8 @@ impl App {
             // or closes one a saved layout kept.
             merging: None,
             titled: None,
+            help: Help::default(),
+            adapter: String::new(),
         }
     }
 
@@ -97,6 +114,12 @@ impl App {
 
     fn run(&mut self, ctx: &egui::Context, id: &'static str) {
         ryu_app::palette::ran(&mut self.recent, id);
+        match id {
+            "help.about" => self.help.about = true,
+            "help.shortcuts" => self.help.shortcuts = true,
+            "help.agents" => self.help.agents = true,
+            _ => {}
+        }
         let Some(w) = self.opened_mut() else { return };
         match id {
             "view.fit" => w.camera = None,
@@ -131,6 +154,18 @@ impl App {
             "view.compare_stop" => w.set_compare(None),
             "view.blink" => w.flip_key(),
             "view.flip_board" => w.flip_board(),
+            "view.single_layer" => w.single_layer(),
+            "view.next_layer" => w.step_layer(1),
+            "view.previous_layer" => w.step_layer(-1),
+            "comment.on_selection" => w.comment_on_selection(Type::Comment),
+            "comment.request" => w.comment_on_selection(Type::Request),
+            "comment.assume" => w.comment_on_selection(Type::Assumption),
+            "comment.area" => w.comment_on_area(),
+            "edit.find" => w.find.open(),
+            "edit.delete" => w.act_delete(),
+            "edit.set_width" => w.asking = Some(crate::core::act::Asking::Width("0.25mm".into())),
+            "edit.set_class" => w.asking = Some(crate::core::act::Asking::Class(String::new())),
+            "view.comments" => w.open_comments(),
             _ => {}
         }
     }
@@ -350,7 +385,8 @@ impl App {
                 ui.colored_label(c, m.summary());
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let version = ryueda::proto::VersionInfo::current().ryueda;
+                // The daemon's own version (it showed the app's).
+                let version = w.daemon_version().ryueda.clone();
                 ryu_app::status::connection(ui, w.lost, &version);
                 ryu_app::status::look(ui, look.0, look.1);
             });
@@ -403,6 +439,7 @@ impl App {
                 }
             }
             Some(ryu_app::toast::Action::Undo(_)) => w.undo(),
+            Some(ryu_app::toast::Action::Annotation(id)) => w.show_comment(&id),
             _ => {}
         }
     }
@@ -444,6 +481,14 @@ impl App {
         }
     }
 
+    /// The Comments tile opens when a comment is begun or chosen (ryueda
+    /// 19.A).
+    fn follow_comments(&mut self) {
+        if self.opened_mut().is_some_and(|w| w.take_open_comments()) {
+            shell::open(&SPEC, &mut self.tree, "comments");
+        }
+    }
+
     /// One frame: what eframe's `ui` and the tests' harness call. `gpu`
     /// is the window's wgpu state, which the Board tile draws with
     /// (`None` with none: `--smoke`).
@@ -473,6 +518,7 @@ impl App {
         }
         self.follow_merge();
         self.follow_board();
+        self.follow_comments();
         let title = self.title();
         if self.titled.as_ref() != Some(&title) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -484,6 +530,7 @@ impl App {
             self.people(ui);
         });
         egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
+        let mut central: Option<egui::Rect> = None;
         egui::CentralPanel::default().show(ui, |ui| match &mut self.screen {
             Screen::Failed(e) => {
                 ui.heading("ryueda can't open this project");
@@ -494,6 +541,7 @@ impl App {
                 ));
             }
             Screen::Opened(w) => {
+                central = Some(ui.max_rect());
                 let mut copy = None;
                 let mut b = Behavior {
                     w,
@@ -508,9 +556,96 @@ impl App {
                 }
             }
         });
+        if let (Screen::Opened(w), Some(c)) = (&mut self.screen, central) {
+            crate::ui::find::show(&ctx, w, c);
+            crate::ui::act::show(&ctx, w);
+        }
         self.palette(&ctx);
         self.compare_with(&ctx);
         self.toasts(&ctx);
+        if let Some(g) = gpu
+            && self.adapter.is_empty()
+        {
+            let i = g.adapter.get_info();
+            self.adapter = format!("{} ({:?})", i.name, i.backend);
+        }
+        self.help_windows(&ctx);
+    }
+
+    /// The Help menu's windows (ryueda 19.B, #1578).
+    fn help_windows(&mut self, ctx: &egui::Context) {
+        use crate::core::help;
+        let at = ctx.content_rect().center_top() + egui::vec2(0.0, 48.0);
+        let app = ryueda::proto::VersionInfo::current();
+        if self.help.about {
+            let (daemon, root) = match self.opened() {
+                Some(w) => (w.daemon_version().clone(), w.root.clone()),
+                None => (app.clone(), std::path::PathBuf::from("none")),
+            };
+            let lines = help::about_lines(&app, &daemon, &root, &self.adapter);
+            let links = help::links(&app.ryueda);
+            ryu_app::about::show(
+                ctx,
+                &mut self.help.about,
+                at,
+                &ryu_app::about::About {
+                    title: "About ryueda",
+                    blurb: "Electronics CAD for agents to drive, and people to watch, point at and judge.",
+                    lines: &lines,
+                    links: &links,
+                    note: Some(
+                        "Its text faces, Inter and JetBrains Mono, are under the SIL Open Font \
+                         License 1.1, and its icons, Phosphor, under MIT: their texts are in the \
+                         release archive's licenses folder.",
+                    ),
+                },
+            );
+        }
+        if self.help.shortcuts {
+            let rows = help::shortcuts(&self.keymap);
+            egui::Window::new("Keyboard shortcuts")
+                .open(&mut self.help.shortcuts)
+                .collapsible(false)
+                .pivot(egui::Align2::CENTER_TOP)
+                .default_pos(at)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(480.0)
+                        .show(ui, |ui| {
+                            egui::Grid::new("shortcuts").num_columns(3).show(ui, |ui| {
+                                for (menu, title, keys) in &rows {
+                                    ui.weak(menu);
+                                    ui.label(title);
+                                    ui.monospace(keys);
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                    ui.weak("Change them in the preferences file's ui.keys.");
+                });
+        }
+        if self.help.agents {
+            let root = self
+                .opened()
+                .map_or_else(|| std::path::PathBuf::from("."), |w| w.root.clone());
+            let lines = help::agent_lines(&root);
+            egui::Window::new("Driving ryueda from an agent")
+                .open(&mut self.help.agents)
+                .collapsible(false)
+                .resizable(false)
+                .pivot(egui::Align2::CENTER_TOP)
+                .default_pos(at)
+                .show(ctx, |ui| {
+                    ui.label(help::AGENTS);
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.monospace(&lines);
+                    });
+                    if ui.button("Copy").clicked() {
+                        ui.ctx().copy_text(lines.clone());
+                    }
+                    ui.weak("This window shows what agents do as they do it.");
+                });
+        }
     }
 
     /// Keeps the layout for the next window.

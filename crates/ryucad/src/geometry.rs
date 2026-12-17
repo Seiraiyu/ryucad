@@ -18,6 +18,7 @@
 //! | sphere face | | | its centre | |
 //! | vertex | | | its point | |
 //! | datum plane, axis, point | its own kind | | | |
+//! | coordinate system | its xy, its own x | its z | its origin | |
 //! | path, helix | | a helix's axis (where no curve goes) | | the path |
 //! | sketch | its frame | | | |
 //! | sketch line | | start to end | | the line |
@@ -430,7 +431,7 @@ fn kinds(s: &Source) -> (String, Vec<Geom>) {
         }
         Source::Origin => ("origin".into(), vec![Geom::Point(Point3::ORIGIN)]),
         Source::Entity(b, e) => entity_kinds(b, *e),
-        Source::Datum(d) => (format!("datum {}", d.kind()), vec![d.geom.clone()]),
+        Source::Datum(d) => (format!("datum {}", d.kind().replace('_', " ")), d.gives()),
         Source::Path(p) => {
             let mut out = Vec::new();
             if let Some(h) = &p.helix {
@@ -640,6 +641,9 @@ pub struct Located {
     pub datum: Id,
     /// Its geometry in the frame of the model the reference starts at.
     pub geom: Geom,
+    /// Whether it is a coordinate system (ryucad 46.C): `geom` is then its
+    /// xy plane, whose frame is the system, placed.
+    pub system: bool,
 }
 
 /// The datum `reference` names, placed in the model it starts at, or
@@ -715,6 +719,7 @@ pub fn locate_at(
         part: o.part.clone(),
         datum,
         geom: made.geom.transformed(&o.pose),
+        system: made.system,
     }))
 }
 

@@ -39,6 +39,49 @@ pub struct AssemblyForm {
     pub length_suffix: Cow<'static, str>,
     pub top: Cow<'static, str>,
     pub bottom: Cow<'static, str>,
+    /// How bottom parts' rotations are written (ryueda 20.A, #999).
+    #[serde(default, skip_serializing_if = "BottomRotation::is_identity")]
+    pub bottom_rotation: BottomRotation,
+}
+
+/// When each built-in form's bottom rotation was checked in its
+/// fabricator's own viewer, by form name (ryueda 20.A, #999). Not part of
+/// the preset's document: a date isn't a fact about the process.
+pub const BOTTOM_VERIFIED: &[(&str, &str)] = &[("jlc", "2026-12-15")];
+
+/// The day `form`'s bottom rotation was checked, if it was.
+pub fn bottom_verified(form: &str) -> Option<&'static str> {
+    BOTTOM_VERIFIED
+        .iter()
+        .find(|(f, _)| *f == form)
+        .map(|(_, d)| *d)
+}
+
+/// How a form writes a bottom part's rotation from the placement's
+/// (counterclockwise as seen from the top): `mirror` negates it, then
+/// `offset_mdeg` is added, modulo a turn. The identity writes it as
+/// placed (ryueda 7.A), and isn't written into a preset's document, so
+/// presets and their boards' content hashes keep their bytes until a
+/// form is changed (ryueda 20.A, #999).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BottomRotation {
+    #[serde(default)]
+    pub mirror: bool,
+    #[serde(default)]
+    pub offset_mdeg: i64,
+}
+
+impl BottomRotation {
+    pub fn is_identity(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The rotation written for a bottom part placed at `r`.
+    pub fn apply(&self, r: i64) -> i64 {
+        let turned = if self.mirror { -r } else { r };
+        (turned + self.offset_mdeg).rem_euclid(360_000)
+    }
 }
 
 /// A fabricator's solder mask over the outer layers (ryueda 8.D, #1246):
@@ -100,6 +143,11 @@ pub struct Preset {
     pub npth_hole_clearance_nm: i64,
     /// Whether the process makes blind and buried vias.
     pub blind_vias: bool,
+    /// Whether the process fills and caps vias in pads (#1475): without
+    /// it, no via may lie in a surface pad of its own net, and every via
+    /// keeps the mask gap from any surface pad.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub via_in_pad: bool,
     /// Inner layers' least distance from copper to a via's and a through
     /// pad's hole wall, where it differs from the outer layers'.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -220,9 +268,11 @@ impl Preset {
                     material: Some("FR-4".into()),
                     er_ppm: None,
                     loss_ppm: None,
+                    er_at_hz: None,
                 },
                 cu,
             ],
+            ..Default::default()
         }
     }
 }
@@ -242,8 +292,17 @@ impl Preset {
 ///   read the page again on 2026-11-18 (ryueda 7.A): Layer is "the board
 ///   side where the component should be placed", so a bottom part's is
 ///   `Bottom`. No JLC page says whether a bottom part's rotation is
-///   mirrored; ryueda writes the placement's, as seen from the top
-///   (unconfirmed: see `docs/claude/ryueda-board.md`).
+///   mirrored.
+///
+/// So JLC's own viewer was asked, on 2026-12-15 (ryueda 20.A, #999): two
+/// probes (`crates/ryueda/tests/data/jlc/bottom-probe/` and
+/// `polar-probe/`) went through JLC's PCB quote with assembly on both
+/// sides, to the Component Placements step, never ordered; the table is
+/// `crates/ryueda/tests/data/jlc/viewer-2026-12-15/RESULT.md`. A bottom
+/// part's rotation is the placement's negated: the 0603 LEDs, whose model
+/// needs no turn of its own, were right at 0 and 180 and needed 270 at 90
+/// and 90 at 270. Packages whose JLC model lies another way (SOT-23-5 and
+/// SOIC-8: +270 on both sides) need a correction of their own (#1608).
 pub const JLC_ASSEMBLY: AssemblyForm = AssemblyForm {
     name: Cow::Borrowed("jlc"),
     supplier: Cow::Borrowed("LCSC"),
@@ -263,6 +322,11 @@ pub const JLC_ASSEMBLY: AssemblyForm = AssemblyForm {
     length_suffix: Cow::Borrowed("mm"),
     top: Cow::Borrowed("Top"),
     bottom: Cow::Borrowed("Bottom"),
+    // Negated, as JLC's viewer showed on 2026-12-15 (#999, ryueda 20.A).
+    bottom_rotation: BottomRotation {
+        mirror: true,
+        offset_mdeg: 0,
+    },
 };
 
 /// Read from https://jlcpcb.com/capabilities/pcb-capabilities on
@@ -334,6 +398,7 @@ pub const JLC_2L: Preset = Preset {
     pth_hole_clearance_nm: 280_000,
     npth_hole_clearance_nm: 200_000,
     blind_vias: false,
+    via_in_pad: false,
     inner_via_hole_clearance_nm: None,
     inner_pth_hole_clearance_nm: None,
     stackup: None,
@@ -401,6 +466,7 @@ pub const JLC_4L: Preset = Preset {
     pth_hole_clearance_nm: 280_000,
     npth_hole_clearance_nm: 200_000,
     blind_vias: false,
+    via_in_pad: false,
     inner_via_hole_clearance_nm: Some(200_000),
     inner_pth_hole_clearance_nm: Some(300_000),
     stackup: None,
@@ -424,6 +490,7 @@ pub fn jlc_4l_stackup() -> super::stackup::Stackup {
         material: Some(m.to_owned()),
         er_ppm: Some(er),
         loss_ppm: None,
+        er_at_hz: None,
     };
     Stackup {
         layers: vec![
@@ -435,6 +502,7 @@ pub fn jlc_4l_stackup() -> super::stackup::Stackup {
             di(210_400, "7628", 4_400_000),
             cu(35_000),
         ],
+        ..Default::default()
     }
 }
 

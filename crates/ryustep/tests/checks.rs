@@ -455,20 +455,11 @@ fn coilcraft_coils_mesh_whole_as_references() {
 }
 
 /// #303: KiCad's MSOP-8-1EP. Four NURBS–NURBS pairs sharing an edge, not
-/// tangent, each spend 1.8M to 2M units as the general trace's face
-/// search recurses along the shared edge, which is one surface's isoline
-/// and so lies in the face plane where that surface's parameter is held
-/// (#529's case): 45 to 46 s, 8.2M units. Trying the pair apart beside the
-/// edge first would settle each in under 1,300 units, but for faces
-/// crossing at an angle it would accept a crossing inside the strip, so
-/// it isn't done. Nor does ryukei 18.A's crossing certificate settle
-/// them: the faces turn tangent at or beside the shared edge (their
-/// normal cones overlap at every strip down to 1.9 µm, bending about 2e6
-/// a metre), so no strip is certified; the cause is on #303. Under 60 s
-/// on one thread with `RYUKEI_BARS=1`, not step-hunt's 30 s. It isn't
-/// the only body past that mark: ryukei 27's census found 59 of the 624
-/// KiCad bodies step-hunt's ledger files under #303 past it, all on pairs
-/// of this kind (`kernel-general-intersections.md`).
+/// tangent, spent 1.8M to 2M units each in the general trace (45 s, 8.2M
+/// units, on main before ryukei 28.A); they turn tangent beside the edge,
+/// and are now certified piece by piece, crossing or touching (13.6 s,
+/// 4.1M units in planning). Under 30 s on one thread with
+/// `RYUKEI_BARS=1`, step-hunt's mark.
 #[test]
 #[ignore = "needs the KiCad corpus (scripts/fetch-kicad.sh)"]
 fn msop_8_1ep_checks_in_time() {
@@ -492,9 +483,67 @@ fn msop_8_1ep_checks_in_time() {
     let secs = t.elapsed().as_secs_f64();
     eprintln!("MSOP-8-1EP: {secs:.1} s, {} units", work.spent());
     assert_eq!(named(&body, &faults), []);
-    // #303: the check bar of 30 s is unmet for this body, and for 59 of
-    // the ledger's (ryukei 27's census).
-    assert!(!bars() || secs < 60.0, "{secs:.1} s");
+    assert!(!bars() || secs < 30.0, "{secs:.1} s");
+}
+
+/// #303: one body of each family of KiCad's ledgered slow checks, whose
+/// time was in pairs of a NURBS face and another face crossing along an
+/// edge they share (ryukei 27's census and design 1345's): DirectFET_ST
+/// (cylinder and NURBS pairs, 204 s on main), CP_Radial_Tantal D8.0 P2.50
+/// (NURBS against NURBS and spheres, 64 s), a DIP-24 SMD socket (NURBS
+/// pairs, 11 s), and Murata's OKI-78SR (tangent pairs, 38 s; Task 9).
+/// Each is certified piece by piece (crossing or touching, ryukei 28.A):
+/// no new fault, under 30 s on one thread with `RYUKEI_BARS=1`, and the
+/// units printed.
+#[test]
+#[ignore = "needs the KiCad corpus (scripts/fetch-kicad.sh)"]
+fn kicads_shared_edge_bodies_check_in_time() {
+    let _serial = serial();
+    let key = OpKey::from_bytes(b"ryucad.feature\0body\0body");
+    // Each body with the faults it is known to have: Murata's OKI-78SR
+    // (tangent cylinder and torus pairs, settled by the section plane
+    // first, 38 s to 2.4 s) has four pairs crossing, which #1428 (plan
+    // 28.C) judges against OCCT.
+    for (name, crossings) in [
+        ("Package_DirectFET.3dshapes/DirectFET_ST.step", 0),
+        (
+            "Capacitor_THT.3dshapes/CP_Radial_Tantal_D8.0mm_P2.50mm.step",
+            0,
+        ),
+        ("Package_DIP.3dshapes/DIP-24_W7.62mm_SMDSocket.step", 0),
+        (
+            "Converter_DCDC.3dshapes/Converter_DCDC_Murata_OKI-78SR_Vertical.step",
+            4,
+        ),
+    ] {
+        let Some(path) = kicad(name) else {
+            return;
+        };
+        let (_, body) = bodies_keyed(&path, key).remove(0);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let work = ryukei::work::Work::unlimited();
+        let t = std::time::Instant::now();
+        let faults = pool
+            .install(|| ryukei::check::check_intersections_with(&body, &work))
+            .unwrap();
+        let secs = t.elapsed().as_secs_f64();
+        eprintln!("{name}: {secs:.1} s, {} units", work.spent());
+        assert_eq!(
+            faults.len(),
+            crossings,
+            "{name}: {:?}",
+            named(&body, &faults)
+        );
+        assert!(
+            faults.iter().all(|f| matches!(f, Fault::FacesCross { .. })),
+            "{name}: {:?}",
+            named(&body, &faults)
+        );
+        assert!(!bars() || secs < 30.0, "{name}: {secs:.1} s");
+    }
 }
 
 /// #550: KiCad's L_Wurth_WE-HCFT-2012 inductor. Its four solids overlap,
@@ -553,6 +602,23 @@ fn saddle_tangencies_at_shared_vertices_check() {
     assert_eq!(named(&body, &check_intersections(&body)), []);
 }
 
+/// #264: ctc_02's AP242 edition. Its cylinder and cone are tangent at
+/// the one vertex they share, a saddle whose trace fails beside 3–5 µm
+/// fillet edges; the tangent-vertex cover (design 1454, ryukei 30.A)
+/// settles the boxes it can't trace, and every body of the file checks
+/// clean.
+#[test]
+#[ignore = "needs the pinned corpus (scripts/fetch-corpus.sh)"]
+fn ctc_02s_saddle_contact_checks() {
+    let _serial = serial();
+    let Some(path) = pinned("NIST-PMI-STEP-Files/nist_ctc_02_asme1_ap242-e2.stp") else {
+        return;
+    };
+    for (rep, body) in bodies(&path) {
+        assert_eq!(named(&body, &check_intersections(&body)), [], "#{rep}");
+    }
+}
+
 /// ftc_07's planes against its spline faces enclosed the same patches
 /// again and again (61% of `jet_box` calls repeated): through the
 /// operation's table its check takes under 8 s on one thread.
@@ -575,4 +641,52 @@ fn ftc_07_encloses_each_patch_once() {
         "{:?}",
         t.elapsed()
     );
+}
+
+/// #1428: KiCad 9.0.9's AAVID 573300 heatsink checks clean (its one
+/// crossing was a stretch placed by its middle in a grazing corner's
+/// sliver), and the Murata OKI-78SR keeps its four crossings, which OCCT
+/// finds too (ryukei-bench's `occt_judges_1428s_kicad_bodies`). Read from
+/// `scripts/fetch-kicad.sh`'s library (`$RYUEDA_KICAD_CORPUS`, else
+/// `target/kicad`), never committed; skipped where it isn't fetched,
+/// unless `RYUSTEP_REQUIRE_KICAD=1`.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only")]
+fn kicads_1428_bodies_check_as_occt_judges_them() {
+    let lib = std::env::var_os("RYUEDA_KICAD_CORPUS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/kicad"))
+        .join("kicad-packages3D-9.0.9");
+    let key = OpKey::from_bytes(b"ryucad.feature\0body\0body");
+    let _serial = serial();
+    for (file, crossings) in [
+        (
+            "Heatsink.3dshapes/Heatsink_AAVID_573300D00010G_TO-263.step",
+            0,
+        ),
+        (
+            "Converter_DCDC.3dshapes/Converter_DCDC_Murata_OKI-78SR_Vertical.step",
+            4,
+        ),
+    ] {
+        let path = lib.join(file);
+        if !path.exists() {
+            assert!(
+                std::env::var_os("RYUSTEP_REQUIRE_KICAD").is_none(),
+                "{} missing: run scripts/fetch-kicad.sh",
+                path.display()
+            );
+            eprintln!("skipped: {} missing", path.display());
+            return;
+        }
+        let faults: Vec<Fault> = bodies_keyed(&path, key)
+            .iter()
+            .flat_map(|(_, b)| check_intersections(b))
+            .collect();
+        assert!(
+            faults.iter().all(|f| matches!(f, Fault::FacesCross { .. })),
+            "{file}: {faults:?}"
+        );
+        assert_eq!(faults.len(), crossings, "{file}: {faults:?}");
+    }
 }

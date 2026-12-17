@@ -28,6 +28,8 @@ pub struct Ask {
     /// The design's ID, and the board's, in place of the derived ones.
     pub design: Option<String>,
     pub board: Option<String>,
+    /// An EDIF design's IPC-2581 board (absolute).
+    pub pcb: Option<PathBuf>,
     pub dry_run: bool,
 }
 
@@ -37,17 +39,86 @@ pub type Reader = fn(&Path, &Job) -> Result<(Import, Vec<PathBuf>)>;
 /// The extensions each format's files take, matched case-free.
 const KICAD: [&str; 3] = ["kicad_pro", "kicad_sch", "kicad_pcb"];
 const ALTIUM: [&str; 3] = ["prjpcb", "schdoc", "pcbdoc"];
+const IPC2581: [&str; 2] = ["xml", "cvg"];
+const EDIF: [&str; 4] = ["edf", "edn", "edif", "edo"];
 
-/// The format a file's extension says, case-free.
+/// The format a file's extension says, case-free; an `.xml` or `.cvg`
+/// file is IPC-2581 when its root element says so.
 fn kind_of(path: &Path) -> Option<SourceKind> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     if KICAD.contains(&ext.as_str()) {
         Some(SourceKind::Kicad)
     } else if ALTIUM.contains(&ext.as_str()) {
         Some(SourceKind::Altium)
+    } else if IPC2581.contains(&ext.as_str()) && is_ipc2581(path) {
+        Some(SourceKind::Ipc2581)
+    } else if EDIF.contains(&ext.as_str()) && is_edif(path) {
+        Some(SourceKind::Edif)
     } else {
         None
     }
+}
+
+/// Whether a file's first form, in its first 4 KiB, is headed `edif`
+/// (case-free, as EDIF's keywords are).
+fn is_edif(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(4096);
+    if std::fs::File::open(path)
+        .and_then(|f| f.take(4096).read_to_end(&mut head))
+        .is_err()
+    {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&head);
+    let rest = text.trim_start_matches('\u{feff}').trim_start();
+    let Some(r) = rest.strip_prefix('(') else {
+        return false;
+    };
+    let word: String = r
+        .trim_start()
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '(' && *c != ')')
+        .collect();
+    word.eq_ignore_ascii_case("edif")
+}
+
+/// Whether the first element in a file's first 4 KiB, past its byte-order
+/// mark, declaration, comments and doctype, is `IPC-2581` (with or
+/// without a prefix).
+fn is_ipc2581(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(4096);
+    let read = std::fs::File::open(path).and_then(|f| f.take(4096).read_to_end(&mut head));
+    if read.is_err() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&head);
+    let mut rest = text.trim_start_matches('\u{feff}');
+    loop {
+        rest = rest.trim_start();
+        let skip = if rest.starts_with("<?") {
+            rest.find("?>").map(|i| i + 2)
+        } else if rest.starts_with("<!--") {
+            rest.find("-->").map(|i| i + 3)
+        } else if rest.starts_with("<!") {
+            rest.find('>').map(|i| i + 1)
+        } else {
+            break;
+        };
+        match skip {
+            Some(i) => rest = &rest[i..],
+            None => return false,
+        }
+    }
+    let Some(tag) = rest.strip_prefix('<') else {
+        return false;
+    };
+    let name: String = tag
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '>' && *c != '/')
+        .collect();
+    name.rsplit(':').next() == Some("IPC-2581")
 }
 
 /// The format's name in `--format` and messages.
@@ -55,6 +126,8 @@ fn format_name(k: SourceKind) -> &'static str {
     match k {
         SourceKind::Kicad => "kicad",
         SourceKind::Altium => "altium",
+        SourceKind::Ipc2581 => "ipc2581",
+        SourceKind::Edif => "edif",
     }
 }
 
@@ -126,13 +199,23 @@ fn format_of(ask: &Ask) -> Result<(SourceKind, PathBuf)> {
                 match k {
                     SourceKind::Kicad => "a KiCad",
                     SourceKind::Altium => "an Altium",
+                    SourceKind::Ipc2581 => "an IPC-2581",
+                    SourceKind::Edif => "an EDIF",
                 }
             ),
         )),
+        (None, _) if IPC2581.contains(&ext.to_ascii_lowercase().as_str()) => Err(unsupported(
+            &ext,
+            format!(
+                "{} is no IPC-2581 file: its root element isn't IPC-2581",
+                path.display()
+            ),
+        )
+        .with("reason", "not_ipc2581")),
         (None, _) => Err(unsupported(
             &ext,
             format!(
-                "ryueda doesn't import .{ext} files yet: KiCad projects (.kicad_pro, .kicad_sch, .kicad_pcb) and Altium projects (.PrjPcb, .SchDoc, .PcbDoc)"
+                "ryueda doesn't import .{ext} files yet: KiCad projects (.kicad_pro, .kicad_sch, .kicad_pcb), Altium projects (.PrjPcb, .SchDoc, .PcbDoc), IPC-2581 boards (.xml, .cvg) and EDIF designs (.edf)"
             ),
         )),
     }
@@ -206,16 +289,36 @@ pub fn design_with(
         .with("name", name.as_str())
         .with("path", &rec_path));
     }
+    if ask.pcb.is_some() && kind != SourceKind::Edif {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "--pcb names an EDIF design's board; this source isn't EDIF",
+        )
+        .with("param", "pcb"));
+    }
     job.check()?;
     let (model, read_files) = {
         let _s = crate::profile::stage("import.read");
-        read(&path, job)?
+        match &ask.pcb {
+            Some(pcb) => crate::edif::read_with_board(&path, pcb, job)?,
+            None => read(&path, job)?,
+        }
     };
-    let _ = kind;
+    let pcb = match &ask.pcb {
+        Some(p) => {
+            let canon = |p: &Path| {
+                crate::source::plain(p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
+            };
+            Some(relative(&canon(session.root()), &canon(p)))
+        }
+        None => None,
+    };
     let opts = Options {
         layout: ask.layout,
         design: ask.design.clone(),
         board: ask.board.clone(),
+        pcb,
+        scope: model.scope.clone(),
     };
     let mut planned = {
         let _s = crate::profile::stage("import.plan");
@@ -244,7 +347,12 @@ pub fn design_with(
     for (p, b) in &planned.blobs {
         written.insert(p.clone(), hash(b));
     }
+    let findings = {
+        let _s = crate::profile::stage("import.findings");
+        super::carried::of_planned(session, &name, &model, &opts, &planned)?
+    };
     let rec = Record {
+        findings,
         source: model.kind,
         files,
         options: opts,
@@ -375,7 +483,10 @@ pub(crate) fn again(
         .with("path", entry));
     }
     job.check()?;
-    let (model, read_files) = read(&path, job)?;
+    let (model, read_files) = match &r.options.pcb {
+        Some(pcb) => crate::edif::read_with_board(&path, &session.root().join(pcb), job)?,
+        None => read(&path, job)?,
+    };
     let base = super::write::baseline(r);
     let planned = super::write::plan_over(session, id, &model, &r.options, &base)?;
     let files = hashes_of(session.root(), &read_files)?;
@@ -494,10 +605,18 @@ pub fn update_with(
     ) {
         w.0.push((attrs.to_owned(), Some(text)));
     }
+    let findings = {
+        let _s = crate::profile::stage("import.findings");
+        super::carried::of_planned(session, &id, &model, &r.options, &planned)?
+    };
     let rec = Record {
+        findings,
         source: r.source,
         files,
-        options: r.options.clone(),
+        options: Options {
+            scope: model.scope.clone(),
+            ..r.options.clone()
+        },
         ryueda: env!("CARGO_PKG_VERSION").to_owned(),
         written,
     };
@@ -593,7 +712,19 @@ pub fn check_with(session: &Session, name: &str, job: &Job, read: Reader) -> Res
         };
         differs = netlist_differs(&src, &here);
     }
+    // What the reader found its sources disagree on (an EDIF design and
+    // its board, ryueda 11.E): the same in the project as in the source,
+    // so said here again.
+    differs.extend(
+        model
+            .notes
+            .iter()
+            .filter(|n| n.0.error.code == Code::ImportNetlistDiffers)
+            .map(|n| n.0.clone()),
+    );
     let (mut opens, mut shorts) = (Vec::new(), Vec::new());
+    // Every board's findings now, for what the source carried (22.C).
+    let mut here_all: Vec<crate::board::drc::Finding> = Vec::new();
     for (n, k) in model.boards.keys().enumerate() {
         let bid = super::write::board_id(&id, k, n, &r.options)?;
         let Some(sb) = view.boards.get(&bid) else {
@@ -608,14 +739,45 @@ pub fn check_with(session: &Session, name: &str, job: &Job, read: Reader) -> Res
         let (o, s) = copper_differs(&src, &here);
         opens.extend(o);
         shorts.extend(s);
+        here_all.extend(here);
     }
     let ok = differs.is_empty() && opens.is_empty() && shorts.is_empty();
-    let answer = json!({
+    let mut answer = json!({
         "name": id,
         "ok": ok,
         "netlist": {"differs": crate::fault::list(&differs)},
         "copper": {"opens": opens, "shorts": shorts},
     });
+    // ryueda 22.C (#1552): the source's findings still carried, worse,
+    // cleared, and the findings new since the import; `ok` doesn't judge
+    // them (DRC does).
+    if let Some(carried) = &r.findings {
+        super::carried::mark_with(carried, &mut here_all);
+        let ids = |pred: &dyn Fn(&crate::board::drc::Finding) -> bool| -> Vec<String> {
+            let mut v: Vec<String> = here_all
+                .iter()
+                .filter(|f| pred(f))
+                .map(|f| f.id.clone())
+                .collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        let present: std::collections::BTreeSet<&str> =
+            here_all.iter().map(|f| f.id.as_str()).collect();
+        let mut cleared: Vec<String> = carried
+            .iter()
+            .filter(|c| !present.contains(c.id.as_str()))
+            .map(|c| c.id.clone())
+            .collect();
+        cleared.sort();
+        answer["findings"] = json!({
+            "carried": ids(&|f| f.from_source == Some(true)),
+            "worse": ids(&|f| f.from_source == Some(false)),
+            "cleared": cleared,
+            "new": ids(&|f| f.from_source.is_none() && f.code != Code::WaiverUnused),
+        });
+    }
     if !ok {
         return Err(Error::new(
             Code::CheckFailed,
@@ -627,8 +789,40 @@ pub fn check_with(session: &Session, name: &str, job: &Job, read: Reader) -> Res
 }
 
 /// `import.check`: the reader its format's.
-pub fn check(session: &Session, name: &str, job: &Job) -> Result<Value> {
-    check_with(session, name, job, read_any)
+pub fn check(session: &Session, name: Option<&str>, job: &Job) -> Result<Value> {
+    let name = the_import(session, name)?;
+    check_with(session, &name, job, read_any)
+}
+
+/// The import a request names, or, named by none, the project's one
+/// (ryueda 11.F, round gate-altium-1: `import check` asked for the name
+/// of the only import).
+pub fn the_import(session: &Session, name: Option<&str>) -> Result<String> {
+    if let Some(n) = name {
+        return Ok(n.to_owned());
+    }
+    let names: Vec<String> = session
+        .project()
+        .imports
+        .keys()
+        .map(ToString::to_string)
+        .collect();
+    match names.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err(Error::new(
+            Code::NotFound,
+            "the project has no design import; `ryueda import design` makes one",
+        )),
+        many => Err(Error::new(
+            Code::InvalidParam,
+            format!(
+                "the project has {} imports ({}): name one",
+                many.len(),
+                many.join(", ")
+            ),
+        )
+        .with("param", "name")),
+    }
 }
 
 /// The reader for a path's format.
@@ -636,6 +830,8 @@ fn read_any(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
     job.phase(Phase::Import);
     match kind_of(path) {
         Some(SourceKind::Altium) => crate::altium::project::read(path, job),
+        Some(SourceKind::Ipc2581) => crate::ipc2581::read(path, job),
+        Some(SourceKind::Edif) => crate::edif::read(path, job),
         _ => crate::kicad::project::read_project(path, job),
     }
 }
@@ -699,7 +895,8 @@ pub fn list(session: &Session) -> Value {
 
 /// `import.show`: one import's record, each source file now; with
 /// `check`, `check_failed` when the source moved.
-pub fn show(session: &Session, name: &str, check: bool) -> Result<Value> {
+pub fn show(session: &Session, name: Option<&str>, check: bool) -> Result<Value> {
+    let name = &the_import(session, name)?;
     let p = session.project();
     let (id, r) = find(p, name)?;
     let (files, moved) = files_of(session.root(), r);
@@ -754,8 +951,57 @@ mod tests {
             layout: Layout::Keep,
             design: None,
             board: None,
+            pcb: None,
             dry_run: false,
         }
+    }
+
+    #[test]
+    fn edif_is_known_by_its_first_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("design.EDF");
+        std::fs::write(&a, "  (EDIF X (edifVersion 2 0 0))").unwrap();
+        assert_eq!(kind_of(&a), Some(SourceKind::Edif));
+        let b = dir.path().join("other.edf");
+        std::fs::write(&b, "(kicad_sch)").unwrap();
+        assert_eq!(kind_of(&b), None);
+        assert_eq!(format_name(SourceKind::Edif), "edif");
+        assert_eq!(serde_json::to_value(SourceKind::Edif).unwrap(), "edif");
+    }
+
+    #[test]
+    fn ipc2581_is_known_by_its_root_element() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("board.xml");
+        std::fs::write(
+            &a,
+            "\u{feff}<?xml version=\"1.0\"?>\n<!-- x -->\n<IPC-2581 revision=\"C\" xmlns=\"http://webstds.ipc.org/2581\"/>",
+        )
+        .unwrap();
+        assert_eq!(kind_of(&a), Some(SourceKind::Ipc2581));
+        let z = dir.path().join("zuken.CVG");
+        std::fs::write(&z, "<ns:IPC-2581 xmlns:ns=\"x\">").unwrap();
+        assert_eq!(kind_of(&z), Some(SourceKind::Ipc2581));
+        let b = dir.path().join("other.xml");
+        std::fs::write(&b, "<svg/>").unwrap();
+        assert_eq!(kind_of(&b), None);
+        assert_eq!(kind_of(&dir.path().join("missing.xml")), None);
+        assert_eq!(format_name(SourceKind::Ipc2581), "ipc2581");
+        let (k, p) = format_of(&ask(&a, Some("ipc2581"))).unwrap();
+        assert_eq!((k, p), (SourceKind::Ipc2581, a.clone()));
+        let e = format_of(&ask(&a, Some("altium"))).unwrap_err();
+        assert!(
+            e.message.contains("an IPC-2581 file, not altium"),
+            "{}",
+            e.message
+        );
+        let e = format_of(&ask(&b, None)).unwrap_err();
+        assert_eq!(e.code, Code::ImportUnsupported);
+        assert_eq!(e.details["reason"], "not_ipc2581");
+        assert_eq!(
+            serde_json::to_value(SourceKind::Ipc2581).unwrap(),
+            "ipc2581"
+        );
     }
 
     #[test]
@@ -790,6 +1036,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("src")).unwrap();
         std::fs::write(dir.path().join("src/demo.kicad_pro"), "{}").unwrap();
         let r = Record {
+            findings: None,
             source: SourceKind::Kicad,
             files: [(
                 "../src/demo.kicad_pro".to_owned(),
@@ -800,6 +1047,8 @@ mod tests {
                 layout: Layout::Keep,
                 design: None,
                 board: None,
+                pcb: None,
+                scope: None,
             },
             ryueda: "0.0.0".into(),
             written: Default::default(),
@@ -1070,17 +1319,17 @@ mod tests {
         let l = list(&s);
         assert_eq!(l["imports"][0]["name"], "demo");
         assert_eq!(l["imports"][0]["moved"], false);
-        assert_eq!(show(&s, "demo", true).unwrap()["moved"], false);
+        assert_eq!(show(&s, Some("demo"), true).unwrap()["moved"], false);
         std::fs::write(dir.path().join("src/demo.kicad_pro"), "{\"x\": 1}").unwrap();
         assert_eq!(list(&s)["imports"][0]["moved"], true);
-        let e = show(&s, "demo", true).unwrap_err();
+        let e = show(&s, Some("demo"), true).unwrap_err();
         assert_eq!(e.code, Code::CheckFailed);
         assert_eq!(
             e.details["report"]["files"][0]["path"],
             "../src/demo.kicad_pro"
         );
         assert_eq!(
-            show(&s, "nope", false).unwrap_err().code,
+            show(&s, Some("nope"), false).unwrap_err().code,
             Code::ImportNotFound
         );
         forget(&mut s, "demo", None).unwrap();

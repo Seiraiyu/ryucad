@@ -147,7 +147,11 @@ pub fn pos_form(rows: &[Row], f: &AssemblyForm) -> String {
                 format!("{}{}", mm(r.at[0]), f.length_suffix),
                 format!("{}{}", mm(r.at[1]), f.length_suffix),
                 if r.bottom { &f.bottom } else { &f.top }.to_string(),
-                degrees(r.rotation_mdeg),
+                degrees(if r.bottom {
+                    f.bottom_rotation.apply(r.rotation_mdeg)
+                } else {
+                    r.rotation_mdeg
+                }),
             ],
         );
     }
@@ -205,6 +209,84 @@ mod tests {
     use super::*;
     use crate::board::preset::JLC_2L;
 
+    fn bottom_row(r: i64) -> Row {
+        Row {
+            designator: "U1".into(),
+            value: "v".into(),
+            footprint: "f".into(),
+            at: [0, 0],
+            rotation_mdeg: r,
+            bottom: true,
+        }
+    }
+
+    #[test]
+    fn the_identity_writes_the_placements_rotation() {
+        let mut f = crate::board::preset::JLC_ASSEMBLY;
+        f.bottom_rotation = crate::board::preset::BottomRotation::default();
+        assert!(pos_form(&[bottom_row(90_000)], &f).ends_with(",Bottom,90\n"));
+    }
+
+    #[test]
+    fn jlcs_bottom_rotation_is_what_its_viewer_showed() {
+        let f = crate::board::preset::JLC_ASSEMBLY;
+        // From crates/ryueda/tests/data/jlc/viewer-2026-12-15/RESULT.md:
+        // D5 to D8, the 0603 LEDs, whose model needs no turn of its own.
+        for (placed, written) in [(0, "0"), (90_000, "270"), (180_000, "180"), (270_000, "90")] {
+            let t = pos_form(&[bottom_row(placed)], &f);
+            assert!(
+                t.ends_with(&format!(",Bottom,{written}\n")),
+                "{placed}: {t}"
+            );
+        }
+        assert_eq!(
+            crate::board::preset::bottom_verified("jlc"),
+            Some("2026-12-15")
+        );
+    }
+
+    #[test]
+    fn a_mirrored_bottom_turns_the_other_way_from_its_offset() {
+        use crate::board::preset::BottomRotation;
+        let mut f = crate::board::preset::JLC_ASSEMBLY;
+        f.bottom_rotation = BottomRotation {
+            mirror: true,
+            offset_mdeg: 180_000,
+        };
+        for (r, want) in [
+            (0, "180"),
+            (90_000, "90"),
+            (180_000, "0"),
+            (270_000, "270"),
+            (45_500, "134.5"),
+        ] {
+            let t = pos_form(&[bottom_row(r)], &f);
+            assert!(t.ends_with(&format!(",Bottom,{want}\n")), "{r}: {t}");
+        }
+        let top = Row {
+            bottom: false,
+            ..bottom_row(90_000)
+        };
+        assert!(
+            pos_form(&[top], &f).ends_with(",Top,90\n"),
+            "top is never turned"
+        );
+    }
+
+    #[test]
+    fn the_identity_isnt_written_into_the_preset() {
+        let mut f = crate::board::preset::JLC_ASSEMBLY;
+        f.bottom_rotation = crate::board::preset::BottomRotation::default();
+        let v = serde_json::to_value(&f).unwrap();
+        assert!(v.get("bottom_rotation").is_none(), "{v}");
+        let v = serde_json::to_value(crate::board::preset::JLC_ASSEMBLY).unwrap();
+        assert_eq!(
+            v["bottom_rotation"],
+            serde_json::json!({"mirror": true, "offset_mdeg": 0}),
+            "{v}"
+        );
+    }
+
     fn row(d: &str, x: i64, rot: i64) -> Row {
         Row {
             designator: d.into(),
@@ -247,7 +329,8 @@ mod tests {
         );
         assert!(
             text.contains(&format!(
-                "R11,2.0{s},-2.5{s},{b},90\n",
+                // JLC negates a bottom part's rotation (#999).
+                "R11,2.0{s},-2.5{s},{b},270\n",
                 s = f.length_suffix,
                 b = f.bottom
             )),
@@ -284,6 +367,25 @@ mod tests {
             format!("{}\n10k,\"R1,R2\",R_0402,C25744\n", f.bom.join(","))
         );
         assert_eq!(sku("", "x"), "");
+    }
+
+    /// #1474: a part tagged `dnp` is left out of pick and place, saying why.
+    #[test]
+    fn a_part_tagged_dnp_is_left_out_of_pick_and_place() {
+        let (dir, placed, id) = crate::board::shapes::tests::placed();
+        let mut p = crate::netlist::tests::tag(dir.path(), "r1", "dnp");
+        // placed() holds its board in memory, not on disk.
+        p.boards = placed.boards;
+        let b = &p.boards[&id];
+        let design = &b.board.item.as_ref().unwrap().design;
+        let (_, occs) = crate::board::occ::occurrences(&p, design).unwrap();
+        let (rows, left) = rows(&occs, b);
+        assert!(rows.iter().all(|r| r.designator != "R1"), "{rows:?}");
+        assert!(
+            left.iter()
+                .any(|l| l["designator"] == "R1" && l["why"] == "dnp"),
+            "{left:?}"
+        );
     }
 
     #[test]

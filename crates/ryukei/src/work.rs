@@ -233,7 +233,8 @@ const UNION: u64 = 1 << 24;
 /// body's rung 0; unchanged. And in plan 26.A (census XVI, 2026-12-06):
 /// 1,002,740 again; unchanged. Inside a delete's gap of `1 << 22` it no
 /// longer binds; moves, offsets, replaces and drafts have no gap and
-/// keep it. Measured again in plan 26.B: unchanged.
+/// keep it. Measured again in plan 26.B: unchanged. And in plan 28.A
+/// (2026-12-13): largest 1,003,272, a pinned body's; unchanged.
 const RUNG: u64 = 1 << 24;
 /// One deleted set's ladder (design 919, plan 23.B): four times the
 /// largest ladder that builds across ryukei's suites, `edit_props`,
@@ -241,9 +242,13 @@ const RUNG: u64 = 1 << 24;
 /// rounded up to a power of two (census XVII on cox-worker-2, 2026-12-06,
 /// plan 26.B: 1,036,455 units, the bent rod's rim of plan 19.A, its rails
 /// searches charged five units a part; the pinned corpus's 1,002,740; the
-/// committed corpus's and `direct_edits`' 938,759). Four times the
-/// largest is 4,145,820, 1.2% under this power: a larger ladder there
-/// sends it to `1 << 23` by this rule. Plan 26.A set it over the pinned
+/// committed corpus's and `direct_edits`' 938,759). Measured again in
+/// plan 28.A (cox-worker-2, 2026-12-13), with faces tangent along a
+/// shared edge trying the section plane first: the pinned corpus's
+/// 1,003,272 is now the largest, the rod's rim 945,313, the committed
+/// corpus's and `direct_edits`' 938,955. Four times the largest is
+/// 4,013,088, 4.3% under this power: a larger ladder there sends it to
+/// `1 << 23` by this rule. Plan 26.A set it over the pinned
 /// corpus's 1,002,740, once the rod's smooth seam withheld was no longer
 /// traced whole; plan 23.B set `1 << 26` over census VIII's 9,871,261,
 /// and plan 25.D `1 << 25` (question 1662, under the rule's figure of its
@@ -262,8 +267,9 @@ const GAP: u64 = 1 << 22;
 /// tangent all along, withheld, is no longer traced whole and never
 /// reaches it (the bent rod's rim's); no pair's work grew, so it is
 /// unchanged. Measured again in plan 26.B: unchanged (no pair in a
-/// build that builds past 264,071 runs a rails search). A work bound,
-/// not a tolerance.
+/// build that builds past 264,071 runs a rails search). Plan 28.A
+/// changes only the self-intersection check's order, not the table's
+/// meeting of a pair, so it is unchanged. A work bound, not a tolerance.
 const MEET: u64 = 1 << 23;
 
 static FREE: Work<'static> = Work::unlimited();
@@ -713,6 +719,7 @@ pub mod stats {
 
 #[cfg(test)]
 mod tests {
+    use crate::name::Derive;
     /// A face pair of a re-trim's table is capped by its own scope (plan
     /// 25.D): 16 times the largest pair of a build that builds, inside a
     /// rung's cap.
@@ -1084,11 +1091,12 @@ mod tests {
         assert!(Scope::ALL.contains(&Scope::Gap));
         assert_eq!(Scope::Gap.name(), "gap");
         assert_eq!(Scope::Gap.limit(), GAP);
-        // Four times the largest ladder that builds (plan 26.B): the
-        // bent rod's rim, 1,036,455, its rails searches charged five
-        // units a part; a pinned body's 1,002,740 before (plan 26.A).
+        // Four times the largest ladder that builds (plan 28.A): a
+        // pinned body's, 1,003,272. The bent rod's rim, 1,036,455 in plan
+        // 26.B, is 945,313 since its tangent pairs try the section plane
+        // first.
         assert!(
-            GAP.is_power_of_two() && (4 * 1_036_455..8 * 1_036_455).contains(&GAP),
+            GAP.is_power_of_two() && (4 * 1_003_272..8 * 1_003_272).contains(&GAP),
             "{GAP}"
         );
         let w = Work::unlimited();

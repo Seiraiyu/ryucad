@@ -55,6 +55,10 @@ pub struct PinOcc {
     /// From the symbol, when it resolves and has the pin.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The name without its overline markup (plan 18.A), only when it
+    /// has some: what a BOM or a message reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub ty: Option<PinType>,
     /// The pads it connects to on the component's footprint.
@@ -396,6 +400,19 @@ pub fn flatten(p: &Project, design: &Id) -> Result<Netlist> {
     flatten_ungated(p, design)
 }
 
+/// [`flatten`], once per project value (ryueda 21.B, #1126): kept in the
+/// project's memo, which a board write carries, so a board write
+/// flattens nothing. The same result as [`flatten`], shared.
+pub fn flattened(p: &Project, design: &Id) -> Result<std::sync::Arc<Netlist>> {
+    if let Some(n) = p.memo.get(design) {
+        return n;
+    }
+    let _s = crate::profile::stage("netlist.flatten");
+    let n = flatten(p, design).map(std::sync::Arc::new);
+    p.memo.put(design, n.clone());
+    n
+}
+
 /// [`flatten`] without its refusal of file faults: what a merge's status
 /// reads designators from while a pin still names a net the merge lost
 /// (`clash`). Connectivity through a faulty file is whatever the file
@@ -677,6 +694,9 @@ fn component(
         pins.push(PinOcc {
             number: n.clone(),
             name: sp.map(|x| x.name.clone()),
+            text: sp
+                .filter(|x| ryusch::markup::has(&x.name))
+                .map(|x| ryusch::markup::plain(&x.name).into_owned()),
             ty: sp.map(|x| x.ty),
             pads: chosen
                 .map(|u| u.pads_of(n).into_iter().map(str::to_owned).collect())
@@ -873,6 +893,21 @@ pub(crate) mod tests {
         (dir, p)
     }
 
+    /// Adds `tag` to block `top`'s component `name` in the project at
+    /// `dir/board` (a component with tags is format 2), and loads it again.
+    pub fn tag(dir: &std::path::Path, name: &str, tag: &str) -> Project {
+        let board = dir.join("board");
+        let path = board.join(format!("blocks/top/components/{name}.json"));
+        let mut c: serde_json::Value =
+            crate::canonical::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut tags: Vec<serde_json::Value> = c["tags"].as_array().cloned().unwrap_or_default();
+        tags.push(json!(tag));
+        c["tags"] = serde_json::Value::Array(tags);
+        c["format"] = json!(2);
+        write_atomic(&path, crate::canonical::to_string(&c)).unwrap();
+        Project::load(&board).unwrap()
+    }
+
     #[test]
     fn nets_and_rails_carry_their_class() {
         let (_dir, p) = project(&[
@@ -950,6 +985,28 @@ pub(crate) mod tests {
 
     fn id(s: &str) -> Id {
         Id::parse(s, "test").unwrap()
+    }
+
+    /// A design is flattened once per project value (ryueda 21.B): the
+    /// memo gives the very netlist again, equal to `flatten`'s, and a
+    /// clone (which may be changed) flattens afresh.
+    #[test]
+    fn a_design_is_flattened_once_per_project() {
+        let (_dir, p) = project(&[]);
+        let a = flattened(&p, &id("d")).unwrap();
+        let b = flattened(&p, &id("d")).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&a, &b));
+        assert_eq!(
+            format!("{a:?}"),
+            format!("{:?}", flatten(&p, &id("d")).unwrap())
+        );
+        let q = p.clone();
+        let c = flattened(&q, &id("d")).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&a, &c));
+        assert_eq!(format!("{a:?}"), format!("{c:?}"));
+        // A design that doesn't flatten keeps its refusal.
+        assert!(flattened(&p, &id("nope")).is_err());
+        assert!(flattened(&p, &id("nope")).is_err());
     }
 
     #[test]

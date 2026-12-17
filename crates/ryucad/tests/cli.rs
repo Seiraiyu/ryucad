@@ -61,6 +61,8 @@ impl Pair {
             .env("RYUCAD_ID_SEED", "cli")
             .env("RYUCAD_NOW", "2026-11-05T14:02:11Z")
             .env("RYUCAD_CONFIG_DIR", self.run.with_file_name("config"))
+            // The agent skills folder too: doctor reads it.
+            .env("CLAUDE_CONFIG_DIR", self.run.with_file_name("claude"))
             .env("RYUCAD_CACHE_DIR", root.with_extension("cache"))
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -82,6 +84,8 @@ impl Pair {
             .env("RYUCAD_ID_SEED", "cli")
             .env("RYUCAD_NOW", "2026-11-05T14:02:11Z")
             .env("RYUCAD_CONFIG_DIR", self.run.with_file_name("config"))
+            // The agent skills folder too: doctor reads it.
+            .env("CLAUDE_CONFIG_DIR", self.run.with_file_name("claude"))
             // Each project its own disk cache, as two machines would have.
             .env("RYUCAD_CACHE_DIR", root.with_extension("cache"));
         if root == self.direct {
@@ -180,6 +184,8 @@ impl Pair {
             .env("RYUCAD_ID_SEED", "cli")
             .env("RYUCAD_NOW", "2026-11-05T14:02:11Z")
             .env("RYUCAD_CONFIG_DIR", self.run.with_file_name("config"))
+            // The agent skills folder too: doctor reads it.
+            .env("CLAUDE_CONFIG_DIR", self.run.with_file_name("claude"))
             .env("RYUCAD_CACHE_DIR", root.with_extension("cache"))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -221,6 +227,11 @@ fn version_reports_every_component() {
     assert_eq!(r["protocol"], 5);
     assert!(r["target"].as_str().unwrap().contains('-'));
     assert!(!r["commit"].as_str().unwrap().is_empty());
+    assert_eq!(
+        r["skills"]["count"],
+        ryucad::skills::shipped().skills().len()
+    );
+    assert_eq!(r["skills"]["hash"], ryucad::skills::HASH);
 }
 
 #[test]
@@ -1442,11 +1453,29 @@ fn hole_derive_answers_with_no_model() {
     assert_eq!(d["spec"], "M8x1.25-6H 16 DEEP, DRILL 6.9 20 DEEP 118DEG");
     assert_eq!(d["sizes"]["drill"]["source"], "override");
     let e = p.fails(
-        &["hole", "derive", "--spec", "CBORE ISO4762 M5"],
+        &["hole", "derive", "--spec", "CBORE ISO4762 M30"],
         "invalid_param",
         1,
     );
     assert_eq!(e["details"]["reason"], "needs_project_table", "{e}");
+    assert_eq!(e["details"]["why"], "paid_standard", "{e}");
+    let msg = e["message"].as_str().unwrap();
+    assert!(
+        msg.contains("deliberate") && msg.contains("datasheet"),
+        "{msg}"
+    );
+    // ISO 4762 M5 is common practice: no table needed.
+    let d = p.ok(&["hole", "derive", "--spec", "CBORE ISO4762 M5"]);
+    assert_eq!(
+        d["sizes"]["counterbore"]["diameter"]["source"], "common_practice",
+        "{d}"
+    );
+    let d = p.ok(&["hole", "derive", "--spec", "2-4.5 UNC-2B THRU"]);
+    assert_eq!(d["spec"], "2-4.5 UNC-2B THRU", "{d}");
+    assert_eq!(d["sizes"]["thread"]["designation"], "2-4.5 UNC-2B");
+    assert_eq!(d["sizes"]["drill"]["value"], "1.7835 in");
+    assert_eq!(d["sizes"]["drill"]["source"], "rule");
+    assert_eq!(d["sizes"]["drill_standard"], false);
     let e = p.fails(&["hole", "derive", "--spec", "M6x"], "invalid_param", 1);
     assert_eq!(e["details"]["position"], 3);
 }
@@ -1514,9 +1543,36 @@ fn standards_say_what_they_hold_and_where_it_came_from() {
         "a pipe thread's tap drill is a project's"
     );
     let f = p.ok(&["standards", "fasteners"]);
-    assert_eq!(f["standards"], json!([]), "no fastener is built in");
-    let e = p.fails(&["standards", "fasteners", "iso4762"], "not_found", 1);
+    let row = f["standards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["standard"] == "iso10642")
+        .cloned()
+        .unwrap();
+    assert_eq!(row["source"], "common_practice", "{f}");
+    assert_eq!(row["built_in"], true);
+    let m3 = p.ok(&["standards", "fasteners", "iso4762", "M3"]);
+    let r = &m3["sizes"][0];
+    assert_eq!(r["source"], "common_practice", "{m3}");
+    assert_eq!(r["values"]["clearance"]["normal"], "3.4 mm");
+    assert_eq!(
+        r["values"]["counterbore"],
+        json!({"diameter": "6.5 mm", "depth": "3.4 mm"})
+    );
+    assert!(
+        r["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("common practice value")
+    );
+    let e = p.fails(&["standards", "fasteners", "house_cap"], "not_found", 1);
     assert_eq!(e["details"]["file"], "hole_standards.json");
+    p.fails(
+        &["standards", "fasteners", "iso4762", "M30"],
+        "not_found",
+        1,
+    );
     let d = p.ok(&["standards", "drills", "number"]);
     assert_eq!(
         d["drills"][6],
@@ -1588,6 +1644,7 @@ fn every_protocol_method_has_a_command() {
         ("hole.derive", &["hole", "derive"]),
         ("standards.list", &["standards"]),
         ("holes.list", &["holes"]),
+        ("forms.list", &["forms"]),
         ("holes.check", &["holes"]),
         ("mass", &["mass"]),
         ("sheet.get", &["sheet"]),
@@ -4966,6 +5023,110 @@ fn measure_from_the_cli() {
 }
 
 #[test]
+fn mate_axes_turns_and_subassembly_frames_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "rail"]);
+    p.ok(&[
+        "feature", "add", "rail", "box", "--id", "bar", "--param", "x=200", "--param", "y=20",
+        "--param", "z=10",
+    ]);
+    p.ok(&["part", "create", "car"]);
+    p.ok(&[
+        "feature", "add", "car", "box", "--id", "block", "--param", "x=30", "--param", "y=30",
+        "--param", "z=10",
+    ]);
+    p.ok(&["part", "create", "stage", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "stage", "instance", "--id", "r", "--of", "rail", "--fixed",
+    ]);
+    p.ok(&["part", "create", "gantry", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "gantry", "instance", "--id", "yl", "--of", "stage", "--fixed",
+        "--origin", "300,0,0", "--z", "0,0,1", "--x", "0,1,0",
+    ]);
+    p.ok(&[
+        "feature", "add", "gantry", "instance", "--id", "c1", "--of", "car",
+    ]);
+    p.ok(&[
+        "feature", "add", "gantry", "instance", "--id", "c2", "--of", "car",
+    ]);
+    // Along the subassembly's x, at its own frame, no face named.
+    let r = p.ok(&[
+        "feature",
+        "add",
+        "gantry",
+        "mate",
+        "--id",
+        "s1",
+        "--form",
+        "slider",
+        "--a",
+        "gantry/yl",
+        "--a-offset",
+        r#"{"origin": ["0 mm", "10 mm", "10 mm"]}"#,
+        "--b",
+        "gantry/c1",
+        "--axis",
+        "x",
+        "--distance",
+        "40mm",
+    ]);
+    assert_eq!(r["feature"]["axis"], "x", "{r}");
+    // The same part stood on its side: a quarter turn about y.
+    p.ok(&[
+        "feature",
+        "add",
+        "gantry",
+        "mate",
+        "--id",
+        "f2",
+        "--form",
+        "fastened",
+        "--a",
+        "gantry/yl",
+        "--a-offset",
+        r#"{"origin": ["100 mm", "10 mm", "10 mm"], "rotate": [{"about": "y", "angle": "90 deg"}]}"#,
+        "--b",
+        "gantry/c2",
+    ]);
+    let tree = p.ok(&["assembly", "tree", "gantry"]);
+    let result = &tree;
+    for m in result["mates"].as_array().unwrap() {
+        assert_eq!(m["state"], "well", "{tree}");
+    }
+    let pose = |id: &str| {
+        result["instances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == id)
+            .unwrap_or_else(|| panic!("no {id} in {tree}"))["pose"]
+            .clone()
+    };
+    // 300 mm out, then 40 mm along the stage's x (the world's y), 10 mm
+    // along its y (the world's -x), 10 mm up.
+    let o = &pose("c1")["origin_m"];
+    for (k, want) in [0.29, 0.04, 0.01].into_iter().enumerate() {
+        assert!((o[k].as_f64().unwrap() - want).abs() < 1e-9, "{tree}");
+    }
+    // c2's z along the stage's x: the world's y.
+    let z = &pose("c2")["z"];
+    for (k, want) in [0.0, 1.0, 0.0].into_iter().enumerate() {
+        assert!((z[k].as_f64().unwrap() - want).abs() < 1e-9, "{tree}");
+    }
+    let help = Command::cargo_bin("ryucad")
+        .unwrap()
+        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+        .args(["feature", "add", "--help"])
+        .output()
+        .unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("a subassembly's own frame"), "{help}");
+    assert!(help.contains("--axis x|y|z"), "{help}");
+}
+
+#[test]
 fn datums_from_the_cli() {
     let p = Pair::new();
     p.ok(&["init", "--unit", "mm"]);
@@ -6035,6 +6196,103 @@ fn unfold_and_refold_from_the_cli() {
     assert_eq!(code, 0, "{v}");
     let (_, v) = p.run_in(&p.daemon, "", &["sheet", "p"]);
     assert_eq!(v["result"]["state"], "flat", "{v}");
+}
+
+/// #1517 as the bake-off wrote it: a part inserted from a left-hand one,
+/// mirrored about yz as a new copy with --no-keep, is the copy alone; a
+/// combining mirror is refused --no-keep; --keep true puts the source
+/// back. Both ways.
+#[test]
+fn issue_1517_a_right_hand_part_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "side_skin"]);
+    p.ok(&[
+        "feature",
+        "add",
+        "side_skin",
+        "box",
+        "--id",
+        "plate",
+        "--param",
+        "x=20",
+        "--param",
+        "y=10",
+        "--param",
+        "z=2",
+    ]);
+    p.ok(&["part", "create", "right_skin"]);
+    p.ok(&[
+        "feature",
+        "add",
+        "right_skin",
+        "insert",
+        "--id",
+        "b",
+        "--of",
+        "side_skin",
+        "--rev",
+        "working",
+    ]);
+    let v = p.ok(&[
+        "feature",
+        "add",
+        "right_skin",
+        "mirror",
+        "--id",
+        "m",
+        "--solid",
+        "b/plate",
+        "--plane",
+        "yz",
+        "--operation",
+        "new",
+        "--no-keep",
+    ]);
+    assert_eq!(v["feature"]["keep"], false, "{v}");
+    // The copy alone, its source's box reflected in yz.
+    let model = p.ok(&["inspect", "right_skin"]);
+    let bodies = model["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 1, "{model}");
+    assert_eq!(
+        bodies[0]["bounds"]["min"],
+        json!([-0.02, 0.0, 0.0]),
+        "{model}"
+    );
+    // No material: mass warns, and still gives the volume.
+    let (_, m) = p.both_from("", &["mass", "right_skin"]);
+    let got = m["result"]["volume"]["m3"].as_f64().unwrap();
+    assert!((got - 4e-7).abs() < 1e-15, "{got}");
+    // The file says so, at format 31.
+    let file = fs::read_to_string(p.direct.join("parts/right_skin/features/m.json")).unwrap();
+    assert!(
+        file.contains("\"keep\": false") && file.contains("\"format\": 31"),
+        "{file}"
+    );
+    p.fails(
+        &[
+            "feature",
+            "add",
+            "right_skin",
+            "mirror",
+            "--solid",
+            "b/plate",
+            "--plane",
+            "zx",
+            "--operation",
+            "join",
+            "--target",
+            "m",
+            "--no-keep",
+        ],
+        "invalid_param",
+        1,
+    );
+    // --keep true puts the source back: twice the volume.
+    p.ok(&["feature", "edit", "right_skin", "m", "--keep", "true"]);
+    let (_, m) = p.both_from("", &["mass", "right_skin"]);
+    let got = m["result"]["volume"]["m3"].as_f64().unwrap();
+    assert!((got - 8e-7).abs() < 1e-15, "{got}");
 }
 
 #[test]
@@ -10637,6 +10895,108 @@ fn a_sweep_from_the_cli_three_ways() {
 }
 
 #[test]
+fn sweep_clearance_leaves_out_mated_pairs_from_the_cli_both_ways() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    let (top, foot) = plate_and_bolt(&p);
+    p.ok(&[
+        "feature",
+        "add",
+        "frame",
+        "mate",
+        "--id",
+        "m1",
+        "--form",
+        "revolute",
+        "--a",
+        &top,
+        "--a-offset",
+        r#"{"origin": ["20 mm", "10 mm", "0 mm"]}"#,
+        "--b",
+        &foot,
+        "--b-offset",
+        r#"{"flip": true}"#,
+    ]);
+    let sweep = |extra: &[&str]| {
+        let mut args = vec![
+            "assembly",
+            "sweep",
+            "frame",
+            "--mate",
+            "m1",
+            "--from",
+            "0deg",
+            "--to",
+            "90deg",
+            "--steps",
+            "3",
+            "--clearance",
+            "--below",
+            "10",
+        ];
+        args.extend_from_slice(extra);
+        p.ok(&args)
+    };
+    let pair = |v: &serde_json::Value| -> std::collections::BTreeSet<String> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .map(|x| x.as_str().unwrap().to_owned())
+            .collect()
+    };
+    let rested: std::collections::BTreeSet<String> = ["frame/base/slab", "frame/pin/shank"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let gone = |st: &serde_json::Value| {
+        st["clearance"].is_null() && st["contacts"] == serde_json::json!([])
+    };
+    // The bolt standing on the plate is the revolute's pair: left out.
+    let v = sweep(&[]);
+    for st in v["steps"].as_array().unwrap() {
+        assert!(gone(st), "{st}");
+        assert!(st["reach"]["m"].is_number(), "{st}");
+    }
+    assert_eq!(v["min_clearance"], serde_json::Value::Null, "{v}");
+    // --mated puts it back, at 0.
+    let m = sweep(&["--mated"]);
+    for st in m["steps"].as_array().unwrap() {
+        let back = st["contacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| pair(c) == rested)
+            || (pair(&st["clearance"]["pair"]) == rested
+                && st["clearance"]["distance"]["m"].as_f64().unwrap() < 1e-9);
+        assert!(back, "{st}");
+    }
+    // --exclude pin drops it even with --mated.
+    let e = sweep(&["--mated", "--exclude", "pin"]);
+    assert!(e["steps"].as_array().unwrap().iter().all(gone), "{e}");
+    p.fails(
+        &[
+            "assembly",
+            "sweep",
+            "frame",
+            "--mate",
+            "m1",
+            "--from",
+            "0deg",
+            "--to",
+            "90deg",
+            "--clearance",
+            "--exclude",
+            "nope",
+        ],
+        "not_found",
+        1,
+    );
+    // The standalone command takes --exclude too.
+    let c = p.ok(&["clearance", "frame", "--exclude", "pin"]);
+    assert_eq!(c["clearances"], serde_json::json!([]), "{c}");
+}
+
+#[test]
 fn a_motion_against_a_stop_from_the_cli_both_ways_with_undo() {
     let p = Pair::new();
     p.ok(&["init", "--unit", "mm"]);
@@ -11510,4 +11870,306 @@ fn an_envelope_from_the_cli() {
         !e["details"]["differs"].as_array().unwrap().is_empty(),
         "{e}"
     );
+}
+
+#[test]
+fn coordinate_systems_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "bracket"]);
+    p.ok(&[
+        "feature", "add", "bracket", "box", "--id", "base", "--param", "x=20", "--param", "y=10",
+        "--param", "z=5",
+    ]);
+    // At the origin, z up, x along y: --origin, --z and --x as references.
+    let r = p.ok(&[
+        "feature",
+        "add",
+        "bracket",
+        "coordinate_system",
+        "--id",
+        "cs1",
+        "--by",
+        "axes",
+        "--origin",
+        "origin",
+        "--z",
+        "z",
+        "--x",
+        "y",
+    ]);
+    assert_eq!(r["feature"]["z"], "z", "{r}");
+    // 10 mm up it, turned a quarter about its z then 15° about its x.
+    let r = p.ok(&[
+        "feature",
+        "add",
+        "bracket",
+        "coordinate_system",
+        "--id",
+        "cs2",
+        "--by",
+        "offset",
+        "--from",
+        "bracket/cs1",
+        "--translate",
+        "0,0,10mm",
+        "--rotate",
+        "z=90deg",
+        "--rotate",
+        "x=15deg",
+    ]);
+    assert_eq!(r["feature"]["rotate"][1]["about"], "x", "{r}");
+    assert_eq!(r["feature"]["translate"][2]["value"], "10 mm", "{r}");
+    // Three points: the origin, cs2's origin above it, and a point along x.
+    p.ok(&[
+        "feature",
+        "add",
+        "bracket",
+        "point",
+        "--id",
+        "q1",
+        "--by",
+        "coordinates",
+        "--coordinates",
+        "5,0,0",
+    ]);
+    p.ok(&[
+        "feature",
+        "add",
+        "bracket",
+        "coordinate_system",
+        "--id",
+        "cs3",
+        "--by",
+        "points",
+        "--origin",
+        "origin",
+        "--on-x",
+        "bracket/cs2",
+        "--in-xy",
+        "bracket/q1",
+    ]);
+    // Measured in one: a free point's coordinates.
+    let m = p.ok(&["measure", "--frame", "bracket/cs1", "@3mm,4mm,0"]);
+    assert_eq!(m["coordinates"]["x"]["value"], "4 mm", "{m}");
+    assert_eq!(m["coordinates"]["y"]["value"], "-3 mm", "{m}");
+    // Its turns taken away.
+    let r = p.ok(&["feature", "edit", "bracket", "cs2", "--no-rotate"]);
+    assert!(r["feature"].get("rotate").is_none(), "{r}");
+}
+
+#[test]
+fn docs_print_markdown_and_name_their_topics() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = |args: &[&str]| {
+        let out = Command::cargo_bin("ryucad")
+            .unwrap()
+            .current_dir(dir.path())
+            .arg("docs")
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8(out.stdout).unwrap(),
+        )
+    };
+    // The list: every skill with its description, then its references.
+    let (code, list) = docs(&[]);
+    assert_eq!(code, 0);
+    assert!(list.starts_with("# ryucad "), "{list}");
+    assert!(list.contains("## ryucad-start"), "{list}");
+    assert!(list.contains("`ryucad-parts/holes`"), "{list}");
+    assert!(list.contains("ryucad skills install"), "{list}");
+    // A skill by its short name, a reference by its own, rendered.
+    let (code, start) = docs(&["start"]);
+    assert_eq!(code, 0);
+    assert!(start.contains("name: ryucad-start"), "{start}");
+    assert!(!start.contains("{{"), "{start}");
+    let (code, holes) = docs(&["holes"]);
+    assert_eq!(code, 0);
+    assert!(holes.starts_with("# Holes"), "{holes}");
+    let (code, agents) = docs(&["agents-md"]);
+    assert_eq!(code, 0);
+    assert!(agents.contains("ryucad docs"), "{agents}");
+    // `errors` is in two skills: not_found names both.
+    let (code, two) = docs(&["errors"]);
+    assert_eq!(code, 1, "{two}");
+    let v: Value = serde_json::from_str(&two).unwrap();
+    assert_eq!(
+        v["error"]["details"]["candidates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{v}"
+    );
+    // An unknown topic is the envelope's not_found, naming the topics.
+    let (code, bad) = docs(&["nothing-here"]);
+    assert_eq!(code, 1);
+    let v: Value = serde_json::from_str(&bad).unwrap();
+    assert_eq!(v["error"]["code"], "not_found");
+    assert_eq!(v["error"]["details"]["topic"], "nothing-here");
+    let known = v["error"]["details"]["known"].as_array().unwrap();
+    assert!(known.iter().any(|t| t == "ryucad-start"), "{v}");
+}
+
+#[test]
+fn skills_install_where_asked_and_list_their_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = dir.path().join("claude");
+    let run = |args: &[&str]| {
+        let out = Command::cargo_bin("ryucad")
+            .unwrap()
+            .current_dir(dir.path())
+            .env("CLAUDE_CONFIG_DIR", &claude)
+            .args(args)
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code().unwrap(), v)
+    };
+    let (_, v) = run(&["skills", "list"]);
+    let states = v["result"]["installed"].as_array().unwrap();
+    assert_eq!(states.len(), 5, "{v}");
+    assert!(states.iter().all(|s| s["state"] == "missing"), "{v}");
+    // A foreign folder of a shipped name is left alone, with a warning.
+    let skills = claude.join("skills");
+    fs::create_dir_all(skills.join("ryucad-start")).unwrap();
+    fs::write(skills.join("ryucad-start/SKILL.md"), "mine").unwrap();
+    let (code, v) = run(&["skills", "install"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["skipped"][0]["name"], "ryucad-start", "{v}");
+    assert!(
+        v["warnings"][0].as_str().unwrap().contains("ryucad-start"),
+        "{v}"
+    );
+    assert_eq!(
+        fs::read_to_string(skills.join("ryucad-start/SKILL.md")).unwrap(),
+        "mine"
+    );
+    assert!(skills.join("ryucad-parts/.ryucad-skill").is_file());
+    // Into --dir (relative to the folder it runs in): every skill, stamped
+    // and marked.
+    let (_, v) = run(&["skills", "install", "--dir", "other"]);
+    assert_eq!(v["result"]["installed"].as_array().unwrap().len(), 5, "{v}");
+    let other = dir.path().join("other");
+    let md = fs::read_to_string(other.join("ryucad-start/SKILL.md")).unwrap();
+    assert!(
+        md.contains(&format!(
+            "ryucad-version: \"{}\"",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{md}"
+    );
+    assert!(other.join("ryucad-start/.ryucad-skill").is_file());
+    let (_, v) = run(&["skills", "list"]);
+    let state = |n: &str| {
+        v["result"]["installed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == n)
+            .unwrap()["state"]
+            .clone()
+    };
+    assert_eq!(state("ryucad-start"), "foreign", "{v}");
+    assert_eq!(state("ryucad-parts"), "installed", "{v}");
+}
+
+#[test]
+fn doctor_warns_of_skills_another_version_installed() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    assert_eq!(p.ok(&["doctor"])["healthy"], true);
+    let skill = p.run.with_file_name("claude").join("skills/ryucad-start");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join(".ryucad-skill"), "ryucad 0.0.1-old abc\n").unwrap();
+    let (code, v) = p.both_from("", &["doctor"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(
+        v["result"]["healthy"], true,
+        "a user's skills are not the project's health"
+    );
+    let w = v["warnings"][0].as_str().unwrap();
+    assert!(
+        w.starts_with("skills_stale:") && w.contains("ryucad skills install"),
+        "{w}"
+    );
+}
+
+#[test]
+fn print_request_is_the_op_a_batch_takes() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "plate"]);
+    let op = p.ok(&[
+        "--print-request",
+        "feature",
+        "add",
+        "plate",
+        "box",
+        "--id",
+        "base",
+        "--param",
+        "x=40",
+        "--param",
+        "y=30",
+        "--param",
+        "z=6",
+    ]);
+    assert_eq!(op["method"], "feature.add", "{op}");
+    assert_eq!(op["params"]["part"], "plate", "{op}");
+    // Nothing was sent.
+    assert_eq!(p.ok(&["feature", "list", "plate"])["features"], json!([]));
+    // The op is one a batch runs.
+    p.write("ops.json", &json!([op]).to_string());
+    let done = p.ok(&["batch", "ops.json"]);
+    assert_eq!(done["parts"]["plate"]["status"], "updated", "{done}");
+    assert_eq!(
+        p.ok(&["feature", "list", "plate"])["features"][0]["id"],
+        "base"
+    );
+    // A command that runs here sends nothing to print.
+    let e = p.fails(&["--print-request", "version"], "usage", 2);
+    assert!(
+        e["message"].as_str().unwrap().contains("sends no request"),
+        "{e}"
+    );
+}
+
+#[test]
+fn init_writes_agents_md_and_keeps_what_is_there() {
+    let p = Pair::new();
+    let r = p.ok(&["init", "--unit", "mm"]);
+    assert_eq!(
+        (r["agents_md"].as_str(), r["claude_md"].as_str()),
+        (Some("written"), Some("written")),
+        "{r}"
+    );
+    let agents = fs::read_to_string(p.direct.join("AGENTS.md")).unwrap();
+    assert!(agents.contains("ryucad docs"), "{agents}");
+    assert!(agents.contains(env!("CARGO_PKG_VERSION")), "{agents}");
+    assert_eq!(
+        fs::read_to_string(p.direct.join("CLAUDE.md")).unwrap(),
+        "@AGENTS.md\n"
+    );
+    // A folder with its own AGENTS.md keeps it.
+    let q = Pair::new();
+    q.write("AGENTS.md", "ours\n");
+    let r = q.ok(&["init", "--unit", "mm"]);
+    assert_eq!(r["agents_md"], "kept", "{r}");
+    assert_eq!(
+        fs::read_to_string(q.direct.join("AGENTS.md")).unwrap(),
+        "ours\n"
+    );
+    // --no-agents-md writes neither.
+    let s = Pair::new();
+    let r = s.ok(&["init", "--no-agents-md"]);
+    assert_eq!(
+        (r["agents_md"].as_str(), r["claude_md"].as_str()),
+        (Some("left_out"), Some("left_out"))
+    );
+    assert!(!s.direct.join("AGENTS.md").exists());
+    assert!(!s.direct.join("CLAUDE.md").exists());
 }

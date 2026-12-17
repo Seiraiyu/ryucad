@@ -3,13 +3,14 @@
 //! pads (copper per side, mask, paste, drills), graphics and text on
 //! their layers, and the outline as a region and its boundary.
 
-use super::file::Board;
+use super::file::{Board, CopperLayer};
 use super::load::BoardFiles;
 use super::occ::{self, Occ};
 use super::{graphic, opening, pad, preset, text};
 use crate::error::{Code, Error, Result};
 use crate::fault::Fault;
 use crate::footprint::{Field, Footprint, Shape as Drawn};
+use crate::pmap::PMap;
 use crate::project::Project;
 use rayon::prelude::*;
 use ryu_board::geom::{Mdeg, Place, Point, Region};
@@ -44,6 +45,13 @@ pub struct PadInfo {
     pub connect: Option<crate::footprint::ZoneConnect>,
     /// The footprint pad's own thermal: (gap, spoke).
     pub thermal: Option<(i64, i64)>,
+    /// Its copper per copper layer, by index: `None` where it has none
+    /// (not on that side, or unused copper left out), placed.
+    pub layers: Vec<Option<Shape>>,
+    pub unused: crate::footprint::Unused,
+    /// `<occurrence>#<group>` for a pad in its footprint's jumper group
+    /// (ryueda 22.C): joined inside the part.
+    pub joined: Option<String>,
 }
 
 /// A drilled hole and what owns it.
@@ -138,6 +146,33 @@ pub struct TrackInfo {
     pub locked: bool,
 }
 
+impl ViaInfo {
+    /// Its copper on layer `l` of `n`, if it has copper there.
+    pub fn copper_on(&self, l: usize, _n: usize) -> Option<&Shape> {
+        (self.from <= l && l <= self.to)
+            .then(|| self.layers.get(l - self.from))
+            .flatten()
+            .and_then(Option::as_ref)
+    }
+
+    /// Its diameter on layer `l` of its span (its own off the span).
+    pub fn diameter_on(&self, l: usize) -> i64 {
+        l.checked_sub(self.from)
+            .and_then(|k| self.diameters.get(k))
+            .copied()
+            .unwrap_or(self.diameter_nm)
+    }
+
+    /// Its smallest diameter on a layer with copper (DRC's ring and
+    /// minimum judge this one).
+    pub fn smallest_flashed(&self) -> Option<i64> {
+        (self.from..=self.to)
+            .filter(|l| self.copper_on(*l, 0).is_some())
+            .map(|l| self.diameter_on(l))
+            .min()
+    }
+}
+
 /// A via as drawn: a disc on every copper layer of its span and a plated
 /// drill.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,6 +188,12 @@ pub struct ViaInfo {
     pub shape: Shape,
     /// Never moved by a shove (ryueda 8.B reads it).
     pub locked: bool,
+    /// Its copper per layer of its span, by index from `from`: `None`
+    /// where unused copper was left out (`flashed`), else its disc there.
+    pub layers: Vec<Option<Shape>>,
+    /// Its diameter per layer of its span, by index from `from`.
+    pub diameters: Vec<i64>,
+    pub unused: crate::footprint::Unused,
 }
 
 /// A track's copper: its edges (a polyline's, repeated points skipped, or
@@ -177,6 +218,96 @@ pub fn disc(at: Point, d: i64) -> Shape {
     ryu_board::shape::circle(at, ryu_board::geom::half(d))
         .map(|c| Shape::regions(Polarity::Positive, [Region::solid(c)]))
         .unwrap_or_default()
+}
+
+/// Copper of a net on a layer that a via's or pad's copper may meet: a
+/// track or arc (ryueda 22.B).
+pub struct Reach {
+    pub layer: usize,
+    pub net: String,
+    pub shape: Shape,
+    /// The shape's box, grown by [`REACH_MARGIN_NM`]: copper outside it
+    /// is never measured.
+    bounds: Option<ryu_board::geom::Rect>,
+}
+
+/// What a reach's box is grown by: more than any curve's approximation in
+/// a body, so the box only ever spares measuring copper that can't touch.
+const REACH_MARGIN_NM: i64 = 10_000;
+
+impl Reach {
+    pub fn new(layer: usize, net: String, shape: Shape) -> Reach {
+        let bounds = shape.bounds().map(|r| ryu_board::geom::Rect {
+            min: r.min.offset(-REACH_MARGIN_NM, -REACH_MARGIN_NM),
+            max: r.max.offset(REACH_MARGIN_NM, REACH_MARGIN_NM),
+        });
+        Reach {
+            layer,
+            net,
+            shape,
+            bounds,
+        }
+    }
+
+    /// Whether its box meets `b`, closed: touching counts.
+    fn may_meet(&self, b: &ryu_board::geom::Rect) -> bool {
+        self.bounds.is_some_and(|r| {
+            r.min.x <= b.max.x && b.min.x <= r.max.x && r.min.y <= b.max.y && b.min.y <= r.max.y
+        })
+    }
+}
+
+/// Whether a via's or through pad's copper is on layer `l` (design 1380,
+/// #1402): always with `keep`; else when a track or arc of its net on `l`
+/// touches `copper` (its copper there at full size), or a pour of its net
+/// on `l` covers `at` by its outline before its fill (so flashing and
+/// filling never wait on each other), or, with `remove_keep_ends`, `l` is
+/// its span's first or last layer. An uncertain verdict keeps the copper:
+/// copper left on is never an open. Shapes, DRC, the router, renders and
+/// every writer read its answer through [`BoardShapes`]; nothing judges it
+/// again.
+#[allow(clippy::too_many_arguments)]
+pub fn flashed(
+    unused: crate::footprint::Unused,
+    l: usize,
+    span: (usize, usize),
+    copper: &Shape,
+    net: Option<&str>,
+    reach: &[Reach],
+    pours: &[(usize, String, ryu_copper::poly::Polygons)],
+    at: Point,
+) -> bool {
+    use crate::footprint::Unused;
+    use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
+    match unused {
+        Unused::Keep => return true,
+        Unused::RemoveKeepEnds if l == span.0 || l == span.1 => return true,
+        _ => {}
+    }
+    let Some(net) = net else {
+        return false;
+    };
+    if pours
+        .iter()
+        .any(|(pl, pn, poly)| *pl == l && pn == net && poly.contains(at) != Verdict::No)
+    {
+        return true;
+    }
+    let Some(bounds) = copper.bounds() else {
+        return false;
+    };
+    let opts = BodyOptions::default();
+    // Only copper whose box meets the via's or pad's is measured, and the
+    // own body built only if some does: a board's every track isn't made
+    // a body for every via.
+    let mut own = None;
+    reach
+        .iter()
+        .filter(|r| r.layer == l && r.net == net && r.may_meet(&bounds))
+        .any(|r| {
+            let own = own.get_or_insert_with(|| Body::of_shape(copper, &opts));
+            measure::touches(own, &Body::of_shape(&r.shape, &opts)) != Verdict::No
+        })
 }
 
 /// Everything a board draws.
@@ -224,15 +355,15 @@ impl BoardShapes {
 }
 
 impl PadInfo {
-    /// Whether the pad has copper on layer `l` of `n`.
-    pub fn on(&self, l: usize, n: usize) -> bool {
-        if l == 0 {
-            self.top
-        } else if l + 1 >= n {
-            self.bottom
-        } else {
-            self.inner
-        }
+    /// Whether the pad has copper on layer `l` of `n` (after unused
+    /// copper was left out).
+    pub fn on(&self, l: usize, _n: usize) -> bool {
+        self.layers.get(l).is_some_and(Option::is_some)
+    }
+
+    /// Its copper on layer `l` of `n`, placed, if it has copper there.
+    pub fn copper_on(&self, l: usize, _n: usize) -> Option<&Shape> {
+        self.layers.get(l).and_then(Option::as_ref)
     }
 }
 
@@ -521,14 +652,20 @@ pub struct ObjShapes {
 type One = ObjShapes;
 
 /// A board's objects' shapes (ryueda 7.E): each with the hash of what it
-/// was built from, and the objects in [`build`]'s order.
+/// was built from.
 #[derive(Clone, Debug, Default)]
 pub struct Pieces {
     /// What every piece depends on: the board file, its preset and its
     /// copper count. A different `base` reuses nothing.
     pub base: [u8; 32],
-    pub order: Vec<Obj>,
-    pub by: BTreeMap<Obj, ([u8; 32], std::sync::Arc<ObjShapes>)>,
+    /// Every object's hash and shapes, in [`build`]'s order: an [`Obj`]'s
+    /// own (placements by occurrence, then tracks, vias, holes, keepouts
+    /// and drawings, each by ID).
+    pub by: PMap<Obj, ([u8; 32], std::sync::Arc<ObjShapes>)>,
+    /// The board's files' hashes these were built from (ryueda 21.B).
+    files: PMap<String, [u8; 32]>,
+    /// The design they were built against.
+    design: Option<crate::project::DesignToken>,
 }
 
 fn unsupported(o: &Occ, why: &str) -> Fault {
@@ -537,6 +674,23 @@ fn unsupported(o: &Occ, why: &str) -> Fault {
         format!("{}'s footprint {why}; ryueda can't build it yet", o.label()),
     )
     .with("occurrence", &o.reference)
+}
+
+/// A placed part's designator as `board place` would draw it with
+/// `fields` (ryueda 17.B's site finder), if it shows one on silk.
+pub(crate) fn designator(
+    board: &str,
+    o: &Occ,
+    f: &Footprint,
+    place: Place,
+    preset: &preset::Preset,
+    n: usize,
+    fields: &super::file::PartFields,
+) -> Option<DesignatorInfo> {
+    one(board, o, f, place, preset, n, fields)
+        .designators
+        .into_iter()
+        .next()
 }
 
 fn one(
@@ -591,6 +745,10 @@ fn one(
         };
         let (t, b, inner) = pad::copper_sides(p);
         let (top, bottom) = if flipped { (b, t) } else { (t, b) };
+        let mut layers: Vec<Option<Shape>> = vec![None; n];
+        // Its copper placed once: a pad with no stack has one shape on
+        // every layer (ryueda 22.B kept this the common, cheap case).
+        let placed = copper.placed(&place, Polarity::Positive);
         for (l, name) in super::stackup::names(n).iter().enumerate() {
             let on = if l == 0 {
                 top
@@ -599,9 +757,20 @@ fn one(
             } else {
                 inner
             };
-            if on {
-                put(&mut out, name, copper.clone());
+            if !on {
+                continue;
             }
+            if p.stack.is_none() {
+                put(&mut out, name, copper.clone());
+                layers[l] = Some(placed.clone());
+                continue;
+            }
+            // The footprint's own layer: flipped, its bottom is the
+            // board's top.
+            let own = if flipped { n - 1 - l } else { l };
+            let s = pad::copper_of(p, CopperLayer::at(own, n)).unwrap_or_else(|_| copper.clone());
+            put(&mut out, name, s.clone());
+            layers[l] = Some(s.placed(&place, Polarity::Positive));
         }
         let mut mask: [Option<Shape>; 2] = [None, None];
         for (i, side) in ["top", "bottom"].into_iter().enumerate() {
@@ -643,6 +812,26 @@ fn one(
             });
         }
         let at = place.point(Point::new(p.at[0], p.at[1]));
+        // A jumpered pad (ryueda 22.C) takes its group's net: its own pin's,
+        // else the first a pad of the group has by number, so a pin on
+        // such pads is one pin.
+        let jumper = p.number.as_deref().and_then(|n| f.jumper_of(n));
+        let net = p
+            .number
+            .as_ref()
+            .and_then(|n| o.nets.get(n))
+            .cloned()
+            .or_else(|| {
+                let g = &f.jumpers[jumper?];
+                let mut nums: Vec<&String> = f
+                    .pads
+                    .values()
+                    .filter_map(|q| q.number.as_ref())
+                    .filter(|n| g.contains(n))
+                    .collect();
+                nums.sort();
+                nums.into_iter().find_map(|n| o.nets.get(n).cloned())
+            });
         out.pads.push(PadInfo {
             reference: format!("{owner}/{}", names[&id.to_string()]),
             occurrence: o.reference.clone(),
@@ -667,11 +856,14 @@ fn one(
             top,
             bottom,
             inner,
-            net: p.number.as_ref().and_then(|n| o.nets.get(n)).cloned(),
-            copper: copper.placed(&place, Polarity::Positive),
+            net,
+            joined: jumper.map(|g| format!("{}#{g}", o.reference)),
+            copper: placed,
             mask,
             connect: p.margins.zone_connect,
             thermal: p.thermal.as_ref().map(|t| (t.gap_nm, t.spoke_nm)),
+            layers,
+            unused: p.unused,
         });
     }
     let refdes = o.label().to_owned();
@@ -918,11 +1110,291 @@ fn fine(faults: &[Fault]) -> bool {
     faults.iter().all(|f| !f.is_error())
 }
 
+/// An object's file's own hash, from the board's ([`BoardFiles::hashes`]):
+/// its identity, never its JSON serialised again (ryueda 21.B, #1128).
+fn file_of(b: &BoardFiles, key: &mut String, folder: &str, stem: &str) -> [u8; 32] {
+    key.clear();
+    key.push_str(folder);
+    key.push('/');
+    key.push_str(stem);
+    key.push_str(".json");
+    b.hashes.get(key.as_str()).copied().unwrap_or_default()
+}
+
+/// The object a file within a board's folder adds, if any.
+fn obj_of(rel: &str) -> Option<Obj> {
+    let (folder, name) = rel.split_once('/')?;
+    let stem = name.strip_suffix(".json")?;
+    let id = |what| crate::id::Id::parse(stem, what).ok();
+    Some(match folder {
+        super::file::PLACEMENTS => Obj::Placement(super::file::occurrence_of(stem)?),
+        super::file::TRACKS => Obj::Track(id("track")?),
+        super::file::VIAS => Obj::Via(id("via")?),
+        super::file::HOLES => Obj::Hole(id("hole")?),
+        super::file::KEEPOUTS => Obj::Keepout(id("keepout")?),
+        super::file::DRAWINGS => Obj::Drawing(id("drawing")?),
+        _ => return None,
+    })
+}
+
+/// A file's faults, as an object's hash takes them.
+fn faults_of(f: &[Fault]) -> String {
+    f.iter()
+        .map(|x| format!("{:?}{};", x.error.code, x.is_error()))
+        .collect()
+}
+
+/// Where a placement puts its part.
+fn place_of(pl: &super::file::Placement) -> Place {
+    Place {
+        at: Point::new(pl.at[0], pl.at[1]),
+        rot: Mdeg::new(pl.rotation_mdeg),
+        mirror: pl.side == super::file::PlacementSide::Bottom,
+        scale: None,
+    }
+}
+
+/// An occurrence's footprint, hashed: its JSON, or why it can't be read.
+fn footprint_hash(o: &Occ) -> [u8; 32] {
+    match (&o.footprint, &o.footprint_error) {
+        (Some(f), _) => hash_of(&[erased::Json::json(*f).as_bytes()]),
+        (None, e) => hash_of(&[format!("{e:?}").as_bytes()]),
+    }
+}
+
+/// A placed occurrence's hash: its placement file, its footprint and
+/// what the design says of it.
+fn placement_hash(base: &[u8; 32], o: &Occ, file: &[u8; 32], fp: &[u8; 32]) -> [u8; 32] {
+    hash_of(&[
+        b"placement",
+        base,
+        file,
+        fp,
+        o.reference.as_bytes(),
+        format!("{:?}{:?}{:?}{}", o.refdes, o.value, o.nets, o.dnp).as_bytes(),
+        o.footprint_ref.as_deref().unwrap_or_default().as_bytes(),
+    ])
+}
+
+/// What a placed occurrence adds.
+fn placement_piece(
+    board: &str,
+    o: &Occ,
+    place: Place,
+    fields: &super::file::PartFields,
+    preset: &preset::Preset,
+    n: usize,
+) -> One {
+    match (&o.footprint, &o.footprint_error) {
+        (Some(f), _) => one(board, o, f, place, preset, n, fields),
+        (None, e) => One {
+            notices: vec![unsupported(
+                o,
+                &format!(
+                    "can't be read ({})",
+                    e.as_ref()
+                        .map(|e| e.message.as_str())
+                        .unwrap_or("none chosen")
+                ),
+            )],
+            ..One::default()
+        },
+    }
+}
+
+/// A board file's object (not a placement): its hash, over its kind, its
+/// file's hash and its faults, and its piece, `prev`'s when the hash
+/// held. `None` when it adds nothing: a file with an error, a route off
+/// the stackup, a shape that can't be drawn.
+fn file_entry(
+    board: &str,
+    n: usize,
+    base: &[u8; 32],
+    b: &BoardFiles,
+    k: &Obj,
+    file: &[u8; 32],
+    prev: Option<&Pieces>,
+) -> Option<([u8; 32], std::sync::Arc<ObjShapes>)> {
+    let hash = |kind: &[u8], f: &[Fault]| hash_of(&[kind, base, file, faults_of(f).as_bytes()]);
+    let kept = |h: &[u8; 32]| -> Option<std::sync::Arc<ObjShapes>> {
+        let (g, piece) = prev?.by.get(k)?;
+        (g == h).then(|| piece.clone())
+    };
+    let made = |h: [u8; 32], piece: ObjShapes| Some((h, std::sync::Arc::new(piece)));
+    match k {
+        Obj::Placement(_) => None,
+        Obj::Track(tid) => {
+            let t = b.tracks.get(tid)?;
+            let (Ok(track), true) = (&t.item, fine(&t.faults)) else {
+                return None;
+            };
+            track.layer.index(n)?;
+            let h = hash(b"track", &t.faults);
+            if let Some(piece) = kept(&h) {
+                return Some((h, piece));
+            }
+            let shape = track_shape(track)?;
+            made(
+                h,
+                ObjShapes {
+                    layers: vec![(
+                        track.layer.name(),
+                        format!("{board}:track/{tid}"),
+                        shape.clone(),
+                    )],
+                    tracks: vec![TrackInfo {
+                        id: tid.clone(),
+                        net: track.net.clone(),
+                        layer: track.layer,
+                        width_nm: track.width_nm,
+                        shape,
+                        locked: track.locked,
+                    }],
+                    ..ObjShapes::default()
+                },
+            )
+        }
+        Obj::Via(vid) => {
+            let v = b.vias.get(vid)?;
+            let (Ok(via), true) = (&v.item, fine(&v.faults)) else {
+                return None;
+            };
+            let (from, to) = via.span(n)?;
+            let h = hash(b"via", &v.faults);
+            if let Some(piece) = kept(&h) {
+                return Some((h, piece));
+            }
+            let at = Point::new(via.at[0], via.at[1]);
+            let shape = disc(at, via.diameter_nm);
+            let diameters: Vec<i64> = (from..=to).map(|l| via.diameter_on(l, n)).collect();
+            let layers: Vec<Option<Shape>> = diameters.iter().map(|d| Some(disc(at, *d))).collect();
+            let mut piece = ObjShapes::default();
+            for (k, layer) in super::stackup::names(n)[from..=to].iter().enumerate() {
+                if let Some(s) = &layers[k] {
+                    piece
+                        .layers
+                        .push((layer.clone(), format!("{board}:via/{vid}"), s.clone()));
+                }
+            }
+            piece.holes.push(HoleInfo {
+                owner: format!("{board}:via/{vid}"),
+                shape: HoleShape::Round {
+                    at,
+                    d: via.drill_nm,
+                },
+                plated: true,
+                of: HoleOf::Via(vid.clone()),
+                span: (from, to),
+            });
+            piece.vias.push(ViaInfo {
+                id: vid.clone(),
+                from,
+                to,
+                net: via.net.clone(),
+                at,
+                drill_nm: via.drill_nm,
+                diameter_nm: via.diameter_nm,
+                shape,
+                locked: via.locked,
+                layers,
+                diameters,
+                unused: via.unused,
+            });
+            made(h, piece)
+        }
+        Obj::Hole(hid) => {
+            let l = b.holes.get(hid)?;
+            let (Ok(hole), true) = (&l.item, fine(&l.faults)) else {
+                return None;
+            };
+            let h = hash(b"hole", &l.faults);
+            if let Some(piece) = kept(&h) {
+                return Some((h, piece));
+            }
+            made(
+                h,
+                ObjShapes {
+                    holes: vec![HoleInfo {
+                        owner: format!("{board}:hole/{hid}"),
+                        shape: HoleShape::Round {
+                            at: Point::new(hole.at[0], hole.at[1]),
+                            d: hole.drill_nm,
+                        },
+                        plated: false,
+                        of: HoleOf::Hole(hid.clone()),
+                        span: (0, n - 1),
+                    }],
+                    ..ObjShapes::default()
+                },
+            )
+        }
+        Obj::Keepout(kid) => {
+            let k = b.keepouts.get(kid)?;
+            let (Ok(ko), true) = (&k.item, fine(&k.faults)) else {
+                return None;
+            };
+            let c = super::outline::contour(&ko.contour).ok()?;
+            let h = hash(b"keepout", &k.faults);
+            if let Some(piece) = kept(&h) {
+                return Some((h, piece));
+            }
+            made(
+                h,
+                ObjShapes {
+                    keepouts: vec![KeepoutInfo {
+                        reference: format!("{board}:keepout/{kid}"),
+                        part: None,
+                        layers: ko.indices(n),
+                        keeps: ko.keeps.clone(),
+                        shape: Shape::regions(
+                            Polarity::Positive,
+                            [Region::solid(super::outline::ccw(c))],
+                        ),
+                        max_height_nm: ko.max_height_nm,
+                        side: ko.side,
+                    }],
+                    ..ObjShapes::default()
+                },
+            )
+        }
+        Obj::Drawing(did) => {
+            let d = b.drawings.get(did)?;
+            let (Ok(g), true) = (&d.item, fine(&d.faults)) else {
+                return None;
+            };
+            let h = hash(b"drawing", &d.faults);
+            if let Some(piece) = kept(&h) {
+                return Some((h, piece));
+            }
+            let (shape, missing) = super::drawing::shape(g)?;
+            let mut piece = ObjShapes::default();
+            if !missing.is_empty() {
+                piece.notices.push(
+                    Fault::warning(
+                        Code::BoardTextMissingGlyph,
+                        format!(
+                            "drawing {did}'s text has characters the stroke font lacks: {}",
+                            missing.iter().collect::<String>()
+                        ),
+                    )
+                    .with("drawing", did.as_str()),
+                );
+            }
+            piece
+                .layers
+                .push((g.layer.clone(), format!("{board}:drawing/{did}"), shape));
+            made(h, piece)
+        }
+    }
+}
+
 /// Each object's shapes, in [`build`]'s order. Objects whose inputs hash
 /// as they did in `prev` keep `prev`'s pieces (Task 4 of ryueda 7.E).
+/// Where `prev` was built against this project's design, shared
+/// ([`crate::project::Project::shares_design`]), and the same base, only
+/// the objects whose files changed are looked at (ryueda 21.B, #1128).
 pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Pieces> {
     let (file, preset, n) = base_of(p, b)?;
-    let (_, occs) = occ::occurrences(p, &file.design)?;
     let board = b.id.to_string();
     let json = |v: &dyn erased::Json| v.json();
     let base = hash_of(&[
@@ -933,277 +1405,267 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
         board.as_bytes(),
     ]);
     let prev = prev.filter(|p| p.base == base);
-    // What an object's hash says it was built from, and its old piece
-    // when that is unchanged.
-    let kept = |k: &Obj, h: &[u8; 32]| -> Option<std::sync::Arc<ObjShapes>> {
-        let (g, piece) = prev?.by.get(k)?;
-        (g == h).then(|| piece.clone())
-    };
-    let faults_of = |f: &[Fault]| -> String {
-        f.iter()
-            .map(|x| format!("{:?}{};", x.error.code, x.is_error()))
-            .collect()
-    };
+    if let Some(pr) = prev.filter(|x| x.design.as_ref().is_some_and(|d| d.holds(p))) {
+        return carried(p, b, pr, &board, &preset, n);
+    }
+    let _st = crate::profile::stage("pieces.all");
+    let (_, occs) = occ::occurrences(p, &file.design)?;
+    let mut key = String::new();
     let placed: Vec<(&Occ, Place, &super::file::PartFields)> = occs
         .iter()
         .filter_map(|o| {
             let pl = b.placements.get(&o.reference)?.item.as_ref().ok()?;
-            Some((
-                o,
-                Place {
-                    at: Point::new(pl.at[0], pl.at[1]),
-                    rot: Mdeg::new(pl.rotation_mdeg),
-                    mirror: pl.side == super::file::PlacementSide::Bottom,
-                    scale: None,
-                },
-                &pl.fields,
-            ))
+            Some((o, place_of(pl), &pl.fields))
         })
         .collect();
-    let mut out = Pieces {
-        base,
-        ..Pieces::default()
-    };
-    // Each object: its key, its hash, and its piece (kept or built).
-    let put = |out: &mut Pieces, k: Obj, h: [u8; 32], piece: std::sync::Arc<ObjShapes>| {
-        out.order.push(k.clone());
-        out.by.insert(k, (h, piece));
-    };
     let mut footprints: BTreeMap<String, [u8; 32]> = BTreeMap::new();
     let hashed: Vec<[u8; 32]> = placed
         .iter()
         .map(|(o, _, _)| {
-            let pl = &b.placements[&o.reference];
-            let fp = match (&o.footprint, &o.footprint_error) {
-                (Some(f), _) => *footprints
+            let fp = match o.footprint {
+                Some(_) => *footprints
                     .entry(o.footprint_ref.clone().unwrap_or_default())
-                    .or_insert_with(|| hash_of(&[json(*f).as_bytes()])),
-                (None, e) => hash_of(&[format!("{e:?}").as_bytes()]),
+                    .or_insert_with(|| footprint_hash(o)),
+                None => footprint_hash(o),
             };
-            hash_of(&[
-                b"placement",
-                &base,
-                json(pl.item.as_ref().ok().unwrap()).as_bytes(),
-                &fp,
-                o.reference.as_bytes(),
-                format!("{:?}{:?}{:?}{}", o.refdes, o.value, o.nets, o.dnp).as_bytes(),
-                o.footprint_ref.as_deref().unwrap_or_default().as_bytes(),
-            ])
+            let at = file_of(
+                b,
+                &mut key,
+                super::file::PLACEMENTS,
+                &super::file::placement_name(&o.reference),
+            );
+            placement_hash(&base, o, &at, &fp)
         })
         .collect();
+    let kept = |k: &Obj, h: &[u8; 32]| -> Option<std::sync::Arc<ObjShapes>> {
+        let (g, piece) = prev?.by.get(k)?;
+        (g == h).then(|| piece.clone())
+    };
     let parts: Vec<std::sync::Arc<One>> = placed
         .par_iter()
         .zip(&hashed)
         .map(|((o, place, fields), h)| {
-            if let Some(piece) = kept(&Obj::Placement(o.reference.clone()), h) {
-                return piece;
-            }
-            std::sync::Arc::new(match (&o.footprint, &o.footprint_error) {
-                (Some(f), _) => one(&board, o, f, *place, &preset, n, fields),
-                (None, e) => One {
-                    notices: vec![unsupported(
-                        o,
-                        &format!(
-                            "can't be read ({})",
-                            e.as_ref()
-                                .map(|e| e.message.as_str())
-                                .unwrap_or("none chosen")
-                        ),
-                    )],
-                    ..One::default()
-                },
+            kept(&Obj::Placement(o.reference.clone()), h).unwrap_or_else(|| {
+                std::sync::Arc::new(placement_piece(&board, o, *place, fields, &preset, n))
             })
         })
         .collect();
+    let mut by: BTreeMap<Obj, ([u8; 32], std::sync::Arc<ObjShapes>)> = BTreeMap::new();
     for (((o, _, _), one), h) in placed.iter().zip(parts).zip(hashed) {
-        put(&mut out, Obj::Placement(o.reference.clone()), h, one);
+        by.insert(Obj::Placement(o.reference.clone()), (h, one));
     }
-    // A file's object: its hash over its kind, its file and its faults.
-    let file_hash = |kind: &[u8], j: String, f: &[Fault]| {
-        hash_of(&[kind, &base, j.as_bytes(), faults_of(f).as_bytes()])
-    };
-    for (tid, t) in &b.tracks {
-        let (Ok(track), true) = (&t.item, fine(&t.faults)) else {
-            continue;
-        };
-        if track.layer.index(n).is_none() {
-            continue;
-        }
-        let h = file_hash(b"track", json(track), &t.faults);
-        if let Some(piece) = kept(&Obj::Track(tid.clone()), &h) {
-            put(&mut out, Obj::Track(tid.clone()), h, piece);
-            continue;
-        }
-        let Some(shape) = track_shape(track) else {
-            continue;
-        };
-        let piece = ObjShapes {
-            layers: vec![(
-                track.layer.name(),
-                format!("{board}:track/{tid}"),
-                shape.clone(),
-            )],
-            tracks: vec![TrackInfo {
-                id: tid.clone(),
-                net: track.net.clone(),
-                layer: track.layer,
-                width_nm: track.width_nm,
-                shape,
-                locked: track.locked,
-            }],
-            ..ObjShapes::default()
-        };
-        put(
-            &mut out,
-            Obj::Track(tid.clone()),
-            h,
-            std::sync::Arc::new(piece),
+    let files = b
+        .tracks
+        .keys()
+        .map(|i| (Obj::Track(i.clone()), super::file::TRACKS))
+        .chain(
+            b.vias
+                .keys()
+                .map(|i| (Obj::Via(i.clone()), super::file::VIAS)),
+        )
+        .chain(
+            b.holes
+                .keys()
+                .map(|i| (Obj::Hole(i.clone()), super::file::HOLES)),
+        )
+        .chain(
+            b.keepouts
+                .keys()
+                .map(|i| (Obj::Keepout(i.clone()), super::file::KEEPOUTS)),
+        )
+        .chain(
+            b.drawings
+                .keys()
+                .map(|i| (Obj::Drawing(i.clone()), super::file::DRAWINGS)),
         );
+    for (k, folder) in files {
+        let stem = match &k {
+            Obj::Track(i) | Obj::Via(i) | Obj::Hole(i) | Obj::Keepout(i) | Obj::Drawing(i) => {
+                i.as_str()
+            }
+            Obj::Placement(_) => unreachable!("files only"),
+        };
+        let at = file_of(b, &mut key, folder, stem);
+        if let Some(e) = file_entry(&board, n, &base, b, &k, &at, prev) {
+            by.insert(k, e);
+        }
     }
-    for (vid, v) in &b.vias {
-        let (Ok(via), true) = (&v.item, fine(&v.faults)) else {
-            continue;
+    Ok(Pieces {
+        base,
+        by: by.into(),
+        files: b.hashes.clone(),
+        design: Some(crate::project::DesignToken::of(p)),
+    })
+}
+
+/// [`pieces`] carried from `pr` to `b`: only the objects whose files'
+/// hashes moved are looked at (ryueda 21.B, #1128); the design is the
+/// one `pr` was built against, so no other object's inputs moved.
+fn carried(
+    p: &Project,
+    b: &BoardFiles,
+    pr: &Pieces,
+    board: &str,
+    preset: &preset::Preset,
+    n: usize,
+) -> Result<Pieces> {
+    let _st = crate::profile::stage("pieces.carried");
+    let mut out = pr.clone();
+    out.files = b.hashes.clone();
+    let changed = pr.files.changed(&b.hashes);
+    let mut occs = None;
+    for rel in changed {
+        let Some(k) = obj_of(&rel) else { continue };
+        let file = b.hashes.get(rel.as_str()).copied().unwrap_or_default();
+        let entry = match &k {
+            Obj::Placement(r) => {
+                if occs.is_none() {
+                    let design = &b.board.item.as_ref().map_err(Clone::clone)?.design;
+                    occs = Some(occ::occurrences(p, design)?.1);
+                }
+                let occs = occs.as_ref().expect("read");
+                let o = occs
+                    .binary_search_by(|o| o.reference.as_str().cmp(r))
+                    .ok()
+                    .map(|i| &occs[i]);
+                let pl = b.placements.get(r).and_then(|l| l.item.as_ref().ok());
+                match (o, pl) {
+                    (Some(o), Some(pl)) => {
+                        let h = placement_hash(&pr.base, o, &file, &footprint_hash(o));
+                        let piece = match pr.by.get(&k) {
+                            Some((g, piece)) if *g == h => piece.clone(),
+                            _ => std::sync::Arc::new(placement_piece(
+                                board,
+                                o,
+                                place_of(pl),
+                                &pl.fields,
+                                preset,
+                                n,
+                            )),
+                        };
+                        Some((h, piece))
+                    }
+                    _ => None,
+                }
+            }
+            _ => file_entry(board, n, &pr.base, b, &k, &file, Some(pr)),
         };
-        let Some((from, to)) = via.span(n) else {
-            continue;
-        };
-        let h = file_hash(b"via", json(via), &v.faults);
-        if let Some(piece) = kept(&Obj::Via(vid.clone()), &h) {
-            put(&mut out, Obj::Via(vid.clone()), h, piece);
-            continue;
+        match entry {
+            Some(e) => {
+                out.by.insert(k, e);
+            }
+            None => {
+                out.by.remove(&k);
+            }
         }
-        let at = Point::new(via.at[0], via.at[1]);
-        let shape = disc(at, via.diameter_nm);
-        let mut piece = ObjShapes::default();
-        for layer in &super::stackup::names(n)[from..=to] {
-            piece
-                .layers
-                .push((layer.clone(), format!("{board}:via/{vid}"), shape.clone()));
-        }
-        piece.holes.push(HoleInfo {
-            owner: format!("{board}:via/{vid}"),
-            shape: HoleShape::Round {
-                at,
-                d: via.drill_nm,
-            },
-            plated: true,
-            of: HoleOf::Via(vid.clone()),
-            span: (from, to),
-        });
-        piece.vias.push(ViaInfo {
-            id: vid.clone(),
-            from,
-            to,
-            net: via.net.clone(),
-            at,
-            drill_nm: via.drill_nm,
-            diameter_nm: via.diameter_nm,
-            shape,
-            locked: via.locked,
-        });
-        put(
-            &mut out,
-            Obj::Via(vid.clone()),
-            h,
-            std::sync::Arc::new(piece),
-        );
-    }
-    for (hid, h) in &b.holes {
-        let (Ok(hole), true) = (&h.item, fine(&h.faults)) else {
-            continue;
-        };
-        let hh = file_hash(b"hole", json(hole), &h.faults);
-        if let Some(piece) = kept(&Obj::Hole(hid.clone()), &hh) {
-            put(&mut out, Obj::Hole(hid.clone()), hh, piece);
-            continue;
-        }
-        let piece = ObjShapes {
-            holes: vec![HoleInfo {
-                owner: format!("{board}:hole/{hid}"),
-                shape: HoleShape::Round {
-                    at: Point::new(hole.at[0], hole.at[1]),
-                    d: hole.drill_nm,
-                },
-                plated: false,
-                of: HoleOf::Hole(hid.clone()),
-                span: (0, n - 1),
-            }],
-            ..ObjShapes::default()
-        };
-        put(
-            &mut out,
-            Obj::Hole(hid.clone()),
-            hh,
-            std::sync::Arc::new(piece),
-        );
-    }
-    for (kid, k) in &b.keepouts {
-        let (Ok(ko), true) = (&k.item, fine(&k.faults)) else {
-            continue;
-        };
-        let Ok(c) = super::outline::contour(&ko.contour) else {
-            continue;
-        };
-        let h = file_hash(b"keepout", json(ko), &k.faults);
-        if let Some(piece) = kept(&Obj::Keepout(kid.clone()), &h) {
-            put(&mut out, Obj::Keepout(kid.clone()), h, piece);
-            continue;
-        }
-        let piece = ObjShapes {
-            keepouts: vec![KeepoutInfo {
-                reference: format!("{board}:keepout/{kid}"),
-                part: None,
-                layers: ko.indices(n),
-                keeps: ko.keeps.clone(),
-                shape: Shape::regions(Polarity::Positive, [Region::solid(super::outline::ccw(c))]),
-                max_height_nm: ko.max_height_nm,
-                side: ko.side,
-            }],
-            ..ObjShapes::default()
-        };
-        put(
-            &mut out,
-            Obj::Keepout(kid.clone()),
-            h,
-            std::sync::Arc::new(piece),
-        );
-    }
-    for (did, d) in &b.drawings {
-        let (Ok(g), true) = (&d.item, fine(&d.faults)) else {
-            continue;
-        };
-        let h = file_hash(b"drawing", json(g), &d.faults);
-        if let Some(piece) = kept(&Obj::Drawing(did.clone()), &h) {
-            put(&mut out, Obj::Drawing(did.clone()), h, piece);
-            continue;
-        }
-        let Some((shape, missing)) = super::drawing::shape(g) else {
-            continue;
-        };
-        let mut piece = ObjShapes::default();
-        if !missing.is_empty() {
-            piece.notices.push(
-                Fault::warning(
-                    Code::BoardTextMissingGlyph,
-                    format!(
-                        "drawing {did}'s text has characters the stroke font lacks: {}",
-                        missing.iter().collect::<String>()
-                    ),
-                )
-                .with("drawing", did.as_str()),
-            );
-        }
-        piece
-            .layers
-            .push((g.layer.clone(), format!("{board}:drawing/{did}"), shape));
-        put(
-            &mut out,
-            Obj::Drawing(did.clone()),
-            h,
-            std::sync::Arc::new(piece),
-        );
     }
     Ok(out)
+}
+
+/// Unused copper left out (`flashed`): each via and pad whose rule
+/// isn't `keep` loses its copper on the layers nothing of its net meets,
+/// in `layers` and in the board's layer lists, before the pours fill.
+/// It runs on the assembled shapes, not on cached pieces, so a track
+/// edit judges its net's vias and pads again with no cache key of its
+/// own.
+fn flash(out: &mut BoardShapes, b: &BoardFiles, n: usize) {
+    use crate::footprint::Unused;
+    if out.vias.iter().all(|v| v.unused == Unused::Keep)
+        && out.pads.iter().all(|p| p.unused == Unused::Keep)
+    {
+        return;
+    }
+    let outline = super::pour::flat(&out.outline);
+    let pours: Vec<(usize, String, ryu_copper::poly::Polygons)> = b
+        .pours
+        .values()
+        .filter(|l| fine(&l.faults))
+        .filter_map(|l| l.item.as_ref().ok())
+        .filter_map(|p| {
+            Some((
+                p.layer.index(n)?,
+                p.net.clone(),
+                super::pour::boundary(p, &outline),
+            ))
+        })
+        .collect();
+    flash_with(out, &pours, n);
+}
+
+/// [`flash`] over the pours' outlines given, by layer and net.
+fn flash_with(
+    out: &mut BoardShapes,
+    pours: &[(usize, String, ryu_copper::poly::Polygons)],
+    n: usize,
+) {
+    use crate::footprint::Unused;
+    let names = super::stackup::names(n);
+    let reach: Vec<Reach> = out
+        .tracks
+        .iter()
+        .filter_map(|t| {
+            Some(Reach::new(
+                t.layer.index(n)?,
+                t.net.clone(),
+                t.shape.clone(),
+            ))
+        })
+        .collect();
+    let mut gone: Vec<(String, String, Shape)> = Vec::new();
+    for v in out.vias.iter_mut().filter(|v| v.unused != Unused::Keep) {
+        let (from, to) = (v.from, v.to);
+        for (k, name) in names[from..=to].iter().enumerate() {
+            let l = from + k;
+            let Some(s) = v.layers[k].clone() else {
+                continue;
+            };
+            if !flashed(
+                v.unused,
+                l,
+                (v.from, v.to),
+                &s,
+                Some(&v.net),
+                &reach,
+                pours,
+                v.at,
+            ) {
+                v.layers[k] = None;
+                gone.push((name.clone(), format!("{}:via/{}", out.id, v.id), s));
+            }
+        }
+    }
+    for p in out.pads.iter_mut().filter(|p| p.unused != Unused::Keep) {
+        // Its copper sits in the layer lists under its occurrence.
+        let owner = p
+            .reference
+            .rsplit_once('/')
+            .map_or(String::new(), |(o, _)| o.to_owned());
+        for (l, name) in names.iter().enumerate() {
+            let Some(s) = p.layers[l].clone() else {
+                continue;
+            };
+            if !flashed(
+                p.unused,
+                l,
+                (0, n - 1),
+                &s,
+                p.net.as_deref(),
+                &reach,
+                pours,
+                p.at,
+            ) {
+                p.layers[l] = None;
+                gone.push((name.clone(), owner.clone(), s));
+            }
+        }
+    }
+    for (layer, owner, s) in gone {
+        if let Some(list) = out.layers.get_mut(&layer)
+            && let Some(i) = list.iter().position(|(o, x)| *o == owner && *x == s)
+        {
+            list.remove(i);
+        }
+    }
 }
 
 /// The board's shapes from its pieces, in their order, its pours filled
@@ -1225,8 +1687,7 @@ pub fn assemble(
     };
     let mut notices = Vec::new();
     let concat = crate::profile::stage("assemble.concat");
-    for k in &ps.order {
-        let piece = &ps.by[k].1;
+    for (_, piece) in ps.by.values() {
         for (layer, owner, s) in &piece.layers {
             out.layers
                 .entry(layer.clone())
@@ -1247,14 +1708,15 @@ pub fn assemble(
     drop(concat);
     // The effective outline (ryueda 9.A), before the pours that fill it.
     let cuts: Vec<(String, Region)> = ps
-        .order
-        .iter()
-        .flat_map(|k| ps.by[k].1.cuts.iter().cloned())
+        .by
+        .values()
+        .flat_map(|(_, piece)| piece.cuts.iter().cloned())
         .collect();
     let eff = effective(file, &cuts);
     out.outline = eff.region;
     out.edges = eff.edges;
     notices.extend(eff.notices);
+    flash(&mut out, b, n);
     if !b.pours.is_empty() {
         let pours: Vec<(crate::id::Id, super::pour::Pour)> = b
             .pours
@@ -1324,6 +1786,63 @@ pub(crate) mod tests {
     use super::*;
     use std::sync::Arc;
 
+    #[test]
+    fn flashed_keeps_copper_where_its_net_meets_it_and_ends_when_asked() {
+        use crate::footprint::Unused;
+        use ryu_copper::poly::Polygons;
+        let at = Point::new(5_000_000, 5_000_000);
+        let copper = disc(at, 600_000);
+        let track = |layer: usize, net: &str, x: i64| {
+            Reach::new(
+                layer,
+                net.to_owned(),
+                crate::board::testing::rect(Point::new(x, 5_000_000), 2_000_000, 200_000),
+            )
+        };
+        let tracks = vec![
+            track(1, "a", 4_000_000),
+            track(2, "b", 5_000_000),
+            track(3, "a", 9_000_000),
+        ];
+        let pours: Vec<(usize, String, Polygons)> = Vec::new();
+        let on =
+            |u: Unused, l: usize| flashed(u, l, (0, 3), &copper, Some("a"), &tracks, &pours, at);
+        // keep: everywhere.
+        assert!((0..4).all(|l| on(Unused::Keep, l)));
+        // remove: in1 holds a track of a ending inside; in2's is b's; in3's is far.
+        assert!(!on(Unused::Remove, 0));
+        assert!(on(Unused::Remove, 1));
+        assert!(!on(Unused::Remove, 2));
+        assert!(!on(Unused::Remove, 3));
+        // remove_keep_ends: the span's ends stay.
+        assert!(on(Unused::RemoveKeepEnds, 0) && on(Unused::RemoveKeepEnds, 3));
+        assert!(!on(Unused::RemoveKeepEnds, 2));
+        // A pour of a covering the centre by its outline keeps in2.
+        let pour = crate::board::pour::flat(&crate::board::testing::rect(at, 4_000_000, 4_000_000));
+        let pours = vec![(2, "a".to_owned(), pour)];
+        assert!(flashed(
+            Unused::Remove,
+            2,
+            (0, 3),
+            &copper,
+            Some("a"),
+            &tracks,
+            &pours,
+            at
+        ));
+        // No net: nothing connects, so only the ends.
+        assert!(!flashed(
+            Unused::Remove,
+            1,
+            (0, 3),
+            &copper,
+            None,
+            &tracks,
+            &pours,
+            at
+        ));
+    }
+
     /// The netlist fixture with a board placing every occurrence on a
     /// 5 mm grid.
     pub(crate) fn placed() -> (tempfile::TempDir, Project, crate::id::Id) {
@@ -1387,6 +1906,37 @@ pub(crate) mod tests {
         (dir, p, crate::id::Id::parse("b", "board").unwrap())
     }
 
+    /// [`placed_with`]'s board written into the project's folder, and the
+    /// project read from it as a session reads it (ryueda 21.B's carried
+    /// writes need the files on disk).
+    pub(crate) fn placed_on_disk(
+        extra: &[(String, String)],
+    ) -> (tempfile::TempDir, Project, crate::id::Id) {
+        let (dir, p, id) = placed_with(extra);
+        let b = &p.boards[&id];
+        let mut files: Vec<(String, String)> = vec![(
+            "boards/b/board.json".into(),
+            crate::doc::to_string(b.board.item.as_ref().unwrap(), super::super::BOARD_KIND, 1),
+        )];
+        for (occ, l) in b.placements.iter() {
+            files.push((
+                format!(
+                    "boards/b/placements/{}.json",
+                    super::super::file::placement_name(occ)
+                ),
+                crate::doc::to_string(l.item.as_ref().unwrap(), super::super::PLACEMENT_KIND, 1),
+            ));
+        }
+        files.extend(extra.iter().cloned());
+        for (path, text) in files {
+            let at = p.root.join(&path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+        let p = Project::load(&p.root).unwrap();
+        (dir, p, id)
+    }
+
     /// A 10 by 10 mm two-layer board of the netlist fixture's design with
     /// nothing placed: one via at its centre on the design's first net, and a
     /// whole pour of that net on top (#1174). The directory holds the project.
@@ -1441,6 +1991,8 @@ pub(crate) mod tests {
             stackup: None,
         };
         let via = super::super::file::Via {
+            layers: Default::default(),
+            unused: Default::default(),
             net: net.clone(),
             at: [x, 5_000_000],
             drill_nm: 300_000,
@@ -1537,6 +2089,78 @@ pub(crate) mod tests {
                 .unwrap()
                 .locked
         );
+    }
+
+    #[test]
+    fn a_stacked_via_and_an_unused_through_pad_have_their_copper_per_layer() {
+        // Four layers; v1 is 600 µm with 450 µm on in1 and unused removed;
+        // a track of its net on in2 meets it.
+        let (_d, p0, _) = placed();
+        let net = a_net(&p0);
+        let via = format!(
+            r#"{{"at":[4000000,1000000],"diameter_nm":600000,"drill_nm":300000,"format":3,"kind":"ryueda.via","layers":{{"in1":450000}},"net":"{net}","unused":"remove"}}"#
+        );
+        let track = format!(
+            r#"{{"format":2,"kind":"ryueda.track","layer":"in2","net":"{net}","points":[[4000000,1000000],[6000000,1000000]],"width_nm":200000}}"#
+        );
+        let (_d, p, id) = placed_on(
+            4,
+            &[
+                ("boards/b/vias/v1.json".into(), via),
+                ("boards/b/tracks/t1.json".into(), track),
+            ],
+        );
+        let s = build(&p, &p.boards[&id]).unwrap();
+        let v = &s.vias[0];
+        assert_eq!(v.copper_on(0, 4), None, "top: nothing of its net there");
+        assert_eq!(v.copper_on(1, 4), None, "in1: nothing there either");
+        assert_eq!(
+            v.copper_on(2, 4),
+            Some(&disc(v.at, 600_000)),
+            "in2: the track"
+        );
+        assert_eq!(v.copper_on(3, 4), None, "bottom");
+        assert_eq!(v.diameter_on(2), 600_000);
+        assert_eq!(v.diameter_on(1), 450_000);
+        let on = |l: &str| s.layers[l].iter().any(|(o, _)| o.ends_with("via/v1"));
+        assert!(!on("copper.top") && !on("copper.in1") && on("copper.in2"));
+        assert_eq!(v.smallest_flashed(), Some(600_000));
+    }
+
+    /// A through pad removing unused layers, with a track of its net
+    /// only on the top: copper on the top alone; keeping its ends, on the
+    /// bottom too.
+    #[test]
+    fn an_unused_through_pad_keeps_copper_where_its_net_meets_it() {
+        use crate::footprint::Unused;
+        let mut s = crate::board::testing::board(20_000_000, 10_000_000);
+        s.layers(4)
+            .through(
+                "u1",
+                "1",
+                (5_000_000, 5_000_000),
+                1_000_000,
+                300_000,
+                Some("a"),
+            )
+            .track(
+                "t1",
+                "a",
+                CopperLayer::Top,
+                200_000,
+                &[(5_000_000, 5_000_000), (9_000_000, 5_000_000)],
+            );
+        for (unused, want) in [
+            (Unused::Remove, [true, false, false, false]),
+            (Unused::RemoveKeepEnds, [true, false, false, true]),
+            (Unused::Keep, [true, true, true, true]),
+        ] {
+            let mut t = s.clone();
+            t.pads[0].unused = unused;
+            flash_with(&mut t, &[], 4);
+            let got: Vec<bool> = (0..4).map(|l| t.pads[0].on(l, 4)).collect();
+            assert_eq!(got, want, "{unused:?}");
+        }
     }
 
     #[test]
@@ -1756,13 +2380,112 @@ pub(crate) mod tests {
         for (_d, p, id) in [placed(), placed_on(4, &[])] {
             let b = &p.boards[&id];
             let ps = pieces(&p, b, None).unwrap();
-            assert!(ps.order.iter().any(|k| matches!(k, Obj::Placement(_))));
-            assert_eq!(ps.order.len(), ps.by.len());
+            assert!(ps.by.keys().any(|k| matches!(k, Obj::Placement(_))));
             assert_eq!(
                 format!("{:?}", assemble(&p, b, &ps, &[]).unwrap()),
                 format!("{:?}", build(&p, b).unwrap())
             );
         }
+    }
+
+    /// A track naming a net its design lacks is judged per route: its
+    /// fault is kept by its folder and ID, and the board faults are the
+    /// parts concatenated (ryueda 21.B).
+    #[test]
+    fn a_routes_net_fault_is_kept_by_route() {
+        let track = r#"{"format":1,"kind":"ryueda.track","layer":"top","net":"no-such-net","points":[[1000000,1000000],[2000000,1000000]],"width_nm":250000}"#;
+        let (_d, p, id) = placed_on_disk(&[("boards/b/tracks/t9.json".into(), track.into())]);
+        let t9 = crate::id::Id::parse("t9", "track").unwrap();
+        let nets = &p.board_parts.judged[&id].nets;
+        assert_eq!(nets.keys().collect::<Vec<_>>(), [&(0u8, t9)]);
+        assert_eq!(
+            format!("{:?}", p.board_faults),
+            format!("{:?}", p.board_parts.all())
+        );
+        assert!(
+            p.board_faults
+                .iter()
+                .any(|f| f.error.code == Code::BoardNetNotFound)
+        );
+    }
+
+    /// A write to a board's files carries the project (ryueda 21.B): the
+    /// design shared, the project equal to one read whole; any other
+    /// path is left to a whole read.
+    #[test]
+    fn a_board_write_carries_the_project() {
+        let (_d, p, _) = placed_on_disk(&[]);
+        let net = a_net(&p);
+        let track = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[2000000,1000000]],"width_nm":250000}}"#
+        );
+        let base = crate::session::current(&p.root).unwrap();
+        let path = "boards/b/tracks/t9.json";
+        let over = BTreeMap::from([(path.to_owned(), Some(Arc::from(track.as_bytes())))]);
+        let src = crate::source::Overlay {
+            base: &base,
+            over: &over,
+        };
+        let q = p
+            .with_board_writes(&src, &[path])
+            .unwrap()
+            .expect("a board write is carried");
+        assert!(q.shares_design(&p));
+        let aliases = crate::project::resolve(&p.root, &p.manifest);
+        let fresh = Project::load_from(&p.root, &src, &aliases, &crate::pin::NoPins).unwrap();
+        assert_eq!(format!("{q:#?}"), format!("{fresh:#?}"));
+        assert!(q.added_errors_since(&p).is_empty());
+        for other in ["ryueda.json", "designs/d.json", "boards/x.json", "boards/"] {
+            assert!(
+                p.with_board_writes(&src, &[other]).unwrap().is_none(),
+                "{other}"
+            );
+        }
+    }
+
+    /// A one-track write carried to the board's pieces builds that
+    /// track's piece and no other (ryueda 21.B, #1128), and they assemble
+    /// as a build from the files does.
+    #[test]
+    fn a_one_track_write_builds_one_piece() {
+        let (_d, p, id) = placed();
+        let first = pieces(&p, &p.boards[&id], None).unwrap();
+        let net = a_net(&p);
+        let track = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[2000000,1000000]],"width_nm":250000}}"#
+        );
+        let base = crate::session::current(&p.root).unwrap();
+        let path = "boards/b/tracks/t9.json";
+        let over = BTreeMap::from([(path.to_owned(), Some(Arc::from(track.as_bytes())))]);
+        let src = crate::source::Overlay {
+            base: &base,
+            over: &over,
+        };
+        let p2 = p
+            .with_board_writes(&src, &[path])
+            .unwrap()
+            .expect("a board write is carried");
+        let b2 = &p2.boards[&id];
+        let again = pieces(&p2, b2, Some(&first)).unwrap();
+        let built: Vec<&Obj> = again
+            .by
+            .iter()
+            .filter(|(k, (_, piece))| {
+                first
+                    .by
+                    .get(*k)
+                    .is_none_or(|(_, old)| !Arc::ptr_eq(old, piece))
+            })
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(
+            built,
+            [&Obj::Track(crate::id::Id::parse("t9", "track").unwrap())]
+        );
+        assert_eq!(
+            format!("{:?}", assemble(&p2, b2, &again, &[]).unwrap()),
+            format!("{:?}", build(&p2, b2).unwrap())
+        );
     }
 
     #[test]
@@ -1777,8 +2500,8 @@ pub(crate) mod tests {
         }
         // One placement moved: only its piece is new.
         let o = first
-            .order
-            .iter()
+            .by
+            .keys()
             .find_map(|k| match k {
                 Obj::Placement(r) => Some(r.clone()),
                 _ => None,
@@ -2001,7 +2724,10 @@ pub(crate) mod tests {
         let mut g = g;
         g["layer"] = json!("edge");
         let g: crate::footprint::Graphic = serde_json::from_value(g).unwrap();
-        for lib in p.libraries.values_mut().flatten() {
+        for lib in std::sync::Arc::make_mut(&mut p.libraries)
+            .values_mut()
+            .flatten()
+        {
             for f in lib.footprints.values_mut() {
                 if let Ok(f) = f.item.as_mut() {
                     f.graphics
@@ -2016,7 +2742,10 @@ pub(crate) mod tests {
         let mut g = g;
         g["layer"] = json!(layer);
         let g: crate::footprint::Graphic = serde_json::from_value(g).unwrap();
-        for lib in p.libraries.values_mut().flatten() {
+        for lib in std::sync::Arc::make_mut(&mut p.libraries)
+            .values_mut()
+            .flatten()
+        {
             for f in lib.footprints.values_mut() {
                 if let Ok(f) = f.item.as_mut() {
                     f.graphics
@@ -2082,7 +2811,10 @@ pub(crate) mod tests {
     fn pads_carry_their_own_pour_connections() {
         use crate::footprint::{Thermal, ZoneConnect};
         let (_dir, mut p, id) = placed();
-        for lib in p.libraries.values_mut().flatten() {
+        for lib in std::sync::Arc::make_mut(&mut p.libraries)
+            .values_mut()
+            .flatten()
+        {
             for f in lib.footprints.values_mut() {
                 if let Ok(f) = f.item.as_mut() {
                     let mut pads = f.pads.values_mut();

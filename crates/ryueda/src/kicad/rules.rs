@@ -35,6 +35,7 @@ fn dielectric(items: &[&StackItem]) -> StackLayer {
         material: items.first().and_then(|i| i.material.clone()),
         er_ppm: weighted(|i| i.epsilon_r),
         loss_ppm: weighted(|i| i.loss_tangent),
+        er_at_hz: None,
     }
 }
 
@@ -62,7 +63,10 @@ pub fn stackup(b: &Pcb, notes: &mut Vec<Note>, source: &str) -> Option<Stackup> 
                 run.extend(it.sublayers.iter().cloned());
             }
         }
-        let s = Stackup { layers };
+        let s = Stackup {
+            layers,
+            ..Default::default()
+        };
         if crate::board::stackup::judge(&s).is_empty() {
             return Some(s);
         }
@@ -81,6 +85,7 @@ pub fn stackup(b: &Pcb, notes: &mut Vec<Note>, source: &str) -> Option<Stackup> 
                 material: None,
                 er_ppm: None,
                 loss_ppm: None,
+                er_at_hz: None,
             });
         }
         layers.push(StackLayer::Copper {
@@ -96,7 +101,10 @@ pub fn stackup(b: &Pcb, notes: &mut Vec<Note>, source: &str) -> Option<Stackup> 
         )
         .with("copper", n),
     );
-    Some(Stackup { layers })
+    Some(Stackup {
+        layers,
+        ..Default::default()
+    })
 }
 
 fn class_rules(values: &BTreeMap<String, i64>) -> RuleSet {

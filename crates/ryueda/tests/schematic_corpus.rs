@@ -7,6 +7,8 @@
 
 #[path = "support/breakout.rs"]
 mod breakout;
+#[path = "support/breakout_sim.rs"]
+mod breakout_sim;
 #[path = "support/buck.rs"]
 mod buck;
 #[path = "support/buck_board.rs"]
@@ -23,10 +25,16 @@ mod ethernet;
 mod frontend;
 #[path = "support/gitrepo.rs"]
 mod gitrepo;
+#[path = "support/review_round.rs"]
+mod review_round;
 #[path = "support/rp2040.rs"]
 mod rp2040;
+#[path = "support/rp2040_board.rs"]
+mod rp2040_board;
 #[path = "support/rp2040_parts.rs"]
 mod rp2040_parts;
+#[path = "support/usb_si.rs"]
+mod usb_si;
 
 use assert_cmd::Command;
 use serde_json::Value;
@@ -47,6 +55,11 @@ fn ryueda(dir: &Path, threads: usize, args: &[&str]) -> Value {
     for v in ryueda_parts::distributor::env_vars() {
         cmd.env_remove(v);
     }
+    // No KiCad of this machine's: a scenario sets its own.
+    for v in ryueda_parts::kicad::env_vars() {
+        cmd.env_remove(v);
+    }
+    cmd.env(ryueda_parts::kicad::INSTALLS_VAR, "");
     let out = cmd.args(args).output().unwrap();
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["ok"], true, "{args:?}: {v}");
@@ -472,6 +485,11 @@ fn a_scene_is_drawn_within_its_bar() {
         for v in ryueda_parts::distributor::env_vars() {
             cmd.env_remove(v);
         }
+        // No KiCad of this machine's: a scenario sets its own.
+        for v in ryueda_parts::kicad::env_vars() {
+            cmd.env_remove(v);
+        }
+        cmd.env(ryueda_parts::kicad::INSTALLS_VAR, "");
         let out = cmd.args(args).output().unwrap();
         let took = t.elapsed();
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -739,6 +757,11 @@ fn ryueda_envelope(dir: &Path, args: &[&str]) -> Value {
     for v in ryueda_parts::distributor::env_vars() {
         cmd.env_remove(v);
     }
+    // No KiCad of this machine's: a scenario sets its own.
+    for v in ryueda_parts::kicad::env_vars() {
+        cmd.env_remove(v);
+    }
+    cmd.env(ryueda_parts::kicad::INSTALLS_VAR, "");
     let out = cmd.args(args).output().unwrap();
     serde_json::from_slice(&out.stdout).unwrap()
 }
@@ -2489,7 +2512,14 @@ fn a_region_moved_on_one_side_and_edited_on_the_other_merge() {
 /// given its footprints and power class for a board round (7.G), and the
 /// RP2040 its footprints, pairs and class for a board round (8.D), and
 /// `buck-enclosure`, the buck with its bodies and 7.G's board, for the
-/// enclosure round (9.D), written into
+/// enclosure round (9.D), and `breakout-sim`, the breakout with its
+/// models, bindings and too weak pull-ups, for the testbench round
+/// (12.C), and `rp2040-review`, the routed RP2040 with its channels,
+/// review data and eight seeded faults, for the review round (12.F),
+/// and `rp2040-searched`, the RP2040 placed with its planes and no
+/// copper and J11, a TC2030 Tag-Connect, on the bottom among the QSPI
+/// escape, for the searched round (17.D),
+/// written into
 /// `RYUEDA_ROUND_OUT/<circuit>` for a round's sessions to start from (with
 /// each block's lint as `<circuit>/baseline.json`). Run by hand:
 /// `RYUEDA_ROUND_OUT=<dir> cargo test -p ryueda --test schematic_corpus -- --ignored round_projects`.
@@ -2567,6 +2597,26 @@ fn round_projects() {
                 ryueda(&fitted, 1, &args);
             }
         }
+        // The testbench round (ryueda 12.C) starts from the breakout with
+        // its models and bindings and pull-ups too weak for the bus
+        // (47 kΩ): `breakout-sim`, with no testbench, which the round
+        // writes.
+        if name == "breakout" {
+            let sim = out.join("breakout-sim");
+            copy_dir(&board, &sim);
+            for (path, text) in breakout_sim::files() {
+                let at = sim.join(path);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(at, text).unwrap();
+            }
+            for args in breakout_sim::bindings()
+                .into_iter()
+                .chain(breakout_sim::weak())
+            {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                ryueda(&sim, 1, &args);
+            }
+        }
         // The RP2040's round routes a board (ryueda 8.D): footprints, the
         // USB pairs and the qspi class, after the baseline.
         if name == "rp2040" {
@@ -2578,6 +2628,50 @@ fn round_projects() {
             for args in rp2040_parts::script() {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 ryueda(&board, 1, &args);
+            }
+            // The review round (ryueda 12.F) starts from the RP2040 routed
+            // (8.D's fixture), its channels (12.D), its review data and
+            // the round's eight seeded faults: `rp2040-review`.
+            let review = out.join("rp2040-review");
+            copy_dir(&board, &review);
+            for (path, text) in usb_si::files() {
+                let at = review.join(path);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(at, text).unwrap();
+            }
+            let id = rp2040_board::BOARD;
+            for args in rp2040_board::script()
+                .into_iter()
+                .chain(usb_si::script(id))
+                .chain(review_round::rp2040(id))
+            {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                ryueda(&review, 1, &args);
+            }
+            review_round::adjustable_symbol(&review);
+            for args in review_round::faults(id) {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                ryueda(&review, 1, &args);
+            }
+            // The searched round (ryueda 17.D) starts from the RP2040
+            // placed with its planes and no copper (8.D's round without
+            // its routes), and J11, the TC2030 Tag-Connect, in the design
+            // and on the bottom among the QSPI escape: `rp2040-searched`.
+            let searched = out.join("rp2040-searched");
+            copy_dir(&board, &searched);
+            let (path, text) = rp2040_parts::tag_connect_footprint();
+            std::fs::write(searched.join(path), text).unwrap();
+            for args in rp2040_parts::tag_connect() {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                ryueda(&searched, 1, &args);
+            }
+            ryueda(&searched, 1, &["layout"]);
+            for args in rp2040_board::placed()
+                .into_iter()
+                .chain(rp2040_parts::tag_connect_placed())
+            {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                ryueda(&searched, 1, &args);
             }
         }
     }
@@ -3523,10 +3617,41 @@ fn a_net_drawn_only_through_a_bus_has_an_owner() {
     assert!(found, "mitayi/qspi_sd1 is owned on some sheet");
 }
 
+/// The board's DRC errors not waived, by code and references: `board drc`
+/// fails (and `ryueda` with it) on any, its report in the error's
+/// details.
+fn drc_errors(board: &Path) -> std::collections::BTreeSet<(String, Vec<String>)> {
+    let v = ryueda_envelope(board, &["board", "drc", buck_board::BOARD]);
+    let report = if v["ok"] == true {
+        &v["result"]
+    } else {
+        assert_eq!(v["error"]["code"], "check_failed", "{v}");
+        &v["error"]["details"]["report"]
+    };
+    report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["severity"] == "error" && f["waived"].is_null())
+        .map(|f| {
+            let mut refs: Vec<String> = f["refs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r.as_str().unwrap().to_owned())
+                .collect();
+            refs.sort();
+            (f["code"].as_str().unwrap().to_owned(), refs)
+        })
+        .collect()
+}
+
 /// The buck laid out (ryueda 7.G's fixture) and merged on two branches
 /// (plan 14.C, `buck_board::sides`): each side's track clears the
 /// other's too little, and ours moves TP3 onto theirs' track. Settled by
-/// first repairs, the merged board has no DRC error, as neither side had.
+/// first repairs, the merged board has no DRC error that neither side
+/// had. (Each side's tracks touch no pad, so since `copper_dangling`
+/// became an error, ryueda release 3.A, each side has those; #1545.)
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -3564,26 +3689,25 @@ fn corpus_board_branches_merge_by_their_first_repairs() {
     gitrepo::git(&top, &["checkout", "-q", "-b", "theirs"]);
     run(&theirs);
     commit("theirs");
+    let theirs_errors = drc_errors(&board);
     gitrepo::git(&top, &["checkout", "-q", "main"]);
     run(&ours);
     commit("ours");
+    let ours_errors = drc_errors(&board);
     let _ = gitrepo::git_try(&top, &[], &["merge", "--no-commit", "-q", "theirs"]);
     let met = settle_by_first_repairs(&board);
     assert!(
         met.iter().filter(|k| *k == "board_clash").count() >= 2,
         "{met:?}"
     );
-    // `board drc` fails (and `ryueda` with it) on any error not waived.
-    let report = ryueda(&board, 1, &["board", "drc", buck_board::BOARD]);
-    let errors: Vec<&Value> = report["findings"]
-        .as_array()
-        .unwrap()
+    let merged = drc_errors(&board);
+    let new: Vec<&(String, Vec<String>)> = merged
         .iter()
-        .filter(|f| f["severity"] == "error" && f["waived"].is_null())
+        .filter(|e| !ours_errors.contains(e) && !theirs_errors.contains(e))
         .collect();
     assert!(
-        errors.is_empty(),
-        "the buck was DRC clean on each side: {errors:?}"
+        new.is_empty(),
+        "the merge's errors that neither side had: {new:?} (ours {ours_errors:?}, theirs {theirs_errors:?})"
     );
     gitrepo::git(&top, &["add", "-A"]);
     let (committed, said) = gitrepo::git_try(&top, &[], &["commit", "-q", "-m", "merge"]);

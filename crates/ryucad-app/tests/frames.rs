@@ -10,76 +10,17 @@
 
 mod common;
 
-use common::{Project, gpu, ryucad};
+use common::{PINS, gpu, pins, ryucad};
 use ryucad::view::{self, StandardView};
 use ryucad_app::core::nav::Projector;
 use ryucad_app::core::pick::Picker;
 use ryucad_app::ui::scene::{self, DrawList, Scene, theme};
-use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const W: u32 = 1280;
 const H: u32 = 800;
-const SIZES: usize = 19;
-const PINS: usize = 1000;
 const FRAMES: usize = 240;
-
-/// The project: the plate and the 19 pins through the CLI, the assembly's
-/// 1,001 instances written as files (the CLI would take minutes).
-fn project() -> Project {
-    let p = Project::named("frames");
-    p.ok(&["part", "create", "plate"]);
-    p.ok(&[
-        "feature", "add", "plate", "box", "--id", "slab", "--param", "x=820", "--param", "y=520",
-        "--param", "z=10",
-    ]);
-    for k in 0..SIZES {
-        let part = format!("pin{k}");
-        let radius = format!("radius={}", 2.0 + 0.1 * k as f64);
-        p.ok(&["part", "create", &part]);
-        p.ok(&[
-            "feature",
-            "add",
-            &part,
-            "cylinder",
-            "--id",
-            "shank",
-            "--param",
-            &radius,
-            "--param",
-            "height=30",
-        ]);
-    }
-    p.ok(&["part", "create", "asm", "--assembly"]);
-    let write = |rel: &str, v: serde_json::Value| {
-        let path = p.root.join(rel);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, ryucad::doc::canonical::to_string(&v)).unwrap();
-    };
-    let mut list = vec![json!("base")];
-    write(
-        "parts/asm/features/base.json",
-        json!({"format": 4, "kind": "ryucad.feature", "type": "instance", "part": "plate",
-               "rev": "working", "fixed": true,
-               "pose": {"origin_m": [0, 0, 0], "z": [0, 0, 1], "x": [1, 0, 0]}}),
-    );
-    for i in 0..PINS {
-        let (x, y) = (0.01 + 0.02 * (i % 40) as f64, 0.01 + 0.02 * (i / 40) as f64);
-        write(
-            &format!("parts/asm/features/p{i}.json"),
-            json!({"format": 4, "kind": "ryucad.feature", "type": "instance",
-                   "part": format!("pin{}", i % SIZES), "rev": "working",
-                   "pose": {"origin_m": [x, y, 0.01], "z": [0, 0, 1], "x": [1, 0, 0]}}),
-        );
-        list.push(json!(format!("p{i}")));
-    }
-    write(
-        "parts/asm/part.json",
-        json!({"format": 2, "kind": "ryucad.part", "part_kind": "assembly", "features": list}),
-    );
-    p
-}
 
 #[test]
 #[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
@@ -97,7 +38,7 @@ fn a_thousand_occurrences_draw_at_60_frames_a_second() {
             info.name
         );
     }
-    let p = project();
+    let p = pins();
     let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
     assert!(ws.wait_until(Duration::from_secs(300), |ws| ws.idle()
         && ws.model.drawn().count() == PINS + 1));

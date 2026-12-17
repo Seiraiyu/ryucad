@@ -43,6 +43,10 @@ pub enum Movable<K> {
         diameter: Nm,
         drill: Nm,
         span: (usize, usize),
+        /// Its copper's diameter per layer of `span`, from its first: 0
+        /// where its copper was left out (ryueda 22.B). Empty: `diameter`
+        /// on every layer.
+        diameters: Vec<Nm>,
     },
 }
 
@@ -86,11 +90,27 @@ impl<K> Movable<K> {
             Movable::Track {
                 layer: l, width, ..
             } => (*l == layer).then(|| stroke_body(&self.edges(), *width)),
+            Movable::Via { at, .. } => {
+                let d = self.diameter_on(layer)?;
+                (d > 0).then(|| Body::stroke(*at, *at, d))
+            }
+        }
+    }
+
+    /// A via's diameter on `layer` of its span: its own where no other is
+    /// given, 0 where its copper was left out; `None` off its span or for a
+    /// track.
+    pub fn diameter_on(&self, layer: usize) -> Option<Nm> {
+        match self {
+            Movable::Track { .. } => None,
             Movable::Via {
-                at, diameter, span, ..
+                diameter,
+                span,
+                diameters,
+                ..
             } => (span.0..=span.1)
                 .contains(&layer)
-                .then(|| Body::stroke(*at, *at, *diameter)),
+                .then(|| diameters.get(layer - span.0).copied().unwrap_or(*diameter)),
         }
     }
 }
@@ -146,6 +166,14 @@ pub trait Clearances<K> {
     fn need(&self, net: u32, other: &Item<K>, layer: usize) -> Nm;
     /// The largest `need` any item can ask: how far a query must reach.
     fn reach(&self) -> Nm;
+
+    /// The least distance a via of `net`'s copper keeps from `other` on
+    /// `layer`, whatever its net (#1475): a surface pad's mask gap, a
+    /// hole's spacing. `None`: no floor, so an item of the via's own net
+    /// never stops it. [`Clearances::reach`] covers every floor.
+    fn via_floor(&self, _net: u32, _other: &Item<K>, _layer: usize) -> Option<Nm> {
+        None
+    }
 }
 
 /// The items near a body: the caller's index, usually through an overlay.
@@ -192,6 +220,45 @@ pub trait Obstacles<K> {
     }
 }
 
+/// A world with items added over another (ryueda 17.C's fanout): each
+/// pad's via and stub, seen by the pads fanned after it, before any of
+/// them is written. Movables and attachments are the base world's.
+pub struct Overlay<'a, K, O> {
+    pub base: &'a O,
+    pub added: &'a [Item<K>],
+}
+
+impl<K: Clone + Ord, O: Obstacles<K>> Obstacles<K> for Overlay<'_, K, O> {
+    fn near(&self, layer: usize, body: &Body, d: Nm) -> Vec<Item<K>> {
+        let mut out = self.base.near(layer, body, d);
+        if self.added.is_empty() {
+            return out;
+        }
+        out.extend(
+            self.added
+                .iter()
+                .filter(|i| {
+                    i.layer == layer
+                        && ryu_copper::measure::within(body, &i.body, d)
+                            != ryu_copper::measure::Verdict::No
+                })
+                .cloned(),
+        );
+        // Sorted by key, as the trait promises; stable, so the base's
+        // order holds among equal keys.
+        out.sort_by(|a, b| a.key.cmp(&b.key));
+        out
+    }
+
+    fn movable(&self, key: &K) -> Option<Movable<K>> {
+        self.base.movable(key)
+    }
+
+    fn attached(&self, net: u32, at: Point, span: (usize, usize)) -> Vec<Movable<K>> {
+        self.base.attached(net, at, span)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,6 +278,7 @@ mod tests {
             diameter: 600_000,
             drill: 300_000,
             span: (0, 3),
+            diameters: Vec::new(),
         };
         let items = Empty.items_of(&v);
         assert_eq!(
@@ -228,5 +296,50 @@ mod tests {
         };
         assert_eq!(Empty.items_of(&t).len(), 1);
         assert_eq!(t.ends(), [Point::new(0, 0), Point::new(1_000_000, 0)]);
+    }
+
+    #[test]
+    fn a_movable_via_has_no_body_where_its_copper_was_left_out() {
+        let m: Movable<u32> = Movable::Via {
+            key: 1,
+            net: 0,
+            at: Point::new(0, 0),
+            diameter: 600_000,
+            drill: 300_000,
+            span: (0, 3),
+            diameters: vec![600_000, 0, 450_000, 600_000],
+        };
+        assert!(m.body(0).is_some());
+        assert!(m.body(1).is_none(), "left out");
+        assert_eq!(
+            m.body(2),
+            Some(Body::stroke(Point::new(0, 0), Point::new(0, 0), 450_000))
+        );
+        assert!(m.body(4).is_none());
+    }
+
+    #[test]
+    fn an_overlay_adds_its_items_by_layer_and_distance() {
+        use crate::testing::{Pads, pad};
+        let base = Pads(vec![pad(1, 0, 0)]);
+        let mut far = pad(3, 10_000_000, 0);
+        far.layer = 0;
+        let mut other_layer = pad(2, 0, 0);
+        other_layer.layer = 1;
+        let added = [far, other_layer, pad(0, 1_500_000, 0)];
+        let o = Overlay {
+            base: &base,
+            added: &added,
+        };
+        let probe = Body::stroke(Point::new(0, 0), Point::new(0, 0), 100_000);
+        let keys: Vec<u32> = o
+            .near(0, &probe, 1_000_000)
+            .into_iter()
+            .map(|i| i.key)
+            .collect();
+        // The base's pad and the added one within reach, by key; not the
+        // far one, nor the one on layer 1.
+        assert_eq!(keys, [0, 1]);
+        assert_eq!(o.near(1, &probe, 0).len(), 1);
     }
 }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ryu-math", "crates/ryu-board", "crates/ryu-copper", "crates/ryu-route", "crates/ryu-gerber", "crates/ryu-ipc2581", "crates/ryu-mcad", "crates/ryudfm", "crates/ryukei", "crates/ryukei-bench", "crates/ryukei-testkit", "crates/ryusketch", "crates/ryumate", "crates/ryu-part21", "crates/ryu-cfb", "crates/ryustep", "crates/ryuformats", "crates/ryu-doc", "crates/ryu-standards", "crates/ryu-session", "crates/ryu-git", "crates/ryu-review", "crates/ryu-app", "crates/ryucad-doc", "crates/ryupdm", "crates/ryuplm", "crates/ryuplm-app", "crates/ryucad", "crates/ryucad-app", "crates/ryueda", "crates/ryueda-app", "crates/ryueda-parts", "crates/ryusch", "crates/ryu-draw", "crates/step-hunt"]
+members = ["crates/ryu-math", "crates/ryu-name", "crates/ryu-board", "crates/ryu-copper", "crates/ryu-route", "crates/ryu-spice", "crates/ryu-si", "crates/ryu-gerber", "crates/ryu-ipc2581", "crates/ryu-mcad", "crates/ryudfm", "crates/ryukei", "crates/ryukei-bench", "crates/ryukei-testkit", "crates/ryusketch", "crates/ryumate", "crates/ryu-part21", "crates/ryu-cfb", "crates/ryustep", "crates/ryuformats", "crates/ryu-doc", "crates/ryu-standards", "crates/ryu-session", "crates/ryu-git", "crates/ryu-review", "crates/ryu-app", "crates/ryucad-doc", "crates/ryupdm", "crates/ryuplm", "crates/ryuplm-app", "crates/ryucad", "crates/ryucad-app", "crates/ryueda", "crates/ryueda-app", "crates/ryueda-parts", "crates/ryueda-bench", "crates/ryusch", "crates/ryu-draw", "crates/step-hunt"]
 exclude = ["fuzz"]
 
 [workspace.package]
@@ -16,6 +16,13 @@ license = "Apache-2.0"
 opt-level = 3
 
 [profile.dev.package.num-rational]
+opt-level = 3
+
+# BLAKE3 hashes documents' bytes (ryuplm's cache, the store stand-ins);
+# unoptimised, `pure` hashes at a fraction of its speed, and ryuplm's
+# memory test (tests/document_memory.rs) hashes 64 MiB several times.
+# The hashes are the same at every level.
+[profile.dev.package.blake3]
 opt-level = 3
 
 # PR CI's tests (.github/workflows/ci.yml): the dev profile, a little

@@ -41,6 +41,9 @@ pub enum Phase {
     /// Reading another tool's files (ryueda's design import), a file a
     /// step.
     Import,
+    /// Running a testbench's analyses (ryueda's `sim.run`), an analysis
+    /// a step.
+    Simulate,
 }
 
 /// What a request asked of its job: `progress` and `token`, taken out of
@@ -426,6 +429,11 @@ mod tests {
         let got = Arc::new(Mutex::new(Vec::new()));
         let into = Arc::clone(&got);
         (Box::new(move |v: &Value| lock(&into).push(v.clone())), got)
+    }
+
+    #[test]
+    fn a_simulation_is_a_phase_of_its_own() {
+        assert_eq!(json!(Phase::Simulate), json!("simulate"));
     }
 
     #[test]

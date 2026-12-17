@@ -1,0 +1,45 @@
+[package]
+name = "ryueda-bench"
+description = "ryueda's simulators against their references: behind `ngspice`, ryu-spice and `ryueda sim run` against ngspice"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The ngspice comparison (design 1144, question 1570): ngspice
+# (BSD-3-Clause) run in batch mode as a process, which only the
+# devcontainer installs. A reference, never a dependency; off by
+# default, so no build needs it.
+ngspice = []
+# The scikit-rf comparison (ryueda 12.D): scikit-rf (BSD-3-Clause) run as
+# a Python process, which only the devcontainer installs.
+skrf = []
+
+[dependencies]
+ryu-math = { path = "../ryu-math" }
+ryu-spice = { path = "../ryu-spice" }
+ryu-si = { path = "../ryu-si" }
+ryu-board = { path = "../ryu-board" }
+
+[dev-dependencies]
+# The corpus's scripts (ryueda's tests/support, which write canonical
+# JSON through ryueda's library) replayed through the ryueda binary
+# `RYUEDA_EXE` names.
+ryueda = { path = "../ryueda" }
+ryueda-parts = { path = "../ryueda-parts" }
+# The corpus's symbols are drawn with ryusch's font (`support/draw.rs`).
+ryusch = { path = "../ryusch" }
+serde_json = "1"
+tempfile = "3"
+
+# ryu-spice and `ryueda sim run` against ngspice (ryueda 12.C).
+[[test]]
+name = "ngspice"
+required-features = ["ngspice"]
+
+# ryu-si against scikit-rf (ryueda 12.D).
+[[test]]
+name = "skrf"
+required-features = ["skrf"]

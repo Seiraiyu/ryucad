@@ -12,6 +12,8 @@ mod altium_project;
 mod breakout;
 #[path = "support/breakout_board.rs"]
 mod breakout_board;
+#[path = "support/breakout_sim.rs"]
+mod breakout_sim;
 #[path = "support/buck.rs"]
 mod buck;
 #[path = "support/buck_board.rs"]
@@ -26,12 +28,20 @@ mod draw;
 mod enclosure_board;
 #[path = "support/notch_board.rs"]
 mod notch_board;
+#[path = "support/review_round.rs"]
+mod review_round;
 #[path = "support/rp2040.rs"]
 mod rp2040;
 #[path = "support/rp2040_board.rs"]
 mod rp2040_board;
 #[path = "support/rp2040_parts.rs"]
 mod rp2040_parts;
+#[path = "support/rp2040_searched.rs"]
+mod rp2040_searched;
+#[path = "support/sallen_key.rs"]
+mod sallen_key;
+#[path = "support/usb_si.rs"]
+mod usb_si;
 
 use assert_cmd::Command;
 use serde_json::{Value, json};
@@ -74,6 +84,11 @@ fn ryueda_std(run: &Path) -> std::process::Command {
     for v in ryueda_parts::distributor::env_vars() {
         cmd.env_remove(v);
     }
+    // No KiCad of this machine's: a scenario sets its own.
+    for v in ryueda_parts::kicad::env_vars() {
+        cmd.env_remove(v);
+    }
+    cmd.env(ryueda_parts::kicad::INSTALLS_VAR, "");
     cmd
 }
 
@@ -276,6 +291,9 @@ fn version_names_ryueda() {
     for k in ["ryueda", "commit", "target", "protocol"] {
         assert!(r.get(k).is_some(), "{k}: {r}");
     }
+    // ryueda 15.F: the skills this build ships.
+    assert!(r["skills"]["count"].as_u64().unwrap() >= 1, "{r}");
+    assert_eq!(r["skills"]["hash"].as_str().unwrap().len(), 12, "{r}");
     assert!(r.get("ryucad").is_none());
     let flag = Command::cargo_bin("ryueda")
         .unwrap()
@@ -296,6 +314,14 @@ fn bad_arguments_are_a_usage_error_in_json() {
         .unwrap();
     let (code, v) = parse(out, Path::new("/nowhere"));
     assert_eq!((code, &v["error"]["code"]), (2, &json!("usage")));
+    // ryueda 15.F: the hint names the guide.
+    assert!(
+        v["error"]["details"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("ryueda docs ryueda-start"),
+        "{v}"
+    );
 }
 
 #[test]
@@ -772,6 +798,115 @@ fn watchers_hear_of_library_changes() {
     assert_eq!(changed, &json!(["lib/passives", "project"]));
 }
 
+/// `ryueda query` (ryueda 19.C): the text form parsed alone with
+/// `--json`, a scope required otherwise, and query_invalid naming its
+/// term, alike both ways.
+#[test]
+fn query_parses_and_refuses_alike_both_ways() {
+    let p = Pair::projects();
+    let v = p.ok(&["query", "kind=via net=GND layer=in1", "--json"]);
+    assert_eq!(
+        v["query"],
+        json!({"all": [{"kind": "via"}, {"net": "GND"}, {"layer": ["in1"]}]})
+    );
+    assert_eq!(v["text"], "kind=via net=GND layer=in1");
+    let e = p.fails(&["query", "colour=red", "--json"], "query_invalid", 1);
+    assert_eq!(e["details"]["term"], "colour=red");
+    p.fails(&["query", "kind=via"], "usage", 2);
+}
+
+/// ryueda 19.C on the buck, alike in process and through the daemon:
+/// queries by kind, net, layer, part, value, tag, finding and within;
+/// on a sheet by kind and net; and --rev reads a revision.
+#[test]
+fn queries_on_the_buck_answer_alike_both_ways() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    let q = |text: &str| p.ok(&["query", text, "--board", "buck"]);
+    let vias = q("kind=via");
+    assert!(vias["count"].as_u64().unwrap() > 0, "{vias}");
+    assert_eq!(vias["kinds"], json!({"via": vias["count"]}));
+    assert_eq!(vias["scope"], json!({"board": id}));
+    for r in vias["refs"].as_array().unwrap() {
+        assert!(
+            r.as_str().unwrap().starts_with(&format!("{id}:via/")),
+            "{r}"
+        );
+    }
+    // A net's copper on one inner layer: GND's vias reach in1.
+    let gnd_in1 = q("kind=via net=rail:gnd layer=in1");
+    assert!(gnd_in1["count"].as_u64().unwrap() > 0, "{gnd_in1}");
+    // Parts by designator pattern and value; pads inherit their part's.
+    let caps = q("kind=part part=C#");
+    assert!(
+        caps["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r.as_str().unwrap().contains(":C")),
+        "{caps}"
+    );
+    let u1_pads = q("kind=pad part=U1");
+    assert!(u1_pads["count"].as_u64().unwrap() >= 6, "{u1_pads}");
+    // within: copper within 0.25 mm of U1's pads, not the pads themselves.
+    let near = q("within=0.25mm:(kind=pad part=U1) !part=U1");
+    assert!(
+        near["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| !r.as_str().unwrap().contains(":U1/")),
+        "{near}"
+    );
+    // The JSON form gives the same answer as the text.
+    let json_form = p.ok(&[
+        "query",
+        r#"{"all":[{"kind":"via"},{"net":"rail:gnd"}]}"#,
+        "--board",
+        "buck",
+    ]);
+    assert_eq!(json_form["refs"], q("kind=via net=rail:gnd")["refs"]);
+    // On a sheet: the buck block's parts and a net's wires.
+    let sheet = p.ok(&["query", "kind=part", "--block", "buck"]);
+    assert!(
+        sheet["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r == "buck/u1"),
+        "{sheet}"
+    );
+    let wires = p.ok(&["query", "kind=wire net=PH", "--block", "buck"]);
+    assert_eq!(wires["refs"], json!(["buck/ph"]), "{wires}");
+    // within on a sheet, an unknown board, an unknown kind.
+    let e = p.fails(
+        &["query", "within=1mm:(kind=part)", "--block", "buck"],
+        "query_invalid",
+        1,
+    );
+    assert_eq!(e["details"]["term"], "within");
+    p.fails(
+        &["query", "kind=via", "--board", "nope"],
+        "board_not_found",
+        1,
+    );
+    let e = p.fails(
+        &["query", "kind=teapot", "--board", "buck"],
+        "query_invalid",
+        1,
+    );
+    assert!(
+        e["details"]["kinds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("via"))
+    );
+}
+
 /// Every protocol method, as `proto.rs` names them.
 fn protocol_methods() -> Vec<String> {
     let src = include_str!("../src/proto.rs");
@@ -885,6 +1020,19 @@ fn every_protocol_method_has_a_command() {
         ("libcomp.show", &["libcomp", "show"]),
         ("libcomp.list", &["libcomp", "list"]),
         ("libcomp.delete", &["libcomp", "delete"]),
+        ("libcomp.sim.set", &["libcomp", "sim", "set"]),
+        ("libcomp.sim.clear", &["libcomp", "sim", "clear"]),
+        ("libcomp.sim.show", &["libcomp", "sim", "show"]),
+        ("libcomp.si.set", &["libcomp", "si", "set"]),
+        ("libcomp.si.clear", &["libcomp", "si", "clear"]),
+        ("sim.model.check", &["sim", "model", "check"]),
+        ("sim.list", &["sim", "list"]),
+        ("sim.show", &["sim", "show"]),
+        ("sim.create", &["sim", "create"]),
+        ("sim.edit", &["sim", "edit"]),
+        ("sim.delete", &["sim", "delete"]),
+        ("sim.run", &["sim", "run"]),
+        ("sim.netlist", &["sim", "netlist"]),
         ("parts.search", &["parts", "search"]),
         ("parts.sync", &["parts", "sync"]),
         ("parts.refresh", &["parts", "refresh"]),
@@ -948,13 +1096,35 @@ fn every_protocol_method_has_a_command() {
         ("board.rules.unset", &["board", "rules", "unset"]),
         ("board.rules.explain", &["board", "rules", "explain"]),
         ("board.waive", &["board", "waive"]),
+        ("board.waive_import", &["board", "waive"]),
         ("board.measure", &["board", "measure"]),
+        ("board.near", &["board", "near"]),
+        ("board.overlaps", &["board", "overlaps"]),
+        ("board.describe", &["board", "describe"]),
+        ("board.find_site", &["board", "find-site"]),
+        ("board.unroute", &["board", "unroute"]),
+        ("board.fanout", &["board", "fanout"]),
+        ("board.swap", &["board", "swap"]),
         ("board.impedance", &["board", "impedance"]),
         ("board.length", &["board", "length"]),
         ("board.ratsnest", &["board", "ratsnest"]),
         ("board.scene", &["board", "scene"]),
         ("board.group.list", &["board", "group", "list"]),
         ("board.keepout.add", &["board", "keepout", "add"]),
+        ("board.pi.run", &["board", "pi", "run"]),
+        ("board.si.channel.add", &["board", "si", "channel", "add"]),
+        ("board.si.channel.edit", &["board", "si", "channel", "edit"]),
+        (
+            "board.si.channel.delete",
+            &["board", "si", "channel", "delete"],
+        ),
+        ("board.si.channel.list", &["board", "si", "channel", "list"]),
+        ("board.si.channel.show", &["board", "si", "channel", "show"]),
+        ("board.si.run", &["board", "si", "run"]),
+        (
+            "board.si.touchstone.check",
+            &["board", "si", "touchstone", "check"],
+        ),
         ("board.text.add", &["board", "text", "add"]),
         ("board.drawing.add", &["board", "drawing", "add"]),
         ("board.drawing.edit", &["board", "drawing", "edit"]),
@@ -1005,6 +1175,13 @@ fn every_protocol_method_has_a_command() {
         ("style.unset", &["style", "unset"]),
         ("style.rule", &["style", "rule", "add"]),
         ("style.palette", &["style", "palette", "set"]),
+        ("style.title_block", &["style", "title-block"]),
+        ("style.title_block.set", &["style", "title-block", "set"]),
+        ("style.lock", &["style", "lock"]),
+        ("title_block.put", &["title-block", "put"]),
+        ("title_block.show", &["title-block", "show"]),
+        ("title_block.list", &["title-block", "list"]),
+        ("title_block.remove", &["title-block", "remove"]),
         ("pdm.init", &["pdm", "init"]),
         ("pdm.new_id", &["pdm", "new-id"]),
         ("pdm.config", &["pdm", "config"]),
@@ -1037,6 +1214,27 @@ fn every_protocol_method_has_a_command() {
         ("output", &["output"]),
         ("scene", &["scene"]),
         ("resolve", &["resolve"]),
+        ("query", &["query"]),
+        ("review.brief", &["review", "brief"]),
+        ("review.checklist.run", &["review", "checklist", "run"]),
+        ("review.checklist.list", &["review", "checklist", "list"]),
+        ("review.record.add", &["review", "record", "add"]),
+        ("review.record.finding", &["review", "record", "finding"]),
+        ("review.record.close", &["review", "record", "resolve"]),
+        ("review.record.list", &["review", "record", "list"]),
+        ("review.record.show", &["review", "record", "show"]),
+        ("comment.add", &["comment", "add"]),
+        ("comment.list", &["comments"]),
+        ("comment.show", &["comment", "show"]),
+        ("comment.reply", &["comment", "reply"]),
+        ("comment.claim", &["comment", "claim"]),
+        ("comment.resolve", &["comment", "resolve"]),
+        ("comment.reject", &["comment", "reject"]),
+        ("comment.reopen", &["comment", "reopen"]),
+        ("comment.edit", &["comment", "edit"]),
+        ("comment.delete", &["comment", "delete"]),
+        ("comment.apply", &["comment", "apply"]),
+        ("assuming", &["assume"]),
         ("activity.log", &["history"]),
         ("undo", &["undo"]),
         ("redo", &["redo"]),
@@ -1165,8 +1363,8 @@ fn an_alias_named_self_is_refused() {
 
 /// A two-pin resistor drawn as a box, as ops.
 const RESISTOR: &str = r#"[
-    {"op": "add", "pin": "1", "type": "passive", "at": ["0", "3.81"], "side": "down", "length": "1.27 mm"},
-    {"op": "add", "pin": "2", "type": "passive", "at": ["0", "-3.81"], "side": "up", "length": "1.27 mm"},
+    {"op": "add", "pin": "1", "type": "passive", "at": ["0", "3.81"], "side": "up", "length": "1.27 mm"},
+    {"op": "add", "pin": "2", "type": "passive", "at": ["0", "-3.81"], "side": "down", "length": "1.27 mm"},
     {"op": "add", "graphic": "rect", "start": ["-1.016", "2.54"], "end": ["1.016", "-2.54"]}
 ]"#;
 
@@ -1284,6 +1482,1363 @@ fn r0402(step: &str) -> String {
         "models": [{"model": {"step": {"path": "library/models/r_0402.step", "blake3": blake3::hash(step.as_bytes()).to_hex().to_string()}}}]
     });
     ryueda::canonical::to_string(&v)
+}
+
+/// Testbenches from the CLI, both ways (ryueda 12.C): made by ops, net
+/// references written without the design's prefix, shown by ID or name
+/// and listed, edited, refused with their faults' codes and pointers,
+/// deleted, and the delete undone through the daemon's log.
+#[test]
+fn testbenches_from_the_cli() {
+    let p = Pair::breakout();
+    let ops = json!([
+        {"op": "add", "source": "vdd", "kind": "v", "at": ["rail:v3v3", "rail:gnd"], "dc": "3.3 V"},
+        {"op": "add", "load": "cbus", "kind": "c", "at": ["board:sda", "rail:gnd"], "value": "50 pF"},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "20 us"},
+        {"op": "add", "probe": "sda", "net": "sda"},
+        {"op": "add", "measure": "rise", "of": "sda", "what": "rise_time", "analysis": "tran",
+         "unit": "ns", "low": 0.3, "high": 0.7, "limits": {"max": 1000}}
+    ])
+    .to_string();
+    let made = p.ok(&[
+        "sim", "create", "I2C rise", "--design", "board", "--ground", "rail:gnd", "--id", "i2c",
+        "--ops", &ops,
+    ]);
+    assert_eq!(made["path"], "sims/i2c.json");
+    assert_eq!(made["bench"]["loads"][0]["at"], json!(["sda", "rail:gnd"]));
+    let shown = p.ok(&["sim", "show", "I2C rise"]);
+    assert_eq!(
+        (&shown["sim"], &shown["faults"]),
+        (&json!("i2c"), &json!([]))
+    );
+    assert_eq!(shown["bench"], made["bench"]);
+    let list = p.ok(&["sim", "list"]);
+    assert_eq!(
+        list["sims"],
+        json!([{"id": "i2c", "path": "sims/i2c.json", "name": "I2C rise", "design": "board",
+                "analyses": ["tran"], "measures": 1, "faults": []}])
+    );
+    let edited = p.ok(&[
+        "sim",
+        "edit",
+        "i2c",
+        "--name",
+        "I2C bus",
+        "--ops",
+        r#"[{"op": "set", "measure": "rise", "limits": {"max": 300}}]"#,
+    ]);
+    assert_eq!(edited["name"], "I2C bus");
+    assert_eq!(
+        edited["bench"]["measures"][0]["limits"]["max"].as_f64(),
+        Some(300.0)
+    );
+    // Refusals name the file's place, or the op's.
+    let e = p.fails(
+        &[
+            "sim",
+            "edit",
+            "i2c",
+            "--ops",
+            r#"[{"op": "add", "probe": "x", "net": "nope"}]"#,
+        ],
+        "sim_net_not_found",
+        1,
+    );
+    assert_eq!(
+        (
+            &e["details"]["net"],
+            &e["details"]["pointer"],
+            &e["details"]["path"]
+        ),
+        (
+            &json!("nope"),
+            &json!("/probes/1/net"),
+            &json!("sims/i2c.json")
+        )
+    );
+    let e = p.fails(
+        &[
+            "sim",
+            "edit",
+            "i2c",
+            "--ops",
+            r#"[{"op": "set", "measure": "rise", "analysis": "ac"}]"#,
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(e["details"]["reason"], "unknown_analysis");
+    let e = p.fails(
+        &[
+            "sim",
+            "edit",
+            "i2c",
+            "--ops",
+            r#"[{"op": "remove", "probe": "nope"}]"#,
+        ],
+        "not_found",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/0/probe");
+    p.fails(
+        &["sim", "create", "X", "--ground", "nope"],
+        "sim_net_not_found",
+        1,
+    );
+    p.fails(
+        &["sim", "create", "X", "--ground", "rail:gnd", "--id", "i2c"],
+        "duplicate_id",
+        1,
+    );
+    p.fails(&["sim", "show", "nope"], "not_found", 1);
+    p.fails(&["sim", "edit", "i2c"], "invalid_param", 1);
+    // Nothing refused was written.
+    assert_eq!(p.ok(&["sim", "show", "i2c"])["bench"], edited["bench"]);
+    let gone = p.ok(&["sim", "delete", "I2C bus"]);
+    assert_eq!(gone["deleted"], true);
+    assert_eq!(p.ok(&["sim", "list"])["sims"], json!([]));
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (code, back) = p.run_in(&p.daemon, "board", &["sim", "show", "i2c"]);
+    assert_eq!(code, 0, "{back}");
+    assert_eq!(back["result"]["bench"], edited["bench"]);
+}
+
+impl Pair {
+    /// [`Pair::projects`] with a design `d` (root block `top`) for
+    /// testbenches: rails `vin` and `gnd`; `l1` (1 uH, inferred) from vin
+    /// to `a`, `r1` (10k, inferred) from `a` to `out`; `r2`, a built-in R
+    /// whose library value is KiCad's placeholder `R`, placed as 10k from
+    /// `out` to gnd; `c1` (1 nF, inferred) across it; `u1` with no
+    /// binding; `r3` excluded by its own `sim` parameter; `h1` excluded
+    /// by its binding.
+    fn with_testbench_design() -> Pair {
+        let p = Pair::projects();
+        p.ok(&["symbol", "create", "R", "--ops", RESISTOR]);
+        for (name, prefix, value) in [
+            ("R 10k", "R", "10k"),
+            ("C 1n", "C", "1nF"),
+            ("L 1u", "L", "1uH"),
+            ("R", "R", "R"),
+        ] {
+            p.ok(&[
+                "libcomp", "create", name, "--symbol", "r", "--prefix", prefix, "--value", value,
+            ]);
+        }
+        for (name, prefix) in [("U", "U"), ("MH", "H")] {
+            p.ok(&[
+                "libcomp", "create", name, "--symbol", "r", "--prefix", prefix,
+            ]);
+        }
+        p.ok(&["libcomp", "sim", "set", "r", "--builtin", "r"]);
+        p.ok(&["libcomp", "sim", "set", "mh", "--exclude"]);
+        p.ok(&["rail", "add", "VIN", "--id", "vin", "--voltage", "10 V"]);
+        p.ok(&["rail", "add", "GND", "--id", "gnd"]);
+        p.ok(&["block", "create", "Top", "--id", "top"]);
+        p.ok(&["net", "add", "top", "A", "--id", "a"]);
+        p.ok(&["net", "add", "top", "OUT", "--id", "out"]);
+        let parts: [(&str, &str, &[&str], [&str; 2]); 7] = [
+            ("l1", "l_1u", &[], ["rail:vin", "A"]),
+            ("r1", "r_10k", &[], ["A", "OUT"]),
+            ("r2", "r", &["--value", "10k"], ["OUT", "rail:gnd"]),
+            ("c1", "c_1n", &[], ["OUT", "rail:gnd"]),
+            ("u1", "u", &[], ["OUT", "rail:gnd"]),
+            (
+                "r3",
+                "r_10k",
+                &["--param", "sim=exclude"],
+                ["rail:vin", "rail:gnd"],
+            ),
+            ("h1", "mh", &[], ["rail:vin", "rail:gnd"]),
+        ];
+        for (id, of, extra, [one, two]) in parts {
+            let mut args = vec!["component", "add", "top", "--of", of, "--id", id];
+            args.extend(extra);
+            p.ok(&args);
+            p.ok(&["connect", &format!("top/{id}/1"), one]);
+            p.ok(&["connect", &format!("top/{id}/2"), two]);
+        }
+        p.ok(&["design", "create", "Divider", "--root", "top", "--id", "d"]);
+        p
+    }
+}
+
+/// Testbenches run (ryueda 12.C), in process and through the daemon: a
+/// divider's operating point with a pin's and a source's current, the
+/// parts inferred, excluded and left out, a placed value over a
+/// library's, an RC's step against its closed form, a model file that
+/// includes another, refusals naming the part or the net, and `sim
+/// netlist`'s text the same bytes every time.
+#[test]
+fn testbenches_run_from_the_cli() {
+    let p = Pair::with_testbench_design();
+    let div = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"], "dc": "10 V"},
+        {"op": "add", "analysis": "op", "kind": "op"},
+        {"op": "add", "probe": "out", "net": "out"},
+        {"op": "add", "probe": "ir2", "pin": "r2/1"},
+        {"op": "add", "probe": "iv", "source": "vin"}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim", "create", "Divider", "--ground", "rail:gnd", "--id", "div", "--ops", &div,
+    ]);
+    let ran = p.ok(&["sim", "run", "div"]);
+    let op = &ran["analyses"][0];
+    assert_eq!(
+        (&op["id"], &op["kind"], &op["points"]),
+        (&json!("op"), &json!("op"), &json!(1))
+    );
+    let at = |probe: &str| op["probes"][probe][0].as_f64().unwrap();
+    assert!((at("out") - 5.0).abs() < 1e-9, "{op}");
+    // 0.5 mA into r2 at pin 1, and out of the source's plus side.
+    assert!((at("ir2") - 5e-4).abs() < 1e-12, "{op}");
+    assert!((at("iv") + 5e-4).abs() < 1e-12, "{op}");
+    let refs = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["component"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(refs(&ran["inferred"]), ["d:c1", "d:l1", "d:r1"]);
+    assert_eq!(
+        ran["inferred"][0],
+        json!({"component": "d:c1", "refdes": "C1", "libcomp": "lib/self/libcomp/c_1n",
+               "builtin": "c", "value": "1nF"})
+    );
+    assert_eq!(refs(&ran["excluded"]), ["d:h1", "d:r3"]);
+    assert_eq!(
+        (&ran["excluded"][0]["by"], &ran["excluded"][1]["by"]),
+        (&json!("binding"), &json!("parameter"))
+    );
+    assert_eq!(refs(&ran["missing"]), ["d:u1"]);
+    // A part left out is a finding (12.C part 4), not a warning beside it.
+    assert_eq!(ran["warnings"], json!([]));
+    let found: Vec<(&Value, &Value, &Value)> = ran["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| (&w["code"], &w["severity"], &w["details"]["component"]))
+        .collect();
+    assert_eq!(
+        found,
+        [(
+            &json!("sim_model_missing"),
+            &json!("warning"),
+            &json!("d:u1")
+        )]
+    );
+    assert_eq!(ran["passed"], true);
+
+    // The RC: 10 V through 5 kΩ (r1 beside r2) into 1 nF, a 5 µs step.
+    let rc = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"],
+         "wave": {"pulse": ["0", "10 V", "0", "1 ns", "1 ns", "1 s", "2 s"]}},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "25 us", "max_step": "50 ns"},
+        {"op": "add", "probe": "out", "net": "out"}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim", "create", "RC", "--ground", "rail:gnd", "--id", "rc", "--ops", &rc,
+    ]);
+    let ran = p.ok(&["sim", "run", "RC"]);
+    let tran = &ran["analyses"][0];
+    assert_eq!(tran["scale"], "time");
+    let (x, out) = (
+        tran["x"].as_array().unwrap(),
+        tran["probes"]["out"].as_array().unwrap(),
+    );
+    assert!(x.len() > 100 && x.len() == out.len(), "{}", x.len());
+    for (t, v) in x.iter().zip(out) {
+        let (t, v) = (t.as_f64().unwrap(), v.as_f64().unwrap());
+        let want = 5.0 * (1.0 - ryu_math::exp(-t / 5e-6));
+        assert!((v - want).abs() < 0.02, "t {t}: {v} against {want}");
+    }
+    assert!(tran["log"]["accepted"].as_u64().unwrap() > 0);
+
+    // A placement without its own value reads the library's placeholder.
+    p.ok(&["component", "add", "top", "--of", "r", "--id", "r5"]);
+    p.ok(&["connect", "top/r5/1", "OUT"]);
+    p.ok(&["connect", "top/r5/2", "rail:gnd"]);
+    let e = p.fails(&["sim", "run", "div"], "sim_value_invalid", 1);
+    assert_eq!(
+        (
+            &e["details"]["component"],
+            &e["details"]["value"],
+            &e["details"]["sim"]
+        ),
+        (&json!("d:r5"), &json!("R"), &json!("div"))
+    );
+    p.ok(&["component", "delete", "top/r5"]);
+
+    // A subcircuit in a file another includes: a buffer of gain 2.
+    p.write(
+        "board/library/spice/amp.lib",
+        "* buffers\n.include amp_parts.lib\n",
+    );
+    p.write(
+        "board/library/spice/amp_parts.lib",
+        ".subckt BUF in out\ne1 out 0 in 0 2\nrl out 0 1k\n.ends\n",
+    );
+    p.ok(&["libcomp", "create", "Buf", "--symbol", "r", "--prefix", "U"]);
+    p.ok(&[
+        "libcomp",
+        "sim",
+        "set",
+        "buf",
+        "--model",
+        "amp.lib:BUF",
+        "--pins",
+        "1,2",
+    ]);
+    p.ok(&["component", "add", "top", "--of", "buf", "--id", "a1"]);
+    p.ok(&["net", "add", "top", "AMP", "--id", "amp"]);
+    p.ok(&["connect", "top/a1/1", "OUT"]);
+    p.ok(&["connect", "top/a1/2", "AMP"]);
+    p.ok(&[
+        "sim",
+        "edit",
+        "div",
+        "--ops",
+        r#"[{"op": "add", "probe": "amp", "net": "amp"}]"#,
+    ]);
+    let ran = p.ok(&["sim", "run", "div"]);
+    let amp = ran["analyses"][0]["probes"]["amp"][0].as_f64().unwrap();
+    assert!((amp - 10.0).abs() < 1e-9, "{ran}");
+
+    // The text a run runs, its includes absolute: the same bytes again,
+    // and in a file with --out.
+    let net = p.ok(&["sim", "netlist", "div"]);
+    assert_eq!(p.ok(&["sim", "netlist", "div"]), net);
+    let abs = |file: &str| {
+        let sep = std::path::MAIN_SEPARATOR;
+        format!("<root>{sep}board{sep}library{sep}spice{sep}{file}")
+    };
+    assert_eq!(
+        net["text"],
+        format!(
+            "* ryueda testbench div (Divider), design d\n\
+         * node 0 = d:rail:gnd\n\
+         * node a = d:a\n\
+         * node amp = d:amp\n\
+         * node out = d:out\n\
+         * node out_ir2 = d:out\n\
+         * node rail_vin = d:rail:vin\n\
+         .include \"{}\"\n\
+         x_a1 out amp buf\n\
+         c_c1 out 0 1e-9\n\
+         l_l1 rail_vin a 0.000001\n\
+         r_r1 a out 10000\n\
+         v_probe_ir2 out out_ir2 0\n\
+         r_r2 out_ir2 0 10000\n\
+         v_vin rail_vin 0 dc 10\n\
+         .op\n\
+         .end\n",
+            abs("amp.lib")
+        )
+    );
+    assert_eq!(
+        net["includes"],
+        json!([
+            {"name": "amp.lib", "path": "library/spice/amp.lib",
+             "file": abs("amp.lib"),
+             "blake3": blake3::hash(b"* buffers\n.include amp_parts.lib\n").to_hex().to_string()},
+            {"name": "amp_parts.lib", "path": "library/spice/amp_parts.lib",
+             "file": abs("amp_parts.lib"),
+             "blake3": blake3::hash(b".subckt BUF in out\ne1 out 0 in 0 2\nrl out 0 1k\n.ends\n").to_hex().to_string()},
+            {"name": "library/spice/amp.lib", "path": "library/spice/amp.lib",
+             "file": abs("amp.lib"),
+             "blake3": blake3::hash(b"* buffers\n.include amp_parts.lib\n").to_hex().to_string()},
+        ])
+    );
+    let written = p.ok(&["sim", "netlist", "div", "--out", "div.cir"]);
+    assert_eq!(
+        (&written["out"], written.get("text")),
+        (&json!("div.cir"), None)
+    );
+    let file = fs::read_to_string(p.direct.join("board/div.cir")).unwrap();
+    assert_eq!(
+        file.replace(p.direct.to_str().unwrap(), "<root>"),
+        net["text"].as_str().unwrap()
+    );
+
+    // A model file that no longer defines the binding's subcircuit: the
+    // refusal names the part's library component.
+    p.write("board/library/spice/amp_parts.lib", "* nothing\n");
+    let e = p.fails(&["sim", "run", "div"], "sim_model_not_found", 1);
+    assert_eq!(e["details"]["path"], "library/components/buf.json");
+    p.write(
+        "board/library/spice/amp_parts.lib",
+        ".subckt BUF in out\ne1 out 0 in 0 2\nrl out 0 1k\n.ends\n",
+    );
+    // A net the testbench names that the design no longer has.
+    p.write(
+        "board/sims/bad.json",
+        "{\n  \"design\": \"d\",\n  \"format\": 1,\n  \"ground\": \"nope\",\n  \"kind\": \"ryueda.sim\",\n  \"name\": \"Bad\"\n}\n",
+    );
+    let e = p.fails(&["sim", "run", "bad"], "sim_net_not_found", 1);
+    assert_eq!(
+        (&e["details"]["net"], &e["details"]["path"]),
+        (&json!("nope"), &json!("sims/bad.json"))
+    );
+    p.fails(&["sim", "netlist", "bad"], "sim_net_not_found", 1);
+    p.fails(&["sim", "run", "nope"], "not_found", 1);
+}
+
+/// A measure's value in a run's answer, and its verdict.
+fn measured(ran: &Value, id: &str) -> (f64, String) {
+    let m = ran["measures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == id)
+        .unwrap_or_else(|| panic!("no measure {id}: {ran}"));
+    (
+        m["value"].as_f64().unwrap(),
+        m["verdict"].as_str().unwrap().to_owned(),
+    )
+}
+
+/// Round sim-1's finding: an open-drain driver letting go, written as
+/// an agent would, with a switch load (12.C Task 55). SDA is held low
+/// through 10 Ω until 1 µs, then the pull-up charges the line: its rise
+/// from 0.99 V to 2.31 V is the closed form's, 479.58 ns with 4k7, and
+/// 4956.2 ns with 47 kΩ, with nothing tuned to the pull-up.
+#[test]
+fn a_switch_load_lets_an_open_drain_line_go_whatever_its_pull_up() {
+    let p = Pair::breakout();
+    for (path, text) in breakout_sim::files() {
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout_sim::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ops = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"], "dc": "5 V"},
+        {"op": "add", "source": "vdd", "kind": "v", "at": ["rail:v3v3", "rail:gnd"], "dc": "3.3 V"},
+        {"op": "add", "load": "c_sda", "kind": "c", "at": ["sda", "rail:gnd"], "value": "100 pF"},
+        {"op": "add", "load": "od", "kind": "s", "at": ["sda", "rail:gnd"], "off": "1 us", "ron": "10 ohm"},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "40 us", "max_step": "2 ns"},
+        {"op": "add", "probe": "sda", "net": "sda"},
+        {"op": "add", "measure": "rise", "of": "sda", "what": "rise_time", "analysis": "tran",
+         "unit": "ns", "from": "1 us", "low": "0.99 V", "high": "2.31 V", "limits": {"max": 1000}}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim",
+        "create",
+        "Open drain",
+        "--design",
+        "board",
+        "--ground",
+        "rail:gnd",
+        "--id",
+        "od",
+        "--ops",
+        &ops,
+    ]);
+    let rise = |ran: &Value| -> f64 {
+        let m = ran["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == "rise")
+            .unwrap_or_else(|| panic!("{ran}"));
+        m["value"].as_f64().unwrap_or_else(|| panic!("{m}"))
+    };
+    let ran = p.ok(&["sim", "run", "od"]);
+    let t = rise(&ran);
+    assert!((t - 479.58).abs() < 0.01 * 479.58, "{t} ns: {ran}");
+    assert_eq!(ran["passed"], true, "{ran}");
+    // The netlist: a switch, its model and its control, 1 V until 1 µs.
+    let net = p.ok(&["sim", "netlist", "od"]);
+    let text = net["text"].as_str().unwrap_or_else(|| panic!("{net}"));
+    assert!(text.contains(" sw vt=0.5 vh=0 ron=10 roff="), "{text}");
+    assert!(
+        text.contains("pwl(0.0 1.0 1e-6 1.0 1.000001e-6 0.0)"),
+        "{text}"
+    );
+    // The weak pull-ups: the same switch, nothing retuned, a slow rise.
+    for args in breakout_sim::weak() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ran = p.ok(&["sim", "run", "od"]);
+    let t = rise(&ran);
+    assert!((t - 4956.2).abs() < 0.01 * 4956.2, "{t} ns: {ran}");
+    assert_eq!(ran["passed"], false, "{ran}");
+    // A switch with neither time, a value, or ron above roff is refused.
+    for (load, reason) in [
+        (
+            json!({"op": "add", "load": "s2", "kind": "s", "at": ["scl", "rail:gnd"]}),
+            "missing_param",
+        ),
+        (
+            json!({"op": "add", "load": "s2", "kind": "s", "at": ["scl", "rail:gnd"], "on": "1 us", "value": "1k"}),
+            "not_taken",
+        ),
+        (
+            json!({"op": "add", "load": "s2", "kind": "s", "at": ["scl", "rail:gnd"], "on": "1 us", "ron": "1 Mohm", "roff": "1k"}),
+            "reversed",
+        ),
+    ] {
+        let e = p.fails(
+            &["sim", "edit", "od", "--ops", &json!([load]).to_string()],
+            "invalid_document",
+            1,
+        );
+        assert!(e.to_string().contains(reason), "{reason}: {e}");
+    }
+}
+
+/// The breakout's I²C bus (ryueda 12.C, `support/breakout_sim.rs`), in
+/// process and through the daemon: with its 4.7 kΩ pull-ups each line
+/// rises from 0.99 V to 2.31 V (30 % and 70 % of its 3.3 V VDD) in
+/// 480 ns, its closed form within 1 %, under
+/// standard mode's 1000 ns; swapped to 47 kΩ, ten times slower, each
+/// measure fails as a `sim_measure` finding and the testbench with it;
+/// swapped back, it passes again.
+#[test]
+fn the_breakouts_i2c_bus_rises_in_time_with_its_pull_ups_and_not_with_weak_ones() {
+    let p = Pair::breakout();
+    for (path, text) in breakout_sim::files() {
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout_sim::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ran = p.ok(&["sim", "run", "i2c"]);
+    let listed = |key: &str| -> Vec<String> {
+        ran[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["component"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(listed("excluded"), ["board:u2"], "{ran}");
+    assert_eq!(listed("missing"), Vec::<String>::new(), "{ran}");
+    assert_eq!(
+        listed("inferred"),
+        ["board:c2", "board:c3", "board:s1/c1"],
+        "{ran}"
+    );
+    // Round sim-1: every part reached, bound ones too, with how it
+    // simulates and the value or model it runs with.
+    let parts = ran["parts"].as_array().unwrap();
+    let how: Vec<(&str, &str)> = parts
+        .iter()
+        .map(|x| (x["component"].as_str().unwrap(), x["how"].as_str().unwrap()))
+        .collect();
+    for (c, h) in [
+        ("board:c2", "inferred"),
+        ("board:c3", "inferred"),
+        ("board:s1/c1", "inferred"),
+        ("board:u2", "excluded"),
+        ("board:r1", "bound"),
+        ("board:r2", "bound"),
+    ] {
+        assert!(how.contains(&(c, h)), "{c} {h}: {how:?}");
+    }
+    let r1 = parts.iter().find(|x| x["component"] == "board:r1").unwrap();
+    assert_eq!(
+        (&r1["builtin"], &r1["value"], &r1["refdes"]),
+        (&json!("r"), &json!("4k7"), &json!("R1")),
+        "{r1}"
+    );
+    let models: Vec<&Value> = parts.iter().filter(|x| x["model"].is_string()).collect();
+    assert!(
+        models
+            .iter()
+            .any(|x| x["model"] == "BME280_PINS" && x["file"] == "library/spice/ryu_i2c.lib"),
+        "{models:?}"
+    );
+    let total = ["inferred", "excluded", "missing"]
+        .iter()
+        .map(|k| ran[*k].as_array().unwrap().len())
+        .sum::<usize>()
+        + how.iter().filter(|(_, h)| *h == "bound").count();
+    assert_eq!(parts.len(), total, "{ran}");
+    let want = breakout_sim::rise_time(4.7e3) * 1e9;
+    for id in ["sda_rise", "scl_rise"] {
+        let (ns, verdict) = measured(&ran, id);
+        println!("{id}: {ns} ns, ideally {want}");
+        assert!(
+            (ns - want).abs() < 0.01 * want,
+            "{id}: {ns} ns against {want}"
+        );
+        assert_eq!(verdict, "pass", "{ran}");
+    }
+    assert_eq!(
+        (&ran["passed"], &ran["findings"]),
+        (&json!(true), &json!([]))
+    );
+
+    // Too weak: ten times the time constant.
+    for args in breakout_sim::weak() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ran = p.ok(&["sim", "run", "i2c"]);
+    let want = breakout_sim::rise_time(47e3) * 1e9;
+    for id in ["sda_rise", "scl_rise"] {
+        let (ns, verdict) = measured(&ran, id);
+        println!("{id}, weak: {ns} ns, ideally {want}");
+        assert!(
+            (ns - want).abs() < 0.01 * want,
+            "{id}: {ns} ns against {want}"
+        );
+        assert_eq!(verdict, "fail", "{ran}");
+    }
+    let found: Vec<(&Value, &Value)> = ran["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (&f["id"], &f["code"]))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (&json!("sim:i2c:sda_rise"), &json!("sim_measure")),
+            (&json!("sim:i2c:scl_rise"), &json!("sim_measure"))
+        ],
+        "{ran}"
+    );
+    assert_eq!(ran["passed"], false);
+
+    for args in breakout_sim::strong() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    assert_eq!(p.ok(&["sim", "run", "i2c"])["passed"], true);
+}
+
+/// Round sim-1: the breakout with its LDO excluded and no source on VIN
+/// leaves VIN holding only C2, and the run is refused as `sim_singular`
+/// there. The refusal names U2, the part left out that touches VIN, and
+/// suggests a source on `rail:vin`.
+#[test]
+fn a_singular_net_names_the_parts_left_out_on_it() {
+    let p = Pair::breakout();
+    for (path, text) in breakout_sim::files() {
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout_sim::bindings() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ops = json!([
+        {"op": "add", "source": "vdd", "kind": "v", "at": ["rail:v3v3", "rail:gnd"], "dc": "3.3 V"},
+        {"op": "add", "analysis": "op", "kind": "op"},
+        {"op": "add", "probe": "sda", "net": "sda"}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim",
+        "create",
+        "VIN floats",
+        "--design",
+        "board",
+        "--ground",
+        "rail:gnd",
+        "--id",
+        "nvin",
+        "--ops",
+        &ops,
+    ]);
+    let ran = p.ok(&["sim", "run", "nvin"]);
+    assert_eq!(ran["passed"], false, "{ran}");
+    let f = &ran["findings"][0];
+    assert_eq!(
+        (&f["code"], &f["details"]["cause"]),
+        (&json!("sim_failed"), &json!("sim_singular")),
+        "{ran}"
+    );
+    let e = &f["details"]["error"];
+    assert_eq!(e["details"]["net"], "board:rail:vin", "{e}");
+    assert_eq!(
+        e["details"]["left_out"],
+        json!([{"component": "board:u2", "refdes": "U2", "how": "excluded"}]),
+        "{e}"
+    );
+    for m in [&e["message"], &f["message"]] {
+        let m = m.as_str().unwrap();
+        assert!(
+            m.contains("U2") && m.contains("excluded") && m.contains("a source on rail:vin"),
+            "{m}"
+        );
+    }
+}
+
+/// The Sallen-Key low-pass (ryueda 12.C, `support/sallen_key.rs`), in
+/// process and through the daemon: its AC response through the
+/// GBW-limited macromodel is the ideal closed form's (f0 1.073 kHz, Q
+/// 0.742) within the tolerance the macromodel's 10 MHz allows, at 100 Hz,
+/// 1 kHz and 10 kHz and in its −3 dB bandwidth, and every limit passes.
+#[test]
+fn a_sallen_keys_response_is_its_closed_form() {
+    let p = Pair::projects();
+    for (path, text) in sallen_key::files() {
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in sallen_key::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let ran = p.ok(&["sim", "run", "ac"]);
+    assert_eq!(ran["passed"], true, "{ran}");
+    assert_eq!(ran["analyses"][0]["points"], 401, "{ran}");
+    for (id, f) in [("g100", 100.0), ("g1k", 1e3), ("g10k", 1e4)] {
+        let (db, verdict) = measured(&ran, id);
+        let (want, tol) = (sallen_key::gain_db(f), sallen_key::gain_tolerance(f));
+        println!("{id}: {db} dB, ideally {want} ± {tol}");
+        assert!(
+            (db - want).abs() <= tol,
+            "{id}: {db} dB against {want} ± {tol}"
+        );
+        assert_eq!(verdict, "pass");
+    }
+    let (hz, verdict) = measured(&ran, "bw");
+    let want = sallen_key::bandwidth(10.0);
+    let tol = sallen_key::bandwidth_tolerance();
+    println!("bandwidth: {hz} Hz, ideally {want} ± {}", tol * want);
+    assert!(
+        (hz - want).abs() <= tol * want,
+        "bandwidth {hz} Hz against {want} ± {}",
+        tol * want
+    );
+    assert_eq!(verdict, "pass");
+}
+
+/// Testbenches' measures, findings and files (ryueda 12.C), in process
+/// and through the daemon: an RC's rise time against RC·ln 9, a limit
+/// failed as `sim_measure` with its deterministic ID, a crossing never
+/// reached as `sim_measure` with no value, a run the engine refuses as
+/// `sim_failed`, `--brief` without vectors, and `--out` writing each
+/// analysis's CSV, JSON, SVG and PNG.
+#[test]
+fn testbench_measures_findings_and_files_from_the_cli() {
+    let p = Pair::with_testbench_design();
+    // 10 V through r1 into r2 beside c1: 5 V through 5 kΩ into 1 nF, τ = 5 µs.
+    let rc = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"],
+         "wave": {"pulse": ["0", "10 V", "0", "1 ns", "1 ns", "1 s", "2 s"]}},
+        {"op": "add", "analysis": "op", "kind": "op"},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "100 us", "max_step": "50 ns"},
+        {"op": "add", "probe": "out", "net": "out"},
+        {"op": "add", "measure": "rise", "of": "out", "what": "rise_time", "analysis": "tran",
+         "unit": "ns", "limits": {"max": 20000}},
+        {"op": "add", "measure": "slow", "of": "out", "what": "rise_time", "analysis": "tran",
+         "unit": "us", "limits": {"max": 10}},
+        {"op": "add", "measure": "late", "of": "out", "what": "crossing", "analysis": "tran",
+         "unit": "us", "level": "9 V"},
+        {"op": "add", "measure": "top", "of": "out", "what": "max", "analysis": "tran",
+         "unit": "V"}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim", "create", "RC", "--ground", "rail:gnd", "--id", "rc", "--ops", &rc,
+    ]);
+    let ran = p.ok(&["sim", "run", "rc"]);
+    let m = |id: &str| -> Value {
+        ran["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    // 5 µs·ln 9 is 10.986 µs: within 20 µs, over 10 µs.
+    let rise = m("rise");
+    assert!(
+        (rise["value"].as_f64().unwrap() - 5000.0 * ryu_math::ln(9.0)).abs() < 10.0,
+        "{rise}"
+    );
+    assert_eq!(
+        (&rise["verdict"], rise.get("finding")),
+        (&json!("pass"), None)
+    );
+    let slow = m("slow");
+    assert_eq!(
+        (&slow["verdict"], &slow["finding"]),
+        (&json!("fail"), &json!("sim:rc:slow"))
+    );
+    let late = m("late");
+    assert_eq!(
+        (&late["verdict"], &late["reason"], late.get("value")),
+        (&json!("unmeasured"), &json!("no_crossing"), None)
+    );
+    assert_eq!(m("top")["verdict"], "report");
+    assert!((m("top")["value"].as_f64().unwrap() - 5.0).abs() < 1e-3);
+    let codes: Vec<(&str, &str)> = ran["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["code"].as_str().unwrap(), f["id"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        codes[..2],
+        [
+            ("sim_measure", "sim:rc:slow"),
+            ("sim_measure", "sim:rc:late")
+        ]
+    );
+    assert_eq!(codes[2].0, "sim_model_missing");
+    let f = &ran["findings"][0];
+    assert_eq!(
+        (
+            &f["severity"],
+            &f["design"],
+            &f["details"]["max"],
+            &f["details"]["unit"]
+        ),
+        (&json!("error"), &json!("d"), &json!(10.0), &json!("us"))
+    );
+    assert_eq!(f["details"]["value"], slow["value"]);
+    assert_eq!(
+        (&ran["passed"], &ran["errors"], &ran["waived"]),
+        (&json!(false), &json!(2), &json!(0))
+    );
+
+    // --brief: measures and verdicts, no vectors.
+    let brief = p.ok(&["sim", "run", "rc", "--brief"]);
+    assert_eq!(brief["measures"], ran["measures"]);
+    assert_eq!(brief["findings"], ran["findings"]);
+    assert_eq!(brief["analyses"][1]["points"], ran["analyses"][1]["points"]);
+    assert!(
+        brief["analyses"][1].get("x").is_none() && brief["analyses"][1].get("probes").is_none()
+    );
+    // Round sim-2: brief means brief: no parts lists and no warnings, only
+    // the measures, the findings and whether it passed.
+    for k in ["parts", "inferred", "excluded", "missing", "warnings"] {
+        assert!(brief.get(k).is_none(), "{k} in a brief answer: {brief}");
+    }
+    assert_eq!(brief["passed"], ran["passed"]);
+
+    // --out: each analysis's CSV and JSON, and each sweep's SVG and PNG.
+    let out = p.ok(&["sim", "run", "rc", "--out", "plots"]);
+    assert_eq!(out["out"], "plots");
+    assert_eq!(
+        out["files"],
+        json!([
+            "op.csv",
+            "op.json",
+            "tran.csv",
+            "tran.json",
+            "tran.svg",
+            "tran.png"
+        ])
+    );
+    for top in [&p.direct, &p.daemon] {
+        let dir = top.join("board/plots");
+        let csv = fs::read_to_string(dir.join("tran.csv")).unwrap();
+        let rows: Vec<&str> = csv.lines().collect();
+        assert_eq!(rows[0], "time,out");
+        assert_eq!(
+            rows.len() - 1,
+            ran["analyses"][1]["points"].as_u64().unwrap() as usize
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("op.csv"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        let j: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("tran.json")).unwrap()).unwrap();
+        assert_eq!(j["x"], ran["analyses"][1]["x"]);
+        assert_eq!(j["probes"]["out"], ran["analyses"][1]["probes"]["out"]);
+        let svg = fs::read_to_string(dir.join("tran.svg")).unwrap();
+        assert!(svg.contains(">RC (rc): tran</text>") && svg.contains(">time (\u{b5}s)</text>"));
+        let png = fs::read(dir.join("tran.png")).unwrap();
+        assert_eq!(&png[1..4], b"PNG");
+    }
+    let png = |top: &std::path::Path| fs::read(top.join("board/plots/tran.png")).unwrap();
+    assert_eq!(png(&p.direct), png(&p.daemon));
+
+    // A run the engine refuses: sim_failed, with the refusal as its cause.
+    p.write(
+        "board/sims/capped.json",
+        "{\n  \"analyses\": [\n    {\n      \"id\": \"tran\",\n      \"kind\": \"tran\",\n      \"stop\": \"100 us\"\n    }\n  ],\n  \"design\": \"d\",\n  \"format\": 1,\n  \"ground\": \"rail:gnd\",\n  \"kind\": \"ryueda.sim\",\n  \"limits\": {\n    \"time_points\": 10\n  },\n  \"name\": \"Capped\"\n}\n",
+    );
+    let ran = p.ok(&["sim", "run", "capped"]);
+    let f = &ran["findings"][0];
+    assert_eq!(
+        (
+            &f["code"],
+            &f["id"],
+            &f["details"]["cause"],
+            &f["details"]["analysis"]
+        ),
+        (
+            &json!("sim_failed"),
+            &json!("sim:capped"),
+            &json!("sim_cap_exceeded"),
+            &json!("tran")
+        )
+    );
+    assert_eq!(f["details"]["error"]["details"]["cap"], "time_points");
+    assert_eq!(
+        (&ran["passed"], &ran["analyses"]),
+        (&json!(false), &json!([]))
+    );
+}
+
+/// The divider's testbench `div` (ryueda 12.C): 10 V across r1 and r2,
+/// 10k each, its operating point, and `out` measured against `limits`.
+fn divider_bench(p: &Pair, limits: Value) {
+    let ops = json!([
+        {"op": "add", "source": "vin", "kind": "v", "at": ["rail:vin", "rail:gnd"], "dc": "10 V"},
+        {"op": "add", "analysis": "op", "kind": "op"},
+        {"op": "add", "probe": "out", "net": "out"},
+        {"op": "add", "measure": "half", "of": "out", "what": "value_at", "analysis": "op",
+         "unit": "V", "limits": limits}
+    ])
+    .to_string();
+    p.ok(&[
+        "sim", "create", "Divider", "--ground", "rail:gnd", "--id", "div", "--ops", &ops,
+    ]);
+}
+
+/// Testbench runs kept by their inputs (ryueda 12.C), in process and
+/// through the daemon, on one disk cache: a run's key names its entry; a
+/// testbench written again with the same bytes has the same key and
+/// answer; a value moved, in the testbench or the design, is another
+/// key; an entry that doesn't read is run again and written again.
+#[test]
+fn testbench_runs_are_kept_by_their_inputs() {
+    let p = Pair::with_testbench_design();
+    divider_bench(&p, json!({"min": 4.9, "max": 5.1}));
+    let first = p.ok(&["sim", "run", "div"]);
+    let key = first["key"].as_str().unwrap().to_owned();
+    assert_eq!(key.len(), 64);
+    let entry = p
+        .run
+        .with_file_name("cache")
+        .join("sims/v1")
+        .join(format!("{key}.json"));
+    let kept = fs::read(&entry).unwrap();
+    // The same bytes written again: the same key and answer.
+    for top in [&p.direct, &p.daemon] {
+        let f = top.join("board/sims/div.json");
+        let bytes = fs::read(&f).unwrap();
+        fs::write(&f, bytes).unwrap();
+    }
+    assert_eq!(p.ok(&["sim", "run", "div"]), first);
+    // A value moved in the testbench: another key, another answer.
+    p.ok(&[
+        "sim",
+        "edit",
+        "div",
+        "--ops",
+        r#"[{"op": "set", "source": "vin", "dc": "12 V"}]"#,
+    ]);
+    let moved = p.ok(&["sim", "run", "div"]);
+    assert_ne!(moved["key"], first["key"]);
+    assert_eq!(moved["measures"][0]["value"], 6.0);
+    assert_eq!(moved["errors"], 1);
+    // And back: the first key again, answered as before.
+    p.ok(&[
+        "sim",
+        "edit",
+        "div",
+        "--ops",
+        r#"[{"op": "set", "source": "vin", "dc": "10 V"}]"#,
+    ]);
+    assert_eq!(p.ok(&["sim", "run", "div"]), first);
+    // A value moved in the design: another key.
+    p.ok(&["component", "edit", "top/r2", "--value", "30k"]);
+    let design = p.ok(&["sim", "run", "div"]);
+    assert_ne!(design["key"], first["key"]);
+    assert_eq!(design["measures"][0]["value"], 7.5);
+    p.ok(&["component", "edit", "top/r2", "--value", "10k"]);
+    // An entry that doesn't read: a miss, run and written again.
+    fs::write(&entry, "{\"kind\": \"ryueda.sim-run\"").unwrap();
+    assert_eq!(p.ok(&["sim", "run", "div"]), first);
+    assert_eq!(fs::read(&entry).unwrap(), kept);
+}
+
+/// Watchers of `sims` hear each testbench run (ryueda 12.C): its
+/// testbench, design, key and verdict, and, run again, that the
+/// session's cache answered.
+#[test]
+fn watchers_hear_of_testbench_runs() {
+    let p = Pair::with_testbench_design();
+    divider_bench(&p, json!({"max": 4}));
+    let board = p.daemon.join("board");
+    let mut watch = ryueda_std(&p.run);
+    watch.current_dir(&board).args([
+        "--as",
+        "watcher",
+        "watch",
+        "--topic",
+        "sims",
+        "--count",
+        "2",
+        "--timeout",
+        "20",
+    ]);
+    let child = watch
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let waiting = std::thread::spawn(move || child.wait_with_output().unwrap());
+    let attached = || {
+        let (_, v) = p.run_in(&p.daemon, "board", &["participants"]);
+        v["result"]["participants"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|x| x["name"] == "watcher"))
+    };
+    for _ in 0..200 {
+        if attached() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    // Nothing says when the watcher has subscribed: run until it has
+    // heard two.
+    let mut key = Value::Null;
+    while !waiting.is_finished() {
+        let (code, v) = p.run_in(&p.daemon, "board", &["--as", "runner", "sim", "run", "div"]);
+        assert_eq!(code, 0, "{v}");
+        key = v["result"]["key"].clone();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (code, v) = parse(waiting.join().unwrap(), &p.daemon);
+    assert_eq!(code, 0, "{v}");
+    let notes = v["result"]["notifications"].as_array().unwrap();
+    assert_eq!(notes.len(), 2, "{v}");
+    for n in notes {
+        assert_eq!(n["method"], "sim.ran", "{v}");
+        let params = &n["params"];
+        assert_eq!(
+            (
+                &params["sim"],
+                &params["design"],
+                &params["key"],
+                &params["passed"]
+            ),
+            (&json!("div"), &json!("d"), &key, &json!(false)),
+            "{v}"
+        );
+        assert_eq!(
+            (&params["errors"], &params["warnings"], &params["waived"]),
+            (&json!(1), &json!(1), &json!(0)),
+            "{v}"
+        );
+        assert!(params["participant"].is_string(), "{v}");
+    }
+    // The second at least was the session's.
+    assert_eq!(notes[1]["params"]["cached"], "session", "{v}");
+}
+
+/// Testbench findings waived by their IDs (ryueda 12.C, Q4), in process
+/// and through the daemon: `erc waive` takes `sim:<bench>:<measure>` and
+/// `sim:<bench>` while the testbench and measure are in the files, with
+/// no run; a waived `sim_measure` shows as waived and the testbench
+/// passes; ERC doesn't call such a waiver unused until its measure goes.
+#[test]
+fn testbench_findings_are_waived_by_their_ids() {
+    let p = Pair::with_testbench_design();
+    divider_bench(&p, json!({"max": 4}));
+    let unused = |p: &Pair| -> Vec<String> {
+        p.ok(&["erc"])["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "waiver_unused")
+            .map(|f| f["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // Before any run: the IDs are the files'.
+    p.ok(&[
+        "erc",
+        "waive",
+        "sim:div:half",
+        "--reason",
+        "a 10 V supply here",
+    ]);
+    p.ok(&["erc", "waive", "sim:div", "--reason", "known"]);
+    for nope in ["sim:div:nope", "sim:nope", "sim:nope:half"] {
+        let e = p.fails(&["erc", "waive", nope, "--reason", "x"], "not_found", 1);
+        assert_eq!(e["details"]["finding"], nope);
+    }
+    assert_eq!(unused(&p), Vec::<String>::new());
+    let ran = p.ok(&["sim", "run", "div"]);
+    let m = &ran["measures"][0];
+    assert_eq!(
+        (&m["verdict"], &m["finding"]),
+        (&json!("fail"), &json!("sim:div:half"))
+    );
+    let f = &ran["findings"][0];
+    assert_eq!(
+        (&f["id"], &f["waived"]["reason"]),
+        (&json!("sim:div:half"), &json!("a 10 V supply here"))
+    );
+    assert_eq!(
+        (&ran["passed"], &ran["errors"], &ran["waived"]),
+        (&json!(true), &json!(0), &json!(1))
+    );
+    // erc.json reads clean with them.
+    let shown = p.ok(&["sim", "show", "div"]);
+    assert_eq!(shown["faults"], json!([]));
+    // The measure gone: its waiver is unused; the testbench's isn't.
+    p.ok(&[
+        "sim",
+        "edit",
+        "div",
+        "--ops",
+        r#"[{"op": "remove", "measure": "half"}]"#,
+    ]);
+    assert_eq!(unused(&p), ["sim:div:half"]);
+    p.ok(&["erc", "waive", "sim:div:half", "--remove"]);
+    p.ok(&["sim", "delete", "div"]);
+    assert_eq!(unused(&p), ["sim:div"]);
+}
+
+/// `check`'s report, whether it passed or failed.
+fn check_report(p: &Pair, args: &[&str]) -> Value {
+    let (code, v) = p.both_in("board", args);
+    match code {
+        0 => v["result"].clone(),
+        _ => {
+            assert_eq!(v["error"]["code"], "check_failed", "{v}");
+            v["error"]["details"]["report"].clone()
+        }
+    }
+}
+
+/// `check --sims` (ryueda 12.C), in process and through the daemon: every
+/// testbench run, a `sims` section with each one's verdict and findings,
+/// its unwaived errors counted; `erc configure --check-sims true` asks
+/// for it always (erc.json at format 2), false as before (format 1).
+#[test]
+fn check_runs_testbenches_when_asked() {
+    let p = Pair::with_testbench_design();
+    divider_bench(&p, json!({"max": 4}));
+    let plain = check_report(&p, &["check"]);
+    assert!(plain.get("sims").is_none(), "{plain}");
+    let with = check_report(&p, &["check", "--sims"]);
+    let sims = with["sims"].as_array().unwrap();
+    assert_eq!(sims.len(), 1, "{with}");
+    assert_eq!(
+        (
+            &sims[0]["sim"],
+            &sims[0]["design"],
+            &sims[0]["passed"],
+            &sims[0]["errors"],
+            &sims[0]["warnings"]
+        ),
+        (
+            &json!("div"),
+            &json!("d"),
+            &json!(false),
+            &json!(1),
+            &json!(1)
+        )
+    );
+    assert_eq!(sims[0]["findings"][0]["id"], "sim:div:half");
+    assert_eq!(
+        with["errors"].as_u64().unwrap(),
+        plain["errors"].as_u64().unwrap() + 1
+    );
+    assert_eq!(
+        with["warnings"].as_u64().unwrap(),
+        plain["warnings"].as_u64().unwrap() + 1
+    );
+    // Always, as erc.json says: written at format 2.
+    let c = p.ok(&["erc", "configure", "--check-sims", "true"]);
+    assert_eq!(c["erc"]["check"], json!({"sims": true}));
+    let erc: Value =
+        serde_json::from_slice(&fs::read(p.direct.join("board/erc.json")).unwrap()).unwrap();
+    assert_eq!(
+        (&erc["format"], &erc["check"]),
+        (&json!(2), &json!({"sims": true}))
+    );
+    let always = check_report(&p, &["check"]);
+    assert_eq!(always["sims"], with["sims"]);
+    // Waived, it passes.
+    p.ok(&["erc", "waive", "sim:div:half", "--reason", "10 V here"]);
+    let waived = check_report(&p, &["check"]);
+    assert_eq!(
+        (&waived["sims"][0]["passed"], &waived["sims"][0]["waived"]),
+        (&json!(true), &json!(1))
+    );
+    assert_eq!(waived["errors"], plain["errors"]);
+    // Off again: format 1, the waiver kept.
+    let c = p.ok(&["erc", "configure", "--check-sims", "false"]);
+    assert!(c["erc"].get("check").is_none(), "{c}");
+    let erc: Value =
+        serde_json::from_slice(&fs::read(p.direct.join("board/erc.json")).unwrap()).unwrap();
+    assert_eq!(erc["format"], 1);
+    assert!(erc["waivers"]["sim:div:half"].is_object());
+    assert!(check_report(&p, &["check"]).get("sims").is_none());
+    p.fails(&["erc", "configure"], "usage", 2);
+}
+
+/// Simulation bindings (ryueda 12.A), in process and through the daemon:
+/// a built-in with its pins filled in, a subcircuit in library/spice/,
+/// refusals with their places, show, clear, and undo.
+#[test]
+fn simulation_bindings_from_the_cli() {
+    let p = Pair::projects();
+    p.ok(&["symbol", "create", "R", "--ops", RESISTOR]);
+    p.ok(&[
+        "libcomp", "create", "R 10k", "--symbol", "r", "--prefix", "R", "--value", "10k",
+    ]);
+    let set = p.ok(&["libcomp", "sim", "set", "r_10k", "--builtin", "r"]);
+    assert_eq!(set["sim"], json!({"builtin": "r", "pins": ["1", "2"]}));
+    assert_eq!(
+        set["nodes"],
+        json!([{"node": "+", "pin": "1"}, {"node": "-", "pin": "2"}])
+    );
+    assert_eq!(set["faults"], json!([]));
+    let file: Value = serde_json::from_slice(
+        &fs::read(p.direct.join("board/library/components/r_10k.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(file["format"], 3);
+    // A model in library/spice/, pins given.
+    p.write("board/library/spice/two.lib", ".subckt TWO b a\n.ends\n");
+    let m = p.ok(&[
+        "libcomp",
+        "sim",
+        "set",
+        "r_10k",
+        "--model",
+        "two.lib:two",
+        "--pins",
+        "2,1",
+    ]);
+    assert_eq!(m["definition"], "subckt");
+    assert_eq!(m["files"], json!(["two.lib"]));
+    assert_eq!(
+        m["nodes"],
+        json!([{"node": "b", "pin": "2"}, {"node": "a", "pin": "1"}])
+    );
+    // Refusals say where.
+    let e = p.fails(
+        &[
+            "libcomp",
+            "sim",
+            "set",
+            "r_10k",
+            "--model",
+            "two.lib:NONE",
+            "--pins",
+            "1,2",
+        ],
+        "sim_model_not_found",
+        1,
+    );
+    assert_eq!(
+        e["details"]["faults"][0]["details"]["pointer"],
+        "/sim/model"
+    );
+    p.fails(
+        &[
+            "libcomp",
+            "sim",
+            "set",
+            "r_10k",
+            "--builtin",
+            "r",
+            "--pins",
+            "1,9",
+        ],
+        "sim_pin_map",
+        1,
+    );
+    p.fails(
+        &[
+            "libcomp",
+            "sim",
+            "set",
+            "r_10k",
+            "--builtin",
+            "c",
+            "--param",
+            "c=lots",
+        ],
+        "sim_value_invalid",
+        1,
+    );
+    p.fails(
+        &["libcomp", "sim", "set", "r_10k", "--builtin", "q"],
+        "invalid_param",
+        1,
+    );
+    p.fails(&["libcomp", "sim", "set", "r_10k"], "usage", 2);
+    // Without --pins, the model's own fault, not a pin map (#1484).
+    let e = p.fails(
+        &["libcomp", "sim", "set", "r_10k", "--model", "typo.lib:X"],
+        "sim_model_not_found",
+        1,
+    );
+    assert_eq!(e["details"]["file"], "typo.lib", "{e}");
+    p.write("board/library/spice/sw.lib", ".model SW1 sw\n");
+    let e = p.fails(
+        &["libcomp", "sim", "set", "r_10k", "--model", "sw.lib:SW1"],
+        "sim_model_unsupported",
+        1,
+    );
+    assert_eq!(e["details"]["kind"], "sw", "{e}");
+    assert!(e["message"].as_str().unwrap().contains("--pins"), "{e}");
+    p.write("board/library/spice/bad.lib", ".include ../x.lib\n");
+    p.fails(
+        &[
+            "libcomp",
+            "sim",
+            "set",
+            "r_10k",
+            "--model",
+            "bad.lib:X",
+            "--pins",
+            "1,2",
+        ],
+        "sim_model_path",
+        1,
+    );
+    assert_eq!(
+        p.ok(&["libcomp", "sim", "show", "r_10k"])["sim"]["model"]["name"],
+        "two"
+    );
+    let checked = p.ok(&["sim", "model", "check"]);
+    let names: Vec<&str> = checked["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["bad.lib", "sw.lib", "two.lib"]);
+    assert_eq!(checked["files"][1]["models"][0]["supported"], false);
+    assert_eq!(
+        checked["files"][2]["subckts"],
+        json!([{"name": "TWO", "ports": ["b", "a"], "line": 1}])
+    );
+    assert_eq!(
+        checked["files"][0]["includes"][0],
+        json!({"path": "../x.lib", "line": 1, "found": false, "plain": false})
+    );
+    let one = p.ok(&["sim", "model", "check", "two.lib"]);
+    assert_eq!(one["files"].as_array().unwrap().len(), 1);
+    p.fails(&["sim", "model", "check", "nope.lib"], "not_found", 1);
+    let off = p.ok(&["libcomp", "sim", "set", "r_10k", "--exclude"]);
+    assert_eq!(off["sim"], json!({"exclude": true}));
+    let cleared = p.ok(&["libcomp", "sim", "clear", "r_10k"]);
+    assert_eq!(cleared["sim"], Value::Null);
+    // Undo, through the daemon, takes the clear back.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (_, shown) = p.run_in(&p.daemon, "board", &["libcomp", "sim", "show", "r_10k"]);
+    assert_eq!(shown["result"]["sim"], json!({"exclude": true}));
 }
 
 #[test]
@@ -3052,6 +4607,52 @@ fn a_symbols_class_from_the_cli() {
     );
 }
 
+/// #1593: a symbol drawn from a pin table file, CSV or JSON, laid out by
+/// the standards and linting clean; a bad table points at its cell.
+#[test]
+fn a_symbol_from_a_pin_table_from_the_cli() {
+    let p = Pair::projects();
+    p.write(
+        "board/pins.csv",
+        "number,name,type\n1,VDD,power_in\n2,GND,power_in\n3,SDA,io\n4,SCL,io\n5,EN,in\n",
+    );
+    let v = p.ok(&["symbol", "create", "Sensor", "--from-pins", "pins.csv"]);
+    assert_eq!(v["symbol"]["class"], "ic", "{v}");
+    assert_eq!(v["symbol"]["pins"]["1"]["side"], "up");
+    assert_eq!(v["symbol"]["pins"]["2"]["side"], "down");
+    let lint = p.ok(&["lib", "check", "--symbol", "sensor"]);
+    assert_eq!(lint["symbols"][0]["findings"], json!([]), "{lint}");
+    // Units from a JSON table: a box each.
+    p.write(
+        "board/dual.json",
+        r#"[{"number":"1","name":"OUTA","type":"out","unit":1},{"number":"2","name":"INA","type":"in","unit":1},
+            {"number":"7","name":"OUTB","type":"out","unit":2},{"number":"6","name":"INB","type":"in","unit":2}]"#,
+    );
+    let v = p.ok(&["symbol", "create", "Dual", "--from-pins", "dual.json"]);
+    assert_eq!(v["symbol"]["units"], 2, "{v}");
+    // A bad table points at its cell.
+    p.write("board/bad.csv", "number,name,type\n1,A,sideways\n");
+    let e = p.fails(
+        &["symbol", "create", "Bad", "--from-pins", "bad.csv"],
+        "symbol_pins_invalid",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/pins/0/type");
+    p.fails(
+        &[
+            "symbol",
+            "create",
+            "X",
+            "--from-pins",
+            "pins.csv",
+            "--template",
+            "ic",
+        ],
+        "usage",
+        2,
+    );
+}
+
 /// Symbols drawn from the standards' templates: a resistor to the
 /// project's shapes, an IC from its pins, ops applied after.
 #[test]
@@ -3956,11 +5557,22 @@ fn each_sheet_is_drawn_and_paged_at_its_own_paper() {
     p.ok(&["layout", "--relayout", "sensor"]);
     let d = p.ok(&["describe", "--block", "sensor"]);
     assert_eq!(d["blocks"][0]["sheets"][0]["paper"]["size"], "a4", "{d}");
-    p.ok(&["render", "--block", "sensor", "--out", "s.svg"]);
+    p.ok(&[
+        "render",
+        "--block",
+        "sensor",
+        "--no-paper",
+        "--out",
+        "s.svg",
+    ]);
     let svg = fs::read_to_string(p.daemon.join("board/s.svg")).unwrap();
     // The A4 sheet's drawing area: 277 by 170 mm (the title band takes
     // 20 mm at its foot, plan 2.E).
     assert!(svg.contains("width=\"277\" height=\"170\""), "{svg}");
+    // On its paper (plan 18.A): the whole A4 sheet.
+    p.ok(&["render", "--block", "sensor", "--out", "s.svg"]);
+    let svg = fs::read_to_string(p.daemon.join("board/s.svg")).unwrap();
+    assert!(svg.contains("width=\"297\" height=\"210\""), "{svg}");
     p.ok(&["output", "--out", "s.pdf"]);
     let pdf = fs::read(p.daemon.join("board/s.pdf")).unwrap();
     let text = String::from_utf8_lossy(&pdf);
@@ -4121,6 +5733,224 @@ fn parts_configure_from_the_cli() {
 
 #[path = "support/fake_jlc.rs"]
 mod fake_jlc;
+#[path = "support/fake_kicad.rs"]
+mod fake_kicad;
+
+/// #1593: a part made in one call from an LCSC number, both ways: KiCad's
+/// libraries synced from the fake site, a regulator's family symbol
+/// redrawn, its footprint imported and its model fetched once; a
+/// capacitor from the chip table; a pin table for a part KiCad lacks; one
+/// change undone whole.
+#[test]
+fn a_part_is_made_in_one_call_from_the_cli() {
+    let jlc = fake_jlc::start("2026-11-06T11:33:30+00:00", std::time::Duration::ZERO);
+    let kicad = fake_kicad::start();
+    let p = Pair::with_resistor_in(Pair::with_env(&[
+        ("RYUEDA_JLC_URL", &jlc.base),
+        ("RYUEDA_KICAD_URL", &kicad.base),
+        ("RYUEDA_KICAD_SHA256", &kicad.sha256),
+        ("RYUEDA_NOW", "1793964810"),
+    ]));
+    p.ok(&["parts", "sync", "jlc"]);
+    // No KiCad yet: refused with the command that fixes it.
+    let e = p.fails(
+        &["libcomp", "create", "ldo", "--from", "lcsc:C5446"],
+        "kicad_library_missing",
+        1,
+    );
+    assert_eq!(e["details"]["command"], "ryueda parts sync kicad");
+    let v = p.ok(&["parts", "sync", "kicad"]);
+    assert_eq!(v["files"], 2, "{v}");
+    let v = p.ok(&["parts", "sources"]);
+    assert_eq!(v["libraries"][0]["state"], "synced", "{v}");
+    assert_eq!(v["libraries"][0]["from"], "cache");
+    // A dry run shows it all and writes nothing (the model is fetched
+    // into the cache all the same).
+    let v = p.ok(&[
+        "libcomp",
+        "create",
+        "ldo",
+        "--from",
+        "lcsc:C5446",
+        "--dry-run",
+    ]);
+    assert_eq!(v["dry_run"], true, "{v}");
+    p.fails(&["libcomp", "show", "ldo"], "not_found", 1);
+    // The regulator: KiCad's family symbol redrawn, its footprint, its model.
+    let v = p.ok(&["libcomp", "create", "ldo", "--from", "lcsc:C5446"]);
+    assert_eq!(v["made"]["symbol"]["from"], "kicad", "{v}");
+    assert_eq!(v["made"]["symbol"]["how"], "family");
+    assert_eq!(
+        v["made"]["footprint"]["name"],
+        "Package_TO_SOT_SMD:SOT-23-5"
+    );
+    assert_eq!(v["made"]["model"]["state"], "stored");
+    assert_eq!(v["needs_review"][0]["reason"], "pins_from_family");
+    assert_eq!(v["libcomp"]["mpn"], "TPS7A2033PDBVR");
+    let model = "/kicad-packages3D/-/raw/9.0.9/Package_TO_SOT_SMD.3dshapes/SOT-23-5.step";
+    assert_eq!(
+        kicad.served.lock().unwrap().get(model),
+        Some(&1),
+        "fetched once, then kept"
+    );
+    let check = p.ok(&["lib", "check", "--symbol", "tps7a20xxpdbv"]);
+    assert_eq!(check["symbols"][0]["findings"], json!([]), "{check}");
+    // One change: one undo takes the symbol, footprint, model and
+    // component away (the daemon keeps the log).
+    let (_, h) = p.run_in(&p.daemon, "board", &["history"]);
+    let change = h["result"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| {
+            e["method"] == "libcomp.create" && e["files"].to_string().contains("tps7a20xxpdbv")
+        })
+        .unwrap()
+        .clone();
+    let files: Vec<String> = change["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap().to_owned())
+        .filter(|f| !f.ends_with(".gitattributes"))
+        .collect();
+    assert_eq!(files.len(), 4, "{files:?}");
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (code, _) = p.run_in(&p.daemon, "board", &["libcomp", "show", "ldo"]);
+    assert_eq!(code, 1);
+    let (code, _) = p.run_in(&p.daemon, "board", &["redo"]);
+    assert_eq!(code, 0);
+    // The capacitor: the chip footprint.
+    let v = p.ok(&[
+        "libcomp",
+        "create",
+        "100n",
+        "--from",
+        "lcsc:C1525",
+        "--param",
+        "capacitance=100 nF",
+    ]);
+    assert_eq!(
+        v["made"]["footprint"]["name"], "Capacitor_SMD:C_0402_1005Metric",
+        "{v}"
+    );
+    // An agent's pin table, for a part KiCad lacks.
+    p.write(
+        "board/pins.json",
+        r#"[{"number":"1","name":"IN","type":"power_in"},{"number":"2","name":"GND","type":"power_in"},
+            {"number":"3","name":"EN","type":"input"},{"number":"4","name":"NC","type":"no_connect"},
+            {"number":"5","name":"OUT","type":"power_out"}]"#,
+    );
+    let v = p.ok(&[
+        "libcomp",
+        "create",
+        "ldo b",
+        "--from",
+        "lcsc:C5446",
+        "--mpn",
+        "XYZ9000",
+        "--pins",
+        "pins.json",
+        "--with",
+        "symbol",
+    ]);
+    assert_eq!(v["made"]["symbol"]["from"], "pin_table", "{v}");
+    // Without one, what to do is named.
+    let e = p.fails(
+        &[
+            "libcomp",
+            "create",
+            "x",
+            "--from",
+            "lcsc:C5446",
+            "--mpn",
+            "XYZ9000",
+            "--with",
+            "symbol",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["needs_review"][0]["reason"], "no_pin_source");
+}
+
+/// A cancel while the model downloads cancels the whole `libcomp create`:
+/// the answer is `cancelled` and nothing is written, not a part with its
+/// model left out as unreachable.
+#[test]
+fn a_cancel_during_the_model_fetch_writes_nothing() {
+    let jlc = fake_jlc::start("2026-11-06T11:33:30+00:00", std::time::Duration::ZERO);
+    let kicad = fake_kicad::start_slow(std::time::Duration::from_millis(1500));
+    let p = Pair::with_resistor_in(Pair::with_env(&[
+        ("RYUEDA_JLC_URL", &jlc.base),
+        ("RYUEDA_KICAD_URL", &kicad.base),
+        ("RYUEDA_KICAD_SHA256", &kicad.sha256),
+        ("RYUEDA_NOW", "1793964810"),
+    ]));
+    for sync in [["parts", "sync", "jlc"], ["parts", "sync", "kicad"]] {
+        let (code, v) = p.run_in(&p.daemon, "board", &sync);
+        assert_eq!(code, 0, "{v}");
+    }
+    let (_, before) = p.run_in(&p.daemon, "board", &["history"]);
+    // Started without waiting: assert_cmd's commands only run to the end.
+    #[allow(deprecated)]
+    let mut running = std::process::Command::new(assert_cmd::cargo::cargo_bin("ryueda"));
+    running.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
+    for (k, v) in &p.env {
+        running.env(k, v);
+    }
+    running
+        .current_dir(p.daemon.join("board"))
+        .args([
+            "libcomp",
+            "create",
+            "ldo",
+            "--from",
+            "lcsc:C5446",
+            "--token",
+            "make1",
+        ])
+        .env("RYUEDA_RUNTIME_DIR", &p.run)
+        .env("RYUEDA_IDLE_TIMEOUT", "60")
+        .env("RYUEDA_CONFIG_DIR", p.run.with_file_name("config"))
+        .env("RYUEDA_CACHE_DIR", p.run.with_file_name("cache"))
+        .env("RYUEDA_ID_SEED", "cli")
+        .env_remove("RYUEDA_NO_DAEMON")
+        .env_remove("RYUEDA_PARTICIPANT");
+    let running = running
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Asked until the daemon has the request; the model answers only
+    // after a second and a half.
+    let start = std::time::Instant::now();
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let (code, v) = p.run_in(&p.daemon, "board", &["cancel", "make1"]);
+        if code == 0 && v["result"]["cancelled"] == true {
+            break;
+        }
+        assert!(start.elapsed().as_millis() < 1400, "never cancelled: {v}");
+    }
+    let (code, v) = parse(running.wait_with_output().unwrap(), &p.daemon);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (4, Some("cancelled")),
+        "{v}"
+    );
+    let model = "/kicad-packages3D/-/raw/9.0.9/Package_TO_SOT_SMD.3dshapes/SOT-23-5.step";
+    assert_eq!(
+        kicad.served.lock().unwrap().get(model),
+        Some(&1),
+        "fetching"
+    );
+    let (code, _) = p.run_in(&p.daemon, "board", &["libcomp", "show", "ldo"]);
+    assert_eq!(code, 1, "no component written");
+    let (_, after) = p.run_in(&p.daemon, "board", &["history"]);
+    assert_eq!(after["result"], before["result"], "no change logged");
+}
 
 #[test]
 fn the_jlc_catalogue_from_the_cli() {
@@ -4178,6 +6008,8 @@ fn the_jlc_catalogue_from_the_cli() {
         "100n",
         "--from",
         "lcsc:C1525",
+        "--with",
+        "none",
         "--param",
         "capacitance=100 nF",
     ]);
@@ -4194,6 +6026,8 @@ fn the_jlc_catalogue_from_the_cli() {
         "placed",
         "--from",
         "lcsc:C52923",
+        "--with",
+        "none",
         "--param",
         "capacitance=1 uF",
     ]);
@@ -4436,6 +6270,8 @@ fn digikey_from_the_cli() {
         "100n dk",
         "--from",
         "digikey:1276-1001-1-ND",
+        "--with",
+        "none",
         "--symbol",
         "r",
         "--prefix",
@@ -4719,7 +6555,17 @@ fn the_style_is_written_by_commands() {
     // The engine reads it: R1's text is drawn large, and stays where it
     // stood while it still fits there.
     assert!(svg().contains("font-size=\"1.778\""), "a larger text");
-    assert_eq!(layout(&p.direct), before, "text that still fits stays");
+    // Its place and its text's place hold; the region's frame, which
+    // wraps its parts' text, may grow round the larger text.
+    let places = |text: &str| {
+        let v: serde_json::Value = serde_json::from_str(text).unwrap();
+        (v["placed"].clone(), v["text"].clone())
+    };
+    assert_eq!(
+        places(&layout(&p.direct)),
+        places(&before),
+        "text that still fits stays"
+    );
     p.ok(&["style", "set", "tag=dnp", "dash=true"]);
     assert_eq!(
         p.ok(&["style"])["project"]["rules"][0]["select"]["tag"],
@@ -4879,7 +6725,7 @@ fn the_diff_roles_are_linted() {
     let p = Pair::with_placed_resistor();
     assert_eq!(
         p.ok(&["style"])["builtin"]["palette"]["diff_changed"]["light"],
-        "#9a6700"
+        "#5f3c00"
     );
     p.ok(&["style", "palette", "set", "diff_added", "#f0f0f0/#202326"]);
     let s = p.ok(&["style"]);
@@ -5017,6 +6863,28 @@ fn annotate_from_the_cli() {
     assert_eq!(d["result"]["changes"], a["result"]["changes"]);
 }
 
+/// `board render --help` says what `--layer` takes besides the board's
+/// layers: the drill, and what each copper layer draws over itself (its
+/// holes, its pads' and vias' edges, and with --net the net), so an agent
+/// finds a via in its own pour (#1174).
+#[test]
+fn board_render_help_names_the_drill_and_the_overlays() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = ryueda(&dir.path().join("run"))
+        .args(["board", "render", "--help"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let help = String::from_utf8(out.stdout).unwrap();
+    let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for word in ["drill", "<layer>:holes", "<layer>:edge", "<layer>:net"] {
+        assert!(
+            flat.contains(word),
+            "board render --help lacks {word:?}:\n{help}"
+        );
+    }
+}
+
 /// Every instruction form the vocabulary reads is in `place --help`
 /// (round 3: three sessions never found `region`; plan 3.A).
 #[test]
@@ -5037,6 +6905,106 @@ fn place_help_lists_every_form() {
                 .collect::<Vec<_>>()
                 .join(" ");
             assert!(flat.contains(&head), "place --help lacks {head:?} ({form})");
+        }
+    }
+}
+
+/// Round sim-1: `sim create --help` and `sim edit --help` hold the
+/// whole op schema, so an agent writes a valid testbench without trial
+/// and error: every member and field, every wave form and PWL's shape,
+/// every measure's `what` with what it requires, and the thresholds.
+#[test]
+fn sim_create_and_edit_help_hold_the_op_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    for cmd in ["create", "edit"] {
+        let out = ryueda(&dir.path().join("run"))
+            .args(["sim", cmd, "--help"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "sim {cmd} --help");
+        let help = String::from_utf8(out.stdout).unwrap();
+        let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for word in [
+            // Members and their fields.
+            "source",
+            "load",
+            "model",
+            "analysis",
+            "probe",
+            "measure",
+            "\"kind\"",
+            "\"at\"",
+            "\"dc\"",
+            "\"ac\"",
+            "\"ac_phase\"",
+            "\"wave\"",
+            "\"value\"",
+            "\"file\"",
+            "\"net\"",
+            "\"pin\"",
+            "\"of\"",
+            "\"what\"",
+            "\"unit\"",
+            "\"limits\"",
+            "\"from\"",
+            "\"to\"",
+            "\"step\"",
+            "\"points_per_decade\"",
+            "\"stop\"",
+            "\"start\"",
+            "\"max_step\"",
+            "\"low\"",
+            "\"high\"",
+            "\"level\"",
+            "\"edge\"",
+            "\"band\"",
+            "\"reference\"",
+            "\"min\"",
+            "\"max\"",
+            "\"time_points\"",
+            "\"freq_points\"",
+            "\"sweep_points\"",
+            "\"elements\"",
+            "\"scope\"",
+            "\"ground\"",
+            // Kinds and forms.
+            "\"pulse\"",
+            "\"sin\"",
+            "\"exp\"",
+            "\"pwl\"",
+            "[time, value]",
+            "\"op\"",
+            "\"dc\"",
+            "\"tran\"",
+            "\"rise\"",
+            "\"fall\"",
+            "\"either\"",
+            // Every what.
+            "value_at",
+            "min",
+            "max",
+            "average",
+            "rms",
+            "rise_time",
+            "fall_time",
+            "delay",
+            "overshoot",
+            "settling",
+            "gain_at",
+            "phase_at",
+            "bandwidth_3db",
+            "crossing",
+            // What a threshold and a verdict are.
+            "fractions of the window's range",
+            "0.99 V",
+            "report",
+            "pass",
+            "fail",
+        ] {
+            assert!(
+                flat.contains(word),
+                "sim {cmd} --help lacks {word:?}:\n{help}"
+            );
         }
     }
 }
@@ -5384,6 +7352,126 @@ fn a_boards_pads_are_listed_with_their_nets() {
     assert_eq!(s["notices"], json!([]));
 }
 
+/// The breakout with R1's footprint (R_0402) jumpering its two pads
+/// inside the part (ryueda 22.C): its two nets meet in the part, a short
+/// no copper makes, and the second pad's net is the first's.
+#[test]
+fn a_jumper_between_two_nets_is_a_short_inside_the_part() {
+    let p = Pair::projects();
+    for (path, text) in breakout::footprints() {
+        let text = if path.ends_with("/r_0402.json") {
+            let mut v: Value = serde_json::from_str(&text).unwrap();
+            v["jumpers"] = json!([["1", "2"]]);
+            v["format"] = json!(4);
+            serde_json::to_string_pretty(&v).unwrap()
+        } else {
+            text
+        };
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let (_, drc) = p.both_in("board", &["board", "drc", "main"]);
+    let report = &drc["error"]["details"]["report"];
+    let shorts: Vec<&Value> = report["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{drc}"))
+        .iter()
+        .filter(|f| f["code"] == "net_short")
+        .collect();
+    assert_eq!(shorts.len(), 1, "{report}");
+    let refs = shorts[0]["refs"].to_string();
+    assert!(
+        refs.contains("main:R1/1") && refs.contains("main:R1/2"),
+        "{refs}"
+    );
+}
+
+/// The plan's Task 9 (ryueda 22.C): a jumpered pad with no pin of its
+/// own takes its group's net, and copper reaching it reaches the rest of
+/// the group, with no `net_open`. The breakout's R_0402 gains pad 3, no
+/// symbol pin, jumpered to pad 2; R2/2 is routed to R1/3 only, so R1/2
+/// meets the route through the jumper alone.
+#[test]
+fn jumpered_pads_need_no_copper_between_them() {
+    let p = Pair::projects();
+    for (path, text) in breakout::footprints() {
+        let text = if path.ends_with("/r_0402.json") {
+            let mut v: Value = serde_json::from_str(&text).unwrap();
+            let mut pad = v["pads"]["p2"].clone();
+            pad["number"] = json!("3");
+            pad["at"] = json!([0, -1_200_000]);
+            pad["size"] = json!([400_000, 400_000]);
+            v["pads"]["p3"] = pad;
+            v["jumpers"] = json!([["2", "3"]]);
+            v["format"] = json!(4);
+            serde_json::to_string_pretty(&v).unwrap()
+        } else {
+            text
+        };
+        p.write(&format!("board/{path}"), &text);
+    }
+    for args in breakout::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    p.ok(&["board", "place", "main", "R2", "--at", "16,10"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let net_of = |r: &str| {
+        pads.as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == r)
+            .unwrap_or_else(|| panic!("{r}: {pads}"))["net"]
+            .clone()
+    };
+    let v33 = net_of("main:R1/2");
+    assert!(v33.is_string(), "{pads}");
+    assert_eq!(net_of("main:R1/3"), v33, "{pads}");
+    assert_eq!(net_of("main:R2/2"), v33, "{pads}");
+    p.ok(&[
+        "board",
+        "route",
+        "main",
+        "--net",
+        v33.as_str().unwrap(),
+        "--from",
+        "R2/2",
+        "--to",
+        "R1/3",
+        "--layer",
+        "top",
+    ]);
+    let (_, drc) = p.both_in("board", &["board", "drc", "main"]);
+    let report = if drc["error"].is_null() {
+        drc.clone()
+    } else {
+        drc["error"]["details"]["report"].clone()
+    };
+    let findings = report["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{drc}"));
+    let on_v33: Vec<&Value> = findings
+        .iter()
+        .filter(|f| {
+            let refs = f["refs"].to_string();
+            (f["code"] == "net_open" || f["code"] == "net_short")
+                && (refs.contains("R1/2") || refs.contains("R1/3") || refs.contains("R2/2"))
+        })
+        .collect();
+    assert_eq!(on_v33, Vec::<&Value>::new(), "{report}");
+}
+
 #[test]
 fn boards_render_to_png_and_svg() {
     let p = Pair::breakout();
@@ -5517,6 +7605,9 @@ fn routes_are_added_edited_and_deleted_from_the_cli() {
         "main:R2/2",
         "--id",
         "t1",
+        // Its bend crosses R2/1, a short #1565 would refuse; the test
+        // reads the points it was given.
+        "--allow-errors",
     ]);
     assert_eq!(t["tracks"][0]["reference"], "main:track/t1");
     let pts = &t["tracks"][0]["track"]["points"];
@@ -5775,7 +7866,7 @@ fn board_route_shoves_another_nets_track() {
     let e = p.fails(
         &[
             "board", "route", "main", "--net", &v33, "--from", "R1/2", "--to", "11,2", "--layer",
-            "top",
+            "top", "--search", "off",
         ],
         "route_crosses",
         1,
@@ -6073,11 +8164,40 @@ fn board_route_from_the_cli() {
     );
     assert_eq!(off["details"]["param"], "layer", "{off}");
     assert!(off["message"].as_str().unwrap().contains("R1/2"), "{off}");
+    // Without --net, the net its ends are on (ryueda 11.F, gate-kicad-1):
+    // R1/2 to R2/2 is v33's and strict finds the same block; ends on two
+    // nets are a mismatch; ends on none ask for --net.
+    let e = p.fails(
+        &[
+            "board", "route", "main", "--from", "R1/2", "--to", "R2/2", "--layer", "top", "--mode",
+            "strict",
+        ],
+        "route_blocked",
+        1,
+    );
+    assert_eq!(e["details"]["by"], "main:R2/1", "{e}");
+    p.fails(
+        &[
+            "board", "route", "main", "--from", "R1/2", "--to", "R2/1", "--layer", "top",
+        ],
+        "route_net_mismatch",
+        1,
+    );
+    let none = p.fails(
+        &[
+            "board", "route", "main", "--from", "15,15", "--to", "16,16", "--layer", "top",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(none["details"]["param"], "net", "{none}");
     let open = p.ok(&["board", "ratsnest", "main", "--net", &v33]);
     assert_eq!(open["connections"].as_array().unwrap().len(), 1, "{open}");
     let conn = format!("ratsnest:{v33}:0");
-    // R2/1 sits square on the line: both sides are as short, so the
-    // router asks for a waypoint rather than pick one.
+    // R2/1 sits square on the line: both sides are as short. With the
+    // search off the router asks for a waypoint rather than pick one; with
+    // it on (ryueda 17.B, question 1887) the guide picks by its cost
+    // order and says so.
     let amb = p.fails(
         &[
             "board",
@@ -6089,11 +8209,27 @@ fn board_route_from_the_cli() {
             &conn,
             "--layer",
             "top",
+            "--search",
+            "off",
         ],
         "route_ambiguous",
         1,
     );
     assert_eq!(amb["details"]["by"], "main:R2/1", "{amb}");
+    let searched = p.ok(&[
+        "--dry-run",
+        "board",
+        "route",
+        "main",
+        "--net",
+        &v33,
+        "--connection",
+        &conn,
+        "--layer",
+        "top",
+    ]);
+    assert!(searched["searched"]["chose"].is_u64(), "{searched}");
+    assert!(searched["searched"]["steps"].is_array(), "{searched}");
     let dry = p.ok(&[
         "board",
         "route",
@@ -6540,6 +8676,8 @@ fn every_board_write_answers_what_it_did_to_drc() {
         "main:R2/2",
         "--id",
         "t1",
+        // The short is the point (#1565 would refuse it otherwise).
+        "--allow-errors",
     ]);
     let added: Vec<&str> = t["drc"]["added"]
         .as_array()
@@ -6624,6 +8762,7 @@ fn a_board_exports_its_fabrication_package() {
     let r = p.ok(&["board", "export", "main", "--out", "fab", "--allow-errors"]);
     assert_eq!(r["out"], "fab");
     assert_eq!(r["allow_errors"], true);
+    assert!(r.get("assembly").is_none(), "no bottom parts: {r}");
     let files = r["files"].as_array().unwrap();
     assert!(files.iter().all(|f| f.get("text").is_none()), "{r}");
     let names: Vec<&str> = files.iter().map(|f| f["name"].as_str().unwrap()).collect();
@@ -6701,6 +8840,262 @@ fn a_board_exports_its_fabrication_package() {
     );
 }
 
+/// #1475: `--via near:<pad>` picks the nearest place off a surface pad of
+/// its own net, clear of its mask, and the route is written DRC clean of
+/// vias in pads.
+#[test]
+fn a_near_via_lands_off_its_surface_pad() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R1",
+        "--at",
+        "10,10",
+        "--rotation",
+        "90",
+    ]);
+    p.ok(&["board", "place", "main", "J1", "--at", "20,15"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let pad = |r: &str| {
+        pads.as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == r)
+            .unwrap()
+            .clone()
+    };
+    let (r1, j1) = (pad("main:R1/1"), pad("main:J1/4"));
+    assert_eq!(r1["net"], j1["net"], "R1/1 and J1/4 share sda");
+    let net = r1["net"].as_str().unwrap();
+    // Before #1475 this route put its via 20 µm off R1/1's centre and was
+    // refused by drc_mask_clearance against R1/1 itself.
+    let v = p.ok(&[
+        "board",
+        "route",
+        "main",
+        "--net",
+        net,
+        "--from",
+        "J1/4",
+        "--to",
+        "R1/1",
+        "--layer",
+        "bottom",
+        "--via",
+        "near:R1/1",
+        "--to-layer",
+        "top",
+    ]);
+    let at = &v["vias"][0]["via"]["at"];
+    let (vx, vy) = (at[0].as_i64().unwrap(), at[1].as_i64().unwrap());
+    let (px, py) = (r1["at"][0].as_i64().unwrap(), r1["at"][1].as_i64().unwrap());
+    // R1 turned 90°: its pad's extent across x is size[1], along y size[0].
+    let (hw, hh) = (
+        r1["size"][1].as_i64().unwrap() / 2,
+        r1["size"][0].as_i64().unwrap() / 2,
+    );
+    let radius = v["vias"][0]["via"]["diameter_nm"].as_i64().unwrap() / 2;
+    assert!(
+        (vx - px).abs() >= hw + radius || (vy - py).abs() >= hh + radius,
+        "via at {vx},{vy}, pad at {px},{py} ±{hw},{hh}: {v}"
+    );
+    let (_, d) = p.both_in("board", &["board", "drc", "main"]);
+    let r = if d["ok"] == true {
+        d["result"].clone()
+    } else {
+        d["error"]["details"]["report"].clone()
+    };
+    for f in r["findings"].as_array().unwrap() {
+        assert!(
+            !matches!(
+                f["code"].as_str().unwrap(),
+                "drc_via_in_pad" | "drc_mask_clearance" | "copper_contact_uncertain"
+            ),
+            "{f}"
+        );
+    }
+}
+
+/// #1565: board writes refuse a write that adds a DRC error, as `route`
+/// does, unless --allow-errors; nothing is written when refused.
+#[test]
+fn board_writes_refuse_new_drc_errors_unless_allowed() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let net = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reference"] == "main:R1/2")
+        .unwrap()["net"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    p.ok(&[
+        "board", "via", "add", "main", "--net", &net, "--at", "20,10", "--id", "v1",
+    ]);
+    // 0.3 mm from v1: their holes overlap (drc_hole_spacing).
+    let e = p.fails(
+        &[
+            "board", "via", "add", "main", "--net", &net, "--at", "20.3,10", "--id", "v2",
+        ],
+        "route_blocked",
+        1,
+    );
+    assert!(
+        e["details"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "drc_hole_spacing"),
+        "{e}"
+    );
+    for top in [&p.direct, &p.daemon] {
+        assert!(!top.join("board/boards/main/vias/v2.json").exists());
+    }
+    let h = p.fails(
+        &[
+            "board", "hole", "add", "main", "--at", "20,10.2", "--drill", "1",
+        ],
+        "route_blocked",
+        1,
+    );
+    assert!(h["details"]["findings"].is_array(), "{h}");
+    let ok = p.ok(&[
+        "board",
+        "via",
+        "add",
+        "main",
+        "--net",
+        &net,
+        "--at",
+        "20.3,10",
+        "--id",
+        "v2",
+        "--allow-errors",
+    ]);
+    assert!(
+        ok["drc"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "drc_hole_spacing"),
+        "{ok}"
+    );
+    for top in [&p.direct, &p.daemon] {
+        assert!(top.join("board/boards/main/vias/v2.json").exists());
+    }
+}
+
+/// #1487: a board's preset is changed by `board edit --preset`, and a layer
+/// count its preset isn't made for is warned of, naming the presets that are.
+#[test]
+fn a_boards_preset_is_edited_and_a_layer_mismatch_warned() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "36,26", "--id", "main",
+    ]);
+    let e = p.ok(&["board", "edit", "main", "--layers", "4"]);
+    let w = e["warnings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("warnings: {e}"));
+    assert!(
+        w.iter().any(|x| x["code"] == "preset_layers_mismatch"
+            && x["details"]["presets"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("jlc-4l"))),
+        "{e}"
+    );
+    assert_eq!(
+        p.ok(&["board", "rules", "show", "main"])["rules"]["preset"],
+        "jlc-2l"
+    );
+    let e = p.ok(&["board", "edit", "main", "--preset", "jlc-4l"]);
+    assert!(e["warnings"].as_array().is_none_or(|w| w.is_empty()), "{e}");
+    let r = p.ok(&["board", "rules", "show", "main"]);
+    assert_eq!(r["rules"]["preset"], "jlc-4l", "{r}");
+    for top in [&p.direct, &p.daemon] {
+        let b: Value = serde_json::from_str(
+            &fs::read_to_string(top.join("board/boards/main/board.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(b["preset"], "jlc-4l", "{b}");
+    }
+    p.fails(
+        &["board", "edit", "main", "--preset", "nope"],
+        "board_preset_not_found",
+        1,
+    );
+}
+
+/// #1474: a part tagged `dnp` leaves JLC's BOM and CPL and the generic pick
+/// and place, is marked in the BOM, and keeps its footprint on the board.
+#[test]
+fn a_dnp_tagged_part_leaves_jlcs_bom_and_cpl() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    for (r, xy, rot) in BREAKOUT_PLACES {
+        p.ok(&["board", "place", "main", r, "--at", xy, "--rotation", rot]);
+    }
+    p.ok(&["tag", "J1", "--block", "breakout", "--add", "dnp"]);
+    let bom = p.ok(&["bom"]);
+    let lines = bom["lines"].as_array().unwrap();
+    let j1 = lines
+        .iter()
+        .find(|l| {
+            l["dnp"]
+                .as_str()
+                .unwrap_or("")
+                .split(',')
+                .any(|d| d == "J1")
+        })
+        .unwrap_or_else(|| panic!("J1 marked dnp: {bom}"));
+    assert!(!j1["refdes"].as_str().unwrap().split(',').any(|d| d == "J1"));
+    // Nothing to buy, so no part number wanted.
+    assert!(
+        bom["findings"]
+            .as_array()
+            .is_none_or(|f| f.iter().all(|x| x["refdes"] != "J1")),
+        "{bom}"
+    );
+    p.ok(&["board", "export", "main", "--out", "fab", "--allow-errors"]);
+    let form = ryueda::board::preset::JLC_2L.assembly.unwrap().name;
+    for top in [&p.direct, &p.daemon] {
+        let dir = top.join("board/fab");
+        let jlc_pos = fs::read_to_string(dir.join(format!("main-pos-{form}.csv"))).unwrap();
+        let jlc_bom = fs::read_to_string(dir.join(format!("main-bom-{form}.csv"))).unwrap();
+        let pos = fs::read_to_string(dir.join("main-pos.csv")).unwrap();
+        assert!(!jlc_pos.lines().any(|l| l.starts_with("J1,")), "{jlc_pos}");
+        assert!(!jlc_bom.contains("J1"), "{jlc_bom}");
+        assert!(!pos.lines().any(|l| l.starts_with("J1,")), "{pos}");
+        let m: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
+        assert!(
+            m["left_out"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l["designator"] == "J1" && l["why"] == "dnp"),
+            "{m}"
+        );
+        // The footprint stays on the board: its pads are in the copper.
+        let gtl = fs::read_to_string(dir.join("main-copper-top.gtl")).unwrap();
+        assert!(gtl.contains("%TO.P,J1,"), "J1's pads in the copper");
+    }
+}
+
 /// The breakout's findings as agent round 5.D left it: no error, and the
 /// two designators that cross its outline, C1's and J1's, which ryueda
 /// 2.C's `silk_off_board` reports (#1280; the fixture is the round's).
@@ -6715,6 +9110,12 @@ fn assert_breakout_silk_only(findings: &Value) {
     assert_eq!(
         got,
         [
+            // v33_main runs through C1/1 500 µm off its centre (ryueda
+            // 22.B's interchange warning).
+            (
+                &json!("drc_connect_off_centre"),
+                &json!(format!("{id}:track/v33_main"))
+            ),
             (&json!("silk_off_board"), &json!(format!("{id}:C1"))),
             (&json!("silk_off_board"), &json!(format!("{id}:J1")))
         ],
@@ -6738,9 +9139,10 @@ fn the_breakout_board_is_clean_and_exports() {
     let s = p.ok(&["board", "status", id]);
     assert_eq!(s["unplaced"], 0, "{s}");
     assert_eq!(s["nets"]["open"], 0, "{s}");
+    // C1's and J1's silk, and v33_main off C1/1's centre (ryueda 22.B).
     assert_eq!(
         (&s["errors"], &s["warnings"]),
-        (&json!(0), &json!(2)),
+        (&json!(0), &json!(3)),
         "{s}"
     );
     // ryueda 8.A: no copper layer is empty (in2 holds the through vias'
@@ -7015,11 +9417,10 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
             .collect::<Vec<_>>()
             .join(" ")
     };
-    assert!(
-        !script
-            .iter()
-            .any(|c| verb(c) == "waive" || c.get(1).map(String::as_str) == Some("waive"))
-    );
+    // The only waivers: U3's thermal vias in its exposed pad (#1475).
+    assert!(!script.iter().any(|c| (verb(c) == "waive"
+        || c.get(1).map(String::as_str) == Some("waive"))
+        && !c.iter().any(|a| a == "thermal vias in EP, intended")));
     assert!(
         !script
             .iter()
@@ -7041,13 +9442,28 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
     let s = p.ok(&["board", "status", id]);
     assert_eq!(s["unplaced"], 0, "{s}");
     assert_eq!(s["nets"]["open"], 0, "{s}");
-    assert_eq!(
-        (&s["errors"], &s["warnings"]),
-        (&json!(0), &json!(0)),
-        "{s}"
-    );
+    // No error. The only warnings are 22.B's drc_connect_off_centre (#1664,
+    // added after the round), each named: Allegro connects a track only at
+    // a pad's or via's centre, and round 8.D's tracks touch these off it.
+    assert_eq!(s["errors"], 0, "{s}");
     let d = p.ok(&["board", "drc", id]);
-    assert_eq!(d["findings"], json!([]), "{d}");
+    let mut found: Vec<String> = unwaived(&d["findings"])
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            format!(
+                "{} {}",
+                f["code"].as_str().unwrap(),
+                f["message"].as_str().unwrap()
+            )
+        })
+        .collect();
+    found.sort();
+    assert_eq!(found, RP2040_OFF_CENTRE, "{d}");
+    assert_eq!(s["warnings"], RP2040_OFF_CENTRE.len(), "{s}");
+    // And the EP's nine thermal vias, waived as drc_via_in_pad (#1475).
+    assert_eq!(s["waived"], 9, "{s}");
     // The pairs' numbers, from the board's own reads.
     for net in ["usb_dp", "n_r5_2"] {
         let z = p.ok(&["board", "impedance", id, "--net", net, "--layer", "top"]);
@@ -7084,7 +9500,16 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
             }
         }
         let rules = b.rules.as_ref().unwrap().item.as_ref().unwrap();
-        assert!(rules.waivers.is_empty(), "{:?}", rules.waivers.keys());
+        // The only waivers: the exposed pad's thermal vias (#1475).
+        assert!(
+            rules
+                .waivers
+                .values()
+                .all(|w| w.code == ryueda::error::Code::DrcViaInPad
+                    && w.reason == "thermal vias in EP, intended"),
+            "{:?}",
+            rules.waivers.keys()
+        );
         let qspi = rules
             .classes
             .iter()
@@ -7106,6 +9531,131 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
             assert!(dir.join(format!("pico-{f}")).is_file(), "{f}");
         }
     }
+}
+
+/// The four warnings 8.D's routed RP2040 carries since ryueda 22.B added
+/// `drc_connect_off_centre` (#1664): each by its message, sorted.
+const RP2040_OFF_CENTRE: [&str; 4] = [
+    "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom 762 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r114-0 touches vdosv2vn6l:C13/1 on top 3257 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r218-0 touches vdosv2vn6l:J6/6@p6 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+];
+
+/// The RP2040 with its Tag-Connect as agent round 17.D routed it
+/// (`support/rp2040_searched.rs`, round `rp2040-searched-2`, design
+/// 1358's gate), replayed both ways: planes reached by `board fanout`,
+/// routes searched or laid through the agent's waypoints, both USB pairs
+/// and the n_r5_2 pair by `board pair` (one USB pair along the bottom to
+/// J6 and up by a via pair), `qspi` matched to 1 mm, J11 where it was
+/// put, no track by hand, no waiver; every net routed, nothing found, and
+/// the package written without `--allow-errors`. Release only, as 8.D's
+/// replay.
+#[test]
+// Recorded under 7c6ef44fb's rules: #1475's via spacing in shoves
+// (`RouteWorld::via_floor`) refuses round 2's call 12 (r2-v0 moved to
+// 20.95,10.95), and its finished board has 7 `drc_via_in_pad` errors
+// on jlc-4l. Ignored until the round is recorded again (#1725).
+#[ignore = "recorded under the rules before #1475 (via_floor, drc_via_in_pad); re-record per #1725"]
+fn the_rp2040_searched_board_is_routed_clean_and_exports() {
+    use ryueda::board::file::CopperLayer;
+    let p = Pair::rp2040();
+    let (path, text) = rp2040_parts::tag_connect_footprint();
+    p.write(&format!("board/{path}"), &text);
+    for args in rp2040_parts::tag_connect()
+        .into_iter()
+        .chain(rp2040_board::placed())
+        .chain(rp2040_parts::tag_connect_placed())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let script = rp2040_searched::script();
+    let verb = |c: &Vec<String>| {
+        c.iter()
+            .skip(1)
+            .take(2)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert!(
+        !script
+            .iter()
+            .any(|c| c.get(1).map(String::as_str) == Some("waive"))
+    );
+    assert!(
+        !script
+            .iter()
+            .any(|c| matches!(verb(c).as_str(), "track add" | "track edit")),
+        "a track written by hand"
+    );
+    assert!(
+        script.iter().any(|c| verb(c).starts_with("fanout")),
+        "no fanout"
+    );
+    assert!(
+        script
+            .iter()
+            .filter(|c| verb(c).starts_with("pair"))
+            .count()
+            >= 2
+    );
+    for c in script.iter().filter(|c| verb(c).starts_with("place")) {
+        for r in ["J11", "J2", "J3", "J4"] {
+            assert!(
+                !c.iter()
+                    .any(|a| a == r || a.contains(&format!("\"ref\":\"{r}\""))),
+                "{r} moved: {c:?}"
+            );
+        }
+    }
+    let mut searched = 0;
+    for args in &script {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let v = p.ok(&args);
+        if args.get(1) == Some(&"route") && v.get("searched").is_some() {
+            searched += 1;
+        }
+    }
+    assert!(searched >= 1, "no route searched");
+    let id = rp2040_searched::BOARD;
+    let s = p.ok(&["board", "status", id]);
+    assert_eq!(s["unplaced"], 0, "{s}");
+    assert_eq!(s["nets"]["open"], 0, "{s}");
+    assert_eq!(
+        (&s["errors"], &s["warnings"]),
+        (&json!(0), &json!(0)),
+        "{s}"
+    );
+    let d = p.ok(&["board", "drc", id]);
+    assert_eq!(d["findings"], json!([]), "{d}");
+    let l = p.ok(&["board", "length", id, "--class", "qspi"]);
+    assert_eq!(l["nets"].as_array().map(Vec::len), Some(6), "{l}");
+    for top in [&p.direct, &p.daemon] {
+        let proj = ryueda::project::Project::load(&top.join("board")).unwrap();
+        let bid = ryueda::id::Id::parse(id, "board").unwrap();
+        let b = &proj.boards[&bid];
+        let rules = b.rules.as_ref().unwrap().item.as_ref().unwrap();
+        assert!(rules.waivers.is_empty(), "{:?}", rules.waivers.keys());
+        let pours: Vec<(String, CopperLayer)> = b
+            .pours
+            .values()
+            .map(|l| {
+                let x = l.item.as_ref().unwrap();
+                (x.net.clone(), x.layer)
+            })
+            .collect();
+        let on = |net: &str, l: CopperLayer| {
+            pours
+                .iter()
+                .any(|(n, x)| n.rsplit([':', '/']).next() == Some(net) && *x == l)
+        };
+        assert!(on("gnd", CopperLayer::Inner(1)), "GND on in1: {pours:?}");
+        assert!(on("v3v3", CopperLayer::Inner(2)), "+3V3 on in2: {pours:?}");
+    }
+    let r = p.ok(&["board", "export", id, "--out", "fab"]);
+    assert_eq!(r["allow_errors"], false, "{r}");
 }
 
 /// The RP2040 made ready for its board (ryueda 8.D): every pad of every
@@ -7154,6 +9704,504 @@ fn the_rp2040_is_ready_for_its_board() {
         assert_eq!(z["target_mohm"], 90_000, "{net}: {z}");
     }
     p.ok(&["board", "delete", "b"]);
+}
+
+/// The TC2030-IDC-FP Tag-Connect (ryueda 17.D's round) as transcribed
+/// from KiCad 9.0.9: six contact pads on the top copper and mask, four
+/// leg holes and three alignment holes unplated, KiCad's keepout of vias
+/// and pours over the pads; the library checks it clean.
+#[test]
+fn the_tag_connect_footprint_is_kicads() {
+    let (path, text) = rp2040_parts::tag_connect_footprint();
+    assert_eq!(path, "library/footprints/tc2030_idc_fp.json");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["name"], "Tag-Connect_TC2030-IDC-FP_2x03_P1.27mm_Vertical");
+    let pads: Vec<&Value> = v["pads"].as_object().unwrap().values().collect();
+    let smd: Vec<&&Value> = pads.iter().filter(|p| p["kind"] == "smd").collect();
+    let npth: Vec<&&Value> = pads.iter().filter(|p| p["kind"] == "npth").collect();
+    assert_eq!((smd.len(), npth.len(), pads.len()), (6, 7, 13), "{v}");
+    for p in &smd {
+        assert_eq!(p["shape"]["type"], "circle", "{p}");
+        assert_eq!(p["size"], json!([787_000, 787_000]), "{p}");
+        assert_eq!(p["layers"], json!(["copper.top", "mask.top"]), "{p}");
+    }
+    let legs = npth
+        .iter()
+        .filter(|p| p["drill"]["diameter_nm"] == 2_375_000)
+        .count();
+    let pins = npth
+        .iter()
+        .filter(|p| p["drill"]["diameter_nm"] == 991_000)
+        .count();
+    assert_eq!((legs, pins), (4, 3), "{v}");
+    let one = smd.iter().find(|p| p["number"] == "1").unwrap();
+    assert_eq!(one["at"], json!([-1_270_000, -635_000]), "{one}");
+    let k = &v["keepouts"]["k1"];
+    assert_eq!(k["keeps"], json!(["vias", "pours"]), "{v}");
+    assert_eq!(k["layers"], json!(["copper.top"]), "{v}");
+    // The library reads it clean.
+    let p = Pair::rp2040();
+    p.write(&format!("board/{path}"), &text);
+    let check = p.ok(&["lib", "check"]);
+    let ours = check["footprints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == path)
+        .unwrap_or_else(|| panic!("{check}"));
+    assert_eq!(ours["findings"], json!([]), "{ours}");
+}
+
+/// J11, the TC2030 (ryueda 17.D), added to the RP2040 after 8.D's
+/// script: a six-pin library component on the TC2030 footprint, wired as
+/// Tag-Connect's Cortex pinout (+3V3, SWDIO, RUN, SWCLK, GND, pin 6 not
+/// connected), the SWD lines shared with J5.
+#[test]
+fn the_tag_connect_is_in_the_design() {
+    let p = Pair::rp2040();
+    let (path, text) = rp2040_parts::tag_connect_footprint();
+    p.write(&format!("board/{path}"), &text);
+    for args in rp2040_parts::tag_connect() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let check = p.ok(&["lib", "check"]).to_string();
+    for code in [
+        "footprint_pad_unmapped",
+        "footprint_pin_unmapped",
+        "libcomp_no_footprint",
+    ] {
+        assert!(!check.contains(code), "{code}: {check}");
+    }
+    let netlist = p.ok(&["netlist", "pico"]);
+    // Each net's ID by the pins on it: `J11/1` …
+    let mut on: std::collections::BTreeMap<String, String> = Default::default();
+    for n in netlist["nets"].as_array().unwrap() {
+        for m in n["members"].as_array().unwrap() {
+            let pin = format!(
+                "{}/{}",
+                m["refdes"].as_str().unwrap(),
+                m["number"].as_str().unwrap()
+            );
+            on.insert(pin, n["id"].as_str().unwrap().to_owned());
+        }
+    }
+    for pin in ["J11/1", "J11/2", "J11/3", "J11/4", "J11/5"] {
+        assert!(on.contains_key(pin), "{pin}: {netlist}");
+    }
+    assert!(!on.contains_key("J11/6"), "{netlist}");
+    assert_eq!(on["J11/2"], on["J5/3"], "SWDIO shared with J5: {netlist}");
+    assert_eq!(on["J11/5"], on["U1/4"], "GND: {netlist}");
+    p.ok(&[
+        "board", "create", "Pico", "--design", "pico", "--rect", "52,22", "--preset", "jlc-4l",
+        "--id", "b",
+    ]);
+    let s = p.ok(&["board", "show", "b"]);
+    let occ = s["occurrences"].as_array().unwrap();
+    assert_eq!(occ.len(), 54, "{s}");
+    p.ok(&["board", "delete", "b"]);
+}
+
+/// J11 placed for 17.D's round (`rp2040_parts::tag_connect_placed`): on
+/// the bottom, the board otherwise 8.D's placed one, DRC finding nothing
+/// but the open nets of a board with no copper, and some of J11's holes
+/// within 2.5 mm of a QSPI pad of U1 or U3.
+#[test]
+fn the_tag_connect_crowds_the_qspi_escape() {
+    let p = Pair::rp2040();
+    let (path, text) = rp2040_parts::tag_connect_footprint();
+    p.write(&format!("board/{path}"), &text);
+    for args in rp2040_parts::tag_connect()
+        .into_iter()
+        .chain(rp2040_board::placed())
+        .chain(rp2040_parts::tag_connect_placed())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let s = p.ok(&["board", "status", id]);
+    assert_eq!(s["unplaced"], 0, "{s}");
+    // A board with no copper fails its check on open nets alone.
+    let (_, d) = p.both_in("board", &["board", "drc", id]);
+    let findings = d["error"]["details"]["report"]["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{d}"));
+    assert!(!findings.is_empty(), "{d}");
+    for f in findings {
+        assert_eq!(f["code"], "net_open", "only open nets: {f}");
+    }
+    let show = p.ok(&["board", "show", id]);
+    let j11 = show["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["refdes"] == "J11")
+        .unwrap();
+    assert_eq!(j11["placement"]["side"], "bottom", "{j11}");
+    let mut crowded = Vec::new();
+    for pad in [
+        "U1/1", "U1/2", "U1/3", "U1/5", "U1/6", "U1/7", "U3/51", "U3/52", "U3/53", "U3/54",
+        "U3/55", "U3/56",
+    ] {
+        let n = p.ok(&[
+            "board", "near", id, pad, "--within", "2.5mm", "--kind", "hole",
+        ]);
+        for e in n["items"].as_array().unwrap() {
+            if e["reference"].as_str().unwrap().contains("J11") {
+                crowded.push(format!("{pad}: {}", e["reference"]));
+            }
+        }
+    }
+    assert!(
+        !crowded.is_empty(),
+        "no J11 hole within 2.5 mm of a QSPI pad"
+    );
+}
+
+/// The RP2040 with its Tag-Connect placed, as 17.D's round starts.
+fn searched_round_start() -> Pair {
+    let p = Pair::rp2040();
+    let (path, text) = rp2040_parts::tag_connect_footprint();
+    p.write(&format!("board/{path}"), &text);
+    for args in rp2040_parts::tag_connect()
+        .into_iter()
+        .chain(rp2040_board::placed())
+        .chain(rp2040_parts::tag_connect_placed())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    p
+}
+
+/// ryueda 17.D's round (finding 1): route's search and `--candidates`
+/// never lay a signal on an inner layer another net's plane pours (GND
+/// on in1, +3V3 on in2): a track there cuts the plane, and no one routing
+/// would put it there. The round's agent was offered `["in1","top"]` for
+/// SWD and gave up on search.
+#[test]
+fn board_route_search_keeps_off_the_planes() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    for (from, to) in [("U3/24", "J5/1"), ("U3/25", "J5/3"), ("U3/30", "J4/19")] {
+        let v = p.ok(&[
+            "board",
+            "route",
+            id,
+            "--from",
+            from,
+            "--to",
+            to,
+            "--layer",
+            "top",
+            "--width",
+            "0.15",
+            "--candidates",
+            "3",
+        ]);
+        let c = v["candidates"].as_array().unwrap();
+        assert!(!c.is_empty(), "{from}: {v}");
+        for x in c {
+            let layers = x["layers"].to_string();
+            assert!(
+                !layers.contains("in1") && !layers.contains("in2"),
+                "{from} to {to} offered a plane layer: {x}"
+            );
+        }
+    }
+}
+
+/// ryueda 17.D's round (finding 7): moving a placed part (`at` without
+/// `side`, by flag or in `--ops`) keeps its side; the round's agent moved
+/// the bottom C10 to the top by leaving `side` out. A new placement is on
+/// the top unless asked, as stage 5's are.
+#[test]
+fn board_place_keeps_a_moved_parts_side() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let side_of = |r: &str| {
+        let show = p.ok(&["board", "show", id]);
+        let o = show["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["refdes"] == r)
+            .cloned()
+            .unwrap();
+        (o["placement"]["side"].clone(), o["placement"]["at"].clone())
+    };
+    let (side, at) = side_of("U1");
+    assert_eq!(side, "bottom");
+    let x = at[0].as_i64().unwrap();
+    let y = at[1].as_i64().unwrap();
+    let ops = json!([{"ref": "U1", "at": [x, y]}]).to_string();
+    let v = p.ok(&["--dry-run", "board", "place", id, "--ops", &ops]);
+    assert_eq!(v["placed"][0]["side"], "bottom", "{v}");
+    let to = format!("{}mm,{}mm", x as f64 / 1e6, y as f64 / 1e6);
+    let v = p.ok(&["--dry-run", "board", "place", id, "U1", "--at", &to]);
+    assert_eq!(v["placed"][0]["side"], "bottom", "{v}");
+    let v = p.ok(&[
+        "--dry-run",
+        "board",
+        "place",
+        id,
+        "U1",
+        "--at",
+        &to,
+        "--side",
+        "top",
+    ]);
+    // A top placement's JSON leaves `side` out.
+    assert_ne!(v["placed"][0]["side"], "bottom", "{v}");
+}
+
+/// ryueda 17.D's round (finding 9): in `--ops`, an end given as a bare
+/// "X,Y" string is a point, as the flags take it, never `not_found`
+/// against the pads (the round's agent wrote `"to":"7.42,17.45"`).
+#[test]
+fn board_route_ops_take_a_bare_point_as_an_end() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let ops = json!({
+        "from": "U3/24", "to": "30mm,12mm", "layer": "top", "width": "0.15",
+        "steps": [{"through": ["30mm", "11mm"]}, {"via": ["30mm", "12mm"], "to_layer": "bottom"}],
+    })
+    .to_string();
+    let (_, v) = p.both_in("board", &["--dry-run", "board", "route", id, "--ops", &ops]);
+    assert_ne!(v["error"]["code"], "not_found", "{v}");
+}
+
+/// ryueda 17.D's round (finding 4): a route refused by something names
+/// it as `board near` takes it, and says to look there; J11's unplated
+/// legs, which the router names `J11/@p5`, are readable by `board near`.
+#[test]
+fn a_blocked_route_points_at_board_near() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let n = p.ok(&["board", "near", id, "J11/@p5", "--within", "1mm"]);
+    assert!(n["items"].as_array().is_some(), "{n}");
+    // Straight across J11's leg on the bottom, strict: refused by it.
+    let (code, v) = p.both_in(
+        "board",
+        &[
+            "--dry-run",
+            "board",
+            "route",
+            id,
+            "--from",
+            "J11/5",
+            "--to",
+            "J11/1",
+            "--layer",
+            "bottom",
+            "--mode",
+            "strict",
+        ],
+    );
+    assert_ne!(code, 0, "{v}");
+    if v["error"]["code"] == "route_blocked" && v["error"]["details"]["by"].is_string() {
+        let fix = v["error"]["details"]["fix"].as_str().unwrap();
+        assert!(fix.contains(&format!("ryueda board near {id} ")), "{v}");
+        let by = v["error"]["details"]["by"].as_str().unwrap();
+        let item = by.split_once(':').unwrap().1;
+        p.ok(&["board", "near", id, item, "--within", "1mm"]);
+    }
+}
+
+/// ryueda 17.D's round (findings 10 to 12): the usage the round's agent
+/// reached for: `board ratsnest --net` repeated, `board describe B REF`,
+/// and `find-site --part P --near X,Y` refused saying --near is a part.
+#[test]
+fn the_rounds_usage_is_taken_or_explained() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let one = |n: &str| {
+        p.ok(&["board", "ratsnest", id, "--net", n])["connections"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    let both = p.ok(&["board", "ratsnest", id, "--net", "swdio", "--net", "swclk"]);
+    assert_eq!(
+        both["connections"].as_array().unwrap().len(),
+        one("swdio") + one("swclk"),
+        "{both}"
+    );
+    let a = p.ok(&["board", "describe", id, "U2"]);
+    let b = p.ok(&["board", "describe", id, "--ref", "U2"]);
+    assert_eq!(a, b);
+    let (_, v) = p.both_in(
+        "board",
+        &[
+            "board",
+            "find-site",
+            id,
+            "--part",
+            "R10",
+            "--near",
+            "28.4,12.8",
+        ],
+    );
+    assert_eq!(v["error"]["code"], "invalid_param", "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("part or pad"),
+        "{v}"
+    );
+}
+
+/// ryueda 17.D's round 2 (its central finding): a route whose end is on
+/// another layer is searched across layers by vias, as design 1358 says,
+/// rather than refused up front with "add a via step"; candidates too.
+/// The round's agent was refused nine times so (J2/A5 to R3/1, U3/45 to
+/// C3/1 …). With --search off or --mode strict it is refused as before.
+#[test]
+fn board_route_searches_to_an_end_on_another_layer() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let ask = [
+        "board", "route", id, "--from", "J2/A5", "--to", "R3/1", "--layer", "top",
+    ];
+    let mut cand = ask.to_vec();
+    cand.extend(["--candidates", "3"]);
+    let v = p.ok(&cand);
+    let c = v["candidates"].as_array().unwrap();
+    assert!(!c.is_empty(), "{v}");
+    assert!(c.iter().all(|x| x["vias"].as_u64() >= Some(1)), "{v}");
+    let mut dry = vec!["--dry-run"];
+    dry.extend(ask);
+    let r = p.ok(&dry);
+    assert!(r["searched"].is_object(), "{r}");
+    let mut off = dry.clone();
+    off.extend(["--search", "off"]);
+    let (code, e) = p.both_in("board", &off);
+    assert_ne!(code, 0, "{e}");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("add a via step"),
+        "{e}"
+    );
+}
+
+/// ryueda 17.D's round 2: a pair's vias at the default pitch (via plus
+/// gap) cut the plane under the other half, so the pair wrote with four
+/// `drc_reference_void`s its own vias made and the agent moved them by
+/// hand. The certificate refuses a void a write's vias make; the pair
+/// widens its default via pitch until its vias void nothing, and keeps
+/// a pitch the rules set, refused if it voids.
+#[test]
+fn a_pairs_vias_never_void_its_reference() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    p.ok(&[
+        "board", "place", id, "J8", "--at", "3.8,11.6", "--side", "bottom",
+    ]);
+    p.ok(&[
+        "board", "place", id, "J9", "--at", "3.8,10.0", "--side", "bottom",
+    ]);
+    let ops = r#"{"from":"J8/1,J9/1","to":"J6","layer":"bottom","mode":"strict","id":"up","steps":[{"through":[2900000,10800000]},{"through":[2900000,16979000]},{"through":[31500000,16979000]},{"through":[32480000,17959000]},{"through":[43330000,17959000]},{"through":[43330000,10600000]},{"via":[45150000,10600000],"to_layer":"top"}]}"#;
+    let ask = ["board", "pair", id, "usb_dp", "--ops", ops, "--dry-run"];
+    let v = p.ok(&ask);
+    let added = v["drc"]["added"].as_array().unwrap();
+    assert!(
+        !added.iter().any(|f| f["code"] == "drc_reference_void"),
+        "{v}"
+    );
+    let at: Vec<&Value> = v["vias"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| &x["via"]["at"])
+        .collect();
+    assert_eq!(at.len(), 2, "{v}");
+    let pitch = (at[0][1].as_i64().unwrap() - at[1][1].as_i64().unwrap()).abs();
+    assert!(pitch > 758_000, "{v}");
+    assert_eq!(v["via_pitch_nm"]["widened_from"], 758_000, "{v}");
+    assert_eq!(v["via_pitch_nm"]["value"], pitch, "{v}");
+    // A pitch the rules set is kept: refused, naming the void.
+    p.ok(&["board", "rules", "set", id, "pair.via_pitch=0.758mm"]);
+    let (code, e) = p.both_in("board", &ask);
+    assert_ne!(code, 0, "{e}");
+    assert_eq!(e["error"]["code"], "route_blocked", "{e}");
+    let findings = e["error"]["details"]["findings"].as_array().unwrap();
+    assert!(
+        findings.iter().any(|f| f["code"] == "drc_reference_void"
+            && f["details"]["by"].as_array().is_some_and(|b| !b.is_empty())),
+        "{e}"
+    );
+}
+
+/// `board find-site --part` judges a site as if the part stood there and
+/// nowhere else (ryueda 17.D, found making room for J11): with J11 placed
+/// badly on the bottom (its holes on U1's pads), every site it answers,
+/// placed from J11 unplaced, adds no error but its own open nets; a site
+/// isn't excused by the part's present faults, nor by naming only its
+/// pads or holes.
+#[test]
+fn find_site_part_answers_only_sites_clean_on_their_own() {
+    let p = Pair::rp2040();
+    let (path, text) = rp2040_parts::tag_connect_footprint();
+    p.write(&format!("board/{path}"), &text);
+    for args in rp2040_parts::tag_connect()
+        .into_iter()
+        .chain(rp2040_board::placed())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&[
+        "board", "place", id, "J11", "--side", "bottom", "--at", "16,7",
+    ]);
+    assert_ne!(v["drc"]["added"], json!([]), "J11 placed badly: {v}");
+    let (code, sites) = p.both_in(
+        "board",
+        &[
+            "board",
+            "find-site",
+            id,
+            "--part",
+            "J11",
+            "--near",
+            "U1",
+            "--count",
+            "8",
+        ],
+    );
+    p.ok(&["board", "unplace", id, "J11"]);
+    if code != 0 {
+        assert_eq!(sites["error"]["code"], "site_none", "{sites}");
+        return;
+    }
+    for s in sites["result"]["sites"].as_array().unwrap() {
+        let at = format!(
+            "{},{}",
+            s["at"][0].as_i64().unwrap() as f64 / 1e6,
+            s["at"][1].as_i64().unwrap() as f64 / 1e6
+        );
+        let rot = (s["rotation_mdeg"].as_i64().unwrap() / 1000).to_string();
+        let v = p.ok(&[
+            "--dry-run",
+            "board",
+            "place",
+            id,
+            "J11",
+            "--side",
+            "bottom",
+            "--at",
+            &at,
+            "--rotation",
+            &rot,
+        ]);
+        for f in v["drc"]["added"].as_array().unwrap() {
+            assert_eq!(f["code"], "net_open", "site {at} {rot}: {f}");
+        }
+    }
 }
 
 #[test]
@@ -7311,6 +10359,53 @@ fn an_agent_shows_a_person_a_pad_on_the_board() {
     let (code, v) = run(&["--as", "person", "select", "buck:net:nope"]);
     assert_eq!(code, 1, "{v}");
     assert_eq!(v["error"]["code"], "board_reference_not_found", "{v}");
+    // A query sets the selection to every match (ryueda 19.C).
+    let (code, v) = run(&[
+        "--as", "person", "select", "--query", "kind=via", "--board", "buck",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    let sel = v["result"]["selection"].as_array().unwrap().clone();
+    assert!(!sel.is_empty(), "{v}");
+    assert!(
+        sel.iter().all(|r| r
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{}:via/", buck_board::BOARD))),
+        "{v}"
+    );
+    let (code, v) = run(&[
+        "--as",
+        "person",
+        "select",
+        "--query",
+        "kind=smd_pad part=U1",
+        "--board",
+        "buck",
+        "--add",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        v["result"]["selection"].as_array().unwrap().len() > sel.len(),
+        "{v}"
+    );
+    let (code, v) = run(&[
+        "--as", "person", "select", "--query", "kind=via", "--board", "buck", "--remove",
+    ]);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        v["result"]["selection"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r.as_str().unwrap().contains(":U1/")),
+        "{v}"
+    );
+    let (code, v) = run(&["--as", "person", "select", "--query", "kind=via"]);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (2, Some("usage")),
+        "{v}"
+    );
     // A sheet shown afterwards clears the board.
     let (code, v) = run(&["view", "show", "buck/u1", "--for", &person]);
     assert_eq!(code, 0, "{v}");
@@ -7529,14 +10624,17 @@ fn a_route_that_shorts_two_nets_is_refused() {
     assert_eq!(v["ok"], false, "the route was written: {v}");
     assert_eq!(v["error"]["code"], "route_blocked", "{v}");
     // The stub itself is copper reaching none of ss's pads (#1388): the
-    // board's one error, and nothing the refused route wrote.
+    // board's one error, and nothing the refused route wrote. The five
+    // via-in-pad findings are U1's waived thermal vias (#1475).
     let (_, s) = p.both_in("board", &["board", "drc", id]);
     for code in ["net_short", "net_claim_mismatch"] {
         assert!(!s.to_string().contains(code), "nothing written: {s}");
     }
     assert_eq!(
         s["error"]["details"]["report"]["by_code"],
-        json!({"copper_dangling": 1}),
+        // The stub runs through a pad off its centre (ryueda 22.B's
+        // warning): Allegro would leave it dangling as well.
+        json!({"copper_dangling": 1, "drc_connect_off_centre": 1, "drc_via_in_pad": 5}),
         "{s}"
     );
 }
@@ -7812,6 +10910,11 @@ fn routed_ids_are_numbered_without_gaps() {
     }
     let id = buck_board::BOARD;
     p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
+    // Its vias land on pad centres, so the process must fill vias in
+    // pads (#1475): jlc-4l's copy that does.
+    p.ok(&["preset", "create", "jlc-4l-vip", "--from", "jlc-4l"]);
+    p.ok(&["preset", "edit", "jlc-4l-vip", "via_in_pad=true"]);
+    p.ok(&["board", "edit", id, "--preset", "jlc-4l-vip"]);
     let pads = p.ok(&["board", "show", id, "--pads"]);
     let centre = |pad: &str| {
         let at = pads["pads"]
@@ -7883,6 +10986,11 @@ fn a_via_step_onto_an_inner_layer_is_a_through_via_on_jlc_4l() {
     }
     let id = buck_board::BOARD;
     p.ok(&["board", "track", "delete", id, "m4nmut3ikf"]);
+    // Its vias land on pad centres, so the process must fill vias in
+    // pads (#1475): jlc-4l's copy that does.
+    p.ok(&["preset", "create", "jlc-4l-vip", "--from", "jlc-4l"]);
+    p.ok(&["preset", "edit", "jlc-4l-vip", "via_in_pad=true"]);
+    p.ok(&["board", "edit", id, "--preset", "jlc-4l-vip"]);
     let pads = p.ok(&["board", "show", id, "--pads"]);
     let centre = |pad: &str| {
         let at = pads["pads"]
@@ -8320,10 +11428,12 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
     use ryueda::board::file::{Constraint, CopperLayer};
     let p = Pair::buck();
     let script = buck_board::script();
+    // The only waivers: U1's thermal vias in its exposed pad (#1475).
     assert!(
         !script
             .iter()
-            .any(|c| c.get(1).map(String::as_str) == Some("waive")),
+            .any(|c| c.get(1).map(String::as_str) == Some("waive")
+                && !c.iter().any(|a| a == "thermal vias in EP, intended")),
         "the round waived a finding"
     );
     for args in &script {
@@ -8334,13 +11444,18 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
     let s = p.ok(&["board", "status", id]);
     assert_eq!(s["unplaced"], 0, "{s}");
     assert_eq!(s["nets"]["open"], 0, "{s}");
+    // One track on a via 1 mm off its centre (ryueda 22.B's warning).
     assert_eq!(
         (&s["errors"], &s["warnings"]),
-        (&json!(0), &json!(0)),
+        (&json!(0), &json!(1)),
         "{s}"
     );
     let d = p.ok(&["board", "drc", id]);
-    assert_eq!(d["findings"], json!([]), "{d}");
+    assert_eq!(
+        codes(&unwaived(&d["findings"])),
+        ["drc_connect_off_centre"],
+        "{d}"
+    );
     assert_eq!(d["incomplete"], false, "{d}");
     for top in [&p.direct, &p.daemon] {
         let proj = ryueda::project::Project::load(&top.join("board")).unwrap();
@@ -8380,7 +11495,16 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
                 "{key}: {power}"
             );
         }
-        assert!(rules.waivers.is_empty(), "{:?}", rules.waivers.keys());
+        // The only waivers: the exposed pad's thermal vias (#1475).
+        assert!(
+            rules
+                .waivers
+                .values()
+                .all(|w| w.code == ryueda::error::Code::DrcViaInPad
+                    && w.reason == "thermal vias in EP, intended"),
+            "{:?}",
+            rules.waivers.keys()
+        );
         let constraints = |r: &str| {
             b.placements
                 .iter()
@@ -8440,6 +11564,109 @@ fn the_buck_board_is_four_layers_clean_and_exports() {
     }
 }
 
+/// A via's per-layer diameters and unused rule from the CLI (ryueda
+/// 22.B, #1402): added, edited, a layer the board lacks refused, undone.
+#[test]
+fn a_via_takes_per_layer_diameters_and_an_unused_rule() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Four", "--design", "board", "--rect", "30,20", "--layers", "4", "--id",
+        "four",
+    ]);
+    let net = "rail:gnd";
+    let v = p.ok(&[
+        "board",
+        "via",
+        "add",
+        "four",
+        "--net",
+        net,
+        "--at",
+        "5,5",
+        "--id",
+        "v1",
+        "--diameter-on",
+        "in1=0.45",
+        "--diameter-on",
+        "in2=0.5",
+        "--unused",
+        "remove_keep_ends",
+    ]);
+    let made = &v["vias"][0]["via"];
+    assert_eq!(
+        made["layers"],
+        json!({"in1": 450_000, "in2": 500_000}),
+        "{v}"
+    );
+    assert_eq!(made["unused"], "remove_keep_ends");
+    assert_eq!(made["format"], 3);
+    let e = p.ok(&[
+        "board",
+        "via",
+        "edit",
+        "four",
+        "v1",
+        "--diameter-on",
+        "in1=",
+        "--unused",
+        "keep",
+    ]);
+    assert_eq!(
+        e["vias"][0]["via"]["layers"],
+        json!({"in2": 500_000}),
+        "{e}"
+    );
+    assert!(e["vias"][0]["via"].get("unused").is_none(), "{e}");
+    let bad = p.fails(
+        &[
+            "board",
+            "via",
+            "add",
+            "four",
+            "--net",
+            net,
+            "--at",
+            "6,5",
+            "--diameter-on",
+            "in7=0.4",
+        ],
+        "board_layer_not_found",
+        1,
+    );
+    assert_eq!(bad["details"]["layer"], "in7", "{bad}");
+    // A layer the board has but the via's span doesn't.
+    let off = p.fails(
+        &[
+            "board",
+            "via",
+            "add",
+            "four",
+            "--net",
+            net,
+            "--at",
+            "6,5",
+            "--to",
+            "in1",
+            "--diameter-on",
+            "in2=0.4",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(off["details"]["param"], "diameter-on", "{off}");
+    let nothing = p.fails(&["board", "via", "edit", "four", "v1"], "invalid_param", 1);
+    assert_eq!(nothing["details"]["param"], "lock", "{nothing}");
+    // Undo (the daemon's) takes the edit back: in1's diameter returns.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let back: Value = serde_json::from_str(
+        &fs::read_to_string(p.daemon.join("board/boards/four/vias/v1.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(back["layers"]["in1"], 450_000, "{back}");
+    assert_eq!(back["unused"], "remove_keep_ends", "{back}");
+}
+
 /// Boards of four copper layers from the CLI (ryueda 7.A): a stackup
 /// written only when asked for, tracks on inner layers, vias with spans,
 /// and layers a board lacks refused by name.
@@ -8469,7 +11696,19 @@ fn four_layer_boards_from_the_cli() {
     assert_eq!(t["tracks"][0]["track"]["layer"], "in1", "{t}");
     assert_eq!(t["tracks"][0]["track"]["format"], 2, "{t}");
     let v = p.ok(&[
-        "board", "via", "add", "four", "--net", net, "--at", "5,1", "--to", "in1", "--id", "v1",
+        "board",
+        "via",
+        "add",
+        "four",
+        "--net",
+        net,
+        "--at",
+        "5,1",
+        "--to",
+        "in1",
+        "--id",
+        "v1",
+        "--allow-errors",
     ]);
     assert_eq!(v["vias"][0]["via"]["to"], "in1", "{v}");
     assert!(
@@ -8654,8 +11893,20 @@ fn a_track_edit_takes_negative_points_through_ops() {
     let pads = p.ok(&["board", "show", "main", "--pads"])["pads"].clone();
     let net = pads[0]["net"].as_str().unwrap().to_owned();
     p.ok(&[
-        "board", "track", "add", "main", "--net", &net, "--layer", "top", "--path", "1,1", "2,1",
-        "--id", "t1",
+        "board",
+        "track",
+        "add",
+        "main",
+        "--net",
+        &net,
+        "--layer",
+        "top",
+        "--path",
+        "1,1",
+        "2,1",
+        "--id",
+        "t1",
+        "--allow-errors",
     ]);
     let e = p.ok(&[
         "board",
@@ -8663,6 +11914,7 @@ fn a_track_edit_takes_negative_points_through_ops() {
         "edit",
         "main",
         "t1",
+        "--allow-errors",
         "--ops",
         r#"{"path": [["-1", "2"], ["3", "-4"]], "width": "0.3"}"#,
     ]);
@@ -8822,7 +12074,15 @@ fn parts_on_the_bottom_from_the_cli() {
             .contains(&json!("copper.bottom")),
         "{pad}"
     );
-    p.ok(&["board", "export", id, "--out", "fabb", "--allow-errors"]);
+    let exported = p.ok(&["board", "export", id, "--out", "fabb", "--allow-errors"]);
+    // ryueda 20.A (#999): the bottom-side convention the form wrote, and
+    // when it was checked in the fabricator's viewer.
+    assert_eq!(exported["assembly"]["form"], "jlc", "{exported}");
+    assert_eq!(
+        exported["assembly"]["bottom_rotation"],
+        json!({"mirror": true, "offset_mdeg": 0})
+    );
+    assert_eq!(exported["assembly"]["verified"], "2026-12-15");
     let text = fs::read_to_string(p.direct.join("board/fabb/breakout-pos.csv")).unwrap();
     let line = text
         .lines()
@@ -9206,6 +12466,8 @@ fn findings_waived_from_the_cli() {
         "main:R2/2",
         "--id",
         "t1",
+        // The short is the point (#1565 would refuse it otherwise).
+        "--allow-errors",
     ]);
     let short = t["drc"]["added"]
         .as_array()
@@ -9336,14 +12598,19 @@ fn parts_placed_by_constraint_from_the_cli() {
         1,
     );
     p.fails(&["board", "place", "main", "C1"], "invalid_param", 1);
-    // A bottom part keeps its side when only its designator moves; a move
-    // without --side puts it on top, as stage 5 did.
+    // A bottom part keeps its side when only its designator moves, and
+    // when it is moved without --side (ryueda 17.D's round, finding 7;
+    // stage 5 put it on top); --side top turns it over.
     p.ok(&[
         "board", "place", "main", "R1", "--at", "10,10", "--side", "bottom",
     ]);
     p.ok(&["board", "place", "main", "R1", "--ref-at", "0,1"]);
     assert_eq!(placement_of(&p, "main", "R1")["side"], "bottom");
     p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    assert_eq!(placement_of(&p, "main", "R1")["side"], "bottom");
+    p.ok(&[
+        "board", "place", "main", "R1", "--at", "10,10", "--side", "top",
+    ]);
     assert!(placement_of(&p, "main", "R1").get("side").is_none());
 }
 
@@ -9781,8 +13048,20 @@ fn a_kept_board_answers_as_a_fresh_one() {
     let drc = ["board", "drc", id];
     p.both_in("board", &drc);
     p.ok(&[
-        "board", "track", "add", id, "--net", "rail:gnd", "--layer", "bottom", "--path", "22,3",
-        "24,3", "--id", "k1",
+        "board",
+        "track",
+        "add",
+        id,
+        "--net",
+        "rail:gnd",
+        "--layer",
+        "bottom",
+        "--path",
+        "22,3",
+        "24,3",
+        "--id",
+        "k1",
+        "--allow-errors",
     ]);
     p.both_in("board", &drc);
     // Undo, in the daemon's folder only: the daemon's answer, then a
@@ -9865,8 +13144,20 @@ fn board_writes_publish_board_checked() {
             &["undo"]
         } else {
             &[
-                "board", "track", "add", id, "--net", "rail:gnd", "--layer", "bottom", "--path",
-                "2,9", "3,9", "--id", "k1",
+                "board",
+                "track",
+                "add",
+                id,
+                "--net",
+                "rail:gnd",
+                "--layer",
+                "bottom",
+                "--path",
+                "2,9",
+                "3,9",
+                "--id",
+                "k1",
+                "--allow-errors",
             ]
         };
         let (code, v) = p.run_in(&p.daemon, "board", args);
@@ -10435,6 +13726,184 @@ fn with_kicad_demo() -> Pair {
     p
 }
 
+/// #1495: a KiCad design's `Sim.*` fields bind as the library import
+/// binds them (ryueda 22.C): the demo's R made a diode from a model file
+/// in the project's folder (`${KIPRJMOD}`), stored in `library/spice/`
+/// with its `.gitattributes` line, and an update and a check judge it
+/// unchanged.
+#[test]
+fn a_kicad_design_import_stores_its_spice_files_and_binds_them() {
+    let p = with_kicad_demo();
+    let sch = fs::read_to_string(p.direct.join("src/ryu_demo.kicad_sch")).unwrap();
+    let sch = sch.replacen(
+        r#"(property "Description" "Resistor" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        r#"(property "Description" "Resistor" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Device" "D" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Library" "${KIPRJMOD}/models/diodes.lib" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Name" "D1N4148" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        1,
+    );
+    p.write("src/ryu_demo.kicad_sch", &sch);
+    p.write(
+        "src/models/diodes.lib",
+        ".model D1N4148 D(Is=2.52n N=1.752)\n",
+    );
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let written: Vec<&str> = a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .collect();
+    assert!(written.contains(&"library/spice/diodes.lib"), "{written:?}");
+    let attrs = fs::read_to_string(p.direct.join("board/.gitattributes")).unwrap();
+    assert!(
+        attrs.lines().any(|l| l == "library/spice/** -text"),
+        "{attrs}"
+    );
+    // The R's library component names the stored file.
+    let comps: Vec<Value> = written
+        .iter()
+        .filter(|w| w.starts_with("library/components/"))
+        .map(|w| {
+            serde_json::from_str(&fs::read_to_string(p.direct.join("board").join(w)).unwrap())
+                .unwrap()
+        })
+        .collect();
+    let bound: Vec<&Value> = comps.iter().filter(|c| !c["sim"].is_null()).collect();
+    assert!(
+        bound
+            .iter()
+            .any(|c| c["sim"]["model"]["file"] == "diodes.lib"),
+        "{comps:?}"
+    );
+    let dropped: Vec<&Value> = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| {
+            n["code"] == "import_sim_model_dropped" && n["details"]["field"] != "Sim.Device"
+        })
+        .collect();
+    assert!(dropped.is_empty(), "{dropped:?}");
+    let name = a["name"].as_str().unwrap();
+    assert_eq!(p.ok(&["import", "check", name])["ok"], true);
+    assert_eq!(p.ok(&["import", "update", name])["changed"], json!([]));
+}
+
+/// The KiCad demo with its R made a diode bound to
+/// `${KIPRJMOD}/models/diodes.lib` (ryueda 22.C), that file holding
+/// `diodes`.
+fn with_kicad_sim_demo(diodes: &str) -> Pair {
+    let p = with_kicad_demo();
+    let sch = fs::read_to_string(p.direct.join("src/ryu_demo.kicad_sch")).unwrap();
+    let sch = sch.replacen(
+        r#"(property "Description" "Resistor" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        r#"(property "Description" "Resistor" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Device" "D" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Library" "${KIPRJMOD}/models/diodes.lib" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Name" "D1N4148" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        1,
+    );
+    p.write("src/ryu_demo.kicad_sch", &sch);
+    p.write("src/models/diodes.lib", diodes);
+    p
+}
+
+/// The library components an import answer wrote, read.
+fn written_components(p: &Pair, a: &Value) -> Vec<Value> {
+    a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .filter(|w| w.starts_with("library/components/"))
+        .map(|w| {
+            serde_json::from_str(&fs::read_to_string(p.direct.join("board").join(w)).unwrap())
+                .unwrap()
+        })
+        .collect()
+}
+
+/// #1690's review: a file the bound model includes keeps its name, as the
+/// library import keeps it. Where the project's library holds that name
+/// with other bytes, the binding is dropped with `name_taken` and nothing
+/// of it is written: renamed, the `.include` would name the project's
+/// other file.
+#[test]
+fn a_kicad_design_imports_colliding_include_drops_the_binding() {
+    let p = with_kicad_sim_demo(".include common.lib\n.model D1N4148 D(Is=2.52n N=1.752)\n");
+    p.write(
+        "src/models/common.lib",
+        "* the import's\n.model DY D(Is=2n)\n",
+    );
+    let held = "* the project's own\n.model DX D(Is=1n)\n";
+    p.write("board/library/spice/common.lib", held);
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let spice: Vec<&str> = a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .filter(|w| w.starts_with("library/spice/"))
+        .collect();
+    assert_eq!(spice, Vec::<&str>::new(), "{a}");
+    assert_eq!(
+        fs::read_to_string(p.direct.join("board/library/spice/common.lib")).unwrap(),
+        held
+    );
+    let bound: Vec<Value> = written_components(&p, &a)
+        .into_iter()
+        .filter(|c| !c["sim"].is_null())
+        .collect();
+    assert_eq!(bound, Vec::<Value>::new());
+    let taken: Vec<&Value> = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| {
+            n["code"] == "import_sim_model_dropped" && n["details"]["reason"] == "name_taken"
+        })
+        .collect();
+    // Each of the demo's R values bound the model; each is dropped.
+    assert!(!taken.is_empty(), "{a}");
+    for n in &taken {
+        assert!(n["message"].as_str().unwrap().contains("common.lib"), "{n}");
+    }
+    let name = a["name"].as_str().unwrap();
+    assert_eq!(p.ok(&["import", "check", name])["ok"], true);
+    assert_eq!(p.ok(&["import", "update", name])["changed"], json!([]));
+}
+
+/// The model's own file, where the project's library holds its name with
+/// other bytes, is stored as the next `-n` and bound by that name; an
+/// update finds it there and changes nothing.
+#[test]
+fn a_kicad_design_imports_colliding_model_file_is_renamed_once() {
+    let p = with_kicad_sim_demo(".model D1N4148 D(Is=2.52n N=1.752)\n");
+    p.write("board/library/spice/diodes.lib", "* the project's own\n");
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let written: Vec<&str> = a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .collect();
+    assert!(
+        written.contains(&"library/spice/diodes-2.lib"),
+        "{written:?}"
+    );
+    assert!(
+        written_components(&p, &a)
+            .iter()
+            .any(|c| c["sim"]["model"]["file"] == "diodes-2.lib"),
+        "{a}"
+    );
+    let name = a["name"].as_str().unwrap();
+    assert_eq!(p.ok(&["import", "check", name])["ok"], true);
+    assert_eq!(p.ok(&["import", "update", name])["changed"], json!([]));
+}
+
 /// A pair of projects at `board`, the Altium fixture project copied into
 /// each's `src/` (ryueda 11.D).
 fn with_altium_fixture() -> Pair {
@@ -10453,6 +13922,773 @@ fn with_altium_fixture() -> Pair {
         }
     }
     p
+}
+
+/// A pair of projects at `board`, the hand-written Allegro-style
+/// IPC-2581 board copied into each's `src/` (ryueda 11.E).
+fn with_ipc2581_fixture() -> Pair {
+    let p = Pair::new();
+    assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
+    for f in ["ryueda.json", ".gitattributes"] {
+        let m = fs::read(p.direct.join("board").join(f)).unwrap();
+        fs::write(p.daemon.join("board").join(f), m).unwrap();
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/allegro-small.xml");
+    for top in [&p.direct, &p.daemon] {
+        fs::create_dir_all(top.join("src")).unwrap();
+        fs::copy(&src, top.join("src/allegro-small.xml")).unwrap();
+    }
+    p
+}
+
+#[test]
+fn an_ipc2581_board_imports_as_a_board_only_design() {
+    let p = with_ipc2581_fixture();
+    let a = p.ok(&["import", "design", "../src/allegro-small.xml"]);
+    assert_eq!(a["source"], "ipc2581");
+    assert_eq!(a["boards"].as_array().unwrap().len(), 1, "{a}");
+    assert!(
+        a["faults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["severity"] != "error"),
+        "{a}"
+    );
+    let codes: Vec<&str> = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["code"].as_str().unwrap())
+        .collect();
+    for want in [
+        "import_shape_as_pour",
+        "import_rule_dropped",
+        "import_feature_dropped",
+    ] {
+        assert!(codes.contains(&want), "{want}: {codes:?}");
+    }
+    // Its three nets, each with its pins, as the file's LogicalNets say.
+    let n = p.ok(&["netlist", a["design"].as_str().unwrap()]);
+    let mut nets: Vec<Vec<String>> = n["nets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|net| {
+            let mut m: Vec<String> = net["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| {
+                    format!(
+                        "{}.{}",
+                        m["refdes"].as_str().unwrap(),
+                        m["number"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            m.sort();
+            m
+        })
+        .collect();
+    nets.sort();
+    assert_eq!(
+        nets,
+        [
+            vec!["J1.1", "R1.1", "R3.1"],
+            vec!["J1.2", "R1.2", "R2.2"],
+            vec!["R2.1", "R3.2"],
+        ]
+    );
+    // Its copper joins what its nets say: the check finds nothing, DRC
+    // nothing, and an update nothing to change.
+    let name = a["name"].as_str().unwrap();
+    let c = p.ok(&["import", "check", name]);
+    assert_eq!(c["ok"], true, "{c}");
+    let board = a["boards"][0].as_str().unwrap();
+    let d = p.ok(&["board", "drc", board]);
+    // Clean but for a track the fixture runs through a via off its centre
+    // (ryueda 22.B's interchange warning).
+    assert!(
+        d["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["code"] == "drc_connect_off_centre"),
+        "{d}"
+    );
+    let u = p.ok(&["import", "update", name]);
+    assert!(u["changed"].as_array().unwrap().is_empty(), "{u}");
+}
+
+/// A pair of projects at `board`, an EDIF fixture copied into each's
+/// `src/` (ryueda 11.E).
+fn with_edif_fixture(name: &str) -> Pair {
+    let p = Pair::new();
+    assert_eq!(p.run_in(&p.direct, "board", &["init"]).0, 0);
+    for f in ["ryueda.json", ".gitattributes"] {
+        let m = fs::read(p.direct.join("board").join(f)).unwrap();
+        fs::write(p.daemon.join("board").join(f), m).unwrap();
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/edif")
+        .join(name);
+    for top in [&p.direct, &p.daemon] {
+        fs::create_dir_all(top.join("src")).unwrap();
+        fs::copy(&src, top.join("src").join(name)).unwrap();
+    }
+    p
+}
+
+#[test]
+fn a_capture_edif_design_imports() {
+    let p = with_edif_fixture("capture-small.edf");
+    let a = p.ok(&["import", "design", "../src/capture-small.edf"]);
+    assert_eq!(a["source"], "edif");
+    let d = a["design"].as_str().unwrap();
+    let n = p.ok(&["netlist", d]);
+    let nets = n["nets"].as_array().unwrap();
+    let members = |name: &str| -> Vec<String> {
+        let net = nets
+            .iter()
+            .find(|x| {
+                x["members"].as_array().unwrap().iter().any(|m| {
+                    format!(
+                        "{}.{}",
+                        m["refdes"].as_str().unwrap(),
+                        m["number"].as_str().unwrap()
+                    ) == name
+                })
+            })
+            .unwrap();
+        let mut m: Vec<String> = net["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| {
+                format!(
+                    "{}.{}",
+                    m["refdes"].as_str().unwrap(),
+                    m["number"].as_str().unwrap()
+                )
+            })
+            .collect();
+        m.sort();
+        m
+    };
+    // N25749, SIG across both pages, and U1's sections' nets.
+    assert_eq!(members("R1.2"), ["C1.1", "R1.2"]);
+    assert_eq!(members("R1.1"), ["J1.1", "R1.1", "R2.1", "U1.5"]);
+    assert_eq!(members("R2.2"), ["R2.2", "U1.6", "U1.7"]);
+    assert!(
+        a["notes"]["counts"]["import_footprint_missing"]
+            .as_u64()
+            .unwrap()
+            >= 1,
+        "{a}"
+    );
+    let c = p.ok(&["import", "check", a["name"].as_str().unwrap()]);
+    assert_eq!(c["ok"], true, "{c}");
+    let u = p.ok(&["import", "update", a["name"].as_str().unwrap()]);
+    assert!(u["changed"].as_array().unwrap().is_empty(), "{u}");
+}
+
+/// The component file an import wrote for `refdes`.
+fn component_written(p: &Pair, a: &Value, refdes: &str) -> Value {
+    a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .filter(|w| w.contains("/components/"))
+        .map(|w| {
+            serde_json::from_str::<Value>(
+                &fs::read_to_string(p.direct.join("board").join(w)).unwrap(),
+            )
+            .unwrap()
+        })
+        .find(|c| c["refdes"] == refdes)
+        .unwrap()
+}
+
+/// A library project `name` beside the project holding one footprint
+/// `footprint`, the same bytes in both of the pair's folders.
+fn library_beside(p: &Pair, name: &str, footprint: &str) {
+    fs::create_dir_all(p.direct.join(name)).unwrap();
+    let (code, v) = p.run_in(&p.direct, name, &["init", "--library"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = p.run_in(&p.direct, name, &["footprint", "create", footprint]);
+    assert_eq!(code, 0, "{v}");
+    let _ = fs::remove_dir_all(p.daemon.join(name));
+    copy_tree(&p.direct.join(name), &p.daemon.join(name));
+    // Added in each folder apart: the daemon's `lib add` answers another
+    // revision for the library than the library itself says.
+    for top in [&p.direct, &p.daemon] {
+        let (code, v) = p.run_in(top, "board", &["lib", "add", name, &format!("../{name}")]);
+        assert_eq!(code, 0, "{v}");
+    }
+}
+
+/// The import's parts whose footprints are missing, by designator.
+fn footprints_missing(a: &Value) -> Vec<String> {
+    a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["code"] == "import_footprint_missing")
+        .map(|n| n["details"]["item"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// #1426: a part's PCB Footprint found in a library the project aliases,
+/// kept by `import update` when a second footprint of that name appears
+/// in another library (ryueda 22.C).
+#[test]
+fn an_edif_parts_footprint_resolves_in_an_aliased_library_and_stays_on_update() {
+    let p = with_edif_fixture("capture-small.edf");
+    library_beside(&p, "parts", "SOIC8");
+    let a = p.ok(&["import", "design", "../src/capture-small.edf"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    assert!(!footprints_missing(&a).contains(&"U1".to_owned()), "{a}");
+    let u1 = component_written(&p, &a, "U1");
+    assert_eq!(
+        u1["footprint"],
+        json!({"library": "parts", "id": "soic8"}),
+        "{u1}"
+    );
+    assert_eq!(p.ok(&["import", "check", &name])["ok"], true);
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([]), "{u}");
+
+    // A second SOIC8 in the project's own library: U1 keeps the one it
+    // resolved to, and an update changes nothing.
+    p.ok(&["footprint", "create", "SOIC8"]);
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([]), "{u}");
+    assert_eq!(
+        component_written(&p, &a, "U1")["footprint"],
+        json!({"library": "parts", "id": "soic8"})
+    );
+    assert_eq!(p.ok(&["import", "check", &name])["ok"], true);
+}
+
+/// #1426: two footprints of one name, in two libraries, leave the part
+/// missing at a first import.
+#[test]
+fn two_footprints_of_one_name_leave_an_edif_part_missing() {
+    let p = with_edif_fixture("capture-small.edf");
+    library_beside(&p, "parts", "SOIC8");
+    p.ok(&["footprint", "create", "SOIC8"]);
+    let a = p.ok(&["import", "design", "../src/capture-small.edf"]);
+    assert!(footprints_missing(&a).contains(&"U1".to_owned()), "{a}");
+}
+
+#[test]
+fn an_edif_parts_footprint_is_found_by_name_in_the_projects_library() {
+    // U1's PCB Footprint is SOIC8: one footprint of that name in the
+    // project's library is its footprint; the others are still missing.
+    let p = with_edif_fixture("capture-small.edf");
+    p.ok(&["footprint", "create", "SOIC8"]);
+    let a = p.ok(&["import", "design", "../src/capture-small.edf"]);
+    let missing: Vec<&str> = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["code"] == "import_footprint_missing")
+        .map(|n| n["details"]["item"].as_str().unwrap())
+        .collect();
+    assert!(!missing.contains(&"U1"), "{missing:?}");
+    assert!(missing.contains(&"J1"), "{missing:?}");
+    // U1's component file names the project's SOIC8.
+    let u1: Value = a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .filter(|w| w.contains("/components/"))
+        .map(|w| {
+            serde_json::from_str::<Value>(
+                &fs::read_to_string(p.direct.join("board").join(w)).unwrap(),
+            )
+            .unwrap()
+        })
+        .find(|c| c["refdes"] == "U1")
+        .unwrap();
+    // `footprint create SOIC8` made footprint soic8.
+    assert_eq!(u1["footprint"], json!({"id": "soic8"}), "{u1}");
+    let c = p.ok(&["import", "check", a["name"].as_str().unwrap()]);
+    assert_eq!(c["ok"], true, "{c}");
+}
+
+/// #1535: an EDIF part's array ports, their members on nets and in a
+/// bus, and a block's array port, import, check and update clean; a
+/// member past the array is said, never the old `bus` drop (ryueda 22.C).
+#[test]
+fn an_edif_array_ports_members_import_and_check_clean() {
+    let p = with_edif_fixture("capture-array.edf");
+    let a = p.ok(&["import", "design", "../src/capture-array.edf"]);
+    let reasons: Vec<&str> = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n["details"]["reason"].as_str())
+        .collect();
+    assert!(reasons.contains(&"bus_member_out_of_range"), "{reasons:?}");
+    assert!(!reasons.contains(&"bus"), "{reasons:?}");
+    let name = a["name"].as_str().unwrap();
+    let c = p.ok(&["import", "check", name]);
+    assert_eq!(c["ok"], true, "{c}");
+    assert_eq!(p.ok(&["import", "update", name])["changed"], json!([]));
+}
+
+#[test]
+fn an_edif_net_bundle_imports_as_a_bus() {
+    let p = with_edif_fixture("capture-small.edf");
+    for top in [&p.direct, &p.daemon] {
+        let t = fs::read_to_string(top.join("src/capture-small.edf")).unwrap();
+        let at = t.find("(net N25749").unwrap();
+        let mut depth = 0;
+        let mut end = at;
+        for (i, ch) in t[at..].char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = at + i + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let t = format!(
+            "{}(netBundle DATA (listOfNets {})){}",
+            &t[..at],
+            &t[at..end],
+            &t[end..]
+        );
+        fs::write(top.join("src/capture-small.edf"), t).unwrap();
+    }
+    let a = p.ok(&["import", "design", "../src/capture-small.edf"]);
+    // The block holds the bus, over one net.
+    let block = a["written"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.as_str())
+        .find(|w| w.ends_with("/block.json"))
+        .unwrap();
+    let b: Value =
+        serde_json::from_str(&fs::read_to_string(p.direct.join("board").join(block)).unwrap())
+            .unwrap();
+    let buses = b["buses"].as_object().unwrap_or_else(|| panic!("{b}"));
+    assert!(
+        buses
+            .values()
+            .any(|x| x["name"] == "DATA" && x["nets"].as_array().unwrap().len() == 1),
+        "{b}"
+    );
+    let c = p.ok(&["import", "check", a["name"].as_str().unwrap()]);
+    assert_eq!(c["ok"], true, "{c}");
+}
+
+#[test]
+fn a_board_net_joining_two_design_nets_is_said_and_checked() {
+    // The board puts R1.2 on SIG as well as N25749: one board net with
+    // pins of two of the design's nets.
+    let p = with_edif_fixture("capture-small.edf");
+    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/capture-small.xml");
+    let text = fs::read_to_string(&board).unwrap().replace(
+        r#"<LogicalNet name="SIG"><PinRef pin="1" componentRef="R1"/>"#,
+        r#"<LogicalNet name="SIG"><PinRef pin="1" componentRef="R1"/><PinRef pin="2" componentRef="R1"/>"#,
+    );
+    for top in [&p.direct, &p.daemon] {
+        fs::write(top.join("src/capture-small.xml"), &text).unwrap();
+    }
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-small.edf",
+        "--pcb",
+        "../src/capture-small.xml",
+    ]);
+    let n = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["code"] == "import_netlist_differs")
+        .unwrap_or_else(|| panic!("{a}"));
+    assert!(
+        n["details"]["source"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == "R1.2"),
+        "{n}"
+    );
+    let c = p.fails(
+        &["import", "check", a["name"].as_str().unwrap()],
+        "check_failed",
+        1,
+    );
+    assert!(c.to_string().contains("import_netlist_differs"), "{c}");
+}
+
+#[test]
+fn a_designator_two_parts_share_joins_one_and_says_the_other() {
+    // R2 renamed R1 in the design: two parts of one designator, one
+    // board component R1. One joins; the other is a join missing.
+    let p = with_edif_fixture("capture-small.edf");
+    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/capture-small.xml");
+    let text = fs::read_to_string(&board).unwrap();
+    for top in [&p.direct, &p.daemon] {
+        fs::write(top.join("src/capture-small.xml"), &text).unwrap();
+        let e = fs::read_to_string(top.join("src/capture-small.edf"))
+            .unwrap()
+            .replace(r#"(stringDisplay "R2""#, r#"(stringDisplay "R1""#);
+        fs::write(top.join("src/capture-small.edf"), e).unwrap();
+    }
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-small.edf",
+        "--pcb",
+        "../src/capture-small.xml",
+    ]);
+    let joins: Vec<(String, String)> = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["code"] == "import_join_missing")
+        .map(|n| {
+            (
+                n["details"]["side"].as_str().unwrap().to_owned(),
+                n["details"]["item"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert!(joins.contains(&("board".into(), "R1".into())), "{joins:?}");
+    assert!(joins.contains(&("design".into(), "R2".into())), "{joins:?}");
+}
+
+#[test]
+fn a_block_placed_twice_joins_each_occurrence() {
+    // capture-hier's PWR block placed twice: two occurrences of its U1.
+    // A board placing U1 once joins the first and says the second; a
+    // board placing it twice places both.
+    let p = with_edif_fixture("capture-hier.edf");
+    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/capture-small.xml");
+    let text = fs::read_to_string(&board).unwrap();
+    let keep = |l: &&str| {
+        !["R1", "R2", "C1", "U1"]
+            .iter()
+            .any(|r| l.contains(&format!("<Component refDes=\"{r}\"")))
+            && !l.contains("<LogicalNet")
+    };
+    let base: String = text
+        .lines()
+        .filter(keep)
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let u1 = |x: u32| {
+        format!(
+            "<Component refDes=\"U1\" packageRef=\"SOIC8\" layerRef=\"TOP\" part=\"LM1117\" mountType=\"SMT\"><Location x=\"{x}\" y=\"30\"/></Component>"
+        )
+    };
+    let drill = "<LayerFeature layerRef=\"DRILL\">";
+    let once = base.replacen(drill, &format!("{}{drill}", u1(30)), 1);
+    let twice = base.replacen(drill, &format!("{}{}{drill}", u1(20), u1(30)), 1);
+    for top in [&p.direct, &p.daemon] {
+        fs::write(top.join("src/once.xml"), &once).unwrap();
+        fs::write(top.join("src/twice.xml"), &twice).unwrap();
+        let e = fs::read_to_string(top.join("src/capture-hier.edf")).unwrap();
+        let at = e.find("            (instance LOST1").unwrap();
+        let second = "            (instance PWR2\n              (viewRef PWR_SCH\n                (cellRef PWR))\n              (designator\n                (stringDisplay \"PWR2\"))\n              (property HIERARCHICALBLOCK\n                (string \"YES\")))\n";
+        fs::write(
+            top.join("src/capture-hier.edf"),
+            format!("{}{second}{}", &e[..at], &e[at..]),
+        )
+        .unwrap();
+    }
+    let joins = |a: &serde_json::Value| -> Vec<(String, String)> {
+        a["notes"]["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["code"] == "import_join_missing")
+            .map(|n| {
+                (
+                    n["details"]["side"].as_str().unwrap().to_owned(),
+                    n["details"]["item"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-hier.edf",
+        "--pcb",
+        "../src/once.xml",
+        "--name",
+        "once",
+    ]);
+    assert_eq!(
+        joins(&a),
+        vec![("board".to_owned(), "U1".to_owned())],
+        "{a}"
+    );
+    let b = p.ok(&["board", "show", a["boards"][0].as_str().unwrap()]);
+    assert_eq!(b["occurrences"].as_array().map_or(0, Vec::len), 3, "{b}");
+    assert_eq!(b["unplaced"], 1, "{b}");
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-hier.edf",
+        "--pcb",
+        "../src/twice.xml",
+        "--name",
+        "twice",
+    ]);
+    assert!(joins(&a).is_empty(), "{a}");
+    let b = p.ok(&["board", "show", a["boards"][0].as_str().unwrap()]);
+    assert_eq!(b["unplaced"], 0, "{b}");
+    let at: std::collections::BTreeSet<String> = b["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["refdes"] == "U1")
+        .map(|o| o["placement"]["at"].to_string())
+        .collect();
+    assert_eq!(at.len(), 2, "{b}");
+}
+
+#[test]
+fn an_edif_design_with_its_board() {
+    let p = with_edif_fixture("capture-small.edf");
+    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/capture-small.xml");
+    let text = fs::read_to_string(&board).unwrap();
+    for top in [&p.direct, &p.daemon] {
+        fs::write(top.join("src/capture-small.xml"), &text).unwrap();
+        // A second board with a component the design lacks.
+        fs::write(
+            top.join("src/extra.xml"),
+            text.replace(
+                "<LayerFeature layerRef=\"DRILL\">",
+                "<Component refDes=\"X1\" packageRef=\"R0603\" layerRef=\"TOP\" part=\"0R\" mountType=\"SMT\"><Location x=\"45\" y=\"35\"/></Component><LayerFeature layerRef=\"DRILL\">",
+            ),
+        )
+        .unwrap();
+    }
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-small.edf",
+        "--pcb",
+        "../src/capture-small.xml",
+    ]);
+    assert_eq!(a["boards"].as_array().unwrap().len(), 1, "{a}");
+    let counts = &a["notes"]["counts"];
+    assert!(counts["import_join_missing"].is_null(), "{a}");
+    assert!(counts["import_footprint_missing"].is_null(), "{a}");
+    let name = a["name"].as_str().unwrap();
+    let rec: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(p.direct.join(format!("board/imports/{name}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rec["options"]["pcb"], "../src/capture-small.xml", "{rec}");
+    assert_eq!(rec["files"].as_object().unwrap().len(), 2, "{rec}");
+    let c = p.ok(&["import", "check", name]);
+    assert_eq!(c["ok"], true, "{c}");
+    let u = p.ok(&["import", "update", name]);
+    assert!(u["changed"].as_array().unwrap().is_empty(), "{u}");
+    // Every part placed: the board shows five occurrences.
+    let b = p.ok(&["board", "show", a["boards"][0].as_str().unwrap()]);
+    assert_eq!(b["occurrences"].as_array().map_or(0, Vec::len), 5, "{b}");
+    // The extra component: one join missing, a part of the board's own.
+    let x = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-small.edf",
+        "--pcb",
+        "../src/extra.xml",
+        "--name",
+        "extra",
+    ]);
+    assert_eq!(x["notes"]["counts"]["import_join_missing"], 1, "{x}");
+    // --pcb is for EDIF designs only.
+    p.fails(
+        &[
+            "import",
+            "design",
+            "../src/extra.xml",
+            "--pcb",
+            "../src/capture-small.xml",
+            "--name",
+            "y",
+        ],
+        "invalid_param",
+        1,
+    );
+}
+
+#[test]
+fn importing_an_ipc2581_board_from_the_cli() {
+    let p = with_ipc2581_fixture();
+    let dry = p.ok(&["import", "design", "../src/allegro-small.xml", "--dry-run"]);
+    assert_eq!(
+        (dry["dry_run"].as_bool(), dry["source"].as_str()),
+        (Some(true), Some("ipc2581"))
+    );
+    assert!(!p.direct.join("board/imports").exists());
+    p.fails(
+        &[
+            "import",
+            "design",
+            "../src/allegro-small.xml",
+            "--format",
+            "kicad",
+        ],
+        "import_unsupported",
+        1,
+    );
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/allegro-small.xml",
+        "--format",
+        "ipc2581",
+    ]);
+    assert_eq!(a["written"], dry["written"]);
+    // Undo takes it all back, redo puts it again; a second import of the
+    // name is refused.
+    let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(!p.daemon.join("board/imports/allegro-small.json").exists());
+    let (code, v) = p.run_in(&p.daemon, "board", &["redo"]);
+    assert_eq!(code, 0, "{v}");
+    p.fails(
+        &["import", "design", "../src/allegro-small.xml"],
+        "import_exists",
+        1,
+    );
+}
+
+#[test]
+fn an_ipc2581_import_updates_from_its_changed_source() {
+    let p = with_ipc2581_fixture();
+    let a = p.ok(&["import", "design", "../src/allegro-small.xml"]);
+    let name = a["name"].as_str().unwrap();
+    // The source gives R2 another value.
+    for top in [&p.direct, &p.daemon] {
+        let f = top.join("src/allegro-small.xml");
+        let t = fs::read_to_string(&f)
+            .unwrap()
+            .replace(r#"part="4K7""#, r#"part="5K6""#);
+        fs::write(&f, t).unwrap();
+    }
+    // A value isn't connectivity: the check still passes; the update
+    // takes it.
+    let u = p.ok(&["import", "update", name]);
+    assert!(!u["changed"].as_array().unwrap().is_empty(), "{u}");
+    let c = p.ok(&["import", "check", name]);
+    assert_eq!(c["ok"], true, "{c}");
+    let again = p.ok(&["import", "update", name]);
+    assert!(again["changed"].as_array().unwrap().is_empty(), "{again}");
+}
+
+/// `import update` of an IPC-2581 board (ryueda 11.E): a track we
+/// widened stays ours while the source changes a value elsewhere.
+#[test]
+fn an_ipc2581_import_updates_keeping_our_edits() {
+    let p = with_ipc2581_fixture();
+    let a = p.ok(&["import", "design", "../src/allegro-small.xml"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let tracks = p.ok(&["board", "show", &board, "--tracks"]);
+    let ours = tracks["tracks"][0]["id"].as_str().unwrap().to_owned();
+    p.ok(&["board", "track", "edit", &board, &ours, "--width", "0.3"]);
+    edit_src(&p, "allegro-small.xml", r#"part="4K7""#, r#"part="5K6""#);
+    let u = p.ok(&["import", "update", &name]);
+    assert!(!listed(&u["changed"]).is_empty(), "{u}");
+    assert!(listed(&u["kept"]).iter().any(|x| x.contains(&ours)), "{u}");
+    assert_eq!(u["conflicts"], json!([]), "{u}");
+    assert_eq!(track_width(&p, &board, &ours), 300_000);
+}
+
+/// `import check` of an IPC-2581 board: clean as imported; a track
+/// deleted opens its net, and the check fails saying so.
+#[test]
+fn import_check_compares_an_ipc2581_import_with_its_source() {
+    let p = with_ipc2581_fixture();
+    let a = p.ok(&["import", "design", "../src/allegro-small.xml"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    assert_eq!(p.ok(&["import", "check", &name])["ok"], true);
+    let tracks = p.ok(&["board", "show", &board, "--tracks"]);
+    let t = tracks["tracks"][0]["id"].as_str().unwrap().to_owned();
+    p.ok(&["board", "track", "delete", &board, &t]);
+    let e = p.fails(&["import", "check", &name], "check_failed", 1);
+    assert!(
+        !e["details"]["report"]["copper"]["opens"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{e}"
+    );
+}
+
+/// Undo takes an EDIF import back whole; redo puts it again.
+#[test]
+fn an_edif_import_is_undone_and_redone() {
+    let p = with_edif_fixture("capture-small.edf");
+    p.ok(&["import", "design", "../src/capture-small.edf"]);
+    let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(!p.daemon.join("board/imports/capture-small.json").exists());
+    let (code, v) = p.run_in(&p.daemon, "board", &["redo"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(p.daemon.join("board/imports/capture-small.json").exists());
+}
+
+#[test]
+fn an_edif_import_with_its_board_updates_both() {
+    let p = with_edif_fixture("capture-small.edf");
+    let board = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/capture-small.xml");
+    for top in [&p.direct, &p.daemon] {
+        fs::copy(&board, top.join("src/capture-small.xml")).unwrap();
+    }
+    let a = p.ok(&[
+        "import",
+        "design",
+        "../src/capture-small.edf",
+        "--pcb",
+        "../src/capture-small.xml",
+    ]);
+    let name = a["name"].as_str().unwrap();
+    // The board moves J1; the design gives R1 another value.
+    for top in [&p.direct, &p.daemon] {
+        let f = top.join("src/capture-small.xml");
+        let t = fs::read_to_string(&f).unwrap().replace(
+            r#"part="CON2" mountType="THMT"><Location x="40" y="10"/>"#,
+            r#"part="CON2" mountType="THMT"><Location x="42" y="12"/>"#,
+        );
+        fs::write(&f, t).unwrap();
+        let f = top.join("src/capture-small.edf");
+        let t = fs::read_to_string(&f).unwrap().replacen(
+            "(stringDisplay \"10K\"\n                    (display PARTVALUE))",
+            "(stringDisplay \"12K\"\n                    (display PARTVALUE))",
+            1,
+        );
+        fs::write(&f, t).unwrap();
+    }
+    let u = p.ok(&["import", "update", name]);
+    let changed = u["changed"].to_string();
+    assert!(changed.contains("placements"), "the board's move: {u}");
+    assert!(changed.contains("components"), "the design's value: {u}");
+    let c = p.ok(&["import", "check", name]);
+    assert_eq!(c["ok"], true, "{c}");
 }
 
 #[test]
@@ -10660,6 +14896,169 @@ fn listed(v: &Value) -> Vec<String> {
 /// source come in; a track we edited stays ours; both edited is a
 /// conflict, said once and kept, then taken with --take source; undo takes
 /// the update back; a dry run writes nothing.
+/// `import check` and `import show` take the project's one import when
+/// none is named; with two they ask which (ryueda 11.F, round
+/// gate-altium-1: "the following required arguments were not provided:
+/// <NAME>" with one import).
+#[test]
+fn import_check_and_show_default_to_the_one_import() {
+    let p = with_kicad_demo();
+    p.fails(&["import", "check"], "not_found", 1);
+    p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let c = p.ok(&["import", "check"]);
+    assert_eq!(
+        (c["name"].as_str(), &c["ok"]),
+        (Some("ryu_demo"), &json!(true)),
+        "{c}"
+    );
+    let s = p.ok(&["import", "show"]);
+    assert_eq!(s["name"], "ryu_demo", "{s}");
+    p.ok(&[
+        "import",
+        "design",
+        "../src/ryu_demo.kicad_pro",
+        "--name",
+        "again",
+        "--design",
+        "again",
+        "--board",
+        "again",
+    ]);
+    let e = p.fails(&["import", "check"], "invalid_param", 1);
+    assert!(e["message"].as_str().unwrap().contains("again"), "{e}");
+    p.ok(&["import", "check", "again"]);
+}
+
+/// `board show --tracks --ref C4`: the tracks with an end on a part's or
+/// pad's copper, with their ends, as an agent deletes them to re-route a
+/// part (ryueda 11.F, round gate-kicad-1 filtered `board scene` by hand).
+#[test]
+fn board_show_lists_the_tracks_at_a_part() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let all = p.ok(&["board", "show", &board, "--tracks"]);
+    let all = all["tracks"].as_array().unwrap().clone();
+    assert!(
+        all.iter()
+            .all(|t| t["ends"].as_array().is_some_and(|e| e.len() == 2))
+    );
+    let pads = p.ok(&["board", "show", &board, "--pads"]);
+    let pad = |r: &str| {
+        pads["pads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == format!("{board}:{r}"))
+            .cloned()
+            .unwrap_or_else(|| panic!("no pad {r}"))
+    };
+    let r1 = p.ok(&["board", "show", &board, "--tracks", "--ref", "R1"]);
+    let r1 = r1["tracks"].as_array().unwrap().clone();
+    assert!(
+        !r1.is_empty() && r1.len() < all.len(),
+        "{} of {}",
+        r1.len(),
+        all.len()
+    );
+    // Each listed track is on R1's net at one of its pads, and ends there.
+    for t in &r1 {
+        let near = ["R1/1", "R1/2"].iter().any(|r| {
+            let pd = pad(r);
+            pd["net"] == t["net"]
+                && t["ends"].as_array().unwrap().iter().any(|e| {
+                    let d =
+                        |i: usize| (e[i].as_i64().unwrap() - pd["at"][i].as_i64().unwrap()).abs();
+                    d(0) <= 2_000_000 && d(1) <= 2_000_000
+                })
+        });
+        assert!(near, "{t}");
+    }
+    let one = p.ok(&["board", "show", &board, "--tracks", "--ref", "R1/1"]);
+    let one = one["tracks"].as_array().unwrap();
+    assert!(
+        one.len() <= r1.len() && one.iter().all(|t| r1.contains(t)),
+        "{one:?}"
+    );
+    p.fails(
+        &["board", "show", &board, "--tracks", "--ref", "R99"],
+        "not_found",
+        1,
+    );
+}
+
+/// An imported project's components have derived IDs, so a component is
+/// named by its designator too, where its ID isn't given (ryueda 11.F,
+/// round gate-kicad-1: `component show <block>/C4` was refused).
+#[test]
+fn a_component_is_named_by_its_designator() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let design = a["design"].as_str().unwrap().to_owned();
+    let designs = p.ok(&["design", "list"]);
+    let root = designs["designs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == design.as_str())
+        .and_then(|d| d["root"].as_str())
+        .unwrap()
+        .to_owned();
+    let r1 = p.ok(&["component", "show", &format!("{root}/R1")]);
+    assert_eq!(r1["component"]["refdes"], "R1", "{r1}");
+    let id = r1["reference"].as_str().unwrap().to_owned();
+    assert_ne!(id, format!("{root}/R1"), "the import derives the ID");
+    let by_id = p.ok(&["component", "show", &id]);
+    assert_eq!(by_id["reference"], r1["reference"]);
+    p.ok(&["component", "edit", &format!("{root}/R1"), "--value", "2k2"]);
+    let after = p.ok(&["component", "show", &id]);
+    assert_eq!(after["component"]["value"], "2k2", "{after}");
+    // A pin by designator too.
+    p.ok(&["disconnect", &format!("{root}/R1/1")]);
+    p.fails(
+        &["component", "show", &format!("{root}/R99")],
+        "not_found",
+        1,
+    );
+}
+
+/// An imported project's rails have derived IDs (`rail:owv5eudw3z`), so a
+/// board command takes a rail by its name too, in any case (ryueda 11.F,
+/// round gate-kicad-1: `board route --net rail:+5V` was refused).
+#[test]
+fn a_board_command_takes_a_rail_by_its_name() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let rails = p.ok(&["rail", "list"]);
+    let gnd = rails["rails"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "GND")
+        .and_then(|r| r["id"].as_str())
+        .expect("a GND rail")
+        .to_owned();
+    assert_ne!(gnd, "gnd", "the import derives the rail's ID");
+    let by_id = p.ok(&["board", "length", &board, "--net", &format!("rail:{gnd}")]);
+    for name in ["rail:GND", "rail:gnd", "rail:+3V3"] {
+        p.ok(&["board", "length", &board, "--net", name]);
+    }
+    let by_name = p.ok(&["board", "length", &board, "--net", "rail:GND"]);
+    assert_eq!(by_name, by_id);
+    p.fails(
+        &["board", "length", &board, "--net", "rail:nothing"],
+        "board_net_not_found",
+        1,
+    );
+    // And a render's --net (gate-altium-1: `board render --net rail:GBVDD`).
+    let r = p.ok(&[
+        "board", "render", &board, "--net", "rail:GND", "--out", "gnd.png",
+    ]);
+    assert!(r["net"].as_str().unwrap().starts_with("rail:"), "{r}");
+    assert_ne!(r["net"], "rail:GND", "the rail's ID, as the board names it");
+}
+
 #[test]
 fn a_kicad_import_updates_keeping_our_edits() {
     let p = with_kicad_demo();
@@ -11218,8 +15617,25 @@ fn the_plate_envelope_fits_the_buck() {
     added.sort();
     assert_eq!(added.len(), 5, "four circles and the lid: {v}");
     assert!(v["drc"]["added"].is_array(), "{v}");
+    // #1380: the buck's jlc-4l stackup is 1.5862 mm and the plate 1.6 mm.
+    let w = &v["warnings"][0];
+    assert_eq!(w["code"], "envelope_thickness_differs", "{v}");
+    assert_eq!(w["details"]["envelope_nm"], 1_600_000);
+    assert_eq!(w["details"]["board_nm"], 1_586_200);
+    assert_eq!(w["details"]["difference_nm"], -13_800);
     let check = p.ok(&["board", "envelope", "apply", id, &file, "--check"]);
     assert_eq!(check["applied"], true);
+    assert_eq!(check["warnings"][0]["code"], "envelope_thickness_differs");
+    // The fix, taken, fits the stackup; applying again says nothing.
+    let fix = w["details"]["fix"].as_str().unwrap().to_owned();
+    let (head, json) = fix.split_once(" '").unwrap();
+    let json = json.strip_suffix('\'').unwrap();
+    let mut args: Vec<&str> = head.split(' ').skip(1).collect();
+    args.push(json);
+    let edited = p.ok(&args);
+    assert!(edited.get("warnings").is_none(), "{edited}");
+    let again = p.ok(&["board", "envelope", "apply", id, &file]);
+    assert!(again.get("warnings").is_none(), "{again}");
     let m = p.ok(&["board", "mcad", id, "--out", "m"]);
     let doc = fs::read(
         p.direct
@@ -11257,7 +15673,12 @@ fn the_bucks_bodies_keep_it_clean_and_model_it() {
     let p = Pair::buck_bodies();
     let id = buck_board::BOARD;
     let drc = p.ok(&["board", "drc", id]);
-    assert_eq!(drc["findings"], json!([]), "{drc}");
+    // Clean but for its one track off a via's centre (ryueda 22.B).
+    assert_eq!(
+        codes(&unwaived(&drc["findings"])),
+        ["drc_connect_off_centre"],
+        "{drc}"
+    );
     let m = p.ok(&["board", "mcad", id, "--out", "m"]);
     assert_eq!(m["counts"]["parts"], 20, "{m}");
     let dir = p.direct.join("board/m");
@@ -11295,7 +15716,12 @@ fn the_buck_fits_its_enclosure() {
     }
     let id = enclosure_board::BOARD;
     let drc = p.ok(&["board", "drc", id]);
-    assert_eq!(drc["findings"], json!([]), "{drc}");
+    // Clean but for the buck's one track off a via's centre (ryueda 22.B).
+    assert_eq!(
+        codes(&unwaived(&drc["findings"])),
+        ["drc_connect_off_centre"],
+        "{drc}"
+    );
     let check = p.ok(&["board", "envelope", "apply", id, &envelope, "--check"]);
     assert_eq!(check["applied"], true, "{check}");
     p.ok(&["board", "mcad", id, "--out", "m"]);
@@ -11420,4 +15846,3125 @@ fn a_height_keepout_at_its_edges() {
             .any(|(o, _)| *o == r("R2")),
         "{v}"
     );
+}
+
+/// Channels from the CLI (ryueda 12.D), both ways: the breakout's `sda`
+/// from U1 to J1, its branch to R1 a stub; refused on jlc-2l's stackup,
+/// which gives no εr; run once the stackup does, with a stub finding at a
+/// low enough band top, waived; written files; edits, refusals, deletes;
+/// and a Touchstone file bound, checked and refused.
+#[test]
+fn channels_are_added_run_and_judged_from_the_cli() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let a = p.ok(&[
+        "board", "si", "channel", "add", id, "--net", "sda", "--from", "U1/3", "--to", "J1/4",
+        "--id", "sda",
+    ]);
+    assert_eq!(a["channels"][0]["reference"], format!("{id}:channel/sda"));
+    assert_eq!(
+        a["channels"][0]["channel"],
+        json!({"kind": "ryueda.channel", "format": 1, "net": "sda",
+               "from": {"pads": ["U1/3"]}, "to": {"pads": ["J1/4"]}})
+    );
+    p.fails(
+        &[
+            "board", "si", "channel", "add", id, "--net", "nope", "--from", "U1/3", "--to", "J1/4",
+        ],
+        "board_net_not_found",
+        1,
+    );
+    let e = p.fails(
+        &[
+            "board", "si", "channel", "add", id, "--pair", "sda", "--from", "U1/3", "--to", "J1/4",
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/from/pads");
+    let l = p.ok(&["board", "si", "channel", "list", id]);
+    assert_eq!(l["channels"][0]["kind"], "net");
+    assert_eq!(l["channels"][0]["faults"], json!([]));
+    // jlc-2l's stackup gives no εr: no line to run.
+    let e = p.fails(&["board", "si", "run", id], "si_network_invalid", 1);
+    assert_eq!(e["details"]["channel"], format!("{id}:channel/sda"));
+    let st = r#"{"layers": [{"kind": "copper", "thickness_nm": 35000},
+        {"kind": "dielectric", "thickness_nm": 1530000, "er_ppm": 4300000, "loss_ppm": 20000,
+         "er_at_hz": 1000000000},
+        {"kind": "copper", "thickness_nm": 35000}], "roughness_nm": 500}"#;
+    let b = p.ok(&["board", "edit", id, "--stackup", st]);
+    assert_eq!(b["board"]["format"], 4);
+    let r = p.ok(&["board", "si", "run", id]);
+    let c = &r["channels"][0];
+    assert_eq!(
+        (&c["kind"], &c["tdr"]["mode"]),
+        (&json!("net"), &json!("single"))
+    );
+    assert_eq!(c["stubs"][0]["segment"], "track/sda_r1");
+    assert_eq!(
+        r["findings"],
+        json!([]),
+        "R1's branch resonates above 10 GHz"
+    );
+    // A band to 100 GHz takes its resonance in.
+    p.ok(&[
+        "board",
+        "si",
+        "channel",
+        "edit",
+        id,
+        "sda",
+        "--band",
+        r#"{"to": "100 GHz", "points": 2001}"#,
+    ]);
+    let r = p.ok(&["board", "si", "run", id, "--channel", "sda"]);
+    let f = &r["findings"][0];
+    assert_eq!(
+        (&f["code"], &r["passed"]),
+        (&json!("si_stub"), &json!(false))
+    );
+    assert_eq!(
+        f["refs"],
+        json!([format!("{id}:channel/sda"), format!("{id}:track/sda_r1")])
+    );
+    let fid = f["id"].as_str().unwrap().to_owned();
+    p.ok(&["board", "waive", id, &fid, "--reason", "a pull-up's stub"]);
+    let r = p.ok(&["board", "si", "run", id]);
+    assert_eq!(
+        (&r["passed"], &r["findings"][0]["waived"]["reason"]),
+        (&json!(true), &json!("a pull-up's stub"))
+    );
+    // The waiver isn't DRC's to call unused.
+    let d = p.ok(&["board", "drc", id]);
+    assert!(!d.to_string().contains("waiver_unused"), "{d}");
+    // `--si` adds the channels' findings, waived as the board waives them.
+    let d = p.ok(&["board", "drc", id, "--si"]);
+    assert!(
+        d["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "si_stub" && f["waived"]["reason"] == "a pull-up's stub"),
+        "{d}"
+    );
+    // Files: Touchstone, CSV, SVG and PNG.
+    let out = p.ok(&["board", "si", "run", id, "--out", "si"]);
+    assert_eq!(
+        out["files"],
+        json!([
+            "sda.s2p",
+            "sda.tdr.csv",
+            "sda.s.csv",
+            "sda.tdr.svg",
+            "sda.tdr.png",
+            "sda.s.svg",
+            "sda.s.png"
+        ])
+    );
+    let s2p = fs::read_to_string(p.direct.join("board/si/sda.s2p")).unwrap();
+    assert!(s2p.starts_with("! ryueda channel sda\n[Version] 2.0\n"));
+    assert_eq!(
+        s2p,
+        fs::read_to_string(p.daemon.join("board/si/sda.s2p")).unwrap()
+    );
+    // Termination and limits edited and taken off.
+    let e = p.ok(&[
+        "board",
+        "si",
+        "channel",
+        "edit",
+        id,
+        "sda",
+        "--to-termination",
+        "1 kohm",
+        "--limits",
+        r#"{"insertion_loss": [{"to": "1 GHz", "db": "0.01"}]}"#,
+    ]);
+    assert_eq!(e["channels"][0]["channel"]["to"]["termination"], "1 kohm");
+    let r = p.ok(&["board", "si", "run", id]);
+    assert!(
+        r["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "si_insertion_loss"),
+        "{r}"
+    );
+    p.ok(&[
+        "board",
+        "si",
+        "channel",
+        "edit",
+        id,
+        "sda",
+        "--to-termination",
+        "none",
+        "--limits",
+        "none",
+        "--band",
+        "none",
+    ]);
+    let s = p.ok(&["board", "si", "channel", "show", id, "sda"]);
+    assert_eq!(s["channel"]["to"], json!({"pads": ["J1/4"]}));
+    // A route cut: open, a finding.
+    p.ok(&["board", "track", "delete", id, "sda"]);
+    let r = p.ok(&["board", "si", "run", id]);
+    assert_eq!(r["findings"][0]["code"], "si_open");
+    p.ok(&["board", "si", "channel", "delete", id, "sda"]);
+    assert_eq!(
+        p.ok(&["board", "si", "channel", "list", id])["channels"],
+        json!([])
+    );
+    // A Touchstone file: checked, bound, refused when it doesn't fit.
+    p.write(
+        "board/library/touchstone/thru.s2p",
+        "! a matched through\n# GHz S MA R 50\n1 0 0 1 -36 1 -36 0 0\n2 0 0 1 -72 1 -72 0 0\n",
+    );
+    let t = p.ok(&["board", "si", "touchstone", "check", "thru.s2p"]);
+    assert_eq!(
+        (&t["ports"], &t["version"], &t["passivity"]["passive"]),
+        (&json!(2), &json!("1.1"), &json!(true))
+    );
+    assert_eq!(t["comments"], json!([" a matched through"]));
+    p.fails(
+        &["board", "si", "touchstone", "check", "nope.s2p"],
+        "not_found",
+        1,
+    );
+    let lc = "r_4k7";
+    let set = p.ok(&[
+        "libcomp", "si", "set", lc, "thru.s2p", "--port", "1:a", "--port", "2:b",
+    ]);
+    assert_eq!(set["si"]["ports"][1], json!({"pin": "2", "side": "b"}));
+    let e = p.fails(
+        &["libcomp", "si", "set", lc, "thru.s2p", "--port", "1:a"],
+        "si_port_map",
+        1,
+    );
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("1 ports listed for a 2-port file"),
+        "{e}"
+    );
+    p.fails(
+        &[
+            "libcomp", "si", "set", lc, "thru.s2p", "--port", "1:c", "--port", "2:b",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(p.ok(&["libcomp", "si", "clear", lc])["si"], Value::Null);
+}
+
+/// The RP2040's USB channels (ryueda 12.D, design 1144's acceptance):
+/// `usb` from the USB-C through its Touchstone file to R5 and R6, and
+/// `n_r5_2` from R5 and R6 to the RP2040; both TDRs clean within their
+/// tolerances, J6's waived stubs the only findings; then the seeded
+/// faults: a ground void under the run (`si_impedance`, beside 8.C's
+/// `drc_reference_void`) and a stub through a via (`si_stub`). Release
+/// only, as the board's replay is.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test cli the_rp2040s_usb"
+)]
+fn the_rp2040s_usb_channels_run_clean_and_find_seeded_faults() {
+    let p = Pair::rp2040();
+    for (path, text) in usb_si::files() {
+        p.write(&format!("board/{path}"), &text);
+    }
+    let id = rp2040_board::BOARD;
+    for args in rp2040_board::script().into_iter().chain(usb_si::script(id)) {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let r = p.ok(&["board", "si", "run", id]);
+    assert_eq!(r["passed"], true, "{r}");
+    let ids: Vec<&str> = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, usb_si::J6_STUBS);
+    for c in r["channels"].as_array().unwrap() {
+        assert_eq!(c["tdr"]["stretches"], json!([]), "{}", c["channel"]);
+        assert_eq!(c["tdr"]["mode"], "differential");
+    }
+    // Channels in their IDs' order: n_r5_2, then usb.
+    let c = &r["channels"][0];
+    assert_eq!(
+        (&c["channel"], &c["tdt"]["skew_ps"]),
+        (&json!("n_r5_2"), &json!(0.0))
+    );
+    // A void in GND under the run.
+    p.ok(&[
+        "board",
+        "keepout",
+        "add",
+        id,
+        "--rect",
+        "12,10.5,16,12.5",
+        "--layer",
+        "in1",
+        "--keep",
+        "pours",
+        "--id",
+        "void",
+    ]);
+    let r = p.ok(&["board", "si", "run", id, "--channel", "n_r5_2"]);
+    let f = &r["findings"][0];
+    assert_eq!(
+        (&f["code"], &f["details"]["segment"]),
+        (&json!("si_impedance"), &json!("track/usb2-p0"))
+    );
+    assert!(f["details"]["ohms"].as_f64().unwrap() > 99.0, "{f}");
+    p.ok(&["board", "keepout", "delete", id, "void"]);
+    // A stub: a via on the run and 4 mm on the bottom.
+    p.ok(&[
+        "board",
+        "via",
+        "add",
+        id,
+        "--net",
+        "n_r5_2",
+        "--at",
+        "13,11.470996",
+        "--id",
+        "stubv",
+        // A seeded fault: the via sits by the pair's other half and JP6,
+        // errors #1565's guard refuses without this.
+        "--allow-errors",
+    ]);
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        id,
+        "--net",
+        "n_r5_2",
+        "--layer",
+        "bottom",
+        "--path",
+        "13,11.470996",
+        "13,15.5",
+        "--id",
+        "stub",
+        "--allow-errors",
+    ]);
+    let r = p.ok(&["board", "si", "run", id, "--channel", "n_r5_2"]);
+    let f = &r["findings"][0];
+    assert_eq!(
+        (&f["code"], &f["details"]["segment"]),
+        (&json!("si_stub"), &json!("via/stubv"))
+    );
+    assert_eq!(r["findings"].as_array().unwrap().len(), 1, "{r}");
+}
+
+/// Power integrity on the buck (ryueda 12.E): its rails want a source and
+/// a current before they're solved; given them (`buck_board::pi`), the
+/// 3V3 rail's 3 A drops 7 mV over its pour and the 5V rail's 1 A 2 mV,
+/// every decoupling loop is under 10 mm, and the run passes. Its faults
+/// (`buck_board::pi_faults`) give each finding, a waiver takes one, and
+/// `--out` writes the drop maps.
+#[test]
+fn the_bucks_rails_are_solved_and_their_faults_found() {
+    let p = Pair::buck();
+    for args in buck_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = buck_board::BOARD;
+    // No source yet: neither rail is solved, and GND never is.
+    let r = p.ok(&["board", "pi", "run", id]);
+    assert_eq!(
+        r["rails"],
+        json!([{"rail": "+3V3", "solved": false, "reason": "no_source"},
+               {"rail": "+5V", "solved": false, "reason": "no_source"}])
+    );
+    assert_eq!(r["findings"][0]["code"], "pi_no_data");
+    assert_eq!(r["passed"], true);
+    // A load's current must be a current.
+    let e = p.fails(
+        &["board", "rules", "set", id, "pi.loads=J4/2=3 V"],
+        "invalid_param",
+        1,
+    );
+    assert!(
+        e["message"].as_str().unwrap().contains("isn't a current"),
+        "{e}"
+    );
+    p.fails(
+        &["board", "rules", "set", id, "pi.sources=L1/2=3 A"],
+        "invalid_param",
+        1,
+    );
+    // Sources and loads, and the 5V rail's current not yet given.
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "pi.sources=L1/2,C1/1",
+        "pi.loads=J4/2",
+    ]);
+    let r = p.ok(&["board", "pi", "run", id]);
+    assert_eq!(
+        r["rails"][1],
+        json!({"rail": "+5V", "solved": false, "reason": "no_current"})
+    );
+    assert_eq!(r["rails"][0]["reason"], "no_current");
+    for args in buck_board::pi() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let r = p.ok(&["board", "pi", "run", id]);
+    assert_eq!(
+        (&r["passed"], &r["findings"]),
+        (&json!(true), &json!([])),
+        "{r}"
+    );
+    let v3 = &r["rails"][0];
+    assert_eq!(
+        (
+            &v3["rail"],
+            &v3["sources"],
+            &v3["loads"][0]["pad"],
+            &v3["loads"][0]["amps"]
+        ),
+        (
+            &json!("+3V3"),
+            &json!(["L1/2"]),
+            &json!("J4/2"),
+            &json!(3.0)
+        )
+    );
+    let drop = v3["loads"][0]["drop_mv"].as_f64().unwrap();
+    assert!((6.5..7.5).contains(&drop), "{v3}");
+    assert!(v3["mesh"]["refinement_mv"].as_f64().unwrap() < 1.0, "{v3}");
+    // U1's VIN is the 5V rail's load: its power-input pin, sharing the
+    // rail's 1 A.
+    let v5 = &r["rails"][1];
+    assert_eq!(
+        (&v5["loads"][0]["pad"], &v5["loads"][0]["shared"]),
+        (&json!("U1/2"), &json!(true))
+    );
+    let caps: Vec<(&str, i64)> = r["decoupling"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["capacitor"].as_str().unwrap(),
+                c["loop_nm"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        caps.iter().map(|c| c.0).collect::<Vec<_>>(),
+        ["C1", "C2", "C3"]
+    );
+    assert!(caps.iter().all(|c| c.1 < 10_000_000), "{caps:?}");
+    // A component's own current (`pi.current`) over the rail's share.
+    p.ok(&[
+        "component",
+        "edit",
+        "buck/u1",
+        "--param",
+        "pi.current=750 mA",
+    ]);
+    let one = p.ok(&["board", "pi", "run", id, "--rail", "+5V"]);
+    assert_eq!(
+        (
+            &one["rails"][0]["loads"][0]["amps"],
+            &one["rails"][0]["loads"][0]["shared"]
+        ),
+        (&json!(0.75), &json!(false))
+    );
+    p.ok(&[
+        "component",
+        "edit",
+        "buck/u1",
+        "--unset-param",
+        "pi.current",
+    ]);
+    // One rail by name; decoupling is the whole board's.
+    let one = p.ok(&["board", "pi", "run", id, "--rail", "+5V"]);
+    assert_eq!(
+        (one["rails"].as_array().unwrap().len(), &one["decoupling"]),
+        (1, &json!([]))
+    );
+    p.fails(
+        &["board", "pi", "run", id, "--rail", "+12V"],
+        "invalid_param",
+        1,
+    );
+    // The faults.
+    for args in buck_board::pi_faults() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let r = p.ok(&["board", "pi", "run", id]);
+    let codes: Vec<&str> = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        codes,
+        ["pi_ir_drop", "pi_current_density", "pi_decoupling_far"],
+        "{r}"
+    );
+    assert_eq!(r["passed"], false);
+    let f = &r["findings"][1];
+    assert_eq!(
+        (&f["details"]["item"], &f["details"]["amps"]),
+        (&json!("track/neck"), &json!(3.0))
+    );
+    let cap = f["details"]["capacity_amps"].as_f64().unwrap();
+    assert!((2.3..2.5).contains(&cap), "{f}");
+    let far = &r["findings"][2]["details"];
+    assert_eq!(
+        (&far["capacitor"], &far["pin"]),
+        (&json!("C1"), &json!("U1/2"))
+    );
+    // The drop waived, the run passes.
+    let fid = r["findings"][0]["id"].as_str().unwrap().to_owned();
+    p.ok(&[
+        "board",
+        "waive",
+        id,
+        &fid,
+        "--reason",
+        "the neck is the test's",
+    ]);
+    let r = p.ok(&["board", "pi", "run", id]);
+    assert_eq!(r["passed"], true, "{r}");
+    // The waiver isn't DRC's to call unused.
+    let d = p.ok(&["board", "drc", id]);
+    assert!(!d.to_string().contains("waiver_unused"), "{d}");
+    // Files: the loads' CSV and a drop map per layer the rail's copper is on.
+    let out = p.ok(&["board", "pi", "run", id, "--rail", "+3V3", "--out", "pi"]);
+    assert_eq!(
+        out["files"],
+        json!([
+            "pi-3V3.csv",
+            "pi-3V3.L0.svg",
+            "pi-3V3.L0.png",
+            "pi-3V3.L1.svg",
+            "pi-3V3.L1.png",
+            "pi-3V3.L2.svg",
+            "pi-3V3.L2.png",
+            "pi-3V3.L3.svg",
+            "pi-3V3.L3.png"
+        ])
+    );
+    let csv = fs::read_to_string(p.direct.join("board/pi/pi-3V3.csv")).unwrap();
+    assert!(
+        csv.starts_with("pad,amps,volts,drop_mv\nJ4/2,3.0,"),
+        "{csv}"
+    );
+    assert_eq!(
+        csv,
+        fs::read_to_string(p.daemon.join("board/pi/pi-3V3.csv")).unwrap()
+    );
+}
+
+/// Design review on the buck (ryueda 12.F): the built-in checks judge
+/// what the parts' data lets them (nothing before the regulator is one),
+/// a checklist file's checks hold or don't, a recorded review's open
+/// error fails `check` until it is waived, a finding naming what was
+/// deleted is `review_stale`, and the brief holds it all, alike in
+/// process and through the daemon.
+#[test]
+fn the_bucks_review_checks_records_and_brief() {
+    let p = Pair::buck();
+    let r = p.ok(&["review", "checklist", "run"]);
+    assert_eq!(r["findings"], json!([]));
+    let judged = |r: &Value, code: &str| -> u64 {
+        r["coverage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["code"] == code)
+            .and_then(|c| c["judged"].as_u64())
+            .unwrap_or(0)
+    };
+    assert_eq!(judged(&r, "review_divider_ratio"), 0);
+    for args in review_round::buck() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let r = p.ok(&["review", "checklist", "run"]);
+    assert_eq!(r["findings"], json!([]), "R8 and R7 over R9 set 3.3 V");
+    assert_eq!(judged(&r, "review_divider_ratio"), 1);
+    assert_eq!(judged(&r, "review_regulator_caps"), 1);
+    // R9 10 kΩ: the divider sets 1.63 V.
+    p.ok(&["component", "edit", "buck/r9", "--value", "10 kOhm"]);
+    let r = p.ok(&["review", "checklist", "run"]);
+    let f = &r["findings"][0];
+    assert_eq!(
+        (&f["code"], &f["details"]["top"], &f["details"]["bottom"]),
+        (
+            &json!("review_divider_ratio"),
+            &json!("R8+R7"),
+            &json!("R9")
+        )
+    );
+    assert_eq!(f["details"]["set_volts"], 1.626);
+    assert_eq!(f["severity"], "warning");
+    p.ok(&["component", "edit", "buck/r9", "--value", "3.3 kOhm"]);
+    // A checklist file: VIN's capacitor holds, a 10 µF bulk doesn't, nor
+    // EN's pull-up to +5V (R22 pulls it down).
+    p.write(
+        "board/review/checklists/power.json",
+        r#"{"kind": "ryueda.checklist", "format": 1, "name": "Power", "checks": [
+            {"id": "vin-cap", "message": "VIN wants a capacitor to ground",
+             "select": {"category": "regulator", "pin_name": "VIN"},
+             "require": {"part_on_net": {"category": "capacitor", "to": "ground", "min": "4.7 uF"}}},
+            {"id": "vin-bulk", "message": "VIN wants 10 uF of bulk",
+             "select": {"category": "regulator", "pin_name": "VIN"},
+             "require": {"part_on_net": {"category": "capacitor", "to": "ground", "min": "10 uF"}}},
+            {"id": "en-pulled", "message": "EN wants a pull-up to +5V",
+             "select": {"category": "regulator", "pin_name": "EN"},
+             "require": {"pulled_to": {"rail": "+5V"}}}]}"#,
+    );
+    let l = p.ok(&["review", "checklist", "list"]);
+    assert_eq!(l["builtin"].as_array().unwrap().len(), 9);
+    assert_eq!(
+        l["checklists"][0]["checks"],
+        json!(["vin-cap", "vin-bulk", "en-pulled"])
+    );
+    let r = p.ok(&["review", "checklist", "run"]);
+    let checks: Vec<&Value> = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["details"]["check"])
+        .collect();
+    // By code, then references: U1/2 before U1/3.
+    assert_eq!(checks, [&json!("vin-bulk"), &json!("en-pulled")], "{r}");
+    // A checklist that doesn't read is a fault `check` reports.
+    p.write(
+        "board/review/checklists/bad.json",
+        r#"{"kind": "ryueda.checklist", "format": 1, "name": "Bad", "checks": [
+            {"id": "x", "message": "m", "select": {"category": "resistor"},
+             "require": {"pulled_to": {"rail": "+5V"}}}]}"#,
+    );
+    let e = p.fails(&["check"], "check_failed", 1);
+    assert!(
+        e.to_string().contains("pulled_to needs pins or nets"),
+        "{e}"
+    );
+    for top in [&p.direct, &p.daemon] {
+        fs::remove_file(top.join("board/review/checklists/bad.json")).unwrap();
+    }
+    // A review: a finding recorded, refused twice, with a code no review
+    // takes or a reference that doesn't resolve.
+    let a = p.ok(&["review", "record", "add", "--id", "r1"]);
+    assert_eq!(a["record"]["author"], "agent");
+    assert!(a["record"]["revisions"]["project"].is_string());
+    let finding = [
+        "review",
+        "record",
+        "finding",
+        "r1",
+        "--code",
+        "review_divider_ratio",
+        "--severity",
+        "error",
+        "--ref",
+        "buck/u1/5",
+        "--ref",
+        "buck/r9",
+        "--message",
+        "the divider needs a second look",
+    ];
+    // A dry run judges the finding (its refs resolved, its ID) and
+    // writes nothing (the round's first agent wanted to try refs first).
+    let mut dry = finding.to_vec();
+    dry.push("--dry-run");
+    let d = p.ok(&dry);
+    assert_eq!(d["dry_run"], true, "{d}");
+    let shown = p.ok(&["review", "record", "show", "r1"]);
+    assert_eq!(shown["findings"], json!([]), "{shown}");
+    let f = p.ok(&finding);
+    assert_eq!(f["finding"], d["finding"]);
+    let fid = f["finding"].as_str().unwrap().to_owned();
+    p.fails(&finding, "duplicate_id", 1);
+    let mut bad = finding;
+    bad[5] = "drc_clearance";
+    p.fails(&bad, "invalid_param", 1);
+    let mut bad = finding;
+    bad[11] = "buck/r99";
+    p.fails(&bad, "ref_unresolved", 1);
+    // `check` lists the open error until it is waived.
+    let e = p.fails(&["check"], "check_failed", 1);
+    let review = &e["details"]["report"]["review"];
+    assert_eq!(review[0]["code"], "review_divider_ratio", "{e}");
+    assert_eq!(review[0]["details"]["finding"], json!(fid));
+    p.fails(
+        &["review", "record", "waive", "r1", &fid, "--reason", " "],
+        "invalid_param",
+        1,
+    );
+    p.ok(&[
+        "review",
+        "record",
+        "waive",
+        "r1",
+        &fid,
+        "--reason",
+        "the ratio is the datasheet's",
+    ]);
+    let c = p.ok(&["check"]);
+    assert!(c.get("review").is_none(), "{c}");
+    // A finding naming R22, which is then deleted: review_stale.
+    let f = p.ok(&[
+        "review",
+        "record",
+        "finding",
+        "r1",
+        "--code",
+        "review_note",
+        "--ref",
+        "buck/r22",
+        "--message",
+        "R22 could go",
+    ]);
+    let note = f["finding"].as_str().unwrap().to_owned();
+    p.ok(&["disconnect", "buck/r22/1"]);
+    p.ok(&["disconnect", "buck/r22/2"]);
+    p.ok(&["component", "delete", "buck/r22"]);
+    let c = p.ok(&["check"]);
+    assert_eq!(c["review"][0]["code"], "review_stale", "{c}");
+    assert_eq!(c["review"][0]["details"]["refs"], json!(["buck/r22"]));
+    let s = p.ok(&["review", "record", "show", "r1"]);
+    let shown = s["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == note.as_str())
+        .unwrap();
+    assert_eq!(shown["stale"], json!(["buck/r22"]));
+    p.ok(&[
+        "review",
+        "record",
+        "resolve",
+        "r1",
+        &note,
+        "--reason",
+        "R22 is gone",
+    ]);
+    let l = p.ok(&["review", "record", "list"]);
+    assert_eq!(
+        l["reviews"][0]["findings"],
+        json!({"open": 0, "resolved": 1, "waived": 1})
+    );
+    p.fails(
+        &["review", "record", "show", "r9"],
+        "review_record_not_found",
+        1,
+    );
+    // The brief: the design whole, the checklists and the review, and its
+    // sheets drawn.
+    let b = p.ok(&["review", "brief", "--out", "brief"]);
+    assert_eq!(b["reviews"][0]["review"], "r1");
+    assert!(
+        b["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["refdes"] == "U1" && c["category"] == "regulator")
+    );
+    assert_eq!(b["files"], json!(["sheets-buck.svg", "sheets-buck.png"]));
+    assert_eq!(
+        fs::read(p.direct.join("board/brief/sheets-buck.svg")).unwrap(),
+        fs::read(p.daemon.join("board/brief/sheets-buck.svg")).unwrap()
+    );
+}
+
+impl Pair {
+    /// The buck and its board (`buck_board`), made in a [`Pair`] whose
+    /// every command, the daemon's included, reads the clock and draws
+    /// IDs from `env`.
+    fn buck_board_with_env(env: &[(&str, &str)]) -> Pair {
+        let p = Pair::projects_in(Pair::with_env(env));
+        for (path, text) in buck_parts::footprints() {
+            p.write(&format!("board/{path}"), &text);
+        }
+        for args in buck::script()
+            .into_iter()
+            .chain(buck_parts::script())
+            .chain(buck_board::script())
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    }
+
+    /// The buck with 7.G's board replayed (ryueda 17.A's scenarios).
+    fn buck_board() -> Pair {
+        let p = Pair::buck();
+        for args in buck_board::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    }
+}
+
+/// Comments, requests and assumptions on the buck (ryueda 19.A), alike
+/// in process and through the daemon: a comment pinned to a board part
+/// and an area, numbered while open; a request whose suggested rule is
+/// checked as a dry run, applied and resolved in one change, then stale
+/// once the board moves; an assumption made by `assume` and one marked on
+/// a write with `--assume`, which `check` lists until a verdict, and
+/// which undo takes back with its write; a part gone outdating its
+/// comment; and comments never moving the project's revision.
+#[test]
+fn comments_requests_and_assumptions_on_the_buck() {
+    let p = Pair::buck_board_with_env(&[("RYUEDA_NOW", "1765800000"), ("RYUEDA_ID_SEED", "19a")]);
+    let rev = p.ok(&["info"])["revision"].clone();
+    // A comment on TP3 by the board's name, held by the board's ID with
+    // TP3's occurrence, and on an area.
+    let c = p.ok(&[
+        "comment",
+        "add",
+        "buck:TP3",
+        "--text",
+        "TP3 sits too close to the corner",
+        "--id",
+        "c1",
+    ]);
+    assert_eq!(
+        (&c["comment"], &c["status"]),
+        (&json!("c1"), &json!("open")),
+        "{c}"
+    );
+    let a = p.ok(&[
+        "comment",
+        "add",
+        "--area",
+        "buck:2,2,6,6",
+        "--text",
+        "keep this corner clear",
+        "--id",
+        "c2",
+    ]);
+    assert_eq!(a["comment"], "c2");
+    assert_eq!(
+        p.ok(&["info"])["revision"],
+        rev,
+        "comments are in no revision"
+    );
+    let l = p.ok(&["comments"]);
+    assert_eq!(l["open"], 2);
+    let first = &l["comments"][0];
+    assert_eq!(first["comment"], "c1");
+    assert_eq!(first["number"], 1);
+    assert_eq!(
+        first["by"],
+        json!({"participant": "agent", "kind": "agent"})
+    );
+    assert_eq!(first["at"], 1765800000);
+    assert_eq!(
+        first["pins"][0]["ref"],
+        format!("{}:TP3", buck_board::BOARD)
+    );
+    assert!(first["pins"][0]["occurrence"].is_string(), "{first}");
+    let at = &first["at_now"][0];
+    assert_eq!(
+        (&at["stands"], &at["kind"], &at["side"]),
+        (&json!(true), &json!("part"), &json!("top")),
+        "{at}"
+    );
+    assert_eq!(at["board"], buck_board::BOARD);
+    assert_eq!(
+        l["comments"][1]["at_now"][0],
+        json!({"area": true, "stands": true, "board": buck_board::BOARD,
+               "box": [[2000000, 2000000], [6000000, 6000000]]})
+    );
+    // Nothing the board doesn't draw, and no pin at all, is refused.
+    p.fails(
+        &["comment", "add", "buck:C99", "--text", "x"],
+        "board_reference_not_found",
+        1,
+    );
+    p.fails(&["comment", "add", "--text", "x"], "usage", 2);
+    // A thread: a reply, a claim, someone else can't resolve it, the
+    // claimer resolves it naming the change.
+    let r = p.ok(&["comment", "reply", "c1", "--text", "moving it"]);
+    assert!(r["reply"].is_string(), "{r}");
+    p.ok(&["comment", "claim", "c1"]);
+    p.fails(
+        &["--as", "other", "comment", "resolve", "c1", "--note", "x"],
+        "comment_not_open",
+        1,
+    );
+    let moved = p.ok(&[
+        "board",
+        "place",
+        "buck",
+        "--ops",
+        // Up, clear of the ground via at (4, 2.5): on it, TP3's pad would
+        // be drc_via_in_pad (#1475).
+        r#"[{"ref": "TP3", "at": ["2.5mm", "3.5mm"], "rotation": "0"}]"#,
+    ]);
+    assert!(moved.is_object(), "{moved}");
+    let l = p.ok(&["comments", "--ref", "TP3"]);
+    assert_eq!(l["comments"][0]["moved"], true, "{l}");
+    p.ok(&[
+        "comment",
+        "resolve",
+        "c1",
+        "--note",
+        "moved in 0.5 mm",
+        "--change",
+        "7",
+    ]);
+    let s = p.ok(&["comment", "show", "c1"]);
+    assert_eq!(s["state"]["status"], "resolved");
+    assert_eq!(s["state"]["resolution"]["activity"], 7);
+    assert!(s.get("number").is_none(), "{s}");
+    p.fails(&["comment", "claim", "c1"], "comment_not_open", 1);
+    p.ok(&["comment", "reopen", "c1"]);
+    p.ok(&["comment", "reject", "c1", "--note", "fine as it is"]);
+    // A request suggesting a rule: checked as a dry run, its delta kept;
+    // applied, the rule is written and the request resolved.
+    let suggest = r#"{"method": "board.rules.set", "params": {"board": "buck", "set": ["clearance=0.15mm"]}}"#;
+    let q = p.ok(&[
+        "comment",
+        "add",
+        "buck:U1",
+        "--text",
+        "loosen the clearance",
+        "--suggest",
+        suggest,
+        "--id",
+        "q1",
+    ]);
+    assert_eq!(q["comment"], "q1");
+    let shown = p.ok(&["comment", "show", "q1"]);
+    assert_eq!(shown["type"], "request");
+    assert_eq!(shown["suggest"]["method"], "board.rules.set");
+    assert!(shown["suggest"]["delta"]["drc"].is_object(), "{shown}");
+    assert!(shown["suggest"]["revisions"][format!("board:{}", buck_board::BOARD)].is_string());
+    let applied = p.ok(&["comment", "apply", "q1"]);
+    assert_eq!(applied["comment"]["status"], "resolved", "{applied}");
+    let rules = p.ok(&["board", "rules", "show", "buck"]);
+    assert!(rules.to_string().contains("150000"), "{rules}");
+    p.fails(&["comment", "apply", "q1"], "comment_not_open", 1);
+    // A second request goes stale once the board moves under it.
+    let q2 = r#"{"method": "board.rules.set", "params": {"board": "buck", "set": ["clearance=0.16mm"]}}"#;
+    p.ok(&[
+        "comment",
+        "add",
+        "buck:U1",
+        "--text",
+        "or 0.16",
+        "--suggest",
+        q2,
+        "--id",
+        "q2",
+    ]);
+    p.ok(&["board", "rules", "set", "buck", "clearance=0.17mm"]);
+    assert!(p.ok(&["comment", "show", "q2"])["stale"].is_object());
+    p.fails(&["comment", "apply", "q2"], "comment_stale", 1);
+    // A request someone else has claimed isn't applied: refused before
+    // its write, so the rule doesn't change (19.A's review).
+    let q3 = r#"{"method": "board.rules.set", "params": {"board": "buck", "set": ["clearance=0.18mm"]}}"#;
+    p.ok(&[
+        "comment",
+        "add",
+        "buck:U1",
+        "--text",
+        "or 0.18",
+        "--suggest",
+        q3,
+        "--id",
+        "q3",
+    ]);
+    p.ok(&["--as", "other", "comment", "claim", "q3"]);
+    p.fails(&["comment", "apply", "q3"], "comment_not_open", 1);
+    let rules = p.ok(&["board", "rules", "show", "buck"]);
+    assert!(!rules.to_string().contains("180000"), "{rules}");
+    // Assumptions: one made, one marked on a write; `check` lists both
+    // as warnings; undo takes the write and its mark back together.
+    p.ok(&[
+        "assume",
+        "buck/r9",
+        "--text",
+        "R9 is 3.3 kOhm per the reference design",
+        "--confirm",
+        "the TPS54331 datasheet's divider table",
+        "--field",
+        "value",
+        "--id",
+        "a1",
+    ]);
+    p.fails(&["assume", "buck/r9", "--text", "x"], "usage", 2);
+    let w = p.ok(&[
+        "component",
+        "edit",
+        "buck/r8",
+        "--value",
+        "10 kOhm",
+        "--assume",
+        "R8 placeholder until the rail is settled",
+        "--confirm",
+        "the 3V3 rail's final voltage",
+        "--assume-ref",
+        "buck/r8",
+    ]);
+    assert_eq!(w["assumptions"].as_array().map(Vec::len), Some(1), "{w}");
+    // A mark that can't be made refuses its write too: R8 keeps 10 kOhm
+    // (19.A's review).
+    p.fails(
+        &[
+            "component",
+            "edit",
+            "buck/r8",
+            "--value",
+            "11 kOhm",
+            "--assume",
+            "x",
+            "--confirm",
+            "y",
+            "--assume-ref",
+            "buck/nonexistent",
+        ],
+        "ref_unresolved",
+        1,
+    );
+    let r8 = p.ok(&["component", "show", "buck/r8"]);
+    assert!(!r8.to_string().contains("11 kOhm"), "{r8}");
+    // `release check` lists the open assumptions and isn't refused for
+    // them.
+    let r = p.ok(&["release", "check"]);
+    let listed: Vec<&Value> = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "assumption_open")
+        .map(|f| &f["details"]["comment"])
+        .collect();
+    assert!(listed.contains(&&json!("a1")), "{r}");
+    assert_eq!(r["passed"], true, "{r}");
+    let b = p.ok(&["review", "brief"]);
+    let briefed: Vec<&Value> = b["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["comment"])
+        .collect();
+    assert!(briefed.contains(&&json!("a1")), "{briefed:?}");
+    // A render marks open comments' and assumptions' pins on the board.
+    p.ok(&[
+        "board",
+        "render",
+        "buck",
+        "--out",
+        "comments.svg",
+        "--comments",
+    ]);
+    for top in [&p.direct, &p.daemon] {
+        let svg = fs::read_to_string(top.join("board/comments.svg")).unwrap();
+        assert!(
+            svg.contains("<g data-layer=\"comments\">"),
+            "comments drawn"
+        );
+        assert!(
+            !svg.contains("data-layer=\"assumptions\""),
+            "no assumption is on the board"
+        );
+    }
+    // And a sheet's render marks the assumptions on R9 and R8.
+    p.ok(&[
+        "render",
+        "--block",
+        "buck",
+        "--out",
+        "sheet.svg",
+        "--comments",
+    ]);
+    for top in [&p.direct, &p.daemon] {
+        let svg = fs::read_to_string(top.join("board/sheet.svg")).unwrap();
+        let marks = svg
+            .split("<g data-layer=\"assumptions\"")
+            .nth(1)
+            .expect("assumptions drawn");
+        assert_eq!(marks.matches("<circle").count(), 2, "{marks}");
+    }
+    let c = p.ok(&["check"]);
+    let codes: Vec<&Value> = c["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["code"])
+        .collect();
+    assert_eq!(
+        codes,
+        [&json!("assumption_open"), &json!("assumption_open")],
+        "{c}"
+    );
+    assert_eq!(
+        c["comments"][0]["details"]["confirm"],
+        "the TPS54331 datasheet's divider table"
+    );
+    // Undo is the daemon's: the write and its mark go in one step there,
+    // and the in-process copy is given the same files.
+    let marked = w["assumptions"][0]["path"].as_str().unwrap().to_owned();
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let files: Vec<&str> = u["result"]["entry"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        files,
+        ["blocks/buck/components/r8.json", marked.as_str()],
+        "{u}"
+    );
+    fs::copy(
+        p.daemon.join("board/blocks/buck/components/r8.json"),
+        p.direct.join("board/blocks/buck/components/r8.json"),
+    )
+    .unwrap();
+    fs::remove_file(p.direct.join("board").join(&marked)).unwrap();
+    let l = p.ok(&["comments", "--type", "assumption"]);
+    assert_eq!(l["comments"].as_array().unwrap().len(), 1, "{l}");
+    p.fails(&["comment", "resolve", "a1"], "invalid_param", 1);
+    p.fails(
+        &["comment", "resolve", "a1", "--verdict", "confirmed"],
+        "invalid_param",
+        1,
+    );
+    p.ok(&[
+        "comment",
+        "resolve",
+        "a1",
+        "--verdict",
+        "confirmed",
+        "--evidence",
+        "https://www.ti.com/lit/ds/symlink/tps54331.pdf table 2",
+    ]);
+    let c = p.ok(&["check"]);
+    assert!(c.get("comments").is_none(), "{c}");
+    // A comment whose part leaves the board is outdated, and `check` says.
+    p.ok(&[
+        "comment",
+        "add",
+        "buck:R22",
+        "--text",
+        "R22 could go",
+        "--id",
+        "c3",
+    ]);
+    p.ok(&["board", "unplace", "buck", "R22"]);
+    // (R22 unplaced is the board's error; the comment is a warning.)
+    let e = p.fails(&["check"], "check_failed", 1);
+    let c = &e["details"]["report"];
+    assert_eq!(c["comments"][0]["code"], "comment_outdated", "{c}");
+    let s = p.ok(&["comment", "show", "c3"]);
+    assert_eq!(s["outdated"][0]["why"], "gone", "{s}");
+    // Only its author changes or deletes a comment.
+    p.fails(
+        &["--as", "other", "comment", "delete", "c3"],
+        "comment_not_open",
+        1,
+    );
+    p.ok(&["comment", "edit", "c3", "--text", "R22 is gone now"]);
+    p.ok(&["comment", "delete", "c3"]);
+    p.fails(&["comment", "show", "c3"], "comment_not_found", 1);
+}
+
+/// A watcher of `comments` hears a person's comment as it is made and an
+/// agent's reply on it (ryueda 19.A): `comment.changed` with the comment,
+/// whether it was added or changed, its type and status, its author and
+/// who last spoke.
+#[test]
+fn watchers_hear_of_comments() {
+    let p = Pair::breakout();
+    let board = p.daemon.join("board");
+    let mut watch = ryueda_std(&p.run);
+    watch.current_dir(&board).args([
+        "--as",
+        "agent",
+        "watch",
+        "--topic",
+        "comments",
+        "--count",
+        "3",
+        "--timeout",
+        "20",
+    ]);
+    let child = watch
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let waiting = std::thread::spawn(move || child.wait_with_output().unwrap());
+    let attached = || {
+        let (_, v) = p.run_in(&p.daemon, "board", &["participants"]);
+        v["result"]["participants"]
+            .as_array()
+            .is_some_and(|l| l.len() > 1)
+    };
+    for _ in 0..200 {
+        if attached() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    // Nothing says when the watcher has subscribed, so comments are made
+    // (each its own, and a reply on it) until it has heard three changes:
+    // among them one comment's making and its reply, one after the other.
+    let mut n = 0;
+    while !waiting.is_finished() && n < 100 {
+        let id = format!("c{n}");
+        let (code, v) = p.run_in(
+            &p.daemon,
+            "board",
+            &[
+                "--as",
+                "ann",
+                "comment",
+                "add",
+                "breakout/r1",
+                "--text",
+                "R1?",
+                "--id",
+                &id,
+            ],
+        );
+        assert_eq!(code, 0, "{v}");
+        let (code, v) = p.run_in(
+            &p.daemon,
+            "board",
+            &["comment", "reply", &id, "--text", "looking"],
+        );
+        assert_eq!(code, 0, "{v}");
+        n += 1;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (code, v) = parse(waiting.join().unwrap(), &p.daemon);
+    assert_eq!(code, 0, "{v}");
+    let notes = v["result"]["notifications"].as_array().unwrap();
+    assert_eq!(notes.len(), 3, "{v}");
+    assert!(
+        notes.iter().all(|n| n["method"] == "comment.changed"),
+        "{v}"
+    );
+    let i = (0..2)
+        .find(|&i| notes[i]["params"]["change"] == "added")
+        .expect("a comment's making among the first two");
+    let (a, b) = (&notes[i]["params"], &notes[i + 1]["params"]);
+    assert_eq!(a["comment"], b["comment"], "{v}");
+    assert_eq!(
+        (&a["change"], &a["type"], &a["status"], &a["by"]),
+        (
+            &json!("added"),
+            &json!("comment"),
+            &json!("open"),
+            &json!("ann")
+        ),
+        "{v}"
+    );
+    assert_eq!(
+        (&b["change"], &b["last"]),
+        (&json!("changed"), &json!("agent")),
+        "{v}"
+    );
+}
+
+#[test]
+fn board_near_lists_what_lies_round_a_pad_and_a_point() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let v = p.ok(&["board", "near", id, "C4/2", "--within", "1mm"]);
+    let items = v["items"].as_array().unwrap();
+    assert!(!items.is_empty(), "{v}");
+    // C4/2's own track (net ss) touches it: distance 0, first.
+    assert_eq!(items[0]["distance_nm"], 0, "{v}");
+    assert!(
+        items
+            .iter()
+            .any(|x| x["reference"] == format!("{id}:track/ne6fzro7zc") && x["distance_nm"] == 0),
+        "{v}"
+    );
+    let d: Vec<i64> = items
+        .iter()
+        .map(|x| x["distance_nm"].as_i64().unwrap())
+        .collect();
+    assert!(d.windows(2).all(|w| w[0] <= w[1]), "{d:?}");
+    assert!(d.iter().all(|x| *x <= 1_000_000));
+    // A point, one kind.
+    let v = p.ok(&[
+        "board",
+        "near",
+        id,
+        "8.3,6.5",
+        "--within",
+        "2mm",
+        "--kind",
+        "courtyard",
+    ]);
+    let items = v["items"].as_array().unwrap();
+    assert!(items.iter().all(|x| x["kind"] == "courtyard"), "{v}");
+    assert!(
+        items.iter().any(|x| x["reference"] == format!("{id}:C4")),
+        "{v}"
+    );
+    p.fails(
+        &[
+            "board", "near", id, "C4/2", "--within", "1mm", "--kind", "bogus",
+        ],
+        "invalid_param",
+        1,
+    );
+}
+
+#[test]
+fn board_overlaps_lists_each_kind_on_the_buck() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let mut counts = Vec::new();
+    for kind in ["silk-mask", "track-courtyard", "via-pad", "track-split"] {
+        let v = p.ok(&["board", "overlaps", id, "--kind", kind]);
+        assert_eq!(v["kind"], kind, "{v}");
+        counts.push((kind, v["overlaps"].as_array().unwrap().len()));
+    }
+    println!("buck overlaps: {counts:?}");
+    // The buck's DRC is clean, so a via on a pad is its own net's.
+    let vp = p.ok(&["board", "overlaps", id, "--kind", "via-pad"]);
+    assert!(
+        vp["overlaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|x| x["same_net"] == true),
+        "{vp}"
+    );
+    let split = p.ok(&["board", "overlaps", id, "--kind", "track-split"]);
+    assert!(
+        split["overlaps"].as_array().unwrap().iter().all(|x| {
+            let v = x["void_ppm"].as_i64().unwrap();
+            v > 0 && v < 1_000_000
+        }),
+        "{split}"
+    );
+    p.fails(
+        &["board", "overlaps", id, "--kind", "bogus"],
+        "invalid_param",
+        1,
+    );
+    p.fails(
+        &[
+            "board", "overlaps", id, "--kind", "via-pad", "--layer", "in7",
+        ],
+        "board_layer_not_found",
+        1,
+    );
+}
+
+#[test]
+fn board_describe_gives_the_buck_in_words() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let v = p.ok(&["board", "describe", id]);
+    let parts = v["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 20, "{v}");
+    let u1 = parts
+        .iter()
+        .find(|x| x["reference"] == format!("{id}:U1"))
+        .unwrap();
+    assert!(
+        u1["neighbours"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|s| !s.as_array().unwrap().is_empty()),
+        "{u1}"
+    );
+    assert!(u1["crowding_ppm"].as_i64().unwrap() > 0, "{u1}");
+    assert!(
+        v["nets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["net"] == "ss"),
+        "{v}"
+    );
+    assert!(v["summary"]["findings"].is_object(), "{v}");
+    assert_eq!(v["summary"]["density"].as_array().unwrap().len(), 4, "{v}");
+    // Narrowed.
+    let one = p.ok(&["board", "describe", id, "--ref", "C4", "--net", "ss"]);
+    assert_eq!(one["parts"].as_array().unwrap().len(), 1, "{one}");
+    assert_eq!(one["nets"].as_array().unwrap().len(), 1, "{one}");
+    assert!(one["parts"][0]["open"].is_array(), "{one}");
+}
+
+#[test]
+fn board_unroute_leaves_a_parts_connections_as_ratsnest_and_undoes() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    // A net, then a track by ID, each to its junctions (dry runs).
+    let n = p.ok(&["--dry-run", "board", "unroute", id, "--net", "comp"]);
+    assert_eq!(
+        n["removed"]["tracks"],
+        json!([format!("{id}:track/5d5zfq2aya")]),
+        "{n}"
+    );
+    let t = p.ok(&["--dry-run", "board", "unroute", id, "track/ne6fzro7zc"]);
+    assert_eq!(
+        t["removed"]["tracks"],
+        json!([format!("{id}:track/ne6fzro7zc")]),
+        "{t}"
+    );
+    p.fails(&["board", "unroute", id, "Q99"], "not_found", 1);
+    p.fails(&["board", "unroute", id], "invalid_param", 1);
+    // A part, written.
+    let v = p.ok(&["board", "unroute", id, "C4"]);
+    let tracks: Vec<&str> = v["removed"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    assert!(
+        tracks.contains(&format!("{id}:track/ne6fzro7zc").as_str()),
+        "{v}"
+    );
+    // ss is open now, as ratsnest:ss:0.
+    let open = v["open"].as_array().unwrap();
+    assert!(
+        open.iter()
+            .any(|x| x["net"] == "ss" && x["connection"] == "ratsnest:ss:0"),
+        "{v}"
+    );
+    assert!(v["drc"].is_object(), "{v}");
+    // The route command takes the connection it names.
+    let dry = p.ok(&[
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--net",
+        "ss",
+        "--connection",
+        "ratsnest:ss:0",
+    ]);
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    // One change: undone through the daemon, ss is routed again.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (code, after) = p.run_in(
+        &p.daemon,
+        "board",
+        &["board", "ratsnest", id, "--net", "ss"],
+    );
+    assert_eq!(code, 0, "{after}");
+    assert_eq!(after["result"]["connections"], json!([]), "{after}");
+}
+
+/// #1546's case: the buck's C4 swapped from its 0603 (`c_0_1uf`) to the
+/// 0805 library component (`c_4_7uf`), its copper judged, its open
+/// connections answered, and undone as one change.
+#[test]
+fn board_swap_keeps_what_still_reaches_and_answers_the_rest_as_ratsnest() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.fails(&["board", "swap", id, "C4"], "invalid_param", 1);
+    let v = p.ok(&["board", "swap", id, "C4", "--of", "c_4_7uf"]);
+    println!("swap: {v}");
+    assert_eq!(
+        v["swapped"]["occurrences"].as_array().unwrap().len(),
+        1,
+        "{v}"
+    );
+    let n = |x: &Value| x["tracks"].as_array().unwrap().len() + x["vias"].as_array().unwrap().len();
+    assert!(n(&v["kept"]) + n(&v["removed"]) >= 1, "{v}");
+    for x in v["open"].as_array().unwrap() {
+        assert!(
+            x["connection"].as_str().unwrap().starts_with("ratsnest:"),
+            "{v}"
+        );
+    }
+    // No error the swap made names a kept item.
+    let kept: Vec<&str> = v["kept"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(v["kept"]["vias"].as_array().unwrap())
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    for f in v["drc"]["added"].as_array().into_iter().flatten() {
+        if f["severity"] == "error" {
+            assert!(
+                !f["refs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| kept.contains(&r.as_str().unwrap())),
+                "{f}"
+            );
+        }
+    }
+    // The component took the new library component.
+    let c = p.ok(&["component", "show", "buck/c4"]);
+    assert!(c.to_string().contains("c_4_7uf"), "{c}");
+    // One change: undone through the daemon, C4 is the 0603 again.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let (_, c) = p.run_in(&p.daemon, "board", &["component", "show", "buck/c4"]);
+    assert!(c.to_string().contains("c_0_1uf"), "{c}");
+}
+
+#[test]
+fn board_swap_refuses_a_part_the_board_doesnt_place() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&["board", "unplace", id, "C4"]);
+    p.fails(
+        &["board", "swap", id, "C4", "--of", "c_4_7uf"],
+        "swap_not_placed",
+        1,
+    );
+}
+
+/// A component's change that leaves copper off its pads names it
+/// (ryueda 17.A): a stub of ss inside C4/2's 0603 pad but clear of the
+/// 1206's pads, stranded by `component edit --of c_47uf`.
+#[test]
+fn component_edit_names_copper_it_strands_and_the_swap() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "buck",
+        "--ops",
+        r#"[{"net":"ss","layer":"top","width":"0.1mm","path":[["8.8mm","6.2mm"],["8.8mm","5.0mm"]],"id":"stubsabcde"}]"#,
+    ]);
+    // A value strands nothing: no key.
+    let v = p.ok(&["component", "edit", "buck/c4", "--value", "220nF"]);
+    assert!(v.get("stranded").is_none(), "{v}");
+    let v = p.ok(&["component", "edit", "buck/c4", "--of", "c_47uf"]);
+    let s = v["stranded"].as_array().unwrap();
+    assert_eq!(s.len(), 1, "{v}");
+    assert_eq!(s[0]["board"], id, "{v}");
+    assert_eq!(
+        s[0]["tracks"],
+        json!([format!("{id}:track/stubsabcde")]),
+        "{v}"
+    );
+    assert!(
+        s[0]["hint"].as_str().unwrap().contains("board unroute"),
+        "{v}"
+    );
+}
+
+/// `board swap` removes what no longer reaches (#1546): the stub of ss
+/// inside C4/2's 0603 pad, clear of the 1206's, goes; ss's own track
+/// still reaches pad 2 and stays.
+#[test]
+fn board_swap_removes_what_no_longer_reaches() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "buck",
+        "--ops",
+        r#"[{"net":"ss","layer":"top","width":"0.1mm","path":[["8.8mm","6.2mm"],["8.8mm","5.0mm"]],"id":"stubsabcde"}]"#,
+    ]);
+    let v = p.ok(&["board", "swap", id, "C4", "--of", "c_47uf"]);
+    assert_eq!(
+        v["removed"]["tracks"],
+        json!([format!("{id}:track/stubsabcde")]),
+        "{v}"
+    );
+    assert_eq!(
+        v["kept"]["tracks"],
+        json!([format!("{id}:track/ne6fzro7zc")]),
+        "{v}"
+    );
+}
+
+/// Review of 17.A: `board swap` keeps locked copper at the swapped part's
+/// pads, and copper the walk wouldn't take, and names it as stranded
+/// rather than deleting it.
+#[test]
+fn board_swap_keeps_locked_copper_and_names_it_stranded() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "buck",
+        "--ops",
+        r#"[{"net":"ss","layer":"top","width":"0.1mm","path":[["8.8mm","6.2mm"],["8.8mm","5.0mm"]],"id":"stubsabcde"}]"#,
+    ]);
+    p.ok(&["board", "track", "edit", id, "stubsabcde", "--lock"]);
+    let v = p.ok(&["board", "swap", id, "C4", "--of", "c_47uf"]);
+    let stub = format!("{id}:track/stubsabcde");
+    assert_eq!(v["removed"]["tracks"], json!([]), "{v}");
+    assert_eq!(v["stranded"]["tracks"], json!([stub]), "{v}");
+}
+
+/// Review of 17.A: `board unroute` takes a part by its hierarchical
+/// occurrence reference (`s1/u1`) as by its designator (`U1`).
+#[test]
+fn board_unroute_takes_a_hierarchical_occurrence() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let by_label = p.ok(&["--dry-run", "board", "unroute", id, "U1"]);
+    let by_occ = p.ok(&["--dry-run", "board", "unroute", id, "s1/u1"]);
+    assert!(
+        !by_label["removed"]["tracks"].as_array().unwrap().is_empty(),
+        "{by_label}"
+    );
+    assert_eq!(by_occ["removed"], by_label["removed"], "{by_occ}");
+    // A pad, in the board's own form, still works.
+    let pad = p.ok(&["--dry-run", "board", "unroute", id, "U1/5"]);
+    assert!(
+        !pad["removed"]["tracks"].as_array().unwrap().is_empty(),
+        "{pad}"
+    );
+}
+
+/// The paths an SVG's group `layer` draws; 0 when it has none.
+fn svg_group_paths(svg: &str, layer: &str) -> usize {
+    svg.split(&format!("<g data-layer=\"{layer}\""))
+        .nth(1)
+        .map_or(0, |g| g[..g.find("</g>").unwrap()].matches("<path").count())
+}
+
+/// `board render --net` on the buck, alike in process and through the
+/// daemon: the ground pour's net lights its vias on in1, under their
+/// edges, with their holes cut; buck_en's bottom track and via light on
+/// the bottom (#1557, #1174).
+#[test]
+fn board_render_net_lights_tracks_vias_and_holes_on_the_buck() {
+    let p = Pair::buck_board();
+    let b = buck_board::BOARD;
+    for (net, layer, out) in [
+        ("rail:gnd", "copper.in1", "gnd.svg"),
+        ("buck_en", "copper.bottom", "en.svg"),
+    ] {
+        p.ok(&[
+            "board", "render", b, "--net", net, "--layer", layer, "--out", out,
+        ]);
+        let svg = fs::read_to_string(p.direct.join("board").join(out)).unwrap();
+        assert_eq!(
+            svg,
+            fs::read_to_string(p.daemon.join("board").join(out)).unwrap(),
+            "{out}: alike both ways"
+        );
+        let lit = svg_group_paths(&svg, &format!("{layer}:net"));
+        let holes = svg_group_paths(&svg, &format!("{layer}:holes"));
+        let at = |g: &str| svg.find(&format!("data-layer=\"{layer}:{g}\"")).unwrap();
+        assert!(at("net") < at("holes") && at("holes") < at("edge"), "{out}");
+        match net {
+            // The in1 pour and the eighteen ground vias, at least.
+            "rail:gnd" => assert!(lit >= 19, "{out}: {lit} lit"),
+            // The bottom track and the via it starts at.
+            _ => assert!(lit >= 2, "{out}: {lit} lit"),
+        }
+        assert!(
+            holes >= 19,
+            "{out}: every via's hole and the parts' ({holes})"
+        );
+    }
+}
+
+/// ryueda 17.B: on the buck, buck_en's first connection, opened, is
+/// refused as asked and routed by the search, which says what it did.
+#[test]
+fn board_route_searches_where_the_route_as_asked_is_refused() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&["board", "unroute", id, "--net", "buck_en"]);
+    let conn = [
+        "--net",
+        "buck_en",
+        "--connection",
+        "ratsnest:buck_en:0",
+        "--mode",
+        "walkaround",
+    ];
+    let mut off = vec!["board", "route", id, "--search", "off"];
+    off.extend(conn);
+    p.fails(&off, "route_blocked", 1);
+    let mut on = vec!["--dry-run", "board", "route", id];
+    on.extend(conn);
+    let v = p.ok(&on);
+    let s = &v["searched"];
+    assert!(s["expanded"].as_u64().unwrap() > 0, "{v}");
+    assert!(!s["steps"].as_array().unwrap().is_empty(), "{v}");
+    let errors = v["drc"]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["severity"] == "error" && f["code"] != "net_open")
+        .count();
+    assert_eq!(errors, 0, "{v}");
+    // Strict mode never searches.
+    p.fails(
+        &[
+            "board",
+            "route",
+            id,
+            "--net",
+            "buck_en",
+            "--connection",
+            "ratsnest:buck_en:0",
+            "--mode",
+            "strict",
+        ],
+        "route_blocked",
+        1,
+    );
+}
+
+/// ryueda 17.B: candidates are answered, DRC-judged, fewest vias then
+/// shortest first, nothing written, and each one's ops writes it.
+#[test]
+fn board_route_answers_candidates_that_replay() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&["board", "unroute", id, "--net", "buck_en"]);
+    let v = p.ok(&[
+        "board",
+        "route",
+        id,
+        "--net",
+        "buck_en",
+        "--connection",
+        "ratsnest:buck_en:0",
+        "--candidates",
+        "3",
+    ]);
+    assert_eq!(v["dry_run"], true, "{v}");
+    let c = v["candidates"].as_array().unwrap();
+    assert!(!c.is_empty() && c.len() <= 3, "{v}");
+    let key = |x: &Value| {
+        (
+            x["vias"].as_u64().unwrap(),
+            x["length_nm"].as_u64().unwrap(),
+        )
+    };
+    assert!(c.windows(2).all(|w| key(&w[0]) <= key(&w[1])), "{v}");
+    // Nothing was written: the connection is still open.
+    let open = p.ok(&["board", "ratsnest", id, "--net", "buck_en"]);
+    assert!(!open["connections"].as_array().unwrap().is_empty());
+    // The first candidate's ops write it, as asked.
+    let ops = c[0]["ops"].to_string();
+    let r = p.ok(&["--dry-run", "board", "route", id, "--ops", &ops]);
+    assert!(r["searched"].is_null(), "{r}");
+    p.fails(
+        &[
+            "board",
+            "route",
+            id,
+            "--net",
+            "buck_en",
+            "--connection",
+            "ratsnest:buck_en:0",
+            "--candidates",
+            "9",
+        ],
+        "invalid_param",
+        1,
+    );
+}
+
+/// ryueda 17.B (the review of #1607): `--candidates` searches only when
+/// the route as asked would. In strict mode, with `--search off`, and over
+/// waypoints the agent gave, the answer is at most the route as asked.
+#[test]
+fn board_route_candidates_never_search_where_route_would_not() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&["board", "unroute", id, "--net", "buck_en"]);
+    let before = p.ok(&["board", "show", id])["revision"].clone();
+    let ask = |extra: &[&str]| {
+        let mut a = vec![
+            "board",
+            "route",
+            id,
+            "--net",
+            "buck_en",
+            "--connection",
+            "ratsnest:buck_en:0",
+            "--candidates",
+            "3",
+        ];
+        a.extend_from_slice(extra);
+        p.ok(&a)
+    };
+    let unsearched = |v: &Value| {
+        assert_eq!(v["dry_run"], true, "{v}");
+        assert_eq!(v["searched"]["expanded"], 0, "{v}");
+        assert_eq!(v["searched"]["windows"], 0, "{v}");
+        let c = v["candidates"].as_array().unwrap().clone();
+        assert!(c.len() <= 1, "{v}");
+        c
+    };
+    // Strict: the route as asked is blocked, so nothing is offered, and
+    // the answer says why: the route as asked's refusal, what blocked it
+    // and what to do (ryueda 17.D's round, finding 2).
+    let strict = ask(&["--mode", "strict"]);
+    assert!(unsearched(&strict).is_empty(), "{strict}");
+    let why = &strict["why"];
+    assert_eq!(why["code"], "route_blocked", "{strict}");
+    assert!(
+        why["by"].as_str().is_some_and(|b| !b.is_empty()),
+        "{strict}"
+    );
+    assert!(why["message"].as_str().is_some(), "{strict}");
+    assert!(
+        why["fix"]
+            .as_str()
+            .is_some_and(|f| f.contains("--mode strict")),
+        "{strict}"
+    );
+    // `--search off`: at most the route as asked, with no steps.
+    let off = ask(&["--search", "off"]);
+    for c in unsearched(&off) {
+        let steps = &c["ops"]["steps"];
+        assert!(steps.as_array().is_none_or(Vec::is_empty), "{off}");
+    }
+    // A waypoint given: the route through it, and none that drops it.
+    let through = ask(&["--through", "7mm,9mm"]);
+    let c = unsearched(&through);
+    assert_eq!(c.len(), 1, "{through}");
+    assert_eq!(
+        c[0]["ops"]["steps"],
+        json!([{"through": [7_000_000, 9_000_000]}]),
+        "{through}"
+    );
+    // Nothing was written.
+    assert_eq!(p.ok(&["board", "show", id])["revision"], before);
+}
+
+/// ryueda 17.B (#1590): legal places for a via with its stub, a
+/// designator and a part, each judged by DRC and answered with ops that
+/// write it; nothing written.
+#[test]
+fn board_find_site_answers_vias_designators_and_parts() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let before = p.ok(&["board", "show", id])["revision"].clone();
+    let v = p.ok(&[
+        "board",
+        "find-site",
+        id,
+        "--via",
+        "--net",
+        "rail:gnd",
+        "--for",
+        "C4/1",
+    ]);
+    let s = v["sites"].as_array().unwrap();
+    assert!(!s.is_empty() && s.len() <= 3, "{v}");
+    let stub = |x: &Value| x["stub_length_nm"].as_i64().unwrap();
+    assert!(s.windows(2).all(|w| stub(&w[0]) <= stub(&w[1])), "{v}");
+    let ops = s[0]["ops"].to_string();
+    let r = p.ok(&["--dry-run", "board", "route", id, "--ops", &ops]);
+    assert_eq!(r["vias"].as_array().unwrap().len(), 1, "{r}");
+    let v = p.ok(&[
+        "board",
+        "find-site",
+        id,
+        "--via",
+        "--net",
+        "ss",
+        "--near",
+        "12,4",
+        "--count",
+        "2",
+    ]);
+    assert_eq!(v["sites"].as_array().unwrap().len(), 2, "{v}");
+    let d = p.ok(&["board", "find-site", id, "--designator", "C4"]);
+    let first = d["sites"][0]["ops"].to_string();
+    let r = p.ok(&["--dry-run", "board", "place", id, "--ops", &first]);
+    assert!(
+        r["drc"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| !f["code"].as_str().unwrap().starts_with("silk_")),
+        "{r}"
+    );
+    let part = p.ok(&["board", "find-site", id, "--part", "C4", "--near", "U1"]);
+    let ps = part["sites"].as_array().unwrap();
+    assert!(!ps.is_empty(), "{part}");
+    let rn = |x: &Value| x["ratsnest_nm"].as_i64().unwrap();
+    assert!(ps.windows(2).all(|w| rn(&w[0]) <= rn(&w[1])), "{part}");
+    // Nothing written.
+    assert_eq!(p.ok(&["board", "show", id])["revision"], before);
+    p.fails(
+        &["board", "find-site", id, "--via", "--net", "ss"],
+        "invalid_param",
+        1,
+    );
+    p.fails(
+        &[
+            "board",
+            "find-site",
+            id,
+            "--via",
+            "--net",
+            "ss",
+            "--near",
+            "12,4",
+            "--count",
+            "9",
+        ],
+        "invalid_param",
+        1,
+    );
+}
+
+/// The DRC findings no waiver covers. The reference boards waive only
+/// their exposed pads' thermal vias (#1475), and those must be all.
+fn unwaived(findings: &serde_json::Value) -> serde_json::Value {
+    let all = findings.as_array().expect("findings");
+    for f in all.iter().filter(|f| !f["waived"].is_null()) {
+        assert_eq!(f["code"], "drc_via_in_pad", "{f}");
+        assert_eq!(f["waived"]["reason"], "thermal vias in EP, intended", "{f}");
+    }
+    serde_json::Value::Array(
+        all.iter()
+            .filter(|f| f["waived"].is_null())
+            .cloned()
+            .collect(),
+    )
+}
+
+/// The codes of `findings`, in order.
+fn codes(findings: &serde_json::Value) -> Vec<String> {
+    findings
+        .as_array()
+        .expect("findings")
+        .iter()
+        .map(|f| f["code"].as_str().unwrap_or("").to_owned())
+        .collect()
+}
+
+/// Plan 18.A: a template file written into a project's own library, in
+/// both tops of a pair.
+fn write_template(p: &Pair, id: &str, t: Value) {
+    let text = format!(
+        "{}\n",
+        ryu_doc::canonical::to_string(&{
+            let mut t = t;
+            t["kind"] = json!("ryueda.title_block");
+            t["format"] = json!(1);
+            t
+        })
+    );
+    p.write(&format!("board/library/title_blocks/{id}.json"), &text);
+}
+
+/// Plan 18.A: a file of bytes in both tops of a pair.
+fn write_bytes(p: &Pair, rel: &str, bytes: &[u8]) {
+    for top in [&p.direct, &p.daemon] {
+        let f = top.join(rel);
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(f, bytes).unwrap();
+    }
+}
+
+fn texts_of(scene: &Value) -> Vec<String> {
+    scene["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["type"] == "text")
+        .map(|i| i["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Plan 18.A (#1470): a taller template takes its height from the
+/// drawing area; its cells read the page, the pages and the paper; the
+/// first page draws the first block.
+#[test]
+fn a_title_block_template_is_drawn_and_sizes_the_band() {
+    let p = Pair::with_placed_resistor();
+    p.ok(&["layout"]);
+    let area = |p: &Pair| -> f64 {
+        let d = p.ok(&["describe", "--block", "top"]);
+        d["blocks"][0]["sheets"][0]["paper"]["area_mm"][1]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let before = area(&p);
+    write_template(
+        &p,
+        "two",
+        json!({"name": "Two", "variants": {
+            "first": {"size": [100_000_000, 30_000_000], "cells": [{"rect": [0, 0, 100_000_000, 30_000_000], "text": "FIRST {page}/{pages} {paper} {organisation}", "size": 2_500_000}]},
+            "continuation": {"size": [100_000_000, 8_000_000], "cells": [{"rect": [0, 0, 100_000_000, 8_000_000], "text": "CONT {page}/{pages}", "size": 2_500_000}]}
+        }}),
+    );
+    p.ok(&["project", "edit", "--property", "organisation=Acme"]);
+    let set = p.ok(&["style", "title-block", "set", "--template", "two"]);
+    let field = |v: &Value, f: &str| {
+        v["title_block"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["field"] == f)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(field(&set, "template")["value"], "two");
+    assert_eq!(field(&set, "template")["from"], "project");
+    assert_eq!(before - area(&p), 14.0, "30 + 4 mm against 20");
+    let scene = p.ok(&["scene"]);
+    let texts = texts_of(&scene);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.starts_with("FIRST 1/1 A") && t.ends_with("Acme")),
+        "{texts:?}"
+    );
+    // A template that doesn't resolve is a warning, and the built-in
+    // block is drawn.
+    p.ok(&["style", "title-block", "set", "--template", "nowhere"]);
+    let (_, check) = p.both_in("board", &["check"]);
+    assert!(check.to_string().contains("template_not_found"), "{check}");
+    assert!(texts_of(&p.ok(&["scene"])).contains(&"Organisation".to_owned()));
+}
+
+/// Plan 18.A (#1469): style title-block sets fields, says where each
+/// came from, refuses unknown ones and unsets them.
+#[test]
+fn style_title_block_sets_fields_and_says_where_they_came_from() {
+    let p = Pair::with_placed_resistor();
+    let v = p.ok(&[
+        "style",
+        "title-block",
+        "set",
+        "title={project_title}",
+        "date={date}",
+    ]);
+    let field = |v: &Value, f: &str| {
+        v["title_block"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["field"] == f)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(field(&v, "title")["value"], "{project_title}");
+    assert_eq!(field(&v, "title")["from"], "project");
+    assert_eq!(field(&v, "number")["from"], "builtin");
+    assert_eq!(field(&v, "template")["value"], "ryu");
+    let shown = p.ok(&["style"]);
+    assert_eq!(field(&shown, "date")["value"], "{date}");
+    let bad = p.fails(
+        &["style", "title-block", "set", "bogus=x"],
+        "invalid_param",
+        1,
+    );
+    assert!(
+        bad["message"]
+            .as_str()
+            .unwrap()
+            .contains("title, number, revision, date, organisation"),
+        "{bad}"
+    );
+    p.ok(&["style", "title-block", "unset", "title", "date"]);
+    assert_eq!(p.ok(&["style"])["project"], json!({}));
+}
+
+/// Plan 18.A (#1469): an organisation's library project locks its title
+/// block; a project is refused; a project has no locks of its own.
+#[test]
+fn an_organisation_locks_its_title_block() {
+    let p = Pair::with_resistor();
+    p.write(
+        "passives/style.json",
+        "{\"format\":1,\"kind\":\"ryueda.style\"}\n",
+    );
+    p.ok(&["project", "edit", "--style-from", "passives"]);
+    p.ok_in(
+        "passives",
+        &["style", "title-block", "set", "organisation=Acme Ltd"],
+    );
+    let v = p.ok_in("passives", &["style", "lock", "title_block.organisation"]);
+    assert!(
+        v["locks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l == "title_block.organisation"),
+        "{v}"
+    );
+    assert!(
+        v["lock_details"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["lock"] == "title_block.organisation"),
+        "{v}"
+    );
+    // The library project's own style holds locks without a fault.
+    let (_, c) = p.both_in("passives", &["check"]);
+    assert!(!c.to_string().contains("style_invalid"), "{c}");
+    p.fails(
+        &["style", "title-block", "set", "organisation=Other"],
+        "style_locked",
+        1,
+    );
+    let shown = p.ok(&["style"]);
+    let org = shown["title_block"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["field"] == "organisation")
+        .cloned()
+        .unwrap();
+    assert_eq!(org["from"], "organisation");
+    assert_eq!(org["locked"], true);
+    assert_eq!(org["value"], "Acme Ltd");
+    let no = p.fails(&["style", "lock", "title_block"], "invalid_param", 1);
+    assert!(
+        no["message"].as_str().unwrap().contains("style_from"),
+        "{no}"
+    );
+    p.ok_in("passives", &["style", "unlock", "title_block.organisation"]);
+    p.ok(&["style", "title-block", "set", "organisation=Other"]);
+}
+
+/// Plan 18.A (#1470): title-block put with a PNG and an SVG logo, list,
+/// show and remove.
+#[test]
+fn title_blocks_are_put_listed_shown_and_removed() {
+    let p = Pair::with_placed_resistor();
+    write_bytes(&p, "board/logo.png", &resvg_png(4, 2));
+    p.write(
+        "board/mark.svg",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0 L10 0 L10 10 L5 5 L0 10 Z" fill="#003366"/></svg>"##,
+    );
+    p.write(
+        "board/acme.json",
+        r#"{"name": "Acme", "variants": {"first": {"size": [100000000, 20000000], "cells": [{"rect": [0, 0, 60000000, 20000000], "label": "TITLE", "text": "{title}", "size": 3500000}]}}}"#,
+    );
+    let v = p.ok(&[
+        "title-block",
+        "put",
+        "acme",
+        "--json",
+        "@acme.json",
+        "--logo",
+        "logo.png",
+        "--logo-rect",
+        "60000000,0,80000000,20000000",
+        "--logo",
+        "mark.svg",
+        "--logo-rect",
+        "80000000,0,100000000,20000000",
+    ]);
+    assert_eq!(v["id"], "acme");
+    let dir = p.direct.join("board/library/title_blocks");
+    assert!(dir.join("acme-logo-1.png").exists());
+    let t: Value = serde_json::from_slice(&fs::read(dir.join("acme.json")).unwrap()).unwrap();
+    assert_eq!(
+        t["variants"]["first"]["images"][0]["file"],
+        "acme-logo-1.png"
+    );
+    let shape = &t["variants"]["first"]["shapes"][0];
+    assert_eq!(shape["fill"], "#003366");
+    assert_eq!(shape["points"].as_array().unwrap().len(), 6, "{shape}");
+    let list = p.ok(&["title-block", "list"]);
+    let all = list["title_blocks"].as_array().unwrap();
+    assert!(
+        all.iter()
+            .any(|x| x["id"] == "acme" && x["library"] == "self")
+    );
+    assert!(all.iter().any(|x| x["id"] == "ryu" && x["drawn"] == true));
+    assert_eq!(
+        p.ok(&["title-block", "show", "acme"])["template"]["name"],
+        "Acme"
+    );
+    p.ok(&["style", "title-block", "set", "--template", "acme"]);
+    let scene = p.ok(&["scene"]);
+    assert!(
+        scene["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["type"] == "image"),
+        "the logo is drawn"
+    );
+    p.ok(&["style", "title-block", "unset", "template"]);
+    p.ok(&["title-block", "remove", "acme"]);
+    assert!(!dir.join("acme.json").exists());
+    assert!(
+        !dir.join("acme-logo-1.png").exists(),
+        "its logos go with it"
+    );
+}
+
+fn resvg_png(w: u32, h: u32) -> Vec<u8> {
+    let mut px = resvg::tiny_skia::Pixmap::new(w, h).unwrap();
+    px.fill(resvg::tiny_skia::Color::from_rgba8(0, 80, 160, 255));
+    px.encode_png().unwrap()
+}
+
+/// Plan 18.A: output --date takes YYYY-MM-DD or today, nothing else.
+#[test]
+fn output_takes_a_date() {
+    let p = Pair::with_placed_resistor();
+    p.ok(&["output", "--out", "a.pdf", "--date", "2026-12-15"]);
+    p.ok(&["output", "--out", "b.pdf", "--date", "today"]);
+    p.fails(
+        &["output", "--out", "c.pdf", "--date", "15/12/2026"],
+        "invalid_param",
+        1,
+    );
+}
+
+/// Plan 18.A (#1483): render draws each sheet on its paper with its title
+/// block unless fitted or told not to; never with --frame.
+#[test]
+fn render_draws_the_title_block_unless_fitted_or_told_not_to() {
+    let p = Pair::with_placed_resistor();
+    p.ok(&["layout"]);
+    p.ok(&["project", "edit", "--property", "doc_number=D-0042"]);
+    let svg = |args: &[&str]| {
+        let mut a = vec!["render", "--block", "top", "--out", "r.svg"];
+        a.extend_from_slice(args);
+        let v = p.ok(&a);
+        (fs::read_to_string(p.direct.join("board/r.svg")).unwrap(), v)
+    };
+    let (paper, v) = svg(&[]);
+    assert!(paper.contains(">D-0042<"), "the title block's number");
+    assert_eq!(v["paper"], true);
+    assert!(!svg(&["--fit"]).0.contains(">D-0042<"));
+    assert!(!svg(&["--no-paper"]).0.contains(">D-0042<"));
+    assert!(svg(&["--fit", "--paper"]).0.contains(">D-0042<"));
+    let png = p.ok(&["render", "--block", "top", "--out", "r.png"]);
+    assert_eq!(png["paper"], true);
+    p.fails(
+        &[
+            "render", "--block", "top", "--fit", "--paper", "--sheet", "s1", "--frame", "working",
+            "--out", "x.svg",
+        ],
+        "invalid_param",
+        1,
+    );
+    // --comments marks the frameless canvas: no paper by default, and
+    // --paper refused (ryueda 19.A's pins are in canvas coordinates).
+    let (marked, v) = svg(&["--comments"]);
+    assert!(
+        !marked.contains(">D-0042<"),
+        "no title block with --comments"
+    );
+    assert_eq!(v["paper"], false, "{v}");
+    p.fails(
+        &[
+            "render",
+            "--block",
+            "top",
+            "--comments",
+            "--paper",
+            "--out",
+            "x.svg",
+        ],
+        "invalid_param",
+        1,
+    );
+}
+
+/// Plan 18.A (#952): scene lists every block the design places, each
+/// once, with its occurrences and sheets.
+#[test]
+fn scene_lists_every_block_the_design_places() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    let s = p.ok(&["scene"]);
+    let blocks = s["blocks"].as_array().expect("blocks");
+    let ids: Vec<&str> = blocks
+        .iter()
+        .map(|b| b["block"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids[0], s["block"].as_str().unwrap(), "the root first");
+    assert!(ids.len() >= 2, "{ids:?}");
+    let mut sorted = ids.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), ids.len(), "each block once");
+    for b in blocks {
+        assert!(b["laid_out"].as_bool().unwrap(), "{b}");
+        let sheets = b["sheets"].as_array().unwrap();
+        assert!(!sheets.is_empty(), "{b}");
+        assert!(sheets[0]["id"].is_string() && sheets[0]["paper"].is_string());
+        assert!(!b["instances"].as_array().unwrap().is_empty());
+    }
+    let one = p.ok(&["scene", "--block", ids[1]]);
+    assert!(
+        one.get("blocks").is_none() || one["blocks"].is_null() || one["blocks"] == s["blocks"],
+        "{one}"
+    );
+}
+
+/// Plan 18.A (#1471): a pin named ~{PB} reads as PB in the netlist and
+/// the scene, its name as written beside it.
+#[test]
+fn an_active_low_pin_reads_without_its_markup() {
+    let p = Pair::with_placed_resistor();
+    p.ok(&[
+        "symbol",
+        "edit",
+        "r",
+        "--ops",
+        r#"[{"op":"set","pin":"1","name":"~{PB}"}]"#,
+    ]);
+    let n = p.ok(&["netlist"]).to_string();
+    assert!(n.contains(r#""name":"~{PB}""#), "{n}");
+    assert!(n.contains(r#""text":"PB""#), "{n}");
+    let s = p.ok(&["scene"]);
+    let pin = s["pins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["name"] == "~{PB}")
+        .cloned()
+        .expect("the pin");
+    assert_eq!(pin["text"], "PB");
+}
+
+/// A `.SchDot` as Altium writes one: a FileHeader of records and a
+/// Storage stream of zlib images (plan 18.A).
+fn schdot(recs: &[&str], images: &[(&str, &[u8])]) -> Vec<u8> {
+    fn text(b: &[u8]) -> Vec<u8> {
+        let mut out = ((b.len() + 1) as u32).to_le_bytes().to_vec();
+        out.extend_from_slice(b);
+        out.push(0);
+        out
+    }
+    let mut b = ryu_cfb::testing::Builder::default();
+    let mut data = text(
+        format!(
+            "|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0|Weight={}",
+            recs.len()
+        )
+        .as_bytes(),
+    );
+    for r in recs {
+        data.extend(text(r.as_bytes()));
+    }
+    b.stream("FileHeader", &data);
+    let mut store = text(format!("|HEADER=Icon storage|Weight={}", images.len()).as_bytes());
+    for (name, bytes) in images {
+        let packed = miniz_oxide::deflate::compress_to_vec_zlib(bytes, 6);
+        let mut body = vec![0xD0, name.len() as u8];
+        body.extend(name.as_bytes());
+        body.extend(&(packed.len() as u32).to_le_bytes());
+        body.extend(&packed);
+        let mut rec = ((body.len() as u32) | (1 << 24)).to_le_bytes().to_vec();
+        rec.extend(body);
+        store.extend(rec);
+    }
+    b.stream("Storage", &store);
+    b.build()
+}
+
+/// Plan 18.A (#1470): an Altium sheet template imported as a title
+/// block, its logo beside it, a JPEG left out with a warning; again,
+/// byte for byte.
+#[test]
+fn a_schdot_becomes_a_title_block() {
+    let p = Pair::with_placed_resistor();
+    let file = schdot(
+        &[
+            "|RECORD=31|FontIdCount=2|Size1=10|Size2=16|Bold2=T",
+            "|RECORD=14|Location.X=1000|Location.Y=0|Corner.X=1500|Corner.Y=120",
+            "|RECORD=13|Location.X=1000|Location.Y=80|Corner.X=1500|Corner.Y=80|LineWidth=2",
+            "|RECORD=4|Location.X=1010|Location.Y=100|Text=TITLE|FontID=1",
+            "|RECORD=4|Location.X=1010|Location.Y=85|Text==Title|FontID=2",
+            "|RECORD=4|Location.X=1010|Location.Y=40|Text=DWG NO =DocumentNumber|FontID=1",
+            "|RECORD=4|Location.X=1010|Location.Y=25|Text=SIZE =SheetSize|FontID=1",
+            "|RECORD=4|Location.X=1010|Location.Y=10|Text=SHEET =SheetNumber OF =SheetTotal|FontID=1",
+            "|RECORD=4|Location.X=1200|Location.Y=60|Text=ACME|FontID=2",
+            "|RECORD=30|Location.X=1400|Location.Y=10|Corner.X=1490|Corner.Y=70|EmbedImage=T|FileName=C:\\logos\\acme.png",
+            "|RECORD=30|Location.X=1300|Location.Y=10|Corner.X=1390|Corner.Y=70|EmbedImage=T|FileName=x.jpg",
+        ],
+        &[
+            ("C:\\logos\\acme.png", &resvg_png(3, 2)),
+            ("x.jpg", &[0xFF, 0xD8, 0xFF]),
+        ],
+    );
+    write_bytes(&p, "board/ACME_A3.SchDot", &file);
+    let v = p.ok(&["import", "altium", "ACME_A3.SchDot", "--id", "acme_a3"]);
+    assert_eq!(v["title_blocks"][0]["id"], "acme_a3");
+    assert!(
+        v["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["code"] == "title_block_image_unsupported"),
+        "{v}"
+    );
+    let path = p.direct.join("board/library/title_blocks/acme_a3.json");
+    let t: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let first = &t["variants"]["first"];
+    assert_eq!(first["size"], json!([127_000_000, 30_480_000]));
+    let texts: Vec<&str> = first["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["text"].as_str().unwrap())
+        .collect();
+    for want in [
+        "{title}", "{number}", "{paper}", "{page}", "{pages}", "TITLE", "ACME",
+    ] {
+        assert!(
+            texts.iter().any(|t| t.contains(want)),
+            "{want} in {texts:?}"
+        );
+    }
+    assert_eq!(first["images"][0]["file"], "acme_a3-logo-1.png");
+    assert!(
+        p.direct
+            .join("board/library/title_blocks/acme_a3-logo-1.png")
+            .exists()
+    );
+    let before = fs::read(&path).unwrap();
+    p.ok(&["import", "altium", "ACME_A3.SchDot", "--id", "acme_a3"]);
+    assert_eq!(before, fs::read(&path).unwrap(), "again, byte for byte");
+    p.ok(&["style", "title-block", "set", "--template", "acme_a3"]);
+    let texts = texts_of(&p.ok(&["scene"]));
+    assert!(
+        texts.iter().any(|t| t.starts_with("SHEET 1 OF")),
+        "{texts:?}"
+    );
+}
+
+/// `board fanout` on the RP2040 placed with its planes and no copper
+/// (ryueda 17.C): U3's QFN recognised as a quad, its ten plane pads each
+/// given a via to its plane (GND to in1, +3V3 to in2) and a stub, most at
+/// the pattern's sites; DRC adds nothing; the exposed pad takes a via in
+/// its own copper only when named; a class fans out its signals; the
+/// write is one change, done once and undone.
+#[test]
+fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
+    let p = Pair::rp2040();
+    for args in rp2040_board::placed() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
+    assert_eq!(v["arrays"], json!({"U3": "quad"}), "{v}");
+    assert_eq!(v["left"], json!([]), "{v}");
+    assert_eq!(v["drc"]["added"], json!([]), "{v}");
+    assert_eq!(v["rounds"], 1, "{v}");
+    let fanned = v["fanned"].as_array().unwrap();
+    assert_eq!(fanned.len(), 10, "{v}");
+    for f in fanned {
+        let want = if f["net"] == "rail:gnd" { "in1" } else { "in2" };
+        assert_eq!(f["via"]["to_layer"], want, "{f}");
+        assert!(f["stub"]["length_nm"].as_i64().unwrap() <= 2_000_000, "{f}");
+    }
+    // U3/49's pattern site would touch U3/48's via (both +3V3): the
+    // guard refuses it and the finder's site is taken.
+    let pattern = fanned.iter().filter(|f| f["site"] == "pattern").count();
+    assert_eq!(pattern, 7, "{v}");
+    assert_eq!(
+        fanned.iter().find(|f| f["pad"] == "U3/49").unwrap()["site"],
+        "finder"
+    );
+    // The exposed pad (U3/57, GND) takes its via in its own copper only
+    // when named.
+    assert_eq!(
+        fanned.iter().find(|f| f["pad"] == "U3/57").unwrap()["site"],
+        "finder"
+    );
+    let in_pad = [
+        "--dry-run",
+        "board",
+        "fanout",
+        id,
+        "U3",
+        "--via-in-pad",
+        "U3/57",
+    ];
+    // On jlc-4l, which doesn't fill vias in pads, the via would be
+    // drc_via_in_pad (#1475): refused, the pad left.
+    let v = p.ok(&in_pad);
+    let left = v["left"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["pad"] == "U3/57")
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(left["code"], "route_blocked", "{v}");
+    // On a preset that fills them, it sits in its own pad.
+    p.ok(&["preset", "create", "jlc-4l-vip", "--from", "jlc-4l"]);
+    p.ok(&["preset", "edit", "jlc-4l-vip", "via_in_pad=true"]);
+    p.ok(&["board", "edit", id, "--preset", "jlc-4l-vip"]);
+    let v = p.ok(&in_pad);
+    let ep = v["fanned"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["pad"] == "U3/57")
+        .unwrap_or_else(|| panic!("{v}"))
+        .clone();
+    assert_eq!(
+        (ep["site"].clone(), ep["stub"].clone()),
+        (json!("in_pad"), Value::Null),
+        "{ep}"
+    );
+    p.ok(&["board", "edit", id, "--preset", "jlc-4l"]);
+    // A class's signals (the QSPI bus) on U3 alone.
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3", "--class", "qspi"]);
+    assert_eq!(v["fanned"].as_array().unwrap().len(), 6, "{v}");
+    assert_eq!(v["left"], json!([]), "{v}");
+    // Written: once. Again, nothing is left to fan out; undo puts it back.
+    let v = p.ok(&["board", "fanout", id, "U3"]);
+    assert_eq!(v["drc"]["added"], json!([]), "{v}");
+    let e = p.fails(&["board", "fanout", id, "U3"], "fanout_none", 1);
+    assert_eq!(e["details"]["considered"], 10, "{e}");
+    let (code, _) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0);
+    let (code, v) = p.run_in(
+        &p.daemon,
+        "board",
+        &["--dry-run", "board", "fanout", id, "U3"],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["fanned"].as_array().unwrap().len(), 10, "{v}");
+}
+
+/// `board fanout --id P` (ryueda 17.D): each fanned pad's stub tracks
+/// are `P-<pad>-0`, `-1` … and its via `P-<pad>-v0`, the pad written as
+/// an ID (`U1/4` as `u1-4`), so a round's fixture can pin them; an ID
+/// that isn't one is refused before anything is built.
+#[test]
+fn board_fanout_names_its_copper_by_id() {
+    let p = Pair::rp2040();
+    for args in rp2040_board::placed() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&["board", "fanout", id, "U1", "--id", "f1"]);
+    let fanned = v["fanned"].as_array().unwrap();
+    assert!(!fanned.is_empty(), "{v}");
+    for f in fanned {
+        let slug = f["pad"].as_str().unwrap().to_lowercase().replace('/', "-");
+        assert_eq!(f["via"]["id"], json!(format!("f1-{slug}-v0")), "{f}");
+        for (i, t) in f["stub"]["tracks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            assert_eq!(t, &json!(format!("f1-{slug}-{i}")), "{f}");
+        }
+    }
+    let via = fanned[0]["via"]["id"].as_str().unwrap();
+    for top in [&p.direct, &p.daemon] {
+        let proj = ryueda::project::Project::load(&top.join("board")).unwrap();
+        let bid = ryueda::id::Id::parse(id, "board").unwrap();
+        assert!(
+            proj.boards[&bid].vias.keys().any(|k| k.as_str() == via),
+            "{via} isn't on the board"
+        );
+    }
+    p.fails(
+        &["board", "fanout", id, "U3", "--id", "F 1"],
+        "invalid_id",
+        1,
+    );
+    // Without --id, as 17.C wrote it.
+    let (code, _) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0);
+    let (code, again) = p.run_in(
+        &p.daemon,
+        "board",
+        &["--dry-run", "board", "fanout", id, "U1"],
+    );
+    assert_eq!(code, 0, "{again}");
+    assert!(!again.to_string().contains("\"f1-"), "{again}");
+}
+
+/// `board fanout` on a partly routed board (ryueda 17.C's review): a GND
+/// track already passes over U3/19's pattern site. The pad's via and
+/// stub never touch it (the owner's line: no autorouter): the site is
+/// refused, the pad takes another or is left naming the track under
+/// `joins`, and once written the pad and the track are still apart
+/// (`board measure`'s `same_island`).
+#[test]
+fn board_fanout_never_joins_its_nets_copper() {
+    let p = Pair::rp2040();
+    for args in rp2040_board::placed() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
+    let f19 = v["fanned"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["pad"] == "U3/19")
+        .unwrap()
+        .clone();
+    assert_eq!(f19["site"], "pattern", "{f19}");
+    assert_eq!(f19["via"]["at"], json!([27_788_000, 10_000_000]), "{f19}");
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        id,
+        "--net",
+        "rail:gnd",
+        "--layer",
+        "top",
+        "--path",
+        "27.788,9.5",
+        "27.788,10.5",
+        "--id",
+        "pass",
+    ]);
+    let track = format!("{id}:track/pass");
+    let joined = || {
+        let m = p.ok(&["board", "measure", id, "U3/19", "track/pass"]);
+        m["closest"]["same_island"]
+            .as_bool()
+            .unwrap_or_else(|| panic!("{m}"))
+    };
+    assert!(!joined());
+    let v = p.ok(&["board", "fanout", id, "U3"]);
+    assert_eq!(v["drc"]["added"], json!([]), "{v}");
+    match v["fanned"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["pad"] == "U3/19")
+    {
+        Some(f) => assert_ne!(f["site"], "pattern", "{v}"),
+        None => {
+            let l = v["left"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["pad"] == "U3/19")
+                .unwrap();
+            assert_eq!(l["joins"], track.as_str(), "{v}");
+        }
+    }
+    assert!(!joined(), "the fanout joined U3/19 to {track}: {v}");
+}
+
+/// `board fanout`'s refusals and its rule (ryueda 17.C), on the buck:
+/// nothing named, a part or pad the board doesn't have, a class with no
+/// nets, and the rule's `stub_max` too short for
+/// any site (`fanout_none`, every pad under `left` with `site_none`);
+/// `direction=any` takes the finder's sites, never the pattern's.
+#[test]
+fn board_fanout_refuses_typed_and_keeps_its_rule() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.fails(&["board", "fanout", id], "invalid_param", 1);
+    p.fails(&["board", "fanout", id, "U9"], "not_found", 1);
+    let e = p.fails(
+        &["board", "fanout", id, "C4", "--via-in-pad", "C4/9"],
+        "not_found",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "via_in_pad", "{e}");
+    p.fails(
+        &["board", "fanout", id, "C4", "--class", "nothing"],
+        "invalid_param",
+        1,
+    );
+    p.ok(&["board", "unroute", id, "C4"]);
+    p.ok(&["board", "rules", "set", id, "fanout.stub_max=0.1mm"]);
+    let e = p.fails(&["board", "fanout", id, "C4"], "fanout_none", 1);
+    assert_eq!(e["details"]["left"][0]["pad"], "C4/1", "{e}");
+    assert_eq!(e["details"]["left"][0]["code"], "site_none", "{e}");
+    p.ok(&["board", "rules", "unset", id, "fanout.stub_max"]);
+    p.ok(&["board", "rules", "set", id, "fanout.direction=any"]);
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "C4"]);
+    assert!(v.get("arrays").is_none(), "{v}");
+    assert!(
+        v["fanned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["site"] == "finder"),
+        "{v}"
+    );
+    let shown = p.ok(&["board", "rules", "show", id]);
+    assert_eq!(
+        shown["rules"]["board"]["fanout"],
+        json!({"direction": "any"}),
+        "{shown}"
+    );
+}
+
+/// `board fanout` with its pad's own pour split in two (ryueda 17.C's
+/// second review): a GND pour on the top around U3/19, solid to the pad,
+/// first whole: its stub and via land on the pad's own island and the
+/// pattern's site is taken. Then a cutout splits the pour between the
+/// pad and that site (islands kept): the site's stub and via would join
+/// the far island to the pad, a connection never asked for, so the site
+/// is refused, by island and not by pour.
+#[test]
+fn board_fanout_never_joins_its_pours_other_island() {
+    let p = Pair::rp2040();
+    for args in rp2040_board::placed() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = rp2040_board::BOARD;
+    p.ok(&[
+        "board",
+        "pour",
+        "add",
+        id,
+        "--net",
+        "rail:gnd",
+        "--layer",
+        "top",
+        "--rect",
+        "26,8.5,30,11.5",
+        "--connect",
+        "solid",
+        "--islands",
+        "keep",
+        "--clearance",
+        "0.1mm",
+        "--id",
+        "split",
+    ]);
+    let u19 = |v: &Value| {
+        v["fanned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["pad"] == "U3/19")
+            .cloned()
+    };
+    // Whole: the pour is the pad's own island, so its site is free.
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
+    let f = u19(&v).unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(f["site"], "pattern", "{v}");
+    assert_eq!(f["via"]["at"], json!([27_788_000, 10_000_000]), "{f}");
+    // Split by a cutout between the pad and that site.
+    // `board pour edit` takes no cutouts: the pour's file is given one,
+    // a strip 0.04 mm wide across the pour, outside the session.
+    let rel = format!("board/boards/{id}/pours/split.json");
+    let mut pour: Value =
+        serde_json::from_str(&fs::read_to_string(p.direct.join(&rel)).unwrap()).unwrap();
+    let pt = |x: i64, y: i64| json!([x, y]);
+    let line = |x: i64, y: i64| json!({"type": "line", "to": [x, y]});
+    pour["cutouts"] = json!([{
+        "start": pt(27_620_000, 8_000_000),
+        "edges": [
+            line(27_660_000, 8_000_000),
+            line(27_660_000, 12_000_000),
+            line(27_620_000, 12_000_000),
+            line(27_620_000, 8_000_000),
+        ],
+    }]);
+    p.write(&rel, &serde_json::to_string_pretty(&pour).unwrap());
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
+    match u19(&v) {
+        Some(f) => assert_ne!(
+            f["site"], "pattern",
+            "the fanout joined the pour's islands: {v}"
+        ),
+        None => {
+            let l = v["left"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["pad"] == "U3/19")
+                .unwrap_or_else(|| panic!("{v}"));
+            assert_eq!(l["joins"], format!("{id}:pour/split"), "{v}");
+        }
+    }
+}
+
+/// The KiCad demo with R3 moved to 0.45 mm under the board's top edge:
+/// its pads break the edge clearance in the source itself (ryueda 22.C,
+/// #1552).
+fn with_kicad_carried() -> Pair {
+    let p = with_kicad_demo();
+    let pcb = fs::read_to_string(p.direct.join("src/ryu_demo.kicad_pcb")).unwrap();
+    let moved = pcb.replacen(
+        r#"(uuid "090863d6-de4b-54c9-bea5-29d12207ce3d") (at 133 110 0)"#,
+        r#"(uuid "090863d6-de4b-54c9-bea5-29d12207ce3d") (at 133 100.45 0)"#,
+        1,
+    );
+    assert_ne!(moved, pcb, "R3's place in the demo board moved");
+    p.write("src/ryu_demo.kicad_pcb", &moved);
+    p
+}
+
+/// An import's record, read from the direct project.
+fn record_of(p: &Pair, name: &str) -> Value {
+    serde_json::from_str(
+        &fs::read_to_string(p.direct.join(format!("board/imports/{name}.json"))).unwrap(),
+    )
+    .unwrap()
+}
+
+/// #1552: an import records the DRC findings its source's board carries
+/// (ryueda 22.C): format 3, sorted by ID, each its code, references and
+/// measurement; a clean board's record says so with an empty list.
+#[test]
+fn an_import_records_the_findings_its_source_carried() {
+    let p = with_kicad_carried();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let rec = record_of(&p, &name);
+    assert_eq!(rec["format"], 3, "{rec}");
+    let f = rec["findings"].as_array().unwrap();
+    assert!(
+        f.iter()
+            .any(|x| x["code"] == "drc_edge_clearance" && x["measured"].is_i64()),
+        "{rec}"
+    );
+    let ids: Vec<&str> = f.iter().map(|x| x["id"].as_str().unwrap()).collect();
+    let mut sorted = ids.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(ids, sorted, "sorted, each once");
+    // An unchanged update writes nothing, the record included.
+    assert_eq!(p.ok(&["import", "update", &name])["changed"], json!([]));
+    // The demo as drawn: clean, an empty list.
+    let q = with_kicad_demo();
+    let a = q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let rec = record_of(&q, a["name"].as_str().unwrap());
+    assert_eq!(rec["findings"], json!([]), "{rec}");
+}
+
+/// A command's report: its result, or the report a `check_failed` carries.
+fn report_of(p: &Pair, args: &[&str]) -> Value {
+    let (code, v) = p.both_in("board", args);
+    match code {
+        0 => v["result"].clone(),
+        _ => {
+            assert_eq!(v["error"]["code"], "check_failed", "{args:?}: {v}");
+            v["error"]["details"]["report"].clone()
+        }
+    }
+}
+
+/// The project's one board's ID.
+fn only_board(p: &Pair) -> String {
+    let l = p.ok(&["board", "list"]);
+    let boards = l["boards"].as_array().unwrap();
+    assert_eq!(boards.len(), 1, "{l}");
+    boards[0]["id"].as_str().unwrap().to_owned()
+}
+
+/// #1552: `board drc`, `check` and the review brief say which findings
+/// the source carried (`from_source`), and `board drc` counts them by
+/// import (ryueda 22.C).
+#[test]
+fn board_drc_says_which_findings_the_source_carried() {
+    let p = with_kicad_carried();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = only_board(&p);
+    let report = report_of(&p, &["board", "drc", &board]);
+    let edge = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "drc_edge_clearance")
+        .unwrap_or_else(|| panic!("{report}"));
+    assert_eq!(edge["from_source"], true, "{edge}");
+    assert!(
+        report["from_source"][&name]["count"].as_u64().unwrap() >= 1,
+        "{report}"
+    );
+    assert_eq!(report["from_source"][&name]["cleared"], 0, "{report}");
+    let check = report_of(&p, &["check"]);
+    assert!(
+        check.to_string().contains("\"from_source\":true"),
+        "{check}"
+    );
+    let brief = p.ok(&["review", "brief", "--board", &board]);
+    assert!(
+        brief["board"]["drc"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["from_source"] == true),
+        "{brief}"
+    );
+    // A board of no import: no field at all.
+    let q = with_kicad_demo();
+    q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let clean = report_of(&q, &["board", "drc", &only_board(&q)]);
+    assert!(clean.get("from_source").is_none(), "{clean}");
+}
+
+/// #1552: `import check` says the findings the source carried that the
+/// board still has, those cleared, and those new since the import
+/// (ryueda 22.C); `ok` judges only the netlist and the copper, as before.
+#[test]
+fn import_check_says_what_the_source_carried_and_what_is_new() {
+    let p = with_kicad_carried();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let c = report_of(&p, &["import", "check", &name]);
+    let carried = c["findings"]["carried"].as_array().unwrap().len();
+    assert!(carried >= 1, "{c}");
+    assert_eq!(c["findings"]["cleared"], json!([]), "{c}");
+    assert_eq!(c["findings"]["new"], json!([]), "{c}");
+    // R3 moved back where the demo draws it (KiCad's 133, 110; y up
+    // here): its edge, silk and open findings are cleared.
+    let board = only_board(&p);
+    p.ok(&["board", "place", &board, "R3", "--at", "133,-110"]);
+    let c = report_of(&p, &["import", "check", &name]);
+    assert!(
+        !c["findings"]["cleared"].as_array().unwrap().is_empty(),
+        "{c}"
+    );
+    // A board of a clean source: nothing carried, the lists empty.
+    let q = with_kicad_demo();
+    let a = q.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let c = report_of(&q, &["import", "check", a["name"].as_str().unwrap()]);
+    assert_eq!(c["findings"]["carried"], json!([]), "{c}");
+}
+
+/// #1552, question 1928: `board waive --from-import` waives what the
+/// source carried, each limited by its recorded measurement and its
+/// reason naming the record; again it waives nothing more and says so;
+/// it is undone as any write; a finding beside --from-import is refused
+/// (ryueda 22.C).
+#[test]
+fn the_sources_carried_findings_are_waived_from_the_import() {
+    let p = with_kicad_carried();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = only_board(&p);
+    let before = report_of(&p, &["board", "drc", &board]);
+    let w = p.ok(&["board", "waive", &board, "--from-import", &name]);
+    assert!(!w["waived"].as_array().unwrap().is_empty(), "{w}");
+    let drc = report_of(&p, &["board", "drc", &board]);
+    let edge = drc["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "drc_edge_clearance")
+        .unwrap();
+    assert_eq!(
+        edge["waived"]["reason"],
+        format!("carried from ../src/ryu_demo.kicad_pro (imports/{name}.json)"),
+        "{edge}"
+    );
+    assert_eq!(
+        edge["waived"]["limit"], edge["details"]["distance_nm"],
+        "{edge}"
+    );
+    // Only codes asked for, and again nothing more: said, not refused.
+    let again = p.ok(&[
+        "board",
+        "waive",
+        &board,
+        "--from-import",
+        &name,
+        "--code",
+        "drc_edge_clearance",
+    ]);
+    assert_eq!(again["waived"], json!([]), "{again}");
+    assert_eq!(again["skipped"][0]["reason"], "waived", "{again}");
+    // A finding and --from-import together: a usage error.
+    let (code, _) = p.both_in(
+        "board",
+        &[
+            "board",
+            "waive",
+            &board,
+            "abcdef0123456789",
+            "--from-import",
+            &name,
+        ],
+    );
+    assert_eq!(code, 2);
+    // An import that isn't there: not_found.
+    p.fails(
+        &["board", "waive", &board, "--from-import", "nope"],
+        "not_found",
+        1,
+    );
+    // Undone with the activity log, as every write (the daemon's).
+    let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    let (_, drc) = p.run_in(&p.daemon, "board", &["board", "drc", &board]);
+    assert_eq!(
+        drc["error"]["details"]["report"]["errors"], before["errors"],
+        "{drc}"
+    );
+}
+
+/// `ryueda` alone, with the test's own settings, in `dir`.
+fn bare(dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::cargo_bin("ryueda")
+        .unwrap()
+        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+        .env("RYUEDA_RUNTIME_DIR", dir.join("run"))
+        .env("RYUEDA_CONFIG_DIR", dir.join("config"))
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// ryueda 15.F: `docs` prints the guides as Markdown, with no project.
+#[test]
+fn docs_print_the_skills_as_markdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = bare(dir.path(), &["docs"]);
+    assert!(index.status.success());
+    let text = String::from_utf8(index.stdout).unwrap();
+    assert!(text.starts_with("# ryueda guides"), "{text}");
+    for want in [
+        "ryueda-start",
+        "ryueda skills install",
+        "ryueda docs <topic>",
+    ] {
+        assert!(text.contains(want), "{want}: {text}");
+    }
+    for name in ["ryueda-start", "start"] {
+        let out = bare(dir.path(), &["docs", name]);
+        assert!(out.status.success());
+        let md = String::from_utf8(out.stdout).unwrap();
+        assert!(md.starts_with("---\nname: ryueda-start"), "{md}");
+    }
+    let (code, v) = parse(bare(dir.path(), &["docs", "no-such-topic"]), dir.path());
+    assert_eq!((code, &v["error"]["code"]), (1, &json!("not_found")), "{v}");
+    assert!(
+        v["error"]["details"]["known"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("ryueda-start")),
+        "{v}"
+    );
+}
+
+/// ryueda 15.F: skills install writes the stamped skills and their
+/// markers; list says what is installed; a foreign folder is left alone.
+#[test]
+fn skills_install_and_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let to = dir.path().join("skills");
+    fs::create_dir_all(to.join("ryueda-review")).unwrap();
+    fs::write(to.join("ryueda-review/SKILL.md"), "mine").unwrap();
+    let (code, v) = parse(
+        bare(dir.path(), &["skills", "install", "--dir", "skills"]),
+        dir.path(),
+    );
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        v["result"]["installed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("ryueda-start")),
+        "{v}"
+    );
+    assert_eq!(v["result"]["skipped"][0][0], "ryueda-review", "{v}");
+    assert!(
+        v["warnings"][0].as_str().unwrap().contains("ryueda-review"),
+        "{v}"
+    );
+    assert_eq!(
+        fs::read_to_string(to.join("ryueda-review/SKILL.md")).unwrap(),
+        "mine"
+    );
+    let md = fs::read_to_string(to.join("ryueda-start/SKILL.md")).unwrap();
+    assert!(md.contains("ryueda-version:"), "{md}");
+    assert!(to.join("ryueda-start/.ryueda-skill").is_file());
+    let (code, v) = parse(
+        bare(dir.path(), &["skills", "list", "--dir", "skills"]),
+        dir.path(),
+    );
+    assert_eq!(code, 0, "{v}");
+    let state = |name: &str| {
+        v["result"]["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name)
+            .map(|s| s["state"].clone())
+    };
+    assert_eq!(state("ryueda-start"), Some(json!("installed")), "{v}");
+    assert_eq!(state("ryueda-review"), Some(json!("foreign")), "{v}");
+}
+
+/// ryueda 15.F: init writes AGENTS.md (and CLAUDE.md naming it) when
+/// absent, keeps them when present, and --no-agents-md writes neither.
+#[test]
+fn init_writes_agents_md_when_absent() {
+    for (args, written) in [
+        (vec!["init"], true),
+        (vec!["init", "--no-agents-md"], false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (code, v) = parse(bare(dir.path(), &args), dir.path());
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(dir.path().join("AGENTS.md").is_file(), written, "{args:?}");
+        assert_eq!(dir.path().join("CLAUDE.md").is_file(), written, "{args:?}");
+        if written {
+            let text = fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
+            assert!(
+                text.contains("ryueda docs") && !text.contains("{{"),
+                "{text}"
+            );
+            assert_eq!(
+                fs::read_to_string(dir.path().join("CLAUDE.md")).unwrap(),
+                "@AGENTS.md\n"
+            );
+            assert_eq!(v["result"]["agents_md"], "written");
+        } else {
+            assert_eq!(v["result"]["agents_md"], "skipped");
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("AGENTS.md"), "ours").unwrap();
+    let (_, v) = parse(bare(dir.path(), &["init"]), dir.path());
+    assert_eq!(v["result"]["agents_md"], "kept");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("AGENTS.md")).unwrap(),
+        "ours"
+    );
+    assert!(!dir.path().join("CLAUDE.md").exists());
 }

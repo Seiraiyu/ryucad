@@ -3038,6 +3038,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_noted_hole_standards_table_is_clean_and_a_format_1_one_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        crate::server::init(root, None).unwrap();
+        let mut v = crate::doc::fixtures::noted_standards();
+        let write = |v: &Value| {
+            std::fs::write(
+                root.join("hole_standards.json"),
+                crate::doc::canonical::to_string(v),
+            )
+            .unwrap()
+        };
+        write(&v);
+        assert!(
+            !diagnose(root)
+                .iter()
+                .any(|i| i.files == ["hole_standards.json"])
+        );
+        v["format"] = json!(1);
+        write(&v);
+        let issues = diagnose(root);
+        let i = issues
+            .iter()
+            .find(|i| i.files == ["hole_standards.json"])
+            .unwrap();
+        assert_eq!(i.details["reason"], "note_needs_format_2");
+    }
+
+    #[test]
     fn drawings_and_templates_that_dont_read_are_reported() {
         use crate::doc::drawing::{DrawingFile, Size};
         let (dir, mut s) = crate::testing::fresh();

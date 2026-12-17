@@ -1,0 +1,116 @@
+//! The Board tile's layers against real daemons (ryueda 19.B, #1582):
+//! the layer bar makes a layer current, Shift+S cycles single-layer
+//! mode, `+` and `-` step through the buck's four copper layers without
+//! asking the daemon for a scene, and a swatch's look is kept in the
+//! person's preferences.
+
+mod common;
+
+use common::{buck_board, daemon, gpu, one_at_a_time};
+use eframe::egui;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use ryueda_app::core::board::Single;
+use ryueda_app::ui::app::App;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+fn window(root: &Path) -> Harness<'static, App> {
+    let root = root.to_owned();
+    Harness::builder()
+        .with_size(egui::vec2(1400.0, 900.0))
+        .wgpu()
+        .build_eframe(move |cc| App::open(&cc.egui_ctx, &root, daemon()))
+}
+
+/// Steps frames until `done` holds, a minute at most.
+fn frames(h: &mut Harness<'static, App>, done: impl Fn(&App) -> bool) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !done(h.state()) {
+        assert!(Instant::now() < end, "the window never got there");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The buck's board opened through the navigator and drawn.
+fn opened(root: &Path) -> Harness<'static, App> {
+    let mut h = window(root);
+    frames(&mut h, |a| {
+        a.opened()
+            .is_some_and(|w| w.nav.boards_of("supply").next().is_some())
+    });
+    h.step();
+    h.get_by_label("Board: buck").click();
+    frames(&mut h, |a| {
+        a.opened()
+            .and_then(|w| w.board.as_ref())
+            .is_some_and(|b| b.scene.is_some() && b.camera.is_some())
+    });
+    h.run_steps(4);
+    h
+}
+
+/// The board's current layer and single-layer mode.
+fn layers(a: &App) -> (String, Single) {
+    let b = a.opened().unwrap().board.as_ref().unwrap();
+    let current = b.layers.current(b.scene.as_ref().unwrap(), b.side);
+    (current.unwrap().to_owned(), b.layers.single)
+}
+
+#[test]
+fn the_layer_bar_and_its_keys_step_through_the_copper_layers() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("layers-bar");
+    let mut h = opened(&root);
+    assert_eq!(layers(h.state()), ("copper.top".into(), Single::Off));
+    // The bar names the four layers in stack order.
+    for word in ["top", "in1", "in2", "bottom"] {
+        h.get_by_label(word);
+    }
+    h.get_by_label("in1").click();
+    h.run_steps(2);
+    assert_eq!(layers(h.state()).0, "copper.in1");
+    // The current layer is in the person's view, for agents and Follow.
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        h.step();
+        let v = common::agent(&root, "view.get", serde_json::json!({}));
+        if v["view"]["board"]["layer"] == "copper.in1" {
+            break;
+        }
+        assert!(Instant::now() < end, "the agent never saw in1: {v}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let asked = |a: &App| a.opened().unwrap().board.as_ref().unwrap().asked.clone();
+    let before = asked(h.state());
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::S);
+    h.run_steps(2);
+    assert_eq!(layers(h.state()).1, Single::Dim);
+    h.get_by_label("Others dimmed");
+    h.key_press(egui::Key::Plus);
+    h.run_steps(2);
+    assert_eq!(layers(h.state()).0, "copper.in2");
+    h.key_press(egui::Key::Minus);
+    h.key_press(egui::Key::Minus);
+    h.run_steps(2);
+    assert_eq!(layers(h.state()).0, "copper.top");
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::S);
+    h.run_steps(2);
+    assert_eq!(layers(h.state()).1, Single::Hide);
+    assert_eq!(asked(h.state()), before, "no scene was asked");
+    // A swatch's menu: in1's pours as outlines, kept for the person.
+    h.get_by_label("copper.in1 colour").click();
+    h.run_steps(2);
+    h.get_by_label("Pours as outlines").click();
+    h.run_steps(2);
+    let w = h.state().opened().unwrap();
+    assert!(w.board_looks.of("copper.in1").outlined);
+    assert_eq!(
+        ryueda_app::core::prefs::get("ui.board_layers")["copper.in1"]["outlined"],
+        true
+    );
+}

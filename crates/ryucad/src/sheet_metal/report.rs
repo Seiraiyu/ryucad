@@ -86,7 +86,9 @@ pub fn get(
     let (solid, shown, built) = pick(&p, &r, &solids, solid)?;
     let built = built.as_ref();
     let options = SheetOptions::default();
-    let model = ryukei::sheet_metal::recognize(&built.body, &options)
+    let refs = crate::form::site_refs(built);
+    let forms: Vec<ryukei::sheet_metal::Form> = refs.iter().map(|(_, f)| f.clone()).collect();
+    let model = ryukei::sheet_metal::recognize_with(&built.body, &options, &forms)
         .map_err(|e| super::refusal(&pid, &solid, "sheet", (&solid, built), e))?;
     let at = |n: &ryukei::name::Name| json!(format!("{pid}/{solid}/{n}"));
     let all = |ns: &[ryukei::name::Name]| Value::Array(ns.iter().map(at).collect());
@@ -151,6 +153,20 @@ pub fn get(
                 .map(|b| json!(format!("{pid}/{solid}/{}", b.inner[0])))
                 .collect(),
         );
+    }
+    if !model.forms.is_empty() {
+        let by: std::collections::BTreeMap<ryukei::name::Name, &str> =
+            refs.iter().map(|(k, f)| (f.name, k.as_str())).collect();
+        let mut forms: Vec<Value> = model
+            .forms
+            .iter()
+            .map(|x| {
+                json!({"ref": format!("{pid}/{}", by[&x.name]),
+                       "flange": at(&model.flanges[x.flange].name)})
+            })
+            .collect();
+        forms.sort_by(|a, b| a["ref"].as_str().cmp(&b["ref"].as_str()));
+        v["forms"] = Value::Array(forms);
     }
     if let Some(c) = &model.cycle {
         v["cycle"] = json!({"bends": all(&c.bends), "faces": all(&c.faces)});

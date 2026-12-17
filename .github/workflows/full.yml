@@ -189,6 +189,12 @@ jobs:
         run: cargo test -p ryukei --release --test sheet_metal_props
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test sheet_metal_bar -- --nocapture
+      # Beads (ryucad 42.D): a bead's tools take minutes in debug (#1541),
+      # so its unit and integration tests are ignored there and run here.
+      - if: matrix.part != 2
+        run: cargo test -p ryukei --release --lib sheet_metal::form
+      - if: matrix.part != 2
+        run: cargo test -p ryukei --release --test sheet_metal
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test thicken_props
       - if: matrix.part != 2
@@ -247,6 +253,10 @@ jobs:
       - if: matrix.part != 1
         run: cargo test -p ryucad --release --test sheet_metal_flat_bar -- --nocapture
       - if: matrix.part != 1
+        run: cargo test -p ryucad --release --test forms --test form_drawings
+      - if: matrix.part != 1
+        run: cargo test -p ryucad --release --test forms_bar -- --nocapture
+      - if: matrix.part != 1
         run: cargo test -p ryucad --release --test drawing_bar -- --nocapture
       - if: matrix.part != 1
         run: cargo test -p ryucad --release --test assembly_bar -- --nocapture
@@ -302,6 +312,10 @@ jobs:
       # (release only: over nextest's 300 s on GitHub's runners in ci.yml).
       - if: matrix.part != 1
         run: cargo test -p ryueda --release --test cli the_rp2040_board_is_routed_clean_and_exports
+      # Plan 12.F: design review on the RP2040, clean and with the review
+      # round's eight seeded faults (release only, as the board's replay is).
+      - if: matrix.part != 1
+        run: cargo test -p ryueda --release --test design_review
       # Design 734's bars: 100,000 items loaded, checked, imported and
       # imported again, and where-used over ten checkouts (ten times looser
       # without RYUPLM_BARS). One test at a time: each bar times one
@@ -309,16 +323,16 @@ jobs:
       # measure each other (#1044), as bars.yml runs them.
       - if: matrix.part != 1
         run: cargo test -p ryuplm --release --test bar -- --nocapture --test-threads 1
-      # ryucad 39 (#1389): the cross-process race at length on macOS, with
-      # FSEvents flushed after the marker and without, under its heaviest
-      # load (no pause between noise writes: the only setting that misses,
-      # about 1 round in 10,000). Each run prints its misses, their shapes
-      # and what a check took. On macOS it fails nothing: FSEvents can
-      # number an outside write after a later marker (ryucad 39.B).
+      # ryucad 47 (#1389): the cross-process race at length on macOS, shapes
+      # 0-7 with no pause between noise writes, with a marker made by
+      # creating a file and the marker made twice (created, then renamed).
+      # Each run prints its misses, a missed round's trace and what a check
+      # took. It reports and fails nothing: macos-latest's runners missed
+      # nothing in ryucad 39, so they can't prove a barrier either way.
       - if: runner.os == 'macOS'
         run: |
-          RYU_SESSION_RACE_N=30000 RYU_SESSION_RACE_LOAD_US=0 cargo test -p ryu-session --release --lib fresh::race::the_race_at_length -- --ignored --nocapture
-          RYU_SESSION_RACE_N=30000 RYU_SESSION_RACE_LOAD_US=0 RYU_SESSION_RACE_FLUSH=1 cargo test -p ryu-session --release --lib fresh::race::the_race_at_length -- --ignored --nocapture
+          RYU_SESSION_RACE_N=30000 RYU_SESSION_RACE_LOAD_US=0 RYU_SESSION_RACE_SHAPES=01234567 RYU_SESSION_RACE_MARK=create cargo test -p ryu-session --release --lib fresh::race::the_race_at_length -- --ignored --nocapture
+          RYU_SESSION_RACE_N=30000 RYU_SESSION_RACE_LOAD_US=0 RYU_SESSION_RACE_SHAPES=01234567 RYU_SESSION_RACE_MARK=both cargo test -p ryu-session --release --lib fresh::race::the_race_at_length -- --ignored --nocapture
       - if: matrix.part != 1
         run: cargo test -p ryusch --release --test layout_props
       # Plan 2.G: the schematic fuzz case over 400 seeded inputs (#664, #665).
@@ -327,9 +341,9 @@ jobs:
       - if: matrix.part != 1
         run: cargo test -p ryueda --release --test schematic_corpus the_corpus_from_nothing
       # Plan 4.D: two branches of each corpus circuit merged through Git
-      # and settled by their first repairs.
+      # and settled by their first repairs, and the buck's board (plan 14.C).
       - if: matrix.part != 1
-        run: cargo test -p ryueda --release --test schematic_corpus corpus_branches
+        run: cargo test -p ryueda --release --test schematic_corpus -- corpus_branches corpus_board_branches
       - if: matrix.part != 1
         run: cargo test -p ryucad-app --release --test lazy -- --nocapture
       # #400: the window's open keeps its daemon within its budget.
@@ -337,6 +351,10 @@ jobs:
         run: cargo test -p ryucad-app --release --test open_memory -- --nocapture
       - if: matrix.part != 1
         run: cargo test -p ryudfm --release --test bar -- --nocapture
+      # Design 1144's bar: a 1,000-element RC ladder's transient (ten
+      # times looser without RYUSPICE_BARS).
+      - if: matrix.part != 1
+        run: cargo test -p ryu-spice --release --test bar -- --nocapture
       - if: matrix.part != 1
         run: cargo test -p ryudfm --release --test copper_corpus -- --nocapture
       - if: matrix.part != 1
@@ -349,10 +367,11 @@ jobs:
         run: cargo bench --workspace --no-run
 
   kicad-corpus:
-    # KiCad 9.0.9's whole symbol, footprint and 3D model libraries (0.7 GB
-    # fetched, 3.4 GB unpacked; never committed), imported by ryueda in
-    # release: every item imports or is a typed refusal, and no fewer
-    # import than crates/ryueda/tests/kicad/pinned.txt records.
+    # KiCad 9.0.9's and 10.0.9's whole symbol, footprint and 3D model
+    # libraries (0.7 GB fetched and 3.6 GB unpacked each; never committed),
+    # imported by ryueda in release: every item imports or is a typed
+    # refusal, and no fewer import than crates/ryueda/tests/kicad/pinned.txt
+    # records.
     name: KiCad corpus
     runs-on: ubuntu-latest
     steps:
@@ -369,6 +388,7 @@ jobs:
           path: target/kicad/*.tar.gz
           key: kicad-${{ hashFiles('crates/ryueda/tests/kicad/pinned.txt') }}
       - run: sh scripts/fetch-kicad.sh
+      - run: df -h / && du -sh target/kicad/*
       - run: cargo test -p ryueda --release --test kicad_corpus -- --nocapture
         env:
           RYUEDA_REQUIRE_KICAD: '1'
@@ -387,9 +407,9 @@ jobs:
           # Rare runs: their caches would only evict the fast CI's.
           save-if: false
       - name: baseline release
-        run: cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm --release --test determinism
+        run: cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm -p ryu-spice --release --test determinism
       - name: x86-64-v3
-        run: cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm --release --test determinism
+        run: cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm -p ryu-spice --release --test determinism
         env:
           RUSTFLAGS: -C target-cpu=x86-64-v3
           CARGO_TARGET_DIR: target/v3
@@ -397,7 +417,7 @@ jobs:
         run: |
           if grep -qw avx512f /proc/cpuinfo; then
             RUSTFLAGS="-C target-cpu=x86-64-v4" CARGO_TARGET_DIR=target/v4 \
-              cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm --release --test determinism
+              cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm -p ryu-spice --release --test determinism
           else
             echo "::notice::runner has no AVX-512; x86-64-v4 skipped"
           fi
@@ -607,7 +627,7 @@ jobs:
           push: never
 
   devcontainer-references:
-    # The OCCT, SMLib, lib3mf and USD comparisons, apart from the
+    # The OCCT, SMLib, lib3mf, USD and ngspice comparisons, apart from the
     # devcontainer's own tests. Together they ran 5 h 46 min (release
     # 10.A's dry run 46190509117) and 5 h 50 min (10.B's 46326438408) of
     # GitHub's 6 h, the references alone 1 h 32 min. This runner builds
@@ -649,7 +669,7 @@ jobs:
         with:
           path: .devcontainer/debs/*.deb
           key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
-      - name: the OCCT, SMLib, lib3mf and USD references
+      - name: the OCCT, SMLib, lib3mf, USD, ngspice and scikit-rf references
         uses: devcontainers/ci@v0.3
         with:
           # The references, which only the devcontainer (with all of them
@@ -680,6 +700,14 @@ jobs:
             cargo test -p ryukei-bench --features dxf --release --test dxf -- --nocapture
             cargo test -p ryukei-bench --features occt,usd --release --test nurbs -- --skip race --nocapture
             cargo bench -p ryukei-bench --features occt,smlib --no-run
+            # ryu-spice and `ryueda sim run` against ngspice (ryueda 12.C): the
+            # corpus's testbenches replay through the ryueda binary.
+            cargo clippy -p ryueda-bench --features ngspice --all-targets -- -D warnings
+            cargo build -p ryueda --release
+            RYUEDA_EXE=target/release/ryueda RYUEDA_REQUIRE_NGSPICE=1 cargo test -p ryueda-bench --features ngspice --release --test ngspice -- --nocapture
+            # ryu-si against scikit-rf (ryueda 12.D).
+            cargo clippy -p ryueda-bench --features skrf --all-targets -- -D warnings
+            RYUEDA_REQUIRE_SKRF=1 cargo test -p ryueda-bench --features skrf --release --test skrf -- --nocapture
             df -h / && free -m
           push: never
 
@@ -701,7 +729,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           shellcheck install.sh scripts/test-install.sh scripts/smoke.sh scripts/fetch-dfm-corpus.sh scripts/export-pcba.sh scripts/fetch-corpus.sh scripts/fetch-import-corpus.sh
-          shellcheck install-ryueda.sh scripts/test-install-ryueda.sh scripts/smoke-ryueda.sh scripts/stamp-version.sh scripts/fetch-schematic-refs.sh scripts/python-dist.sh scripts/notes-start-tag.sh
+          shellcheck install-ryueda.sh scripts/test-install-ryueda.sh scripts/smoke-ryueda.sh scripts/skills-pitfalls.sh scripts/stamp-version.sh scripts/fetch-schematic-refs.sh scripts/python-dist.sh scripts/notes-start-tag.sh
           shellcheck install-ryudfm.sh scripts/test-install-ryudfm.sh scripts/smoke-ryudfm.sh
           shellcheck install-ryuplm.sh scripts/test-install-ryuplm.sh scripts/smoke-ryuplm.sh
       - if: runner.os == 'Linux'

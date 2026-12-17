@@ -67,6 +67,7 @@ pub enum Motion {
 /// pattern's targets.
 pub fn check_seeds(part: &Part, id: &Id, p: &Pattern) -> Result<Operation> {
     let mut op: Option<Operation> = None;
+    let (mut forms, mut others) = (false, false);
     for (k, seed) in p.features.iter().enumerate() {
         let at = format!("/features/{k}");
         let f = match part.features.get(seed) {
@@ -74,6 +75,52 @@ pub fn check_seeds(part: &Part, id: &Id, p: &Pattern) -> Result<Operation> {
             // Its file's fault, or its absence, is the order check's.
             _ => continue,
         };
+        // Forms (ryucad 42.B) repeat linearly or circularly, never with
+        // anything else.
+        if let Feature::Form(_) = f {
+            forms = true;
+            if !matches!(p.kind, Kind::Linear { .. } | Kind::Circular { .. }) || others {
+                let why = if others {
+                    "its seeds mix forms with joins, cuts or holes; give the forms their own pattern"
+                } else {
+                    "a pattern repeats forms linearly or circularly; mirror the solid instead"
+                };
+                return Err(
+                    Error::new(Code::InvalidParam, format!("pattern {id}: {why}"))
+                        .with("feature", id)
+                        .with("seed", seed)
+                        .with("pointer", at),
+                );
+            }
+            let theirs = f.targets();
+            let same =
+                theirs.len() == p.targets.len() && theirs.iter().all(|t| p.targets.contains(t));
+            if !same {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!(
+                        "pattern {id} acts on {}, but its seed {seed} on {}: a pattern acts on its seeds' targets",
+                        join(p.targets.iter()),
+                        join(theirs.into_iter())
+                    ),
+                )
+                .with("feature", id)
+                .with("seed", seed)
+                .with("pointer", "/targets"));
+            }
+            op = Some(Operation::Join);
+            continue;
+        }
+        others = true;
+        if forms {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!("pattern {id}: its seeds mix forms with joins, cuts or holes; give the forms their own pattern"),
+            )
+            .with("feature", id)
+            .with("seed", seed)
+            .with("pointer", at));
+        }
         // A fill's lattice is of hole places (ryucad 28.C).
         if matches!(p.kind, Kind::Fill { .. }) && !matches!(f, Feature::Hole(_)) {
             return Err(Error::new(

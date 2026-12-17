@@ -227,7 +227,7 @@ pub fn record(alias: &str, id: &crate::id::Id, c: &LibComp) -> Record {
 /// of the libraries and components that didn't.
 fn library_records(p: &Project) -> (Vec<Record>, Vec<Fault>) {
     let (mut out, mut faults) = (Vec::new(), Vec::new());
-    for (alias, lib) in &p.libraries {
+    for (alias, lib) in p.libraries.iter() {
         let lib = match lib {
             Ok(l) => l,
             Err(e) => {
@@ -558,7 +558,12 @@ pub fn sources(p: &Project, cats: &Catalogues) -> Result<Value> {
     for d in ryueda_parts::distributor::DISTRIBUTORS {
         list.push(cats.live.state(d, cats.now));
     }
-    Ok(json!({"sources": list, "max_age_s": cats.max_age, "cache": cats.root}))
+    Ok(json!({
+        "sources": list,
+        "libraries": libraries_state(cats),
+        "max_age_s": cats.max_age,
+        "cache": cats.root,
+    }))
 }
 
 /// The sources a key's `<source>:` names: `library`; a catalogue or a
@@ -797,11 +802,91 @@ pub fn cache_root() -> Result<std::path::PathBuf> {
     Ok(ryueda_parts::cache::Cache::open()?.root().to_path_buf())
 }
 
-/// Every catalogue this ryueda can sync: each connector's name.
+/// Every catalogue of parts this ryueda can sync: each parts connector's
+/// name.
 pub fn catalogues() -> Vec<&'static str> {
+    ryueda_parts::catalogue::parts().map(|c| c.name).collect()
+}
+
+/// Every connector of libraries this ryueda can sync (`kicad`).
+pub fn libraries() -> Vec<&'static str> {
     ryueda_parts::catalogue::CONNECTORS
         .iter()
+        .filter(|c| c.holds == ryueda_parts::catalogue::Holds::Libraries)
         .map(|c| c.name)
+        .collect()
+}
+
+/// `parts.sync` of a libraries connector (`kicad`) checked against
+/// `pins` (tests give the fixture's).
+pub fn sync_libraries_with(
+    fetch: &dyn ryueda_parts::fetch::Fetch,
+    base: &str,
+    cache: &std::path::Path,
+    source: &str,
+    now: u64,
+    pins: &[ryueda_parts::kicad::Pin],
+) -> Result<Value> {
+    debug_assert_eq!(source, ryueda_parts::kicad::NAME);
+    let out = ryueda_parts::kicad::sync::sync_pinned(
+        fetch,
+        base,
+        &cache.join(source),
+        now,
+        &Call::default(),
+        &mut |_, _, _| Ok(()),
+        pins,
+    )?;
+    let mut v = serde_json::to_value(&out).expect("a sync's answer serializes");
+    v["source"] = json!(source);
+    v["attribution"] = json!(ryueda_parts::kicad::ATTRIBUTION);
+    Ok(v)
+}
+
+/// Each libraries connector's state here: where KiCad's libraries are
+/// found (`from`: variables, install, cache), or `missing` with the sync
+/// command.
+pub fn libraries_state(cats: &Catalogues) -> Vec<Value> {
+    libraries_state_of(cats, crate::kicadlib::Libraries::here(cats.root.as_deref()))
+}
+
+/// [`libraries_state`] of libraries already looked for.
+pub fn libraries_state_of(
+    cats: &Catalogues,
+    found: Result<crate::kicadlib::Libraries>,
+) -> Vec<Value> {
+    libraries()
+        .into_iter()
+        .map(|name| {
+            let sync = format!("ryueda parts sync {name}");
+            match &found {
+                Ok(l) => {
+                    let mut v = json!({
+                        "name": name, "kind": "libraries", "state": "synced",
+                        "version": ryueda_parts::kicad::VERSION,
+                        "attribution": ryueda_parts::kicad::ATTRIBUTION,
+                        "sync": sync,
+                    });
+                    if let (Value::Object(o), Value::Object(more)) = (&mut v, l.json()) {
+                        o.extend(more);
+                    }
+                    if l.from == crate::kicadlib::From::Cache {
+                        v["fetched_at"] = json!(
+                            cats.root
+                                .as_ref()
+                                .and_then(|r| ryueda_parts::kicad::fetched_at(&r.join(name)))
+                        );
+                    } else {
+                        // An install is the machine's own KiCad, whatever its version.
+                        v["version"] = Value::Null;
+                    }
+                    v
+                }
+                Err(_) => {
+                    json!({"name": name, "kind": "libraries", "state": "missing", "sync": sync})
+                }
+            }
+        })
         .collect()
 }
 
@@ -826,11 +911,16 @@ pub fn sync_with(
             Code::InvalidParam,
             format!(
                 "{source} isn't a catalogue to sync: {}",
-                catalogues().join(", ")
+                catalogues()
+                    .into_iter()
+                    .chain(libraries())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         )
         .with("param", "source")
-        .with("catalogues", catalogues()));
+        .with("catalogues", catalogues())
+        .with("libraries", libraries()));
     };
     let call = Call {
         cancel: job.kernel_cancel(),
@@ -1042,6 +1132,71 @@ pub fn refresh_all(
     Ok(v)
 }
 
+/// The KiCad model a making `libcomp.create` needs and the cache doesn't
+/// keep, fetched (from `RYUEDA_KICAD_URL`, else KiCad's site) and parsed
+/// as STEP before a library may take it; `None` when none is needed.
+pub fn fetch_model_for(
+    p: &Project,
+    fields: &crate::libcmd::CompFields,
+    make: &crate::libcmd::Make,
+    cats: &Catalogues,
+    job: &ryu_session::job::Job,
+) -> Option<Result<Value>> {
+    let (rel, cache) = model_to_fetch(p, fields, make, cats)?;
+    Some(fetch_model(&rel, &cache, job))
+}
+
+/// The model a making `libcomp.create` would fetch, and the cache's
+/// `kicad/` it goes into.
+fn model_to_fetch(
+    p: &Project,
+    fields: &crate::libcmd::CompFields,
+    make: &crate::libcmd::Make,
+    cats: &Catalogues,
+) -> Option<(String, std::path::PathBuf)> {
+    if !make.ask.model {
+        return None;
+    }
+    let key = fields.from.as_deref()?;
+    let libs = crate::kicadlib::Libraries::here(cats.root.as_deref()).ok()?;
+    let cache = libs.cache.clone()?;
+    let mut r = crate::libcmd::record_from(p, key, cats).ok()?;
+    if let Some(m) = &fields.mpn {
+        r.mpn = m.clone();
+    }
+    let d = crate::partmake::decide(&r, &make.ask, &libs).ok()?;
+    match d.model {
+        crate::partmake::ModelPlan::Fetch(rel) => Some((rel, cache)),
+        _ => None,
+    }
+}
+
+fn fetch_model(rel: &str, cache: &std::path::Path, job: &ryu_session::job::Job) -> Result<Value> {
+    let call = Call {
+        cancel: job.kernel_cancel(),
+        deadline: None,
+    };
+    let path = ryueda_parts::kicad::model::fetch_model(
+        &crate::net::Https::new(),
+        &ryueda_parts::kicad::base(),
+        cache,
+        rel,
+        &call,
+    )?;
+    let bytes = std::fs::read(&path).map_err(|e| Error::io(&path, &e))?;
+    // Parsed before a library takes it; a file that doesn't is removed.
+    if let Err(e) = ryu_part21::parse(&bytes) {
+        let _ = std::fs::remove_file(&path);
+        return Err(Error::new(
+            Code::PartsSourceRefused,
+            format!("{rel} doesn't parse as STEP: {e}"),
+        )
+        .with("source", ryueda_parts::kicad::NAME)
+        .with("reason", "not_step"));
+    }
+    Ok(json!({"model": rel}))
+}
+
 /// The lock-free work of a long parts request, if `req` is one.
 pub fn prepare(
     session: &mut crate::session::Session,
@@ -1075,6 +1230,17 @@ pub fn prepare(
             };
             let job = job.clone();
             Some(Box::new(move || finish(planned, &cats, &job)))
+        }
+        // Decided under the lock; the model fetched without it.
+        crate::proto::Request::LibcompCreate {
+            fields,
+            make: Some(m),
+            ..
+        } => {
+            let cats = session.catalogues().ok()?;
+            let (rel, cache) = model_to_fetch(session.project(), fields, m, &cats)?;
+            let job = job.clone();
+            Some(Box::new(move || fetch_model(&rel, &cache, &job)))
         }
         crate::proto::Request::PartsShow {
             key,
@@ -1184,6 +1350,38 @@ pub(crate) mod tests {
     }
 
     /// A catalogue synced from the fixture site into `dir`, at 5,000.
+    #[test]
+    fn kicad_is_synced_and_listed_as_libraries() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fake, pins) = ryueda_parts::kicad::testing::site();
+        let v = sync_libraries_with(
+            &fake,
+            ryueda_parts::kicad::testing::BASE,
+            dir.path(),
+            "kicad",
+            11,
+            &pins,
+        )
+        .unwrap();
+        assert_eq!(
+            (v["source"].as_str(), v["files"].as_u64()),
+            (Some("kicad"), Some(2))
+        );
+        let cats = Catalogues::at(dir.path(), 12, MAX_AGE);
+        let cache = dir.path().join("kicad");
+        let found = crate::kicadlib::Libraries::find(&|_: &str| None, &[], Some(&cache));
+        let l = libraries_state_of(&cats, found);
+        assert_eq!(l[0]["name"], "kicad");
+        assert_eq!(l[0]["state"], "synced");
+        assert_eq!(l[0]["from"], "cache");
+        assert_eq!(l[0]["version"], "9.0.9");
+        assert_eq!(l[0]["fetched_at"], 11);
+        let none = crate::kicadlib::Libraries::find(&|_: &str| None, &[], None);
+        assert_eq!(libraries_state_of(&cats, none)[0]["state"], "missing");
+        // Not a source of parts: no search or lookup names it.
+        assert!(!sources_known().contains(&"kicad"));
+    }
+
     pub(crate) fn synced(dir: &std::path::Path) {
         let fake = ryueda_parts::jlc::testing::fake("2026-11-06T11:33:30+00:00");
         sync_with(

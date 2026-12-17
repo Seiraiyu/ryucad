@@ -28,8 +28,14 @@ fn check(spec: &Spec) -> Vec<drc::Finding> {
     drc::check(&p, &p.boards[&id]).unwrap().findings
 }
 
+/// The findings' codes, but `drc_connect_off_centre` (ryueda 22.B): a
+/// seeded fault's track crossing a pad off its centre warns of that too,
+/// which isn't the fault judged here.
 fn codes(f: &[drc::Finding]) -> Vec<Code> {
-    f.iter().map(|x| x.code).collect()
+    f.iter()
+        .map(|x| x.code)
+        .filter(|c| *c != Code::DrcConnectOffCentre)
+        .collect()
 }
 
 #[test]
@@ -959,6 +965,7 @@ fn live_equals_a_rebuild_after_every_edit() {
         };
         let p = load(&files);
         let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let mut carried = p.clone();
         let mut history = vec![files.clone()];
         let mut r = seed;
         for step in 0..12u32 {
@@ -983,6 +990,7 @@ fn live_equals_a_rebuild_after_every_edit() {
                 assert_eq!(said(live.check()), before, "seed {seed} step {step}: kept");
                 assert_eq!(files, kept, "seed {seed} step {step}: files");
             }
+            let before = files.clone();
             // Kinds 8 and 9 are what a shove, a drag and a via move write
             // (ryueda 8.B).
             match board_gen::next(&mut r) % 11 {
@@ -995,7 +1003,15 @@ fn live_equals_a_rebuild_after_every_edit() {
                     history.push(files.clone());
                 }
             }
-            let p = load(&files);
+            // Carried as a session carries it (ryueda 21.B), so the kept
+            // pieces take their carried path.
+            let p = carry(&carried, &before, &files, &Default::default());
+            assert_eq!(
+                format!("{p:#?}"),
+                format!("{:#?}", load(&files)),
+                "seed {seed} step {step}: carried"
+            );
+            carried = p.clone();
             let b = &p.boards[&id];
             *how.entry(format!("{:?}", live.update(&p, b).unwrap()))
                 .or_insert(0) += 1;
@@ -1073,8 +1089,9 @@ fn the_scene_equals_a_rebuild_after_every_edit() {
 }
 
 /// Design 924's scale board (ryueda 7.E) at a tenth of its parts: its
-/// planes and pours fill, and nothing is found but starved thermals and
-/// empty fills.
+/// planes and pours fill, and nothing is found but starved thermals,
+/// empty fills, and tracks that meet a pad or via off its centre (22.B's
+/// interchange warning: the generator ends its tracks at pad edges).
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -1087,9 +1104,10 @@ fn scale_boards_are_clean_at_a_tenth() {
     };
     let c = check_all(&spec);
     assert!(
-        c.findings
-            .iter()
-            .all(|f| matches!(f.code, Code::PourThermalStarved | Code::PourEmpty)),
+        c.findings.iter().all(|f| matches!(
+            f.code,
+            Code::PourThermalStarved | Code::PourEmpty | Code::DrcConnectOffCentre
+        )),
         "{:?}",
         &c.findings[..c.findings.len().min(5)]
     );
@@ -1257,6 +1275,214 @@ fn routes_add_no_drc_error() {
     println!("{boards} boards: {routed} routed, {refused} refused");
     assert_eq!(boards, 16);
     assert!(routed > 0, "{routed} routed, {refused} refused");
+}
+
+/// What a written fanout's copper touches of its own net, beyond its
+/// pad, its own via and stub, its target layer's pours and the pour
+/// pieces on the pad's own islands: the owner's line (no autorouter) is that a
+/// fanout joins nothing but pad → via → plane, so this is empty.
+fn fanout_joins(c: &drc::BoardCheck, v: &serde_json::Value) -> Vec<String> {
+    use ryueda::board::layout::Key;
+    let copper = &c.conn.copper;
+    let n = c.shapes.n();
+    let mut out = Vec::new();
+    for f in v["fanned"].as_array().unwrap() {
+        let pad_ref = format!("main:{}", f["pad"].as_str().unwrap());
+        let net = f["net"].as_str().unwrap();
+        let vid = f["via"]["id"].as_str().unwrap().to_owned();
+        let to = f["via"]["to_layer"].as_str().unwrap();
+        let to = c
+            .conn
+            .built
+            .layers
+            .iter()
+            .position(|l| *l == format!("copper.{to}"))
+            .unwrap();
+        let mut mine: Vec<Key> = (0..n as u8).map(|l| Key::Via(vid.clone(), l)).collect();
+        mine.push(Key::ViaDrill(vid.clone()));
+        for t in f["stub"]["tracks"].as_array().into_iter().flatten() {
+            mine.push(Key::Track(t.as_str().unwrap().to_owned()));
+        }
+        let own_pour = |k: &Key| {
+            matches!(k, Key::Pour { .. })
+                && copper.item(k).and_then(|i| i.net.as_deref()) == Some(net)
+        };
+        let pd = c
+            .shapes
+            .pads
+            .iter()
+            .find(|p| p.reference == pad_ref)
+            .unwrap();
+        // The islands the pad is on: a pour piece on one of them is
+        // already the pad's; another island of the same pour is not.
+        let pad_islands: std::collections::BTreeSet<_> = (0..n)
+            .filter(|&l| {
+                (l == 0 && pd.top) || (l + 1 == n && pd.bottom) || (l > 0 && l + 1 < n && pd.inner)
+            })
+            .flat_map(|l| {
+                drc::islands_of(
+                    &c.conn,
+                    &Key::Pad {
+                        occ: pd.occurrence.clone(),
+                        pad: pd.pad.clone(),
+                        layer: l as u8,
+                    },
+                )
+            })
+            .collect();
+        for k in &mine {
+            let Some(b) = copper.bodies().body(k) else {
+                continue;
+            };
+            let layer = c.conn.layer_of(k);
+            for x in copper.bodies().near_body(layer, b, 0) {
+                if mine.contains(&x.key)
+                    || copper.item(&x.key).and_then(|i| i.net.as_deref()) != Some(net)
+                    || c.conn.built.reference(&x.key) == pad_ref
+                {
+                    continue;
+                }
+                if own_pour(&x.key)
+                    && (layer == to || !drc::islands_of(&c.conn, &x.key).is_disjoint(&pad_islands))
+                {
+                    continue;
+                }
+                out.push(format!(
+                    "{pad_ref}: {} joins {}",
+                    c.conn.built.reference(k),
+                    c.conn.built.reference(&x.key)
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Fanouts add no DRC error and join nothing (ryueda 17.C): on 16
+/// seeded boards of two and four layers, every net's pads fanned out at
+/// once; the even boards with every track and via deleted, the odd ones
+/// partly routed (every other track and via kept, so a fanout's site or
+/// stub may fall on its own net's copper). The dry run answers as the
+/// write does (but for its IDs and `dry_run`); a write adds no error but
+/// `net_open` and `copper_dangling`, its copper touches nothing of its
+/// net but its pad and plane ([`fanout_joins`]), and its kept state says
+/// what a rebuild from disk says; a refusal is `fanout_none`, every pad
+/// under `left` with a code.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards fanned out")]
+fn fanouts_add_no_drc_error() {
+    use serde_json::{Value, json};
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let (mut boards, mut fanned, mut left, mut refused, mut partly) = (0, 0, 0, 0, 0);
+    for seed in 0..64u64 {
+        if boards == 16 {
+            break;
+        }
+        let spec = board_gen::seeded_multilayer(seed);
+        if spec.layers > 4 {
+            continue;
+        }
+        boards += 1;
+        let partial = boards % 2 == 0;
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        for folder in ["tracks", "vias"] {
+            let dir = d.path().join("boards/main").join(folder);
+            if !partial {
+                let _ = std::fs::remove_dir_all(&dir);
+                continue;
+            }
+            let mut files: Vec<_> = std::fs::read_dir(&dir)
+                .map(|r| r.filter_map(|e| Some(e.ok()?.path())).collect())
+                .unwrap_or_default();
+            files.sort();
+            for f in files.iter().skip(1).step_by(2) {
+                std::fs::remove_file(f).unwrap();
+            }
+        }
+        let mut s = ryueda::session::Session::open(d.path()).unwrap();
+        let nets: std::collections::BTreeSet<String> = s
+            .board_check(&id)
+            .unwrap()
+            .shapes
+            .pads
+            .iter()
+            .filter_map(|p| p.net.clone())
+            .collect();
+        let ask = json!({"nets": nets});
+        let errors = |s: &mut ryueda::session::Session| -> std::collections::BTreeSet<String> {
+            s.board_check(&id)
+                .unwrap()
+                .findings
+                .iter()
+                .filter(|f| f.is_error())
+                .map(|f| f.id.clone())
+                .collect()
+        };
+        let before = errors(&mut s);
+        // What an answer says but for its IDs: each pad's site, via and
+        // stub length, and what was left.
+        let said = |v: &Value| {
+            let f: Vec<Value> = v["fanned"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| json!([f["pad"], f["site"], f["via"]["at"], f["stub"]["length_nm"]]))
+                .collect();
+            json!([f, v["left"], v["drc"]])
+        };
+        s.begin_dry();
+        let dry = ryueda::board::fanoutcmd::fanout(&mut s, "main", &ask, None);
+        s.end_dry();
+        let got = ryueda::board::fanoutcmd::fanout(&mut s, "main", &ask, None);
+        match (&dry, &got) {
+            (Ok(a), Ok(b)) => assert_eq!(said(a), said(b), "seed {seed}: dry run against write"),
+            (Err(a), Err(b)) => assert_eq!(a.code, b.code, "seed {seed}"),
+            _ => panic!("seed {seed}: dry {dry:?} against write {got:?}"),
+        }
+        match got {
+            Ok(v) => {
+                fanned += v["fanned"].as_array().unwrap().len();
+                left += v["left"].as_array().unwrap().len();
+                let c = s.board_check(&id).unwrap();
+                let added: Vec<_> = c
+                    .findings
+                    .iter()
+                    .filter(|f| f.is_error() && !before.contains(&f.id))
+                    .filter(|f| !matches!(f.code, Code::NetOpen | Code::CopperDangling))
+                    .collect();
+                assert!(added.is_empty(), "seed {seed}: {added:?}");
+                let joins = fanout_joins(&c, &v);
+                assert!(
+                    joins.is_empty(),
+                    "seed {seed} (partial {partial}): {joins:?}"
+                );
+                if partial {
+                    partly += 1;
+                }
+                let disk = ryueda::project::Project::load(d.path()).unwrap();
+                let fresh = drc::check(&disk, &disk.boards[&id]).unwrap();
+                assert_eq!(
+                    ryueda::board::live::said(&c),
+                    ryueda::board::live::said(&fresh),
+                    "seed {seed}: kept vs rebuilt"
+                );
+            }
+            Err(e) => {
+                refused += 1;
+                assert_eq!(e.code, Code::FanoutNone, "seed {seed}: {e:?}");
+                for l in e.details["left"].as_array().unwrap() {
+                    assert!(l["code"].is_string(), "seed {seed}: {l}");
+                }
+            }
+        }
+    }
+    println!(
+        "{boards} boards: {fanned} pads fanned, {left} left, {refused} refused, {partly} partly routed written"
+    );
+    assert_eq!(boards, 16);
+    assert!(fanned > 0, "{fanned} fanned");
+    assert!(partly > 0, "no partly routed board was fanned");
 }
 
 /// Shoves, drags and via moves add no DRC error (ryueda 8.B): on 16
@@ -1796,4 +2022,244 @@ fn diff_matches_the_objects_changed() {
             assert!(e["ref"].as_str().unwrap().starts_with("main:"), "{e}");
         }
     }
+}
+
+/// ryueda 17.A on 16 seeded boards: `board unroute` of a part with
+/// copper at its pads removes only tracks and vias and adds no error but
+/// opens and dangling copper; `near` and `describe` answer the same on one
+/// thread and eight.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards unrouted")]
+fn unroutes_remove_only_copper_and_queries_are_deterministic() {
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let pool = |n| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap()
+    };
+    let (one, eight) = (pool(1), pool(8));
+    let (mut boards, mut unrouted) = (0, 0);
+    for seed in 0..64u64 {
+        if boards == 16 {
+            break;
+        }
+        let spec = board_gen::seeded_multilayer(seed);
+        if spec.layers > 4 {
+            continue;
+        }
+        boards += 1;
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        let mut s = ryueda::session::Session::open(d.path()).unwrap();
+        let c = s.board_check(&id).unwrap();
+        // Queries: the same on one thread and eight.
+        let query = |c: &ryueda::board::drc::BoardCheck| {
+            let mid = ryu_board::geom::Point::new(10_000_000, 10_000_000);
+            let near = ryueda::board::near::within(
+                &c.conn,
+                &c.shapes,
+                &ryueda::board::near::From::Point(mid),
+                5_000_000,
+                &Default::default(),
+            )
+            .unwrap();
+            let parts = ryueda::board::describe::parts(&c.conn, &c.shapes, &[]);
+            let density = ryueda::board::describe::density(&c.conn, &c.shapes);
+            (format!("{near:?}"), parts, density)
+        };
+        assert_eq!(
+            one.install(|| query(&c)),
+            eight.install(|| query(&c)),
+            "seed {seed}"
+        );
+        // The first part with copper at its pads.
+        let g = ryueda::board::unroute::Graph::of(&c.conn);
+        let part = c.shapes.courtyards.iter().find(|ct| {
+            !g.from_parts(std::slice::from_ref(&ct.occurrence), &Default::default())
+                .is_empty()
+        });
+        let Some(part) = part else {
+            continue;
+        };
+        let label = part.owner.rsplit(':').next().unwrap().to_owned();
+        let before: std::collections::BTreeSet<String> = c
+            .findings
+            .iter()
+            .filter(|f| f.is_error())
+            .map(|f| f.id.clone())
+            .collect();
+        drop(c);
+        let v = ryueda::board::unroute::unroute(
+            &mut s,
+            "main",
+            std::slice::from_ref(&label),
+            &[],
+            None,
+        )
+        .unwrap_or_else(|e| panic!("seed {seed} {label}: {e:?}"));
+        unrouted += 1;
+        for r in v["removed"]["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(v["removed"]["vias"].as_array().unwrap())
+        {
+            let r = r.as_str().unwrap();
+            assert!(
+                r.contains(":track/") || r.contains(":via/"),
+                "seed {seed}: {r}"
+            );
+        }
+        let c = s.board_check(&id).unwrap();
+        let added: Vec<_> = c
+            .findings
+            .iter()
+            .filter(|f| f.is_error() && !before.contains(&f.id))
+            .filter(|f| !matches!(f.code, Code::NetOpen | Code::CopperDangling))
+            .collect();
+        assert!(added.is_empty(), "seed {seed} {label}: {added:?}");
+    }
+    println!("unroute properties: {boards} boards, {unrouted} parts unrouted");
+    assert_eq!(boards, 16);
+    assert!(unrouted >= 8, "{unrouted}");
+}
+
+/// `Project::with_writes` (ryueda 21.B, #1126) gives the project
+/// `load_from` reads from the same files: the same items, faults,
+/// revisions and boards, through seeded edits of generated boards and
+/// their undos, a second board created and deleted, a file outside any
+/// board's folder, and a manifest write (read whole).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded edit sequences")]
+fn with_writes_equals_load_from() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut carried_steps = 0;
+    let mut steps = 0;
+    for seed in 0..8u64 {
+        let spec = board_gen::seeded_multilayer(seed);
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        let mut files = board_gen::files(d.path());
+        let load = |f: &BTreeMap<String, Vec<u8>>| {
+            ryueda::project::Project::load_from(
+                d.path(),
+                f,
+                &Default::default(),
+                &ryueda::pin::NoPins,
+            )
+            .unwrap()
+        };
+        let mut p = load(&files);
+        let mut history = vec![files.clone()];
+        let mut r = seed;
+        for step in 0..16u32 {
+            let mut next = files.clone();
+            let mut written: BTreeSet<String> = BTreeSet::new();
+            match board_gen::next(&mut r) % 15 {
+                10 if history.len() > 1 => {
+                    history.pop();
+                    next = history.last().unwrap().clone();
+                }
+                11 => {
+                    // A second board, main's files copied.
+                    let copy: Vec<(String, Vec<u8>)> = next
+                        .iter()
+                        .filter(|(k, _)| k.starts_with("boards/main/"))
+                        .map(|(k, v)| (k.replacen("boards/main/", "boards/second/", 1), v.clone()))
+                        .collect();
+                    next.extend(copy);
+                }
+                12 => next.retain(|k, _| !k.starts_with("boards/second/")),
+                13 => {
+                    // A file in `boards/` that is no board's, and one in a
+                    // board's folder that is none of its kinds.
+                    next.insert("boards/notes.txt".into(), b"x".to_vec());
+                    next.insert("boards/main/tracks/Bad Name.json".into(), b"{}".to_vec());
+                    // And a track naming a net its design lacks, then
+                    // that track fixed: its fault comes and goes alone.
+                    let bad = |net: &str| {
+                        format!(
+                            r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[2000000,1000000]],"width_nm":250000}}"#
+                        )
+                        .into_bytes()
+                    };
+                    let key = format!("boards/main/tracks/zz{step}.json");
+                    next.insert(key.clone(), bad("no-such-net"));
+                    let fixed = carry(&p, &files, &next, &written);
+                    assert_eq!(
+                        format!("{fixed:#?}"),
+                        format!("{:#?}", load(&next)),
+                        "seed {seed} step {step}: a bad net"
+                    );
+                    assert!(
+                        fixed
+                            .board_faults
+                            .iter()
+                            .any(|f| f.error.code == ryueda::error::Code::BoardNetNotFound),
+                        "seed {seed} step {step}"
+                    );
+                }
+                14 => {
+                    written.insert(ryueda::project::MANIFEST.to_owned());
+                }
+                k => {
+                    board_gen::edit(&mut next, &spec, k.min(9), &mut r);
+                    history.push(next.clone());
+                }
+            }
+            let carried = carry(&p, &files, &next, &written);
+            let fresh = load(&next);
+            assert_eq!(
+                format!("{carried:#?}"),
+                format!("{fresh:#?}"),
+                "seed {seed} step {step}: {written:?}"
+            );
+            steps += 1;
+            if carried.shares_design(&p) {
+                carried_steps += 1;
+            }
+            p = carried;
+            files = next;
+        }
+    }
+    // The property is of the carried path: most steps must take it.
+    println!("carried {carried_steps} of {steps}");
+    assert!(carried_steps * 2 > steps, "{carried_steps} of {steps}");
+}
+
+/// `p`, read from `before`, carried to `after` by
+/// [`ryueda::project::Project::with_writes`]: the paths whose bytes
+/// differ, and `also`, written.
+fn carry(
+    p: &ryueda::project::Project,
+    before: &std::collections::BTreeMap<String, Vec<u8>>,
+    after: &std::collections::BTreeMap<String, Vec<u8>>,
+    also: &std::collections::BTreeSet<String>,
+) -> ryueda::project::Project {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+    let mut written: BTreeSet<&String> = also.iter().collect();
+    written.extend(
+        after
+            .iter()
+            .filter(|(k, v)| before.get(*k) != Some(*v))
+            .map(|(k, _)| k),
+    );
+    written.extend(before.keys().filter(|k| !after.contains_key(*k)));
+    let base: BTreeMap<String, Arc<[u8]>> = before
+        .iter()
+        .map(|(k, v)| (k.clone(), Arc::from(v.as_slice())))
+        .collect();
+    let over: BTreeMap<String, Option<Arc<[u8]>>> = written
+        .iter()
+        .map(|k| ((*k).clone(), after.get(*k).map(|v| Arc::from(v.as_slice()))))
+        .collect();
+    let src = ryueda::source::Overlay {
+        base: &base,
+        over: &over,
+    };
+    let paths: Vec<&str> = written.iter().map(|k| k.as_str()).collect();
+    p.with_writes(&src, &paths, &Default::default(), &ryueda::pin::NoPins)
+        .unwrap()
 }

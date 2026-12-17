@@ -21,6 +21,14 @@ use std::path::Path;
 /// Creates a project (or with `library`, a library project) in `root`.
 /// Not a session request: there is no project to open until this has run.
 pub fn init(root: &Path, unit: Option<Unit>, library: bool) -> Result<Value> {
+    init_with(root, unit, library, false)
+}
+
+/// [`init`], and with `agents_md` an AGENTS.md for agents arriving at the
+/// project (ryueda 15.F, as ryucad's init), and a CLAUDE.md naming it,
+/// each only when absent: `agents_md` in the answer is `written`, `kept`
+/// (one was there) or `skipped`.
+pub fn init_with(root: &Path, unit: Option<Unit>, library: bool, agents_md: bool) -> Result<Value> {
     for (file, what) in [
         (MANIFEST, "a ryueda project"),
         ("ryucad.json", "a ryucad project"),
@@ -54,6 +62,21 @@ pub fn init(root: &Path, unit: Option<Unit>, library: bool) -> Result<Value> {
     if ryu_git::drivers::discover(root, false).is_some() {
         out["git"] = crate::drivers::install(root, true)?;
     }
+    let agents = root.join("AGENTS.md");
+    out["agents_md"] = json!(if !agents_md {
+        "skipped"
+    } else if agents.exists() {
+        "kept"
+    } else {
+        let text =
+            ryu_doc::skills::topic(&crate::skills::shipped(), "agents-md")?.unwrap_or_default();
+        write_atomic(&agents, text)?;
+        let claude = root.join("CLAUDE.md");
+        if !claude.exists() {
+            write_atomic(&claude, "@AGENTS.md\n")?;
+        }
+        "written"
+    });
     Ok(out)
 }
 
@@ -79,7 +102,7 @@ fn versioned(req: &Request) -> bool {
     matches!(
         req,
         Request::Diff { .. }
-            | Request::MergeStatus {}
+            | Request::MergeStatus { .. }
             | Request::ReleaseList { .. }
             | Request::LibUses { .. }
             | Request::LibUpdate { .. }
@@ -100,6 +123,44 @@ fn with_schema(mut a: Answer) -> Answer {
     a
 }
 
+/// The dates a title block reads (plan 18.A): the last commit's, only
+/// when something reads `{commit_date}`, and `output --date`'s.
+fn title_dates(session: &Session, output: Option<&str>) -> Result<crate::title_block::Dates> {
+    let p = session.project();
+    Ok(crate::title_block::Dates {
+        commit: if crate::title_block::wants(p, "commit_date") {
+            crate::git::commit_date(session.root(), &session.files())
+        } else {
+            String::new()
+        },
+        output: match output {
+            Some(t) => crate::title_block::output_date(t)?,
+            None => String::new(),
+        },
+    })
+}
+
+/// [`title_dates`] at revision `commit` (plan 18.A): that commit's date,
+/// and `output --date`'s as given.
+fn title_dates_at(
+    session: &Session,
+    p: &Project,
+    commit: &str,
+    output: Option<&str>,
+) -> Result<crate::title_block::Dates> {
+    Ok(crate::title_block::Dates {
+        commit: if crate::title_block::wants(p, "commit_date") {
+            crate::git::commit_date_at(session.root(), commit)
+        } else {
+            String::new()
+        },
+        output: match output {
+            Some(t) => crate::title_block::output_date(t)?,
+            None => String::new(),
+        },
+    })
+}
+
 /// [`handle_safely`] with a long request's job.
 pub fn handle_job(
     slot: &mut Option<Session>,
@@ -112,8 +173,11 @@ pub fn handle_job(
     let schema = versioned(&req);
     // A merge that left a record in the manifest leaves no project to
     // open: its status and resolutions are read from the files alone.
-    let merge =
-        matches!(req, Request::MergeStatus {} | Request::MergeResolve { .. }).then(|| req.clone());
+    let merge = matches!(
+        req,
+        Request::MergeStatus { .. } | Request::MergeResolve { .. }
+    )
+    .then(|| req.clone());
     // A window opening over that record says hello and lists who is
     // there: both are the live session's, which needs no project (plan
     // 13.B).
@@ -254,6 +318,13 @@ pub fn answer(
         );
     }
     let before = live.as_deref().map(Live::snapshot);
+    // Comments' first look, before the request (ryueda 19.A).
+    if let Some(l) = live.as_deref_mut()
+        && l.seen.comments.is_none()
+        && l.hub.watches_topic(Topic::Comments)
+    {
+        l.seen.comments = Some(crate::comment::hashes(session.project()));
+    }
     if let Some(l) = live.as_deref_mut() {
         if !external.is_empty() {
             ryu_session::activity::record_external(l, external);
@@ -377,8 +448,27 @@ pub fn answer(
         publish_merge(l, session);
         publish_pdm(l, session);
         publish_boards(l, session);
+        publish_comments(l, session);
     }
     result
+}
+
+/// `comment.changed` for each comment made, changed or deleted since
+/// `comments` watchers were last told (ryueda 19.A). The first look is
+/// taken before the request (`answer`), so the request that makes the
+/// first comment still tells it.
+pub fn publish_comments(live: &mut Live<Eda>, session: &Session) {
+    if !live.hub.watches_topic(Topic::Comments) {
+        live.seen.comments = None;
+        return;
+    }
+    let p = session.project();
+    if let Some(before) = &live.seen.comments {
+        for params in crate::comment::changes(before, p) {
+            live.hub.send(Topic::Comments, "comment.changed", &params);
+        }
+    }
+    live.seen.comments = Some(crate::comment::hashes(p));
 }
 
 /// The projects `render --frame` names: each revision's (`working`, the
@@ -425,7 +515,7 @@ fn board_frame(
 /// A request answered from the working files.
 fn working(
     session: &mut Session,
-    live: Option<&mut Live<Eda>>,
+    mut live: Option<&mut Live<Eda>>,
     me: Option<&str>,
     req: Request,
     job: &ryu_session::job::Job,
@@ -501,6 +591,7 @@ fn working(
             format,
             ratsnest,
             findings,
+            comments,
             compare,
             frame,
             ..
@@ -519,7 +610,11 @@ fn working(
                     window: window.as_ref(),
                     size,
                     format: &format,
-                    marks: crate::board::cmd::Marks { ratsnest, findings },
+                    marks: crate::board::cmd::Marks {
+                        ratsnest,
+                        findings,
+                        comments,
+                    },
                     compare: compare.as_deref(),
                     frame,
                 },
@@ -536,8 +631,16 @@ fn working(
             theme,
             compare: Some(rev),
             frame,
+            paper,
             ..
         } => {
+            if paper == Some(true) {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    "--compare draws the sheets without paper",
+                )
+                .with("param", "paper"));
+            }
             let (commit, then) = session.at(&rev)?;
             let at = frame_projects(session, &frame)?;
             let frames: Vec<&Project> = at
@@ -570,6 +673,8 @@ fn working(
             fit,
             theme,
             frame,
+            comments,
+            paper,
             ..
         } => {
             let at = frame_projects(session, &frame)?;
@@ -577,6 +682,7 @@ fn working(
                 .iter()
                 .map(|p| p.as_deref().unwrap_or(session.project()))
                 .collect();
+            let dates = title_dates(session, None)?;
             crate::schemcmd::render(
                 session.project(),
                 design.as_deref(),
@@ -588,6 +694,9 @@ fn working(
                 fit,
                 theme.unwrap_or_default(),
                 &frames,
+                comments,
+                paper,
+                &dates,
             )
         }
         Request::LayoutPlace {
@@ -656,10 +765,16 @@ fn working(
                 None => Answer::json(v),
             })
         }
-        Request::Output { design, layers, .. } => crate::output::output(
+        Request::Output {
+            design,
+            layers,
+            date,
+            ..
+        } => crate::output::output(
             session.project(),
             design.as_deref(),
             layers.unwrap_or_default(),
+            &title_dates(session, date.as_deref())?,
         )
         .map(|(v, bytes)| Answer::bytes(v, "application/pdf", bytes)),
         Request::Scene {
@@ -678,6 +793,7 @@ fn working(
                 sheet,
                 layer,
                 theme: theme.unwrap_or_default(),
+                dates: title_dates(session, None)?,
             },
             &rev,
         ),
@@ -696,6 +812,7 @@ fn working(
                 sheet,
                 layer,
                 theme: theme.unwrap_or_default(),
+                dates: title_dates(session, None)?,
             },
         ),
         Request::ReleasePackage {
@@ -711,7 +828,275 @@ fn working(
             with_children,
             job,
         ),
+        Request::CommentAdd {
+            kind,
+            text,
+            confirm,
+            pins,
+            view,
+            suggest,
+            id,
+            dry_run: _,
+            brief: _,
+        } => {
+            let by = caller_by(live.as_deref_mut(), me);
+            let suggest = match suggest {
+                Some(s) => Some(suggestion(session, live, me, &s, job)?),
+                None => None,
+            };
+            crate::comment::add(
+                session,
+                by,
+                crate::comment::New {
+                    kind: kind.unwrap_or(crate::comment::Type::Comment),
+                    text: &text,
+                    confirm: confirm.as_deref(),
+                    pins: &pins,
+                    view,
+                    suggest,
+                    id: id.as_deref(),
+                },
+            )
+            .map(Answer::json)
+        }
+        Request::CommentApply { comment } => {
+            let by = caller_by(live.as_deref_mut(), me);
+            let (cid, c) = {
+                let p = session.project();
+                let (cid, l) = p
+                    .comments
+                    .iter()
+                    .find(|(k, _)| k.as_str() == comment)
+                    .ok_or_else(|| {
+                        Error::new(
+                            Code::CommentNotFound,
+                            format!("no comment {comment}: `ryueda comments` lists them"),
+                        )
+                        .with("comment", &comment)
+                    })?;
+                (cid.clone(), l.item.as_ref().map_err(Clone::clone)?.clone())
+            };
+            let Some(s) = c.suggest.clone() else {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!("comment {cid} suggests no write"),
+                )
+                .with("comment", cid.as_str()));
+            };
+            if !c.state.status.is_open() {
+                return Err(Error::new(
+                    Code::CommentNotOpen,
+                    format!(
+                        "comment {cid} is {}: reopen it to apply its suggestion",
+                        c.state.status.word()
+                    ),
+                )
+                .with("comment", cid.as_str())
+                .with("status", c.state.status.word()));
+            }
+            let moved = crate::comment::moved_revisions(session.project(), &s.revisions);
+            if !moved.is_empty() {
+                return Err(Error::new(
+                    Code::CommentStale,
+                    format!(
+                        "comment {cid}'s suggestion was made at revisions that have moved: {}",
+                        moved.keys().cloned().collect::<Vec<_>>().join(", ")
+                    ),
+                )
+                .with("comment", cid.as_str())
+                .with("revisions", json!(moved)));
+            }
+            let inner = Request::from_rpc(&s.method, Some(s.params.clone()))?;
+            let note = format!("applied its suggestion ({})", s.method);
+            let settle = || crate::comment::Settle {
+                note: Some(&note),
+                ..Default::default()
+            };
+            // The write and the resolve are one change or none (19.A's
+            // review): both run as a dry run first, so what would refuse
+            // (someone else's claim) refuses before a byte is written.
+            if !session.is_dry() {
+                session.begin_dry();
+                let probe =
+                    working(session, live.as_deref_mut(), me, inner.clone(), job).and_then(|_| {
+                        crate::comment::close(
+                            session,
+                            by.clone(),
+                            cid.as_str(),
+                            crate::comment::Status::Resolved,
+                            settle(),
+                        )
+                    });
+                session.end_dry();
+                probe?;
+            }
+            let mut a = working(session, live, me, inner, job)?;
+            let settled = crate::comment::close(
+                session,
+                by,
+                cid.as_str(),
+                crate::comment::Status::Resolved,
+                settle(),
+            )?;
+            a.result = json!({"comment": settled, "applied": a.result});
+            Ok(a)
+        }
+        Request::Assuming { assume, request } => {
+            let by = caller_by(live.as_deref_mut(), me);
+            let marks = assume
+                .iter()
+                .map(|v| serde_json::from_value::<Assume>(v.clone()))
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|e| {
+                    Error::new(Code::InvalidParam, format!("an assumption: {e}"))
+                        .with("param", "assume")
+                })?;
+            let inner = inner_request(&request)?;
+            if !inner.mutates() {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!("--assume marks a write; {} writes nothing", inner.method()),
+                )
+                .with("param", "assume"));
+            }
+            let mark = |session: &mut Session, m: &Assume| {
+                crate::comment::add(
+                    session,
+                    by.clone(),
+                    crate::comment::New {
+                        kind: crate::comment::Type::Assumption,
+                        text: &m.text,
+                        confirm: Some(&m.confirm),
+                        pins: &m.pins,
+                        view: None,
+                        suggest: None,
+                        id: None,
+                    },
+                )
+            };
+            // The write and its marks are one change or none (19.A's
+            // review): all run as a dry run first, so a mark that can't be
+            // made (a pin that doesn't resolve) refuses the write too.
+            if !session.is_dry() {
+                session.begin_dry();
+                let mut probe =
+                    working(session, live.as_deref_mut(), me, inner.clone(), job).map(|_| ());
+                for m in &marks {
+                    probe = probe.and_then(|()| mark(session, m).map(|_| ()));
+                }
+                session.end_dry();
+                probe?;
+            }
+            let mut a = working(session, live, me, inner, job)?;
+            let mut made = Vec::new();
+            for m in &marks {
+                made.push(mark(session, m)?);
+            }
+            if let Some(o) = a.result.as_object_mut() {
+                o.insert("assumptions".into(), json!(made));
+            }
+            Ok(a)
+        }
         req => dispatch(session, live, me, req, job).map(Answer::json),
+    }
+}
+
+/// An assumption marked on a write (`assuming`'s `assume`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Assume {
+    text: String,
+    confirm: String,
+    #[serde(default)]
+    pins: Vec<crate::comment::Asked>,
+}
+
+/// A wrapped request (`{method, params}`), never itself a comment's write
+/// or another wrapper.
+fn inner_request(v: &Value) -> Result<Request> {
+    let method = v["method"].as_str().ok_or_else(|| {
+        Error::new(Code::InvalidParam, "a wrapped request names its method").with("param", "method")
+    })?;
+    if method.starts_with("comment.") || method == "assuming" {
+        return Err(
+            Error::new(Code::InvalidParam, format!("{method} can't be wrapped"))
+                .with("param", "method"),
+        );
+    }
+    Request::from_rpc(method, Some(v["params"].clone()))
+}
+
+/// A request's suggested write as a comment keeps it: checked as a dry
+/// run (refused as the write would be), its answer kept as `delta`, and
+/// the revisions it was made at (the project's, and the board's it
+/// names).
+fn suggestion(
+    session: &mut Session,
+    live: Option<&mut Live<Eda>>,
+    me: Option<&str>,
+    v: &Value,
+    job: &ryu_session::job::Job,
+) -> Result<crate::comment::Suggest> {
+    let inner = inner_request(v)?;
+    if !inner.mutates() {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("a suggestion is a write; {} writes nothing", inner.method()),
+        )
+        .with("param", "suggest"));
+    }
+    let p = session.project();
+    let mut revisions = BTreeMap::from([("project".to_owned(), p.revision.clone())]);
+    if let Some(b) = v["params"]["board"].as_str()
+        && let Ok(f) = crate::board::cmd::find(p, b)
+    {
+        revisions.insert(format!("board:{}", f.id), f.revision.clone());
+    }
+    let (method, params) = (inner.method(), inner.params());
+    // Judged as the write would be, without writing it; inside a dry run
+    // already, it isn't judged twice.
+    let delta = if session.is_dry() {
+        None
+    } else {
+        session.begin_dry();
+        let r = working(session, live, me, inner, job);
+        session.end_dry();
+        Some(r?.result)
+    };
+    Ok(crate::comment::Suggest {
+        method,
+        params,
+        revisions,
+        delta,
+    })
+}
+
+/// The caller as a comment's author: its participant name and whether it
+/// is a person or an agent (an agent in process).
+fn caller_by(live: Option<&mut Live<Eda>>, me: Option<&str>) -> crate::comment::By {
+    use ryu_session::live::Kind;
+    match live {
+        Some(l) => {
+            let id = l.caller(me);
+            let list = l.list();
+            let found = list["participants"]
+                .as_array()
+                .and_then(|list| list.iter().find(|x| x["id"] == id.as_str()));
+            crate::comment::By {
+                participant: found
+                    .and_then(|x| x["name"].as_str())
+                    .unwrap_or("agent")
+                    .to_owned(),
+                kind: match found.and_then(|x| x["kind"].as_str()) {
+                    Some("human") => Kind::Human,
+                    _ => Kind::Agent,
+                },
+            }
+        }
+        None => crate::comment::By {
+            participant: me.unwrap_or("agent").to_owned(),
+            kind: Kind::Agent,
+        },
     }
 }
 
@@ -719,6 +1104,37 @@ fn working(
 fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Result<Answer> {
     match req {
         Request::Resolve { refs, .. } => crate::anchor::stand_all(p, &refs).map(Answer::json),
+        Request::Query {
+            query,
+            parse_only: true,
+            ..
+        } => {
+            let q = crate::select::read(&query)?;
+            Ok(Answer::json(
+                json!({"query": q, "text": crate::querytext::to_text(&q)}),
+            ))
+        }
+        Request::Query {
+            query,
+            board,
+            block,
+            ..
+        } => {
+            let scope = crate::select::scope(board.as_deref(), block.as_deref())?;
+            crate::select::run(
+                p,
+                &query,
+                scope,
+                &mut |id| {
+                    let b = &p.boards[id];
+                    let c = crate::board::drc::check(p, b)?;
+                    let owners = crate::board::scene::owners(&c.shapes, &mut Default::default());
+                    Ok((std::sync::Arc::new(c), std::sync::Arc::new(owners)))
+                },
+                crate::select::QUERY_MAX,
+            )
+            .map(Answer::json)
+        }
         Request::Netlist { design, .. } => {
             crate::netlist::netlist(p, design.as_deref()).map(Answer::json)
         }
@@ -730,9 +1146,13 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             "--against compares the working files with a revision; leave out --rev",
         )
         .with("param", "against")),
-        Request::Check { .. } => {
+        Request::Check { sims, .. } => {
             let cats = session.catalogues()?;
-            crate::erc::check_project(p, &cats, &[], &[], &[], &[]).map(Answer::json)
+            let sims = (sims || crate::erc::config(p).check.is_some_and(|c| c.sims))
+                .then(|| crate::sim::run::all_in(p, &ryu_session::job::Job::default()))
+                .transpose()?;
+            crate::erc::check_project(p, &cats, &[], &[], &[], &[], sims.as_deref())
+                .map(Answer::json)
         }
         Request::Describe {
             design,
@@ -770,6 +1190,8 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             fit,
             theme,
             frame,
+            comments,
+            paper,
             ..
         } => {
             let at = frame_projects(session, &frame)?;
@@ -788,12 +1210,23 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
                 fit,
                 theme.unwrap_or_default(),
                 &frames,
+                comments,
+                paper,
+                &title_dates_at(session, p, commit, None)?,
             )
         }
-        Request::Output { design, layers, .. } => {
-            crate::output::output(p, design.as_deref(), layers.unwrap_or_default())
-                .map(|(v, bytes)| Answer::bytes(v, "application/pdf", bytes))
-        }
+        Request::Output {
+            design,
+            layers,
+            date,
+            ..
+        } => crate::output::output(
+            p,
+            design.as_deref(),
+            layers.unwrap_or_default(),
+            &title_dates_at(session, p, commit, date.as_deref())?,
+        )
+        .map(|(v, bytes)| Answer::bytes(v, "application/pdf", bytes)),
         Request::BlockShow { block, .. } => topcmd::block_show(p, &block).map(Answer::json),
         Request::ComponentShow { component, .. } => {
             partcmd::component_show(p, &component).map(Answer::json)
@@ -806,8 +1239,10 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             pours,
             tracks,
             vias,
+            at,
             ..
-        } => crate::board::cmd::show(p, &board, pads, pours, tracks, vias).map(Answer::json),
+        } => crate::board::cmd::show(p, &board, pads, pours, tracks, vias, at.as_deref())
+            .map(Answer::json),
         Request::BoardScene {
             board,
             layers,
@@ -842,11 +1277,19 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             board,
             codes,
             brief,
+            si,
             ..
         } => {
+            if si {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    "--si runs the working files' channels: give no --rev",
+                )
+                .with("param", "si"));
+            }
             let b = crate::board::cmd::find(p, &board)?;
             let c = crate::board::drc::check(p, b)?;
-            crate::board::cmd::drc_of(b, &c, &codes, brief).map(Answer::json)
+            crate::board::cmd::drc_of(p, b, &c, &codes, brief, &[]).map(Answer::json)
         }
         Request::BoardRender {
             board,
@@ -858,6 +1301,7 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             format,
             ratsnest,
             findings,
+            comments,
             frame,
             ..
         } => {
@@ -876,7 +1320,11 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
                     window: window.as_ref(),
                     size,
                     format: &format,
-                    marks: crate::board::cmd::Marks { ratsnest, findings },
+                    marks: crate::board::cmd::Marks {
+                        ratsnest,
+                        findings,
+                        comments,
+                    },
                     compare: None,
                     frame,
                 },
@@ -885,6 +1333,26 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
         }
         Request::SymbolShow { symbol, .. } => libcmd::symbol_show(p, &symbol).map(Answer::json),
         Request::LibcompShow { libcomp, .. } => libcmd::libcomp_show(p, &libcomp).map(Answer::json),
+        Request::LibcompSimShow { libcomp, .. } => {
+            libcmd::libcomp_sim_show(p, &libcomp).map(Answer::json)
+        }
+        Request::SimModelCheck { file, library, .. } => {
+            libcmd::sim_model_check(p, file.as_deref(), library.as_deref()).map(Answer::json)
+        }
+        Request::BoardSiChannelList { board, .. } => {
+            crate::si::cmd::list(p, &board).map(Answer::json)
+        }
+        Request::BoardSiChannelShow { board, channel, .. } => {
+            crate::si::cmd::show(p, &board, &channel).map(Answer::json)
+        }
+        Request::BoardSiTouchstoneCheck { file, .. } => {
+            crate::si::cmd::touchstone_check(p, &file).map(Answer::json)
+        }
+        Request::SimList { .. } => Ok(Answer::json(crate::sim::benchcmd::list(p))),
+        Request::SimShow { sim, .. } => crate::sim::benchcmd::show(p, &sim).map(Answer::json),
+        Request::SimNetlist { sim, .. } => {
+            crate::sim::run::netlist(p, session.root(), &sim).map(Answer::json)
+        }
         Request::LibCheck {
             library,
             symbol,
@@ -916,6 +1384,7 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
                 sheet,
                 layer,
                 theme: theme.unwrap_or_default(),
+                dates: title_dates_at(session, p, commit, None)?,
             },
         ),
         other => Err(Error::new(
@@ -988,13 +1457,39 @@ fn doctor_repair(session: &mut Session, ids: &[String]) -> Result<Value> {
 
 fn dispatch(
     session: &mut Session,
-    live: Option<&mut Live<Eda>>,
+    mut live: Option<&mut Live<Eda>>,
     me: Option<&str>,
     req: Request,
     job: &ryu_session::job::Job,
 ) -> Result<Value> {
     match req {
         Request::Resolve { refs, .. } => crate::anchor::stand_all(session.project(), &refs),
+        Request::Query {
+            query,
+            parse_only: true,
+            ..
+        } => {
+            let q = crate::select::read(&query)?;
+            Ok(json!({"query": q, "text": crate::querytext::to_text(&q)}))
+        }
+        Request::Query {
+            query,
+            board,
+            block,
+            ..
+        } => {
+            let scope = crate::select::scope(board.as_deref(), block.as_deref())?;
+            let stage = crate::profile::stage("query.board");
+            let held = kept_board(session, &scope)?;
+            drop(stage);
+            crate::select::run(
+                session.project(),
+                &query,
+                scope,
+                &mut |_| Ok(held.clone().expect("a board scope's check")),
+                crate::select::QUERY_MAX,
+            )
+        }
         Request::ProjectInfo {} => Ok(info(session.project())),
         Request::Doctor {} => Ok(crate::doctor::report_with(
             session.root(),
@@ -1002,7 +1497,7 @@ fn dispatch(
             &*session.pins,
         )),
         Request::DoctorRepair { repairs } => doctor_repair(session, &repairs),
-        Request::MergeStatus {} => crate::validate::status(session),
+        Request::MergeStatus { full } => crate::validate::status_with(session, full),
         Request::MergeResolve {
             resolutions,
             expected_revisions,
@@ -1140,6 +1635,7 @@ fn dispatch(
             class,
             template,
             pins,
+            pin_table,
             expected_revision,
         } => libcmd::symbol_create(
             session,
@@ -1149,6 +1645,7 @@ fn dispatch(
             class.as_deref(),
             template.as_deref(),
             &pins,
+            &pin_table,
             &ops,
             expected_revision.as_deref(),
         ),
@@ -1179,9 +1676,23 @@ fn dispatch(
             layout,
             design,
             board,
+            pcb,
             dry_run,
             expected_revision,
         } => {
+            let pcb = pcb.map(std::path::PathBuf::from);
+            if let Some(p) = &pcb
+                && !p.is_absolute()
+            {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!(
+                        "{} isn't an absolute path; the daemon has no folder of yours",
+                        p.display()
+                    ),
+                )
+                .with("param", "pcb"));
+            }
             let path = std::path::PathBuf::from(&path);
             if !path.is_absolute() {
                 return Err(Error::new(
@@ -1202,6 +1713,7 @@ fn dispatch(
                     layout,
                     design,
                     board,
+                    pcb,
                     dry_run,
                 },
                 expected_revision.as_deref(),
@@ -1230,9 +1742,13 @@ fn dispatch(
             expected_revision.as_deref(),
             job,
         ),
-        Request::ImportCheck { name } => crate::import::request::check(session, &name, job),
+        Request::ImportCheck { name } => {
+            crate::import::request::check(session, name.as_deref(), job)
+        }
         Request::ImportList {} => Ok(crate::import::request::list(session)),
-        Request::ImportShow { name, check } => crate::import::request::show(session, &name, check),
+        Request::ImportShow { name, check } => {
+            crate::import::request::show(session, name.as_deref(), check)
+        }
         Request::ImportForget {
             name,
             expected_revision,
@@ -1241,6 +1757,7 @@ fn dispatch(
             paths,
             footprints,
             models,
+            spice,
             into,
             dry_run,
             expected_revision,
@@ -1267,6 +1784,7 @@ fn dispatch(
                 paths: abs(paths)?,
                 footprints: abs(footprints)?,
                 models: abs(models)?,
+                spice: abs(spice)?,
                 into,
                 dry_run,
             };
@@ -1274,10 +1792,33 @@ fn dispatch(
         }
         Request::ImportAltium {
             paths,
+            continuation,
+            id,
+            ..
+        } if paths.len() == 1 && paths[0].to_ascii_lowercase().ends_with(".schdot") => {
+            let abs = |p: &str| -> Result<std::path::PathBuf> {
+                let path = std::path::PathBuf::from(p);
+                if path.is_absolute() {
+                    Ok(path)
+                } else {
+                    Err(Error::new(
+                        Code::InvalidParam,
+                        format!("{p} isn't an absolute path; the daemon has no folder of yours"),
+                    )
+                    .with("path", p))
+                }
+            };
+            let path = abs(&paths[0])?;
+            let cont = continuation.as_deref().map(abs).transpose()?;
+            crate::title_cmd::import_schdot(session, &path, cont.as_deref(), id.as_deref(), None)
+        }
+        Request::ImportAltium {
+            paths,
             mechanical,
             into,
             dry_run,
             expected_revision,
+            ..
         } => {
             let paths = paths
                 .into_iter()
@@ -1378,17 +1919,74 @@ fn dispatch(
             name,
             id,
             fields,
+            make,
+            dry_run,
             expected_revision,
         } => {
             let cats = session.catalogues()?;
-            libcmd::libcomp_create(
-                session,
-                &name,
-                id.as_deref(),
-                &fields,
-                expected_revision.as_deref(),
-                &cats,
-            )
+            match make {
+                None if dry_run => Err(Error::new(
+                    Code::InvalidParam,
+                    "--dry-run is for a part made with --from",
+                )
+                .with("flag", "--dry-run")),
+                None => libcmd::libcomp_create(
+                    session,
+                    &name,
+                    id.as_deref(),
+                    &fields,
+                    expected_revision.as_deref(),
+                    &cats,
+                ),
+                Some(mut m) => {
+                    m.dry_run = m.dry_run || dry_run;
+                    // A model fetched without the lock (or here, in
+                    // process); a failure only leaves the model out.
+                    let fetched = match session.prepared.take() {
+                        Some(made) => Some(made),
+                        None => crate::parts::fetch_model_for(
+                            session.project(),
+                            &fields,
+                            &m,
+                            &cats,
+                            job,
+                        ),
+                    };
+                    // A cancelled fetch is the request cancelled, not an
+                    // unreachable model: nothing is written.
+                    if let Some(Err(e)) = &fetched
+                        && e.code == Code::Cancelled
+                    {
+                        return Err(e.clone());
+                    }
+                    job.check()?;
+                    let libs = crate::kicadlib::Libraries::here(cats.root.as_deref())?;
+                    if !m.dry_run {
+                        job.writing();
+                    }
+                    let mut v = libcmd::libcomp_create_made(
+                        session,
+                        &name,
+                        id.as_deref(),
+                        &fields,
+                        expected_revision.as_deref(),
+                        &cats,
+                        &m,
+                        &libs,
+                    )?;
+                    if let Some(Err(e)) = fetched
+                        && let Some(list) = v["needs_review"].as_array_mut()
+                    {
+                        list.push(json!({
+                            "item": "model",
+                            "reason": "model_unreachable",
+                            "message": e.message,
+                            "error": e,
+                        }));
+                    }
+                    Ok(v)
+                }
+            }
         }
         Request::LibcompEdit {
             libcomp,
@@ -1405,6 +2003,352 @@ fn dispatch(
             )
         }
         Request::LibcompShow { libcomp, .. } => libcmd::libcomp_show(session.project(), &libcomp),
+        Request::LibcompSimSet {
+            libcomp,
+            fields,
+            expected_revision,
+        } => libcmd::libcomp_sim_set(session, &libcomp, &fields, expected_revision.as_deref()),
+        Request::LibcompSiSet {
+            libcomp,
+            file,
+            ports,
+            expected_revision,
+        } => libcmd::libcomp_si_set(
+            session,
+            &libcomp,
+            &file,
+            &ports,
+            expected_revision.as_deref(),
+        ),
+        Request::LibcompSiClear {
+            libcomp,
+            expected_revision,
+        } => libcmd::libcomp_si_clear(session, &libcomp, expected_revision.as_deref()),
+        Request::LibcompSimClear {
+            libcomp,
+            expected_revision,
+        } => libcmd::libcomp_sim_clear(session, &libcomp, expected_revision.as_deref()),
+        Request::LibcompSimShow { libcomp, .. } => {
+            libcmd::libcomp_sim_show(session.project(), &libcomp)
+        }
+        Request::SimModelCheck { file, library, .. } => {
+            libcmd::sim_model_check(session.project(), file.as_deref(), library.as_deref())
+        }
+        Request::BoardSiChannelList { board, .. } => {
+            crate::si::cmd::list(session.project(), &board)
+        }
+        Request::BoardSiChannelShow { board, channel, .. } => {
+            crate::si::cmd::show(session.project(), &board, &channel)
+        }
+        Request::BoardSiTouchstoneCheck { file, .. } => {
+            crate::si::cmd::touchstone_check(session.project(), &file)
+        }
+        Request::ReviewChecklistRun { design } => {
+            crate::dreview::checklist_run(session, design.as_deref())
+        }
+        Request::ReviewChecklistList {} => Ok(crate::dreview::checklist_list(session.project())),
+        Request::ReviewBrief {
+            design,
+            board,
+            files,
+        } => crate::dreview::brief::brief(session, design.as_deref(), board.as_deref(), files),
+        Request::ReviewRecordAdd {
+            design,
+            board,
+            id,
+            expected_revision,
+            dry_run: _,
+            brief: _,
+        } => {
+            let by = caller_name(live, me);
+            check_revision(
+                "the project",
+                &session.project().revision,
+                expected_revision.as_deref(),
+            )?;
+            crate::dreview::record::add(
+                session,
+                &by,
+                design.as_deref(),
+                board.as_deref(),
+                id.as_deref(),
+            )
+        }
+        Request::ReviewRecordFinding {
+            review,
+            code,
+            severity,
+            refs,
+            message,
+            id,
+            expected_revision,
+            dry_run: _,
+            brief: _,
+        } => {
+            check_revision(
+                "the project",
+                &session.project().revision,
+                expected_revision.as_deref(),
+            )?;
+            crate::dreview::record::finding(
+                session,
+                &review,
+                &crate::dreview::record::New {
+                    code: &code,
+                    severity: severity.as_deref(),
+                    refs: &refs,
+                    message: &message,
+                    id: id.as_deref(),
+                },
+            )
+        }
+        Request::ReviewRecordClose {
+            review,
+            finding,
+            waive,
+            reason,
+            expected_revision,
+            dry_run: _,
+            brief: _,
+        } => {
+            check_revision(
+                "the project",
+                &session.project().revision,
+                expected_revision.as_deref(),
+            )?;
+            let status = if waive {
+                crate::dreview::record::Status::Waived
+            } else {
+                crate::dreview::record::Status::Resolved
+            };
+            crate::dreview::record::close(session, &review, &finding, status, reason.as_deref())
+        }
+        Request::ReviewRecordList {} => Ok(crate::dreview::record::list(session.project())),
+        Request::CommentList {
+            open,
+            kind,
+            by,
+            reference,
+        } => crate::comment::list(
+            session,
+            &crate::comment::Filter {
+                open,
+                kind,
+                by: by.as_deref(),
+                reference: reference.as_deref(),
+            },
+        ),
+        Request::CommentShow { comment } => crate::comment::show(session, &comment),
+        Request::CommentReply { comment, text, .. } => {
+            let by = caller_by(live.as_deref_mut(), me);
+            crate::comment::reply(session, by, &comment, &text)
+        }
+        Request::CommentClaim { comment, .. } => {
+            let by = caller_by(live.as_deref_mut(), me);
+            crate::comment::claim(session, by, &comment)
+        }
+        Request::CommentResolve {
+            comment,
+            note,
+            activity,
+            commit,
+            verdict,
+            evidence,
+            ..
+        } => {
+            let by = caller_by(live.as_deref_mut(), me);
+            crate::comment::close(
+                session,
+                by,
+                &comment,
+                crate::comment::Status::Resolved,
+                crate::comment::Settle {
+                    note: note.as_deref(),
+                    activity,
+                    commit: commit.as_deref(),
+                    verdict,
+                    evidence: evidence.as_deref(),
+                },
+            )
+        }
+        Request::CommentReject { comment, note, .. } => {
+            let by = caller_by(live.as_deref_mut(), me);
+            crate::comment::close(
+                session,
+                by,
+                &comment,
+                crate::comment::Status::Rejected,
+                crate::comment::Settle {
+                    note: Some(&note),
+                    ..Default::default()
+                },
+            )
+        }
+        Request::CommentReopen { comment, .. } => crate::comment::reopen(session, &comment),
+        Request::CommentEdit {
+            comment,
+            text,
+            confirm,
+            pins,
+            ..
+        } => {
+            let by = caller_by(live.as_deref_mut(), me);
+            crate::comment::edit(
+                session,
+                by,
+                &comment,
+                text.as_deref(),
+                confirm.as_deref(),
+                pins.as_deref(),
+            )
+        }
+        Request::CommentDelete { comment, .. } => {
+            let by = caller_by(live.as_deref_mut(), me);
+            crate::comment::delete(session, by, &comment)
+        }
+        Request::ReviewRecordShow { review } => {
+            crate::dreview::record::show(session.project(), &review)
+        }
+        Request::BoardPiRun { board, rail, files } => {
+            crate::board::picmd::run(session, &board, rail.as_deref(), files)
+        }
+        Request::BoardSiRun {
+            board,
+            channel,
+            files,
+        } => crate::si::cmd::run(session, &board, channel.as_deref(), files),
+        Request::BoardSiChannelAdd {
+            dry_run: _,
+            brief: _,
+            board,
+            net,
+            pair,
+            from,
+            to,
+            from_model,
+            to_model,
+            from_termination,
+            to_termination,
+            band,
+            limits,
+            all_controlled,
+            id,
+            expected_revision,
+        } => crate::si::cmd::add(
+            session,
+            &board,
+            id.as_deref(),
+            &crate::si::cmd::Fields {
+                net,
+                pair,
+                from: (!from.is_empty()).then_some(from),
+                to: (!to.is_empty()).then_some(to),
+                from_model: Some(from_model),
+                to_model: Some(to_model),
+                from_termination,
+                to_termination,
+                band,
+                limits,
+            },
+            all_controlled,
+            expected_revision.as_deref(),
+        ),
+        Request::BoardSiChannelEdit {
+            dry_run: _,
+            brief: _,
+            board,
+            channel,
+            net,
+            pair,
+            from,
+            to,
+            from_model,
+            to_model,
+            from_termination,
+            to_termination,
+            band,
+            limits,
+            expected_revision,
+        } => crate::si::cmd::edit(
+            session,
+            &board,
+            &channel,
+            &crate::si::cmd::Fields {
+                net,
+                pair,
+                from: (!from.is_empty()).then_some(from),
+                to: (!to.is_empty()).then_some(to),
+                from_model,
+                to_model,
+                from_termination,
+                to_termination,
+                band,
+                limits,
+            },
+            expected_revision.as_deref(),
+        ),
+        Request::BoardSiChannelDelete {
+            dry_run: _,
+            brief: _,
+            board,
+            channels,
+            expected_revision,
+        } => crate::si::cmd::delete(session, &board, &channels, expected_revision.as_deref()),
+        Request::SimList { .. } => Ok(crate::sim::benchcmd::list(session.project())),
+        Request::SimShow { sim, .. } => crate::sim::benchcmd::show(session.project(), &sim),
+        Request::SimRun { sim, brief, files } => {
+            let (v, cached) =
+                crate::sim::run::run(session, &sim, crate::sim::run::Ask { brief, files }, job)?;
+            if let Some(l) = live {
+                publish_sim(l, me, &v, cached);
+            }
+            Ok(v)
+        }
+        Request::SimNetlist { sim, .. } => {
+            crate::sim::run::netlist(session.project(), session.root(), &sim)
+        }
+        Request::SimCreate {
+            dry_run: _,
+            brief: _,
+            name,
+            design,
+            ground,
+            scope,
+            id,
+            ops,
+            expected_revision,
+        } => crate::sim::benchcmd::create(
+            session,
+            &crate::sim::benchcmd::Create {
+                name: &name,
+                design: design.as_deref(),
+                ground: &ground,
+                scope: scope.as_deref(),
+                id: id.as_deref(),
+                ops: &ops,
+            },
+            expected_revision.as_deref(),
+        ),
+        Request::SimEdit {
+            dry_run: _,
+            brief: _,
+            sim,
+            name,
+            ops,
+            expected_revision,
+        } => crate::sim::benchcmd::edit(
+            session,
+            &sim,
+            name.as_deref(),
+            &ops,
+            expected_revision.as_deref(),
+        ),
+        Request::SimDelete {
+            dry_run: _,
+            brief: _,
+            sim,
+            expected_revision,
+        } => crate::sim::benchcmd::delete(session, &sim, expected_revision.as_deref()),
         Request::LibcompList { library } => {
             libcmd::libcomp_list(session.project(), library.as_deref())
         }
@@ -1754,6 +2698,7 @@ fn dispatch(
             cutouts,
             layers,
             stackup,
+            preset,
             expected_revision,
         } => crate::board::cmd::edit(
             session,
@@ -1763,6 +2708,7 @@ fn dispatch(
             cutouts.as_ref(),
             layers,
             stackup.as_ref(),
+            preset.as_deref(),
             expected_revision.as_deref(),
         ),
         Request::BoardDelete {
@@ -1847,6 +2793,7 @@ fn dispatch(
         Request::BoardTrackAdd {
             dry_run: _,
             brief: _,
+            allow_errors,
             board,
             net,
             layer,
@@ -1862,11 +2809,13 @@ fn dispatch(
                 &board,
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
+                allow_errors,
             )
         }
         Request::BoardTrackEdit {
             dry_run: _,
             brief: _,
+            allow_errors,
             board,
             track,
             net,
@@ -1885,6 +2834,55 @@ fn dispatch(
             path.as_ref(),
             lock,
             expected_revision.as_deref(),
+            allow_errors,
+        ),
+        Request::BoardSwap {
+            dry_run: _,
+            brief: _,
+            board,
+            reference,
+            of,
+            footprint,
+            expected_revision,
+        } => crate::board::unroute::swap(
+            session,
+            &board,
+            &reference,
+            of.as_deref(),
+            footprint.as_deref(),
+            expected_revision.as_deref(),
+        ),
+        Request::BoardFanout {
+            dry_run: _,
+            brief: _,
+            board,
+            parts,
+            nets,
+            classes,
+            layer,
+            via_in_pad,
+            id,
+            expected_revision,
+        } => crate::board::fanoutcmd::fanout(
+            session,
+            &board,
+            &serde_json::json!({"parts": parts, "nets": nets, "classes": classes,
+                                "layer": layer, "via_in_pad": via_in_pad, "id": id}),
+            expected_revision.as_deref(),
+        ),
+        Request::BoardUnroute {
+            dry_run: _,
+            brief: _,
+            board,
+            what,
+            nets,
+            expected_revision,
+        } => crate::board::unroute::unroute(
+            session,
+            &board,
+            &what,
+            &nets,
+            expected_revision.as_deref(),
         ),
         Request::BoardTrackDelete {
             dry_run: _,
@@ -1901,6 +2899,7 @@ fn dispatch(
         Request::BoardViaAdd {
             dry_run: _,
             brief: _,
+            allow_errors,
             board,
             net,
             at,
@@ -1909,15 +2908,18 @@ fn dispatch(
             from,
             to,
             id,
+            diameter_on,
+            unused,
             ops,
             expected_revision,
         } => {
-            let one = json!({"net": net, "at": at, "drill": drill, "diameter": diameter, "from": from, "to": to, "id": id});
+            let one = json!({"net": net, "at": at, "drill": drill, "diameter": diameter, "from": from, "to": to, "id": id, "diameter_on": (!diameter_on.is_empty()).then_some(diameter_on), "unused": unused});
             crate::board::route::via_add(
                 session,
                 &board,
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
+                allow_errors,
             )
         }
         Request::BoardViaEdit {
@@ -1926,10 +2928,18 @@ fn dispatch(
             board,
             via,
             lock,
+            diameter_on,
+            unused,
             expected_revision,
-        } => {
-            crate::board::route::via_edit(session, &board, &via, lock, expected_revision.as_deref())
-        }
+        } => crate::board::route::via_edit(
+            session,
+            &board,
+            &via,
+            lock,
+            &diameter_on,
+            unused.as_deref(),
+            expected_revision.as_deref(),
+        ),
         Request::BoardViaDelete {
             dry_run: _,
             brief: _,
@@ -1940,6 +2950,7 @@ fn dispatch(
         Request::BoardHoleAdd {
             dry_run: _,
             brief: _,
+            allow_errors,
             board,
             at,
             drill,
@@ -1953,6 +2964,7 @@ fn dispatch(
                 &board,
                 crate::board::route::asks(ops, one)?,
                 expected_revision.as_deref(),
+                allow_errors,
             )
         }
         Request::BoardHoleDelete {
@@ -1964,7 +2976,9 @@ fn dispatch(
         } => {
             crate::board::route::hole_delete(session, &board, &holes, expected_revision.as_deref())
         }
-        Request::BoardDrc { board, codes, .. } => crate::board::cmd::drc(session, &board, &codes),
+        Request::BoardDrc {
+            board, codes, si, ..
+        } => crate::board::cmd::drc(session, &board, &codes, si),
         Request::BoardStatus { board } => crate::board::cmd::status(session, &board),
         Request::BoardRulesShow { board } => crate::board::rulecmd::show(session.project(), &board),
         Request::BoardRulesSet {
@@ -2003,8 +3017,12 @@ fn dispatch(
         Request::BoardRatsnest {
             board,
             net,
+            nets,
             reference,
-        } => crate::board::cmd::ratsnest(session, &board, net.as_deref(), reference.as_deref()),
+        } => {
+            let all: Vec<String> = net.into_iter().chain(nets).collect();
+            crate::board::cmd::ratsnest(session, &board, &all, reference.as_deref())
+        }
         Request::BoardLength { board, net, class } => {
             crate::board::lengthcmd::length(session, &board, net.as_deref(), class.as_deref())
         }
@@ -2013,6 +3031,23 @@ fn dispatch(
         }
         Request::BoardMeasure { board, a, b, layer } => {
             crate::board::cmd::measure(session, &board, &a, &b, layer.as_deref())
+        }
+        Request::BoardNear {
+            board,
+            at,
+            within,
+            kinds,
+            layers,
+            nets,
+        } => crate::board::cmd::near(session, &board, &at, &within, &kinds, &layers, &nets),
+        Request::BoardFindSite { board, ask } => {
+            crate::board::sitecmd::find_site(session, &board, &ask)
+        }
+        Request::BoardDescribe { board, refs, nets } => {
+            crate::board::cmd::describe(session, &board, &refs, &nets)
+        }
+        Request::BoardOverlaps { board, kind, layer } => {
+            crate::board::cmd::overlaps(session, &board, &kind, layer.as_deref())
         }
         Request::BoardTextAdd {
             dry_run: _,
@@ -2255,6 +3290,24 @@ fn dispatch(
                 expected_revision.as_deref(),
             )
         }
+        Request::BoardWaiveImport {
+            dry_run: _,
+            brief: _,
+            board,
+            import,
+            codes,
+            expected_revision,
+        } => {
+            let by = caller_name(live, me);
+            crate::board::rulecmd::waive_import(
+                session,
+                &board,
+                &import,
+                &codes,
+                &by,
+                expected_revision.as_deref(),
+            )
+        }
         Request::BoardMcad { board, vias, check } => crate::board::mcad::run(
             session,
             &board,
@@ -2284,8 +3337,17 @@ fn dispatch(
             pours,
             tracks,
             vias,
+            at,
             ..
-        } => crate::board::cmd::show(session.project(), &board, pads, pours, tracks, vias),
+        } => crate::board::cmd::show(
+            session.project(),
+            &board,
+            pads,
+            pours,
+            tracks,
+            vias,
+            at.as_deref(),
+        ),
         Request::BlockCreate {
             name,
             id,
@@ -2468,8 +3530,9 @@ fn dispatch(
         }
         Request::ErcConfigure {
             severity,
+            check_sims,
             expected_revision,
-        } => crate::erc::configure(session, &severity, expected_revision.as_deref()),
+        } => crate::erc::configure(session, &severity, check_sims, expected_revision.as_deref()),
         Request::Diff {
             from,
             to,
@@ -2500,7 +3563,7 @@ fn dispatch(
                 layers: drc,
             },
         ),
-        Request::Check { against, .. } => {
+        Request::Check { against, sims, .. } => {
             let diff = match &against {
                 Some(rev) => Some(crate::diff::between(
                     session,
@@ -2528,8 +3591,23 @@ fn dispatch(
             let release = crate::pdm::release::findings(session, false).unwrap_or_default();
             let deps = crate::libdeps::findings(session).unwrap_or_default();
             let bom = crate::pdm::bom::findings(session);
+            // Every testbench, when asked or `erc.json` says so (12.C),
+            // through the session's caches.
+            let sims = (sims
+                || crate::erc::config(session.project())
+                    .check
+                    .is_some_and(|c| c.sims))
+            .then(|| crate::sim::run::all(session, job))
+            .transpose()?;
             match (
-                crate::erc::check(session.root(), &cats, &release, &deps, &bom),
+                crate::erc::check(
+                    session.root(),
+                    &cats,
+                    &release,
+                    &deps,
+                    &bom,
+                    sims.as_deref(),
+                ),
                 diff,
             ) {
                 (Ok(mut v), Some(d)) => {
@@ -2558,7 +3636,47 @@ fn dispatch(
             expected_revision.as_deref(),
             dry_run,
         ),
+        Request::TitleBlockPut {
+            id,
+            template,
+            logos,
+            expected_revision,
+        } => crate::title_cmd::put(session, &id, template, &logos, expected_revision.as_deref()),
+        Request::TitleBlockShow { id } => crate::title_cmd::show(session.project(), &id),
+        Request::TitleBlockList {} => Ok(crate::title_cmd::list(session.project())),
+        Request::TitleBlockRemove {
+            id,
+            expected_revision,
+        } => crate::title_cmd::remove(session, &id, expected_revision.as_deref()),
         Request::StyleGet {} => crate::style::get(session.project()),
+        Request::StyleTitleBlock {} => crate::style::title_block(session.project()),
+        Request::StyleTitleBlockSet {
+            set,
+            unset,
+            expected_revision,
+        } => {
+            crate::style::write(
+                session,
+                crate::style::Edit::TitleBlock {
+                    set: &set,
+                    unset: &unset,
+                },
+                expected_revision.as_deref(),
+            )?;
+            crate::style::title_block(session.project())
+        }
+        Request::StyleLock {
+            add,
+            remove,
+            expected_revision,
+        } => crate::style::write(
+            session,
+            crate::style::Edit::Lock {
+                add: &add,
+                remove: &remove,
+            },
+            expected_revision.as_deref(),
+        ),
         Request::StyleSet {
             target,
             block,
@@ -2652,6 +3770,9 @@ fn dispatch(
         | Request::BoardRender { .. }
         | Request::BoardScene { .. }
         | Request::FootprintRender { .. }
+        | Request::CommentAdd { .. }
+        | Request::CommentApply { .. }
+        | Request::Assuming { .. }
         | Request::Output { .. }
         | Request::Scene { .. }
         | Request::LibCheck { .. }
@@ -2743,14 +3864,45 @@ fn dispatch(
                 None => json!({"participant": null, "selection": [], "objects": []}),
             })
         }
-        Request::SelectionSet { refs, mode } => {
+        Request::SelectionSet {
+            refs,
+            mode,
+            query,
+            board,
+            block,
+        } => {
             let live = live.ok_or_else(|| live::no_live_session("selection.set"))?;
+            // A query's matches (ryueda 19.C): every one, not the answer's
+            // listed ones; owners of the board just built, so selectable.
+            let matched: Vec<String> = match query {
+                None => Vec::new(),
+                Some(q) => {
+                    let scope = crate::select::scope(board.as_deref(), block.as_deref())?;
+                    let held = kept_board(session, &scope)?;
+                    let v = crate::select::run(
+                        session.project(),
+                        &q,
+                        scope,
+                        &mut |_| Ok(held.clone().expect("a board scope's check")),
+                        usize::MAX,
+                    )?;
+                    v["refs"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|r| r.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                }
+            };
             // What is taken out may be gone already.
-            let refs = if mode == SelectMode::Remove {
+            let mut refs = if mode == SelectMode::Remove {
                 refs
             } else {
                 selectable(session, &refs)?
             };
+            refs.extend(matched);
             let id = live.caller(me);
             let selection = live.select(&id, refs, mode)?.to_vec();
             Ok(json!({"participant": id, "selection": selection}))
@@ -2950,6 +4102,21 @@ fn board_reference(p: &Project, reference: &str) -> Result<Option<(Id, String)>>
     }
 }
 
+/// A board scope's kept check and scene owners (ryueda 19.C's `query`),
+/// taken before the project is borrowed; `None` for a block's.
+fn kept_board(
+    session: &mut Session,
+    scope: &crate::select::Scope,
+) -> Result<Option<crate::select::Held>> {
+    let crate::select::Scope::Board(name) = scope else {
+        return Ok(None);
+    };
+    let id = crate::board::cmd::find(session.project(), name)?.id.clone();
+    let c = session.board_check(&id)?;
+    let owners = session.board_scene_owners_kept(&id)?;
+    Ok(Some((c, owners)))
+}
+
 /// `refs` as a selection holds them: a sheet's reference resolved, a
 /// board's (design 1035) naming something the board draws, by its
 /// board's ID.
@@ -3030,6 +4197,7 @@ fn show_on_board(
         id: board.to_string(),
         side: at.side.to_owned(),
         layers: Vec::new(),
+        layer: None,
         camera: Some(camera),
     };
     for id in who {
@@ -3263,6 +4431,30 @@ fn lib_add(
         "library": library_json(p, alias),
         "revision": p.revision,
     }))
+}
+
+/// Tells `sims` subscribers that a testbench run answered (`sim.ran`,
+/// 12.C): the testbench, its design and key, where the run came from
+/// (`cached`: `session`, `disk`, or `null` for the engine), whether it
+/// passed, its unwaived errors and warnings and its waived findings, and
+/// the participant who asked (`null` for none attached).
+pub fn publish_sim(
+    live: &mut Live<Eda>,
+    me: Option<&str>,
+    answer: &Value,
+    cached: Option<crate::sim::cache::Cached>,
+) {
+    if !live.hub.watches_topic(Topic::Sims) {
+        return;
+    }
+    let warnings = crate::sim::finding::warnings(&answer["findings"]);
+    let params = json!({
+        "sim": answer["sim"], "design": answer["design"], "key": answer["key"],
+        "cached": cached, "passed": answer["passed"], "errors": answer["errors"],
+        "warnings": warnings, "waived": answer["waived"],
+        "participant": me,
+    });
+    live.hub.send(Topic::Sims, "sim.ran", &params);
 }
 
 /// Tells subscribers what moved since they were last told: the project's

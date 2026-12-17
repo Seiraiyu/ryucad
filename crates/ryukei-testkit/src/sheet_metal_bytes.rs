@@ -17,8 +17,9 @@ use ryukei::mesh::{MeshParams, check_mesh, tessellate_with};
 use ryukei::name::{Name, OpKey, ToolKey};
 use ryukei::primitive::{block, cylinder};
 use ryukei::sheet_metal::{
-    Allowance, EdgeFlange, FlangePosition, FlatMap, Measure, RefoldSpec, Relief, SheetModel,
-    SheetOptions, UnfoldSpec, flange, recognize, refold, unfold,
+    Allowance, EdgeFlange, FlangePosition, FlatMap, Form, FormShape, FormSpec, Measure, RefoldSpec,
+    Relief, SheetModel, SheetOptions, UnfoldSpec, flange, form, form_renamed, recognize,
+    recognize_with, refold, unfold,
 };
 use ryukei::topo::{Body, EntityId};
 use ryukei::work::Work;
@@ -31,6 +32,7 @@ const UNFOLD: OpKey = OpKey(0x534d_0004);
 const CUT: OpKey = OpKey(0x534d_0005);
 const REFOLD: OpKey = OpKey(0x534d_0006);
 const TOOL: OpKey = OpKey(0x534d_0007);
+const FORM: OpKey = OpKey(0x534d_0008);
 
 /// The angles a flange is bent through.
 const ANGLES: [f64; 6] = [
@@ -55,6 +57,8 @@ pub struct Case {
     pub cuts: Vec<(Body, Rigid)>,
     /// The sheet's thickness, the smallest feature, for a chord.
     pub thickness: f64,
+    /// Forms pressed into the plate (ryucad 42.D), none now and then.
+    pub forms: Vec<Form>,
 }
 
 /// What [`trip`] made of a case.
@@ -70,6 +74,10 @@ pub struct Trip {
     pub again: Body,
     /// That refolded: the refolded part again.
     pub twice: Body,
+    /// The case's forms as the refolded part names them.
+    pub forms_after: Vec<Form>,
+    /// How many forms recognizing the refolded part found.
+    pub forms_found: usize,
 }
 
 /// Whether `r` is a refusal a seeded case may meet: anything typed but a
@@ -320,29 +328,132 @@ fn make(b: &mut Bytes) -> Result<Case, Refused> {
             ));
         }
     }
+    // Forms pressed into the plate (ryucad 42.D), read last so every
+    // older seed builds the part it built before.
+    let (folded, model, forms) = press(b, folded, model, px, py, t, margin)?;
+    let spec = if forms.is_empty() {
+        spec
+    } else {
+        about_the_plate(&model, allowance)
+    };
     Ok(Case {
         folded,
         model,
         spec,
         cuts,
         thickness: t,
+        forms,
     })
+}
+
+/// None, one or two forms (a dimple or a bridge, up or down) pressed
+/// into the plate's top clear of its walls and what flanges reach over
+/// it; a refusal (forms meeting, a form off the plate or over a hole)
+/// leaves the part unformed.
+fn press(
+    b: &mut Bytes,
+    folded: Body,
+    model: SheetModel,
+    px: f64,
+    py: f64,
+    t: f64,
+    margin: f64,
+) -> Result<(Body, SheetModel, Vec<Form>), Refused> {
+    let n = b.pick(3);
+    let mut specs = Vec::new();
+    for k in 0..n {
+        let radius = b.range(0.5, 1.5) * t;
+        let up = b.pick(2) == 0;
+        let shape = if b.pick(2) == 0 {
+            FormShape::Dimple {
+                diameter: b.range(0.004, 0.008),
+                depth: t + b.range(0.0005, 0.0015),
+                angle: PI / 2.0,
+                hole: None,
+            }
+        } else {
+            let height = t + b.range(0.001, 0.003);
+            FormShape::LancedBridge {
+                length: b.range(0.012, 0.02),
+                width: b.range(0.004, 0.006),
+                height,
+                run: height,
+                kerf: 0.0001,
+                open: None,
+            }
+        };
+        // A bridge's half-length reaches 15 mm at most.
+        let lo = margin + 0.015;
+        let (hx, hy) = (px - lo, py - lo);
+        if hx <= lo || hy <= lo {
+            break;
+        }
+        let at = Point3::new(b.range(lo, hx), b.range(lo, hy), t);
+        let frame = Frame::new(at, Vector3::new(0.0, 0.0, 1.0), Vector3::new(1.0, 0.0, 0.0))
+            .map_err(step("form frame"))?;
+        specs.push(FormSpec {
+            key: Name::from_u128(0x534d_0100 + k as u128),
+            frame,
+            up,
+            shape,
+            radius,
+            chain: Vec::new(),
+            open: Vec::new(),
+        });
+    }
+    if specs.is_empty() {
+        return Ok((folded, model, Vec::new()));
+    }
+    let Ok((out, j)) = form(FORM, &folded, &specs, &SheetOptions::default(), &[]) else {
+        return Ok((folded, model, Vec::new()));
+    };
+    let forms: Vec<Form> = specs
+        .iter()
+        .map(|s| {
+            let mut faces: Vec<Name> = j
+                .events()
+                .iter()
+                .filter_map(|e| match e {
+                    ryukei::name::Event::Placed { tool, to, .. } if tool.0 == s.key.to_u128() => {
+                        Some(*to)
+                    }
+                    _ => None,
+                })
+                .collect();
+            faces.sort();
+            faces.dedup();
+            Form {
+                name: s.key,
+                faces,
+                open: Vec::new(),
+            }
+        })
+        .collect();
+    let model =
+        recognize_with(&out, &SheetOptions::default(), &forms).map_err(step("recognize formed"))?;
+    Ok((out, model, forms))
 }
 
 /// Unfolds the case's part, cuts the flat, refolds it, unfolds that and
 /// refolds it again.
 pub fn trip(c: &Case) -> Result<Trip, Refused> {
+    let renamed = |forms: &[Form], j: &ryukei::name::Journal| -> Vec<Form> {
+        forms.iter().map(|f| form_renamed(f, j)).collect()
+    };
     let u = unfold(UNFOLD, &c.folded, &c.model, &c.spec).map_err(step("unfold"))?;
+    let mut forms = renamed(&c.forms, &u.journal);
     let cut = if c.cuts.is_empty() {
         u.body.clone()
     } else {
-        subtract(CUT, &u.body, &c.cuts).map_err(step("cut"))?
+        let (body, j) = subtract_with(CUT, &u.body, &c.cuts).map_err(step("cut"))?;
+        forms = renamed(&forms, &j);
+        body
     };
-    let refolded = refold(REFOLD, &cut, &u.map, &RefoldSpec::default())
-        .map_err(step("refold"))?
-        .0;
-    let model =
-        recognize(&refolded, &SheetOptions::default()).map_err(step("recognize refolded"))?;
+    let (refolded, j) =
+        refold(REFOLD, &cut, &u.map, &RefoldSpec::default()).map_err(step("refold"))?;
+    let forms_after = renamed(&forms, &j);
+    let model = recognize_with(&refolded, &SheetOptions::default(), &forms_after)
+        .map_err(step("recognize refolded"))?;
     let again = unfold(UNFOLD, &refolded, &model, &c.spec).map_err(step("unfold refolded"))?;
     let twice = refold(REFOLD, &again.body, &again.map, &RefoldSpec::default())
         .map_err(step("refold again"))?
@@ -354,6 +465,8 @@ pub fn trip(c: &Case) -> Result<Trip, Refused> {
         refolded,
         again: again.body,
         twice,
+        forms_found: model.forms.len(),
+        forms_after,
     })
 }
 
@@ -374,6 +487,14 @@ fn frame_at(f: &Frame, x: f64, y: f64, z: f64) -> Frame {
 }
 
 fn subtract(key: OpKey, target: &Body, tools: &[(Body, Rigid)]) -> Result<Body, Error> {
+    Ok(subtract_with(key, target, tools)?.0)
+}
+
+fn subtract_with(
+    key: OpKey,
+    target: &Body,
+    tools: &[(Body, Rigid)],
+) -> Result<(Body, ryukei::name::Journal), Error> {
     let tools: Vec<Tool> = tools
         .iter()
         .enumerate()
@@ -383,7 +504,7 @@ fn subtract(key: OpKey, target: &Body, tools: &[(Body, Rigid)]) -> Result<Body, 
             place: *place,
         })
         .collect();
-    Ok(boolean(key, BooleanOp::Subtract, target, &tools)?.0)
+    boolean(key, BooleanOp::Subtract, target, &tools)
 }
 
 /// The name of the edge whose middle is nearest `p`.
@@ -514,6 +635,18 @@ pub fn judge_within(c: &Case, r: &Trip, work: &crate::FuzzCase) -> Result<(), St
 }
 
 fn judge_in(c: &Case, r: &Trip, run: &Run) -> Result<(), String> {
+    // Forms (ryucad 42.D) survive the trip: each keeps a face, and the
+    // refolded part recognizes every one.
+    if let Some(f) = r.forms_after.iter().find(|f| f.faces.is_empty()) {
+        return Err(format!("form {} lost its faces", f.name));
+    }
+    if r.forms_found != c.forms.len() {
+        return Err(format!(
+            "{} forms recognized of {}",
+            r.forms_found,
+            c.forms.len()
+        ));
+    }
     if c.cuts.is_empty() {
         same_shape(&c.folded, &r.refolded, 1e-12).map_err(|e| format!("refolded: {e}"))?;
         same_shape(&r.flat, &r.again, 1e-12).map_err(|e| format!("unfolded again: {e}"))?;

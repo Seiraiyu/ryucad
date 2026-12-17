@@ -4,7 +4,9 @@
 //! writes left out, every ID the round was answered pinned with `--id`).
 //! Replayed after `buck::script()` and `buck_parts::script()`, the board
 //! is four layers on `jlc-4l` with a ground plane and pours, DRC clean
-//! with no waiver, and exports. Change it by running a round again, not
+//! but for U1's five thermal vias in its exposed pad (drc_via_in_pad,
+//! #1475: written with --allow-errors and waived, appended by hand), and
+//! exports. Change it by running a round again, not
 //! by hand.
 
 #![allow(dead_code)]
@@ -98,6 +100,9 @@ pub fn script() -> Vec<Vec<String>> {
             "via",
             "add",
             "buck",
+            // Thermal vias in U1's exposed pad: drc_via_in_pad (#1475), waived
+            // at the end; without --allow-errors the write is refused.
+            "--allow-errors",
             "--ops",
             "[{\"net\":\"rail:gnd\",\"at\":[\"14mm\",\"9mm\"],\"id\":\"s2nprkujsp\"},{\"net\":\"rail:gnd\",\"at\":[\"13.4mm\",\"9.8mm\"],\"id\":\"rbnbbhnugk\"},{\"net\":\"rail:gnd\",\"at\":[\"14.6mm\",\"9.8mm\"],\"id\":\"cuf6bddyt2\"},{\"net\":\"rail:gnd\",\"at\":[\"13.4mm\",\"8.2mm\"],\"id\":\"qrceihqibd\"},{\"net\":\"rail:gnd\",\"at\":[\"14.6mm\",\"8.2mm\"],\"id\":\"zbwyrzvgke\"},{\"net\":\"rail:gnd\",\"at\":[\"5.3mm\",\"13.6mm\"],\"id\":\"eqp436vur5\"},{\"net\":\"rail:gnd\",\"at\":[\"7.4mm\",\"13.6mm\"],\"id\":\"5qoffkni6n\"},{\"net\":\"rail:gnd\",\"at\":[\"9.4mm\",\"13.5mm\"],\"id\":\"76in73x754\"},{\"net\":\"rail:gnd\",\"at\":[\"11.5mm\",\"14.4mm\"],\"id\":\"h4azrrzccd\"},{\"net\":\"rail:gnd\",\"at\":[\"11.5mm\",\"13.4mm\"],\"id\":\"posurogaqo\"},{\"net\":\"rail:gnd\",\"at\":[\"6.4mm\",\"6.5mm\"],\"id\":\"wpvbgjqi3y\"},{\"net\":\"rail:gnd\",\"at\":[\"6.4mm\",\"8.0mm\"],\"id\":\"2cakkkl6es\"},{\"net\":\"rail:gnd\",\"at\":[\"18.6mm\",\"6.25mm\"],\"id\":\"avlfvwikyv\"},{\"net\":\"rail:gnd\",\"at\":[\"16.6mm\",\"3.0mm\"],\"id\":\"yhtpzuwyfc\"},{\"net\":\"rail:gnd\",\"at\":[\"24.0mm\",\"6.2mm\"],\"id\":\"6cmvz32tur\"},{\"net\":\"rail:gnd\",\"at\":[\"27.6mm\",\"14.0mm\"],\"id\":\"duagghvoak\"},{\"net\":\"rail:gnd\",\"at\":[\"30.0mm\",\"14.0mm\"],\"id\":\"mz4bbfdfwu\"},{\"net\":\"rail:gnd\",\"at\":[\"4.0mm\",\"2.5mm\"],\"id\":\"2gpn6wvatz\"}]",
         ],
@@ -131,6 +136,51 @@ pub fn script() -> Vec<Vec<String>> {
             "buck",
             "--ops",
             "[{\"ref\": \"C1\", \"fields\": {\"reference\": {\"at\": [\"3.2mm\", \"0.5mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C2\", \"fields\": {\"reference\": {\"at\": [\"3.2mm\", \"0.0mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C3\", \"fields\": {\"reference\": {\"at\": [\"-3.2mm\", \"0.6mm\"], \"rotation\": \"90\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R22\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"1.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C4\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"U1\", \"fields\": {\"reference\": {\"at\": [\"-0.4mm\", \"-3.0mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C7\", \"fields\": {\"reference\": {\"at\": [\"-2.2mm\", \"0.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"D1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-0.0mm\"], \"rotation\": \"180\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R8\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R7\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.1mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R9\", \"fields\": {\"reference\": {\"at\": [\"-0.2mm\", \"1.7mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C6\", \"fields\": {\"reference\": {\"at\": [\"0.5mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C5\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.2mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"R1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"-1.4mm\"], \"rotation\": \"270\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C8\", \"fields\": {\"reference\": {\"at\": [\"-4.1mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"C9\", \"fields\": {\"reference\": {\"at\": [\"-4.1mm\", \"-0.0mm\"], \"rotation\": \"90\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"J4\", \"fields\": {\"reference\": {\"at\": [\"-2.0mm\", \"-1.3mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"TP3\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"1.5mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"J5\", \"fields\": {\"reference\": {\"at\": [\"0.2mm\", \"2.3mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}, {\"ref\": \"L1\", \"fields\": {\"reference\": {\"at\": [\"0.0mm\", \"3.3mm\"], \"rotation\": \"0\", \"size\": [\"0.8mm\", \"0.8mm\"]}}}]",
+        ],
+        // U1/9's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "buck",
+            "c5c95c6f501cd400",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U1/9's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "buck",
+            "8ea9843f2fc059a7",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U1/9's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "buck",
+            "8fe28489f6825b5f",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U1/9's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "buck",
+            "dd133fcbbd265331",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U1/9's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "buck",
+            "3bce68b6787e5506",
+            "--reason",
+            "thermal vias in EP, intended",
         ],
     ];
     commands
@@ -180,7 +230,9 @@ pub fn pour_net_edit(project: &std::path::Path) {
 /// Two branches' edits to the buck's board that clash once merged (plan
 /// 14.C), `(ours, theirs)`: theirs runs an SS track along the bottom
 /// edge and another SS track just right of TP3; ours runs a VSNS track
-/// 0.05 mm from theirs' first and moves TP3 2 mm right, onto the second.
+/// 0.05 mm from theirs' first and moves TP3 3 mm right, onto the second
+/// (and clear of the ground via at 4, 2.5: a via in its pad is an error
+/// since #1475).
 pub fn sides() -> (Vec<Vec<String>>, Vec<Vec<String>>) {
     let s = |x: &[&str]| x.iter().map(|y| (*y).to_owned()).collect::<Vec<_>>();
     let ours = vec![
@@ -192,7 +244,7 @@ pub fn sides() -> (Vec<Vec<String>>, Vec<Vec<String>>) {
             "--ops",
             r#"[{"net":"vsns","layer":"top","width":"0.25mm","path":[["10mm","1.3mm"],["16mm","1.3mm"]],"id":"tvs"}]"#,
         ]),
-        s(&["board", "place", BOARD, "TP3", "--at", "4.5,2.5"]),
+        s(&["board", "place", BOARD, "TP3", "--at", "5.5,2.5"]),
     ];
     let theirs = vec![s(&[
         "board",
@@ -203,4 +255,94 @@ pub fn sides() -> (Vec<Vec<String>>, Vec<Vec<String>>) {
         r#"[{"net":"ss","layer":"top","width":"0.25mm","path":[["10mm","1mm"],["16mm","1mm"]],"id":"tss"},{"net":"ss","layer":"top","width":"0.25mm","path":[["4mm","3.35mm"],["8mm","3.35mm"]],"id":"tss2"}]"#,
     ])];
     (ours, theirs)
+}
+
+/// The buck's power intent for power integrity (ryueda 12.E): the 3V3
+/// rail delivers 3 A to J4 from L1, the 5V rail 1 A to U1's VIN (its
+/// power-input pin, the default load) from C1, the input's bulk capacitor
+/// (the board has no 5V connector).
+pub fn pi() -> Vec<Vec<String>> {
+    let commands: &[&[&str]] = &[
+        &["rail", "edit", "v3v3", "--current", "3 A"],
+        &["rail", "edit", "v5v", "--current", "1 A"],
+        &[
+            "board",
+            "rules",
+            "set",
+            BOARD,
+            "pi.sources=L1/2,C1/1",
+            "pi.loads=J4/2",
+        ],
+    ];
+    commands
+        .iter()
+        .map(|c| c.iter().map(|s| (*s).to_owned()).collect())
+        .collect()
+}
+
+/// [`pi`]'s faults, seeded: the 3V3 pour cut across, joined again only by
+/// a 1 mm track (`neck`, past IPC-2221's 2.39 A at a 10 °C rise), under a
+/// drop budget of 0.3 %; and C1 moved below the 5V pour, joined to it by
+/// a track, so its loop to U1's VIN is past 10 mm.
+pub fn pi_faults() -> Vec<Vec<String>> {
+    let commands: &[&[&str]] = &[
+        &[
+            "board",
+            "pour",
+            "edit",
+            BOARD,
+            "v3v3_top",
+            "--cutouts",
+            r#"[{"start":["26mm","7mm"],"edges":[{"type":"line","to":["31.8mm","7mm"]},{"type":"line","to":["31.8mm","8mm"]},{"type":"line","to":["26mm","8mm"]},{"type":"line","to":["26mm","7mm"]}]}]"#,
+        ],
+        &[
+            "board",
+            "track",
+            "add",
+            BOARD,
+            "--net",
+            "rail:v3v3",
+            "--layer",
+            "top",
+            "--width",
+            "1mm",
+            "--path",
+            "28.5mm,6.4mm",
+            "28.5mm,8.6mm",
+            "--id",
+            "neck",
+        ],
+        &["board", "rules", "set", BOARD, "pi.drop_max=0.3%"],
+        &[
+            "board",
+            "place",
+            BOARD,
+            "C1",
+            "--at",
+            "5.2,4.5",
+            "--rotation",
+            "270",
+        ],
+        &[
+            "board",
+            "track",
+            "add",
+            BOARD,
+            "--net",
+            "rail:v5v",
+            "--layer",
+            "top",
+            "--width",
+            "1mm",
+            "--path",
+            "C1/1",
+            "5.2mm,9.5mm",
+            "--id",
+            "c1feed",
+        ],
+    ];
+    commands
+        .iter()
+        .map(|c| c.iter().map(|s| (*s).to_owned()).collect())
+        .collect()
 }

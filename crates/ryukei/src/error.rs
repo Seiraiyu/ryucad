@@ -142,10 +142,66 @@ pub enum SheetMetalError {
     /// A flange set back from the vertex at an end of its edge, cutting
     /// into the base there, with no relief.
     ReliefNeeded { edge: Name, vertex: Name },
+    /// An end of the flange on `edge` lies on a line of `bend`, and its
+    /// relief would reach that bend: `setback_nm` is the least end setback
+    /// (in nanometres, rounded up) that clears it. Also the refusal where
+    /// the bend-end notch can't be cut: the wall the edge bounds isn't
+    /// square to that bend's axis (`setback_nm` then leaves room for a
+    /// relief `t` wide).
+    ReliefOnBend {
+        edge: Name,
+        vertex: Name,
+        bend: Name,
+        setback_nm: u64,
+    },
     /// The flanged body isn't the sheet metal planned: recognition's
     /// refusal, or `NoSuchBend` naming a planned bend's inner face where
     /// no bend has it.
     NotSheetAfter { fault: Box<SheetMetalError> },
+    /// A form whose faces border a face that isn't one flange's: a bend,
+    /// a wall, or two flanges.
+    FormOnBend { form: Name, face: Name },
+    /// A form whose footprint isn't inside one flange's side: `face` is a
+    /// face of the body its cut reaches other than that flange's sides.
+    FormOffFlange { form: Name, face: Name },
+    /// Two forms whose footprints overlap, or come within the resolution,
+    /// sorted.
+    FormsMeet { forms: [Name; 2] },
+    /// A size out of range for the form named.
+    BadFormSize { what: FormSize, form: Name },
+}
+
+/// Which of a form's sizes is out of range (ryucad 42.B).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FormSize {
+    Length,
+    Width,
+    Height,
+    Ramp,
+    Kerf,
+    Diameter,
+    Depth,
+    Angle,
+    Hole,
+    Radius,
+}
+
+impl FormSize {
+    /// The size's name in snake case.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FormSize::Length => "length",
+            FormSize::Width => "width",
+            FormSize::Height => "height",
+            FormSize::Ramp => "ramp",
+            FormSize::Kerf => "kerf",
+            FormSize::Diameter => "diameter",
+            FormSize::Depth => "depth",
+            FormSize::Angle => "angle",
+            FormSize::Hole => "hole",
+            FormSize::Radius => "radius",
+        }
+    }
 }
 
 /// Which size of an edge flange is out of range.
@@ -1400,6 +1456,29 @@ impl fmt::Display for SheetMetalError {
                 f,
                 "the flange on edge {edge} needs a relief at vertex {vertex}"
             ),
+            Self::ReliefOnBend {
+                edge,
+                vertex,
+                bend,
+                setback_nm,
+            } => write!(
+                f,
+                "the flange on edge {edge} has a relief at vertex {vertex} reaching bend {bend}: set that end back at least {setback_nm} nm"
+            ),
+            Self::FormOnBend { form, face } => {
+                write!(
+                    f,
+                    "form {form} borders face {face}, which isn't its flange's"
+                )
+            }
+            Self::FormOffFlange { form, face } => write!(
+                f,
+                "form {form}'s footprint reaches face {face}: it must lie inside one flange's side"
+            ),
+            Self::FormsMeet { forms: [a, b] } => write!(f, "forms {a} and {b} meet"),
+            Self::BadFormSize { what, form } => {
+                write!(f, "form {form} has a {} out of range", what.as_str())
+            }
             Self::NotSheetAfter { fault } => {
                 write!(f, "the flanged body isn't sheet metal: {fault}")
             }
@@ -1552,6 +1631,18 @@ mod tests {
             format!("the flange on edge {n} needs a relief at vertex {m}")
         );
         assert_eq!(
+            SheetMetalError::ReliefOnBend {
+                edge: n,
+                vertex: m,
+                bend: n,
+                setback_nm: 1_000_100,
+            }
+            .to_string(),
+            format!(
+                "the flange on edge {n} has a relief at vertex {m} reaching bend {n}: set that end back at least 1000100 nm"
+            )
+        );
+        assert_eq!(
             Error::from(SheetMetalError::NotSheetAfter {
                 fault: Box::new(SheetMetalError::BendBlocked { bend: n, face: m })
             })
@@ -1563,6 +1654,26 @@ mod tests {
         assert_eq!(
             SheetMetalError::FlangesMeet { vertex: m }.to_string(),
             format!("flanges meet at vertex {m}")
+        );
+        assert_eq!(
+            SheetMetalError::FormOnBend { form: n, face: m }.to_string(),
+            format!("form {n} borders face {m}, which isn't its flange's")
+        );
+        assert_eq!(
+            SheetMetalError::FormOffFlange { form: n, face: m }.to_string(),
+            format!("form {n}'s footprint reaches face {m}: it must lie inside one flange's side")
+        );
+        assert_eq!(
+            SheetMetalError::FormsMeet { forms: [n, m] }.to_string(),
+            format!("forms {n} and {m} meet")
+        );
+        assert_eq!(
+            SheetMetalError::BadFormSize {
+                what: FormSize::Height,
+                form: n
+            }
+            .to_string(),
+            format!("form {n} has a height out of range")
         );
     }
 

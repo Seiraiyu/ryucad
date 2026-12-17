@@ -963,7 +963,7 @@ pub(crate) fn render_scene(
                 if ask.hidden.contains(&key) {
                     continue;
                 }
-                g.add_datum(&key, &d.geom, drawn.0, marks.get(&key).map(|m| m.0));
+                g.add_datum(&key, d, drawn.0, marks.get(&key).map(|m| m.0));
             }
             // Paths and helices too, as polylines.
             let (lo, hi) = drawn.0;
@@ -1217,6 +1217,60 @@ pub(crate) fn render_flat(session: &mut Session, ask: RenderAsk, solid: String) 
             g.labels.push(Label {
                 at: lift(mid),
                 text: ryuformats::dxf::note(l, ryuformats::dxf::DxfUnit::Mm, "°"),
+            });
+        }
+    }
+    // Forms (ryucad 42.B): outlines dashed, lances solid, notes labelled.
+    for m in &f.marks {
+        let mut stroke = |pts: &[ryukei::geom::Point2], closed: bool, color, dash| {
+            let at = g.positions.len() as u32;
+            for q in pts {
+                g.positions.push(lift(*q));
+            }
+            let mut points: Vec<u32> = (0..pts.len() as u32).map(|k| at + k).collect();
+            if closed {
+                points.push(at);
+            }
+            g.lines.push(Line {
+                points,
+                color,
+                width: 2.0,
+                dash,
+            });
+        };
+        if m.mark.open.is_empty() {
+            stroke(&m.mark.outline, true, r::FORM, true);
+        } else {
+            // Open on the blank's edge (ryucad 45.A): one stroke per run
+            // of sides between the open ones.
+            let n = m.mark.outline.len();
+            let start = (m.mark.open[0] + 1) % n;
+            let mut run = vec![m.mark.outline[start]];
+            for i in 1..=n {
+                let k = (start + i - 1) % n;
+                if m.mark.open.contains(&k) {
+                    if run.len() > 1 {
+                        stroke(&run, false, r::FORM, true);
+                    }
+                    run = vec![m.mark.outline[(k + 1) % n]];
+                } else {
+                    run.push(m.mark.outline[(k + 1) % n]);
+                }
+            }
+            if run.len() > 1 {
+                stroke(&run, false, r::FORM, true);
+            }
+        }
+        for l in &m.mark.lances {
+            stroke(l, false, r::LANCE, false);
+        }
+        for c in &m.mark.cuts {
+            stroke(c, true, r::LANCE, false);
+        }
+        if ask.labels {
+            g.labels.push(Label {
+                at: lift(m.mark.centre),
+                text: m.mark.note.clone(),
             });
         }
     }

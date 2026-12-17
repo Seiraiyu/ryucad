@@ -91,7 +91,8 @@ impl Follow {
             Feature::Datum(_) => match r {
                 "curve" => Some(One),
                 "from" | "about" | "points.#" | "through" | "axis" | "point" | "at"
-                | "between.#" | "origin" | "x" | "plane" | "in" | "of.#" | "onto" => Some(Carrier),
+                | "between.#" | "origin" | "x" | "plane" | "in" | "of.#" | "onto" | "z"
+                | "on_x" | "in_xy" => Some(Carrier),
                 _ => None,
             },
             Feature::Path(_) => match r {
@@ -172,7 +173,8 @@ impl Follow {
             | Feature::Import(_)
             | Feature::BoardBlank(_)
             | Feature::Sew(_)
-            | Feature::BaseFlange(_) => None,
+            | Feature::BaseFlange(_)
+            | Feature::Form(_) => None,
         }
     }
 

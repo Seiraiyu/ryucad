@@ -86,19 +86,27 @@ pub fn proposed_with(
     writes: &Writes,
     blobs: &[(String, Arc<[u8]>)],
 ) -> Result<Project> {
-    let mut files = session.snapshot();
+    // The changes over the session's files, the last of a path winning:
+    // read through, never copied (ryueda 21.B, #1126).
+    let mut over: BTreeMap<String, Option<Arc<[u8]>>> = BTreeMap::new();
     for (path, bytes) in blobs {
-        files.insert(path.clone(), bytes.clone());
+        over.insert(path.clone(), Some(bytes.clone()));
     }
     for (path, text) in &writes.0 {
-        match text {
-            Some(t) => {
-                files.insert(path.clone(), Arc::from(t.as_bytes()));
-            }
-            None => {
-                files.remove(path);
-            }
-        }
+        over.insert(path.clone(), text.as_ref().map(|t| Arc::from(t.as_bytes())));
+    }
+    let files = session.files();
+    let src = crate::source::Overlay {
+        base: &files,
+        over: &over,
+    };
+    let written: Vec<&str> = over.keys().map(String::as_str).collect();
+    // Carried from the session's project only while that is the files'
+    // (a dry run's previewed project isn't).
+    if !session.previewed()
+        && let Some(p) = session.project().with_board_writes(&src, &written)?
+    {
+        return Ok(p);
     }
     // A write of the manifest (a library added or pinned) resolves the
     // aliases it names.
@@ -109,7 +117,7 @@ pub fn proposed_with(
         .and_then(|(_, t)| crate::project::Manifest::read(t.as_deref()?.as_bytes()).ok());
     let manifest = written.as_ref().unwrap_or(&session.project().manifest);
     let aliases = resolve(session.root(), manifest);
-    Project::load_from(session.root(), &files, &aliases, &*session.pins)
+    Project::load_from(session.root(), &src, &aliases, &*session.pins)
 }
 
 /// Puts `writes` on disk if they add no error to the project, and takes
@@ -149,7 +157,7 @@ pub fn commit_with(
         after = proposed_with(session, &writes, &blobs)?;
     }
     let judging = crate::profile::stage("faults");
-    let added = added_errors(&session.project().faults(), &after.faults());
+    let added = after.added_errors_since(session.project());
     drop(judging);
     if !added.is_empty() {
         return Err(refused(what, &added));
@@ -260,7 +268,52 @@ pub fn in_block<'a>(p: &'a Project, text: &str, what: &str) -> Result<(&'a Block
         )
         .with("reference", text));
     };
-    Ok((block(p, b)?, Id::parse(id, what)?))
+    let block = block(p, b)?;
+    if what == "component" {
+        return Ok((block, component_in(block, id)?));
+    }
+    Ok((block, Id::parse(id, what)?))
+}
+
+/// A component of `block` by its ID or, where no component has that ID,
+/// by its designator (ryueda 11.F: round gate-kicad-1's `component show
+/// <block>/C4` was refused, and an import's component IDs are derived).
+/// A designator several components share is refused by name.
+pub fn component_in(block: &BlockFiles, text: &str) -> Result<Id> {
+    if let Ok(id) = Id::parse(text, "component")
+        && block.components.contains_key(&id)
+    {
+        return Ok(id);
+    }
+    let by: Vec<&Id> = block
+        .components
+        .iter()
+        .filter(|(_, c)| c.item.as_ref().ok().and_then(|c| c.refdes.as_deref()) == Some(text))
+        .map(|(k, _)| k)
+        .collect();
+    match by.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Id::parse(text, "component").map_err(|_| {
+            Error::new(
+                Code::NotFound,
+                format!(
+                    "block {} has no component {text}, by ID or designator; `ryueda block show {}` lists them",
+                    block.id, block.id
+                ),
+            )
+            .with("reference", text)
+        }),
+        many => Err(Error::new(
+            Code::InvalidParam,
+            format!(
+                "block {} has {} components designated {text}: give its ID (`ryueda block show {}`)",
+                block.id,
+                many.len(),
+                block.id
+            ),
+        )
+        .with("reference", text)),
+    }
 }
 
 /// A pin, from `<block>/<component>/<pin>`.
@@ -268,7 +321,7 @@ pub fn pin<'a>(p: &'a Project, text: &str) -> Result<(&'a BlockFiles, Id, String
     match text.splitn(3, '/').collect::<Vec<_>>().as_slice() {
         [b, c, pin] => {
             let block = block(p, b)?;
-            let comp = Id::parse(c, "component")?;
+            let comp = component_in(block, c)?;
             if !block.components.contains_key(&comp) {
                 return Err(
                     Error::new(Code::NotFound, format!("block {b} has no component {c}"))
@@ -432,6 +485,37 @@ pub fn has_dependents(what: &str, dependents: &[String]) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A write to a board's files is judged and taken on the project
+    /// carried from the session's (ryueda 21.B): the design shared, the
+    /// project what a read of the folder gives; a track naming a net its
+    /// design lacks is refused with that fault, as before.
+    #[test]
+    fn a_board_write_is_carried_and_judged() {
+        let (_d, p, _) = crate::board::shapes::tests::placed_on_disk(&[]);
+        let mut s = Session::open(&p.root).unwrap();
+        let before = s.project().clone();
+        let track = |net: &str| {
+            format!(
+                r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[2000000,1000000]],"width_nm":250000}}"#
+            )
+        };
+        let net = crate::board::shapes::tests::a_net(&p);
+        let mut w = Writes::default();
+        w.0.push(("boards/b/tracks/t9.json".into(), Some(track(&net))));
+        commit(&mut s, "a track", w).unwrap();
+        assert!(s.project().shares_design(&before));
+        let fresh = Project::load(&p.root).unwrap();
+        assert_eq!(format!("{:#?}", s.project()), format!("{fresh:#?}"));
+        let mut w = Writes::default();
+        w.0.push((
+            "boards/b/tracks/t10.json".into(),
+            Some(track("no-such-net")),
+        ));
+        let e = commit(&mut s, "a bad track", w).unwrap_err();
+        assert_eq!(e.code, Code::BoardNetNotFound, "{e:?}");
+        assert!(!p.root.join("boards/b/tracks/t10.json").exists());
+    }
 
     #[test]
     fn blobs_are_judged_with_the_writes_and_written_first() {

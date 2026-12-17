@@ -1,0 +1,164 @@
+(edif CAPTURE_HIER
+  (edifVersion 2 0 0)
+  (edifLevel 0)
+  (keywordMap
+    (keywordLevel 0))
+  (status
+    (written
+      (timeStamp 2026 12 7 12 0 0)
+      (program "cap2edif"
+        (version "hand-written for ryueda's tests in cap2edif's style"))
+      (dataOrigin "OrCAD Capture"
+        (version "SPB 16.60"))))
+  (comment "Not written by Capture: ryueda 11.E's fixture of a block and a block without pages.")
+  (library MYLIB
+    (edifLevel 0)
+    (technology
+      (numberDefinition
+        (scale 1
+          (e 254 -6)
+          (unit DISTANCE))))
+    (cell REG
+      (cellType GENERIC)
+      (view REG_NORMAL
+        (viewType SCHEMATIC)
+        (interface
+          (port IN
+            (designator "1")
+            (property
+              (rename TYPE "Type")
+              (string "POWER")))
+          (port GND
+            (designator "2")
+            (property
+              (rename TYPE "Type")
+              (string "PAS")))
+          (port OUT
+            (designator "3")
+            (property
+              (rename TYPE "Type")
+              (string "OUT")))
+          (designator "U?"))))
+    (cell CON2
+      (cellType GENERIC)
+      (view CON2_NORMAL
+        (viewType SCHEMATIC)
+        (interface
+          (port &1
+            (designator "1"))
+          (port &2
+            (designator "2"))
+          (designator "J?")))))
+  (library HIER
+    (edifLevel 0)
+    (technology
+      (numberDefinition
+        (scale 1
+          (e 254 -6)
+          (unit DISTANCE))))
+    (cell PWR
+      (cellType GENERIC)
+      (view PWR_SCH
+        (viewType SCHEMATIC)
+        (interface
+          (port VIN
+            (direction INPUT))
+          (port VOUT
+            (direction OUTPUT))
+          (port GND
+            (property PORTTYPE
+              (string "supply")
+              (owner "Schematic_TSC"))))
+        (contents
+          (page PAGE1
+            (instance INS1
+              (viewRef REG_NORMAL
+                (cellRef REG
+                  (libraryRef MYLIB)))
+              (designator
+                (stringDisplay "U1"))
+              (property
+                (rename VALUE "Value")
+                (string "LM1117")))
+            (net VIN
+              (joined
+                (portRef VIN)
+                (portRef IN
+                  (instanceRef INS1))))
+            (net VOUT
+              (joined
+                (portRef VOUT)
+                (portRef OUT
+                  (instanceRef INS1))))
+            (net GND
+              (joined
+                (portRef GND)
+                (portRef GND
+                  (instanceRef INS1))))
+            (pageSize
+              (rectangle
+                (pt 0 -1100)
+                (pt 1700 0)))))))
+    (cell LOSTBLK
+      (cellType GENERIC)
+      (view LOSTBLK
+        (viewType SCHEMATIC)
+        (interface
+          (port A
+            (direction INPUT)))))
+    (cell TOP
+      (cellType GENERIC)
+      (view TOP_SCH
+        (viewType SCHEMATIC)
+        (interface
+          (port GND
+            (property PORTTYPE
+              (string "supply")
+              (owner "Schematic_TSC"))))
+        (contents
+          (page PAGE1
+            (instance INS10
+              (viewRef CON2_NORMAL
+                (cellRef CON2
+                  (libraryRef MYLIB)))
+              (designator
+                (stringDisplay "J1")))
+            (instance PWR1
+              (viewRef PWR_SCH
+                (cellRef PWR))
+              (designator
+                (stringDisplay "PWR"))
+              (property HIERARCHICALBLOCK
+                (string "YES"))
+              (property
+                (rename IMPLEMENTATION "Implementation")
+                (string "PWR"))
+              (transform
+                (origin
+                  (pt 500 -500))))
+            (instance LOST1
+              (viewRef LOSTBLK
+                (cellRef LOSTBLK))
+              (designator
+                (stringDisplay "LOST"))
+              (property HIERARCHICALBLOCK
+                (string "YES")))
+            (net VIN
+              (joined
+                (portRef &1
+                  (instanceRef INS10))
+                (portRef VIN
+                  (instanceRef PWR1))))
+            (net VOUT
+              (joined
+                (portRef &2
+                  (instanceRef INS10))
+                (portRef VOUT
+                  (instanceRef PWR1))))
+            (pageSize
+              (rectangle
+                (pt 0 -1100)
+                (pt 1700 0))))))))
+  (design TOP
+    (cellRef TOP
+      (libraryRef HIER))))

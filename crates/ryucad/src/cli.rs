@@ -44,6 +44,12 @@ struct Cli {
     /// document.
     #[arg(long, global = true)]
     progress: bool,
+    /// Print the request this command would send, as a batch op
+    /// ({"method", "params"}), and exit without sending it: paste it into
+    /// `ryucad batch`'s ops, or the Python client's ryucad.op(method,
+    /// **params).
+    #[arg(long, global = true)]
+    print_request: bool,
     /// Mark what this write assumed, a value you took from no source or
     /// measurement (an uncertainty mark, design 1087). Repeatable, each
     /// with its --confirm.
@@ -66,11 +72,15 @@ struct Cli {
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Command {
-    /// Create a project in this folder.
+    /// Create a project in this folder, with an AGENTS.md (and a CLAUDE.md
+    /// naming it) for the agents that work in it.
     Init {
         /// The unit for bare numbers.
         #[arg(long, value_parser = unit)]
         unit: Option<Unit>,
+        /// Write no AGENTS.md (and no CLAUDE.md pointing at it).
+        #[arg(long)]
+        no_agents_md: bool,
     },
     /// Create, delete or list parts.
     #[command(subcommand)]
@@ -103,6 +113,19 @@ enum Command {
     /// Hole tools that need no model.
     #[command(subcommand)]
     Hole(HoleCmd),
+    /// Every form of a part's sheet-metal solid, patterns expanded: its ref,
+    /// shape, direction, note, centre, flange, faces, and its least
+    /// clearances in the flat to a bend line, the outline, a hole and another form.
+    Forms {
+        part: String,
+        /// Only this solid's forms.
+        solid: Option<String>,
+        /// One row per form as CSV.
+        #[arg(long)]
+        csv: bool,
+        #[command(flatten)]
+        rev: RevArg,
+    },
     /// Every hole of a part, patterns and mirrors expanded: its ref, spec, type,
     /// position, axis, sizes, depths, thread, faces and feature.
     Holes {
@@ -416,7 +439,8 @@ enum Command {
         /// projected: the distance in the plane square to --onto (two points).
         #[arg(long)]
         in_plane: bool,
-        /// The components' frame: world, a datum plane, a planar face, or view:<name>.
+        /// The components' frame: world, a coordinate system (a point's coordinates
+        /// too), a datum plane, a planar face, or view:<name>.
         #[arg(long)]
         frame: Option<String>,
         /// The text's unit (mm, in, …); SI numbers are unchanged.
@@ -449,6 +473,10 @@ enum Command {
         /// for more.
         #[arg(long = "instance", value_name = "PATH")]
         instances: Vec<String>,
+        /// Leave out pairs with a side under this instance path (a camera's field cone, a
+        /// cable envelope); repeat for more.
+        #[arg(long = "exclude", value_name = "PATH")]
+        exclude: Vec<String>,
         /// Pairs whose boxes come within this length (5 mm).
         #[arg(long, value_name = "LENGTH")]
         below: Option<String>,
@@ -1030,9 +1058,10 @@ enum Command {
     /// array of ops; the flags override it. An op is any model edit (what
     /// `annotations propose` takes: feature, sketch, param, assembly move,
     /// appearance, materials, props, bom renumber, views, explodes, motions,
-    /// drawings) or part.create or part.delete, with the params `--json`
-    /// help and the protocol name. Each op sees what the ones before it
-    /// wrote. The first refusal stops the batch and nothing is written
+    /// drawings) or part.create or part.delete, with its protocol name and
+    /// params, which --print-request prints for any command (`ryucad
+    /// --print-request feature add …`). Each op sees what the ones before
+    /// it wrote. The first refusal stops the batch and nothing is written
     /// (its error says which op, in details.op). The answer gives each op's
     /// own answer, each part's status (created, updated, unchanged or
     /// deleted, judged from the bytes) and revision, the files written,
@@ -1100,6 +1129,20 @@ enum Command {
     /// base in. Needs a GitHub token (RYUCAD_REVIEW_TOKEN, GH_TOKEN or gh).
     #[command(subcommand)]
     Review(ReviewCmd),
+    /// Print ryucad's guides for agents as Markdown: the workflow, recipes,
+    /// errors and pitfalls (the skills `ryucad skills install` installs).
+    /// With no TOPIC, the list. Needs no project or daemon.
+    Docs {
+        /// A skill (ryucad-parts, or parts), one of its references
+        /// (parts/holes), or a reference's own name when only one skill has
+        /// it (holes).
+        topic: Option<String>,
+    },
+    /// ryucad's agent skills: list them, or install them where Claude Code
+    /// finds them ($CLAUDE_CONFIG_DIR/skills, else ~/.claude/skills). The
+    /// installers install them; `ryucad docs` prints them.
+    #[command(subcommand)]
+    Skills(SkillsCmd),
     /// Print the ryucad, ryukei and protocol versions.
     Version,
     /// Every error code with its exit code, title and the detail keys it
@@ -1108,6 +1151,23 @@ enum Command {
     Errors {
         /// One code, such as not_found.
         code: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum SkillsCmd {
+    /// The skills this build ships, and whether each is installed in the
+    /// default folder: installed, stale (another version), missing, or
+    /// foreign (a folder of that name ryucad didn't write).
+    List,
+    /// Write the skills into the default folder, or --dir, replacing only
+    /// folders ryucad wrote (each carries .ryucad-skill); a folder of the
+    /// same name without it is left alone, with a warning.
+    Install {
+        /// The folder to install into, instead of ~/.claude/skills. (Its
+        /// own id: `dir` is -C's, a global.)
+        #[arg(long = "dir", id = "into", value_name = "DIR")]
+        into: Option<PathBuf>,
     },
 }
 
@@ -1576,13 +1636,23 @@ enum AssemblyCmd {
         /// Check each step for instances that collide and don't at rest.
         #[arg(long)]
         interference: bool,
-        /// Report each step's closest moving pair.
+        /// Report each step's smallest real gap: between moving instances that no mate
+        /// joins and that don't touch (touching pairs are listed as contacts), and the
+        /// sweep's smallest. Give --below: the smallest real gap is often past the default
+        /// reach.
         #[arg(long)]
         clearance: bool,
         /// How far clearance looks (a length; by default a hundredth of
         /// the assembly's diagonal).
         #[arg(long, value_name = "LENGTH", requires = "clearance")]
         below: Option<String>,
+        /// Leave out pairs with a side under this instance path (a camera's field cone, a
+        /// cable envelope); repeat for more.
+        #[arg(long = "exclude", value_name = "PATH", requires = "clearance")]
+        exclude: Vec<String>,
+        /// Keep pairs a mate joins (a carriage on its rail), left out by default.
+        #[arg(long, requires = "clearance")]
+        mated: bool,
         /// Give each step's moved instances' poses.
         #[arg(long)]
         poses: bool,
@@ -1635,8 +1705,9 @@ enum FeatureCmd {
     /// blends` lists them); a resize_blend (--face repeated, with --radius, or --form,
     /// --d, --d1, --d2, --angle and --chamfer-face; or --groups) giving blends a new
     /// size and keeping their names; a
-    /// mirror (--solid, --plane, --operation) of a whole solid, joined to
-    /// it unless told otherwise; a split (--target, --plane, or --tool
+    /// mirror (--solid, --plane, --operation, --no-keep) of a whole solid,
+    /// joined to it unless told otherwise, a new copy dropping its source
+    /// with --no-keep; a split (--target, --plane, or --tool
     /// BODY, or --tool-face FACE...; --flip, --keep): the target keeps the
     /// side behind, `--keep behind` trims it, `--keep both` founds what is
     /// in front; a base flange (--sketch, --thickness,
@@ -1647,7 +1718,17 @@ enum FeatureCmd {
     /// edges; an unfold (--target, --fixed-face, --only repeated,
     /// --k-factor, --deduction or --bend-allowance, --bend FACE=FORM:VALUE
     /// repeated) laying a sheet metal solid flat; a refold (--target,
-    /// --unfold, --only) folding it back; a fill (--edge, --curve in
+    /// --unfold, --only) folding it back; a form (--sketch, --point
+    /// repeated, --shape lanced_bridge with --length --width --height
+    /// --ramp-angle or --ramp-length [--kerf] [--open-side], --shape louvre
+    /// with --length --width --height --open-side [--kerf], --shape dimple
+    /// with --diameter --depth [--angle] [--hole-diameter], --shape
+    /// extruded_hole with --diameter --height, --shape bead with --path
+    /// E1,E2 --width --depth [--profile flat] [--ends] [--ramp-angle or
+    /// --ramp-length for ramp ends], --shape offset with --loop
+    /// (repeated) --height --ramp-angle or --ramp-length, or --shape
+    /// flanged_cutout with --loop --height; [--rotation]
+    /// [--direction down] [--radius]) pressed into one; a fill (--edge, --curve in
     /// order, --tangent after an edge, --tolerance, --angle) spanning
     /// edges and curves; an extract (--face, repeated) of a body's faces as
     /// a sheet; a sew (--sheet, repeated, --tolerance, --no-solid) of
@@ -1670,8 +1751,9 @@ enum FeatureCmd {
     /// --z, --x); a delete_body (--solid, repeated) taking solids out of the
     /// part's result; or, in an assembly, an instance (--of, --rev, --origin, --z,
     /// --x, --fixed), a mate
-    /// (--form fastened, revolute, slider, cylindrical, planar or ball, --a, --b,
-    /// --a-offset, --b-offset, --angle, --distance, and stops --angle-min, --angle-max,
+    /// (--form fastened, revolute, slider, cylindrical, planar or ball, --a, --b, at an
+    /// entity, a datum, a part's origin or a subassembly's own frame,
+    /// --a-offset, --b-offset, --axis x|y|z, --angle, --distance, and stops --angle-min, --angle-max,
     /// --distance-min, --distance-max) or an instance pattern (--instance,
     /// --form linear or circular, as a pattern's, its directions and axis x, y, z or a
     /// connector; or --form feature (--on <asm>/<instance>/<pattern or hole>, --from) or
@@ -2722,7 +2804,7 @@ enum DrawingViewCmd {
 enum DrawingDimCmd {
     /// A dimension on a view: linear (--a, --b, --along), angular (--a,
     /// --b), radius or diameter (--of), ordinate (--datum, --of,
-    /// --along), chamfer or hole_callout (--of). Entities are
+    /// --along), chamfer, hole_callout or form_callout (--of). Entities are
     /// `<solid>/<name>` (in an assembly `<instance>/…/<solid>/<name>`) or
     /// a datum's ID.
     Add {
@@ -2730,7 +2812,7 @@ enum DrawingDimCmd {
         drawing: String,
         #[arg(long)]
         view: String,
-        #[arg(long = "type", required_unless_present = "measure", value_parser = ["linear", "angular", "radius", "diameter", "ordinate", "chamfer", "hole_callout"])]
+        #[arg(long = "type", required_unless_present = "measure", value_parser = ["linear", "angular", "radius", "diameter", "ordinate", "chamfer", "hole_callout", "form_callout"])]
         kind: Option<String>,
         /// A saved measurement as the dimension (35.E): its picks and mode
         /// give the type and references; a copy, not a link.
@@ -3349,6 +3431,8 @@ struct FieldArgs {
     /// A revolve's axis: a line of its sketch, or a straight edge in the sketch's plane
     /// (<part>/<feature>/<name>). A circular pattern's: x, y, z, or a straight or
     /// circular edge or a cylindrical or conical face.
+    /// A mate's (revolute, slider, cylindrical, planar): x, y or z of its connectors'
+    /// frames, the one it turns about or slides along (z by default; z or "" clears it).
     #[arg(long, value_name = "AXIS")]
     axis: Option<String>,
     /// A revolve's angle: 90, "90 deg", or full; a chamfer's angle to its face
@@ -3571,21 +3655,26 @@ struct FieldArgs {
     #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
     fixed: Option<bool>,
     /// A mate's first connector: an entity of an occurrence,
-    /// <assembly>/<instance>/.../<solid>/<name> as inspect gives it, or an occurrence's
-    /// own frame, <assembly>/<instance>/...; a pattern's copy is <pattern>:<i>/<seed>.
+    /// <assembly>/<instance>/.../<solid>/<name> as inspect gives it; a datum of the part
+    /// at its end, <assembly>/<instance>/.../<datum>; or an occurrence's own frame,
+    /// <assembly>/<instance>/..., a part's origin or a subassembly's own frame. A
+    /// pattern's copy is <pattern>:<i>/<seed>.
     #[arg(long, value_name = "CONNECTOR")]
     a: Option<String>,
     /// A mate's second connector, as --a: its frame follows --a's.
     #[arg(long, value_name = "CONNECTOR")]
     b: Option<String>,
     /// --a's offset in its own axes as JSON: {"origin": ["0", "0", "2 mm"], "rotate":
-    /// "90 deg", "flip": true}, any part; {} for none.
+    /// "90 deg", "flip": true}, any part; rotate is a turn about z, or a list of turns
+    /// about the frame's own axes in order, [{"about": "y", "angle": "90 deg"}, …]; {}
+    /// for none.
     #[arg(long, value_name = "JSON", value_parser = json_object)]
     a_offset: Option<Value>,
     /// --b's offset, as --a-offset.
     #[arg(long, value_name = "JSON", value_parser = json_object)]
     b_offset: Option<Value>,
-    /// A slider's, cylindrical or planar mate's distance along --a's z ("" to let it go).
+    /// A slider's, cylindrical or planar mate's distance along its axis of --a's frame (z
+    /// unless --axis) ("" to let it go).
     #[arg(long, value_name = "QUANTITY", allow_hyphen_values = true)]
     distance: Option<String>,
     /// A mate's stop below its free angle, an angle: -6deg ("" to clear it).
@@ -3695,6 +3784,26 @@ struct FieldArgs {
     /// What a projection point is projected onto: a plane or an axis.
     #[arg(long, value_name = "REFERENCE")]
     onto: Option<String>,
+    /// A points coordinate system's point its x runs towards.
+    #[arg(long = "on-x", value_name = "POINT")]
+    on_x: Option<String>,
+    /// A points coordinate system's point on its y's side.
+    #[arg(long = "in-xy", value_name = "POINT")]
+    in_xy: Option<String>,
+    /// An offset coordinate system's move along its from's axes: 0,0,10mm.
+    #[arg(long, value_name = "X,Y,Z", value_parser = triple, allow_hyphen_values = true)]
+    translate: Option<[String; 3]>,
+    /// Take an offset coordinate system's translate away.
+    #[arg(long, conflicts_with = "translate")]
+    no_translate: bool,
+    /// An offset coordinate system's turn about its own (moving) axis:
+    /// AXIS=ANGLE, x=90deg; repeat for each, in order (given, they replace
+    /// its turns).
+    #[arg(long = "rotate", value_name = "AXIS=ANGLE", value_parser = param)]
+    rotate: Vec<(String, String)>,
+    /// Take an offset coordinate system's turns away.
+    #[arg(long, conflicts_with = "rotate")]
+    no_rotate: bool,
     /// Turn a datum plane's normal, or a datum axis's direction (or --flip false); a
     /// split's plane, turned: the target keeps the side behind it. A draft's: a face it
     /// drafts against its pull, <part>/<solid>/<name>; repeat for each (given, they
@@ -3746,9 +3855,54 @@ struct FieldArgs {
     /// A helix's number of turns.
     #[arg(long, value_name = "NUMBER")]
     turns: Option<String>,
-    /// A helix's height along its axis.
+    /// A helix's height along its axis; a bridge's height.
     #[arg(long, value_name = "QUANTITY")]
     height: Option<String>,
+    /// A form's shape: lanced_bridge, dimple, louvre, extruded_hole, bead, offset or
+    /// flanged_cutout.
+    #[arg(long, value_name = "SHAPE")]
+    shape: Option<String>,
+    /// A bridge's width.
+    #[arg(long, value_name = "QUANTITY")]
+    width: Option<String>,
+    /// A bridge's lances' kerf (0.1 mm unless given).
+    #[arg(long, value_name = "QUANTITY")]
+    kerf: Option<String>,
+    /// The ramps' angle from the sheet: a bridge's, an offset's, or a
+    /// flat bead's ramp ends' ("" clears a bead's ramp).
+    #[arg(
+        long = "ramp-angle",
+        value_name = "ANGLE",
+        conflicts_with = "ramp_length"
+    )]
+    ramp_angle: Option<String>,
+    /// The ramps' run along the sheet: a bridge's, an offset's, or a flat
+    /// bead's ramp ends' ("" clears a bead's ramp).
+    #[arg(long = "ramp-length", value_name = "QUANTITY")]
+    ramp_length: Option<String>,
+    /// How far a form's length turns from its sketch's x.
+    #[arg(long, value_name = "ANGLE")]
+    rotation: Option<String>,
+    /// A dimple's pierced hole's diameter.
+    #[arg(long = "hole-diameter", value_name = "QUANTITY")]
+    hole_diameter: Option<String>,
+    /// The side a louvre or one-sided bridge is lanced open on: left or right of its
+    /// length, seen from its sketch's side ("" for both, a bridge's).
+    #[arg(long = "open-side", value_name = "SIDE")]
+    open_side: Option<String>,
+    /// A bead's cross-section: round (the default) or flat.
+    #[arg(long, value_name = "PROFILE")]
+    profile: Option<String>,
+    /// A bead's ends: round (the default), open (running out through a flange's edge),
+    /// square (its section mitred across the end) or ramp (a flat bead's floor rising to
+    /// the sheet, at --ramp-angle or over --ramp-length); one kind for both, or the
+    /// start's and the end's (open,round).
+    #[arg(long, value_name = "KIND[,KIND]")]
+    ends: Option<String>,
+    /// An offset's loop entities that run along a flange's edge, with no ramp there
+    /// (E5[,E6]; "" for none).
+    #[arg(long = "open-along", value_name = "ENTITY[,ENTITY]")]
+    open_along: Option<String>,
     /// A helix's hand: right (the default) or left.
     #[arg(long, value_name = "HAND")]
     hand: Option<String>,
@@ -3890,9 +4044,15 @@ struct FieldArgs {
     #[arg(long = "solid", value_name = "SOLID")]
     solid: Vec<String>,
     /// Which sides of its plane a split keeps: both (the side in front founds a solid
-    /// named by the split, the default) or behind (a trim).
-    #[arg(long, value_name = "SIDES")]
+    /// named by the split, the default) or behind (a trim). A mirror whose copy is new:
+    /// true keeps its source (the default; on an edit, puts it back).
+    #[arg(long, value_name = "SIDES", conflicts_with = "no_keep")]
     keep: Option<String>,
+    /// A mirror whose copy is new (--operation new) drops its source from the model, as
+    /// a delete_body after it would: a right-hand part from a left-hand one in one
+    /// feature (#1517).
+    #[arg(long)]
+    no_keep: bool,
     /// A base flange's or unfold's K-factor, 0 to 1: its bend allowance.
     #[arg(long, value_name = "NUMBER", conflicts_with = "deduction")]
     k_factor: Option<String>,
@@ -4471,6 +4631,26 @@ impl FieldArgs {
             onto: self.onto.clone(),
             origin: None,
             x: None,
+            z: None,
+            on_x: self.on_x.clone(),
+            in_xy: self.in_xy.clone(),
+            translate: if self.no_translate {
+                Some(Vec::new())
+            } else {
+                self.translate
+                    .clone()
+                    .map(|t| t.into_iter().map(Value::String).collect())
+            },
+            rotate: if self.no_rotate {
+                Some(Vec::new())
+            } else {
+                (!self.rotate.is_empty()).then(|| {
+                    self.rotate
+                        .iter()
+                        .map(|(a, q)| json!({"about": a, "angle": q}))
+                        .collect()
+                })
+            },
             flip: flip_of(&self.flip, self.no_flip),
             segments: (!self.segments.is_empty()).then(|| {
                 self.segments
@@ -4489,6 +4669,19 @@ impl FieldArgs {
             pitch: self.pitch.clone().map(Value::String),
             turns: self.turns.clone().map(Value::String),
             height: self.height.clone().map(Value::String),
+            shape: self.shape.clone(),
+            width: self.width.clone().map(Value::String),
+            kerf: self.kerf.clone().map(Value::String),
+            ramp: match (&self.ramp_angle, &self.ramp_length) {
+                (Some(a), _) => Some(json!({ "angle": a })),
+                (None, Some(l)) => Some(json!({ "length": l })),
+                _ => None,
+            },
+            rotation: self.rotation.clone().map(Value::String),
+            hole_diameter: self.hole_diameter.clone().map(Value::String),
+            open_side: self.open_side.clone(),
+            profile: self.profile.clone(),
+            open_along: self.open_along.clone().map(Value::String),
             // A helix's --hand, or a tapped hole's --left-hand/--right-hand.
             hand: if self.left_hand {
                 Some("left".into())
@@ -4547,7 +4740,11 @@ impl FieldArgs {
             // Two or more are a delete_body's; one goes as `solid`, which a
             // delete takes as its one.
             solids: (self.solid.len() > 1).then(|| self.solid.clone()),
-            keep: self.keep.clone(),
+            keep: if self.no_keep {
+                Some(false.into())
+            } else {
+                self.keep.clone().map(Into::into)
+            },
             allowance: self
                 .k_factor
                 .clone()
@@ -4580,6 +4777,8 @@ impl FieldArgs {
             },
             ends: if self.no_ends {
                 Some(json!([]))
+            } else if let Some(kinds) = &self.ends {
+                Some(json!(kinds))
             } else {
                 ends_json(&self.end_setbacks, &self.end_reliefs)
             },
@@ -4605,14 +4804,16 @@ impl FieldArgs {
 struct PlacementArgs {
     /// The local origin, three quantities: 0,0,10mm. A datum plane's frame origin
     /// instead, as a point it projects: <part>/<feature>/<name>, <part>/<datum> (""
-    /// for its own).
+    /// for its own); a coordinate system's origin, a point.
     #[arg(long, value_name = "X,Y,Z", value_parser = triple_or_ref, allow_hyphen_values = true)]
     origin: Option<OrRef<[String; 3]>>,
-    /// The local z axis: 0,0,1.
-    #[arg(long, value_name = "X,Y,Z", value_parser = vector, allow_hyphen_values = true)]
-    z: Option<[f64; 3]>,
+    /// The local z axis: 0,0,1. A coordinate system's z instead, as an axis or a
+    /// plane's normal: x, y, z, <part>/<feature>/<name>, <part>/<datum>.
+    #[arg(long, value_name = "X,Y,Z", value_parser = vector_or_ref, allow_hyphen_values = true)]
+    z: Option<OrRef<[f64; 3]>>,
     /// The local x direction: 1,0,0. A datum plane's frame x instead, as an axis it
-    /// projects: x, y, z, <part>/<feature>/<name>, <part>/<datum> ("" for its own).
+    /// projects: x, y, z, <part>/<feature>/<name>, <part>/<datum> ("" for its own); a
+    /// coordinate system's x, an axis.
     #[arg(long, value_name = "X,Y,Z", value_parser = vector_or_ref, allow_hyphen_values = true)]
     x: Option<OrRef<[f64; 3]>>,
 }
@@ -5063,7 +5264,10 @@ impl PlacementArgs {
                 Some(OrRef::Value(o)) => Some(o.clone().map(Value::String)),
                 _ => None,
             },
-            z: self.z,
+            z: match &self.z {
+                Some(OrRef::Value(z)) => Some(*z),
+                _ => None,
+            },
             x: match &self.x {
                 Some(OrRef::Value(x)) => Some(*x),
                 _ => None,
@@ -5072,9 +5276,12 @@ impl PlacementArgs {
         (arg != PlacementArg::default()).then_some(arg)
     }
 
-    /// `fields` with a datum plane's frame origin and x, where they were
-    /// given as references.
+    /// `fields` with a datum plane's frame origin and x, and a coordinate
+    /// system's z, where they were given as references.
     fn frame(&self, mut fields: FeatureFields) -> FeatureFields {
+        if let Some(OrRef::Ref(r)) = &self.z {
+            fields.z = Some(r.clone());
+        }
         if let Some(OrRef::Ref(r)) = &self.origin {
             fields.origin = Some(r.clone());
         }
@@ -5100,6 +5307,8 @@ fn request(cmd: &Command) -> Option<Request> {
     Some(match cmd {
         Command::Init { .. }
         | Command::Version
+        | Command::Docs { .. }
+        | Command::Skills(_)
         | Command::Errors { .. }
         | Command::Daemon(_)
         | Command::Session { .. }
@@ -5190,6 +5399,8 @@ fn request(cmd: &Command) -> Option<Request> {
             interference,
             clearance,
             below,
+            exclude,
+            mated,
             poses,
             refine,
         }) => Request::AssemblySweep {
@@ -5203,6 +5414,8 @@ fn request(cmd: &Command) -> Option<Request> {
             interference: *interference,
             clearance: *clearance,
             below: below.clone(),
+            exclude: exclude.clone(),
+            mated: *mated,
             poses: *poses,
             refine: *refine,
         },
@@ -5372,6 +5585,17 @@ fn request(cmd: &Command) -> Option<Request> {
             offline: *offline,
             dry_run: *dry_run,
             expected_revision: expect.clone(),
+        },
+        Command::Forms {
+            part,
+            solid,
+            csv,
+            rev,
+        } => Request::FormsList {
+            part: part.clone(),
+            solid: solid.clone(),
+            csv: *csv,
+            rev: rev.rev.clone(),
         },
         Command::Holes {
             part,
@@ -6077,10 +6301,12 @@ fn request(cmd: &Command) -> Option<Request> {
         Command::Clearance {
             part,
             instances,
+            exclude,
             below,
         } => Request::Clearance {
             part: part.clone(),
             instances: instances.clone(),
+            exclude: exclude.clone(),
             below: below.clone(),
         },
         Command::Appearance { part, of, rev } => Request::AppearanceGet {
@@ -6782,6 +7008,48 @@ fn batch_request(cmd: &Command, here: &Path) -> Result<Option<Request>> {
 }
 
 /// FILE's JSON, or stdin's for `-`; `usage` when it isn't JSON.
+/// `--print-request`: the op this command would send.
+fn print_request(cli: &Cli) -> Result<Value> {
+    let cmd = &cli.command;
+    let local = || {
+        Error::new(
+            Code::Usage,
+            "this command runs here and sends no request; --print-request prints a model command's",
+        )
+    };
+    if sends_none(cmd) {
+        return Err(local());
+    }
+    let here = here(cli)?;
+    if let Command::Annotations(c) = cmd {
+        annotations_usage(c)?;
+    }
+    if let Command::Drawing(d) = cmd {
+        drawing_request(d)?;
+    }
+    let req = built_request(cli, cmd, &here)?.ok_or_else(local)?;
+    let req = match cmd {
+        Command::Assume { .. } => req,
+        _ => assuming(cli, req)?,
+    };
+    serde_json::to_value(&req).map_err(|e| Error::new(Code::Internal, e.to_string()))
+}
+
+/// The request a command sends, before paths are made absolute and the
+/// author and marks are added; None for a command that sends none.
+fn built_request(cli: &Cli, cmd: &Command, here: &Path) -> Result<Option<Request>> {
+    Ok(match cmd {
+        Command::Assume { pins, comment } => Some(assume_request(cli, pins, comment)?),
+        _ => match batch_request(cmd, here)? {
+            Some(r) => Some(r),
+            None => match ensure_request(cmd, here)? {
+                Some(r) => Some(r),
+                None => request(cmd),
+            },
+        },
+    })
+}
+
 fn json_input(file: &str, here: &Path, what: &str) -> Result<Value> {
     let text = if file == "-" {
         let mut t = String::new();
@@ -6895,6 +7163,8 @@ fn sends_none(cmd: &Command) -> bool {
         cmd,
         Command::Init { .. }
             | Command::Version
+            | Command::Docs { .. }
+            | Command::Skills(_)
             | Command::Errors { .. }
             | Command::Daemon(_)
             | Command::Session { .. }
@@ -6992,8 +7262,18 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         Command::Errors { code } => ryucad::error::details::listing(code.as_deref()),
         // `main` serves a session before `run`.
         Command::Session { .. } => Err(Error::new(Code::Internal, "a session isn't a command")),
-        Command::Init { unit } => {
+        Command::Docs { .. } => Err(Error::new(Code::Internal, "docs print before run")),
+        Command::Skills(SkillsCmd::List) => Ok(ryucad::skills::list()),
+        Command::Skills(SkillsCmd::Install { into }) => {
+            let dir = into.as_deref().map(|d| here.join(d));
+            ryucad::skills::install(dir.as_deref(), warnings)
+        }
+        Command::Init { unit, no_agents_md } => {
             let mut v = server::init(&here, *unit)?;
+            // A guide for the agents that work here (design 1436).
+            let (agents, claude) = ryucad::skills::agents_md(&here, !no_agents_md)?;
+            v["agents_md"] = json!(agents);
+            v["claude_md"] = json!(claude);
             // In a repository, the clone is set up for ryucad too; the
             // project is made either way, and `doctor` says what's missing.
             if ryucad::git::Repo::open(&here)?.is_some() {
@@ -7235,16 +7515,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             }
             // The daemon's folder isn't the caller's: every path the
             // request names is made absolute against `here` (`-C`'s).
-            let req = match cmd {
-                Command::Assume { pins, comment } => assume_request(cli, pins, comment)?,
-                _ => match batch_request(cmd, &here)? {
-                    Some(r) => r,
-                    None => match ensure_request(cmd, &here)? {
-                        Some(r) => r,
-                        None => request(cmd).expect("every other command is a request"),
-                    },
-                },
-            };
+            let req = built_request(cli, cmd, &here)?.expect("every other command is a request");
             let req = client::absolute(req, &here)?;
             let root = find_root(&here)?;
             let me = participant(cli);
@@ -7929,14 +8200,98 @@ fn version_flag(args: &[String]) -> bool {
     !flags.is_empty() && rest.iter().all(|a| *a == "--pretty")
 }
 
+/// What the top-level help says to agents (design 1436; the owner's
+/// ruling: --help points an agent to the skills).
+const AGENT_HELP: &str = "Agents: start with `ryucad docs` (the workflow, recipes, errors and \
+pitfalls), or `ryucad docs <topic>`. `ryucad skills install` puts them in ~/.claude/skills as \
+agent skills (the installers do it for you). For a build of more than a few features, use the \
+Python client: `ryucad docs python`.";
+
+/// Each top-level command's guide, by name; every other is `start`'s.
+const HELP_TOPICS: &[(&str, &str)] = &[
+    ("part", "parts"),
+    ("feature", "parts"),
+    ("param", "parts"),
+    ("equations", "parts"),
+    ("sketch", "parts/sketches"),
+    ("path", "parts"),
+    ("sweep", "parts"),
+    ("hole", "parts/holes"),
+    ("holes", "parts/holes"),
+    ("standards", "parts/holes"),
+    ("forms", "parts/sheet-metal"),
+    ("sheet", "parts/sheet-metal"),
+    ("flat", "parts/sheet-metal"),
+    ("inspect", "parts/edges-and-faces"),
+    ("feature-faces", "parts/edges-and-faces"),
+    ("blends", "parts/blends"),
+    ("assembly", "assemblies"),
+    ("insert", "assemblies"),
+    ("motion", "assemblies"),
+    ("explode", "assemblies"),
+    ("bom", "assemblies"),
+    ("where-used", "assemblies"),
+    ("interference", "assemblies/checks"),
+    ("clearance", "assemblies/checks"),
+    ("export", "deliver/export"),
+    ("import", "deliver/export"),
+    ("drawing", "deliver/drawings"),
+    ("release", "deliver/git-and-releases"),
+    ("pdm", "deliver/git-and-releases"),
+    ("props", "deliver/git-and-releases"),
+    ("diff", "deliver/git-and-releases"),
+    ("merge", "deliver/git-and-releases"),
+    ("git", "deliver/git-and-releases"),
+    ("review", "deliver/git-and-releases"),
+    ("batch", "python"),
+    ("session", "python"),
+    ("render", "start/loop"),
+    ("check", "start/loop"),
+    ("rebuild", "start/loop"),
+    ("mass", "start/loop"),
+    ("measure", "start/loop"),
+    ("errors", "start/errors"),
+];
+
+/// `cmd` with its help ending in `line`, after what it had.
+fn append_help(cmd: clap::Command, line: &str) -> clap::Command {
+    let text = match cmd.get_after_help() {
+        Some(h) => format!("{h}\n\n{line}"),
+        None => line.to_owned(),
+    };
+    cmd.after_help(text)
+}
+
+/// Every command's help ends with `Guide: ryucad docs <topic>`, its
+/// top-level command's topic; the top level's with [`AGENT_HELP`].
+fn with_guides(cmd: clap::Command) -> clap::Command {
+    fn guide(cmd: &mut clap::Command, topic: &str) {
+        let c = std::mem::take(cmd);
+        *cmd = append_help(c, &format!("Guide: ryucad docs {topic}"));
+        for sub in cmd.get_subcommands_mut() {
+            guide(sub, topic);
+        }
+    }
+    let mut cmd = append_help(cmd, AGENT_HELP);
+    for sub in cmd.get_subcommands_mut() {
+        let name = sub.get_name().to_owned();
+        let topic = HELP_TOPICS
+            .iter()
+            .find(|(c, _)| *c == name)
+            .map_or("start", |(_, t)| t);
+        guide(sub, topic);
+    }
+    cmd
+}
+
 /// The command line, parsed as `Cli::try_parse` does, with `feature add
 /// --help` ending with the feature registry's types.
 fn parse_with_types() -> std::result::Result<Cli, clap::Error> {
     use clap::{CommandFactory, FromArgMatches};
     let types = crate::feature::type_list();
-    let mut cmd = Cli::command().mut_subcommand("feature", |f| {
+    let mut cmd = with_guides(Cli::command().mut_subcommand("feature", |f| {
         f.mut_subcommand("add", |a| a.after_help(types))
-    });
+    }));
     let mut matches = cmd.try_get_matches_from_mut(std::env::args_os())?;
     Cli::from_arg_matches_mut(&mut matches).map_err(|e| e.format(&mut cmd))
 }
@@ -7977,6 +8332,20 @@ pub fn main() -> ExitCode {
         && let Err(e) = read_in_order(&args, fields)
     {
         return finish(Err(e), Vec::new(), cli.pretty);
+    }
+    // Docs are for the agent to read: Markdown, not the envelope.
+    if let Command::Docs { topic } = &cli.command {
+        return match ryucad::skills::docs(topic.as_deref()) {
+            Ok(md) => {
+                use std::io::Write;
+                let _ = std::io::stdout().lock().write_all(md.as_bytes());
+                ExitCode::SUCCESS
+            }
+            Err(e) => finish(Err(e), Vec::new(), cli.pretty),
+        };
+    }
+    if cli.print_request {
+        return finish(print_request(&cli), Vec::new(), cli.pretty);
     }
     // Git reads a textconv's output as the file's text, not JSON.
     if let Command::Git(GitCmd::Textconv { file }) = &cli.command {
@@ -8027,6 +8396,14 @@ pub fn main() -> ExitCode {
     }
     let mut warnings = Vec::new();
     let outcome = run(&cli, &mut warnings);
+    // The agent's skills are the user's, not the project's: a warning,
+    // never an issue that makes the project unhealthy.
+    if outcome.is_ok()
+        && matches!(&cli.command, Command::Doctor { repairs, .. } if repairs.is_empty())
+        && let Some(w) = ryucad::skills::stale_warning()
+    {
+        warnings.push(w);
+    }
     finish(outcome, warnings, cli.pretty)
 }
 
@@ -8195,6 +8572,61 @@ mod tests {
             .expect("a thread")
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    }
+
+    #[test]
+    fn skills_parse_against_the_cli() {
+        on_cli_stack(|| {
+            use ryu_doc::skills::testing;
+            let mut n = 0;
+            for (path, text) in crate::skills::FILES {
+                for b in testing::blocks(text).iter().filter(|b| b.lang == "sh") {
+                    let cmds = testing::commands(&b.body, "ryucad")
+                        .unwrap_or_else(|e| panic!("{path}:{}: {e}", b.line));
+                    for args in cmds {
+                        n += 1;
+                        if let Err(e) = Cli::try_parse_from(&args) {
+                            panic!("{path}:{}: {args:?}: {e}", b.line);
+                        }
+                    }
+                }
+            }
+            assert!(n > 50, "only {n} commands in the skills");
+        });
+    }
+
+    #[test]
+    fn every_command_names_its_guide() {
+        on_cli_stack(|| {
+            use clap::CommandFactory;
+            let cmd = with_guides(Cli::command());
+            let top = cmd.get_after_help().unwrap().to_string();
+            assert!(
+                top.contains("`ryucad docs`") && top.contains("ryucad skills install"),
+                "{top}"
+            );
+            assert!(top.contains("ryucad docs python"), "{top}");
+            fn walk(c: &clap::Command, path: &str) {
+                for sub in c.get_subcommands() {
+                    let path = format!("{path} {}", sub.get_name());
+                    let help = sub
+                        .get_after_help()
+                        .map(|h| h.to_string())
+                        .unwrap_or_default();
+                    let last = help.lines().last().unwrap_or("");
+                    let topic = last
+                        .strip_prefix("Guide: ryucad docs ")
+                        .unwrap_or_else(|| panic!("{path}: no guide line in {help:?}"));
+                    let s = crate::skills::shipped();
+                    assert!(
+                        matches!(ryu_doc::skills::topic(&s, topic), Ok(Some(_))),
+                        "{path}: {topic} is no docs topic"
+                    );
+                    walk(sub, &path);
+                }
+            }
+            walk(&cmd, "ryucad");
+        });
     }
 
     #[test]
@@ -9074,5 +9506,240 @@ mod tests {
             pick_arg("@0,-5,10mm"),
             json!({"point": ["0", "-5", "10mm"]})
         );
+    }
+
+    #[test]
+    fn a_form_callout_is_a_dimension_type() {
+        on_cli_stack(|| {
+            Cli::try_parse_from([
+                "ryucad",
+                "drawing",
+                "dim",
+                "add",
+                "p",
+                "d",
+                "--view",
+                "v1",
+                "--type",
+                "form_callout",
+                "--of",
+                "plate/0123456789abcdef0123456789abcdef",
+            ])
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn a_beads_path_and_an_offsets_loop_are_flags() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct W {
+            #[command(flatten)]
+            f: FieldArgs,
+        }
+        let w = W::try_parse_from([
+            "x",
+            "--shape",
+            "bead",
+            "--sketch",
+            "s",
+            "--path",
+            "l1,a1,l2",
+            "--width",
+            "6mm",
+            "--depth",
+            "2mm",
+            "--profile",
+            "flat",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["path"], "l1,a1,l2");
+        assert_eq!(v["profile"], "flat");
+        let w = W::try_parse_from([
+            "x",
+            "--shape",
+            "offset",
+            "--sketch",
+            "s",
+            "--loop",
+            "l5",
+            "--height",
+            "2mm",
+            "--ramp-angle",
+            "45deg",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["loops"], serde_json::json!(["l5"]));
+    }
+
+    #[test]
+    fn a_beads_square_and_ramp_ends_and_its_ramp_are_flags() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct W {
+            #[command(flatten)]
+            f: FieldArgs,
+        }
+        let w = W::try_parse_from([
+            "x",
+            "--shape",
+            "bead",
+            "--sketch",
+            "t",
+            "--path",
+            "l1",
+            "--width",
+            "10mm",
+            "--depth",
+            "3mm",
+            "--profile",
+            "flat",
+            "--ends",
+            "ramp,square",
+            "--ramp-angle",
+            "30deg",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["ends"], "ramp,square");
+        assert_eq!(v["ramp"], serde_json::json!({"angle": "30deg"}));
+    }
+
+    #[test]
+    fn a_beads_ends_and_an_offsets_open_along_are_flags() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct W {
+            #[command(flatten)]
+            f: FieldArgs,
+        }
+        let w = W::try_parse_from([
+            "x",
+            "--shape",
+            "bead",
+            "--sketch",
+            "t",
+            "--path",
+            "l1",
+            "--width",
+            "6mm",
+            "--depth",
+            "2mm",
+            "--ends",
+            "open,round",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["ends"], "open,round");
+        let w = W::try_parse_from([
+            "x",
+            "--shape",
+            "offset",
+            "--sketch",
+            "t",
+            "--loop",
+            "r1",
+            "--height",
+            "3mm",
+            "--ramp-angle",
+            "45deg",
+            "--open-along",
+            "r1,r5",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["open_along"], "r1,r5");
+    }
+
+    #[test]
+    fn a_louvres_open_side_and_an_extruded_holes_sizes_are_flags() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct W {
+            #[command(flatten)]
+            f: FieldArgs,
+        }
+        let w = W::try_parse_from([
+            "x",
+            "--shape",
+            "louvre",
+            "--sketch",
+            "s",
+            "--point",
+            "p1",
+            "--length",
+            "20mm",
+            "--width",
+            "6mm",
+            "--height",
+            "3mm",
+            "--open-side",
+            "right",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["shape"], "louvre");
+        assert_eq!(v["open_side"], "right");
+        let w = W::try_parse_from([
+            "x",
+            "--shape",
+            "extruded_hole",
+            "--sketch",
+            "s",
+            "--point",
+            "p1",
+            "--diameter",
+            "6mm",
+            "--height",
+            "3mm",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["diameter"], "6mm");
+        assert_eq!(v["height"], "3mm");
+    }
+
+    #[test]
+    fn a_forms_flags_become_its_fields() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct W {
+            #[command(flatten)]
+            f: FieldArgs,
+        }
+        let w = W::try_parse_from([
+            "x",
+            "--shape",
+            "lanced_bridge",
+            "--sketch",
+            "s",
+            "--point",
+            "p1",
+            "--length",
+            "25mm",
+            "--width",
+            "6mm",
+            "--height",
+            "5mm",
+            "--ramp-angle",
+            "45deg",
+            "--kerf",
+            "0.2mm",
+            "--rotation",
+            "30deg",
+            "--direction",
+            "down",
+        ])
+        .unwrap();
+        let v = serde_json::to_value(w.f.to_fields(Some("form"))).unwrap();
+        assert_eq!(v["shape"], "lanced_bridge");
+        assert_eq!(v["width"], "6mm");
+        assert_eq!(v["ramp"], serde_json::json!({"angle": "45deg"}));
+        assert_eq!(v["kerf"], "0.2mm");
+        assert_eq!(v["rotation"], "30deg");
+        assert_eq!(v["direction"], "down");
+        assert_eq!(v["points"], serde_json::json!(["p1"]));
     }
 }

@@ -1,6 +1,7 @@
 //! Bodies and names shared by the blend's tests.
 
 use crate::geom::Rigid;
+use crate::name::Derive;
 use crate::name::{FaceRole, Name, OpKey, Role};
 use crate::primitive;
 use crate::topo::{Body, EntityId, FaceId};

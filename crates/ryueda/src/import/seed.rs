@@ -26,12 +26,14 @@ pub fn snap(v: i64) -> i64 {
 
 /// The seed layout of a block from its drawing: `keys` gives each drawn
 /// part's layout key. Returns the layout, the parts left out (by layout
-/// key) and how many places snapped.
+/// key, each with the first hard rule its drawn place broke and that
+/// rule's message) and how many
+/// places snapped.
 pub fn layout(
     block: &Block,
     d: &Drawing,
     keys: &BTreeMap<(Key, Option<u32>), String>,
-) -> (Layout, Vec<String>, usize) {
+) -> (Layout, Vec<(String, &'static str, String)>, usize) {
     let mut l = Layout::default();
     // Side by side as the engine puts a block's sheets
     // (`ryusch::engine::SHEET_GAP` between each drawing area and the next).
@@ -62,26 +64,31 @@ pub fn layout(
             },
         );
     }
-    let mut out = Vec::new();
+    let mut out: BTreeMap<String, (&'static str, String)> = BTreeMap::new();
     loop {
-        let broken: Vec<String> = ryusch::rules::check(block, &l)
+        let broken: Vec<(String, &'static str, String)> = ryusch::rules::check(block, &l)
             .into_iter()
             .filter(|v| v.rule != "connected")
-            .flat_map(|v| v.refs)
-            .filter(|r| l.placed.contains_key(r))
+            .flat_map(|v| {
+                let (rule, message) = (v.rule, v.message);
+                v.refs.into_iter().map(move |r| (r, rule, message.clone()))
+            })
+            .filter(|(r, ..)| l.placed.contains_key(r))
             .collect();
         if broken.is_empty() {
             break;
         }
-        for r in broken {
+        for (r, rule, message) in broken {
             if l.placed.remove(&r).is_some() {
-                out.push(r);
+                out.entry(r).or_insert((rule, message));
             }
         }
     }
-    out.sort();
-    out.dedup();
-    (l, out, snapped)
+    (
+        l,
+        out.into_iter().map(|(r, (rule, m))| (r, rule, m)).collect(),
+        snapped,
+    )
 }
 
 #[cfg(test)]

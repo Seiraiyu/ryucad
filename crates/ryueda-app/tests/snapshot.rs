@@ -195,6 +195,28 @@ fn board_looks_as_it_did_dark() {
     looks_as_it_did(&img, "board-dark");
 }
 
+/// The buck's board with in1 current and the other layers dimmed
+/// (ryueda 19.B, #1582): the ground plane on top, its vias' holes cut and
+/// their edges ringed, the layer bar over the tile.
+#[test]
+fn board_single_layer_looks_as_it_did_dark() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("snapshot-board-single");
+    let mut h = board_loaded(&root, true);
+    let b = h.state_mut().opened_mut().unwrap().board.as_mut().unwrap();
+    b.layers.current = Some("copper.in1".into());
+    b.layers.single = ryueda_app::core::board::Single::Dim;
+    for _ in 0..4 {
+        h.step();
+    }
+    h.get_by_label("Others dimmed");
+    let img = h.render().unwrap();
+    looks_as_it_did(&img, "board-single-layer-dark");
+}
+
 /// The buck's board compared with HEAD (plan 14.B): marks in the diff
 /// colours, ghosts and the leader dashed, the compare bar over the tile
 /// with its controls named.
@@ -229,6 +251,41 @@ fn board_compare_looks_as_it_did_light() {
     looks_as_it_did(&img, "board-compare-light");
 }
 
+/// Find over the buck's board (ryueda 19.C): the query, its parsed text
+/// and count by kind, its controls named, and the selection filter's
+/// menu in the tab bar.
+#[test]
+fn board_find_looks_as_it_did_light() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("snapshot-board-find");
+    let mut h = board_loaded(&root, false);
+    {
+        let w = h.state_mut().opened_mut().unwrap();
+        w.find.open();
+        w.find.typed("kind=via net=rail:gnd");
+    }
+    let end = Instant::now() + Duration::from_secs(30);
+    while h.state().opened().unwrap().find.shown().is_none() {
+        assert!(Instant::now() < end, "Find never answered");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for _ in 0..4 {
+        h.step();
+    }
+    for label in ["Find", "Recent", "Select", "Close", "Select: all"] {
+        assert!(
+            h.query_all_by_label(label).next().is_some(),
+            "nothing named {label}"
+        );
+    }
+    let img = h.render().unwrap();
+    looks_as_it_did(&img, "board-find-light");
+}
+
 /// The Board tile's controls are named too (plan 14.A).
 #[test]
 fn every_board_control_is_named() {
@@ -238,7 +295,25 @@ fn every_board_control_is_named() {
     }
     let root = buck_board("names-board");
     let h = board_loaded(&root, false);
-    for label in ["Board", "Top", "Bottom", "All", "Copper", "Side", "Layers"] {
+    for label in [
+        "Board",
+        "Top",
+        "Bottom",
+        "All",
+        "Copper",
+        "Side",
+        "Layers",
+        // The layer bar (ryueda 19.B).
+        "top",
+        "in1",
+        "in2",
+        "bottom",
+        "All layers",
+        "More",
+        "copper.in1 colour",
+        // The selection filter (ryueda 19.C).
+        "Select: all",
+    ] {
         assert!(
             h.query_all_by_label(label).next().is_some(),
             "nothing named {label}"
@@ -276,6 +351,7 @@ fn every_control_is_named() {
         "Breakout (breakout)",
         "Changes",
         "History",
+        "Select: all",
     ] {
         assert!(h.query_by_label(label).is_some(), "nothing named {label}");
     }
@@ -494,4 +570,97 @@ fn review_pictures() {
         image::imageops::overlay(&mut sheet, img, i64::from(x), i64::from(y));
     }
     sheet.save(dir.join("review-13b.png")).unwrap();
+}
+
+/// The buck's board with an agent's request on U1, an assumption on C7
+/// and a person's area, and the Comments tile open beside it (ryueda
+/// 19.A): numbered pins in their authors' colours and amber, the area
+/// dashed, the tile's rows and their controls named.
+fn comments_loaded(root: &Path) -> Harness<'static, App> {
+    let mut h = board_loaded(root, false);
+    agent(
+        root,
+        "comment.add",
+        json!({"type": "request", "text": "is U1's thermal pad stitched enough?",
+               "pins": [{"ref": "buck:U1"}], "id": "q1"}),
+    );
+    agent(
+        root,
+        "comment.add",
+        json!({"type": "assumption", "text": "C7 is 0.1 uF per the reference design",
+               "confirm": "the TPS54331 datasheet", "pins": [{"ref": "buck:C7", "field": "value"}],
+               "id": "a1"}),
+    );
+    agent(
+        root,
+        "comment.add",
+        json!({"text": "keep this corner clear",
+               "pins": [{"area": {"board": "buck", "box": [[0, 0], [6000000, 5000000]]}}],
+               "id": "c1"}),
+    );
+    h.state_mut().opened_mut().unwrap().open_comments();
+    let end = Instant::now() + Duration::from_secs(30);
+    while !h
+        .state()
+        .opened()
+        .is_some_and(|w| w.idle() && w.comments.list.len() == 3)
+    {
+        assert!(Instant::now() < end, "the comments never came");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for _ in 0..4 {
+        h.step();
+    }
+    h
+}
+
+#[test]
+fn comments_look_as_they_did_light() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("snapshot-comments");
+    let mut h = comments_loaded(&root);
+    let img = h.render().unwrap();
+    looks_as_it_did(&img, "comments-light");
+}
+
+/// The Comments tile's controls are named (ryueda 19.A).
+#[test]
+fn every_comment_control_is_named() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("names-comments");
+    let h = comments_loaded(&root);
+    for label in [
+        "Comments",
+        "Comment on selection",
+        "Request",
+        "Assume",
+        "Comment on area",
+        "Settled too",
+        "Mine",
+        "Claim",
+        "Resolve",
+        "Confirm",
+        "Corrected",
+        "Reject",
+        "Reply",
+    ] {
+        assert!(
+            h.query_all_by_label(label).next().is_some(),
+            "nothing named {label}"
+        );
+    }
+    let unnamed = h
+        .query_all_by(|n| {
+            n.role() == egui::accesskit::Role::Button
+                && n.label().is_none_or(|l| l.trim().is_empty())
+        })
+        .count();
+    assert_eq!(unnamed, 0, "unnamed buttons");
 }

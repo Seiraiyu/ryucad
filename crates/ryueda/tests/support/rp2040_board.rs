@@ -10,7 +10,12 @@
 //! exception, after the round: the last three commands move J3's, J4's
 //! and J5's designators inside the outline, where ryueda 2.C's
 //! `silk_off_board` (#1280) found them crossing it (left, left and right
-//! edges), so the board stays DRC clean with no warning.
+//! edges), so the board stays DRC clean with no warning. And after them,
+//! by hand for ryueda-release 3p2.A (#1475, #1565): writes the round made
+//! that added an error a later write settled take `--allow-errors`; r144's
+//! via sits straight below U3/13; vsys1, vd22 and vxout move off their own
+//! nets' pads; and U3/57's nine thermal vias are waived (drc_via_in_pad,
+//! "thermal vias in EP, intended").
 
 #![allow(dead_code)]
 
@@ -747,6 +752,8 @@ pub fn script() -> Vec<Vec<String>> {
             "24.5,13.3",
             "--id",
             "v33",
+            // A write that adds a DRC error a later one settles, or a via in a pad (#1565).
+            "--allow-errors",
         ],
         &[
             "board",
@@ -759,6 +766,8 @@ pub fn script() -> Vec<Vec<String>> {
             "25.8,11.2",
             "--id",
             "v22",
+            // A write that adds a DRC error a later one settles, or a via in a pad (#1565).
+            "--allow-errors",
         ],
         &[
             "board",
@@ -771,6 +780,8 @@ pub fn script() -> Vec<Vec<String>> {
             "25.8,11.9",
             "--id",
             "v23",
+            // A write that adds a DRC error a later one settles, or a via in a pad (#1565).
+            "--allow-errors",
         ],
         &[
             "board",
@@ -831,6 +842,8 @@ pub fn script() -> Vec<Vec<String>> {
             "pico",
             "--ops",
             "[{\"net\":\"rail:gnd\",\"at\":[22700000,10200000],\"drill\":300000,\"diameter\":600000,\"id\":\"ep00\"},{\"net\":\"rail:gnd\",\"at\":[22700000,11000000],\"drill\":300000,\"diameter\":600000,\"id\":\"ep01\"},{\"net\":\"rail:gnd\",\"at\":[22700000,11800000],\"drill\":300000,\"diameter\":600000,\"id\":\"ep02\"},{\"net\":\"rail:gnd\",\"at\":[23500000,10200000],\"drill\":300000,\"diameter\":600000,\"id\":\"ep10\"},{\"net\":\"rail:gnd\",\"at\":[23500000,11000000],\"drill\":300000,\"diameter\":600000,\"id\":\"ep11\"},{\"net\":\"rail:gnd\",\"at\":[23500000,11800000],\"drill\":300000,\"diameter\":600000,\"id\":\"ep12\"},{\"net\":\"rail:gnd\",\"at\":[24300000,10200000],\"drill\":300000,\"diameter\":600000,\"id\":\"ep20\"},{\"net\":\"rail:gnd\",\"at\":[24300000,11000000],\"drill\":300000,\"diameter\":600000,\"id\":\"ep21\"},{\"net\":\"rail:gnd\",\"at\":[24300000,11800000],\"drill\":300000,\"diameter\":600000,\"id\":\"ep22\"}]",
+            // A write that adds a DRC error a later one settles, or a via in a pad (#1565).
+            "--allow-errors",
         ],
         &[
             "board",
@@ -1721,6 +1734,8 @@ pub fn script() -> Vec<Vec<String>> {
             "pico",
             "--ops",
             "[{\"net\":\"xin\",\"at\":[30600000,8800000],\"drill\":300000,\"diameter\":600000,\"id\":\"vxin\"},{\"net\":\"xout\",\"at\":[27850000,11000000],\"drill\":300000,\"diameter\":600000,\"id\":\"vxout\"},{\"net\":\"n_c18_1\",\"at\":[32550000,12550000],\"drill\":300000,\"diameter\":600000,\"id\":\"vc18\"},{\"net\":\"rail:gnd\",\"at\":[32300000,8900000],\"drill\":300000,\"diameter\":600000,\"id\":\"gy1\"},{\"net\":\"rail:gnd\",\"at\":[7600000,15500000],\"drill\":300000,\"diameter\":600000,\"id\":\"gr3\"},{\"net\":\"rail:gnd\",\"at\":[2300000,9250000],\"drill\":300000,\"diameter\":600000,\"id\":\"gr4\"},{\"net\":\"rail:gnd\",\"at\":[11000000,14600000],\"drill\":300000,\"diameter\":600000,\"id\":\"gc13\"},{\"net\":\"rail:gnd\",\"at\":[13500000,16800000],\"drill\":300000,\"diameter\":600000,\"id\":\"gu2\"},{\"net\":\"rail:gnd\",\"at\":[17950000,16750000],\"drill\":300000,\"diameter\":600000,\"id\":\"gc16\"}]",
+            // A write that adds a DRC error a later one settles, or a via in a pad (#1565).
+            "--allow-errors",
         ],
         &[
             "board", "route", "pico", "--net", "xin", "--from", "Y1/1", "--to", "via/vxin",
@@ -2110,6 +2125,8 @@ pub fn script() -> Vec<Vec<String>> {
             "pico",
             "--ops",
             "[{\"net\":\"n_j2_a5\",\"at\":[7350000,12700000],\"drill\":300000,\"diameter\":600000,\"id\":\"vcc1\"},{\"net\":\"rail:gnd\",\"at\":[9200000,15600000],\"drill\":300000,\"diameter\":600000,\"id\":\"gc13\"},{\"net\":\"rail:vsys\",\"at\":[8950000,17550000],\"drill\":300000,\"diameter\":600000,\"id\":\"vsys1\"},{\"net\":\"v_en\",\"at\":[11300000,15900000],\"drill\":300000,\"diameter\":600000,\"id\":\"ven1\"},{\"net\":\"rail:v3v3\",\"at\":[17600000,13600000],\"drill\":300000,\"diameter\":600000,\"id\":\"v3c14\"},{\"net\":\"rail:gnd\",\"at\":[14400000,13600000],\"drill\":300000,\"diameter\":600000,\"id\":\"gc14\"},{\"net\":\"aref\",\"at\":[18900000,13750000],\"drill\":300000,\"diameter\":600000,\"id\":\"varef\"},{\"net\":\"rail:v3v3\",\"at\":[16300000,19000000],\"drill\":300000,\"diameter\":600000,\"id\":\"v3c15\"}]",
+            // A write that adds a DRC error a later one settles, or a via in a pad (#1565).
+            "--allow-errors",
         ],
         &[
             "board", "route", "pico", "--net", "n_j2_a5", "--from", "J2/A5", "--to", "via/vcc1",
@@ -2680,6 +2697,8 @@ pub fn script() -> Vec<Vec<String>> {
             "49.0,9.7",
             "--id",
             "vbus6",
+            // A write that adds a DRC error a later one settles, or a via in a pad (#1565).
+            "--allow-errors",
         ],
         &[
             "board",
@@ -2785,8 +2804,11 @@ pub fn script() -> Vec<Vec<String>> {
             "J3/11",
             "--layer",
             "top",
+            // Straight below its pad, clear of its mask gap (#1475): near:
+            // now keeps off a surface pad of its own net, and its nearest
+            // such spot (25.5, 6.75) is in r191's way.
             "--via",
-            "near:U3/13",
+            "25.7,6.65",
             "--to-layer",
             "bottom",
             "--id",
@@ -2983,6 +3005,8 @@ pub fn script() -> Vec<Vec<String>> {
             "pico",
             "--ops",
             "[{\"net\":\"xin\",\"at\":[\"27.9\",\"9.95\"],\"id\":\"vxin\"},{\"net\":\"xout\",\"at\":[\"27.95\",\"10.8\"],\"id\":\"vxout\"},{\"net\":\"rail:gnd\",\"at\":[\"33.6\",\"12.4\"],\"id\":\"gy1\"}]",
+            // A write that adds a DRC error a later one settles, or a via in a pad (#1565).
+            "--allow-errors",
         ],
         &[
             "board", "route", "pico", "--net", "xin", "--from", "U3/20", "--to", "via/vxin",
@@ -3619,6 +3643,8 @@ pub fn script() -> Vec<Vec<String>> {
             "pico",
             "--ops",
             "[{\"net\":\"xin\",\"at\":[\"27.85\",\"10.3\"],\"drill\":\"0.15mm\",\"diameter\":\"0.45mm\",\"id\":\"vxin\"},{\"net\":\"xout\",\"at\":[\"28.0\",\"10.95\"],\"drill\":\"0.15mm\",\"diameter\":\"0.45mm\",\"id\":\"vxout\"},{\"net\":\"gpio8\",\"at\":[\"24.85\",\"6.45\"],\"drill\":\"0.15mm\",\"diameter\":\"0.45mm\",\"id\":\"vgpio8\"},{\"net\":\"gpio9\",\"at\":[\"25.25\",\"5.6\"],\"drill\":\"0.15mm\",\"diameter\":\"0.45mm\",\"id\":\"vgpio9\"},{\"net\":\"gpio15\",\"at\":[\"28.45\",\"9.7\"],\"drill\":\"0.15mm\",\"diameter\":\"0.45mm\",\"id\":\"vgpio15\"}]",
+            // A write that adds a DRC error a later one settles, or a via in a pad (#1565).
+            "--allow-errors",
         ],
         &[
             "board", "route", "pico", "--net", "xin", "--from", "U3/20", "--to", "via/vxin",
@@ -4199,6 +4225,8 @@ pub fn script() -> Vec<Vec<String>> {
             "pico",
             "--ops",
             "[{\"net\":\"rail:gnd\",\"at\":[\"36.2\",\"10.9\"],\"id\":\"gsw1a\"},{\"net\":\"rail:gnd\",\"at\":[\"36.2\",\"15.9\"],\"id\":\"gsw1b\"},{\"net\":\"rail:gnd\",\"at\":[\"41.8\",\"10.9\"],\"id\":\"gsw2a\"},{\"net\":\"rail:gnd\",\"at\":[\"41.8\",\"15.9\"],\"id\":\"gsw2b\"},{\"net\":\"rail:gnd\",\"at\":[\"45.15\",\"11.6\"],\"id\":\"gled\"},{\"net\":\"rail:v3v3\",\"at\":[\"46.9\",\"15.6\"],\"id\":\"v3led\"}]",
+            // A write that adds a DRC error a later one settles, or a via in a pad (#1565).
+            "--allow-errors",
         ],
         &[
             "board",
@@ -4256,6 +4284,8 @@ pub fn script() -> Vec<Vec<String>> {
             "43.6,15.4",
             "--id",
             "vd22",
+            // A write that adds a DRC error a later one settles, or a via in a pad (#1565).
+            "--allow-errors",
         ],
         &[
             "board",
@@ -4480,6 +4510,8 @@ pub fn script() -> Vec<Vec<String>> {
             "pico",
             "--ops",
             "[{\"net\":\"swclk\",\"at\":[\"27.95\",\"11.95\"],\"drill\":\"0.15mm\",\"diameter\":\"0.45mm\",\"id\":\"vswc\"},{\"net\":\"swdio\",\"at\":[\"28.55\",\"12.4\"],\"drill\":\"0.15mm\",\"diameter\":\"0.45mm\",\"id\":\"vswd\"},{\"net\":\"run\",\"at\":[\"29.2\",\"12.8\"],\"drill\":\"0.15mm\",\"diameter\":\"0.45mm\",\"id\":\"vrun\"},{\"net\":\"rail:gnd\",\"at\":[\"27.75\",\"14.1\"],\"drill\":\"0.15mm\",\"diameter\":\"0.45mm\",\"id\":\"gc19\"},{\"net\":\"run\",\"at\":[\"32.1\",\"10.9\"],\"id\":\"vrun1\"},{\"net\":\"run\",\"at\":[\"32.1\",\"16.55\"],\"id\":\"vrun2\"},{\"net\":\"rail:v3v3\",\"at\":[\"32.7\",\"14.05\"],\"drill\":\"0.15mm\",\"diameter\":\"0.45mm\",\"id\":\"v3r9\"},{\"net\":\"rail:v3v3\",\"at\":[\"13.8\",\"10.8\"],\"drill\":\"0.15mm\",\"diameter\":\"0.45mm\",\"id\":\"v3r11\"}]",
+            // A write that adds a DRC error a later one settles, or a via in a pad (#1565).
+            "--allow-errors",
         ],
         &[
             "board", "route", "pico", "--net", "swclk", "--from", "U3/24", "--to", "via/vswc",
@@ -5140,9 +5172,134 @@ pub fn script() -> Vec<Vec<String>> {
         &["board", "place", "pico", "J3", "--ref-at", "1.8,0"],
         &["board", "place", "pico", "J4", "--ref-at", "-1.8,0"],
         &["board", "place", "pico", "J5", "--ref-at", "1.7,-1.3"],
+        // #1475: the via off C13/1 and JP4/1, its pads' own net (drc_via_in_pad).
+        &[
+            "board", "via", "move", "pico", "vsys1", "--to", "9.1,17.5", "--mode", "strict",
+        ],
+        // #1475: the via off D2/2, its pads' own net (drc_via_in_pad).
+        &[
+            "board",
+            "via",
+            "move",
+            "pico",
+            "vd22",
+            "--to",
+            "43.5,15.35",
+            "--mode",
+            "strict",
+        ],
+        // #1475: the via off R10/1, its pads' own net (drc_via_in_pad).
+        &[
+            "board",
+            "via",
+            "move",
+            "pico",
+            "vxout",
+            "--to",
+            "28.2,10.75",
+            "--mode",
+            "strict",
+        ],
+        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "pico",
+            "1360ab8bfad8ddf9",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "pico",
+            "fe07bcafdb0da666",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "pico",
+            "43c3942b612ce8cc",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "pico",
+            "6680f283d16573da",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "pico",
+            "eb8b28808ce53052",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "pico",
+            "edbbfe12ea456c83",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "pico",
+            "57515d1ad04dc69f",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "pico",
+            "2f3e0169a55a39ac",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
+        // U3/57's thermal vias (#1475): drc_via_in_pad, intended.
+        &[
+            "board",
+            "waive",
+            "pico",
+            "f67f9b120388e6a1",
+            "--reason",
+            "thermal vias in EP, intended",
+        ],
     ];
     commands
         .iter()
         .map(|c| c.iter().map(|s| (*s).to_owned()).collect())
+        .collect()
+}
+
+/// The board placed, poured and ruled, with none of its copper (ryueda
+/// 17.C's fanout and 17.D's round start here): [`script`] without its
+/// routes, pairs, tunes, tracks and vias, and the waivers of its thermal
+/// vias' findings (#1475), which waive nothing without them.
+pub fn placed() -> Vec<Vec<String>> {
+    script()
+        .into_iter()
+        .filter(|c| {
+            !matches!(
+                c[1].as_str(),
+                "route" | "pair" | "tune" | "track" | "via" | "waive"
+            )
+        })
         .collect()
 }

@@ -301,6 +301,11 @@ pub enum Kind {
     HoleCallout {
         of: String,
     },
+    /// A form's face (ryucad 42.C): its shape, sizes and count from its
+    /// feature.
+    FormCallout {
+        of: String,
+    },
     CentreMark {
         of: String,
     },
@@ -372,7 +377,7 @@ pub struct Annotation {
 }
 
 /// Every type, its key letter and whether it is a dimension.
-pub const TYPES: [(&str, char, bool); 16] = [
+pub const TYPES: [(&str, char, bool); 17] = [
     ("linear", 'd', true),
     ("angular", 'd', true),
     ("radius", 'd', true),
@@ -380,6 +385,7 @@ pub const TYPES: [(&str, char, bool); 16] = [
     ("ordinate", 'd', true),
     ("chamfer", 'd', true),
     ("hole_callout", 'd', true),
+    ("form_callout", 'd', true),
     ("centre_mark", 'c', false),
     ("centre_line", 'c', false),
     ("note", 'n', false),
@@ -779,6 +785,7 @@ impl Annotation {
             Kind::Ordinate { .. } => "ordinate",
             Kind::Chamfer { .. } => "chamfer",
             Kind::HoleCallout { .. } => "hole_callout",
+            Kind::FormCallout { .. } => "form_callout",
             Kind::CentreMark { .. } => "centre_mark",
             Kind::CentreLine { .. } => "centre_line",
             Kind::Note { .. } => "note",
@@ -828,6 +835,7 @@ impl Annotation {
             | Kind::Diameter { of }
             | Kind::Chamfer { of }
             | Kind::HoleCallout { of }
+            | Kind::FormCallout { of }
             | Kind::CentreMark { of } => out.push(("of", of)),
             Kind::CentreLine { of, to } => {
                 out.push(("of", of));
@@ -882,6 +890,7 @@ impl Annotation {
             | Kind::Diameter { of }
             | Kind::Chamfer { of }
             | Kind::HoleCallout { of }
+            | Kind::FormCallout { of }
             | Kind::CentreMark { of }
             | Kind::Balloon { of } => v["of"] = json!(of),
             Kind::Ordinate { datum, of, along } => {
@@ -1058,6 +1067,9 @@ impl Annotation {
                 of: take_entity(&mut o, "of")?,
             },
             "hole_callout" => Kind::HoleCallout {
+                of: take_entity(&mut o, "of")?,
+            },
+            "form_callout" => Kind::FormCallout {
                 of: take_entity(&mut o, "of")?,
             },
             "centre_mark" => Kind::CentreMark {
@@ -1289,7 +1301,10 @@ impl Annotation {
         };
         let dimension = TYPES.iter().find(|t| t.0 == ty).is_some_and(|t| t.2);
         let style = if dimension {
-            let tolerated = !matches!(kind, Kind::Chamfer { .. } | Kind::HoleCallout { .. });
+            let tolerated = !matches!(
+                kind,
+                Kind::Chamfer { .. } | Kind::HoleCallout { .. } | Kind::FormCallout { .. }
+            );
             Some(Style::read(
                 &mut o,
                 at,
@@ -1400,6 +1415,10 @@ mod tests {
             (
                 "d7",
                 json!({"type": "hole_callout", "view": "v1", "of": format!("p1/rig:2/base/{N}")}),
+            ),
+            (
+                "d8",
+                json!({"type": "form_callout", "view": "v1", "of": format!("p1/rig:2/base/{N}")}),
             ),
             ("c1", json!({"type": "centre_mark", "view": "v1", "of": e})),
             (
@@ -1594,5 +1613,11 @@ mod tests {
         ] {
             assert!(!fit_text_ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_form_callout_is_a_dimension_with_no_tolerance() {
+        assert_eq!(letter_of("form_callout"), Some('d'));
+        assert!(TYPES.iter().any(|t| t.0 == "form_callout" && t.2));
     }
 }

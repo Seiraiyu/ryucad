@@ -17,6 +17,7 @@ use core::f64::consts::TAU;
 use ryukei::ProfileError;
 use ryukei::geom::{Circle2, Curve2, Frame, Frame2, Line2, Point2, Vector2};
 use ryukei::math;
+use ryukei::name::Derive;
 use ryukei::name::OpKey;
 use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile};
 use serde_json::{Value, json};
@@ -124,7 +125,12 @@ fn point(solved: &Solved, id: &Id) -> Point2 {
 }
 
 /// The trimmed curve a sketch curve is, walked backwards when `reversed`.
-fn segment(solved: &Solved, id: &Id, reversed: bool, key: SegmentKey) -> Result<Segment> {
+pub(crate) fn segment(
+    solved: &Solved,
+    id: &Id,
+    reversed: bool,
+    key: SegmentKey,
+) -> Result<Segment> {
     let degenerate = |e: ryukei::Error| {
         Error::new(
             Code::ProfileInvalid,

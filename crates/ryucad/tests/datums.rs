@@ -481,3 +481,207 @@ fn datums_that_wont_do_say_why() {
     assert_eq!(e.code, ryucad::error::Code::HasDependents, "{e}");
     assert_eq!(e.details["features"], json!(["q"]));
 }
+
+#[test]
+fn a_sketch_on_a_coordinate_system_takes_its_axes() {
+    let (_dir, mut s) = boxed();
+    // The world 5 mm along x and 10 up, turned a quarter about x: its xy
+    // is the world's xz, its normal -y.
+    add(
+        &mut s,
+        json!({"type": "coordinate_system", "id": "cs", "by": "offset", "from": "world",
+               "translate": ["5 mm", "0 mm", "10 mm"],
+               "rotate": [{"about": "x", "angle": "90 deg"}]}),
+    );
+    add(
+        &mut s,
+        json!({"type": "sketch", "id": "s1", "plane": "p/cs"}),
+    );
+    rectangle(&mut s, "s1", [1.0, 2.0], [4.0, 3.0]);
+    add(
+        &mut s,
+        json!({"type": "extrude", "id": "e1", "sketch": "s1", "extent": {"length": 2}}),
+    );
+    let (v, [lo, hi]) = shown(&mut s, "e1");
+    near(v, 24.0);
+    for (got, want) in lo.iter().zip([6.0, -2.0, 12.0]) {
+        near(*got, want);
+    }
+    for (got, want) in hi.iter().zip([10.0, 0.0, 15.0]) {
+        near(*got, want);
+    }
+}
+
+#[test]
+fn measure_takes_an_occurrences_coordinate_system_as_its_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = Session::open(dir.path()).unwrap();
+    must(&mut s, "part.create", json!({"part": "pin"}));
+    add(
+        &mut s,
+        json!({"part": "pin", "type": "cylinder", "id": "c", "params": {"radius": 1, "height": 6}}),
+    );
+    add(
+        &mut s,
+        json!({"part": "pin", "type": "coordinate_system", "id": "cs", "by": "offset",
+               "from": "world", "translate": ["0 mm", "0 mm", "6 mm"]}),
+    );
+    must(
+        &mut s,
+        "part.create",
+        json!({"part": "asm", "kind": "assembly"}),
+    );
+    // Placed 10 mm along x, turned a quarter about z.
+    add(
+        &mut s,
+        json!({"part": "asm", "type": "instance", "id": "pin", "of": "pin", "fixed": true,
+               "placement": {"origin": [10, 0, 0], "z": [0, 0, 1], "x": [0, 1, 0]}}),
+    );
+    let r = must(
+        &mut s,
+        "measure",
+        json!({"picks": [{"point": ["10 mm", "3 mm", "6 mm"]}], "frame": "asm/pin/cs"}),
+    );
+    let k = |a: &str| r["coordinates"][a]["m"].as_f64().unwrap();
+    // The system's x is the world's y: 3 mm along it, nothing else.
+    assert!((k("x") - 0.003).abs() < 1e-12, "{r}");
+    assert!(k("y").abs() < 1e-12 && k("z").abs() < 1e-12, "{r}");
+}
+
+#[test]
+fn a_sketch_point_of_a_turned_occurrence_is_measured_where_it_is_placed() {
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = Session::open(dir.path()).unwrap();
+    must(&mut s, "part.create", json!({"part": "pin"}));
+    add(
+        &mut s,
+        json!({"part": "pin", "type": "cylinder", "id": "c", "params": {"radius": 1, "height": 6}}),
+    );
+    add(
+        &mut s,
+        json!({"part": "pin", "type": "sketch", "id": "sk", "plane": "xy"}),
+    );
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "pin", "sketch": "sk", "ops": [
+            {"op": "add", "id": "p1", "type": "point", "at": [3, 0]},
+            {"op": "add", "type": "fix", "a": "p1"}]}),
+    );
+    add(
+        &mut s,
+        json!({"part": "pin", "type": "coordinate_system", "id": "cs", "by": "offset",
+               "from": "world", "translate": ["0 mm", "0 mm", "6 mm"]}),
+    );
+    must(
+        &mut s,
+        "part.create",
+        json!({"part": "asm", "kind": "assembly"}),
+    );
+    // Placed 10 mm along x, turned a quarter about z.
+    add(
+        &mut s,
+        json!({"part": "asm", "type": "instance", "id": "pin", "of": "pin", "fixed": true,
+               "placement": {"origin": [10, 0, 0], "z": [0, 0, 1], "x": [0, 1, 0]}}),
+    );
+    // The point 3 mm along the pin's x, which is the world's y.
+    let r = must(&mut s, "measure", json!({"picks": ["asm/pin/sk/p1"]}));
+    assert_eq!(r["kind"], "sketch point", "{r}");
+    let m: Vec<f64> = r["origin"]["m"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_f64().unwrap())
+        .collect();
+    for (got, want) in m.iter().zip([0.01, 0.003, 0.0]) {
+        assert!((got - want).abs() < 1e-12, "{r}");
+    }
+    // In the pin's own coordinate system: 3 mm along x, 6 mm below.
+    let r = must(
+        &mut s,
+        "measure",
+        json!({"picks": ["asm/pin/sk/p1"], "frame": "asm/pin/cs"}),
+    );
+    let k = |a: &str| r["coordinates"][a]["m"].as_f64().unwrap();
+    assert!((k("x") - 0.003).abs() < 1e-12, "{r}");
+    assert!(k("y").abs() < 1e-12, "{r}");
+    assert!((k("z") + 0.006).abs() < 1e-12, "{r}");
+}
+
+#[test]
+fn an_instance_mates_to_a_coordinate_system() {
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = Session::open(dir.path()).unwrap();
+    for p in ["base", "pin"] {
+        must(&mut s, "part.create", json!({"part": p}));
+    }
+    add(
+        &mut s,
+        json!({"part": "base", "type": "box", "id": "b", "params": {"x": 10, "y": 10, "z": 2}}),
+    );
+    add(
+        &mut s,
+        json!({"part": "pin", "type": "cylinder", "id": "c", "params": {"radius": 1, "height": 6}}),
+    );
+    // The pin's system 4 mm up its axis, turned over.
+    add(
+        &mut s,
+        json!({"part": "pin", "type": "coordinate_system", "id": "d", "by": "offset",
+               "from": "world", "translate": ["0 mm", "0 mm", "4 mm"],
+               "rotate": [{"about": "x", "angle": "180 deg"}]}),
+    );
+    must(
+        &mut s,
+        "part.create",
+        json!({"part": "asm", "kind": "assembly"}),
+    );
+    add(
+        &mut s,
+        json!({"part": "asm", "type": "instance", "id": "base", "of": "base", "fixed": true}),
+    );
+    add(
+        &mut s,
+        json!({"part": "asm", "type": "instance", "id": "pin", "of": "pin"}),
+    );
+    // Fastened: the system on the base's origin, so the pin hangs from it
+    // turned over, 4 mm above.
+    add(
+        &mut s,
+        json!({"part": "asm", "type": "mate", "id": "m", "form": "fastened",
+               "a": "asm/base", "b": "asm/pin/d"}),
+    );
+    let file: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("parts/asm/features/m.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        file["b"],
+        json!({"instance": ["pin"], "at": {"feature": "d"}})
+    );
+    assert_eq!(file["format"], 7);
+    let r = must(&mut s, "rebuild", json!({"part": "asm"}));
+    let pin = r["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["part"] == "asm")
+        .unwrap()["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "pin")
+        .unwrap()
+        .clone();
+    let pose = &pin["instance"]["pose"];
+    let o = pose["origin_m"][2].as_f64().unwrap();
+    assert!((o - 0.004).abs() < 1e-9, "{pin}");
+    for (k, want) in [0.0, 0.0, -1.0].into_iter().enumerate() {
+        assert!(
+            (pose["z"][k].as_f64().unwrap() - want).abs() < 1e-9,
+            "{pin}"
+        );
+    }
+}

@@ -1,4 +1,6 @@
-//! `imports/<name>.json` (kind `ryueda.import`, format 1): what an import
+//! `imports/<name>.json` (kind `ryueda.import`, format 1, 2 when its
+//! options hold a resolved scope (ryueda 22.B), 3 when it holds its
+//! boards' findings (ryueda 22.C)): what an import
 //! read (each source file by its path from the project and its BLAKE3)
 //! and wrote (each file by its path and the BLAKE3 of what it wrote), so
 //! an update (ryueda 11.B) can tell the project's edits from the
@@ -16,7 +18,23 @@ pub use super::model::SourceKind;
 
 pub const IMPORTS: &str = "imports";
 pub const KIND: &str = "ryueda.import";
-pub const FORMAT: u64 = 1;
+/// The newest format read; a record is written at 3 when it holds its
+/// boards' findings (ryueda 22.C), 2 when only a resolved scope, else 1.
+pub const FORMAT: u64 = 3;
+
+/// A DRC finding the source's board carried as the import wrote it
+/// (ryueda 22.C, #1552): by ID (code, board and references hashed, so it
+/// survives moves that don't change what it names) and measurement.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Carried {
+    pub id: String,
+    pub code: Code,
+    pub refs: Vec<String>,
+    /// `board::rules::measurement`'s, for codes that have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured: Option<i64>,
+}
 
 /// How the source's schematic drawing was taken.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +62,27 @@ pub struct Options {
     pub design: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<String>,
+    /// An EDIF design's IPC-2581 board (`--pcb`), as `files` names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pcb: Option<String>,
+    /// The net scope an Altium design resolved (ryueda 22.B): what the
+    /// import found, not what it was asked; `import update` writes it
+    /// again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<NetScope>,
+}
+
+/// The net identifier scope an Altium design import resolved (ryueda
+/// 22.B, #1396): what the project file says, what it resolved to, and
+/// why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetScope {
+    /// `automatic`, `flat`, `hierarchical` or `global`.
+    pub mode: String,
+    /// `flat`, `hierarchical` or `global`.
+    pub resolved: String,
+    pub because: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +100,10 @@ pub struct Record {
     /// version of it as last read (what was written, or, where an update
     /// kept the project's own, what would have been: ryueda 11.B).
     pub written: BTreeMap<String, String>,
+    /// Its boards' DRC findings as the import wrote them, sorted by ID;
+    /// `None` for an import with no board (ryueda 22.C).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub findings: Option<Vec<Carried>>,
 }
 
 impl Record {
@@ -70,6 +113,8 @@ impl Record {
         let exts: &[&str] = match self.source {
             SourceKind::Kicad => &["kicad_pro", "kicad_sch", "kicad_pcb"],
             SourceKind::Altium => &["prjpcb", "schdoc", "pcbdoc"],
+            SourceKind::Ipc2581 => &["xml", "cvg"],
+            SourceKind::Edif => &["edf", "edn", "edif", "edo"],
         };
         exts.iter().find_map(|ext| {
             self.files
@@ -144,12 +189,15 @@ mod tests {
 
     fn record() -> Record {
         Record {
+            findings: None,
             source: SourceKind::Kicad,
             files: [("../src/demo.kicad_pro".to_owned(), "ab".repeat(32))].into(),
             options: Options {
                 layout: Layout::Keep,
                 design: None,
                 board: None,
+                pcb: None,
+                scope: None,
             },
             ryueda: "0.0.0".into(),
             written: [("designs/x.json".to_owned(), "cd".repeat(32))].into(),
@@ -170,6 +218,50 @@ mod tests {
         assert_eq!(serde_json::to_value(SourceKind::Altium).unwrap(), "altium");
         r.files.remove("../src/a/b.PrjPcb");
         assert_eq!(r.entry(), Some("../src/a/s1.SchDoc"));
+    }
+
+    #[test]
+    fn a_record_with_a_scope_is_format_2_and_one_without_stays_1() {
+        let mut r = record();
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(crate::conn::format_of(KIND, &v), 1);
+        r.options.scope = Some(NetScope {
+            mode: "automatic".into(),
+            resolved: "flat".into(),
+            because: "ports, no sheet entries".into(),
+        });
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(crate::conn::format_of(KIND, &v), 2);
+        let text = crate::doc::to_string(&v, KIND, 2);
+        assert!(text.contains("\"resolved\": \"flat\""), "{text}");
+        assert_eq!(read(text.as_bytes(), "imports/demo.json").unwrap(), r);
+    }
+
+    #[test]
+    fn a_record_with_findings_is_format_3_and_reads_back() {
+        let mut r = record();
+        r.findings = Some(vec![Carried {
+            id: "0123456789abcdef".into(),
+            code: Code::DrcEdgeClearance,
+            refs: vec!["b:P1/1".into()],
+            measured: Some(400_000),
+        }]);
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(crate::conn::format_of(KIND, &v), 3);
+        let text = crate::doc::to_string(&v, KIND, 3);
+        assert!(text.contains("\"measured\": 400000"), "{text}");
+        assert_eq!(read(text.as_bytes(), "imports/demo.json").unwrap(), r);
+        // A clean board's record still says so: format 3, an empty list.
+        r.findings = Some(Vec::new());
+        assert_eq!(
+            crate::conn::format_of(KIND, &serde_json::to_value(&r).unwrap()),
+            3
+        );
+        r.findings = None;
+        assert_eq!(
+            crate::conn::format_of(KIND, &serde_json::to_value(&r).unwrap()),
+            1
+        );
     }
 
     #[test]

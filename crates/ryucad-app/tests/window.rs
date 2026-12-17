@@ -215,6 +215,121 @@ fn loaded(app: &App) -> bool {
     }
 }
 
+/// The tree's rows and shown rows and the activity feed, as built so
+/// far.
+fn tile_builds(h: &Harness<'static, App>) -> (u64, u64, u64) {
+    let o = h.state().opened();
+    (
+        o.ws.tree_builds(),
+        o.view.tree_shown.builds,
+        o.ws.activity.feed_builds,
+    )
+}
+
+#[test]
+fn an_idle_repaint_builds_no_tile_again() {
+    // #1503, #1504: a repaint with nothing changed builds neither the
+    // tree's rows, nor what it shows, nor the activity feed; a change
+    // builds each again.
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    show_tab(&mut h, "activity");
+    h.run_steps(3);
+    let idle = tile_builds(&h);
+    h.run_steps(30);
+    assert_eq!(tile_builds(&h), idle, "an idle repaint built a tile");
+    let entries = h.state().opened().ws.activity.entries.len();
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "lid", "--param", "x=1", "--param", "y=1", "--param",
+        "z=1",
+    ]);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle()
+            && ws.activity.entries.len() > entries
+            && ryucad_app::ui::tiles::tree::rows(ws)
+                .0
+                .iter()
+                .any(|r| r.text.starts_with("lid"))
+    });
+    h.run_steps(3);
+    let changed = tile_builds(&h);
+    assert!(
+        changed.0 > idle.0 && changed.1 > idle.1 && changed.2 > idle.2,
+        "a change built {changed:?}, from {idle:?}"
+    );
+    h.run_steps(30);
+    assert_eq!(tile_builds(&h), changed, "an idle repaint built a tile");
+}
+
+#[test]
+fn every_tree_row_is_twenty_points_high() {
+    // #1503: the tree draws only the rows in view, each at its place, so
+    // every row is exactly `ROW` high, an instance's with its Show box
+    // too (that box once made its row 23 points).
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    common::expand_all(&mut h);
+    let o = h.state().opened();
+    let rows = ryucad_app::ui::tiles::tree::rows(&o.ws).0;
+    let shown = o.view.tree.shown(&rows, &|_, _| false);
+    assert!(shown.iter().any(|s| rows[s.index].hideable));
+    let tops: Vec<f32> = shown
+        .iter()
+        .map(|s| h.get_by_label(&rows[s.index].text).rect().top())
+        .collect();
+    for (k, w) in tops.windows(2).enumerate() {
+        assert_eq!(
+            w[1] - w[0],
+            ryucad_app::ui::tiles::tree::ROW,
+            "{} to {}",
+            rows[shown[k].index].text,
+            rows[shown[k + 1].index].text
+        );
+    }
+}
+
+#[test]
+fn an_activity_entry_shows_eight_chips_and_the_rest_on_asking() {
+    // #1504: an entry draws at most eight chips; `+ N more` lists every
+    // one, each shown by a click as before.
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    show_tab(&mut h, "activity");
+    let files: Vec<serde_json::Value> = (0..12)
+        .map(|i| serde_json::json!({"path": format!("parts/p/features/f{i}.json")}))
+        .collect();
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .activity
+        .appended(&serde_json::json!({
+        "seq": 9999, "time_ms": 0, "kind": "change", "method": "feature.edit",
+        "undone_by": null, "files": files,
+        "participant": {"id": "p-x", "kind": "agent", "name": "bot"}}));
+    h.run_steps(2);
+    h.get_by_label("p/f7");
+    assert!(h.query_by_label("p/f8").is_none());
+    h.get_by_label("+ 4 more").click();
+    h.run_steps(2);
+    h.get_by_label("p/f11");
+}
+
 #[test]
 fn the_tree_lists_features_and_frames_a_chosen_one() {
     let _one = one_at_a_time();
@@ -9568,4 +9683,98 @@ fn the_assumptions_tile_walks_open_marks_and_the_toggle_hides_them() {
     assert_eq!(h.query_all_by_label("?").count(), 0);
     assert_eq!(h.query_all_by_label("#1").count(), notes);
     p.ok(&["config", "set", "display.assumptions", "true"]);
+}
+
+#[test]
+fn every_frame_is_timed_by_its_phases() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    h.step();
+    let f = ryucad_app::core::clock::last();
+    for phase in [
+        "pump",
+        "tick",
+        "bars",
+        "viewport",
+        "tree",
+        "properties",
+        "activity",
+    ] {
+        assert!(f.own(phase) > Duration::ZERO, "{phase}: {f:?}");
+    }
+    assert!(f.total >= f.own("viewport"));
+    // Inside the viewport: the part framed again as when it is first
+    // shown, the pointer over the model picks, and every frame chooses
+    // levels, uploads and renders.
+    {
+        let o = h.state_mut().opened_mut();
+        o.view.picker = None;
+        o.ws.view.refocused = true;
+    }
+    let r = h.state().opened().view.rect;
+    h.hover_at(r.center());
+    h.step();
+    let f = ryucad_app::core::clock::last();
+    for phase in ["picker", "framing", "hover", "levels", "uploads", "render"] {
+        assert!(f.own(phase) > Duration::ZERO, "{phase}: {f:?}");
+    }
+    assert!(f.inclusive("viewport") >= f.own("hover") + f.own("render"));
+}
+
+#[test]
+fn a_pointer_at_rest_picks_nothing() {
+    // #1506: the hover is answered from its last pick while nothing it
+    // read has moved.
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    let r = h.state().opened().view.rect;
+    h.hover_at(r.center());
+    h.step();
+    assert!(
+        h.state().opened().view.hover.is_some(),
+        "the pointer is over the part"
+    );
+    let before = ryucad_app::core::pick::picks();
+    for _ in 0..10 {
+        h.step();
+    }
+    assert_eq!(ryucad_app::core::pick::picks(), before, "at rest, no pick");
+    // A pixel along: one pick, and the hover follows.
+    h.hover_at(r.center() + egui::vec2(1.0, 0.0));
+    h.step();
+    assert_eq!(ryucad_app::core::pick::picks(), before + 1);
+    assert!(h.state().opened().view.hover.is_some());
+}
+
+#[test]
+fn a_slow_frame_leaves_a_line_naming_its_phases() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    // Every frame is slow past nothing: the next one writes its line.
+    ryucad_app::ui::exits::set_slow_frame(Duration::ZERO);
+    h.step();
+    ryucad_app::ui::exits::set_slow_frame(ryucad_app::core::clock::SLOW_FRAME);
+    let line = ryucad_app::ui::exits::last_slow().expect("a slow-frame line");
+    assert!(line.starts_with("slow frame: "), "{line}");
+    // The viewport is the largest phase of a frame on any adapter; a
+    // tile under a millisecond is left out of the line, as it should be.
+    assert!(
+        line.contains(": viewport ") || line.contains(", viewport "),
+        "{line}"
+    );
 }

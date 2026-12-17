@@ -19,25 +19,35 @@
 //!
 //! A box tree over the faces' boxes, each grown by the threshold, gives
 //! the candidate pairs. One certified mesh of the whole body, a
-//! thousandth of its size, clears most of them: a pair whose meshes lie
-//! further apart than both chords, both faces' tolerances and the
-//! threshold is clear without measuring it (a gear's flanks, whose boxes
-//! overlap, were measured one pair at a time, each meshing the whole
-//! gear). Each pair left's distance ([`super::distance`]) stops
-//! once its lower bound clears the threshold, so pairs millimetres apart
-//! cost one coarse round, and is refined to a quarter of the threshold
-//! otherwise. A pair whose bound still straddles the threshold is
-//! reported with that bound. Pairs run on the current rayon pool and are
-//! gathered in pair order: one thread and many give the same bits.
+//! thousandth of its size, clears most of them: a pair with no two
+//! triangles within the threshold, both chords and each triangle's own
+//! tolerance is clear without measuring it. A triangle's tolerance is its
+//! corners': an edge's at the edge's samples, a vertex's at a vertex,
+//! none inside the face, so a healed face's one wide edge widens only the
+//! triangles beside it (#1498).
+//!
+//! The pairs left are measured in rounds, a mesh round each
+//! ([`super::distance`]'s, with each triangle's own tolerance). The first
+//! takes the pre-filter's mesh; each later one meshes each face of its
+//! pairs once, alone ([`crate::mesh`]'s `tessellate_faces_in`), at the
+//! round's chord, and every pair that face is in shares it, so the pass
+//! costs about linearly in its pairs (#1498: it meshed the whole body for
+//! each pair every round). After a round a pair waits for the coarsest
+//! chord on the ladder `t / 32 × 4^k` that could settle it: under half
+//! its gap past the threshold, which could clear it, else the ladder's
+//! foot. Faces that may meet are tested only there. A pair whose face
+//! doesn't mesh at a chord is judged by its last round's bound. A pair
+//! whose bound still straddles the threshold at the foot is unchecked.
+//! Pairs and faces run on the current rayon pool and are gathered in
+//! order: one thread and many give the same bits.
 
-use super::distance::{DistanceOptions, distance_in};
-use super::meshes::MeshTree;
+use super::distance::{Distance, Prep, Round, Side, Step, closed_form, position_slack};
 use super::{Entity, Value};
 use crate::Error;
 use crate::geom::{Point3, Rigid, Vector3};
 use crate::intersect::broad::BoxTree;
 use crate::intersect::face_box;
-use crate::mesh::{MeshParams, tessellate_in};
+use crate::mesh::{BodyMesh, MeshParams, tessellate_faces_in, tessellate_in};
 use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, FaceId, Sense, VertexId};
 use crate::work::{Meter, Work};
@@ -73,20 +83,23 @@ pub struct Thin {
     pub kind: ThinKind,
 }
 
-/// What [`thin`] found: the thin pairs, and the pairs whose distance
-/// couldn't be measured (a measure refusal: unsupported or uncertain),
-/// both in face order.
+/// What [`thin`] found: the thin pairs, the pairs measured and left
+/// undecided, and the pairs a capped pass left unmeasured, each in pair
+/// order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThinReport {
     pub thin: Vec<Thin>,
+    /// Pairs measured and left undecided: a measure refusal, or a bound
+    /// that straddles the threshold (#1494).
     pub unchecked: Vec<[FaceId; 2]>,
-    /// The pass spent its cap ([`THIN_CAP`], #1496): `unchecked` then
-    /// also holds every pair it had no room left to measure.
+    /// Pairs the cap left unmeasured (#1498), empty unless `capped`.
+    pub skipped: Vec<[FaceId; 2]>,
+    /// The pass spent its cap ([`THIN_CAP`], #1496).
     pub capped: bool,
 }
 
 /// The work one body's thin pass may take (#1496, release 12.B): once
-/// its pairs have spent it, the pairs left are unchecked. The owner's
+/// its pairs have spent it, the pairs left are skipped. The owner's
 /// exception to the 16-times rule of `docs/claude/kernel-work.md`: census
 /// XIX (cox-worker-2, 2026-12-10) found the largest pass of the committed
 /// corpus and the pinned STEP corpora at 26,361,355 units (the
@@ -125,6 +138,7 @@ pub fn thin_with_cap(
 }
 
 /// One pair's verdict.
+#[derive(Clone, Copy)]
 enum Pair {
     Clear,
     Thin(Thin),
@@ -155,37 +169,158 @@ fn thin_in(
         .into_iter()
         .filter(|&(i, j)| corners[i].is_disjoint(&corners[j]))
         .collect();
-    let near = Near::of(body, &faces, &pairs, m);
-    // The pairs a chunk at a time; past the cap the rest are unchecked
-    // (#1496). The pre-filter's mesh counts towards it.
-    let mut found = Vec::with_capacity(pairs.len());
+    let mut near = Near::of(body, &faces, &pairs, m);
+    let spent = || m.spent().saturating_sub(start);
+    // Each pair's verdict, `None` while it is measured, and still `None`
+    // for the pairs the cap left (#1496). The pre-filter's mesh counts
+    // towards the cap.
+    let mut verdict: Vec<Option<Pair>> = vec![None; pairs.len()];
     let mut capped = false;
-    for chunk in pairs.chunks(chunk) {
-        if m.spent().saturating_sub(start) >= cap {
+    // The pre-filter and the closed forms, a chunk at a time.
+    let all: Vec<usize> = (0..pairs.len()).collect();
+    let mut open: Vec<usize> = Vec::new();
+    for ks in all.chunks(chunk) {
+        if spent() >= cap {
             capped = true;
-            found.extend(
-                chunk
-                    .iter()
-                    .map(|&(i, j)| Ok(Pair::Unchecked([faces[i], faces[j]]))),
-            );
-            continue;
+            break;
         }
-        found.extend(m.par_map(chunk, |m, &(i, j)| {
+        let got = m.par_map(ks, |_, &k| {
+            let (i, j) = pairs[k];
             if near.clear(i, j, t) {
-                return Ok(Pair::Clear);
+                return Ok(Some(Pair::Clear));
             }
-            pair(body, [faces[i], faces[j]], t, m)
-        }));
+            closed(body, [faces[i], faces[j]], t)
+        });
+        for (&k, v) in ks.iter().zip(got) {
+            match v? {
+                Some(p) => verdict[k] = Some(p),
+                None => open.push(k),
+            }
+        }
+    }
+    // Mesh rounds: each face of the round's pairs meshed once, at the
+    // round's chord, and shared by every pair it is in (#1498). The first
+    // round's chord is the pre-filter's, whose mesh it takes. After it a
+    // pair waits for the coarsest chord on the ladder `t / 32 × 4^k` that
+    // could settle it: under half its gap past the threshold, which could
+    // clear it, else the ladder's foot, where its bound is as close as the
+    // rounds get. Each round takes the pairs waiting for the coarsest
+    // chord any of them waits for.
+    let target = t / 4.0;
+    let floor = (t / 32.0).max(10.0 * LINEAR_RESOLUTION);
+    let mut wait: Vec<(usize, f64)> = open.iter().map(|&k| (k, near.chord)).collect();
+    let mut first = true;
+    let mut last: Vec<Option<Distance>> = vec![None; pairs.len()];
+    while !wait.is_empty() && !capped {
+        let chord = wait.iter().map(|w| w.1).fold(0.0f64, f64::max);
+        let open: Vec<usize> = wait.iter().filter(|w| w.1 == chord).map(|w| w.0).collect();
+        wait.retain(|w| w.1 != chord);
+        let mut need: Vec<usize> = open
+            .iter()
+            .flat_map(|&k| [pairs[k].0, pairs[k].1])
+            .collect();
+        need.sort_unstable();
+        need.dedup();
+        let mut preps: Vec<Option<Prep>> = (0..faces.len()).map(|_| None).collect();
+        if first && near.mesh.is_some() {
+            for &i in &need {
+                preps[i] = near.preps[i].take();
+            }
+        } else {
+            let params = MeshParams {
+                max_triangles: FACE_TRIANGLES,
+                ..MeshParams::new(chord, 0.5)
+            };
+            for is in need.chunks(chunk) {
+                if spent() >= cap {
+                    capped = true;
+                    break;
+                }
+                let got = m.par_map(is, |m, &i| {
+                    // A face that doesn't mesh at this chord has no
+                    // `Prep`: its pairs are judged by their last round's
+                    // bound, and are unchecked only where there is none.
+                    let mesh = tessellate_faces_in(body, &[faces[i]], &params, m);
+                    let mesh = mesh.ok()?;
+                    if !mesh.faults.is_empty() {
+                        return None;
+                    }
+                    let at = position_slack(body, &mesh);
+                    Some(Prep::of(&side(body, faces[i]), Some(&mesh), Some(&at)))
+                });
+                for (&i, p) in is.iter().zip(got) {
+                    preps[i] = p;
+                }
+            }
+            if m.halted() {
+                return Err(Error::Cancelled);
+            }
+            if capped {
+                break;
+            }
+        }
+        first = false;
+        // Each pair's round, a chunk at a time.
+        for ks in open.chunks(chunk) {
+            if spent() >= cap {
+                capped = true;
+                break;
+            }
+            let got = m.par_map(ks, |m, &k| {
+                let (i, j) = pairs[k];
+                let (Some(pa), Some(pb)) = (&preps[i], &preps[j]) else {
+                    // A face that doesn't mesh at this chord: the pair is
+                    // judged by its last round's bound, or unchecked.
+                    return Ok(Err(match last[k] {
+                        Some(d) => judge(body, [faces[i], faces[j]], d, t),
+                        None => Pair::Unchecked([faces[i], faces[j]]),
+                    }));
+                };
+                let (a, b) = (side(body, faces[i]), side(body, faces[j]));
+                let both = face_box(body, faces[i]).union(&face_box(body, faces[j]));
+                let round = Round {
+                    chord,
+                    size: (both.max() - both.min()).length().max(LINEAR_RESOLUTION),
+                    target,
+                    clear_of: Some(t),
+                    meets: chord <= floor,
+                };
+                match round.step(&a, &b, pa, pb, m) {
+                    Ok(Step::Done(d)) => Ok(Err(judge(body, [faces[i], faces[j]], d, t))),
+                    Ok(Step::Again(d)) => Ok(Ok(d)),
+                    Err(Error::InvalidMeasure(_)) => Ok(Err(Pair::Unchecked([faces[i], faces[j]]))),
+                    Err(e) => Err(e),
+                }
+            });
+            for (&k, v) in ks.iter().zip(got) {
+                match v? {
+                    Err(p) => verdict[k] = Some(p),
+                    Ok(d) => {
+                        last[k] = Some(d);
+                        match rung(floor, chord, (d.distance.value() - t) / 2.0) {
+                            Some(c) => wait.push((k, c)),
+                            // Its bound is as close as the rounds get:
+                            // judged as it is.
+                            None => {
+                                let (i, j) = pairs[k];
+                                verdict[k] = Some(judge(body, [faces[i], faces[j]], d, t));
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     let mut out = ThinReport {
         capped,
         ..ThinReport::default()
     };
-    for p in found {
-        match p? {
-            Pair::Clear => {}
-            Pair::Thin(x) => out.thin.push(x),
-            Pair::Unchecked(f) => out.unchecked.push(f),
+    for (k, v) in verdict.into_iter().enumerate() {
+        match v {
+            Some(Pair::Clear) => {}
+            Some(Pair::Thin(x)) => out.thin.push(x),
+            Some(Pair::Unchecked(f)) => out.unchecked.push(f),
+            None => out.skipped.push([faces[pairs[k].0], faces[pairs[k].1]]),
         }
     }
     // A narrow pair beside a wall or a gap is that region again.
@@ -210,13 +345,47 @@ fn thin_in(
     Ok(out)
 }
 
-/// The pre-filter: each face's triangles in one certified mesh of the
-/// body, its chord, and each face's tolerance. Empty where the body
+/// The chord on the ladder `floor × 4^k` a pair waits for after a round
+/// at `chord`: the coarsest no wider than `want` (half its gap past the
+/// threshold), the ladder's foot where none is, and `None` once the round
+/// was at the foot.
+fn rung(floor: f64, chord: f64, want: f64) -> Option<f64> {
+    if chord <= floor {
+        return None;
+    }
+    let mut c = floor;
+    while c * 4.0 <= want && c * 4.0 < chord {
+        c *= 4.0;
+    }
+    Some(c)
+}
+
+/// The most triangles the pre-filter's mesh of the body may have.
+const MAX_TRIANGLES: u64 = 4_000_000;
+
+/// The most triangles one face's mesh may have in a later round: a face
+/// past it at that round's chord leaves its pairs unchecked (#1498).
+const FACE_TRIANGLES: u64 = 1 << 18;
+
+/// Face `f` of `body` as a side of a measure, unplaced.
+fn side(body: &Body, f: FaceId) -> Side<'_> {
+    Side::new((body, Entity::Face(f), &Rigid::IDENTITY)).expect("a live face")
+}
+
+/// A pair's closed form, judged, or `None` where it has none.
+fn closed(body: &Body, faces: [FaceId; 2], t: f64) -> Result<Option<Pair>, Error> {
+    let (a, b) = (side(body, faces[0]), side(body, faces[1]));
+    Ok(closed_form(&a, &b).map(|d| judge(body, faces, d, t)))
+}
+
+/// The pre-filter: one certified mesh of the body, a thousandth of its
+/// size, and each face's pieces of it with each triangle's own tolerance
+/// ([`Prep`]), which the first mesh round takes. Empty where the body
 /// doesn't mesh, so every pair is measured.
 struct Near {
-    trees: Vec<Option<MeshTree>>,
+    mesh: Option<BodyMesh>,
+    preps: Vec<Option<Prep>>,
     chord: f64,
-    slack: Vec<f64>,
     size: f64,
 }
 
@@ -230,41 +399,37 @@ impl Near {
             .max(LINEAR_RESOLUTION);
         let chord = (size * 1e-3).max(10.0 * LINEAR_RESOLUTION);
         let none = Near {
-            trees: Vec::new(),
+            mesh: None,
+            preps: Vec::new(),
             chord,
-            slack: Vec::new(),
             size,
         };
         if pairs.is_empty() {
             return none;
         }
         let params = MeshParams {
-            max_triangles: 4_000_000,
+            max_triangles: MAX_TRIANGLES,
             ..MeshParams::new(chord, 0.5)
         };
         let Ok(mesh) = tessellate_in(body, &params, m) else {
             return none;
         };
-        let trees = faces
-            .iter()
-            .map(|&f| {
-                if mesh.faults.iter().any(|x| x.face == f) {
-                    return None;
-                }
-                let fm = mesh.faces.iter().find(|fm| fm.face == f)?;
-                let triangles: Vec<[Point3; 3]> = mesh.triangles
-                    [fm.triangles.start as usize..fm.triangles.end as usize]
+        let at = position_slack(body, &mesh);
+        let preps = m.par_map(faces, |_, &f| {
+            if mesh.faults.iter().any(|x| x.face == f)
+                || !mesh
+                    .faces
                     .iter()
-                    .map(|t| t.map(|k| mesh.positions[mesh.corners[k as usize].position as usize]))
-                    .collect();
-                (!triangles.is_empty()).then(|| MeshTree::new(triangles))
-            })
-            .collect();
-        let slack = faces.iter().map(|&f| tolerance(body, f)).collect();
+                    .any(|fm| fm.face == f && !fm.triangles.is_empty())
+            {
+                return None;
+            }
+            Some(Prep::of(&side(body, f), Some(&mesh), Some(&at)))
+        });
         Near {
-            trees,
+            mesh: Some(mesh),
+            preps,
             chord,
-            slack,
             size,
         }
     }
@@ -272,31 +437,16 @@ impl Near {
     /// Whether faces `i` and `j` are surely `t` or more apart by their
     /// meshes.
     fn clear(&self, i: usize, j: usize, t: f64) -> bool {
-        let (Some(Some(a)), Some(Some(b))) = (self.trees.get(i), self.trees.get(j)) else {
+        let (Some(Some(a)), Some(Some(b))) = (self.preps.get(i), self.preps.get(j)) else {
             return false;
         };
         // No two triangles within the threshold plus both chords, both
-        // tolerances and rounding: the faces are at least the threshold
-        // apart. `any_within` prunes by that distance, where `nearest`
-        // would search for the nearest pair.
-        let reach = t + 2.0 * self.chord + self.slack[i] + self.slack[j] + 1e-12 * self.size;
+        // triangles' own tolerances and rounding: the faces are at least
+        // the threshold apart (#1498: a triangle's tolerance is its
+        // corners', not its face's widest edge's).
+        let reach = t + 2.0 * self.chord + 1e-12 * self.size;
         !a.any_within(b, reach)
     }
-}
-
-/// The largest tolerance of face `f`'s edges and vertices.
-fn tolerance(body: &Body, f: FaceId) -> f64 {
-    let mut t = LINEAR_RESOLUTION;
-    for l in body.face_loops(f) {
-        for fin in body.loop_fins(l) {
-            let e = &body.edges[body.fins[fin].edge];
-            t = t
-                .max(e.tolerance.get())
-                .max(body.vertices[e.start].tolerance.get())
-                .max(body.vertices[e.end].tolerance.get());
-        }
-    }
-    t
 }
 
 /// The vertices of face `f`: its edges' ends and any lone vertex.
@@ -315,45 +465,27 @@ fn vertices(body: &Body, f: FaceId) -> BTreeSet<VertexId> {
     out
 }
 
-/// Faces `faces` measured against threshold `t`: clear, thin, or not
-/// measurable.
-fn pair(body: &Body, faces: [FaceId; 2], t: f64, m: &Meter<'_>) -> Result<Pair, Error> {
-    let both = face_box(body, faces[0]).union(&face_box(body, faces[1]));
-    let size = (both.max() - both.min()).length().max(LINEAR_RESOLUTION);
-    let opts = DistanceOptions {
-        tolerance: t / 4.0 / size,
-        closed_only: false,
-    };
-    let id = Rigid::IDENTITY;
-    let d = match distance_in(
-        (body, Entity::Face(faces[0]), &id),
-        (body, Entity::Face(faces[1]), &id),
-        &opts,
-        Some(t),
-        m,
-    ) {
-        Ok(d) => d,
-        Err(Error::InvalidMeasure(_)) => return Ok(Pair::Unchecked(faces)),
-        Err(e) => return Err(e),
-    };
+/// Faces `faces` judged against threshold `t` by their measure `d`:
+/// clear, thin, or undecided.
+fn judge(body: &Body, faces: [FaceId; 2], d: Distance, t: f64) -> Pair {
     let (v, lower) = (d.distance.value(), d.distance.value() - d.distance.bound());
     // Faces that meet are the self-intersection check's; faces surely the
     // threshold or more apart are clear.
     if v <= 0.0 || lower >= t {
-        return Ok(Pair::Clear);
+        return Pair::Clear;
     }
     // Measured at or past the threshold but not surely clear of it (the
     // faces' tolerances wider than their gap hold the lower bound down,
     // #1494): undecided, never a thin pair named at a distance past `t`.
     if v >= t {
-        return Ok(Pair::Unchecked(faces));
+        return Pair::Unchecked(faces);
     }
-    Ok(Pair::Thin(Thin {
+    Pair::Thin(Thin {
         faces,
         distance: d.distance,
         points: d.points,
         kind: kind(body, faces, d.points),
-    }))
+    })
 }
 
 /// What lies between `faces` near `points`, by their outward normals

@@ -247,12 +247,13 @@ impl FileNotes {
                 Fault::warning(
                     Code::ImportSimModelDropped,
                     format!(
-                        "{path}: simulation models of {} dropped",
+                        "{path}: simulation models of {} aren't imported: Altium keeps them in model files the library doesn't hold",
                         self.sim.join(", ")
                     ),
                 )
                 .with("item", self.sim.join(", "))
-                .with("reason", "sim_model"),
+                .with("models", &self.sim)
+                .with("reason", "no_model_file"),
             );
         }
         if !self.models_skipped.is_empty() {
@@ -438,8 +439,9 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
             *n.graphics.entry(k).or_default() += v;
         }
         n.ignored.extend(drawn.dropped.ignored.iter().cloned());
-        if drawn.dropped.sim > 0 {
-            n.sim.push(c.lib_ref.clone());
+        if !drawn.dropped.sim.is_empty() {
+            n.sim
+                .push(format!("{} ({})", c.lib_ref, drawn.dropped.sim.join(", ")));
         }
         let sym = &drawn.symbol;
         let errors: Vec<Fault> = sym.check().into_iter().filter(Fault::is_error).collect();
@@ -502,10 +504,12 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
         model_files,
         models_added,
         models_reused,
+        models_found: Vec::new(),
+        spice: None,
         notices,
         refused,
     };
-    crate::libimport::finish(session, plan, opts.dry_run)
+    crate::libimport::finish(session, plan, opts.dry_run, &crate::libimport::Gate::Write)
 }
 
 #[cfg(test)]

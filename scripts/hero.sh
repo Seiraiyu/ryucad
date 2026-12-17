@@ -20,6 +20,8 @@
 # window opens on the screen while it runs; leave it be.
 #
 #   scripts/hero.sh path/to/ryucad [assets/hero.gif [path/to/ryucad-app [assets/app.gif]]]
+#
+# The GIFs in assets/ were made with the v0.8.0-pre.1 release binaries.
 set -eu
 
 HERE=$(cd "$(dirname "$0")/.." && pwd)

@@ -883,7 +883,7 @@ pub fn expression_strings<'a>(k: &str, field: &'a mut Value) -> Vec<&'a mut Stri
 
 /// A field naming a feature by its ID: a sketch, or a solid by its
 /// founder.
-fn id_field(o: &mut Obj, key: &str) -> Result<Id> {
+pub(super) fn id_field(o: &mut Obj, key: &str) -> Result<Id> {
     let at = format!("/{key}");
     let t = o.take(key)?;
     let t = t
@@ -903,7 +903,12 @@ fn flag(o: &mut Obj, key: &str) -> Result<bool> {
     }
 }
 
-fn word<T>(o: &mut Obj, key: &str, parse: fn(&str) -> Option<T>, what: &str) -> Result<Option<T>> {
+pub(super) fn word<T>(
+    o: &mut Obj,
+    key: &str,
+    parse: fn(&str) -> Option<T>,
+    what: &str,
+) -> Result<Option<T>> {
     match o.take_opt(key) {
         None => Ok(None),
         Some(Value::String(s)) => parse(&s)
@@ -919,7 +924,13 @@ fn length(v: &Value, default: Unit, env: &Env, at: &str) -> Result<Quantity> {
 }
 
 /// A length greater than zero.
-fn positive(v: &Value, default: Unit, env: &Env, at: &str, what: &str) -> Result<Quantity> {
+pub(super) fn positive(
+    v: &Value,
+    default: Unit,
+    env: &Env,
+    at: &str,
+    what: &str,
+) -> Result<Quantity> {
     let q = length(v, default, env, at)?;
     if q.meters() <= 0.0 {
         return Err(out_of_range(

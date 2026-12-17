@@ -74,14 +74,15 @@ fn board_atom(at: &str) -> bool {
 }
 
 /// A waiver is one value; a via rule is one value; so are a pair's,
-/// length and meander rules and each layer of a class's `layers` (8.C).
+/// length and meander rules and each layer of a class's `layers` (8.C),
+/// and a fanout rule (17.C).
 fn rules_atom(at: &str) -> bool {
     matches!(
         segs(at).as_slice(),
         ["waivers", _]
             | [_, "via"]
-            | ["defaults", "pair" | "length" | "tune"]
-            | ["classes", _, "via" | "pair" | "length" | "tune"]
+            | ["defaults", "pair" | "length" | "tune" | "fanout"]
+            | ["classes", _, "via" | "pair" | "length" | "tune" | "fanout"]
             | ["classes", _, "layers", _]
     )
 }
@@ -107,6 +108,15 @@ fn pour_atom(at: &str) -> bool {
     matches!(segs(at).as_slice(), ["contour"] | ["cutouts"] | ["thermal"])
 }
 
+/// A channel's pad lists and loss limits are each one value (ryueda
+/// 12.D): an end's pads name one place, and a limit list is one spec.
+fn channel_atom(at: &str) -> bool {
+    matches!(
+        segs(at).as_slice(),
+        [_, "pads"] | ["limits", "return_loss"] | ["limits", "insertion_loss"]
+    )
+}
+
 /// A track's path is one value (ryueda 8.A): two edits of one track's
 /// geometry conflict whole, never interleave their edges.
 fn track_atom(at: &str) -> bool {
@@ -117,6 +127,17 @@ fn libcomp_atom(at: &str) -> bool {
     matches!(
         segs(at).as_slice(),
         ["symbol"] | ["category"] | ["footprints", _, "footprint"]
+    )
+}
+
+/// A comment's state (status, claim and resolution), its pins, its
+/// suggestion and its view are each one value (ryueda 19.A): two
+/// branches never interleave a claim with a resolution. Replies merge by
+/// their IDs.
+fn comment_atom(at: &str) -> bool {
+    matches!(
+        segs(at).as_slice(),
+        ["state"] | ["pins"] | ["suggest"] | ["view"]
     )
 }
 
@@ -142,7 +163,9 @@ fn atoms(kind: &str) -> fn(&str) -> bool {
         crate::board::HOLE_KIND => hole_atom,
         crate::board::file::POUR_KIND => pour_atom,
         crate::board::TRACK_KIND => track_atom,
+        crate::si::channel::KIND => channel_atom,
         crate::project::LOCK_KIND => ryupdm::git::lock_atom,
+        crate::comment::KIND => comment_atom,
         _ => no_atom,
     }
 }
@@ -404,16 +427,20 @@ pub fn newest(kind: &str) -> Option<u64> {
         ryupdm::record::OBSOLETE_KIND => ryupdm::record::FORMAT,
         crate::project::LOCK_KIND => ryu_doc::lock::FORMAT,
         crate::board::BOARD_KIND => crate::board::file::BOARD_NEWEST,
-        crate::board::PLACEMENT_KIND | crate::board::TRACK_KIND | crate::board::VIA_KIND => {
-            crate::board::file::NEWEST
-        }
+        crate::board::PLACEMENT_KIND | crate::board::TRACK_KIND => crate::board::file::NEWEST,
+        crate::board::VIA_KIND => crate::board::file::VIA_NEWEST,
         crate::board::HOLE_KIND | crate::board::file::KEEPOUT_KIND => {
             crate::board::file::NEWEST_ITEM
         }
         crate::board::file::DRAWING_KIND | crate::board::file::POUR_KIND => crate::board::FORMAT,
         crate::board::preset::KIND => crate::board::preset::FORMAT,
         crate::import::record::KIND => crate::import::record::FORMAT,
+        crate::sim::bench::KIND => crate::sim::bench::FORMAT,
+        crate::si::channel::KIND => crate::si::channel::FORMAT,
         crate::board::RULES_KIND => crate::board::rules::FORMAT,
+        crate::dreview::record::KIND => crate::dreview::record::FORMAT,
+        crate::dreview::checklist::KIND => crate::dreview::checklist::FORMAT,
+        crate::comment::KIND => crate::comment::FORMAT,
         _ => return None,
     })
 }
@@ -550,13 +577,13 @@ mod tests {
 
     #[test]
     fn a_newer_board_merges_as_text() {
-        for k in [
-            crate::board::PLACEMENT_KIND,
-            crate::board::TRACK_KIND,
-            crate::board::VIA_KIND,
-        ] {
+        for k in [crate::board::PLACEMENT_KIND, crate::board::TRACK_KIND] {
             assert_eq!(newest(k), Some(crate::board::file::NEWEST), "{k}");
         }
+        assert_eq!(
+            newest(crate::board::VIA_KIND),
+            Some(crate::board::file::VIA_NEWEST)
+        );
         // An envelope's board, hole and keepout marks (ryueda 9.C).
         assert_eq!(
             newest(crate::board::BOARD_KIND),
@@ -566,6 +593,73 @@ mod tests {
             newest(crate::board::HOLE_KIND),
             Some(crate::board::file::NEWEST_ITEM)
         );
+    }
+
+    #[test]
+    fn reviews_merge_by_finding() {
+        let f = |status: &str| {
+            json!({"code": "review_note", "severity": "warning", "refs": ["top/r1"],
+                   "message": "m", "status": status})
+        };
+        let review = |findings: Value| {
+            json!({"format": 1, "kind": crate::dreview::record::KIND, "author": "a",
+                   "design": "main", "findings": findings})
+        };
+        let base = review(json!({"f1": f("open")}));
+        let ours = review(json!({"f1": f("resolved"), "f2": f("open")}));
+        let theirs = review(json!({"f1": f("open"), "f3": f("open")}));
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert_eq!(
+            m.value,
+            review(json!({"f1": f("resolved"), "f2": f("open"), "f3": f("open")}))
+        );
+        // One finding resolved on one side and waived on the other conflicts.
+        let theirs = review(json!({"f1": f("waived")}));
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(!m.conflicts.is_empty());
+    }
+
+    #[test]
+    fn comments_merge_by_reply_and_state() {
+        let reply = |text: &str| json!({"by": {"participant": "a", "kind": "agent"}, "at": 2, "text": text});
+        let comment = |replies: Value, state: Value| {
+            json!({"format": 1, "kind": crate::comment::KIND, "type": "comment",
+                   "by": {"participant": "ann", "kind": "human"}, "at": 1, "text": "t",
+                   "pins": [{"ref": "b:via/v1"}], "replies": replies, "state": state})
+        };
+        let open = json!({"status": "open"});
+        let base = comment(json!({}), open.clone());
+        let ours = comment(json!({"r1": reply("one")}), open.clone());
+        let claimed = json!({"status": "claimed", "claimed_by": "agent"});
+        let theirs = comment(json!({"r2": reply("two")}), claimed.clone());
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert_eq!(
+            m.value,
+            comment(
+                json!({"r1": reply("one"), "r2": reply("two")}),
+                claimed.clone()
+            )
+        );
+        // Claimed on one side and resolved on the other conflicts whole.
+        let resolved = json!({"status": "resolved", "resolution":
+            {"by": {"participant": "ann", "kind": "human"}, "at": 3}});
+        let ours = comment(json!({}), resolved.clone());
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(!m.conflicts.is_empty());
+        // Claimed by another on one side, resolved on the other: the state
+        // is one value, so this conflicts rather than resolving it with
+        // someone else's claim left on it.
+        let base = comment(json!({}), claimed.clone());
+        let ours = comment(json!({}), json!({"status": "claimed", "claimed_by": "bob"}));
+        let theirs = comment(
+            json!({}),
+            json!({"status": "resolved", "claimed_by": "agent", "resolution":
+                {"by": {"participant": "agent", "kind": "agent"}, "at": 3}}),
+        );
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(!m.conflicts.is_empty(), "{}", m.value);
     }
 
     #[test]

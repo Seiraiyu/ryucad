@@ -1,10 +1,13 @@
 //! `standards.list`: what the hole standards hold, built in and the
 //! project's, each value with its source, so an agent can look a size up
-//! before writing it. No fastener or pipe tap drill is built in: those
-//! come from the project's `hole_standards.json`.
+//! before writing it. Fasteners: the common-practice set built in
+//! (`ryu_standards::common_practice`, each value with its note), and the
+//! project's `hole_standards.json`, whose entry wins; no pipe tap drill is
+//! built in.
 
 use crate::doc::hole_standards::{HOLE_STANDARDS, HoleStandards, Kind};
 use crate::error::{Code, Error, Result};
+use ryu_standards::common_practice::{self, Fastener as Common, NOTE};
 use ryu_standards::thread::{Pitch, Standard, lookup, sizes};
 use ryu_standards::{Source, drill};
 use serde_json::{Value, json};
@@ -24,6 +27,24 @@ fn length_text(nm: i64, inch: bool) -> String {
 
 fn length(nm: i64, inch: bool, source: Source) -> Value {
     valued(length_text(nm, inch), source)
+}
+
+/// A common-practice size's values as `standards` shows them.
+fn common_values(f: &Common, size: &str) -> Value {
+    let mm = |nm: i64| format!("{} mm", ryu_standards::mm_decimal(nm));
+    let mut v = json!({"clearance": {}});
+    for fit in crate::doc::hole_standards::FITS {
+        if let Some(c) = f.clearance(size, fit) {
+            v["clearance"][fit] = json!(mm(c.value));
+        }
+    }
+    if let Some((d, h)) = f.counterbore(size) {
+        v["counterbore"] = json!({"diameter": mm(d.value), "depth": mm(h.value)});
+    }
+    if let Some((d, a)) = f.countersink(size) {
+        v["countersink"] = json!({"diameter": mm(d.value), "angle": format!("{} deg", a.value)});
+    }
+    v
 }
 
 fn not_found(msg: String, standard: &str) -> Error {
@@ -89,7 +110,7 @@ pub fn list(
                 .flat_map(|m| m.keys())
             {
                 rows.push(json!({"size": k, "source": "project",
-                                 "entry": ok.and_then(|t| t.entry_json(Kind::Thread, s, k))}));
+                                 "entry": ok.and_then(|t| t.entry_json_noted(Kind::Thread, s, k))}));
             }
             if rows.is_empty() {
                 return Err(not_found(
@@ -103,7 +124,7 @@ pub fn list(
             Ok(json!({"standard": s, "sizes": rows}))
         }
         ("threads", Some(s), Some(z)) => {
-            let entry = ok.and_then(|t| t.entry_json(Kind::Thread, s, z));
+            let entry = ok.and_then(|t| t.entry_json_noted(Kind::Thread, s, z));
             let missing = || not_found(format!("{s} has no size {z}"), s).with("size", z);
             let Some(b) = Standard::parse(s) else {
                 return entry
@@ -160,35 +181,67 @@ pub fn list(
             Ok(v)
         }
         ("fasteners", None, _) => {
-            let out: Vec<Value> = ok
-                .map(|t| {
-                    t.fasteners
-                        .iter()
-                        .map(|(k, m)| json!({"standard": k, "sizes": m.len(), "source": "project"}))
-                        .collect()
+            let mut out: Vec<Value> = common_practice::FASTENERS
+                .iter()
+                .map(|f| {
+                    json!({"standard": f.key, "name": f.name, "built_in": true,
+                           "sizes": f.size_names().len(), "source": "common_practice",
+                           "note": NOTE})
                 })
-                .unwrap_or_default();
+                .collect();
+            for (k, m) in ok.map(|t| &t.fasteners).into_iter().flatten() {
+                let mut row = json!({"standard": k, "built_in": false, "sizes": m.len(),
+                                     "source": "project"});
+                if let Some(n) = ok.and_then(|t| t.standard_note(Kind::Fastener, k)) {
+                    row["note"] = json!(n);
+                }
+                out.push(row);
+            }
             Ok(json!({"standards": out}))
         }
         ("fasteners", Some(s), size) => {
-            let m = ok.and_then(|t| t.fasteners.get(s)).ok_or_else(|| {
-                not_found(
-                    format!("no fastener standard {s}: fasteners come from {HOLE_STANDARDS}"),
+            let built = common_practice::fastener(s);
+            let m = ok.and_then(|t| t.fasteners.get(s));
+            if built.is_none() && m.is_none() {
+                return Err(not_found(
+                    format!(
+                        "no fastener standard {s}: ryucad builds in the common-practice set \
+                         (`standards fasteners` lists it), and a project's come from \
+                         {HOLE_STANDARDS}"
+                    ),
                     s,
                 )
-                .with("file", HOLE_STANDARDS)
-            })?;
+                .with("file", HOLE_STANDARDS));
+            }
+            let mut names: Vec<String> = built
+                .map(|f| f.size_names().iter().map(|z| (*z).to_owned()).collect())
+                .unwrap_or_default();
+            for k in m.into_iter().flat_map(|m| m.keys()) {
+                if !names.contains(k) {
+                    names.push(k.clone());
+                }
+            }
             if let Some(z) = size
-                && !m.contains_key(z)
+                && !names.iter().any(|n| n == z)
             {
                 return Err(not_found(format!("{s} has no size {z}"), s).with("size", z));
             }
-            let rows: Vec<Value> = m
-                .keys()
+            let rows: Vec<Value> = names
+                .iter()
                 .filter(|k| size.is_none_or(|z| z == k.as_str()))
                 .map(|k| {
-                    json!({"size": k, "source": "project",
-                                "entry": ok.and_then(|t| t.entry_json(Kind::Fastener, s, k))})
+                    let common = built.filter(|f| f.has(k)).map(|f| common_values(f, k));
+                    match ok.and_then(|t| t.entry_json_noted(Kind::Fastener, s, k)) {
+                        Some(entry) => {
+                            let mut r = json!({"size": k, "source": "project", "entry": entry});
+                            if let Some(c) = common {
+                                r["common_practice"] = c;
+                            }
+                            r
+                        }
+                        None => json!({"size": k, "source": "common_practice",
+                                       "values": common, "note": NOTE}),
+                    }
                 })
                 .collect();
             Ok(json!({"standard": s, "sizes": rows}))
@@ -259,5 +312,32 @@ fn class_names(s: Standard) -> Vec<String> {
                 .collect()
         }
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_size_shows_beside_the_common_practice_one() {
+        let t = HoleStandards::from_json(&json!({
+            "format": 2, "kind": "ryucad.hole_standards",
+            "fasteners": {"iso4762": {"note": "HS-12", "M5": {"clearance": {"normal": "5.6 mm"}}}}
+        }));
+        let v = list(Some(&t), "fasteners", Some("iso4762"), Some("M5")).unwrap();
+        let r = &v["sizes"][0];
+        assert_eq!(r["source"], "project");
+        assert_eq!(r["entry"]["clearance"]["normal"], "5.6 mm");
+        assert_eq!(r["common_practice"]["clearance"]["normal"], "5.5 mm");
+        let all = list(Some(&t), "fasteners", None, None).unwrap();
+        let project = all["standards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["standard"] == "iso4762" && r["source"] == "project")
+            .cloned()
+            .unwrap();
+        assert_eq!(project["note"], "HS-12");
     }
 }

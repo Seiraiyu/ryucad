@@ -199,7 +199,10 @@ class Code(str, Enum):
     IMPORT_UNREADABLE = "import_unreadable"
     IMPORT_CODEPAGE_ASSUMED = "import_codepage_assumed"
     IMPORT_CONNECTION_AMBIGUOUS = "import_connection_ambiguous"
+    IMPORT_SCOPE_AMBIGUOUS = "import_scope_ambiguous"
     IMPORT_SHAPE_AS_POUR = "import_shape_as_pour"
+    IMPORT_FEATURE_DROPPED = "import_feature_dropped"
+    IMPORT_JOIN_MISSING = "import_join_missing"
     WATCH_UNAVAILABLE = "watch_unavailable"
     MEMORY_BUDGET_TOO_SMALL = "memory_budget_too_small"
     EXPORT_MESH_FAULTS = "export_mesh_faults"
@@ -326,6 +329,10 @@ class Code(str, Enum):
     PART_NO_DATA = "part_no_data"
     PARTS_RATE_LIMITED = "parts_rate_limited"
     PART_LIFECYCLE = "part_lifecycle"
+    PARTS_FOOTPRINT_AMBIGUOUS = "parts_footprint_ambiguous"
+    PARTS_PACKAGE_UNMAPPED = "parts_package_unmapped"
+    SYMBOL_PINS_INVALID = "symbol_pins_invalid"
+    KICAD_LIBRARY_MISSING = "kicad_library_missing"
     SHEET_METAL_FAILED = "sheet_metal_failed"
     FILL_FAILED = "fill_failed"
     EXTRACT_FAILED = "extract_failed"
@@ -364,13 +371,17 @@ class Code(str, Enum):
     STANDARDS_INVALID = "standards_invalid"
     SYM_PIN_OFF_GRID = "sym_pin_off_grid"
     SYM_PIN_SIDE = "sym_pin_side"
+    SYM_PIN_INWARD = "sym_pin_inward"
     SYM_PIN_GROUP = "sym_pin_group"
     SYM_PIN_LENGTH = "sym_pin_length"
     SYM_SHAPE = "sym_shape"
     SYM_BODY_MARGIN = "sym_body_margin"
     SYM_UNITS = "sym_units"
+    SYM_ACTIVE_LOW = "sym_active_low"
     STYLE_INVALID = "style_invalid"
     STYLE_LOCKED = "style_locked"
+    TITLE_BLOCK_INVALID = "title_block_invalid"
+    TITLE_BLOCK_IMAGE_UNSUPPORTED = "title_block_image_unsupported"
     SCH_CONTRAST = "sch_contrast"
     SCH_OVERRIDE_UNUSED = "sch_override_unused"
     ANNOTATE_CONFLICT = "annotate_conflict"
@@ -390,6 +401,9 @@ class Code(str, Enum):
     MERGE_FAULTS = "merge_faults"
     BOARD_CLASH = "board_clash"
     BOARD_UNCHECKED = "board_unchecked"
+    LAYOUT_WHOLE = "layout_whole"
+    BOARD_REDUNDANT = "board_redundant"
+    COMPONENT_REDUNDANT = "component_redundant"
     BOARD_NOT_RELEASED = "board_not_released"
     BOARD_DRC_ERROR = "board_drc_error"
     COMPONENT_NOT_RELEASED = "component_not_released"
@@ -404,6 +418,9 @@ class Code(str, Enum):
     BOARD_OUT_OF_RANGE = "board_out_of_range"
     BOARD_REF_AMBIGUOUS = "board_ref_ambiguous"
     BOARD_REFERENCE_NOT_FOUND = "board_reference_not_found"
+    SWAP_NOT_PLACED = "swap_not_placed"
+    SITE_NONE = "site_none"
+    FANOUT_NONE = "fanout_none"
     BOARD_FOOTPRINT_UNSUPPORTED = "board_footprint_unsupported"
     BOARD_EDGE_CUT_OUTSIDE = "board_edge_cut_outside"
     MCAD_STALE = "mcad_stale"
@@ -424,6 +441,8 @@ class Code(str, Enum):
     ENVELOPE_FORMAT_TOO_NEW = "envelope_format_too_new"
     MCAD_OWNED = "mcad_owned"
     ENVELOPE_UNAPPLIED = "envelope_unapplied"
+    ENVELOPE_THICKNESS_UNKNOWN = "envelope_thickness_unknown"
+    ENVELOPE_THICKNESS_DIFFERS = "envelope_thickness_differs"
     DRC_KEEPOUT_HEIGHT = "drc_keepout_height"
     KEEPOUT_HEIGHT_UNKNOWN = "keepout_height_unknown"
     BOARD_TEXT_MISSING_GLYPH = "board_text_missing_glyph"
@@ -432,6 +451,7 @@ class Code(str, Enum):
     BOARD_PLACEMENT_ORPHAN = "board_placement_orphan"
     DRC_CLEARANCE = "drc_clearance"
     DRC_MASK_CLEARANCE = "drc_mask_clearance"
+    DRC_VIA_IN_PAD = "drc_via_in_pad"
     DRC_TRACK_WIDTH = "drc_track_width"
     DRC_DRILL = "drc_drill"
     DRC_ANNULAR_RING = "drc_annular_ring"
@@ -443,9 +463,11 @@ class Code(str, Enum):
     BOARD_STACKUP_INVALID = "board_stackup_invalid"
     BOARD_LAYER_NOT_FOUND = "board_layer_not_found"
     DRC_VIA_SPAN = "drc_via_span"
+    DRC_CONNECT_OFF_CENTRE = "drc_connect_off_centre"
     DRC_HOLE_CLEARANCE = "drc_hole_clearance"
     BOARD_CLASS_NOT_FOUND = "board_class_not_found"
     BOARD_PRESET_NOT_FOUND = "board_preset_not_found"
+    PRESET_LAYERS_MISMATCH = "preset_layers_mismatch"
     RULE_BELOW_PRESET = "rule_below_preset"
     WAIVER_EXCEEDED = "waiver_exceeded"
     FINDING_NOT_FOUND = "finding_not_found"
@@ -540,6 +562,62 @@ class Code(str, Enum):
     UNDO_RELEASED = "undo_released"
     REQUEST_TEMPLATE_DIFFERS = "request_template_differs"
     COPPER_DANGLING = "copper_dangling"
+    SIM_MODEL_NOT_FOUND = "sim_model_not_found"
+    SIM_MODEL_AMBIGUOUS = "sim_model_ambiguous"
+    SIM_MODEL_PATH = "sim_model_path"
+    SIM_MODEL_ENCRYPTED = "sim_model_encrypted"
+    SIM_MODEL_UNSUPPORTED = "sim_model_unsupported"
+    SIM_PIN_MAP = "sim_pin_map"
+    SIM_VALUE_INVALID = "sim_value_invalid"
+    SIM_PARSE = "sim_parse"
+    SIM_UNDEFINED = "sim_undefined"
+    SIM_NO_CONVERGENCE = "sim_no_convergence"
+    SIM_TIMESTEP_TOO_SMALL = "sim_timestep_too_small"
+    SIM_SINGULAR = "sim_singular"
+    SIM_CAP_EXCEEDED = "sim_cap_exceeded"
+    SIM_MEASURE = "sim_measure"
+    SIM_FAILED = "sim_failed"
+    SIM_MODEL_MISSING = "sim_model_missing"
+    SIM_NET_NOT_FOUND = "sim_net_not_found"
+    SI_TOUCHSTONE_PARSE = "si_touchstone_parse"
+    SI_TOUCHSTONE_UNSUPPORTED = "si_touchstone_unsupported"
+    SI_NETWORK_INVALID = "si_network_invalid"
+    SI_SINGULAR = "si_singular"
+    SI_CAP_EXCEEDED = "si_cap_exceeded"
+    SI_PORT_MAP = "si_port_map"
+    SI_IMPEDANCE = "si_impedance"
+    SI_RETURN_LOSS = "si_return_loss"
+    SI_INSERTION_LOSS = "si_insertion_loss"
+    SI_STUB = "si_stub"
+    SI_SKEW = "si_skew"
+    SI_OPEN = "si_open"
+    SI_OUT_OF_RANGE = "si_out_of_range"
+    SI_NOT_PASSIVE = "si_not_passive"
+    SI_NOT_CAUSAL = "si_not_causal"
+    PI_IR_DROP = "pi_ir_drop"
+    PI_CURRENT_DENSITY = "pi_current_density"
+    PI_DECOUPLING_FAR = "pi_decoupling_far"
+    PI_NO_DATA = "pi_no_data"
+    PI_UNCONVERGED = "pi_unconverged"
+    REVIEW_BUS_PULLUP = "review_bus_pullup"
+    REVIEW_RESET_FLOATING = "review_reset_floating"
+    REVIEW_REGULATOR_CAPS = "review_regulator_caps"
+    REVIEW_CRYSTAL_LOAD = "review_crystal_load"
+    REVIEW_USB_C_CC = "review_usb_c_cc"
+    REVIEW_CONNECTOR_ESD = "review_connector_esd"
+    REVIEW_UNUSED_INPUT = "review_unused_input"
+    REVIEW_LED_CURRENT = "review_led_current"
+    REVIEW_DIVIDER_RATIO = "review_divider_ratio"
+    REVIEW_CHECKLIST = "review_checklist"
+    REVIEW_NOTE = "review_note"
+    REVIEW_STALE = "review_stale"
+    REVIEW_RECORD_NOT_FOUND = "review_record_not_found"
+    COMMENT_NOT_FOUND = "comment_not_found"
+    COMMENT_NOT_OPEN = "comment_not_open"
+    COMMENT_STALE = "comment_stale"
+    COMMENT_OUTDATED = "comment_outdated"
+    ASSUMPTION_OPEN = "assumption_open"
+    QUERY_INVALID = "query_invalid"
 
 
 #: Each code's exit class.
@@ -732,7 +810,10 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_UNREADABLE: 1,
     Code.IMPORT_CODEPAGE_ASSUMED: 1,
     Code.IMPORT_CONNECTION_AMBIGUOUS: 1,
+    Code.IMPORT_SCOPE_AMBIGUOUS: 1,
     Code.IMPORT_SHAPE_AS_POUR: 1,
+    Code.IMPORT_FEATURE_DROPPED: 1,
+    Code.IMPORT_JOIN_MISSING: 1,
     Code.WATCH_UNAVAILABLE: 1,
     Code.MEMORY_BUDGET_TOO_SMALL: 1,
     Code.EXPORT_MESH_FAULTS: 1,
@@ -859,6 +940,10 @@ EXIT: dict[Code, int] = {
     Code.PART_NO_DATA: 1,
     Code.PARTS_RATE_LIMITED: 4,
     Code.PART_LIFECYCLE: 1,
+    Code.PARTS_FOOTPRINT_AMBIGUOUS: 1,
+    Code.PARTS_PACKAGE_UNMAPPED: 1,
+    Code.SYMBOL_PINS_INVALID: 1,
+    Code.KICAD_LIBRARY_MISSING: 1,
     Code.SHEET_METAL_FAILED: 1,
     Code.FILL_FAILED: 1,
     Code.EXTRACT_FAILED: 1,
@@ -897,13 +982,17 @@ EXIT: dict[Code, int] = {
     Code.STANDARDS_INVALID: 1,
     Code.SYM_PIN_OFF_GRID: 1,
     Code.SYM_PIN_SIDE: 1,
+    Code.SYM_PIN_INWARD: 1,
     Code.SYM_PIN_GROUP: 1,
     Code.SYM_PIN_LENGTH: 1,
     Code.SYM_SHAPE: 1,
     Code.SYM_BODY_MARGIN: 1,
     Code.SYM_UNITS: 1,
+    Code.SYM_ACTIVE_LOW: 1,
     Code.STYLE_INVALID: 1,
     Code.STYLE_LOCKED: 1,
+    Code.TITLE_BLOCK_INVALID: 1,
+    Code.TITLE_BLOCK_IMAGE_UNSUPPORTED: 1,
     Code.SCH_CONTRAST: 1,
     Code.SCH_OVERRIDE_UNUSED: 1,
     Code.ANNOTATE_CONFLICT: 1,
@@ -923,6 +1012,9 @@ EXIT: dict[Code, int] = {
     Code.MERGE_FAULTS: 1,
     Code.BOARD_CLASH: 1,
     Code.BOARD_UNCHECKED: 1,
+    Code.LAYOUT_WHOLE: 1,
+    Code.BOARD_REDUNDANT: 1,
+    Code.COMPONENT_REDUNDANT: 1,
     Code.BOARD_NOT_RELEASED: 1,
     Code.BOARD_DRC_ERROR: 1,
     Code.COMPONENT_NOT_RELEASED: 1,
@@ -937,6 +1029,9 @@ EXIT: dict[Code, int] = {
     Code.BOARD_OUT_OF_RANGE: 1,
     Code.BOARD_REF_AMBIGUOUS: 1,
     Code.BOARD_REFERENCE_NOT_FOUND: 1,
+    Code.SWAP_NOT_PLACED: 1,
+    Code.SITE_NONE: 1,
+    Code.FANOUT_NONE: 1,
     Code.BOARD_FOOTPRINT_UNSUPPORTED: 1,
     Code.BOARD_EDGE_CUT_OUTSIDE: 1,
     Code.MCAD_STALE: 1,
@@ -957,6 +1052,8 @@ EXIT: dict[Code, int] = {
     Code.ENVELOPE_FORMAT_TOO_NEW: 1,
     Code.MCAD_OWNED: 1,
     Code.ENVELOPE_UNAPPLIED: 1,
+    Code.ENVELOPE_THICKNESS_UNKNOWN: 1,
+    Code.ENVELOPE_THICKNESS_DIFFERS: 1,
     Code.DRC_KEEPOUT_HEIGHT: 1,
     Code.KEEPOUT_HEIGHT_UNKNOWN: 1,
     Code.BOARD_TEXT_MISSING_GLYPH: 1,
@@ -965,6 +1062,7 @@ EXIT: dict[Code, int] = {
     Code.BOARD_PLACEMENT_ORPHAN: 1,
     Code.DRC_CLEARANCE: 1,
     Code.DRC_MASK_CLEARANCE: 1,
+    Code.DRC_VIA_IN_PAD: 1,
     Code.DRC_TRACK_WIDTH: 1,
     Code.DRC_DRILL: 1,
     Code.DRC_ANNULAR_RING: 1,
@@ -976,9 +1074,11 @@ EXIT: dict[Code, int] = {
     Code.BOARD_STACKUP_INVALID: 1,
     Code.BOARD_LAYER_NOT_FOUND: 1,
     Code.DRC_VIA_SPAN: 1,
+    Code.DRC_CONNECT_OFF_CENTRE: 1,
     Code.DRC_HOLE_CLEARANCE: 1,
     Code.BOARD_CLASS_NOT_FOUND: 1,
     Code.BOARD_PRESET_NOT_FOUND: 1,
+    Code.PRESET_LAYERS_MISMATCH: 1,
     Code.RULE_BELOW_PRESET: 1,
     Code.WAIVER_EXCEEDED: 1,
     Code.FINDING_NOT_FOUND: 1,
@@ -1073,4 +1173,60 @@ EXIT: dict[Code, int] = {
     Code.UNDO_RELEASED: 1,
     Code.REQUEST_TEMPLATE_DIFFERS: 1,
     Code.COPPER_DANGLING: 1,
+    Code.SIM_MODEL_NOT_FOUND: 1,
+    Code.SIM_MODEL_AMBIGUOUS: 1,
+    Code.SIM_MODEL_PATH: 1,
+    Code.SIM_MODEL_ENCRYPTED: 1,
+    Code.SIM_MODEL_UNSUPPORTED: 1,
+    Code.SIM_PIN_MAP: 1,
+    Code.SIM_VALUE_INVALID: 1,
+    Code.SIM_PARSE: 1,
+    Code.SIM_UNDEFINED: 1,
+    Code.SIM_NO_CONVERGENCE: 1,
+    Code.SIM_TIMESTEP_TOO_SMALL: 1,
+    Code.SIM_SINGULAR: 1,
+    Code.SIM_CAP_EXCEEDED: 1,
+    Code.SIM_MEASURE: 1,
+    Code.SIM_FAILED: 1,
+    Code.SIM_MODEL_MISSING: 1,
+    Code.SIM_NET_NOT_FOUND: 1,
+    Code.SI_TOUCHSTONE_PARSE: 1,
+    Code.SI_TOUCHSTONE_UNSUPPORTED: 1,
+    Code.SI_NETWORK_INVALID: 1,
+    Code.SI_SINGULAR: 1,
+    Code.SI_CAP_EXCEEDED: 1,
+    Code.SI_PORT_MAP: 1,
+    Code.SI_IMPEDANCE: 1,
+    Code.SI_RETURN_LOSS: 1,
+    Code.SI_INSERTION_LOSS: 1,
+    Code.SI_STUB: 1,
+    Code.SI_SKEW: 1,
+    Code.SI_OPEN: 1,
+    Code.SI_OUT_OF_RANGE: 1,
+    Code.SI_NOT_PASSIVE: 1,
+    Code.SI_NOT_CAUSAL: 1,
+    Code.PI_IR_DROP: 1,
+    Code.PI_CURRENT_DENSITY: 1,
+    Code.PI_DECOUPLING_FAR: 1,
+    Code.PI_NO_DATA: 1,
+    Code.PI_UNCONVERGED: 1,
+    Code.REVIEW_BUS_PULLUP: 1,
+    Code.REVIEW_RESET_FLOATING: 1,
+    Code.REVIEW_REGULATOR_CAPS: 1,
+    Code.REVIEW_CRYSTAL_LOAD: 1,
+    Code.REVIEW_USB_C_CC: 1,
+    Code.REVIEW_CONNECTOR_ESD: 1,
+    Code.REVIEW_UNUSED_INPUT: 1,
+    Code.REVIEW_LED_CURRENT: 1,
+    Code.REVIEW_DIVIDER_RATIO: 1,
+    Code.REVIEW_CHECKLIST: 1,
+    Code.REVIEW_NOTE: 1,
+    Code.REVIEW_STALE: 1,
+    Code.REVIEW_RECORD_NOT_FOUND: 1,
+    Code.COMMENT_NOT_FOUND: 1,
+    Code.COMMENT_NOT_OPEN: 1,
+    Code.COMMENT_STALE: 1,
+    Code.COMMENT_OUTDATED: 1,
+    Code.ASSUMPTION_OPEN: 1,
+    Code.QUERY_INVALID: 1,
 }

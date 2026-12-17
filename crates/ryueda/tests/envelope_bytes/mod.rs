@@ -2,7 +2,8 @@
 //! `ryu_mcad::envelope::testing::plate()` mutated by the bytes
 //! (coordinates far, zero and negative, contours left open, IDs twice,
 //! up to 255 small circles that never touch, circles past the drill,
-//! heights below 0, a quaternion off unit), or the bytes themselves as
+//! heights below 0, a quaternion off unit, a thickness of any sign), or
+//! the bytes themselves as
 //! the file, applied as a dry run to a 40 × 30 mm board. Thousands of
 //! overlapping holes are left out: DRC's memory on them is #1358's.
 //! Every answer is `Ok` or an error whose code isn't `internal` and whose
@@ -130,6 +131,12 @@ pub fn document(data: &[u8]) -> Vec<u8> {
             7 => d.frame.rotation_q30 = [coord(x, y), coord(y, x), 0, 0],
             _ => d.cutouts.clear(),
         }
+    }
+    // ryueda 20.A: a trailing pair of bytes is the plate's thickness, so
+    // every seed before it keeps its meaning.
+    if data.len() % 3 == 2 {
+        let n = data.len();
+        d.thickness_nm = Some(coord(data[n - 2], data[n - 1]));
     }
     env::to_text(&d).into_bytes()
 }

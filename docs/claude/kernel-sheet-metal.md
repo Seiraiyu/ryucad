@@ -146,3 +146,164 @@ The design is document 346 in the Coxswain planning project `ryucad-ryukei`; thi
 - **`sheet_metal::redraw(body, earlier, options)`.** The flat pattern of a body already flat, cut since it was unfolded: the faces lying in `earlier`'s plane and parallel to it, facing its viewer (a cosine within 1e-9 of 1: a wall through the plane's line faced it by rounding), walked into loops as `unfold`'s own pattern walks them (outlines first, then holes, each by its least edge name), keeping `earlier`'s frame, thickness and bend lines. ryucad's `flat.get` and DXF of a solid shown flat use it. `pattern`'s code is shared, not changed: every `unfold`'s pattern keeps its bits.
 - **The codec.** `codec::encode_flat_pattern` and `decode_flat_pattern` (`ryukei.pattern.1`) beside the flat map's: the frame, thickness, bounds, each loop's segments (edge name, plane curve, run) and each bend line, a NURBS shared written once; anything that doesn't read back exactly is refused. ryucad keeps an unfold's pattern in its disk cache entry through it.
 - **Testing.** `codec::tests::flat_patterns_round_trip_and_damage_is_refused`; `sheet_metal::tests`' redraw of an uncut flat (its unfold's pattern, bit for bit) and of a flat drilled across a bend line; the `flat_patterns` golden section. No other golden moved.
+
+## Bend ends (decided in ryucad 42.A)
+
+The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; this is its plan 42.A (phase 1, issue #1465).
+
+- **Bend ends.** An end of a flange's edge with no setback whose vertex ends one of another bend's bend-line edges is a bend end (`flange::plan::BendEnd`). The edge must bound a wall square to that bend's axis; otherwise the result is `ReliefOnBend` with room for a relief `t` wide.
+- **The notch.** At a bend end the flange's cut gains a notch (`tools::notch`). It is that bend's section, from `r/2` to `r + 2t` and from `t` outside the wall to the flange's trim inside it, revolved through the bend's angle. It is subtracted with the trim in the same boolean, keyed `Name::derive(key, Cut, [edge, vertex])` (`notch_key`), segments `NOTCH_*`. The bend's end is cut back exactly as far as the base. `bend_outside` (no trim) cuts none. Before this, the tab's trim stopped at the bend's line and the union welded the tab to the bend's proud end: `NotRadial` (material outside) or `SharpBend` (material inside).
+- **Reliefs at a bend end.** With a setback there, the end is no bend end: the existing relief rules apply, and a relief whose width reaches the bend is `ReliefOnBend { edge, vertex, bend, setback_nm }`. `setback_nm` is the least setback that clears it (`width + SHORTEST`, nanometres rounded up; nanometres because the error type is `Eq`).
+- **Walls of two bends.** An edge where two different bends' walls meet (a tab's bend end wall against the old bend's end wall) is mapped with the flange both bends join, when it lies at or past each bend's line on that flange's side. Unfold does this in `Plan::beside_every`, refold in `regions::beside_every`. Before this, even a `bend_outside` tab beside a bend, which built, couldn't unfold (`Uncertain`). No golden moved.
+- **`bend_ends(body, flanges, options)`** gives the flanged edges' ends that lie on bends, for a caller's hint.
+- **Why `FlangesMeet` doesn't need the notch.** Design 1320 said `FlangesMeet` would learn the notch. It doesn't need to: the notch lies on another bend's strip, never on the flange's side plane, so it can't overlap a footprint `FlangesMeet` compares (question 1817 on plan 42.A).
+- **Testing.** `flange/tests.rs` covers bend ends, the relief refusal, the notch in every position, and `bend_ends`. `tests/sheet_metal.rs` covers #1465's L with tabs on both ends in every position, built, recognized, unfolded and refolded to itself, and a `bend_outside` tab unfolded and refolded. The `bend_ends` golden section has the L in each position, its flat, pattern and refold.
+- **Limits.** Tabs on both the web's and the leg's ends at one cap touch at their corner and fuse into one flange, so `unfold` is `BendLoop` (a closed box corner). Set one back to part them.
+
+## Forms (decided in ryucad 42.B)
+
+The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; this is its plan 42.B (phases 2 and 3, issue #1508). The plan is document 1328.
+
+- **API.**
+  - `sheet_metal::form(key, &Body, &[FormSpec], &SheetOptions, &[Form]) -> (Body, Journal)` presses forms into a sheet-metal body that already holds `forms`.
+  - A `FormSpec` has:
+    - `key`, which keys its piece and names the form;
+    - `frame`, whose origin lies on a flange's side, its `z` that side's outward normal and its `x` the form's length;
+    - `up`;
+    - `shape`, a `FormShape::LancedBridge { length, width, height, run, kerf }` or `Dimple { diameter, depth, angle, hole }`;
+    - `radius`, the inner radius of its bends.
+  - A `Form` is a name and its faces' names. `recognize_with`, `flange_with` and `redraw_with` take the forms in force; `recognize`, `flange` and `redraw` are the same with none. `form_renamed` carries a form through a journal.
+- **Tools** (`form/tools.rs`).
+  - A form's piece is the sheet's section along its die line (`form/section.rs`, ryucad's bent-section offset ported for lines: each corner bent at `r` and `r + t` about one centre, keys by role and index). A dimple's section is revolved a whole turn, touching its axis or stopping at its hole. A bridge's section (a flat lead past each root, the ramps and the top) is extruded across its width.
+  - Its cut is the footprint through the sheet, `t` past both sides: a dimple's rim cylinder (`mouth + (r + t) tan((π − angle) / 4) + t`), or a bridge's rectangle (`length / 2 + (r + t) + t` long each way, `width / 2 + kerf` across).
+  - The piece's rim lies on the cut's walls, face to face.
+  - Sizes that can't make the shape are `BadFormSize { what: FormSize, form }`. A floor or a line its bends eat is refused by the section, as the size that ate it.
+- **Booleans.** Every cut is subtracted in one boolean (key `Name::derive(key, FormCut, [])`, each tool `cut_key(form)`), and every piece is united in another (under `key`, each tool the form's own key). New roles are `SheetMetalRole::Form` and `FormCut` (15/4 and 15/5). Before anything is built:
+  - **`meets`:** footprints as convex polygons in the first form's plane (a dimple's rim circumscribed by 64 sides), separating axes, refused `FormsMeet` within `SHORTEST`;
+  - **`inside`:** each cut intersected with the body may keep, of the body's own faces, only its flanges' sides and their split pieces, refused `FormOffFlange { form, face }`.
+
+  The result must recognize with the forms (renamed through the journal) and the new ones, else `NotSheetAfter`.
+- **Recognition.**
+  - `read(b, options, forms)` sets the forms' faces aside in every scan: cones, bend pieces, flat sides, sharp corners, the layout's free faces and walls.
+  - Each form is given to the one flange whose faces border it (`SheetModel::forms`, `FormIn { name, faces, flange }`). A bend, a wall or two flanges is `FormOnBend { form, face }`.
+  - `SheetModel`'s `Debug` is written by hand and writes `forms` only when there are some, so every golden that hashes a model's text kept it.
+- **Unfold and the pattern.**
+  - Unfold gives each form's faces its flange's region, so they move rigidly with it.
+  - The pattern (and `redraw_with`) leaves out the forms' faces and any loop touching them: a form's rim is no hole. A dimple's rim borders it all round; a bridge's runs along its lances' kerf between its attached ends. The lances are drawn as ryucad's marks, not loops.
+  - Refold needs nothing new: form faces lie in no strip and join their flange's group across their edges.
+- **Testing.**
+  - `form/tests.rs` covers:
+    - sections;
+    - a boss set aside and given to its flange;
+    - unfolding without its rim;
+    - redraw;
+    - dimples (up, down, pierced) and bridges, each piece and cut sound;
+    - refusals.
+  - `tests/sheet_metal.rs` covers:
+    - a dimple and a bridge pressed into a plate, recognized, unfolded and refolded to themselves;
+    - meeting and off-flange refusals;
+    - volumes (the plate less the footprint plus the piece, within `1e-12` m³);
+    - names across sizes;
+    - a flange beside a form.
+  - The `forms` golden section holds a holed dimple down and a bridge up: the body, the model, the flat with its pattern, and the refold. No other golden moved.
+- **Limits.**
+  - Bridges are lanced on both sides only (a one-sided bridge needs 42.C's cheeks).
+  - No form lies across a bend.
+  - The kernel never finds a form from geometry alone: a form is the names it is given.
+
+## Louvres, one-sided bridges and collars (decided in ryucad 42.C)
+
+The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; this is its plan 42.C (phase 5, issue #1508). The plan is document 1332.
+
+- **Shapes.**
+  - `FormShape::Louvre { length, width, height, kerf, open }`, `ExtrudedHole { diameter, height }`, and `LancedBridge`'s `open: Option<OpenSide>` (none: lanced on both sides, as in 42.B).
+  - `OpenSide::Left` is the form's frame's `y` (`z × x`, left of its length seen from the sketched side), `Right` its `−y`. It is not called `Side`, which a flange's side already is. A form open on the right is built as the same form turned half a turn about `z`.
+- **Cheeks** (`form/section.rs` `cheek`): the region between a section's far side (its drawn side up, its offset side down) and the sheet's near plane (`−t` up, `0` down), out along the walk to an `end`. The far side's segments keep their keys. 501 is the run out to `end`, 502 the wall there, 503 the run along the near plane, 504 the wall at the start. Runs of no length are left out.
+- **The louvre.**
+  - Its section across its width is a flat lead (`r + 2t`, the bridge's), one bend at the root `width/2` behind the centre, then an incline to `height` at `width/2` ahead (the drawn line's).
+  - The hood is that section extruded `length` along `x`, closed at both ends by cheeks `t` thick. The cheeks reach `end = width/2 + t·sin θ + kerf` (`θ = atan(height / width)`, `tools::louvre_end`).
+  - The cut runs `length/2 + t` each way, and from the lead's end to `end`; the sheet's wall at `end` is the lance.
+  - Refusals: `height ≤ t` (its tip's underside must clear the sheet), `width ≤ t`, `length` or `kerf` below `SHORTEST`.
+- **One-sided bridges.** 42.B's strip, plus a cheek `t` thick along the closed side under the whole section. The cut is a thickness wider on that side and a kerf on the open one. The two-sided path is untouched: the `forms` golden didn't move.
+- **The extruded hole.**
+  - An L section revolved a whole turn: in `(ρ, z)`, from the rim in along the plate, a quarter-turn bend of `r`, then the collar to `height`.
+  - `diameter` is the hole's (the collar's inside): the collar's drawn line is at `diameter/2 + t` up, `diameter/2` down.
+  - The rim is a thickness past the bend's root. Refused at `diameter ≤ 0` or `height ≤ t`.
+  - `sheet_metal::pilot_radius(diameter, height, up, t, r, ba)` is its pilot in the blank: `ρ_b − ba − straight`. The kernel's `form` takes no allowance, so ryucad refuses a closing pilot (design 1320's departure 9, the owner's on question 1832).
+- **One body a piece.** A hood or strip and its cheeks are united first (`joined`), the cheeks keyed `Name::derive(piece, Form, [k])` (1 and 2) and the union by part 3, so `form`'s unite still places one tool a form.
+- **Footprints** (`meets`): a collar's rim as a dimple's; a bridge's and louvre's rectangles reach a cheek `t` on a closed side and a kerf on a lanced one.
+- **Testing.**
+  - `form/tests.rs` covers cheeks, each piece and cut sound both ways and both sides, refusals, the one-sided cut's extra area, footprints meeting, and the pilot's closed forms.
+  - `tests/sheet_metal.rs` presses each, both ways and both sides, recognizes, unfolds to one loop and refolds, and adds volumes and names across sizes.
+  - The `louvres_and_collars` golden section holds a louvre, a collar down and a bridge open on the right. No other golden moved.
+- **Limits.** Planning proved every construction with a scratch test before it was written (all checked clean, recognized and unfolded). Louvres have one incline and no flat top; neither kind has a ramp option.
+
+## Beads, offsets and flanged cut-outs (decided in ryucad 42.D)
+
+The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; this is its plan 42.D (phases 7 and 8, issue #1508). The plan is document 1340.
+
+- **Shapes.**
+  - `FormShape::Bead { width, depth, profile: BeadProfile::{Round, Flat} }` runs along a path.
+  - `Offset { height, run }` and `FlangedCutout { height }` run round a closed loop.
+  - `FormSpec` gains `chain: Vec<sweep::Segment>`, plane lines and arcs in the form's frame: empty for point forms, a G1 path for a bead, a closed loop for an offset or cut-out. `FormSpec` is therefore no longer `Copy`.
+- **Chains** (`form/chain.rs`):
+  - `offset` moves lines and makes arcs concentric.
+  - `sample` gives a polyline, 64 sides a turn.
+  - `counterclockwise` turns a loop to run counterclockwise.
+  - `forward` runs every segment by increasing parameter. A sketch's segment walked backwards has `t0 > t1`; `tools` and the outlines call `forward` first.
+  - `section_of` is `section::bent` generalized to arcs: the closed section `t` thick on one side of a drawn line.
+  - `round_drawn` gives a round bead's drawn line across its width.
+  - A whole circle (one segment, a whole turn) keeps one point for both ends, so the arcs rebuilt from it are whole again rather than a rounding short of a turn. Without that, an offset round a sketch's circle walked backwards was refused as a seam loop; found by the `beaded_flat` golden.
+- **The bead.**
+  - Its section across the width is swept along the path (`sweep::along`). Each end is closed by the half section turned half a turn about `z` (`capped`).
+  - The sweep, the caps and their union are keyed `part(key, 0..3)` as a bridge's cheeks are, so `form`'s unite still places one tool per form.
+  - A round bead's crown is an arc. A flat bead has a flat top and walls at 45°: design 1320 gives no angle, and 45° is the dimple's default of 90° included, halved (departure 11).
+  - **The spindle rule.** A half section's arc whose centre lies off the axis, but nearer to it than its radius, would turn into a spindle and is refused as `Width`. Arcs centred on the axis (a sphere's) are fine. Planning found two problems with such spindles: their half turn's pcurves, and an `Uncertain` tangent union with a NURBS revolution.
+  - A path that isn't G1 is the sweep's own refusal, `SweepError::PathNotG1` (ryucad's `path_not_g1`).
+- **The offset.** Seen walking inward, its section across the loop is the sheet's lead, a ramp `run` across up (or down) `height`, then the raised plate's lead. That section is swept round the loop (`loop_path`). The raised plate inside it is a slab (`slab`) of the loop offset inward. A loop too tight for the plate inside its ramp is refused.
+- **The flanged cut-out.** An extruded hole's L section is swept round the loop rather than revolved. `form_loop` is the loop offset to the pilot, which ryucad checks for closing, as it does a collar's.
+- **Footprints** (`form_outline`, `path_outline`, `apart_outlines`):
+  - Path and region forms compare as polylines (64 sides a turn), not certified (departure 12). Convex pairs are still separated exactly, as in 42.B.
+  - A pair the polylines miss by less than a polyline's sag is refused later, by recognition (`NotSheetAfter`).
+  - `form_outline` gives the reach in closed form, with no sweep. It matches the tools' float association: `0.5·width + ((r + t) + t)` for a bead, `run + ((r + t) + t)` for an offset.
+- **Performance.**
+  - A bead takes about 25 s in release. Of that, 23.9 s is the union of its sweep with its two caps, which meet it tangentially (a sphere against a cylinder). The idea is to build sewn sheets instead (#1541).
+  - For comparison: an offset round a circle takes 64 ms, a flanged cut-out 39 ms, a dimple 9 ms.
+  - Design 1320 sets no time for beads; the forms bar is dimples and bridges.
+- **Testing.**
+  - `form/tests.rs` covers chains, sections along arcs, each piece and cut sound both ways, both bead profiles, refusals, whole circles both ways round and from any start (`chain::whole` compares within `ANGULAR_RESOLUTION`; `forward` makes one again exactly `0..2π`), and footprints meeting.
+  - `tests/sheet_metal.rs` presses beads, offsets and cut-outs, recognizes, unfolds and refolds them, and checks volumes and names across sizes (release only).
+  - The `beads_and_offsets` golden section holds a round bead, an offset and a flanged cut-out. No other golden moved.
+  - Every test that builds a bead's tools is ignored in debug builds, where a bead takes minutes and CI's tests time out at 300 s. That covers the unit tests and `tests/sheet_metal.rs`'s path forms; offsets and cut-outs stay. `full.yml`'s release suites run them (`--lib sheet_metal::form`, `--test sheet_metal`). The golden runs in every build.
+  - Seeded parts (`sheet_metal_bytes`) now press up to two dimples or bridges before the unfold, cut and refold. The trip renames each form through the journals and recognizes it again: 9 of 59 held parts are formed.
+- **Limits.**
+  - Open ends came in ryucad 45.A (#1538): see below. Square and ramp bead ends are 45.B's.
+  - Flat beads' walls are 45° only.
+
+## Open ends (decided in ryucad 45.A, design 1386)
+
+- **Told, not found.** A bead's end is `BeadEnd::Open` and an offset's open stretches are `FormSpec.open` (indices of lines in its chain); the kernel never decides an end is open from shape.
+- **Walls first.** `form` finds each open end's wall before building any tool: a planar face, not a side, holding the end's point within tolerance, its outward normal the end's outward direction within the angular resolution, the path square to it there. None: `FormOffFlange` naming the nearest wall square to the sides. `could_open` tries each closed end or line alone against the same rule, for ryucad's hint.
+- **Building.** An open bead end has no cap: the sweep's planar end face lies in the wall. An offset's runs of ramped stretches are swept as open paths, square into the walls; its raised plate keeps to the wall along open stretches (`mixed` offsets). Each cut runs `2t` past the wall (the design said it ends in the wall's plane), so the subtract never leaves coplanar faces there and `inside` sees the wall's split pieces, which it accepts for that form alone.
+- **Open faces.** The union merges a form's end faces into the wall; `forms_made` reads each merge of a form's face whose child is square to the form's side as the form's open face (`Form.open`, `FormIn.open`). A merge into a side (a lead into the top) is the plate's.
+- **Recognition** keeps an open face in its flange and checks it as a wall: a plane square to the sides, each edge in the slab or bordering a form's face.
+- **The flat.** A rim loop's pieces between runs bordering a form, each run bounded by open faces, are joined end to start across the form's mouth by a straight segment naming the open face: the blank's straight edge. A bead across a plate splits its side in two, so pieces join across loops.
+- **Footprints** end on the wall; `form_footprint` gives the polygon and its sides on the wall.
+- **Names.** An end's kind changes nothing at the other end; along the sweep only the leads, which merge with a cap's (and into the plate when pressed).
+- **Timings** (release, cox-worker-2, one thread, quiet machine): `form` takes 4.4-5.3 ms for a bead open at both ends, 33 ms for a line-arc-line bead open at both ends and 30-31 ms for a strip open along the edge; a bead with one round end takes 3.5-4.9 s, which is its cap (#1541). ryucad's forms bar: cold 16.9 s against the kernel's 15.9 s (ratio 1.07, bar 1.5), warm `flat.get` 3 ms.
+- **`FormIn`'s `Debug`** leaves out an empty `open`, so models of closed forms hash as before.
+
+## Square and ramp ends (decided in ryucad 45.B, design 1386)
+
+- **Kinds.** `BeadEnd::Square` closes a bead with its section mitred across the end; `BeadEnd::Ramp { run }` (flat beads only, run along the path) lets the floor rise to the sheet. A round bead's ramp, a run that isn't finite and positive, or one too short for its two bends (`(2r + t) tan(φ/2)` at least its slope) is `bad_size` `what: ramp`.
+- **Square ends.** Two half-section side walls, extruded along the end's outward tangent, minus the wedge `|y| <= x`, and the half section extruded across the end and met with the wedge, united face to face (keys `part(piece, 10..13)` at the start, `20..23` at the end). One full section minus the wedge touches itself at the mitre's apex, which the kernel refuses, so it's two halves. Each end adds `4/π` of a round cap (Pappus). A square end's cut is a box to its half width past the end.
+- **Ramp ends: bent prisms, not a blend.** The ramp piece (`ramp_piece`, keys `part(piece, 30..39)` at the start, `40..49` at the end) is `(A - B) ∩ box`. `A` is the region under the drawn side of the bead's bent section across, extruded along the path's tangent, met (standing up) or joined (down) with the region under the drawn side of the ramp's bent line along: floor, a bend at the kink, the ramp, a bend into the sheet, extruded across. `B` is the same under the offset sides. The bends come from `bent`, so concave bends are `r` and convex ones `r + t`, both sides of a bend sharing an axis. The sweep stops `ramp_back = (r + t) tan(φ/2) + t` short of each ramp end, and the piece, from `-ramp_back` to its reach, carries the floor's bend; the two are united face to face (`part(piece, 50)`).
+- **Why not a blend.** The plan built the ramp sharp and rounded its level bend edges with one `blend`. That built or failed depending on the form's name alone (#1711): over form keys 1-32, open-ramp failed 8 of 32, square-ramp 14-16 and ramp-ramp 24, either the blend's `Degenerate` or `ToleranceTooLarge` in the square end's union onto the blended body, on identical geometry. The bent prisms build for every key, every flat pairing, up and down, at slopes from 45 down to 7 deg, so the plan's blend gaps (shallow ramps, a bead standing down ramped at both ends) went with the blend. #1711 is the kernel defect, open.
+- **The kink (question 2032).** Standing up, the floor bend's inside corner is on the path's end, so the drawn kink is `t tan(φ/2)` past it (`ramp_kink`); standing down, the drawn side is the inside and the kink is on the end. A ramp end reaches `ramp_kink + run + (r + t) + t` past the path's end (`bead_end_reach`).
+- **Paths ending in an arc (question 2034).** A square or ramp end after an arc meets the sweep's tori tangent along the section, and the union fails `Uncertain`: such an end is refused `bad_size` `what: length` before any tool is built (ryucad's hint: end the path in a line). Running the path on straight past the arc builds them, but moves the end past the drawn one; it waits on branch `cox/ryucad-45b-arc-lead-out` for the owner's choice (#1715). A ramp's last line no longer than `ramp_back` is `bad_size` `what: length` too.
+- **Footprints** are square across a square or ramp end at its reach; `form_footprint` gives them.
+- **Fitting.** `bead_end_axes` gives, past each end, where its level end bends' axes cross the path's line: a square end's half section's arc centres; a ramp's floor bend at `-r tan(φ/2)` and mouth bend at `run + (r + t) tan(φ/2)`, standing up or down.
+- **Names.** An end's kind changes no name at the other end: a square start keeps its faces when the end goes from square to ramp.
+- **Timings** (release, cox-worker-2, one thread, median of three, another session's single-threaded test beside it): a 60 mm bead's tools (piece and cut) take 105-110 ms square at both ends, 111-119 ms square and ramped (45 or 30 deg), 113-126 ms ramped at both ends, flat or round, up or down; a round bead square at both 140-162 ms. A round end on the same bead takes 3.7-3.8 s (#1541). The press adds 0-20 ms.
+- **Goldens.** ryukei's `bead_ends` section is new (a round bead square at both ends, a flat one standing down ramped then square, a round bead open then square beside an offset strip); nothing else moved.
+

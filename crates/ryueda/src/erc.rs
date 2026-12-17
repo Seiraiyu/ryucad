@@ -17,8 +17,10 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Every ERC code with its default severity, in the order output lists
-/// them.
-pub const CODES: [(Code, Severity); 18] = [
+/// them. The testbenches' findings (`sim_*`, design 1144) are listed
+/// here so `erc.json` can set their severities and waive them, though
+/// ERC itself never runs a testbench.
+pub const CODES: [(Code, Severity); 21] = [
     (Code::PinConflict, Severity::Error),
     (Code::PowerUndriven, Severity::Error),
     (Code::PinUnconnected, Severity::Warning),
@@ -36,11 +38,17 @@ pub const CODES: [(Code, Severity); 18] = [
     (Code::PartUnidentified, Severity::Warning),
     (Code::PartUnsourced, Severity::Warning),
     (Code::ParameterInvalid, Severity::Warning),
+    (Code::SimMeasure, Severity::Error),
+    (Code::SimFailed, Severity::Error),
+    (Code::SimModelMissing, Severity::Warning),
     (Code::WaiverUnused, Severity::Warning),
 ];
 
 pub const KIND: &str = "ryueda.erc";
-pub const FORMAT: u64 = 1;
+/// The newest format read: 2 says what `check` runs beyond its own
+/// checks ([`CheckOpts`], 12.C). A file is written at 1 unless it says
+/// that ([`format_of`]), so a ryueda before 12.C reads every other.
+pub const FORMAT: u64 = 2;
 
 /// A code's severity as `erc.json` sets it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,8 +68,19 @@ pub struct Waiver {
     pub by: String,
 }
 
+/// What `check` runs beyond its own checks, as `erc.json` says (format
+/// 2, 12.C).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckOpts {
+    /// Every testbench, as `check --sims` does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sims: bool,
+}
+
 /// `erc.json` (kind `ryueda.erc`): severities by code and waivers by
-/// finding ID. The pin-type matrix is built in, never data.
+/// finding ID, and what `check` runs besides. The pin-type matrix is
+/// built in, never data.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -69,6 +88,14 @@ pub struct Config {
     pub severity: BTreeMap<String, Level>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub waivers: BTreeMap<String, Waiver>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckOpts>,
+}
+
+/// The format `c` is written at: 2 when it says what `check` runs, else
+/// 1, which every ryueda reads.
+pub fn format_of(c: &Config) -> u64 {
+    if c.check.is_some() { 2 } else { 1 }
 }
 
 /// The ERC code a name in `erc.json` names.
@@ -81,7 +108,7 @@ pub fn code_named(name: &str) -> Option<Code> {
 
 impl Config {
     /// Severities name ERC codes; waivers name finding IDs (16 hex
-    /// digits) with a reason.
+    /// digits, or a testbench's `sim:<bench>[:<measure>]`) with a reason.
     pub fn check(&self) -> Vec<Fault> {
         let mut out = Vec::new();
         for name in self.severity.keys() {
@@ -97,11 +124,14 @@ impl Config {
                 && id
                     .bytes()
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
-            if !hex || w.reason.trim().is_empty() {
+            let sim = crate::sim::finding::parse_id(id).is_some();
+            if !(hex || sim) || w.reason.trim().is_empty() {
                 out.push(
                     Fault::error(
                         Code::InvalidDocument,
-                        format!("waiver {id} needs a finding's ID (16 hex digits) and a reason"),
+                        format!(
+                            "waiver {id} needs a finding's ID (16 hex digits, or sim:<testbench>[:<measure>]) and a reason"
+                        ),
                     )
                     .with("pointer", format!("/waivers/{id}")),
                 );
@@ -648,14 +678,25 @@ fn by_libcomp(n: &Netlist) -> BTreeMap<&str, Vec<&crate::netlist::Occurrence>> {
     by
 }
 
-/// Whether occurrence `o` is marked `dnp` (itself or its library
-/// component, when that loads).
+/// Whether occurrence `o` is marked `dnp` (its tag, itself or its
+/// library component, when that loads).
 pub fn occurrence_dnp(p: &Project, o: &crate::netlist::Occurrence) -> bool {
     occurrence_dnp_of(
         p,
         o,
         placed_libcomp(p, &o.of).and_then(|l| l.item.as_ref().ok()),
     )
+}
+
+/// Whether occurrence `o`'s component carries the `dnp` tag (#1474): the
+/// mark `ryueda tag --add dnp` and the KiCad import write.
+fn tagged_dnp(p: &Project, o: &crate::netlist::Occurrence) -> bool {
+    p.conn
+        .blocks
+        .get(&o.block)
+        .and_then(|b| b.components.get(&o.component))
+        .and_then(|c| c.item.as_ref().ok())
+        .is_some_and(|c| c.tags.contains("dnp"))
 }
 
 /// Whether occurrence `o` is marked `dnp`, its placed library component
@@ -667,13 +708,14 @@ pub(crate) fn occurrence_dnp_of(
 ) -> bool {
     match c {
         Some(c) => is_dnp(p, o, c),
-        None => dnp([component_parameters(p, o), None]),
+        None => tagged_dnp(p, o) || dnp([component_parameters(p, o), None]),
     }
 }
 
-/// Whether occurrence `o` of library component `c` is marked `dnp`.
+/// Whether occurrence `o` of library component `c` is marked `dnp`: its
+/// component's tag, else the parameter (the component's own first).
 fn is_dnp(p: &Project, o: &crate::netlist::Occurrence, c: &crate::libcomp::LibComp) -> bool {
-    dnp([component_parameters(p, o), Some(&c.parameters)])
+    tagged_dnp(p, o) || dnp([component_parameters(p, o), Some(&c.parameters)])
 }
 
 /// The occurrences a netlist places of each library component that
@@ -857,7 +899,9 @@ pub fn config(p: &Project) -> Config {
 }
 
 /// Waivers whose findings no design has, as findings of their own: judged
-/// only when every design's netlist reads.
+/// only when every design's netlist reads. A testbench finding's waiver
+/// is used while its testbench and measure are in the files
+/// (`sim::finding::stands`): ERC runs no testbench.
 fn unused(p: &Project, seen: &BTreeSet<String>) -> Vec<Value> {
     let c = config(p);
     let level = c.severity.get("waiver_unused").copied();
@@ -866,7 +910,7 @@ fn unused(p: &Project, seen: &BTreeSet<String>) -> Vec<Value> {
     }
     c.waivers
         .iter()
-        .filter(|(id, _)| !seen.contains(*id))
+        .filter(|(id, _)| !seen.contains(*id) && !crate::sim::finding::stands(p, id))
         .map(|(id, w)| {
             json!({
                 "id": id,
@@ -955,14 +999,16 @@ fn save(session: &mut crate::session::Session, c: &Config) -> Result<()> {
     } else {
         w.0.push((
             crate::project::ERC.to_owned(),
-            Some(crate::doc::to_string(c, KIND, FORMAT)),
+            Some(crate::doc::to_string(c, KIND, format_of(c))),
         ));
     }
     crate::write::commit(session, "erc.json", w)
 }
 
-/// `erc.waive`: accepts a finding a design has now, with a reason, or
-/// with `remove` withdraws a waiver.
+/// `erc.waive`: accepts a finding a design has now, or a testbench's
+/// (`sim:<bench>:<measure>`, `sim:<bench>`) whose testbench and measure
+/// are in the files, with no run; with a reason, or with `remove`
+/// withdraws a waiver.
 pub fn waive(
     session: &mut crate::session::Session,
     finding: &str,
@@ -987,15 +1033,23 @@ pub fn waive(
         let reason = reason.filter(|r| !r.trim().is_empty()).ok_or_else(|| {
             Error::new(Code::InvalidParam, "a waiver says why").with("param", "reason")
         })?;
-        let found = finding_ids(p)?;
-        let f = found.get(finding).ok_or_else(|| {
-            Error::new(
+        if crate::sim::finding::parse_id(finding).is_some() {
+            if !crate::sim::finding::stands(p, finding) {
+                return Err(Error::new(
+                    Code::NotFound,
+                    format!(
+                        "no testbench has finding {finding}: `ryueda sim list` lists the testbenches, `sim show` their measures"
+                    ),
+                )
+                .with("finding", finding));
+            }
+        } else if !finding_ids(p)?.contains_key(finding) {
+            return Err(Error::new(
                 Code::NotFound,
                 format!("no design has finding {finding} now"),
             )
-            .with("finding", finding)
-        })?;
-        let _ = f;
+            .with("finding", finding));
+        }
         c.waivers.insert(
             finding.to_owned(),
             Waiver {
@@ -1009,17 +1063,28 @@ pub fn waive(
 }
 
 /// `erc.configure`: each code's severity, `error`, `warning` or `off`, or
-/// `null` for its default.
+/// `null` for its default; with `check_sims`, whether `check` runs every
+/// testbench (12.C).
 pub fn configure(
     session: &mut crate::session::Session,
     severity: &serde_json::Map<String, Value>,
+    check_sims: Option<bool>,
     expected: Option<&str>,
 ) -> Result<Value> {
     use crate::error::Error;
+    if severity.is_empty() && check_sims.is_none() {
+        return Err(Error::new(
+            Code::Usage,
+            "erc configure sets severities (--severity) or what check runs (--check-sims)",
+        ));
+    }
     let p = session.project();
     crate::server::check_revision("the project", &p.revision, expected)?;
     p.erc.item.as_ref().map_err(|e| e.clone())?;
     let mut c = config(p);
+    if let Some(sims) = check_sims {
+        c.check = sims.then_some(CheckOpts { sims });
+    }
     for (name, v) in severity {
         if code_named(name).is_none() {
             return Err(
@@ -1149,6 +1214,7 @@ pub fn check(
     release: &[Value],
     deps: &[Value],
     bom: &[Value],
+    sims: Option<&[Value]>,
 ) -> Result<Value> {
     let p = Project::load(root)?;
     let doctor: Vec<Fault> = crate::doctor::diagnose(root, &p)
@@ -1164,7 +1230,7 @@ pub fn check(
         })
         .map(crate::doctor::Issue::fault)
         .collect();
-    check_project(&p, cats, &doctor, release, deps, bom)
+    check_project(&p, cats, &doctor, release, deps, bom, sims)
 }
 
 /// `check` of a loaded project, with doctor's issues `doctor`: the working
@@ -1174,6 +1240,11 @@ pub fn check(
 /// reports as it always has. `deps`, the library labels' findings
 /// (`crate::libdeps::findings`), are a `deps` section likewise, and
 /// `bom`, the BOM's findings (`crate::pdm::bom::findings`), a `bom` one.
+/// `sims`, every testbench's run when they were run
+/// (`crate::sim::run::all`, 12.C), is a `sims` section, each run's
+/// unwaived errors and warnings counted, and a testbench that didn't
+/// run an error; `None` leaves the report as it was before testbenches.
+#[allow(clippy::too_many_arguments)]
 pub fn check_project(
     p: &Project,
     cats: &crate::parts::Catalogues,
@@ -1181,12 +1252,14 @@ pub fn check_project(
     release: &[Value],
     deps: &[Value],
     bom: &[Value],
+    sims: Option<&[Value]>,
 ) -> Result<Value> {
     let faults = p.faults();
     let erc = erc(p, None)?;
     let schematic = schematic_warnings(p);
     let symbols = crate::symlint::faults(p, &crate::lint::prefs(p));
-    let style = crate::stylelint::faults(p, &crate::lint::prefs(p));
+    let mut style = crate::stylelint::faults(p, &crate::lint::prefs(p));
+    style.extend(crate::title_block::resolve(p).fault);
     let supply = crate::supply::findings(p, cats)?;
     let supply_errors = supply.iter().filter(|f| f["severity"] == "error").count() as u64;
     let release_errors = release.iter().filter(|f| f["severity"] == "error").count() as u64;
@@ -1201,6 +1274,22 @@ pub fn check_project(
         .iter()
         .map(|b| b["warnings"].as_u64().unwrap_or(0))
         .sum();
+    let sim_errors: u64 = sims
+        .unwrap_or_default()
+        .iter()
+        .map(crate::sim::run::errors)
+        .sum();
+    let sim_warnings: u64 = sims
+        .unwrap_or_default()
+        .iter()
+        .map(|s| s["warnings"].as_u64().unwrap_or(0))
+        .sum();
+    // Recorded reviews (ryueda 12.F): open findings of severity error,
+    // and findings whose references no longer resolve.
+    let review = crate::dreview::record::check_faults(p, None);
+    // Comments (ryueda 19.A): open assumptions and outdated comments,
+    // warnings both.
+    let comments = crate::comment::check_faults(p);
     let errors = faults.iter().filter(|f| f.is_error()).count() as u64
         + erc["errors"].as_u64().unwrap_or(0)
         + schematic.iter().filter(|f| f.is_error()).count() as u64
@@ -1211,7 +1300,9 @@ pub fn check_project(
         + release_errors
         + deps_errors
         + bom_errors
-        + board_errors;
+        + board_errors
+        + sim_errors
+        + review.iter().filter(|f| f.is_error()).count() as u64;
     let warnings = faults.iter().filter(|f| !f.is_error()).count() as u64
         + erc["warnings"].as_u64().unwrap_or(0)
         + schematic.iter().filter(|f| !f.is_error()).count() as u64
@@ -1222,7 +1313,10 @@ pub fn check_project(
         + (release.len() as u64 - release_errors)
         + (deps.len() as u64 - deps_errors)
         + (bom.len() as u64 - bom_errors)
-        + board_warnings;
+        + board_warnings
+        + sim_warnings
+        + review.iter().filter(|f| !f.is_error()).count() as u64
+        + comments.len() as u64;
     let mut report = json!({
         "schema": crate::OUTPUT_SCHEMA,
         "faults": fault::list(&faults),
@@ -1246,6 +1340,15 @@ pub fn check_project(
     }
     if !p.boards.is_empty() {
         report["boards"] = json!(boards);
+    }
+    if let Some(s) = sims {
+        report["sims"] = json!(s);
+    }
+    if !review.is_empty() {
+        report["review"] = json!(fault::list(&review));
+    }
+    if !comments.is_empty() {
+        report["comments"] = json!(fault::list(&comments));
     }
     if errors > 0 {
         return Err(crate::error::Error::new(
@@ -1279,8 +1382,59 @@ mod tests {
         }
     }
 
+    /// #1474, #1573: the `dnp` tag marks a part as the parameter does.
+    #[test]
+    fn the_dnp_tag_marks_a_part_as_the_parameter_does() {
+        let (dir, p) = project(&[]);
+        let design = p.conn.designs.keys().next().unwrap().clone();
+        let n = crate::netlist::flatten(&p, &design).unwrap();
+        let r1 = n
+            .occurrences
+            .iter()
+            .find(|o| o.component.as_str() == "r1")
+            .unwrap();
+        assert!(!occurrence_dnp(&p, r1));
+        let p = crate::netlist::tests::tag(dir.path(), "r1", "dnp");
+        let n = crate::netlist::flatten(&p, &design).unwrap();
+        let r1 = n
+            .occurrences
+            .iter()
+            .find(|o| o.component.as_str() == "r1")
+            .unwrap();
+        assert!(occurrence_dnp(&p, r1));
+        let c = placed_libcomp(&p, &r1.of).and_then(|l| l.item.as_ref().ok());
+        assert!(occurrence_dnp_of(&p, r1, c));
+        // Not judged for identification or sourcing.
+        let found = check_design(&p, &design).unwrap();
+        assert!(
+            found
+                .iter()
+                .filter(|f| matches!(f.code, Code::PartUnidentified | Code::PartUnsourced))
+                .all(|f| !f.refs.iter().any(|r| r.ends_with(":r1"))),
+            "{found:?}"
+        );
+    }
+
     fn id(s: &str) -> Id {
         Id::parse(s, "test").unwrap()
+    }
+
+    #[test]
+    fn testbench_findings_take_erc_severities() {
+        for (name, severity) in [
+            ("sim_measure", Severity::Error),
+            ("sim_failed", Severity::Error),
+            ("sim_model_missing", Severity::Warning),
+        ] {
+            let code = code_named(name).unwrap();
+            assert_eq!(
+                CODES.iter().find(|(c, _)| *c == code).map(|(_, s)| *s),
+                Some(severity),
+                "{name}"
+            );
+        }
+        // An engine refusal is a refusal, never an ERC finding.
+        assert_eq!(code_named("sim_no_convergence"), None);
     }
 
     #[test]
@@ -1725,6 +1879,40 @@ mod tests {
 
     fn erc_all(p: &Project) -> Value {
         erc(p, None).unwrap()
+    }
+
+    #[test]
+    fn what_check_runs_is_format_2_and_nothing_else_is() {
+        let plain = Config::default();
+        assert_eq!(format_of(&plain), 1);
+        let sims = Config {
+            check: Some(CheckOpts { sims: true }),
+            ..Config::default()
+        };
+        assert_eq!(format_of(&sims), 2);
+        let text = crate::doc::to_string(&sims, KIND, format_of(&sims));
+        assert!(
+            text.contains("\"format\": 2") && text.contains("\"sims\": true"),
+            "{text}"
+        );
+        let back: Config = crate::doc::read(text.as_bytes(), "erc.json", KIND, FORMAT).unwrap();
+        assert_eq!(back, sims);
+        // A ryueda before 12.C reads format 1 alone: format 2 is too new
+        // for it, not an unknown field.
+        let e = crate::doc::read::<Config>(text.as_bytes(), "erc.json", KIND, 1).unwrap_err();
+        assert_eq!(e.code, Code::FormatTooNew);
+        // Testbench findings' waivers are well formed.
+        let waived = json!({"kind": KIND, "format": 1, "waivers": {
+            "sim:i2c:rise": {"reason": "known", "by": "agent"},
+            "sim:i2c": {"reason": "known", "by": "agent"},
+            "sim:I2C": {"reason": "known", "by": "agent"}}});
+        let c: Config = serde_json::from_value(json!({"waivers": waived["waivers"]})).unwrap();
+        let faults: Vec<Value> = c
+            .check()
+            .iter()
+            .map(|f| f.error.details["pointer"].clone())
+            .collect();
+        assert_eq!(faults, [json!("/waivers/sim:I2C")]);
     }
 
     #[test]

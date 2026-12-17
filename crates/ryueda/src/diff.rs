@@ -245,6 +245,35 @@ pub fn diff_with(
     if let Some(p) = crate::board::diff::presets(from.files, to.files, opts.all) {
         out.insert("presets".into(), p);
     }
+    // Testbenches (design 1144): listed as presets are, when any differ.
+    let sims = folder(from.files, to.files, crate::sim::bench::SIMS, opts.all);
+    if !sims.is_empty() {
+        out.insert("sims".into(), json!(sims));
+    }
+    // Design review's files (12.F): reviews and checklists, likewise.
+    let reviews = folder(
+        from.files,
+        to.files,
+        crate::dreview::record::REVIEW,
+        opts.all,
+    );
+    if !reviews.is_empty() {
+        out.insert("reviews".into(), json!(reviews));
+    }
+    let checklists = folder(
+        from.files,
+        to.files,
+        &crate::dreview::checklist::folder(),
+        opts.all,
+    );
+    if !checklists.is_empty() {
+        out.insert("checklists".into(), json!(checklists));
+    }
+    // Comments (ryueda 19.A), likewise.
+    let comments = folder(from.files, to.files, crate::comment::COMMENTS, opts.all);
+    if !comments.is_empty() {
+        out.insert("comments".into(), json!(comments));
+    }
     if opts.netlist {
         out.insert("netlist".into(), json!(netlist(from, to, opts)?));
     }
@@ -840,7 +869,7 @@ fn by_member(a: Option<&Value>, b: Option<&Value>) -> (Map<String, Value>, Vec<V
 fn libraries(from: &Side, to: &Side) -> Vec<(String, String)> {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
     for s in [from, to] {
-        for (alias, l) in &s.project.libraries {
+        for (alias, l) in s.project.libraries.iter() {
             if let Ok(l) = l {
                 out.entry(alias.clone()).or_insert_with(|| l.base.clone());
             }

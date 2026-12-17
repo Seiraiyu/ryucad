@@ -13,19 +13,19 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// A body and, for copper, its piece (to find its island).
-type Piece = (Body, Option<(Key, u32)>);
+pub(crate) type Piece = (Body, Option<(Key, u32)>);
 
 /// Copper pieces by layer.
-type ByLayer = BTreeMap<usize, Vec<Piece>>;
+pub(crate) type ByLayer = BTreeMap<usize, Vec<Piece>>;
 
 /// What a reference stands for: copper pieces by layer (with each piece's
 /// island and net), or a shape on no layer (a hole, a courtyard).
-enum Target {
+pub(crate) enum Target {
     Copper(ByLayer, Vec<String>),
     Plane(Body),
 }
 
-fn full(board: &str, r: &str) -> String {
+pub(crate) fn full(board: &str, r: &str) -> String {
     if r.contains(':') {
         r.to_owned()
     } else {
@@ -33,7 +33,7 @@ fn full(board: &str, r: &str) -> String {
     }
 }
 
-fn target(c: &Connectivity, s: &BoardShapes, r: &str) -> Result<Target> {
+pub(crate) fn target(c: &Connectivity, s: &BoardShapes, r: &str) -> Result<Target> {
     let board = c.built.board.as_str();
     let not_found = || {
         Error::new(
@@ -95,6 +95,11 @@ fn target(c: &Connectivity, s: &BoardShapes, r: &str) -> Result<Target> {
     }
     if let Some(ct) = s.courtyards.iter().find(|ct| ct.owner == f) {
         return Ok(Target::Plane(Body::of_shape(&ct.shape, &opts)));
+    }
+    // An unplated pad by the name the router gives it (`J11/@p5`, a
+    // TC2030's leg: ryueda 17.D's round), which has no copper.
+    if let Some(h) = s.holes.iter().find(|h| h.owner == f) {
+        return Ok(Target::Plane(h.shape.body()));
     }
     Err(not_found())
 }
@@ -317,6 +322,26 @@ mod tests {
         assert_eq!(e.code, crate::error::Code::NotFound);
         let e = measure(&c, &s, &rules(), "track/t1", "hole/h1", Some("copper.in7")).unwrap_err();
         assert_eq!(e.code, crate::error::Code::BoardLayerNotFound);
+    }
+
+    #[test]
+    fn a_target_is_shared_with_near() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            250 * UM,
+            &[(2 * MM, 2 * MM), (18 * MM, 2 * MM)],
+        );
+        let c = crate::board::connect::connect("b", &s);
+        match super::target(&c, &s, "track/t1").unwrap() {
+            super::Target::Copper(by, nets) => {
+                assert_eq!(by.keys().copied().collect::<Vec<_>>(), vec![0]);
+                assert_eq!(nets, vec!["a".to_owned()]);
+            }
+            super::Target::Plane(_) => panic!("a track is copper"),
+        }
     }
 
     #[test]

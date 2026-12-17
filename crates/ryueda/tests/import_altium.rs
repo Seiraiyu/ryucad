@@ -4,75 +4,12 @@
 
 #[path = "support/altium_project.rs"]
 mod altium_project;
+#[path = "support/netlist.rs"]
+mod netlist;
 
 use altium_project::Spec;
-use ryueda::import::model::{Design, Import, Key, To};
+use netlist::netlist;
 use std::collections::{BTreeMap, BTreeSet};
-
-/// The design's flattened netlist: each net's pins as `designator.pin`,
-/// by walking the instances from the root (a component's designator its
-/// outermost instance's override, else its own).
-pub fn netlist(m: &Import) -> BTreeSet<BTreeSet<String>> {
-    let d = m.design.as_ref().expect("a design");
-    let mut nets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    walk(d, &d.root, &mut Vec::new(), &mut nets);
-    nets.into_values().filter(|n| !n.is_empty()).collect()
-}
-
-fn resolve(d: &Design, path: &[(Key, Key)], to: &To) -> String {
-    match to {
-        To::Net(k) => format!(
-            "{:?}/{}",
-            path.iter().map(|p| &p.1.key).collect::<Vec<_>>(),
-            k.key
-        ),
-        To::Rail(r) => format!("rail:{r}"),
-        To::Nc => format!("nc:{}", path.len()),
-        To::Port(p) => match path.split_last() {
-            None => format!("root-port:{}", p.key),
-            Some(((parent_block, inst), rest)) => {
-                let i = &d.blocks[parent_block].instances[inst];
-                match i.ports.get(p) {
-                    Some(t) => resolve(d, rest, t),
-                    None => format!("open:{}:{}", inst.key, p.key),
-                }
-            }
-        },
-    }
-}
-
-fn walk(
-    d: &Design,
-    block: &Key,
-    path: &mut Vec<(Key, Key)>,
-    nets: &mut BTreeMap<String, BTreeSet<String>>,
-) {
-    let b = &d.blocks[block];
-    for (ck, c) in &b.components {
-        let des = match path.first() {
-            None => c.refdes.clone(),
-            Some((rb, inst)) => {
-                let mut key: Vec<Key> = path[1..].iter().map(|p| p.1.clone()).collect();
-                key.push(ck.clone());
-                d.blocks[rb].instances[inst]
-                    .overrides
-                    .get(&key)
-                    .cloned()
-                    .unwrap_or_else(|| c.refdes.clone())
-            }
-        };
-        for (pin, to) in &c.pins {
-            nets.entry(resolve(d, path, to))
-                .or_default()
-                .insert(format!("{des}.{pin}"));
-        }
-    }
-    for (ik, i) in &b.instances {
-        path.push((block.clone(), ik.clone()));
-        walk(d, &i.of, path, nets);
-        path.pop();
-    }
-}
 
 #[test]
 fn the_altium_generator_writes_what_the_reader_reads() {
@@ -179,6 +116,77 @@ fn project() -> (tempfile::TempDir, std::path::PathBuf) {
     std::fs::create_dir_all(&root).unwrap();
     assert_eq!(ryueda(&root, &["init"])["ok"], true);
     (dir, root)
+}
+
+/// Each scope kind through the CLI: what `import design` resolved and
+/// recorded, and the nets it made (ryueda 22.B, #1396).
+#[test]
+fn each_scope_kind_imports_with_its_scope_recorded() {
+    use altium_project::Shape;
+    // (HierarchyMode, shape, resolved, because, IN of S1 joined to IN of S2)
+    for (mode, shape, resolved, because, joined) in [
+        (
+            0,
+            Shape::Entries,
+            "hierarchical",
+            "sheet entries under the top sheet",
+            false,
+        ),
+        (0, Shape::PortsOnly, "flat", "ports, no sheet entries", true),
+        (
+            0,
+            Shape::Neither,
+            "global",
+            "no ports or sheet entries",
+            false,
+        ),
+        (
+            1,
+            Shape::PortsOnly,
+            "flat",
+            "the project file says so",
+            true,
+        ),
+    ] {
+        let (_dir, root) = project();
+        let src = tempfile::tempdir().unwrap();
+        let spec = Spec {
+            scope: mode,
+            board: false,
+            ..FIXTURE
+        };
+        let (p, _) = altium_project::write_shaped(src.path(), &spec, shape);
+        let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+        assert_eq!(v["ok"], true, "{mode} {shape:?}: {v}");
+        let design = v["result"]["design"].as_str().unwrap().to_owned();
+        let rec: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("imports/gen.json")).unwrap()).unwrap();
+        assert_eq!(rec["format"], 2);
+        assert_eq!(
+            rec["options"]["scope"]["resolved"], resolved,
+            "{mode} {shape:?}"
+        );
+        assert_eq!(rec["options"]["scope"]["because"], because);
+        let show = ryueda(&root, &["import", "show"]);
+        assert_eq!(show["result"]["options"]["scope"]["resolved"], resolved);
+        let nl = ryueda(&root, &["netlist", &design]);
+        let together = nl["result"]["nets"].as_array().unwrap().iter().any(|n| {
+            let m: Vec<String> = n["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| {
+                    format!(
+                        "{}.{}",
+                        x["refdes"].as_str().unwrap_or("?"),
+                        x["number"].as_str().unwrap_or("?")
+                    )
+                })
+                .collect();
+            m.iter().any(|x| x == "R1_S1.1") && m.iter().any(|x| x == "R1_S2.1")
+        });
+        assert_eq!(together, joined, "{mode} {shape:?}: {nl}");
+    }
 }
 
 #[test]

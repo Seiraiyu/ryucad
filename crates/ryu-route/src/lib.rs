@@ -6,6 +6,7 @@
 
 pub mod corner;
 pub mod drag;
+pub mod escape;
 pub mod hull;
 pub mod leg;
 pub mod length;
@@ -13,6 +14,7 @@ pub mod meander;
 pub mod offset;
 pub mod pair;
 pub mod route;
+pub mod search;
 pub mod shove;
 pub mod smooth;
 pub mod trial;

@@ -4,10 +4,10 @@
 //! the models line in `.gitattributes`), the library after judged in
 //! memory, and the answer, `import.kicad`'s shape.
 
-use crate::error::{Error, Result};
+use crate::error::{Code, Error, Result};
 use crate::fault::{self, Fault};
 use crate::id::Id;
-use crate::kicad::import::{GITATTRIBUTES, MODELS_LINE};
+use crate::kicad::import::{GITATTRIBUTES, MODELS_LINE, SPICE_LINE};
 use crate::library::{self, Library, ObjKind};
 use crate::name;
 use crate::project::{Project, ref_text, resolve};
@@ -109,6 +109,30 @@ fn written_faults(lib: &Library, planned: &[Planned]) -> Value {
     Value::Array(out)
 }
 
+/// The first error among written objects' faults, as a refusal under
+/// its code naming every object's faults (`faults`).
+fn first_error(faults: &Value) -> Option<Error> {
+    let errors: Vec<&Value> = faults
+        .as_array()?
+        .iter()
+        .flat_map(|o| o["faults"].as_array().into_iter().flatten())
+        .filter(|f| f["severity"] == "error")
+        .collect();
+    let first = errors.first()?;
+    let code = serde_json::from_value(first["code"].clone()).unwrap_or(Code::InvalidDocument);
+    Some(
+        Error::new(
+            code,
+            format!(
+                "the part would add {} library error(s): {}; --allow-findings writes it anyway",
+                errors.len(),
+                first["message"].as_str().unwrap_or("")
+            ),
+        )
+        .with("faults", faults.clone()),
+    )
+}
+
 /// What a library import read and planned, for [`finish`].
 pub struct Plan {
     /// The library written: `self` or a library project's alias.
@@ -118,21 +142,50 @@ pub struct Plan {
     pub model_files: BTreeMap<String, (String, Arc<[u8]>)>,
     pub models_added: Vec<String>,
     pub models_reused: usize,
+    /// Each model found, where and through which variable (ryueda 22.C):
+    /// `{model, from, variable, path}`, in the order found.
+    pub models_found: Vec<Value>,
+    /// SPICE files for `library/spice/` (KiCad's `Sim.Library`, ryueda
+    /// 12.A); `None` for an importer that reads none, whose answer then
+    /// has no `spice`.
+    pub spice: Option<SpiceWrites>,
     pub notices: Vec<Fault>,
     pub refused: Vec<Value>,
+}
+
+/// The SPICE files an import writes into `library/spice/`.
+pub struct SpiceWrites {
+    /// By BLAKE3: their file name and bytes.
+    pub written: BTreeMap<String, (String, Arc<[u8]>)>,
+    pub added: Vec<String>,
+    /// Library files these bytes already were.
+    pub reused: usize,
+}
+
+/// What [`finish`] does when the library after holds errors in the
+/// written objects.
+pub enum Gate {
+    /// Write them and report them (an import).
+    Write,
+    /// Refuse instead, with `findings` (a part made in one call, #1593,
+    /// unless `--allow-findings`).
+    RefuseErrors,
 }
 
 /// Writes the plan's objects that differ from the library's (unless a dry
 /// run), with their models and the models line in `.gitattributes`,
 /// judges the library after in memory, and answers as `import.kicad`
-/// answers.
-pub fn finish(session: &mut Session, plan: Plan, dry_run: bool) -> Result<Value> {
+/// answers. With [`Gate::RefuseErrors`], nothing is written when a
+/// written object would hold an error.
+pub fn finish(session: &mut Session, plan: Plan, dry_run: bool, gate: &Gate) -> Result<Value> {
     let Plan {
         alias,
         planned,
         model_files,
         mut models_added,
         models_reused,
+        mut models_found,
+        spice,
         mut notices,
         refused,
     } = plan;
@@ -162,16 +215,34 @@ pub fn finish(session: &mut Session, plan: Plan, dry_run: bool) -> Result<Value>
     for (name, bytes) in model_files.values() {
         writes.push((join(&models_dir, name), bytes.clone()));
     }
+    let spice_dir = join(&join(&lib.base, library::DIR), library::SPICE);
+    let spice_written = spice.as_ref().map_or(0, |s| s.written.len());
+    for (name, bytes) in spice.iter().flat_map(|s| s.written.values()) {
+        writes.push((join(&spice_dir, name), bytes.clone()));
+    }
+    let mut lines: Vec<&str> = Vec::new();
     if !model_files.is_empty() {
+        lines.push(MODELS_LINE);
+    }
+    if spice_written > 0 {
+        lines.push(SPICE_LINE);
+    }
+    if !lines.is_empty() {
         let at = join(&lib.base, GITATTRIBUTES);
         let now = std::fs::read_to_string(path_of(session.root(), &at)).unwrap_or_default();
-        if !now.lines().any(|l| l.trim() == MODELS_LINE) {
+        let missing: Vec<&str> = lines
+            .into_iter()
+            .filter(|line| !now.lines().any(|l| l.trim() == *line))
+            .collect();
+        if !missing.is_empty() {
             let mut text = now;
-            if !text.is_empty() && !text.ends_with('\n') {
+            for line in missing {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str(line);
                 text.push('\n');
             }
-            text.push_str(MODELS_LINE);
-            text.push('\n');
             writes.push((at, text.into_bytes().into()));
         }
     }
@@ -187,6 +258,11 @@ pub fn finish(session: &mut Session, plan: Plan, dry_run: bool) -> Result<Value>
     let aliases = resolve(session.root(), &p.manifest);
     let after = Project::load_from(session.root(), &after_files, &aliases, &*session.pins)?;
     let faults = written_faults(after.library(&alias)?, &planned);
+    if matches!(gate, Gate::RefuseErrors)
+        && let Some(e) = first_error(&faults)
+    {
+        return Err(e);
+    }
 
     let written: Vec<&str> = writes.iter().map(|(p, _)| p.as_str()).collect();
     if !dry_run {
@@ -211,7 +287,7 @@ pub fn finish(session: &mut Session, plan: Plan, dry_run: bool) -> Result<Value>
             .get(&k)
             .map_or_else(|| Tally::default().json(), Tally::json)
     };
-    Ok(json!({
+    let mut out = json!({
         "library": alias,
         "dry_run": dry_run,
         "revision": revision,
@@ -223,5 +299,13 @@ pub fn finish(session: &mut Session, plan: Plan, dry_run: bool) -> Result<Value>
         "refused": refused,
         "notices": fault::list(&notices),
         "faults": faults,
-    }))
+    });
+    if let Some(s) = spice {
+        out["spice"] = json!({"added": s.added, "reused": s.reused});
+    }
+    if !models_found.is_empty() {
+        models_found.sort_by(|a, b| a["model"].to_string().cmp(&b["model"].to_string()));
+        out["models"]["found"] = json!(models_found);
+    }
+    Ok(out)
 }

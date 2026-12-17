@@ -16,7 +16,8 @@
 //!
 //! Anything else (a NURBS or swept face, a torus, an ellipse or a spline
 //! edge) is `connector_unsupported`. The offset then moves the frame in
-//! its own axes, turns it about its z and turns it over about its x.
+//! its own axes, turns it about its own axes in order, and turns it over
+//! about its x.
 //!
 //! A revolute or cylindrical mate with neither connector flipped turns a
 //! cylindrical or conical face's frame over about its x where its z
@@ -25,7 +26,8 @@
 //! cut's along its placement), and the mate would turn the part over to
 //! agree (#770).
 //! Connectors on parts deeper in subassemblies are carried through the
-//! poses that place them.
+//! poses that place them, and a path ending at a subassembly is at its own
+//! frame (ryucad 43.A).
 
 use crate::assembly::{Occurrence, Placed, path_text};
 use crate::doc::assembly::Pose as DocPose;
@@ -117,7 +119,7 @@ fn foot(o: [f64; 3], d: [f64; 3]) -> [f64; 3] {
     [o[0] + t * d[0], o[1] + t * d[1], o[2] + t * d[2]]
 }
 
-fn frame_of(f: &ryukei::geom::Frame) -> Pose {
+pub(crate) fn frame_of(f: &ryukei::geom::Frame) -> Pose {
     let v = |u: ryukei::geom::UnitVector3| {
         let g = u.get();
         [g.x, g.y, g.z]
@@ -184,8 +186,39 @@ pub fn entity_frame(body: &Body, e: EntityId) -> core::result::Result<Pose, &'st
     }
 }
 
+/// Turn `t` as a pose. A whole number of quarter turns about x or y is
+/// exact (each axis a signed unit axis), so a part stood on its side has
+/// exact axes. A turn about z, or any other angle, goes through the
+/// rotation, as `rotate` always has, so no frame written before ryucad
+/// 43.A moves.
+fn turn(t: &crate::doc::mate::Turn) -> Pose {
+    use crate::doc::pattern::OriginAxis;
+    let radians = t.angle.radians();
+    let quarters = radians / core::f64::consts::FRAC_PI_2;
+    let whole = quarters.round();
+    if t.about != OriginAxis::Z && (quarters - whole).abs() < 1e-12 {
+        let (c, s) = match whole.rem_euclid(4.0) as u8 {
+            0 => (1.0, 0.0),
+            1 => (0.0, 1.0),
+            2 => (-1.0, 0.0),
+            _ => (0.0, -1.0),
+        };
+        return match t.about {
+            OriginAxis::X => Pose::from_axes([0.0; 3], [1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]),
+            _ => Pose::from_axes([0.0; 3], [c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]),
+        };
+    }
+    let axis = match t.about {
+        OriginAxis::X => ryukei::geom::UnitVector3::X,
+        OriginAxis::Y => ryukei::geom::UnitVector3::Y,
+        OriginAxis::Z => ryukei::geom::UnitVector3::Z,
+    };
+    pose(&Rigid::rotation(axis, radians))
+}
+
 /// `frame` moved by `offset` in its own axes: along them by its origin,
-/// then turned about its z, then turned over about its x.
+/// then turned by each turn in order about its own axes as turned so far,
+/// then turned over about its x.
 pub fn offset(frame: &Pose, offset: &Offset) -> Pose {
     let mut out = *frame;
     if let Some(o) = &offset.origin {
@@ -195,10 +228,9 @@ pub fn offset(frame: &Pose, offset: &Offset) -> Pose {
             *x += m;
         }
     }
-    if let Some(r) = &offset.rotate {
+    for t in &offset.turns {
         let at = out.origin;
-        let turn = pose(&Rigid::rotation(ryukei::geom::UnitVector3::Z, r.radians()));
-        out = out.then_after(&turn);
+        out = out.then_after(&turn(t));
         out.origin = at;
     }
     if offset.flip {
@@ -214,6 +246,20 @@ pub fn offset(frame: &Pose, offset: &Offset) -> Pose {
         out.origin = at;
     }
     out
+}
+
+/// `frame` turned so its axis `axis` is its z, exactly (a mate's axis,
+/// ryucad 43.A): for x a quarter turn about its y (x onto -z), for y a
+/// quarter turn back about its x (y onto -z); z as it is.
+pub fn onto_axis(frame: &Pose, axis: crate::doc::pattern::OriginAxis) -> Pose {
+    use crate::doc::pattern::OriginAxis;
+    let neg = |v: [f64; 3]| v.map(|c| -c);
+    let (x, y, z) = (frame.axis(0), frame.axis(1), frame.axis(2));
+    match axis {
+        OriginAxis::Z => *frame,
+        OriginAxis::X => Pose::from_axes(frame.origin, neg(z), y, x),
+        OriginAxis::Y => Pose::from_axes(frame.origin, x, neg(z), y),
+    }
 }
 
 /// What a connector is on, once resolved: an instance of the assembly, or
@@ -243,7 +289,10 @@ pub trait Scope {
     fn places(&self, pattern: &Id, seed: &Id, key: &CopyKey) -> Option<Result<bool>>;
 }
 
-/// Resolves connector `c`, held by `owner` in its `role`, in `scope`.
+/// Resolves connector `c`, held by `owner` in its `role`, in `scope`: at
+/// an entity or datum of a part its path ends at, that part's origin, or
+/// the own frame of an assembly its path ends at (a subassembly, or the
+/// instance itself when it places one).
 pub fn resolve(owner: &Id, role: &str, c: &Connector, scope: &dyn Scope) -> Result<Found> {
     let text = c.text();
     let fail = |code, msg: String| {
@@ -303,18 +352,49 @@ pub fn resolve(owner: &Id, role: &str, c: &Connector, scope: &dyn Scope) -> Resu
         }
         Some(Ok(p)) => p,
     };
-    let Some(o) = p.model.occurrences.iter().find(|o| o.path == inside) else {
+    let o = p.model.occurrences.iter().find(|o| o.path == inside);
+    // A path ending at an assembly (the instance's own, or a subassembly
+    // under it) is at that assembly's own frame (ryucad 43.A).
+    let assembly_frame = match o {
+        Some(_) => None,
+        None if inside.is_empty() && p.model.assembly => Some(Rigid::IDENTITY),
+        None => p
+            .model
+            .frames
+            .iter()
+            .find(|(f, _)| f == inside)
+            .map(|(_, r)| *r),
+    };
+    let named = || {
+        if inside.is_empty() {
+            instance.to_string()
+        } else {
+            format!("{instance}/{}", path_text(inside))
+        }
+    };
+    if let Some(r) = assembly_frame {
+        if c.at != At::Origin {
+            return Err(fail(
+                Code::NotFound,
+                format!(
+                    "names {}, an assembly: give a part under it for an entity or a datum, or no entity for its frame",
+                    named()
+                ),
+            )
+            .with("kind", "assembly"));
+        }
+        return Ok(Found {
+            instance,
+            copy,
+            frame: offset(&pose(&r), &c.offset),
+            followed: None,
+            axial: false,
+        });
+    }
+    let Some(o) = o else {
         return Err(fail(
             Code::NotFound,
-            format!(
-                "names {}, where {} places no part",
-                if inside.is_empty() {
-                    instance.to_string()
-                } else {
-                    format!("{instance}/{}", path_text(inside))
-                },
-                p.part
-            ),
+            format!("names {}, where {} places no part", named(), p.part),
         ));
     };
     let (on_part, followed, axial) = match &c.at {
@@ -579,10 +659,11 @@ mod tests {
         let q = |s: &str| Quantity::parse(s, Unit::Mm).unwrap();
         let o = Offset {
             origin: Some([q("1"), q("0"), q("2")]),
-            rotate: Some(
-                Quantity::eval_as("90 deg", crate::units::Field::Angle, &|_| unreachable!())
+            turns: vec![crate::doc::mate::Turn {
+                about: crate::doc::pattern::OriginAxis::Z,
+                angle: Quantity::eval_as("90 deg", crate::units::Field::Angle, &|_| unreachable!())
                     .unwrap(),
-            ),
+            }],
             flip: true,
         };
         let g = offset(&f, &o);
@@ -593,6 +674,89 @@ mod tests {
         assert!(near(g.axis(2), f.axis(2).map(|c| -c)));
         assert!(g.skew() < 1e-15);
         assert_eq!(offset(&f, &Offset::NONE), f);
+    }
+
+    #[test]
+    fn turns_compose_in_the_frames_own_axes_and_quarter_turns_are_exact() {
+        use crate::doc::mate::Turn;
+        use crate::doc::pattern::OriginAxis;
+        let angle = |s: &str| {
+            Quantity::eval_as(s, crate::units::Field::Angle, &|_| unreachable!()).unwrap()
+        };
+        let turn = |about, s: &str| Turn {
+            about,
+            angle: angle(s),
+        };
+        let turned = |turns: Vec<Turn>| Offset {
+            turns,
+            ..Offset::NONE
+        };
+        let f = Pose {
+            origin: [1.0, 2.0, 3.0],
+            ..Pose::IDENTITY
+        };
+        // A quarter turn about y: z onto the old x, x onto the old -z, exactly.
+        let g = offset(&f, &turned(vec![turn(OriginAxis::Y, "90 deg")]));
+        assert_eq!(g.axis(2), [1.0, 0.0, 0.0]);
+        assert_eq!(g.axis(0), [0.0, 0.0, -1.0]);
+        assert_eq!(g.axis(1), [0.0, 1.0, 0.0]);
+        assert_eq!(g.origin, f.origin);
+        // About x three quarters: y onto the old -z, exactly.
+        let g = offset(&f, &turned(vec![turn(OriginAxis::X, "270 deg")]));
+        assert_eq!(g.axis(1), [0.0, 0.0, -1.0]);
+        assert_eq!(g.axis(2), [0.0, 1.0, 0.0]);
+        // In order, each about the frame as turned so far: after y, the
+        // frame's x is the old -z, and a quarter about it takes z (the old
+        // x) onto the old -y.
+        let yx = offset(
+            &f,
+            &turned(vec![
+                turn(OriginAxis::Y, "90 deg"),
+                turn(OriginAxis::X, "90 deg"),
+            ]),
+        );
+        assert_eq!(yx.axis(2), [0.0, -1.0, 0.0]);
+        let xy = offset(
+            &f,
+            &turned(vec![
+                turn(OriginAxis::X, "90 deg"),
+                turn(OriginAxis::Y, "90 deg"),
+            ]),
+        );
+        assert_ne!(xy.axis(2), yx.axis(2));
+        // Any other angle about x, through the rotation, unit and square.
+        let g = offset(&f, &turned(vec![turn(OriginAxis::X, "30 deg")]));
+        assert!(g.skew() < 1e-15);
+        assert!(near(g.axis(2), [0.0, -0.5, ryukei::math::sqrt(3.0) / 2.0]));
+        // A turn about z is computed as `rotate` always was.
+        let z = offset(&f, &turned(vec![turn(OriginAxis::Z, "90 deg")]));
+        let old = f.then_after(&pose(&Rigid::rotation(
+            ryukei::geom::UnitVector3::Z,
+            angle("90 deg").radians(),
+        )));
+        assert_eq!(z.rotation, old.rotation);
+    }
+
+    #[test]
+    fn a_frame_brought_onto_x_or_y_is_exact() {
+        use crate::doc::pattern::OriginAxis;
+        let f = Pose::from_axes(
+            [1.0, 2.0, 3.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+        );
+        let x = onto_axis(&f, OriginAxis::X);
+        assert_eq!(x.axis(2), f.axis(0));
+        assert_eq!((x.axis(0), x.axis(1)), ([0.0, 0.0, -1.0], f.axis(1)));
+        let y = onto_axis(&f, OriginAxis::Y);
+        assert_eq!(y.axis(2), f.axis(1));
+        assert_eq!((y.axis(0), y.axis(1)), (f.axis(0), [0.0, 0.0, -1.0]));
+        assert_eq!(onto_axis(&f, OriginAxis::Z), f);
+        for g in [x, y] {
+            assert_eq!(g.origin, f.origin);
+            assert_eq!(g.skew(), 0.0);
+        }
     }
 
     #[test]

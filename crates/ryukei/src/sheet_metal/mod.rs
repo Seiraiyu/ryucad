@@ -38,6 +38,7 @@ mod cells;
 pub(crate) mod curve2;
 mod flange;
 mod flanges;
+mod form;
 mod graph;
 mod imprint;
 mod pairs;
@@ -53,9 +54,14 @@ mod unfold;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub use flange::flange;
-pub use pattern::{BendLine, FlatPattern, PatternLoop, PatternSegment, redraw};
-pub use recognize::recognize;
+pub use flange::{bend_ends, flange, flange_with, notch_key};
+pub use form::{
+    CouldOpen, bead_end_axes, could_open, cut_key, form, form_footprint, form_loop, form_outline,
+    form_renamed, form_tools, forms_made, pilot_radius,
+};
+
+pub use pattern::{BendLine, FlatPattern, PatternLoop, PatternSegment, redraw, redraw_with};
+pub use recognize::{recognize, recognize_with};
 pub use refold::refold;
 pub use unfold::unfold;
 
@@ -86,7 +92,7 @@ impl Default for SheetOptions {
 }
 
 /// A body read as sheet metal.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct SheetModel {
     pub thickness: f64,
     /// The tolerance it was recognized within: what unfolding adds to an
@@ -102,6 +108,27 @@ pub struct SheetModel {
     /// The first loop the flanges and bends make, if they make one. A body
     /// with a loop is recognized, but can't be unfolded.
     pub cycle: Option<Cycle>,
+    /// The forms set aside (ryucad 42.B), by name, each with the flange
+    /// it moves with.
+    pub forms: Vec<FormIn>,
+}
+
+/// The derived text, with `forms` written only when there are some: the
+/// golden sections hash a model's `Debug` text.
+impl core::fmt::Debug for SheetModel {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut d = f.debug_struct("SheetModel");
+        d.field("thickness", &self.thickness)
+            .field("tolerance", &self.tolerance)
+            .field("flanges", &self.flanges)
+            .field("bends", &self.bends)
+            .field("fixed", &self.fixed)
+            .field("cycle", &self.cycle);
+        if !self.forms.is_empty() {
+            d.field("forms", &self.forms);
+        }
+        d.finish()
+    }
 }
 
 impl SheetModel {
@@ -366,4 +393,169 @@ pub struct RefoldSpec {
     /// The strips to fold, by their bends' names; `None` folds them all.
     /// A strip left flat is carried rigidly with the flange before it.
     pub bends: Option<Vec<Name>>,
+}
+
+/// A form pressed into a sheet-metal solid (ryucad 42.B): its name (its
+/// place's key) and its faces' names. Recognition sets these faces aside
+/// and gives the form to the flange it borders; unfolding moves them
+/// with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Form {
+    pub name: Name,
+    pub faces: Vec<Name>,
+    /// Its open faces (ryucad 45.A): the end faces the union merged into
+    /// the flange's thickness wall where the form runs out through it.
+    /// Recognition reads each as that wall; empty for a closed form.
+    pub open: Vec<Name>,
+}
+
+/// One form to press: `key` keys its piece (and, derived, its cut) and
+/// names the form; `frame`'s origin lies on a flange's side, its `z` that
+/// side's outward normal and its `x` the form's length; the form stands
+/// out along `z` (`up`) or `-z`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormSpec {
+    pub key: Name,
+    pub frame: Frame,
+    pub up: bool,
+    pub shape: FormShape,
+    /// The inner radius of its bends.
+    pub radius: f64,
+    /// A path or region form's path or loop, as plane segments in
+    /// `frame`'s xy plane (lines and arcs, G1); empty for point forms.
+    pub chain: Vec<crate::sweep::Segment>,
+    /// A region form's open stretches (ryucad 45.A): indices into `chain`
+    /// of lines lying on a flange's thickness wall, carrying no ramp.
+    /// Empty for every other form.
+    pub open: Vec<usize>,
+}
+
+/// Which long side of a one-sided form is lanced open, seen from its
+/// sketched side: `Left` is its frame's `y` (`z × x`, left of its
+/// length), `Right` its `-y` (ryucad 42.C).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenSide {
+    Left,
+    Right,
+}
+
+/// How a bead's end is closed (ryucad 45.A, 45.B).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum BeadEnd {
+    /// Its half section turned half a turn about the path's end (42.D).
+    #[default]
+    Round,
+    /// No end: the path's end lies on a flange's thickness wall, square
+    /// to it, and the bead runs out through that wall.
+    Open,
+    /// Square in plan (ryucad 45.B): the half section turned a quarter
+    /// turn, extruded across the end and mitred to the side walls on the
+    /// two vertical planes at 45 deg through the path's end.
+    Square,
+    /// A flat bead's floor rising to the sheet up an inclined plane over
+    /// `run` along the path (ryucad 45.B), its side walls running on to
+    /// meet it in straight creases.
+    Ramp { run: f64 },
+}
+
+/// A bead's cross-section (ryucad 42.D).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BeadProfile {
+    /// A crown arc between root fillets.
+    Round,
+    /// A floor between 45 deg walls.
+    Flat,
+}
+
+/// A form's shape and sizes, in metres and radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FormShape {
+    /// A strip pressed out between two lances along `x`: `length`
+    /// between its ramps' roots (mould lines on the sketched side),
+    /// `width` across, `height` to the top's mould line, each ramp
+    /// running `run` along `x`; the lances `kerf` wide. `open` none:
+    /// lanced on both long sides; else lanced only on that side, the
+    /// other closed by a cheek `t` thick (ryucad 42.C).
+    LancedBridge {
+        length: f64,
+        width: f64,
+        height: f64,
+        run: f64,
+        kerf: f64,
+        open: Option<OpenSide>,
+    },
+    /// A round dimple: `diameter` at its mouth (mould line on the
+    /// sketched side), `depth` to its floor's mould line, `angle` its
+    /// walls' included angle (`π / 2` for a 90 deg countersink), and a
+    /// pierced `hole` in its floor.
+    Dimple {
+        diameter: f64,
+        depth: f64,
+        angle: f64,
+        hole: Option<f64>,
+    },
+    /// A hood (ryucad 42.C): lanced along its `open` long side, rising
+    /// from the other (its root, `width / 2` behind the frame's origin)
+    /// through one bend to `height` at `width / 2` ahead, both the
+    /// drawn (sketched side's mould) line's; `length` along `x` between
+    /// its cheeks, which close its ends `t` thick; the lance `kerf` wide.
+    Louvre {
+        length: f64,
+        width: f64,
+        height: f64,
+        kerf: f64,
+        open: OpenSide,
+    },
+    /// A collar round a hole (ryucad 42.C): `diameter` the hole's (the
+    /// collar's inside), `height` from the sketched side to the collar's
+    /// end, through one 90 deg bend of the form's radius.
+    ExtrudedHole { diameter: f64, height: f64 },
+    /// A bead along the spec's `chain` (an open G1 chain): `width` and
+    /// `depth` its drawn line's (the sketched side's mould line), round
+    /// or flat, each end closed by its half-section turned half a turn
+    /// (ryucad 42.D).
+    Bead {
+        width: f64,
+        depth: f64,
+        profile: BeadProfile,
+        /// The path's start's end and its end's (ryucad 45.A).
+        ends: [BeadEnd; 2],
+    },
+    /// The region the spec's `chain` (a closed G1 loop, the raised
+    /// plate's outline at its upper root) bounds, raised `height` (the
+    /// drawn line's), its ramp running `run` out from the loop (ryucad
+    /// 42.D).
+    Offset { height: f64, run: f64 },
+    /// A collar round the spec's `chain` (a closed G1 loop, the hole's
+    /// edge), `height` from the sketched side: the extruded hole's
+    /// section swept round the loop (ryucad 42.D).
+    FlangedCutout { height: f64 },
+}
+
+/// A form as recognized: its name, its faces, and the flange it moves
+/// with (an index into [`SheetModel::flanges`]).
+#[derive(Clone, PartialEq, Eq)]
+pub struct FormIn {
+    pub name: Name,
+    pub faces: Vec<Name>,
+    pub flange: usize,
+    /// Its open faces the body has (ryucad 45.A), sorted: part of its
+    /// flange, read as that flange's wall.
+    pub open: Vec<Name>,
+}
+
+/// As derived, with `open` written only when it holds something, so a
+/// model of closed forms reads as it did before ryucad 45.A (the golden
+/// hashes take a model's `Debug`).
+impl core::fmt::Debug for FormIn {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut d = f.debug_struct("FormIn");
+        d.field("name", &self.name)
+            .field("faces", &self.faces)
+            .field("flange", &self.flange);
+        if !self.open.is_empty() {
+            d.field("open", &self.open);
+        }
+        d.finish()
+    }
 }

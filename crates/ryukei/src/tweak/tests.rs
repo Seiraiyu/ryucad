@@ -1,5 +1,6 @@
 use super::*;
 use crate::geom::{Rigid, Vector3};
+use crate::name::Derive;
 use crate::name::{FaceRole, Name, OpKey, Role};
 use crate::primitive;
 use crate::topo::Body;

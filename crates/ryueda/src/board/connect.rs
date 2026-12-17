@@ -945,6 +945,28 @@ mod tests {
     }
 
     #[test]
+    fn pads_jumpered_inside_a_part_need_no_copper_between_them() {
+        // One part's two pads on net a, apart, jumpered inside the part
+        // (ryueda 22.C): no open.
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("u1", "1", (2 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+            .smd(
+                "u1",
+                "2",
+                (10 * MM, 5 * MM),
+                (600 * UM, 600 * UM),
+                Some("a"),
+            );
+        assert_eq!(connect("b", &s).report.opens.len(), 1);
+        for p in &mut s.pads {
+            p.joined = Some("u1#0".into());
+        }
+        let c = connect("b", &s);
+        assert!(c.report.opens.is_empty(), "{:?}", c.report.opens);
+        assert!(c.report.shorts.is_empty());
+    }
+
+    #[test]
     fn an_unrouted_net_is_open_with_its_next_connection() {
         let c = connect("b", &two_and_one());
         assert!(c.report.judged);

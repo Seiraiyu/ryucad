@@ -1,0 +1,601 @@
+//! Design 1384's frame bar (ryucad 44): the real window (`App`, through
+//! `egui_kittest` on the hardware adapter) against real daemons, each
+//! frame timed by its phases (`core::clock`), in the six scenarios behind
+//! #1503-#1506, #1514 and #1515. It prints each phase's median, 95th
+//! percentile and worst per scenario; a frame past `STALL` stops its
+//! scenario as stalled. 44.A asserted no time; 44.B asserts scenarios 2
+//! (Zoom to fit), 3 (framing), 4 and 5, 44.C scenarios 1, 2 (idle) and
+//! 3 (Activity), on the frame outside the viewport, and 44.D the rest,
+//! design 1384's bars, under `RYUCAD_BARS=1` (ten times looser without;
+//! a software adapter is refused). Ignored by default: it means something
+//! only on hardware.
+//!
+//! ```text
+//! cargo test -p ryucad-app --release --test frame_bar -- --ignored --nocapture --test-threads=1
+//! ```
+
+mod common;
+
+use common::{Project, ryucad};
+use eframe::egui;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use ryucad::bench::scale::{self, Spec, Summary};
+use ryucad_app::core::clock::{self, Frame, PHASES};
+use ryucad_app::ui::app::App;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// A frame this long stops its scenario.
+const STALL: Duration = Duration::from_secs(5);
+/// How long a project may take to load.
+const LOAD: Duration = Duration::from_secs(1800);
+
+fn strict() -> bool {
+    std::env::var_os("RYUCAD_BARS").is_some()
+}
+
+/// A bar of design 1384's, in milliseconds: as written under
+/// `RYUCAD_BARS`, ten times looser otherwise.
+fn bar(ms: f64) -> f64 {
+    if strict() { ms } else { ms * 10.0 }
+}
+
+/// The `q` quantile of `v` (0.99: the 99th percentile), in its units.
+fn quantile(mut v: Vec<f64>, q: f64) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v.get(((v.len().max(1) - 1) as f64 * q).round() as usize)
+        .copied()
+        .unwrap_or(0.0)
+}
+
+/// One phase's own time in every frame of `run`, in milliseconds.
+fn phase(run: &Run, name: &str) -> Vec<f64> {
+    run.frames.iter().map(|f| ms(f.own(name))).collect()
+}
+
+/// A hardware adapter, else false (and a failure under `RYUCAD_BARS`).
+fn hardware() -> bool {
+    let Some((adapter, ..)) = common::gpu() else {
+        return false;
+    };
+    let info = adapter.get_info();
+    if strict() {
+        assert_ne!(
+            info.device_type,
+            eframe::wgpu::DeviceType::Cpu,
+            "the bar is for hardware: {} is software",
+            info.name
+        );
+    }
+    eprintln!("adapter: {} ({:?})", info.name, info.backend);
+    true
+}
+
+/// The window at the mockups' size on `p`, its tiles the default.
+fn window(p: &Project) -> Harness<'static, App> {
+    p.ok(&["--no-daemon", "config", "set", "ui.layout", "{}"]);
+    let root = p.root.clone();
+    Harness::builder()
+        .with_size(egui::vec2(1600.0, 1000.0))
+        .wgpu()
+        .build_eframe(move |cc| App::open(&cc.egui_ctx, Some(&root), ryucad()))
+}
+
+/// Steps until `done`, at most [`LOAD`].
+fn wait_for(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App) -> bool) {
+    let t = Instant::now();
+    while !done(h.state()) {
+        assert!(t.elapsed() < LOAD, "{what}: not in {LOAD:?}");
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    eprintln!("{what}: {:.1} s", t.elapsed().as_secs_f64());
+}
+
+/// How long the model must stay the same before a scenario starts.
+const SETTLE: Duration = Duration::from_secs(3);
+
+/// The model's shape: parts loaded, meshes held, bodies drawn.
+fn shape(a: &App) -> (usize, usize, usize) {
+    let m = &a.opened().ws.model;
+    (m.parts.len(), m.meshes.len(), m.drawn().count())
+}
+
+/// Whether the window is idle with nothing asked.
+fn quiet(a: &App) -> bool {
+    let o = a.opened();
+    o.ws.idle() && o.ws.model.asked.is_empty()
+}
+
+/// Steps until `ready`, then until the model has settled: idle, nothing
+/// asked, and its parts, meshes and drawn bodies unchanged for
+/// [`SETTLE`]. At most [`LOAD`]. (A window answers `drawn` before every
+/// mesh has come: idle between rounds of asks.)
+fn until(h: &mut Harness<'static, App>, what: &str, ready: impl Fn(&App) -> bool) {
+    let t = Instant::now();
+    let mut same: Option<((usize, usize, usize), Instant)> = None;
+    loop {
+        assert!(t.elapsed() < LOAD, "{what}: not in {LOAD:?}");
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+        let a = h.state();
+        if !(ready(a) && quiet(a)) {
+            same = None;
+            continue;
+        }
+        let now = shape(a);
+        match same {
+            Some((s, since)) if s == now => {
+                if since.elapsed() >= SETTLE {
+                    break;
+                }
+            }
+            _ => same = Some((now, Instant::now())),
+        }
+    }
+    let (parts, meshes, drawn) = shape(h.state());
+    eprintln!(
+        "{what}: {:.1} s ({parts} parts, {meshes} meshes, {drawn} drawn)",
+        t.elapsed().as_secs_f64()
+    );
+}
+
+/// Whether at least `n` bodies are drawn.
+fn drawn(a: &App, n: usize) -> bool {
+    a.opened().ws.model.drawn().count() >= n
+}
+
+/// Whether every part of a generated project is listed.
+fn listed(a: &App, s: &Summary) -> bool {
+    a.opened().ws.model.listed.len() >= s.parts
+}
+
+/// Every frame of a scenario, and whether it stalled.
+#[derive(Default)]
+struct Run {
+    frames: Vec<Frame>,
+    stalled: bool,
+}
+
+/// `n` frames, `each` before each one (moving the pointer, pacing);
+/// stops after a frame past [`STALL`].
+fn measure(
+    h: &mut Harness<'static, App>,
+    n: usize,
+    mut each: impl FnMut(&mut Harness<'static, App>, usize),
+) -> Run {
+    let mut run = Run::default();
+    for i in 0..n {
+        each(h, i);
+        h.step();
+        let f = clock::last();
+        let stall = f.total > STALL;
+        run.frames.push(f);
+        if stall {
+            run.stalled = true;
+            break;
+        }
+    }
+    run
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1e3
+}
+
+/// Each frame's time outside the viewport, in milliseconds: what the
+/// tiles and the rest of the window cost. 44.C's bars are on it: the
+/// viewport's `render` step (the harness waits on wgpu's queue there,
+/// with no present) is 44.D's to look at with #1515.
+fn outside_viewport(run: &Run) -> Vec<f64> {
+    run.frames
+        .iter()
+        .map(|f| ms(f.total.saturating_sub(f.inclusive("viewport"))))
+        .collect()
+}
+
+/// The median, 95th percentile and worst of `v`, in milliseconds.
+fn stats(mut v: Vec<f64>) -> (f64, f64, f64) {
+    v.sort_by(f64::total_cmp);
+    if v.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    let at = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
+    (at(0.5), at(0.95), v[v.len() - 1])
+}
+
+/// Prints the run: the whole frame, then each phase anything was spent
+/// in (a top-level one with the phases under it), median, p95 and worst.
+/// Returns the whole frame's.
+fn report(name: &str, run: &Run) -> (f64, f64, f64) {
+    let total = stats(run.frames.iter().map(|f| ms(f.total)).collect());
+    eprintln!(
+        "\n== {name}: {} frames{}",
+        run.frames.len(),
+        if run.stalled { ", STALLED" } else { "" }
+    );
+    eprintln!(
+        "   {:<14} {:>8} {:>8} {:>8}",
+        "phase", "median", "p95", "worst"
+    );
+    eprintln!(
+        "   {:<14} {:>8.2} {:>8.2} {:>8.2}",
+        "frame", total.0, total.1, total.2
+    );
+    for (phase, parent) in PHASES {
+        let times: Vec<f64> = run
+            .frames
+            .iter()
+            .map(|f| {
+                ms(if parent.is_none() {
+                    f.inclusive(phase)
+                } else {
+                    f.own(phase)
+                })
+            })
+            .collect();
+        if times.iter().all(|t| *t < 0.05) {
+            continue;
+        }
+        let s = stats(times);
+        let name = match parent {
+            Some(_) => format!("  {phase}"),
+            None => (*phase).to_owned(),
+        };
+        eprintln!("   {name:<14} {:>8.2} {:>8.2} {:>8.2}", s.0, s.1, s.2);
+    }
+    total
+}
+
+/// The process's CPU time so far (user and system), on Linux.
+fn cpu() -> Option<Duration> {
+    let s = std::fs::read_to_string("/proc/self/stat").ok()?;
+    let f: Vec<&str> = s[s.rfind(')')? + 2..].split(' ').collect();
+    // utime and stime, fields 14 and 15: 11 and 12 after the name.
+    let ticks: u64 = f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?;
+    Some(Duration::from_millis(ticks * 10))
+}
+
+/// Design 192's generator at 450 parts (4,500 occurrences), written into
+/// `p` at once, as an import's one commit writes them.
+fn generate_into(p: &Project) -> Summary {
+    let stage = tempfile::tempdir().unwrap();
+    let spec = Spec {
+        races: false,
+        ..Spec::parts(450)
+    };
+    let summary = scale::write(stage.path(), &spec, &[]);
+    common::copy_project(stage.path(), &p.root);
+    summary
+}
+
+/// NIST CTC 04, the committed STEP corpus's largest file: the densest
+/// imported body the repository holds, as #1514's power supply was.
+fn dense_step() -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ryustep/tests/corpus/nist_ctc_04_asme1_rd.stp")
+        .display()
+        .to_string()
+}
+
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s1_pins_idle_with_the_default_tiles() {
+    if !hardware() {
+        return;
+    }
+    let p = common::pins();
+    p.ok(&["focus", "asm"]);
+    let mut h = window(&p);
+    until(&mut h, "pins drawn", |a| drawn(a, common::PINS + 1));
+    // Repaints with nothing changed: a notification's, a progress line's.
+    let run = measure(&mut h, 300, |_, _| {});
+    report("1. pins, idle, default tiles", &run);
+    // 44.C's bar (#1503): the frame outside the viewport.
+    let (median, _, worst) = stats(outside_viewport(&run));
+    eprintln!("   outside the viewport: median {median:.2} ms, worst {worst:.2} ms");
+    assert!(
+        median <= bar(3.0) && worst <= bar(16.0),
+        "pins idle, outside the viewport: median {median:.2} ms (bar {}), worst {worst:.2} ms (bar {})",
+        bar(3.0),
+        bar(16.0)
+    );
+}
+
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s2_thousands_expanded_then_zoom_to_fit() {
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-gen");
+    let summary = generate_into(&p);
+    let mut h = window(&p);
+    until(&mut h, "4,500 occurrences drawn", |a| listed(a, &summary));
+    common::expand_all(&mut h);
+    // Expand all's loads settle first: the bar is the idle repaint's.
+    until(&mut h, "Expand all's loads", |a| listed(a, &summary));
+    let run = measure(&mut h, 120, |_, _| {});
+    report("2. 4,500 occurrences, expanded, idle", &run);
+    // 44.C's bar (#1503): the frame outside the viewport.
+    let (median, _, worst) = stats(outside_viewport(&run));
+    eprintln!("   outside the viewport: median {median:.2} ms, worst {worst:.2} ms");
+    assert!(
+        median <= bar(6.0) && worst <= bar(16.0),
+        "4,500 expanded, idle, outside the viewport: median {median:.2} ms (bar {}), worst {worst:.2} ms (bar {})",
+        bar(6.0),
+        bar(16.0)
+    );
+    // Zoom to fit, from a new direction each time, so every body's points
+    // are framed again.
+    let mut fits = Vec::new();
+    for k in 0..10 {
+        let o = h.state_mut().opened_mut();
+        let c = o.view.nav.camera.clone();
+        o.view.nav.camera = ryucad::view::orbit(&c, c.target, 0.3 * (k + 1) as f64, 0.0);
+        let t = Instant::now();
+        o.view.fit(&mut o.ws, None);
+        fits.push(ms(t.elapsed()));
+    }
+    let s = stats(fits);
+    eprintln!("   zoom to fit: median {:.2} ms, worst {:.2} ms", s.0, s.2);
+    // 44.B's bar (#1505): the median, and no fit past one frame at
+    // 60 Hz (the first fit after idle wakes the pool).
+    assert!(
+        s.0 <= bar(5.0) && s.2 <= bar(16.0),
+        "zoom to fit at 4,500: median {:.2} ms (bar {}), worst {:.2} ms (bar {})",
+        s.0,
+        bar(5.0),
+        s.2,
+        bar(16.0)
+    );
+}
+
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s3_a_burst_lands_then_activity_idles() {
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-burst");
+    let mut h = window(&p);
+    wait_for(&mut h, "the empty project open", quiet);
+    let summary = generate_into(&p);
+    // While it lands: every frame until it has settled, as `until` judges.
+    let mut landing = Run::default();
+    let t = Instant::now();
+    let mut same: Option<((usize, usize, usize), Instant)> = None;
+    loop {
+        h.step();
+        let f = clock::last();
+        let stall = f.total > STALL;
+        landing.frames.push(f);
+        let a = h.state();
+        let settled = if listed(a, &summary) && quiet(a) {
+            let now = shape(a);
+            match same {
+                Some((s, since)) if s == now => since.elapsed() >= SETTLE,
+                _ => {
+                    same = Some((now, Instant::now()));
+                    false
+                }
+            }
+        } else {
+            same = None;
+            false
+        };
+        if settled || stall || t.elapsed() > LOAD {
+            landing.stalled = stall;
+            break;
+        }
+    }
+    eprintln!("landed in {:.1} s", t.elapsed().as_secs_f64());
+    report("3. 4,500 occurrences landing in an open window", &landing);
+    // 44.B's bar (#1505): framing on every frame.
+    let worst = quantile(phase(&landing, "framing"), 1.0);
+    assert!(
+        worst <= bar(5.0),
+        "framing while 4,500 land: worst {worst:.2} ms, over {} ms",
+        bar(5.0)
+    );
+    // The Activity tab shown, nothing changing.
+    h.get_by_label("Activity").click();
+    h.step();
+    let run = measure(&mut h, 120, |_, _| {});
+    report("3. idle after the burst, Activity shown", &run);
+    // 44.C's bar (#1504): the Activity tile on every frame.
+    let worst = quantile(phase(&run, "activity"), 1.0);
+    assert!(
+        worst <= bar(0.5),
+        "the Activity tile idle after the burst: worst {worst:.2} ms, over {} ms",
+        bar(0.5)
+    );
+}
+
+/// The pointer along a pass across the viewport's middle third, `i` of
+/// `n`, there and back.
+fn along(r: egui::Rect, i: usize, n: usize) -> egui::Pos2 {
+    let t = (i % n) as f32 / n as f32;
+    let t = if t < 0.5 { t * 2.0 } else { 2.0 - t * 2.0 };
+    egui::pos2(
+        r.left() + r.width() * (0.2 + 0.6 * t),
+        r.top() + r.height() * (0.45 + 0.1 * (t * 7.0).sin()),
+    )
+}
+
+/// The hover's scenarios on a loaded window: at rest over the model's
+/// middle, then moving. The pointer's first frame over the model (its
+/// meshes' trees built) is printed apart. Returns the runs, at rest and
+/// moving, having asserted that the one at rest picked nothing (44.B).
+fn hovers(h: &mut Harness<'static, App>, name: &str) -> (Run, Run) {
+    use ryucad_app::core::pick;
+    let r = h.state().opened().view.rect;
+    h.hover_at(r.center());
+    h.step();
+    eprintln!(
+        "\n== {name}: the first hover: {:.2} ms",
+        ms(clock::last().own("hover"))
+    );
+    let picks = pick::picks();
+    let rest = measure(h, 300, |_, _| {});
+    report(&format!("{name}: pointer at rest"), &rest);
+    let picked = pick::picks() - picks;
+    assert_eq!(
+        picked, 0,
+        "{name}: the pointer at rest picked {picked} times"
+    );
+    let moving = measure(h, 300, |h, i| h.hover_at(along(r, i, 150)));
+    report(&format!("{name}: pointer moving"), &moving);
+    let p99 = quantile(phase(&moving, "hover"), 0.99);
+    eprintln!("   hover p99: {p99:.2} ms");
+    (rest, moving)
+}
+
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s4_the_radial_engines_hover() {
+    if !hardware() {
+        return;
+    }
+    let p = common::corpus("radial-engine");
+    p.ok(&["focus", "engine"]);
+    let mut h = window(&p);
+    until(&mut h, "the engine drawn", |a| drawn(a, 1));
+    let (_, moving) = hovers(&mut h, "4. radial engine");
+    // 44.B's bar (#1506).
+    let p99 = quantile(phase(&moving, "hover"), 0.99);
+    assert!(
+        p99 <= bar(3.0),
+        "the radial engine's hover, moving: p99 {p99:.2} ms, over {} ms",
+        bar(3.0)
+    );
+}
+
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s5_a_dense_import_seen_from_afar() {
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-dense");
+    p.ok(&["import", &dense_step(), "--part", "psu"]);
+    p.ok(&["config", "set", "display.quality", "fine"]);
+    p.ok(&["focus", "psu"]);
+    let mut h = window(&p);
+    until(&mut h, "the import drawn", |a| drawn(a, 1));
+    // From afar: the model a few hundred pixels across, its edges dense.
+    {
+        let o = h.state_mut().opened_mut();
+        let c = o.view.nav.camera.clone();
+        o.view.nav.camera = ryucad::view::zoom(&c, 4.0, None);
+    }
+    h.step();
+    let (rest, moving) = hovers(&mut h, "5. dense import from afar");
+    p.ok(&["config", "set", "display.quality", "normal"]);
+    // 44.B's bar (#1506, #1514's cause).
+    let worst = quantile(phase(&rest, "hover"), 1.0).max(quantile(phase(&moving, "hover"), 1.0));
+    assert!(
+        worst <= bar(8.0),
+        "the dense import's hover: worst {worst:.2} ms, over {} ms",
+        bar(8.0)
+    );
+}
+
+/// #1515's shape: an assembly with a dense import, 30 fixed plates and
+/// three free arms, each turned by a motion's `rotate` drive about its
+/// own axis.
+fn motion_project() -> Project {
+    let p = Project::named("frame-bar-motion");
+    p.ok(&["import", &dense_step(), "--part", "psu"]);
+    p.ok(&["part", "create", "plate"]);
+    p.ok(&[
+        "feature", "add", "plate", "box", "--id", "slab", "--param", "x=40", "--param", "y=40",
+        "--param", "z=4",
+    ]);
+    p.ok(&["part", "create", "arm"]);
+    p.ok(&[
+        "feature", "add", "arm", "box", "--id", "bar", "--param", "x=30", "--param", "y=4",
+        "--param", "z=4",
+    ]);
+    p.ok(&["part", "create", "rig", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "rig", "instance", "--id", "psu", "--of", "psu", "--fixed",
+    ]);
+    for i in 0..30 {
+        let id = format!("pl{i}");
+        let at = format!("{},{},-50", 50 * (i % 6), 50 * (i / 6));
+        p.ok(&[
+            "feature", "add", "rig", "instance", "--id", &id, "--of", "plate", "--fixed",
+            "--origin", &at,
+        ]);
+    }
+    let mut drives = Vec::new();
+    for i in 0..3 {
+        let (id, x) = (format!("s{i}"), 300 + 60 * i);
+        let at = format!("{x},0,0");
+        p.ok(&[
+            "feature", "add", "rig", "instance", "--id", &id, "--of", "arm", "--origin", &at,
+        ]);
+        drives.push(serde_json::json!({"instances": [id],
+            "rotate": {"axis": {"origin": [format!("{x} mm"), "0 mm", "0 mm"], "direction": "z"},
+                       "from": "0 deg", "to": "180 deg"}}));
+    }
+    p.ok(&[
+        "motion",
+        "save",
+        "rig",
+        "servos",
+        "--steps",
+        "21",
+        "--drives",
+        &serde_json::Value::Array(drives).to_string(),
+    ]);
+    p.ok(&["focus", "rig"]);
+    p
+}
+
+/// 300 frames paced as a 60 Hz display drives them, and the share of a
+/// core the process used meanwhile.
+fn paced(
+    h: &mut Harness<'static, App>,
+    mut each: impl FnMut(&mut Harness<'static, App>, usize),
+) -> (Run, Option<f64>) {
+    let tick = Duration::from_micros(16_667);
+    let (c0, t0) = (cpu(), Instant::now());
+    let run = measure(h, 300, |h, i| {
+        each(h, i);
+        if let Some(d) = (t0 + tick * i as u32).checked_duration_since(Instant::now()) {
+            std::thread::sleep(d);
+        }
+    });
+    let used = cpu().zip(c0).map(|(a, b)| ms(a - b) / ms(t0.elapsed()));
+    (run, used)
+}
+
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s6_a_motion_playing() {
+    if !hardware() {
+        return;
+    }
+    let p = motion_project();
+    let mut h = window(&p);
+    until(&mut h, "the rig drawn", |a| drawn(a, 34));
+    p.ok(&["motion", "show", "servos", "--part", "rig", "--play"]);
+    wait_for(&mut h, "the motion playing", |a| {
+        a.opened().ws.assembly.motions.playing()
+    });
+    let (run, used) = paced(&mut h, |_, _| {});
+    report("6. motion playing", &run);
+    if let Some(u) = used {
+        eprintln!("   process CPU: {:.0}% of a core", u * 100.0);
+    }
+    let r = h.state().opened().view.rect;
+    let (run, used) = paced(&mut h, |h, i| h.hover_at(along(r, i, 60)));
+    report("6. motion playing, pointer moving over it", &run);
+    if let Some(u) = used {
+        eprintln!("   process CPU: {:.0}% of a core", u * 100.0);
+    }
+    p.ok(&["motion", "show", "--off"]);
+}

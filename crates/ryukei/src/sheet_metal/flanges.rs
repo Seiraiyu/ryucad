@@ -141,9 +141,15 @@ pub(super) fn depth(a: &Flat, c: &Flat, eps: f64, scale: f64) -> Option<f64> {
 
 /// The sides of a body with no bends: the pair of opposite planar faces
 /// with the greatest extent between them, ties to the least name.
-pub(super) fn flat_sides(b: &Body, tol: f64, scale: f64) -> Option<(Flat, Flat, f64)> {
+pub(super) fn flat_sides(
+    b: &Body,
+    tol: f64,
+    scale: f64,
+    aside: &BTreeSet<FaceId>,
+) -> Option<(Flat, Flat, f64)> {
     let planar: Vec<(FaceId, Flat, f64)> = b
         .faces()
+        .filter(|f| !aside.contains(f))
         .filter_map(|f| flat(b, f).map(|p| (f, p, extent(b, f, &p))))
         .collect();
     let mut best: Option<(f64, Name, Flat, Flat, f64)> = None;
@@ -175,6 +181,8 @@ pub(super) fn layout(
     thickness: f64,
     tol: f64,
     scale: f64,
+    aside: &BTreeSet<FaceId>,
+    open: &BTreeSet<FaceId>,
 ) -> Result<Layout, SheetMetalError> {
     let name = |f: FaceId| b.faces[f].name;
     let mut cylinders = BTreeSet::new();
@@ -191,6 +199,9 @@ pub(super) fn layout(
         for c in p.faces() {
             for e in edges_of(b, c) {
                 let Some(g) = across(b, e, c) else { continue };
+                if aside.contains(&g) {
+                    continue;
+                }
                 if cylinders.contains(&g) || p.lines.iter().any(|l| l.edge == e) {
                     continue;
                 }
@@ -204,7 +215,8 @@ pub(super) fn layout(
         walls.push(w.into_iter().collect());
     }
     let all_walls: BTreeSet<FaceId> = walls.iter().flatten().copied().collect();
-    let free = |f: FaceId| !cylinders.contains(&f) && !all_walls.contains(&f);
+    let free =
+        |f: FaceId| !cylinders.contains(&f) && !all_walls.contains(&f) && !aside.contains(&f);
     let mut sets = Sets {
         up: b.faces().filter(|&f| free(f)).map(|f| (f, f)).collect(),
     };
@@ -268,7 +280,7 @@ pub(super) fn layout(
                 .fold(0.0, f64::max);
         let planes: Vec<(Flat, FaceId)> = match ends.get(root) {
             Some(list) => planes_of(b, list, eps, scale),
-            None if found.pieces.is_empty() => match flat_sides(b, tol, scale) {
+            None if found.pieces.is_empty() => match flat_sides(b, tol, scale, aside) {
                 Some((p, q, _)) => vec![(p, faces[0]), (q, faces[0])],
                 None => Vec::new(),
             },
@@ -309,6 +321,28 @@ pub(super) fn layout(
         let slab = part.slab(thickness);
         for &f in faces {
             if part.sides.iter().any(|(_, s)| s.contains(&f)) {
+                continue;
+            }
+            if open.contains(&f) {
+                // A form's open face (ryucad 45.A): its flange's thickness
+                // wall where the form runs out through it. A plane square
+                // to the sides, each edge in the slab or bordering a form.
+                let square = flat(b, f).is_some_and(|x| {
+                    x.normal.get().dot(part.sides[0].0.normal.get()).abs() <= 1e-9
+                });
+                if !square {
+                    return Err(SheetMetalError::OutOfSlab { face: name(f) });
+                }
+                for e in shape::edges_of(b, f) {
+                    if shape::across(b, e, f).is_some_and(|g| aside.contains(&g)) {
+                        continue;
+                    }
+                    match slab::edge_within(b, e, &slab, tol) {
+                        Verdict::Yes => {}
+                        Verdict::No => return Err(SheetMetalError::OutOfSlab { face: name(f) }),
+                        Verdict::Unsure => return Err(SheetMetalError::Uncertain { at: name(f) }),
+                    }
+                }
                 continue;
             }
             match slab::face_within(b, f, &slab, tol) {

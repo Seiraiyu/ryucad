@@ -82,6 +82,8 @@ jobs:
             # Run with TMPDIR inside a fresh repository, which no test may
             # install drivers or hooks into (#1004).
             guard: sh scripts/no-enclosing-install.sh
+            # skills_run's Python blocks and tests/python.rs must run here.
+            require_python: 1
             save: true
           - name: ubuntu-latest (2/3)
             os: ubuntu-latest
@@ -90,6 +92,8 @@ jobs:
             # Run with TMPDIR inside a fresh repository, which no test may
             # install drivers or hooks into (#1004).
             guard: sh scripts/no-enclosing-install.sh
+            # skills_run's Python blocks and tests/python.rs must run here.
+            require_python: 1
           - name: ubuntu-latest (3/3)
             os: ubuntu-latest
             tests: --workspace -E 'not binary(window) and not binary(burst)' --partition hash:3/3
@@ -97,6 +101,8 @@ jobs:
             # Run with TMPDIR inside a fresh repository, which no test may
             # install drivers or hooks into (#1004).
             guard: sh scripts/no-enclosing-install.sh
+            # skills_run's Python blocks and tests/python.rs must run here.
+            require_python: 1
           - name: ubuntu-latest (window tests)
             os: ubuntu-latest
             tests: -p ryucad-app --test window
@@ -131,7 +137,7 @@ jobs:
             os: windows-latest
             tests: --workspace --lib --bins --test determinism --partition hash:3/3
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 45 }}
+    timeout-minutes: ${{ (matrix.os == 'windows-latest' || matrix.os == 'macos-latest') && 60 || 45 }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
@@ -168,6 +174,9 @@ jobs:
         env:
           # Linux has lavapipe, so the app's drawing tests must run there.
           RYUCAD_REQUIRE_GPU: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
+          # The partitions with python3: a missing one fails the agent
+          # skills' examples (ryucad 49.A) instead of skipping them.
+          RYUCAD_REQUIRE_PYTHON: ${{ matrix.require_python == 1 && '1' || '' }}
           # The workspace's tests build ryucad's binary, so the app's tests
           # needn't build it again (tests/common/mod.rs).
           RYUCAD_TEST_PREBUILT: ${{ matrix.prebuilt }}
@@ -224,6 +233,8 @@ jobs:
           shared-key: ryupdm-core
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: "! cargo tree -p ryupdm --no-default-features -e normal | grep -E 'ryucad-doc|ryukei'"
+      # With cad too, ryucad's files reach no kernel (ryucad 48, #978).
+      - run: "! cargo tree -p ryupdm -e normal | grep -E 'ryukei|ryusketch|ryumate'"
       - run: cargo test --profile ci -p ryupdm --no-default-features --lib
 
   ryuplm-core:

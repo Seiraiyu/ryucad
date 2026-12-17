@@ -1,0 +1,698 @@
+(edif CAPTURE_SMALL
+  (edifVersion 2 0 0)
+  (edifLevel 0)
+  (keywordMap
+    (keywordLevel 0))
+  (status
+    (written
+      (timeStamp 2026 12 7 12 0 0)
+      (program "cap2edif"
+        (version "hand-written for ryueda's tests in cap2edif's style"))
+      (author "ryueda tests")
+      (dataOrigin "OrCAD Capture"
+        (version "SPB 16.60"))))
+  (comment "Not written by Capture: ryueda 11.E's fixture of a two-page design.")
+  (library DEFAULT
+    (edifLevel 0)
+    (technology
+      (numberDefinition
+        (scale 1
+          (e 254 -6)
+          (unit DISTANCE))
+        (gridMap 1 1)))
+    (cell JUNCTION
+      (cellType GENERIC)
+      (view JUNCTION
+        (viewType GRAPHIC)
+        (interface
+          (symbol
+            (figure JUNCTION
+              (dot
+                (pt 0 0))))))))
+  (library CAPSYM
+    (edifLevel 0)
+    (technology
+      (numberDefinition
+        (scale 1
+          (e 254 -6)
+          (unit DISTANCE))))
+    (cell VCC
+      (cellType GENERIC)
+      (property CELLTYPE
+        (string "pagePort")
+        (owner "Schematic_TSC"))
+      (view VCC
+        (viewType GRAPHIC)
+        (interface
+          (symbol
+            (figure POWEROBJECT
+              (path
+                (pointList
+                  (pt 10 0)
+                  (pt 10 -10))))))))
+    (cell GND
+      (cellType GENERIC)
+      (property CELLTYPE
+        (string "pagePort")
+        (owner "Schematic_TSC"))
+      (view GND
+        (viewType GRAPHIC)
+        (interface
+          (symbol
+            (figure POWEROBJECT
+              (path
+                (pointList
+                  (pt 0 0)
+                  (pt 20 0))))))))
+    (cell
+      (rename TITLEBLOCK0 "TitleBlock0")
+      (cellType GENERIC)
+      (view
+        (rename TITLEBLOCK0 "TitleBlock0")
+        (viewType GRAPHIC)
+        (interface
+          (symbol
+            (figure TITLEBLOCK
+              (rectangle
+                (pt 0 0)
+                (pt 300 -80))))))))
+  (library
+    (rename MYLIB "C:/LIB/MY.OLB")
+    (edifLevel 0)
+    (technology
+      (numberDefinition
+        (scale 1
+          (e 254 -6)
+          (unit DISTANCE))))
+    (cell RESISTOR
+      (cellType GENERIC)
+      (property
+        (rename SOURCE_PACKAGE "Source Package")
+        (string "RESISTOR"))
+      (property
+        (rename NUMBER_DEVICES_IN_PACKAGE "Number devices in Package")
+        (string "1"))
+      (view
+        (rename RESISTOR_NORMAL "RESISTOR.Normal")
+        (viewType SCHEMATIC)
+        (interface
+          (port &2
+            (designator "2")
+            (property
+              (rename NAME "Name")
+              (string "2"))
+            (property
+              (rename TYPE "Type")
+              (string "PAS")))
+          (port &1
+            (designator "1")
+            (property
+              (rename NAME "Name")
+              (string "1"))
+            (property
+              (rename TYPE "Type")
+              (string "PAS")))
+          (designator "R?")
+          (symbol
+            (property
+              (rename VALUE "Value")
+              (string
+                (stringDisplay "10K"
+                  (display PARTVALUE
+                    (origin
+                      (pt 0 -20))))))
+            (portImplementation
+              (name &2)
+              (figure PIN
+                (path
+                  (pointList
+                    (pt 30 -10)
+                    (pt 20 -10))))
+              (connectLocation
+                (figure PARTBODY
+                  (dot
+                    (pt 30 -10)))))
+            (portImplementation
+              (name &1)
+              (figure PIN
+                (path
+                  (pointList
+                    (pt -10 -10)
+                    (pt 0 -10))))
+              (connectLocation
+                (figure PARTBODY
+                  (dot
+                    (pt -10 -10)))))
+            (figure PARTBODY
+              (rectangle
+                (pt 0 -5)
+                (pt 20 -15)))))))
+    (cell
+      (rename CAP_NP "CAP NP")
+      (cellType GENERIC)
+      (property
+        (rename SOURCE_PACKAGE "Source Package")
+        (string "CAP NP"))
+      (view
+        (rename CAP_NP_NORMAL "CAP NP.Normal")
+        (viewType SCHEMATIC)
+        (interface
+          (port &1
+            (designator "1")
+            (property
+              (rename TYPE "Type")
+              (string "PAS")))
+          (port &2
+            (designator "2")
+            (property
+              (rename TYPE "Type")
+              (string "PAS")))
+          (designator "C?")
+          (symbol
+            (portImplementation
+              (name &1)
+              (figure PIN
+                (path
+                  (pointList
+                    (pt 0 0)
+                    (pt 0 -8))))
+              (connectLocation
+                (figure PARTBODY
+                  (dot
+                    (pt 0 0)))))
+            (portImplementation
+              (name &2)
+              (figure PIN
+                (path
+                  (pointList
+                    (pt 0 -20)
+                    (pt 0 -12))))
+              (connectLocation
+                (figure PARTBODY
+                  (dot
+                    (pt 0 -20)))))
+            (figure PARTBODY
+              (path
+                (pointList
+                  (pt -6 -8)
+                  (pt 6 -8))))
+            (figure PARTBODY
+              (path
+                (pointList
+                  (pt -6 -12)
+                  (pt 6 -12)))))))
+      (view
+        (rename CAP_NP_CONVERT "CAP NP.Convert")
+        (viewType SCHEMATIC)
+        (interface
+          (port &1
+            (designator "1"))
+          (port &2
+            (designator "2"))
+          (designator "C?"))))
+    (cell CON2
+      (cellType GENERIC)
+      (property
+        (rename SOURCE_PACKAGE "Source Package")
+        (string "CON2"))
+      (view
+        (rename CON2_NORMAL "CON2.Normal")
+        (viewType SCHEMATIC)
+        (interface
+          (port &1
+            (designator "1")
+            (property
+              (rename TYPE "Type")
+              (string "PAS")))
+          (port &2
+            (designator "2")
+            (property
+              (rename TYPE "Type")
+              (string "PAS")))
+          (designator "J?")
+          (symbol
+            (portImplementation
+              (name &1)
+              (figure PIN
+                (path
+                  (pointList
+                    (pt -10 0)
+                    (pt 0 0))))
+              (connectLocation
+                (figure PARTBODY
+                  (dot
+                    (pt -10 0)))))
+            (portImplementation
+              (name &2)
+              (figure PIN
+                (path
+                  (pointList
+                    (pt -10 -10)
+                    (pt 0 -10))))
+              (connectLocation
+                (figure PARTBODY
+                  (dot
+                    (pt -10 -10)))))
+            (figure PARTBODY
+              (rectangle
+                (pt 0 5)
+                (pt 10 -15)))))))
+    (cell LM358
+      (cellType GENERIC)
+      (property
+        (rename SOURCE_PACKAGE "Source Package")
+        (string "LM358"))
+      (property
+        (rename NUMBER_DEVICES_IN_PACKAGE "Number devices in Package")
+        (string "2"))
+      (view
+        (rename LM358_NORMAL "LM358.Normal")
+        (viewType SCHEMATIC)
+        (interface
+          (port
+            (rename IN_P "+")
+            (designator "3")
+            (property
+              (rename NAME "Name")
+              (string "+"))
+            (property
+              (rename TYPE "Type")
+              (string "IN")))
+          (port
+            (rename IN_N "-")
+            (designator "2")
+            (property
+              (rename NAME "Name")
+              (string "-"))
+            (property
+              (rename TYPE "Type")
+              (string "IN")))
+          (port OUT
+            (designator "1")
+            (property
+              (rename NAME "Name")
+              (string "OUT"))
+            (property
+              (rename TYPE "Type")
+              (string "OUT")))
+          (port
+            (rename V_PLUS "V+")
+            (designator "8")
+            (property
+              (rename NAME "Name")
+              (string "VCC"))
+            (property
+              (rename TYPE "Type")
+              (string "POWER")))
+          (port
+            (rename V_MINUS "V-")
+            (designator "4")
+            (property
+              (rename NAME "Name")
+              (string "GND"))
+            (property
+              (rename TYPE "Type")
+              (string "POWER")))
+          (designator "U?")
+          (symbol
+            (property
+              (rename MANUFACTURER "Manufacturer")
+              (string "Texas Instruments"))
+            (property
+              (rename MANUFACTURER_PART_NUMBER "Manufacturer Part Number")
+              (string "LM358DR"))
+            (portImplementation
+              (name IN_P)
+              (figure PIN
+                (path
+                  (pointList
+                    (pt -20 10)
+                    (pt 0 10))))
+              (connectLocation
+                (figure PARTBODY
+                  (dot
+                    (pt -20 10)))))
+            (portImplementation
+              (name IN_N)
+              (figure PIN
+                (path
+                  (pointList
+                    (pt -20 -10)
+                    (pt 0 -10))))
+              (connectLocation
+                (figure PARTBODY
+                  (dot
+                    (pt -20 -10)))))
+            (portImplementation
+              (name OUT)
+              (figure PIN
+                (path
+                  (pointList
+                    (pt 60 0)
+                    (pt 40 0))))
+              (connectLocation
+                (figure PARTBODY
+                  (dot
+                    (pt 60 0)))))
+            (portImplementation
+              (name V_PLUS)
+              (figure PIN
+                (path
+                  (pointList
+                    (pt 20 30)
+                    (pt 20 10))))
+              (connectLocation
+                (figure PARTBODY
+                  (dot
+                    (pt 20 30)))))
+            (portImplementation
+              (name V_MINUS)
+              (figure PIN
+                (path
+                  (pointList
+                    (pt 20 -30)
+                    (pt 20 -10))))
+              (connectLocation
+                (figure PARTBODY
+                  (dot
+                    (pt 20 -30)))))
+            (figure PARTBODY
+              (polygon
+                (pointList
+                  (pt 0 20)
+                  (pt 40 0)
+                  (pt 0 -20)))))))))
+  (library SMALL
+    (edifLevel 0)
+    (technology
+      (numberDefinition
+        (scale 1
+          (e 254 -6)
+          (unit DISTANCE))))
+    (cell SCHEMATIC1
+      (cellType GENERIC)
+      (view SCHEMATIC1_SCH
+        (viewType SCHEMATIC)
+        (interface
+          (port GND
+            (property IMPLICITPORTCLASS
+              (string "GND")
+              (owner "Schematic_TSC"))
+            (property PORTTYPE
+              (string "supply")
+              (owner "Schematic_TSC")))
+          (port VCC
+            (property IMPLICITPORTCLASS
+              (string "VCC")
+              (owner "Schematic_TSC"))
+            (property PORTTYPE
+              (string "supply")
+              (owner "Schematic_TSC"))))
+        (contents
+          (page PAGE1
+            (commentGraphics
+              (instance
+                (rename TITLEBLOCK0 "TitleBlock0")
+                (viewRef TITLEBLOCK0
+                  (cellRef TITLEBLOCK0
+                    (libraryRef CAPSYM)))
+                (property
+                  (rename TITLE "Title")
+                  (string "Small"))
+                (transform
+                  (origin
+                    (pt 1700 -1500)))))
+            (instance INS101
+              (viewRef RESISTOR_NORMAL
+                (cellRef RESISTOR
+                  (libraryRef MYLIB)))
+              (designator
+                (stringDisplay "R1"
+                  (display PARTREFERENCE
+                    (origin
+                      (pt 100 -90)))))
+              (property
+                (rename VALUE "Value")
+                (string
+                  (stringDisplay "10K"
+                    (display PARTVALUE))))
+              (property
+                (rename PCB_FOOTPRINT "PCB Footprint")
+                (string "R0603"))
+              (property
+                (rename SOURCE_PACKAGE "Source Package")
+                (string "RESISTOR"))
+              (property
+                (rename POSITIONINPACKAGE "PositionInPackage")
+                (string "0"))
+              (property
+                (rename DESIGNATOR "Designator")
+                (string ""))
+              (property
+                (rename TOLERANCE "Tolerance")
+                (string "1%37%"))
+              (transform
+                (origin
+                  (pt 100 -100))))
+            (instance INS102
+              (viewRef CAP_NP_NORMAL
+                (cellRef CAP_NP
+                  (libraryRef MYLIB)))
+              (designator
+                (stringDisplay "C1"
+                  (display PARTREFERENCE)))
+              (property
+                (rename VALUE "Value")
+                (string "100n"))
+              (property
+                (rename PCB_FOOTPRINT "PCB Footprint")
+                (string "C0603"))
+              (property
+                (rename POSITIONINPACKAGE "PositionInPackage")
+                (string "0"))
+              (transform
+                (orientation R90)
+                (origin
+                  (pt 200 -100))))
+            (instance INS103
+              (viewRef CON2_NORMAL
+                (cellRef CON2
+                  (libraryRef MYLIB)))
+              (designator
+                (stringDisplay "J1"
+                  (display PARTREFERENCE)))
+              (property
+                (rename VALUE "Value")
+                (string "CON2"))
+              (property
+                (rename PCB_FOOTPRINT "PCB Footprint")
+                (string "JST2_SIDE_PTH"))
+              (property
+                (rename POSITIONINPACKAGE "PositionInPackage")
+                (string "0"))
+              (portInstance
+                (name &1)
+                (designator
+                  (stringDisplay "1"
+                    (display PINNUMBER
+                      (orientation R90)
+                      (origin
+                        (pt 390 -54))))))
+              (transform
+                (orientation R270)
+                (origin
+                  (pt 400 -30))))
+            (instance INS104
+              (viewRef LM358_NORMAL
+                (cellRef LM358
+                  (libraryRef MYLIB)))
+              (designator
+                (stringDisplay "U1A"
+                  (display PARTREFERENCE)))
+              (property
+                (rename VALUE "Value")
+                (string "LM358"))
+              (property
+                (rename PCB_FOOTPRINT "PCB Footprint")
+                (string "SOIC8"))
+              (property
+                (rename SOURCE_PACKAGE "Source Package")
+                (string "LM358"))
+              (property
+                (rename POSITIONINPACKAGE "PositionInPackage")
+                (string "0"))
+              (transform
+                (origin
+                  (pt 300 -300))))
+            (net N25749
+              (joined
+                (portRef &2
+                  (instanceRef INS101))
+                (portRef &1
+                  (instanceRef INS102)))
+              (figure WIRE
+                (path
+                  (pointList
+                    (pt 130 -110)
+                    (pt 200 -100)))))
+            (net SIG
+              (joined
+                (portRef &1
+                  (instanceRef INS101))
+                (portRef &1
+                  (instanceRef INS103)))
+              (figure WIRE
+                (path
+                  (pointList
+                    (pt 90 -110)
+                    (pt 90 -200))))
+              (instance JUNC_IMPL_1
+                (viewRef JUNCTION
+                  (cellRef JUNCTION
+                    (libraryRef DEFAULT)))
+                (transform
+                  (origin
+                    (pt 90 -150)))))
+            (net GND
+              (joined
+                (portRef GND)
+                (portRef &2
+                  (instanceRef INS102))
+                (portRef &2
+                  (instanceRef INS103))))
+            (net VCC
+              (joined
+                (portRef VCC)
+                (portRef IN_P
+                  (instanceRef INS104))))
+            (net
+              (rename OUTA "OutA")
+              (joined
+                (portRef OUT
+                  (instanceRef INS104))
+                (portRef IN_N
+                  (instanceRef INS104))))
+            (net
+              (name DANGLING
+                (display ALIAS
+                  (origin
+                    (pt 600 -600))))
+              (joined)
+              (figure WIRE
+                (path
+                  (pointList
+                    (pt 600 -600)
+                    (pt 700 -600)))))
+            (portImplementation GND
+              (instance GND
+                (viewRef GND
+                  (cellRef GND
+                    (libraryRef CAPSYM)))
+                (transform
+                  (origin
+                    (pt 200 -160))))
+              (connectLocation
+                (figure PARTBODY
+                  (dot
+                    (pt 210 -160)))))
+            (portImplementation
+              (name VCC
+                (display POWERTEXT
+                  (origin
+                    (pt 150 -470))))
+              (instance
+                (rename VCC_0 "VCC")
+                (viewRef VCC
+                  (cellRef VCC
+                    (libraryRef CAPSYM)))
+                (transform
+                  (origin
+                    (pt 150 -480))))
+              (connectLocation
+                (figure PARTBODY
+                  (dot
+                    (pt 160 -490)))))
+            (boundingBox
+              (rectangle
+                (pt 0 -1520)
+                (pt 2020 0)))
+            (pageSize
+              (rectangle
+                (pt 0 -1520)
+                (pt 2020 0))))
+          (page PAGE2
+            (instance INS201
+              (viewRef RESISTOR_NORMAL
+                (cellRef RESISTOR
+                  (libraryRef MYLIB)))
+              (designator
+                (stringDisplay "R2"
+                  (display PARTREFERENCE)))
+              (property
+                (rename VALUE "Value")
+                (string "4K7"))
+              (property
+                (rename PCB_FOOTPRINT "PCB Footprint")
+                (string "R0603"))
+              (property
+                (rename POSITIONINPACKAGE "PositionInPackage")
+                (string "0"))
+              (transform
+                (orientation MXR90)
+                (origin
+                  (pt 100 -100))))
+            (instance INS202
+              (viewRef LM358_NORMAL
+                (cellRef LM358
+                  (libraryRef MYLIB)))
+              (designator
+                (stringDisplay "U1B"
+                  (display PARTREFERENCE)))
+              (property
+                (rename VALUE "Value")
+                (string "LM358"))
+              (property
+                (rename PCB_FOOTPRINT "PCB Footprint")
+                (string "SOIC8"))
+              (property
+                (rename SOURCE_PACKAGE "Source Package")
+                (string "LM358"))
+              (property
+                (rename POSITIONINPACKAGE "PositionInPackage")
+                (string "1"))
+              (portInstance
+                (name IN_P)
+                (designator
+                  (stringDisplay "5")))
+              (portInstance
+                (name IN_N)
+                (designator
+                  (stringDisplay "6")))
+              (portInstance
+                (name OUT)
+                (designator
+                  (stringDisplay "7")))
+              (transform
+                (origin
+                  (pt 300 -300))))
+            (net SIG
+              (joined
+                (portRef &1
+                  (instanceRef INS201))
+                (portRef IN_P
+                  (instanceRef INS202))))
+            (net VOUT
+              (joined
+                (portRef &2
+                  (instanceRef INS201))
+                (portRef OUT
+                  (instanceRef INS202))
+                (portRef IN_N
+                  (instanceRef INS202))))
+            (pageSize
+              (rectangle
+                (pt 0 -1100)
+                (pt 1700 0))))))))
+  (design SCHEMATIC1
+    (cellRef SCHEMATIC1
+      (libraryRef SMALL))))

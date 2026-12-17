@@ -23,6 +23,16 @@ pub const SYMBOLS: &str = "symbols";
 pub const FOOTPRINTS: &str = "footprints";
 pub const COMPONENTS: &str = "components";
 pub const MODELS: &str = "models";
+/// Title-block templates and their PNG logos (plan 18.A).
+pub const TITLE_BLOCKS: &str = crate::title_block::FOLDER;
+/// SPICE model files (ryueda 12.A), flat, named as their authors name them.
+pub const SPICE: &str = "spice";
+
+/// Touchstone files (ryueda 12.D), flat, named `<name>.s<N>p`.
+pub const TOUCHSTONE: &str = "touchstone";
+
+/// The extensions a SPICE file in `library/spice/` may have, any case.
+pub const SPICE_EXTENSIONS: [&str; 8] = ["cir", "inc", "lib", "mod", "sp", "spi", "spice", "sub"];
 
 /// What the protocol calls each kind of library object in references
 /// (`lib/<alias>/<kind>/<id>`).
@@ -82,6 +92,107 @@ pub struct ModelFile {
     pub unreadable: Option<String>,
 }
 
+/// A SPICE file under `library/spice/` (ryueda 12.A).
+#[derive(Clone, Debug)]
+pub struct SpiceFile {
+    pub blake3: String,
+    pub len: usize,
+    /// What it defines and includes.
+    pub deck: Arc<ryu_spice::deck::Deck>,
+    /// Its bytes, which a testbench's run includes (12.C).
+    pub bytes: Arc<[u8]>,
+}
+
+/// A Touchstone file under `library/touchstone/` (ryueda 12.D).
+#[derive(Clone, Debug)]
+pub struct TouchstoneFile {
+    pub blake3: String,
+    pub len: usize,
+    /// Its port count, from its extension.
+    pub ports: usize,
+    /// Its network, or the refusal reading it gave (`si_touchstone_*`,
+    /// its line).
+    pub read: Result<Arc<ryu_si::touchstone::Read>, ryu_si::Error>,
+}
+
+/// The port count a Touchstone file's name gives (`usb.s4p` is 4), when
+/// it is one: letters, digits, `.`, `_`, `-` and `+`, not starting with
+/// `.`, ending in `.s<N>p` (any case) with N from 1 to 64.
+pub fn touchstone_ports(name: &str) -> Option<usize> {
+    let ok_chars = name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'));
+    let (stem, ext) = name.rsplit_once('.')?;
+    let ext = ext.to_ascii_lowercase();
+    let n: usize = ext.strip_prefix('s')?.strip_suffix('p')?.parse().ok()?;
+    (ok_chars
+        && !name.starts_with('.')
+        && !stem.is_empty()
+        && (1..=ryu_si::network::MAX_PORTS).contains(&n))
+    .then_some(n)
+}
+
+/// Each Touchstone file by BLAKE3, read once per process (as [`deck`]).
+fn touchstone(
+    blake3: &str,
+    bytes: &[u8],
+    ports: usize,
+) -> Result<Arc<ryu_si::touchstone::Read>, ryu_si::Error> {
+    type Seen =
+        Mutex<BTreeMap<(String, usize), Result<Arc<ryu_si::touchstone::Read>, ryu_si::Error>>>;
+    static SEEN: OnceLock<Seen> = OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    let key = (blake3.to_owned(), ports);
+    if let Some(r) = seen.lock().unwrap_or_else(|p| p.into_inner()).get(&key) {
+        return r.clone();
+    }
+    let r = match std::str::from_utf8(bytes) {
+        Ok(t) => ryu_si::touchstone::read(t, Some(ports)).map(Arc::new),
+        Err(e) => Err(ryu_si::Error::Parse {
+            line: 1 + bytes[..e.valid_up_to()]
+                .iter()
+                .filter(|b| **b == b'\n')
+                .count(),
+            message: "not UTF-8 text".into(),
+        }),
+    };
+    seen.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key, r.clone());
+    r
+}
+
+/// Whether `name` may be a SPICE file's: letters, digits, `.`, `_`, `-`
+/// and `+`, not starting with `.`, ending in a SPICE extension.
+pub fn spice_name(name: &str) -> bool {
+    let ok_chars = name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'));
+    let ext = name
+        .rsplit_once('.')
+        .map(|(stem, e)| (stem, e.to_ascii_lowercase()));
+    ok_chars
+        && !name.starts_with('.')
+        && ext.is_some_and(|(stem, e)| !stem.is_empty() && SPICE_EXTENSIONS.contains(&e.as_str()))
+}
+
+/// Each deck by BLAKE3, read once per process (under a `Mutex` map, never
+/// inside `OnceLock::get_or_init`, so no rayon job runs in the cell's
+/// initialiser).
+fn deck(blake3: &str, bytes: &[u8]) -> Arc<ryu_spice::deck::Deck> {
+    type Seen = Mutex<BTreeMap<String, Arc<ryu_spice::deck::Deck>>>;
+    static SEEN: OnceLock<Seen> = OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some(d) = seen.lock().unwrap_or_else(|p| p.into_inner()).get(blake3) {
+        return d.clone();
+    }
+    let d = Arc::new(ryu_spice::deck::read(bytes));
+    seen.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(blake3.to_owned(), d.clone());
+    d
+}
+
 #[derive(Clone, Debug)]
 pub struct Library {
     /// `self`, or the alias this project names it by.
@@ -96,8 +207,17 @@ pub struct Library {
     pub components: BTreeMap<Id, Loaded<LibComp>>,
     /// By file name (`r_0402.step`).
     pub models: BTreeMap<String, ModelFile>,
+    /// SPICE files by name (`opamp.lib`).
+    pub spice: BTreeMap<String, SpiceFile>,
+    /// Touchstone files by name (`usb_c.s4p`, ryueda 12.D).
+    pub touchstone: BTreeMap<String, TouchstoneFile>,
     /// `library/standards.json` as read, if the library has one.
     pub standards: Option<Loaded<Standards>>,
+    /// Title-block templates (plan 18.A), with their faults (an image
+    /// named but missing or unreadable is one).
+    pub title_blocks: BTreeMap<Id, Loaded<crate::title_block::Template>>,
+    /// The PNG logos beside them, by file name.
+    pub title_images: BTreeMap<String, Arc<[u8]>>,
     /// Files in the library that are none of these: a bad name, or a
     /// folder or file ryueda doesn't know.
     pub faults: Vec<Fault>,
@@ -153,9 +273,17 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
             standards_bytes = Some(bytes);
             continue;
         }
-        let known = [SYMBOLS, FOOTPRINTS, COMPONENTS, MODELS]
-            .into_iter()
-            .find(|f| *f == name);
+        let known = [
+            SYMBOLS,
+            FOOTPRINTS,
+            COMPONENTS,
+            MODELS,
+            SPICE,
+            TOUCHSTONE,
+            TITLE_BLOCKS,
+        ]
+        .into_iter()
+        .find(|f| *f == name);
         let (Some(folder), Kind::Dir) = (known, kind) else {
             faults.push(unknown(&at));
             continue;
@@ -228,6 +356,58 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
     for (file, why) in checked {
         models.get_mut(&file).expect("listed").unreadable = why;
     }
+    let spice_files: Vec<Named> = take(SPICE)
+        .into_iter()
+        .filter(|(file, _)| {
+            let ok = spice_name(file);
+            if !ok {
+                faults.push(unknown(&join(&join(&dir, SPICE), file)));
+            }
+            ok
+        })
+        .collect();
+    let spice: BTreeMap<String, SpiceFile> = spice_files
+        .par_iter()
+        .map(|(file, bytes)| {
+            let blake3 = blake3::hash(bytes).to_hex().to_string();
+            let deck = deck(&blake3, bytes);
+            (
+                file.clone(),
+                SpiceFile {
+                    blake3,
+                    len: bytes.len(),
+                    deck,
+                    bytes: bytes.clone(),
+                },
+            )
+        })
+        .collect();
+    let touchstone_files: Vec<(Named, usize)> = take(TOUCHSTONE)
+        .into_iter()
+        .filter_map(|named| match touchstone_ports(&named.0) {
+            Some(n) => Some((named, n)),
+            None => {
+                faults.push(unknown(&join(&join(&dir, TOUCHSTONE), &named.0)));
+                None
+            }
+        })
+        .collect();
+    let touchstone: BTreeMap<String, TouchstoneFile> = touchstone_files
+        .par_iter()
+        .map(|((file, bytes), ports)| {
+            let blake3 = blake3::hash(bytes).to_hex().to_string();
+            let read = touchstone(&blake3, bytes, *ports);
+            (
+                file.clone(),
+                TouchstoneFile {
+                    blake3,
+                    len: bytes.len(),
+                    ports: *ports,
+                    read,
+                },
+            )
+        })
+        .collect();
     let footprints = read_all(&take(FOOTPRINTS), &dir, FOOTPRINTS, &mut faults, |b, p| {
         let f: Footprint = doc::read(b, p, footprint::KIND, footprint::FORMAT)?;
         let mut faults = f.check();
@@ -238,6 +418,46 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
         let c: LibComp = doc::read(b, p, libcomp::KIND, libcomp::FORMAT)?;
         Ok((c, Vec::new()))
     });
+    let mut title_images: BTreeMap<String, Arc<[u8]>> = BTreeMap::new();
+    let mut title_json: Vec<Named> = Vec::new();
+    for (file, bytes) in take(TITLE_BLOCKS) {
+        if crate::title_block::image_name_ok(&file) {
+            title_images.insert(file, bytes);
+        } else if file.ends_with(".json") {
+            title_json.push((file, bytes));
+        } else {
+            faults.push(unknown(&join(&join(&dir, TITLE_BLOCKS), &file)));
+        }
+    }
+    let mut title_blocks = read_all(&title_json, &dir, TITLE_BLOCKS, &mut faults, |b, p| {
+        let t: crate::title_block::Template =
+            doc::read(b, p, crate::title_block::KIND, crate::title_block::FORMAT)?;
+        let faults = t.check();
+        Ok((t, faults))
+    });
+    // A logo named but not there, or not a PNG within the limits.
+    for (id, l) in title_blocks.iter_mut() {
+        let Ok(t) = &l.item else { continue };
+        let path = join(&join(&dir, TITLE_BLOCKS), &format!("{id}.json"));
+        for (v, d) in &t.variants {
+            for (i, im) in d.images.iter().enumerate() {
+                let why = match title_images.get(&im.file) {
+                    None => Some(format!("{} isn't beside the template", im.file)),
+                    Some(b) => crate::title_block::png_fault(b),
+                };
+                if let Some(why) = why {
+                    l.faults.push(
+                        Fault::error(Code::TitleBlockInvalid, why)
+                            .with(
+                                "pointer",
+                                format!("/variants/{}/images/{i}/file", v.as_str()),
+                            )
+                            .with("path", &path),
+                    );
+                }
+            }
+        }
+    }
     Ok(Library {
         alias: alias.to_owned(),
         base: base.to_owned(),
@@ -246,7 +466,11 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
         footprints,
         components,
         models,
+        spice,
+        touchstone,
         standards,
+        title_blocks,
+        title_images,
         faults,
     })
 }
@@ -449,10 +673,15 @@ pub(crate) fn judge_own(lib: &mut Library) {
             })
             .collect();
         let path = lib.path(ObjKind::Libcomp, id);
+        let sym = symbol.as_ref().ok().copied();
+        let sim = crate::sim::check::check(c, sym, lib);
+        let si = crate::si::binding::check(c, sym, lib);
         let faults: Vec<Fault> = c
             .check(symbol, &fps)
             .into_iter()
             .chain(c.check_data())
+            .chain(sim)
+            .chain(si)
             .map(|f| f.with("path", &path))
             .collect();
         found.push((id.clone(), faults));
@@ -483,6 +712,52 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn a_library_loads_its_title_blocks_and_their_logos() {
+        let tpl = crate::doc::to_string(
+            &serde_json::json!({"name": "Acme", "variants": {"first": {
+                "size": [100_000_000, 20_000_000],
+                "images": [{"rect": [0, 0, 10_000_000, 10_000_000], "file": "acme.png"}]
+            }}}),
+            crate::title_block::KIND,
+            crate::title_block::FORMAT,
+        );
+        let missing = crate::doc::to_string(
+            &serde_json::json!({"name": "M", "variants": {"first": {
+                "size": [10_000_000, 10_000_000],
+                "images": [{"rect": [0, 0, 1_000_000, 1_000_000], "file": "gone.png"}]}}}),
+            crate::title_block::KIND,
+            crate::title_block::FORMAT,
+        );
+        let png = tiny_png();
+        let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        files.insert("library/title_blocks/acme.json".into(), tpl.into_bytes());
+        files.insert("library/title_blocks/acme.png".into(), png.clone());
+        files.insert(
+            "library/title_blocks/missing.json".into(),
+            missing.into_bytes(),
+        );
+        let lib = load(&files, "acme_org", "").unwrap();
+        let t = lib.title_blocks[&Id::parse("acme", "title_block").unwrap()]
+            .item
+            .as_ref()
+            .unwrap();
+        assert_eq!(t.name, "Acme");
+        assert_eq!(&*lib.title_images["acme.png"], &png[..]);
+        let m = &lib.title_blocks[&Id::parse("missing", "title_block").unwrap()];
+        assert_eq!(
+            m.faults[0].error.details["pointer"],
+            "/variants/first/images/0/file"
+        );
+    }
+
+    /// A 1 × 1 PNG, red.
+    pub(crate) fn tiny_png() -> Vec<u8> {
+        let mut px = resvg::tiny_skia::Pixmap::new(1, 1).unwrap();
+        px.fill(resvg::tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+        px.encode_png().unwrap()
+    }
+
     /// A library's files, as a project holds them.
     pub fn files(step: &[u8]) -> BTreeMap<String, Vec<u8>> {
         let mut f = r0402();
@@ -508,6 +783,35 @@ pub(crate) mod tests {
         .into_iter()
         .map(|(p, b)| (p.to_owned(), b))
         .collect()
+    }
+
+    #[test]
+    fn spice_files_are_read_once_each_and_named_plainly() {
+        let mut fs = files(STEP);
+        fs.insert(
+            "library/spice/Opamp.LIB".into(),
+            b".subckt OP a b\n.ends\n".to_vec(),
+        );
+        fs.insert("library/spice/notes.txt".into(), b"x".to_vec());
+        fs.insert("library/spice/sub/x.lib".into(), b"x".to_vec());
+        let lib = load(&fs, "self", "").unwrap();
+        let f = &lib.spice["Opamp.LIB"];
+        assert_eq!(f.deck.subckts[0].name, "OP");
+        assert_eq!(f.len, 21);
+        let unknown: Vec<&str> = lib
+            .faults
+            .iter()
+            .map(|f| f.error.details["path"].as_str().unwrap())
+            .collect();
+        // The folder is faulted while listing, the bad name after.
+        assert_eq!(unknown, ["library/spice/sub", "library/spice/notes.txt"]);
+        assert!(
+            spice_name("a-b_c.1.sp")
+                && spice_name("X.CIR")
+                && !spice_name(".lib")
+                && !spice_name("a b.lib")
+                && !spice_name("x.txt")
+        );
     }
 
     #[test]

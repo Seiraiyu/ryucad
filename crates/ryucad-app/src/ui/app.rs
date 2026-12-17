@@ -543,7 +543,10 @@ impl Opened {
         }) {
             self.focus.clicked(p);
         }
-        self.ws.pump();
+        {
+            let _p = crate::core::clock::enter("pump");
+            self.ws.pump();
+        }
         // `ryucad open` asked for this window.
         if std::mem::take(&mut self.ws.raised) {
             for c in crate::ui::platform::raise(crate::ui::platform::wayland()) {
@@ -552,7 +555,10 @@ impl Opened {
         }
         self.read_recent();
         self.thumbnail_once_built();
-        self.ws.tick(Instant::now());
+        {
+            let _p = crate::core::clock::enter("tick");
+            self.ws.tick(Instant::now());
+        }
         // Keep frames coming while something is due.
         if self.ws.camera_due() {
             ctx.request_repaint_after(crate::core::workspace::CAMERA_EVERY);
@@ -582,6 +588,7 @@ impl Opened {
         self.ws.focused = ctx.input(|i| i.focused);
         self.apply_preferences(&ctx);
         self.view.commands = commands::shown(self, &ctx);
+        let bars = crate::core::clock::enter("bars");
         let action = egui::Panel::top("menu")
             .show(ui, |ui| menu::bar(ui, self))
             .inner;
@@ -614,6 +621,7 @@ impl Opened {
                 )
                 .show(ui, |ui| crate::ui::modes::bar(ui, &mut self.ws, &p));
         }
+        drop(bars);
         // The tiles on the look's own colour: a window clears to it, but
         // not every renderer does (the snapshots' doesn't).
         let fill = ui.visuals().panel_fill;
@@ -639,6 +647,8 @@ impl Opened {
                 }
                 self.tiles = tiles;
             });
+        // The windows, menus and dialogs over the tiles (#1507).
+        let _dialogs = crate::core::clock::enter("dialogs");
         self.view.focused = self.focus.has("viewport");
         self.save_layout(&ctx, false);
         self.save_tree(&ctx, false);

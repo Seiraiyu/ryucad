@@ -16,6 +16,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use ryukei::geom::KnotVector;
 use ryukei::geom::{Cylinder, Frame, NurbsSurface, Plane, Point3, Rigid, Sphere, Surface};
 use ryukei::measure::{Entity, Properties, properties};
+use ryukei::name::Derive;
 use ryukei::name::{FaceRole, Name, OpKey, Role};
 use ryukei::offset::{ThickenSpec, thicken};
 use ryukei::primitive;

@@ -372,3 +372,31 @@ pub fn house_standards() -> Value {
         }
     })
 }
+
+/// `house_standards` with a note at every level a note may stand: the
+/// file, a standard, a size and one value (format 2).
+pub fn noted_standards() -> Value {
+    json!({
+        "format": 2, "kind": "ryucad.hole_standards",
+        "note": "house standard HS-12, rev C",
+        "threads": {
+            "npt": {"1/8": {"tap_drill": {"value": "8.7 mm", "note": "the tap maker's chart"}}},
+            "iso_metric": {"M6": {"tap_drill": "5.1 mm", "roll_form_drill": "5.55 mm"},
+                           "M6.5": {"pitch": "0.9 mm", "major": "6.5 mm",
+                                    "minor": {"6H": [{"value": "5.5 mm", "note": "HS-12 table 2"},
+                                                     "5.7 mm"]}}},
+            "house_acme": {"T10": {"pitch": "2 mm", "major": "10 mm",
+                                   "minor": "7.9 mm", "tap_drill": "8 mm"}}
+        },
+        "fasteners": {
+            "house_cap": {"note": "HS-12 table 4",
+                          "M5": {"note": "HS-12 table 4, the M5 row",
+                                 "clearance": {"close": "5.4 mm",
+                                               "normal": {"value": "5.6 mm", "note": "ISO 273 medium"},
+                                               "loose": "6.1 mm"},
+                                 "counterbore": {"diameter": "9.7 mm", "depth": "5.3 mm"}}},
+            "house_flat": {"M5": {"clearance": {"normal": "5.6 mm"},
+                                  "countersink": {"diameter": "10.6 mm", "angle": "90 deg"}}}
+        }
+    })
+}

@@ -858,7 +858,7 @@ fn mirrored() -> (tempfile::TempDir, Session) {
 
 /// One random edit of [`mirrored`]'s part.
 fn mirror_edit(g: &mut Lcg, s: &mut Session) {
-    let (method, params) = match g.next_u64() % 6 {
+    let (method, params) = match g.next_u64() % 7 {
         0 => ("param.set", json!({"parameters": {"w": mm(g, 15, 30)}})),
         1 => ("param.set", json!({"parameters": {"lvl": mm(g, 1, 4)}})),
         2 => (
@@ -875,6 +875,11 @@ fn mirror_edit(g: &mut Lcg, s: &mut Session) {
             json!({"id": "c",
               "operation": if g.next_u64().is_multiple_of(2) { "new" } else { "cut" },
               "targets": ["half"]}),
+        ),
+        // #1517: the new copy drops its source, or keeps it again.
+        5 => (
+            "feature.edit",
+            json!({"id": "c", "operation": "new", "keep": g.next_u64().is_multiple_of(2)}),
         ),
         _ => ("feature.edit", json!({"id": "c", "operation": "new"})),
     };
@@ -1278,6 +1283,17 @@ fn a_table_edit_recomputes_the_holes_that_read_it() {
         kept,
         "nothing rebuilt"
     );
+    // A note on the entry `c` reads moves no revision: nothing rebuilds.
+    t["format"] = json!(2);
+    t["fasteners"]["house_cap"]["M5"]["note"] = json!("HS-12 table 4");
+    ryucad::doc::project::write_json(&path, &t).unwrap();
+    s.refresh().unwrap();
+    assert_eq!(s.project().part(&part).unwrap().revision, revision);
+    assert_eq!(
+        s.rebuilt(&part).unwrap() as *const ryucad::rebuild::PartResult,
+        kept,
+        "a note rebuilds nothing"
+    );
 }
 
 #[test]
@@ -1651,7 +1667,7 @@ fn mated() -> (tempfile::TempDir, Session) {
 
 /// One random edit of the mated frame or the parts it places.
 fn mated_edit(g: &mut Lcg, s: &mut Session) {
-    let (method, params) = match g.next_u64() % 6 {
+    let (method, params) = match g.next_u64() % 8 {
         0 => (
             "feature.edit",
             json!({"part": "plate", "id": "slab", "params": {"z": mm(g, 4, 8)}}),
@@ -1673,6 +1689,27 @@ fn mated_edit(g: &mut Lcg, s: &mut Session) {
             "assembly.move",
             json!({"part": "frame", "instance": "pin", "axis": [0, 0, 1], "angle": "15 deg"}),
         ),
+        6 => {
+            let about = if g.next_u64().is_multiple_of(2) {
+                "x"
+            } else {
+                "y"
+            };
+            let angle = format!("{} deg", 90 * (g.next_u64() % 4));
+            (
+                "feature.edit",
+                json!({"part": "frame", "id": "m2",
+                       "a_offset": {"origin": ["0 mm", "0 mm", "20 mm"],
+                                    "rotate": [{"about": about, "angle": angle}]}}),
+            )
+        }
+        7 => {
+            let axis = ["x", "y", "z"][(g.next_u64() % 3) as usize];
+            (
+                "feature.edit",
+                json!({"part": "frame", "id": "m1", "axis": axis}),
+            )
+        }
         _ => (
             "feature.edit",
             json!({"part": "frame", "id": "m1", "angle": ""}),

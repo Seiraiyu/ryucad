@@ -6,6 +6,7 @@
 use ryukei::Error;
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::geom::{Rigid, Vector3};
+use ryukei::name::Derive;
 use ryukei::name::OpKey;
 use ryukei::primitive;
 use ryukei::topo::Body;
@@ -978,11 +979,13 @@ fn a_stopped_delete_is_bounded() {
     // Its first build's held torus/cylinder pair is tangent all along
     // its seam and withheld, so it isn't traced whole (plan 26.A), and
     // each part of the two rails searches its ladder runs is charged
-    // five units (plan 26.B): 1,036,484 units, 437,572 at one unit a
-    // part. Traced whole, the pair ran to `Scope::Meet` for 8,652,978
-    // (plan 25.D) and unbounded for 9,871,290.
+    // five units (plan 26.B); faces tangent along a shared edge try the
+    // section plane first (plan 28.A): 945,342 units (1,036,484 before
+    // 28.A, 437,572 at one unit a part). Traced whole, the pair ran to
+    // `Scope::Meet` for 8,652,978 (plan 25.D) and unbounded for
+    // 9,871,290.
     assert!(
-        (1_000_000..1_100_000).contains(&spent),
+        (900_000..1_000_000).contains(&spent),
         "the bent rod's delete: {spent} units"
     );
 }

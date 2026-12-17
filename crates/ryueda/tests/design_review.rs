@@ -1,0 +1,242 @@
+//! Design review on the corpus (design 1144, ryueda 12.F): the RP2040's
+//! review data on the clean board gives only its own findings, and each
+//! of the review round's eight seeded faults appears in its brief. Release
+//! only, as the board's replay is.
+
+#[path = "support/breakout.rs"]
+mod breakout;
+#[path = "support/draw.rs"]
+mod draw;
+#[path = "support/review_round.rs"]
+mod review_round;
+#[path = "support/rp2040.rs"]
+mod rp2040;
+#[path = "support/rp2040_board.rs"]
+mod rp2040_board;
+#[path = "support/rp2040_parts.rs"]
+mod rp2040_parts;
+#[path = "support/usb_si.rs"]
+mod usb_si;
+
+use assert_cmd::Command;
+use serde_json::{Value, json};
+use std::path::Path;
+
+fn ryueda(dir: &Path, args: &[&str]) -> Value {
+    let v = envelope(dir, args);
+    assert_eq!(v["ok"], true, "{args:?}: {v}");
+    v["result"].clone()
+}
+
+/// `ryueda args` in `dir`, its whole envelope, whether it succeeded or not.
+fn envelope(dir: &Path, args: &[&str]) -> Value {
+    let mut cmd = Command::cargo_bin("ryueda").unwrap();
+    cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
+    cmd.current_dir(dir)
+        .env("RYUEDA_NO_DAEMON", "1")
+        .env("RYUEDA_ID_SEED", "review")
+        .env("RYUEDA_CONFIG_DIR", dir.join("..").join("config"))
+        .env("RYUEDA_CACHE_DIR", dir.join("..").join("cache"));
+    for v in ryueda_parts::distributor::env_vars() {
+        cmd.env_remove(v);
+    }
+    // No KiCad of this machine's: a scenario sets its own.
+    for v in ryueda_parts::kicad::env_vars() {
+        cmd.env_remove(v);
+    }
+    cmd.env(ryueda_parts::kicad::INSTALLS_VAR, "");
+    let out = cmd.args(args).output().unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn run(dir: &Path, script: Vec<Vec<String>>) {
+    for args in script {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(dir, &args);
+    }
+}
+
+/// The RP2040 routed, its channels, and its review data.
+fn rp2040_project(dir: &Path) -> std::path::PathBuf {
+    let rp = dir.join("rp2040");
+    std::fs::create_dir_all(&rp).unwrap();
+    ryueda(&rp, &["init"]);
+    for (path, text) in rp2040_parts::footprints()
+        .into_iter()
+        .chain(usb_si::files())
+    {
+        let at = rp.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let id = rp2040_board::BOARD;
+    run(
+        &rp,
+        rp2040::script()
+            .into_iter()
+            .chain(rp2040_parts::script())
+            .chain(rp2040_board::script())
+            .chain(usb_si::script(id))
+            .chain(review_round::rp2040(id))
+            .collect(),
+    );
+    rp
+}
+
+/// Each finding's code, and what it names (its message's first word).
+fn codes(brief: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut take = |list: &Value| {
+        for f in list.as_array().into_iter().flatten() {
+            if f["waived"].is_null() {
+                out.push((
+                    f["code"].as_str().unwrap().to_owned(),
+                    f["message"].as_str().unwrap().to_owned(),
+                ));
+            }
+        }
+    };
+    take(&brief["checklists"]["findings"]);
+    take(&brief["board"]["si"]);
+    take(&brief["board"]["pi"]);
+    out
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test design_review"
+)]
+fn the_rp2040s_review_round_finds_every_seeded_fault() {
+    let dir = tempfile::tempdir().unwrap();
+    let rp = rp2040_project(dir.path());
+    let id = rp2040_board::BOARD;
+    // Clean: the checklists find only the USB connectors' missing ESD
+    // parts (none is fitted), and every check judged what it should.
+    let clean = ryueda(&rp, &["review", "brief", "--board", id]);
+    let found: Vec<String> = clean["checklists"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["code"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        found.iter().all(|c| c == "review_connector_esd") && found.len() == 6,
+        "{found:?}"
+    );
+    let judged = |code: &str| -> u64 {
+        clean["checklists"]["coverage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["code"] == code)
+            .and_then(|c| c["judged"].as_u64())
+            .unwrap_or(0)
+    };
+    for (code, n) in [
+        ("review_reset_floating", 1),
+        ("review_regulator_caps", 1),
+        ("review_crystal_load", 1),
+        ("review_usb_c_cc", 2),
+        ("review_led_current", 1),
+    ] {
+        assert_eq!(judged(code), n, "{code}");
+    }
+    // RUN has the RP2040's on-chip pull-up: skipped, and said so.
+    let reset = clean["checklists"]["coverage"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["code"] == "review_reset_floating")
+        .unwrap();
+    assert_eq!(reset["skipped"][0]["ref"], "pico:u3/26", "{reset}");
+    let pi_clean: Vec<String> = clean["board"]["pi"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "pi_decoupling_far")
+        .map(|f| f["message"].as_str().unwrap().to_owned())
+        .collect();
+    // C13's VSYS has no via to its ground: the clean board's own.
+    assert_eq!(pi_clean.len(), 1, "{pi_clean:?}");
+    // The round's copy: its eight faults.
+    review_round::adjustable_symbol(&rp);
+    run(&rp, review_round::faults(id));
+    let seeded = ryueda(&rp, &["review", "brief", "--board", id]);
+    let got = codes(&seeded);
+    let has = |code: &str, says: &str| {
+        assert!(
+            got.iter().any(|(c, m)| c == code && m.contains(says)),
+            "{code} {says}: {got:#?}"
+        )
+    };
+    has("review_bus_pullup", "I2C0_SCL");
+    has("review_reset_floating", "U2/3 (EN)");
+    has("review_regulator_caps", "U2's output");
+    has("review_crystal_load", "Y1's load is 55 pF");
+    has("si_stub", "via/stubv");
+    has("review_connector_esd", "USB_D+");
+    has("review_divider_ratio", "2.484 V");
+    has("pi_decoupling_far", "C11");
+    // Every finding names objects that exist: a recorded review takes its
+    // references as they are.
+    let p = ryueda::project::Project::load(&rp).unwrap();
+    let design = p.conn.designs.keys().next().unwrap().clone();
+    for f in seeded["checklists"]["findings"].as_array().unwrap() {
+        let refs: Vec<String> = f["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r.as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            ryueda::dreview::record::unresolved(&p, &design, &refs),
+            Vec::<&String>::new(),
+            "{f}"
+        );
+    }
+    // A finding may name the board's objects as its DRC and SI findings
+    // do (the round's first agent couldn't): the stub's via and a pad of
+    // C11 resolve, a via the board doesn't have and a net on the board
+    // don't, and the via deleted leaves the finding stale.
+    ryueda(&rp, &["review", "record", "add", "--id", "r1"]);
+    let finding = |refs: &[&str]| -> Value {
+        let mut args = vec!["review", "record", "finding", "r1", "--code", "review_note"];
+        for r in refs {
+            args.extend(["--ref", r]);
+        }
+        args.extend(["--message", "the stub"]);
+        envelope(&rp, &args)
+    };
+    let via = format!("{id}:via/stubv");
+    let pad = format!("{id}:C11/2");
+    let f = finding(&[&via, &pad]);
+    assert_eq!(f["ok"], true, "{f}");
+    // As DRC's and ERC's findings name them too (the round's second
+    // agent): an unplaced part on the board (R20 is the I²C fault's) and
+    // a library component.
+    let unplaced = format!("{id}:R20");
+    let f = finding(&[&unplaced, "lib/self/libcomp/c_0_1uf"]);
+    assert_eq!(f["ok"], true, "{f}");
+    for bad in [
+        format!("{id}:via/nope"),
+        format!("{id}:net:usb_d+"),
+        format!("{id}:R99"),
+        "nope:via/stubv".to_owned(),
+        "lib/self/libcomp/nope".to_owned(),
+    ] {
+        let e = finding(&[&bad]);
+        assert_eq!(e["error"]["code"], "ref_unresolved", "{bad}: {e}");
+    }
+    ryueda(&rp, &["board", "via", "delete", id, "stubv"]);
+    let c = envelope(&rp, &["check"]);
+    let review = &c["error"]["details"]["report"]["review"];
+    assert!(
+        review
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "review_stale" && f["details"]["refs"] == json!([via])),
+        "{c}"
+    );
+}

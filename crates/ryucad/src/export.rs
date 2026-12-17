@@ -942,7 +942,8 @@ fn dxf(
         ask.rev.as_deref(),
         &flat_options,
     )?;
-    let bytes = ryuformats::dxf::write(&f.pattern, &o)
+    let marks: Vec<ryuformats::dxf::FormMark> = f.marks.iter().map(|m| m.mark.clone()).collect();
+    let bytes = ryuformats::dxf::write_with(&f.pattern, &marks, &o)
         .map_err(|e| Error::new(Code::Internal, format!("writing DXF: {e}")))?;
     let mut result = json!({
         "part": part,

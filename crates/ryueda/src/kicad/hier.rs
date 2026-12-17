@@ -964,6 +964,11 @@ pub fn build(f: &Files) -> Result<Built> {
                     .min()
                     .unwrap_or_else(|| file.clone())
             },
+            properties: if *file == f.root {
+                s.title.clone()
+            } else {
+                BTreeMap::new()
+            },
             ..Default::default()
         };
         let aliases = &all_aliases;
@@ -1905,6 +1910,44 @@ pub(crate) mod tests {
             "{:?}",
             child.ports
         );
+    }
+
+    #[test]
+    fn a_part_moved_off_its_drawn_place_names_the_rule_it_broke() {
+        // Two parts drawn on one spot: each place breaks a hard rule, and
+        // the note says which (ryueda 11.F, round gate-kicad-1: "breaks a
+        // hard rule here" didn't say which).
+        let b = build(&demo()).unwrap();
+        let mut m = as_import(&b);
+        let d = m.design.as_mut().unwrap();
+        let drawing = d
+            .blocks
+            .values_mut()
+            .find_map(|bl| bl.drawing.as_mut().filter(|dr| dr.parts.len() >= 2))
+            .expect("a drawn block");
+        let first = drawing.parts.values().next().unwrap().clone();
+        for v in drawing.parts.values_mut() {
+            v.at = first.at;
+            v.matrix = first.matrix;
+            v.sheet = first.sheet;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        crate::project::tests::manifest(&root, crate::project::ProjectKind::Design, &[]);
+        let s = crate::session::Session::open(&root).unwrap();
+        let name = crate::id::Id::parse("demo", "import").unwrap();
+        let p = crate::import::write::plan(&s, &name, &m, &Default::default()).unwrap();
+        let moved: Vec<_> = p
+            .notes
+            .iter()
+            .filter(|n| n.0.error.code == Code::ImportPartMoved)
+            .collect();
+        assert!(!moved.is_empty(), "{:?}", p.notes);
+        for n in moved {
+            let rule = n.0.error.details["rule"].as_str().expect("a rule");
+            assert!(!rule.is_empty());
+            assert!(n.0.error.message.contains(rule), "{}", n.0.error.message);
+        }
     }
 
     #[test]

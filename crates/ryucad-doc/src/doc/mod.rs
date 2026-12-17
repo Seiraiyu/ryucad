@@ -1,5 +1,6 @@
 //! The project on disk: canonical JSON files for the project, its parts
-//! and their features. Pure data; nothing here calls ryukei.
+//! and their features. Pure data: nothing here calls ryukei, and the
+//! crate doesn't depend on it (ryucad 48).
 
 pub mod annotation;
 pub mod appearance;
@@ -19,6 +20,7 @@ pub mod files;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod fixtures;
+pub mod form;
 pub mod geometry;
 pub mod hole;
 pub mod hole_standards;

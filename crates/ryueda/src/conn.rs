@@ -70,7 +70,25 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
                 || v["refdes"].as_str().is_some_and(refdes_placeholder)
         }
         NET_KIND | RAIL_KIND => v.get("tags").is_some(),
+        crate::import::record::KIND if v.get("findings").is_some() => return 3,
+        crate::import::record::KIND => v["options"].get("scope").is_some(),
+        crate::board::BOARD_KIND if v["mcad"].get("thickness_nm").is_some() => return 5,
+        crate::board::BOARD_KIND
+            if v["stackup"].get("roughness_nm").is_some()
+                || v["stackup"]["layers"]
+                    .as_array()
+                    .is_some_and(|l| l.iter().any(|x| x.get("er_at_hz").is_some())) =>
+        {
+            return 4;
+        }
         crate::board::BOARD_KIND if v.get("mcad").is_some() => return 3,
+        crate::board::RULES_KIND if crate::board::rules::has_fanout(v) => return 3,
+        crate::board::RULES_KIND => {
+            v["defaults"].get("pi").is_some()
+                || v["classes"]
+                    .as_object()
+                    .is_some_and(|c| c.values().any(|x| x.get("pi").is_some()))
+        }
         crate::board::BOARD_KIND => v.get("stackup").is_some(),
         crate::board::HOLE_KIND => v.get("mcad").is_some(),
         crate::board::file::KEEPOUT_KIND => ["mcad", "max_height_nm", "side"]
@@ -83,6 +101,9 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
             v["layer"].as_str().is_some_and(|l| l.starts_with("in"))
                 || v.get("path").is_some()
                 || v.get("locked").is_some()
+        }
+        crate::board::VIA_KIND if v.get("layers").is_some() || v.get("unused").is_some() => {
+            return 3;
         }
         crate::board::VIA_KIND => {
             v.get("from").is_some() || v.get("to").is_some() || v.get("locked").is_some()

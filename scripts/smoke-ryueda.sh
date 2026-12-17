@@ -1,5 +1,6 @@
 #!/bin/sh
-# Drives a built ryueda binary through a short agent session: a project,
+# Drives a built ryueda binary through a short agent session: the agent
+# skills printed and installed, a project,
 # the committed KiCad test library imported (a dry run, then for real), a
 # small design (rails, a block, three resistors wired between them, a
 # net of its own), its netlist, ERC and check, a library component
@@ -10,8 +11,9 @@
 # part turned over to the bottom and back, a ground plane poured and
 # deleted, a track deleted and undone through the ratsnest, a footprint
 # drawn by ops, rendered, linted and deleted, the board released and
-# packaged from its official commit and the package verified, the daemon's
-# status and stop, and a run in process.
+# packaged from its official commit and the package verified, an RC
+# testbench run and its measure passed, the daemon's status and stop, and
+# a run in process.
 #
 #   scripts/smoke-ryueda.sh path/to/ryueda [path/to/kicad] [path/to/ryueda-app]
 #
@@ -43,6 +45,9 @@ mkdir "$work/project"
 cp -R "$kicad" "$work/project/kicad"
 cd "$work/project"
 export RYUEDA_RUNTIME_DIR="$work/run" RYUEDA_IDLE_TIMEOUT=60 RYUEDA_CONFIG_DIR="$work/config"
+# Caches of the session's own (testbench runs among them): none of this
+# machine's is read, and none is left behind.
+export RYUEDA_CACHE_DIR="$work/cache"
 # The same IDs every run.
 export RYUEDA_ID_SEED=smoke
 
@@ -73,6 +78,22 @@ has() {
 }
 
 run version
+# Agent skills (ryueda 15.F): docs prints them, skills install writes them.
+guide=$("$exe" docs ryueda-start)
+case "$guide" in
+    *"name: ryueda-start"*) echo "ok   ryueda docs ryueda-start" ;;
+    *)
+        echo "FAIL ryueda docs ryueda-start: $guide"
+        exit 1
+        ;;
+esac
+run skills install --dir "$work/skills"
+[ -f "$work/skills/ryueda-start/SKILL.md" ] || {
+    echo "FAIL skills install wrote no ryueda-start"
+    exit 1
+}
+run skills list --dir "$work/skills"
+has '"state":"installed"' "the installed skills are this build's"
 run init
 run import kicad kicad/symbols/Ryu_Test.kicad_sym kicad/footprints/Ryu_Test.pretty --models kicad/3dmodels --dry-run
 has '"dry_run":true' "the dry run says so"
@@ -147,6 +168,12 @@ run board drc main
 # and track is on the top.
 has '"errors":0' "DRC finds no error"
 has '"counts":{"board_layer_empty":1}' "DRC's only finding is the empty bottom layer"
+# One query language for agents and the window (ryueda 19.C): the
+# tracks of a net, and the parts on a sheet.
+run query "kind=track net=out" --board main
+has '"refs":["main:track/t1"]' "the query names out's track"
+run query "kind=part" --block top
+has '"count":3' "the sheet has three parts"
 run board render main --out board.png
 [ -s board.png ] || { echo "FAIL board render wrote nothing" && exit 1; }
 run board export main --out fab
@@ -183,13 +210,55 @@ run board via add main --net out --at 4.8,3 --id v2
 run board track add main --net out --layer in1 --path 4.2,3 4.8,3 --id t4
 has '"layer":"in1"' "a track on in1"
 run board drc main
-has '"findings":[]' "four layers, DRC finds nothing"
+# t1 (OUT on top, R1/2 to R2/1) runs over both vias away from their
+# centres, which DRC warns of since ryueda 22.B (#1664): Allegro connects
+# only at a via's centre. Nothing else is found.
+has '"errors":0' "four layers, DRC finds no errors"
+has '"counts":{"drc_connect_off_centre":1}' "four layers, DRC warns only of t1 off the vias' centres"
+has '"warnings":1}' "four layers, DRC finds one warning"
+has '"message":"track t1 touches main:via/v1 on top 690 ' "four layers, t1 off v1's centre"
+has '"message":"track t1 touches main:via/v2 on top 690 ' "four layers, t1 off v2's centre"
 run board export main --out fab4
 n=$(find fab4 -type f | wc -l | tr -d ' ')
 # Eleven Gerber layers, the plated drills, two BOMs, two pick and place
 # files, the manifest.
 [ "$n" = 17 ] || { echo "FAIL the four-layer package has $n files, not 17: $(find fab4 -type f)" && exit 1; }
 [ -s fab4/main-copper-in1.g2 ] || { echo "FAIL no in1 copper file" && exit 1; }
+# Signal integrity (ryueda 12.D): the stackup given its dielectrics'
+# εr, OUT a channel from R1 to R2, run clean, its Touchstone file written.
+run board edit main --stackup '{"layers":[{"kind":"copper","thickness_nm":35000},{"kind":"dielectric","thickness_nm":200000,"er_ppm":4400000},{"kind":"copper","thickness_nm":35000},{"kind":"dielectric","thickness_nm":1065000,"er_ppm":4400000},{"kind":"copper","thickness_nm":35000},{"kind":"dielectric","thickness_nm":200000,"er_ppm":4400000},{"kind":"copper","thickness_nm":35000}]}'
+run board si channel add main --net out --from R1/2 --to R2/1 --id out
+has '"reference":"main:channel/out"' "the channel is added"
+run board si run main --out si
+has '"passed":true' "the channel runs clean"
+[ -s si/out.s2p ] || { echo "FAIL board si run wrote no Touchstone file" && exit 1; }
+# Power integrity (ryueda 12.E): VIN fed at R1 and drawing 100 mA at R3,
+# its drop solved clean, its loads' CSV written.
+run board rules set main pi.sources=R1/1 "pi.loads=R3/1=100 mA"
+run board pi run main --out pi
+has '"passed":true' "the rails run clean"
+has '"rail":"VIN"' "VIN is solved"
+[ -s pi/pi-VIN.csv ] || { echo "FAIL board pi run wrote no CSV" && exit 1; }
+# Design review (ryueda 12.F): the checklists run, a review recorded
+# against R1, and the brief with its sheets.
+run review checklist run
+has '"coverage"' "the checklists run"
+run review record add --id r1
+run review record finding r1 --code review_note --ref top/r1 --message "R1 could be 1%"
+has '"finding"' "a finding is recorded"
+run review brief --board main --out brief
+has '"reviews"' "the brief holds the review"
+[ -s brief/sheets-top.svg ] || { echo "FAIL review brief drew no sheets" && exit 1; }
+# Comments (ryueda 19.A): a request pinned to R1 on the board, listed,
+# claimed and resolved; an assumption on R1's value that check lists.
+run comment add main:R1 --text "move R1 nearer U1" --request --id c1
+run comments --open
+has '"number":1' "the request is numbered"
+run comment claim c1
+run comment resolve c1 --note "moved"
+run assume top/r1 --text "R1 is 1%" --confirm "the BOM's tolerance column" --field value --id a1
+run check
+has '"assumption_open"' "check lists the assumption"
 # R3 turned over to the bottom: its tracks end on the top, so its two nets
 # open; its pick and place row says bottom.
 run board place main R3 --at 4.5,6 --side bottom
@@ -199,7 +268,7 @@ has '"open":2' "R3's two nets are open"
 run board export main --out fabb --allow-errors
 grep -q '^R3,.*,bottom$' fabb/main-pos.csv || { echo "FAIL R3's row isn't bottom: $(cat fabb/main-pos.csv)" && exit 1; }
 # And back on top, where its tracks meet it.
-run board place main R3 --at 4.5,6
+run board place main R3 --at 4.5,6 --side top
 run board status main
 has '"open":0' "R3 on top again, every net is routed"
 # Rules (ryueda 7.B): a board default over the preset, refused under it,
@@ -249,6 +318,32 @@ has '"net":"out"' "the removed track's connection"
 run undo
 run board ratsnest main
 has '"connections":[]' "undo routes it again"
+# Queries, describe and unroute (ryueda 17.A): what lies near a pad, the
+# board in words, and R1's copper unrouted to its junctions, then undone:
+# t2 (vin) goes; t1 stays, a junction, since OUT's vias v1 and v2 sit on it.
+run board near main R1/2 --within 1mm
+has '"reference":"main:track/t1"' "R1/2's own track is near it"
+run board describe main
+has '"reference":"main:R1"' "describe names the parts"
+run board unroute main R1
+has '"tracks":["main:track/t2"]' "R1's vin track goes, and t1, a junction, stays"
+has '"connection":"ratsnest:rail:vin:0"' "its connection is answered as ratsnest"
+run undo
+run board ratsnest main
+has '"connections":[]' "undo routes it again"
+# Route search and site finders (ryueda 17.B): a via site for R3/1 and
+# its stub, answered with the route that writes it; R3 unrouted and two
+# candidates for vin's connection, nothing written; then undone.
+run board find-site main --via --net rail:vin --for R3/1 --count 1
+has '"command":"board route"' "a via site answers its stub's route"
+run board unroute main R3
+run board route main --net rail:vin --connection ratsnest:rail:vin:0 --candidates 2
+has '"candidates":[' "candidates are answered"
+# Fanout (ryueda 17.C): R3's vin pads, unrouted just now, each given a via
+# and its stub, as a dry run.
+run --dry-run board fanout main R3 --net rail:vin
+has '"fanned":[{' "R3's vin pad takes a via"
+run undo
 # Footprints by command (ryueda 7.F): one drawn by ops, rendered, judged
 # by the lint and deleted.
 run footprint create Test_Pad --mount smd --ops '[{"op":"add","pad":null,"number":"1","kind":"smd","shape":"rect","at":[0,0],"size":["1","1"],"layers":["copper.top","mask.top"]},{"op":"add","graphic":null,"type":"rect","layer":"courtyard.top","start":["-1","1"],"end":["1","-1"],"width":"0.05"},{"op":"add","field":"reference","layer":"silk.top","at":[0,"1.5"],"size":["1","1"],"thickness":"0.15"}]'
@@ -271,7 +366,13 @@ has '"source":"class' "the power class's rule"
 run board via add main --net rail:gnd --at 6.51,4.5 --id gv
 run board pour add main --net rail:gnd --layer in1 --whole --id gndplane
 run board drc main
-has '"findings":[]' "a ground plane on in1, DRC finds nothing"
+# t1 over v1 and v2 as before, and t3 (GND on top) over gv away from its
+# centre (#1664). Nothing else is found.
+has '"errors":0' "a ground plane on in1, DRC finds no errors"
+has '"counts":{"drc_connect_off_centre":2}' "a ground plane on in1, DRC warns only of tracks off vias' centres"
+has '"warnings":2}' "a ground plane on in1, DRC finds two warnings"
+has '"message":"track t1 touches main:via/v1 on top 690 ' "a ground plane on in1, t1 off v1's centre"
+has '"message":"track t3 touches main:via/gv on top 1500 ' "a ground plane on in1, t3 off gv's centre"
 run board export main --out fab7
 has '"allow_errors":false' "the board with its plane and class exports clean"
 [ -s fab7/main-copper-in1.g2 ] || { echo "FAIL no in1 copper file" && exit 1; }
@@ -327,6 +428,16 @@ has '"label":"A"' "the board's package is of A"
 [ -s "$work/pcb.zip" ] || { echo "FAIL release package wrote nothing" && exit 1; }
 run release package verify "$work/pcb.zip" --rebuild
 has '"rebuilt":true' "the package rebuilds byte for byte"
+# Testbenches (ryueda 12.C, design 1144): the divider's resistors bound
+# as built-ins of 10 kOhm, and an RC testbench of it: 5 V stepped onto
+# VIN, 1 nF from OUT to GND, so OUT rises through R1 beside R2 (5 kOhm)
+# towards 2.5 V with a time constant of 5 us. Its value at 50 us passes
+# its limits.
+run libcomp sim set ryu_test_r --builtin r --param r=10k
+run sim create RC --design d --ground rail:gnd --id rc --ops '[{"op":"add","source":"vin","kind":"v","at":["rail:vin","rail:gnd"],"wave":{"pulse":["0","5 V","0","1 ns","1 ns","1 s","2 s"]}},{"op":"add","load":"cl","kind":"c","at":["out","rail:gnd"],"value":"1 nF"},{"op":"add","analysis":"tran","kind":"tran","stop":"50 us","max_step":"100 ns"},{"op":"add","probe":"out","net":"out"},{"op":"add","measure":"final","of":"out","what":"value_at","analysis":"tran","at":"50 us","unit":"V","limits":{"min":2.45,"max":2.55}}]'
+run sim run rc
+has '"verdict":"pass"' "the RC testbench's measure passes"
+has '"passed":true' "the RC testbench passes"
 if [ -n "$app" ]; then
     out=$("$app" --smoke "$work/project") || true
     case "$out" in
