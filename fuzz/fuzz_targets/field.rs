@@ -1,0 +1,31 @@
+//! Fields from bytes (ryufield, design 1480): a tree of the whole
+//! vocabulary, at most three levels, at a resolution between a tenth of
+//! a millimetre and a millimetre, classified and meshed under a budget
+//! and simplified. A tree is refused with a typed error, or its mesh is
+//! closed, oriented and manifold and its volume lies within the octree's
+//! certified bound. Any panic is a bug.
+
+#![no_main]
+
+use libfuzzer_sys::fuzz_target;
+use ryufield::Field;
+use ryufield::testing::{Bytes, node};
+use ryukei::work::Work;
+
+fuzz_target!(|data: &[u8]| {
+    let mut b = Bytes::new(data);
+    let res = b.within(1e-4, 1e-3);
+    let tree = node(&mut b, 3);
+    let Ok(f) = Field::new(&tree, res) else { return };
+    // A few million cells at most, refused whole beyond.
+    let w = Work::unlimited().with_budget(2_000_000);
+    let Ok(c) = f.classify(&w) else { return };
+    let m = f.mesh(&c, &w).expect("meshing takes no budget");
+    m.check().expect("closed, oriented and manifold");
+    let v = f.volume(&c);
+    assert!((m.volume() - v.value).abs() <= v.bound * (1.0 + 1e-9) + 1e-18);
+    if m.triangles.len() < 200_000 {
+        let s = m.simplify(&f, res / 10.0, &w).expect("no cancel");
+        s.check().expect("simplified, still closed");
+    }
+});
