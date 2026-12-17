@@ -19,5 +19,8 @@ pub mod node;
 
 pub use node::{Aabb, BlendOp, Node, Tpms};
 pub mod eval;
+pub mod octree;
 pub mod tape;
 mod tpms;
+
+pub use octree::{Classified, Field, Volume};

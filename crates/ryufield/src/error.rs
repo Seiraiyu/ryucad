@@ -37,7 +37,8 @@ impl fmt::Display for FieldError {
             }
             Self::TooDeep { depth } => write!(
                 f,
-                "the box needs {depth} octree levels at this resolution, more than a field may have"
+                "the box needs {depth} octree levels at this resolution, more than {}",
+                crate::octree::MAX_DEPTH
             ),
             Self::Cancelled => f.write_str("cancelled"),
             Self::BudgetExceeded { spent, budget } => {
