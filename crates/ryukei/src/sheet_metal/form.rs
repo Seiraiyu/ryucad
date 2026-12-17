@@ -270,6 +270,8 @@ fn footprint(s: &FormSpec, reach: f64, t: f64) -> Vec<Point3> {
 fn path_outline(s: &FormSpec, reach: f64, t: f64) -> (Vec<Point3>, Vec<usize>) {
     use crate::geom::{Point2, Vector2};
     let none = (Vec::new(), Vec::new());
+    // A bead's square or ramp end after an arc runs on straight first.
+    let s = &tools::bead_lead_out(s, t);
     let Some(fwd) = chain::forward(&s.chain) else {
         return none;
     };

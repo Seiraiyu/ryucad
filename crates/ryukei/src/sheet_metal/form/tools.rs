@@ -708,6 +708,63 @@ fn flat_drawn(width: f64, depth: f64, h: f64, sign: f64, from_axis: bool) -> Vec
     v
 }
 
+/// How far a bead's sweep stops short of a ramp end (ryucad 45.B), the
+/// ramp's piece carrying the floor's bend from there: the bend's whole
+/// tangent behind the kink, and a sheet's thickness.
+fn ramp_back(s: &FormSpec, t: f64, run: f64) -> f64 {
+    let FormShape::Bead { depth, .. } = s.shape else {
+        return 0.0;
+    };
+    (s.radius + t) * crate::math::tan(0.5 * crate::math::atan2(depth, run)) + t
+}
+
+/// A bead's spec with a straight lead-out at each square or ramp end of
+/// its path that ends in an arc (ryucad 45.B): a sheet's thickness on
+/// along the arc's tangent, and a ramp's [`ramp_back`] besides, so the
+/// end's pieces meet the sweep on a straight run's cylinders and planes,
+/// never tangent to its tori. Lines keyed 93 (before the start) and 94
+/// (after the end). Any other spec as it is.
+pub(crate) fn bead_lead_out(s: &FormSpec, t: f64) -> FormSpec {
+    let FormShape::Bead { ends, .. } = s.shape else {
+        return s.clone();
+    };
+    let Some(mut c) = chain::forward(&s.chain) else {
+        return s.clone();
+    };
+    if c.is_empty() {
+        return s.clone();
+    }
+    let run_on = |e: BeadEnd| match e {
+        BeadEnd::Square => Some(t),
+        BeadEnd::Ramp { run } => Some(t + ramp_back(s, t, run)),
+        _ => None,
+    };
+    let arc = |g: &Segment| !matches!(g.curve, crate::geom::Curve2::Line2(_));
+    let last = c.len() - 1;
+    if let (true, Some(e)) = (arc(&c[last]), run_on(ends[1])) {
+        let g = &c[last];
+        let b = chain::ends(g).1;
+        if let Some(l) =
+            chain::tangent(g, g.t1).and_then(|tb| super::section::line(94, b, b + tb * e))
+        {
+            c.push(l);
+        }
+    }
+    if let (true, Some(e)) = (arc(&c[0]), run_on(ends[0])) {
+        let g = &c[0];
+        let a = chain::ends(g).0;
+        if let Some(l) =
+            chain::tangent(g, g.t0).and_then(|ta| super::section::line(93, a - ta * e, a))
+        {
+            c.insert(0, l);
+        }
+    }
+    FormSpec {
+        chain: c,
+        ..s.clone()
+    }
+}
+
 /// The region under a chain running right to left (ryucad 45.B): the
 /// chain, down from its left end to `bottom`, along to below its right
 /// end, and up: counterclockwise.
@@ -907,6 +964,7 @@ fn bead(
     t: f64,
     sign: f64,
 ) -> Result<(Body, Body, f64), Error> {
+    let s = &bead_lead_out(s, t);
     let FormShape::Bead {
         width,
         depth,
@@ -983,8 +1041,7 @@ fn bead(
         // The sweep stops `back` short of each ramp end, the ramp's piece
         // carrying the floor's bend from there (its whole tangent behind
         // the kink, and a sheet's thickness).
-        let back =
-            |run: f64| (s.radius + t) * crate::math::tan(0.5 * crate::math::atan2(depth, run)) + t;
+        let back = |run: f64| ramp_back(s, t, run);
         let mut trimmed = s.clone();
         let last = trimmed.chain.len() - 1;
         for (k, run) in ramps.iter().enumerate() {
