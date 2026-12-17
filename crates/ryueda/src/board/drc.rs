@@ -1311,9 +1311,7 @@ pub fn widths(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> Vec<
             let mut details = json!({"width_nm": t.width_nm, "rule_nm": rule.value});
             if rules.has_width_rules() {
                 details["rule"] = json!(rule.source);
-                if rules.by_subject() {
-                    details["rule_kind"] = json!("track_width");
-                }
+                details["rule_kind"] = json!("track_width");
             }
             Some(finding(
                 Code::DrcTrackWidth,
@@ -1631,6 +1629,9 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
     // board's).
     let mut things: BTreeMap<String, (Body, super::rules::Resolved)> = BTreeMap::new();
     let by_subject = rules.by_subject();
+    // `details.rule` and `rule_kind` where a rule of this kind exists, as
+    // on clearance findings (plan 1368 Task 8).
+    let has_rules = by_subject || rules.has_edge_rules();
     for (k, it) in c.copper.items() {
         if let Some(b) = c.copper.bodies().body(k) {
             let rule = if by_subject {
@@ -1678,7 +1679,7 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
                 },
                 {
                     let mut x = json!({"distance_nm": d, "outside": outside, "hole": r.ends_with("#hole"), "uncertain": v == Verdict::Uncertain, "rule_nm": rule});
-                    if by_subject {
+                    if has_rules {
                         x["rule"] = json!(source);
                         x["rule_kind"] = json!("edge_clearance");
                     }
@@ -2689,6 +2690,57 @@ mod tests {
         assert!(found[0].refs.iter().any(|r| r.contains("u1")), "{found:#?}");
         assert_eq!(found[0].details["rule"], "rule:u1");
         assert_eq!(found[0].details["rule_kind"], "clearance");
+    }
+
+    /// `details.rule_kind` goes wherever `details.rule` does (plan 1368
+    /// Task 8): a board default sets both on width and edge findings, as
+    /// on clearance ones, though no rule is scoped; with no rule of that
+    /// kind neither is set.
+    #[test]
+    fn rule_kind_goes_wherever_rule_does() {
+        use serde_json::json;
+        let mut s = board(20 * MM, 10 * MM);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            150 * UM,
+            &[(2 * MM, 5 * MM), (8 * MM, 5 * MM)],
+        );
+        s.smd("r1", "1", (300 * UM + 100 * UM, 5 * MM), (600 * UM, 600 * UM), None);
+        let c = connect::connect("b", &s);
+        let f: super::super::rules::RulesFile = serde_json::from_value(json!({
+            "defaults": {"track_width_nm": 200000, "edge_clearance_nm": 300000}
+        }))
+        .unwrap();
+        let rules = rules_with(f, &[]);
+        assert!(!rules.by_subject());
+        let w = widths(&s, "b", &rules, Scope::All);
+        assert_eq!(codes(&w), [Code::DrcTrackWidth], "{w:?}");
+        assert_eq!(w[0].details["rule"], "board");
+        assert_eq!(w[0].details["rule_kind"], "track_width");
+        let e = edges(&c, &s, &rules, Scope::All);
+        assert!(!e.is_empty(), "{e:?}");
+        for x in &e {
+            assert_eq!(x.details["rule"], "board", "{x:?}");
+            assert_eq!(x.details["rule_kind"], "edge_clearance", "{x:?}");
+        }
+        // No width or edge rule: the preset's limits, neither key.
+        let plain = Rules::plain(&preset::JLC_2L);
+        let mut thin = board(20 * MM, 10 * MM);
+        thin.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            50 * UM,
+            &[(2 * MM, 5 * MM), (8 * MM, 5 * MM)],
+        );
+        let w = widths(&thin, "b", &plain, Scope::All);
+        assert_eq!(codes(&w), [Code::DrcTrackWidth], "{w:?}");
+        assert!(w[0].details.get("rule").is_none() && w[0].details.get("rule_kind").is_none());
+        let e = edges(&c, &s, &plain, Scope::All);
+        assert!(!e.is_empty(), "{e:?}");
+        assert!(e.iter().all(|x| x.details.get("rule").is_none() && x.details.get("rule_kind").is_none()));
     }
 
     #[test]
