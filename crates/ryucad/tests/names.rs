@@ -588,3 +588,31 @@ fn a_fills_added_row_renames_nothing_of_the_others() {
         "{added:?}"
     );
 }
+
+/// Part `p` founded by a socket head screw, M3 × 8.
+fn screw() -> (tempfile::TempDir, Session) {
+    let (dir, mut s) = project();
+    add(
+        &mut s,
+        json!({"type": "component", "id": "screw", "family": "socket_head_screw",
+               "dimensions": {"length": "8 mm", "head_diameter": "5.5 mm", "head_height": "3 mm",
+                              "socket_across_flats": "2.5 mm", "socket_depth": "1.3 mm"},
+               "thread": "iso_metric:M3"}),
+    );
+    (dir, s)
+}
+
+#[test]
+fn a_components_dimensions_edited_rename_nothing() {
+    let (_dir, mut s) = screw();
+    builds(&mut s);
+    let before = names(&mut s);
+    edit(
+        &mut s,
+        "screw",
+        json!({"dimensions": {"length": "12 mm", "head_diameter": "6 mm",
+                              "socket_depth": "1.5 mm"}}),
+    );
+    builds(&mut s);
+    assert_eq!(names(&mut s), before);
+}

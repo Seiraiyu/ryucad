@@ -461,6 +461,23 @@ pub struct FeatureFields {
     /// `"STANDARD:SIZE"`, or `""`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fastener: Option<Value>,
+    /// A component's family (`socket_head_screw`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
+    /// A component's dimensions by name, laid over its own; `null` takes
+    /// one out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dimensions: Option<Map<String, Value>>,
+    /// A component's supplier, `{name, mpn, url?}`; `""` takes it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplier: Option<Value>,
+    /// The `components.json` entry a component's numbers came from,
+    /// `{name, size}`; `""` takes it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series: Option<Value>,
+    /// A component's note: where its numbers came from; `""` takes it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// A clearance hole's fit: close, normal or loose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fastener_fit: Option<String>,

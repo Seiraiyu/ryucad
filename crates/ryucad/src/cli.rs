@@ -4399,6 +4399,12 @@ impl FieldArgs {
             thread: self.thread.clone().map(Value::String),
             fastener: self.fastener.clone().map(Value::String),
             fastener_fit: self.fastener_fit.clone(),
+            // A component's fields come over the wire, or from `components place` (ryucad 46.D).
+            family: None,
+            dimensions: None,
+            supplier: None,
+            series: None,
+            note: None,
             fit: self.fit.clone(),
             tpi: self.tpi.clone().map(Value::String),
             class: self.thread_class.clone(),
