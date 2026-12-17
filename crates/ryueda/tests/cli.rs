@@ -11590,3 +11590,48 @@ fn unwaived(findings: &serde_json::Value) -> serde_json::Value {
             .collect(),
     )
 }
+
+/// #1358: #1357's fuzz input, 2,028 holes of 3.5 mm on a 0.2 mm pitch
+/// (about a million overlapping pairs, past 2 GB once), through `board
+/// drc`: one finding naming every hole, and a bounded report.
+#[test]
+fn thousands_of_overlapping_holes_are_one_drc_finding() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "40,30", "--id", "main",
+    ]);
+    let ops: Vec<Value> = (0..2_028_i64)
+        .map(|i| {
+            json!({
+                "at": [5_000_000 + (i % 52) * 200_000, 5_000_000 + (i / 52) * 200_000],
+                "drill": "3.5",
+                "id": format!("h{i}"),
+            })
+        })
+        .collect();
+    p.write("board/holes.json", &json!(ops).to_string());
+    p.ok(&[
+        "board",
+        "hole",
+        "add",
+        "main",
+        "--ops",
+        "@holes.json",
+        "--allow-errors",
+    ]);
+    let e = p.fails(&["board", "drc", "main"], "check_failed", 1);
+    let r = &e["details"]["report"];
+    assert_eq!(r["counts"]["drc_hole_spacing"], 1, "{}", r["counts"]);
+    let f = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "drc_hole_spacing")
+        .unwrap();
+    assert_eq!(f["refs"].as_array().unwrap().len(), 2_028);
+    assert_eq!(f["details"]["overlapping"], 2_028);
+    assert!(r.get("truncated").is_none(), "{}", r["truncated"]);
+    // The answer is the hole list and little else, not a million pairs.
+    let size = e.to_string().len();
+    assert!(size < 200_000, "{size} bytes");
+}

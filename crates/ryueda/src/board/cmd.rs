@@ -418,11 +418,22 @@ pub fn drc_of(
         .iter()
         .filter(|f| wanted.is_empty() || wanted.contains(&f.code))
         .collect();
-    let errors = findings.iter().filter(|f| f.is_error()).count();
+    // #1358: a code's findings past the cap are counted, not listed.
+    let cut: std::collections::BTreeMap<&String, &super::drc::Truncated> = c
+        .truncated
+        .iter()
+        .filter(|(code, _)| wanted.is_empty() || wanted.iter().any(|w| json!(w) == json!(code)))
+        .collect();
+    let errors = findings.iter().filter(|f| f.is_error()).count()
+        + cut.values().map(|t| t.errors).sum::<usize>();
     let owned: Vec<super::drc::Finding> = findings.iter().map(|f| (*f).clone()).collect();
     // #1363: `by_code` in every report, brief or not, failed or not; the
-    // same counts as `counts`.
-    let by_code = counts(&owned);
+    // same counts as `counts`, the findings past the cap too (#1358).
+    let mut by_code = counts(&owned);
+    for (code, t) in &cut {
+        by_code[code.as_str()] =
+            json!(by_code[code.as_str()].as_u64().unwrap_or(0) + t.count as u64);
+    }
     let mut v = json!({
         "board": format!("board/{id}"),
         "revision": b.revision,
@@ -434,9 +445,17 @@ pub fn drc_of(
         "warnings": owned
             .iter()
             .filter(|f| f.severity == crate::fault::Severity::Warning)
-            .count(),
+            .count()
+            + cut.values().map(|t| t.warnings).sum::<usize>(),
         "incomplete": c.incomplete,
     });
+    if !cut.is_empty() {
+        v["truncated"] = json!(
+            cut.iter()
+                .map(|(k, t)| ((*k).clone(), t.count))
+                .collect::<std::collections::BTreeMap<String, usize>>()
+        );
+    }
     // ryueda 7.B: waived findings counted only when there are any, so
     // boards without waivers answer as before.
     let waived = owned.iter().filter(|f| f.waived.is_some()).count();
@@ -463,7 +482,19 @@ pub fn drc_of(
     if errors > 0 {
         return Err(Error::new(
             Code::CheckFailed,
-            format!("board {} ({id}) has {errors} DRC error(s)", c.shapes.name),
+            format!(
+                "board {} ({id}) has {errors} DRC error(s){}",
+                c.shapes.name,
+                if cut.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        ", {} past the first {} of a code not listed (truncated)",
+                        cut.values().map(|t| t.count).sum::<usize>(),
+                        super::drc::CAP
+                    )
+                }
+            ),
         )
         .with("report", v));
     }
