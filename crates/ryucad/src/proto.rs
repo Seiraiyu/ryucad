@@ -1662,6 +1662,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u64>,
     },
+    /// One model: the cache's numbers and price, what its part number
+    /// says, and what components.json must still give to place it.
+    #[serde(rename = "components.show")]
+    ComponentsShow { mpn: String },
     #[serde(rename = "standards.list")]
     StandardsList {
         table: String,

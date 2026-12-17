@@ -4,23 +4,14 @@
 //! older than `components.max_age`, is a `components_cache_stale`
 //! warning that names the sync to run.
 
-#[allow(unused_imports)]
 use super::cache::{self, Model, Series};
-#[allow(unused_imports)]
 use super::{CONNECTORS, Connector, by_supplier, decode};
-#[allow(unused_imports)]
 use crate::doc::component::{Component, End};
-#[allow(unused_imports)]
 use crate::doc::components::{COMPONENTS, Components, skeleton};
-#[allow(unused_imports)]
 use crate::error::{Code, Error, Result};
-#[allow(unused_imports)]
 use crate::units::{Quantity, Unit};
-#[allow(unused_imports)]
 use ryueda_parts::time::rfc3339;
-#[allow(unused_imports)]
 use serde_json::{Value, json};
-#[allow(unused_imports)]
 use std::path::Path;
 
 /// Seconds in a day.
@@ -344,6 +335,103 @@ pub fn search(root: &Path, q: &Query, now: u64, max_age: u64) -> Result<Value> {
     Ok(v)
 }
 
+/// The synced series whose code begins `mpn` (the longest), for a part
+/// number no decoder reads.
+fn among(root: &Path, mpn: &str) -> Result<Option<(&'static Connector, String)>> {
+    let mut best: Option<(&'static Connector, String)> = None;
+    for c in &CONNECTORS {
+        for code in cache::synced(root, c.name)? {
+            if mpn.starts_with(&format!("{code}-"))
+                && best.as_ref().is_none_or(|(_, b)| code.len() > b.len())
+            {
+                best = Some((c, code));
+            }
+        }
+    }
+    Ok(best)
+}
+
+/// `components.show`: one model, what its number says, and what
+/// components.json must still give to place it (the entry to add).
+pub fn show(
+    root: &Path,
+    mpn: &str,
+    table: Option<&Components>,
+    now: u64,
+    max_age: u64,
+) -> Result<Value> {
+    let found = match decode(mpn) {
+        Some((c, d)) => Some((c, d.series.clone(), Some(d))),
+        None => among(root, mpn)?.map(|(c, s)| (c, s, None)),
+    };
+    let Some((conn, code, decoded)) = found else {
+        return Err(Error::new(
+            Code::NotFound,
+            format!("{mpn} isn't in this machine's catalogue cache, and no decoder reads it: run ryucad components sync --series SERIES with its series, then show it again"),
+        )
+        .with("mpn", mpn));
+    };
+    let s = cache::read_series(root, conn.name, &code)?;
+    let mut v = match &s {
+        Some(s) => match s.model(mpn) {
+            Some(m) => hit(conn, s, m),
+            None => {
+                return Err(Error::new(
+                    Code::NotFound,
+                    format!("{}'s {code} doesn't list {mpn} (synced {}): check the part number, or sync again",
+                        conn.supplier, rfc3339(s.fetched_at)),
+                )
+                .with("mpn", mpn)
+                .with("series", &code));
+            }
+        },
+        None => {
+            let d = decoded
+                .as_ref()
+                .expect("an undecoded part number is found only in the cache");
+            json!({"mpn": mpn, "supplier": conn.supplier, "source": conn.name, "series": code,
+                   "decoded": true, "size": d.size, "family": d.family, "dimensions": d.dimensions,
+                   "thread": d.thread, "ends": d.ends, "datasheet": (conn.datasheet)(&code)})
+        }
+    };
+    if v["decoded"] == true {
+        let fam = crate::doc::component::family(v["family"].as_str().unwrap_or_default())
+            .expect("a decoded family is ryucad's");
+        let size = v["size"].as_str().unwrap_or_default().to_owned();
+        let ends = v["ends"].as_array().and_then(|e| {
+            let e: Option<Vec<End>> = e.iter().map(|x| x.as_str().and_then(End::parse)).collect();
+            e.and_then(|e| <[End; 2]>::try_from(e).ok())
+        });
+        let at = table
+            .and_then(|t| t.series.get(&code))
+            .and_then(|e| e.sizes.get(&size));
+        let missing: Vec<String> = Component::needs(fam, ends)
+            .into_iter()
+            .filter(|k| {
+                v["dimensions"].get(*k).is_none()
+                    && !at.is_some_and(|z| z.dimensions.contains_key(*k))
+            })
+            .map(str::to_owned)
+            .collect();
+        v["in_components_json"] = json!(at.is_some());
+        if !missing.is_empty() {
+            v["entry"] = skeleton(&code, fam.name, &size, &missing);
+            v["file"] = json!(COMPONENTS);
+        }
+        v["missing"] = json!(missing);
+    }
+    let w = warnings_for(
+        conn,
+        &[(code.clone(), s.as_ref().map(|s| s.fetched_at))],
+        now,
+        max_age,
+    );
+    if !w.is_empty() {
+        v["warnings"] = json!(w);
+    }
+    Ok(v)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,6 +591,62 @@ mod tests {
         assert_eq!(
             search(root, &rivet, NOW, 30 * DAY).unwrap_err().details["param"],
             "family"
+        );
+    }
+
+    #[test]
+    fn show_gives_a_model_with_what_components_json_still_needs() {
+        let dir = synced_root();
+        let root = dir.path();
+        let v = show(root, "HGYG-Z-2015-M6-L18", None, NOW, 30 * DAY).unwrap();
+        assert_eq!(v["family"], "rubber_mount");
+        assert_eq!(v["price"]["breaks"][0]["unit"], "0.3122");
+        assert_eq!(v["missing"], json!(["bore_depth"]));
+        assert_eq!(
+            v["entry"]["series"]["HGYG"]["sizes"]["2015-M6"]["bore_depth"],
+            Value::Null
+        );
+        assert_eq!(v["in_components_json"], false);
+        assert!(v["datasheet"].as_str().unwrap().contains("serialCode=HGYG"));
+        // A screw's length is in its number; its head is components.json's.
+        let v = show(root, "EDLA-S1-M3-L8", None, NOW, 30 * DAY).unwrap();
+        assert_eq!(
+            v["missing"],
+            json!([
+                "head_diameter",
+                "head_height",
+                "socket_across_flats",
+                "socket_depth"
+            ])
+        );
+        let t =
+            crate::doc::components::from_json(&json!({"format": 1, "kind": "ryucad.components",
+            "series": {"EDLA": {"family": "socket_head_screw", "sizes": {"M3": {
+                "head_diameter": "5.5 mm", "head_height": "3 mm",
+                "socket_across_flats": "2.5 mm", "socket_depth": "1.3 mm"}}}}}))
+            .unwrap();
+        let v = show(root, "EDLA-S1-M3-L8", Some(&t), NOW, 30 * DAY).unwrap();
+        assert_eq!(v["missing"], json!([]));
+        assert_eq!(v["in_components_json"], true);
+        assert!(v.get("entry").is_none());
+        // Decoded but not synced: what the number says, and a warning.
+        let v = show(root, "EDLG-S1-M6-L8", None, NOW, 30 * DAY).unwrap();
+        assert_eq!(v["family"], "button_head_screw");
+        assert!(v.get("price").is_none());
+        assert_eq!(v["warnings"][0]["reason"], "missing");
+        // Synced but not listed; neither decoded nor synced.
+        assert_eq!(
+            show(root, "EDLA-S1-M3-L99", None, NOW, 30 * DAY)
+                .unwrap_err()
+                .code,
+            Code::NotFound
+        );
+        let e = show(root, "DSBA-12-50", None, NOW, 30 * DAY).unwrap_err();
+        assert_eq!(e.code, Code::NotFound);
+        assert!(
+            e.message.contains("components sync --series"),
+            "{}",
+            e.message
         );
     }
 }

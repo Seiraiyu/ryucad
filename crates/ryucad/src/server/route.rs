@@ -412,6 +412,16 @@ pub(crate) fn dispatch(
         Request::HoleDerive { spec, fields, part } => {
             crate::hole::derive::request(session, spec.as_deref(), fields.as_ref(), part.as_deref())
         }
+        Request::ComponentsShow { mpn } => {
+            let t = crate::components::table(session)?;
+            crate::components::catalogue::show(
+                &session.components_root()?,
+                &mpn,
+                t.as_ref(),
+                crate::components::sync::now(),
+                crate::components::catalogue::max_age(),
+            )
+        }
         Request::Interference {
             part,
             instances,
