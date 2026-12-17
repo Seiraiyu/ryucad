@@ -388,7 +388,8 @@ pub fn said(c: &BoardCheck) -> String {
     format!(
         "{}\n{:?}\n{:?}\n{}",
         serde_json::to_string(&c.findings).unwrap_or_default(),
-        c.conn.copper.islands(),
+        // The carried view, which a rebuild builds afresh (ryueda 21.C).
+        c.conn.view.iter().map(|i| &**i).collect::<Vec<_>>(),
         c.conn.copper.uncertain(),
         fills.join("\n")
     )

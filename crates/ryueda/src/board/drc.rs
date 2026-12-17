@@ -366,14 +366,9 @@ fn uncertain_said<'a>(
 }
 
 /// The islands the netlist's points landed on.
-fn pointed(c: &Connectivity) -> BTreeSet<IslandId<Key>> {
-    c.placed
-        .iter()
-        .filter_map(|p| match p {
-            Placement::On(id) => Some(id.clone()),
-            _ => None,
-        })
-        .collect()
+fn pointed(c: &Connectivity, id: &IslandId<Key>) -> bool {
+    // The compare keeps an island exactly when a point landed on it.
+    c.compare.nets(id).is_some()
 }
 
 /// The references of the points on an island, and of the items on it
@@ -447,12 +442,11 @@ fn netless(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
 /// island, so they are shorts here, with the touching pairs of items.
 fn pad_free_shorts(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
     let board = c.built.board.as_str();
-    let pointed = pointed(c);
     let net_of = |k: &Key| c.copper.item(k).and_then(|it| it.net.clone());
     let mut out = Vec::new();
-    for island in c.copper.islands() {
+    for island in c.view.iter() {
         let claims: BTreeSet<&String> = island.claims.iter().collect();
-        if pointed.contains(&island.id) || claims.len() < 2 {
+        if claims.len() < 2 || pointed(c, &island.id) {
             continue;
         }
         let mut contacts: BTreeSet<[String; 2]> = BTreeSet::new();
@@ -510,11 +504,28 @@ fn padless(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -> 
         return Vec::new();
     }
     let board = c.built.board.as_str();
-    let pointed = pointed(c);
-    // Each net's islands its points landed on, with those points.
+    // Islands that may be padless copper: one net claimed, no point on
+    // them, no pad in them. Most boards have none, so the maps below are
+    // made only for these (ryueda 21.C).
+    let maybe: Vec<&Arc<ryu_copper::connect::Island<Key>>> = c
+        .view
+        .iter()
+        .filter(|i| {
+            i.claims.len() == 1
+                && !i.items.iter().any(|k| matches!(k, Key::Pad { .. }))
+                && !pointed(c, &i.id)
+        })
+        .collect();
+    if maybe.is_empty() {
+        return Vec::new();
+    }
+    let wanted: BTreeSet<&str> = maybe.iter().map(|i| i.claims[0].as_str()).collect();
+    // Each such net's islands its points landed on, with those points.
     let mut homes: BTreeMap<&str, BTreeMap<IslandId<Key>, Vec<Key>>> = BTreeMap::new();
     for (p, at) in c.built.layout.points.iter().zip(&c.placed) {
-        if let Placement::On(id) = at {
+        if let Placement::On(id) = at
+            && wanted.contains(p.net.as_str())
+        {
             homes
                 .entry(p.net.as_str())
                 .or_default()
@@ -530,13 +541,13 @@ fn padless(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -> 
         .flat_map(|u| [c.copper.island_of(&u.a), c.copper.island_of(&u.b)])
         .flatten()
         .collect();
-    let islands = c.copper.islands();
     // Pours with a piece on copper a point landed on: tied. Another piece
     // of such a pour holding nothing else is an island its fill kept
     // (`islands: keep`), isolated copper as KiCad calls it, not an open.
-    let tied: BTreeSet<&str> = islands
+    let tied: BTreeSet<&str> = c
+        .view
         .iter()
-        .filter(|i| pointed.contains(&i.id))
+        .filter(|i| i.items.iter().any(|k| matches!(k, Key::Pour { .. })) && pointed(c, &i.id))
         .flat_map(|i| &i.items)
         .filter_map(|k| match k {
             Key::Pour { id, .. } => Some(id.as_str()),
@@ -544,17 +555,14 @@ fn padless(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -> 
         })
         .collect();
     let mut out = Vec::new();
-    for island in &islands {
+    for island in maybe {
         let [net] = island.claims.as_slice() else {
             continue;
         };
         let Some(home) = homes.get(net.as_str()) else {
             continue;
         };
-        if pointed.contains(&island.id)
-            || doubtful.contains(&island.id)
-            || island.items.iter().any(|k| matches!(k, Key::Pad { .. }))
-        {
+        if doubtful.contains(&island.id) {
             continue;
         }
         let poured = island.items.iter().any(|k| matches!(k, Key::Pour { .. }));
