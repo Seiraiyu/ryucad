@@ -2057,6 +2057,195 @@ impl Scope<'_> {
     }
 }
 
+/// One shape of an owner's silk on a side (ryueda 16.B): a part's
+/// (`<board>:<label>`: its footprint's art and its fields) or a board
+/// drawing's (`<board>:drawing/<id>`).
+pub(crate) struct SilkItem<'a> {
+    pub owner: &'a str,
+    pub layer: &'static str,
+    pub side: usize,
+    pub shape: &'a Shape,
+    /// A designator's strokes (the same shape `designators` holds).
+    pub designator: bool,
+}
+
+/// Every silk item, top then bottom, in the layers' order.
+pub(crate) fn silk_items(s: &BoardShapes) -> Vec<SilkItem<'_>> {
+    let mut v = Vec::new();
+    for (side, layer) in [(0usize, "silk.top"), (1, "silk.bottom")] {
+        let des: BTreeMap<&str, Vec<&Shape>> = s
+            .designators
+            .iter()
+            .filter(|d| d.layer == layer)
+            .fold(BTreeMap::new(), |mut m, d| {
+                m.entry(d.owner.as_str())
+                    .or_insert_with(Vec::new)
+                    .push(&d.shape);
+                m
+            });
+        for (owner, sh) in s.layers.get(layer).into_iter().flatten() {
+            let designator = des.get(owner.as_str()).is_some_and(|v| v.contains(&sh));
+            v.push(SilkItem {
+                owner,
+                layer,
+                side,
+                shape: sh,
+                designator,
+            });
+        }
+    }
+    v
+}
+
+/// Whether two bodies are within `need` of each other, touching
+/// included (ryueda 16.B's silk rules; a need of 0 is touching alone).
+fn near_rule(a: &Body, b: &Body, need: i64) -> Verdict {
+    match measure::touches(a, b) {
+        Verdict::Yes => Verdict::Yes,
+        t => match (t, measure::closer(a, b, need)) {
+            (_, Verdict::Yes) => Verdict::Yes,
+            (Verdict::No, Verdict::No) => Verdict::No,
+            _ => Verdict::Uncertain,
+        },
+    }
+}
+
+/// Silk over, or nearer than `silk_to_mask_nm` to, a mask opening on its
+/// side (`silk_over_pad`, an error), and over or nearer than
+/// `silk_to_via_nm` to a tented via's disc (`silk_over_via`, a warning)
+/// (ryueda 16.B). One finding per silk owner and opening or via, the
+/// nearest piece's. Its own pads count: a part's designator on its own
+/// pad is clipped as surely as on another's.
+pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> Vec<Finding> {
+    let items = silk_items(s);
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let labels = rules.labels();
+    let opts = BodyOptions::default();
+    let n = s.n();
+    let reach = rules.widest_silk().max(1);
+    // Keyed by (over a pad, owner, target).
+    let mut out: BTreeMap<(bool, String, String), Finding> = BTreeMap::new();
+    for (side, layer) in [(0usize, 0usize), (1, n - 1)] {
+        let silk_layer = ["silk.top", "silk.bottom"][side];
+        // Targets: openings, then tented vias reaching this side.
+        let ops = openings_on(s, board, side, layer);
+        let vias: Vec<&super::shapes::ViaInfo> = s
+            .vias
+            .iter()
+            .filter(|v| v.mask == super::rules::ViaMask::Tented)
+            .filter(|v| {
+                if side == 0 {
+                    v.from == 0
+                } else {
+                    v.to == n - 1
+                }
+            })
+            .collect();
+        if ops.is_empty() && vias.is_empty() {
+            continue;
+        }
+        let mut targets: Vec<(Code, String, Body)> = ops
+            .iter()
+            .map(|o| {
+                (
+                    Code::SilkOverPad,
+                    o.reference.clone(),
+                    Body::of_shape(&o.shape, &opts),
+                )
+            })
+            .collect();
+        targets.extend(vias.iter().map(|v| {
+            (
+                Code::SilkOverVia,
+                format!("{board}:via/{}", v.id),
+                Body::of_shape(&v.shape, &opts),
+            )
+        }));
+        let index = ryu_copper::index::Index::from_bodies(
+            1,
+            targets
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (i, 0, t.2.clone()))
+                .collect(),
+            opts,
+        );
+        let mine: Vec<&SilkItem> = items.iter().filter(|i| i.side == side).collect();
+        let found: Vec<(Code, String, String, Finding)> = mine
+            .into_par_iter()
+            .flat_map_iter(|it| {
+                let body = Body::of_shape(it.shape, &opts);
+                let me = rules.subject_part(it.owner, crate::query::Kind::Silk, silk_layer, &labels);
+                let mut got = Vec::new();
+                for near in index.near_body(0, &body, reach) {
+                    let (code, target, tb) = &targets[near.key];
+                    if !scope.reference(it.owner) && !scope.reference(target) {
+                        continue;
+                    }
+                    scope.judging();
+                    let need = match code {
+                        Code::SilkOverPad => rules.silk_to_mask_of(&me),
+                        _ => rules.silk_to_via_of(&me),
+                    };
+                    let v = near_rule(&body, tb, need.value);
+                    if v == Verdict::No {
+                        continue;
+                    }
+                    let d = measure::distance(&body, tb).map_or(0, |d| d.nm);
+                    let (sev, what) = match code {
+                        Code::SilkOverPad => (Severity::Error, "the mask opening of"),
+                        _ => (Severity::Warning, "the tented via"),
+                    };
+                    got.push((
+                        *code,
+                        it.owner.to_owned(),
+                        target.clone(),
+                        finding(
+                            *code,
+                            sev,
+                            board,
+                            vec![it.owner.to_owned(), target.clone()],
+                            format!(
+                                "{}'s silk on {silk_layer} is {d} nm from {what} {target}, under the {} nm rule ({}); the fabricator {}",
+                                it.owner,
+                                need.value,
+                                need.source,
+                                if *code == Code::SilkOverPad { "clips it" } else { "prints it unevenly" },
+                            ),
+                            json!({
+                                "layer": silk_layer,
+                                "distance_nm": d,
+                                "rule_nm": need.value,
+                                "rule": need.source,
+                                "rule_kind": if *code == Code::SilkOverPad { "silk_to_mask" } else { "silk_to_via" },
+                                "designator": it.designator,
+                                "uncertain": v == Verdict::Uncertain,
+                            }),
+                        ),
+                    ));
+                }
+                got
+            })
+            .collect();
+        // One per owner and target: the nearest piece's.
+        for (code, owner, target, f) in found {
+            let key = (code == Code::SilkOverPad, owner, target);
+            let keep = match out.get(&key) {
+                Some(old) => {
+                    f.details["distance_nm"].as_i64() < old.details["distance_nm"].as_i64()
+                }
+                None => true,
+            };
+            if keep {
+                out.insert(key, f);
+            }
+        }
+    }
+    out.into_values().collect()
+}
+
 /// Two parts' designators on one silk layer whose strokes touch (#1095,
 /// question 1349): a warning naming both, the second's `--ref-at` its fix.
 /// Judged through ryu-copper's bodies as courtyards are, never by boxes.
@@ -2215,6 +2404,8 @@ const SCOPED: &[Code] = &[
     Code::DrcMaskOnPad,
     Code::DrcPasteForbidden,
     Code::DrcPasteOffPad,
+    Code::SilkOverPad,
+    Code::SilkOverVia,
     Code::DrcSameNetSpacing,
     Code::DrcViaInPad,
     Code::DrcHoleSpacing,
@@ -2581,13 +2772,14 @@ struct Ctx<'a> {
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
 
-const RULES: [Rule; 27] = [
+const RULES: [Rule; 28] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance(c.conn, c.rules, c.scope),
     |c| mask_clearance(c.conn, c.shapes, c.preset, c.scope),
     |c| mask_slivers(c.shapes, c.board, c.rules, c.scope),
     |c| pad_openings(c.shapes, c.board, c.scope),
+    |c| silk_over(c.shapes, c.board, c.rules, c.scope),
     |c| same_net(c.conn, c.rules, c.scope),
     |c| via_in_pad(c.conn, c.shapes, c.rules, c.scope),
     |c| widths(c.shapes, c.board, c.rules, c.scope),
@@ -3208,6 +3400,74 @@ mod tests {
                 .unwrap()
                 .contains("paste.none=true")
         );
+    }
+
+    /// ryueda 16.B: silk on or near an opening is clipped; over a tented via
+    /// it prints unevenly.
+    #[test]
+    fn silk_over_openings_is_an_error_and_over_tented_vias_a_warning() {
+        use crate::board::rules::ViaMask;
+        let mut s = board(30 * MM, 10 * MM);
+        // R1's designator 0.1 mm from its own pad's opening: under JLC's
+        // 0.15 mm. R2's 1 mm away: clear. R3's art over a tented via.
+        s.smd("R1", "1", (5 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+            .designator(
+                "R1",
+                (5 * MM, 5 * MM + 300 * UM + 100 * UM + 500 * UM),
+                "silk.top",
+            )
+            .smd(
+                "R2",
+                "1",
+                (12 * MM, 5 * MM),
+                (600 * UM, 600 * UM),
+                Some("a"),
+            )
+            .designator(
+                "R2",
+                (12 * MM, 5 * MM + 300 * UM + MM + 500 * UM),
+                "silk.top",
+            )
+            .via("v1", "a", (20 * MM, 5 * MM), 300 * UM, 600 * UM)
+            .silk("b:R3", (20 * MM, 5 * MM), (200 * UM, 2 * MM), "silk.top");
+        let rules = Rules::plain(&preset::JLC_2L);
+        let f = silk_over(&s, "b", &rules, Scope::All);
+        let got: Vec<(Code, Vec<String>)> = f.iter().map(|x| (x.code, x.refs.clone())).collect();
+        assert_eq!(got.len(), 2, "{f:#?}");
+        assert!(
+            got.contains(&(Code::SilkOverPad, vec!["b:R1".into(), "b:R1/1".into()])),
+            "{f:#?}"
+        );
+        assert!(
+            got.contains(&(Code::SilkOverVia, vec!["b:R3".into(), "b:via/v1".into()])),
+            "{f:#?}"
+        );
+        let pad = f.iter().find(|x| x.code == Code::SilkOverPad).unwrap();
+        assert_eq!(pad.severity, Severity::Error);
+        assert_eq!(pad.details["rule_nm"], 150_000);
+        assert_eq!(pad.details["rule"], "preset:jlc-2l");
+        assert_eq!(pad.details["designator"], true);
+        assert_eq!(pad.details["layer"], "silk.top");
+        let via = f.iter().find(|x| x.code == Code::SilkOverVia).unwrap();
+        assert_eq!(via.severity, Severity::Warning);
+        // Untented, the via is an opening: silk_over_pad's, not this one.
+        s.vias.last_mut().unwrap().mask = ViaMask::Untented;
+        let mut s2 = s.clone();
+        s2.layers.entry("mask.top".into()).or_default().push((
+            "b:via/v1".into(),
+            crate::board::testing::rect(
+                ryu_board::geom::Point::new(20 * MM, 5 * MM),
+                600 * UM,
+                600 * UM,
+            ),
+        ));
+        let f = silk_over(&s2, "b", &rules, Scope::All);
+        assert!(
+            f.iter()
+                .any(|x| x.code == Code::SilkOverPad && x.refs.contains(&"b:via/v1".to_owned())),
+            "{f:#?}"
+        );
+        assert!(!f.iter().any(|x| x.code == Code::SilkOverVia), "{f:#?}");
     }
 
     /// ryueda 16.B: mask between two openings narrower than the sliver,

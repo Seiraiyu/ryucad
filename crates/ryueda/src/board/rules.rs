@@ -1591,6 +1591,39 @@ impl Rules {
         }
     }
 
+    /// The parts' facts by their labels (refdes), for silk owners
+    /// (`<board>:<label>`) (ryueda 16.B).
+    pub fn labels(&self) -> BTreeMap<&str, &PartFacts> {
+        self.parts
+            .values()
+            .filter_map(|f| Some((f.refdes.as_deref()?, f)))
+            .collect()
+    }
+
+    /// A silk item's subject (ryueda 16.B): its part when the owner is
+    /// one (`<board>:<label>`), else the board's (a drawing). `labels` is
+    /// [`Rules::labels`].
+    pub fn subject_part<'a>(
+        &'a self,
+        owner: &'a str,
+        kind: crate::query::Kind,
+        layer: &'a str,
+        labels: &BTreeMap<&'a str, &'a PartFacts>,
+    ) -> crate::query::Subject<'a> {
+        let mut s = self.subject_net(None);
+        s.kind = Some(kind);
+        s.layer = layer.split('.').nth(1);
+        if let Some((_, label)) = owner.split_once(':')
+            && !label.starts_with("drawing/")
+        {
+            s.part = Some(label);
+            if let Some(f) = labels.get(label) {
+                s.footprint = f.footprint.as_deref();
+            }
+        }
+        s
+    }
+
     /// The highest-priority single-scope rule matching `s` that sets the
     /// field, with its source (ryueda 16.A).
     fn scoped_single<T>(
