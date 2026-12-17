@@ -3947,7 +3947,6 @@ fn json_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
     })
 }
 
-/// Whether a flag of this command has read stdin (`-`): only one may.
 thread_local! {
     /// A batch file's own dry_run, brief and allow_errors (ryueda 15.B),
     /// joined to the global flags.
@@ -3955,6 +3954,7 @@ thread_local! {
         const { std::cell::Cell::new((false, false, false)) };
 }
 
+/// Whether a flag of this command has read stdin (`-`): only one may.
 static STDIN_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A JSON-valued flag's text (#1196): `@FILE` reads FILE, relative to
@@ -8286,6 +8286,27 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             let long = long_ask(cmd);
             let print = long.as_ref().is_some_and(|a| a.progress);
             if !no_daemon(cli) {
+                // Ctrl+C sends `request.cancel` on a connection of its own.
+                let _interrupt = long
+                    .as_ref()
+                    .and_then(|ask| ask.token.clone())
+                    .map(|token| {
+                        let root = root.clone();
+                        let name = participant(cli);
+                        ryu_session::interrupt::Interrupt::install(
+                            Box::new(move || {
+                                ryu_session::client::cancel::<ryueda::Eda>(
+                                    &root,
+                                    name.as_deref(),
+                                    &token,
+                                )
+                                .ok()
+                                .and_then(|v| v["writing"].as_bool())
+                                .unwrap_or(false)
+                            }),
+                            cli.pretty,
+                        )
+                    });
                 let sent = match &long {
                     Some(ask) => client::request_noting(
                         &root,
@@ -8303,16 +8324,27 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 }
             }
             let me = participant(cli);
-            // In process a long request reports its progress and can't be
-            // cancelled: nothing else can reach it.
+            // In process, Ctrl+C sets the job's flag.
+            let mut _interrupt = None;
             let job = match &long {
-                Some(ask) => ryu_session::job::Job::new(
-                    ask.token.as_deref().unwrap_or("cli"),
-                    me.as_deref().unwrap_or("agent"),
-                    &req.method(),
-                    Default::default(),
-                )
-                .with_line(Box::new(move |p: &Value| progress_line(print, p))),
+                Some(ask) => {
+                    let flag = ryu_session::interrupt::local_flag();
+                    let set = std::sync::Arc::clone(&flag);
+                    _interrupt = Some(ryu_session::interrupt::Interrupt::install(
+                        Box::new(move || {
+                            set.store(true, std::sync::atomic::Ordering::SeqCst);
+                            false
+                        }),
+                        cli.pretty,
+                    ));
+                    ryu_session::job::Job::new(
+                        ask.token.as_deref().unwrap_or("cli"),
+                        me.as_deref().unwrap_or("agent"),
+                        &req.method(),
+                        flag,
+                    )
+                    .with_line(Box::new(move |p: &Value| progress_line(print, p)))
+                }
                 None => ryu_session::job::Job::default(),
             };
             server::handle_call(&mut None, None, me.as_deref(), &root, req, &job)

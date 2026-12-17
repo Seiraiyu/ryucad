@@ -1527,6 +1527,46 @@ fn a_batch_is_judged_on_its_end_state() {
     assert!(!v["allowed"].as_array().unwrap().is_empty(), "{v}");
 }
 
+/// ryueda 15.B: Ctrl+C on a long request cancels it through the daemon;
+/// a batch cancelled part way writes nothing.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_cancels_a_batch_and_writes_nothing() {
+    use std::io::Write;
+    let p = Pair::breakout();
+    let before = ryueda_files(&p.daemon.join("board"));
+    let mut child = ryueda_std(&p.run)
+        .current_dir(p.daemon.join("board"))
+        .args(["batch", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Many ops, so the batch is still running when the interrupt lands.
+    let mut stdin = child.stdin.take().unwrap();
+    for i in 0..3000 {
+        writeln!(
+            stdin,
+            r#"{{"method":"net.add","params":{{"block":"breakout","name":"N{i}","id":"n{i}"}}}}"#
+        )
+        .unwrap();
+    }
+    drop(stdin);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.code().is_some(), "killed by the signal: {out:?}");
+    let (code, v) = parse(out, &p.daemon);
+    if code == 0 {
+        eprintln!("skipped: the batch finished before the interrupt");
+        return;
+    }
+    assert_eq!(v["error"]["code"], json!("cancelled"), "{v}");
+    assert_eq!(code, 4, "{v}");
+    assert_eq!(ryueda_files(&p.daemon.join("board")), before);
+}
+
 /// ryueda 15.B: every path the CLI makes absolute is one a batch or a
 /// stdio line gets made absolute too (client::PATH_PARAMS).
 #[test]

@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 # Rust only: no C or assembly to build on any platform.
 blake3 = { version = "1", features = ["pure"] }
+ctrlc = "3"
 interprocess = "2"
 rayon = "1"
 ryu-doc = { path = "../ryu-doc" }

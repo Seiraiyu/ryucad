@@ -14,6 +14,7 @@ pub mod colours;
 pub mod daemon;
 pub mod endpoint;
 pub mod fresh;
+pub mod interrupt;
 pub mod job;
 pub mod live;
 pub mod notify;
