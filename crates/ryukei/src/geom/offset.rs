@@ -77,7 +77,7 @@ pub(crate) enum Turn {
 
 /// What [`turn_over`] finds over a cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Over {
+pub(crate) enum Over {
     /// One sign over the whole cell, certified.
     Is(Turn),
     /// Rounding can't tell: halve the cell.
@@ -191,6 +191,25 @@ fn turn_over(d: &[IVec3; 10], distance: f64) -> Over {
     };
     let (e, f, g) = (idot(su, su), idot(su, sv), idot(sv, sv));
     let (l, m, n) = (idot(d[3], w), idot(d[4], w), idot(d[5], w));
+    decide(a, root, e, f, g, l, m, n, distance)
+}
+
+/// [`turn_over`]'s decision from the forms: `I = (e, f, g)` with `a =
+/// det I`, `II'` = `(l, m, n)` against a normal of length `√a`. The pole
+/// form ([`pole::turn_over_pole`]) gives it the same forms read from
+/// `(T, S_v)`, which are congruent.
+#[allow(clippy::too_many_arguments)]
+fn decide(
+    a: Interval,
+    root: Interval,
+    e: Interval,
+    f: Interval,
+    g: Interval,
+    l: Interval,
+    m: Interval,
+    n: Interval,
+    distance: f64,
+) -> Over {
     let k = Interval::point(distance);
     let t = e * n - Interval::point(2.0) * f * m + g * l;
     let product = a * a - k * t * root + k * k * (l * n - m * m);

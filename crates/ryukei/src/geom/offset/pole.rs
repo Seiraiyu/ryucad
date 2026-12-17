@@ -23,7 +23,8 @@
 // Until `Offset` reads its poles (plan 29.B, Task 7).
 #![allow(dead_code)]
 
-use super::Cell;
+use super::{Cell, Over, decide, icross, idot};
+use crate::geom::bound2::IVec3;
 use crate::geom::jet::{JVec, Jet, Num};
 use crate::geom::{
     Curve, Direction, Frame, KnotVector, NurbsCurve, NurbsSurface, Point3, Revolution, Surface,
@@ -288,10 +289,59 @@ fn divided_revolution(rev: &Revolution, end: usize) -> Option<Pole> {
     })
 }
 
+fn det(a: IVec3, b: IVec3, c: IVec3) -> Interval {
+    idot(a, icross(b, c))
+}
+
+fn scale3(k: Interval, v: IVec3) -> IVec3 {
+    [k * v[0], k * v[1], k * v[2]]
+}
+
+fn add3(a: IVec3, b: IVec3) -> IVec3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+/// How the offset lies over a cell touching the pole, from `H`'s
+/// derivative enclosures over the cell (by `(s, r)`), `t`'s, `σ` and the
+/// distance along `W'` ([`Pole::along`]).
+///
+/// With `D = diag(t, 1)`, `I = D I' D` for `I'` the first form of `(T,
+/// V)`, `T = H_s`, `V = S_r = σ H + t H_r`; `|W| = t |W'|`; and the
+/// second form against `W` is `t D II° D`, `II°` against `W'` with `m° =
+/// H_sr · W'`, `n° = S_rr · W'` (`S_rr = 2 σ H_r + t H_rr`) and `L° = H_ss
+/// · W' / t`. So `M = t D (√a' I' − d II°) D`: the same inertia for `t >
+/// 0`, read by [`decide`] (whose expanded product holds for any forms,
+/// `a' = det I'` by Lagrange's identity). `H_ss · W' = σ φ + t det(H_ss,
+/// H_s, H_r)` with `φ = det(H_ss, H_s, H)`, and `φ = 0` on the row at a
+/// smooth pole, so `σ φ / t = φ_r` at a point between, by the mean value
+/// theorem: `L° = det(H_ssr, H_s, H) + det(H_ss, H_sr, H) + 2 det(H_ss,
+/// H_s, H_r)`, enclosed over the cell.
+pub(crate) fn turn_over_pole(h: &[IVec3; 10], t: Interval, sign: f64, distance: f64) -> Over {
+    let s = Interval::point(sign);
+    let two = Interval::point(2.0);
+    let [hh, hu, hv, huu, huv, hvv, _, huuv, _, _] = *h;
+    let vv = add3(scale3(s, hh), scale3(t, hv));
+    let w = icross(hu, vv);
+    let a = idot(w, w);
+    if a.lo() <= 0.0 {
+        return Over::Unsure;
+    }
+    let Some(root) = a.sqrt() else {
+        return Over::Unsure;
+    };
+    let (e, f, g) = (idot(hu, hu), idot(hu, vv), idot(vv, vv));
+    let l = det(huuv, hu, hh) + det(huu, huv, hh) + two * det(huu, hu, hv);
+    let m = idot(huv, w);
+    let n = idot(add3(scale3(two * s, hv), scale3(t, hvv)), w);
+    decide(a, root, e, f, g, l, m, n, distance)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::geom::Sphere;
+    use crate::geom::offset::Turn;
+    use crate::geom::sheet::Sheet;
 
     pub(crate) fn tilted() -> Frame {
         Frame::new(
@@ -429,5 +479,39 @@ pub(crate) mod tests {
                 "{u} {v}"
             );
         }
+    }
+
+    /// The pole form reads cells on a sphere's pole: regular short of the
+    /// centre, inverted past it, on small cells (`H` in world axes).
+    #[test]
+    fn the_pole_form_reads_a_spheres_pole() {
+        let n = nurbs_sphere(Frame::WORLD);
+        let p = &poles(&n)[0];
+        let tiny = [[0.3, 0.30001], [p.at, p.at + p.sign * 1e-5]];
+        let tiny = [
+            tiny[0],
+            [tiny[1][0].min(tiny[1][1]), tiny[1][0].max(tiny[1][1])],
+        ];
+        let h = Sheet::of(&p.h).jet3_box(p.local(tiny)).unwrap();
+        let t = p.t_over(tiny);
+        for (d, way) in [
+            (0.1, Turn::Regular),
+            (-0.4, Turn::Regular),
+            (-0.9, Turn::Regular),
+            (-2.0, Turn::Inverted),
+        ] {
+            assert_eq!(
+                turn_over_pole(&h, t, p.sign, p.along(d)),
+                Over::Is(way),
+                "{d}"
+            );
+        }
+        // Over the whole span at once it can't tell.
+        let whole = [[0.0, 1.5], p.span];
+        let h = Sheet::of(&p.h).jet3_box(whole).unwrap();
+        assert_eq!(
+            turn_over_pole(&h, p.t_over(whole), p.sign, 0.1),
+            Over::Unsure
+        );
     }
 }
