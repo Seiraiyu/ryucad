@@ -771,7 +771,7 @@ pub(crate) fn assemble(
         .iter()
         .map(|f| {
             let at = super::cmd::place_of(s, &f.refs).map(|p| json!([p.x, p.y]));
-            json!({
+            let mut v = json!({
                 "id": f.id,
                 "code": f.code,
                 "severity": f.severity,
@@ -779,7 +779,13 @@ pub(crate) fn assemble(
                 "message": f.message,
                 "at": at,
                 "waived": f.waived.is_some(),
-            })
+            });
+            // The rule that judged it, for the Findings tile's Rule
+            // button (ryueda 19.D); absent when no rule did.
+            if let Some(r) = f.details.get("rule") {
+                v["rule"] = r.clone();
+            }
+            v
         })
         .collect();
     let mut v = json!({

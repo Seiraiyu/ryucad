@@ -2595,7 +2595,7 @@ fn dispatch(
             class,
             expected_revision,
         } => topcmd::class_delete(session, &class, expected_revision.as_deref()),
-        Request::ClassList {} => Ok(topcmd::class_list(session.project())),
+        Request::ClassList { members } => Ok(topcmd::class_list(session.project(), members)),
         Request::DesignCreate {
             name,
             root,

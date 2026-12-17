@@ -287,19 +287,7 @@ pub fn class_delete(session: &mut Session, class: &str, expected: Option<&str>) 
     let p = session.project();
     check_revision("the project", &p.revision, expected)?;
     let (id, _) = top_get(&p.conn.classes, p.conn.class(class), "class", class)?;
-    let mut using: Vec<String> = Vec::new();
-    for (bid, b) in &p.conn.blocks {
-        for (nid, n) in &b.nets {
-            if n.item.as_ref().is_ok_and(|n| n.class.as_ref() == Some(&id)) {
-                using.push(format!("{bid}/{nid}"));
-            }
-        }
-    }
-    for (rid, r) in &p.conn.rails {
-        if r.item.as_ref().is_ok_and(|r| r.class.as_ref() == Some(&id)) {
-            using.push(format!("rail/{rid}"));
-        }
-    }
+    let using = class_members(p, &id);
     if !using.is_empty() {
         return Err(has_dependents(&format!("class {id}"), &using));
     }
@@ -309,8 +297,34 @@ pub fn class_delete(session: &mut Session, class: &str, expected: Option<&str>) 
     Ok(json!({"deleted": format!("class/{id}"), "revision": session.project().revision}))
 }
 
-pub fn class_list(p: &Project) -> Value {
-    top_list(p, "class", "classes", &p.conn.classes, |c| &c.name)
+/// The nets (`<block>/<net>`) and rails (`rail/<id>`) a class holds,
+/// each by its own `class` (ryueda 19.D's Rules tile lists them).
+pub fn class_members(p: &Project, id: &Id) -> Vec<String> {
+    let mut using: Vec<String> = Vec::new();
+    for (bid, b) in &p.conn.blocks {
+        for (nid, n) in &b.nets {
+            if n.item.as_ref().is_ok_and(|n| n.class.as_ref() == Some(id)) {
+                using.push(format!("{bid}/{nid}"));
+            }
+        }
+    }
+    for (rid, r) in &p.conn.rails {
+        if r.item.as_ref().is_ok_and(|r| r.class.as_ref() == Some(id)) {
+            using.push(format!("rail/{rid}"));
+        }
+    }
+    using
+}
+
+/// `class.list`; with `members`, each class's nets and rails.
+pub fn class_list(p: &Project, members: bool) -> Value {
+    let mut v = top_list(p, "class", "classes", &p.conn.classes, |c| &c.name);
+    if members && let Some(list) = v["classes"].as_array_mut() {
+        for (c, id) in list.iter_mut().zip(p.conn.classes.keys()) {
+            c["members"] = json!(class_members(p, id));
+        }
+    }
+    v
 }
 
 /// `design.create`: a design of a root block.

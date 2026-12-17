@@ -17692,4 +17692,21 @@ fn the_bucks_stackup_as_a_table() {
         p.ok(&["board", "stackup", &id])["template"],
         json!("jlc04161h-7628")
     );
+    // The Rules tile's reads: the preset's floors, and each class's nets.
+    let r = p.ok(&["board", "rules", "show", &id]);
+    assert_eq!(
+        r["floors"]["clearance_nm"],
+        json!(90_000),
+        "{:#}",
+        r["floors"]
+    );
+    let c = p.ok(&["class", "list", "--members"]);
+    eprintln!("{c:#}");
+    assert!(
+        c["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["members"].is_array())
+    );
 }

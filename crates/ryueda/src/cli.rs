@@ -2238,7 +2238,12 @@ enum ClassCmd {
         #[command(flatten)]
         expect: Expect,
     },
-    List,
+    /// The classes; with --members, each class's nets
+    /// (`<block>/<net>`) and rails (`rail/<id>`).
+    List {
+        #[arg(long)]
+        members: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -6965,7 +6970,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             class: class.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Class(ClassCmd::List) => Request::ClassList {},
+        Command::Class(ClassCmd::List { members }) => Request::ClassList { members: *members },
         Command::Design(DesignCmd::Create {
             name,
             root,

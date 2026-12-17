@@ -918,7 +918,11 @@ pub enum Request {
         expected_revision: Option<String>,
     },
     #[serde(rename = "class.list")]
-    ClassList {},
+    ClassList {
+        /// Each class's nets and rails too (ryueda 19.D).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        members: bool,
+    },
     /// A design: a name and its root block.
     #[serde(rename = "design.create")]
     DesignCreate {
