@@ -788,6 +788,7 @@ pub(super) fn moved_box(b: &Box3, f: impl Fn(Point3) -> Point3) -> Box3 {
 }
 
 pub(crate) mod fit;
+pub(crate) mod pole;
 
 #[cfg(test)]
 pub(crate) mod tests;

@@ -1,0 +1,320 @@
+//! The pole form (design 1448, plan 29.B): an offset over cells that
+//! touch a collapsed row of its base, read through the divided surface.
+//!
+//! Where a boundary row `r = r₀` of the base collapses to a point `p₀`
+//! (a NURBS sphere's or dome's pole, a revolution's profile ending on
+//! its axis), `S − p₀ = t H` over the row's first span, `t = σ (r − r₀)`
+//! with `σ = ±1` so that `t ≥ 0`, and `H` is smooth. For a NURBS, `H`'s
+//! control points come from the span's Bernstein coefficients divided by
+//! `t` ([`divided_line`]): exact up to the rounding of its control
+//! points, as `Offset::local_box`'s moved surfaces are. Then `S_u = t
+//! H_u` and `T = H_u` is the divided derivative: the offset's forms are
+//! read from `(T, σ H + t H_v)` against `W' = T × (σ H + t H_v)`, whose
+//! inertia is the factors' (see [`turn_over_pole`]).
+//!
+//! The row's control points are within `LINEAR_RESOLUTION` of `p₀`
+//! ([`crate::mesh::uv::collapsed_rows`]' rule), and are taken as `p₀`.
+//! A row is a smooth pole only where the ring of control points next to
+//! it lies within `LINEAR_RESOLUTION` of one plane through `p₀`
+//! ([`smooth`]): then `H`'s ring at the pole is planar, and `H_uu · W' /
+//! t` is bounded (decided, question 2037). A cone's apex isn't smooth,
+//! and gives no pole.
+
+// Until `Offset` reads its poles (plan 29.B, Task 7).
+#![allow(dead_code)]
+
+use super::Cell;
+use crate::geom::jet::{JVec, Jet, Num};
+use crate::geom::{Direction, KnotVector, NurbsSurface, Point3, Surface, Vector3};
+use crate::interval::Interval;
+use crate::tol::LINEAR_RESOLUTION;
+use std::sync::Arc;
+
+/// A smooth collapsed row of an offset's base and its divided surface.
+#[derive(Clone, Debug)]
+pub(crate) struct Pole {
+    /// Whether the row runs along `v` and collapses in `u` (Task 3): then
+    /// `H`'s parameters are `(v, u)`, the base's swapped.
+    pub(crate) swap: bool,
+    /// The row's parameter `r₀`.
+    pub(crate) at: f64,
+    /// `σ`: `t = σ (r − r₀)`, `+1` at the low end, `−1` at the high.
+    pub(crate) sign: f64,
+    /// The row's first span along `r`, `r₀` one of its ends.
+    pub(crate) span: [f64; 2],
+    /// The point the row collapses to.
+    pub(crate) p0: Point3,
+    /// `H = (S − p₀) / t` over the span, in its parameters `(s, r)`.
+    pub(crate) h: Surface,
+}
+
+impl Pole {
+    /// The base's direction `r` runs along.
+    fn k(&self) -> usize {
+        if self.swap { 0 } else { 1 }
+    }
+
+    /// A box of the base's parameters as `H`'s.
+    pub(crate) fn local(&self, c: Cell) -> Cell {
+        if self.swap { [c[1], c[0]] } else { c }
+    }
+
+    /// Whether a cell has an edge on the row.
+    pub(crate) fn touches(&self, c: Cell) -> bool {
+        let r = c[self.k()];
+        r[0] == self.at || r[1] == self.at
+    }
+
+    /// Whether a cell lies within the row's first span.
+    pub(crate) fn holds(&self, c: Cell) -> bool {
+        let r = c[self.k()];
+        r[0] >= self.span[0] && r[1] <= self.span[1]
+    }
+
+    /// Whether a point lies within the row's first span.
+    pub(crate) fn holds_point(&self, u: f64, v: f64) -> bool {
+        let r = [u, v][self.k()];
+        r >= self.span[0] && r <= self.span[1]
+    }
+
+    /// `t` at the row's parameter `r` of a point `(u, v)`.
+    pub(crate) fn t_at(&self, u: f64, v: f64) -> f64 {
+        self.t_of([u, v][self.k()])
+    }
+
+    /// `t` at `r`, never below zero.
+    pub(crate) fn t_of(&self, r: f64) -> f64 {
+        (self.sign * (r - self.at)).max(0.0)
+    }
+
+    /// `t` over a cell.
+    pub(crate) fn t_over(&self, c: Cell) -> Interval {
+        let r = c[self.k()];
+        let (a, b) = (self.t_of(r[0]), self.t_of(r[1]));
+        Interval::new(a.min(b), a.max(b)).expect("ordered")
+    }
+
+    /// A distance along the base's natural normal as one along `W'`'s
+    /// unit vector: swapping the parameters turns the normal over.
+    pub(crate) fn along(&self, d: f64) -> f64 {
+        if self.swap { -d } else { d }
+    }
+
+    /// Jets by `H`'s parameters as jets by the base's.
+    pub(crate) fn back<T: Num>(&self, q: JVec<T>) -> JVec<T> {
+        if !self.swap {
+            return q;
+        }
+        q.map(|j| Jet {
+            v: j.v,
+            d: [j.d[1], j.d[0]],
+            h: [j.h[2], j.h[1], j.h[0]],
+        })
+    }
+}
+
+/// The smooth poles of a base an offset stands on: a NURBS's collapsed
+/// rows either way, a revolution's profile ends on its axis. Rows that
+/// aren't smooth, or whose span can't be divided, give none, and their
+/// cells refuse as they always did.
+pub(crate) fn poles(base: &Surface) -> Vec<Pole> {
+    let rows = crate::mesh::uv::collapsed_rows(base);
+    let mut out = Vec::new();
+    for (k, ends) in rows.iter().enumerate() {
+        for (end, &collapsed) in ends.iter().enumerate() {
+            if !collapsed {
+                continue;
+            }
+            let p = match (base, k) {
+                (Surface::Nurbs(n), 1) => divided_nurbs(n, end, false),
+                _ => None,
+            };
+            out.extend(p);
+        }
+    }
+    out
+}
+
+/// The control points of `H` along one line of a Bézier span of degree
+/// `q` across the row, from the span's control points `pts` and weights
+/// `w` along the line, the pole first (`end` 0) or last (`end` 1), the
+/// span `h` long. With `c_j = w_j (P_j − p₀)` from the pole, `c_0 = 0`,
+/// so `Σ c_j B_j^q / t = Σ q c_{j+1} / ((j + 1) h) B_j^{q−1}`
+/// (`B_j^q / x = (q / j) B_{j−1}^{q−1}`), raised back to degree `q` so
+/// that `H` keeps the span's weights and its denominator.
+fn divided_line(pts: &[Point3], w: &[f64], p0: Point3, h: f64, end: usize) -> Vec<Point3> {
+    let q = pts.len() - 1;
+    let from = |k: usize| if end == 0 { k } else { q - k };
+    let c: Vec<Vector3> = (0..=q).map(|k| (pts[from(k)] - p0) * w[from(k)]).collect();
+    let g: Vec<Vector3> = (0..q)
+        .map(|k| c[k + 1] * (q as f64 / ((k + 1) as f64 * h)))
+        .collect();
+    let e: Vec<Vector3> = (0..=q)
+        .map(|k| {
+            let a = k as f64 / q as f64;
+            let lo = if k > 0 { g[k - 1] * a } else { Vector3::ZERO };
+            let hi = if k < q {
+                g[k] * (1.0 - a)
+            } else {
+                Vector3::ZERO
+            };
+            lo + hi
+        })
+        .collect();
+    (0..=q)
+        .map(|j| Point3::ORIGIN + e[from(j)] * (1.0 / w[j]))
+        .collect()
+}
+
+/// Whether the ring next to a pole (its points less `p₀`) lies within
+/// `LINEAR_RESOLUTION` of one plane through `p₀`, the plane's normal
+/// Newell's: the smooth-pole rule.
+fn smooth(ring: &[Vector3]) -> bool {
+    let mut n = Vector3::ZERO;
+    for i in 0..ring.len() {
+        n = n + ring[i].cross(ring[(i + 1) % ring.len()]);
+    }
+    let Some(n) = n.normalize() else {
+        return false;
+    };
+    ring.iter()
+        .all(|r| r.dot(n.get()).abs() <= LINEAR_RESOLUTION)
+}
+
+/// `H` at a NURBS's collapsed `v` row at `end`, over the row's first span.
+fn divided_nurbs(n: &NurbsSurface, end: usize, swap: bool) -> Option<Pole> {
+    let ks = n.knots()[1].knots();
+    let span = if end == 0 {
+        [ks[0], ks[1]]
+    } else {
+        [ks[ks.len() - 2], ks[ks.len() - 1]]
+    };
+    let part = n.part(Direction::V, span).ok()?;
+    let [nu, nv] = part.counts();
+    let q = part.degrees()[1];
+    if q == 0 || nv != q + 1 {
+        return None;
+    }
+    let p0 = part.control_point(0, if end == 0 { 0 } else { q });
+    let next = if end == 0 { 1 } else { q - 1 };
+    let ring: Vec<Vector3> = (0..nu).map(|i| part.control_point(i, next) - p0).collect();
+    if !smooth(&ring) {
+        return None;
+    }
+    let w = part.weights();
+    let mut pts = Vec::with_capacity(nu * nv);
+    for i in 0..nu {
+        let line: Vec<Point3> = (0..nv).map(|j| part.control_point(i, j)).collect();
+        pts.extend(divided_line(
+            &line,
+            &w[i * nv..(i + 1) * nv],
+            p0,
+            span[1] - span[0],
+            end,
+        ));
+    }
+    let knots: [KnotVector; 2] = [part.knots()[0].clone(), part.knots()[1].clone()];
+    let h = NurbsSurface::new(knots, pts, Some(w.to_vec())).ok()?;
+    Some(Pole {
+        swap,
+        at: span[end],
+        sign: if end == 0 { 1.0 } else { -1.0 },
+        span,
+        p0,
+        h: Surface::Nurbs(Arc::new(h)),
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::geom::{Frame, Sphere};
+
+    pub(crate) fn tilted() -> Frame {
+        Frame::new(
+            Point3::new(0.3, -0.2, 0.5),
+            Vector3::new(1.0, 0.4, 0.2),
+            Vector3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap()
+    }
+
+    /// A NURBS sphere of radius 1 on `frame`: poles at both ends of `v`.
+    pub(crate) fn nurbs_sphere(frame: Frame) -> Surface {
+        let s = Surface::Sphere(Sphere::new(frame, 1.0).unwrap());
+        let (n, _) = s.to_nurbs([[0.0; 2]; 2]).unwrap();
+        Surface::Nurbs(Arc::new(n))
+    }
+
+    /// `H` is `(S − p₀) / t` over the first span, and `T = H_s` is the
+    /// divided derivative `S_u / t` (design 1448: against finite
+    /// differences), at both poles of a sphere in two frames.
+    #[test]
+    fn a_spheres_divided_surfaces() {
+        for f in [Frame::WORLD, tilted()] {
+            let n = nurbs_sphere(f);
+            let ps = poles(&n);
+            assert_eq!(ps.len(), 2);
+            for p in &ps {
+                assert!(!p.swap);
+                for (u, frac) in [(0.3, 0.5), (2.0, 0.1), (4.0, 0.9), (5.9, 1e-4)] {
+                    let v = p.span[0] + frac * (p.span[1] - p.span[0]);
+                    let t = p.t_of(v);
+                    let want = (n.point(u, v) - p.p0) * (1.0 / t);
+                    assert!(
+                        (p.h.point(u, v).to_vector() - want).length() < 1e-9,
+                        "{u} {v}"
+                    );
+                    let e = n.eval(u, v);
+                    let tw = e.du * (1.0 / t);
+                    assert!((p.h.eval(u, v).du - tw).length() < 1e-6, "{u} {v}");
+                }
+                // At the pole `T` is the limit of `S_u / t`: by
+                // differences at shrinking `t`, converging.
+                let at = |t: f64| {
+                    let v = p.at + p.sign * t;
+                    let k = 1e-7;
+                    (n.point(1.0 + k, v) - n.point(1.0 - k, v)) * (1.0 / (2.0 * k * t))
+                };
+                let t0 = p.h.eval(1.0, p.at).du;
+                assert!((at(1e-3) - t0).length() < 1e-2, "{:?} {t0:?}", at(1e-3));
+                assert!((at(1e-4) - t0).length() < 2e-3);
+                assert!((p.p0 - n.point(1.0, p.at)).length() < 1e-12);
+            }
+        }
+    }
+
+    /// A cone ruled from its apex to a circle: its apex collapses too,
+    /// but the ring next to it isn't planar through the apex, so no `H`.
+    pub(crate) fn nurbs_cone() -> Surface {
+        use crate::geom::Circle;
+        let rim = Frame::new(
+            Point3::new(0.0, 0.0, 1.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let (c, _) = Circle::new(rim, 0.5).unwrap().to_nurbs().unwrap();
+        let apex = Point3::new(0.0, 0.0, 0.0);
+        let mut pts = Vec::new();
+        let mut w = Vec::new();
+        for (p, &wi) in c.control_points().zip(c.weights()) {
+            pts.extend([apex, p]);
+            w.extend([wi, wi]);
+        }
+        let kv = KnotVector::clamped(1, &[0.0, 1.0], &[2, 2]).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new([c.knots().clone(), kv], pts, Some(w)).unwrap(),
+        ))
+    }
+
+    #[test]
+    fn a_cones_apex_is_no_smooth_pole() {
+        let n = nurbs_cone();
+        assert_eq!(
+            crate::mesh::uv::collapsed_rows(&n),
+            [[false; 2], [true, false]]
+        );
+        assert!(poles(&n).is_empty());
+    }
+}
