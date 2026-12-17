@@ -539,3 +539,42 @@ fn pins_and_prisms_grown_past_their_radius() {
     let (area, perimeter) = rounded_section(a, b, q);
     near(volume(&o, 2e-4), grown_volume(area, perimeter, h, d), 2e-3);
 }
+
+/// Design 1448: a spline sphere offset through its poles either way
+/// (the ball's volume), and past its centre (nothing left, as its
+/// analytic twin).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn spline_spheres_offset_through_their_poles() {
+    use ryukei_testkit::domes::{ball_volume, sphere};
+    let s = sphere(K, 0.3, true).unwrap();
+    for d in [0.1, -0.1, -0.2] {
+        let (o, _) = offset_body(OFF, &s, &by(d)).unwrap_or_else(|e| panic!("{d}: {e:?}"));
+        near(volume(&o, 1e-3), ball_volume(0.3 + d), 5e-4);
+    }
+    assert_eq!(refusal(offset_body(OFF, &s, &by(-0.4))), OffsetError::Empty);
+}
+
+/// Design 1448: a spline dome shrunk (the cap of the shrunk sphere above
+/// the moved plane) and grown (Steiner's formula).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn spline_domes_offset_either_way() {
+    use ryukei_testkit::domes::{dome, dome_shrunk};
+    let d = dome(K, 0.3, true).unwrap();
+    for by_ in [0.05, 0.1] {
+        let (o, _) = offset_body(OFF, &d, &by(-by_)).unwrap();
+        near(volume(&o, 1e-3), dome_shrunk(0.3, by_), 5e-4);
+    }
+    // Grown, its rim's pipe fill meshes `BadDomain` (#1717: the fill's
+    // rings start a residue off its seam), so it is checked, not meshed.
+    let (o, _) = offset_body(OFF, &d, &by(0.05)).unwrap();
+    assert_eq!(check(&o), []);
+    assert_eq!(check_intersections(&o), []);
+}
