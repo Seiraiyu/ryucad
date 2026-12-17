@@ -2221,6 +2221,10 @@ pub fn delta(
     id: &crate::id::Id,
     before: Option<Vec<Finding>>,
 ) -> Value {
+    // A batch's op: the end state is checked once (ryueda 15.B).
+    if session.batching {
+        return Value::Null;
+    }
     let after = match session.board_check(id) {
         Ok(c) => c,
         Err(e) => return json!({"error": e}),

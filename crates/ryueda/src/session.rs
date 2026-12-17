@@ -78,6 +78,9 @@ pub struct Session {
     /// Whether the request may write DRC errors (`--allow-errors`, ryueda
     /// 15.A), set and cleared beside `brief`.
     pub(crate) allow_errors: bool,
+    /// Whether a batch's ops are running (ryueda 15.B): `drc::delta`
+    /// answers nothing, the batch's end state being judged once.
+    pub(crate) batching: bool,
     /// The last [`NETLISTS`] designs flattened from the working files,
     /// most recently used first: dropped whenever the project is read
     /// again ([`Session::set_project`]).
@@ -343,6 +346,7 @@ impl Session {
             dry: None,
             brief: false,
             allow_errors: false,
+            batching: false,
             netlists: Vec::new(),
             sims: Vec::new(),
             channels: Vec::new(),

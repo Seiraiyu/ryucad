@@ -423,8 +423,9 @@ pub fn answer(
                     boards = crate::checks::boards(session);
                     let mut checks =
                         json!({"boards": boards.iter().map(|b| &b.json).collect::<Vec<_>>()});
-                    // ERC only on a dry run: a real write keeps its bar.
-                    if dry {
+                    // ERC on a dry run and a batch (design 1366): a real
+                    // single write keeps its bar.
+                    if dry || method == "batch" {
                         let erc = crate::checks::erc(session);
                         checks["erc"] = json!(if brief {
                             crate::checks::erc_brief(erc)
@@ -441,6 +442,7 @@ pub fn answer(
             session.brief = false;
             session.allow_errors = false;
             if dry {
+                let r = r.map(|a| batch_revision(session, &method, a));
                 session.end_dry();
                 r.map(|mut a| {
                     if let Some(o) = a.result.as_object_mut() {
@@ -469,11 +471,19 @@ pub fn answer(
                         allowed = true;
                         Ok(a)
                     } else {
-                        Err(crate::guard::refusal(&method, &found))
+                        let e = crate::guard::refusal(&method, &found);
+                        // A batch is judged on its end state: no one op.
+                        Err(if method == "batch" {
+                            e.with("op", Value::Null)
+                        } else {
+                            e
+                        })
                     }
                 });
                 match r {
-                    Ok(a) => crate::write::keep(session).map(|()| a),
+                    Ok(a) => {
+                        crate::write::keep(session).map(|()| batch_revision(session, &method, a))
+                    }
                     Err(e) => {
                         session.end_dry();
                         Err(e)
@@ -542,6 +552,20 @@ pub fn answer(
     result
 }
 
+/// A batch's answer with the project's revision after it (ryueda 15.B),
+/// for the next batch's `expect`; any other answer as it is.
+fn batch_revision(session: &Session, method: &str, mut a: Answer) -> Answer {
+    if method == "batch"
+        && let Some(o) = a.result.as_object_mut()
+    {
+        o.insert(
+            "revision".into(),
+            json!(crate::batch::revision(session.project())),
+        );
+    }
+    a
+}
+
 /// `comment.changed` for each comment made, changed or deleted since
 /// `comments` watchers were last told (ryueda 19.A). The first look is
 /// taken before the request (`answer`), so the request that makes the
@@ -602,7 +626,7 @@ fn board_frame(
 }
 
 /// A request answered from the working files.
-fn working(
+pub(crate) fn working(
     session: &mut Session,
     mut live: Option<&mut Live<Eda>>,
     me: Option<&str>,
@@ -3784,8 +3808,14 @@ fn dispatch(
             let entries = live.map_or_else(Vec::new, |l| l.log.page(limit.unwrap_or(50), before));
             Ok(json!({ "entries": entries }))
         }
-        // Task 3 runs it (ryueda 15.B).
-        Request::Batch { .. } => Err(Error::new(Code::Internal, "batch isn't answered here")),
+        Request::Batch { ops, expect } => crate::batch::run(
+            session,
+            live.as_deref_mut(),
+            me,
+            &ops,
+            expect.as_deref(),
+            job,
+        ),
         Request::Undo { entry } => {
             let live = live.ok_or_else(|| live::no_live_session("undo"))?;
             let who = live.caller(me);

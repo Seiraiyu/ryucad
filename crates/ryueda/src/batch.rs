@@ -5,10 +5,13 @@
 //! written. The end state is judged once (`server::answer`'s guard),
 //! written once (`write::keep`) and logged as one entry.
 
+use crate::Eda;
 use crate::error::{Code, Error, Result};
 use crate::project::Project;
 use crate::proto::{BatchOp, Call};
-use serde_json::Value;
+use crate::session::Session;
+use ryu_session::live::Live;
+use serde_json::{Value, json};
 
 /// The writes a batch can't hold: the log's own (`undo`, `redo`),
 /// another batch, the imports, the library's dependencies (they read
@@ -94,6 +97,48 @@ pub fn at_op(e: Error, i: usize, method: &str) -> Error {
     }
 }
 
+/// `batch`'s ops, run in order through `server::working` in the dry
+/// session `server::answer` staged the batch in: each sees what the ones
+/// before it wrote, keeps its own `expect` and file-fault refusal, and
+/// its answer loses its `drc` (the batch's end state is judged once, in
+/// `answer`). The first refusal, or a cancel between ops, stops the
+/// batch; `answer` then puts the session back and nothing is written.
+pub fn run(
+    session: &mut Session,
+    mut live: Option<&mut Live<Eda>>,
+    me: Option<&str>,
+    ops: &[BatchOp],
+    expect: Option<&str>,
+    job: &ryu_session::job::Job,
+) -> Result<Value> {
+    let calls = calls(ops)?;
+    crate::server::check_revision("the project", &revision(session.project()), expect)?;
+    session.batching = true;
+    let mut answers = Vec::with_capacity(calls.len());
+    let ran = || -> Result<()> {
+        for (i, (op, call)) in ops.iter().zip(calls).enumerate() {
+            job.check().map_err(|e| at_op(e, i, &op.method))?;
+            let a = crate::server::working(session, live.as_deref_mut(), me, call.req, job)
+                .map_err(|e| at_op(e, i, &op.method))?;
+            let mut result = a.result;
+            if let Some(o) = result.as_object_mut() {
+                o.remove("drc");
+            }
+            answers.push(json!({"method": op.method, "result": result}));
+        }
+        job.check()
+    };
+    let ran = ran();
+    session.batching = false;
+    ran?;
+    let written: std::collections::BTreeSet<&str> = session
+        .dry_writes()
+        .iter()
+        .map(|(p, _)| p.as_str())
+        .collect();
+    Ok(json!({"ops": answers, "written": written.len()}))
+}
+
 /// What a batch's `expect` is checked against, and its answer's
 /// `revision`: a hash of every revision `server::revisions` gives
 /// (project, blocks, layouts, boards, libraries, standards, style), in
@@ -115,6 +160,237 @@ mod tests {
     use super::*;
     use crate::error::Code;
     use serde_json::json;
+
+    use ryu_session::job::Job;
+    use std::path::Path;
+
+    /// A project with block `b` and rail `vin`, and its daemon's state.
+    fn project() -> (tempfile::TempDir, Option<Session>, Live<Eda>) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::server::init(dir.path(), Some(crate::units::Unit::Mm), false).unwrap();
+        let mut slot = None;
+        let mut live = Live::<Eda>::default();
+        for (m, p) in [
+            ("block.create", json!({"name": "B", "id": "b"})),
+            ("rail.add", json!({"name": "VIN", "id": "vin"})),
+        ] {
+            call(&mut slot, &mut live, dir.path(), m, p).unwrap();
+        }
+        (dir, slot, live)
+    }
+
+    fn call(
+        slot: &mut Option<Session>,
+        live: &mut Live<Eda>,
+        root: &Path,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
+        call_job(slot, live, root, method, params, &Job::default())
+    }
+
+    fn call_job(
+        slot: &mut Option<Session>,
+        live: &mut Live<Eda>,
+        root: &Path,
+        method: &str,
+        params: Value,
+        job: &Job,
+    ) -> Result<Value> {
+        let c = Call::from_rpc(method, Some(params))?;
+        crate::server::handle_call(slot, Some(live), None, root, c, job).map(|a| a.result)
+    }
+
+    /// Every project file and its bytes.
+    fn on_disk(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        let mut out = std::collections::BTreeMap::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                    continue;
+                }
+                let rel = p
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.insert(rel, std::fs::read(&p).unwrap());
+            }
+        }
+        out
+    }
+
+    fn entries(s: &mut Option<Session>, live: &mut Live<Eda>, root: &Path) -> Vec<Value> {
+        call(s, live, root, "activity.log", json!({})).unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn each_op_sees_what_the_ones_before_it_wrote() {
+        let (dir, mut s, mut live) = project();
+        let v = call(
+            &mut s,
+            &mut live,
+            dir.path(),
+            "batch",
+            json!({"ops": [
+                {"method": "net.add", "params": {"block": "b", "name": "SDA", "id": "sda"}},
+                {"method": "net.edit", "params": {"net": "b/sda", "voltage": "3.3 V"}},
+                {"method": "net.add", "params": {"block": "b", "name": "SCL", "id": "scl"}}
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(v["ops"].as_array().unwrap().len(), 3, "{v}");
+        assert_eq!(v["ops"][0]["method"], "net.add");
+        assert!(v["written"].as_u64().unwrap() >= 2, "{v}");
+        assert!(
+            v["checks"]["erc"].is_array(),
+            "a real batch answers its ERC delta: {v}"
+        );
+        assert_eq!(
+            v["revision"],
+            json!(revision(s.as_ref().unwrap().project()))
+        );
+        assert!(dir.path().join("blocks/b/nets/sda.json").is_file());
+        assert!(dir.path().join("blocks/b/nets/scl.json").is_file());
+    }
+
+    #[test]
+    fn the_first_refusal_stops_the_batch_and_nothing_is_written() {
+        let (dir, mut s, mut live) = project();
+        let before = on_disk(dir.path());
+        let e = call(
+            &mut s,
+            &mut live,
+            dir.path(),
+            "batch",
+            json!({"ops": [
+                {"method": "net.add", "params": {"block": "b", "name": "SDA", "id": "sda"}},
+                {"method": "net.add", "params": {"block": "b", "name": "SDA2", "id": "sda"}}
+            ]}),
+        )
+        .unwrap_err();
+        assert_eq!(e.details["op"], 1, "{e:?}");
+        assert_eq!(e.details["method"], "net.add");
+        assert_eq!(on_disk(dir.path()), before);
+        // The session carries on from the files: the first op alone works.
+        call(
+            &mut s,
+            &mut live,
+            dir.path(),
+            "net.add",
+            json!({"block": "b", "name": "SDA", "id": "sda"}),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn expect_is_the_revision_the_batch_was_written_against() {
+        let (dir, mut s, mut live) = project();
+        let e = call(
+            &mut s,
+            &mut live,
+            dir.path(),
+            "batch",
+            json!({"expect": "stale", "ops": [
+                {"method": "net.add", "params": {"block": "b", "name": "N"}}
+            ]}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::Conflict, "{e:?}");
+        let now = revision(s.as_ref().unwrap().project());
+        call(
+            &mut s,
+            &mut live,
+            dir.path(),
+            "batch",
+            json!({"expect": now, "ops": [
+                {"method": "net.add", "params": {"block": "b", "name": "N"}}
+            ]}),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_dry_batch_answers_and_writes_nothing() {
+        let (dir, mut s, mut live) = project();
+        let before = on_disk(dir.path());
+        let v = call(
+            &mut s,
+            &mut live,
+            dir.path(),
+            "batch",
+            json!({"dry_run": true, "ops": [
+                {"method": "net.add", "params": {"block": "b", "name": "N", "id": "n"}}
+            ]}),
+        )
+        .unwrap();
+        assert_eq!(v["dry_run"], true, "{v}");
+        assert!(v["revision"].is_string(), "{v}");
+        assert_eq!(on_disk(dir.path()), before);
+        let log = entries(&mut s, &mut live, dir.path());
+        assert!(log.iter().all(|e| e["method"] != "batch"), "{log:?}");
+    }
+
+    #[test]
+    fn a_batch_is_one_activity_entry_and_one_undo() {
+        let (dir, mut s, mut live) = project();
+        let before = on_disk(dir.path());
+        call(
+            &mut s,
+            &mut live,
+            dir.path(),
+            "batch",
+            json!({"ops": [
+                {"method": "net.add", "params": {"block": "b", "name": "SDA", "id": "sda"}},
+                {"method": "net.add", "params": {"block": "b", "name": "SCL", "id": "scl"}},
+                {"method": "rail.edit", "params": {"rail": "vin", "name": "VBUS"}}
+            ]}),
+        )
+        .unwrap();
+        let log = entries(&mut s, &mut live, dir.path());
+        // The log is oldest first.
+        let last = log.last().unwrap();
+        assert_eq!(last["method"], "batch", "{log:?}");
+        assert_eq!(last["files"].as_array().unwrap().len(), 3, "{log:?}");
+        call(&mut s, &mut live, dir.path(), "undo", json!({})).unwrap();
+        assert_eq!(on_disk(dir.path()), before);
+    }
+
+    #[test]
+    fn a_batch_that_changes_nothing_records_nothing() {
+        let (dir, mut s, mut live) = project();
+        let was = entries(&mut s, &mut live, dir.path()).len();
+        let v = call(&mut s, &mut live, dir.path(), "batch", json!({"ops": []})).unwrap();
+        assert_eq!(v["written"], 0, "{v}");
+        assert_eq!(entries(&mut s, &mut live, dir.path()).len(), was);
+    }
+
+    #[test]
+    fn a_cancel_stops_a_batch_between_its_ops_and_writes_nothing() {
+        let (dir, mut s, mut live) = project();
+        let before = on_disk(dir.path());
+        let e = call_job(
+            &mut s,
+            &mut live,
+            dir.path(),
+            "batch",
+            json!({"ops": [
+                {"method": "net.add", "params": {"block": "b", "name": "A", "id": "a"}},
+                {"method": "net.add", "params": {"block": "b", "name": "B", "id": "bb"}}
+            ]}),
+            &Job::cancelled_at(2),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::Cancelled, "{e:?}");
+        assert!(e.details["op"].is_u64(), "{e:?}");
+        assert_eq!(on_disk(dir.path()), before);
+    }
 
     fn op(method: &str, params: Value) -> BatchOp {
         BatchOp {
