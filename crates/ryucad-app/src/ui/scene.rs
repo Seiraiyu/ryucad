@@ -1242,9 +1242,6 @@ impl Scene {
         }
     }
 
-    /// Draws everything the model draws, at the level picking reads (the
-    /// user's display quality once the window has it), culling nothing:
-    /// [`Scene::sync_drawn`] of all of it.
     /// The most bytes one buffer may hold from now: `bytes`, or the
     /// device's own limit if that is smaller. Tests set a small one to
     /// see a body cut into pieces without uploading 256 MiB (#1694).
@@ -1268,6 +1265,9 @@ impl Scene {
             .sum()
     }
 
+    /// Draws everything the model draws, at the level picking reads (the
+    /// user's display quality once the window has it), culling nothing:
+    /// [`Scene::sync_drawn`] of all of it.
     pub fn sync(&mut self, device: &wgpu::Device, model: &Model, reference: [f64; 3]) {
         let all: Vec<Drawn> = model
             .drawn()
