@@ -1,0 +1,23 @@
+[package]
+name = "ryufield"
+description = "Implicit, field-driven geometry kernel for ryucad: certified interval evaluation, octrees and watertight meshes"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+rayon = "1"
+ryukei = { path = "../ryukei" }
+
+[dev-dependencies]
+divan = "0.1"
+# The crate itself with its seeded trees, for its tests and benches.
+ryufield = { path = ".", features = ["testing"] }
+ryukei-testkit = { path = "../ryukei-testkit" }
+
+[features]
+# Seeded and byte-driven node trees, for property tests, benches and the
+# `field` fuzz target. Never on in a release.
+testing = []
+

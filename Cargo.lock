@@ -5257,6 +5257,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryufield"
+version = "0.0.0"
+dependencies = [
+ "divan",
+ "rayon",
+ "ryufield",
+ "ryukei",
+ "ryukei-testkit",
+]
+
+[[package]]
 name = "ryuformats"
 version = "0.0.0"
 dependencies = [
