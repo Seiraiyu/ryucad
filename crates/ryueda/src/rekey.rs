@@ -187,9 +187,95 @@ pub(crate) fn more(v: &mut Value, path: &str, what: &Renamed, files: &Files) -> 
                 }
             }
         }
+        ["boards", _, "channels", _] => {
+            for k in ["net", "pair"] {
+                if let Some(t) = v.get(k).and_then(Value::as_str).map(str::to_owned)
+                    && let Some(m) = local(files, &t, what)
+                {
+                    v[k] = json!(m);
+                    hit = true;
+                }
+            }
+        }
+        ["boards", board, "rules"] => hit |= waivers(v, board, what, files),
         _ => {}
     }
-    let _ = files;
+    hit
+}
+
+/// `text` (a board's net reference as typed: a local ref, perhaps after
+/// `<design>:`) with the renamed object's ID in it replaced, when it is
+/// in the ID form and names `what` (instance paths checked against the
+/// block, as `follow` checks tracks'); `None` otherwise, a name included:
+/// it still resolves.
+fn local(files: &Files, text: &str, what: &Renamed) -> Option<String> {
+    let (design, rest) = match text.split_once(':') {
+        Some((d, r)) if d != "rail" => (Some(d), r),
+        _ => (None, text),
+    };
+    let moved = match what {
+        Renamed::Rail { old, to } => (rest == format!("rail:{old}")).then(|| format!("rail:{to}")),
+        Renamed::Net { block, old, to } => {
+            let (head, last) = rest.rsplit_once('/').unwrap_or(("", rest));
+            (last == old && crate::clash::occurrence_blocks(files, rest).contains(block)).then(
+                || match head {
+                    "" => to.clone(),
+                    h => format!("{h}/{to}"),
+                },
+            )
+        }
+        Renamed::Component { .. } => None,
+    }?;
+    Some(match design {
+        Some(d) => format!("{d}:{moved}"),
+        None => moved,
+    })
+}
+
+/// A board's waivers whose refs name `what` (`<board>:net:<local ref>`):
+/// the refs renamed, and each waiver keyed again by its finding's ID, so
+/// it still matches its finding.
+fn waivers(v: &mut Value, board: &str, what: &Renamed, files: &Files) -> bool {
+    let Some(ws) = v.get_mut("waivers").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let prefix = format!("{board}:net:");
+    let mut moved = Vec::new();
+    for (id, w) in ws.iter_mut() {
+        let mut changed = false;
+        for r in w
+            .get_mut("refs")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(net) = r.as_str().and_then(|s| s.strip_prefix(&prefix))
+                && let Some(m) = local(files, net, what)
+            {
+                *r = json!(format!("{prefix}{m}"));
+                changed = true;
+            }
+        }
+        if changed {
+            moved.push(id.clone());
+        }
+    }
+    let hit = !moved.is_empty();
+    for id in moved {
+        let w = ws.remove(&id).expect("listed above");
+        let Ok(code) = serde_json::from_value::<crate::error::Code>(w["code"].clone()) else {
+            // Not a waiver the board reads: left under its key.
+            ws.insert(id, w);
+            continue;
+        };
+        let refs: Vec<String> = w["refs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.as_str().map(str::to_owned))
+            .collect();
+        ws.insert(crate::board::drc::finding_id(code, board, &refs), w);
+    }
     hit
 }
 
@@ -250,6 +336,78 @@ mod tests {
         let s = &got["style.json"];
         assert!(s["overrides"].get("rail/vss").is_some(), "{s}");
         assert_eq!(s["rules"][0]["select"]["rail"], "vss");
+    }
+
+    #[test]
+    fn a_boards_channels_and_waivers_follow_a_rail() {
+        let f = files(&[
+            ("boards/m/board.json", json!({"design": "main"})),
+            (
+                "boards/m/channels/c1.json",
+                json!({"net": "rail:gnd", "pair": null}),
+            ),
+            ("boards/m/channels/c2.json", json!({"net": "main:rail:gnd"})),
+            ("boards/m/channels/c3.json", json!({"net": "GND"})),
+            (
+                "boards/m/vias/v1.json",
+                json!({"net": "rail:gnd", "at": [0, 0]}),
+            ),
+        ]);
+        let w = writes_over(
+            &f,
+            &Renamed::Rail {
+                old: "gnd".into(),
+                to: "vss".into(),
+            },
+        );
+        let get = |p: &str| w.0.iter().find(|(q, _)| q == p).and_then(|(_, t)| t.clone());
+        assert!(
+            get("boards/m/channels/c1.json")
+                .unwrap()
+                .contains("\"rail:vss\"")
+        );
+        assert!(
+            get("boards/m/channels/c2.json")
+                .unwrap()
+                .contains("\"main:rail:vss\"")
+        );
+        assert!(
+            get("boards/m/channels/c3.json").is_none(),
+            "a name still resolves"
+        );
+        assert!(
+            get("boards/m/vias/v1.json").unwrap().contains("\"rail:vss\""),
+            "clash::follow's part"
+        );
+    }
+
+    #[test]
+    fn a_waiver_follows_its_net_and_is_keyed_again() {
+        let code = crate::error::Code::DrcClearance;
+        let id = crate::board::drc::finding_id(code, "m", &["m:net:sda".into(), "R1/1".into()]);
+        let f = files(&[
+            ("blocks/main/nets/sda.json", json!({"name": "SDA"})),
+            ("designs/main.json", json!({"root": "main"})),
+            ("boards/m/board.json", json!({"design": "main"})),
+            (
+                "boards/m/rules.json",
+                json!({"waivers": {id.clone(): {"code": code, "refs": ["m:net:sda", "R1/1"],
+                                                "reason": "ok", "by": "agent"}}}),
+            ),
+        ]);
+        let w = writes_over(
+            &f,
+            &Renamed::Net {
+                block: "main".into(),
+                old: "sda".into(),
+                to: "i2c_sda".into(),
+            },
+        );
+        let v = &written(&w)["boards/m/rules.json"];
+        let want =
+            crate::board::drc::finding_id(code, "m", &["m:net:i2c_sda".into(), "R1/1".into()]);
+        assert!(v["waivers"].get(&want).is_some(), "{v}");
+        assert!(v["waivers"].get(&id).is_none(), "{v}");
     }
 
     #[test]
