@@ -212,6 +212,7 @@ pub fn copper(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
 fn copper_in(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -> Vec<Finding> {
     let board = c.built.board.as_str();
     let mut out = Vec::new();
+    let stage = crate::profile::stage("copper.opens");
     for o in &c.report.opens {
         let refs: Vec<String> = o
             .islands
@@ -300,6 +301,8 @@ fn copper_in(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -
             json!({"net": o.net, "at": [o.at.x, o.at.y], "uncertain": o.uncertain}),
         ));
     }
+    drop(stage);
+    let stage = crate::profile::stage("copper.uncertain");
     // Uncertain contacts, with whether their copper is one island anyway.
     let contacts = c
         .copper
@@ -314,8 +317,14 @@ fn copper_in(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -
         })
         .collect();
     out.extend(uncertain_said(board, contacts, |l| c.built.layer_name(l)));
+    drop(stage);
+    let stage = crate::profile::stage("copper.netless");
     out.extend(netless(c, incomplete));
+    drop(stage);
+    let stage = crate::profile::stage("copper.pad_free");
     out.extend(pad_free_shorts(c, incomplete));
+    drop(stage);
+    let _stage = crate::profile::stage("copper.padless");
     out.extend(padless(c, incomplete, measured));
     out
 }
@@ -2151,6 +2160,7 @@ pub fn check_with(
     prev: Option<(&[Finding], &Dirty)>,
 ) -> Result<BoardCheck> {
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
+    let ctxs = crate::profile::stage("check.ctx");
     let preset =
         preset::resolve(p, &file.preset).unwrap_or_else(|| Arc::new(preset::DEFAULT.clone()));
     let (netlist, occs) = occ::occurrences(p, &file.design)?;
@@ -2178,7 +2188,43 @@ pub fn check_with(
         scope: prev.map_or(Scope::All, |(_, d)| Scope::Dirty(d)),
         stackup,
     };
-    let mut raw: Vec<Finding> = RULES.par_iter().flat_map_iter(|r| r(&ctx)).collect();
+    drop(ctxs);
+    // Each rule's profile stage, in `RULES`' order.
+    const NAMES: [&str; 24] = [
+        "rule.placements",
+        "rule.copper",
+        "rule.clearance",
+        "rule.mask_clearance",
+        "rule.via_in_pad",
+        "rule.widths",
+        "rule.drills",
+        "rule.via_spans",
+        "rule.rings",
+        "rule.hole_spacing",
+        "rule.hole_clearance",
+        "rule.edges",
+        "rule.courtyards",
+        "rule.designators",
+        "rule.silk_edges",
+        "rule.constraints",
+        "rule.keepouts",
+        "rule.heights",
+        "rule.pours",
+        "rule.empty_layers",
+        "rule.pairs",
+        "rule.controlled",
+        "rule.length",
+        "rule.off_centre",
+    ];
+    let mut raw: Vec<Finding> = RULES
+        .par_iter()
+        .zip(NAMES.par_iter())
+        .flat_map_iter(|(r, n)| {
+            let _s = crate::profile::stage(n);
+            r(&ctx)
+        })
+        .collect();
+    let merge = crate::profile::stage("check.merge");
     if let Some((old, d)) = prev {
         // The scoped rules' findings that name nothing dirty stand.
         let scope = Scope::Dirty(d);
@@ -2193,6 +2239,7 @@ pub fn check_with(
     let unused = super::rules::apply_waivers(&mut findings, &rules.file.waivers, &board);
     findings.extend(unused);
     sort(&mut findings);
+    drop(merge);
     Ok(BoardCheck {
         shapes: shapes.clone(),
         conn,
